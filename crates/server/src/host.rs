@@ -1,7 +1,20 @@
 //! The only module that talks to `forgejo_api`. An API bump touches this file alone.
 
 use anvil_core::host_access::HostFailure;
+use anvil_core::host_actors::is_automation;
+use anvil_core::queue_signals::{
+    Activity, ActivityKind, ActivityRef, Checks, ChecksState, HeadActors, Readiness,
+    RecentActivity, SignalReview,
+};
+use anvil_core::workbench::{PrState, ReviewMember, Role};
+use forgejo_api::structs::{
+    CombinedStatus, Comment, CommitStatusState, IssueGetCommentsQuery, IssueSearchIssuesQuery,
+    IssueSearchIssuesQueryState, IssueSearchIssuesQueryType, PullRequest, PullReview,
+    RepoGetSingleCommitQuery, RepoListPullRequestsQuery, RepoListPullRequestsQueryState, StateType,
+};
 use forgejo_api::{ApiErrorKind, Auth, Forgejo, ForgejoError};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 use url::Url;
 
 /// An access token. `Debug` is redacted and there is no `Display`, so it cannot reach a log by formatting.
@@ -49,6 +62,415 @@ pub async fn whoami(forgejo: &Forgejo) -> Result<Identity, HostFailure> {
         login: user.login.unwrap_or_default(),
         version: version.version.unwrap_or_default(),
     })
+}
+
+/// The signed-in account's login.
+pub async fn login(forgejo: &Forgejo) -> Result<String, HostFailure> {
+    let user = forgejo.user_get_current().await.map_err(classify)?;
+    Ok(user.login.unwrap_or_default())
+}
+
+fn iso(t: Option<OffsetDateTime>) -> String {
+    t.and_then(|t| t.format(&Rfc3339).ok()).unwrap_or_default()
+}
+
+fn split(repo: &str) -> (&str, &str) {
+    repo.split_once('/').unwrap_or((repo, ""))
+}
+
+/// A PR found by a search: enough to read it in full.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub repo: String,
+    pub number: u64,
+    pub role: Role,
+    pub updated_at: String,
+}
+
+/// Open PRs the signed-in user is involved in with this role. Other roles return nothing.
+pub async fn search_prs(forgejo: &Forgejo, role: Role) -> Result<Vec<Found>, HostFailure> {
+    let mut query = IssueSearchIssuesQuery {
+        r#type: Some(IssueSearchIssuesQueryType::Pulls),
+        state: Some(IssueSearchIssuesQueryState::Open),
+        ..Default::default()
+    };
+    match role {
+        Role::Author => query.created = Some(true),
+        Role::Assigned => query.assigned = Some(true),
+        Role::ReviewRequested => query.review_requested = Some(true),
+        Role::Watched => return Ok(vec![]),
+    }
+    let issues = forgejo
+        .issue_search_issues(query)
+        .all()
+        .await
+        .map_err(classify)?;
+    Ok(issues
+        .into_iter()
+        .filter_map(|i| {
+            Some(Found {
+                repo: i.repository?.full_name?,
+                number: i.number? as u64,
+                role,
+                updated_at: iso(i.updated_at),
+            })
+        })
+        .collect())
+}
+
+/// A Forgejo PR as a queue member.
+pub fn member(pr: PullRequest, role: Role) -> ReviewMember {
+    let login = |u: Option<forgejo_api::structs::User>| u.and_then(|u| u.login).unwrap_or_default();
+    type Branch = forgejo_api::structs::PRBranchInfo;
+    let full = |b: &Option<Branch>| b.as_ref()?.repo.as_ref()?.full_name.clone();
+    let field = |b: &Option<Branch>, f: fn(&Branch) -> Option<String>| {
+        b.as_ref().and_then(f).unwrap_or_default()
+    };
+    let (base, head) = (&pr.base, &pr.head);
+    let base_repo = full(base);
+    let archived = base.as_ref().and_then(|b| b.repo.as_ref()?.archived);
+    ReviewMember {
+        url: pr.html_url.map(|u| u.to_string()).unwrap_or_default(),
+        number: pr.number.unwrap_or_default() as u64,
+        repo: base_repo.clone().unwrap_or_default(),
+        head_repo: full(head),
+        base_repo,
+        role,
+        title: pr.title.unwrap_or_default(),
+        description: pr.body.unwrap_or_default(),
+        author: login(pr.user),
+        assignees: pr
+            .assignees
+            .map(|a| a.into_iter().filter_map(|u| u.login).collect()),
+        base_branch: field(base, |b| b.r#ref.clone()),
+        head_branch: field(head, |b| b.r#ref.clone()),
+        base_sha: field(base, |b| b.sha.clone()),
+        head_sha: field(head, |b| b.sha.clone()),
+        merged: pr.merged.unwrap_or(false),
+        state: match pr.state {
+            Some(StateType::Closed) => PrState::Closed,
+            _ => PrState::Open,
+        },
+        created_at: iso(pr.created_at),
+        updated_at: iso(pr.updated_at),
+        labels: pr
+            .labels
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|l| l.name)
+            .collect(),
+        mergeable: pr.mergeable,
+        is_draft: pr.draft.unwrap_or(false),
+        requested_reviewers: pr
+            .requested_reviewers
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|u| u.login)
+            .collect(),
+        requested_teams: pr
+            .requested_reviewers_teams
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|t| t.name)
+            .collect(),
+        repo_archived: archived,
+        comment_count: pr.comments.map(|c| c as u64),
+        review_comment_count: pr.review_comments.map(|c| c as u64),
+        changed_file_count: pr.changed_files.map(|c| c as u64),
+        additions: pr.additions.map(|c| c as u64),
+        deletions: pr.deletions.map(|c| c as u64),
+    }
+}
+
+/// Every open PR of a watched repository, read in full.
+pub async fn list_open_pulls(
+    forgejo: &Forgejo,
+    repo: &str,
+) -> Result<Vec<ReviewMember>, HostFailure> {
+    let (owner, name) = split(repo);
+    let query = RepoListPullRequestsQuery {
+        state: Some(RepoListPullRequestsQueryState::Open),
+        ..Default::default()
+    };
+    let pulls = forgejo
+        .repo_list_pull_requests(owner, name, query)
+        .all()
+        .await
+        .map_err(classify)?;
+    Ok(pulls
+        .into_iter()
+        .map(|p| member(p, Role::Watched))
+        .collect())
+}
+
+pub async fn pull(
+    forgejo: &Forgejo,
+    repo: &str,
+    number: u64,
+    role: Role,
+) -> Result<ReviewMember, HostFailure> {
+    let (owner, name) = split(repo);
+    let pr = forgejo
+        .repo_get_pull_request(owner, name, number as i64)
+        .await
+        .map_err(classify)?;
+    Ok(member(pr, role))
+}
+
+/// Forgejo's review states in the donor's vocabulary. `None`: not a submitted review.
+fn review_state(state: &str) -> Option<&'static str> {
+    match state {
+        "APPROVED" => Some("APPROVED"),
+        "REQUEST_CHANGES" => Some("CHANGES_REQUESTED"),
+        "COMMENT" => Some("COMMENTED"),
+        _ => None,
+    }
+}
+
+/// Reviews and conversation activity of one PR, mapped onto the donor's status fields.
+#[derive(Clone, Debug, Default)]
+pub struct ReviewSignals {
+    pub latest_review: Option<SignalReview>,
+    pub opinions: Vec<SignalReview>,
+    pub mine: Option<SignalReview>,
+    pub activity: Activity,
+    pub review_decision: Option<String>,
+}
+
+pub fn review_signals(
+    pr_url: &str,
+    reviews: Vec<PullReview>,
+    comments: Vec<Comment>,
+    login: &str,
+) -> ReviewSignals {
+    struct R {
+        review: SignalReview,
+        id: String,
+        dismissed: bool,
+        official: bool,
+    }
+    let mut submitted: Vec<R> = reviews
+        .into_iter()
+        .filter_map(|r| {
+            let state = review_state(r.state.as_deref()?)?;
+            let id = r.id.unwrap_or_default();
+            Some(R {
+                review: SignalReview {
+                    url: r
+                        .html_url
+                        .map(|u| u.to_string())
+                        .unwrap_or_else(|| format!("{pr_url}#issuecomment-{id}")),
+                    author: r.user.and_then(|u| u.login).unwrap_or_default(),
+                    state: state.into(),
+                    submitted_at: iso(r.submitted_at),
+                    head_sha: r.commit_id.filter(|c| !c.is_empty()),
+                },
+                id: id.to_string(),
+                dismissed: r.dismissed.unwrap_or(false),
+                official: r.official.unwrap_or(true),
+            })
+        })
+        .collect();
+    submitted.sort_by(|a, b| a.review.submitted_at.cmp(&b.review.submitted_at));
+    let visible = || submitted.iter().filter(|r| !r.dismissed);
+    let latest_review = visible().next_back().map(|r| r.review.clone());
+    let mine = visible()
+        .rfind(|r| r.review.author.eq_ignore_ascii_case(login))
+        .map(|r| r.review.clone());
+    // Each official reviewer's latest approval or request for changes; a dismissal removes it.
+    let mut opinions: Vec<&R> = vec![];
+    for r in submitted
+        .iter()
+        .filter(|r| r.official && r.review.state != "COMMENTED")
+    {
+        opinions.retain(|o| !o.review.author.eq_ignore_ascii_case(&r.review.author));
+        opinions.push(r);
+    }
+    let opinions: Vec<SignalReview> = opinions
+        .into_iter()
+        .filter(|r| !r.dismissed)
+        .map(|r| r.review.clone())
+        .collect();
+    let review_decision = opinions
+        .iter()
+        .any(|o| o.state == "CHANGES_REQUESTED")
+        .then(|| "CHANGES_REQUESTED".to_string());
+
+    let mut recent: Vec<RecentActivity> = comments
+        .iter()
+        .map(|c| {
+            let author = c
+                .user
+                .as_ref()
+                .and_then(|u| u.login.clone())
+                .unwrap_or_default();
+            RecentActivity {
+                kind: ActivityKind::Comment,
+                id: c.id.unwrap_or_default().to_string(),
+                at: iso(c.created_at),
+                automated: is_automation(Some(&author)),
+                author,
+                minimized: None,
+                state: None,
+            }
+        })
+        .chain(visible().map(|r| RecentActivity {
+            kind: ActivityKind::Review,
+            id: r.id.clone(),
+            at: r.review.submitted_at.clone(),
+            author: r.review.author.clone(),
+            automated: is_automation(Some(&r.review.author)),
+            minimized: None,
+            state: Some(r.review.state.clone()),
+        }))
+        .collect();
+    recent.sort_by(|a, b| a.at.cmp(&b.at));
+    let last = |kind: ActivityKind| {
+        recent
+            .iter()
+            .rev()
+            .find(|a| a.kind == kind)
+            .map(|a| ActivityRef {
+                id: a.id.clone(),
+                at: a.at.clone(),
+                author: a.author.clone(),
+                state: a.state.clone(),
+            })
+    };
+    let activity = Activity {
+        comment: last(ActivityKind::Comment),
+        review: last(ActivityKind::Review),
+        recent: Some(recent[recent.len().saturating_sub(10)..].to_vec()),
+        head: None,
+    };
+    ReviewSignals {
+        latest_review,
+        opinions,
+        mine,
+        activity,
+        review_decision,
+    }
+}
+
+/// Reviews and conversation comments of one PR.
+pub async fn reviews(
+    forgejo: &Forgejo,
+    member: &ReviewMember,
+    login: &str,
+) -> Result<ReviewSignals, HostFailure> {
+    let (owner, name) = split(&member.repo);
+    let index = member.number as i64;
+    let (reviews, comments) = futures::try_join!(
+        forgejo.repo_list_pull_reviews(owner, name, index).all(),
+        forgejo
+            .issue_get_comments(owner, name, index, IssueGetCommentsQuery::default())
+            .all(),
+    )
+    .map_err(classify)?;
+    Ok(review_signals(&member.url, reviews, comments, login))
+}
+
+/// Check counts from a commit's combined status. No statuses: neutral, never passing.
+pub fn checks(status: CombinedStatus) -> Checks {
+    let (mut passed, mut failed, mut running, mut skipped) = (0, 0, 0, 0);
+    let statuses = status.statuses.unwrap_or_default();
+    for s in &statuses {
+        match s.status {
+            Some(CommitStatusState::Success | CommitStatusState::Warning) => passed += 1,
+            Some(CommitStatusState::Failure | CommitStatusState::Error) => failed += 1,
+            Some(CommitStatusState::Pending) | None => running += 1,
+            Some(CommitStatusState::Skipped) => skipped += 1,
+        }
+    }
+    Checks {
+        state: if failed > 0 {
+            ChecksState::Failure
+        } else if running > 0 {
+            ChecksState::Pending
+        } else if statuses.is_empty() {
+            ChecksState::Neutral
+        } else {
+            ChecksState::Success
+        },
+        passed,
+        failed: Some(failed),
+        running: Some(running),
+        skipped: Some(skipped),
+        awaiting_approval: None,
+        total: statuses.len() as u32,
+    }
+}
+
+pub async fn combined_status(
+    forgejo: &Forgejo,
+    repo: &str,
+    sha: &str,
+) -> Result<Checks, HostFailure> {
+    let (owner, name) = split(repo);
+    let (_, status) = forgejo
+        .repo_get_combined_status_by_ref(owner, name, sha)
+        .await
+        .map_err(classify)?;
+    Ok(checks(status))
+}
+
+/// The head commit's author and committer accounts, and when it was committed.
+pub async fn head_commit(
+    forgejo: &Forgejo,
+    repo: &str,
+    sha: &str,
+) -> Result<(HeadActors, Option<String>), HostFailure> {
+    let (owner, name) = split(repo);
+    let query = RepoGetSingleCommitQuery {
+        stat: Some(false),
+        verification: Some(false),
+        files: Some(false),
+    };
+    let commit = forgejo
+        .repo_get_single_commit(owner, name, sha, query)
+        .await
+        .map_err(classify)?;
+    let committed = commit
+        .commit
+        .as_ref()
+        .and_then(|c| c.committer.as_ref())
+        .and_then(|c| c.date);
+    Ok((
+        HeadActors {
+            author: commit.author.and_then(|u| u.login),
+            committer: commit.committer.and_then(|u| u.login),
+        },
+        committed.map(|d| iso(Some(d))),
+    ))
+}
+
+/// The donor's readiness fields from what Forgejo reports: `mergeable` only. No behind-by, merge queue or
+/// review requirement (docs/decisions.md).
+pub fn readiness(member: &ReviewMember, review_decision: Option<String>) -> Readiness {
+    let (mergeable, merge_state) = match member.mergeable {
+        Some(true) => ("MERGEABLE", "UNKNOWN"),
+        Some(false) => ("CONFLICTING", "DIRTY"),
+        None => ("UNKNOWN", "UNKNOWN"),
+    };
+    Readiness {
+        state: if member.merged {
+            "MERGED"
+        } else if member.state == PrState::Closed {
+            "CLOSED"
+        } else {
+            "OPEN"
+        }
+        .into(),
+        is_draft: member.is_draft,
+        mergeable: mergeable.into(),
+        merge_state: merge_state.into(),
+        review_decision,
+        base_branch: member.base_branch.clone(),
+        base_sha: member.base_sha.clone(),
+        behind_by: None,
+        merge_queue: false,
+        queue_state: None,
+    }
 }
 
 fn classify(e: ForgejoError) -> HostFailure {

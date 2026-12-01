@@ -18,6 +18,10 @@ use crate::actors::{
 };
 use crate::host::Secret;
 use crate::proto::anvil::v1::*;
+use crate::queue::{
+    EditFilters, Presets, QueueActor, Resync, SetMuted, SetStarred, Snooze, UndoSnooze, Unsnooze,
+    ViewAction, filters_from_proto,
+};
 
 fn internal(e: impl std::fmt::Display) -> ConnectError {
     ConnectError::internal(e.to_string())
@@ -60,17 +64,23 @@ impl HealthService for Health {
         _: ServiceRequest<'_, WatchRequest>,
     ) -> ServiceResult<ServiceStream<WatchResponse>> {
         let rx = self.bus.send(Subscribe).await.map_err(internal)?;
-        Response::stream_ok(UnboundedReceiverStream::new(rx).map(|event| match event {
-            Event::Tick(tick) => Ok(WatchResponse {
-                tick,
-                ..Default::default()
+        Response::stream_ok(
+            UnboundedReceiverStream::new(rx).filter_map(|event| async move {
+                match event {
+                    Event::Tick(tick) => Some(Ok(WatchResponse {
+                        tick,
+                        ..Default::default()
+                    })),
+                    _ => None,
+                }
             }),
-        }))
+        )
     }
 }
 
 pub struct SettingsSvc {
     pub actor: Addr<SettingsActor>,
+    pub queue: Addr<QueueActor>,
 }
 
 impl SettingsService for SettingsSvc {
@@ -108,6 +118,7 @@ impl SettingsService for SettingsSvc {
             .await
             .map_err(internal)?
             .map_err(app_error)?;
+        self.queue.do_send(Resync);
         Response::ok(UpdateSettingsResponse {
             settings: s.into(),
             ..Default::default()
@@ -117,6 +128,7 @@ impl SettingsService for SettingsSvc {
 
 pub struct AuthSvc {
     pub actor: Addr<AuthActor>,
+    pub queue: Addr<QueueActor>,
 }
 
 impl AuthService for AuthSvc {
@@ -139,6 +151,7 @@ impl AuthService for AuthSvc {
     ) -> ServiceResult<SetTokenResponse> {
         let token = Secret(request.to_owned_message().token);
         let status = self.actor.send(SetToken(token)).await.map_err(internal)?;
+        self.queue.do_send(Resync);
         Response::ok(SetTokenResponse {
             status: status.map_err(app_error)?.into(),
             ..Default::default()
@@ -151,8 +164,191 @@ impl AuthService for AuthSvc {
         _: ServiceRequest<'_, ClearTokenRequest>,
     ) -> ServiceResult<ClearTokenResponse> {
         let status = self.actor.send(ClearToken).await.map_err(internal)?;
+        self.queue.do_send(Resync);
         Response::ok(ClearTokenResponse {
             status: status.map_err(app_error)?.into(),
+            ..Default::default()
+        })
+    }
+}
+
+pub struct QueueSvc {
+    pub actor: Addr<QueueActor>,
+    pub bus: Addr<EventBus>,
+}
+
+impl QueueService for QueueSvc {
+    async fn watch(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, QueueServiceWatchRequest>,
+    ) -> ServiceResult<ServiceStream<QueueServiceWatchResponse>> {
+        let rx = self.bus.send(Subscribe).await.map_err(internal)?;
+        Response::stream_ok(
+            UnboundedReceiverStream::new(rx).filter_map(|event| async move {
+                match event {
+                    Event::Queue(snapshot) => Some(Ok(QueueServiceWatchResponse {
+                        snapshot: (*snapshot).clone().into(),
+                        ..Default::default()
+                    })),
+                    _ => None,
+                }
+            }),
+        )
+    }
+
+    async fn refresh(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, RefreshRequest>,
+    ) -> ServiceResult<RefreshResponse> {
+        self.actor.send(Resync).await.map_err(internal)?;
+        Response::ok(RefreshResponse::default())
+    }
+
+    async fn set_starred(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetStarredRequest>,
+    ) -> ServiceResult<SetStarredResponse> {
+        let r = request.to_owned_message();
+        self.actor
+            .send(SetStarred {
+                urls: r.urls,
+                starred: r.starred,
+            })
+            .await
+            .map_err(internal)?
+            .map_err(app_error)?;
+        Response::ok(SetStarredResponse::default())
+    }
+
+    async fn set_muted(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetMutedRequest>,
+    ) -> ServiceResult<SetMutedResponse> {
+        let r = request.to_owned_message();
+        self.actor
+            .send(SetMuted {
+                urls: r.urls,
+                muted: r.muted,
+            })
+            .await
+            .map_err(internal)?
+            .map_err(app_error)?;
+        Response::ok(SetMutedResponse::default())
+    }
+
+    async fn snooze(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SnoozeRequest>,
+    ) -> ServiceResult<SnoozeResponse> {
+        let r = request.to_owned_message();
+        let on =
+            r.on.iter()
+                .map(|o| serde_json::from_value(serde_json::Value::String(o.clone())))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| {
+                    ConnectError::invalid_argument("A snooze waits for activity or checks.")
+                })?;
+        let token = self
+            .actor
+            .send(Snooze {
+                urls: r.urls,
+                until: (r.until != 0).then_some(r.until),
+                on,
+            })
+            .await
+            .map_err(internal)?
+            .map_err(app_error)?;
+        Response::ok(SnoozeResponse {
+            undo_token: token,
+            ..Default::default()
+        })
+    }
+
+    async fn unsnooze(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, UnsnoozeRequest>,
+    ) -> ServiceResult<UnsnoozeResponse> {
+        let r = request.to_owned_message();
+        self.actor
+            .send(Unsnooze {
+                urls: r.urls,
+                mute: r.mute,
+            })
+            .await
+            .map_err(internal)?
+            .map_err(app_error)?;
+        Response::ok(UnsnoozeResponse::default())
+    }
+
+    async fn undo_snooze(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, UndoSnoozeRequest>,
+    ) -> ServiceResult<UndoSnoozeResponse> {
+        self.actor
+            .send(UndoSnooze(request.to_owned_message().token))
+            .await
+            .map_err(internal)?
+            .map_err(app_error)?;
+        Response::ok(UndoSnoozeResponse::default())
+    }
+
+    async fn snooze_presets(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SnoozePresetsRequest>,
+    ) -> ServiceResult<SnoozePresetsResponse> {
+        let presets = self
+            .actor
+            .send(Presets {
+                own: request.to_owned_message().own,
+            })
+            .await
+            .map_err(internal)?;
+        Response::ok(SnoozePresetsResponse {
+            presets,
+            ..Default::default()
+        })
+    }
+
+    async fn edit_view_filters(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, EditViewFiltersRequest>,
+    ) -> ServiceResult<EditViewFiltersResponse> {
+        let r = request.to_owned_message();
+        let filters = filters_from_proto(&r.filters.as_option().cloned().unwrap_or_default());
+        self.actor
+            .send(EditFilters(filters))
+            .await
+            .map_err(internal)?
+            .map_err(app_error)?;
+        Response::ok(EditViewFiltersResponse::default())
+    }
+
+    async fn view_action(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, ViewActionRequest>,
+    ) -> ServiceResult<ViewActionResponse> {
+        let action = request
+            .to_owned_message()
+            .action
+            .ok_or_else(|| ConnectError::invalid_argument("Choose a view action."))?;
+        let id = self
+            .actor
+            .send(ViewAction(action))
+            .await
+            .map_err(internal)?
+            .map_err(app_error)?;
+        Response::ok(ViewActionResponse {
+            id: id.unwrap_or_default(),
             ..Default::default()
         })
     }

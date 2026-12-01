@@ -25,3 +25,30 @@ The crate exposes response headers only for paginated lists (as typed `…ListHe
 ## Token storage (G1)
 
 The token is a row `forgejo_token` in the `settings` key–value table (no new migration). `SetToken` calls `GET /user` and `GET /version` first and stores the token only if Forgejo accepts it. No response message carries it, and `load()` for `GetSettings` reads only the base-URL key. In Rust it lives in `host::Secret`, whose `Debug` prints `Secret(***)` and which has no `Display`. `forgejo-api` marks the `Authorization` header sensitive. A stored token that stops working is kept, and `GetAuth` reports why it can't be used in `AuthStatus.problem`. Saving a different base URL deletes the token in the same transaction: a token is only ever sent to the host that accepted it.
+
+## UI styling: Tailwind v4 on the donor's tokens (G2a)
+
+The donor styles everything with Tailwind v4 and shadcn-style tokens. Anvil does the same: `@tailwindcss/vite` in `ui/vite.config.ts`, `ui/src/app.css` imports Tailwind and `ui/src/tokens.css` (the donor's `src/tokens.css`, unchanged), and `+layout.svelte` imports `app.css` and sets the `dark` class from `prefers-color-scheme`. Screens use utility classes; shared control styles live in `ui/src/lib/ui.ts`. G0 shipped without it, which went unnoticed until G2a.
+
+Not ported yet: the donor's web fonts (`fonts.css`: Plus Jakarta Sans, JetBrains Mono). The tokens name them first, so the UI falls back to the system font until the font files are added.
+
+## The queue (G2a)
+
+**Discovery.** Three `GET /repos/issues/search?type=pulls&state=open` calls (`created`, `assigned`, `review_requested` for the signed-in user) plus `GET /repos/{o}/{r}/pulls?state=open` for each watched repository (Settings), read only when the queue shows all PRs. A PR found several ways keeps the strongest role: review-requested > assigned > author > watched. Search hits are thin, so each is read with `GET /pulls/{n}` unless the cache has it at the same `updated_at`. PRs not updated within the inactivity window (default 30 days, 0 = keep all) are dropped before that read, unless starred.
+
+**Status per PR.** No GraphQL, so each changed PR costs four requests, at most six PRs at a time: reviews, issue comments, the combined commit status, and the head commit (cached by SHA). An unchanged PR (same `updated_at` and head) is not read again; its combined status is re-read when pending or older than two minutes, because CI finishing does not bump `updated_at`.
+
+**Mapping onto the donor's status fields.**
+- Review states `APPROVED`, `REQUEST_CHANGES` → `CHANGES_REQUESTED`, `COMMENT` → `COMMENTED`; `PENDING` and `REQUEST_REVIEW` are not submitted reviews.
+- Opinions: each official reviewer's latest approval or request for changes; a dismissed one is removed.
+- Review decision: `CHANGES_REQUESTED` when any opinion requests changes, else none. Forgejo has no `REVIEW_REQUIRED` (required approvals live in branch protection, admin-only), so "Awaiting review" never appears; rows say "Approved by …" or "Not reviewed".
+- Merge state from `mergeable` only: true → `MERGEABLE`, false → `CONFLICTING`/`DIRTY`, absent → `UNKNOWN`. Forgejo also reports false while it is still checking, so the conflict marker can flicker after a push. No behind-by, merge queue, author association, held runs or thread ids.
+- Checks from the combined status: success/warning pass, failure/error fail, pending runs, skipped skips; no statuses is neutral, never passing.
+
+**Server-side lists.** The server filters, sorts and groups; the UI only renders `QueueSnapshot`s. A filter edit is an RPC (the search box debounces 150 ms) and the next snapshot shows the result. Snapshots are whole, not deltas: a few hundred rows on localhost.
+
+**Persistence.** Stars, mutes, snoozes, Back reasons and saved views are per account (lowercased login) in `0002_queue.sql`, written in full on each change. Stars and mutes keep the full PR, so a closed starred PR stays listed and an unmute needs no read. `pr_cache` keeps the last read so a restart does not re-read everything. Snooze undo tokens live in memory (20, oldest dropped).
+
+**Schedule.** `QueueActor` syncs at start, every 60 s, on Refresh, and after the base URL, token or watched repositories change; one sync at a time, a request during a sync queues one more. Timed snoozes are checked every 30 s and after each sync.
+
+**Unverified.** Whether `review_requested` search includes team review requests, and the login Forgejo Actions uses as an actor (`host_actors::is_automation` assumes `forgejo-actions`/`gitea-actions` and the `[bot]` suffix).

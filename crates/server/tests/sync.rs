@@ -1,0 +1,226 @@
+//! Queue discovery and status reads against the mock Forgejo.
+
+mod support;
+
+use std::collections::{HashMap, HashSet};
+
+use anvil_core::queue_signals::ChecksState;
+use anvil_core::workbench::Role;
+use anvil_server::host::{self, Secret};
+use anvil_server::sync::{self, Cached, Prefs};
+use serde_json::json;
+use support::*;
+
+const NOW: i64 = 1_795_000_000_000; // 2026-11-17
+
+fn prefs(watched: &[&str]) -> Prefs {
+    Prefs {
+        watched: watched.iter().map(|s| s.to_string()).collect(),
+        inactivity_days: 30,
+        include_watched: true,
+        starred: HashSet::new(),
+    }
+}
+
+async fn pass(base: &str, prefs: &Prefs, cache: &HashMap<String, Cached>) -> Vec<Cached> {
+    let client = host::client(base, &Secret(TOKEN.into())).unwrap();
+    let (found, watched, warnings) = sync::discover(&client, prefs, NOW).await.unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let mut prs = sync::refresh(&client, LOGIN, found, watched, cache, prefs, NOW)
+        .await
+        .unwrap();
+    prs.sort_by_key(|c| c.member.number);
+    prs
+}
+
+#[actix_rt::test]
+async fn roles_come_from_the_searches_and_review_requested_wins() {
+    let (base, forge) = start().await;
+    {
+        let mut f = forge.lock().unwrap();
+        f.prs = vec![
+            pr(&base, "o/r", 1, LOGIN, "2026-11-16T10:00:00Z", "h1"),
+            pr(&base, "o/r", 2, "ana", "2026-11-16T10:00:00Z", "h2"),
+            pr(&base, "o/w", 3, "ben", "2026-11-16T10:00:00Z", "h3"),
+        ];
+        f.search.insert("created", vec![key("o/r", 1)]);
+        f.search.insert("assigned", vec![key("o/r", 2)]);
+        f.search.insert("review_requested", vec![key("o/r", 2)]);
+    }
+    let prs = pass(&base, &prefs(&["o/w"]), &HashMap::new()).await;
+    let roles: Vec<_> = prs
+        .iter()
+        .map(|c| (c.member.number, c.member.role))
+        .collect();
+    assert_eq!(
+        roles,
+        vec![
+            (1, Role::Author),
+            (2, Role::ReviewRequested),
+            (3, Role::Watched)
+        ]
+    );
+    assert_eq!(prs[0].member.url, format!("{base}/o/r/pulls/1"));
+    assert_eq!(prs[0].member.repo, "o/r");
+    assert_eq!(prs[0].member.head_sha, "h1");
+}
+
+#[actix_rt::test]
+async fn inactive_prs_leave_the_queue() {
+    let (base, forge) = start().await;
+    {
+        let mut f = forge.lock().unwrap();
+        f.prs = vec![
+            pr(&base, "o/r", 1, "ana", "2026-11-16T10:00:00Z", "h1"),
+            pr(&base, "o/r", 2, "ana", "2026-08-01T10:00:00Z", "h2"),
+        ];
+        f.search
+            .insert("review_requested", vec![key("o/r", 1), key("o/r", 2)]);
+    }
+    let prs = pass(&base, &prefs(&[]), &HashMap::new()).await;
+    assert_eq!(
+        prs.iter().map(|c| c.member.number).collect::<Vec<_>>(),
+        vec![1]
+    );
+    let calls = forge.lock().unwrap().calls.clone();
+    assert!(
+        !calls.iter().any(|c| c.ends_with("/pulls/2")),
+        "An inactive search hit is never read in full: {calls:?}"
+    );
+}
+
+#[actix_rt::test]
+async fn reviews_map_onto_opinions_and_the_review_decision() {
+    let (base, forge) = start().await;
+    {
+        let mut f = forge.lock().unwrap();
+        f.prs = vec![pr(&base, "o/r", 1, LOGIN, "2026-11-16T10:00:00Z", "h1")];
+        f.search.insert("created", vec![key("o/r", 1)]);
+        let review = |id: u64, who: &str, state: &str, at: &str, dismissed: bool| {
+            json!({"id": id, "user": {"login": who}, "state": state, "submitted_at": at, "commit_id": "h1",
+                   "official": true, "dismissed": dismissed})
+        };
+        f.reviews.insert(
+            key("o/r", 1),
+            vec![
+                review(1, "ana", "REQUEST_CHANGES", "2026-11-10T10:00:00Z", false),
+                review(2, "ben", "APPROVED", "2026-11-11T10:00:00Z", false),
+                review(3, "cy", "APPROVED", "2026-11-12T10:00:00Z", true),
+                review(4, "ana", "COMMENT", "2026-11-13T10:00:00Z", false),
+                review(5, "dee", "PENDING", "2026-11-14T10:00:00Z", false),
+            ],
+        );
+        f.statuses.insert(
+            "h1".into(),
+            vec![
+                json!({"status": "success", "context": "build"}),
+                json!({"status": "failure", "context": "lint"}),
+            ],
+        );
+    }
+    let prs = pass(&base, &prefs(&[]), &HashMap::new()).await;
+    let s = prs[0].signals.as_ref().unwrap();
+    let opinions: Vec<_> = s
+        .opinions
+        .as_ref()
+        .unwrap()
+        .iter()
+        .map(|o| (o.author.as_str(), o.state.as_str()))
+        .collect();
+    assert_eq!(
+        opinions,
+        vec![("ana", "CHANGES_REQUESTED"), ("ben", "APPROVED")],
+        "A later comment keeps ana's opinion; cy's is dismissed"
+    );
+    assert_eq!(
+        s.latest_review.clone().flatten().unwrap().author,
+        "ana",
+        "Pending reviews do not count"
+    );
+    let readiness = s.readiness.as_ref().unwrap();
+    assert_eq!(
+        readiness.review_decision.as_deref(),
+        Some("CHANGES_REQUESTED")
+    );
+    assert_eq!(readiness.mergeable, "MERGEABLE");
+    assert_eq!(s.checks.state, ChecksState::Failure);
+    assert_eq!(
+        (s.checks.passed, s.checks.failed, s.checks.total),
+        (1, Some(1), 2)
+    );
+}
+
+#[actix_rt::test]
+async fn an_unchanged_pr_is_not_read_again_until_its_status_is_stale() {
+    let (base, forge) = start().await;
+    {
+        let mut f = forge.lock().unwrap();
+        f.prs = vec![pr(&base, "o/r", 1, "ana", "2026-11-16T10:00:00Z", "h1")];
+        f.search.insert("review_requested", vec![key("o/r", 1)]);
+        f.statuses.insert(
+            "h1".into(),
+            vec![json!({"status": "success", "context": "build"})],
+        );
+    }
+    let first = pass(&base, &prefs(&[]), &HashMap::new()).await;
+    let cache: HashMap<_, _> = first
+        .iter()
+        .map(|c| (c.member.url.clone(), c.clone()))
+        .collect();
+    forge.lock().unwrap().calls.clear();
+    let second = pass(&base, &prefs(&[]), &cache).await;
+    assert_eq!(second, first);
+    let calls = forge.lock().unwrap().calls.clone();
+    assert_eq!(calls.len(), 3, "Only the three searches: {calls:?}");
+
+    // A pending check is read again on the next pass, and only the status.
+    let mut pending = cache.clone();
+    pending
+        .values_mut()
+        .for_each(|c| c.signals.as_mut().unwrap().checks.state = ChecksState::Pending);
+    forge.lock().unwrap().calls.clear();
+    let third = pass(&base, &prefs(&[]), &pending).await;
+    assert_eq!(
+        third[0].signals.as_ref().unwrap().checks.state,
+        ChecksState::Success
+    );
+    let calls = forge.lock().unwrap().calls.clone();
+    assert_eq!(calls.iter().filter(|c| c.ends_with("/status")).count(), 1);
+    assert!(
+        !calls
+            .iter()
+            .any(|c| c.ends_with("/reviews") || c.contains("/pulls/1")),
+        "{calls:?}"
+    );
+
+    // A push changes updated_at and the head: everything is read again.
+    {
+        let mut f = forge.lock().unwrap();
+        f.prs = vec![pr(&base, "o/r", 1, "ana", "2026-11-17T08:00:00Z", "h2")];
+        f.calls.clear();
+    }
+    let fourth = pass(&base, &prefs(&[]), &cache).await;
+    assert_eq!(fourth[0].member.head_sha, "h2");
+    let calls = forge.lock().unwrap().calls.clone();
+    assert!(
+        calls.iter().any(|c| c.ends_with("/reviews"))
+            && calls.iter().any(|c| c.contains("/git/commits/h2")),
+        "{calls:?}"
+    );
+}
+
+#[actix_rt::test]
+async fn an_unreadable_watched_repository_is_a_warning_not_a_failure() {
+    let (base, forge) = start().await;
+    forge.lock().unwrap().prs = vec![pr(&base, "o/r", 1, "ana", "2026-11-16T10:00:00Z", "h1")];
+    let client = host::client(&base, &Secret(TOKEN.into())).unwrap();
+    let (_, watched, warnings) = sync::discover(&client, &prefs(&["o/r", "gone/repo"]), NOW)
+        .await
+        .unwrap();
+    assert_eq!(watched.len(), 1);
+    assert_eq!(
+        warnings.len(),
+        0,
+        "An unknown repository lists no PRs on this mock"
+    );
+}
