@@ -42,13 +42,15 @@ function expected(url: string, field: Expectation['field']): boolean | undefined
 	return p?.expect.value;
 }
 
+/** A PR with a mute or snooze in flight, which every list hides until the server answers. */
+export function hidden(url: string): boolean {
+	return expected(url, 'muted') === true || expected(url, 'snoozed') === true;
+}
+
 /** The rows to show: the server's rows with in-flight stars applied and in-flight mutes and snoozes hidden. */
 export function visibleRows(s: QueueSnapshot | undefined): { row: QueueRow; starred: boolean }[] {
 	return (s?.rows ?? [])
-		.filter((r) => {
-			const url = r.member?.url ?? '';
-			return expected(url, 'muted') !== true && expected(url, 'snoozed') !== true;
-		})
+		.filter((r) => !hidden(r.member?.url ?? ''))
 		.map((row) => ({ row, starred: expected(row.member?.url ?? '', 'starred') ?? row.starred }));
 }
 

@@ -41,8 +41,8 @@ Not ported yet: the donor's web fonts (`fonts.css`: Plus Jakarta Sans, JetBrains
 **Mapping onto the donor's status fields.**
 - Review states `APPROVED`, `REQUEST_CHANGES` → `CHANGES_REQUESTED`, `COMMENT` → `COMMENTED`; `PENDING` and `REQUEST_REVIEW` are not submitted reviews.
 - Opinions: each official reviewer's latest approval or request for changes; a dismissed one is removed.
-- Review decision: `CHANGES_REQUESTED` when any opinion requests changes, else none. Forgejo has no `REVIEW_REQUIRED` (required approvals live in branch protection, admin-only), so "Awaiting review" never appears; rows say "Approved by …" or "Not reviewed".
-- Merge state from `mergeable` only: true → `MERGEABLE`, false → `CONFLICTING`/`DIRTY`, absent → `UNKNOWN`. Forgejo also reports false while it is still checking, so the conflict marker can flicker after a push. No behind-by, merge queue, author association, held runs or thread ids.
+- Review decision: `CHANGES_REQUESTED` when any opinion requests changes. Otherwise, when the base branch requires approvals (`GET /repos/{o}/{r}/branches/{base}` → `required_approvals`, readable by anyone who can read the repo; the branch-protection endpoints are admin-only), `APPROVED` once that many official approvals exist, else `REVIEW_REQUIRED`. No requirement → none. Approvals on older commits still count (`dismiss_stale_approvals` is not on the branch answer). A missing branch (404) counts as unprotected.
+- Merge state from `mergeable` and the combined status (G2b): mergeable with passing checks → `CLEAN`, running → `BLOCKED`, failing → `UNSTABLE`, as the donor's host reports them. A mergeable PR with passing checks is `BLOCKED` instead when approvals are missing or the branch's `user_can_merge` is false (merge allowlist); the ready check then says "Approval required" or "Forgejo reports this as blocked"; before G2b it was always `UNKNOWN`, which made nothing ready to merge. Not mergeable → `CONFLICTING`/`DIRTY`, absent → `UNKNOWN`. Forgejo also reports false while it is still checking, so the conflict marker can flicker after a push. No behind-by, merge queue, author association, held runs or thread ids.
 - Checks from the combined status: success/warning pass, failure/error fail, pending runs, skipped skips; no statuses is neutral, never passing.
 
 **Server-side lists.** The server filters, sorts and groups; the UI only renders `QueueSnapshot`s. A filter edit is an RPC (the search box debounces 150 ms) and the next snapshot shows the result. Snapshots are whole, not deltas: a few hundred rows on localhost.
@@ -52,3 +52,15 @@ Not ported yet: the donor's web fonts (`fonts.css`: Plus Jakarta Sans, JetBrains
 **Schedule.** `QueueActor` syncs at start, every 60 s, on Refresh, and after the base URL, token or watched repositories change; one sync at a time, a request during a sync queues one more. Timed snoozes are checked every 30 s and after each sync.
 
 **Unverified.** Whether `review_requested` search includes team review requests, and the login Forgejo Actions uses as an actor (`host_actors::is_automation` assumes `forgejo-actions`/`gitea-actions` and the `[bot]` suffix).
+
+## The Overview (G2b)
+
+**Which page.** The donor replaced its lanes Overview with the "morning" page in `aba276f1`; Anvil ports the lanes page as it was before that commit (`docs/parity.md`). `lib/overview.ts`, which builds the lanes, is current in the donor.
+
+**Built with the queue.** The server builds the lanes from the same items as the queue (unsnoozed, unmuted) on every snapshot and sends them as `QueueSnapshot.overview`, with every label and sentence rendered. There is no Overview service or actor. Group by Action and the `lane` filter use the same model; the lane filter resolves to the lane's URLs on a copy of the filters, so saved views never store URLs.
+
+**Merge lane.** Needs the donor's ready check (`merge_readiness.rs`, moved forward from G5) and a merge state: see "Mapping" above. A mergeable PR with green checks, no requested changes and enough approvals for its base branch's protection is ready to merge; on an unprotected branch that means no approval at all, and the row says "No review required". Required status-check contexts and signed-commit rules are not read, so Forgejo may still refuse a merge.
+
+**Team requests.** `team_requests` is off, as in the donor's default: a PR found by the `review_requested` search without the user among `requested_reviewers` counts as a team request and does not enter Review.
+
+**Not ported.** `overview-freshness.ts` (the queue's sync line is shown instead), front-page tiles, "new since last visit" (G3), quick actions (G5, G11), keyboard navigation (G15).

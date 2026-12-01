@@ -664,3 +664,54 @@ fn merge_filter_needs_a_known_conflict_and_lists_only_candidates_matching_the_ot
         Some(&states)
     ));
 }
+
+/// overview.test.ts 322: the lane filter is saved as a word and resolved to PRs by the server.
+#[test]
+fn the_lane_filter_is_saved_as_a_word_resolved_to_prs_and_ignored_where_unresolved() {
+    use anvil_core::overview::OverviewLane;
+    use std::collections::BTreeMap;
+    let (a, b) = (item(member(1)), item(member(2)));
+    let a_url = a.subject.members[0].url.clone();
+    let filters = normalize_queue_filters(&json!({"lane": "fix", "laneUrls": [a_url]}));
+    assert_eq!(filters.lane, Some(OverviewLane::Fix));
+    assert_eq!(filters.lane_urls, None, "resolved PRs are never saved");
+    assert_eq!(
+        normalize_queue_filters(&json!({"lane": "bogus"})).lane,
+        None
+    );
+    assert_eq!(normalize_queue_filters(&json!({})).lane, None);
+    assert!(
+        serde_json::to_value(normalize_queue_filters(&json!({})))
+            .unwrap()
+            .get("lane")
+            .is_none(),
+        "filters saved before the Overview stay as they were"
+    );
+    let lanes = |fix: Vec<String>| -> BTreeMap<OverviewLane, Vec<String>> {
+        BTreeMap::from([(OverviewLane::Fix, fix), (OverviewLane::Merge, vec![])])
+    };
+    let resolved = with_lane_urls(&filters, Some(&lanes(vec![a_url.clone()])));
+    assert!(matches(&a, &resolved));
+    assert!(!matches(&b, &resolved));
+    let merge = QueueFilters {
+        lane: Some(OverviewLane::Merge),
+        ..filters.clone()
+    };
+    assert!(
+        !matches(&b, &with_lane_urls(&merge, Some(&lanes(vec![])))),
+        "an empty lane matches nothing"
+    );
+    assert!(
+        matches(&b, &filters),
+        "without lane PRs, the lane does not narrow"
+    );
+    assert_eq!(with_lane_urls(&d(), None), d());
+    assert_eq!(
+        describe_queue_filters(&filters),
+        vec![FilterChip {
+            key: "lane",
+            label: "Overview: Fix".into()
+        }]
+    );
+    assert_eq!(active_queue_filter_count(&filters), 1);
+}

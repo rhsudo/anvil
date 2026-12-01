@@ -1,7 +1,7 @@
 //! Ported from the donor's `lib/queue-filters.ts`.
 //!
 //! Not ported: briefing tallies and prioritization (the briefings group), the notification-digest `urls` filter
-//! (notifications are dropped), the Overview `lane` filter (G2b), and the retired dependency migration (stacks are
+//! (notifications are dropped), and the retired dependency migration (stacks are
 //! dropped, so `kind: "stack"` normalizes to `all`). The briefing and explanation filters are kept as data; until
 //! their groups land no item carries a briefing or explanation, so they match only `all` / `none`.
 
@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::merge_conflicts::{MergeConflictState, MergeStates, member_merge_state};
+use crate::overview::OverviewLane;
 use crate::pr_label_filter::{
     PrLabelFilter, describe_label_filter, label_filter_active, matches_label_filter,
     normalize_label_filter,
@@ -101,6 +102,14 @@ pub struct QueueFilters {
     pub briefing_scope: BriefingScope,
     /// Merge conflicts reported by Forgejo. Needs status for every candidate PR.
     pub merge: MergeFilter,
+    /// Only PRs in this Overview lane: "Show all" and the lane counts open the queue this way. Absent in filters saved
+    /// before the Overview existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<OverviewLane>,
+    /// The lane's PRs, resolved by the server before matching (`with_lane_urls`). Never saved; without it, `lane`
+    /// matches every PR.
+    #[serde(skip)]
+    pub lane_urls: Option<Vec<String>>,
 }
 
 impl Default for QueueFilters {
@@ -126,6 +135,8 @@ impl Default for QueueFilters {
             briefing: BriefingFilter::All,
             briefing_scope: BriefingScope::Matches,
             merge: MergeFilter::All,
+            lane: None,
+            lane_urls: None,
         }
     }
 }
@@ -208,6 +219,22 @@ pub fn normalize_queue_filters(value: &Value) -> QueueFilters {
         briefing: choice(raw("briefing")),
         briefing_scope: choice(raw("briefingScope")),
         merge: choice(raw("merge")),
+        lane: serde_json::from_value(raw("lane")).ok(),
+        lane_urls: None,
+    }
+}
+
+/// The filters with their Overview lane resolved to its PRs, for matching.
+pub fn with_lane_urls(
+    filters: &QueueFilters,
+    urls: Option<&std::collections::BTreeMap<OverviewLane, Vec<String>>>,
+) -> QueueFilters {
+    let lane_urls = filters
+        .lane
+        .map(|lane| urls.and_then(|u| u.get(&lane).cloned()).unwrap_or_default());
+    QueueFilters {
+        lane_urls,
+        ..filters.clone()
     }
 }
 
@@ -353,6 +380,9 @@ pub fn matches_queue_filters(
         let open = is_open_pr(m);
         (filters.starred_only || open)
             && (!filters.starred_only || has(&item.starred_urls, &m.url))
+            && (filters.lane.is_none()
+                || filters.lane_urls.is_none()
+                || has(&filters.lane_urls, &m.url))
             && (filters.read_status == ReadStatus::All
                 || (filters.read_status == ReadStatus::Unread) == has(&item.unread_urls, &m.url))
             && matches_involvement(m, filters.involvement, login)
@@ -408,6 +438,7 @@ pub fn active_queue_filter_count(filters: &QueueFilters) -> usize {
         filters.briefing != d.briefing,
         filters.merge != d.merge,
         filters.repos.as_ref().is_some_and(|r| !r.is_empty()),
+        filters.lane.is_some(),
     ]
     .into_iter()
     .filter(|x| *x)
@@ -457,6 +488,11 @@ pub fn describe_queue_filters(f: &QueueFilters) -> Vec<FilterChip> {
                 "Repositories: {}",
                 f.repos.as_deref().unwrap_or_default().join(", ")
             ),
+        ),
+        chip(
+            f.lane.is_some(),
+            "lane",
+            format!("Overview: {}", f.lane.map_or("", OverviewLane::label)),
         ),
         chip(f.query != d.query, "query", format!("Search: {}", f.query)),
         chip(f.repo != d.repo, "repo", f.repo.clone()),

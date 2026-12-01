@@ -3,6 +3,13 @@
 The wiring every plan group repeats, taken from G2a (the queue). Follow it top to bottom; each step names the file and
 the G2a code to copy. Line numbers are as of G2a and drift; search for the named symbol.
 
+## 0. Before planning: drift check
+
+For every screen and module the group ports, confirm it is still live in the donor at `3e1d1de3`
+(`git -C <donor> log --oneline -- <path>` shows when it last changed or was replaced). Record what you find, and every
+divergence or deferral the plan makes, in `docs/parity.md` with its user-visible impact. The PR description links the
+rows that changed.
+
 ## 1. Proto
 
 1. Add `proto/anvil/v1/<area>.proto` (`package anvil.v1;`, one `<Area>Service`). Request/response names must be unique
@@ -40,6 +47,8 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 
 ## 4. Tests
 
+- **Fixtures must match what Forgejo reports**: a direct review request names the user in `requested_reviewers`; a
+  PR's checks drive its merge state. `crates/server/tests/overview.rs` has a fixture with one PR per Overview lane.
 - **Server against a mock Forgejo**: `crates/server/tests/support/mod.rs`. `start()` (`:96`) is a stateful axum
   Forgejo that records every path; `anvil()` (`:234`) starts Anvil with a test clock; `Anvil::snapshot` (`:251`)
   waits for an event as the UI would get it; `Anvil::call` posts to the ConnectRPC JSON API. Restart survival:
@@ -56,6 +65,9 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    settles when a snapshot reflects it, reverts on error, and never decides a domain result.
 4. Styling: Tailwind v4 utilities on the donor's tokens (`ui/src/app.css`, `ui/src/tokens.css`), shared control classes
    in `ui/src/lib/ui.ts`. No component `<style>` blocks. Look at how the donor styles the screen first.
-5. Lint rules to expect: `svelte/no-navigation-without-resolve` (use `resolve()` from `$app/paths`; external Forgejo
+5. Shared pieces: `SyncLine.svelte` (sync state + Refresh), `SnoozeMenu.svelte` (snooze presets for one PR), `tones` in
+   `ui/src/lib/ui.ts`. A screen that reads the queue stream calls `watchQueue` in `onMount`, as `/queue` and
+   `/overview` do; `hidden(url)` hides PRs with a mute or snooze in flight.
+6. Lint rules to expect: `svelte/no-navigation-without-resolve` (use `resolve()` from `$app/paths`; external Forgejo
    links get a disable comment), and wrapping `<label>`s pull option text into accessible names, so give controls an
    explicit `aria-label`.

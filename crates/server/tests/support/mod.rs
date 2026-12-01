@@ -26,6 +26,8 @@ pub struct Forge {
     pub statuses: HashMap<String, Vec<Value>>,
     /// Which PRs each search returns, by search flag (`created`, `assigned`, `review_requested`).
     pub search: HashMap<&'static str, Vec<String>>,
+    /// Branch JSON by `owner/name:branch`; a missing branch answers 404, which Anvil reads as unprotected.
+    pub branches: HashMap<String, Value>,
     /// Paths requested, in order.
     pub calls: Vec<String>,
 }
@@ -159,6 +161,15 @@ pub async fn start() -> (String, Shared) {
                 let statuses = forge.lock().unwrap().statuses.get(&sha).cloned().unwrap_or_default();
                 let count = statuses.len().to_string();
                 ([("x-total-count", count)], Json(json!({"sha": sha, "statuses": statuses}))).into_response()
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/branches/{branch}",
+            get(|State(forge): State<Shared>, Path((o, r, b)): Path<(String, String, String)>| async move {
+                match forge.lock().unwrap().branches.get(&format!("{o}/{r}:{b}")) {
+                    Some(branch) => Json(branch.clone()).into_response(),
+                    None => (StatusCode::NOT_FOUND, Json(json!({"message": "branch not found"}))).into_response(),
+                }
             }),
         )
         .route(

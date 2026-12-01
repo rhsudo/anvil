@@ -3,8 +3,8 @@
 //! Ported: "groupBy is normalized, defaults to none, and is not a filter" (150); "saved views and the saved queue keep
 //! their grouping" (162, saved-view half; the saved queue is not ported); "Repository groups go alphabetically…"
 //! (242, without collapsing: collapse is UI view state, and without the merged-stack-base assertion: stacks).
-//! Deferred to G2b (Overview lanes): 191 "Action groups follow the Overview lanes…", 233 "a stack goes to the first
-//! group…" (also stacks). Dropped: 178 deep links (G15), 260 collapsed-group storage (UI state).
+//! 191 "Action groups follow the Overview lanes…" is in tests/overview.rs, beside the lanes it needs. Dropped: 178 deep
+//! links (G15), 233 "a stack goes to the first group…" (stacks), 260 collapsed-group storage (UI state).
 
 use anvil_core::queue_filters::{
     QueueFilters, active_queue_filter_count, describe_queue_filters, normalize_queue_filters,
@@ -120,8 +120,14 @@ fn repository_groups_go_alphabetically_ignoring_case() {
         group_queue_items(&entries, GroupBy::None).is_none(),
         "None leaves the list as it was"
     );
-    assert!(
-        group_queue_items(&entries, GroupBy::Action).is_none(),
-        "Action waits for the Overview lanes (G2b)"
+    let before_lanes = group_queue_items(&entries, GroupBy::Action).unwrap();
+    assert_eq!(
+        before_lanes
+            .groups
+            .iter()
+            .map(|g| g.label.as_str())
+            .collect::<Vec<_>>(),
+        vec!["Other"],
+        "before the lanes are known, everything is Other"
     );
 }

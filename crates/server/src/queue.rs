@@ -12,13 +12,19 @@ use anvil_core::host_access::{HostFailure, access_message};
 use anvil_core::host_actors::same_login;
 use anvil_core::merge_conflicts::{MergeConflictState, merge_conflict_state, merge_states};
 use anvil_core::muted_prs::{MutedPr, summary_of, without_muted_members};
+use anvil_core::overview::{
+    OverviewInput, OverviewModel, OverviewReason, OverviewRow, overview_action_groups,
+    overview_briefing, overview_count_line, overview_lane_summary, overview_model,
+    overview_row_description, overview_stale_label,
+};
 use anvil_core::pr_lifecycle::is_open_pr;
 use anvil_core::pr_list_sort::sort_queue_items;
 use anvil_core::pr_review_status::pr_review_status;
 use anvil_core::queue_filters::{
     QueueFilters, describe_queue_filters, matches_queue_filters, normalize_queue_filters,
+    with_lane_urls,
 };
-use anvil_core::queue_groups::group_queue_items;
+use anvil_core::queue_groups::group_queue_items_with;
 use anvil_core::queue_signals::{QueueSignalRequest, QueueSignals, viewer_review};
 use anvil_core::saved_views::{
     QueueViewAction, QueueViewsState, active_view_filters, apply_view_action, edit_view_filters,
@@ -54,6 +60,79 @@ fn convert<T: DeserializeOwned + Default>(value: impl Serialize) -> T {
         .ok()
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default()
+}
+
+/// The Overview as the page shows it: every label and sentence rendered here.
+fn overview_proto(model: &OverviewModel) -> pb::Overview {
+    let row = |r: &OverviewRow| pb::OverviewRow {
+        id: r.id.clone(),
+        member: convert::<pb::PullRequest>(&r.focus).into(),
+        reasons: r
+            .shown
+            .iter()
+            .map(|&reason| pb::OverviewReason {
+                id: convert::<String>(reason),
+                label: reason.label().into(),
+                tone: reason_tone(reason).into(),
+                ..Default::default()
+            })
+            .collect(),
+        person: r.person.clone().unwrap_or_default(),
+        merge_notes: r
+            .merge
+            .iter()
+            .flat_map(|m| &m.notes)
+            .map(|n| pb::OverviewMergeNote {
+                kind: convert::<String>(n.kind),
+                text: n.text.clone(),
+                ..Default::default()
+            })
+            .collect(),
+        since: r.since,
+        since_label: r.source.label().into(),
+        waiting: r.waiting.clone(),
+        stale: r.stale,
+        stale_label: overview_stale_label(r.lane, r.stale)
+            .unwrap_or_default()
+            .into(),
+        stale_title: r.lane.stale_title().into(),
+        description: overview_row_description(r),
+        ..Default::default()
+    };
+    pb::Overview {
+        lanes: model
+            .lanes
+            .iter()
+            .map(|l| pb::OverviewLane {
+                id: convert::<String>(l.lane),
+                label: l.lane.label().into(),
+                count_label: l.lane.count_label().into(),
+                empty: l.lane.empty().into(),
+                summary: overview_lane_summary(l).join(" · "),
+                rows: l.rows.iter().map(row).collect(),
+                parked: l.parked.iter().map(row).collect(),
+                count: model.counts.get(&l.lane).copied().unwrap_or_default() as u32,
+                ..Default::default()
+            })
+            .collect(),
+        actionable: model.actionable as u32,
+        parked: model.parked as u32,
+        unchecked: model.unchecked as u32,
+        briefing: overview_briefing(model),
+        count_line: overview_count_line(&model.counts),
+        ..Default::default()
+    }
+}
+
+/// The donor's tone per reason (`lib/interface-icons.ts` attentionIcons; pending reasons are warnings).
+fn reason_tone(reason: OverviewReason) -> &'static str {
+    use OverviewReason::*;
+    match reason {
+        ReviewRequested | UpdatedSinceReview => "review",
+        ChangesRequested | ChecksFailed | Conflicts => "danger",
+        Replies | ReviewPending | ChecksPending => "warning",
+        ReadyToMerge => "success",
+    }
 }
 
 pub fn filters_from_proto(f: &pb::QueueFilters) -> QueueFilters {
@@ -235,14 +314,27 @@ impl QueueActor {
             .collect();
         let merge = merge_states(&requests, &signals.iter().collect::<Vec<_>>());
         let login = (!self.login.is_empty()).then_some(self.login.as_str());
+        let signal_of = |m: &ReviewMember| self.signals(&m.url);
+        // `all` holds no snoozed or muted PRs, so the lanes need no exclusions.
+        let model = overview_model(&OverviewInput {
+            items: &all,
+            signals: &signal_of,
+            login: &self.login,
+            now,
+            team_requests: false,
+            excluded: None,
+        });
+        let action_groups = overview_action_groups(&model);
         let matching = |f: &QueueFilters| -> Vec<QueueItem> {
+            // The lane filter resolves to the lane's PRs here, on a copy, so saved filters never hold the URLs.
+            let f = with_lane_urls(f, Some(&model.urls));
             all.iter()
-                .filter(|i| matches_queue_filters(i, f, now, login, Some(&merge)))
+                .filter(|i| matches_queue_filters(i, &f, now, login, Some(&merge)))
                 .cloned()
                 .collect()
         };
         let shown = sort_queue_items(&matching(&filters), &filters.sort, &signals);
-        let grouping = group_queue_items(&shown, filters.group_by);
+        let grouping = group_queue_items_with(&shown, filters.group_by, Some(&action_groups));
         let (shown, groups, group_of) = match grouping {
             Some(g) => (g.items, g.groups, g.group_of),
             None => (shown, vec![], HashMap::new()),
@@ -328,7 +420,9 @@ impl QueueActor {
             list.sort_by(|a, b| anvil_core::collate::natural_cmp(a, b));
         }
         let tz = chrono::Local;
+        let overview = overview_proto(&model);
         pb::QueueSnapshot {
+            overview: overview.into(),
             sync: pb::SyncStatus {
                 status: match self.sync.status {
                     SyncStatus::Idle => "idle",
