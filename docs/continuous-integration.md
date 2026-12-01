@@ -15,4 +15,4 @@ A pull request can merge green and still break `main`, because the heavy checks 
 
 ## Runner
 
-The workflows need a Forgejo repository with Actions enabled and a `forgejo-runner` registered with the `docker` label.
+The workflows need a Forgejo repository with Actions enabled and a `forgejo-runner` registered with the `self-hosted` label.
