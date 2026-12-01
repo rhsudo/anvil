@@ -1,0 +1,8 @@
+/target/
+/ui/build/
+/ui/.svelte-kit/
+node_modules/
+*.db
+*.db-*
+/test-results/
+/playwright-report/

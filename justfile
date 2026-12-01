@@ -1,0 +1,56 @@
+# List recipes
+default:
+    @just --list
+
+# Build the UI, then run the service on http://127.0.0.1:7878
+run: ui-build
+    cargo run -p anvil-server
+
+# Vite dev server with hot reload (run `just serve` alongside)
+dev:
+    cd ui && npm run dev
+
+# Run the service without rebuilding the UI
+serve:
+    cargo run -p anvil-server
+
+# Build the Svelte static bundle
+ui-build:
+    cd ui && npm run build
+
+# Regenerate the TS client from proto/
+gen:
+    cd ui && npm run gen
+
+# Rust tests
+test:
+    cargo test -p anvil-core -p anvil-server
+
+# Format Rust code
+fmt:
+    cargo fmt --all
+
+# Clippy, buf lint, svelte-check, eslint, banned identifiers
+lint:
+    cargo clippy --all-targets -- -D warnings
+    ui/node_modules/.bin/buf lint
+    cd ui && npm run check && npm run lint
+    scripts/check-banned.sh
+
+# Playwright browser flows
+e2e:
+    npx playwright test
+
+# What a pull request runs in CI
+ci:
+    scripts/ci.sh light
+
+# What main runs in CI (adds buf breaking and Playwright)
+ci-full:
+    scripts/ci.sh full
+
+# Install UI and Playwright dependencies
+setup:
+    cd ui && npm ci
+    npm ci
+    npx playwright install chromium

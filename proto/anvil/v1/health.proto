@@ -1,0 +1,22 @@
+syntax = "proto3";
+
+package anvil.v1;
+
+service HealthService {
+  rpc Check(CheckRequest) returns (CheckResponse);
+  // Server-stream of events from the service's event bus. G0 sends a tick each second.
+  rpc Watch(WatchRequest) returns (stream WatchResponse);
+}
+
+message CheckRequest {}
+
+message CheckResponse {
+  string status = 1;
+  string version = 2;
+}
+
+message WatchRequest {}
+
+message WatchResponse {
+  uint64 tick = 1;
+}

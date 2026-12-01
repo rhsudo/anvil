@@ -1,0 +1,11 @@
+fn main() {
+    connectrpc_build::Config::new()
+        .files(&[
+            "../../proto/anvil/v1/health.proto",
+            "../../proto/anvil/v1/settings.proto",
+        ])
+        .includes(&["../../proto"])
+        .include_file("_connectrpc.rs")
+        .compile()
+        .unwrap();
+}

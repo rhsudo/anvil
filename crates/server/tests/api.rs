@@ -1,0 +1,121 @@
+use std::time::Duration;
+
+use anvil_server::{
+    actors::{GetSettings, UpdateSettings},
+    app, open_db,
+    proto::anvil::v1::Settings,
+    start_actors,
+};
+use futures::StreamExt;
+use serde_json::{Value, json};
+
+async fn serve() -> (String, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let actors = start_actors(
+        open_db(&dir.path().join("a.db")).await.unwrap(),
+        Duration::from_millis(20),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app(&actors)).await.unwrap() });
+    (base, dir)
+}
+
+async fn call(base: &str, method: &str, body: Value) -> Value {
+    let res = reqwest::Client::new()
+        .post(format!("{base}/api/anvil.v1.{method}"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_success(), "{method}: {}", res.status());
+    res.json().await.unwrap()
+}
+
+#[actix_rt::test]
+async fn settings_survive_reopening_the_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.db");
+    let wanted = Settings {
+        forgejo_base_url: "https://forge.example".into(),
+        ..Default::default()
+    };
+
+    let first = start_actors(open_db(&path).await.unwrap(), Duration::from_secs(60));
+    first
+        .settings
+        .send(UpdateSettings(wanted.clone()))
+        .await
+        .unwrap()
+        .unwrap();
+
+    let second = start_actors(open_db(&path).await.unwrap(), Duration::from_secs(60));
+    assert_eq!(
+        second.settings.send(GetSettings).await.unwrap().unwrap(),
+        wanted
+    );
+}
+
+#[actix_rt::test]
+async fn health_and_settings_over_http() {
+    let (base, _dir) = serve().await;
+    assert_eq!(
+        reqwest::get(format!("{base}/api/health"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "ok"
+    );
+    assert_eq!(
+        call(&base, "HealthService/Check", json!({})).await["status"],
+        "ok"
+    );
+
+    let set = json!({"settings": {"forgejoBaseUrl": "https://forge.example"}});
+    assert_eq!(
+        call(&base, "SettingsService/UpdateSettings", set.clone()).await,
+        set
+    );
+    assert_eq!(
+        call(&base, "SettingsService/GetSettings", json!({})).await,
+        set
+    );
+}
+
+#[actix_rt::test]
+async fn watch_streams_ordered_ticks() {
+    let (base, _dir) = serve().await;
+    // Connect streaming: each message is a 5-byte envelope (flags, big-endian length) then JSON.
+    let mut request = vec![0, 0, 0, 0, 2];
+    request.extend_from_slice(b"{}");
+    let res = reqwest::Client::new()
+        .post(format!("{base}/api/anvil.v1.HealthService/Watch"))
+        .header("content-type", "application/connect+json")
+        .body(request)
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_success());
+
+    let mut buf = Vec::new();
+    let mut ticks = Vec::new();
+    let mut body = res.bytes_stream();
+    while ticks.len() < 3 {
+        buf.extend_from_slice(&body.next().await.unwrap().unwrap());
+        while buf.len() >= 5 {
+            let len = u32::from_be_bytes(buf[1..5].try_into().unwrap()) as usize;
+            if buf.len() < 5 + len {
+                break;
+            }
+            let msg: Value = serde_json::from_slice(&buf[5..5 + len]).unwrap();
+            ticks.push(msg["tick"].as_str().unwrap().parse::<u64>().unwrap());
+            buf.drain(..5 + len);
+        }
+    }
+    assert!(
+        ticks.windows(2).all(|w| w[1] == w[0] + 1),
+        "ticks out of order: {ticks:?}"
+    );
+}

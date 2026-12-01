@@ -1,0 +1,29 @@
+use std::{path::PathBuf, time::Duration};
+
+fn main() -> std::io::Result<()> {
+    let rt = || {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime")
+    };
+    actix_rt::System::with_tokio_rt(rt).block_on(async {
+        let db = std::env::var_os("ANVIL_DB")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                dirs::data_dir()
+                    .expect("no data directory")
+                    .join("anvil")
+                    .join("anvil.db")
+            });
+        let addr = std::env::var("ANVIL_ADDR").unwrap_or_else(|_| "127.0.0.1:7878".into());
+
+        let pool = anvil_server::open_db(&db)
+            .await
+            .map_err(std::io::Error::other)?;
+        let actors = anvil_server::start_actors(pool, Duration::from_secs(1));
+        let listener = tokio::net::TcpListener::bind(&addr).await?;
+        println!("Anvil: http://{addr}  (db: {})", db.display());
+        axum::serve(listener, anvil_server::app(&actors)).await
+    })
+}
