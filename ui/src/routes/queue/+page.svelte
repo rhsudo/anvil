@@ -5,7 +5,8 @@
 	import QueueRowView from '#lib/QueueRow.svelte';
 	import { ConnectError } from '@connectrpc/connect';
 	import type { QueueFilters } from '../../client/anvil/v1/queue_pb.ts';
-	import { field, ghost, primary, secondary } from '#lib/ui.ts';
+	import { field, ghost, primary } from '#lib/ui.ts';
+	import SyncLine from '#lib/SyncLine.svelte';
 
 	const tab =
 		'rounded-md px-2.5 py-1 text-[length:var(--type-control)] text-muted-foreground hover:bg-accent aria-[current=page]:bg-accent aria-[current=page]:font-medium aria-[current=page]:text-foreground';
@@ -78,10 +79,7 @@
 <main class="flex flex-col gap-4">
 	<div class="flex items-baseline justify-between gap-4">
 	<h1 class="text-[length:var(--type-page-title)] font-semibold">Queue</h1>
-	<p data-testid="sync" aria-live="polite" class="flex items-center gap-3 text-[length:var(--type-caption)] text-muted-foreground">
-		{#if !s}Connecting…{:else if s.sync?.status === 'checking'}Checking Forgejo…{:else}{s.sync?.message || s.sync?.freshness}{/if}
-		<button type="button" class={secondary} onclick={() => run(() => queue.refresh({}))}>Refresh</button>
-	</p>
+	<SyncLine snapshot={s} onrefresh={() => run(() => queue.refresh({}))} />
 	</div>
 	{#if store.streamError}<p role="alert" class={alert}>Queue updates stopped: {store.streamError}. Retrying…</p>{/if}
 	{#if actionError}<p role="alert" class={alert}>{actionError}</p>{/if}
@@ -214,13 +212,15 @@
 			>
 			<label class={filterLabel}
 				>Group
-				<select class={field} aria-label="Group" value={f.groupBy === 'repository' ? 'repository' : 'none'} onchange={(e) => edit({ groupBy: target(e) })}>
+				<select class={field} aria-label="Group" value={f.groupBy || 'none'} onchange={(e) => edit({ groupBy: target(e) })}>
 					<option value="none">None</option>
+					<option value="action">Action</option>
 					<option value="repository">Repository</option>
 				</select>
 			</label>
 		</form>
-		<p data-testid="description" class="text-[length:var(--type-caption)] text-muted-foreground">{s.description || 'All PRs'} · {rows.length} of {s.total}</p>
+		<p data-testid="description" class="text-[length:var(--type-caption)] text-muted-foreground">{s.description || 'All PRs'} · {rows.length} of {s.total}
+			{#if f.lane}<button type="button" class="ml-2 underline" onclick={() => edit({ lane: '' })}>Clear lane</button>{/if}</p>
 
 		<ul class="rounded-lg border bg-card px-4">
 			{#each rows as { row, starred }, i (row.member?.url)}

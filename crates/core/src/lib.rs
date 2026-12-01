@@ -1,11 +1,14 @@
 //! Domain logic ported from the donor app. No I/O.
 
+pub mod attention;
 pub mod collate;
 pub mod focus_refresh;
 pub mod host_access;
 pub mod host_actors;
 pub mod merge_conflicts;
+pub mod merge_readiness;
 pub mod muted_prs;
+pub mod overview;
 pub mod pr_inactivity;
 pub mod pr_label_filter;
 pub mod pr_lifecycle;

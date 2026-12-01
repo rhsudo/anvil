@@ -1,11 +1,12 @@
 //! Ported from the donor's `lib/queue-groups.ts`: "Group by" for the queue and saved views. Grouping by action uses
-//! the Overview's lanes, which arrive in G2b; until then `Action` leaves the list ungrouped like `None`. Collapsing a
-//! group is view state in the UI, so the donor's collapsed-group storage is not ported.
+//! the Overview's lanes (`overview::overview_action_groups`). Collapsing a group is view state in the UI, so the
+//! donor's collapsed-group storage is not ported.
 
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::overview::{ActionGroups, OVERVIEW_ACTION_GROUPS, OverviewActionGroup, action_group_of};
 use crate::pr_lifecycle::is_open_pr;
 use crate::workbench::QueueItem;
 
@@ -50,22 +51,50 @@ pub fn repository_of(item: &QueueItem) -> String {
         .unwrap_or_default()
 }
 
-/// Splits sorted entries into groups, keeping the order inside each. `None` when the list is not grouped.
+pub fn action_group_key(group: OverviewActionGroup) -> String {
+    format!("action:{}", group.id())
+}
+
+/// `group_queue_items_with` before the Overview lanes are known: Action puts every entry in Other.
 pub fn group_queue_items(items: &[QueueItem], group_by: GroupBy) -> Option<QueueGrouping> {
-    if group_by != GroupBy::Repository {
+    group_queue_items_with(items, group_by, None)
+}
+
+/// Splits sorted entries into groups, keeping the order inside each. `None` when the list is not grouped. Action
+/// groups follow the Overview's order and hide when empty; repositories go alphabetically.
+pub fn group_queue_items_with(
+    items: &[QueueItem],
+    group_by: GroupBy,
+    action_groups: Option<&ActionGroups>,
+) -> Option<QueueGrouping> {
+    if group_by == GroupBy::None {
         return None;
     }
+    let empty = ActionGroups::new();
     let mut buckets: Vec<(String, String, Vec<QueueItem>)> = vec![];
     for item in items {
-        let label = repository_of(item);
-        let key = repository_group_key(&label);
+        let (key, label) = if group_by == GroupBy::Action {
+            let group = action_group_of(item, action_groups.unwrap_or(&empty));
+            (action_group_key(group), group.label().to_string())
+        } else {
+            let label = repository_of(item);
+            (repository_group_key(&label), label)
+        };
         match buckets.iter_mut().find(|(k, _, _)| *k == key) {
             Some((_, _, list)) => list.push(item.clone()),
             None => buckets.push((key, label, vec![item.clone()])),
         }
     }
-    // shortcut: byte order of lowercased keys, not ICU `localeCompare`; punctuation may order differently.
-    buckets.sort_by(|a, b| a.0.cmp(&b.0));
+    if group_by == GroupBy::Action {
+        let order: Vec<String> = OVERVIEW_ACTION_GROUPS
+            .iter()
+            .map(|g| action_group_key(*g))
+            .collect();
+        buckets.sort_by_key(|b| order.iter().position(|k| *k == b.0));
+    } else {
+        // shortcut: byte order of lowercased keys, not ICU `localeCompare`; punctuation may order differently.
+        buckets.sort_by(|a, b| a.0.cmp(&b.0));
+    }
     let mut grouping = QueueGrouping {
         groups: vec![],
         items: vec![],

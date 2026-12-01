@@ -18,6 +18,7 @@
 	});
 
 	const links = [
+		{ href: resolve('/overview'), label: 'Overview' },
 		{ href: resolve('/queue'), label: 'Queue' },
 		{ href: resolve('/'), label: 'Settings' }
 	];

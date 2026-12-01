@@ -234,7 +234,6 @@ pub struct ReviewSignals {
     pub opinions: Vec<SignalReview>,
     pub mine: Option<SignalReview>,
     pub activity: Activity,
-    pub review_decision: Option<String>,
 }
 
 pub fn review_signals(
@@ -291,10 +290,6 @@ pub fn review_signals(
         .filter(|r| !r.dismissed)
         .map(|r| r.review.clone())
         .collect();
-    let review_decision = opinions
-        .iter()
-        .any(|o| o.state == "CHANGES_REQUESTED")
-        .then(|| "CHANGES_REQUESTED".to_string());
 
     let mut recent: Vec<RecentActivity> = comments
         .iter()
@@ -348,7 +343,6 @@ pub fn review_signals(
         opinions,
         mine,
         activity,
-        review_decision,
     }
 }
 
@@ -444,11 +438,77 @@ pub async fn head_commit(
     ))
 }
 
-/// The donor's readiness fields from what Forgejo reports: `mergeable` only. No behind-by, merge queue or
-/// review requirement (docs/decisions.md).
-pub fn readiness(member: &ReviewMember, review_decision: Option<String>) -> Readiness {
+/// What the base branch's protection asks of a merge, as any reader of the repository sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BaseRules {
+    pub required_approvals: u32,
+    /// Whether the signed-in user may merge into the branch (Forgejo's merge allowlist).
+    pub can_merge: bool,
+}
+
+impl Default for BaseRules {
+    fn default() -> Self {
+        Self {
+            required_approvals: 0,
+            can_merge: true,
+        }
+    }
+}
+
+/// The base branch's merge rules. A branch Forgejo no longer has asks for nothing.
+pub async fn base_rules(
+    forgejo: &Forgejo,
+    repo: &str,
+    branch: &str,
+) -> Result<BaseRules, HostFailure> {
+    let (owner, name) = split(repo);
+    match forgejo.repo_get_branch(owner, name, branch).await {
+        Ok(b) => Ok(BaseRules {
+            required_approvals: b.required_approvals.unwrap_or(0).max(0) as u32,
+            can_merge: b.user_can_merge.unwrap_or(true),
+        }),
+        Err(e) => match classify(e) {
+            HostFailure::NotFound => Ok(BaseRules::default()),
+            other => Err(other),
+        },
+    }
+}
+
+/// The donor's readiness fields from what Forgejo reports: `mergeable`, the combined status, the official approvals
+/// and the base branch's rules. No behind-by or merge queue (docs/decisions.md). A mergeable PR is CLEAN once its
+/// checks pass and the branch rules are met, BLOCKED while checks run, approvals are missing or the user may not merge,
+/// and UNSTABLE when checks fail, as the donor's host reports them.
+pub fn readiness(
+    member: &ReviewMember,
+    opinions: &[SignalReview],
+    checks: ChecksState,
+    rules: BaseRules,
+) -> Readiness {
+    let has = |state: &str| opinions.iter().filter(|o| o.state == state).count();
+    // shortcut: counts every official approval, also on older commits; read `dismiss_stale_approvals` from the
+    // branch protection if stale approvals turn out to count wrongly.
+    let required = rules.required_approvals as usize;
+    let review_decision = if has("CHANGES_REQUESTED") > 0 {
+        Some("CHANGES_REQUESTED")
+    } else if required == 0 {
+        None
+    } else if has("APPROVED") >= required {
+        Some("APPROVED")
+    } else {
+        Some("REVIEW_REQUIRED")
+    }
+    .map(String::from);
+    let review_blocks = review_decision.as_deref() == Some("REVIEW_REQUIRED");
     let (mergeable, merge_state) = match member.mergeable {
-        Some(true) => ("MERGEABLE", "UNKNOWN"),
+        Some(true) => (
+            "MERGEABLE",
+            match checks {
+                ChecksState::Pending => "BLOCKED",
+                ChecksState::Failure => "UNSTABLE",
+                _ if review_blocks || !rules.can_merge => "BLOCKED",
+                _ => "CLEAN",
+            },
+        ),
         Some(false) => ("CONFLICTING", "DIRTY"),
         None => ("UNKNOWN", "UNKNOWN"),
     };

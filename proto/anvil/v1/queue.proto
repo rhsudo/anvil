@@ -55,6 +55,7 @@ message QueueFilters {
   string briefing = 18; // all | generating | queued | ready | paused | failed
   string briefing_scope = 19; // matches | all
   string merge = 20; // all | conflicts
+  string lane = 21; // empty, or an Overview lane: only the PRs in it
 }
 
 message PullRequest {
@@ -168,6 +169,55 @@ message QueueSnapshot {
   repeated MutedPr muted = 9;
   FilterOptions options = 10;
   uint32 total = 11; // rows before filtering
+  Overview overview = 12; // the Overview lanes, from the same PRs before the queue's filters
+}
+
+// The Overview: what needs the user now, in lanes. Built on the server from the unsnoozed, unmuted PRs; every
+// string is ready to show.
+message Overview {
+  repeated OverviewLane lanes = 1; // merge, answer, review, fix, waiting
+  uint32 actionable = 2; // rows in the four action lanes
+  uint32 parked = 3; // parked Merge rows
+  uint32 unchecked = 4; // own open PRs whose status is not known yet
+  string briefing = 5; // "lena is waiting on your reply. 2 reviews are waiting on you."
+  string count_line = 6; // "3 to act on"
+}
+
+message OverviewLane {
+  string id = 1; // merge | answer | review | fix | waiting
+  string label = 2; // "Merge"
+  string empty = 3; // the lane's text when it has no rows
+  string summary = 4; // heading detail: "16 checks failed", "15 over a week"
+  repeated OverviewRow rows = 5; // on Merge, only the Ready rows
+  repeated OverviewRow parked = 6; // Merge only
+  uint32 count = 7;
+  string count_label = 8; // the count strip's short label
+}
+
+message OverviewRow {
+  string id = 1; // lane|subject, stable while the PR stays in the lane
+  PullRequest member = 2;
+  repeated OverviewReason reasons = 3; // what the row shows, minus what the lane already says
+  string person = 4; // who the row is about; empty when that is the user
+  repeated OverviewMergeNote merge_notes = 5; // Merge rows only
+  int64 since = 6; // epoch ms the wait started
+  string since_label = 7; // what `since` measures, for the tooltip
+  string waiting = 8; // "2 d"
+  bool stale = 9;
+  string stale_label = 10; // "Stale", with `stale_title` as its tooltip
+  string stale_title = 11;
+  string description = 12; // the row in words, for screen readers
+}
+
+message OverviewReason {
+  string id = 1; // review-requested | updated-since-review | changes-requested | replies | checks-failed | conflicts | ready-to-merge | review-pending | checks-pending
+  string label = 2;
+  string tone = 3; // review | danger | warning | success | info
+}
+
+message OverviewMergeNote {
+  string kind = 1; // approved | no-review | unapproved | behind
+  string text = 2;
 }
 
 message QueueServiceWatchRequest {}
