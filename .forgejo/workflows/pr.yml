@@ -9,6 +9,10 @@ jobs:
     # JS actions (checkout, cache) need node in the job container; Rust comes from rustup below.
     container:
       image: node:24-bookworm
+    # Smaller target/ to cache: CI never reuses incremental state, and line tables keep file:line in panics.
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,11 +23,12 @@ jobs:
           path: |
             ~/.rustup
             ~/.cargo/bin
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
             target
-          key: rust-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: rust-
+          key: rust-v2-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: rust-v2-
       - uses: actions/cache@v4
         with:
           path: |
