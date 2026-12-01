@@ -9,6 +9,10 @@ service SettingsService {
 
 message Settings {
   string forgejo_base_url = 1;
+  // Repositories whose open PRs join the queue, as owner/name.
+  repeated string watched_repos = 2;
+  // PRs not updated for this many days leave the queue; 0 keeps them all.
+  uint32 pr_inactivity_days = 3;
 }
 
 message GetSettingsRequest {}

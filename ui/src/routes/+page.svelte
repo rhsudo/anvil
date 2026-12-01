@@ -3,12 +3,16 @@
 	import { auth, health, settings } from '#lib/api.ts';
 	import { ConnectError } from '@connectrpc/connect';
 	import type { AuthStatus } from '../client/anvil/v1/auth_pb.ts';
+	import type { Settings } from '../client/anvil/v1/settings_pb.ts';
+	import { field, label, primary, secondary } from '#lib/ui.ts';
 
 	let status = $state('connecting…');
 	let version = $state('');
 	let tick = $state(0);
 	let streamError = $state('');
 	let baseUrl = $state('');
+	let watched = $state('');
+	let inactivityDays = $state(30);
 	let saveMessage = $state('');
 	let token = $state('');
 	let authStatus = $state<AuthStatus | undefined>();
@@ -49,7 +53,7 @@
 			(r) => ((status = r.status), (version = r.version)),
 			(e: Error) => (status = `error: ${e.message}`)
 		);
-		void settings.getSettings({}).then((r) => (baseUrl = r.settings?.forgejoBaseUrl ?? ''));
+		void settings.getSettings({}).then((r) => show(r.settings));
 		void authCall(() => auth.getAuth({}));
 		void (async () => {
 			try {
@@ -61,11 +65,19 @@
 		return () => abort.abort();
 	});
 
+	function show(s: Settings | undefined) {
+		baseUrl = s?.forgejoBaseUrl ?? '';
+		watched = (s?.watchedRepos ?? []).join('\n');
+		inactivityDays = s?.prInactivityDays ?? 30;
+	}
+
 	async function save(event: SubmitEvent) {
 		event.preventDefault();
 		try {
-			const r = await settings.updateSettings({ settings: { forgejoBaseUrl: baseUrl } });
-			baseUrl = r.settings?.forgejoBaseUrl ?? '';
+			const r = await settings.updateSettings({
+				settings: { forgejoBaseUrl: baseUrl, watchedRepos: watched.split('\n'), prInactivityDays: inactivityDays }
+			});
+			show(r.settings);
 			saveMessage = 'Saved';
 			// A new host forgets the token on the server; show that.
 			void authCall(() => auth.getAuth({}));
@@ -75,32 +87,41 @@
 	}
 </script>
 
-<main>
-	<h1>Anvil</h1>
-	<dl>
+<main class="flex max-w-xl flex-col gap-8">
+	<h1 class="text-[length:var(--type-page-title)] font-semibold">Settings</h1>
+
+	<form onsubmit={save} class="flex flex-col gap-3">
+		<label for="base-url" class={label}>Forgejo base URL</label>
+		<input id="base-url" type="url" class={field} bind:value={baseUrl} placeholder="https://forgejo.example" />
+		<label for="watched" class={label}>Watched repositories (owner/name, one per line)</label>
+		<textarea id="watched" rows="3" class={field} bind:value={watched}></textarea>
+		<label for="inactivity" class={label}>Hide PRs not updated for (days, 0 = never)</label>
+		<input id="inactivity" type="number" min="0" max="36500" class="{field} w-32" bind:value={inactivityDays} />
+		<div class="flex items-center gap-3">
+			<button type="submit" class={primary}>Save</button>
+			<span role="status" class="text-[length:var(--type-control)] text-muted-foreground">{saveMessage}</span>
+		</div>
+	</form>
+
+	<form onsubmit={saveToken} class="flex flex-col gap-3">
+		<label for="token" class={label}>Forgejo access token (scope all)</label>
+		<input id="token" type="password" autocomplete="off" class={field} bind:value={token} />
+		<div class="flex items-center gap-3">
+			<button type="submit" class={primary} disabled={authBusy}>Sign in</button>
+			{#if authStatus?.hasToken}
+				<button type="button" class={secondary} disabled={authBusy} onclick={() => authCall(() => auth.clearToken({}))}>Sign out</button>
+			{/if}
+		</div>
+		<p data-testid="auth" aria-live="polite" class="text-[length:var(--type-control)] text-muted-foreground">{authLine}</p>
+	</form>
+
+	<dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[length:var(--type-caption)] text-muted-foreground">
 		<dt>Service</dt>
 		<dd data-testid="status">{status}</dd>
 		<dt>Version</dt>
 		<dd data-testid="version">{version}</dd>
 		<dt>Events received</dt>
-		<dd data-testid="tick">{tick}</dd>
+		<dd data-testid="tick" class="tabular">{tick}</dd>
 	</dl>
-	{#if streamError}<p role="alert">Event stream stopped: {streamError}</p>{/if}
-
-	<form onsubmit={save}>
-		<label for="base-url">Forgejo base URL</label>
-		<input id="base-url" type="url" bind:value={baseUrl} placeholder="https://forgejo.example" />
-		<button type="submit">Save</button>
-		<span role="status">{saveMessage}</span>
-	</form>
-
-	<form onsubmit={saveToken}>
-		<label for="token">Forgejo access token (scope all)</label>
-		<input id="token" type="password" autocomplete="off" bind:value={token} />
-		<button type="submit" disabled={authBusy}>Sign in</button>
-		{#if authStatus?.hasToken}
-			<button type="button" disabled={authBusy} onclick={() => authCall(() => auth.clearToken({}))}>Sign out</button>
-		{/if}
-		<p data-testid="auth" aria-live="polite">{authLine}</p>
-	</form>
+	{#if streamError}<p role="alert" class="text-destructive">Event stream stopped: {streamError}</p>{/if}
 </main>

@@ -1,0 +1,418 @@
+//! The queue through Anvil's API against the mock Forgejo: rows, stars, mutes, snoozes and saved views, and that
+//! each survives a restart. Translates the donor's store and service cases:
+//! - saved-views.test.ts:58 (views per account, case-insensitive login, survive a restart) and :104 (draft and
+//!   reset survive a restart);
+//! - starred-prs.test.ts:48/76/95/131 (star survives restart, starred PR stays listed after it leaves discovery,
+//!   starred first), stack parts dropped;
+//! - muted-prs.test.ts:56/83/103/244/310/322 (mute hides everywhere, survives restart, unmute restores without a
+//!   read), stack, review and briefing parts dropped;
+//! - snooze.test.ts:223/247/279 (snooze hides and lists, undo once, a past time fails, a push wakes it, a snooze that
+//!   ended while stopped comes back with its time);
+//! - pr-inactivity.test.ts:68/131 (old PRs leave, starred old PRs stay, 0 keeps all) — see also tests/sync.rs.
+
+mod support;
+
+use serde_json::{Value, json};
+use support::*;
+
+const NOW: i64 = 1_795_000_000_000; // 2026-11-17T…Z
+
+async fn forge_with_two() -> (String, Shared) {
+    let (base, forge) = start().await;
+    {
+        let mut f = forge.lock().unwrap();
+        f.prs = vec![
+            pr(&base, "o/r", 1, "ana", "2026-11-16T10:00:00Z", "h1"),
+            pr(&base, "o/r", 2, "ben", "2026-11-15T10:00:00Z", "h2"),
+        ];
+        f.search
+            .insert("review_requested", vec![key("o/r", 1), key("o/r", 2)]);
+    }
+    (base, forge)
+}
+
+fn has(url: &str) -> impl Fn(&Value) -> bool + '_ {
+    move |s| idle(s) && rows(s).iter().any(|u| u == url)
+}
+
+#[actix_rt::test]
+async fn signed_out_the_queue_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let (now, _) = clock(NOW);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    let s = a.snapshot(|s| s["sync"]["status"] == "paused").await;
+    assert_eq!(s["sync"]["message"], "Sign in to load your queue.");
+    let (status, _) = call(
+        &a.base,
+        "QueueService/SetStarred",
+        json!({"urls": ["x"], "starred": true}),
+    )
+    .await;
+    assert_eq!(status, 400, "Actions need a signed-in account");
+}
+
+#[actix_rt::test]
+async fn star_mute_and_views_survive_a_restart() {
+    let (forge_url, _forge) = forge_with_two().await;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.db");
+    let (u1, u2) = (
+        format!("{forge_url}/o/r/pulls/1"),
+        format!("{forge_url}/o/r/pulls/2"),
+    );
+    {
+        let (now, _) = clock(NOW);
+        let a = anvil(&db, now).await;
+        a.sign_in(&forge_url).await;
+        let s = a.snapshot(has(&u2)).await;
+        assert_eq!(rows(&s), vec![u1.clone(), u2.clone()]);
+        assert_eq!(s["rows"][0]["attention"], "requested");
+        assert_eq!(s["login"], LOGIN);
+
+        a.call(
+            "QueueService/SetStarred",
+            json!({"urls": [u2], "starred": true}),
+        )
+        .await;
+        let s = a.snapshot(|s| s["rows"][0]["starred"] == true).await;
+        assert_eq!(rows(&s)[0], u2, "Starred first");
+
+        a.call(
+            "QueueService/SetMuted",
+            json!({"urls": [u1], "muted": true}),
+        )
+        .await;
+        let s = a
+            .snapshot(|s| s["muted"].as_array().is_some_and(|m| m.len() == 1))
+            .await;
+        assert_eq!(rows(&s), vec![u2.clone()]);
+
+        let id = a
+            .call(
+                "QueueService/ViewAction",
+                json!({"create": {"name": "Ben"}}),
+            )
+            .await["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        a.call(
+            "QueueService/EditViewFilters",
+            json!({"filters": {"author": "ben", "targetBranch": "release/*"}}),
+        )
+        .await;
+        a.call("QueueService/ViewAction", json!({"update": id}))
+            .await;
+        a.call(
+            "QueueService/EditViewFilters",
+            json!({"filters": {"author": "ben", "targetBranch": "release/2.*"}}),
+        )
+        .await;
+        let s = a
+            .snapshot(|s| {
+                s["views"]["modified"]
+                    .as_array()
+                    .is_some_and(|m| m.len() == 1)
+            })
+            .await;
+        assert_eq!(s["views"]["activeId"], id);
+    }
+    // A restart on the same database: the same account sees everything again.
+    let (now, _) = clock(NOW);
+    let a = anvil(&db, now).await;
+    let s = a.snapshot(|s| idle(s) && s["login"] == LOGIN).await;
+    assert_eq!(s["muted"][0]["member"]["url"], u1);
+    let views = &s["views"];
+    assert_eq!(views["views"][0]["name"], "Ben");
+    assert_eq!(views["views"][0]["filters"]["targetBranch"], "release/*");
+    assert_eq!(views["views"][0]["draft"]["targetBranch"], "release/2.*");
+    assert_eq!(
+        s["filters"]["targetBranch"], "release/2.*",
+        "The active view's draft applies"
+    );
+    assert!(rows(&s).is_empty(), "No PR targets release/2.*");
+    let id = views["activeId"].as_str().unwrap();
+    a.call("QueueService/ViewAction", json!({"reset": id}))
+        .await;
+    let s = a
+        .snapshot(|s| s["filters"]["targetBranch"] == "release/*")
+        .await;
+    assert!(
+        s["views"]["modified"]
+            .as_array()
+            .is_none_or(|m| m.is_empty())
+    );
+    a.call("QueueService/ViewAction", json!({"activate": ""}))
+        .await;
+    let s = a
+        .snapshot(|s| {
+            s["views"]["activeId"]
+                .as_str()
+                .unwrap_or_default()
+                .is_empty()
+                && !rows(s).is_empty()
+        })
+        .await;
+    assert_eq!(rows(&s), vec![u2.clone()], "Still muted after the restart");
+    assert_eq!(
+        s["rows"][0]["starred"], true,
+        "Still starred after the restart"
+    );
+    a.call(
+        "QueueService/SetMuted",
+        json!({"urls": [u1], "muted": false}),
+    )
+    .await;
+    let s = a.snapshot(|s| rows(s).len() == 2).await;
+    assert_eq!(
+        rows(&s),
+        vec![u2, u1],
+        "Unmute restores the PR without a sync"
+    );
+}
+
+#[actix_rt::test]
+async fn a_starred_pr_stays_listed_after_it_leaves_discovery() {
+    let (forge_url, forge) = forge_with_two().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (now, _) = clock(NOW);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    a.sign_in(&forge_url).await;
+    let u1 = format!("{forge_url}/o/r/pulls/1");
+    a.snapshot(has(&u1)).await;
+    a.call(
+        "QueueService/SetStarred",
+        json!({"urls": [u1], "starred": true}),
+    )
+    .await;
+    forge
+        .lock()
+        .unwrap()
+        .search
+        .insert("review_requested", vec![key("o/r", 2)]);
+    a.call("QueueService/Refresh", json!({})).await;
+    let s = a
+        .snapshot(|s| idle(s) && s["sync"]["checkedAt"].as_str().is_some())
+        .await;
+    assert!(rows(&s).contains(&u1), "{:?}", rows(&s));
+}
+
+#[actix_rt::test]
+async fn snooze_hides_lists_undoes_once_and_wakes_on_a_push() {
+    let (forge_url, forge) = forge_with_two().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (now, at) = clock(NOW);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    a.sign_in(&forge_url).await;
+    let u1 = format!("{forge_url}/o/r/pulls/1");
+    a.snapshot(has(&u1)).await;
+
+    let (status, _) = call(
+        &a.base,
+        "QueueService/Snooze",
+        json!({"urls": [u1], "until": (NOW - 1).to_string()}),
+    )
+    .await;
+    assert_eq!(status, 400, "A time in the past fails");
+
+    let token = a
+        .call(
+            "QueueService/Snooze",
+            json!({"urls": [u1], "on": ["activity"]}),
+        )
+        .await["undoToken"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let s = a
+        .snapshot(|s| s["snoozed"].as_array().is_some_and(|x| x.len() == 1))
+        .await;
+    assert!(!rows(&s).contains(&u1));
+    assert!(
+        s["snoozed"][0]["wakes"]
+            .as_str()
+            .unwrap()
+            .starts_with("Wakes on new activity, or by "),
+        "{}",
+        s["snoozed"][0]
+    );
+    a.call("QueueService/UndoSnooze", json!({"token": token}))
+        .await;
+    a.snapshot(|s| s["snoozed"].as_array().is_none_or(|x| x.is_empty()) && rows(s).contains(&u1))
+        .await;
+    let (status, _) = call(&a.base, "QueueService/UndoSnooze", json!({"token": token})).await;
+    assert_eq!(status, 400, "A token works once");
+
+    // Snoozed until new activity: someone else's push brings it back, saying why.
+    a.call(
+        "QueueService/Snooze",
+        json!({"urls": [u1], "on": ["activity"]}),
+    )
+    .await;
+    a.snapshot(|s| !rows(s).contains(&u1)).await;
+    at.store(NOW + 60_000, std::sync::atomic::Ordering::SeqCst);
+    forge.lock().unwrap().prs[0] = pr(
+        &forge_url,
+        "o/r",
+        1,
+        "ana",
+        "2026-11-17T10:00:00Z",
+        "h1-pushed",
+    );
+    a.call("QueueService/Refresh", json!({})).await;
+    let s = a.snapshot(|s| idle(s) && rows(s).contains(&u1)).await;
+    let row = s["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["member"]["url"] == u1.as_str())
+        .unwrap();
+    assert!(
+        row["backLine"].as_str().unwrap().starts_with("Back: "),
+        "{row}"
+    );
+}
+
+#[actix_rt::test]
+async fn a_timed_snooze_ends_on_the_clock() {
+    let (forge_url, _forge) = forge_with_two().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (now, at) = clock(NOW);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    a.sign_in(&forge_url).await;
+    let u2 = format!("{forge_url}/o/r/pulls/2");
+    a.snapshot(has(&u2)).await;
+    a.call(
+        "QueueService/Snooze",
+        json!({"urls": [u2], "until": (NOW + 3_600_000).to_string()}),
+    )
+    .await;
+    a.snapshot(|s| !rows(s).contains(&u2)).await;
+    at.store(NOW + 3_600_001, std::sync::atomic::Ordering::SeqCst);
+    a.call("QueueService/Refresh", json!({})).await;
+    let s = a.snapshot(|s| idle(s) && rows(s).contains(&u2)).await;
+    let row = s["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["member"]["url"] == u2.as_str())
+        .unwrap();
+    assert_eq!(row["backLine"], "Back: snooze ended · snoozed 1 hour");
+}
+
+#[actix_rt::test]
+async fn filters_narrow_the_rows_and_describe_themselves() {
+    let (forge_url, _forge) = forge_with_two().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (now, _) = clock(NOW);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    a.sign_in(&forge_url).await;
+    a.snapshot(|s| idle(s) && rows(s).len() == 2).await;
+    a.call(
+        "QueueService/EditViewFilters",
+        json!({"filters": {"author": "ben"}}),
+    )
+    .await;
+    let s = a.snapshot(|s| rows(s).len() == 1).await;
+    assert_eq!(rows(&s), vec![format!("{forge_url}/o/r/pulls/2")]);
+    assert!(
+        s["description"].as_str().unwrap().contains("ben"),
+        "{}",
+        s["description"]
+    );
+    assert_eq!(s["total"], 2);
+    assert_eq!(s["options"]["authors"], json!(["ana", "ben"]));
+    let presets = a
+        .call("QueueService/SnoozePresets", json!({"own": true}))
+        .await;
+    let ids: Vec<_> = presets["presets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        ids.contains(&"tomorrow".to_string()) && ids.contains(&"checks".to_string()),
+        "{ids:?}"
+    );
+}
+
+#[actix_rt::test]
+async fn starred_only_lists_the_starred_prs() {
+    let (forge_url, _forge) = forge_with_two().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (now, _) = clock(NOW);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    a.sign_in(&forge_url).await;
+    let u2 = format!("{forge_url}/o/r/pulls/2");
+    a.snapshot(|s| idle(s) && rows(s).len() == 2).await;
+    a.call(
+        "QueueService/SetStarred",
+        json!({"urls": [u2], "starred": true}),
+    )
+    .await;
+    a.call(
+        "QueueService/EditViewFilters",
+        json!({"filters": {"starredOnly": true}}),
+    )
+    .await;
+    let s = a.snapshot(|s| rows(s).len() == 1).await;
+    assert_eq!(rows(&s), vec![u2]);
+}
+
+#[actix_rt::test]
+async fn signing_out_clears_the_queue() {
+    let (forge_url, _forge) = forge_with_two().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (now, _) = clock(NOW);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    a.sign_in(&forge_url).await;
+    let u1 = format!("{forge_url}/o/r/pulls/1");
+    a.snapshot(has(&u1)).await;
+    a.call("AuthService/ClearToken", json!({})).await;
+    let s = a
+        .snapshot(|s| s["sync"]["status"] == "paused" && rows(s).is_empty())
+        .await;
+    assert_eq!(s["sync"]["message"], "Sign in to load your queue.");
+    let (status, _) = call(
+        &a.base,
+        "QueueService/SetStarred",
+        json!({"urls": [u1], "starred": true}),
+    )
+    .await;
+    assert_eq!(status, 400, "Actions need a signed-in account");
+}
+
+#[actix_rt::test]
+async fn a_snooze_past_the_calendar_fails_and_the_queue_lives() {
+    let (forge_url, _forge) = forge_with_two().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (now, _) = clock(NOW);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    a.sign_in(&forge_url).await;
+    let (u1, u2) = (
+        format!("{forge_url}/o/r/pulls/1"),
+        format!("{forge_url}/o/r/pulls/2"),
+    );
+    a.snapshot(has(&u1)).await;
+    let (status, _) = call(
+        &a.base,
+        "QueueService/Snooze",
+        json!({"urls": [u1], "until": "9000000000000000"}),
+    )
+    .await;
+    assert_eq!(status, 400, "A time chrono cannot show fails");
+    a.call(
+        "QueueService/SetStarred",
+        json!({"urls": [u2], "starred": true}),
+    )
+    .await;
+    let s = a
+        .snapshot(|s| {
+            s["rows"]
+                .as_array()
+                .is_some_and(|r| r.iter().any(|r| r["starred"] == true))
+        })
+        .await;
+    assert!(rows(&s).contains(&u1), "The queue still answers");
+}

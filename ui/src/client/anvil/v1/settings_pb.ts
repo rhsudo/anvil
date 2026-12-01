@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/settings.proto.
  */
 export const file_anvil_v1_settings: GenFile = /*@__PURE__*/
-  fileDesc("ChdhbnZpbC92MS9zZXR0aW5ncy5wcm90bxIIYW52aWwudjEiJAoIU2V0dGluZ3MSGAoQZm9yZ2Vqb19iYXNlX3VybBgBIAEoCSIUChJHZXRTZXR0aW5nc1JlcXVlc3QiOwoTR2V0U2V0dGluZ3NSZXNwb25zZRIkCghzZXR0aW5ncxgBIAEoCzISLmFudmlsLnYxLlNldHRpbmdzIj0KFVVwZGF0ZVNldHRpbmdzUmVxdWVzdBIkCghzZXR0aW5ncxgBIAEoCzISLmFudmlsLnYxLlNldHRpbmdzIj4KFlVwZGF0ZVNldHRpbmdzUmVzcG9uc2USJAoIc2V0dGluZ3MYASABKAsyEi5hbnZpbC52MS5TZXR0aW5nczKyAQoPU2V0dGluZ3NTZXJ2aWNlEkoKC0dldFNldHRpbmdzEhwuYW52aWwudjEuR2V0U2V0dGluZ3NSZXF1ZXN0Gh0uYW52aWwudjEuR2V0U2V0dGluZ3NSZXNwb25zZRJTCg5VcGRhdGVTZXR0aW5ncxIfLmFudmlsLnYxLlVwZGF0ZVNldHRpbmdzUmVxdWVzdBogLmFudmlsLnYxLlVwZGF0ZVNldHRpbmdzUmVzcG9uc2ViBnByb3RvMw");
+  fileDesc("ChdhbnZpbC92MS9zZXR0aW5ncy5wcm90bxIIYW52aWwudjEiVwoIU2V0dGluZ3MSGAoQZm9yZ2Vqb19iYXNlX3VybBgBIAEoCRIVCg13YXRjaGVkX3JlcG9zGAIgAygJEhoKEnByX2luYWN0aXZpdHlfZGF5cxgDIAEoDSIUChJHZXRTZXR0aW5nc1JlcXVlc3QiOwoTR2V0U2V0dGluZ3NSZXNwb25zZRIkCghzZXR0aW5ncxgBIAEoCzISLmFudmlsLnYxLlNldHRpbmdzIj0KFVVwZGF0ZVNldHRpbmdzUmVxdWVzdBIkCghzZXR0aW5ncxgBIAEoCzISLmFudmlsLnYxLlNldHRpbmdzIj4KFlVwZGF0ZVNldHRpbmdzUmVzcG9uc2USJAoIc2V0dGluZ3MYASABKAsyEi5hbnZpbC52MS5TZXR0aW5nczKyAQoPU2V0dGluZ3NTZXJ2aWNlEkoKC0dldFNldHRpbmdzEhwuYW52aWwudjEuR2V0U2V0dGluZ3NSZXF1ZXN0Gh0uYW52aWwudjEuR2V0U2V0dGluZ3NSZXNwb25zZRJTCg5VcGRhdGVTZXR0aW5ncxIfLmFudmlsLnYxLlVwZGF0ZVNldHRpbmdzUmVxdWVzdBogLmFudmlsLnYxLlVwZGF0ZVNldHRpbmdzUmVzcG9uc2ViBnByb3RvMw");
 
 /**
  * @generated from message anvil.v1.Settings
@@ -20,6 +20,20 @@ export type Settings = Message<"anvil.v1.Settings"> & {
    * @generated from field: string forgejo_base_url = 1;
    */
   forgejoBaseUrl: string;
+
+  /**
+   * Repositories whose open PRs join the queue, as owner/name.
+   *
+   * @generated from field: repeated string watched_repos = 2;
+   */
+  watchedRepos: string[];
+
+  /**
+   * PRs not updated for this many days leave the queue; 0 keeps them all.
+   *
+   * @generated from field: uint32 pr_inactivity_days = 3;
+   */
+  prInactivityDays: number;
 };
 
 /**

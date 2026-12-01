@@ -1,0 +1,25 @@
+/* Tailwind v4, with the donor app's design tokens (src/tokens.css, copied unchanged). Components style themselves
+   with utility classes; no component <style> blocks. */
+@import 'tailwindcss';
+@import './tokens.css';
+
+@custom-variant dark (&:is(.dark *));
+
+@layer base {
+	* {
+		@apply border-border outline-ring/50;
+	}
+
+	body {
+		@apply bg-background text-foreground antialiased;
+		font-family: var(--font-sans);
+		font-size: var(--type-body);
+		line-height: 1.55;
+	}
+
+	.tabular,
+	time,
+	[data-tabular] {
+		font-variant-numeric: tabular-nums;
+	}
+}

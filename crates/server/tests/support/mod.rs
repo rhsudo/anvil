@@ -1,0 +1,308 @@
+//! A stateful mock Forgejo for queue tests: PRs, reviews, comments and statuses held in memory, every request
+//! recorded so tests can count reads. Only the endpoints `host.rs` calls exist.
+#![allow(dead_code)]
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use serde_json::{Value, json};
+
+pub const TOKEN: &str = "queue-token-1";
+pub const LOGIN: &str = "me";
+
+#[derive(Default)]
+pub struct Forge {
+    /// Forgejo `PullRequest` JSON, keyed by `owner/name#n`.
+    pub prs: Vec<Value>,
+    pub reviews: HashMap<String, Vec<Value>>,
+    pub comments: HashMap<String, Vec<Value>>,
+    /// Commit statuses by head SHA.
+    pub statuses: HashMap<String, Vec<Value>>,
+    /// Which PRs each search returns, by search flag (`created`, `assigned`, `review_requested`).
+    pub search: HashMap<&'static str, Vec<String>>,
+    /// Paths requested, in order.
+    pub calls: Vec<String>,
+}
+
+pub type Shared = Arc<Mutex<Forge>>;
+
+pub fn key(repo: &str, n: u64) -> String {
+    format!("{repo}#{n}")
+}
+
+/// A Forgejo PR as the API returns it.
+pub fn pr(base: &str, repo: &str, n: u64, author: &str, updated_at: &str, head: &str) -> Value {
+    let (owner, name) = repo.split_once('/').unwrap();
+    let repository =
+        json!({"full_name": repo, "name": name, "owner": {"login": owner}, "archived": false});
+    json!({
+        "number": n,
+        "html_url": format!("{base}/{repo}/pulls/{n}"),
+        "title": format!("Change {n}"),
+        "body": "Intent",
+        "user": {"login": author},
+        "state": "open",
+        "merged": false,
+        "draft": false,
+        "mergeable": true,
+        "created_at": "2026-11-01T09:00:00Z",
+        "updated_at": updated_at,
+        "labels": [],
+        "requested_reviewers": [],
+        "assignees": [],
+        "comments": 0,
+        "review_comments": 0,
+        "additions": 3,
+        "deletions": 1,
+        "changed_files": 1,
+        "base": {"ref": "main", "sha": "base-sha", "repo": repository},
+        "head": {"ref": format!("branch-{n}"), "sha": head, "repo": repository},
+    })
+}
+
+fn find(f: &Forge, repo: &str, n: u64) -> Option<Value> {
+    f.prs
+        .iter()
+        .find(|p| p["number"] == n && p["base"]["repo"]["full_name"] == repo)
+        .cloned()
+}
+
+fn list(items: Vec<Value>) -> Response {
+    let count = items.len().to_string();
+    ([("x-total-count", count)], Json(Value::Array(items))).into_response()
+}
+
+fn authorized(h: &HeaderMap) -> bool {
+    h.get("authorization").and_then(|v| v.to_str().ok()) == Some(&format!("token {TOKEN}"))
+}
+
+async fn record(State(forge): State<Shared>, h: HeaderMap, uri: Uri) -> Option<Response> {
+    forge.lock().unwrap().calls.push(uri.path().to_string());
+    (!authorized(&h)).then(|| {
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"message": "bad token"})),
+        )
+            .into_response()
+    })
+}
+
+pub async fn start() -> (String, Shared) {
+    let forge: Shared = Arc::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let router = Router::new()
+        .route("/api/v1/user", get(|| async { Json(json!({"login": LOGIN})) }))
+        .route("/api/v1/version", get(|| async { Json(json!({"version": "15.0.11+gitea-1.22.0"})) }))
+        .route(
+            "/api/v1/repos/issues/search",
+            get(|State(forge): State<Shared>, Query(q): Query<HashMap<String, String>>| async move {
+                let f = forge.lock().unwrap();
+                let flag = ["created", "assigned", "review_requested"]
+                    .into_iter()
+                    .find(|k| q.get(*k).map(String::as_str) == Some("true"));
+                let keys = flag.and_then(|k| f.search.get(k)).cloned().unwrap_or_default();
+                let issues = keys
+                    .iter()
+                    .filter_map(|k| {
+                        let (repo, n) = k.split_once('#')?;
+                        let p = find(&f, repo, n.parse().ok()?)?;
+                        Some(json!({
+                            "number": p["number"],
+                            "updated_at": p["updated_at"],
+                            "repository": {"full_name": repo},
+                            "pull_request": {"draft": false, "merged": false},
+                        }))
+                    })
+                    .collect();
+                list(issues)
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/pulls",
+            get(|State(forge): State<Shared>, Path((o, n)): Path<(String, String)>| async move {
+                let f = forge.lock().unwrap();
+                let repo = format!("{o}/{n}");
+                list(f.prs.iter().filter(|p| p["base"]["repo"]["full_name"] == repo.as_str() && p["state"] == "open").cloned().collect())
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/pulls/{n}",
+            get(|State(forge): State<Shared>, Path((o, r, n)): Path<(String, String, u64)>| async move {
+                match find(&forge.lock().unwrap(), &format!("{o}/{r}"), n) {
+                    Some(p) => Json(p).into_response(),
+                    None => (StatusCode::NOT_FOUND, Json(json!({"message": "not found"}))).into_response(),
+                }
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/pulls/{n}/reviews",
+            get(|State(forge): State<Shared>, Path((o, r, n)): Path<(String, String, u64)>| async move {
+                list(forge.lock().unwrap().reviews.get(&key(&format!("{o}/{r}"), n)).cloned().unwrap_or_default())
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/issues/{n}/comments",
+            get(|State(forge): State<Shared>, Path((o, r, n)): Path<(String, String, u64)>| async move {
+                list(forge.lock().unwrap().comments.get(&key(&format!("{o}/{r}"), n)).cloned().unwrap_or_default())
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/commits/{sha}/status",
+            get(|State(forge): State<Shared>, Path((_, _, sha)): Path<(String, String, String)>| async move {
+                let statuses = forge.lock().unwrap().statuses.get(&sha).cloned().unwrap_or_default();
+                let count = statuses.len().to_string();
+                ([("x-total-count", count)], Json(json!({"sha": sha, "statuses": statuses}))).into_response()
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/git/commits/{sha}",
+            get(|Path((_, _, sha)): Path<(String, String, String)>| async move {
+                Json(json!({
+                    "sha": sha,
+                    "author": {"login": "someone"},
+                    "committer": {"login": "someone"},
+                    "commit": {"committer": {"date": "2026-11-01T09:00:00Z"}},
+                }))
+            }),
+        )
+        .layer(axum::middleware::from_fn_with_state(forge.clone(), |s, h, uri, req: axum::extract::Request, next: axum::middleware::Next| async move {
+            match record(s, h, uri).await {
+                Some(denied) => denied,
+                None => next.run(req).await,
+            }
+        }))
+        .with_state(forge.clone());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (base, forge)
+}
+
+/// Starts Anvil on `db` with the given clock, returning its base URL.
+pub async fn serve(db: &std::path::Path) -> String {
+    let actors = anvil_server::start_actors(
+        anvil_server::open_db(db).await.unwrap(),
+        Duration::from_secs(60),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        axum::serve(listener, anvil_server::app(&actors))
+            .await
+            .unwrap()
+    });
+    base
+}
+
+pub async fn call(base: &str, method: &str, body: Value) -> (u16, Value) {
+    let res = reqwest::Client::new()
+        .post(format!("{base}/api/anvil.v1.{method}"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    let status = res.status().as_u16();
+    (status, res.json().await.unwrap_or(Value::Null))
+}
+
+pub struct Anvil {
+    pub base: String,
+    pub actors: anvil_server::Actors,
+}
+
+/// A clock tests can move.
+pub fn clock(
+    start: i64,
+) -> (
+    anvil_server::queue::Clock,
+    Arc<std::sync::atomic::AtomicI64>,
+) {
+    let at = Arc::new(std::sync::atomic::AtomicI64::new(start));
+    let read = at.clone();
+    (
+        Arc::new(move || read.load(std::sync::atomic::Ordering::SeqCst)),
+        at,
+    )
+}
+
+/// Anvil on `db`, with a long sync interval so only the start, settings changes and Refresh sync.
+pub async fn anvil(db: &std::path::Path, now: anvil_server::queue::Clock) -> Anvil {
+    let pool = anvil_server::open_db(db).await.unwrap();
+    let actors = anvil_server::start_actors_with(
+        pool,
+        Duration::from_secs(60),
+        now,
+        Duration::from_secs(3600),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = anvil_server::app(&actors);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Anvil { base, actors }
+}
+
+impl Anvil {
+    /// Waits for a queue snapshot that satisfies `ok`, as the UI would receive it.
+    pub async fn snapshot(&self, ok: impl Fn(&Value) -> bool) -> Value {
+        let mut rx = self
+            .actors
+            .bus
+            .send(anvil_server::actors::Subscribe)
+            .await
+            .unwrap();
+        let mut last = Value::Null;
+        let wait = async {
+            while let Some(event) = rx.recv().await {
+                if let anvil_server::actors::Event::Queue(s) = event {
+                    let v = serde_json::to_value(&*s).unwrap();
+                    if ok(&v) {
+                        return v;
+                    }
+                    last = v;
+                }
+            }
+            Value::Null
+        };
+        match tokio::time::timeout(Duration::from_secs(5), wait).await {
+            Ok(v) => v,
+            Err(_) => panic!("no matching snapshot; last: {last:#}"),
+        }
+    }
+
+    pub async fn call(&self, method: &str, body: Value) -> Value {
+        let (status, v) = call(&self.base, method, body.clone()).await;
+        assert_eq!(status, 200, "{method} {body} → {v}");
+        v
+    }
+
+    pub async fn sign_in(&self, forge: &str) {
+        self.call(
+            "SettingsService/UpdateSettings",
+            json!({"settings": {"forgejoBaseUrl": forge, "prInactivityDays": 30}}),
+        )
+        .await;
+        self.call("AuthService/SetToken", json!({"token": TOKEN}))
+            .await;
+    }
+}
+
+/// URLs of the snapshot's rows, in order.
+pub fn rows(s: &Value) -> Vec<String> {
+    s["rows"]
+        .as_array()
+        .map(|r| {
+            r.iter()
+                .map(|r| r["member"]["url"].as_str().unwrap().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn idle(s: &Value) -> bool {
+    s["sync"]["status"] == "idle"
+}

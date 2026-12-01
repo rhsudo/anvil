@@ -1,6 +1,8 @@
 pub mod actors;
 pub mod host;
+pub mod queue;
 pub mod services;
+pub mod sync;
 
 pub mod proto {
     connectrpc::include_generated!();
@@ -21,7 +23,8 @@ use rust_embed::RustEmbed;
 use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
 
 use actors::{AuthActor, EventBus, SettingsActor};
-use proto::anvil::v1::{AuthServiceExt, HealthServiceExt, SettingsServiceExt};
+use proto::anvil::v1::{AuthServiceExt, HealthServiceExt, QueueServiceExt, SettingsServiceExt};
+use queue::QueueActor;
 
 /// Opens (creating if needed) the SQLite file and applies migrations.
 pub async fn open_db(path: &Path) -> Result<SqlitePool, sqlx::Error> {
@@ -42,14 +45,32 @@ pub struct Actors {
     pub settings: Addr<SettingsActor>,
     pub auth: Addr<AuthActor>,
     pub bus: Addr<EventBus>,
+    pub queue: Addr<QueueActor>,
 }
 
 /// Starts the domain actors. Must run inside an actix `System`.
 pub fn start_actors(pool: SqlitePool, tick_every: Duration) -> Actors {
+    start_actors_with(
+        pool,
+        tick_every,
+        queue::system_clock(),
+        Duration::from_secs(60),
+    )
+}
+
+/// As `start_actors`, with the queue's clock and sync interval chosen by the caller (tests).
+pub fn start_actors_with(
+    pool: SqlitePool,
+    tick_every: Duration,
+    now: queue::Clock,
+    sync_every: Duration,
+) -> Actors {
+    let bus = EventBus::new(tick_every).start();
     Actors {
         settings: SettingsActor { pool: pool.clone() }.start(),
-        auth: AuthActor { pool }.start(),
-        bus: EventBus::new(tick_every).start(),
+        auth: AuthActor { pool: pool.clone() }.start(),
+        queue: QueueActor::new(pool, bus.clone(), now, sync_every).start(),
+        bus,
     }
 }
 
@@ -61,10 +82,17 @@ pub fn app(actors: &Actors) -> Router {
     .register(connect);
     let connect = Arc::new(services::SettingsSvc {
         actor: actors.settings.clone(),
+        queue: actors.queue.clone(),
     })
     .register(connect);
     let connect = Arc::new(services::AuthSvc {
         actor: actors.auth.clone(),
+        queue: actors.queue.clone(),
+    })
+    .register(connect);
+    let connect = Arc::new(services::QueueSvc {
+        actor: actors.queue.clone(),
+        bus: actors.bus.clone(),
     })
     .register(connect);
     Router::new()

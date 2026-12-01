@@ -1,5 +1,6 @@
 //! Domain state lives in actors. Handlers only send messages.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use actix::prelude::*;
@@ -7,12 +8,15 @@ use sqlx::SqlitePool;
 use tokio::sync::mpsc;
 
 use anvil_core::host_access::{HostFailure, access_message};
+use anvil_core::pr_inactivity;
 
 use crate::host::{self, Secret};
-use crate::proto::anvil::v1::{AuthStatus, Settings};
+use crate::proto::anvil::v1::{AuthStatus, QueueSnapshot, Settings};
 
 const FORGEJO_BASE_URL: &str = "forgejo_base_url";
 const FORGEJO_TOKEN: &str = "forgejo_token";
+const WATCHED_REPOS: &str = "watched_repos";
+const PR_INACTIVITY_DAYS: &str = "pr_inactivity_days";
 
 /// Why an actor refused a request. Controllers map each kind to a ConnectRPC code.
 #[derive(Debug)]
@@ -30,14 +34,14 @@ impl From<sqlx::Error> for AppError {
     }
 }
 
-async fn get(pool: &SqlitePool, key: &str) -> Result<Option<String>, sqlx::Error> {
+pub(crate) async fn get(pool: &SqlitePool, key: &str) -> Result<Option<String>, sqlx::Error> {
     sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
         .bind(key)
         .fetch_optional(pool)
         .await
 }
 
-async fn put(pool: &SqlitePool, key: &str, value: &str) -> Result<(), sqlx::Error> {
+pub(crate) async fn put(pool: &SqlitePool, key: &str, value: &str) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO settings (key, value) VALUES (?, ?) \
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -67,12 +71,39 @@ pub struct GetSettings;
 pub struct UpdateSettings(pub Settings);
 
 /// Reads only the settings the UI may see; the token row is never loaded here.
-async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
+pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
     let url = get(pool, FORGEJO_BASE_URL).await?;
+    let watched = get(pool, WATCHED_REPOS).await?;
+    let days = get(pool, PR_INACTIVITY_DAYS).await?;
     Ok(Settings {
         forgejo_base_url: url.unwrap_or_default(),
+        watched_repos: watched
+            .and_then(|w| serde_json::from_str(&w).ok())
+            .unwrap_or_default(),
+        pr_inactivity_days: days
+            .and_then(|d| d.parse().ok())
+            .unwrap_or(pr_inactivity::DEFAULT_PR_INACTIVITY_DAYS),
         ..Default::default()
     })
+}
+
+/// `owner/name`, trimmed, deduplicated case-insensitively, in the order typed.
+fn watched_repos(raw: &[String]) -> Result<Vec<String>, AppError> {
+    let mut out: Vec<String> = vec![];
+    for repo in raw.iter().map(|r| r.trim()).filter(|r| !r.is_empty()) {
+        let valid = repo.split('/').count() == 2
+            && repo.split('/').all(|p| !p.is_empty())
+            && !repo.contains(char::is_whitespace);
+        if !valid {
+            return Err(AppError::Invalid(format!(
+                "Watched repositories are written owner/name, one per line: {repo}"
+            )));
+        }
+        if !out.iter().any(|r| r.eq_ignore_ascii_case(repo)) {
+            out.push(repo.to_owned());
+        }
+    }
+    Ok(out)
 }
 
 impl Handler<GetSettings> for SettingsActor {
@@ -95,7 +126,28 @@ impl Handler<UpdateSettings> for SettingsActor {
                 "" => String::new(),
                 raw => host::base_url(raw).map_err(AppError::Invalid)?,
             };
+            let watched = serde_json::to_string(&watched_repos(&s.watched_repos)?)
+                .expect("strings serialize");
+            if s.pr_inactivity_days > pr_inactivity::MAX_PR_INACTIVITY_DAYS {
+                return Err(AppError::Invalid(format!(
+                    "Inactivity days must be at most {}.",
+                    pr_inactivity::MAX_PR_INACTIVITY_DAYS
+                )));
+            }
             let mut tx = pool.begin().await?;
+            for (key, value) in [
+                (WATCHED_REPOS, watched),
+                (PR_INACTIVITY_DAYS, s.pr_inactivity_days.to_string()),
+            ] {
+                sqlx::query(
+                    "INSERT INTO settings (key, value) VALUES (?, ?) \
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                )
+                .bind(key)
+                .bind(value)
+                .execute(&mut *tx)
+                .await?;
+            }
             let old: Option<String> =
                 sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
                     .bind(FORGEJO_BASE_URL)
@@ -143,7 +195,7 @@ pub struct SetToken(pub Secret);
 #[rtype(result = "Result<AuthStatus, AppError>")]
 pub struct ClearToken;
 
-async fn base(pool: &SqlitePool) -> Result<Option<String>, sqlx::Error> {
+pub(crate) async fn base(pool: &SqlitePool) -> Result<Option<String>, sqlx::Error> {
     Ok(get(pool, FORGEJO_BASE_URL).await?.filter(|u| !u.is_empty()))
 }
 
@@ -233,6 +285,7 @@ impl Handler<ClearToken> for AuthActor {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Tick(u64),
+    Queue(Arc<QueueSnapshot>),
 }
 
 /// Fans domain events out to every open stream.
@@ -240,6 +293,8 @@ pub struct EventBus {
     tick_every: Duration,
     tick: u64,
     subscribers: Vec<mpsc::UnboundedSender<Event>>,
+    /// The latest queue snapshot, replayed to each new subscriber so a fresh page has the queue at once.
+    queue: Option<Arc<QueueSnapshot>>,
 }
 
 impl EventBus {
@@ -248,6 +303,7 @@ impl EventBus {
             tick_every,
             tick: 0,
             subscribers: Vec::new(),
+            queue: None,
         }
     }
 
@@ -277,7 +333,26 @@ impl Handler<Subscribe> for EventBus {
 
     fn handle(&mut self, _: Subscribe, _: &mut Context<Self>) -> Self::Result {
         let (tx, rx) = mpsc::unbounded_channel();
+        if let Some(q) = &self.queue {
+            let _ = tx.send(Event::Queue(q.clone()));
+        }
         self.subscribers.push(tx);
         MessageResult(rx)
+    }
+}
+
+/// Sends a domain event to every open stream.
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct Publish(pub Event);
+
+impl Handler<Publish> for EventBus {
+    type Result = ();
+
+    fn handle(&mut self, Publish(event): Publish, _: &mut Context<Self>) {
+        if let Event::Queue(q) = &event {
+            self.queue = Some(q.clone());
+        }
+        self.broadcast(event);
     }
 }
