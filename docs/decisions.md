@@ -13,3 +13,15 @@ axum routes requests; ConnectRPC controllers in `services.rs` only translate a r
 ## Fixtures (G0)
 
 `scripts/copy-fixtures.sh` copied the donor's `tests/fixtures` once. Files whose path or content names a dropped host or provider were left out and are listed in `tests/fixtures/DROPPED.txt` (151 of 907). The other 756 are byte-for-byte copies, pinned by `tests/fixtures/MANIFEST.sha256`; `crates/core/tests/fixtures.rs` fails if any changes, appears or disappears.
+
+## Forgejo client: `forgejo-api` =0.12.0 behind `host.rs` (G1)
+
+`crates/server/src/host.rs` is the only file that imports `forgejo_api`; an API bump touches it alone. It turns every `ForgejoError` into `anvil_core::host_access::HostFailure`, and `access_message` turns that into the text the UI shows. Services map failures to ConnectRPC codes: 401 → `unauthenticated`, 403 → `permission_denied`, 404 → `not_found`, no answer or anything else → `unavailable`.
+
+The crate exposes response headers only for paginated lists (as typed `…ListHeaders`); there is no ETag or `Last-Modified`. Conditional requests are not possible, so caches key on `updated_at` (plan open question 2).
+
+`forgejo-api` joins absolute `/api/v1/…` paths onto the base URL, so a Forgejo served under a sub-path (`https://host/forgejo`) is not reachable. It also appends `?` to every request URL. Mocks must match on the path, not the full URL.
+
+## Token storage (G1)
+
+The token is a row `forgejo_token` in the `settings` key–value table (no new migration). `SetToken` calls `GET /user` and `GET /version` first and stores the token only if Forgejo accepts it. No response message carries it, and `load()` for `GetSettings` reads only the base-URL key. In Rust it lives in `host::Secret`, whose `Debug` prints `Secret(***)` and which has no `Display`. `forgejo-api` marks the `Authorization` header sensitive. A stored token that stops working is kept, and `GetAuth` reports why it can't be used in `AuthStatus.problem`. Saving a different base URL deletes the token in the same transaction: a token is only ever sent to the host that accepted it.

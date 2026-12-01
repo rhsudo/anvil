@@ -11,11 +11,13 @@ path = "src/main.rs"
 [dependencies]
 actix = "0.13"
 actix-rt = "2"
+anvil-core = { version = "0.1.0", path = "../core" }
 axum = "0.8"
 buffa = { version = "0.9", features = ["json"] }
 buffa-types = { version = "0.9", features = ["json"] }
 connectrpc = { version = "0.9", features = ["axum"] }
 dirs = "7.0.0"
+forgejo-api = "=0.12.0"
 futures = "0.3.34"
 mime_guess = "2.0.5"
 rust-embed = "8"
@@ -24,6 +26,7 @@ serde_json = "1.0.154"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-stream = "0.1.19"
+url = "2.5.9"
 
 [build-dependencies]
 connectrpc-build = "0.9"

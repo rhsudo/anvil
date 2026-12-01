@@ -1,4 +1,5 @@
 pub mod actors;
+pub mod host;
 pub mod services;
 
 pub mod proto {
@@ -19,8 +20,8 @@ use axum::{
 use rust_embed::RustEmbed;
 use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
 
-use actors::{EventBus, SettingsActor};
-use proto::anvil::v1::{HealthServiceExt, SettingsServiceExt};
+use actors::{AuthActor, EventBus, SettingsActor};
+use proto::anvil::v1::{AuthServiceExt, HealthServiceExt, SettingsServiceExt};
 
 /// Opens (creating if needed) the SQLite file and applies migrations.
 pub async fn open_db(path: &Path) -> Result<SqlitePool, sqlx::Error> {
@@ -39,13 +40,15 @@ pub async fn open_db(path: &Path) -> Result<SqlitePool, sqlx::Error> {
 
 pub struct Actors {
     pub settings: Addr<SettingsActor>,
+    pub auth: Addr<AuthActor>,
     pub bus: Addr<EventBus>,
 }
 
 /// Starts the domain actors. Must run inside an actix `System`.
 pub fn start_actors(pool: SqlitePool, tick_every: Duration) -> Actors {
     Actors {
-        settings: SettingsActor { pool }.start(),
+        settings: SettingsActor { pool: pool.clone() }.start(),
+        auth: AuthActor { pool }.start(),
         bus: EventBus::new(tick_every).start(),
     }
 }
@@ -58,6 +61,10 @@ pub fn app(actors: &Actors) -> Router {
     .register(connect);
     let connect = Arc::new(services::SettingsSvc {
         actor: actors.settings.clone(),
+    })
+    .register(connect);
+    let connect = Arc::new(services::AuthSvc {
+        actor: actors.auth.clone(),
     })
     .register(connect);
     Router::new()

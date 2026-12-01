@@ -7,6 +7,8 @@ const addr = '127.0.0.1:7880';
 
 export default defineConfig({
 	testDir: 'e2e',
+	// All specs share one server and database: run them one at a time.
+	workers: 1,
 	use: { baseURL: `http://${addr}` },
 	webServer: {
 		command: 'npm --prefix ui run build && cargo run -q -p anvil-server',
