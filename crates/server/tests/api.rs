@@ -119,3 +119,32 @@ async fn watch_streams_ordered_ticks() {
         "ticks out of order: {ticks:?}"
     );
 }
+
+/// DNS rebinding: a page on evil.example resolving to 127.0.0.1 sends `Host: evil.example`. Only loopback names pass.
+#[actix_rt::test]
+async fn requests_for_other_host_names_are_refused() {
+    let (base, _dir) = serve().await;
+    let client = reqwest::Client::new();
+    for (host, allowed) in [
+        ("evil.example", false),
+        ("evil.example:7878", false),
+        ("localhost.evil.example", false),
+        ("localhost:7878", true),
+        ("127.0.0.1:7878", true),
+        ("[::1]:7878", true),
+    ] {
+        let res = client
+            .post(format!("{base}/api/anvil.v1.SettingsService/GetSettings"))
+            .header("host", host)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            res.status().is_success(),
+            allowed,
+            "{host}: {}",
+            res.status()
+        );
+    }
+}

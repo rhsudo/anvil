@@ -10,8 +10,10 @@ use std::{path::Path, sync::Arc, time::Duration};
 use actix::{Actor, Addr};
 use axum::{
     Router,
+    extract::Request,
     http::{StatusCode, Uri, header},
-    response::IntoResponse,
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
     routing::get,
 };
 use rust_embed::RustEmbed;
@@ -62,6 +64,26 @@ pub fn app(actors: &Actors) -> Router {
         .route("/api/health", get(|| async { "ok" }))
         .nest_service("/api", connect.into_axum_service())
         .fallback(ui)
+        .layer(middleware::from_fn(loopback_only))
+}
+
+/// Refuses requests whose `Host` is not a loopback name, so a DNS-rebinding page cannot reach the API.
+async fn loopback_only(request: Request, next: Next) -> Response {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .unwrap_or_default();
+    // Strip the port; IPv6 hosts arrive bracketed ("[::1]:7878").
+    let name = match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    if matches!(name, "localhost" | "127.0.0.1" | "::1") {
+        next.run(request).await
+    } else {
+        (StatusCode::FORBIDDEN, "Anvil only answers on localhost").into_response()
+    }
 }
 
 #[derive(RustEmbed)]
