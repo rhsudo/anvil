@@ -10,11 +10,31 @@ use connectrpc::{
 use futures::StreamExt;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 
-use crate::actors::{Event, EventBus, GetSettings, SettingsActor, Subscribe, UpdateSettings};
+use anvil_core::host_access::HostFailure;
+
+use crate::actors::{
+    AppError, AuthActor, ClearToken, Event, EventBus, GetAuth, GetSettings, SetToken,
+    SettingsActor, Subscribe, UpdateSettings,
+};
+use crate::host::Secret;
 use crate::proto::anvil::v1::*;
 
 fn internal(e: impl std::fmt::Display) -> ConnectError {
     ConnectError::internal(e.to_string())
+}
+
+fn app_error(e: AppError) -> ConnectError {
+    match e {
+        AppError::Invalid(m) => ConnectError::invalid_argument(m),
+        AppError::Precondition(m) => ConnectError::failed_precondition(m),
+        AppError::Db(e) => internal(e),
+        AppError::Host(m, f) => match f {
+            HostFailure::Unauthorized => ConnectError::unauthenticated(m),
+            HostFailure::Forbidden { .. } => ConnectError::permission_denied(m),
+            HostFailure::NotFound => ConnectError::not_found(m),
+            HostFailure::Network | HostFailure::Other(_) => ConnectError::unavailable(m),
+        },
+    }
 }
 
 pub struct Health {
@@ -87,9 +107,52 @@ impl SettingsService for SettingsSvc {
             .send(UpdateSettings(wanted))
             .await
             .map_err(internal)?
-            .map_err(internal)?;
+            .map_err(app_error)?;
         Response::ok(UpdateSettingsResponse {
             settings: s.into(),
+            ..Default::default()
+        })
+    }
+}
+
+pub struct AuthSvc {
+    pub actor: Addr<AuthActor>,
+}
+
+impl AuthService for AuthSvc {
+    async fn get_auth(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, GetAuthRequest>,
+    ) -> ServiceResult<GetAuthResponse> {
+        let status = self.actor.send(GetAuth).await.map_err(internal)?;
+        Response::ok(GetAuthResponse {
+            status: status.map_err(app_error)?.into(),
+            ..Default::default()
+        })
+    }
+
+    async fn set_token(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetTokenRequest>,
+    ) -> ServiceResult<SetTokenResponse> {
+        let token = Secret(request.to_owned_message().token);
+        let status = self.actor.send(SetToken(token)).await.map_err(internal)?;
+        Response::ok(SetTokenResponse {
+            status: status.map_err(app_error)?.into(),
+            ..Default::default()
+        })
+    }
+
+    async fn clear_token(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, ClearTokenRequest>,
+    ) -> ServiceResult<ClearTokenResponse> {
+        let status = self.actor.send(ClearToken).await.map_err(internal)?;
+        Response::ok(ClearTokenResponse {
+            status: status.map_err(app_error)?.into(),
             ..Default::default()
         })
     }

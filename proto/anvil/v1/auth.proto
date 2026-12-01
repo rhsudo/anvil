@@ -1,0 +1,41 @@
+syntax = "proto3";
+
+package anvil.v1;
+
+// The Forgejo access token. It goes in through SetToken and never comes back out.
+service AuthService {
+  // Checks the stored token against Forgejo (/user and /version).
+  rpc GetAuth(GetAuthRequest) returns (GetAuthResponse);
+  // Checks the token first; stores it only if Forgejo accepts it.
+  rpc SetToken(SetTokenRequest) returns (SetTokenResponse);
+  rpc ClearToken(ClearTokenRequest) returns (ClearTokenResponse);
+}
+
+message AuthStatus {
+  bool has_token = 1;
+  // Empty unless Forgejo accepted the token.
+  string login = 2;
+  string forgejo_version = 3;
+  // Why the stored token cannot be used right now; empty when it can.
+  string problem = 4;
+}
+
+message GetAuthRequest {}
+
+message GetAuthResponse {
+  AuthStatus status = 1;
+}
+
+message SetTokenRequest {
+  string token = 1;
+}
+
+message SetTokenResponse {
+  AuthStatus status = 1;
+}
+
+message ClearTokenRequest {}
+
+message ClearTokenResponse {
+  AuthStatus status = 1;
+}
