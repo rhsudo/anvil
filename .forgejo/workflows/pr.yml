@@ -6,15 +6,33 @@ on:
 jobs:
   checks:
     runs-on: self-hosted
-    # JS actions (checkout) need node in the job container; Rust comes from rustup below.
+    # JS actions (checkout, cache) need node in the job container; Rust comes from rustup below.
     container:
       image: node:24-bookworm
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
+      # Toolchain, crates and build output. A lockfile change saves a new entry seeded from the newest old one.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.rustup
+            ~/.cargo/bin
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: rust-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: rust-
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.npm
+            ~/.cache/ms-playwright
+          key: node-${{ hashFiles('package-lock.json', 'ui/package-lock.json') }}
+          restore-keys: node-
       - run: |
           apt-get update && apt-get install -y --no-install-recommends protobuf-compiler
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-          . "$HOME/.cargo/env"
+          [ -x "$HOME/.cargo/bin/rustup" ] || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          export PATH="$HOME/.cargo/bin:$PATH"
           scripts/ci.sh light

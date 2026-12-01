@@ -16,3 +16,12 @@ A pull request can merge green and still break `main`, because the heavy checks 
 ## Runner
 
 The workflows need a Forgejo repository with Actions enabled and a `forgejo-runner` registered with the `self-hosted` label.
+
+## Cache
+
+`actions/cache` keeps two entries, served by the runner's cache server (`cache:` in the runner's `config.yaml`):
+
+- `rust-<hash of rust-toolchain.toml and Cargo.lock>`: `~/.rustup`, `~/.cargo/{bin,registry,git}`, `target/`
+- `node-<hash of both package-lock.json files>`: `~/.npm`, `~/.cache/ms-playwright`
+
+A changed lockfile misses its exact key, restores the newest older entry (`restore-keys`), and saves a new one after the run. `just act` uses act's own local cache, so the first local run is slow and later ones take seconds.
