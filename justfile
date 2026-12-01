@@ -54,3 +54,8 @@ setup:
     cd ui && npm ci
     npm ci
     npx playwright install chromium
+
+# Run a CI workflow locally in Docker with act: `just act` (PR, light) or `just act push` (main, full)
+act event="pull_request":
+    # The job never needs Docker itself; mounting the socket breaks under Colima.
+    act {{event}} -W .forgejo/workflows -P self-hosted=node:24-bookworm --container-daemon-socket -

@@ -1,6 +1,6 @@
 # Continuous integration
 
-Forgejo Actions runs `scripts/ci.sh`. The workflows in `.forgejo/workflows/` only set up the container (Rust image, Node, `protoc`) and call it.
+Forgejo Actions runs `scripts/ci.sh`. The workflows in `.forgejo/workflows/` only set up the container (`node:24-bookworm`, then `protoc` and rustup; `rust-toolchain.toml` picks the Rust version) and call it. Test a workflow locally before pushing: `just act` runs the PR set, `just act push` the full set (needs Docker and `act`).
 
 | Check                                              | Pull request (`pr.yml`, light) | `main` or manual run (`main.yml`, full) |
 | -------------------------------------------------- | ------------------------------ | --------------------------------------- |

@@ -1,4 +1,4 @@
-# See docs/continuous-integration.md. Needs a runner registered with the `self-hosted` label.
+# See docs/continuous-integration.md. Test locally first: `just act`.
 name: Checks (light)
 on:
   pull_request:
@@ -6,14 +6,15 @@ on:
 jobs:
   checks:
     runs-on: self-hosted
+    # JS actions (checkout) need node in the job container; Rust comes from rustup below.
     container:
-      image: rust:1.94.1-bookworm
+      image: node:24-bookworm
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - run: apt-get update && apt-get install -y --no-install-recommends protobuf-compiler
-      - run: scripts/ci.sh light
+      - run: |
+          apt-get update && apt-get install -y --no-install-recommends protobuf-compiler
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          . "$HOME/.cargo/env"
+          scripts/ci.sh light
