@@ -28,6 +28,10 @@ pub struct Forge {
     pub search: HashMap<&'static str, Vec<String>>,
     /// Branch JSON by `owner/name:branch`; a missing branch answers 404, which Anvil reads as unprotected.
     pub branches: HashMap<String, Value>,
+    /// Whole diffs (`/pulls/{n}.diff`) by `owner/name#n`.
+    pub diffs: HashMap<String, String>,
+    /// File texts (`/raw/{path}?ref=`) by `sha:path`.
+    pub files: HashMap<String, String>,
     /// Paths requested, in order.
     pub calls: Vec<String>,
 }
@@ -136,10 +140,20 @@ pub async fn start() -> (String, Shared) {
         )
         .route(
             "/api/v1/repos/{owner}/{name}/pulls/{n}",
-            get(|State(forge): State<Shared>, Path((o, r, n)): Path<(String, String, u64)>| async move {
-                match find(&forge.lock().unwrap(), &format!("{o}/{r}"), n) {
+            // `{n}` and `{n}.diff` share the route: the router cannot split a segment.
+            get(|State(forge): State<Shared>, Path((o, r, n)): Path<(String, String, String)>| async move {
+                let f = forge.lock().unwrap();
+                let repo = format!("{o}/{r}");
+                let not_found = || (StatusCode::NOT_FOUND, Json(json!({"message": "not found"}))).into_response();
+                if let Some(n) = n.strip_suffix(".diff") {
+                    return match n.parse().ok().and_then(|n| f.diffs.get(&key(&repo, n))) {
+                        Some(d) => d.clone().into_response(),
+                        None => not_found(),
+                    };
+                }
+                match n.parse().ok().and_then(|n| find(&f, &repo, n)) {
                     Some(p) => Json(p).into_response(),
-                    None => (StatusCode::NOT_FOUND, Json(json!({"message": "not found"}))).into_response(),
+                    None => not_found(),
                 }
             }),
         )
@@ -161,6 +175,16 @@ pub async fn start() -> (String, Shared) {
                 let statuses = forge.lock().unwrap().statuses.get(&sha).cloned().unwrap_or_default();
                 let count = statuses.len().to_string();
                 ([("x-total-count", count)], Json(json!({"sha": sha, "statuses": statuses}))).into_response()
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/raw/{*path}",
+            get(|State(forge): State<Shared>, Path((_, _, path)): Path<(String, String, String)>, Query(q): Query<HashMap<String, String>>| async move {
+                let sha = q.get("ref").cloned().unwrap_or_default();
+                match forge.lock().unwrap().files.get(&format!("{sha}:{path}")) {
+                    Some(text) => text.clone().into_response(),
+                    None => (StatusCode::NOT_FOUND, Json(json!({"message": "file not found"}))).into_response(),
+                }
             }),
         )
         .route(

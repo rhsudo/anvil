@@ -56,6 +56,12 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 - **Playwright**: a `node:http` mock Forgejo in the spec (`e2e/queue.spec.ts:35`); strip the `?` forgejo-api appends
   and send `x-total-count` on lists. Specs share one server and database (`workers: 1`), so each signs in itself.
   Run the suite once per change.
+- **Diffs in mocks**: the server reads hunks from `GET /repos/{o}/{r}/pulls/{n}.diff` and file text from
+  `GET /repos/{o}/{r}/raw/{path}?ref={sha}` (forgejo-api sends `/` in `path` as `%2F`; Forgejo accepts it). The
+  axum mock takes `{n}` as a string and branches on `.diff` (`/pulls/{n}` and `/pulls/{n}.diff` clash otherwise);
+  `Forge.diffs` and `Forge.files` hold the bodies. `e2e/pr.spec.ts` serves the frozen `tests/fixtures/diff-gaps.ts`.
+- **Pierre renders in a shadow root**: Playwright's `locator('[data-line]')` pierces it, but a failure's
+  `error-context.md` snapshot leaves it out, so debug with `el.shadowRoot` in `evaluate`. `pre[data-diff-type="split" | "single"]` tells the layout.
 
 ## 5. UI
 
@@ -68,6 +74,10 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 5. Shared pieces: `SyncLine.svelte` (sync state + Refresh), `SnoozeMenu.svelte` (snooze presets for one PR), `tones` in
    `ui/src/lib/ui.ts`. A screen that reads the queue stream calls `watchQueue` in `onMount`, as `/queue` and
    `/overview` do; `hidden(url)` hides PRs with a mute or snooze in flight.
-6. Lint rules to expect: `svelte/no-navigation-without-resolve` (use `resolve()` from `$app/paths`; external Forgejo
+6. Diffs: `ui/src/lib/diff.svelte.ts` `slice()` is a Svelte attachment that renders one patch string with Pierre's
+   `FileDiff` and cleans up when its inputs change. The server does the parsing, gaps and slicing (`PrService.GetFileParts`);
+   the UI only sends gap clicks back. Pierre's CSS goes through `unsafeCSS`, not a `<style>` block.
+7. Links to a PR use `resolve('/pr/[owner]/[repo]/[index]', prParams(repo, number))` (`ui/src/lib/links.ts`).
+8. Lint rules to expect: `svelte/no-navigation-without-resolve` (use `resolve()` from `$app/paths`; external Forgejo
    links get a disable comment), and wrapping `<label>`s pull option text into accessible names, so give controls an
    explicit `aria-label`.

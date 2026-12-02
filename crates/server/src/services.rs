@@ -17,6 +17,7 @@ use crate::actors::{
     SettingsActor, Subscribe, UpdateSettings,
 };
 use crate::host::Secret;
+use crate::pr::{GetFileParts, GetPr, PrActor};
 use crate::proto::anvil::v1::*;
 use crate::queue::{
     EditFilters, Presets, QueueActor, Resync, SetMuted, SetStarred, Snooze, UndoSnooze, Unsnooze,
@@ -351,5 +352,66 @@ impl QueueService for QueueSvc {
             id: id.unwrap_or_default(),
             ..Default::default()
         })
+    }
+}
+
+pub struct PrSvc {
+    pub actor: Addr<PrActor>,
+}
+
+/// `owner/name` and the index, refusing what cannot name a repository.
+fn pr_ref(pr: Option<&PrRef>) -> Result<(String, u64), ConnectError> {
+    match pr {
+        Some(p)
+            if !p.owner.is_empty()
+                && !p.repo.is_empty()
+                && !p.owner.contains('/')
+                && !p.repo.contains('/')
+                && p.index > 0 =>
+        {
+            Ok((format!("{}/{}", p.owner, p.repo), p.index as u64))
+        }
+        _ => Err(ConnectError::invalid_argument(
+            "Name a pull request: owner, repository and number.",
+        )),
+    }
+}
+
+impl PrService for PrSvc {
+    async fn get_pr(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetPrRequest>,
+    ) -> ServiceResult<GetPrResponse> {
+        let r = request.to_owned_message();
+        let (repo, number) = pr_ref(r.pr.as_option())?;
+        let response = self
+            .actor
+            .send(GetPr { repo, number })
+            .await
+            .map_err(internal)?
+            .map_err(app_error)?;
+        Response::ok(response)
+    }
+
+    async fn get_file_parts(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetFilePartsRequest>,
+    ) -> ServiceResult<GetFilePartsResponse> {
+        let r = request.to_owned_message();
+        let (repo, number) = pr_ref(r.pr.as_option())?;
+        let response = self
+            .actor
+            .send(GetFileParts {
+                repo,
+                number,
+                path: r.path,
+                reveals: r.reveals,
+            })
+            .await
+            .map_err(internal)?
+            .map_err(app_error)?;
+        Response::ok(response)
     }
 }

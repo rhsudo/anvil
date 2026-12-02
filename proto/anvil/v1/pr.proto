@@ -1,0 +1,93 @@
+syntax = "proto3";
+
+package anvil.v1;
+
+import "anvil/v1/queue.proto";
+
+// One pull request: its metadata and its diff. The server reads the PR's whole diff from Forgejo, splits it into
+// files and works out each file's hunks and context gaps; the UI renders the patches it is given.
+service PrService {
+  // The PR and its changed files. Opening a PR marks it read.
+  rpc GetPr(GetPrRequest) returns (GetPrResponse);
+  // One file's diff as hunks and gaps, after the reveals the user clicked (in order).
+  rpc GetFileParts(GetFilePartsRequest) returns (GetFilePartsResponse);
+}
+
+message PrRef {
+  string owner = 1;
+  string repo = 2;
+  uint32 index = 3;
+}
+
+message PrFile {
+  string path = 1;
+  string previous_path = 2; // renames only
+  string status = 3; // added | modified | deleted | renamed
+  uint32 additions = 4;
+  uint32 deletions = 5;
+  bool binary = 6;
+  bool has_patch = 7; // false for binary files, mode changes and pure renames
+}
+
+message GetPrRequest {
+  PrRef pr = 1;
+}
+
+message GetPrResponse {
+  PullRequest pr = 1;
+  string description = 2; // Markdown, as written
+  repeated PrFile files = 3;
+  string diff_warning = 4; // set when the diff's line counts disagree with the PR's
+}
+
+// One click on a gap bar.
+message GapReveal {
+  uint32 gap = 1; // the gap's index
+  string direction = 2; // up | down | all
+}
+
+message GetFilePartsRequest {
+  PrRef pr = 1;
+  string path = 2;
+  repeated GapReveal reveals = 3;
+}
+
+// A hunk renders as one or more slices; a long hunk is split so slices off screen skip layout.
+message DiffSlice {
+  string key = 1;
+  string patch = 2; // one-file unified diff for the renderer
+  uint32 unified_rows = 3;
+  uint32 split_rows = 4;
+}
+
+message DiffHunk {
+  string key = 1;
+  string range_label = 2; // L120–148, or old L9–11 for a hunk that only deletes
+  string range_spoken = 3; // the range in words, for the tooltip and screen readers
+  uint32 added = 4;
+  uint32 deleted = 5;
+  repeated DiffSlice slices = 6;
+}
+
+message DiffGapBar {
+  uint32 gap = 1; // pass back in GapReveal
+  uint32 start = 2; // first hidden new line
+  optional uint32 end = 3; // last hidden new line; unknown below the last hunk until the file is read
+  optional uint32 hidden = 4; // lines still hidden, if known
+  bool above = 5; // a hunk lies above: the gap can reveal down
+  bool below = 6; // a hunk lies below: the gap can reveal up
+}
+
+message DiffPart {
+  oneof part {
+    DiffHunk hunk = 1;
+    DiffGapBar gap = 2;
+  }
+}
+
+message GetFilePartsResponse {
+  repeated DiffPart parts = 1;
+  // empty, or mismatch: the file at the PR's head disagrees with the diff even after reloading it, so gaps cannot
+  // reveal and the patch shows as it is.
+  string gap_status = 2;
+}

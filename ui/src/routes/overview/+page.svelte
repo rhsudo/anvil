@@ -8,6 +8,7 @@
 	import { tones } from '#lib/ui.ts';
 	import SyncLine from '#lib/SyncLine.svelte';
 	import SnoozeMenu from '#lib/SnoozeMenu.svelte';
+	import { prParams } from '#lib/links.ts';
 	import type { OverviewLane, OverviewRow } from '../../client/anvil/v1/queue_pb.ts';
 
 	// The lanes page from the donor before it became the "morning" page (docs/parity.md). The server builds every lane.
@@ -58,8 +59,7 @@
 	{@const m = r.member!}
 	<li class="flex items-start gap-3 border-b py-3 last:border-b-0" data-testid="overview-row" data-url={m.url}>
 		<div class="min-w-0 flex-1">
-			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- a PR on Forgejo, not an app route -->
-			<a href={m.url} target="_blank" rel="noreferrer" class="font-medium hover:underline" aria-label={r.description || undefined}>{m.title}</a>
+			<a href={resolve('/pr/[owner]/[repo]/[index]', prParams(m.repo, m.number))} class="font-medium hover:underline" aria-label={r.description || undefined}>{m.title}</a>
 			<div class="mt-0.5 flex flex-wrap items-center gap-x-2 text-[length:var(--type-caption)] text-muted-foreground">
 				{#each r.reasons as reason (reason.id)}
 					<span class="font-medium {reasonTone[reason.tone] ?? ''}">{reason.label}</span>
