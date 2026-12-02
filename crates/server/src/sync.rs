@@ -140,10 +140,17 @@ pub async fn refresh(
             let member = match m {
                 Ok(m) => m,
                 Err(f) => match by_key.get(&(f.repo.to_lowercase(), f.number)) {
-                    Some(c) if c.member.updated_at == f.updated_at => ReviewMember {
-                        role: f.role,
-                        ..c.member.clone()
-                    },
+                    // Forgejo's `mergeable` is false while it checks for conflicts, and the check finishing leaves
+                    // `updated_at` as it was: a PR not mergeable is read again until that settles.
+                    Some(c)
+                        if c.member.updated_at == f.updated_at
+                            && (c.member.mergeable != Some(false) || c.member.is_draft) =>
+                    {
+                        ReviewMember {
+                            role: f.role,
+                            ..c.member.clone()
+                        }
+                    }
                     _ => host::pull(forgejo, &f.repo, f.number, f.role).await?,
                 },
             };
@@ -175,8 +182,11 @@ async fn read_signals(
         })
         .and_then(|p| p.signals.as_ref());
     if let Some(old) = same {
-        let stale =
-            old.checks.state == ChecksState::Pending || now - old.checked_at >= QUEUE_SIGNALS_TTL;
+        // `mergeable` can settle without `updated_at` changing (see `refresh`): readiness follows it.
+        let settled = previous.is_some_and(|p| p.member.mergeable != member.mergeable);
+        let stale = settled
+            || old.checks.state == ChecksState::Pending
+            || now - old.checked_at >= QUEUE_SIGNALS_TTL;
         if !stale {
             return Ok(old.clone());
         }
