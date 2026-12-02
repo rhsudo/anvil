@@ -4,6 +4,7 @@ pub mod pr;
 pub mod queue;
 pub mod services;
 pub mod sync;
+pub mod viewed;
 
 pub mod proto {
     connectrpc::include_generated!();

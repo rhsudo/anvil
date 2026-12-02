@@ -11,6 +11,9 @@ service PrService {
   rpc GetPr(GetPrRequest) returns (GetPrResponse);
   // One file's diff as hunks and gaps, after the reveals the user clicked (in order).
   rpc GetFileParts(GetFilePartsRequest) returns (GetFilePartsResponse);
+  // Ticks or unticks files, or symbols of one file, as Viewed. The server decides what the file reads after it: the
+  // last symbol ticked marks the file, any untick unmarks it.
+  rpc SetViewed(SetViewedRequest) returns (SetViewedResponse);
 }
 
 message PrRef {
@@ -27,6 +30,7 @@ message PrFile {
   uint32 deletions = 5;
   bool binary = 6;
   bool has_patch = 7; // false for binary files, mode changes and pure renames
+  bool viewed = 8;
 }
 
 message GetPrRequest {
@@ -126,4 +130,45 @@ message GetFilePartsResponse {
   // empty, or mismatch: the file at the PR's head disagrees with the diff even after reloading it, so gaps cannot
   // reveal and the patch shows as it is.
   string gap_status = 2;
+  // With structure: the file's changed symbols as tree rows, depth first. Empty before the file is parsed, or for a
+  // file without a grammar.
+  repeated SymbolRow symbols = 3;
+  string outline_summary = 4; // "Changes 2 functions and 1 class"
+  ViewedState viewed = 5;
+}
+
+// A row of a file's symbol tree (file › class › method). The top-level changes, if any, come first.
+message SymbolRow {
+  string id = 1; // `class:Store>method:flush`; what its Viewed tick is kept under
+  string name = 2;
+  string kind = 3; // function | method | class | interface | type | enum | variable | module | top | body
+  string change = 4; // added | modified | removed | context
+  uint32 depth = 5; // 0 under the file
+  uint32 line = 6; // its first changed line: where going to it lands
+  string side = 7; // before | after: the side `line` is on
+  uint32 end = 8; // its last line on that side
+  bool item = 9; // a review item: ticked, counted and walked by `v`
+  int32 added = 10;
+  int32 deleted = 11;
+  string spoken = 12; // "function merge, added"
+}
+
+// What the reader has marked in one file.
+message ViewedState {
+  string path = 1;
+  bool viewed = 2;
+  repeated string ids = 3; // the symbols ticked
+  uint32 done = 4; // review items viewed (all of them when the file is)
+  uint32 total = 5; // review items; 0 before the file is parsed
+}
+
+message SetViewedRequest {
+  PrRef pr = 1;
+  repeated string paths = 2; // files (a folder's, or one); with `ids`, exactly one
+  repeated string ids = 3; // symbols of that one file; empty: the files themselves
+  bool viewed = 4;
+}
+
+message SetViewedResponse {
+  repeated ViewedState files = 1;
 }

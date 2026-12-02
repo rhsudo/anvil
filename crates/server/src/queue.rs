@@ -1009,6 +1009,20 @@ impl Handler<MarkRead> for QueueActor {
     }
 }
 
+/// The account whose state is loaded (lowercased login), for state other actors keep per account.
+#[derive(Message)]
+#[rtype(result = "Result<String, AppError>")]
+pub struct Account;
+
+impl Handler<Account> for QueueActor {
+    type Result = Result<String, AppError>;
+
+    fn handle(&mut self, _: Account, _: &mut Context<Self>) -> Self::Result {
+        signed_in(self)?;
+        Ok(self.account.clone())
+    }
+}
+
 fn signed_in(act: &QueueActor) -> Result<(), AppError> {
     if act.account.is_empty() {
         return Err(AppError::Precondition(

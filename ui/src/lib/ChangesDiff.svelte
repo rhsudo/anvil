@@ -22,13 +22,21 @@
 	// sent back with each request. The first request is the patch alone (crumbs from hunk headers); the second asks for
 	// the file's structure, so crumbs resolve in place.
 	import { ConnectError } from '@connectrpc/connect';
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { pr } from '#lib/api.ts';
-	import { appearance, slice } from '#lib/diff.svelte.ts';
+	import { appearance, sharedScroll, slice } from '#lib/diff.svelte.ts';
 	import { markSection } from '#lib/here.ts';
-	import type { Crumb, DefinitionReveal, DiffPart, GapReveal, PrFile } from '../client/anvil/v1/pr_pb.ts';
+	import { answersFor, review, setSymbols } from '#lib/review.svelte.ts';
+	import type { Crumb, DefinitionReveal, DiffPart, GapReveal, PrFile, SymbolRow } from '../client/anvil/v1/pr_pb.ts';
+	import type { PrRef } from '#lib/review.svelte.ts';
 
-	let { prRef, file }: { prRef: { owner: string; repo: string; index: number }; file: PrFile } = $props();
+	let {
+		prRef,
+		file,
+		onjump
+	}: { prRef: PrRef; file: PrFile; onjump?: (path: string, row?: SymbolRow) => void } = $props();
+	// The outline: the file's review items, as the tree lists them.
+	const items = $derived((review.files[file.path]?.symbols ?? []).filter((r) => r.item));
 
 	const STEP = 20;
 	let clicks = $state<Pick<GapReveal, 'gap' | 'direction'>[]>([]);
@@ -40,6 +48,8 @@
 	let error = $state('');
 	let loading = $state(true);
 	let host = $state<HTMLElement>();
+	/** The outline's height: the hunk headers stick below it. */
+	let outlineHeight = $state(0);
 	/** A crumb's jump waiting for its rows to render. */
 	let here: { start: number; end: number } | undefined;
 
@@ -54,12 +64,15 @@
 		};
 		let current = true;
 		loading = true;
+		// Read without tracking: a tick's answer must not ask for the file again.
+		const asked = untrack(() => answersFor(file.path));
 		(request.structure ? limited(() => pr.getFileParts(request)) : pr.getFileParts(request))
 			.then(async (r) => {
 				if (!current) return;
 				parts = r.parts;
 				status = r.gapStatus;
 				error = '';
+				if (request.structure) setSymbols(file.path, r.symbols, r.outlineSummary, r.viewed, asked);
 				structure = true;
 				if (here && host) {
 					await tick();
@@ -96,7 +109,10 @@
 		'rounded px-1.5 py-0.5 hover:bg-white/10 hover:text-[#c5ccd6] focus-visible:outline-2 focus-visible:outline-[color:var(--code-ring)] disabled:opacity-50';
 </script>
 
-<div class="bg-[#22272e]" data-testid="changes-diff" data-path={file.path} aria-busy={loading} bind:this={host}>
+<div
+	class="bg-[#22272e]"
+	style:--outline-h={items.length ? `${outlineHeight}px` : undefined}
+	data-testid="changes-diff" data-path={file.path} aria-busy={loading} bind:this={host}>
 	{#if error}
 		<p class="px-3 py-2 text-[length:var(--type-caption)] text-[color:var(--code-deleted)]" role="alert">{error}</p>
 	{:else if file.binary}
@@ -109,11 +125,30 @@
 			Couldn’t match this file to its diff, so its unchanged lines cannot be shown.
 		</p>
 	{/if}
+	{#if items.length}
+		<!-- Under the file header, sticky with it; the hunk headers stick below it. Its chips wrap, up to four lines, then
+		     it scrolls inside. -->
+		<div
+			class="{bar} sticky top-[calc(var(--type-diff-file)*1.5+1rem)] z-10 max-h-[calc(var(--leading-code)*6+0.5rem)] flex-wrap gap-y-1 overflow-y-auto py-1 pl-3 [scrollbar-width:thin]"
+			data-testid="outline"
+			bind:offsetHeight={outlineHeight}
+		>
+			<span class="shrink-0">{review.files[file.path]?.summary}</span>
+			{#each items as s (s.id)}
+				<button
+					type="button"
+					class="shrink-0 rounded border border-white/10 px-1.5 hover:text-[#c5ccd6]"
+					title={s.spoken}
+					onclick={() => onjump?.(file.path, s)}>{s.name}</button
+				>
+			{/each}
+		</div>
+	{/if}
 	{#each parts as part (part.part.case === 'hunk' ? part.part.value.key : `g${part.part.value?.gap}`)}
 		{#if part.part.case === 'hunk'}
 			{@const hunk = part.part.value}
 			<div class="diff-hunk" data-testid="diff-hunk">
-				<div class="{bar} sticky top-[calc(var(--type-diff-file)*1.5+1rem)] z-10 pl-3" data-hunk-header>
+				<div class="{bar} sticky top-[calc(var(--type-diff-file)*1.5+1rem+var(--outline-h,0px))] z-10 pl-3" data-hunk-header>
 					{#if hunk.crumbs.length}
 						{@const provisional = hunk.crumbs.some((c) => c.provisional)}
 						<span
@@ -173,15 +208,20 @@
 						>{hunk.rangeLabel}</span
 					>
 				</div>
-				{#each hunk.slices as s (s.key)}
+				<div {@attach sharedScroll}>
+				{#each hunk.slices as s, i (s.key)}
 					<!-- A const is compared by value: a response with the same patch (the structure pass) keeps the rendered slice. -->
 					{@const patch = s.patch}
 					<div
 						class="[content-visibility:auto] data-pending:animate-pulse data-pending:bg-white/5 [--diffs-font-family:var(--font-mono)] [--diffs-font-size:var(--type-code)] [--diffs-line-height:var(--leading-code)]"
+						style:--slice-top={i > 0 ? '0px' : undefined}
+						style:--slice-bottom={i < hunk.slices.length - 1 ? '0px' : undefined}
+						style:--slice-scrollbar={i < hunk.slices.length - 1 ? 'none' : undefined}
 						style:contain-intrinsic-height="{(appearance.layout === 'split' ? s.splitRows : s.unifiedRows) * 20 + 16}px"
 						{@attach slice({ patch, name: file.path, prevName: file.previousPath, layout: appearance.layout, wrap: appearance.wrap })}
 					></div>
 				{/each}
+				</div>
 			</div>
 		{:else if part.part.case === 'gap'}
 			{@const gap = part.part.value}

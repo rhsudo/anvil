@@ -17,7 +17,7 @@ use crate::actors::{
     SettingsActor, Subscribe, UpdateSettings,
 };
 use crate::host::Secret;
-use crate::pr::{GetFileParts, GetPr, PrActor};
+use crate::pr::{GetFileParts, GetPr, PrActor, SetViewed};
 use crate::proto::anvil::v1::*;
 use crate::queue::{
     EditFilters, Presets, QueueActor, Resync, SetMuted, SetStarred, Snooze, UndoSnooze, Unsnooze,
@@ -411,6 +411,28 @@ impl PrService for PrSvc {
                 shows: r.shows,
                 collapsed: r.collapsed,
                 structure: r.structure,
+            })
+            .await
+            .map_err(internal)?
+            .map_err(app_error)?;
+        Response::ok(response)
+    }
+
+    async fn set_viewed(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetViewedRequest>,
+    ) -> ServiceResult<SetViewedResponse> {
+        let r = request.to_owned_message();
+        let (repo, number) = pr_ref(r.pr.as_option())?;
+        let response = self
+            .actor
+            .send(SetViewed {
+                repo,
+                number,
+                paths: r.paths,
+                ids: r.ids,
+                viewed: r.viewed,
             })
             .await
             .map_err(internal)?

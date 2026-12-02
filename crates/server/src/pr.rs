@@ -38,7 +38,10 @@ use anvil_core::workbench::{ReviewMember, Role};
 use crate::actors::{self, AppError};
 use crate::host::{self, Secret};
 use crate::proto::anvil::v1 as pb;
-use crate::queue::{MarkRead, QueueActor, convert};
+use crate::queue::{Account, MarkRead, QueueActor, convert};
+use crate::viewed::{self, FileOutline, file_outline, symbol_rows, viewed_state};
+use anvil_core::tree_symbol_review::{FileMark, file_after_tick, review_stops};
+use anvil_core::viewed::{content_key, file_mark, symbol_mark};
 
 /// A PR with its diff, at one head commit.
 struct Loaded {
@@ -134,6 +137,32 @@ async fn load(
     }))
 }
 
+/// The PR's Viewed marks for the signed-in account; none before sign-in.
+async fn marks_of(
+    queue: &Addr<QueueActor>,
+    pool: &SqlitePool,
+    pr_url: &str,
+) -> Result<(String, std::collections::HashSet<String>), AppError> {
+    let Ok(Ok(account)) = queue.send(Account).await else {
+        return Ok((String::new(), Default::default()));
+    };
+    let marks = viewed::marks(pool, &account, pr_url).await?;
+    Ok((account, marks))
+}
+
+/// A file's outline from its parsed sides, if its new side parsed.
+fn outline_of(file: &ChangedFile, structure: &Structure) -> Option<FileOutline> {
+    let after = structure.after.as_deref()?;
+    let hunks = parse_patch(file.patch.as_deref().unwrap_or_default());
+    file_outline(
+        &hunks,
+        SideDefinitions {
+            after: Some(after.as_slice()),
+            before: structure.before.as_deref().map(Vec::as_slice),
+        },
+    )
+}
+
 fn file_proto(f: &ChangedFile) -> pb::PrFile {
     pb::PrFile {
         path: f.filename.clone(),
@@ -147,8 +176,6 @@ fn file_proto(f: &ChangedFile) -> pb::PrFile {
     }
 }
 
-/// The donor checks each file's patch against the host's counts; Forgejo's diff is never truncated per file, so the
-/// PR's totals are the one check left.
 /// A diff that lost changes (cut off by the host) has fewer files, or a different net change, than the PR's counts.
 /// The line counts themselves may differ with nothing missing: Forgejo counts with `git diff --numstat`, and its
 /// `.diff` can line up a moved line differently, which adds one line and deletes one more. Not caught: a cut inside a
@@ -488,12 +515,15 @@ impl Handler<GetPr> for PrActor {
         let key = format!("{}#{}", msg.repo, msg.number);
         let cached = self.diffs.get(&key).cloned();
         let pool = self.pool.clone();
+        let queue = self.queue.clone();
         let job = async move {
             let f = client(&pool).await?;
-            load(&f, &msg.repo, msg.number, cached).await
+            let loaded = load(&f, &msg.repo, msg.number, cached).await?;
+            let (_, marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
+            Ok::<_, AppError>((loaded, marks))
         };
-        Box::pin(job.into_actor(self).map(move |loaded, act, _| {
-            let loaded = loaded?;
+        Box::pin(job.into_actor(self).map(move |result, act, _| {
+            let (loaded, marks) = result?;
             act.diffs.insert(key, loaded.clone());
             act.queue.do_send(MarkRead {
                 url: loaded.member.url.clone(),
@@ -501,7 +531,14 @@ impl Handler<GetPr> for PrActor {
             Ok(pb::GetPrResponse {
                 pr: convert::<pb::PullRequest>(&loaded.member).into(),
                 description: loaded.member.description.clone(),
-                files: loaded.files.iter().map(file_proto).collect(),
+                files: loaded
+                    .files
+                    .iter()
+                    .map(|f| pb::PrFile {
+                        viewed: marks.contains(&file_mark(&content_key(f))),
+                        ..file_proto(f)
+                    })
+                    .collect(),
                 diff_warning: diff_warning(&loaded),
                 ..Default::default()
             })
@@ -531,6 +568,8 @@ struct Read {
     wanted: bool,
     structure: Option<Structure>,
     parsed: Vec<(AtCommit, Option<Definitions>)>,
+    outline: Option<FileOutline>,
+    viewed: Option<pb::ViewedState>,
 }
 
 impl Handler<GetFileParts> for PrActor {
@@ -557,6 +596,7 @@ impl Handler<GetFileParts> for PrActor {
             })
             .unwrap_or_default();
         let pool = self.pool.clone();
+        let queue = self.queue.clone();
         let GetFileParts {
             repo,
             number,
@@ -690,6 +730,20 @@ impl Handler<GetFileParts> for PrActor {
                 }
                 _ => None,
             };
+            // With structure: the file's changed symbols and what the reader has marked in it.
+            let outline = structure.as_ref().and_then(|s| outline_of(&file, s));
+            let viewed = match &structure {
+                Some(_) => {
+                    let (_, marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
+                    Some(viewed_state(
+                        &file.filename,
+                        &content_key(&file),
+                        outline.as_ref(),
+                        &marks,
+                    ))
+                }
+                None => None,
+            };
             Ok::<_, AppError>(Read {
                 loaded,
                 file,
@@ -699,6 +753,8 @@ impl Handler<GetFileParts> for PrActor {
                 wanted,
                 structure,
                 parsed,
+                outline,
+                viewed,
             })
         };
         Box::pin(job.into_actor(self).map(move |result, act, _| {
@@ -734,8 +790,156 @@ impl Handler<GetFileParts> for PrActor {
             Ok(pb::GetFilePartsResponse {
                 parts,
                 gap_status: r.status.into(),
+                symbols: r.outline.as_ref().map(symbol_rows).unwrap_or_default(),
+                outline_summary: r.outline.map(|o| o.summary).unwrap_or_default(),
+                viewed: r.viewed.into(),
                 ..Default::default()
             })
         }))
+    }
+}
+
+#[derive(Message)]
+#[rtype(result = "Result<pb::SetViewedResponse, AppError>")]
+pub struct SetViewed {
+    pub repo: String,
+    pub number: u64,
+    pub paths: Vec<String>,
+    /// Symbols of the one file in `paths`; empty: the files themselves.
+    pub ids: Vec<String>,
+    pub viewed: bool,
+}
+
+impl Handler<SetViewed> for PrActor {
+    type Result = ResponseActFuture<Self, Result<pb::SetViewedResponse, AppError>>;
+
+    fn handle(&mut self, msg: SetViewed, _: &mut Context<Self>) -> Self::Result {
+        let key = format!("{}#{}", msg.repo, msg.number);
+        let cached = self.diffs.get(&key).cloned();
+        // The files' parsed sides, as `GetFileParts` left them: a symbol tick needs the file's review items.
+        let structures: HashMap<String, Structure> = cached
+            .as_ref()
+            .map(|c| {
+                c.files
+                    .iter()
+                    .filter(|f| msg.paths.contains(&f.filename))
+                    .filter_map(|f| {
+                        let at = |sha: &str, path: &str| {
+                            self.structures
+                                .get(&(msg.repo.clone(), sha.to_owned(), path.to_owned()))
+                                .cloned()
+                                .flatten()
+                        };
+                        let old = f.previous_filename.as_deref().unwrap_or(&f.filename);
+                        let after = match f.status {
+                            FileStatus::Deleted => Some(Arc::new(Vec::new())),
+                            _ => at(&c.member.head_sha, &f.filename),
+                        }?;
+                        Some((
+                            f.filename.clone(),
+                            Structure {
+                                after: Some(after),
+                                before: at(&c.merge_base, old),
+                            },
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let pool = self.pool.clone();
+        let queue = self.queue.clone();
+        let SetViewed {
+            repo,
+            number,
+            paths,
+            ids,
+            viewed,
+        } = msg;
+        let job = async move {
+            if !ids.is_empty() && paths.len() != 1 {
+                return Err(AppError::Invalid(
+                    "Symbols are ticked one file at a time.".into(),
+                ));
+            }
+            let loaded = match cached {
+                Some(c) => c,
+                None => load(&client(&pool).await?, &repo, number, None).await?,
+            };
+            let (account, mut marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
+            if account.is_empty() {
+                return Err(AppError::Precondition(
+                    "Sign in to mark files viewed.".into(),
+                ));
+            }
+            let (mut add, mut remove) = (Vec::new(), Vec::new());
+            let mut files = Vec::new();
+            for path in &paths {
+                let file = loaded
+                    .files
+                    .iter()
+                    .find(|f| &f.filename == path)
+                    .ok_or_else(|| {
+                        AppError::Invalid(format!("This pull request does not change {path}."))
+                    })?;
+                let key = content_key(file);
+                let outline = structures.get(path).and_then(|s| outline_of(file, s));
+                let set =
+                    |on: bool, mark: String, add: &mut Vec<String>, remove: &mut Vec<String>| {
+                        if on {
+                            add.push(mark)
+                        } else {
+                            remove.push(mark)
+                        }
+                    };
+                if ids.is_empty() {
+                    set(viewed, file_mark(&key), &mut add, &mut remove);
+                } else {
+                    // The last item ticked marks the file; any untick of a Viewed file unmarks it, keeping the rest
+                    // ticked as the file showed them (the donor's `fileAfterTick`).
+                    let counted: Option<Vec<String>> = outline.as_ref().map(|o| {
+                        review_stops(&o.nodes, o.top.as_ref())
+                            .into_iter()
+                            .filter(|s| s.counted)
+                            .map(|s| s.id)
+                            .collect()
+                    });
+                    let after = file_after_tick(
+                        counted.as_deref(),
+                        &ids,
+                        viewed,
+                        marks.contains(&file_mark(&key)),
+                        &|id| marks.contains(&symbol_mark(&key, id)),
+                    );
+                    for id in &ids {
+                        set(viewed, symbol_mark(&key, id), &mut add, &mut remove);
+                    }
+                    for id in &after.others {
+                        add.push(symbol_mark(&key, id));
+                    }
+                    match after.file {
+                        Some(FileMark::Mark) => add.push(file_mark(&key)),
+                        Some(FileMark::Unmark) => remove.push(file_mark(&key)),
+                        None => {}
+                    }
+                }
+                files.push((path.clone(), key, outline));
+            }
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64);
+            viewed::write(&pool, &account, &loaded.member.url, &add, &remove, at).await?;
+            for m in remove {
+                marks.remove(&m);
+            }
+            marks.extend(add);
+            Ok(pb::SetViewedResponse {
+                files: files
+                    .iter()
+                    .map(|(path, key, outline)| viewed_state(path, key, outline.as_ref(), &marks))
+                    .collect(),
+                ..Default::default()
+            })
+        };
+        Box::pin(job.into_actor(self))
     }
 }

@@ -8,7 +8,11 @@
 	import { field, ghost } from '#lib/ui.ts';
 	import ChangesDiff from '#lib/ChangesDiff.svelte';
 	import DiffFileHeader from '#lib/DiffFileHeader.svelte';
-	import type { GetPrResponse } from '../../../../../client/anvil/v1/pr_pb.ts';
+	import FileTree from '#lib/FileTree.svelte';
+	import { markSection } from '#lib/here.ts';
+	import { failedTicks, fileViewed, folded, resetReview, tick, unfold } from '#lib/review.svelte.ts';
+	import { tick as rendered } from 'svelte';
+	import type { GetPrResponse, SymbolRow } from '../../../../../client/anvil/v1/pr_pb.ts';
 
 	const prRef = $derived({
 		owner: page.params.owner ?? '',
@@ -24,6 +28,9 @@
 		let current = true;
 		detail = undefined;
 		error = '';
+		resetReview();
+		cursor = undefined;
+		stack = [];
 		pr.getPr({ pr: ref })
 			.then((r) => current && (detail = r))
 			.catch((e) => current && (error = ConnectError.from(e).rawMessage));
@@ -42,6 +49,71 @@
 	};
 	const anchor = (path: string) => `file-${encodeURIComponent(path)}`;
 
+	// Review keys walk files, in the order they show: `v` marks the file being read Viewed (it folds) and goes to the
+	// next unviewed one. Symbols are for finding your way (the tree and the outline jump to them); they are not ticked.
+	let cursor = $state<string>();
+	let stack: string[] = [];
+	const done = (path: string) => fileViewed(path, files.find((f) => f.path === path)?.viewed);
+	const mark = (path: string, viewed: boolean) => tick(prRef, [path], [], viewed);
+
+	/** Goes to a file, or to one of its symbols (a folded file opens first), and marks the place. */
+	async function jump(path: string, row?: SymbolRow) {
+		cursor = path;
+		if (row && folded(path, files.find((f) => f.path === path)?.viewed)) {
+			unfold(path);
+			await rendered();
+		}
+		const section = document.getElementById(anchor(path));
+		if (!section) return;
+		// shortcut: a removed symbol (old side) or one inside a hidden gap scrolls to its file; revealing it comes later.
+		if (row && row.side === 'after' && markSection(section, row.line, Math.max(row.line, row.end))) return;
+		section.scrollIntoView({ block: 'start' });
+	}
+
+	/** The file being read: the last one gone to, else the one at the top of the screen. */
+	function current(all: string[]): number {
+		const at = cursor ? all.indexOf(cursor) : -1;
+		if (at >= 0) return at;
+		const top = all.findIndex((path) => (document.getElementById(anchor(path))?.getBoundingClientRect().bottom ?? 0) > 80);
+		return Math.max(top, 0);
+	}
+
+	/** The next unviewed file from `from`, in `dir`, wrapping; none when every file is viewed. */
+	function unviewed(all: string[], from: number, dir: 1 | -1): string | undefined {
+		for (let i = 1; i <= all.length; i++) {
+			const path = all[(from + dir * i + all.length * i) % all.length];
+			if (!done(path)) return path;
+		}
+	}
+
+	function onkeydown(e: KeyboardEvent) {
+		const target = e.target as HTMLElement | null;
+		if (e.ctrlKey || e.metaKey || e.altKey || target?.closest('input, textarea, select, [contenteditable]')) return;
+		const all = shown.map((f) => f.path);
+		if (!all.length) return;
+		const at = current(all);
+		const go = (path: string | undefined) => void (path && jump(path));
+		if (e.key === 'v') {
+			// Mark the file being read Viewed and go to the next unviewed one; on a viewed file, untick it and stay.
+			const path = all[at];
+			if (done(path)) mark(path, false);
+			else {
+				mark(path, true);
+				stack.push(path);
+				go(unviewed(all, at, 1));
+			}
+		} else if (e.key === 'V') {
+			const path = stack.pop();
+			if (path) {
+				mark(path, false);
+				go(path);
+			}
+		} else if (e.key === 'n') go(unviewed(all, at, 1));
+		else if (e.key === 'N') go(unviewed(all, at, -1));
+		else return;
+		e.preventDefault();
+	}
+
 	function choose(layout: Layout) {
 		appearance.layout = layout;
 		saveAppearance();
@@ -52,6 +124,8 @@
 	}
 	const pressed = 'aria-pressed:bg-accent aria-pressed:text-accent-foreground aria-pressed:font-medium';
 </script>
+
+<svelte:window {onkeydown} />
 
 <svelte:head><title>{p ? `${p.title} · #${p.number}` : 'Pull request'} · Anvil</title></svelte:head>
 
@@ -105,31 +179,24 @@
 	</div>
 
 	<div class="grid grid-cols-[16rem_minmax(0,1fr)] items-start gap-4">
-		<aside class="sticky top-4 flex max-h-[calc(100vh-2rem)] flex-col gap-2">
+		<aside class="sticky top-4 flex max-h-[calc(100vh-2rem)] flex-col gap-2" aria-label="Files">
 			<input class={field} type="search" placeholder="Find a file" aria-label="Find a file" bind:value={filter} />
-			<ul class="overflow-y-auto text-[length:var(--type-caption)]" data-testid="file-list">
-				{#each shown as f (f.path)}
-					<li>
-						<a
-							href="#{anchor(f.path)}"
-							class="flex items-center gap-2 rounded px-2 py-1 hover:bg-accent"
-							title={f.previousPath ? `${f.previousPath} → ${f.path}` : f.path}
-						>
-							<span class="min-w-0 flex-1 truncate">{f.path}</span>
-							<span class="tabular-nums text-emerald-700 dark:text-emerald-400">+{f.additions}</span>
-							<span class="tabular-nums text-destructive">−{f.deletions}</span>
-						</a>
-					</li>
-				{:else}
-					<li class="px-2 py-1 text-muted-foreground">No files match.</li>
-				{/each}
-			</ul>
+			{#if shown.length}
+				<FileTree {prRef} files={shown} onjump={jump} />
+			{:else}
+				<p class="px-2 py-1 text-[length:var(--type-caption)] text-muted-foreground">No files match.</p>
+			{/if}
+			{#each failedTicks() as t (t.id + t.path)}
+				<p role="alert" class="text-[length:var(--type-caption)] text-destructive">Viewed not saved: {t.error}</p>
+			{/each}
 		</aside>
 		<div class="flex min-w-0 flex-col gap-4">
 			{#each shown as f (f.path)}
 				<section id={anchor(f.path)} class="scroll-mt-4 overflow-clip rounded-md border border-black/40" aria-label={f.path}>
-					<DiffFileHeader file={f} />
-					<ChangesDiff {prRef} file={f} />
+					<DiffFileHeader {prRef} file={f} />
+					{#if !folded(f.path, f.viewed)}
+						<ChangesDiff {prRef} file={f} onjump={jump} />
+					{/if}
 				</section>
 			{/each}
 		</div>
