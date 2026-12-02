@@ -3,7 +3,8 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const addr = '127.0.0.1:7880';
+// CI sets ANVIL_E2E_PORT per run: runs share the runner's network, and two at once must not share a port.
+const addr = `127.0.0.1:${process.env.ANVIL_E2E_PORT ?? '7880'}`;
 
 export default defineConfig({
 	testDir: 'e2e',

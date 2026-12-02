@@ -25,3 +25,7 @@ The workflows need a Forgejo repository with Actions enabled and a `forgejo-runn
 - `node-<hash of both package-lock.json files>`: `~/.npm`, `~/.cache/ms-playwright`
 
 A changed lockfile misses its exact key, restores the newest older entry (`restore-keys`), and saves a new one after the run. `just act` uses act's own local cache, so the first local run is slow and later ones take seconds.
+
+## Concurrent runs
+
+Job containers share the runner's network, so two runs at once (a push to `main` and a PR, say) see each other's ports. `scripts/ci.sh` gives Playwright a random port per run (`ANVIL_E2E_PORT`, 20000–39999); locally it stays 7880. Found when `main`'s run and a PR's overlapped and the second failed with "127.0.0.1:7880 is already used".
