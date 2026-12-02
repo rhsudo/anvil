@@ -18,6 +18,8 @@
 	let authStatus = $state<AuthStatus | undefined>();
 	let authError = $state('');
 	let authBusy = $state(false);
+	// Forms stay disabled until the stored state loads, so a late reply cannot overwrite what was typed.
+	let loaded = $state(false);
 
 	const authLine = $derived(
 		authError ||
@@ -53,8 +55,10 @@
 			(r) => ((status = r.status), (version = r.version)),
 			(e: Error) => (status = `error: ${e.message}`)
 		);
-		void settings.getSettings({}).then((r) => show(r.settings));
-		void authCall(() => auth.getAuth({}));
+		void Promise.allSettled([
+			settings.getSettings({}).then((r) => show(r.settings)),
+			authCall(() => auth.getAuth({}))
+		]).then(() => (loaded = true));
 		void (async () => {
 			try {
 				for await (const event of health.watch({}, { signal: abort.signal })) tick = Number(event.tick);
@@ -91,28 +95,32 @@
 	<h1 class="text-[length:var(--type-page-title)] font-semibold">Settings</h1>
 
 	<form onsubmit={save} class="flex flex-col gap-3">
-		<label for="base-url" class={label}>Forgejo base URL</label>
-		<input id="base-url" type="url" class={field} bind:value={baseUrl} placeholder="https://forgejo.example" />
-		<label for="watched" class={label}>Watched repositories (owner/name, one per line)</label>
-		<textarea id="watched" rows="3" class={field} bind:value={watched}></textarea>
-		<label for="inactivity" class={label}>Hide PRs not updated for (days, 0 = never)</label>
-		<input id="inactivity" type="number" min="0" max="36500" class="{field} w-32" bind:value={inactivityDays} />
-		<div class="flex items-center gap-3">
-			<button type="submit" class={primary}>Save</button>
-			<span role="status" class="text-[length:var(--type-control)] text-muted-foreground">{saveMessage}</span>
-		</div>
+		<fieldset disabled={!loaded} class="contents">
+			<label for="base-url" class={label}>Forgejo base URL</label>
+			<input id="base-url" type="url" class={field} bind:value={baseUrl} placeholder="https://forgejo.example" />
+			<label for="watched" class={label}>Watched repositories (owner/name, one per line)</label>
+			<textarea id="watched" rows="3" class={field} bind:value={watched}></textarea>
+			<label for="inactivity" class={label}>Hide PRs not updated for (days, 0 = never)</label>
+			<input id="inactivity" type="number" min="0" max="36500" class="{field} w-32" bind:value={inactivityDays} />
+			<div class="flex items-center gap-3">
+				<button type="submit" class={primary}>Save</button>
+				<span role="status" class="text-[length:var(--type-control)] text-muted-foreground">{saveMessage}</span>
+			</div>
+		</fieldset>
 	</form>
 
 	<form onsubmit={saveToken} class="flex flex-col gap-3">
-		<label for="token" class={label}>Forgejo access token (scope all)</label>
-		<input id="token" type="password" autocomplete="off" class={field} bind:value={token} />
-		<div class="flex items-center gap-3">
-			<button type="submit" class={primary} disabled={authBusy}>Sign in</button>
-			{#if authStatus?.hasToken}
-				<button type="button" class={secondary} disabled={authBusy} onclick={() => authCall(() => auth.clearToken({}))}>Sign out</button>
-			{/if}
-		</div>
-		<p data-testid="auth" aria-live="polite" class="text-[length:var(--type-control)] text-muted-foreground">{authLine}</p>
+		<fieldset disabled={!loaded} class="contents">
+			<label for="token" class={label}>Forgejo access token (scope all)</label>
+			<input id="token" type="password" autocomplete="off" class={field} bind:value={token} />
+			<div class="flex items-center gap-3">
+				<button type="submit" class={primary} disabled={authBusy}>Sign in</button>
+				{#if authStatus?.hasToken}
+					<button type="button" class={secondary} disabled={authBusy} onclick={() => authCall(() => auth.clearToken({}))}>Sign out</button>
+				{/if}
+			</div>
+			<p data-testid="auth" aria-live="polite" class="text-[length:var(--type-control)] text-muted-foreground">{authLine}</p>
+		</fieldset>
 	</form>
 
 	<dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[length:var(--type-caption)] text-muted-foreground">

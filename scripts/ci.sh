@@ -19,13 +19,15 @@ cargo test -p anvil-core -p anvil-server
 
 (cd ui && npm run check && npm run lint && npm run build)
 
+# Browser flows run on PRs too, so a PR cannot merge green and break main.
+npm ci
+npx playwright install --with-deps chromium
+npx playwright test
+
 if [ "$mode" = full ]; then
   if git rev-parse -q --verify HEAD~1 >/dev/null; then
     "$buf" breaking --against '.git#ref=HEAD~1'
   else
     echo "buf breaking: no previous commit, skipped"
   fi
-  npm ci
-  npx playwright install --with-deps chromium
-  npx playwright test
 fi

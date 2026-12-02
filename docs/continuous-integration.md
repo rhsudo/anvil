@@ -9,9 +9,9 @@ Forgejo Actions runs `scripts/ci.sh`. The workflows in `.forgejo/workflows/` onl
 | `cargo fmt`, `clippy -D warnings`, `cargo test`    | Yes                            | Yes                                     |
 | `svelte-check`, eslint, UI build                   | Yes                            | Yes                                     |
 | `buf breaking` against the previous commit         | No                             | Yes                                     |
-| Playwright                                         | No                             | Yes                                     |
+| Playwright                                         | Yes                            | Yes                                     |
 
-A pull request can merge green and still break `main`, because the heavy checks run there first. Fix a red `main`, or revert the change that broke it, before merging anything else.
+A pull request can merge green and still break `main` only through `buf breaking`, which compares against the previous commit and so runs on `main`. Fix a red `main`, or revert the change that broke it, before merging anything else.
 
 ## Runner
 
