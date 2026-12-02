@@ -10,7 +10,8 @@
 //! little later than the donor's.
 //!
 //! Not ported here: `rangeUnits` (conflict checks) → G13; the `imports`, `equivalent`, `noise` and `symbols` engine
-//! entry points (Quiet changes, moved symbols) → G4c; the per-row query restriction only moved symbols use → G4c.
+//! entry points: Quiet changes and moved symbols parse on their own (`semantic_noise`, `import_noise`,
+//! `moved_symbols`); the per-row query restriction only moved symbols used is dropped (every definition is collected).
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -69,7 +70,7 @@ impl SyntaxLanguage {
         SYNTAX_LANGUAGES.into_iter().find(|l| l.as_str() == s)
     }
 
-    fn grammar(self) -> Language {
+    pub(crate) fn grammar(self) -> Language {
         match self {
             Self::Typescript => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
             Self::Tsx => tree_sitter_typescript::LANGUAGE_TSX.into(),
@@ -1075,7 +1076,7 @@ pub struct DefinitionsResult {
 }
 
 /// Each language's query, built once.
-fn query(language: SyntaxLanguage) -> &'static Query {
+pub(crate) fn query(language: SyntaxLanguage) -> &'static Query {
     static QUERIES: [OnceLock<Query>; 10] = [const { OnceLock::new() }; 10];
     let i = SYNTAX_LANGUAGES
         .iter()

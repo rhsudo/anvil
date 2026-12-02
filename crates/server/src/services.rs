@@ -17,12 +17,13 @@ use crate::actors::{
     SettingsActor, Subscribe, UpdateSettings,
 };
 use crate::host::Secret;
-use crate::pr::{GetFileParts, GetPr, PrActor, SetViewed};
+use crate::pr::{GetFileParts, GetMoves, GetPr, PrActor, SetViewed};
 use crate::proto::anvil::v1::*;
 use crate::queue::{
     EditFilters, Presets, QueueActor, Resync, SetMuted, SetStarred, Snooze, UndoSnooze, Unsnooze,
     ViewAction, filters_from_proto,
 };
+use anvil_core::semantic_noise::{NO_NOISE_FILTER, NoiseFilter};
 
 fn internal(e: impl std::fmt::Display) -> ConnectError {
     ConnectError::internal(e.to_string())
@@ -411,7 +412,34 @@ impl PrService for PrSvc {
                 shows: r.shows,
                 collapsed: r.collapsed,
                 structure: r.structure,
+                moves: r.moves,
+                quiet: r
+                    .quiet
+                    .as_option()
+                    .map_or(NO_NOISE_FILTER, |q| NoiseFilter {
+                        whitespace: q.whitespace,
+                        formatting: q.formatting,
+                        comments: q.comments,
+                        imports: q.imports,
+                    }),
+                shown_noise: r.shown_noise,
+                whole: r.whole,
             })
+            .await
+            .map_err(internal)?
+            .map_err(app_error)?;
+        Response::ok(response)
+    }
+
+    async fn get_moves(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetMovesRequest>,
+    ) -> ServiceResult<GetMovesResponse> {
+        let (repo, number) = pr_ref(request.to_owned_message().pr.as_option())?;
+        let response = self
+            .actor
+            .send(GetMoves { repo, number })
             .await
             .map_err(internal)?
             .map_err(app_error)?;

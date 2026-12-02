@@ -72,6 +72,9 @@ fn node_with(
         added: if context { 0 } else { 1 },
         deleted: 0,
         quiet: quiet.then(|| "Formatting only".to_string()),
+        moved: None,
+        move_away: None,
+        move_into: None,
         trivial: false,
         children,
     }
@@ -357,6 +360,8 @@ fn the_item_under_the_reading_position_a_leaf_a_body_the_top_level() {
     let nodes = symbol_tree(
         &modified(&["class:C", "class:C>m", "function:f", "function:g"]),
         None,
+        &[],
+        None,
         &set(&[]),
     );
     assert_eq!(
@@ -372,6 +377,8 @@ fn the_item_under_the_reading_position_a_leaf_a_body_the_top_level() {
         reading_item(
             &symbol_tree(
                 &modified(&["class:C", "class:C>m"]),
+                None,
+                &[],
                 None,
                 &set(&["class:C"])
             ),
@@ -418,7 +425,13 @@ fn the_item_under_the_reading_position_a_leaf_a_body_the_top_level() {
 
 #[test]
 fn a_tree_rows_v_ticks_exactly_its_item() {
-    let nodes = symbol_tree(&modified(&["class:C", "class:C>m"]), None, &set(&[]));
+    let nodes = symbol_tree(
+        &modified(&["class:C", "class:C>m"]),
+        None,
+        &[],
+        None,
+        &set(&[]),
+    );
     let (body, m) = (&nodes[0].children[0], &nodes[0].children[1]);
     assert_eq!(row_review_ids(ReviewRow::Top), v(&[TOP_LEVEL_ID]));
     assert_eq!(
@@ -681,6 +694,8 @@ fn a_class_changed_only_by_a_brace_between_its_changed_methods_rolls_up_from_the
     let nodes = symbol_tree(
         &modified(&["class:C", "class:C>a", "class:C>b"]),
         None,
+        &[],
+        None,
         &set(&["class:C"]),
     );
     // No Body: the brace is nothing to read.
@@ -725,6 +740,8 @@ fn a_classs_changed_field_is_its_body_first_under_it() {
     let nodes = symbol_tree(
         &modified(&["class:C", "class:C>a", "class:C>b"]),
         None,
+        &[],
+        None,
         &set(&[]),
     );
     let body = body_id("class:C");
@@ -762,7 +779,13 @@ fn a_classs_changed_field_is_its_body_first_under_it() {
     let step = step_unviewed(&files, &place("c.ts", Some("class:C")), 1, &|_, _| false);
     assert!(matches!(step, ReviewStep::Go { ref id, .. } if *id == body));
     // An added class whose methods folded into it is one leaf, with no Body.
-    let added = symbol_tree(&[changed("class:Q", SymbolChange::Added)], None, &set(&[]));
+    let added = symbol_tree(
+        &[changed("class:Q", SymbolChange::Added)],
+        None,
+        &[],
+        None,
+        &set(&[]),
+    );
     assert_eq!(
         counted_ids(Some(&FileSymbols::Ready {
             nodes: added,
@@ -781,6 +804,8 @@ fn roll_ups_nest_and_one_untick_clears_them_up_to_the_file() {
             "namespace:N>class:C>m",
             "namespace:N>f",
         ]),
+        None,
+        &[],
         None,
         &set(&["namespace:N"]),
     );

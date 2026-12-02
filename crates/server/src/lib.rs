@@ -1,5 +1,6 @@
 pub mod actors;
 pub mod host;
+pub mod moves;
 pub mod pr;
 pub mod queue;
 pub mod services;

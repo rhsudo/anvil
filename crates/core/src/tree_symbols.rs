@@ -7,9 +7,9 @@
 //! context row, so the reader can drill down to the method that changed. Changed lines outside every definition
 //! (imports, top-level statements) make a first row, so a file's rows add up to its changes.
 //!
-//! Dropped from the donor (moves are a later group): `MOVED_PREFIX`, `movedMirrorId`, `movedAwayIds`, `moveWords`,
-//! `symbolTree`'s `moves` parameter and the nodes' `moved`, `moveAway` and `moveInto` fields. `symbolTree`'s
-//! `quietLabel` parameter is dropped too: a quiet symbol's `quiet` is always its default, "Quiet changes".
+//! A moved symbol (#398, `moved_marks`) is one review item, its new copy: its row says where it moved from or to
+//! (`moved`), and its old copy (`move_away`) is no item. `symbolTree`'s optional parameters are `symbol_tree`'s
+//! `Option`s and slices: no moves, and the default quiet label, "Quiet changes".
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
@@ -19,6 +19,7 @@ use serde::Serialize;
 
 use crate::diff_gaps::{GapHunk, RowKind, Side};
 use crate::hunk_scopes::SideDefinitions;
+use crate::moved_marks::MoveMark;
 use crate::symbol_outline::{
     ChangedSymbol, LinePlace, Skip, SymbolChange, TOP_LEVEL_ID, body_symbol, is_body_id, line_key,
     visible_symbols,
@@ -102,6 +103,16 @@ pub struct TreeSymbolNode {
     /// change that shows.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quiet: Option<String>,
+    /// Where the symbol moved from or to (#398), in words for its tooltip.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved: Option<String>,
+    /// The old copy of a symbol that moved (or was renamed) and is reviewed at its new copy (`move_into` there): no
+    /// item of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub move_away: Option<MoveMark>,
+    /// The new copy of a moved or renamed symbol: one item for the move.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub move_into: Option<MoveMark>,
     /// Its own changed lines are all trivial (blank, brackets, quiet; `trivial_symbols`): with a changed symbol under
     /// it, it is a context row for review (`tree_symbol_review`).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -111,11 +122,14 @@ pub struct TreeSymbolNode {
 
 /// The outline's symbols as a tree. `all` is `changed_symbols()` without the quiet lines left out, so every changed
 /// symbol has a row; `shown` (default `all`) is the outline's own list, with them left out: a symbol in `all` but not
-/// in `shown` has only quiet changes. `trivial` are the symbols whose own changed lines are all trivial
-/// (`trivial_symbols`). Siblings keep the outline's order, which is the diff's.
+/// in `shown` has only quiet changes. `moves` are the file's move marks; `quiet_label` says what a quiet symbol's
+/// changes are, in the words of a quiet file's label (default `QUIET_LABEL`). `trivial` are the symbols whose own
+/// changed lines are all trivial (`trivial_symbols`). Siblings keep the outline's order, which is the diff's.
 pub fn symbol_tree(
     all: &[ChangedSymbol],
     shown: Option<&[ChangedSymbol]>,
+    moves: &[MoveMark],
+    quiet_label: Option<&dyn Fn(&ChangedSymbol) -> String>,
     trivial: &HashSet<String>,
 ) -> Vec<TreeSymbolNode> {
     // Quiet: no change of it shows, in it or under it (`visible_symbols`), as the outline counts it.
@@ -146,6 +160,9 @@ pub fn symbol_tree(
                                 added: 0,
                                 deleted: 0,
                                 quiet: None,
+                                moved: None,
+                                move_away: None,
+                                move_into: None,
                                 trivial: false,
                                 children: Vec::new(),
                             },
@@ -162,6 +179,11 @@ pub fn symbol_tree(
                 parent = Some(node);
             }
         }
+        let mark = moves.iter().find(|mark| {
+            mark.side == symbol.side
+                && mark.start == symbol.definition.start
+                && mark.name == symbol.definition.name
+        });
         let own = TreeSymbolNode {
             id: symbol.id.clone(),
             definition: symbol.definition.clone(),
@@ -169,7 +191,13 @@ pub fn symbol_tree(
             symbol: Some(symbol.clone()),
             added: symbol.added,
             deleted: symbol.deleted,
-            quiet: (!shown_ids.contains(&symbol.id)).then(|| QUIET_LABEL.to_string()),
+            quiet: (!shown_ids.contains(&symbol.id)).then(|| match quiet_label {
+                Some(label) => label(symbol),
+                None => QUIET_LABEL.to_string(),
+            }),
+            moved: mark.map(move_words),
+            move_away: mark.filter(|m| m.side == Side::Before).cloned(),
+            move_into: mark.filter(|m| m.side == Side::After).cloned(),
             trivial: trivial.contains(&symbol.id),
             children: Vec::new(),
         };
@@ -199,9 +227,10 @@ pub fn symbol_tree(
     // unless trivial, are a Body row first under it, as the file's top level is first under the file
     // (`tree_symbol_review`).
     fn changed_under(node: &TreeSymbolNode) -> bool {
-        node.children
-            .iter()
-            .any(|child| (child.symbol.is_some() && child.quiet.is_none()) || changed_under(child))
+        node.children.iter().any(|child| {
+            (child.symbol.is_some() && child.quiet.is_none() && child.move_away.is_none())
+                || changed_under(child)
+        })
     }
     fn add_bodies(nodes: &mut [TreeSymbolNode]) {
         for node in nodes {
@@ -221,6 +250,9 @@ pub fn symbol_tree(
                     added: node.added,
                     deleted: node.deleted,
                     quiet: None,
+                    moved: None,
+                    move_away: None,
+                    move_into: None,
                     trivial: false,
                     children: Vec::new(),
                 },
@@ -229,6 +261,53 @@ pub fn symbol_tree(
     }
     add_bodies(&mut roots);
     roots
+}
+
+/// A moved symbol is one review item, its new copy (the matcher reports only confident moves: an ambiguous one, such
+/// as one source with several destinations, is no move, and both copies stay items). Ticking the new copy ticks the old
+/// one too, under this id in the old file: its line there, as the move names it from both ends (the donor's
+/// `moveMirrors`, not ported yet: `tree_symbol_review`).
+pub const MOVED_PREFIX: &str = "@moved:";
+pub fn moved_mirror_id(start: i64) -> String {
+    format!("{MOVED_PREFIX}{start}")
+}
+
+/// The symbols that are old copies of moves, by id: `changed_symbols()`'s removed symbols the marks say moved away.
+pub fn moved_away_ids(symbols: &[ChangedSymbol], marks: &[MoveMark]) -> HashSet<String> {
+    symbols
+        .iter()
+        .filter(|symbol| {
+            marks.iter().any(|mark| {
+                mark.side == Side::Before
+                    && symbol.side == Side::Before
+                    && mark.start == symbol.definition.start
+                    && mark.name == symbol.definition.name
+            })
+        })
+        .map(|symbol| symbol.id.clone())
+        .collect()
+}
+
+/// A move in words, for a symbol row's tooltip: "Moved from lib/store.ts, line 12", "Renamed from flushAll".
+pub fn move_words(mark: &MoveMark) -> String {
+    let into = mark.side == Side::After;
+    let other = &mark.other;
+    let place = if mark.same_file {
+        format!("line {} of this file", other.start)
+    } else {
+        format!("{}, line {}", other.path, other.start)
+    };
+    if mark.renamed && mark.same_file {
+        let verb = if into { "Renamed from" } else { "Renamed to" };
+        return format!("{verb} {}, {place}", other.name);
+    }
+    let verb = if into { "Moved from" } else { "Moved to" };
+    let renamed = if mark.renamed {
+        format!(", as {}", other.name)
+    } else {
+        String::new()
+    };
+    format!("{verb} {place}{renamed}")
 }
 
 /// Changed lines outside every definition: what the file's first row counts.

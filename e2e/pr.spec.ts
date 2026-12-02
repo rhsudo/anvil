@@ -258,8 +258,17 @@ test('the tree lists changed symbols to jump to; v marks a file viewed and folds
 	await page.goto('/pr/team/app/1');
 	const scopeFile = page.locator('[data-testid=tree-file][data-path="src/scope.ts"]');
 	const symbol = (name: string) => scopeFile.getByTestId('tree-symbol').filter({ hasText: name });
+	// Symbols start collapsed: only the files show. Expand all symbols opens them; Collapse closes them again.
+	await expect(page.getByTestId('tree-file')).toHaveCount(4);
+	await expect(page.getByTestId('tree-symbol')).toHaveCount(0);
+	await expect(page.getByTestId('toggle-symbols')).toHaveText('Expand all symbols');
+	await page.getByTestId('toggle-symbols').click();
 	await expect(symbol('short')).toHaveCount(1);
 	await expect(symbol('save')).toHaveCount(1);
+	await page.getByTestId('toggle-symbols').click();
+	await expect(page.getByTestId('tree-symbol')).toHaveCount(0);
+	await page.getByTestId('toggle-symbols').click();
+	await expect(symbol('short')).toHaveCount(1);
 	// The outline under the file header names the same symbols, and stays in view while the file scrolls.
 	const scope = page.getByRole('region', { name: 'src/scope.ts' });
 	const outline = scope.getByTestId('outline');

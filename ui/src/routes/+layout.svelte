@@ -31,7 +31,8 @@
 	<link rel="icon" href={favicon} />
 </svelte:head>
 
-<div class="min-h-screen">
+<!-- A PR page fills the window and scrolls inside its columns, under its pinned header. -->
+<div class={wide ? 'flex h-dvh flex-col' : 'min-h-screen'}>
 	<header class="border-b bg-card">
 		<nav class="mx-auto flex items-center gap-6 px-6 py-3 {wide ? 'max-w-none' : 'max-w-5xl'}">
 			<span class="font-semibold tracking-tight">Anvil</span>
@@ -44,7 +45,7 @@
 			{/each}
 		</nav>
 	</header>
-	<div class="mx-auto px-6 py-6 {wide ? 'max-w-none' : 'max-w-5xl'}">
+	<div class="mx-auto px-6 {wide ? 'flex min-h-0 w-full max-w-none flex-1 flex-col pt-4' : 'max-w-5xl py-6'}">
 		{@render children()}
 	</div>
 </div>

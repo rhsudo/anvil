@@ -106,7 +106,12 @@ export function markSection(host: Element, start: number, end: number, signature
 			marked.push(element);
 		}
 	}
+	// Scroll down to the row only: left to itself the browser also scrolls a long line's code sideways (by the
+	// gutter's width in split), hiding where the lines start.
+	const code = hits[0].row.closest('[data-code]');
+	const left = code?.scrollLeft ?? 0;
 	hits[0].row.scrollIntoView({ block: 'center' });
+	if (code) code.scrollLeft = left;
 	timer = setTimeout(clear, HERE_MS);
 	return true;
 }

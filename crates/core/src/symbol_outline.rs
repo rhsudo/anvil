@@ -14,8 +14,8 @@
 //! Without the old file's tree, deleted lines count towards the new file's symbol around where they were, and a
 //! symbol is added only when every line of it is added.
 //!
-//! Dropped from the donor: `reviewItems`' `movedAway` parameter (old copies of moved symbols; moves are a later
-//! group).
+//! `reviewItems`' `movedAway` parameter (old copies of moved symbols) is the caller's: `review_items` of the symbols
+//! with those left out is the same list (`outline_listing` does so with `tree_symbols::moved_away_ids`).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;

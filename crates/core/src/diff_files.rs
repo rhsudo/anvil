@@ -46,6 +46,9 @@ pub struct ChangedFile {
     pub patch: Option<String>,
     /// git wrote `Binary files … differ` for it.
     pub binary: bool,
+    /// A rename's or copy's `similarity index N%`: 100 when the content is the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub similarity: Option<u8>,
 }
 
 fn escape(c: char) -> Option<u8> {
@@ -166,11 +169,13 @@ fn file_of(section: &[&str]) -> Option<ChangedFile> {
         .iter()
         .position(|l| l.starts_with("@@"))
         .unwrap_or(section.len());
-    let (mut kind, mut old_path, mut new_path, mut blob, mut binary) =
-        (Kind::Modified, None, None, None, false);
-    // Extended headers say how the file changed; lines not read here (modes, similarity) change nothing.
+    let (mut kind, mut old_path, mut new_path, mut blob, mut binary, mut similarity) =
+        (Kind::Modified, None, None, None, false, None);
+    // Extended headers say how the file changed; lines not read here (modes) change nothing.
     for line in &section[1..first_hunk] {
-        if line.starts_with("new file mode") {
+        if let Some(v) = line.strip_prefix("similarity index ") {
+            similarity = v.strip_suffix('%').and_then(|n| n.parse().ok());
+        } else if line.starts_with("new file mode") {
             kind = Kind::Added;
         } else if line.starts_with("deleted file mode") {
             kind = Kind::Deleted;
@@ -214,7 +219,19 @@ fn file_of(section: &[&str]) -> Option<ChangedFile> {
         patch: (!hunks.is_empty()).then(|| hunks.join("\n")),
         sha: blob.filter(|_| !deleted),
         binary,
+        similarity,
     })
+}
+
+/// A renamed file whose content did not change: git found it 100% similar, and the diff has no line of it. Ported from
+/// the donor's `isUnchangedMove` (`lib/pr-changes.ts`), which compared the two fetched sides (text, image or LFS
+/// pointer); git's similarity index says the same from the diff alone, for every kind of file.
+pub fn is_unchanged_move(file: &ChangedFile) -> bool {
+    file.status == FileStatus::Renamed
+        && file.previous_filename.is_some()
+        && file.additions == 0
+        && file.deletions == 0
+        && file.similarity == Some(100)
 }
 
 /// Splits a whole `git diff` into changed files shaped like the PR files list: the patch starts at the first hunk

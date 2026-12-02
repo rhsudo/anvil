@@ -4,15 +4,16 @@
 	import { page } from '$app/state';
 	import { ConnectError } from '@connectrpc/connect';
 	import { pr } from '#lib/api.ts';
-	import { appearance, saveAppearance, type Layout } from '#lib/diff.svelte.ts';
+	import { appearance, saveAppearance, toggleQuiet, type Layout } from '#lib/diff.svelte.ts';
+	import QuietChip from '#lib/QuietChip.svelte';
 	import { field, ghost } from '#lib/ui.ts';
 	import ChangesDiff from '#lib/ChangesDiff.svelte';
 	import DiffFileHeader from '#lib/DiffFileHeader.svelte';
 	import FileTree from '#lib/FileTree.svelte';
 	import { markSection } from '#lib/here.ts';
-	import { failedTicks, fileViewed, folded, resetReview, tick, unfold } from '#lib/review.svelte.ts';
+	import { failedTicks, fileViewed, folded, resetReview, tick, unfold, type Place } from '#lib/review.svelte.ts';
 	import { tick as rendered } from 'svelte';
-	import type { GetPrResponse, SymbolRow } from '../../../../../client/anvil/v1/pr_pb.ts';
+	import type { GetPrResponse } from '../../../../../client/anvil/v1/pr_pb.ts';
 
 	const prRef = $derived({
 		owner: page.params.owner ?? '',
@@ -22,17 +23,27 @@
 	let detail = $state<GetPrResponse>();
 	let error = $state('');
 	let filter = $state('');
+	/** The PR's moves are matched (`GetMoves` answered): each file asks again for its notes. */
+	let moved = $state(false);
 
 	$effect(() => {
 		const ref = prRef;
 		let current = true;
 		detail = undefined;
 		error = '';
+		moved = false;
 		resetReview();
 		cursor = undefined;
 		stack = [];
 		pr.getPr({ pr: ref })
-			.then((r) => current && (detail = r))
+			.then((r) => {
+				if (!current) return;
+				detail = r;
+				// Matching reads the PR's files on the server; the diffs show meanwhile, and the notes come after.
+				pr.getMoves({ pr: ref })
+					.then((m) => current && (moved = m.paths.length > 0))
+					.catch(() => {});
+			})
 			.catch((e) => current && (error = ConnectError.from(e).rawMessage));
 		return () => (current = false);
 	});
@@ -52,12 +63,14 @@
 	// Review keys walk files, in the order they show: `v` marks the file being read Viewed (it folds) and goes to the
 	// next unviewed one. Symbols are for finding your way (the tree and the outline jump to them); they are not ticked.
 	let cursor = $state<string>();
+	/** The diffs' own scroll box: what "the top of the screen" means for the file being read. */
+	let scroller = $state<HTMLElement>();
 	let stack: string[] = [];
 	const done = (path: string) => fileViewed(path, files.find((f) => f.path === path)?.viewed);
 	const mark = (path: string, viewed: boolean) => tick(prRef, [path], [], viewed);
 
 	/** Goes to a file, or to one of its symbols (a folded file opens first), and marks the place. */
-	async function jump(path: string, row?: SymbolRow) {
+	async function jump(path: string, row?: Place) {
 		cursor = path;
 		if (row && folded(path, files.find((f) => f.path === path)?.viewed)) {
 			unfold(path);
@@ -74,7 +87,8 @@
 	function current(all: string[]): number {
 		const at = cursor ? all.indexOf(cursor) : -1;
 		if (at >= 0) return at;
-		const top = all.findIndex((path) => (document.getElementById(anchor(path))?.getBoundingClientRect().bottom ?? 0) > 80);
+		const edge = (scroller?.getBoundingClientRect().top ?? 0) + 40;
+		const top = all.findIndex((path) => (document.getElementById(anchor(path))?.getBoundingClientRect().bottom ?? 0) > edge);
 		return Math.max(top, 0);
 	}
 
@@ -110,6 +124,7 @@
 			}
 		} else if (e.key === 'n') go(unviewed(all, at, 1));
 		else if (e.key === 'N') go(unviewed(all, at, -1));
+		else if (e.key === 'w') toggleQuiet();
 		else return;
 		e.preventDefault();
 	}
@@ -134,7 +149,7 @@
 {:else if !p}
 	<p class="text-muted-foreground" role="status">Loading pull request…</p>
 {:else}
-	<header class="mb-4">
+	<header class="mb-4 shrink-0">
 		<h1 class="text-xl font-semibold tracking-tight">{p.title}</h1>
 		<div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[length:var(--type-control)] text-muted-foreground">
 			<span class="rounded-full px-2 py-0.5 text-[length:var(--type-caption)] font-medium {stateTone[prState] ?? ''}" data-testid="pr-state"
@@ -149,18 +164,18 @@
 	</header>
 
 	{#if detail?.diffWarning}
-		<p class="mb-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-700 dark:text-amber-400" role="status">
+		<p class="mb-3 shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-700 dark:text-amber-400" role="status">
 			{detail.diffWarning}
 		</p>
 	{/if}
 
-	<nav class="mb-3 flex items-center gap-4 border-b" aria-label="Pull request">
+	<nav class="mb-3 flex shrink-0 items-center gap-4 border-b" aria-label="Pull request">
 		<span class="-mb-px border-b-2 border-primary pb-2 text-[length:var(--type-control)] font-medium" aria-current="page"
 			>Changes <span class="text-muted-foreground">{files.length}</span></span
 		>
 	</nav>
 
-	<div class="mb-3 flex items-center gap-2">
+	<div class="mb-3 flex shrink-0 items-center gap-2">
 		<span class="text-[length:var(--type-caption)] text-muted-foreground"
 			>{files.length} {files.length === 1 ? 'file' : 'files'} · <span class="text-[color:var(--code-added)]"
 				>+{p.additions}</span
@@ -168,6 +183,7 @@
 			<span class="text-[color:var(--code-deleted)]">−{p.deletions}</span></span
 		>
 		<div class="ml-auto flex items-center gap-1" role="group" aria-label="Layout">
+			<QuietChip />
 			<button type="button" class="{ghost} {pressed}" aria-pressed={appearance.layout === 'unified'} onclick={() => choose('unified')}
 				>Unified</button
 			>
@@ -178,8 +194,9 @@
 		</div>
 	</div>
 
-	<div class="grid grid-cols-[16rem_minmax(0,1fr)] items-start gap-4">
-		<aside class="sticky top-4 flex max-h-[calc(100vh-2rem)] flex-col gap-2" aria-label="Files">
+	<!-- Below the pinned header, the tree and the diffs scroll apart. -->
+	<div class="grid min-h-0 flex-1 grid-cols-[16rem_minmax(0,1fr)] gap-4">
+		<aside class="flex min-h-0 flex-col gap-2 pb-4" aria-label="Files">
 			<input class={field} type="search" placeholder="Find a file" aria-label="Find a file" bind:value={filter} />
 			{#if shown.length}
 				<FileTree {prRef} files={shown} onjump={jump} />
@@ -190,12 +207,12 @@
 				<p role="alert" class="text-[length:var(--type-caption)] text-destructive">Viewed not saved: {t.error}</p>
 			{/each}
 		</aside>
-		<div class="flex min-w-0 flex-col gap-4">
+		<div class="flex min-w-0 flex-col gap-4 overflow-y-auto pb-4" bind:this={scroller} data-testid="diff-scroller">
 			{#each shown as f (f.path)}
 				<section id={anchor(f.path)} class="scroll-mt-4 overflow-clip rounded-md border border-black/40" aria-label={f.path}>
 					<DiffFileHeader {prRef} file={f} />
 					{#if !folded(f.path, f.viewed)}
-						<ChangesDiff {prRef} file={f} onjump={jump} />
+						<ChangesDiff {prRef} file={f} moves={moved} onjump={jump} />
 					{/if}
 				</section>
 			{/each}

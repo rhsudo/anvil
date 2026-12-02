@@ -26,15 +26,23 @@
 	import { pr } from '#lib/api.ts';
 	import { appearance, sharedScroll, slice } from '#lib/diff.svelte.ts';
 	import { markSection } from '#lib/here.ts';
-	import { answersFor, review, setSymbols } from '#lib/review.svelte.ts';
-	import type { Crumb, DefinitionReveal, DiffPart, GapReveal, PrFile, SymbolRow } from '../client/anvil/v1/pr_pb.ts';
-	import type { PrRef } from '#lib/review.svelte.ts';
+	import { answersFor, review, setNoise, setSymbols } from '#lib/review.svelte.ts';
+	import type { SliceNote } from '#lib/diff.svelte.ts';
+	import type { Crumb, DefinitionReveal, DiffPart, FileNoise, GapReveal, MoveNote, PrFile } from '../client/anvil/v1/pr_pb.ts';
+	import type { Place, PrRef } from '#lib/review.svelte.ts';
 
 	let {
 		prRef,
 		file,
+		moves = false,
 		onjump
-	}: { prRef: PrRef; file: PrFile; onjump?: (path: string, row?: SymbolRow) => void } = $props();
+	}: {
+		prRef: PrRef;
+		file: PrFile;
+		/** The PR's moves are matched: ask for this file's notes. */
+		moves?: boolean;
+		onjump?: (path: string, place?: Place) => void;
+	} = $props();
 	// The outline: the file's review items, as the tree lists them.
 	const items = $derived((review.files[file.path]?.symbols ?? []).filter((r) => r.item));
 
@@ -43,11 +51,26 @@
 	let shows = $state<{ reveal: DefinitionReveal; afterReveals: number }[]>([]);
 	let collapsed = $state<string[]>([]);
 	let structure = $state(false);
+	/** Quiet hunks the reader opened (their keys), or "file" for an all-quiet file. */
+	let shownNoise = $state<string[]>([]);
+	/** An unchanged rename the reader asked to see. */
+	let whole = $state(false);
+	let noise = $state<FileNoise>();
+	const quietHidden = $derived(!!noise?.allHidden && !shownNoise.includes('file'));
 	let parts = $state<DiffPart[]>([]);
 	let status = $state('');
 	let error = $state('');
 	let loading = $state(true);
 	let host = $state<HTMLElement>();
+	/** A move note's link: the other end, in this file or another. */
+	const go = (note: SliceNote) => onjump?.(note.otherPath, { side: note.otherSide, line: note.otherLine, end: note.otherLine });
+	const noteJson = (notes: MoveNote[]) =>
+		notes.length
+			? JSON.stringify(
+					notes.map((n) => ({ side: n.side, line: n.line, text: n.text, title: n.title, otherPath: n.otherPath, otherSide: n.otherSide, otherLine: n.otherLine }))
+				)
+			: undefined;
+
 	/** The outline's height: the hunk headers stick below it. */
 	let outlineHeight = $state(0);
 	/** A crumb's jump waiting for its rows to render. */
@@ -60,7 +83,11 @@
 			reveals: clicks.map((c) => ({ ...c })),
 			shows: shows.map((s) => ({ ...s })),
 			collapsed: [...collapsed],
-			structure
+			structure,
+			quiet: { ...appearance.quiet },
+			shownNoise: [...shownNoise],
+			moves,
+			whole
 		};
 		let current = true;
 		loading = true;
@@ -72,7 +99,11 @@
 				parts = r.parts;
 				status = r.gapStatus;
 				error = '';
-				if (request.structure) setSymbols(file.path, r.symbols, r.outlineSummary, r.viewed, asked);
+				if (request.structure) {
+					setSymbols(file.path, r.symbols, r.outlineSummary, r.viewed, asked);
+					noise = r.noise;
+					setNoise(file.path, r.noise);
+				}
 				structure = true;
 				if (here && host) {
 					await tick();
@@ -117,7 +148,12 @@
 		<p class="px-3 py-2 text-[length:var(--type-caption)] text-[color:var(--code-deleted)]" role="alert">{error}</p>
 	{:else if file.binary}
 		<p class="px-3 py-2 text-[length:var(--type-caption)] text-[#a9b4c2]">Binary file not shown.</p>
-	{:else if !file.hasPatch}
+	{:else if file.unchangedMove && !whole}
+		<div class="{bar} pl-3">
+			<span>Renamed from {file.previousPath}; its contents are unchanged.</span>
+			<button type="button" class={control} onclick={() => (whole = true)}>Show file</button>
+		</div>
+	{:else if !file.hasPatch && !whole}
 		<p class="px-3 py-2 text-[length:var(--type-caption)] text-[#a9b4c2]">No changes to show (renamed or mode change only).</p>
 	{/if}
 	{#if status === 'mismatch'}
@@ -125,7 +161,14 @@
 			Couldn’t match this file to its diff, so its unchanged lines cannot be shown.
 		</p>
 	{/if}
-	{#if items.length}
+	{#if quietHidden && noise}
+		<!-- Every change is quiet and hidden: the file is one bar (the donor's "Reformatted · 3 changes, 40 lines"). -->
+		<div class="{bar} pl-3" data-testid="quiet-file">
+			<span>{noise.label}</span>
+			<span class="tabular-nums">{noise.changes} {noise.changes === 1 ? 'change' : 'changes'}, {lines(noise.lines)}</span>
+			<button type="button" class={control} onclick={() => (shownNoise = [...shownNoise, 'file'])}>Show changes</button>
+		</div>
+	{:else if items.length}
 		<!-- Under the file header, sticky with it; the hunk headers stick below it. Its chips wrap, up to four lines, then
 		     it scrolls inside. -->
 		<div
@@ -144,7 +187,7 @@
 			{/each}
 		</div>
 	{/if}
-	{#each parts as part (part.part.case === 'hunk' ? part.part.value.key : `g${part.part.value?.gap}`)}
+	{#each quietHidden ? [] : parts as part (part.part.case === 'hunk' ? part.part.value.key : `g${part.part.value?.gap}`)}
 		{#if part.part.case === 'hunk'}
 			{@const hunk = part.part.value}
 			<div class="diff-hunk" data-testid="diff-hunk">
@@ -208,6 +251,22 @@
 						>{hunk.rangeLabel}</span
 					>
 				</div>
+				{#if hunk.noiseLabel}
+					<!-- Every change of the hunk is quiet and hidden: a bar, opened for the rest of the visit. -->
+					<div class="{bar} pl-3" data-testid="quiet-hunk">
+						<span>{hunk.noiseLabel}</span>
+						<button type="button" class={control} onclick={() => (shownNoise = [...shownNoise, hunk.key])}
+							>Show {lines(hunk.noiseLines)}</button
+						>
+					</div>
+				{:else}
+				{#each hunk.moveNotes.filter((n) => n.line === 0) as n (n.text)}
+					<div class="px-3 py-0.5 text-[length:var(--type-caption)] text-[#a9b4c2]" title={n.title} data-testid="move-note">
+						{#if n.otherPath}
+							<button type="button" class="text-left hover:text-[#c5ccd6] hover:underline" onclick={() => go(n)}>⇄ {n.text}</button>
+						{:else}⇄ {n.text}{/if}
+					</div>
+				{/each}
 				<div {@attach sharedScroll}>
 				{#each hunk.slices as s, i (s.key)}
 					<!-- A const is compared by value: a response with the same patch (the structure pass) keeps the rendered slice. -->
@@ -218,10 +277,21 @@
 						style:--slice-bottom={i < hunk.slices.length - 1 ? '0px' : undefined}
 						style:--slice-scrollbar={i < hunk.slices.length - 1 ? 'none' : undefined}
 						style:contain-intrinsic-height="{(appearance.layout === 'split' ? s.splitRows : s.unifiedRows) * 20 + 16}px"
-						{@attach slice({ patch, name: file.path, prevName: file.previousPath, layout: appearance.layout, wrap: appearance.wrap })}
+						{@attach slice({
+							patch,
+							name: file.path,
+							prevName: file.previousPath,
+							layout: appearance.layout,
+							wrap: appearance.wrap,
+							quiet: hunk.quietLines.join(' '),
+							moved: hunk.movedLines.join(' '),
+							notes: noteJson(hunk.moveNotes.filter((n) => n.line > 0)),
+							go
+						})}
 					></div>
 				{/each}
 				</div>
+				{/if}
 			</div>
 		{:else if part.part.case === 'gap'}
 			{@const gap = part.part.value}

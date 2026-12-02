@@ -8,8 +8,11 @@
 //! Imports or Top level row) count as one more symbol, under TOP_LEVEL_ID, first in the file, unless every one of them
 //! is quiet.
 //!
-//! Dropped from the donor (moves are a later group): `moveMirrors`, and the `moveAway` test in what counts as a changed
-//! node. `FileSymbols`' `prints` and `calls` (later groups' review prints and peeks) are not ported, nor the rest of
+//! The old copy of a moved symbol (`move_away`) is no review item: the move is reviewed at its new copy.
+//!
+//! Dropped from the donor: `moveMirrors`, which ticked a move's old copy (`tree_symbols::moved_mirror_id`, in the other
+//! file) with its new one, so a deleted file whose symbols all moved became Viewed. It is cross-file Viewed-store work
+//! (the server's `viewed` marks), left for the group that wires moves into Viewed. `FileSymbols`' `prints` and `calls` (later groups' review prints and peeks) are not ported, nor the rest of
 //! `tree-symbol-paths.ts` (the tree widget's fake-path encoding).
 
 use std::collections::BTreeMap;
@@ -34,9 +37,9 @@ pub enum FileSymbols {
     },
 }
 
-/// A changed symbol with a change that shows.
+/// A changed symbol with a change that shows, and not the old copy of a move.
 fn changed_node(node: &TreeSymbolNode) -> bool {
-    node.symbol.is_some() && node.quiet.is_none()
+    node.symbol.is_some() && node.quiet.is_none() && node.move_away.is_none()
 }
 fn changed_below(node: &TreeSymbolNode) -> bool {
     node.children
