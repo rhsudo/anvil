@@ -1,4 +1,5 @@
 pub mod actors;
+pub mod agent;
 pub mod host;
 pub mod job_logs;
 pub mod moves;
@@ -29,7 +30,8 @@ use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
 use actors::{AuthActor, EventBus, SettingsActor};
 use pr::PrActor;
 use proto::anvil::v1::{
-    AuthServiceExt, HealthServiceExt, PrServiceExt, QueueServiceExt, SettingsServiceExt,
+    AgentServiceExt, AuthServiceExt, HealthServiceExt, PrServiceExt, QueueServiceExt,
+    SettingsServiceExt,
 };
 use queue::QueueActor;
 
@@ -54,6 +56,7 @@ pub struct Actors {
     pub bus: Addr<EventBus>,
     pub queue: Addr<QueueActor>,
     pub pr: Addr<PrActor>,
+    pub agent: agent::Agent,
 }
 
 /// Starts the domain actors. Must run inside an actix `System`.
@@ -79,6 +82,9 @@ pub fn start_actors_with(
         settings: SettingsActor { pool: pool.clone() }.start(),
         auth: AuthActor { pool: pool.clone() }.start(),
         pr: PrActor::new(pool, queue.clone()).start(),
+        agent: agent::Agent::new(agent::PiConfig::new(
+            &dirs::data_dir().unwrap_or_default().join("anvil"),
+        )),
         queue,
         bus,
     }
@@ -103,6 +109,10 @@ pub fn app(actors: &Actors) -> Router {
     let connect = Arc::new(services::QueueSvc {
         actor: actors.queue.clone(),
         bus: actors.bus.clone(),
+    })
+    .register(connect);
+    let connect = Arc::new(services::AgentSvc {
+        agent: actors.agent.clone(),
     })
     .register(connect);
     let connect = Arc::new(services::PrSvc {

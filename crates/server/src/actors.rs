@@ -13,7 +13,7 @@ use anvil_core::pr_inactivity;
 use anvil_core::syntax_scope::SyntaxLanguage;
 
 use crate::host::{self, Secret};
-use crate::proto::anvil::v1::{AuthStatus, CodeIntelligence, JobLogs, QueueSnapshot, Settings};
+use crate::proto::anvil::v1::{Ai, AuthStatus, CodeIntelligence, JobLogs, QueueSnapshot, Settings};
 
 const FORGEJO_BASE_URL: &str = "forgejo_base_url";
 const FORGEJO_TOKEN: &str = "forgejo_token";
@@ -21,6 +21,7 @@ const WATCHED_REPOS: &str = "watched_repos";
 const PR_INACTIVITY_DAYS: &str = "pr_inactivity_days";
 const CODE_INTELLIGENCE: &str = "code_intelligence";
 const JOB_LOGS: &str = "job_logs";
+const AI: &str = "ai";
 
 /// Why an actor refused a request. Controllers map each kind to a ConnectRPC code.
 #[derive(Debug)]
@@ -89,6 +90,27 @@ pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
             .unwrap_or(pr_inactivity::DEFAULT_PR_INACTIVITY_DAYS),
         code_intelligence: code_intelligence_proto(&code_intelligence(pool).await?).into(),
         job_logs: job_logs(pool).await?.into(),
+        ai: ai(pool).await?.into(),
+        ..Default::default()
+    })
+}
+
+/// Settings › AI (`{"model", "thinking"}`): defaults for a new chat.
+pub(crate) async fn ai(pool: &SqlitePool) -> Result<Ai, sqlx::Error> {
+    let saved: serde_json::Value = get(pool, AI)
+        .await?
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let s = |k: &str| {
+        saved
+            .get(k)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    Ok(Ai {
+        model: s("model"),
+        thinking: s("thinking"),
         ..Default::default()
     })
 }
@@ -202,6 +224,12 @@ impl Handler<UpdateSettings> for SettingsActor {
             if let Some(j) = s.job_logs.as_option() {
                 let value = serde_json::json!({ "maxAgeDays": j.max_age_days, "maxTotalMb": j.max_total_mb });
                 rows.push((JOB_LOGS, value.to_string()));
+            }
+            if let Some(a) = s.ai.as_option() {
+                rows.push((
+                    AI,
+                    serde_json::json!({ "model": a.model, "thinking": a.thinking }).to_string(),
+                ));
             }
             for (key, value) in rows {
                 sqlx::query(

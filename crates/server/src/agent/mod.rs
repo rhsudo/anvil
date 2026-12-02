@@ -1,0 +1,394 @@
+//! AI sessions, driven by pi. The rest of Anvil talks to "a session", never to a pi process, and nothing assumes
+//! every session speaks JSON: a future interactive terminal kind (a PTY shown in the page) slots in beside these.
+
+pub mod pi;
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
+
+use anvil_core::markdown::{Links, render};
+use anvil_core::pi_events::{ChatEvent, Turn, map, transcript};
+use anvil_core::provider_limits::{THINKING_LEVELS, briefing_model_timeout_ms};
+use serde_json::{Value, json};
+use tokio::sync::{Mutex, broadcast};
+
+pub use pi::{Pi, PiConfig};
+
+/// The kinds of session Anvil runs. A future interactive terminal kind goes here; it is not built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionKind {
+    /// A long-lived pi process per chat, on a saved session; restarted on it after a Stop or a restart.
+    Chat,
+    /// One isolated pi run that returns the final text.
+    OneShot,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Model {
+    /// `provider/id`, as pi's `--model` takes it.
+    pub id: String,
+    pub name: String,
+    /// The thinking levels the model accepts, lowest first; `["off"]` without reasoning.
+    pub thinking: Vec<String>,
+}
+
+/// What a chat's stream carries: a pi event, with a finished text block rendered.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Out {
+    Event(ChatEvent),
+    TextHtml { text: String, html: String },
+}
+
+/// A saved turn, its reply rendered.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    pub turn: Turn,
+    pub html: String,
+}
+
+struct Chat {
+    model: String,
+    thinking: String,
+    pi: Option<Pi>,
+    /// Which start of pi is current, so an old process's exit cannot clear a newer one.
+    start: u64,
+    running: bool,
+    /// Set by Stop, so the exit that follows reads as stopped rather than failed.
+    stopping: Arc<AtomicBool>,
+    /// Everything pi does in this chat, for every page watching it.
+    out: broadcast::Sender<Out>,
+}
+
+#[derive(Clone)]
+pub struct Agent {
+    config: PiConfig,
+    chats: Arc<Mutex<HashMap<String, Arc<Mutex<Chat>>>>>,
+    next: Arc<AtomicU64>,
+}
+
+/// A chat reply rendered on its own: relative links stay as written (no PR to resolve them against).
+fn html(text: &str) -> String {
+    render(text, &Links::default(), 3)
+}
+
+/// The models in a pi `models.json` (`providers.<name>.models[]`). Keys and URLs are not read.
+pub fn models_in(file: &Value) -> Vec<Model> {
+    let mut out = vec![];
+    for (provider, p) in file["providers"].as_object().into_iter().flatten() {
+        for m in p["models"].as_array().into_iter().flatten() {
+            let Some(id) = m["id"].as_str() else { continue };
+            let levels = m["thinkingLevelMap"].as_object();
+            let thinking = THINKING_LEVELS
+                .iter()
+                .filter(|l| match levels {
+                    Some(map) => map.contains_key(**l),
+                    // pi's default for a reasoning model without a map stops at high.
+                    None => {
+                        **l == "off" || (m["reasoning"] == true && !matches!(**l, "xhigh" | "max"))
+                    }
+                })
+                .map(|l| l.to_string())
+                .collect();
+            out.push(Model {
+                id: format!("{provider}/{id}"),
+                name: m["name"].as_str().unwrap_or(id).to_string(),
+                thinking,
+            });
+        }
+    }
+    out
+}
+
+/// A chat id goes into pi's arguments and a file name: letters, digits and dashes only.
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+impl Agent {
+    pub fn new(config: PiConfig) -> Self {
+        Self {
+            config,
+            chats: Arc::default(),
+            next: Arc::default(),
+        }
+    }
+
+    /// The models in the `models.json` pi reads (the user's, linked into Anvil's pi config dir).
+    pub async fn models(&self) -> Result<Vec<Model>, String> {
+        self.config.prepare()?;
+        let none = || "pi has no models: add them in ~/.pi/agent/models.json".to_string();
+        let text = std::fs::read_to_string(self.config.agent_dir.join("models.json"))
+            .map_err(|_| none())?;
+        let file: Value = serde_json::from_str(&text)
+            .map_err(|e| format!("~/.pi/agent/models.json is not valid JSON: {e}"))?;
+        let models = models_in(&file);
+        if models.is_empty() {
+            return Err(none());
+        }
+        Ok(models)
+    }
+
+    /// A model pi lists, and a thinking level it accepts (empty: its lowest). An unknown id fails loudly.
+    async fn checked(&self, model: &str, thinking: &str) -> Result<(String, String), String> {
+        let models = self.models().await?;
+        let Some(m) = models.iter().find(|m| m.id == model) else {
+            let listed: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+            return Err(format!(
+                "pi has no model {model:?}; it lists {}",
+                listed.join(", ")
+            ));
+        };
+        let thinking = if thinking.is_empty() {
+            m.thinking[0].clone()
+        } else {
+            thinking.to_string()
+        };
+        if !m.thinking.contains(&thinking) {
+            return Err(format!("{model} has no thinking level {thinking:?}"));
+        }
+        Ok((m.id.clone(), thinking))
+    }
+
+    /// A new chat, or one reopened by id: pi continues its saved session (`--session-id`) when it starts.
+    pub async fn open_chat(&self, id: &str, model: &str, thinking: &str) -> Result<String, String> {
+        if !id.is_empty() && !valid_id(id) {
+            return Err(format!("not a chat id: {id:?}"));
+        }
+        if let Some(_open) = self.chats.lock().await.get(id) {
+            return Ok(id.to_string());
+        }
+        let (model, thinking) = self.checked(model, thinking).await?;
+        let id = if id.is_empty() {
+            let millis = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis());
+            format!(
+                "chat-{millis:x}-{}",
+                self.next.fetch_add(1, Ordering::Relaxed)
+            )
+        } else {
+            id.to_string()
+        };
+        let chat = Chat {
+            model,
+            thinking,
+            pi: None,
+            start: 0,
+            running: false,
+            stopping: Arc::default(),
+            out: broadcast::channel(4096).0,
+        };
+        self.chats
+            .lock()
+            .await
+            .entry(id.clone())
+            .or_insert_with(|| Arc::new(Mutex::new(chat)));
+        Ok(id)
+    }
+
+    async fn chat(&self, id: &str) -> Result<Arc<Mutex<Chat>>, String> {
+        self.chats
+            .lock()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or_else(|| format!("no chat {id}"))
+    }
+
+    /// Starts the chat's pi if it isn't running, and forwards everything it does to the chat's watchers.
+    async fn ensure(&self, id: &str, chat: &Arc<Mutex<Chat>>, c: &mut Chat) -> Result<(), String> {
+        if c.pi.is_some() {
+            return Ok(());
+        }
+        let args = vec![
+            "--session-dir".into(),
+            self.config.sessions().display().to_string(),
+            "--session-id".into(),
+            id.into(),
+            "--model".into(),
+            c.model.clone(),
+            "--thinking".into(),
+            c.thinking.clone(),
+        ];
+        let pi = Pi::spawn(&self.config, &args).await?;
+        let mut events = pi.subscribe().await;
+        c.pi = Some(pi);
+        c.start += 1;
+        c.stopping.store(false, Ordering::SeqCst);
+        let (start, stopping, out, chat) =
+            (c.start, c.stopping.clone(), c.out.clone(), chat.clone());
+        tokio::spawn(async move {
+            while let Some(event) = events.recv().await {
+                if event["type"] == "process_exited" {
+                    let end = if stopping.load(Ordering::SeqCst) {
+                        ChatEvent::Finished { stopped: true }
+                    } else {
+                        ChatEvent::Error {
+                            message: event["message"].as_str().unwrap_or("pi exited").into(),
+                        }
+                    };
+                    // A process that died is dropped, so the next message starts pi again on the saved session.
+                    let mut c = chat.lock().await;
+                    if c.start == start {
+                        c.pi = None;
+                        if c.running {
+                            let _ = out.send(Out::Event(end));
+                        }
+                        c.running = false;
+                    }
+                    break;
+                }
+                for e in map(&event) {
+                    match &e {
+                        ChatEvent::Started => chat.lock().await.running = true,
+                        ChatEvent::Finished { .. } => chat.lock().await.running = false,
+                        _ => {}
+                    }
+                    let _ = out.send(match e {
+                        ChatEvent::TextDone(text) => Out::TextHtml {
+                            html: html(&text),
+                            text,
+                        },
+                        e => Out::Event(e),
+                    });
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// The chat so far (from pi's own record) and whether pi is answering, then everything it does next.
+    pub async fn watch(
+        &self,
+        id: &str,
+    ) -> Result<(Vec<Shown>, bool, broadcast::Receiver<Out>), String> {
+        let chat = self.chat(id).await?;
+        let mut c = chat.lock().await;
+        self.ensure(id, &chat, &mut c).await?;
+        let rx = c.out.subscribe();
+        let messages =
+            c.pi.as_ref()
+                .expect("started")
+                .request(json!({"type": "get_messages"}), self.config.timeout)
+                .await?;
+        let history = transcript(&messages["messages"])
+            .into_iter()
+            .map(|turn| Shown {
+                html: if turn.user {
+                    String::new()
+                } else {
+                    html(&turn.text)
+                },
+                turn,
+            })
+            .collect();
+        Ok((history, c.running, rx))
+    }
+
+    /// A message: it starts a reply, or, while pi answers, steers it (taken in before pi's next step) or follows up
+    /// once it finishes. pi decides which applies; the chat's watchers see it taken in.
+    pub async fn send(&self, id: &str, text: &str, follow_up: bool) -> Result<(), String> {
+        let chat = self.chat(id).await?;
+        let mut c = chat.lock().await;
+        self.ensure(id, &chat, &mut c).await?;
+        let behavior = if follow_up { "followUp" } else { "steer" };
+        let command = json!({"type": "prompt", "message": text, "streamingBehavior": behavior});
+        c.pi.as_ref()
+            .expect("started")
+            .request(command, self.config.timeout)
+            .await
+            .map(drop)
+    }
+
+    /// Stops the reply by ending the pi process; the next message restarts it on the same session.
+    pub async fn stop(&self, id: &str) -> Result<(), String> {
+        let chat = self.chat(id).await?;
+        let mut c = chat.lock().await;
+        c.stopping.store(true, Ordering::SeqCst);
+        if let Some(mut pi) = c.pi.take() {
+            pi.kill().await;
+        }
+        Ok(())
+    }
+
+    /// Ends the chat's process. The saved session stays on disk; the chat can be reopened by its id.
+    pub async fn close(&self, id: &str) -> Result<(), String> {
+        let chat = self
+            .chats
+            .lock()
+            .await
+            .remove(id)
+            .ok_or_else(|| format!("no chat {id}"))?;
+        let mut c = chat.lock().await;
+        c.stopping.store(true, Ordering::SeqCst);
+        if let Some(mut pi) = c.pi.take() {
+            pi.kill().await;
+        }
+        Ok(())
+    }
+
+    /// The pid of a chat's running pi, if any (tests).
+    pub async fn pid(&self, id: &str) -> Option<u32> {
+        self.chat(id)
+            .await
+            .ok()?
+            .lock()
+            .await
+            .pi
+            .as_ref()
+            .and_then(Pi::pid)
+    }
+
+    /// One isolated run: no saved session, the user's resources off; returns the final text. Bounded by the
+    /// thinking level's timeout.
+    pub async fn quick(
+        &self,
+        prompt: &str,
+        system: &str,
+        model: &str,
+        thinking: &str,
+    ) -> Result<String, String> {
+        let (model, thinking) = self.checked(model, thinking).await?;
+        let args: Vec<String> = vec![
+            "--no-session".into(),
+            "--model".into(),
+            model,
+            "--thinking".into(),
+            thinking.clone(),
+            "--system-prompt".into(),
+            system.into(),
+        ];
+        let mut pi = Pi::spawn(&self.config, &args).await?;
+        let mut events = pi.subscribe().await;
+        let run = async {
+            pi.request(
+                json!({"type": "prompt", "message": prompt}),
+                self.config.timeout,
+            )
+            .await?;
+            let mut text = String::new();
+            while let Some(event) = events.recv().await {
+                if event["type"] == "process_exited" {
+                    return Err(event["message"].as_str().unwrap_or("pi exited").to_string());
+                }
+                for e in map(&event) {
+                    match e {
+                        ChatEvent::TextDone(t) => text.push_str(&t),
+                        ChatEvent::Error { message } => return Err(message),
+                        ChatEvent::Finished { .. } => return Ok(text.trim().to_string()),
+                        _ => {}
+                    }
+                }
+            }
+            Err("pi exited".into())
+        };
+        let limit = Duration::from_millis(briefing_model_timeout_ms(&thinking) as u64);
+        let result = tokio::time::timeout(limit, run)
+            .await
+            .unwrap_or_else(|_| Err(format!("pi did not finish within {} s", limit.as_secs())));
+        pi.kill().await;
+        result
+    }
+}

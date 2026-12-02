@@ -21,7 +21,11 @@ fn main() -> std::io::Result<()> {
         let pool = anvil_server::open_db(&db)
             .await
             .map_err(std::io::Error::other)?;
-        let actors = anvil_server::start_actors(pool, Duration::from_secs(1));
+        let mut actors = anvil_server::start_actors(pool, Duration::from_secs(1));
+        // pi's config directory sits beside the database, so a copy of the database gets its own.
+        if let Some(dir) = db.parent() {
+            actors.agent = anvil_server::agent::Agent::new(anvil_server::agent::PiConfig::new(dir));
+        }
         let listener = tokio::net::TcpListener::bind(&addr).await?;
         println!("Anvil: http://{addr}  (db: {})", db.display());
         axum::serve(listener, anvil_server::app(&actors)).await

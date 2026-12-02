@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tail } from './tail.ts';
 	// The donor's Checks tab (components/PrChecksView.tsx List view, CheckJobSteps.tsx) on Forgejo Actions: the head's
 	// jobs and commit statuses, attention first, superseded runs apart; a job's steps and its log, stored by Anvil once
 	// the job completes. The Graph view, reruns, annotations and stacks are not ported (docs/parity.md).
@@ -116,23 +117,6 @@
 
 	/** Keeps a log scrolled to its end as it grows, unless the reader scrolled up (scrolling back down follows again).
 	 * It watches the text itself: Svelte runs an action's `update` before the new text is in place. */
-	function tail(node: HTMLElement) {
-		let pinned = true;
-		const onscroll = () => (pinned = node.scrollHeight - node.scrollTop - node.clientHeight < 8);
-		const follow = new MutationObserver(() => {
-			if (pinned) node.scrollTop = node.scrollHeight;
-		});
-		node.addEventListener('scroll', onscroll);
-		follow.observe(node, { childList: true, characterData: true, subtree: true });
-		node.scrollTop = node.scrollHeight;
-		return {
-			destroy: () => {
-				follow.disconnect();
-				node.removeEventListener('scroll', onscroll);
-			}
-		};
-	}
-
 	const done = (c: PrCheck) => c.steps.filter((s) => s.group !== 'running').length;
 	const filterButton = 'rounded-md px-2 py-1 text-[length:var(--type-control)] aria-pressed:bg-accent aria-pressed:font-medium hover:bg-accent';
 	const pre = 'max-h-[840px] overflow-auto bg-muted p-4 font-mono text-xs leading-relaxed';

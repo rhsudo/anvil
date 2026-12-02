@@ -1,0 +1,168 @@
+<!--
+	A chat with pi, styled after the donor's ChatConversation and ChatComposer: your messages on the right, replies on
+	the left as they stream (rendered once a block finishes), thinking and tool calls folded away. While pi answers, a
+	message steers the reply (pi takes it in before its next step) or follows up once it finishes; both are pi's own.
+-->
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { ConnectError } from '@connectrpc/connect';
+	import { agent } from './api.ts';
+	import { apply, fromHistory, type Chat } from './chat.svelte.ts';
+	import { startRequest } from './optimistic.ts';
+	import { tail } from './tail.ts';
+	import { field, primary, secondary } from './ui.ts';
+
+	let { chatId }: { chatId: string } = $props();
+
+	let chat = $state<Chat | undefined>();
+	let watchError = $state('');
+	let draft = $state('');
+	/** Messages on their way to pi, one request machine each; a failed one shows why, then goes. */
+	let sending = $state<{ id: number; text: string; state: 'pending' | 'failed'; error: string }[]>([]);
+	let stopError = $state('');
+	let next = 0;
+
+	let unwatch = () => {};
+	function watch() {
+		unwatch();
+		watchError = '';
+		const abort = new AbortController();
+		unwatch = () => abort.abort();
+		void (async () => {
+			try {
+				for await (const r of agent.watchChat({ chatId }, { signal: abort.signal })) {
+					if (!r.event) chat = fromHistory(r.history, r.running);
+					else if (chat) apply(chat, r.event);
+				}
+			} catch (e) {
+				if (!abort.signal.aborted) watchError = ConnectError.from(e).rawMessage;
+			}
+		})();
+	}
+	onMount(() => {
+		watch();
+		return () => unwatch();
+	});
+
+	function send(followUp: boolean) {
+		const text = draft.trim();
+		if (!text) return;
+		draft = '';
+		const id = next++;
+		sending.push({ id, text, state: 'pending', error: '' });
+		startRequest(
+			() => agent.send({ chatId, text, followUp }),
+			(state, error) => {
+				const s = sending.find((m) => m.id === id);
+				if (s) Object.assign(s, { state, error });
+			},
+			() => (sending = sending.filter((m) => m.id !== id))
+		);
+	}
+
+	async function stop() {
+		stopError = '';
+		try {
+			await agent.stop({ chatId });
+		} catch (e) {
+			stopError = ConnectError.from(e).rawMessage;
+		}
+	}
+
+	function keydown(e: KeyboardEvent) {
+		if (e.key === 'Enter' && !e.shiftKey) {
+			e.preventDefault();
+			send(false);
+		}
+	}
+	const caption = 'text-[length:var(--type-caption)] text-muted-foreground';
+	const running = $derived(chat?.running ?? false);
+</script>
+
+<div class="flex min-h-0 flex-1 flex-col gap-3">
+	<ol class="min-h-0 flex-1 space-y-5 overflow-auto" aria-label="Conversation" use:tail data-testid="transcript">
+		{#if !chat && !watchError}
+			<li class="{caption} py-8 text-center" role="status">Opening the chat…</li>
+		{:else if chat && !chat.turns.length}
+			<li class="{caption} py-8 text-center">Ask pi anything. Replies stream in here.</li>
+		{/if}
+		{#each chat?.turns ?? [] as turn, i (i)}
+			<li class="flex flex-col gap-2 {turn.role === 'user' ? 'items-end' : 'items-start'}" data-role={turn.role} data-state={turn.state} data-testid="turn">
+				<span class={caption}>{turn.role === 'user' ? 'You' : 'Anvil'}</span>
+				{#if turn.thinking}
+					<details class="{caption} max-w-full">
+						<summary class="cursor-pointer">Thinking</summary>
+						<p class="mt-1 whitespace-pre-wrap" data-testid="thinking">{turn.thinking}</p>
+					</details>
+				{/if}
+				{#each turn.tools as tool (tool.id)}
+					<details class="{caption} max-w-full" data-testid="tool">
+						<summary class="cursor-pointer font-mono">{tool.name} {tool.args}{tool.result === undefined ? ' …' : ''}</summary>
+						{#if tool.result !== undefined}
+							<pre class="mt-1 max-h-60 overflow-auto rounded-md bg-muted p-2 {tool.isError ? 'text-destructive' : ''}">{tool.result}</pre>
+						{/if}
+					</details>
+				{/each}
+				{#if turn.role === 'user'}
+					<p class="max-w-[85%] rounded-xl bg-muted px-3 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]">{turn.text}</p>
+				{:else if turn.html || turn.text}
+					<div class="max-w-full min-w-0 [overflow-wrap:anywhere]" data-testid="answer">
+						{#if turn.html}
+							<!-- eslint-disable-next-line svelte/no-at-html-tags -- sanitized on the server (crates/core/src/markdown.rs) -->
+							<div class="anvil-markdown">{@html turn.html}</div>
+						{/if}
+						{#if turn.text}<p class="whitespace-pre-wrap">{turn.text}</p>{/if}
+					</div>
+				{/if}
+				{#if turn.state === 'streaming'}
+					<span class={caption} role="status">{turn.html || turn.text ? 'Answering…' : 'Thinking…'}</span>
+				{:else if turn.state === 'failed'}
+					<p role="alert" class="text-[length:var(--type-caption)] text-destructive">Answer interrupted. {turn.error}</p>
+				{:else if turn.state === 'stopped'}
+					<span class={caption}>Answer stopped.</span>
+				{/if}
+			</li>
+		{/each}
+	</ol>
+	{#if chat?.queue.steering.length || chat?.queue.followUp.length || sending.length}
+		<ul class="flex flex-col gap-1 {caption}" aria-label="Waiting for pi" data-testid="queue">
+			{#each sending as m (m.id)}
+				<li class={m.state === 'failed' ? 'text-destructive' : ''} role={m.state === 'failed' ? 'alert' : undefined}>
+					{m.state === 'failed' ? `Not sent: ${m.error}` : 'Sending'} · {m.text}
+				</li>
+			{/each}
+			{#each chat?.queue.steering ?? [] as text, i (i)}<li>Steers the reply next · {text}</li>{/each}
+			{#each chat?.queue.followUp ?? [] as text, i (i)}<li>After the reply · {text}</li>{/each}
+		</ul>
+	{/if}
+	{#if watchError}
+		<p role="alert" class="text-[length:var(--type-caption)] text-destructive">
+			{watchError}
+			<button type="button" class="underline" onclick={watch}>Retry</button>
+		</p>
+	{/if}
+	{#if stopError}<p role="alert" class="text-[length:var(--type-caption)] text-destructive">{stopError}</p>{/if}
+	<form
+		class="flex items-end gap-2"
+		onsubmit={(e) => {
+			e.preventDefault();
+			send(false);
+		}}
+	>
+		<textarea
+			class="{field} min-h-16 flex-1 resize-y"
+			aria-label="Message"
+			placeholder={running ? 'Steer pi (Enter), or follow up after it finishes' : 'Message pi (Enter sends, Shift+Enter for a new line)'}
+			bind:value={draft}
+			onkeydown={keydown}
+			disabled={!chat}
+		></textarea>
+		{#if running}
+			<button type="submit" class={primary} disabled={!draft.trim()} title="pi takes it in before its next step">Steer</button>
+			<button type="button" class={secondary} disabled={!draft.trim()} onclick={() => send(true)} title="pi takes it in once it finishes">Follow up</button>
+			<button type="button" class={secondary} onclick={stop}>Stop</button>
+		{:else}
+			<button type="submit" class={primary} disabled={!draft.trim() || !chat}>Send</button>
+		{/if}
+	</form>
+</div>

@@ -173,3 +173,16 @@ fn in_page_anchors_stay_in_the_page() {
         "{html}"
     );
 }
+
+#[test]
+fn without_a_pr_to_resolve_against_links_stay_as_written() {
+    use anvil_core::markdown::render;
+    let html = render(
+        "[a](docs/a.md) [b](/docs/b.md) ![c](img/c.png)",
+        &Links::default(),
+        3,
+    );
+    assert!(html.contains(r#"href="docs/a.md""#), "{html}");
+    assert!(html.contains(r#"href="/docs/b.md""#), "{html}");
+    assert!(html.contains(r#"src="img/c.png""#), "{html}");
+}

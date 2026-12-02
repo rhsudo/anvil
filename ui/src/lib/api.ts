@@ -1,5 +1,6 @@
 import { createClient } from '@connectrpc/connect';
 import { createConnectTransport } from '@connectrpc/connect-web';
+import { AgentService } from '../client/anvil/v1/agent_pb.ts';
 import { AuthService } from '../client/anvil/v1/auth_pb.ts';
 import { HealthService } from '../client/anvil/v1/health_pb.ts';
 import { PrService } from '../client/anvil/v1/pr_pb.ts';
@@ -13,3 +14,4 @@ export const settings = createClient(SettingsService, transport);
 export const auth = createClient(AuthService, transport);
 export const queue = createClient(QueueService, transport);
 export const pr = createClient(PrService, transport);
+export const agent = createClient(AgentService, transport);

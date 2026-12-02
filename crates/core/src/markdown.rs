@@ -212,6 +212,10 @@ fn resolve(url: &str, image: bool, links: &Links) -> String {
         return url.to_string();
     }
     let Links { base, repo, head } = links;
+    // Nothing to resolve against (a chat outside a PR): leave the link as written.
+    if base.is_empty() {
+        return url.to_string();
+    }
     let base = base.trim_end_matches('/');
     if url.starts_with('/') {
         return format!("{base}{url}");

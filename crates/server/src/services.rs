@@ -677,3 +677,218 @@ impl PrService for PrSvc {
         Response::ok(response)
     }
 }
+
+pub struct AgentSvc {
+    pub agent: crate::agent::Agent,
+}
+
+fn agent_error(m: String) -> ConnectError {
+    ConnectError::failed_precondition(m)
+}
+
+fn chat_event(out: crate::agent::Out) -> ChatEvent {
+    use crate::proto::anvil::v1::__buffa::oneof::chat_event::Kind;
+    use anvil_core::pi_events::ChatEvent as E;
+    let kind = match out {
+        crate::agent::Out::TextHtml { text, html } => TextDone {
+            text,
+            html,
+            ..Default::default()
+        }
+        .into(),
+        crate::agent::Out::Event(e) => match e {
+            E::Started => Started::default().into(),
+            E::UserMessage(text) => Kind::UserMessage(text),
+            E::Queue {
+                steering,
+                follow_up,
+            } => Queue {
+                steering,
+                follow_up,
+                ..Default::default()
+            }
+            .into(),
+            E::TextDelta(d) => Kind::TextDelta(d),
+            E::ThinkingDelta(d) => Kind::ThinkingDelta(d),
+            // Rendered before it reaches here; kept for completeness.
+            E::TextDone(text) => TextDone {
+                text,
+                ..Default::default()
+            }
+            .into(),
+            E::ToolCall {
+                id,
+                name,
+                args_json,
+            } => ToolCall {
+                id,
+                name,
+                args_json,
+                ..Default::default()
+            }
+            .into(),
+            E::ToolResult { id, text, is_error } => ToolResult {
+                id,
+                text,
+                is_error,
+                ..Default::default()
+            }
+            .into(),
+            E::Finished { stopped } => Finished {
+                stopped,
+                ..Default::default()
+            }
+            .into(),
+            E::Error { message } => ChatError {
+                message,
+                ..Default::default()
+            }
+            .into(),
+        },
+    };
+    ChatEvent {
+        kind: Some(kind),
+        ..Default::default()
+    }
+}
+
+fn turn(shown: crate::agent::Shown) -> Turn {
+    let t = shown.turn;
+    Turn {
+        user: t.user,
+        text: t.text,
+        html: shown.html,
+        thinking: t.thinking,
+        tools: t
+            .tools
+            .into_iter()
+            .map(|x| Tool {
+                id: x.id,
+                name: x.name,
+                args_json: x.args_json,
+                done: x.result.is_some(),
+                result: x.result.unwrap_or_default(),
+                is_error: x.is_error,
+                ..Default::default()
+            })
+            .collect(),
+        error: t.error.unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
+impl AgentService for AgentSvc {
+    async fn list_models(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, ListModelsRequest>,
+    ) -> ServiceResult<ListModelsResponse> {
+        let response = match self.agent.models().await {
+            Ok(models) => ListModelsResponse {
+                models: models
+                    .into_iter()
+                    .map(|m| Model {
+                        id: m.id,
+                        name: m.name,
+                        thinking: m.thinking,
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            },
+            Err(unavailable) => ListModelsResponse {
+                unavailable,
+                ..Default::default()
+            },
+        };
+        Response::ok(response)
+    }
+
+    async fn open_chat(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, OpenChatRequest>,
+    ) -> ServiceResult<OpenChatResponse> {
+        let r = request.to_owned_message();
+        let chat_id = self
+            .agent
+            .open_chat(&r.chat_id, &r.model, &r.thinking)
+            .await
+            .map_err(agent_error)?;
+        Response::ok(OpenChatResponse {
+            chat_id,
+            ..Default::default()
+        })
+    }
+
+    async fn watch_chat(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, WatchChatRequest>,
+    ) -> ServiceResult<ServiceStream<WatchChatResponse>> {
+        let (history, running, rx) = self
+            .agent
+            .watch(&request.to_owned_message().chat_id)
+            .await
+            .map_err(agent_error)?;
+        let first = WatchChatResponse {
+            history: history.into_iter().map(turn).collect(),
+            running,
+            ..Default::default()
+        };
+        // A watcher that falls behind skips what it missed rather than ending.
+        let live = futures::stream::unfold(rx, |mut rx| async move {
+            loop {
+                match rx.recv().await {
+                    Ok(out) => return Some((out, rx)),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                }
+            }
+        })
+        .map(|out| {
+            Ok(WatchChatResponse {
+                event: chat_event(out).into(),
+                ..Default::default()
+            })
+        });
+        Response::stream_ok(futures::stream::once(async move { Ok(first) }).chain(live))
+    }
+
+    async fn send(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SendRequest>,
+    ) -> ServiceResult<SendResponse> {
+        let r = request.to_owned_message();
+        self.agent
+            .send(&r.chat_id, &r.text, r.follow_up)
+            .await
+            .map_err(agent_error)?;
+        Response::ok(SendResponse::default())
+    }
+
+    async fn stop(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, StopRequest>,
+    ) -> ServiceResult<StopResponse> {
+        self.agent
+            .stop(&request.to_owned_message().chat_id)
+            .await
+            .map_err(agent_error)?;
+        Response::ok(StopResponse::default())
+    }
+
+    async fn close_chat(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, CloseChatRequest>,
+    ) -> ServiceResult<CloseChatResponse> {
+        self.agent
+            .close(&request.to_owned_message().chat_id)
+            .await
+            .map_err(agent_error)?;
+        Response::ok(CloseChatResponse::default())
+    }
+}

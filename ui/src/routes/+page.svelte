@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { auth, health, settings } from '#lib/api.ts';
+	import { agent, auth, health, settings } from '#lib/api.ts';
+	import type { Model } from '../client/anvil/v1/agent_pb.ts';
 	import { ConnectError } from '@connectrpc/connect';
 	import type { AuthStatus } from '../client/anvil/v1/auth_pb.ts';
 	import type { CodeIntelligence, Settings } from '../client/anvil/v1/settings_pb.ts';
@@ -16,6 +17,12 @@
 	/** Job log limits; empty (or 0) keeps every log. */
 	let logDays = $state<number | null>(null);
 	let logMb = $state<number | null>(null);
+	/** Defaults for a new chat, from the models pi lists; why pi is unavailable, if it is. */
+	let models = $state<Model[]>([]);
+	let piUnavailable = $state('');
+	let aiModel = $state('');
+	let aiThinking = $state('');
+	const aiLevels = $derived(models.find((m) => m.id === aiModel)?.thinking ?? []);
 	let saveMessage = $state('');
 	let token = $state('');
 	let authStatus = $state<AuthStatus | undefined>();
@@ -79,6 +86,10 @@
 			settings.getSettings({}).then((r) => show(r.settings)),
 			authCall(() => auth.getAuth({}))
 		]).then(() => (loaded = true));
+		void agent.listModels({}).then(
+			(r) => ((models = r.models), (piUnavailable = r.unavailable)),
+			(e: Error) => (piUnavailable = e.message)
+		);
 		void (async () => {
 			try {
 				for await (const event of health.watch({}, { signal: abort.signal })) tick = Number(event.tick);
@@ -98,6 +109,8 @@
 		inactivityDays = s?.prInactivityDays ?? 30;
 		logDays = s?.jobLogs?.maxAgeDays || null;
 		logMb = s?.jobLogs?.maxTotalMb || null;
+		aiModel = s?.ai?.model ?? '';
+		aiThinking = s?.ai?.thinking ?? '';
 	}
 
 	async function saveCode(next: typeof code) {
@@ -130,7 +143,9 @@
 					forgejoBaseUrl: baseUrl,
 					watchedRepos: watched.split('\n'),
 					prInactivityDays: inactivityDays,
-					jobLogs: { maxAgeDays: logDays || 0, maxTotalMb: logMb || 0 }
+					jobLogs: { maxAgeDays: logDays || 0, maxTotalMb: logMb || 0 },
+					// With no levels known (pi unavailable, or the model gone), the stored level is kept.
+					ai: { model: aiModel, thinking: !aiLevels.length || aiLevels.includes(aiThinking) ? aiThinking : '' }
 				}
 			});
 			show(r.settings);
@@ -162,6 +177,20 @@
 			<input id="log-days" type="number" min="0" max="36500" class="{field} w-32" bind:value={logDays} />
 			<label for="log-mb" class={label}>Keep at most (MB)</label>
 			<input id="log-mb" type="number" min="0" max="1000000" class="{field} w-32" bind:value={logMb} />
+			<h2 class="mt-2 text-[length:var(--type-section-title)] font-semibold">AI</h2>
+			<p class="text-[length:var(--type-caption)] text-muted-foreground" data-testid="pi-status">
+				{piUnavailable || 'pi runs with its own settings and your models from ~/.pi/agent/models.json. These are the defaults for a new chat.'}
+			</p>
+			<label for="ai-model" class={label}>Model</label>
+			<select id="ai-model" class={field} bind:value={aiModel} disabled={!models.length}>
+				<option value="">pi's first model</option>
+				{#each models as m (m.id)}<option value={m.id}>{m.name} · {m.id}</option>{/each}
+			</select>
+			<label for="ai-thinking" class={label}>Thinking</label>
+			<select id="ai-thinking" class="{field} w-40" bind:value={aiThinking} disabled={!aiLevels.length}>
+				<option value="">Lowest</option>
+				{#each aiLevels as l (l)}<option value={l}>{l}</option>{/each}
+			</select>
 			<div class="flex items-center gap-3">
 				<button type="submit" class={primary}>Save</button>
 				<span role="status" class="text-[length:var(--type-control)] text-muted-foreground">{saveMessage}</span>
