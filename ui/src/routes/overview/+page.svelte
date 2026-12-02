@@ -26,7 +26,13 @@
 	const action = $derived((o?.lanes ?? []).filter((l) => l.id !== 'waiting'));
 	const waiting = $derived(o?.lanes.find((l) => l.id === 'waiting'));
 	const allClear = $derived(action.every((l) => rowsOf(l).length === 0));
-	let waitingOpen = $state(false);
+	// Open by default, so the reader's own PRs show (the donor starts it collapsed); a collapse is kept in the browser.
+	const WAITING_KEY = 'anvil-overview-waiting';
+	let waitingOpen = $state(localStorage.getItem(WAITING_KEY) !== 'closed');
+	const setWaiting = (open: boolean) => {
+		waitingOpen = open;
+		localStorage.setItem(WAITING_KEY, open ? 'open' : 'closed');
+	};
 	let error = $state('');
 
 	const reasonTone: Record<string, string> = { ...tones, review: 'text-violet-700 dark:text-violet-400' };
@@ -50,7 +56,7 @@
 	}
 
 	function jump(lane: string) {
-		if (lane === 'waiting') waitingOpen = true;
+		if (lane === 'waiting') setWaiting(true);
 		document.getElementById(`lane-${lane}`)?.scrollIntoView({ block: 'start' });
 	}
 </script>
@@ -155,7 +161,7 @@
 		{:else}
 			{#each action as l (l.id)}{@render lane(l)}{/each}
 		{/if}
-		{#if waiting}{@render lane(waiting, !waitingOpen, () => (waitingOpen = !waitingOpen))}{/if}
+		{#if waiting}{@render lane(waiting, !waitingOpen, () => setWaiting(!waitingOpen))}{/if}
 		{#if o.unchecked > 0}
 			<p class="text-[length:var(--type-caption)] text-muted-foreground">
 				Status not checked yet for {o.unchecked} of your PRs. They join a lane when Forgejo reports it.

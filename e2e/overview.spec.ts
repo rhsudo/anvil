@@ -106,7 +106,12 @@ test('the Overview puts each PR in its lane, opens a lane in the queue, and snoo
 	await expect(lane(page, 'answer')).toContainText('Nothing');
 	await expect(page.getByTestId('briefing')).not.toBeEmpty();
 
-	// Waiting starts collapsed; its heading opens it.
+	// Waiting starts open, so your own PRs show; a collapse is kept across a reload.
+	await expect(laneRow(page, 'waiting', 4)).toBeVisible();
+	await lane(page, 'waiting').locator('button[aria-expanded]').click();
+	await expect(laneRow(page, 'waiting', 4)).toHaveCount(0);
+	await page.reload();
+	await expect(laneRow(page, 'review', 1)).toBeVisible();
 	await expect(laneRow(page, 'waiting', 4)).toHaveCount(0);
 	await lane(page, 'waiting').locator('button[aria-expanded]').click();
 	await expect(laneRow(page, 'waiting', 4)).toBeVisible();
