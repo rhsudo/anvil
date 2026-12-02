@@ -32,6 +32,8 @@ pub struct Forge {
     pub diffs: HashMap<String, String>,
     /// File texts (`/raw/{path}?ref=`) by `sha:path`.
     pub files: HashMap<String, String>,
+    /// Each raw read as `sha:path`, in order.
+    pub reads: Vec<String>,
     /// Paths requested, in order.
     pub calls: Vec<String>,
 }
@@ -181,7 +183,10 @@ pub async fn start() -> (String, Shared) {
             "/api/v1/repos/{owner}/{name}/raw/{*path}",
             get(|State(forge): State<Shared>, Path((_, _, path)): Path<(String, String, String)>, Query(q): Query<HashMap<String, String>>| async move {
                 let sha = q.get("ref").cloned().unwrap_or_default();
-                match forge.lock().unwrap().files.get(&format!("{sha}:{path}")) {
+                let mut forge = forge.lock().unwrap();
+                // Which commit each read was at; `calls` keeps only paths.
+                forge.reads.push(format!("{sha}:{path}"));
+                match forge.files.get(&format!("{sha}:{path}")) {
                     Some(text) => text.clone().into_response(),
                     None => (StatusCode::NOT_FOUND, Json(json!({"message": "file not found"}))).into_response(),
                 }

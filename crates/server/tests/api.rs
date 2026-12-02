@@ -3,7 +3,7 @@ use std::time::Duration;
 use anvil_server::{
     actors::{GetSettings, UpdateSettings},
     app, open_db,
-    proto::anvil::v1::Settings,
+    proto::anvil::v1::{CodeIntelligence, Settings},
     start_actors,
 };
 use futures::StreamExt;
@@ -38,6 +38,14 @@ async fn settings_survive_reopening_the_database() {
     let path = dir.path().join("a.db");
     let wanted = Settings {
         forgejo_base_url: "https://forge.example".into(),
+        // One language off, so the saved switches are not just the defaults.
+        code_intelligence: CodeIntelligence {
+            enabled: true,
+            show_scope: false,
+            disabled_languages: vec!["rust".into()],
+            ..Default::default()
+        }
+        .into(),
         ..Default::default()
     };
 
@@ -73,14 +81,19 @@ async fn health_and_settings_over_http() {
         "ok"
     );
 
+    // Code intelligence was not sent, so it stays as it was: on.
     let set = json!({"settings": {"forgejoBaseUrl": "https://forge.example"}});
+    let got = json!({"settings": {
+        "forgejoBaseUrl": "https://forge.example",
+        "codeIntelligence": {"enabled": true, "showScope": true}
+    }});
     assert_eq!(
-        call(&base, "SettingsService/UpdateSettings", set.clone()).await,
-        set
+        call(&base, "SettingsService/UpdateSettings", set).await,
+        got
     );
     assert_eq!(
         call(&base, "SettingsService/GetSettings", json!({})).await,
-        set
+        got
     );
 }
 

@@ -60,6 +60,9 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
   `GET /repos/{o}/{r}/raw/{path}?ref={sha}` (forgejo-api sends `/` in `path` as `%2F`; Forgejo accepts it). The
   axum mock takes `{n}` as a string and branches on `.diff` (`/pulls/{n}` and `/pulls/{n}.diff` clash otherwise);
   `Forge.diffs` and `Forge.files` hold the bodies. `e2e/pr.spec.ts` serves the frozen `tests/fixtures/diff-gaps.ts`.
+- **Code structure in mocks**: `GetFileParts` with `structure: true` reads the head text (and the old side at the PR's
+  `merge_base` for a delete-only hunk); give the mock PR a `merge_base` and serve `raw` at it. `Forge.reads` records
+  each raw read as `sha:path`. `crates/server/tests/structure.rs` reuses the core syntax-scope fixture.
 - **Pierre renders in a shadow root**: Playwright's `locator('[data-line]')` pierces it, but a failure's
   `error-context.md` snapshot leaves it out, so debug with `el.shadowRoot` in `evaluate`. `pre[data-diff-type="split" | "single"]` tells the layout.
 

@@ -1,0 +1,15 @@
+Tag queries (queries/tags.scm) copied byte-for-byte from the official grammar packages, at the versions the donor app
+vendors; crates/core/tests/syntax_scope.rs pins their SHA-256. The grammars themselves are the Rust crates of the same
+versions (Cargo.toml). JSON and YAML ship no tag query.
+
+tree-sitter-typescript 0.23.2 (MIT)   typescript-tags.scm (also used for tsx)
+tree-sitter-javascript 0.25.0 (MIT)   javascript-tags.scm
+tree-sitter-rust 0.24.0 (MIT)         rust-tags.scm
+tree-sitter-go 0.25.0 (MIT)           go-tags.scm
+tree-sitter-python 0.25.0 (MIT)       python-tags.scm
+tree-sitter-java 0.23.5 (MIT)         java-tags.scm
+tree-sitter-c-sharp 0.24.0 (MIT)      csharp-tags.scm
+tree-sitter-json 0.24.8 (MIT)
+tree-sitter-yaml 0.7.1 (MIT)
+
+Each licence is in licenses/.

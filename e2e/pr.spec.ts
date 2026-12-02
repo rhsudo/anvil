@@ -11,6 +11,40 @@ let forgejo: Server;
 let base = '';
 let head = 'head1';
 
+// A TypeScript file for code structure: short() is changed near its top, close enough to its end to show whole; a
+// change deep in the 40-line Store.save() keeps its context and names its place.
+const scopeAfter = [
+	"import { a } from './a';",
+	'',
+	'export function short(): number {',
+	'  const n = a;',
+	'  return n + 1;',
+	...Array.from({ length: 9 }, (_, i) => `  void ${i};`),
+	'}',
+	'',
+	...Array.from({ length: 20 }, (_, i) => `export const c${i} = ${i};`),
+	'',
+	'export class Store {',
+	'  save(): number {',
+	...Array.from({ length: 40 }, (_, i) => `    let t${i} = ${i === 20 ? 'a' : i};`),
+	'    return 0;',
+	'  }',
+	'}'
+];
+/** One-line replacements at these 1-based lines, as hunks with three lines of context. */
+const scopeBefore = (line: number) => (line === 5 ? '  return n;' : '    let t20 = 20;');
+const scopePatch = () =>
+	[5, 60]
+		.map((line) => {
+			const from = Math.max(1, line - 3);
+			const to = Math.min(scopeAfter.length, line + 3);
+			const rows = scopeAfter
+				.slice(from - 1, to)
+				.flatMap((text, i) => (from + i === line ? [`-${scopeBefore(line)}`, `+${text}`] : [` ${text}`]));
+			return [`@@ -${from},${to - from + 1} +${from},${to - from + 1} @@`, ...rows].join('\n');
+		})
+		.join('\n');
+
 const wholeDiff = () =>
 	[
 		'diff --git a/src/gaps.ts b/src/gaps.ts',
@@ -33,6 +67,11 @@ const wholeDiff = () =>
 		' export const a = 1;',
 		'-export const b = 2;',
 		'+export const b = 3;',
+		'diff --git a/src/scope.ts b/src/scope.ts',
+		'index 6666666..7777777 100644',
+		'--- a/src/scope.ts',
+		'+++ b/src/scope.ts',
+		scopePatch(),
 		''
 	].join('\n');
 
@@ -54,8 +93,8 @@ const pr = () => {
 		requested_reviewers: [{ login: 'me' }],
 		comments: 0,
 		review_comments: 0,
-		additions: 3004,
-		deletions: 3,
+		additions: 3006,
+		deletions: 5,
 		base: { ref: 'main', sha: 'base', repo: repository },
 		head: { ref: 'gaps', sha: head, repo: repository }
 	};
@@ -85,6 +124,7 @@ test.beforeAll(async () => {
 		if (path === '/api/v1/repos/team/app/pulls/1') return json(pr());
 		if (path === '/api/v1/repos/team/app/pulls/1.diff') return res.end(wholeDiff());
 		if (decodeURIComponent(path) === '/api/v1/repos/team/app/raw/src/gaps.ts') return res.end(diffGapsAfter);
+		if (decodeURIComponent(path) === '/api/v1/repos/team/app/raw/src/scope.ts') return res.end(`${scopeAfter.join('\n')}\n`);
 		if (/\/(reviews|comments)$/.test(path)) return json([], 0);
 		if (path.endsWith('/status')) return json({ statuses: [] });
 		if (path.includes('/git/commits/')) return json({ author: { login: 'ana' }, committer: { login: 'ana' }, commit: {} });
@@ -119,7 +159,7 @@ test('a PR opens from the queue, shows its diff with gaps to reveal, and is read
 	await expect(page).toHaveURL(/\/pr\/team\/app\/1$/);
 	await expect(page.getByRole('heading', { name: 'Gaps and a huge file' })).toBeVisible();
 	await expect(page.getByTestId('pr-state')).toHaveText('open');
-	await expect(page.getByTestId('file-list').getByRole('link')).toHaveText([/src\/gaps\.ts/, /zz\/huge\.ts/, /src\/last\.ts/]);
+	await expect(page.getByTestId('file-list').getByRole('link')).toHaveText([/src\/gaps\.ts/, /zz\/huge\.ts/, /src\/last\.ts/, /src\/scope\.ts/]);
 
 	// The hunk headers name their new lines, as the core test asserts; the patch alone shows three gaps.
 	const ranges = gapsFile(page).getByTestId('hunk-range');
@@ -166,4 +206,39 @@ test('a PR opens from the queue, shows its diff with gaps to reveal, and is read
 	await page.getByRole('link', { name: 'Queue' }).click();
 	await expect(row).toHaveCount(1);
 	await expect(row.getByTestId('unread')).toHaveCount(0);
+});
+
+test('hunks name the code around them; a crumb shows its definition and marks it, and a short one collapses', async ({ page }) => {
+	await signIn(page);
+	await page.goto('/pr/team/app/1');
+	const file = page.getByRole('region', { name: 'src/scope.ts' });
+	const hunks = file.getByTestId('diff-hunk');
+	await expect(hunks).toHaveCount(2);
+
+	// short() is 13 lines and the change is near its top: it shows whole, and offers to collapse.
+	const first = hunks.nth(0);
+	await expect(first.getByTestId('hunk-crumbs')).toContainText('short');
+	await expect(first.getByTestId('hunk-range')).toHaveText('L2–15');
+	await first.getByTestId('collapse-scope').click();
+	await expect(first.getByTestId('hunk-range')).toHaveText('L2–8');
+	await expect(first.getByTestId('show-definition')).toHaveText('Show whole function');
+
+	// The change deep in save() names class Store › save; its crumb shows the method whole and marks it.
+	const second = hunks.nth(1);
+	const crumbs = second.getByTestId('hunk-crumb');
+	await expect(crumbs).toHaveCount(2);
+	await expect(crumbs.nth(0)).toContainText('Store');
+	await expect(crumbs.nth(1)).toContainText('save');
+	await expect(second.getByTestId('hunk-range')).toHaveText('L57–63');
+	await crumbs.nth(1).click();
+	await expect(second.getByTestId('hunk-range')).toHaveText('L39–81');
+	const marked = file.locator('[data-line][data-here]').first();
+	await expect(marked).toBeAttached();
+
+	// Jumping again within the band's 2 s switches to the other copy of its keyframes, so it plays from the start.
+	const copy = await marked.getAttribute('data-here');
+	const other = copy === 'a' ? 'b' : 'a';
+	await crumbs.nth(1).click();
+	await expect(marked).toHaveAttribute('data-here', other);
+	expect(await marked.evaluate((el) => getComputedStyle(el, '::after').animationName)).toBe(`anvil-here-band-${other}`);
 });

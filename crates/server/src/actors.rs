@@ -7,16 +7,19 @@ use actix::prelude::*;
 use sqlx::SqlitePool;
 use tokio::sync::mpsc;
 
+use anvil_core::code_intelligence::{CodeIntelligenceSettings, code_intelligence_settings};
 use anvil_core::host_access::{HostFailure, access_message};
 use anvil_core::pr_inactivity;
+use anvil_core::syntax_scope::SyntaxLanguage;
 
 use crate::host::{self, Secret};
-use crate::proto::anvil::v1::{AuthStatus, QueueSnapshot, Settings};
+use crate::proto::anvil::v1::{AuthStatus, CodeIntelligence, QueueSnapshot, Settings};
 
 const FORGEJO_BASE_URL: &str = "forgejo_base_url";
 const FORGEJO_TOKEN: &str = "forgejo_token";
 const WATCHED_REPOS: &str = "watched_repos";
 const PR_INACTIVITY_DAYS: &str = "pr_inactivity_days";
+const CODE_INTELLIGENCE: &str = "code_intelligence";
 
 /// Why an actor refused a request. Controllers map each kind to a ConnectRPC code.
 #[derive(Debug)]
@@ -83,8 +86,40 @@ pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
         pr_inactivity_days: days
             .and_then(|d| d.parse().ok())
             .unwrap_or(pr_inactivity::DEFAULT_PR_INACTIVITY_DAYS),
+        code_intelligence: code_intelligence_proto(&code_intelligence(pool).await?).into(),
         ..Default::default()
     })
+}
+
+/// Settings › Code intelligence, as saved (`{"enabled", "showScope", "disabled"}`), normalized.
+pub(crate) async fn code_intelligence(
+    pool: &SqlitePool,
+) -> Result<CodeIntelligenceSettings, sqlx::Error> {
+    let saved = get(pool, CODE_INTELLIGENCE).await?;
+    let value = saved
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or(serde_json::Value::Null);
+    Ok(code_intelligence_settings(&value))
+}
+
+fn code_intelligence_proto(c: &CodeIntelligenceSettings) -> CodeIntelligence {
+    CodeIntelligence {
+        enabled: c.enabled,
+        show_scope: c.show_scope,
+        disabled_languages: c.disabled.iter().map(|l| l.as_str().to_owned()).collect(),
+        ..Default::default()
+    }
+}
+
+/// The saved form of an update; unknown languages are dropped, as on load.
+fn code_intelligence_json(c: &CodeIntelligence) -> String {
+    let disabled: Vec<SyntaxLanguage> = c
+        .disabled_languages
+        .iter()
+        .filter_map(|l| SyntaxLanguage::parse(l))
+        .collect();
+    let value = serde_json::json!({ "enabled": c.enabled, "showScope": c.show_scope, "disabled": disabled });
+    value.to_string()
 }
 
 /// `owner/name`, trimmed, deduplicated case-insensitively, in the order typed.
@@ -135,10 +170,15 @@ impl Handler<UpdateSettings> for SettingsActor {
                 )));
             }
             let mut tx = pool.begin().await?;
-            for (key, value) in [
+            let mut rows = vec![
                 (WATCHED_REPOS, watched),
                 (PR_INACTIVITY_DAYS, s.pr_inactivity_days.to_string()),
-            ] {
+            ];
+            // Unset: left as it is, so a form without these switches cannot reset them.
+            if let Some(c) = s.code_intelligence.as_option() {
+                rows.push((CODE_INTELLIGENCE, code_intelligence_json(c)));
+            }
+            for (key, value) in rows {
                 sqlx::query(
                     "INSERT INTO settings (key, value) VALUES (?, ?) \
                      ON CONFLICT(key) DO UPDATE SET value = excluded.value",

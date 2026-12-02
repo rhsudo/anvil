@@ -29,6 +29,7 @@ async fn forge_with_pr() -> (String, Shared) {
         let mut f = forge.lock().unwrap();
         let mut p = pr(&base, "o/r", 1, "ana", "2026-11-16T10:00:00Z", "h1");
         (p["additions"], p["deletions"]) = (json!(6), json!(5));
+        p["changed_files"] = json!(4);
         f.prs = vec![p];
         f.search.insert("review_requested", vec![key("o/r", 1)]);
         f.diffs.insert(key("o/r", 1), whole_diff());
@@ -91,7 +92,7 @@ fn unread_of(s: &Value) -> String {
 
 #[actix_rt::test]
 async fn a_pr_lists_the_files_of_its_diff() {
-    let (forge_url, _forge) = forge_with_pr().await;
+    let (forge_url, forge) = forge_with_pr().await;
     let dir = tempfile::tempdir().unwrap();
     let (now, _) = clock(NOW);
     let a = anvil(&dir.path().join("a.db"), now).await;
@@ -112,6 +113,30 @@ async fn a_pr_lists_the_files_of_its_diff() {
     assert!(
         pr.get("diffWarning").is_none(),
         "The diff agrees with the PR's counts: {pr}"
+    );
+    // Forgejo counts with numstat; its .diff may line a moved line up differently: one more each way is not a loss.
+    let counts = |adds: u64, dels: u64| {
+        let p = &mut forge.lock().unwrap().prs[0];
+        (p["additions"], p["deletions"]) = (json!(adds), json!(dels));
+    };
+    let files = |n: u64| forge.lock().unwrap().prs[0]["changed_files"] = json!(n);
+    counts(5, 4);
+    let pr = a.call("PrService/GetPr", json!({"pr": pr_ref()})).await;
+    assert!(pr.get("diffWarning").is_none(), "{pr}");
+    // A diff cut short changes the net count.
+    counts(9, 5);
+    let pr = a.call("PrService/GetPr", json!({"pr": pr_ref()})).await;
+    assert_eq!(
+        pr["diffWarning"],
+        "Forgejo reports +9 −5 for this PR, but its diff shows +6 −5. Some changes may be missing."
+    );
+    // A whole file left out, even one with as many lines added as deleted.
+    counts(6, 5);
+    files(5);
+    let pr = a.call("PrService/GetPr", json!({"pr": pr_ref()})).await;
+    assert_eq!(
+        pr["diffWarning"],
+        "Forgejo reports 5 changed files for this PR, but its diff shows 4. Some changes may be missing."
     );
 
     let (status, body) = call(

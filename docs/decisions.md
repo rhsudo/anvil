@@ -64,3 +64,15 @@ Not ported yet: the donor's web fonts (`fonts.css`: Plus Jakarta Sans, JetBrains
 **Team requests.** `team_requests` is off, as in the donor's default: a PR found by the `review_requested` search without the user among `requested_reviewers` counts as a team request and does not enter Review.
 
 **Not ported.** `overview-freshness.ts` (the queue's sync line is shown instead), front-page tiles, "new since last visit" (G3), quick actions (G5, G11), keyboard navigation (G15).
+
+## Code structure (G4a)
+
+**Native tree-sitter on the server.** The donor parses in the browser with `web-tree-sitter` 0.27.2 and vendored `.wasm` grammars. Anvil parses in `crates/core` (pure compute, no I/O) with the `tree-sitter` crate 0.27 and the grammar crates pinned to the donor's versions (`scripts/vendor-tree-sitter.mjs` in the donor), so node names and query captures match. The server runs parsing on `spawn_blocking`.
+
+**Tag queries vendored byte-for-byte.** `crates/core/queries/*-tags.scm` are the donor's files; a test checks their SHA-256 against the donor's manifest. The grammar crates' own `TAGS_QUERY` constants are not used: they can differ from the donor's copies.
+
+**Merge base for the old side.** A hunk that only deletes names its place from the old file. Anvil reads it at the PR's `merge_base` (what the `.diff` is taken against), not `base.sha`, which moves as the base branch does. `host::pull_with_base` returns it beside the `ReviewMember`; it is not a field of the core type.
+
+**View state replays on the server.** Gap clicks, shown definitions (ordered among the clicks by `after_reveals`) and collapsed show-scope keys travel with each `GetFileParts`, as G3's clicks do. A pinned signature splits a gap, so later clicks name gaps after the split; replaying in order keeps them right.
+
+**Code intelligence settings** are one JSON row (`code_intelligence`) in the settings table, read with the donor's parser. An update without the field leaves it unchanged, so the existing Settings form does not reset it.

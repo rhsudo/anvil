@@ -8,9 +8,8 @@
 //! ones plus a fixed offset. The patch already says where each gap starts and ends on both sides; the after text only
 //! fills it in, and must agree with every line the patch shows on the new side.
 //!
-//! Not ported here: explanation topics (`partial`, opaque gaps, `markHidden`, `sealedGaps`, `markElsewhere`) → G7;
-//! breadcrumb jumps and pins (`placeOfLine`, `newLineAt`, `hiddenBetween`, `revealSpan`, `pinLines`, `withPins`) →
-//! G4; the renderer's slice cache keys (`hunkFingerprint`, `sliceCacheId`, `patchDigest`) are not needed. The donor
+//! Not ported here: explanation topics (`partial`, opaque gaps, `markHidden`, `sealedGaps`, `markElsewhere`) → G7.
+//! The renderer's slice cache keys (`hunkFingerprint`, `sliceCacheId`, `patchDigest`) are not needed. The donor
 //! read hunks from its renderer's parsed diff (`hunksFromDiff`); `parse_patch` reads the patch text directly.
 
 use std::collections::BTreeMap;
@@ -89,7 +88,8 @@ pub enum GapDirection {
     All,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Side {
     Before,
     After,
@@ -726,4 +726,276 @@ pub fn shown_selection(
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+// ── Jumps and pins (G4a) ────────────────────────────────────────────────────
+
+/// Where a line of one side is among a diff's parts: a row of a hunk, or hidden in a gap, whose bar stands in for it.
+/// A line that neither shows nor hides gives the nearest shown row or gap above it, and `Top` when nothing is above
+/// it. Nothing is revealed to find it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinePlace {
+    Row { key: String, row: usize, line: i64 },
+    Gap { gap: usize },
+    Top,
+}
+
+pub fn place_of_line(parts: &[GapPart], side: Side, line: i64) -> LinePlace {
+    let mut above = LinePlace::Top;
+    for part in parts {
+        match part {
+            GapPart::Gap {
+                gap, start, end, ..
+            } => {
+                let offset = if side == Side::Before {
+                    gap.old_offset
+                } else {
+                    0
+                };
+                let (start, end) = (start + offset, end.map_or(i64::MAX, |e| e + offset));
+                if start > line {
+                    return above;
+                }
+                if start > end {
+                    continue;
+                }
+                if line <= end {
+                    return LinePlace::Gap { gap: gap.index };
+                }
+                above = LinePlace::Gap { gap: gap.index };
+            }
+            GapPart::Hunk { key, hunk } => {
+                let (mut old_line, mut new_line) = (hunk.old_start, hunk.new_start);
+                for (row, r) in hunk.rows.iter().enumerate() {
+                    let shows = if side == Side::Before {
+                        r.kind != RowKind::Add
+                    } else {
+                        r.kind != RowKind::Del
+                    };
+                    let at = if side == Side::Before {
+                        old_line
+                    } else {
+                        new_line
+                    };
+                    if r.kind != RowKind::Add {
+                        old_line += 1;
+                    }
+                    if r.kind != RowKind::Del {
+                        new_line += 1;
+                    }
+                    if !shows {
+                        continue;
+                    }
+                    if at == line {
+                        return LinePlace::Row {
+                            key: key.clone(),
+                            row,
+                            line,
+                        };
+                    }
+                    if at > line {
+                        return above;
+                    }
+                    above = LinePlace::Row {
+                        key: key.clone(),
+                        row,
+                        line: at,
+                    };
+                }
+            }
+        }
+    }
+    above
+}
+
+/// A line of one side as a new line, for reveals, which are in new numbers: an old line hidden in a gap maps through
+/// the gap's offset, and a deleted row maps to the new line where it sits. None where the parts do not say.
+pub fn new_line_at(parts: &[GapPart], side: Side, line: i64) -> Option<i64> {
+    if side == Side::After {
+        return Some(line);
+    }
+    for part in parts {
+        match part {
+            GapPart::Gap {
+                gap, start, end, ..
+            } => {
+                let offset = gap.old_offset;
+                if line >= start + offset && end.is_none_or(|e| line <= e + offset) {
+                    return Some(line - offset);
+                }
+            }
+            GapPart::Hunk { hunk, .. } => {
+                let (mut old_line, mut new_line) = (hunk.old_start, hunk.new_start);
+                for r in &hunk.rows {
+                    if r.kind != RowKind::Add && old_line == line {
+                        return Some(new_line);
+                    }
+                    if r.kind != RowKind::Add {
+                        old_line += 1;
+                    }
+                    if r.kind != RowKind::Del {
+                        new_line += 1;
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Whether any line from new line `start` to `end` is hidden in a gap that can show it.
+pub fn hidden_between(parts: &[GapPart], start: i64, end: i64) -> bool {
+    parts.iter().any(|part| {
+        matches!(part, GapPart::Gap { start: s, end: e, hidden, .. }
+            if hidden.is_some_and(|h| h != 0) && *s <= end && e.is_none_or(|e| e >= start))
+    })
+}
+
+/// Reveals new lines `start`–`end` where they continue a hunk: the top of a gap continues the hunk above it, and the
+/// bottom continues the hunk below. A span that touches no hunk in a gap leaves that gap alone; `pin_lines` shows
+/// such lines. Reveals only grow, so applying the same span twice changes nothing.
+pub fn reveal_span(reveals: &GapReveals, gaps: &[DiffGap], start: i64, end: i64) -> GapReveals {
+    let mut next = reveals.clone();
+    for gap in gaps {
+        let Some(gap_end) = gap.new_end else { continue };
+        if end < gap.new_start || start > gap_end {
+            continue;
+        }
+        let current = next.get(&gap.index).copied().unwrap_or_default();
+        let down = if start <= gap.new_start {
+            current.down.max(end.min(gap_end) - gap.new_start + 1)
+        } else {
+            current.down
+        };
+        let up = if end >= gap_end {
+            current.up.max(gap_end - start.max(gap.new_start) + 1)
+        } else {
+            current.up
+        };
+        if down != current.down || up != current.up {
+            next.insert(gap.index, GapReveal { down, up });
+        }
+    }
+    next
+}
+
+/// Shows new lines `start`–`end` in the middle of a gap, such as a long function's signature far above its change.
+/// Lines that touch what a gap already shows extend that reveal. The rest are returned as a pin: `with_pins` makes it
+/// a hunk of unchanged lines, which splits the gap in two. Reveals are by gap index, so the reveals of the gaps after
+/// the pin move up one.
+pub fn pin_lines(
+    hunks: &[GapHunk],
+    gaps: &[DiffGap],
+    reveals: &GapReveals,
+    start: i64,
+    end: i64,
+) -> (Option<(i64, i64)>, GapReveals) {
+    let Some((gap, gap_end)) = gaps.iter().find_map(|g| {
+        g.new_end
+            .filter(|e| start >= g.new_start && start <= *e)
+            .map(|e| (g, e))
+    }) else {
+        return (None, reveals.clone());
+    };
+    let current = reveals.get(&gap.index).copied().unwrap_or_default();
+    let (above, below) = (gap.index > 0, gap.index < hunks.len());
+    let shown_top = if above {
+        gap.new_start.saturating_add(current.down)
+    } else {
+        gap.new_start
+    };
+    let shown_bottom = if below {
+        gap_end.saturating_sub(current.up)
+    } else {
+        gap_end
+    };
+    let (from, to) = (start.max(shown_top), end.min(shown_bottom));
+    if from > to {
+        return (None, reveals.clone());
+    }
+    if above && from == shown_top {
+        return (None, reveal_span(reveals, gaps, gap.new_start, to));
+    }
+    if below && to == shown_bottom {
+        return (None, reveal_span(reveals, gaps, from, gap_end));
+    }
+    let mut shifted = GapReveals::new();
+    for (&index, &value) in reveals {
+        if index < gap.index {
+            shifted.insert(index, value);
+        } else if index > gap.index {
+            shifted.insert(index + 1, value);
+        }
+    }
+    shifted.insert(
+        gap.index,
+        GapReveal {
+            down: current.down,
+            up: 0,
+        },
+    );
+    shifted.insert(
+        gap.index + 1,
+        GapReveal {
+            down: 0,
+            up: current.up,
+        },
+    );
+    (Some((from, to)), shifted)
+}
+
+/// The hunks with each pinned span of new lines as a hunk of unchanged lines, in order. A pin is clipped to the gaps
+/// it crosses: the part a hunk already shows is left to the hunk, and the part on each side of it is pinned.
+pub fn with_pins(hunks: &[GapHunk], pins: &[(i64, i64)], lines: &[String]) -> Vec<GapHunk> {
+    if pins.is_empty() {
+        return hunks.to_vec();
+    }
+    let mut sorted = pins.to_vec();
+    sorted.sort_by_key(|p| p.0);
+    let mut result = Vec::new();
+    let (mut p, mut previous_old, mut previous_new) = (0usize, 0i64, 0i64);
+    let mut pin_until =
+        |next: i64, result: &mut Vec<GapHunk>, previous_old: &mut i64, previous_new: &mut i64| {
+            while p < sorted.len() && sorted[p].0 < next {
+                let (from, to) = sorted[p];
+                let start = from.max(*previous_new + 1);
+                let end = to.min(next - 1).min(lines.len() as i64);
+                if start <= end {
+                    let offset = *previous_old - *previous_new;
+                    result.push(GapHunk {
+                        old_start: start + offset,
+                        new_start: start,
+                        rows: lines[(start - 1) as usize..end as usize]
+                            .iter()
+                            .map(|text| DiffRow {
+                                kind: RowKind::Context,
+                                text: text.clone(),
+                            })
+                            .collect(),
+                        no_eof_old: false,
+                        no_eof_new: false,
+                    });
+                    *previous_old = end + offset;
+                    *previous_new = end;
+                }
+                // A pin that runs on past the next hunk keeps its rest for the gap after it.
+                if to >= next {
+                    break;
+                }
+                p += 1;
+            }
+        };
+    for hunk in hunks {
+        pin_until(
+            hunk.new_start,
+            &mut result,
+            &mut previous_old,
+            &mut previous_new,
+        );
+        result.push(hunk.clone());
+        previous_old = old_end(hunk);
+        previous_new = new_end(hunk);
+    }
+    pin_until(i64::MAX, &mut result, &mut previous_old, &mut previous_new);
+    result
 }

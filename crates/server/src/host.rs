@@ -210,12 +210,26 @@ pub async fn pull(
     number: u64,
     role: Role,
 ) -> Result<ReviewMember, HostFailure> {
+    Ok(pull_with_base(forgejo, repo, number, role).await?.0)
+}
+
+/// The PR and its merge base: the commit its diff is taken from, which the old side of a file is read at. Falls back
+/// to the base branch's head when Forgejo leaves it out.
+pub async fn pull_with_base(
+    forgejo: &Forgejo,
+    repo: &str,
+    number: u64,
+    role: Role,
+) -> Result<(ReviewMember, String), HostFailure> {
     let (owner, name) = split(repo);
-    let pr = forgejo
+    let mut pr = forgejo
         .repo_get_pull_request(owner, name, number as i64)
         .await
         .map_err(classify)?;
-    Ok(member(pr, role))
+    let merge_base = pr.merge_base.take().filter(|b| !b.is_empty());
+    let member = member(pr, role);
+    let merge_base = merge_base.unwrap_or_else(|| member.base_sha.clone());
+    Ok((member, merge_base))
 }
 
 /// The PR's whole diff as git writes it (`GET /pulls/{n}.diff`): Forgejo's files list carries no patches.
