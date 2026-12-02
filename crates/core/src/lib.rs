@@ -1,12 +1,15 @@
 //! Domain logic ported from the donor app. No I/O.
 
 pub mod attention;
+pub mod code_intelligence;
 pub mod collate;
 pub mod diff_files;
 pub mod diff_gaps;
+pub mod file_kinds;
 pub mod focus_refresh;
 pub mod host_access;
 pub mod host_actors;
+pub mod hunk_scopes;
 pub mod merge_conflicts;
 pub mod merge_readiness;
 pub mod muted_prs;
@@ -23,6 +26,9 @@ pub mod queue_signal_store;
 pub mod queue_signals;
 pub mod response_needed;
 pub mod saved_views;
+pub mod show_scope;
 pub mod snooze;
 pub mod starred_prs;
+pub mod syntax_contents;
+pub mod syntax_scope;
 pub mod workbench;

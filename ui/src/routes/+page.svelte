@@ -3,7 +3,7 @@
 	import { auth, health, settings } from '#lib/api.ts';
 	import { ConnectError } from '@connectrpc/connect';
 	import type { AuthStatus } from '../client/anvil/v1/auth_pb.ts';
-	import type { Settings } from '../client/anvil/v1/settings_pb.ts';
+	import type { CodeIntelligence, Settings } from '../client/anvil/v1/settings_pb.ts';
 	import { field, label, primary, secondary } from '#lib/ui.ts';
 
 	let status = $state('connecting…');
@@ -20,6 +20,23 @@
 	let authBusy = $state(false);
 	// Forms stay disabled until the stored state loads, so a late reply cannot overwrite what was typed.
 	let loaded = $state(false);
+	/** The stored settings, as last loaded or saved: code intelligence saves on each switch, with the rest unchanged. */
+	let stored = $state<Settings | undefined>();
+	let code = $state({ enabled: true, showScope: true, disabledLanguages: [] as string[] });
+	let codeMessage = $state('');
+	// The grammars Anvil bundles (crates/core syntax_scope), by the names Settings stores.
+	const LANGUAGES: [string, string][] = [
+		['typescript', 'TypeScript'],
+		['tsx', 'TSX'],
+		['javascript', 'JavaScript'],
+		['rust', 'Rust'],
+		['go', 'Go'],
+		['python', 'Python'],
+		['java', 'Java'],
+		['csharp', 'C#'],
+		['json', 'JSON'],
+		['yaml', 'YAML']
+	];
 
 	const authLine = $derived(
 		authError ||
@@ -70,9 +87,34 @@
 	});
 
 	function show(s: Settings | undefined) {
+		stored = s;
+		const c: Partial<CodeIntelligence> = s?.codeIntelligence ?? {};
+		code = { enabled: c.enabled ?? true, showScope: c.showScope ?? true, disabledLanguages: [...(c.disabledLanguages ?? [])] };
 		baseUrl = s?.forgejoBaseUrl ?? '';
 		watched = (s?.watchedRepos ?? []).join('\n');
 		inactivityDays = s?.prInactivityDays ?? 30;
+	}
+
+	async function saveCode(next: typeof code) {
+		// Without the stored settings, saving would send an empty base URL, which also signs out.
+		const s = stored;
+		if (!s) return;
+		code = next;
+		try {
+			const r = await settings.updateSettings({
+				settings: {
+					forgejoBaseUrl: s.forgejoBaseUrl,
+					watchedRepos: s.watchedRepos,
+					prInactivityDays: s.prInactivityDays,
+					codeIntelligence: next
+				}
+			});
+			stored = r.settings;
+			codeMessage = '';
+		} catch (e) {
+			codeMessage = `Not saved: ${ConnectError.from(e).rawMessage}`;
+			show(stored);
+		}
 	}
 
 	async function save(event: SubmitEvent) {
@@ -108,6 +150,62 @@
 			</div>
 		</fieldset>
 	</form>
+
+	<section class="flex flex-col gap-3" aria-labelledby="code-intelligence-title">
+		<h2 id="code-intelligence-title" class="text-[length:var(--type-section-title)] font-semibold">Code intelligence</h2>
+		<fieldset disabled={!stored} class="contents">
+			<label class="flex items-start gap-2">
+				<input type="checkbox" class="mt-1" checked={code.enabled} onchange={() => saveCode({ ...code, enabled: !code.enabled })} />
+				<span class="flex flex-col">
+					<span class={label}>Show code structure in diffs</span>
+					<span class="text-[length:var(--type-caption)] text-muted-foreground"
+						>Name the function or class around each change, and offer Show whole function.</span
+					>
+				</span>
+			</label>
+			<label class="flex items-start gap-2">
+				<input
+					type="checkbox"
+					class="mt-1"
+					checked={code.enabled && code.showScope}
+					disabled={!code.enabled}
+					onchange={() => saveCode({ ...code, showScope: !code.showScope })}
+				/>
+				<span class="flex flex-col">
+					<span class={label}>Show the whole function or class when it’s short</span>
+					<span class="text-[length:var(--type-caption)] text-muted-foreground"
+						>When at most 10 more lines above and below a change complete the function, method or class around it, show
+						all of it. Collapse it on any hunk.</span
+					>
+				</span>
+			</label>
+			<div role="group" aria-label="Languages" class="flex flex-col gap-1 {code.enabled ? '' : 'opacity-50'}">
+				<p class="text-[length:var(--type-caption)] text-muted-foreground">Languages</p>
+				<ul class="grid grid-cols-2 gap-x-6 gap-y-1">
+					{#each LANGUAGES as [id, name] (id)}
+						{@const on = !code.disabledLanguages.includes(id)}
+						<li>
+							<label class="flex items-center gap-2 text-[length:var(--type-control)]">
+								<input
+									type="checkbox"
+									checked={on}
+									disabled={!code.enabled}
+									aria-label="Code structure for {name}"
+									onchange={() =>
+										saveCode({
+											...code,
+											disabledLanguages: on ? [...code.disabledLanguages, id] : code.disabledLanguages.filter((l) => l !== id)
+										})}
+								/>
+								{name}
+							</label>
+						</li>
+					{/each}
+				</ul>
+			</div>
+			{#if codeMessage}<p role="alert" class="text-[length:var(--type-control)] text-destructive">{codeMessage}</p>{/if}
+		</fieldset>
+	</section>
 
 	<form onsubmit={saveToken} class="flex flex-col gap-3">
 		<fieldset disabled={!loaded} class="contents">

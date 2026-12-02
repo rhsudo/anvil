@@ -408,6 +408,9 @@ impl PrService for PrSvc {
                 number,
                 path: r.path,
                 reveals: r.reveals,
+                shows: r.shows,
+                collapsed: r.collapsed,
+                structure: r.structure,
             })
             .await
             .map_err(internal)?

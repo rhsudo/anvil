@@ -1,6 +1,7 @@
 // The diff renderer (@pierre/diffs, as the donor uses) and the reader's diff appearance.
 import { FileDiff, processFile, type FileDiffOptions } from '@pierre/diffs';
 import type { Attachment } from 'svelte/attachments';
+import { HERE_CSS } from '#lib/here.ts';
 
 export type Layout = 'unified' | 'split';
 
@@ -62,8 +63,13 @@ export function slice(view: SliceView): Attachment<HTMLElement> {
 			overflow: view.wrap ? 'wrap' : 'scroll',
 			disableFileHeader: true,
 			hunkSeparators: 'simple',
-			unsafeCSS: CHANGES_CSS
+			unsafeCSS: CHANGES_CSS + HERE_CSS,
+			// Pending until the rows are drawn: Pierre draws nothing until its highlighter has loaded.
+			onPostRender: (container, _, phase) => {
+				if (phase !== 'unmount' && container.shadowRoot?.querySelector('[data-line]')) node.removeAttribute('data-pending');
+			}
 		};
+		node.setAttribute('data-pending', '');
 		const rendered = new FileDiff(options);
 		rendered.render({ fileDiff: diff, containerWrapper: node });
 		return () => rendered.cleanUp();

@@ -1,4 +1,4 @@
-//! Ported from the donor's `tests/diff-gaps.test.ts`: 16 of its 20 cases.
+//! Ported from the donor's `tests/diff-gaps.test.ts`: 17 of its 20 cases (the pinned-crumb case since G4a).
 //!
 //! The donor parses patches with its diff renderer's `processFile`; Anvil parses them in Rust (`parse_patch`), so
 //! each `hunksFromDiff(parse(…))` here is `parse_patch(…)`, and assertions on the renderer's parsed slice are
@@ -7,8 +7,6 @@
 //! Dropped:
 //! - "line endings and a byte order mark…" (101): its last assertion trims context with the renderer's
 //!   `trimPatchContext`; Anvil has no context-lines setting yet (Forgejo's diff has three). The rest is kept.
-//! - "a pinned crumb finds its line…" (265, #417): `placeOfLine`, `newLineAt`, `hiddenBetween` serve breadcrumb
-//!   jumps → G4.
 //! - "whole-file diffs, without a patch, give the same gaps" (328): needs the renderer's own diff algorithm
 //!   (`parseDiffFromFile`); deferred with the context-lines setting.
 //! - "a topic keeps its saved changes…" (374) and "a topic that leaves out changes…" (398): explanation topics → G7.
@@ -497,4 +495,99 @@ fn a_hunk_names_its_lines_for_a_pinned_header_without_structure() {
             deleted: 0
         }
     );
+}
+
+#[test]
+fn a_pinned_crumb_finds_its_line_without_revealing_anything_a_row_or_the_gap_that_hides_it() {
+    let two = parse_patch("@@ -5,3 +5,4 @@\n a\n-b\n+B\n+B2\n c\n@@ -20,2 +21,1 @@\n-x\n y");
+    let gaps = diff_gaps(&two, Some(25)).unwrap();
+    let parts = revealed_parts(&two, &gaps, &GapReveals::new(), None, SMALL_GAP);
+    assert_eq!(
+        ranges(&parts),
+        [
+            "gap 1-4 (4)",
+            "hunk +5-8 -5",
+            "gap 9-20 (12)",
+            "hunk +21-21 -20",
+            "gap 22-25 (4)"
+        ]
+    );
+    let row = |key: &str, row: usize, line: i64| LinePlace::Row {
+        key: key.into(),
+        row,
+        line,
+    };
+    // Shown rows, on each side in its own numbers.
+    assert_eq!(place_of_line(&parts, Side::After, 6), row("h0", 2, 6));
+    assert_eq!(place_of_line(&parts, Side::Before, 6), row("h0", 1, 6));
+    assert_eq!(place_of_line(&parts, Side::After, 8), row("h0", 4, 8));
+    assert_eq!(place_of_line(&parts, Side::Before, 20), row("h1", 0, 20));
+    assert_eq!(place_of_line(&parts, Side::After, 21), row("h1", 1, 21));
+    // Hidden lines: the bar of their gap. Old lines map through the gap's offset.
+    assert_eq!(
+        place_of_line(&parts, Side::After, 2),
+        LinePlace::Gap { gap: 0 }
+    );
+    assert_eq!(
+        place_of_line(&parts, Side::After, 15),
+        LinePlace::Gap { gap: 1 }
+    );
+    assert_eq!(
+        place_of_line(&parts, Side::Before, 19),
+        LinePlace::Gap { gap: 1 }
+    );
+    assert_eq!(
+        place_of_line(&parts, Side::Before, 8),
+        LinePlace::Gap { gap: 1 }
+    );
+    assert_eq!(
+        place_of_line(&parts, Side::After, 24),
+        LinePlace::Gap { gap: 2 }
+    );
+    // Past everything: the nearest place above. Before everything: the top.
+    assert_eq!(
+        place_of_line(&parts, Side::After, 90),
+        LinePlace::Gap { gap: 2 }
+    );
+    assert_eq!(place_of_line(&parts, Side::After, 0), LinePlace::Top);
+    // Revealed lines are rows of the hunk they joined; nothing else changes.
+    let text: Vec<String> = (1..=25).map(|i| format!("l{i}")).collect();
+    let opened = revealed_parts(
+        &two,
+        &gaps,
+        &reveal_gap(
+            &GapReveals::new(),
+            &gaps[1],
+            two.len(),
+            GapDirection::Down,
+            GAP_STEP,
+        ),
+        Some(&text),
+        SMALL_GAP,
+    );
+    assert_eq!(place_of_line(&opened, Side::After, 15), row("h0", 11, 15));
+    assert_eq!(place_of_line(&opened, Side::Before, 6), row("h0", 1, 6));
+    // Reveals are in new numbers: old lines map through their gap, a deleted row to the new line where it sits.
+    assert_eq!(new_line_at(&parts, Side::After, 15), Some(15));
+    assert_eq!(new_line_at(&parts, Side::Before, 19), Some(20));
+    assert_eq!(new_line_at(&parts, Side::Before, 6), Some(6));
+    assert_eq!(new_line_at(&parts, Side::Before, 7), Some(8));
+    assert_eq!(new_line_at(&parts, Side::Before, 20), Some(21));
+    assert_eq!(new_line_at(&parts, Side::Before, 2), Some(2));
+    // A jump reveals only when a line between the definition and the reader is hidden.
+    assert!(hidden_between(&parts, 2, 6));
+    assert!(!hidden_between(&parts, 5, 8));
+    assert!(hidden_between(&parts, 15, 21));
+    let all = reveal_gap(
+        &GapReveals::new(),
+        &gaps[1],
+        two.len(),
+        GapDirection::All,
+        GAP_STEP,
+    );
+    assert!(!hidden_between(
+        &revealed_parts(&two, &gaps, &all, Some(&text), SMALL_GAP),
+        9,
+        21
+    ));
 }

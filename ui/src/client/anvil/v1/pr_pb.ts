@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/pr.proto.
  */
 export const file_anvil_v1_pr: GenFile = /*@__PURE__*/
-  fileDesc("ChFhbnZpbC92MS9wci5wcm90bxIIYW52aWwudjEiMwoFUHJSZWYSDQoFb3duZXIYASABKAkSDAoEcmVwbxgCIAEoCRINCgVpbmRleBgDIAEoDSKGAQoGUHJGaWxlEgwKBHBhdGgYASABKAkSFQoNcHJldmlvdXNfcGF0aBgCIAEoCRIOCgZzdGF0dXMYAyABKAkSEQoJYWRkaXRpb25zGAQgASgNEhEKCWRlbGV0aW9ucxgFIAEoDRIOCgZiaW5hcnkYBiABKAgSEQoJaGFzX3BhdGNoGAcgASgIIisKDEdldFByUmVxdWVzdBIbCgJwchgBIAEoCzIPLmFudmlsLnYxLlByUmVmIn4KDUdldFByUmVzcG9uc2USIQoCcHIYASABKAsyFS5hbnZpbC52MS5QdWxsUmVxdWVzdBITCgtkZXNjcmlwdGlvbhgCIAEoCRIfCgVmaWxlcxgDIAMoCzIQLmFudmlsLnYxLlByRmlsZRIUCgxkaWZmX3dhcm5pbmcYBCABKAkiKwoJR2FwUmV2ZWFsEgsKA2dhcBgBIAEoDRIRCglkaXJlY3Rpb24YAiABKAkiZgoTR2V0RmlsZVBhcnRzUmVxdWVzdBIbCgJwchgBIAEoCzIPLmFudmlsLnYxLlByUmVmEgwKBHBhdGgYAiABKAkSJAoHcmV2ZWFscxgDIAMoCzITLmFudmlsLnYxLkdhcFJldmVhbCJRCglEaWZmU2xpY2USCwoDa2V5GAEgASgJEg0KBXBhdGNoGAIgASgJEhQKDHVuaWZpZWRfcm93cxgDIAEoDRISCgpzcGxpdF9yb3dzGAQgASgNIocBCghEaWZmSHVuaxILCgNrZXkYASABKAkSEwoLcmFuZ2VfbGFiZWwYAiABKAkSFAoMcmFuZ2Vfc3Bva2VuGAMgASgJEg0KBWFkZGVkGAQgASgNEg8KB2RlbGV0ZWQYBSABKA0SIwoGc2xpY2VzGAYgAygLMhMuYW52aWwudjEuRGlmZlNsaWNlIoABCgpEaWZmR2FwQmFyEgsKA2dhcBgBIAEoDRINCgVzdGFydBgCIAEoDRIQCgNlbmQYAyABKA1IAIgBARITCgZoaWRkZW4YBCABKA1IAYgBARINCgVhYm92ZRgFIAEoCBINCgViZWxvdxgGIAEoCEIGCgRfZW5kQgkKB19oaWRkZW4iWwoIRGlmZlBhcnQSIgoEaHVuaxgBIAEoCzISLmFudmlsLnYxLkRpZmZIdW5rSAASIwoDZ2FwGAIgASgLMhQuYW52aWwudjEuRGlmZkdhcEJhckgAQgYKBHBhcnQiTQoUR2V0RmlsZVBhcnRzUmVzcG9uc2USIQoFcGFydHMYASADKAsyEi5hbnZpbC52MS5EaWZmUGFydBISCgpnYXBfc3RhdHVzGAIgASgJMpQBCglQclNlcnZpY2USOAoFR2V0UHISFi5hbnZpbC52MS5HZXRQclJlcXVlc3QaFy5hbnZpbC52MS5HZXRQclJlc3BvbnNlEk0KDEdldEZpbGVQYXJ0cxIdLmFudmlsLnYxLkdldEZpbGVQYXJ0c1JlcXVlc3QaHi5hbnZpbC52MS5HZXRGaWxlUGFydHNSZXNwb25zZWIGcHJvdG8z", [file_anvil_v1_queue]);
+  fileDesc("ChFhbnZpbC92MS9wci5wcm90bxIIYW52aWwudjEiMwoFUHJSZWYSDQoFb3duZXIYASABKAkSDAoEcmVwbxgCIAEoCRINCgVpbmRleBgDIAEoDSKGAQoGUHJGaWxlEgwKBHBhdGgYASABKAkSFQoNcHJldmlvdXNfcGF0aBgCIAEoCRIOCgZzdGF0dXMYAyABKAkSEQoJYWRkaXRpb25zGAQgASgNEhEKCWRlbGV0aW9ucxgFIAEoDRIOCgZiaW5hcnkYBiABKAgSEQoJaGFzX3BhdGNoGAcgASgIIisKDEdldFByUmVxdWVzdBIbCgJwchgBIAEoCzIPLmFudmlsLnYxLlByUmVmIn4KDUdldFByUmVzcG9uc2USIQoCcHIYASABKAsyFS5hbnZpbC52MS5QdWxsUmVxdWVzdBITCgtkZXNjcmlwdGlvbhgCIAEoCRIfCgVmaWxlcxgDIAMoCzIQLmFudmlsLnYxLlByRmlsZRIUCgxkaWZmX3dhcm5pbmcYBCABKAkiKwoJR2FwUmV2ZWFsEgsKA2dhcBgBIAEoDRIRCglkaXJlY3Rpb24YAiABKAkiPAoQRGVmaW5pdGlvblJldmVhbBIMCgRraW5kGAEgASgJEg0KBXN0YXJ0GAIgASgNEgsKA2VuZBgDIAEoDSJTCg5TaG93RGVmaW5pdGlvbhIqCgZyZXZlYWwYASABKAsyGi5hbnZpbC52MS5EZWZpbml0aW9uUmV2ZWFsEhUKDWFmdGVyX3JldmVhbHMYAiABKA0itQEKE0dldEZpbGVQYXJ0c1JlcXVlc3QSGwoCcHIYASABKAsyDy5hbnZpbC52MS5QclJlZhIMCgRwYXRoGAIgASgJEiQKB3JldmVhbHMYAyADKAsyEy5hbnZpbC52MS5HYXBSZXZlYWwSJwoFc2hvd3MYBCADKAsyGC5hbnZpbC52MS5TaG93RGVmaW5pdGlvbhIRCgljb2xsYXBzZWQYBSADKAkSEQoJc3RydWN0dXJlGAYgASgIIlEKCURpZmZTbGljZRILCgNrZXkYASABKAkSDQoFcGF0Y2gYAiABKAkSFAoMdW5pZmllZF9yb3dzGAMgASgNEhIKCnNwbGl0X3Jvd3MYBCABKA0imAEKBUNydW1iEg0KBWNydW1iGAEgASgJEg8KB2tleXdvcmQYAiABKAkSEgoKanVtcF9sYWJlbBgDIAEoCRIqCgZyZXZlYWwYBCABKAsyGi5hbnZpbC52MS5EZWZpbml0aW9uUmV2ZWFsEg0KBXN0YXJ0GAUgASgNEhMKC3Byb3Zpc2lvbmFsGAYgASgIEgsKA2VuZBgHIAEoDSKsAgoIRGlmZkh1bmsSCwoDa2V5GAEgASgJEhMKC3JhbmdlX2xhYmVsGAIgASgJEhQKDHJhbmdlX3Nwb2tlbhgDIAEoCRINCgVhZGRlZBgEIAEoDRIPCgdkZWxldGVkGAUgASgNEiMKBnNsaWNlcxgGIAMoCzITLmFudmlsLnYxLkRpZmZTbGljZRIfCgZjcnVtYnMYByADKAsyDy5hbnZpbC52MS5DcnVtYhIVCg1jcnVtYnNfc3Bva2VuGAggASgJEioKBnJldmVhbBgJIAEoCzIaLmFudmlsLnYxLkRlZmluaXRpb25SZXZlYWwSFAoMcmV2ZWFsX2xhYmVsGAogASgJEhEKCXNjb3BlX2tleRgLIAEoCRIWCg5jb2xsYXBzZV9sYWJlbBgMIAEoCSKAAQoKRGlmZkdhcEJhchILCgNnYXAYASABKA0SDQoFc3RhcnQYAiABKA0SEAoDZW5kGAMgASgNSACIAQESEwoGaGlkZGVuGAQgASgNSAGIAQESDQoFYWJvdmUYBSABKAgSDQoFYmVsb3cYBiABKAhCBgoEX2VuZEIJCgdfaGlkZGVuIlsKCERpZmZQYXJ0EiIKBGh1bmsYASABKAsyEi5hbnZpbC52MS5EaWZmSHVua0gAEiMKA2dhcBgCIAEoCzIULmFudmlsLnYxLkRpZmZHYXBCYXJIAEIGCgRwYXJ0Ik0KFEdldEZpbGVQYXJ0c1Jlc3BvbnNlEiEKBXBhcnRzGAEgAygLMhIuYW52aWwudjEuRGlmZlBhcnQSEgoKZ2FwX3N0YXR1cxgCIAEoCTKUAQoJUHJTZXJ2aWNlEjgKBUdldFByEhYuYW52aWwudjEuR2V0UHJSZXF1ZXN0GhcuYW52aWwudjEuR2V0UHJSZXNwb25zZRJNCgxHZXRGaWxlUGFydHMSHS5hbnZpbC52MS5HZXRGaWxlUGFydHNSZXF1ZXN0Gh4uYW52aWwudjEuR2V0RmlsZVBhcnRzUmVzcG9uc2ViBnByb3RvMw", [file_anvil_v1_queue]);
 
 /**
  * @generated from message anvil.v1.PrRef
@@ -176,6 +176,67 @@ export const GapRevealSchema: GenMessage<GapReveal> = /*@__PURE__*/
   messageDesc(file_anvil_v1_pr, 4);
 
 /**
+ * A definition's lines to show, from a crumb or "Show whole function".
+ *
+ * @generated from message anvil.v1.DefinitionReveal
+ */
+export type DefinitionReveal = Message<"anvil.v1.DefinitionReveal"> & {
+  /**
+   * whole | signature (a long definition's first lines, pinned above its change)
+   *
+   * @generated from field: string kind = 1;
+   */
+  kind: string;
+
+  /**
+   * first new line
+   *
+   * @generated from field: uint32 start = 2;
+   */
+  start: number;
+
+  /**
+   * last new line
+   *
+   * @generated from field: uint32 end = 3;
+   */
+  end: number;
+};
+
+/**
+ * Describes the message anvil.v1.DefinitionReveal.
+ * Use `create(DefinitionRevealSchema)` to create a new message.
+ */
+export const DefinitionRevealSchema: GenMessage<DefinitionReveal> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 5);
+
+/**
+ * "Show whole function" or a crumb click, in order among the gap clicks.
+ *
+ * @generated from message anvil.v1.ShowDefinition
+ */
+export type ShowDefinition = Message<"anvil.v1.ShowDefinition"> & {
+  /**
+   * @generated from field: anvil.v1.DefinitionReveal reveal = 1;
+   */
+  reveal?: DefinitionReveal | undefined;
+
+  /**
+   * how many of `reveals` came before it
+   *
+   * @generated from field: uint32 after_reveals = 2;
+   */
+  afterReveals: number;
+};
+
+/**
+ * Describes the message anvil.v1.ShowDefinition.
+ * Use `create(ShowDefinitionSchema)` to create a new message.
+ */
+export const ShowDefinitionSchema: GenMessage<ShowDefinition> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 6);
+
+/**
  * @generated from message anvil.v1.GetFilePartsRequest
  */
 export type GetFilePartsRequest = Message<"anvil.v1.GetFilePartsRequest"> & {
@@ -193,6 +254,25 @@ export type GetFilePartsRequest = Message<"anvil.v1.GetFilePartsRequest"> & {
    * @generated from field: repeated anvil.v1.GapReveal reveals = 3;
    */
   reveals: GapReveal[];
+
+  /**
+   * @generated from field: repeated anvil.v1.ShowDefinition shows = 4;
+   */
+  shows: ShowDefinition[];
+
+  /**
+   * Scopes shown whole by show scope that the reader collapsed back (`DiffHunk.scope_key`).
+   *
+   * @generated from field: repeated string collapsed = 5;
+   */
+  collapsed: string[];
+
+  /**
+   * Read and parse the file for its code structure. Without it, hunks carry provisional crumbs from their headers.
+   *
+   * @generated from field: bool structure = 6;
+   */
+  structure: boolean;
 };
 
 /**
@@ -200,7 +280,7 @@ export type GetFilePartsRequest = Message<"anvil.v1.GetFilePartsRequest"> & {
  * Use `create(GetFilePartsRequestSchema)` to create a new message.
  */
 export const GetFilePartsRequestSchema: GenMessage<GetFilePartsRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_pr, 5);
+  messageDesc(file_anvil_v1_pr, 7);
 
 /**
  * A hunk renders as one or more slices; a long hunk is split so slices off screen skip layout.
@@ -236,7 +316,70 @@ export type DiffSlice = Message<"anvil.v1.DiffSlice"> & {
  * Use `create(DiffSliceSchema)` to create a new message.
  */
 export const DiffSliceSchema: GenMessage<DiffSlice> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_pr, 6);
+  messageDesc(file_anvil_v1_pr, 8);
+
+/**
+ * One definition around a hunk, as a crumb of its breadcrumb.
+ *
+ * @generated from message anvil.v1.Crumb
+ */
+export type Crumb = Message<"anvil.v1.Crumb"> & {
+  /**
+   * fn save, class Store, save()
+   *
+   * @generated from field: string crumb = 1;
+   */
+  crumb: string;
+
+  /**
+   * the kind word that starts `crumb`, tinted as a keyword; empty for none
+   *
+   * @generated from field: string keyword = 2;
+   */
+  keyword: string;
+
+  /**
+   * Go to function save
+   *
+   * @generated from field: string jump_label = 3;
+   */
+  jumpLabel: string;
+
+  /**
+   * what clicking it shows; unset when it all shows
+   *
+   * @generated from field: anvil.v1.DefinitionReveal reveal = 4;
+   */
+  reveal?: DefinitionReveal | undefined;
+
+  /**
+   * first new line, to scroll to
+   *
+   * @generated from field: uint32 start = 5;
+   */
+  start: number;
+
+  /**
+   * the hunk header's text, not a parsed definition
+   *
+   * @generated from field: bool provisional = 6;
+   */
+  provisional: boolean;
+
+  /**
+   * last new line: the section a jump marks
+   *
+   * @generated from field: uint32 end = 7;
+   */
+  end: number;
+};
+
+/**
+ * Describes the message anvil.v1.Crumb.
+ * Use `create(CrumbSchema)` to create a new message.
+ */
+export const CrumbSchema: GenMessage<Crumb> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 9);
 
 /**
  * @generated from message anvil.v1.DiffHunk
@@ -275,6 +418,48 @@ export type DiffHunk = Message<"anvil.v1.DiffHunk"> & {
    * @generated from field: repeated anvil.v1.DiffSlice slices = 6;
    */
   slices: DiffSlice[];
+
+  /**
+   * Outermost first; empty outside every definition or without structure.
+   *
+   * @generated from field: repeated anvil.v1.Crumb crumbs = 7;
+   */
+  crumbs: Crumb[];
+
+  /**
+   * In store.rs, impl Store, function save
+   *
+   * @generated from field: string crumbs_spoken = 8;
+   */
+  crumbsSpoken: string;
+
+  /**
+   * "Show whole function": the innermost crumb's reveal
+   *
+   * @generated from field: anvil.v1.DefinitionReveal reveal = 9;
+   */
+  reveal?: DefinitionReveal | undefined;
+
+  /**
+   * Show whole function, Show function signature
+   *
+   * @generated from field: string reveal_label = 10;
+   */
+  revealLabel: string;
+
+  /**
+   * set when show scope shows this hunk's definition whole; send back to collapse it
+   *
+   * @generated from field: string scope_key = 11;
+   */
+  scopeKey: string;
+
+  /**
+   * Collapse function, with `scope_key`
+   *
+   * @generated from field: string collapse_label = 12;
+   */
+  collapseLabel: string;
 };
 
 /**
@@ -282,7 +467,7 @@ export type DiffHunk = Message<"anvil.v1.DiffHunk"> & {
  * Use `create(DiffHunkSchema)` to create a new message.
  */
 export const DiffHunkSchema: GenMessage<DiffHunk> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_pr, 7);
+  messageDesc(file_anvil_v1_pr, 10);
 
 /**
  * @generated from message anvil.v1.DiffGapBar
@@ -336,7 +521,7 @@ export type DiffGapBar = Message<"anvil.v1.DiffGapBar"> & {
  * Use `create(DiffGapBarSchema)` to create a new message.
  */
 export const DiffGapBarSchema: GenMessage<DiffGapBar> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_pr, 8);
+  messageDesc(file_anvil_v1_pr, 11);
 
 /**
  * @generated from message anvil.v1.DiffPart
@@ -365,7 +550,7 @@ export type DiffPart = Message<"anvil.v1.DiffPart"> & {
  * Use `create(DiffPartSchema)` to create a new message.
  */
 export const DiffPartSchema: GenMessage<DiffPart> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_pr, 9);
+  messageDesc(file_anvil_v1_pr, 12);
 
 /**
  * @generated from message anvil.v1.GetFilePartsResponse
@@ -390,7 +575,7 @@ export type GetFilePartsResponse = Message<"anvil.v1.GetFilePartsResponse"> & {
  * Use `create(GetFilePartsResponseSchema)` to create a new message.
  */
 export const GetFilePartsResponseSchema: GenMessage<GetFilePartsResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_pr, 10);
+  messageDesc(file_anvil_v1_pr, 13);
 
 /**
  * One pull request: its metadata and its diff. The server reads the PR's whole diff from Forgejo, splits it into

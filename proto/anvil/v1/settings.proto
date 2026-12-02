@@ -13,6 +13,17 @@ message Settings {
   repeated string watched_repos = 2;
   // PRs not updated for this many days leave the queue; 0 keeps them all.
   uint32 pr_inactivity_days = 3;
+  // Unset in an update: left as it is.
+  CodeIntelligence code_intelligence = 4;
+}
+
+// Whether diffs show code structure (breadcrumbs, Show whole function), whether a short definition around a change
+// shows whole, and which languages are off.
+message CodeIntelligence {
+  bool enabled = 1;
+  bool show_scope = 2;
+  // typescript | tsx | javascript | rust | go | python | java | csharp | json | yaml
+  repeated string disabled_languages = 3;
 }
 
 message GetSettingsRequest {}

@@ -1,31 +1,73 @@
+<script lang="ts" module>
+	// Structure requests read files from Forgejo on a cold server, and a browser opens at most 6 connections to a host:
+	// unlimited, they fill every one, and the highlighter's language chunks queue behind them, so no diff draws.
+	const STRUCTURE_AT_ONCE = 2;
+	let running = 0;
+	const waiting: (() => void)[] = [];
+	async function limited<T>(run: () => Promise<T>): Promise<T> {
+		while (running >= STRUCTURE_AT_ONCE) await new Promise<void>((resolve) => waiting.push(resolve));
+		running++;
+		try {
+			return await run();
+		} finally {
+			running--;
+			waiting.shift()?.();
+		}
+	}
+</script>
+
 <script lang="ts">
-	// One file's diff: hunks with their range headers, and the gap bars between them. The server works out every part;
-	// the reader's clicks on gap bars are view state, sent back with each request.
+	// One file's diff: hunks with their range headers and breadcrumbs, and the gap bars between them. The server works out
+	// every part; the reader's clicks on gap bars, the definitions they show and the scopes they collapse are view state,
+	// sent back with each request. The first request is the patch alone (crumbs from hunk headers); the second asks for
+	// the file's structure, so crumbs resolve in place.
 	import { ConnectError } from '@connectrpc/connect';
+	import { tick } from 'svelte';
 	import { pr } from '#lib/api.ts';
 	import { appearance, slice } from '#lib/diff.svelte.ts';
-	import type { DiffPart, GapReveal, PrFile } from '../client/anvil/v1/pr_pb.ts';
+	import { markSection } from '#lib/here.ts';
+	import type { Crumb, DefinitionReveal, DiffPart, GapReveal, PrFile } from '../client/anvil/v1/pr_pb.ts';
 
 	let { prRef, file }: { prRef: { owner: string; repo: string; index: number }; file: PrFile } = $props();
 
 	const STEP = 20;
 	let clicks = $state<Pick<GapReveal, 'gap' | 'direction'>[]>([]);
+	let shows = $state<{ reveal: DefinitionReveal; afterReveals: number }[]>([]);
+	let collapsed = $state<string[]>([]);
+	let structure = $state(false);
 	let parts = $state<DiffPart[]>([]);
 	let status = $state('');
 	let error = $state('');
 	let loading = $state(true);
+	let host = $state<HTMLElement>();
+	/** A crumb's jump waiting for its rows to render. */
+	let here: { start: number; end: number } | undefined;
 
 	$effect(() => {
-		const reveals = clicks.map((c) => ({ ...c }));
-		const path = file.path;
+		const request = {
+			pr: prRef,
+			path: file.path,
+			reveals: clicks.map((c) => ({ ...c })),
+			shows: shows.map((s) => ({ ...s })),
+			collapsed: [...collapsed],
+			structure
+		};
 		let current = true;
 		loading = true;
-		pr.getFileParts({ pr: prRef, path, reveals })
-			.then((r) => {
+		(request.structure ? limited(() => pr.getFileParts(request)) : pr.getFileParts(request))
+			.then(async (r) => {
 				if (!current) return;
 				parts = r.parts;
 				status = r.gapStatus;
 				error = '';
+				structure = true;
+				if (here && host) {
+					await tick();
+					// Pierre renders on attach; a frame later the rows are there to mark.
+					requestAnimationFrame(() => {
+						if (here && host && markSection(host, here.start, here.end)) here = undefined;
+					});
+				}
 			})
 			.catch((e) => {
 				if (current) error = ConnectError.from(e).rawMessage;
@@ -37,6 +79,16 @@
 	});
 
 	const reveal = (gap: number, direction: string) => () => (clicks = [...clicks, { gap, direction }]);
+	const show = (r: DefinitionReveal) => (shows = [...shows, { reveal: { ...r }, afterReveals: clicks.length }]);
+	/** A crumb's jump: show its definition if part of it is hidden, then mark it where it is. */
+	function jump(crumb: Crumb) {
+		here = { start: crumb.start, end: crumb.end };
+		if (crumb.reveal) show(crumb.reveal);
+		else if (host && markSection(host, crumb.start, crumb.end)) here = undefined;
+	}
+	/** The crumb's text, its kind word split off so it can take the keyword tint. */
+	const words = (c: Crumb) =>
+		c.keyword && c.crumb.startsWith(`${c.keyword} `) ? [c.keyword, c.crumb.slice(c.keyword.length + 1)] : ['', c.crumb];
 	const lines = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'line' : 'lines'}`;
 	const bar =
 		'flex min-h-[calc(var(--leading-code)*1.5)] items-center gap-3 border-b border-black/40 bg-[#2d333b] pr-3 font-mono text-[length:var(--type-caption)] text-[#a9b4c2]';
@@ -44,7 +96,7 @@
 		'rounded px-1.5 py-0.5 hover:bg-white/10 hover:text-[#c5ccd6] focus-visible:outline-2 focus-visible:outline-[color:var(--code-ring)] disabled:opacity-50';
 </script>
 
-<div class="bg-[#22272e]" data-testid="changes-diff" data-path={file.path} aria-busy={loading}>
+<div class="bg-[#22272e]" data-testid="changes-diff" data-path={file.path} aria-busy={loading} bind:this={host}>
 	{#if error}
 		<p class="px-3 py-2 text-[length:var(--type-caption)] text-[color:var(--code-deleted)]" role="alert">{error}</p>
 	{:else if file.binary}
@@ -62,6 +114,57 @@
 			{@const hunk = part.part.value}
 			<div class="diff-hunk" data-testid="diff-hunk">
 				<div class="{bar} sticky top-[calc(var(--type-diff-file)*1.5+1rem)] z-10 pl-3" data-hunk-header>
+					{#if hunk.crumbs.length}
+						{@const provisional = hunk.crumbs.some((c) => c.provisional)}
+						<span
+							class="flex min-w-0 items-baseline overflow-hidden whitespace-nowrap {provisional ? 'text-[#a9b4c2]' : 'text-[#c5ccd6]'}"
+							role="group"
+							aria-label={hunk.crumbsSpoken || hunk.crumbs.map((c) => c.crumb).join(', ')}
+							title={provisional ? 'From the hunk header; the full location appears once the file is parsed.' : hunk.crumbsSpoken}
+							data-testid="hunk-crumbs"
+							data-provisional={provisional || undefined}
+						>
+							{#each hunk.crumbs as crumb, i (i)}
+								{@const [keyword, rest] = words(crumb)}
+								{@const last = i === hunk.crumbs.length - 1}
+								{#if i > 0}<span class="px-[1ch] text-[#a9b4c2]" aria-hidden="true">›</span>{/if}
+								{#if provisional}
+									<code class="truncate">{crumb.crumb}</code>
+								{:else}
+									<button
+										type="button"
+										class="truncate rounded-[3px] hover:underline hover:decoration-[#a9b4c2] hover:underline-offset-[3px] focus-visible:outline-2 focus-visible:outline-[color:var(--code-ring)] {last
+											? 'font-semibold'
+											: 'text-[#a9b4c2]'}"
+										title={crumb.jumpLabel}
+										data-testid="hunk-crumb"
+										onclick={() => jump(crumb)}
+										><code
+											>{#if keyword}<span class="text-[#b969f3]">{keyword}</span> {/if}{rest}</code
+										></button
+									>
+								{/if}
+							{/each}
+						</span>
+					{/if}
+					{#if hunk.scopeKey}
+						<button
+							type="button"
+							class={control}
+							title="Shows whole because it is short. Show only the change and its context."
+							data-testid="collapse-scope"
+							onclick={() => (collapsed = [...collapsed, hunk.scopeKey])}>{hunk.collapseLabel}</button
+						>
+					{:else if hunk.reveal && hunk.revealLabel}
+						{@const r = hunk.reveal}
+						<button
+							type="button"
+							class={control}
+							title={r.kind === 'signature' ? 'Too long to show whole; this shows its signature.' : hunk.revealLabel}
+							data-testid="show-definition"
+							onclick={() => show(r)}>{hunk.revealLabel}</button
+						>
+					{/if}
 					<span class="ml-auto tabular-nums">
 						<span class="text-[color:var(--code-added)]">+{hunk.added}</span>
 						<span class="text-[color:var(--code-deleted)]">−{hunk.deleted}</span>
@@ -71,10 +174,12 @@
 					>
 				</div>
 				{#each hunk.slices as s (s.key)}
+					<!-- A const is compared by value: a response with the same patch (the structure pass) keeps the rendered slice. -->
+					{@const patch = s.patch}
 					<div
-						class="[content-visibility:auto] [--diffs-font-family:var(--font-mono)] [--diffs-font-size:var(--type-code)] [--diffs-line-height:var(--leading-code)]"
+						class="[content-visibility:auto] data-pending:animate-pulse data-pending:bg-white/5 [--diffs-font-family:var(--font-mono)] [--diffs-font-size:var(--type-code)] [--diffs-line-height:var(--leading-code)]"
 						style:contain-intrinsic-height="{(appearance.layout === 'split' ? s.splitRows : s.unifiedRows) * 20 + 16}px"
-						{@attach slice({ patch: s.patch, name: file.path, prevName: file.previousPath, layout: appearance.layout, wrap: appearance.wrap })}
+						{@attach slice({ patch, name: file.path, prevName: file.previousPath, layout: appearance.layout, wrap: appearance.wrap })}
 					></div>
 				{/each}
 			</div>

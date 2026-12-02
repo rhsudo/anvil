@@ -46,10 +46,28 @@ message GapReveal {
   string direction = 2; // up | down | all
 }
 
+// A definition's lines to show, from a crumb or "Show whole function".
+message DefinitionReveal {
+  string kind = 1; // whole | signature (a long definition's first lines, pinned above its change)
+  uint32 start = 2; // first new line
+  uint32 end = 3; // last new line
+}
+
+// "Show whole function" or a crumb click, in order among the gap clicks.
+message ShowDefinition {
+  DefinitionReveal reveal = 1;
+  uint32 after_reveals = 2; // how many of `reveals` came before it
+}
+
 message GetFilePartsRequest {
   PrRef pr = 1;
   string path = 2;
   repeated GapReveal reveals = 3;
+  repeated ShowDefinition shows = 4;
+  // Scopes shown whole by show scope that the reader collapsed back (`DiffHunk.scope_key`).
+  repeated string collapsed = 5;
+  // Read and parse the file for its code structure. Without it, hunks carry provisional crumbs from their headers.
+  bool structure = 6;
 }
 
 // A hunk renders as one or more slices; a long hunk is split so slices off screen skip layout.
@@ -60,6 +78,17 @@ message DiffSlice {
   uint32 split_rows = 4;
 }
 
+// One definition around a hunk, as a crumb of its breadcrumb.
+message Crumb {
+  string crumb = 1; // fn save, class Store, save()
+  string keyword = 2; // the kind word that starts `crumb`, tinted as a keyword; empty for none
+  string jump_label = 3; // Go to function save
+  DefinitionReveal reveal = 4; // what clicking it shows; unset when it all shows
+  uint32 start = 5; // first new line, to scroll to
+  bool provisional = 6; // the hunk header's text, not a parsed definition
+  uint32 end = 7; // last new line: the section a jump marks
+}
+
 message DiffHunk {
   string key = 1;
   string range_label = 2; // L120–148, or old L9–11 for a hunk that only deletes
@@ -67,6 +96,13 @@ message DiffHunk {
   uint32 added = 4;
   uint32 deleted = 5;
   repeated DiffSlice slices = 6;
+  // Outermost first; empty outside every definition or without structure.
+  repeated Crumb crumbs = 7;
+  string crumbs_spoken = 8; // In store.rs, impl Store, function save
+  DefinitionReveal reveal = 9; // "Show whole function": the innermost crumb's reveal
+  string reveal_label = 10; // Show whole function, Show function signature
+  string scope_key = 11; // set when show scope shows this hunk's definition whole; send back to collapse it
+  string collapse_label = 12; // Collapse function, with `scope_key`
 }
 
 message DiffGapBar {
