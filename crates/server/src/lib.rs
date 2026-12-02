@@ -1,5 +1,6 @@
 pub mod actors;
 pub mod host;
+pub mod pr;
 pub mod queue;
 pub mod services;
 pub mod sync;
@@ -23,7 +24,10 @@ use rust_embed::RustEmbed;
 use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
 
 use actors::{AuthActor, EventBus, SettingsActor};
-use proto::anvil::v1::{AuthServiceExt, HealthServiceExt, QueueServiceExt, SettingsServiceExt};
+use pr::PrActor;
+use proto::anvil::v1::{
+    AuthServiceExt, HealthServiceExt, PrServiceExt, QueueServiceExt, SettingsServiceExt,
+};
 use queue::QueueActor;
 
 /// Opens (creating if needed) the SQLite file and applies migrations.
@@ -46,6 +50,7 @@ pub struct Actors {
     pub auth: Addr<AuthActor>,
     pub bus: Addr<EventBus>,
     pub queue: Addr<QueueActor>,
+    pub pr: Addr<PrActor>,
 }
 
 /// Starts the domain actors. Must run inside an actix `System`.
@@ -66,10 +71,12 @@ pub fn start_actors_with(
     sync_every: Duration,
 ) -> Actors {
     let bus = EventBus::new(tick_every).start();
+    let queue = QueueActor::new(pool.clone(), bus.clone(), now, sync_every).start();
     Actors {
         settings: SettingsActor { pool: pool.clone() }.start(),
         auth: AuthActor { pool: pool.clone() }.start(),
-        queue: QueueActor::new(pool, bus.clone(), now, sync_every).start(),
+        pr: PrActor::new(pool, queue.clone()).start(),
+        queue,
         bus,
     }
 }
@@ -93,6 +100,10 @@ pub fn app(actors: &Actors) -> Router {
     let connect = Arc::new(services::QueueSvc {
         actor: actors.queue.clone(),
         bus: actors.bus.clone(),
+    })
+    .register(connect);
+    let connect = Arc::new(services::PrSvc {
+        actor: actors.pr.clone(),
     })
     .register(connect);
     Router::new()

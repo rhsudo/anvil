@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import { onMount } from 'svelte';
 	import { queue } from '#lib/api.ts';
 	import { act, failures, store, visibleRows, watchQueue } from '#lib/queue.svelte.ts';
@@ -7,6 +8,7 @@
 	import type { QueueFilters } from '../../client/anvil/v1/queue_pb.ts';
 	import { field, ghost, primary } from '#lib/ui.ts';
 	import SyncLine from '#lib/SyncLine.svelte';
+	import { prParams } from '#lib/links.ts';
 
 	const tab =
 		'rounded-md px-2.5 py-1 text-[length:var(--type-control)] text-muted-foreground hover:bg-accent aria-[current=page]:bg-accent aria-[current=page]:font-medium aria-[current=page]:text-foreground';
@@ -166,6 +168,14 @@
 				</select>
 			</label>
 			<label class={filterLabel}
+				>Read
+				<select class={field} aria-label="Read" value={f.readStatus} onchange={(e) => edit({ readStatus: target(e) })}>
+					<option value="all">All</option>
+					<option value="unread">Unread</option>
+					<option value="read">Read</option>
+				</select>
+			</label>
+			<label class={filterLabel}
 				>Conflicts
 				<select class={field} aria-label="Conflicts" value={f.merge} onchange={(e) => edit({ merge: target(e) })}>
 					<option value="all">Any</option>
@@ -239,8 +249,7 @@
 			<ul data-testid="snoozed" class="mt-2 flex flex-col gap-2 text-[length:var(--type-control)]">
 				{#each s.snoozed as p (p.member?.url)}
 					<li class="flex items-center gap-2">
-						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- a PR on Forgejo, not an app route -->
-						<a href={p.member?.url} target="_blank" rel="noreferrer">{p.member?.title}</a> #{p.member?.number} · {p.wakes}
+						<a href={resolve('/pr/[owner]/[repo]/[index]', prParams(p.member?.repo ?? '', p.member?.number ?? 0))}>{p.member?.title}</a> #{p.member?.number} · {p.wakes}
 						<button
 							type="button"
 							class="{ghost} ml-auto"
@@ -257,8 +266,7 @@
 			<ul data-testid="muted" class="mt-2 flex flex-col gap-2 text-[length:var(--type-control)]">
 				{#each s.muted as p (p.member?.url)}
 					<li class="flex items-center gap-2">
-						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- a PR on Forgejo, not an app route -->
-						<a href={p.member?.url} target="_blank" rel="noreferrer">{p.member?.title}</a> #{p.member?.number}
+						<a href={resolve('/pr/[owner]/[repo]/[index]', prParams(p.member?.repo ?? '', p.member?.number ?? 0))}>{p.member?.title}</a> #{p.member?.number}
 						<button
 							type="button"
 							class="{ghost} ml-auto"

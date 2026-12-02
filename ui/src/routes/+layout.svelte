@@ -17,6 +17,9 @@
 		return () => dark.removeEventListener('change', apply);
 	});
 
+	// A PR's diff needs the whole window, split layout most of all.
+	const wide = $derived(page.route.id?.startsWith('/pr/') ?? false);
+
 	const links = [
 		{ href: resolve('/overview'), label: 'Overview' },
 		{ href: resolve('/queue'), label: 'Queue' },
@@ -30,7 +33,7 @@
 
 <div class="min-h-screen">
 	<header class="border-b bg-card">
-		<nav class="mx-auto flex max-w-5xl items-center gap-6 px-6 py-3">
+		<nav class="mx-auto flex items-center gap-6 px-6 py-3 {wide ? 'max-w-none' : 'max-w-5xl'}">
 			<span class="font-semibold tracking-tight">Anvil</span>
 			{#each links as link (link.href)}
 				<a
@@ -41,7 +44,7 @@
 			{/each}
 		</nav>
 	</header>
-	<div class="mx-auto max-w-5xl px-6 py-6">
+	<div class="mx-auto px-6 py-6 {wide ? 'max-w-none' : 'max-w-5xl'}">
 		{@render children()}
 	</div>
 </div>

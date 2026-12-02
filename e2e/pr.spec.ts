@@ -1,0 +1,152 @@
+import { expect, test, type Page } from '@playwright/test';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+// The donor's frozen fixture, used as is: `src/gaps.ts` (two hunks, three gaps) and `zz/huge.ts` (3,000 added lines).
+import { diffGapFiles, diffGapsAfter } from '../tests/fixtures/diff-gaps';
+
+const TOKEN = 'e2e-pr-token-5c1d';
+
+// A Forgejo with one PR, whose diff is the donor's diff-gaps fixture. The Anvil server calls it, not the browser.
+let forgejo: Server;
+let base = '';
+let head = 'head1';
+
+const wholeDiff = () =>
+	[
+		'diff --git a/src/gaps.ts b/src/gaps.ts',
+		'index 1111111..2222222 100644',
+		'--- a/src/gaps.ts',
+		'+++ b/src/gaps.ts',
+		diffGapFiles[0].patch,
+		'diff --git a/zz/huge.ts b/zz/huge.ts',
+		'new file mode 100644',
+		'index 0000000..3333333',
+		'--- /dev/null',
+		'+++ b/zz/huge.ts',
+		diffGapFiles[1].patch,
+		''
+	].join('\n');
+
+const pr = () => {
+	const repository = { full_name: 'team/app', name: 'app', owner: { login: 'team' } };
+	return {
+		number: 1,
+		html_url: `${base}/team/app/pulls/1`,
+		title: 'Gaps and a huge file',
+		body: '',
+		user: { login: 'ana' },
+		state: 'open',
+		merged: false,
+		draft: false,
+		mergeable: true,
+		created_at: new Date(Date.now() - 86_400_000).toISOString(),
+		updated_at: new Date(Date.now() - (head === 'head1' ? 3_600_000 : 60_000)).toISOString(),
+		labels: [],
+		requested_reviewers: [{ login: 'me' }],
+		comments: 0,
+		review_comments: 0,
+		additions: 3003,
+		deletions: 2,
+		base: { ref: 'main', sha: 'base', repo: repository },
+		head: { ref: 'gaps', sha: head, repo: repository }
+	};
+};
+
+test.beforeAll(async () => {
+	forgejo = createServer((req, res) => {
+		const path = req.url?.split('?')[0] ?? ''; // forgejo-api always appends '?'
+		const json = (body: unknown, count?: number) => {
+			res.setHeader('content-type', 'application/json');
+			if (count !== undefined) res.setHeader('x-total-count', String(count));
+			res.end(JSON.stringify(body));
+		};
+		if (req.headers.authorization !== `token ${TOKEN}` && path !== '/api/v1/version') {
+			res.statusCode = 401;
+			return json({ message: 'user does not exist' });
+		}
+		if (path === '/api/v1/version') return json({ version: '15.0.11' });
+		if (path === '/api/v1/user') return json({ login: 'me' });
+		if (path === '/api/v1/repos/issues/search') {
+			const p = pr();
+			const hits = req.url?.includes('review_requested=true')
+				? [{ number: 1, updated_at: p.updated_at, repository: { full_name: 'team/app' } }]
+				: [];
+			return json(hits, hits.length);
+		}
+		if (path === '/api/v1/repos/team/app/pulls/1') return json(pr());
+		if (path === '/api/v1/repos/team/app/pulls/1.diff') return res.end(wholeDiff());
+		if (decodeURIComponent(path) === '/api/v1/repos/team/app/raw/src/gaps.ts') return res.end(diffGapsAfter);
+		if (/\/(reviews|comments)$/.test(path)) return json([], 0);
+		if (path.endsWith('/status')) return json({ statuses: [] });
+		if (path.includes('/git/commits/')) return json({ author: { login: 'ana' }, committer: { login: 'ana' }, commit: {} });
+		res.statusCode = 404;
+		json({ message: 'not found' });
+	});
+	await new Promise<void>((resolve) => forgejo.listen(0, '127.0.0.1', resolve));
+	base = `http://127.0.0.1:${(forgejo.address() as AddressInfo).port}`;
+});
+
+test.afterAll(() => forgejo.close());
+
+async function signIn(page: Page) {
+	await page.goto('/');
+	await page.getByLabel('Forgejo base URL').fill(base);
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status')).toHaveText('Saved');
+	await page.getByLabel(/access token/).fill(TOKEN);
+	await page.getByRole('button', { name: 'Sign in' }).click();
+	await expect(page.getByTestId('auth')).toContainText('Signed in as me');
+}
+
+const gapsFile = (page: Page) => page.getByRole('region', { name: 'src/gaps.ts' });
+
+test('a PR opens from the queue, shows its diff with gaps to reveal, and is read once opened', async ({ page }) => {
+	await signIn(page);
+	await page.getByRole('link', { name: 'Queue' }).click();
+	const row = page.getByTestId('queue-row');
+	await expect(row).toHaveCount(1);
+	// Specs share one database, so whether the PR starts unread depends on which ran first: open it to start read.
+	await row.getByRole('link', { name: 'Gaps and a huge file' }).click();
+	await expect(page).toHaveURL(/\/pr\/team\/app\/1$/);
+	await expect(page.getByRole('heading', { name: 'Gaps and a huge file' })).toBeVisible();
+	await expect(page.getByTestId('pr-state')).toHaveText('open');
+	await expect(page.getByTestId('file-list').getByRole('link')).toHaveText([/src\/gaps\.ts/, /zz\/huge\.ts/]);
+
+	// The hunk headers name their new lines, as the core test asserts; the patch alone shows three gaps.
+	const ranges = gapsFile(page).getByTestId('hunk-range');
+	await expect(ranges).toHaveText(['L47–54', 'L148–154']);
+	await expect(gapsFile(page).getByTestId('gap-bar')).toHaveCount(3);
+	await expect(gapsFile(page).locator('[data-line]', { hasText: 'export const g50b = 501;' })).toHaveCount(1);
+
+	// ↓ reveals 20 lines below the first hunk, from the file at the PR's head.
+	await gapsFile(page).getByRole('button', { name: 'Show 20 lines below the change above' }).first().click();
+	await expect(ranges).toHaveText(['L47–74', 'L148–154']);
+	// New line 74 is old line 73: the first change added a line.
+	await expect(gapsFile(page).locator('[data-line]', { hasText: 'export const g73 = 73;' })).toHaveCount(1);
+	await expect(gapsFile(page).getByTestId('gap-bar').nth(1)).toContainText('73 hidden');
+
+	// The 3,000-line added file renders in 200-row slices of one hunk.
+	await expect(page.getByRole('region', { name: 'zz/huge.ts' }).getByTestId('hunk-range')).toHaveText('L1–3000');
+
+	// Split layout, kept across a reload; added files stay unified.
+	await page.getByRole('button', { name: 'Split' }).click();
+	await expect(gapsFile(page).locator('pre[data-diff-type="split"]').first()).toBeAttached();
+	await page.reload();
+	await expect(page.getByRole('button', { name: 'Split' })).toHaveAttribute('aria-pressed', 'true');
+	await expect(gapsFile(page).locator('pre[data-diff-type="split"]').first()).toBeAttached();
+	await expect(page.getByRole('region', { name: 'zz/huge.ts' }).locator('pre[data-diff-type="single"]').first()).toBeAttached();
+	await page.getByRole('button', { name: 'Unified' }).click();
+
+	// Opened, so read. Someone pushes: unread, until it is opened again.
+	await page.getByRole('link', { name: 'Queue' }).click();
+	await expect(row).toHaveCount(1);
+	await expect(row.getByTestId('unread')).toHaveCount(0);
+	head = 'head2';
+	await page.getByRole('button', { name: 'Refresh' }).click();
+	await expect(row.getByTestId('unread')).toHaveAttribute('title', 'New commits since your last visit');
+	await row.getByRole('link', { name: 'Gaps and a huge file' }).click();
+	await expect(page.getByRole('heading', { name: 'Gaps and a huge file' })).toBeVisible();
+	await page.getByRole('link', { name: 'Queue' }).click();
+	await expect(row).toHaveCount(1);
+	await expect(row.getByTestId('unread')).toHaveCount(0);
+});

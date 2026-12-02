@@ -105,6 +105,7 @@ message QueueRow {
   string conflict = 6; // conflicts | clear | computing | unchecked
   string back_line = 7; // why a snoozed PR came back, until read
   string group_key = 8;
+  string unread = 9; // why the PR is unread, in words ("New commits since your last visit"); empty when read
 }
 
 message QueueGroup {

@@ -19,6 +19,7 @@ use anvil_core::overview::{
 };
 use anvil_core::pr_lifecycle::is_open_pr;
 use anvil_core::pr_list_sort::sort_queue_items;
+use anvil_core::pr_read_state::{MarkPrReadRequest, ReadStore, unread_description};
 use anvil_core::pr_review_status::pr_review_status;
 use anvil_core::queue_filters::{
     QueueFilters, describe_queue_filters, matches_queue_filters, normalize_queue_filters,
@@ -55,7 +56,7 @@ pub fn system_clock() -> Clock {
 }
 
 /// Converts between core types and proto messages through proto3 JSON: the field names are the same.
-fn convert<T: DeserializeOwned + Default>(value: impl Serialize) -> T {
+pub(crate) fn convert<T: DeserializeOwned + Default>(value: impl Serialize) -> T {
     serde_json::to_value(value)
         .ok()
         .and_then(|v| serde_json::from_value(v).ok())
@@ -189,6 +190,8 @@ pub struct QueueActor {
     warnings: Vec<String>,
     undo: VecDeque<Undo>,
     undo_seq: u64,
+    /// Which PRs changed since the user last opened them.
+    reads: ReadStore,
 }
 
 impl QueueActor {
@@ -210,6 +213,7 @@ impl QueueActor {
             warnings: vec![],
             undo: VecDeque::new(),
             undo_seq: 0,
+            reads: ReadStore::default(),
         }
     }
 
@@ -282,10 +286,14 @@ impl QueueActor {
                 .map(|s| &s.member)
                 .filter(|m| !self.cache.contains_key(&m.url)),
         );
+        let reads = self.reads.snapshot();
         members
             .into_iter()
             .filter_map(|m| {
-                let item = self.item(m, &starred);
+                let mut item = self.item(m, &starred);
+                if reads.get(&m.url).is_some_and(|r| !r.unread.is_empty()) {
+                    item.unread_urls = Some(vec![m.url.clone()]);
+                }
                 let subject = without_muted_members(&item.subject, &muted)?;
                 anvil_core::snooze::apply_snoozes(
                     &QueueItem { subject, ..item },
@@ -298,6 +306,7 @@ impl QueueActor {
 
     fn snapshot(&self, now: i64) -> pb::QueueSnapshot {
         let all = self.items(now);
+        let reads = self.reads.snapshot();
         let filters = active_view_filters(&self.views).clone();
         let signals: Vec<QueueSignals> = self
             .cache
@@ -362,6 +371,11 @@ impl QueueActor {
                         .map(back_line)
                         .unwrap_or_default(),
                     group_key: group_of.get(&item.subject.id).cloned().unwrap_or_default(),
+                    unread: reads
+                        .get(&member.url)
+                        .filter(|r| !r.unread.is_empty())
+                        .map(|r| unread_description(&r.unread))
+                        .unwrap_or_default(),
                     ..Default::default()
                 }
             })
@@ -537,6 +551,7 @@ impl QueueActor {
             .map(|(u, b)| (u.clone(), json(b)))
             .collect();
         let views = json(&self.views);
+        let reads = json(&self.reads);
         async move {
             if account.is_empty() {
                 return Ok(());
@@ -585,6 +600,14 @@ impl QueueActor {
             )
             .bind(&account)
             .bind(views)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO pr_reads (account, state) VALUES (?, ?) \
+                 ON CONFLICT(account) DO UPDATE SET state = excluded.state",
+            )
+            .bind(&account)
+            .bind(reads)
             .execute(&mut *tx)
             .await?;
             tx.commit().await
@@ -750,6 +773,7 @@ impl QueueActor {
             self.snoozes = loaded.snoozes;
             self.backs = loaded.backs;
             self.views = loaded.views;
+            self.reads = loaded.reads;
             self.undo.clear();
         }
         self.login = done.login;
@@ -758,6 +782,24 @@ impl QueueActor {
             .into_iter()
             .map(|c| (c.member.url.clone(), c))
             .collect();
+        // Every synced PR is read state's baseline: only PRs found later are "New PR".
+        // Starred PRs that left discovery are still rows (`items`), so they keep read state too, as in the donor.
+        let mut members: Vec<ReviewMember> =
+            self.cache.values().map(|c| c.member.clone()).collect();
+        members.extend(
+            self.starred
+                .iter()
+                .filter(|s| !self.cache.contains_key(&s.member.url))
+                .map(|s| s.member.clone()),
+        );
+        let signals: Vec<QueueSignals> = self
+            .cache
+            .values()
+            .filter_map(|c| c.signals.clone())
+            .collect();
+        self.reads
+            .observe(&self.login, &members, true, false, done.now);
+        self.reads.signals(&self.login, &signals);
         // Starred copies follow the PR, so a starred PR that leaves discovery keeps its latest title and state.
         for s in &mut self.starred {
             if let Some(c) = self.cache.get(&s.member.url) {
@@ -826,6 +868,7 @@ struct Loaded {
     snoozes: SnoozeEntries,
     backs: BTreeMap<String, SnoozeBack>,
     views: QueueViewsState,
+    reads: ReadStore,
 }
 
 /// An account's saved state. Unreadable rows are skipped: a lost snooze shows a PR, it never hides one.
@@ -892,6 +935,14 @@ async fn load_account(pool: &SqlitePool, account: &str) -> Result<Loaded, sqlx::
         .and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok())
         .map(|v| normalize_views(&v, None))
         .unwrap_or_default();
+    let reads: Option<String> = sqlx::query_scalar("SELECT state FROM pr_reads WHERE account = ?")
+        .bind(account)
+        .fetch_optional(pool)
+        .await?;
+    // Unreadable progress starts over quietly: the next sync is its baseline, so nothing turns unread by mistake.
+    let reads = reads
+        .and_then(|r| serde_json::from_str(&r).ok())
+        .unwrap_or_default();
     Ok(Loaded {
         cache,
         starred,
@@ -899,6 +950,7 @@ async fn load_account(pool: &SqlitePool, account: &str) -> Result<Loaded, sqlx::
         snoozes,
         backs,
         views,
+        reads,
     })
 }
 
@@ -929,6 +981,31 @@ impl Handler<Resync> for QueueActor {
 
     fn handle(&mut self, _: Resync, ctx: &mut Context<Self>) {
         self.start_sync(ctx);
+    }
+}
+
+/// The user opened a PR: everything it showed is read. A PR the queue never saw has nothing to mark.
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct MarkRead {
+    pub url: String,
+}
+
+impl Handler<MarkRead> for QueueActor {
+    type Result = ();
+
+    fn handle(&mut self, msg: MarkRead, ctx: &mut Context<Self>) {
+        let Some(receipt) = self.reads.snapshot().remove(&msg.url) else {
+            return;
+        };
+        let request = MarkPrReadRequest {
+            account: self.login.clone(),
+            read: true,
+            receipts: vec![receipt],
+        };
+        if self.reads.mark(&self.login, &request) == Ok(true) {
+            self.commit(ctx);
+        }
     }
 }
 

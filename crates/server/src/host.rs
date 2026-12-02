@@ -10,7 +10,8 @@ use anvil_core::workbench::{PrState, ReviewMember, Role};
 use forgejo_api::structs::{
     CombinedStatus, Comment, CommitStatusState, IssueGetCommentsQuery, IssueSearchIssuesQuery,
     IssueSearchIssuesQueryState, IssueSearchIssuesQueryType, PullRequest, PullReview,
-    RepoGetSingleCommitQuery, RepoListPullRequestsQuery, RepoListPullRequestsQueryState, StateType,
+    RepoDownloadPullDiffOrPatchQuery, RepoGetRawFileQuery, RepoGetSingleCommitQuery,
+    RepoListPullRequestsQuery, RepoListPullRequestsQueryState, StateType,
 };
 use forgejo_api::{ApiErrorKind, Auth, Forgejo, ForgejoError};
 use time::OffsetDateTime;
@@ -215,6 +216,44 @@ pub async fn pull(
         .await
         .map_err(classify)?;
     Ok(member(pr, role))
+}
+
+/// The PR's whole diff as git writes it (`GET /pulls/{n}.diff`): Forgejo's files list carries no patches.
+pub async fn pull_diff(forgejo: &Forgejo, repo: &str, number: u64) -> Result<String, HostFailure> {
+    let (owner, name) = split(repo);
+    forgejo
+        .repo_download_pull_diff_or_patch(
+            owner,
+            name,
+            number as i64,
+            "diff",
+            RepoDownloadPullDiffOrPatchQuery { binary: None },
+        )
+        .await
+        .map_err(classify)
+}
+
+/// A file's text at a commit. Bytes that are not UTF-8 are replaced, so such a file disagrees with its patch.
+pub async fn raw_file(
+    forgejo: &Forgejo,
+    repo: &str,
+    path: &str,
+    sha: &str,
+) -> Result<String, HostFailure> {
+    let (owner, name) = split(repo);
+    // forgejo-api sends `/` in the path as `%2F`; Forgejo 15 accepts it (checked against a live instance).
+    let bytes = forgejo
+        .repo_get_raw_file(
+            owner,
+            name,
+            path,
+            RepoGetRawFileQuery {
+                r#ref: Some(sha.to_owned()),
+            },
+        )
+        .await
+        .map_err(classify)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Forgejo's review states in the donor's vocabulary. `None`: not a submitted review.

@@ -1,9 +1,11 @@
 <script lang="ts">
+	import { resolve } from '$app/paths';
 	import { queue } from '#lib/api.ts';
 	import { act } from '#lib/queue.svelte.ts';
 	import type { QueueRow } from '../client/anvil/v1/queue_pb.ts';
 	import { ghost, tones } from '#lib/ui.ts';
 	import SnoozeMenu from '#lib/SnoozeMenu.svelte';
+	import { prParams } from '#lib/links.ts';
 
 	let { row, starred, login }: { row: QueueRow; starred: boolean; login: string } = $props();
 
@@ -29,8 +31,12 @@
 			)}>{starred ? '★' : '☆'}</button
 	>
 	<div class="min-w-0 flex-1">
-		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- a PR on Forgejo, not an app route -->
-		<a href={m.url} target="_blank" rel="noreferrer" class="font-medium hover:underline">{m.title}</a>
+		{#if row.unread}<span class="mr-1 inline-block size-2 rounded-full bg-sky-600 align-middle" title={row.unread} data-testid="unread"
+				><span class="sr-only">{row.unread}</span></span
+			>{/if}
+		<a href={resolve('/pr/[owner]/[repo]/[index]', prParams(m.repo, m.number))} class="font-medium hover:underline">{m.title}</a>
+		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the PR on Forgejo, not an app route -->
+		<a href={m.url} target="_blank" rel="noreferrer" class="text-muted-foreground hover:text-foreground" aria-label="Open #{m.number} in Forgejo">↗</a>
 		<div class="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[length:var(--type-caption)] text-muted-foreground">
 			#{m.number} · {m.repo} · {m.author} · {m.role}
 			{#if m.isDraft}· draft{/if}
