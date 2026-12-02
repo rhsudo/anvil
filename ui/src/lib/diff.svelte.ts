@@ -202,15 +202,18 @@ export const sharedScroll: Attachment<HTMLElement> = (node) => {
 		);
 	const align = () => {
 		const all = columns();
+		// Dropping the width clamps scrollLeft to 0: keep where each column is, even a scroll whose event hasn't come yet.
+		const at = all.map((codes) => codes.map((code, i) => left[i] ?? code.scrollLeft));
 		for (const codes of all) for (const code of codes) code.style.removeProperty('--hunk-width');
 		const widths: number[] = [];
 		for (const codes of all) codes.forEach((code, i) => (widths[i] = Math.max(widths[i] ?? 0, code.scrollWidth)));
 		syncing = true;
-		for (const codes of all)
+		all.forEach((codes, s) =>
 			codes.forEach((code, i) => {
 				code.style.setProperty('--hunk-width', `${widths[i]}px`);
-				if (left[i] !== undefined) code.scrollLeft = left[i];
-			});
+				code.scrollLeft = at[s][i];
+			})
+		);
 		syncing = false;
 	};
 	const onScroll = (e: Event) => {
