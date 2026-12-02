@@ -46,19 +46,27 @@
 	import { fileIcon } from '#lib/file-icons.ts';
 	import { fileViewed, review, tick } from '#lib/review.svelte.ts';
 	import { treeIconMask, type TreeIcon } from '#lib/tree-icons.ts';
+	import { ghost } from '#lib/ui.ts';
 	import type { SymbolRow } from '../client/anvil/v1/pr_pb.ts';
-	import type { PrRef } from '#lib/review.svelte.ts';
+	import type { Place, PrRef } from '#lib/review.svelte.ts';
 
 	let {
 		prRef,
 		files,
 		onjump
-	}: { prRef: PrRef; files: PrFile[]; onjump: (path: string, row?: SymbolRow) => void } = $props();
+	}: { prRef: PrRef; files: PrFile[]; onjump: (path: string, place?: Place) => void } = $props();
 
 	const root = $derived(folderTree(files));
 	/** Closed rows: a folder's path, a file's `file:path`, a symbol's `path#id`. */
 	let closed = $state<Record<string, boolean>>({});
-	const toggle = (key: string) => (closed[key] = !closed[key]);
+	/** Symbols start collapsed, so a long PR's files fit; Expand all symbols opens every file's, a chevron one file's. */
+	let symbolsClosed = $state(true);
+	const isClosed = (key: string) => closed[key] ?? (key.startsWith('file:') && symbolsClosed);
+	const toggle = (key: string) => (closed[key] = !isClosed(key));
+	function toggleSymbols() {
+		symbolsClosed = !symbolsClosed;
+		for (const key of Object.keys(closed)) if (key.startsWith('file:')) delete closed[key];
+	}
 
 	/** The donor's DIFF_STAT_COLORS; a row with no change of its own to review (a container, a body) is muted. */
 	const tint: Record<string, string> = {
@@ -93,10 +101,10 @@
 	<button
 		type="button"
 		class="{icon} rounded text-muted-foreground hover:text-foreground"
-		aria-label="{closed[key] ? 'Expand' : 'Collapse'} {label}"
+		aria-label="{isClosed(key) ? 'Expand' : 'Collapse'} {label}"
 		onclick={() => toggle(key)}
 	>
-		<span class="{icon} bg-current transition-transform {closed[key] ? '' : 'rotate-90'}" style:mask={treeIconMask('chevron')}></span>
+		<span class="{icon} bg-current transition-transform {isClosed(key) ? '' : 'rotate-90'}" style:mask={treeIconMask('chevron')}></span>
 	</button>
 {/snippet}
 
@@ -148,7 +156,7 @@
 		{@const key = `file:${file.path}`}
 		<li
 			role="treeitem"
-			aria-expanded={symbols.length ? !closed[key] : undefined}
+			aria-expanded={symbols.length ? !isClosed(key) : undefined}
 			aria-selected="false"
 			data-testid="tree-file"
 			data-path={file.path}
@@ -166,10 +174,15 @@
 					title="{file.previousPath ? `${file.previousPath} → ${file.path}` : file.path}{viewed ? ' (viewed)' : ''}"
 					onclick={() => onjump(file.path)}>{file.path.split('/').pop()}</button
 				>
-				<span class="tabular-nums text-[color:var(--color-success)]">+{file.additions}</span>
-				<span class="tabular-nums text-[color:var(--color-danger)]">−{file.deletions}</span>
+				{#if review.files[file.path]?.noise?.allHidden}
+					<!-- Every change is quiet and hidden: a short word in place of its counts (the donor's TREE_WORDS). -->
+					<span class="text-muted-foreground" title={review.files[file.path]?.noise?.label}>{review.files[file.path]?.noise?.word}</span>
+				{:else}
+					<span class="tabular-nums text-[color:var(--color-success)]">+{file.additions}</span>
+					<span class="tabular-nums text-[color:var(--color-danger)]">−{file.deletions}</span>
+				{/if}
 			</div>
-			{#if symbols.length && !closed[key]}
+			{#if symbols.length && !isClosed(key)}
 				<ul role="group">
 					{#each visible(file.path, symbols) as { s, parent } (s.id)}
 						<li
@@ -184,10 +197,16 @@
 								<span class="{icon} bg-current {symbolTint(s)}" style:mask={treeIconMask(symbolIcon(s))} aria-hidden="true"></span>
 								<button
 									type="button"
-									class="min-w-0 flex-1 truncate text-left font-mono {s.item ? '' : 'text-muted-foreground'}"
-									title={s.spoken}
-									onclick={() => onjump(file.path, s)}>{s.name}</button
+									class="min-w-0 flex-1 truncate text-left font-mono {s.item && !s.quiet && !s.moveAway ? '' : 'text-muted-foreground'}"
+									title={[s.spoken, s.quiet && `${s.quiet}: every change is quiet`, s.moved].filter(Boolean).join('. ')}
+									onclick={() =>
+										s.moveAway && s.movePath
+											? onjump(s.movePath, { side: s.moveSide, line: s.moveLine, end: s.moveLine })
+											: onjump(file.path, s)}>{s.name}</button
 								>
+								{#if s.moveAway}<span class="text-muted-foreground" title={s.moved}>Moved</span>
+								{:else if s.moveInto}<span class="text-muted-foreground" title={s.moved} aria-label={s.moved}>⇄</span>
+								{:else if s.quiet}<span class="text-muted-foreground">Quiet</span>{/if}
 							</div>
 						</li>
 					{/each}
@@ -197,6 +216,11 @@
 	{/each}
 {/snippet}
 
-<ul role="tree" aria-label="Changed files" class="overflow-y-auto text-[length:var(--type-caption)]" data-testid="file-list">
+<div class="flex justify-end">
+	<button type="button" class="{ghost} text-[length:var(--type-caption)]" onclick={toggleSymbols} data-testid="toggle-symbols"
+		>{symbolsClosed ? 'Expand all symbols' : 'Collapse all symbols'}</button
+	>
+</div>
+<ul role="tree" aria-label="Changed files" class="min-h-0 flex-1 overflow-y-auto text-[length:var(--type-caption)]" data-testid="file-list">
 	{@render folder(root, 0)}
 </ul>

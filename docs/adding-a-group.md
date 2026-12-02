@@ -88,6 +88,10 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 6. Diffs: `ui/src/lib/diff.svelte.ts` `slice()` is a Svelte attachment that renders one patch string with Pierre's
    `FileDiff` and cleans up when its inputs change. The server does the parsing, gaps and slicing (`PrService.GetFileParts`);
    the UI only sends gap clicks back. Pierre's CSS goes through `unsafeCSS`, not a `<style>` block.
+   Marking rows after a render (dimmed quiet or moved lines): `slice()` takes them as space-separated `a12` / `b7` keys
+   and sets row attributes in `onPostRender`, as `here.ts` marks rows; CSS for those attributes goes in `CHANGES_CSS`.
+   Notes under a line (move notes) are Pierre `lineAnnotations` with `renderAnnotation`. Pass a slice's inputs as
+   strings: the attachment redraws when an input changes identity, and strings compare by value.
 7. Links to a PR use `resolve('/pr/[owner]/[repo]/[index]', prParams(repo, number))` (`ui/src/lib/links.ts`).
 8. Lint rules to expect: `svelte/no-navigation-without-resolve` (use `resolve()` from `$app/paths`; external Forgejo
    links get a disable comment), and wrapping `<label>`s pull option text into accessible names, so give controls an

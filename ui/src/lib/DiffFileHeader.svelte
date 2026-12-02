@@ -1,12 +1,15 @@
 <script lang="ts">
 	// The donor's DiffFileHeader: path (old → new on a rename), status and line counts. It pins above the file's hunks.
 	// With its Viewed tick.
-	import { fileViewed, tick } from '#lib/review.svelte.ts';
+	import { fileViewed, review, tick } from '#lib/review.svelte.ts';
 	import type { PrFile } from '../client/anvil/v1/pr_pb.ts';
 	import type { PrRef } from '#lib/review.svelte.ts';
 
 	let { prRef, file }: { prRef: PrRef; file: PrFile } = $props();
 	const viewed = $derived(fileViewed(file.path, file.viewed));
+	// With quiet changes hidden: the code's own counts, and what is hidden (the donor's quietHeader).
+	const noise = $derived(review.files[file.path]?.noise);
+	const quiet = $derived(!!noise?.stat);
 
 	const statusTone: Record<string, string> = {
 		added: 'text-[color:var(--code-added)]',
@@ -25,10 +28,17 @@
 		{file.path}
 	</span>
 	<span class="text-[length:var(--type-caption)] {statusTone[file.status] ?? ''}">{file.status}</span>
-	<span class="text-[length:var(--type-caption)] tabular-nums">
-		<span class="text-[color:var(--code-added)]">+{file.additions}</span>
-		<span class="text-[color:var(--code-deleted)]">−{file.deletions}</span>
-	</span>
+	{#if file.unchangedMove}
+		<span class="text-[length:var(--type-caption)] text-[#a9b4c2]" data-testid="unchanged-move">Moved · contents unchanged</span>
+	{:else if noise?.allHidden}
+		<span class="text-[length:var(--type-caption)] text-[#a9b4c2]" data-testid="quiet-label">{noise.label}</span>
+	{:else}
+		<span class="text-[length:var(--type-caption)] tabular-nums" title={quiet ? `${file.additions} additions, ${file.deletions} deletions in all` : undefined}>
+			<span class="text-[color:var(--code-added)]">+{quiet ? noise!.codeAdded : file.additions}</span>
+			<span class="text-[color:var(--code-deleted)]">−{quiet ? noise!.codeDeleted : file.deletions}</span>
+		</span>
+		{#if quiet}<span class="text-[length:var(--type-caption)] tabular-nums text-[#8b949e]" data-testid="quiet-stat">{noise!.stat}</span>{/if}
+	{/if}
 	<!-- The donor's .changes-file-actions Viewed: a box drawn for the dark header, a 3:1 outline unchecked, the ring's
 	     blue with a dark check when checked. -->
 	<label

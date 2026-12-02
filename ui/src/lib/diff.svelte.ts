@@ -7,17 +7,42 @@ export type Layout = 'unified' | 'split';
 
 const KEY = 'anvil-diff-appearance';
 
-function load(): { layout: Layout; wrap: boolean } {
+/** The quiet changes a diff hides (the server classifies them). Formatting covers whitespace. */
+export interface Quiet {
+	whitespace: boolean;
+	formatting: boolean;
+	comments: boolean;
+	imports: boolean;
+}
+/** The donor's defaults: whitespace and formatting hidden; comments and imports shown, a reviewer may need them. */
+export const QUIET_DEFAULT: Quiet = { whitespace: true, formatting: true, comments: false, imports: false };
+const QUIET_OFF: Quiet = { whitespace: false, formatting: false, comments: false, imports: false };
+
+function load(): { layout: Layout; wrap: boolean; quiet: Quiet } {
 	try {
-		const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') as { layout?: unknown; wrap?: unknown };
-		return { layout: saved.layout === 'split' ? 'split' : 'unified', wrap: saved.wrap === true };
+		const saved = JSON.parse(localStorage.getItem(KEY) ?? '{}') as { layout?: unknown; wrap?: unknown; quiet?: Partial<Quiet> };
+		const quiet = { ...QUIET_DEFAULT };
+		for (const k of Object.keys(quiet) as (keyof Quiet)[]) if (typeof saved.quiet?.[k] === 'boolean') quiet[k] = saved.quiet[k];
+		return { layout: saved.layout === 'split' ? 'split' : 'unified', wrap: saved.wrap === true, quiet };
 	} catch {
-		return { layout: 'unified', wrap: false };
+		return { layout: 'unified', wrap: false, quiet: { ...QUIET_DEFAULT } };
 	}
 }
 
 /** View preferences, not domain state: kept in the browser, as the donor's defaults (unified, no wrap). */
 export const appearance = $state(load());
+
+const hiding = (q: Quiet) => Object.values(q).some(Boolean);
+let lastQuiet: Quiet | undefined;
+/** The donor's `w`: with any quiet change hidden, show them all (remembering the choice); else restore it, or the
+ * defaults. */
+export function toggleQuiet() {
+	if (hiding(appearance.quiet)) {
+		lastQuiet = { ...appearance.quiet };
+		appearance.quiet = { ...QUIET_OFF };
+	} else appearance.quiet = { ...(lastQuiet ?? QUIET_DEFAULT) };
+	saveAppearance();
+}
 
 export function saveAppearance() {
 	localStorage.setItem(KEY, JSON.stringify(appearance));
@@ -36,6 +61,17 @@ const CHANGES_CSS = `[data-code] {
   padding-top: var(--slice-top, var(--diffs-gap-block, var(--diffs-gap-fallback)));
   padding-bottom: var(--slice-bottom, var(--diffs-gap-block, var(--diffs-gap-fallback)));
 }
+/* Quiet changes and moved lines (the donor's ChangesDiff): in a hunk that also changes code, the quiet lines the reader
+   hides, and the lines a move carried over unchanged, keep their text and lose most of their change colour, so the
+   code change reads first. */
+[data-line][data-noise-line], [data-column-number][data-noise-line] {
+  background-image: linear-gradient(color-mix(in srgb, var(--diffs-bg) 62%, transparent), color-mix(in srgb, var(--diffs-bg) 62%, transparent));
+}
+[data-noise-line] [data-diff-span] { background-color: transparent; }
+[data-line][data-moved-line], [data-column-number][data-moved-line] {
+  background-image: linear-gradient(color-mix(in srgb, var(--diffs-bg) 70%, transparent), color-mix(in srgb, var(--diffs-bg) 70%, transparent));
+}
+[data-moved-line] [data-diff-span] { background-color: transparent; }
 /* As wide as the hunk's widest slice in this column (sharedScroll), so every slice scrolls as far. */
 [data-code]::after {
   content: '';
@@ -51,6 +87,56 @@ export interface SliceView {
 	prevName?: string;
 	layout: Layout;
 	wrap: boolean;
+	// Strings, compared by value: a response that changes none of them keeps the rendered slice.
+	/** Lines to dim, space-separated, as `a12` (new line 12) or `b7` (old line 7): quiet ones, and ones a move carried
+	 * over unchanged. */
+	quiet?: string;
+	moved?: string;
+	/** Notes under a line (a move's "Moved from …"), as JSON `SliceNote[]`; `go` follows one's link. */
+	notes?: string;
+	go?: (note: SliceNote) => void;
+}
+
+export interface SliceNote {
+	side: string;
+	line: number;
+	text: string;
+	title: string;
+	otherPath: string;
+	otherSide: string;
+	otherLine: number;
+}
+
+/** Marks a slice's rows whose key (`a12`, `b7`) is listed, with `attribute`. */
+function markRows(root: ShadowRoot, keys: string | undefined, attribute: string) {
+	for (const el of root.querySelectorAll(`[${attribute}]`)) el.removeAttribute(attribute);
+	if (!keys) return;
+	const wanted = new Set(keys.split(' '));
+	for (const row of root.querySelectorAll('[data-line]')) {
+		const deleted = !!row.closest('[data-deletions]') || /deletion/.test(row.getAttribute('data-line-type') ?? '');
+		if (!wanted.has(`${deleted ? 'b' : 'a'}${row.getAttribute('data-line')}`)) continue;
+		row.setAttribute(attribute, '');
+		const index = row.getAttribute('data-line-index');
+		const column = row.closest('[data-code]') ?? root;
+		if (index) column.querySelector(`[data-column-number][data-line-index="${index}"]`)?.setAttribute(attribute, '');
+	}
+}
+
+/** A move note's row, under its line: the text, and its place as a link to the other end. */
+function noteElement(note: SliceNote, go?: (note: SliceNote) => void): HTMLElement {
+	const el = document.createElement('div');
+	el.className = 'px-3 py-0.5 font-sans text-[length:var(--type-caption)] text-[#a9b4c2] bg-[#2d333b]/60';
+	el.title = note.title;
+	el.dataset.testid = 'move-note';
+	if (go && note.otherPath) {
+		const link = document.createElement('button');
+		link.type = 'button';
+		link.className = 'text-left hover:text-[#c5ccd6] hover:underline';
+		link.textContent = `⇄ ${note.text}`;
+		link.addEventListener('click', () => go(note));
+		el.append(link);
+	} else el.textContent = `⇄ ${note.text}`;
+	return el;
 }
 
 /** Renders one slice's patch into the element, and cleans up when the slice or its options change. */
@@ -65,7 +151,7 @@ export function slice(view: SliceView): Attachment<HTMLElement> {
 		if (view.prevName) diff.prevName = view.prevName;
 		// Pierre drops the empty side of a new or deleted file; in split view the reader wants it, blank.
 		if (view.layout === 'split') diff.type = 'change';
-		const options: FileDiffOptions<undefined, undefined> = {
+		const options: FileDiffOptions<SliceNote, undefined> = {
 			// shortcut: one built-in theme; the donor's theme picker and contrast pass come with settings.
 			theme: 'pierre-dark',
 			themeType: 'dark',
@@ -74,15 +160,26 @@ export function slice(view: SliceView): Attachment<HTMLElement> {
 			disableFileHeader: true,
 			hunkSeparators: 'simple',
 			unsafeCSS: CHANGES_CSS + HERE_CSS,
+			renderAnnotation: (annotation) => (annotation.metadata ? noteElement(annotation.metadata, view.go) : undefined),
 			// Pending until the rows are drawn: Pierre draws nothing until its highlighter has loaded.
 			onPostRender: (container, _, phase) => {
 				if (phase !== 'unmount' && container.shadowRoot?.querySelector('[data-line]')) node.removeAttribute('data-pending');
+				if (phase !== 'unmount' && container.shadowRoot) {
+					markRows(container.shadowRoot, view.quiet, 'data-noise-line');
+					markRows(container.shadowRoot, view.moved, 'data-moved-line');
+				}
 				if (phase !== 'unmount') node.dispatchEvent(new Event('slicerender', { bubbles: true }));
 			}
 		};
 		node.setAttribute('data-pending', '');
 		const rendered = new FileDiff(options);
-		rendered.render({ fileDiff: diff, containerWrapper: node });
+		const notes = view.notes ? (JSON.parse(view.notes) as SliceNote[]) : [];
+		const lineAnnotations = notes.map((metadata) => ({
+			side: metadata.side === 'before' ? ('deletions' as const) : ('additions' as const),
+			lineNumber: metadata.line,
+			metadata
+		}));
+		rendered.render({ fileDiff: diff, containerWrapper: node, lineAnnotations });
 		return () => rendered.cleanUp();
 	};
 }

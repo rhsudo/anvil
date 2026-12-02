@@ -4,8 +4,6 @@
 //! Dropped:
 //! - "Per-symbol Viewed: kept by file revision and symbol, following the file through a head that leaves it alone"
 //!   (line 167): it tests the Viewed store and `pr-changes` revision keys, not this module; they are a later group.
-//! - "The tree and the outline list the same items when a hidden comment sits in an added class" (line 277): its
-//!   point is the quiet `shown` list handed to the tree, which goes with the dropped quiet labels and moves.
 //!
 //! Differences in form: patches built with jsdiff's `structuredPatch` are built with `similar`
 //! (`support/syntax_scope_fixture.rs`), with an ambiguous run slid down to jsdiff's cut (`support/slid_hunks.rs`);
@@ -592,4 +590,51 @@ fn a_nested_function_in_a_method_of_an_added_class_folds_into_the_class() {
         Some(8),
         "and has all their lines"
     );
+}
+
+#[test]
+fn the_tree_and_the_outline_list_the_same_items_when_a_hidden_comment_sits_in_an_added_class() {
+    use anvil_core::tree_symbol_review::{FileSymbols, counted_ids};
+    use anvil_core::tree_symbols::symbol_tree;
+    let before = before_lines();
+    let after = with(
+        &before,
+        &[
+            "",
+            "export class Queue {",
+            "  // a note the reader hides",
+            "  push(n: number) {",
+            "    return n;",
+            "  }",
+            "}",
+        ],
+    );
+    let hunks = hunks_of(&before, &after);
+    // Without the old side, "added" needs every line of the class added: leaving the comment out must not unfold it.
+    let a = parse(SyntaxLanguage::Typescript, &after);
+    let defs = sides(&a, None);
+    let comment = index_of(&after, "  // a note the reader hides") + 1;
+    let skip = |side: Side, line: i64| side == Side::After && line == comment;
+    let all = changed_symbols(&hunks, defs, None).unwrap_or_default();
+    let shown = changed_symbols(&hunks, defs, Some(&skip)).unwrap_or_default();
+    assert_ne!(
+        brief(&all),
+        brief(&shown),
+        "The case: leaving the comment out changes the folding"
+    );
+    let trivial = trivial_symbols(&hunks, defs, None, Some(&skip));
+    let nodes = symbol_tree(&all, Some(&shown), &[], None, &trivial);
+    let tree = counted_ids(Some(&FileSymbols::Ready { nodes, top: None })).expect("ready");
+    let visible = visible_symbols(&all, &shown);
+    let listed: Vec<ChangedSymbol> = all
+        .iter()
+        .filter(|s| visible.contains(&s.id))
+        .cloned()
+        .collect();
+    let outline: Vec<String> = review_items(&listed, &trivial)
+        .into_iter()
+        .map(|s| s.id)
+        .collect();
+    assert_eq!(outline, tree);
+    assert_eq!(outline, vec!["class:Queue".to_string()]);
 }

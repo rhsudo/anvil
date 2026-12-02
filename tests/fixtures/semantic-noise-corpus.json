@@ -1,0 +1,5410 @@
+[
+ {
+  "language": "typescript",
+  "name": "reindent",
+  "before": "import { readFile } from 'node:fs/promises';\n\nexport function total(values: number[]): number {\n  let sum = 0;\n  for (const value of values) sum += value;\n  return sum;\n}\n",
+  "after": "import { readFile } from 'node:fs/promises';\n\nexport function total(values: number[]): number {\n    let sum = 0;\n    for (const value of values) sum += value;\n    return sum;\n}\n",
+  "expected": [
+   "whitespace"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "import { readFile } from 'node:fs/promises';"
+     },
+     {
+      "type": " ",
+      "text": ""
+     },
+     {
+      "type": " ",
+      "text": "export function total(values: number[]): number {"
+     },
+     {
+      "type": "-",
+      "text": "  let sum = 0;"
+     },
+     {
+      "type": "-",
+      "text": "  for (const value of values) sum += value;"
+     },
+     {
+      "type": "-",
+      "text": "  return sum;"
+     },
+     {
+      "type": "+",
+      "text": "    let sum = 0;"
+     },
+     {
+      "type": "+",
+      "text": "    for (const value of values) sum += value;"
+     },
+     {
+      "type": "+",
+      "text": "    return sum;"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "spacing",
+  "before": "import { readFile } from 'node:fs/promises';\n\nexport function total(values: number[]): number {\n  let sum = 0;\n  for (const value of values) sum += value;\n  return sum;\n}\n",
+  "after": "import { readFile } from 'node:fs/promises';\n\nexport function total(values: number[]): number {\n  let  sum=0 ;\n  for (const value of values) sum += value;\n  return sum;\n}\n",
+  "expected": [
+   "whitespace"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "import { readFile } from 'node:fs/promises';"
+     },
+     {
+      "type": " ",
+      "text": ""
+     },
+     {
+      "type": " ",
+      "text": "export function total(values: number[]): number {"
+     },
+     {
+      "type": "-",
+      "text": "  let sum = 0;"
+     },
+     {
+      "type": "+",
+      "text": "  let  sum=0 ;"
+     },
+     {
+      "type": " ",
+      "text": "  for (const value of values) sum += value;"
+     },
+     {
+      "type": " ",
+      "text": "  return sum;"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "blank line",
+  "before": "import { readFile } from 'node:fs/promises';\n\nexport function total(values: number[]): number {\n  let sum = 0;\n  for (const value of values) sum += value;\n  return sum;\n}\n",
+  "after": "import { readFile } from 'node:fs/promises';\n\nexport function total(values: number[]): number {\n  let sum = 0;\n  for (const value of values) sum += value;\n\n  return sum;\n}\n",
+  "expected": [
+   "whitespace"
+  ],
+  "hunks": [
+   {
+    "oldStart": 3,
+    "newStart": 3,
+    "rows": [
+     {
+      "type": " ",
+      "text": "export function total(values: number[]): number {"
+     },
+     {
+      "type": " ",
+      "text": "  let sum = 0;"
+     },
+     {
+      "type": " ",
+      "text": "  for (const value of values) sum += value;"
+     },
+     {
+      "type": "+",
+      "text": ""
+     },
+     {
+      "type": " ",
+      "text": "  return sum;"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "wrap a signature",
+  "before": "import { readFile } from 'node:fs/promises';\n\nexport function total(values: number[]): number {\n  let sum = 0;\n  for (const value of values) sum += value;\n  return sum;\n}\n",
+  "after": "import { readFile } from 'node:fs/promises';\n\nexport function total(\n  values: number[],\n): number {\n  let sum = 0;\n  for (const value of values) sum += value;\n  return sum;\n}\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "import { readFile } from 'node:fs/promises';"
+     },
+     {
+      "type": " ",
+      "text": ""
+     },
+     {
+      "type": "-",
+      "text": "export function total(values: number[]): number {"
+     },
+     {
+      "type": "+",
+      "text": "export function total("
+     },
+     {
+      "type": "+",
+      "text": "  values: number[],"
+     },
+     {
+      "type": "+",
+      "text": "): number {"
+     },
+     {
+      "type": " ",
+      "text": "  let sum = 0;"
+     },
+     {
+      "type": " ",
+      "text": "  for (const value of values) sum += value;"
+     },
+     {
+      "type": " ",
+      "text": "  return sum;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "trailing comma in an object",
+  "before": "const a = { x: 1, y: 2 };\n",
+  "after": "const a = {\n  x: 1,\n  y: 2,\n};\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const a = { x: 1, y: 2 };"
+     },
+     {
+      "type": "+",
+      "text": "const a = {"
+     },
+     {
+      "type": "+",
+      "text": "  x: 1,"
+     },
+     {
+      "type": "+",
+      "text": "  y: 2,"
+     },
+     {
+      "type": "+",
+      "text": "};"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "quote style",
+  "before": "import { readFile } from 'node:fs/promises';\n\nexport function total(values: number[]): number {\n  let sum = 0;\n  for (const value of values) sum += value;\n  return sum;\n}\n",
+  "after": "import { readFile } from \"node:fs/promises\";\n\nexport function total(values: number[]): number {\n  let sum = 0;\n  for (const value of values) sum += value;\n  return sum;\n}\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "import { readFile } from 'node:fs/promises';"
+     },
+     {
+      "type": "+",
+      "text": "import { readFile } from \"node:fs/promises\";"
+     },
+     {
+      "type": " ",
+      "text": ""
+     },
+     {
+      "type": " ",
+      "text": "export function total(values: number[]): number {"
+     },
+     {
+      "type": " ",
+      "text": "  let sum = 0;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "line comment added",
+  "before": "import { readFile } from 'node:fs/promises';\n\nexport function total(values: number[]): number {\n  let sum = 0;\n  for (const value of values) sum += value;\n  return sum;\n}\n",
+  "after": "import { readFile } from 'node:fs/promises';\n\nexport function total(values: number[]): number {\n  let sum = 0;\n  for (const value of values) sum += value;\n  // The total.\n  return sum;\n}\n",
+  "expected": [
+   "comments"
+  ],
+  "hunks": [
+   {
+    "oldStart": 3,
+    "newStart": 3,
+    "rows": [
+     {
+      "type": " ",
+      "text": "export function total(values: number[]): number {"
+     },
+     {
+      "type": " ",
+      "text": "  let sum = 0;"
+     },
+     {
+      "type": " ",
+      "text": "  for (const value of values) sum += value;"
+     },
+     {
+      "type": "+",
+      "text": "  // The total."
+     },
+     {
+      "type": " ",
+      "text": "  return sum;"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "line comment edited",
+  "before": "// Adds.\nconst a = 1;\n",
+  "after": "// Adds them up.\nconst a = 1;\n",
+  "expected": [
+   "comments"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "// Adds."
+     },
+     {
+      "type": "+",
+      "text": "// Adds them up."
+     },
+     {
+      "type": " ",
+      "text": "const a = 1;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "trailing comment removed",
+  "before": "const a = 1; // one\nconst b = 2;\n",
+  "after": "const a = 1;\nconst b = 2;\n",
+  "expected": [
+   "comments"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const a = 1; // one"
+     },
+     {
+      "type": "+",
+      "text": "const a = 1;"
+     },
+     {
+      "type": " ",
+      "text": "const b = 2;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "JSDoc edited",
+  "before": "/**\n * Adds.\n */\nexport const add = (a: number) => a;\n",
+  "after": "/**\n * Adds a number.\n * @param a The number.\n */\nexport const add = (a: number) => a;\n",
+  "expected": [
+   "comments"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "/**"
+     },
+     {
+      "type": "-",
+      "text": " * Adds."
+     },
+     {
+      "type": "+",
+      "text": " * Adds a number."
+     },
+     {
+      "type": "+",
+      "text": " * @param a The number."
+     },
+     {
+      "type": " ",
+      "text": " */"
+     },
+     {
+      "type": " ",
+      "text": "export const add = (a: number) => a;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "comment and reindent",
+  "before": "if (a) {\n  // old\n  b();\n}\n",
+  "after": "if (a) {\n    // new\n    b();\n}\n",
+  "expected": [
+   "whitespace-comments"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "if (a) {"
+     },
+     {
+      "type": "-",
+      "text": "  // old"
+     },
+     {
+      "type": "-",
+      "text": "  b();"
+     },
+     {
+      "type": "+",
+      "text": "    // new"
+     },
+     {
+      "type": "+",
+      "text": "    b();"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "string content",
+  "before": "const a = 'x';\n",
+  "after": "const a = 'y';\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const a = 'x';"
+     },
+     {
+      "type": "+",
+      "text": "const a = 'y';"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "string whitespace",
+  "before": "const a = 'x y';\n",
+  "after": "const a = 'x  y';\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const a = 'x y';"
+     },
+     {
+      "type": "+",
+      "text": "const a = 'x  y';"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "template whitespace",
+  "before": "const a = `x ${b} y`;\n",
+  "after": "const a = `x ${b}  y`;\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const a = `x ${b} y`;"
+     },
+     {
+      "type": "+",
+      "text": "const a = `x ${b}  y`;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "quotes with an escape",
+  "before": "const a = 'it\\'s';\n",
+  "after": "const a = \"it's\";\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const a = 'it\\'s';"
+     },
+     {
+      "type": "+",
+      "text": "const a = \"it's\";"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "renamed identifier",
+  "before": "import { readFile } from 'node:fs/promises';\n\nexport function total(values: number[]): number {\n  let sum = 0;\n  for (const value of values) sum += value;\n  return sum;\n}\n",
+  "after": "import { readFile } from 'node:fs/promises';\n\nexport function total(values: number[]): number {\n  let total = 0;\n  for (const value of values) total += value;\n  return total;\n}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "import { readFile } from 'node:fs/promises';"
+     },
+     {
+      "type": " ",
+      "text": ""
+     },
+     {
+      "type": " ",
+      "text": "export function total(values: number[]): number {"
+     },
+     {
+      "type": "-",
+      "text": "  let sum = 0;"
+     },
+     {
+      "type": "-",
+      "text": "  for (const value of values) sum += value;"
+     },
+     {
+      "type": "-",
+      "text": "  return sum;"
+     },
+     {
+      "type": "+",
+      "text": "  let total = 0;"
+     },
+     {
+      "type": "+",
+      "text": "  for (const value of values) total += value;"
+     },
+     {
+      "type": "+",
+      "text": "  return total;"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "reordered statements",
+  "before": "a();\nb();\n",
+  "after": "b();\na();\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "a();"
+     },
+     {
+      "type": " ",
+      "text": "b();"
+     },
+     {
+      "type": "+",
+      "text": "a();"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "operator",
+  "before": "import { readFile } from 'node:fs/promises';\n\nexport function total(values: number[]): number {\n  let sum = 0;\n  for (const value of values) sum += value;\n  return sum;\n}\n",
+  "after": "import { readFile } from 'node:fs/promises';\n\nexport function total(values: number[]): number {\n  let sum = 0;\n  for (const value of values) sum -= value;\n  return sum;\n}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 2,
+    "newStart": 2,
+    "rows": [
+     {
+      "type": " ",
+      "text": ""
+     },
+     {
+      "type": " ",
+      "text": "export function total(values: number[]): number {"
+     },
+     {
+      "type": " ",
+      "text": "  let sum = 0;"
+     },
+     {
+      "type": "-",
+      "text": "  for (const value of values) sum += value;"
+     },
+     {
+      "type": "+",
+      "text": "  for (const value of values) sum -= value;"
+     },
+     {
+      "type": " ",
+      "text": "  return sum;"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "return then a line break",
+  "before": "function f() {\n  return x;\n}\n",
+  "after": "function f() {\n  return\n  x;\n}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "function f() {"
+     },
+     {
+      "type": "-",
+      "text": "  return x;"
+     },
+     {
+      "type": "+",
+      "text": "  return"
+     },
+     {
+      "type": "+",
+      "text": "  x;"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "code change hidden in a reformat",
+  "before": "import { readFile } from 'node:fs/promises';\n\nexport function total(values: number[]): number {\n  let sum = 0;\n  for (const value of values) sum += value;\n  return sum;\n}\n",
+  "after": "import { readFile } from 'node:fs/promises';\n\nexport function total(values: number[]): number {\n    let sum = 1;\n    for (const value of values) sum += value;\n    return sum;\n}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "import { readFile } from 'node:fs/promises';"
+     },
+     {
+      "type": " ",
+      "text": ""
+     },
+     {
+      "type": " ",
+      "text": "export function total(values: number[]): number {"
+     },
+     {
+      "type": "-",
+      "text": "  let sum = 0;"
+     },
+     {
+      "type": "-",
+      "text": "  for (const value of values) sum += value;"
+     },
+     {
+      "type": "-",
+      "text": "  return sum;"
+     },
+     {
+      "type": "+",
+      "text": "    let sum = 1;"
+     },
+     {
+      "type": "+",
+      "text": "    for (const value of values) sum += value;"
+     },
+     {
+      "type": "+",
+      "text": "    return sum;"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "uncommented code",
+  "before": "a();\n// b();\nc();\n",
+  "after": "a();\nb();\nc();\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "a();"
+     },
+     {
+      "type": "-",
+      "text": "// b();"
+     },
+     {
+      "type": "+",
+      "text": "b();"
+     },
+     {
+      "type": " ",
+      "text": "c();"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "commented-out code",
+  "before": "a();\nb();\nc();\n",
+  "after": "a();\n// b();\nc();\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "a();"
+     },
+     {
+      "type": "-",
+      "text": "b();"
+     },
+     {
+      "type": "+",
+      "text": "// b();"
+     },
+     {
+      "type": " ",
+      "text": "c();"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "block comment opened around code",
+  "before": "a();\nb();\nc();\nd();\ne();\nf();\ng();\nh();\ni();\nj();\n",
+  "after": "a();\n/*\nb();\nc();\nd();\ne();\nf();\ng();\nh();\n*/\ni();\nj();\n",
+  "expected": [
+   "code",
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "a();"
+     },
+     {
+      "type": "+",
+      "text": "/*"
+     },
+     {
+      "type": " ",
+      "text": "b();"
+     },
+     {
+      "type": " ",
+      "text": "c();"
+     },
+     {
+      "type": " ",
+      "text": "d();"
+     }
+    ]
+   },
+   {
+    "oldStart": 6,
+    "newStart": 7,
+    "rows": [
+     {
+      "type": " ",
+      "text": "f();"
+     },
+     {
+      "type": " ",
+      "text": "g();"
+     },
+     {
+      "type": " ",
+      "text": "h();"
+     },
+     {
+      "type": "+",
+      "text": "*/"
+     },
+     {
+      "type": " ",
+      "text": "i();"
+     },
+     {
+      "type": " ",
+      "text": "j();"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "directive comment",
+  "before": "const a: number = b;\n",
+  "after": "// @ts-ignore\nconst a: number = b;\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "+",
+      "text": "// @ts-ignore"
+     },
+     {
+      "type": " ",
+      "text": "const a: number = b;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "parse error",
+  "before": "const a = 1;\n",
+  "after": "const a = (1;\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const a = 1;"
+     },
+     {
+      "type": "+",
+      "text": "const a = (1;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "trailing comma after a hole",
+  "before": "const a = [1, , ];\n",
+  "after": "const a = [1, ];\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const a = [1, , ];"
+     },
+     {
+      "type": "+",
+      "text": "const a = [1, ];"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "tsx",
+  "name": "JSX text",
+  "before": "const a = <p>Hello world</p>;\n",
+  "after": "const a = <p>Hello  world</p>;\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const a = <p>Hello world</p>;"
+     },
+     {
+      "type": "+",
+      "text": "const a = <p>Hello  world</p>;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "tsx",
+  "name": "JSX attributes rewrapped",
+  "before": "const a = <p a=\"1\" b={2}>x</p>;\n",
+  "after": "const a = <p\n  a=\"1\"\n  b={2}>x</p>;\n",
+  "expected": [
+   "whitespace"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const a = <p a=\"1\" b={2}>x</p>;"
+     },
+     {
+      "type": "+",
+      "text": "const a = <p"
+     },
+     {
+      "type": "+",
+      "text": "  a=\"1\""
+     },
+     {
+      "type": "+",
+      "text": "  b={2}>x</p>;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "tsx",
+  "name": "JSX reindented",
+  "before": "const a = (\n  <div>\n    <p>Hello</p>\n    text here\n  </div>\n);\n",
+  "after": "const a = (\n    <div>\n        <p>Hello</p>\n        text here\n    </div>\n);\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "const a = ("
+     },
+     {
+      "type": "-",
+      "text": "  <div>"
+     },
+     {
+      "type": "-",
+      "text": "    <p>Hello</p>"
+     },
+     {
+      "type": "-",
+      "text": "    text here"
+     },
+     {
+      "type": "-",
+      "text": "  </div>"
+     },
+     {
+      "type": "+",
+      "text": "    <div>"
+     },
+     {
+      "type": "+",
+      "text": "        <p>Hello</p>"
+     },
+     {
+      "type": "+",
+      "text": "        text here"
+     },
+     {
+      "type": "+",
+      "text": "    </div>"
+     },
+     {
+      "type": " ",
+      "text": ");"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "tsx",
+  "name": "JSX space after a tag",
+  "before": "const a = <div><b>x</b> y</div>;\n",
+  "after": "const a = <div><b>x</b>y</div>;\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const a = <div><b>x</b> y</div>;"
+     },
+     {
+      "type": "+",
+      "text": "const a = <div><b>x</b>y</div>;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "same tokens, other statements",
+  "before": "a\n++b;\n",
+  "after": "a++\nb;\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "a"
+     },
+     {
+      "type": "-",
+      "text": "++b;"
+     },
+     {
+      "type": "+",
+      "text": "a++"
+     },
+     {
+      "type": "+",
+      "text": "b;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "go",
+  "name": "cgo preamble",
+  "before": "package a\n\n// #include <a.h>\nimport \"C\"\n",
+  "after": "package a\n\n// #include <b.h>\nimport \"C\"\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "package a"
+     },
+     {
+      "type": " ",
+      "text": ""
+     },
+     {
+      "type": "-",
+      "text": "// #include <a.h>"
+     },
+     {
+      "type": "+",
+      "text": "// #include <b.h>"
+     },
+     {
+      "type": " ",
+      "text": "import \"C\""
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "javascript",
+  "name": "regex",
+  "before": "const a = /a b/;\n",
+  "after": "const a = /a  b/;\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const a = /a b/;"
+     },
+     {
+      "type": "+",
+      "text": "const a = /a  b/;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "rust",
+  "name": "reindent and rewrap",
+  "before": "pub fn total(values: &[i32]) -> i32 {\n    let mut sum = 0;\n    for v in values { sum += v; }\n    sum\n}\n",
+  "after": "pub fn total(values: &[i32]) -> i32 {\n    let mut sum = 0;\n    for v in values {\n        sum += v;\n    }\n    sum\n}\n",
+  "expected": [
+   "whitespace"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "pub fn total(values: &[i32]) -> i32 {"
+     },
+     {
+      "type": " ",
+      "text": "    let mut sum = 0;"
+     },
+     {
+      "type": "-",
+      "text": "    for v in values { sum += v; }"
+     },
+     {
+      "type": "+",
+      "text": "    for v in values {"
+     },
+     {
+      "type": "+",
+      "text": "        sum += v;"
+     },
+     {
+      "type": "+",
+      "text": "    }"
+     },
+     {
+      "type": " ",
+      "text": "    sum"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "rust",
+  "name": "trailing comma in arguments",
+  "before": "fn f() { g(a, b); }\n",
+  "after": "fn f() {\n    g(\n        a,\n        b,\n    );\n}\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "fn f() { g(a, b); }"
+     },
+     {
+      "type": "+",
+      "text": "fn f() {"
+     },
+     {
+      "type": "+",
+      "text": "    g("
+     },
+     {
+      "type": "+",
+      "text": "        a,"
+     },
+     {
+      "type": "+",
+      "text": "        b,"
+     },
+     {
+      "type": "+",
+      "text": "    );"
+     },
+     {
+      "type": "+",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "rust",
+  "name": "tuple comma",
+  "before": "fn f() { let a = (b,); }\n",
+  "after": "fn f() { let a = (b); }\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "fn f() { let a = (b,); }"
+     },
+     {
+      "type": "+",
+      "text": "fn f() { let a = (b); }"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "rust",
+  "name": "doc comment",
+  "before": "/// Totals.\npub fn f() {}\n",
+  "after": "/// Totals the values.\n/// Returns 0 when empty.\npub fn f() {}\n",
+  "expected": [
+   "comments"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "/// Totals."
+     },
+     {
+      "type": "+",
+      "text": "/// Totals the values."
+     },
+     {
+      "type": "+",
+      "text": "/// Returns 0 when empty."
+     },
+     {
+      "type": " ",
+      "text": "pub fn f() {}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "rust",
+  "name": "block comment",
+  "before": "fn f() { /* a */ g(); }\n",
+  "after": "fn f() { /* b */ g(); }\n",
+  "expected": [
+   "comments"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "fn f() { /* a */ g(); }"
+     },
+     {
+      "type": "+",
+      "text": "fn f() { /* b */ g(); }"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "rust",
+  "name": "string content",
+  "before": "fn f() { g(\"a\"); }\n",
+  "after": "fn f() { g(\"b\"); }\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "fn f() { g(\"a\"); }"
+     },
+     {
+      "type": "+",
+      "text": "fn f() { g(\"b\"); }"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "rust",
+  "name": "char quotes are not strings",
+  "before": "fn f() { g('a'); }\n",
+  "after": "fn f() { g(\"a\"); }\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "fn f() { g('a'); }"
+     },
+     {
+      "type": "+",
+      "text": "fn f() { g(\"a\"); }"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "rust",
+  "name": "renamed identifier",
+  "before": "pub fn total(values: &[i32]) -> i32 {\n    let mut sum = 0;\n    for v in values { sum += v; }\n    sum\n}\n",
+  "after": "pub fn total(values: &[i32]) -> i32 {\n    let mut acc = 0;\n    for v in values { acc += v; }\n    acc\n}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "pub fn total(values: &[i32]) -> i32 {"
+     },
+     {
+      "type": "-",
+      "text": "    let mut sum = 0;"
+     },
+     {
+      "type": "-",
+      "text": "    for v in values { sum += v; }"
+     },
+     {
+      "type": "-",
+      "text": "    sum"
+     },
+     {
+      "type": "+",
+      "text": "    let mut acc = 0;"
+     },
+     {
+      "type": "+",
+      "text": "    for v in values { acc += v; }"
+     },
+     {
+      "type": "+",
+      "text": "    acc"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "rust",
+  "name": "operator",
+  "before": "pub fn total(values: &[i32]) -> i32 {\n    let mut sum = 0;\n    for v in values { sum += v; }\n    sum\n}\n",
+  "after": "pub fn total(values: &[i32]) -> i32 {\n    let mut sum = 0;\n    for v in values { sum -= v; }\n    sum\n}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "pub fn total(values: &[i32]) -> i32 {"
+     },
+     {
+      "type": " ",
+      "text": "    let mut sum = 0;"
+     },
+     {
+      "type": "-",
+      "text": "    for v in values { sum += v; }"
+     },
+     {
+      "type": "+",
+      "text": "    for v in values { sum -= v; }"
+     },
+     {
+      "type": " ",
+      "text": "    sum"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "rust",
+  "name": "macro spacing",
+  "before": "fn f() { println!(\"{}\", a); }\n",
+  "after": "fn f() { println!( \"{}\" , a ); }\n",
+  "expected": [
+   "whitespace"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "fn f() { println!(\"{}\", a); }"
+     },
+     {
+      "type": "+",
+      "text": "fn f() { println!( \"{}\" , a ); }"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "rust",
+  "name": "parse error",
+  "before": "fn f() {}\n",
+  "after": "fn f() {\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "fn f() {}"
+     },
+     {
+      "type": "+",
+      "text": "fn f() {"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "csharp",
+  "name": "reindent",
+  "before": "namespace App {\n    public class Store {\n        public int Total(int[] values) {\n            var sum = 0;\n            foreach (var v in values) sum += v;\n            return sum;\n        }\n    }\n}\n",
+  "after": "namespace App {\n        public class Store {\n                public int Total(int[] values) {\n                        var sum = 0;\n                        foreach (var v in values) sum += v;\n                        return sum;\n                }\n        }\n}\n",
+  "expected": [
+   "whitespace",
+   "whitespace"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "namespace App {"
+     },
+     {
+      "type": "-",
+      "text": "    public class Store {"
+     },
+     {
+      "type": "-",
+      "text": "        public int Total(int[] values) {"
+     },
+     {
+      "type": "-",
+      "text": "            var sum = 0;"
+     },
+     {
+      "type": "-",
+      "text": "            foreach (var v in values) sum += v;"
+     },
+     {
+      "type": "-",
+      "text": "            return sum;"
+     },
+     {
+      "type": "+",
+      "text": "        public class Store {"
+     },
+     {
+      "type": "+",
+      "text": "                public int Total(int[] values) {"
+     },
+     {
+      "type": "+",
+      "text": "                        var sum = 0;"
+     },
+     {
+      "type": "+",
+      "text": "                        foreach (var v in values) sum += v;"
+     },
+     {
+      "type": "+",
+      "text": "                        return sum;"
+     },
+     {
+      "type": "+",
+      "text": "                }"
+     },
+     {
+      "type": " ",
+      "text": "        }"
+     },
+     {
+      "type": "-",
+      "text": "    }"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "csharp",
+  "name": "braces on their own line",
+  "before": "namespace App {\n    public class Store {\n        public int Total(int[] values) {\n            var sum = 0;\n            foreach (var v in values) sum += v;\n            return sum;\n        }\n    }\n}\n",
+  "after": "namespace App {\n    public class Store\n    {\n        public int Total(int[] values) {\n            var sum = 0;\n            foreach (var v in values) sum += v;\n            return sum;\n        }\n    }\n}\n",
+  "expected": [
+   "whitespace"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "namespace App {"
+     },
+     {
+      "type": "-",
+      "text": "    public class Store {"
+     },
+     {
+      "type": "+",
+      "text": "    public class Store"
+     },
+     {
+      "type": "+",
+      "text": "    {"
+     },
+     {
+      "type": " ",
+      "text": "        public int Total(int[] values) {"
+     },
+     {
+      "type": " ",
+      "text": "            var sum = 0;"
+     },
+     {
+      "type": " ",
+      "text": "            foreach (var v in values) sum += v;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "csharp",
+  "name": "doc comment",
+  "before": "/// <summary>Old.</summary>\nclass A {}\n",
+  "after": "/// <summary>New.</summary>\nclass A {}\n",
+  "expected": [
+   "comments"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "/// <summary>Old.</summary>"
+     },
+     {
+      "type": "+",
+      "text": "/// <summary>New.</summary>"
+     },
+     {
+      "type": " ",
+      "text": "class A {}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "csharp",
+  "name": "comment removed",
+  "before": "namespace App {\n    public class Store {\n        public int Total(int[] values) {\n            // Start at zero.\n            var sum = 0;\n            foreach (var v in values) sum += v;\n            return sum;\n        }\n    }\n}\n",
+  "after": "namespace App {\n    public class Store {\n        public int Total(int[] values) {\n            var sum = 0;\n            foreach (var v in values) sum += v;\n            return sum;\n        }\n    }\n}\n",
+  "expected": [
+   "comments"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "namespace App {"
+     },
+     {
+      "type": " ",
+      "text": "    public class Store {"
+     },
+     {
+      "type": " ",
+      "text": "        public int Total(int[] values) {"
+     },
+     {
+      "type": "-",
+      "text": "            // Start at zero."
+     },
+     {
+      "type": " ",
+      "text": "            var sum = 0;"
+     },
+     {
+      "type": " ",
+      "text": "            foreach (var v in values) sum += v;"
+     },
+     {
+      "type": " ",
+      "text": "            return sum;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "csharp",
+  "name": "verbatim string",
+  "before": "class A { string s = @\"a b\"; }\n",
+  "after": "class A { string s = @\"a  b\"; }\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "class A { string s = @\"a b\"; }"
+     },
+     {
+      "type": "+",
+      "text": "class A { string s = @\"a  b\"; }"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "csharp",
+  "name": "interpolated string",
+  "before": "class A { string s = $\"a{b}\"; }\n",
+  "after": "class A { string s = $\"a{ b }\"; }\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "class A { string s = $\"a{b}\"; }"
+     },
+     {
+      "type": "+",
+      "text": "class A { string s = $\"a{ b }\"; }"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "csharp",
+  "name": "renamed identifier",
+  "before": "namespace App {\n    public class Store {\n        public int Total(int[] values) {\n            var sum = 0;\n            foreach (var v in values) sum += v;\n            return sum;\n        }\n    }\n}\n",
+  "after": "namespace App {\n    public class Store {\n        public int Total(int[] values) {\n            var acc = 0;\n            foreach (var v in values) acc += v;\n            return acc;\n        }\n    }\n}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "namespace App {"
+     },
+     {
+      "type": " ",
+      "text": "    public class Store {"
+     },
+     {
+      "type": " ",
+      "text": "        public int Total(int[] values) {"
+     },
+     {
+      "type": "-",
+      "text": "            var sum = 0;"
+     },
+     {
+      "type": "-",
+      "text": "            foreach (var v in values) sum += v;"
+     },
+     {
+      "type": "-",
+      "text": "            return sum;"
+     },
+     {
+      "type": "+",
+      "text": "            var acc = 0;"
+     },
+     {
+      "type": "+",
+      "text": "            foreach (var v in values) acc += v;"
+     },
+     {
+      "type": "+",
+      "text": "            return acc;"
+     },
+     {
+      "type": " ",
+      "text": "        }"
+     },
+     {
+      "type": " ",
+      "text": "    }"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "csharp",
+  "name": "reordered statements",
+  "before": "class A { void F() { a(); b(); } }\n",
+  "after": "class A { void F() { b(); a(); } }\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "class A { void F() { a(); b(); } }"
+     },
+     {
+      "type": "+",
+      "text": "class A { void F() { b(); a(); } }"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "csharp",
+  "name": "trailing comma in an enum",
+  "before": "enum E { A, B }\n",
+  "after": "enum E\n{\n    A,\n    B,\n}\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "enum E { A, B }"
+     },
+     {
+      "type": "+",
+      "text": "enum E"
+     },
+     {
+      "type": "+",
+      "text": "{"
+     },
+     {
+      "type": "+",
+      "text": "    A,"
+     },
+     {
+      "type": "+",
+      "text": "    B,"
+     },
+     {
+      "type": "+",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "go",
+  "name": "alignment",
+  "before": "package a\n\nvar (\n\ta = 1\n\tbb = 2\n)\n",
+  "after": "package a\n\nvar (\n\ta  = 1\n\tbb = 2\n)\n",
+  "expected": [
+   "whitespace"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "package a"
+     },
+     {
+      "type": " ",
+      "text": ""
+     },
+     {
+      "type": " ",
+      "text": "var ("
+     },
+     {
+      "type": "-",
+      "text": "\ta = 1"
+     },
+     {
+      "type": "+",
+      "text": "\ta  = 1"
+     },
+     {
+      "type": " ",
+      "text": "\tbb = 2"
+     },
+     {
+      "type": " ",
+      "text": ")"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "go",
+  "name": "wrapped call with trailing comma",
+  "before": "package a\n\nfunc f() {\n\tg(a, b)\n}\n",
+  "after": "package a\n\nfunc f() {\n\tg(\n\t\ta,\n\t\tb,\n\t)\n}\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "package a"
+     },
+     {
+      "type": " ",
+      "text": ""
+     },
+     {
+      "type": " ",
+      "text": "func f() {"
+     },
+     {
+      "type": "-",
+      "text": "\tg(a, b)"
+     },
+     {
+      "type": "+",
+      "text": "\tg("
+     },
+     {
+      "type": "+",
+      "text": "\t\ta,"
+     },
+     {
+      "type": "+",
+      "text": "\t\tb,"
+     },
+     {
+      "type": "+",
+      "text": "\t)"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "go",
+  "name": "doc comment",
+  "before": "package store\n\nfunc Total(values []int) int {\n\tsum := 0\n\tfor _, v := range values {\n\t\tsum += v\n\t}\n\treturn sum\n}\n",
+  "after": "package store\n\n// Total adds the values.\nfunc Total(values []int) int {\n\tsum := 0\n\tfor _, v := range values {\n\t\tsum += v\n\t}\n\treturn sum\n}\n",
+  "expected": [
+   "comments"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "package store"
+     },
+     {
+      "type": " ",
+      "text": ""
+     },
+     {
+      "type": "+",
+      "text": "// Total adds the values."
+     },
+     {
+      "type": " ",
+      "text": "func Total(values []int) int {"
+     },
+     {
+      "type": " ",
+      "text": "\tsum := 0"
+     },
+     {
+      "type": " ",
+      "text": "\tfor _, v := range values {"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "go",
+  "name": "build constraint",
+  "before": "//go:build linux\n\npackage a\n",
+  "after": "//go:build darwin\n\npackage a\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "//go:build linux"
+     },
+     {
+      "type": "+",
+      "text": "//go:build darwin"
+     },
+     {
+      "type": " ",
+      "text": ""
+     },
+     {
+      "type": " ",
+      "text": "package a"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "go",
+  "name": "raw string",
+  "before": "package a\n\nvar s = `a b`\n",
+  "after": "package a\n\nvar s = `a  b`\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "package a"
+     },
+     {
+      "type": " ",
+      "text": ""
+     },
+     {
+      "type": "-",
+      "text": "var s = `a b`"
+     },
+     {
+      "type": "+",
+      "text": "var s = `a  b`"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "go",
+  "name": "renamed identifier",
+  "before": "package store\n\nfunc Total(values []int) int {\n\tsum := 0\n\tfor _, v := range values {\n\t\tsum += v\n\t}\n\treturn sum\n}\n",
+  "after": "package store\n\nfunc Total(values []int) int {\n\tacc := 0\n\tfor _, v := range values {\n\t\tacc += v\n\t}\n\treturn acc\n}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "package store"
+     },
+     {
+      "type": " ",
+      "text": ""
+     },
+     {
+      "type": " ",
+      "text": "func Total(values []int) int {"
+     },
+     {
+      "type": "-",
+      "text": "\tsum := 0"
+     },
+     {
+      "type": "+",
+      "text": "\tacc := 0"
+     },
+     {
+      "type": " ",
+      "text": "\tfor _, v := range values {"
+     },
+     {
+      "type": "-",
+      "text": "\t\tsum += v"
+     },
+     {
+      "type": "+",
+      "text": "\t\tacc += v"
+     },
+     {
+      "type": " ",
+      "text": "\t}"
+     },
+     {
+      "type": "-",
+      "text": "\treturn sum"
+     },
+     {
+      "type": "+",
+      "text": "\treturn acc"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "go",
+  "name": "operator",
+  "before": "package store\n\nfunc Total(values []int) int {\n\tsum := 0\n\tfor _, v := range values {\n\t\tsum += v\n\t}\n\treturn sum\n}\n",
+  "after": "package store\n\nfunc Total(values []int) int {\n\tsum := 0\n\tfor _, v := range values {\n\t\tsum -= v\n\t}\n\treturn sum\n}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 3,
+    "newStart": 3,
+    "rows": [
+     {
+      "type": " ",
+      "text": "func Total(values []int) int {"
+     },
+     {
+      "type": " ",
+      "text": "\tsum := 0"
+     },
+     {
+      "type": " ",
+      "text": "\tfor _, v := range values {"
+     },
+     {
+      "type": "-",
+      "text": "\t\tsum += v"
+     },
+     {
+      "type": "+",
+      "text": "\t\tsum -= v"
+     },
+     {
+      "type": " ",
+      "text": "\t}"
+     },
+     {
+      "type": " ",
+      "text": "\treturn sum"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "go",
+  "name": "return then a line break",
+  "before": "package a\n\nfunc f() int {\n\treturn 1\n}\n",
+  "after": "package a\n\nfunc f() int {\n\treturn\n\t1\n}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "package a"
+     },
+     {
+      "type": " ",
+      "text": ""
+     },
+     {
+      "type": " ",
+      "text": "func f() int {"
+     },
+     {
+      "type": "-",
+      "text": "\treturn 1"
+     },
+     {
+      "type": "+",
+      "text": "\treturn"
+     },
+     {
+      "type": "+",
+      "text": "\t1"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "consistent reindent",
+  "before": "def total(values):\n    total = 0\n    for v in values:\n        total += v\n    return total\n",
+  "after": "def total(values):\n  total = 0\n  for v in values:\n    total += v\n  return total\n",
+  "expected": [
+   "whitespace"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "def total(values):"
+     },
+     {
+      "type": "-",
+      "text": "    total = 0"
+     },
+     {
+      "type": "-",
+      "text": "    for v in values:"
+     },
+     {
+      "type": "-",
+      "text": "        total += v"
+     },
+     {
+      "type": "-",
+      "text": "    return total"
+     },
+     {
+      "type": "+",
+      "text": "  total = 0"
+     },
+     {
+      "type": "+",
+      "text": "  for v in values:"
+     },
+     {
+      "type": "+",
+      "text": "    total += v"
+     },
+     {
+      "type": "+",
+      "text": "  return total"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "wrap inside brackets",
+  "before": "x = f(a, b)\n",
+  "after": "x = f(\n    a,\n    b,\n)\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "x = f(a, b)"
+     },
+     {
+      "type": "+",
+      "text": "x = f("
+     },
+     {
+      "type": "+",
+      "text": "    a,"
+     },
+     {
+      "type": "+",
+      "text": "    b,"
+     },
+     {
+      "type": "+",
+      "text": ")"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "spacing",
+  "before": "x = f(a,b)\n",
+  "after": "x = f(a, b)\n",
+  "expected": [
+   "whitespace"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "x = f(a,b)"
+     },
+     {
+      "type": "+",
+      "text": "x = f(a, b)"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "quote style",
+  "before": "x = 'a'\n",
+  "after": "x = \"a\"\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "x = 'a'"
+     },
+     {
+      "type": "+",
+      "text": "x = \"a\""
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "comment edited",
+  "before": "# Old.\nx = 1\n",
+  "after": "# New.\nx = 1\n",
+  "expected": [
+   "comments"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "# Old."
+     },
+     {
+      "type": "+",
+      "text": "# New."
+     },
+     {
+      "type": " ",
+      "text": "x = 1"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "docstring edited",
+  "before": "def f():\n    \"\"\"Old.\"\"\"\n    return 1\n",
+  "after": "def f():\n    \"\"\"New, longer.\"\"\"\n    return 1\n",
+  "expected": [
+   "comments"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "def f():"
+     },
+     {
+      "type": "-",
+      "text": "    \"\"\"Old.\"\"\""
+     },
+     {
+      "type": "+",
+      "text": "    \"\"\"New, longer.\"\"\""
+     },
+     {
+      "type": " ",
+      "text": "    return 1"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "reindent moves a line out of the loop",
+  "before": "def total(values):\n    total = 0\n    for v in values:\n        total += v\n    return total\n",
+  "after": "def total(values):\n    total = 0\n    for v in values:\n        total += v\n        return total\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 2,
+    "newStart": 2,
+    "rows": [
+     {
+      "type": " ",
+      "text": "    total = 0"
+     },
+     {
+      "type": " ",
+      "text": "    for v in values:"
+     },
+     {
+      "type": " ",
+      "text": "        total += v"
+     },
+     {
+      "type": "-",
+      "text": "    return total"
+     },
+     {
+      "type": "+",
+      "text": "        return total"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "reindent moves a line into the if",
+  "before": "if a:\n    b()\nc()\n",
+  "after": "if a:\n    b()\n    c()\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "if a:"
+     },
+     {
+      "type": " ",
+      "text": "    b()"
+     },
+     {
+      "type": "-",
+      "text": "c()"
+     },
+     {
+      "type": "+",
+      "text": "    c()"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "tuple trailing comma",
+  "before": "x = (a,)\n",
+  "after": "x = (a)\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "x = (a,)"
+     },
+     {
+      "type": "+",
+      "text": "x = (a)"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "subscript trailing comma",
+  "before": "x = a[1,]\n",
+  "after": "x = a[1]\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "x = a[1,]"
+     },
+     {
+      "type": "+",
+      "text": "x = a[1]"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "f-string",
+  "before": "x = f\"{a} b\"\n",
+  "after": "x = f\"{a}  b\"\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "x = f\"{a} b\""
+     },
+     {
+      "type": "+",
+      "text": "x = f\"{a}  b\""
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "string content",
+  "before": "x = \"a\"\n",
+  "after": "x = \"b\"\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "x = \"a\""
+     },
+     {
+      "type": "+",
+      "text": "x = \"b\""
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "statements joined",
+  "before": "a = 1\nb = 2\n",
+  "after": "a = 1; b = 2\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "a = 1"
+     },
+     {
+      "type": "-",
+      "text": "b = 2"
+     },
+     {
+      "type": "+",
+      "text": "a = 1; b = 2"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "type comment",
+  "before": "x = []  # type: list[int]\n",
+  "after": "x = []  # type: list[str]\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "x = []  # type: list[int]"
+     },
+     {
+      "type": "+",
+      "text": "x = []  # type: list[str]"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "parse error",
+  "before": "x = 1\n",
+  "after": "x = (1\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "x = 1"
+     },
+     {
+      "type": "+",
+      "text": "x = (1"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "java",
+  "name": "reindent",
+  "before": "class Store {\n  int total(int[] values) {\n    int sum = 0;\n    for (int v : values) sum += v;\n    return sum;\n  }\n}\n",
+  "after": "class Store {\n    int total(int[] values) {\n        int sum = 0;\n        for (int v : values) sum += v;\n        return sum;\n    }\n}\n",
+  "expected": [
+   "whitespace"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "class Store {"
+     },
+     {
+      "type": "-",
+      "text": "  int total(int[] values) {"
+     },
+     {
+      "type": "-",
+      "text": "    int sum = 0;"
+     },
+     {
+      "type": "-",
+      "text": "    for (int v : values) sum += v;"
+     },
+     {
+      "type": "-",
+      "text": "    return sum;"
+     },
+     {
+      "type": "-",
+      "text": "  }"
+     },
+     {
+      "type": "+",
+      "text": "    int total(int[] values) {"
+     },
+     {
+      "type": "+",
+      "text": "        int sum = 0;"
+     },
+     {
+      "type": "+",
+      "text": "        for (int v : values) sum += v;"
+     },
+     {
+      "type": "+",
+      "text": "        return sum;"
+     },
+     {
+      "type": "+",
+      "text": "    }"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "java",
+  "name": "javadoc",
+  "before": "class Store {\n  int total(int[] values) {\n    int sum = 0;\n    for (int v : values) sum += v;\n    return sum;\n  }\n}\n",
+  "after": "class Store {\n  /** Adds the values. */\n  int total(int[] values) {\n    int sum = 0;\n    for (int v : values) sum += v;\n    return sum;\n  }\n}\n",
+  "expected": [
+   "comments"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "class Store {"
+     },
+     {
+      "type": "+",
+      "text": "  /** Adds the values. */"
+     },
+     {
+      "type": " ",
+      "text": "  int total(int[] values) {"
+     },
+     {
+      "type": " ",
+      "text": "    int sum = 0;"
+     },
+     {
+      "type": " ",
+      "text": "    for (int v : values) sum += v;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "java",
+  "name": "block comment edited",
+  "before": "class A { /* a */ }\n",
+  "after": "class A { /* b */ }\n",
+  "expected": [
+   "comments"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "class A { /* a */ }"
+     },
+     {
+      "type": "+",
+      "text": "class A { /* b */ }"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "java",
+  "name": "text block",
+  "before": "class A { String s = \"\"\"\n  a\n  \"\"\"; }\n",
+  "after": "class A { String s = \"\"\"\n    a\n  \"\"\"; }\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "class A { String s = \"\"\""
+     },
+     {
+      "type": "-",
+      "text": "  a"
+     },
+     {
+      "type": "+",
+      "text": "    a"
+     },
+     {
+      "type": " ",
+      "text": "  \"\"\"; }"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "java",
+  "name": "renamed identifier",
+  "before": "class Store {\n  int total(int[] values) {\n    int sum = 0;\n    for (int v : values) sum += v;\n    return sum;\n  }\n}\n",
+  "after": "class Store {\n  int total(int[] values) {\n    int acc = 0;\n    for (int v : values) acc += v;\n    return acc;\n  }\n}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "class Store {"
+     },
+     {
+      "type": " ",
+      "text": "  int total(int[] values) {"
+     },
+     {
+      "type": "-",
+      "text": "    int sum = 0;"
+     },
+     {
+      "type": "-",
+      "text": "    for (int v : values) sum += v;"
+     },
+     {
+      "type": "-",
+      "text": "    return sum;"
+     },
+     {
+      "type": "+",
+      "text": "    int acc = 0;"
+     },
+     {
+      "type": "+",
+      "text": "    for (int v : values) acc += v;"
+     },
+     {
+      "type": "+",
+      "text": "    return acc;"
+     },
+     {
+      "type": " ",
+      "text": "  }"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "java",
+  "name": "operator",
+  "before": "class Store {\n  int total(int[] values) {\n    int sum = 0;\n    for (int v : values) sum += v;\n    return sum;\n  }\n}\n",
+  "after": "class Store {\n  int total(int[] values) {\n    int sum = 0;\n    for (int v : values) sum -= v;\n    return sum;\n  }\n}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "class Store {"
+     },
+     {
+      "type": " ",
+      "text": "  int total(int[] values) {"
+     },
+     {
+      "type": " ",
+      "text": "    int sum = 0;"
+     },
+     {
+      "type": "-",
+      "text": "    for (int v : values) sum += v;"
+     },
+     {
+      "type": "+",
+      "text": "    for (int v : values) sum -= v;"
+     },
+     {
+      "type": " ",
+      "text": "    return sum;"
+     },
+     {
+      "type": " ",
+      "text": "  }"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "java",
+  "name": "array initializer trailing comma",
+  "before": "class A { int[] a = {1, 2}; }\n",
+  "after": "class A { int[] a = {\n  1,\n  2,\n}; }\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "class A { int[] a = {1, 2}; }"
+     },
+     {
+      "type": "+",
+      "text": "class A { int[] a = {"
+     },
+     {
+      "type": "+",
+      "text": "  1,"
+     },
+     {
+      "type": "+",
+      "text": "  2,"
+     },
+     {
+      "type": "+",
+      "text": "}; }"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "json",
+  "name": "reformat",
+  "before": "{\"a\": 1, \"b\": [1, 2]}\n",
+  "after": "{\n  \"a\": 1,\n  \"b\": [\n    1,\n    2\n  ]\n}\n",
+  "expected": [
+   "whitespace"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "{\"a\": 1, \"b\": [1, 2]}"
+     },
+     {
+      "type": "+",
+      "text": "{"
+     },
+     {
+      "type": "+",
+      "text": "  \"a\": 1,"
+     },
+     {
+      "type": "+",
+      "text": "  \"b\": ["
+     },
+     {
+      "type": "+",
+      "text": "    1,"
+     },
+     {
+      "type": "+",
+      "text": "    2"
+     },
+     {
+      "type": "+",
+      "text": "  ]"
+     },
+     {
+      "type": "+",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "json",
+  "name": "value",
+  "before": "{\"a\": 1}\n",
+  "after": "{\"a\": 2}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "{\"a\": 1}"
+     },
+     {
+      "type": "+",
+      "text": "{\"a\": 2}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "json",
+  "name": "string whitespace",
+  "before": "{\"a\": \"x y\"}\n",
+  "after": "{\"a\": \"x  y\"}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "{\"a\": \"x y\"}"
+     },
+     {
+      "type": "+",
+      "text": "{\"a\": \"x  y\"}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "json",
+  "name": "reordered keys",
+  "before": "{\n  \"a\": 1,\n  \"b\": 2\n}\n",
+  "after": "{\n  \"b\": 2,\n  \"a\": 1\n}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "{"
+     },
+     {
+      "type": "-",
+      "text": "  \"a\": 1,"
+     },
+     {
+      "type": "-",
+      "text": "  \"b\": 2"
+     },
+     {
+      "type": "+",
+      "text": "  \"b\": 2,"
+     },
+     {
+      "type": "+",
+      "text": "  \"a\": 1"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "json",
+  "name": "trailing comma is a parse error",
+  "before": "{\"a\": 1}\n",
+  "after": "{\"a\": 1,}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "{\"a\": 1}"
+     },
+     {
+      "type": "+",
+      "text": "{\"a\": 1,}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "yaml",
+  "name": "spacing after a colon",
+  "before": "a: 1\nb: 2\n",
+  "after": "a:   1\nb: 2\n",
+  "expected": [
+   "whitespace"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "a: 1"
+     },
+     {
+      "type": "+",
+      "text": "a:   1"
+     },
+     {
+      "type": " ",
+      "text": "b: 2"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "yaml",
+  "name": "comment",
+  "before": "# Old\na: 1\n",
+  "after": "# New\na: 1\n",
+  "expected": [
+   "comments"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "# Old"
+     },
+     {
+      "type": "+",
+      "text": "# New"
+     },
+     {
+      "type": " ",
+      "text": "a: 1"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "yaml",
+  "name": "quote style",
+  "before": "a: 'x'\n",
+  "after": "a: \"x\"\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "a: 'x'"
+     },
+     {
+      "type": "+",
+      "text": "a: \"x\""
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "yaml",
+  "name": "plain to quoted is a type change",
+  "before": "a: 1\n",
+  "after": "a: \"1\"\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "a: 1"
+     },
+     {
+      "type": "+",
+      "text": "a: \"1\""
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "yaml",
+  "name": "indentation changes nesting",
+  "before": "a:\n  b: 1\n  c: 2\n",
+  "after": "a:\n  b: 1\nc: 2\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "a:"
+     },
+     {
+      "type": " ",
+      "text": "  b: 1"
+     },
+     {
+      "type": "-",
+      "text": "  c: 2"
+     },
+     {
+      "type": "+",
+      "text": "c: 2"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "yaml",
+  "name": "indentation changes a list item",
+  "before": "a:\n  - b: 1\n    c: 2\n",
+  "after": "a:\n  - b: 1\n  - c: 2\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "a:"
+     },
+     {
+      "type": " ",
+      "text": "  - b: 1"
+     },
+     {
+      "type": "-",
+      "text": "    c: 2"
+     },
+     {
+      "type": "+",
+      "text": "  - c: 2"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "yaml",
+  "name": "block scalar indentation",
+  "before": "a: |\n  x\n  y\n",
+  "after": "a: |\n    x\n    y\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "a: |"
+     },
+     {
+      "type": "-",
+      "text": "  x"
+     },
+     {
+      "type": "-",
+      "text": "  y"
+     },
+     {
+      "type": "+",
+      "text": "    x"
+     },
+     {
+      "type": "+",
+      "text": "    y"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "yaml",
+  "name": "value",
+  "before": "a: 1\n",
+  "after": "a: 2\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "a: 1"
+     },
+     {
+      "type": "+",
+      "text": "a: 2"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "semicolon dropped",
+  "before": "let a = 1;\nf(a);\n",
+  "after": "let a = 1\nf(a)\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "let a = 1;"
+     },
+     {
+      "type": "-",
+      "text": "f(a);"
+     },
+     {
+      "type": "+",
+      "text": "let a = 1"
+     },
+     {
+      "type": "+",
+      "text": "f(a)"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "ASI: a line starting with ( joins the previous one",
+  "before": "a = b;\n(c || d).e();\n",
+  "after": "a = b\n(c || d).e();\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "a = b;"
+     },
+     {
+      "type": "+",
+      "text": "a = b"
+     },
+     {
+      "type": " ",
+      "text": "(c || d).e();"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "ASI: a line starting with [ joins the previous one",
+  "before": "a = b;\n[1, 2].forEach(f);\n",
+  "after": "a = b\n[1, 2].forEach(f);\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "a = b;"
+     },
+     {
+      "type": "+",
+      "text": "a = b"
+     },
+     {
+      "type": " ",
+      "text": "[1, 2].forEach(f);"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "ASI: a template after an expression is a tagged template",
+  "before": "const s = x;\n`t`;\n",
+  "after": "const s = x\n`t`;\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const s = x;"
+     },
+     {
+      "type": "+",
+      "text": "const s = x"
+     },
+     {
+      "type": " ",
+      "text": "`t`;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "ASI: ++ on the next line belongs to it",
+  "before": "a;\n++b;\n",
+  "after": "a\n++b\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "a;"
+     },
+     {
+      "type": "-",
+      "text": "++b;"
+     },
+     {
+      "type": "+",
+      "text": "a"
+     },
+     {
+      "type": "+",
+      "text": "++b"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "ASI: return then a line break returns nothing either way",
+  "before": "function f() {\n  return;\n  x;\n}\n",
+  "after": "function f() {\n  return\n  x\n}\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "function f() {"
+     },
+     {
+      "type": "-",
+      "text": "  return;"
+     },
+     {
+      "type": "-",
+      "text": "  x;"
+     },
+     {
+      "type": "+",
+      "text": "  return"
+     },
+     {
+      "type": "+",
+      "text": "  x"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "semicolons in a for header stay",
+  "before": "for (a; b; ) c();\n",
+  "after": "for (a; ; b) c();\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "for (a; b; ) c();"
+     },
+     {
+      "type": "+",
+      "text": "for (a; ; b) c();"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "parentheses around a returned expression",
+  "before": "function f() { return a && b; }\n",
+  "after": "function f() {\n  return (\n    a && b\n  );\n}\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "function f() { return a && b; }"
+     },
+     {
+      "type": "+",
+      "text": "function f() {"
+     },
+     {
+      "type": "+",
+      "text": "  return ("
+     },
+     {
+      "type": "+",
+      "text": "    a && b"
+     },
+     {
+      "type": "+",
+      "text": "  );"
+     },
+     {
+      "type": "+",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "parentheses around an assigned expression",
+  "before": "x = a + b;\n",
+  "after": "x = (a + b);\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "x = a + b;"
+     },
+     {
+      "type": "+",
+      "text": "x = (a + b);"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "parentheses around an argument",
+  "before": "f(a);\n",
+  "after": "f((a));\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "f(a);"
+     },
+     {
+      "type": "+",
+      "text": "f((a));"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "tsx",
+  "name": "parentheses around JSX in an operand",
+  "before": "const a = b && <p>x</p>;\n",
+  "after": "const a = b && (\n  <p>x</p>\n);\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const a = b && <p>x</p>;"
+     },
+     {
+      "type": "+",
+      "text": "const a = b && ("
+     },
+     {
+      "type": "+",
+      "text": "  <p>x</p>"
+     },
+     {
+      "type": "+",
+      "text": ");"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "parentheses that change precedence",
+  "before": "x = a * (b + c);\n",
+  "after": "x = a * b + c;\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "x = a * (b + c);"
+     },
+     {
+      "type": "+",
+      "text": "x = a * b + c;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "parentheses that end an optional chain",
+  "before": "x = (a?.b).c;\n",
+  "after": "x = a?.b.c;\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "x = (a?.b).c;"
+     },
+     {
+      "type": "+",
+      "text": "x = a?.b.c;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "parentheses around a sequence",
+  "before": "function f() { return (a, b); }\n",
+  "after": "function f() { return a, b; }\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "function f() { return (a, b); }"
+     },
+     {
+      "type": "+",
+      "text": "function f() { return a, b; }"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "an arrow returning an object needs its parentheses",
+  "before": "const f = () => ({});\n",
+  "after": "const f = () => {};\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const f = () => ({});"
+     },
+     {
+      "type": "+",
+      "text": "const f = () => {};"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "one arrow parameter, with or without parentheses",
+  "before": "f((name) => name.length);\n",
+  "after": "f(name => name.length);\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "f((name) => name.length);"
+     },
+     {
+      "type": "+",
+      "text": "f(name => name.length);"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "a typed arrow parameter keeps its parentheses",
+  "before": "f((name: string) => name);\n",
+  "after": "f(name => name);\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "f((name: string) => name);"
+     },
+     {
+      "type": "+",
+      "text": "f(name => name);"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "a rest arrow parameter keeps its parentheses",
+  "before": "f((...name) => name);\n",
+  "after": "f(name => name);\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "f((...name) => name);"
+     },
+     {
+      "type": "+",
+      "text": "f(name => name);"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "a union type’s leading bar",
+  "before": "type A = B | C;\n",
+  "after": "type A =\n  | B\n  | C;\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "type A = B | C;"
+     },
+     {
+      "type": "+",
+      "text": "type A ="
+     },
+     {
+      "type": "+",
+      "text": "  | B"
+     },
+     {
+      "type": "+",
+      "text": "  | C;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "braces around one statement",
+  "before": "if (a) b();\nelse c();\n",
+  "after": "if (a) {\n  b();\n} else {\n  c();\n}\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "if (a) b();"
+     },
+     {
+      "type": "-",
+      "text": "else c();"
+     },
+     {
+      "type": "+",
+      "text": "if (a) {"
+     },
+     {
+      "type": "+",
+      "text": "  b();"
+     },
+     {
+      "type": "+",
+      "text": "} else {"
+     },
+     {
+      "type": "+",
+      "text": "  c();"
+     },
+     {
+      "type": "+",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "braces that move an else",
+  "before": "if (a) { if (b) c(); } else d();\n",
+  "after": "if (a) if (b) c(); else d();\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "if (a) { if (b) c(); } else d();"
+     },
+     {
+      "type": "+",
+      "text": "if (a) if (b) c(); else d();"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "java",
+  "name": "braces around one statement",
+  "before": "class A { void f() { if (a) b(); } }\n",
+  "after": "class A { void f() { if (a) { b(); } } }\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "class A { void f() { if (a) b(); } }"
+     },
+     {
+      "type": "+",
+      "text": "class A { void f() { if (a) { b(); } } }"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "csharp",
+  "name": "braces around one statement",
+  "before": "class A { void F() { foreach (var x in xs) G(x); } }\n",
+  "after": "class A { void F() { foreach (var x in xs) { G(x); } } }\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "class A { void F() { foreach (var x in xs) G(x); } }"
+     },
+     {
+      "type": "+",
+      "text": "class A { void F() { foreach (var x in xs) { G(x); } } }"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "digit separators",
+  "before": "const n = 1000000;\n",
+  "after": "const n = 1_000_000;\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const n = 1000000;"
+     },
+     {
+      "type": "+",
+      "text": "const n = 1_000_000;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "hex case",
+  "before": "const n = 0xFF;\n",
+  "after": "const n = 0xff;\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const n = 0xFF;"
+     },
+     {
+      "type": "+",
+      "text": "const n = 0xff;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "trailing zeros",
+  "before": "const n = 1.50;\n",
+  "after": "const n = 1.5;\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const n = 1.50;"
+     },
+     {
+      "type": "+",
+      "text": "const n = 1.5;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "a legacy octal is not a decimal",
+  "before": "const n = 017;\n",
+  "after": "const n = 17;\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const n = 017;"
+     },
+     {
+      "type": "+",
+      "text": "const n = 17;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "a BigInt is not a number",
+  "before": "const n = 10n;\n",
+  "after": "const n = 10;\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const n = 10n;"
+     },
+     {
+      "type": "+",
+      "text": "const n = 10;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "rust",
+  "name": "digit separators with a suffix",
+  "before": "fn f() { let n = 1000u32; }\n",
+  "after": "fn f() { let n = 1_000u32; }\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "fn f() { let n = 1000u32; }"
+     },
+     {
+      "type": "+",
+      "text": "fn f() { let n = 1_000u32; }"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "digit separators",
+  "before": "n = 1000\n",
+  "after": "n = 1_000\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "n = 1000"
+     },
+     {
+      "type": "+",
+      "text": "n = 1_000"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "json",
+  "name": "JSON numbers stay as written",
+  "before": "{\"a\": 1.50}\n",
+  "after": "{\"a\": 1.5}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "{\"a\": 1.50}"
+     },
+     {
+      "type": "+",
+      "text": "{\"a\": 1.5}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "rust",
+  "name": "a closure body in braces",
+  "before": "fn f() { let g = |x| x + 1; }\n",
+  "after": "fn f() {\n    let g = |x| {\n        x + 1\n    };\n}\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "fn f() { let g = |x| x + 1; }"
+     },
+     {
+      "type": "+",
+      "text": "fn f() {"
+     },
+     {
+      "type": "+",
+      "text": "    let g = |x| {"
+     },
+     {
+      "type": "+",
+      "text": "        x + 1"
+     },
+     {
+      "type": "+",
+      "text": "    };"
+     },
+     {
+      "type": "+",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "rust",
+  "name": "a match arm body in braces",
+  "before": "fn f() { match x { A => g(), B => h(), } }\n",
+  "after": "fn f() {\n    match x {\n        A => {\n            g()\n        }\n        B => h(),\n    }\n}\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "fn f() { match x { A => g(), B => h(), } }"
+     },
+     {
+      "type": "+",
+      "text": "fn f() {"
+     },
+     {
+      "type": "+",
+      "text": "    match x {"
+     },
+     {
+      "type": "+",
+      "text": "        A => {"
+     },
+     {
+      "type": "+",
+      "text": "            g()"
+     },
+     {
+      "type": "+",
+      "text": "        }"
+     },
+     {
+      "type": "+",
+      "text": "        B => h(),"
+     },
+     {
+      "type": "+",
+      "text": "    }"
+     },
+     {
+      "type": "+",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "rust",
+  "name": "a match arm statement is not its value",
+  "before": "fn f() { match x { A => g(), B => h() } }\n",
+  "after": "fn f() { match x { A => { g(); } B => h() } }\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "fn f() { match x { A => g(), B => h() } }"
+     },
+     {
+      "type": "+",
+      "text": "fn f() { match x { A => { g(); } B => h() } }"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "yaml",
+  "name": "a trailing comma in a flow sequence",
+  "before": "a: [1, 2]\n",
+  "after": "a:\n  [\n    1,\n    2,\n  ]\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "a: [1, 2]"
+     },
+     {
+      "type": "+",
+      "text": "a:"
+     },
+     {
+      "type": "+",
+      "text": "  ["
+     },
+     {
+      "type": "+",
+      "text": "    1,"
+     },
+     {
+      "type": "+",
+      "text": "    2,"
+     },
+     {
+      "type": "+",
+      "text": "  ]"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "imports reordered",
+  "before": "import a from 'a';\nimport b from 'b';\n",
+  "after": "import b from 'b';\nimport a from 'a';\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "import a from 'a';"
+     },
+     {
+      "type": " ",
+      "text": "import b from 'b';"
+     },
+     {
+      "type": "+",
+      "text": "import a from 'a';"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "imports reordered",
+  "before": "import a\nimport b\n",
+  "after": "import b\nimport a\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "import a"
+     },
+     {
+      "type": " ",
+      "text": "import b"
+     },
+     {
+      "type": "+",
+      "text": "import a"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "go",
+  "name": "imports reordered",
+  "before": "package a\n\nimport (\n\t\"b\"\n\t\"a\"\n)\n",
+  "after": "package a\n\nimport (\n\t\"a\"\n\t\"b\"\n)\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "package a"
+     },
+     {
+      "type": " ",
+      "text": ""
+     },
+     {
+      "type": " ",
+      "text": "import ("
+     },
+     {
+      "type": "-",
+      "text": "\t\"b\""
+     },
+     {
+      "type": " ",
+      "text": "\t\"a\""
+     },
+     {
+      "type": "+",
+      "text": "\t\"b\""
+     },
+     {
+      "type": " ",
+      "text": ")"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "parentheses around a returned value",
+  "before": "def f():\n    return a and b\n",
+  "after": "def f():\n    return (\n        a and b\n    )\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "def f():"
+     },
+     {
+      "type": "-",
+      "text": "    return a and b"
+     },
+     {
+      "type": "+",
+      "text": "    return ("
+     },
+     {
+      "type": "+",
+      "text": "        a and b"
+     },
+     {
+      "type": "+",
+      "text": "    )"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "javascript",
+  "name": "a JSDoc type checks JavaScript",
+  "before": "/** @param {string} a */\nfunction f(a) {}\n",
+  "after": "/** @param {number} a */\nfunction f(a) {}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "/** @param {string} a */"
+     },
+     {
+      "type": "+",
+      "text": "/** @param {number} a */"
+     },
+     {
+      "type": " ",
+      "text": "function f(a) {}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "javascript",
+  "name": "a JSDoc @import",
+  "before": "/** @import {A} from \"a\" */\nf();\n",
+  "after": "/** @import {A} from \"b\" */\nf();\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "/** @import {A} from \"a\" */"
+     },
+     {
+      "type": "+",
+      "text": "/** @import {A} from \"b\" */"
+     },
+     {
+      "type": " ",
+      "text": "f();"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "javascript",
+  "name": "JSDoc prose",
+  "before": "/** Adds one. */\nfunction f(a) {}\n",
+  "after": "/** Adds one to a. */\nfunction f(a) {}\n",
+  "expected": [
+   "comments"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "/** Adds one. */"
+     },
+     {
+      "type": "+",
+      "text": "/** Adds one to a. */"
+     },
+     {
+      "type": " ",
+      "text": "function f(a) {}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "JSDoc types in TypeScript are prose",
+  "before": "/** @param {string} a */\nfunction f(a: string) {}\n",
+  "after": "/** @param {number} a */\nfunction f(a: string) {}\n",
+  "expected": [
+   "comments"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "/** @param {string} a */"
+     },
+     {
+      "type": "+",
+      "text": "/** @param {number} a */"
+     },
+     {
+      "type": " ",
+      "text": "function f(a: string) {}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "ts-expect-error",
+  "before": "const a: number = b;\n",
+  "after": "// @ts-expect-error\nconst a: number = b;\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "+",
+      "text": "// @ts-expect-error"
+     },
+     {
+      "type": " ",
+      "text": "const a: number = b;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "eslint-disable",
+  "before": "f();\n",
+  "after": "// eslint-disable-next-line no-console\nf();\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "+",
+      "text": "// eslint-disable-next-line no-console"
+     },
+     {
+      "type": " ",
+      "text": "f();"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "prettier-ignore",
+  "before": "const a = [1,2];\n",
+  "after": "// prettier-ignore\nconst a = [1,2];\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "+",
+      "text": "// prettier-ignore"
+     },
+     {
+      "type": " ",
+      "text": "const a = [1,2];"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "istanbul ignore",
+  "before": "if (a) f();\n",
+  "after": "/* istanbul ignore next */\nif (a) f();\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "+",
+      "text": "/* istanbul ignore next */"
+     },
+     {
+      "type": " ",
+      "text": "if (a) f();"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "a region comment is prose",
+  "before": "f();\n",
+  "after": "// #region Helpers\nf();\n",
+  "expected": [
+   "comments"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "+",
+      "text": "// #region Helpers"
+     },
+     {
+      "type": " ",
+      "text": "f();"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "go",
+  "name": "nolint",
+  "before": "package a\n\nfunc f() {}\n",
+  "after": "package a\n\n//nolint:unused\nfunc f() {}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "package a"
+     },
+     {
+      "type": " ",
+      "text": ""
+     },
+     {
+      "type": "+",
+      "text": "//nolint:unused"
+     },
+     {
+      "type": " ",
+      "text": "func f() {}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "fmt: off",
+  "before": "x = [1,2]\n",
+  "after": "# fmt: off\nx = [1,2]\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "+",
+      "text": "# fmt: off"
+     },
+     {
+      "type": " ",
+      "text": "x = [1,2]"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "pragma: no cover",
+  "before": "def f():\n    pass\n",
+  "after": "def f():  # pragma: no cover\n    pass\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "def f():"
+     },
+     {
+      "type": "+",
+      "text": "def f():  # pragma: no cover"
+     },
+     {
+      "type": " ",
+      "text": "    pass"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "csharp",
+  "name": "#pragma",
+  "before": "class A { void F() { } }\n",
+  "after": "#pragma warning disable CS0168\nclass A { void F() { } }\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "+",
+      "text": "#pragma warning disable CS0168"
+     },
+     {
+      "type": " ",
+      "text": "class A { void F() { } }"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "csharp",
+  "name": "#nullable",
+  "before": "#nullable enable\nclass A { }\n",
+  "after": "#nullable disable\nclass A { }\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "#nullable enable"
+     },
+     {
+      "type": "+",
+      "text": "#nullable disable"
+     },
+     {
+      "type": " ",
+      "text": "class A { }"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "csharp",
+  "name": "#region",
+  "before": "class A {\n  void F() { }\n}\n",
+  "after": "class A {\n  #region Helpers\n  void F() { }\n  #endregion\n}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "class A {"
+     },
+     {
+      "type": "+",
+      "text": "  #region Helpers"
+     },
+     {
+      "type": " ",
+      "text": "  void F() { }"
+     },
+     {
+      "type": "+",
+      "text": "  #endregion"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "go",
+  "name": "an if region of build tags",
+  "before": "//go:build linux\n\npackage a\n",
+  "after": "//go:build linux && amd64\n\npackage a\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "//go:build linux"
+     },
+     {
+      "type": "+",
+      "text": "//go:build linux && amd64"
+     },
+     {
+      "type": " ",
+      "text": ""
+     },
+     {
+      "type": " ",
+      "text": "package a"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "csharp",
+  "name": "#if regions",
+  "before": "class A {\n#if DEBUG\n  void F() { }\n#endif\n}\n",
+  "after": "class A {\n#if RELEASE\n  void F() { }\n#endif\n}\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "class A {"
+     },
+     {
+      "type": "-",
+      "text": "#if DEBUG"
+     },
+     {
+      "type": "+",
+      "text": "#if RELEASE"
+     },
+     {
+      "type": " ",
+      "text": "  void F() { }"
+     },
+     {
+      "type": " ",
+      "text": "#endif"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "only the final newline",
+  "before": "const a = 1;",
+  "after": "const a = 1;\n",
+  "expected": [
+   "whitespace"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const a = 1;"
+     },
+     {
+      "type": "+",
+      "text": "const a = 1;"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "tabs to spaces",
+  "before": "function f() {\n\treturn 1;\n}\n",
+  "after": "function f() {\n  return 1;\n}\n",
+  "expected": [
+   "whitespace"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "function f() {"
+     },
+     {
+      "type": "-",
+      "text": "\treturn 1;"
+     },
+     {
+      "type": "+",
+      "text": "  return 1;"
+     },
+     {
+      "type": " ",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "tabs to spaces keep the blocks",
+  "before": "def f():\n\treturn 1\n",
+  "after": "def f():\n    return 1\n",
+  "expected": [
+   "whitespace"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "def f():"
+     },
+     {
+      "type": "-",
+      "text": "\treturn 1"
+     },
+     {
+      "type": "+",
+      "text": "    return 1"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "python",
+  "name": "a backslash continuation",
+  "before": "x = 1 + \\\n    2\n",
+  "after": "x = 1 + 2\n",
+  "expected": [
+   "whitespace"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "x = 1 + \\"
+     },
+     {
+      "type": "-",
+      "text": "    2"
+     },
+     {
+      "type": "+",
+      "text": "x = 1 + 2"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "yaml",
+  "name": "an anchor renamed",
+  "before": "a: &x 1\nb: *x\n",
+  "after": "a: &y 1\nb: *y\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "a: &x 1"
+     },
+     {
+      "type": "-",
+      "text": "b: *x"
+     },
+     {
+      "type": "+",
+      "text": "a: &y 1"
+     },
+     {
+      "type": "+",
+      "text": "b: *y"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "yaml",
+  "name": "a block scalar’s text",
+  "before": "a: |\n  one\n  two\n",
+  "after": "a: |\n  one\n  three\n",
+  "expected": [
+   "code"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": " ",
+      "text": "a: |"
+     },
+     {
+      "type": " ",
+      "text": "  one"
+     },
+     {
+      "type": "-",
+      "text": "  two"
+     },
+     {
+      "type": "+",
+      "text": "  three"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "tsx",
+  "name": "JSX text that only wraps",
+  "before": "const a = <p>Hello world</p>;\n",
+  "after": "const a = (\n  <p>\n    Hello world\n  </p>\n);\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "const a = <p>Hello world</p>;"
+     },
+     {
+      "type": "+",
+      "text": "const a = ("
+     },
+     {
+      "type": "+",
+      "text": "  <p>"
+     },
+     {
+      "type": "+",
+      "text": "    Hello world"
+     },
+     {
+      "type": "+",
+      "text": "  </p>"
+     },
+     {
+      "type": "+",
+      "text": ");"
+     }
+    ]
+   }
+  ]
+ },
+ {
+  "language": "typescript",
+  "name": "a minified line reformatted",
+  "before": "function f(a,b){return a+b}\n",
+  "after": "function f(a, b) {\n  return a + b;\n}\n",
+  "expected": [
+   "formatting"
+  ],
+  "hunks": [
+   {
+    "oldStart": 1,
+    "newStart": 1,
+    "rows": [
+     {
+      "type": "-",
+      "text": "function f(a,b){return a+b}"
+     },
+     {
+      "type": "+",
+      "text": "function f(a, b) {"
+     },
+     {
+      "type": "+",
+      "text": "  return a + b;"
+     },
+     {
+      "type": "+",
+      "text": "}"
+     }
+    ]
+   }
+  ]
+ }
+]

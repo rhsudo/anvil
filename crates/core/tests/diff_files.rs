@@ -4,8 +4,13 @@
 //! through a mocked request pool. Anvil always reads the whole diff (Forgejo's files list has no patches), which
 //! `crates/server/tests/pr.rs` covers.
 //! Added: `binary` is set for git's `Binary files … differ` line (the donor's file list got it from the host).
+//!
+//! Also ported here: `tests/moved-files.test.ts` ("pure moves require matching contents, including images and LFS
+//! objects"), as `is_unchanged_move`. The donor compared the two fetched sides (text, image data URL, LFS pointer);
+//! Anvil reads git's `similarity index 100%` from the diff instead, which holds for every kind of file, so the case's
+//! content comparisons become similarity values: equal contents are 100%, changed ones less.
 
-use anvil_core::diff_files::{ChangedFile, FileStatus, files_of_unified_diff};
+use anvil_core::diff_files::{ChangedFile, FileStatus, files_of_unified_diff, is_unchanged_move};
 
 // `git diff` output from a real repository (git 2.x, default core.quotePath). Covers CRLF content, octal-escaped
 // non-ASCII paths, a quoted path with an escaped quote, paths with spaces (git ends their ---/+++ lines with a tab),
@@ -220,4 +225,57 @@ fn quoted_header_paths_decode_escapes_unquoted_paths_with_b_pick_the_equal_split
         ),
         ("copy.ts", FileStatus::Added, None)
     );
+}
+
+#[test]
+fn renames_keep_their_similarity_index() {
+    let files = files_of_unified_diff(DIFF);
+    assert_eq!(find(&files, "src/new-name.ts").similarity, Some(100));
+    assert_eq!(find(&files, "src/déplacé.ts").similarity, Some(83));
+    assert_eq!(find(&files, "src/main.ts").similarity, None);
+}
+
+#[test]
+fn pure_moves_require_matching_contents_including_images_and_lfs_objects() {
+    let file = ChangedFile {
+        filename: "new.ts".into(),
+        previous_filename: Some("old.ts".into()),
+        status: FileStatus::Renamed,
+        additions: 0,
+        deletions: 0,
+        ..Default::default()
+    };
+    // The donor's "no contents" case: nothing says the content is the same.
+    assert!(!is_unchanged_move(&file));
+    let same = ChangedFile {
+        similarity: Some(100),
+        ..file.clone()
+    };
+    assert!(is_unchanged_move(&same));
+    assert!(!is_unchanged_move(&ChangedFile {
+        similarity: Some(98),
+        ..file.clone()
+    }));
+    assert!(!is_unchanged_move(&ChangedFile {
+        additions: 1,
+        ..same.clone()
+    }));
+    assert!(!is_unchanged_move(&ChangedFile {
+        status: FileStatus::Added,
+        ..same.clone()
+    }));
+    // An image or an LFS pointer renamed unchanged: git's 100% is about bytes, whatever the file holds.
+    let image = files_of_unified_diff(
+        "diff --git a/logo.png b/img/logo.png\nsimilarity index 100%\nrename from logo.png\nrename to img/logo.png\n",
+    );
+    assert!(is_unchanged_move(&image[0]));
+    let changed_image = files_of_unified_diff(concat!(
+        "diff --git a/logo.png b/img/logo.png\nsimilarity index 61%\nrename from logo.png\nrename to img/logo.png\n",
+        "index d0463d4..c3d368a 100644\nBinary files a/logo.png and b/img/logo.png differ\n",
+    ));
+    assert!(!is_unchanged_move(&changed_image[0]));
+    // The fixture's pure rename is one; its rename with an edit is not.
+    let files = files_of_unified_diff(DIFF);
+    assert!(is_unchanged_move(find(&files, "src/new-name.ts")));
+    assert!(!is_unchanged_move(find(&files, "src/déplacé.ts")));
 }

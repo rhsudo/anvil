@@ -1,7 +1,4 @@
 //! What a file's outline lists, and each entry's changed lines. Ported from the donor's `lib/outline-listing.ts`.
-//!
-//! Dropped from the donor: the `marks` option (the file's moves; moves are a later group), so no old copy of a move is
-//! left out of the review items.
 
 use std::collections::HashSet;
 
@@ -9,11 +6,12 @@ use serde::Serialize;
 
 use crate::diff_gaps::{GapHunk, Side};
 use crate::hunk_scopes::SideDefinitions;
+use crate::moved_marks::MoveMark;
 use crate::symbol_outline::{
     ChangedSymbol, body_owner, changed_symbol_lines, changed_symbols, is_body, line_key,
     review_items, trivial_symbols, visible_symbols,
 };
-use crate::tree_symbols::{TopLevelChanges, top_level_changes, top_level_symbol};
+use crate::tree_symbols::{TopLevelChanges, moved_away_ids, top_level_changes, top_level_symbol};
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +33,8 @@ pub struct OutlineOptions<'a> {
     pub before_parsing: bool,
     /// Changed lines the reader hides as noise (#396), as `a12` and `b7`.
     pub quiet_lines: Option<&'a HashSet<String>>,
+    /// The file's moves (#398).
+    pub marks: &'a [MoveMark],
 }
 
 /// The symbols a file's hunks change (#394), as its outline lists them, once the file is parsed. While the old side is
@@ -72,7 +72,15 @@ pub fn outline_listing(
         .collect();
     // The review items, as the Changes tree has them: a container is none; its own lines, unless trivial (a brace or a
     // blank line between its changed methods, or quiet), are its Body item.
-    let items = review_items(&own, &trivial_symbols(hunks, definitions, None, skip));
+    // A moved symbol is one item, its new copy: the old copy here is none (`tree_symbols::moved_away_ids`). The donor
+    // passed them to `reviewItems` as `movedAway`; leaving them out of its symbols first is the same.
+    let moved_away = moved_away_ids(&own, options.marks);
+    let unmoved: Vec<ChangedSymbol> = own
+        .iter()
+        .filter(|symbol| !moved_away.contains(&symbol.id))
+        .cloned()
+        .collect();
+    let items = review_items(&unmoved, &trivial_symbols(hunks, definitions, None, skip));
     let mut lines = changed_symbol_lines(hunks, definitions, None);
     if let Some(lines) = &mut lines {
         // The lines a scroll must show: the quiet ones are hidden.

@@ -26,6 +26,12 @@ use anvil_core::hunk_scopes::{
     HunkScope, ScopeCrumb, SideDefinitions, definition_noun, hunk_scopes, jump_label,
     provisional_scopes, reveal_label, spoken_chain,
 };
+use anvil_core::import_noise::{ImportsRequest, file_noise_blocks};
+use anvil_core::quiet_changes::quiet_header;
+use anvil_core::semantic_noise::{
+    NoiseBlock, NoiseFilter, block_key, file_noise, hidden, hunk_noise, noise_filter_on,
+    noise_label,
+};
 use anvil_core::show_scope::{SCOPE_CONTEXT_BUDGET, SCOPE_JOIN_LINES, ShownScope, show_scope_plan};
 use anvil_core::syntax_contents::{
     SYNTAX_CONTENTS_MAX_CHARACTERS, patch_whole_side, syntax_contents_plan, whole_file_text,
@@ -37,9 +43,13 @@ use anvil_core::workbench::{ReviewMember, Role};
 
 use crate::actors::{self, AppError};
 use crate::host::{self, Secret};
+use crate::moves::{self, PrMoves};
 use crate::proto::anvil::v1 as pb;
 use crate::queue::{Account, MarkRead, QueueActor, convert};
 use crate::viewed::{self, FileOutline, file_outline, symbol_rows, viewed_state};
+use anvil_core::diff_files::is_unchanged_move;
+use anvil_core::moved_marks::{MoveMark, move_marks};
+use anvil_core::moved_symbols_view::moved_line_keys;
 use anvil_core::tree_symbol_review::{FileMark, file_after_tick, review_stops};
 use anvil_core::viewed::{content_key, file_mark, symbol_mark};
 
@@ -64,6 +74,10 @@ pub struct PrActor {
     afters: HashMap<AtCommit, Arc<Vec<String>>>,
     /// Parsed definitions of a file's text at a commit; none when it would not parse.
     structures: HashMap<AtCommit, Option<Definitions>>,
+    /// A file's quiet-change blocks at a commit; none when it was not classified (too large).
+    noise: HashMap<AtCommit, Option<Arc<Vec<NoiseBlock>>>>,
+    /// The PR's moves by (repo, head sha, merge base).
+    moves: HashMap<AtCommit, Arc<PrMoves>>,
 }
 
 impl PrActor {
@@ -74,6 +88,8 @@ impl PrActor {
             diffs: HashMap::new(),
             afters: HashMap::new(),
             structures: HashMap::new(),
+            moves: HashMap::new(),
+            noise: HashMap::new(),
         }
     }
 }
@@ -151,7 +167,12 @@ async fn marks_of(
 }
 
 /// A file's outline from its parsed sides, if its new side parsed.
-fn outline_of(file: &ChangedFile, structure: &Structure) -> Option<FileOutline> {
+fn outline_of(
+    file: &ChangedFile,
+    structure: &Structure,
+    marks: &[MoveMark],
+    hidden: &[NoiseBlock],
+) -> Option<FileOutline> {
     let after = structure.after.as_deref()?;
     let hunks = parse_patch(file.patch.as_deref().unwrap_or_default());
     file_outline(
@@ -160,6 +181,8 @@ fn outline_of(file: &ChangedFile, structure: &Structure) -> Option<FileOutline> 
             after: Some(after.as_slice()),
             before: structure.before.as_deref().map(Vec::as_slice),
         },
+        marks,
+        hidden,
     )
 }
 
@@ -172,6 +195,7 @@ fn file_proto(f: &ChangedFile) -> pb::PrFile {
         deletions: f.deletions,
         binary: f.binary,
         has_patch: f.patch.is_some(),
+        unchanged_move: is_unchanged_move(f),
         ..Default::default()
     }
 }
@@ -226,6 +250,10 @@ pub struct View<'a> {
     pub show_scope: bool,
     /// The file can show structure: until it is parsed, hunks name their patch header's text.
     pub provisional: bool,
+    /// The file's quiet blocks, the reader's filter, and the hunks (keys, or "file") the reader opened anyway.
+    pub noise: &'a [NoiseBlock],
+    pub filter: NoiseFilter,
+    pub shown_noise: &'a [String],
 }
 
 fn reveal_of(r: &pb::DefinitionReveal) -> DefinitionReveal {
@@ -319,6 +347,62 @@ fn replay(
     (hunks, gaps, reveals)
 }
 
+/// A whole file as one hunk of context: an unchanged rename the reader asked to see.
+fn context_patch(lines: &[String]) -> String {
+    let n = lines.len();
+    let mut patch = format!("@@ -1,{n} +1,{n} @@\n");
+    for line in lines {
+        patch.push(' ');
+        patch.push_str(line);
+        patch.push('\n');
+    }
+    patch
+}
+
+/// A file's quiet changes under the reader's filter, for its header, bar, tree row and the Quiet chip; none when
+/// nothing is hidden.
+fn noise_proto(
+    file: &ChangedFile,
+    blocks: &[NoiseBlock],
+    filter: &NoiseFilter,
+) -> Option<pb::FileNoise> {
+    let noise = file_noise(blocks, filter);
+    if noise.kinds.is_empty() {
+        return None;
+    }
+    let header = quiet_header(&noise, i64::from(file.additions), i64::from(file.deletions));
+    let n = |v: i64| u32::try_from(v).unwrap_or(0);
+    let (code_added, code_deleted) = header.code.unwrap_or((0, 0));
+    // The donor's TREE_WORDS.
+    let word = match header.text.as_str() {
+        "Whitespace only" => "Spaces",
+        "Formatting only" | "Reformatted" => "Format",
+        "Comments only" => "Comments",
+        "Imports only" => "Imports",
+        _ => "Quiet",
+    };
+    Some(pb::FileNoise {
+        all_hidden: noise.all,
+        label: if noise.all {
+            header.text.clone()
+        } else {
+            noise_label(noise.kinds.iter().copied())
+        },
+        stat: if noise.all {
+            String::new()
+        } else {
+            header.text
+        },
+        code_added: n(code_added),
+        code_deleted: n(code_deleted),
+        changes: u32::try_from(noise.kinds.len()).unwrap_or(0),
+        lines: n(noise.added + noise.deleted),
+        word: word.into(),
+        hidden_lines: n(noise.added + noise.deleted),
+        ..Default::default()
+    })
+}
+
 /// One file's hunks and gaps, after the reader's clicks and shows, with each hunk's breadcrumb when `structure` has
 /// the file's definitions. Without `lines`, reveals wait and the patch shows as it is.
 pub fn file_parts(
@@ -326,6 +410,7 @@ pub fn file_parts(
     lines: Option<&[String]>,
     structure: Option<&Structure>,
     view: View,
+    marks: &[MoveMark],
 ) -> Vec<pb::DiffPart> {
     let patch = file.patch.as_deref().unwrap_or_default();
     let base = parse_patch(patch);
@@ -383,6 +468,13 @@ pub fn file_parts(
         None if view.provisional => provisional_scopes(&parts, Some(patch)),
         None => Vec::new(),
     };
+    let mut notes = moves::hunk_notes(&parts, marks);
+    let kinds: HashMap<String, _> = view
+        .noise
+        .iter()
+        .map(|b| (block_key(b.old_start, b.new_start), b.kind))
+        .collect();
+    let moved = moved_line_keys(marks);
     let name = file.filename.rsplit('/').next().unwrap_or(&file.filename);
     let line = |n: i64| u32::try_from(n).unwrap_or(0);
     parts
@@ -404,6 +496,18 @@ pub fn file_parts(
                             })
                             .collect();
                     let scope = scopes.iter().find(|(k, _)| *k == key).map(|(_, s)| s);
+                    let move_notes = notes.remove(&key).unwrap_or_default();
+                    // Quiet: a hunk of only hidden changes is a bar until opened; else its hidden lines dim.
+                    let quiet = hunk_noise(&hunk, &kinds, &view.filter);
+                    let opened = |k: &str| view.shown_noise.iter().any(|s| s == k);
+                    let bar = quiet.hidden && !opened(&key) && !opened("file");
+                    let quiet_lines = quiet
+                        .lines
+                        .iter()
+                        .map(|&(side, n)| {
+                            format!("{}{n}", if side == Side::After { 'a' } else { 'b' })
+                        })
+                        .collect();
                     // The innermost definition of the chain that show scope shows whole, so the hunk can collapse it.
                     let shown = scope.and_then(|s| {
                         s.chain.iter().rev().find_map(|c| {
@@ -435,6 +539,20 @@ pub fn file_parts(
                         collapse_label: shown
                             .map(|p| format!("Collapse {}", definition_noun(p.definition.kind)))
                             .unwrap_or_default(),
+                        moved_lines: moved.clone(),
+                        move_notes,
+                        noise_label: if bar {
+                            noise_label(quiet.kinds)
+                        } else {
+                            String::new()
+                        },
+                        noise_lines: if bar {
+                            // Opening the bar shows the whole hunk, context too (the donor's `rows`).
+                            line(hunk.rows.len() as i64)
+                        } else {
+                            0
+                        },
+                        quiet_lines,
                         ..Default::default()
                     }))
                 }
@@ -556,6 +674,13 @@ pub struct GetFileParts {
     pub shows: Vec<pb::ShowDefinition>,
     pub collapsed: Vec<String>,
     pub structure: bool,
+    /// Include the file's moves (the PR's are matched by `GetMoves`).
+    pub moves: bool,
+    /// The quiet changes the reader hides, and the hunks (or "file") opened anyway.
+    pub quiet: NoiseFilter,
+    pub shown_noise: Vec<String>,
+    /// A renamed file with its contents unchanged: show it whole.
+    pub whole: bool,
 }
 
 /// What a request worked out off the actor: the PR, the file, its after lines, its structure, and what to cache.
@@ -570,6 +695,10 @@ struct Read {
     parsed: Vec<(AtCommit, Option<Definitions>)>,
     outline: Option<FileOutline>,
     viewed: Option<pb::ViewedState>,
+    marks: Vec<MoveMark>,
+    noise: Option<Arc<Vec<NoiseBlock>>>,
+    /// Blocks classified by this request, to cache.
+    classified: Option<Option<Arc<Vec<NoiseBlock>>>>,
 }
 
 impl Handler<GetFileParts> for PrActor {
@@ -595,6 +724,20 @@ impl Handler<GetFileParts> for PrActor {
                     .collect()
             })
             .unwrap_or_default();
+        // The file's quiet blocks and the PR's moves at every commit known, picked in the job by the commit it reads:
+        // a reload there (the PR moved) must not use the old head's.
+        let noise_at: HashMap<String, Option<Arc<Vec<NoiseBlock>>>> = self
+            .noise
+            .iter()
+            .filter(|((r, _, p), _)| *r == msg.repo && *p == msg.path)
+            .map(|((_, sha, _), v)| (sha.clone(), v.clone()))
+            .collect();
+        let moves_at: HashMap<(String, String), Arc<PrMoves>> = self
+            .moves
+            .iter()
+            .filter(|((r, _, _), _)| *r == msg.repo)
+            .map(|((_, head, base), v)| ((head.clone(), base.clone()), v.clone()))
+            .collect();
         let pool = self.pool.clone();
         let queue = self.queue.clone();
         let GetFileParts {
@@ -605,6 +748,10 @@ impl Handler<GetFileParts> for PrActor {
             shows,
             collapsed,
             structure,
+            moves: with_moves,
+            quiet,
+            shown_noise,
+            whole,
         } = msg;
         let wants_reveal = !reveals.is_empty() || !shows.is_empty();
         let job = async move {
@@ -622,6 +769,11 @@ impl Handler<GetFileParts> for PrActor {
                 None => load(&client(&pool).await?, &repo, number, None).await?,
             };
             let mut file = find(&loaded)?;
+            if whole && is_unchanged_move(&file) {
+                let f = client(&pool).await?;
+                let lines = read_after(&f, &repo, &path, &loaded.member.head_sha).await?;
+                file.patch = Some(context_patch(&lines));
+            }
             let settings = actors::code_intelligence(&pool).await?;
             let both = structure_wanted(&file, &settings);
             let wanted = both.is_some();
@@ -731,7 +883,52 @@ impl Handler<GetFileParts> for PrActor {
                 _ => None,
             };
             // With structure: the file's changed symbols and what the reader has marked in it.
-            let outline = structure.as_ref().and_then(|s| outline_of(&file, s));
+            let pr_moves =
+                moves_at.get(&(loaded.member.head_sha.clone(), loaded.merge_base.clone()));
+            let known_noise = noise_at.get(&loaded.member.head_sha).cloned();
+            let marks = match (with_moves, pr_moves) {
+                (true, Some(m)) => move_marks(&m.moves, &file.filename),
+                _ => Vec::new(),
+            };
+            // Quiet: the file's blocks classified once per head, from its new side.
+            let mut classified = None;
+            let noise = match (known_noise, &lines, syntax_language(&file.filename)) {
+                (Some(known), _, _) => known,
+                (None, Some(after), Some(language))
+                    if noise_filter_on(&quiet)
+                        && matches!(file.status, FileStatus::Modified | FileStatus::Renamed)
+                        && file.patch.is_some() =>
+                {
+                    let (text, hunks) = (
+                        text_of(after),
+                        parse_patch(file.patch.as_deref().unwrap_or_default()),
+                    );
+                    let name = file.filename.clone();
+                    let blocks = tokio::task::spawn_blocking(move || {
+                        let imports = ImportsRequest {
+                            path: &name,
+                            patch: &hunks,
+                            before: None,
+                        };
+                        file_noise_blocks(language, &text, &hunks, Some(imports)).map(Arc::new)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    classified = Some(blocks.clone());
+                    blocks
+                }
+                _ => None,
+            };
+            let hidden_blocks: Vec<NoiseBlock> = noise
+                .iter()
+                .flat_map(|b| b.iter())
+                .filter(|b| hidden(Some(b.kind), &quiet))
+                .cloned()
+                .collect();
+            let outline = structure
+                .as_ref()
+                .and_then(|s| outline_of(&file, s, &marks, &hidden_blocks));
             let viewed = match &structure {
                 Some(_) => {
                     let (_, marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
@@ -755,6 +952,9 @@ impl Handler<GetFileParts> for PrActor {
                 parsed,
                 outline,
                 viewed,
+                marks,
+                noise,
+                classified,
             })
         };
         Box::pin(job.into_actor(self).map(move |result, act, _| {
@@ -773,6 +973,16 @@ impl Handler<GetFileParts> for PrActor {
                 );
             }
             act.structures.extend(r.parsed);
+            if let Some(blocks) = r.classified {
+                act.noise.insert(
+                    (
+                        key.split('#').next().unwrap_or_default().to_owned(),
+                        r.loaded.member.head_sha.clone(),
+                        r.file.filename.clone(),
+                    ),
+                    blocks,
+                );
+            }
             act.diffs.insert(key, r.loaded);
             let view = View {
                 clicks: &reveals,
@@ -780,12 +990,16 @@ impl Handler<GetFileParts> for PrActor {
                 collapsed: &collapsed,
                 show_scope: r.settings.show_scope,
                 provisional: r.wanted,
+                noise: r.noise.as_deref().map_or(&[], Vec::as_slice),
+                filter: quiet,
+                shown_noise: &shown_noise,
             };
             let parts = file_parts(
                 &r.file,
                 r.lines.as_deref().map(Vec::as_slice),
                 r.structure.as_ref(),
                 view,
+                &r.marks,
             );
             Ok(pb::GetFilePartsResponse {
                 parts,
@@ -793,6 +1007,11 @@ impl Handler<GetFileParts> for PrActor {
                 symbols: r.outline.as_ref().map(symbol_rows).unwrap_or_default(),
                 outline_summary: r.outline.map(|o| o.summary).unwrap_or_default(),
                 viewed: r.viewed.into(),
+                noise: r
+                    .noise
+                    .as_deref()
+                    .and_then(|blocks| noise_proto(&r.file, blocks, &quiet))
+                    .into(),
                 ..Default::default()
             })
         }))
@@ -882,7 +1101,10 @@ impl Handler<SetViewed> for PrActor {
                         AppError::Invalid(format!("This pull request does not change {path}."))
                     })?;
                 let key = content_key(file);
-                let outline = structures.get(path).and_then(|s| outline_of(file, s));
+                // Ticks are per file (G4b); a symbol tick's items are counted without moves.
+                let outline = structures
+                    .get(path)
+                    .and_then(|s| outline_of(file, s, &[], &[]));
                 let set =
                     |on: bool, mark: String, add: &mut Vec<String>, remove: &mut Vec<String>| {
                         if on {
@@ -941,5 +1163,124 @@ impl Handler<SetViewed> for PrActor {
             })
         };
         Box::pin(job.into_actor(self))
+    }
+}
+
+#[derive(Message)]
+#[rtype(result = "Result<pb::GetMovesResponse, AppError>")]
+pub struct GetMoves {
+    pub repo: String,
+    pub number: u64,
+}
+
+impl Handler<GetMoves> for PrActor {
+    type Result = ResponseActFuture<Self, Result<pb::GetMovesResponse, AppError>>;
+
+    /// Matches the PR's moves once per revision: reads the new sides it needs, `READS_AT_ONCE` at a time, and
+    /// fingerprints and matches them on a blocking thread.
+    fn handle(&mut self, msg: GetMoves, _: &mut Context<Self>) -> Self::Result {
+        use futures::StreamExt;
+        let key = format!("{}#{}", msg.repo, msg.number);
+        let cached = self.diffs.get(&key).cloned();
+        let known = cached.as_ref().and_then(|c| {
+            self.moves
+                .get(&(
+                    msg.repo.clone(),
+                    c.member.head_sha.clone(),
+                    c.merge_base.clone(),
+                ))
+                .cloned()
+        });
+        let afters: HashMap<String, Arc<Vec<String>>> = cached
+            .as_ref()
+            .map(|c| {
+                self.afters
+                    .iter()
+                    .filter(|((r, sha, _), _)| *r == msg.repo && *sha == c.member.head_sha)
+                    .map(|((_, _, path), lines)| (path.clone(), lines.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let pool = self.pool.clone();
+        let GetMoves { repo, number } = msg;
+        let job = async move {
+            let loaded = match cached {
+                Some(c) => c,
+                None => load(&client(&pool).await?, &repo, number, None).await?,
+            };
+            if let Some(m) = known {
+                return Ok((loaded, m, false));
+            }
+            let settings = actors::code_intelligence(&pool).await?;
+            let allowed = |p: &str| path_enabled(&settings, p);
+            let planned = moves::planned(&loaded.files, &allowed);
+            let mut texts: HashMap<String, String> = HashMap::new();
+            if planned.len() <= moves::MOVES_MAX_FILES {
+                let f = client(&pool).await?;
+                let head = loaded.member.head_sha.clone();
+                let reads = planned
+                    .iter()
+                    .filter(|(file, plan)| moves::needs_read(file, plan))
+                    .map(|(file, _)| {
+                        let (f, repo, head, path) = (&f, &repo, &head, file.filename.clone());
+                        let cached = afters.get(&path).cloned();
+                        async move {
+                            let lines = match cached {
+                                Some(l) => Some(l),
+                                None => read_after(f, repo, &path, head).await.ok(),
+                            };
+                            (path, lines)
+                        }
+                    });
+                let read: Vec<_> = futures::stream::iter(reads)
+                    .buffer_unordered(moves::READS_AT_ONCE)
+                    .collect()
+                    .await;
+                // An unread side leaves its file out: `match_pr` then leaves its family out.
+                texts.extend(
+                    read.into_iter()
+                        .filter_map(|(p, l)| Some((p, text_of(&l?)))),
+                );
+            }
+            let files = loaded.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let allowed = |p: &str| path_enabled(&settings, p);
+                moves::match_pr(&moves::planned(&files.files, &allowed), &texts)
+            })
+            .await
+            // A matcher that panicked finds no moves.
+            .unwrap_or(PrMoves {
+                moves: Vec::new(),
+                status: "incomplete",
+            });
+            Ok::<_, AppError>((loaded, Arc::new(result), true))
+        };
+        Box::pin(job.into_actor(self).map(move |result, act, _| {
+            let (loaded, found, fresh) = result?;
+            let repo = key.split('#').next().unwrap_or_default().to_owned();
+            if fresh {
+                act.moves.insert(
+                    (
+                        repo,
+                        loaded.member.head_sha.clone(),
+                        loaded.merge_base.clone(),
+                    ),
+                    found.clone(),
+                );
+            }
+            act.diffs.insert(key, loaded);
+            let mut paths: Vec<String> = found
+                .moves
+                .iter()
+                .flat_map(|m| [m.from.diff_path.clone(), m.to.diff_path.clone()])
+                .collect();
+            paths.sort();
+            paths.dedup();
+            Ok(pb::GetMovesResponse {
+                paths,
+                status: found.status.into(),
+                ..Default::default()
+            })
+        }))
     }
 }

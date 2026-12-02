@@ -1,13 +1,17 @@
 //! Ported from the `outlineListing` cases of the donor's `tests/section-symbols.test.ts` (lines 66, 74 and 80).
 //!
 //! Dropped:
-//! - "quiet lines and moves are left out as the outline leaves them" (line 90): it needs move marks, a later group.
 //! - The file's other cases test `section-symbols.ts` (an Explanation section's Symbols line), not ported here.
 //!
 //! Differences in form: the donor builds its hunks with `reviewGapHunks` from a host `DiffHunk`; here the same hunk
 //! text is read with `parse_patch`, which gives the same rows.
 
-use anvil_core::diff_gaps::{GapHunk, parse_patch};
+#[path = "support/move_marks.rs"]
+mod move_marks;
+
+use std::collections::HashSet;
+
+use anvil_core::diff_gaps::{GapHunk, Side, parse_patch};
 use anvil_core::hunk_scopes::SideDefinitions;
 use anvil_core::outline_listing::*;
 use anvil_core::syntax_scope::{DefinitionKind, SyntaxDefinition};
@@ -90,6 +94,7 @@ fn l(id: &str, change: &'static str) -> (String, &'static str) {
 const WAITING: OutlineOptions<'static> = OutlineOptions {
     before_parsing: true,
     quiet_lines: None,
+    marks: &[],
 };
 
 #[test]
@@ -147,6 +152,54 @@ fn an_old_side_that_never_parses_leaves_the_new_side() {
             l("class:Store>method:flush", "modified"),
             l("class:Store>method:added", "added"),
             l("class:Store>@body", "modified"),
+        ])
+    );
+}
+
+#[test]
+fn quiet_lines_and_moves_are_left_out_as_the_outline_leaves_them() {
+    let (a, b) = (after(), before());
+    let both = || SideDefinitions {
+        after: Some(&a),
+        before: Some(&b),
+    };
+    // The reader hides flush's change as noise.
+    let quiet: HashSet<String> = ["b3", "a3"].iter().map(|k| k.to_string()).collect();
+    assert_eq!(
+        listed(
+            OutlineOptions {
+                quiet_lines: Some(&quiet),
+                ..OutlineOptions::default()
+            },
+            both()
+        ),
+        Some(vec![
+            l("class:Store>method:added", "added"),
+            l("function:legacy", "removed"),
+        ])
+    );
+    // legacy moved to another file: its old copy is no item here.
+    let moved = anvil_core::moved_marks::MoveMark {
+        end: 8,
+        signature_end: 6,
+        ..move_marks::mark(
+            Side::Before,
+            "legacy",
+            6,
+            move_marks::end("x", "src/other.ts", Side::After, "legacy", 1),
+        )
+    };
+    assert_eq!(
+        listed(
+            OutlineOptions {
+                marks: std::slice::from_ref(&moved),
+                ..OutlineOptions::default()
+            },
+            both()
+        ),
+        Some(vec![
+            l("class:Store>method:flush", "modified"),
+            l("class:Store>method:added", "added"),
         ])
     );
 }

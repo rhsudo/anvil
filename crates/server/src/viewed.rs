@@ -3,10 +3,14 @@
 
 use std::collections::HashSet;
 
-use anvil_core::diff_gaps::GapHunk;
+use anvil_core::diff_gaps::{GapHunk, Side};
 use anvil_core::hunk_scopes::SideDefinitions;
+use anvil_core::moved_marks::MoveMark;
+use anvil_core::outline_listing::{OutlineOptions, outline_listing};
+use anvil_core::semantic_noise::{NoiseBlock, NoiseKind, noise_label};
 use anvil_core::symbol_outline::{
-    TOP_LEVEL_ID, changed_symbols, outline_summary, spoken_symbol, trivial_symbols,
+    ChangedSymbol, TOP_LEVEL_ID, changed_symbols, is_pseudo, outline_summary, spoken_symbol,
+    trivial_symbols,
 };
 use anvil_core::tree_symbol_review::{reviewed, symbol_progress};
 use anvil_core::tree_symbols::{
@@ -28,14 +32,83 @@ pub struct FileOutline {
 }
 
 /// None until the file's new side is parsed.
-pub fn file_outline(hunks: &[GapHunk], definitions: SideDefinitions) -> Option<FileOutline> {
+/// `marks`: the file's moves, once the PR's are matched. `hidden`: its quiet blocks the reader hides; a symbol whose
+/// every change is one reads as quiet (the donor's `useTreeSymbols`).
+pub fn file_outline(
+    hunks: &[GapHunk],
+    definitions: SideDefinitions,
+    marks: &[MoveMark],
+    hidden: &[NoiseBlock],
+) -> Option<FileOutline> {
+    // Keyed by (new side?, line): `Side` is not hashable.
+    let quiet: HashSet<(bool, i64)> = hidden
+        .iter()
+        .flat_map(|b| {
+            let old = (0..b.old_count).map(move |i| (false, b.old_start + i));
+            old.chain((0..b.new_count).map(move |i| (true, b.new_start + i)))
+        })
+        .collect();
+    let is_quiet = |side: Side, line: i64| quiet.contains(&(side == Side::After, line));
+    let skip: Option<&dyn Fn(Side, i64) -> bool> = (!quiet.is_empty()).then_some(&is_quiet);
     let all = changed_symbols(hunks, definitions, None)?;
-    let trivial = trivial_symbols(hunks, definitions, None, None);
+    let shown = skip.and_then(|_| changed_symbols(hunks, definitions, skip));
+    // What the quiet blocks inside a symbol are, on its side: "Formatting only", "Comments only".
+    let label = |symbol: &ChangedSymbol| {
+        let (start, end) = (symbol.definition.start, symbol.definition.end);
+        let kinds: Vec<NoiseKind> = hidden
+            .iter()
+            .filter(|b| {
+                let (from, count) = match symbol.side {
+                    Side::After => (b.new_start, b.new_count),
+                    Side::Before => (b.old_start, b.old_count),
+                };
+                from <= end && from + count.max(1) > start
+            })
+            .map(|b| b.kind)
+            .collect();
+        noise_label(kinds)
+    };
+    let trivial = trivial_symbols(hunks, definitions, None, skip);
     Some(FileOutline {
-        nodes: symbol_tree(&all, None, &trivial),
-        top: top_level_changes(hunks, definitions, None),
-        summary: outline_summary(&all),
+        nodes: symbol_tree(&all, shown.as_deref(), marks, Some(&label), &trivial),
+        top: top_level_changes(hunks, definitions, skip),
+        summary: summary(hunks, definitions, marks, &quiet, all.len()),
     })
+}
+
+/// The outline's summary, of the entries it lists (the donor's `DiffOutline`): symbols whose every change is hidden as
+/// quiet are left out and counted.
+fn summary(
+    hunks: &[GapHunk],
+    definitions: SideDefinitions,
+    marks: &[MoveMark],
+    quiet: &HashSet<(bool, i64)>,
+    changed: usize,
+) -> String {
+    let keys: HashSet<String> = quiet
+        .iter()
+        .map(|&(after, line)| format!("{}{line}", if after { 'a' } else { 'b' }))
+        .collect();
+    let options = OutlineOptions {
+        quiet_lines: (!keys.is_empty()).then_some(&keys),
+        marks,
+        ..Default::default()
+    };
+    let Some(listed) = outline_listing(Some(hunks), definitions, options) else {
+        return String::new();
+    };
+    let hidden = changed.saturating_sub(listed.own.len());
+    if hidden == 0 {
+        return outline_summary(&listed.symbols);
+    }
+    let note = format!(
+        "{hidden} {} with quiet changes only",
+        if hidden == 1 { "symbol" } else { "symbols" }
+    );
+    if listed.symbols.iter().all(is_pseudo) {
+        return format!("No functions or classes changed beyond quiet changes · {note}");
+    }
+    format!("{} · {note}", outline_summary(&listed.symbols))
 }
 
 /// A serde enum's wire word (`added`, `method`, `after`…).
@@ -102,6 +175,22 @@ pub fn symbol_rows(outline: &FileOutline) -> Vec<pb::SymbolRow> {
                     .symbol
                     .as_ref()
                     .map_or_else(|| row_name(node, nodes), spoken_symbol),
+                quiet: node.quiet.clone().unwrap_or_default(),
+                moved: node.moved.clone().unwrap_or_default(),
+                move_away: node.move_away.is_some(),
+                move_into: node.move_into.is_some(),
+                // The old copy jumps to the new one.
+                move_path: node
+                    .move_away
+                    .as_ref()
+                    .map(|m| m.other.diff_path.clone())
+                    .unwrap_or_default(),
+                move_side: node
+                    .move_away
+                    .as_ref()
+                    .map(|m| word(m.other.side))
+                    .unwrap_or_default(),
+                move_line: node.move_away.as_ref().map_or(0, |m| line(m.other.start)),
                 ..Default::default()
             });
             walk(&node.children, depth + 1, rows);

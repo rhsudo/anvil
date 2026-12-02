@@ -14,6 +14,9 @@ service PrService {
   // Ticks or unticks files, or symbols of one file, as Viewed. The server decides what the file reads after it: the
   // last symbol ticked marks the file, any untick unmarks it.
   rpc SetViewed(SetViewedRequest) returns (SetViewedResponse);
+  // Matches moved code across the PR's files, once per head; answers when done. Files then ask for their parts with
+  // `moves` set to get their notes.
+  rpc GetMoves(GetMovesRequest) returns (GetMovesResponse);
 }
 
 message PrRef {
@@ -31,6 +34,7 @@ message PrFile {
   bool binary = 6;
   bool has_patch = 7; // false for binary files, mode changes and pure renames
   bool viewed = 8;
+  bool unchanged_move = 9; // renamed with its contents unchanged (the diff's similarity index 100%)
 }
 
 message GetPrRequest {
@@ -72,6 +76,29 @@ message GetFilePartsRequest {
   repeated string collapsed = 5;
   // Read and parse the file for its code structure. Without it, hunks carry provisional crumbs from their headers.
   bool structure = 6;
+  QuietFilter quiet = 7; // the quiet changes the reader hides
+  repeated string shown_noise = 8; // keys of quiet hunks the reader opened (`DiffHunk.key`), or "file" for the whole file
+  bool moves = 9; // include move notes and moved lines (after `GetMoves` answered)
+  bool whole = 10; // a renamed file with its contents unchanged: show the file whole, as one hunk of context
+}
+
+// Which quiet changes are hidden. Formatting covers whitespace.
+message QuietFilter {
+  bool whitespace = 1;
+  bool formatting = 2;
+  bool comments = 3;
+  bool imports = 4;
+}
+
+// A note above a moved symbol's first line: where it went or came from.
+message MoveNote {
+  string side = 1; // before | after: the side `line` is on
+  uint32 line = 2; // the row the note sits under (the line before the symbol); 0: the top of the hunk
+  string text = 3; // Moved from src/a.ts:12 · renamed from load · 2 lines edited
+  string title = 4; // Matched by structure: the same code; 84% similar
+  string other_path = 5; // the other end, to go to
+  string other_side = 6;
+  uint32 other_line = 7;
 }
 
 // A hunk renders as one or more slices; a long hunk is split so slices off screen skip layout.
@@ -107,6 +134,15 @@ message DiffHunk {
   string reveal_label = 10; // Show whole function, Show function signature
   string scope_key = 11; // set when show scope shows this hunk's definition whole; send back to collapse it
   string collapse_label = 12; // Collapse function, with `scope_key`
+  // Set when every change of the hunk is quiet and hidden: it shows as a bar ("Formatting only · Show 12 lines");
+  // the reader opens it by sending its key in `shown_noise`.
+  string noise_label = 13;
+  uint32 noise_lines = 14;
+  // Lines to dim, as `a12` (new line 12) or `b7` (old line 7): quiet lines in a hunk that also changes code, and lines
+  // a move carried over unchanged.
+  repeated string quiet_lines = 15;
+  repeated string moved_lines = 16;
+  repeated MoveNote move_notes = 17;
 }
 
 message DiffGapBar {
@@ -135,6 +171,20 @@ message GetFilePartsResponse {
   repeated SymbolRow symbols = 3;
   string outline_summary = 4; // "Changes 2 functions and 1 class"
   ViewedState viewed = 5;
+  FileNoise noise = 6; // with structure, for a file the classifier read
+}
+
+// A file's quiet changes, under the request's filter.
+message FileNoise {
+  bool all_hidden = 1; // every change is quiet and hidden: the file shows as one bar
+  string label = 2; // Reformatted, Formatting only, Comments only…
+  string stat = 3; // 90 formatting · 12 comments: the hidden lines, per kind
+  uint32 code_added = 4; // the file's counts less its hidden quiet lines
+  uint32 code_deleted = 5;
+  uint32 changes = 6; // blocks of changes, for the bar ("3 changes, 40 lines")
+  uint32 lines = 7;
+  string word = 8; // the Changes tree's short word for an all-quiet file: Spaces, Format, Comments, Imports, Quiet
+  uint32 hidden_lines = 9; // lines hidden under the filter, for the Quiet chip
 }
 
 // A row of a file's symbol tree (file › class › method). The top-level changes, if any, come first.
@@ -151,6 +201,13 @@ message SymbolRow {
   int32 added = 10;
   int32 deleted = 11;
   string spoken = 12; // "function merge, added"
+  string quiet = 13; // every change of it is quiet: "Formatting only"; empty when a change shows
+  string moved = 14; // Moved from lib/store.ts, line 12; Renamed from flushAll
+  bool move_away = 15; // the old copy of a move: reviewed at the new copy, which `move_*` name
+  bool move_into = 16; // the new copy of a move
+  string move_path = 17;
+  string move_side = 18;
+  uint32 move_line = 19;
 }
 
 // What the reader has marked in one file.
@@ -171,4 +228,14 @@ message SetViewedRequest {
 
 message SetViewedResponse {
   repeated ViewedState files = 1;
+}
+
+message GetMovesRequest {
+  PrRef pr = 1;
+}
+message GetMovesResponse {
+  repeated string paths = 1; // files with a move note
+  // done; or why there are none: off (code intelligence off), too-many (more files than are read), incomplete (a
+  // language's files could not all be read).
+  string status = 2;
 }

@@ -3,7 +3,10 @@
 // tick runs, the file shows as expected.
 import { pr } from './api.ts';
 import { startRequest } from './optimistic.ts';
-import type { SymbolRow, ViewedState } from '../client/anvil/v1/pr_pb.ts';
+import type { FileNoise, SymbolRow, ViewedState } from '../client/anvil/v1/pr_pb.ts';
+
+/** Where a jump lands: a symbol row, or the other end of a move. */
+export type Place = Pick<SymbolRow, 'side' | 'line' | 'end'>;
 
 /** A PR as the page names it. */
 export interface PrRef {
@@ -16,6 +19,8 @@ interface FileReview {
 	symbols: SymbolRow[];
 	summary: string;
 	state?: ViewedState;
+	/** Its quiet changes under the reader's filter, once classified. */
+	noise?: FileNoise;
 }
 interface Tick {
 	id: number;
@@ -62,7 +67,11 @@ export function setSymbols(
 	asked: number
 ) {
 	const fresh = state && asked === answersFor(path);
-	review.files[path] = { symbols, summary, state: fresh ? state : review.files[path]?.state };
+	review.files[path] = { ...review.files[path], symbols, summary, state: fresh ? state : review.files[path]?.state };
+}
+
+export function setNoise(path: string, noise: FileNoise | undefined) {
+	review.files[path] = { ...(review.files[path] ?? { symbols: [], summary: '' }), noise };
 }
 
 export function setViewedStates(states: ViewedState[]) {

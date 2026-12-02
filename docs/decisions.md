@@ -86,3 +86,13 @@ Not ported yet: the donor's web fonts (`fonts.css`: Plus Jakarta Sans, JetBrains
 **Marks are keyed by content.** A file's key hashes path, previous path, status, blob and patch (the donor's `changeId`), so a new head that leaves a file's change alone keeps its marks and a new change starts afresh. Symbol marks sit under the file's key. The donor's per-item carry-over across a changed file (review prints) is not ported.
 
 **A native tree.** `@pierre/trees` lists paths; the donor encodes symbols as fake path segments with invisible markers to fit them in. Anvil's tree is a small Svelte component over the files and each file's symbol rows.
+
+## Quiet changes and moved code (G4c)
+
+**The filter rides on the request.** The four Quiet toggles are a view preference, kept in the browser with the diff appearance, and sent in every `GetFileParts`. The server classifies a file once per head (cached by repo, head, path) and builds the bars and dimmed lines for the filter it is given, as it does for gap reveals. The UI never classifies.
+
+**The old side comes from the patch.** Quiet compares the new text with the old one rebuilt from it and the hunks (`comparison_texts`), so classifying reads only the new side, which the structure pass has already read.
+
+**Moves are matched across the whole PR, on the server.** `GetMoves` reads the new sides of every file that can hold a move (4 at a time, at most 300 files, as the donor), fingerprints and matches each language family, and caches the result per (repo, head, merge base). A family with a file it could not read finds no moves. The page asks after `GetPr`; when it answers, each file asks for its parts again with `moves: true`. Notes are placed as a unified diff places them.
+
+**An unchanged rename comes from the diff.** Git's `similarity index 100%` already compared the sides; Anvil does not fetch both to compare them again.

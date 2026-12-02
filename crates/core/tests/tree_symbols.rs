@@ -2,9 +2,6 @@
 //! outline's `changed_symbols()`, with real tree-sitter.
 //!
 //! Dropped:
-//! - From "an added class folds its methods; quiet and moved symbols say so" (line 154): its quiet label and move
-//!   (`moved`, `moveWords`), which are not ported (moves are a later group). Its first check, that the added class
-//!   folds its method into one row, is kept as `an_added_class_folds_its_methods`.
 //! - Nothing from "changes outside every definition make the first row…" (line 112): its quiet lines are
 //!   `top_level_changes`' `skip`, which is ported, so the case is whole.
 //! - "paths: files keep the diff order…" (line 204), "paths: repeated names stay apart…" (line 246) and "a row's
@@ -16,6 +13,8 @@
 
 #[path = "support/syntax_scope_fixture.rs"]
 mod fixture;
+#[path = "support/move_marks.rs"]
+mod move_marks;
 #[path = "support/slid_hunks.rs"]
 mod slid_hunks;
 
@@ -151,7 +150,7 @@ fn leaf(name: &str, change: TreeChange, added: i64, deleted: i64) -> Brief {
 fn a_method_changed_in_an_unchanged_class_nests_under_a_context_row() {
     let f = file();
     assert_eq!(f.hunks.len(), 2);
-    let nodes = symbol_tree(&f.all, None, &none());
+    let nodes = symbol_tree(&f.all, None, &[], None, &none());
     assert_eq!(
         brief(&nodes),
         vec![
@@ -207,7 +206,7 @@ fn changes_outside_every_definition_make_the_first_row_and_rows_add_up() {
             (total.0 + node.added + a, total.1 + node.deleted + d)
         })
     }
-    let (added, deleted) = sum(&symbol_tree(&f.all, None, &none()));
+    let (added, deleted) = sum(&symbol_tree(&f.all, None, &[], None, &none()));
     let changed: Vec<_> = f.hunks.iter().flat_map(|h| h.rows.iter()).collect();
     assert_eq!(
         added + top.added,
@@ -301,13 +300,13 @@ fn changes_outside_every_definition_make_the_first_row_and_rows_add_up() {
     assert_eq!(row_destination(SymbolRow::Top(&code)), Some(entry));
     // A reader at a top-level line has no definition around it: no symbol row, the caller's top-level row instead.
     assert_eq!(
-        reading_symbol(&symbol_tree(&[], None, &none()), Some(&[])),
+        reading_symbol(&symbol_tree(&[], None, &[], None, &none()), Some(&[])),
         None
     );
 }
 
 #[test]
-fn an_added_class_folds_its_methods() {
+fn an_added_class_folds_its_methods_quiet_and_moved_symbols_say_so() {
     let before = s(&["export const a = 1;"]);
     let after = s(&[
         "export const a = 1;",
@@ -329,15 +328,52 @@ fn an_added_class_folds_its_methods() {
         None,
     )
     .unwrap_or_default();
-    let nodes = symbol_tree(&all, None, &none());
+    let fresh = &all[0].definition;
+    let moved = anvil_core::moved_marks::MoveMark {
+        kind: DefinitionKind::Class,
+        label: "Fresh".into(),
+        end: fresh.end,
+        ..move_marks::mark(
+            Side::After,
+            "Fresh",
+            fresh.start,
+            move_marks::end("x", "lib/old.ts", Side::Before, "Fresh", 12),
+        )
+    };
+    let nodes = symbol_tree(
+        &all,
+        Some(&[]),
+        &[moved],
+        Some(&|_: &ChangedSymbol| "Formatting only".to_string()),
+        &none(),
+    );
     // Its blank line above is top-level.
     assert_eq!(brief(&nodes), vec![leaf("Fresh", TreeChange::Added, 5, 0)]);
+    assert_eq!(nodes[0].quiet.as_deref(), Some("Formatting only"));
+    assert_eq!(
+        nodes[0].moved.as_deref(),
+        Some("Moved from lib/old.ts, line 12")
+    );
+    let renamed = anvil_core::moved_marks::MoveMark {
+        same_file: true,
+        renamed: true,
+        ..move_marks::mark(
+            Side::After,
+            "new",
+            1,
+            move_marks::end("a.ts", "a.ts", Side::Before, "old", 4),
+        )
+    };
+    assert_eq!(
+        move_words(&renamed),
+        "Renamed from old, line 4 of this file"
+    );
 }
 
 #[test]
 fn the_readers_place_lights_the_innermost_row_it_is_in() {
     let f = file();
-    let nodes = symbol_tree(&f.all, None, &none());
+    let nodes = symbol_tree(&f.all, None, &[], None, &none());
     let flush = nodes[0].children[0].id.clone();
     let path = |p: &[&str]| s(p);
     assert_eq!(
@@ -359,7 +395,7 @@ fn the_readers_place_lights_the_innermost_row_it_is_in() {
 #[test]
 fn search_keeps_the_matching_symbols_and_the_rows_around_them() {
     let f = file();
-    let nodes = symbol_tree(&f.all, None, &none());
+    let nodes = symbol_tree(&f.all, None, &[], None, &none());
     let hits = matching_symbols(&nodes, "FLU").expect("hits");
     assert_eq!(
         brief(&prune_symbols(&nodes, &hits)),
@@ -435,6 +471,8 @@ fn a_context_row_goes_to_its_definition_on_the_side_of_the_change_it_reveals() {
             ),
         ],
         None,
+        &[],
+        None,
         &none(),
     );
     let to = row_destination(SymbolRow::Node(&nodes[0])).unwrap();
@@ -474,6 +512,8 @@ fn overloads_are_told_apart_by_where_the_reader_is() {
                 vec![],
             ),
         ],
+        None,
+        &[],
         None,
         &none(),
     );
