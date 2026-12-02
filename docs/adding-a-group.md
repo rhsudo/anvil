@@ -64,6 +64,7 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
   `merge_base` for a delete-only hunk); give the mock PR a `merge_base` and serve `raw` at it. `Forge.reads` records
   each raw read as `sha:path`. `crates/server/tests/structure.rs` reuses the core syntax-scope fixture.
 - **Summary in mocks**: `Forge.timeline` and `Forge.commits` serve `/issues/{n}/timeline` and `/pulls/{n}/commits`.
+- **Commit diffs**: `GetFileParts` and `SetViewed` take an optional `commit` (full sha). A commit's `Loaded` (its diff against its first parent, `head_sha` = the commit, `merge_base` = the parent) lives in `PrActor.commits`, never in `diffs`, so it cannot replace the PR's. Its marks are `commit:["sha","key"]` and `commit-viewed:sha` in `viewed`. In the UI, `ChangesDiff` / `DiffFileHeader` with `commit` keep their state locally and never touch the path-keyed `review` store. The mock serves `/git/commits/{sha}.diff` from `Forge.commit_diffs`.
   `tests/data/forgejo-timeline.json` and `forgejo-pr-commits.json` are a real capture of this repository's PR #9
   (pushes, a force push, the merge; a push's `body` is `{"is_force_push":…,"commit_ids":[…]}`); a one-person repo
   has no reviews, so tests add review items in the same shape.

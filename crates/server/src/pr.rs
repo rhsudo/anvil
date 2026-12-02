@@ -28,7 +28,11 @@ use anvil_core::hunk_scopes::{
 };
 use anvil_core::import_noise::{ImportsRequest, file_noise_blocks};
 use anvil_core::markdown::Links;
+use anvil_core::pr_commits::{
+    PrCommit, commit_mark, commit_viewed_mark, commits_from_forgejo, selected_commit,
+};
 use anvil_core::quiet_changes::quiet_header;
+use anvil_core::semantic_noise::NO_NOISE_FILTER;
 use anvil_core::semantic_noise::{
     NoiseBlock, NoiseFilter, block_key, file_noise, hidden, hunk_noise, noise_filter_on,
     noise_label,
@@ -82,6 +86,11 @@ pub struct PrActor {
     moves: HashMap<AtCommit, Arc<PrMoves>>,
     /// The Summary tab by (PR url, updated at, head sha): a comment moves `updated_at`, a push the head.
     summaries: HashMap<AtCommit, Arc<pb::GetSummaryResponse>>,
+    /// Commits by (repo, PR number, sha), each diffed against its first parent; apart from `diffs`, which holds PRs.
+    /// Keyed by PR: an entry was checked against that PR's commits and carries its url (its Viewed marks).
+    commits: HashMap<(String, u64, String), Arc<Loaded>>,
+    /// The PR's commit list by PR url, with the head it was read at.
+    commit_lists: HashMap<String, (String, Arc<Vec<PrCommit>>)>,
 }
 
 impl PrActor {
@@ -95,6 +104,8 @@ impl PrActor {
             moves: HashMap::new(),
             noise: HashMap::new(),
             summaries: HashMap::new(),
+            commits: HashMap::new(),
+            commit_lists: HashMap::new(),
         }
     }
 }
@@ -156,6 +167,51 @@ async fn load(
         merge_base,
         files: files_of_unified_diff(&diff),
     }))
+}
+
+/// The PR's commits at its head, newest first.
+async fn commit_list(f: &Forgejo, repo: &str, number: u64) -> Result<Arc<Vec<PrCommit>>, AppError> {
+    let raw = host::pull_commits(f, repo, number)
+        .await
+        .map_err(host_error(repo))?;
+    Ok(Arc::new(commits_from_forgejo(&raw)))
+}
+
+/// One of the PR's commits as a `Loaded`: its diff against its first parent, read at the commit (`head_sha`) and
+/// the parent (`merge_base`; empty for an initial commit). A sha that is not one of the PR's commits is refused.
+async fn load_commit(
+    f: &Forgejo,
+    repo: &str,
+    sha: &str,
+    member: &ReviewMember,
+    list: &[PrCommit],
+) -> Result<Arc<Loaded>, AppError> {
+    let commit = selected_commit(list, sha).map_err(AppError::Invalid)?;
+    let diff = host::commit_diff(f, repo, sha)
+        .await
+        .map_err(host_error(repo))?;
+    Ok(Arc::new(Loaded {
+        member: ReviewMember {
+            head_sha: sha.to_string(),
+            ..member.clone()
+        },
+        merge_base: commit.parents.first().cloned().unwrap_or_default(),
+        files: files_of_unified_diff(&diff),
+    }))
+}
+
+/// A commit's marks as file marks (`file:<key>`), so `viewed_state` reads them as it reads the PR's.
+fn commit_file_marks(
+    marks: &std::collections::HashSet<String>,
+    sha: &str,
+) -> std::collections::HashSet<String> {
+    marks
+        .iter()
+        .filter_map(|m| {
+            let [at, key]: [String; 2] = serde_json::from_str(m.strip_prefix("commit:")?).ok()?;
+            (at == sha).then(|| file_mark(&key))
+        })
+        .collect()
 }
 
 /// The PR's Viewed marks for the signed-in account; none before sign-in.
@@ -686,6 +742,8 @@ pub struct GetFileParts {
     pub shown_noise: Vec<String>,
     /// A renamed file with its contents unchanged: show it whole.
     pub whole: bool,
+    /// One of the PR's commits (full sha): the file in that commit's diff. Quiet and moves are off.
+    pub commit: Option<String>,
 }
 
 /// What a request worked out off the actor: the PR, the file, its after lines, its structure, and what to cache.
@@ -711,7 +769,14 @@ impl Handler<GetFileParts> for PrActor {
 
     fn handle(&mut self, msg: GetFileParts, _: &mut Context<Self>) -> Self::Result {
         let key = format!("{}#{}", msg.repo, msg.number);
-        let cached = self.diffs.get(&key).cloned();
+        let pr_cached = self.diffs.get(&key).cloned();
+        let cached = match &msg.commit {
+            Some(sha) => self
+                .commits
+                .get(&(msg.repo.clone(), msg.number, sha.clone()))
+                .cloned(),
+            None => pr_cached.clone(),
+        };
         let at = |sha: &str, path: &str| (msg.repo.clone(), sha.to_owned(), path.to_owned());
         let after = cached
             .as_ref()
@@ -757,8 +822,15 @@ impl Handler<GetFileParts> for PrActor {
             quiet,
             shown_noise,
             whole,
+            commit,
         } = msg;
+        // A commit is read as the donor's commit mode: no Quiet, no moves (they are matched across the whole PR).
+        let (with_moves, quiet) = match commit {
+            Some(_) => (false, NO_NOISE_FILTER),
+            None => (with_moves, quiet),
+        };
         let wants_reveal = !reveals.is_empty() || !shows.is_empty();
+        let caching = commit.clone();
         let job = async move {
             let find = |l: &Loaded| {
                 l.files
@@ -766,12 +838,24 @@ impl Handler<GetFileParts> for PrActor {
                     .find(|f| f.filename == path)
                     .cloned()
                     .ok_or_else(|| {
-                        AppError::Invalid(format!("This pull request does not change {path}."))
+                        AppError::Invalid(match &commit {
+                            Some(_) => format!("This commit does not change {path}."),
+                            None => format!("This pull request does not change {path}."),
+                        })
                     })
             };
-            let mut loaded = match cached {
-                Some(c) => c,
-                None => load(&client(&pool).await?, &repo, number, None).await?,
+            let mut loaded = match (cached, &commit) {
+                (Some(c), _) => c,
+                (None, None) => load(&client(&pool).await?, &repo, number, None).await?,
+                (None, Some(sha)) => {
+                    let f = client(&pool).await?;
+                    let pr = match pr_cached {
+                        Some(c) => c,
+                        None => load(&f, &repo, number, None).await?,
+                    };
+                    let list = commit_list(&f, &repo, number).await?;
+                    load_commit(&f, &repo, sha, &pr.member, &list).await?
+                }
             };
             let mut file = find(&loaded)?;
             if whole && is_unchanged_move(&file) {
@@ -819,6 +903,8 @@ impl Handler<GetFileParts> for PrActor {
                         };
                     match read(&loaded, &file, after).await {
                         Ok((lines, true)) => (Some(lines), ""),
+                        // A commit never moves: its diff and its text disagree for good.
+                        Ok((_, false)) if commit.is_some() => (None, "mismatch"),
                         Ok((_, false)) => {
                             // The PR moved since its diff was read: read both again, once.
                             loaded = load(&f, &repo, number, None).await?;
@@ -937,6 +1023,10 @@ impl Handler<GetFileParts> for PrActor {
             let viewed = match &structure {
                 Some(_) => {
                     let (_, marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
+                    let marks = match &commit {
+                        Some(sha) => commit_file_marks(&marks, sha),
+                        None => marks,
+                    };
                     Some(viewed_state(
                         &file.filename,
                         &content_key(&file),
@@ -988,7 +1078,15 @@ impl Handler<GetFileParts> for PrActor {
                     blocks,
                 );
             }
-            act.diffs.insert(key, r.loaded);
+            match &caching {
+                Some(sha) => {
+                    let repo = key.split('#').next().unwrap_or_default().to_owned();
+                    act.commits.insert((repo, number, sha.clone()), r.loaded);
+                }
+                None => {
+                    act.diffs.insert(key, r.loaded);
+                }
+            }
             let view = View {
                 clicks: &reveals,
                 shows: &shows,
@@ -1032,12 +1130,17 @@ pub struct SetViewed {
     /// Symbols of the one file in `paths`; empty: the files themselves.
     pub ids: Vec<String>,
     pub viewed: bool,
+    /// Files of this commit (full sha): commit marks, apart from the PR's.
+    pub commit: Option<String>,
 }
 
 impl Handler<SetViewed> for PrActor {
     type Result = ResponseActFuture<Self, Result<pb::SetViewedResponse, AppError>>;
 
-    fn handle(&mut self, msg: SetViewed, _: &mut Context<Self>) -> Self::Result {
+    fn handle(&mut self, msg: SetViewed, ctx: &mut Context<Self>) -> Self::Result {
+        if let Some(sha) = msg.commit.clone() {
+            return self.set_commit_viewed(msg, sha, ctx);
+        }
         let key = format!("{}#{}", msg.repo, msg.number);
         let cached = self.diffs.get(&key).cloned();
         // The files' parsed sides, as `GetFileParts` left them: a symbol tick needs the file's review items.
@@ -1078,6 +1181,7 @@ impl Handler<SetViewed> for PrActor {
             paths,
             ids,
             viewed,
+            ..
         } = msg;
         let job = async move {
             if !ids.is_empty() && paths.len() != 1 {
@@ -1354,6 +1458,212 @@ impl Handler<GetSummary> for PrActor {
                 act.summaries.insert(key, summary.clone());
             }
             Ok((*summary).clone())
+        }))
+    }
+}
+
+impl PrActor {
+    /// The commit's `Loaded` (cached, or read and validated against the PR's commits) and the PR's current list.
+    fn commit_job(
+        &self,
+        repo: &str,
+        number: u64,
+        sha: &str,
+    ) -> impl std::future::Future<Output = Result<Arc<Loaded>, AppError>> + 'static {
+        let cached = self
+            .commits
+            .get(&(repo.to_string(), number, sha.to_string()))
+            .cloned();
+        let pr = self.diffs.get(&format!("{repo}#{number}")).cloned();
+        let (pool, repo, sha) = (self.pool.clone(), repo.to_string(), sha.to_string());
+        async move {
+            if let Some(c) = cached {
+                return Ok(c);
+            }
+            let f = client(&pool).await?;
+            let pr = match pr {
+                Some(p) => p,
+                None => load(&f, &repo, number, None).await?,
+            };
+            let list = commit_list(&f, &repo, number).await?;
+            load_commit(&f, &repo, &sha, &pr.member, &list).await
+        }
+    }
+
+    /// Ticks files of one commit. Its last file marked marks the commit; any untick unmarks it. The PR's own marks
+    /// are never touched (the donor's "Viewed progress is for this comparison").
+    fn set_commit_viewed(
+        &mut self,
+        msg: SetViewed,
+        sha: String,
+        _: &mut Context<Self>,
+    ) -> ResponseActFuture<Self, Result<pb::SetViewedResponse, AppError>> {
+        let load = self.commit_job(&msg.repo, msg.number, &sha);
+        let (pool, queue) = (self.pool.clone(), self.queue.clone());
+        let (repo, number, cache_sha) = (msg.repo.clone(), msg.number, sha.clone());
+        let job = async move {
+            if !msg.ids.is_empty() {
+                return Err(AppError::Invalid(
+                    "A commit's files are ticked whole, not by symbol.".into(),
+                ));
+            }
+            let loaded = load.await?;
+            let (account, mut marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
+            if account.is_empty() {
+                return Err(AppError::Precondition(
+                    "Sign in to mark files viewed.".into(),
+                ));
+            }
+            let (mut add, mut remove) = (Vec::new(), Vec::new());
+            for path in &msg.paths {
+                let file = loaded
+                    .files
+                    .iter()
+                    .find(|f| &f.filename == path)
+                    .ok_or_else(|| {
+                        AppError::Invalid(format!("This commit does not change {path}."))
+                    })?;
+                let mark = commit_mark(&sha, &content_key(file));
+                if msg.viewed {
+                    add.push(mark)
+                } else {
+                    remove.push(mark)
+                }
+            }
+            for m in &remove {
+                marks.remove(m);
+            }
+            marks.extend(add.iter().cloned());
+            let all = !loaded.files.is_empty()
+                && loaded
+                    .files
+                    .iter()
+                    .all(|f| marks.contains(&commit_mark(&sha, &content_key(f))));
+            if all {
+                add.push(commit_viewed_mark(&sha))
+            } else {
+                remove.push(commit_viewed_mark(&sha))
+            }
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64);
+            viewed::write(&pool, &account, &loaded.member.url, &add, &remove, at).await?;
+            let marks = commit_file_marks(&marks, &sha);
+            let files = msg
+                .paths
+                .iter()
+                .filter_map(|p| loaded.files.iter().find(|f| &f.filename == p))
+                .map(|f| viewed_state(&f.filename, &content_key(f), None, &marks))
+                .collect();
+            Ok((
+                loaded,
+                pb::SetViewedResponse {
+                    files,
+                    ..Default::default()
+                },
+            ))
+        };
+        Box::pin(job.into_actor(self).map(move |result, act, _| {
+            let (loaded, response) = result?;
+            act.commits.insert((repo, number, cache_sha), loaded);
+            Ok(response)
+        }))
+    }
+}
+
+#[derive(Message)]
+#[rtype(result = "Result<pb::GetCommitsResponse, AppError>")]
+pub struct GetCommits {
+    pub repo: String,
+    pub number: u64,
+}
+
+impl Handler<GetCommits> for PrActor {
+    type Result = ResponseActFuture<Self, Result<pb::GetCommitsResponse, AppError>>;
+
+    /// Reads the PR (cheap) for its head; the list is read again only when the head moved.
+    fn handle(&mut self, msg: GetCommits, _: &mut Context<Self>) -> Self::Result {
+        let lists = self.commit_lists.clone();
+        let (pool, queue) = (self.pool.clone(), self.queue.clone());
+        let GetCommits { repo, number } = msg;
+        let job = async move {
+            let f = client(&pool).await?;
+            let (member, _) = host::pull_with_base(&f, &repo, number, Role::Watched)
+                .await
+                .map_err(host_error(&repo))?;
+            let list = match lists.get(&member.url) {
+                Some((head, list)) if *head == member.head_sha => list.clone(),
+                _ => commit_list(&f, &repo, number).await?,
+            };
+            let (_, marks) = marks_of(&queue, &pool, &member.url).await?;
+            Ok::<_, AppError>((member, list, marks))
+        };
+        Box::pin(job.into_actor(self).map(|result, act, _| {
+            let (member, list, marks) = result?;
+            act.commit_lists
+                .insert(member.url.clone(), (member.head_sha.clone(), list.clone()));
+            Ok(pb::GetCommitsResponse {
+                commits: list
+                    .iter()
+                    .map(|c| {
+                        convert::<pb::PrCommit>(&PrCommit {
+                            viewed: marks.contains(&commit_viewed_mark(&c.sha)),
+                            ..c.clone()
+                        })
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+        }))
+    }
+}
+
+#[derive(Message)]
+#[rtype(result = "Result<pb::GetCommitResponse, AppError>")]
+pub struct GetCommit {
+    pub repo: String,
+    pub number: u64,
+    pub sha: String,
+}
+
+impl Handler<GetCommit> for PrActor {
+    type Result = ResponseActFuture<Self, Result<pb::GetCommitResponse, AppError>>;
+
+    fn handle(&mut self, msg: GetCommit, _: &mut Context<Self>) -> Self::Result {
+        let load = self.commit_job(&msg.repo, msg.number, &msg.sha);
+        let lists = self.commit_lists.clone();
+        let (pool, queue) = (self.pool.clone(), self.queue.clone());
+        let GetCommit { repo, number, sha } = msg;
+        let job = async move {
+            let loaded = load.await?;
+            let commit = match lists.get(&loaded.member.url) {
+                Some((_, list)) if list.iter().any(|c| c.sha == sha) => list.clone(),
+                _ => commit_list(&client(&pool).await?, &repo, number).await?,
+            };
+            let commit = selected_commit(&commit, &sha)
+                .map_err(AppError::Invalid)?
+                .clone();
+            let (_, marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
+            Ok::<_, AppError>((repo, sha, loaded, commit, marks))
+        };
+        Box::pin(job.into_actor(self).map(move |result, act, _| {
+            let (repo, sha, loaded, commit, marks) = result?;
+            act.commits
+                .insert((repo, number, sha.clone()), loaded.clone());
+            let viewed = marks.contains(&commit_viewed_mark(&sha));
+            Ok(pb::GetCommitResponse {
+                commit: convert::<pb::PrCommit>(&PrCommit { viewed, ..commit }).into(),
+                files: loaded
+                    .files
+                    .iter()
+                    .map(|f| pb::PrFile {
+                        viewed: marks.contains(&commit_mark(&sha, &content_key(f))),
+                        ..file_proto(f)
+                    })
+                    .collect(),
+                parent: loaded.merge_base.clone(),
+                ..Default::default()
+            })
         }))
     }
 }

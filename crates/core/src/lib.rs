@@ -25,6 +25,7 @@ pub mod moved_symbols_view;
 pub mod muted_prs;
 pub mod outline_listing;
 pub mod overview;
+pub mod pr_commits;
 pub mod pr_inactivity;
 pub mod pr_label_filter;
 pub mod pr_lifecycle;

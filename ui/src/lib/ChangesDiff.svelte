@@ -28,23 +28,28 @@
 	import { markSection } from '#lib/here.ts';
 	import { answersFor, review, setNoise, setSymbols } from '#lib/review.svelte.ts';
 	import type { SliceNote } from '#lib/diff.svelte.ts';
-	import type { Crumb, DefinitionReveal, DiffPart, FileNoise, GapReveal, MoveNote, PrFile } from '../client/anvil/v1/pr_pb.ts';
+	import type { Crumb, DefinitionReveal, DiffPart, FileNoise, GapReveal, MoveNote, PrFile, SymbolRow } from '../client/anvil/v1/pr_pb.ts';
 	import type { Place, PrRef } from '#lib/review.svelte.ts';
 
 	let {
 		prRef,
 		file,
 		moves = false,
+		commit = '',
 		onjump
 	}: {
 		prRef: PrRef;
 		file: PrFile;
 		/** The PR's moves are matched: ask for this file's notes. */
 		moves?: boolean;
+		/** One of the PR's commits: the file in that commit. Its outline stays here, apart from the PR's review state. */
+		commit?: string;
 		onjump?: (path: string, place?: Place) => void;
 	} = $props();
+	let own = $state<{ symbols: SymbolRow[]; summary: string }>({ symbols: [], summary: '' });
 	// The outline: the file's review items, as the tree lists them.
-	const items = $derived((review.files[file.path]?.symbols ?? []).filter((r) => r.item));
+	const items = $derived((commit ? own.symbols : (review.files[file.path]?.symbols ?? [])).filter((r) => r.item));
+	const summary = $derived(commit ? own.summary : review.files[file.path]?.summary);
 
 	const STEP = 20;
 	let clicks = $state<Pick<GapReveal, 'gap' | 'direction'>[]>([]);
@@ -87,7 +92,8 @@
 			quiet: { ...appearance.quiet },
 			shownNoise: [...shownNoise],
 			moves,
-			whole
+			whole,
+			commit
 		};
 		let current = true;
 		loading = true;
@@ -99,7 +105,8 @@
 				parts = r.parts;
 				status = r.gapStatus;
 				error = '';
-				if (request.structure) {
+				if (request.structure && commit) own = { symbols: r.symbols, summary: r.outlineSummary };
+				else if (request.structure) {
 					setSymbols(file.path, r.symbols, r.outlineSummary, r.viewed, asked);
 					noise = r.noise;
 					setNoise(file.path, r.noise);
@@ -176,7 +183,7 @@
 			data-testid="outline"
 			bind:offsetHeight={outlineHeight}
 		>
-			<span class="shrink-0">{review.files[file.path]?.summary}</span>
+			<span class="shrink-0">{summary}</span>
 			{#each items as s (s.id)}
 				<button
 					type="button"

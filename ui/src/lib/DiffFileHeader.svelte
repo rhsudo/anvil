@@ -5,10 +5,19 @@
 	import type { PrFile } from '../client/anvil/v1/pr_pb.ts';
 	import type { PrRef } from '#lib/review.svelte.ts';
 
-	let { prRef, file }: { prRef: PrRef; file: PrFile } = $props();
-	const viewed = $derived(fileViewed(file.path, file.viewed));
+	let {
+		prRef,
+		file,
+		commit
+	}: {
+		prRef: PrRef;
+		file: PrFile;
+		/** A commit's file: its own Viewed (commit marks), no Quiet. */
+		commit?: { viewed: boolean; toggle: () => void };
+	} = $props();
+	const viewed = $derived(commit ? commit.viewed : fileViewed(file.path, file.viewed));
 	// With quiet changes hidden: the code's own counts, and what is hidden (the donor's quietHeader).
-	const noise = $derived(review.files[file.path]?.noise);
+	const noise = $derived(commit ? undefined : review.files[file.path]?.noise);
 	const quiet = $derived(!!noise?.stat);
 
 	const statusTone: Record<string, string> = {
@@ -50,7 +59,7 @@
 			checked={viewed}
 			aria-label="Viewed {file.path}"
 			data-testid="file-viewed"
-			onchange={() => tick(prRef, [file.path], [], !viewed)}
+			onchange={() => (commit ? commit.toggle() : tick(prRef, [file.path], [], !viewed))}
 		/>
 		Viewed
 	</label>

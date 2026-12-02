@@ -1,11 +1,12 @@
 <script lang="ts">
-	// The donor's PR page (components/PrSummary.tsx) with its Summary (PrFeedbackView.tsx) and Changes
-	// (PrChangesView.tsx) tabs; a PR opens on Summary, as the donor's. Other tabs come with later groups. Opening the
+	// The donor's PR page (components/PrSummary.tsx) with its Summary (PrFeedbackView.tsx), Changes
+	// (PrChangesView.tsx) and Commits (PrCommitsView.tsx) tabs; a PR opens on Summary, as the donor's. Other tabs come with later groups. Opening the
 	// page marks the PR read.
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import SummaryTab from '#lib/SummaryTab.svelte';
+	import CommitsTab from '#lib/CommitsTab.svelte';
 	import { ConnectError } from '@connectrpc/connect';
 	import { pr } from '#lib/api.ts';
 	import { appearance, saveAppearance, toggleQuiet, type Layout } from '#lib/diff.svelte.ts';
@@ -30,6 +31,8 @@
 	let filter = $state('');
 	/** The PR's moves are matched (`GetMoves` answered): each file asks again for its notes. */
 	let moved = $state(false);
+	/** The Commits tab's count, once it has listed them. */
+	let commitCount = $state(0);
 
 	$effect(() => {
 		const ref = prRef;
@@ -55,11 +58,16 @@
 
 	/** The tab, in the URL (`?tab=changes`) so a reload or a link keeps it. Changes stays mounted while hidden, so its
 	 * diffs and scroll survive a switch, as the donor keeps visited tabs. */
-	const tab = $derived(page.url.searchParams.get('tab') === 'changes' ? 'changes' : 'summary');
-	const tabHref = (t: string) =>
-		`${resolve('/pr/[owner]/[repo]/[index]', { owner: prRef.owner, repo: prRef.repo, index: String(prRef.index) })}?tab=${t}`;
+	const tab = $derived.by(() => {
+		const t = page.url.searchParams.get('tab');
+		return t === 'changes' || t === 'commits' ? t : 'summary';
+	});
+	/** The open commit (`?commit=`), so a reload or a link keeps it; empty: the newest. */
+	const commit = $derived(page.url.searchParams.get('commit') ?? '');
+	const tabHref = (t: string, sha = '') =>
+		`${resolve('/pr/[owner]/[repo]/[index]', { owner: prRef.owner, repo: prRef.repo, index: String(prRef.index) })}?tab=${t}${sha ? `&commit=${sha}` : ''}`;
 	// eslint-disable-next-line svelte/no-navigation-without-resolve -- tabHref resolves the route; only the query differs
-	const show = (t: string) => goto(tabHref(t), { reset: false });
+	const show = (t: string, sha = '') => goto(tabHref(t, sha), { reset: false });
 
 	const p = $derived(detail?.pr);
 	const files = $derived(detail?.files ?? []);
@@ -184,9 +192,9 @@
 	{/if}
 
 	<nav class="mb-3 flex shrink-0 items-center gap-4 border-b" aria-label="Pull request">
-		{#each [{ id: 'summary', label: 'Summary', count: '' }, { id: 'changes', label: 'Changes', count: String(files.length) }] as t (t.id)}
+		{#each [{ id: 'summary', label: 'Summary', count: '' }, { id: 'changes', label: 'Changes', count: String(files.length) }, { id: 'commits', label: 'Commits', count: commitCount ? String(commitCount) : '' }] as t (t.id)}
 			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- tabHref resolves the route; only the query differs -->
-			<a href={tabHref(t.id)}
+			<a href={tabHref(t.id, t.id === 'commits' ? commit : '')}
 				data-sveltekit-noscroll
 				data-sveltekit-keepfocus
 				class="-mb-px border-b-2 pb-2 text-[length:var(--type-control)] {tab === t.id
@@ -201,6 +209,10 @@
 
 	<div class={tab === 'summary' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
 		<SummaryTab {prRef} updatedAt={p.updatedAt} onchanges={() => show('changes')} />
+	</div>
+
+	<div class={tab === 'commits' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+		<CommitsTab {prRef} bind:count={commitCount} updatedAt={p.updatedAt} selected={commit} open={tab === 'commits'} onselect={(sha: string) => show('commits', sha)} />
 	</div>
 
 	<div class={tab === 'changes' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
