@@ -1,7 +1,11 @@
 <script lang="ts">
-	// The donor's PR page (components/PrSummary.tsx) with its Changes tab (PrChangesView.tsx). Other tabs come with
-	// later groups. Opening the page marks the PR read.
+	// The donor's PR page (components/PrSummary.tsx) with its Summary (PrFeedbackView.tsx) and Changes
+	// (PrChangesView.tsx) tabs; a PR opens on Summary, as the donor's. Other tabs come with later groups. Opening the
+	// page marks the PR read.
 	import { page } from '$app/state';
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
+	import SummaryTab from '#lib/SummaryTab.svelte';
 	import { ConnectError } from '@connectrpc/connect';
 	import { pr } from '#lib/api.ts';
 	import { appearance, saveAppearance, toggleQuiet, type Layout } from '#lib/diff.svelte.ts';
@@ -15,10 +19,11 @@
 	import { tick as rendered } from 'svelte';
 	import type { GetPrResponse } from '../../../../../client/anvil/v1/pr_pb.ts';
 
-	const prRef = $derived({
-		owner: page.params.owner ?? '',
-		repo: page.params.repo ?? '',
-		index: Number(page.params.index)
+	// Keyed by a string, so a tab switch (same PR, new query) keeps the same object and nothing reloads.
+	const prKey = $derived(JSON.stringify([page.params.owner ?? '', page.params.repo ?? '', page.params.index ?? '']));
+	const prRef = $derived.by(() => {
+		const [owner, repo, index] = JSON.parse(prKey) as string[];
+		return { owner, repo, index: Number(index) };
 	});
 	let detail = $state<GetPrResponse>();
 	let error = $state('');
@@ -47,6 +52,14 @@
 			.catch((e) => current && (error = ConnectError.from(e).rawMessage));
 		return () => (current = false);
 	});
+
+	/** The tab, in the URL (`?tab=changes`) so a reload or a link keeps it. Changes stays mounted while hidden, so its
+	 * diffs and scroll survive a switch, as the donor keeps visited tabs. */
+	const tab = $derived(page.url.searchParams.get('tab') === 'changes' ? 'changes' : 'summary');
+	const tabHref = (t: string) =>
+		`${resolve('/pr/[owner]/[repo]/[index]', { owner: prRef.owner, repo: prRef.repo, index: String(prRef.index) })}?tab=${t}`;
+	// eslint-disable-next-line svelte/no-navigation-without-resolve -- tabHref resolves the route; only the query differs
+	const show = (t: string) => goto(tabHref(t), { reset: false });
 
 	const p = $derived(detail?.pr);
 	const files = $derived(detail?.files ?? []);
@@ -102,6 +115,7 @@
 
 	function onkeydown(e: KeyboardEvent) {
 		const target = e.target as HTMLElement | null;
+		if (tab !== 'changes') return;
 		if (e.ctrlKey || e.metaKey || e.altKey || target?.closest('input, textarea, select, [contenteditable]')) return;
 		const all = shown.map((f) => f.path);
 		if (!all.length) return;
@@ -170,10 +184,26 @@
 	{/if}
 
 	<nav class="mb-3 flex shrink-0 items-center gap-4 border-b" aria-label="Pull request">
-		<span class="-mb-px border-b-2 border-primary pb-2 text-[length:var(--type-control)] font-medium" aria-current="page"
-			>Changes <span class="text-muted-foreground">{files.length}</span></span
-		>
+		{#each [{ id: 'summary', label: 'Summary', count: '' }, { id: 'changes', label: 'Changes', count: String(files.length) }] as t (t.id)}
+			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- tabHref resolves the route; only the query differs -->
+			<a href={tabHref(t.id)}
+				data-sveltekit-noscroll
+				data-sveltekit-keepfocus
+				class="-mb-px border-b-2 pb-2 text-[length:var(--type-control)] {tab === t.id
+					? 'border-primary font-medium'
+					: 'border-transparent text-muted-foreground hover:text-foreground'}"
+				aria-current={tab === t.id ? 'page' : undefined}
+				>{t.label}
+				{#if t.count}<span class="text-muted-foreground">{t.count}</span>{/if}</a
+			>
+		{/each}
 	</nav>
+
+	<div class={tab === 'summary' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+		<SummaryTab {prRef} updatedAt={p.updatedAt} onchanges={() => show('changes')} />
+	</div>
+
+	<div class={tab === 'changes' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
 
 	<div class="mb-3 flex shrink-0 items-center gap-2">
 		<span class="text-[length:var(--type-caption)] text-muted-foreground"
@@ -217,5 +247,6 @@
 				</section>
 			{/each}
 		</div>
+	</div>
 	</div>
 {/if}

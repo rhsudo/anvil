@@ -63,6 +63,10 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 - **Code structure in mocks**: `GetFileParts` with `structure: true` reads the head text (and the old side at the PR's
   `merge_base` for a delete-only hunk); give the mock PR a `merge_base` and serve `raw` at it. `Forge.reads` records
   each raw read as `sha:path`. `crates/server/tests/structure.rs` reuses the core syntax-scope fixture.
+- **Summary in mocks**: `Forge.timeline` and `Forge.commits` serve `/issues/{n}/timeline` and `/pulls/{n}/commits`.
+  `tests/data/forgejo-timeline.json` and `forgejo-pr-commits.json` are a real capture of this repository's PR #9
+  (pushes, a force push, the merge; a push's `body` is `{"is_force_push":…,"commit_ids":[…]}`); a one-person repo
+  has no reviews, so tests add review items in the same shape.
 - **Viewed in mocks**: `crates/server/tests/viewed.rs` ticks through `PrService/SetViewed` and reads marks back with
   `GetPr`; a restart is a second `anvil()` on the same database. Symbol ticks need the file's structure first
   (`GetFileParts` with `structure: true`), as the UI does. In Playwright, wait for a tick's response before a reload:
@@ -92,7 +96,14 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    and sets row attributes in `onPostRender`, as `here.ts` marks rows; CSS for those attributes goes in `CHANGES_CSS`.
    Notes under a line (move notes) are Pierre `lineAnnotations` with `renderAnnotation`. Pass a slice's inputs as
    strings: the attachment redraws when an input changes identity, and strings compare by value.
-7. Links to a PR use `resolve('/pr/[owner]/[repo]/[index]', prParams(repo, number))` (`ui/src/lib/links.ts`).
-8. Lint rules to expect: `svelte/no-navigation-without-resolve` (use `resolve()` from `$app/paths`; external Forgejo
+7. Markdown (PR descriptions, comment bodies) is rendered and sanitized on the server by `anvil_core::markdown::render`
+   (`pulldown-cmark` + `ammonia`) and shown with one `{@html}` behind an `eslint-disable-next-line
+   svelte/no-at-html-tags` comment naming that function; descendant styles live in `ui/src/app.css` (`.anvil-markdown`).
+   Never `{@html}` anything else.
+8. PR page tabs are a `?tab=` query on the same route (`tabHref` in the PR page; links resolve the route, so a
+   lint disable names that). Every tab stays mounted and is hidden with a class, so its state and scroll survive a
+   switch; key handlers check the tab first.
+9. Links to a PR use `resolve('/pr/[owner]/[repo]/[index]', prParams(repo, number))` (`ui/src/lib/links.ts`).
+10. Lint rules to expect: `svelte/no-navigation-without-resolve` (use `resolve()` from `$app/paths`; external Forgejo
    links get a disable comment), and wrapping `<label>`s pull option text into accessible names, so give controls an
    explicit `aria-label`.

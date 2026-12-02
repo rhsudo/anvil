@@ -27,12 +27,14 @@ use anvil_core::hunk_scopes::{
     provisional_scopes, reveal_label, spoken_chain,
 };
 use anvil_core::import_noise::{ImportsRequest, file_noise_blocks};
+use anvil_core::markdown::Links;
 use anvil_core::quiet_changes::quiet_header;
 use anvil_core::semantic_noise::{
     NoiseBlock, NoiseFilter, block_key, file_noise, hidden, hunk_noise, noise_filter_on,
     noise_label,
 };
 use anvil_core::show_scope::{SCOPE_CONTEXT_BUDGET, SCOPE_JOIN_LINES, ShownScope, show_scope_plan};
+use anvil_core::summary::{SummaryInput, summarize};
 use anvil_core::syntax_contents::{
     SYNTAX_CONTENTS_MAX_CHARACTERS, patch_whole_side, syntax_contents_plan, whole_file_text,
 };
@@ -78,6 +80,8 @@ pub struct PrActor {
     noise: HashMap<AtCommit, Option<Arc<Vec<NoiseBlock>>>>,
     /// The PR's moves by (repo, head sha, merge base).
     moves: HashMap<AtCommit, Arc<PrMoves>>,
+    /// The Summary tab by (PR url, updated at, head sha): a comment moves `updated_at`, a push the head.
+    summaries: HashMap<AtCommit, Arc<pb::GetSummaryResponse>>,
 }
 
 impl PrActor {
@@ -90,6 +94,7 @@ impl PrActor {
             structures: HashMap::new(),
             moves: HashMap::new(),
             noise: HashMap::new(),
+            summaries: HashMap::new(),
         }
     }
 }
@@ -1281,6 +1286,74 @@ impl Handler<GetMoves> for PrActor {
                 status: found.status.into(),
                 ..Default::default()
             })
+        }))
+    }
+}
+
+#[derive(Message)]
+#[rtype(result = "Result<pb::GetSummaryResponse, AppError>")]
+pub struct GetSummary {
+    pub repo: String,
+    pub number: u64,
+}
+
+impl Handler<GetSummary> for PrActor {
+    type Result = ResponseActFuture<Self, Result<pb::GetSummaryResponse, AppError>>;
+
+    /// Reads the PR (cheap) to learn whether the cached summary is current; reads the timeline, reviews and commits
+    /// only when it is not.
+    fn handle(&mut self, msg: GetSummary, _: &mut Context<Self>) -> Self::Result {
+        let pool = self.pool.clone();
+        let known = self.summaries.clone();
+        let GetSummary { repo, number } = msg;
+        let job = async move {
+            let f = client(&pool).await?;
+            let (member, _) = host::pull_with_base(&f, &repo, number, Role::Watched)
+                .await
+                .map_err(host_error(&repo))?;
+            let key = (
+                member.url.clone(),
+                member.updated_at.clone(),
+                member.head_sha.clone(),
+            );
+            if let Some(s) = known.get(&key) {
+                return Ok::<_, AppError>((key, s.clone(), false));
+            }
+            let sources = host::summary_sources(&f, &repo, number)
+                .await
+                .map_err(host_error(&repo))?;
+            let base = actors::base(&pool).await?.unwrap_or_default();
+            let summary = summarize(SummaryInput {
+                description: member.description.clone(),
+                author: member.author.clone(),
+                opened_at: member.created_at.clone(),
+                url: member.url.clone(),
+                files: member.changed_file_count.unwrap_or(0) as u32,
+                additions: member.additions.unwrap_or(0) as u32,
+                deletions: member.deletions.unwrap_or(0) as u32,
+                links: Links {
+                    base,
+                    repo: repo.clone(),
+                    head: member.head_sha.clone(),
+                },
+                timeline: sources.timeline,
+                reviews: sources.reviews,
+                commits: sources.commits,
+            });
+            Ok::<_, AppError>((
+                key,
+                Arc::new(convert::<pb::GetSummaryResponse>(&summary)),
+                true,
+            ))
+        };
+        Box::pin(job.into_actor(self).map(|result, act, _| {
+            let (key, summary, fresh) = result?;
+            if fresh {
+                // One summary per PR: an older revision's is dropped.
+                act.summaries.retain(|(url, _, _), _| *url != key.0);
+                act.summaries.insert(key, summary.clone());
+            }
+            Ok((*summary).clone())
         }))
     }
 }

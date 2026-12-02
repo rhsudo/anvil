@@ -1,0 +1,453 @@
+[
+    {
+        "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/989223620708dbde67d80629755e03ce8656c696",
+        "sha": "989223620708dbde67d80629755e03ce8656c696",
+        "created": "2026-12-01T22:48:07-05:00",
+        "html_url": "https://git.example.com/rh/anvil/commit/989223620708dbde67d80629755e03ce8656c696",
+        "commit": {
+            "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/989223620708dbde67d80629755e03ce8656c696",
+            "author": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T22:48:07-05:00"
+            },
+            "committer": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T22:48:07-05:00"
+            },
+            "message": "e2e: click the Viewed box in the failed-tick case; check() raced the undo on CI\n",
+            "tree": {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/trees/989223620708dbde67d80629755e03ce8656c696",
+                "sha": "989223620708dbde67d80629755e03ce8656c696",
+                "created": "2026-12-01T22:48:07-05:00"
+            },
+            "verification": null
+        },
+        "author": null,
+        "committer": null,
+        "parents": [
+            {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/2b5a7e3fdb4d57d8d7d7773ed5f8233289b4bab5",
+                "sha": "2b5a7e3fdb4d57d8d7d7773ed5f8233289b4bab5",
+                "created": "0001-01-01T00:00:00Z"
+            }
+        ],
+        "files": null,
+        "stats": {
+            "total": 3,
+            "additions": 2,
+            "deletions": 1
+        }
+    },
+    {
+        "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/2b5a7e3fdb4d57d8d7d7773ed5f8233289b4bab5",
+        "sha": "2b5a7e3fdb4d57d8d7d7773ed5f8233289b4bab5",
+        "created": "2026-12-01T22:45:30-05:00",
+        "html_url": "https://git.example.com/rh/anvil/commit/2b5a7e3fdb4d57d8d7d7773ed5f8233289b4bab5",
+        "commit": {
+            "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/2b5a7e3fdb4d57d8d7d7773ed5f8233289b4bab5",
+            "author": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T22:45:30-05:00"
+            },
+            "committer": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T22:45:30-05:00"
+            },
+            "message": "Diff: only a hunk's last slice shows a scrollbar\n",
+            "tree": {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/trees/2b5a7e3fdb4d57d8d7d7773ed5f8233289b4bab5",
+                "sha": "2b5a7e3fdb4d57d8d7d7773ed5f8233289b4bab5",
+                "created": "2026-12-01T22:45:30-05:00"
+            },
+            "verification": null
+        },
+        "author": null,
+        "committer": null,
+        "parents": [
+            {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/70d75ad137193fa3cd66527e87b5788fd6204860",
+                "sha": "70d75ad137193fa3cd66527e87b5788fd6204860",
+                "created": "0001-01-01T00:00:00Z"
+            }
+        ],
+        "files": null,
+        "stats": {
+            "total": 10,
+            "additions": 7,
+            "deletions": 3
+        }
+    },
+    {
+        "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/70d75ad137193fa3cd66527e87b5788fd6204860",
+        "sha": "70d75ad137193fa3cd66527e87b5788fd6204860",
+        "created": "2026-12-01T22:44:03-05:00",
+        "html_url": "https://git.example.com/rh/anvil/commit/70d75ad137193fa3cd66527e87b5788fd6204860",
+        "commit": {
+            "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/70d75ad137193fa3cd66527e87b5788fd6204860",
+            "author": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T22:44:03-05:00"
+            },
+            "committer": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T22:44:03-05:00"
+            },
+            "message": "Diff: a long hunk's slices scroll sideways together\n\nEach 200-row slice is its own Pierre diff with its own scrolling columns. A scroll in one now moves the same column in every slice of the hunk, each column is as wide as the widest slice's, and a slice coming into view takes the current position.\n",
+            "tree": {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/trees/70d75ad137193fa3cd66527e87b5788fd6204860",
+                "sha": "70d75ad137193fa3cd66527e87b5788fd6204860",
+                "created": "2026-12-01T22:44:03-05:00"
+            },
+            "verification": null
+        },
+        "author": null,
+        "committer": null,
+        "parents": [
+            {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/0fbebdc9e3cb473d0a414f14144a002b22d5ec1b",
+                "sha": "0fbebdc9e3cb473d0a414f14144a002b22d5ec1b",
+                "created": "0001-01-01T00:00:00Z"
+            }
+        ],
+        "files": null,
+        "stats": {
+            "total": 80,
+            "additions": 79,
+            "deletions": 1
+        }
+    },
+    {
+        "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/0fbebdc9e3cb473d0a414f14144a002b22d5ec1b",
+        "sha": "0fbebdc9e3cb473d0a414f14144a002b22d5ec1b",
+        "created": "2026-12-01T22:38:46-05:00",
+        "html_url": "https://git.example.com/rh/anvil/commit/0fbebdc9e3cb473d0a414f14144a002b22d5ec1b",
+        "commit": {
+            "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/0fbebdc9e3cb473d0a414f14144a002b22d5ec1b",
+            "author": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T22:38:46-05:00"
+            },
+            "committer": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T22:38:46-05:00"
+            },
+            "message": "G4b review: v marks files, not symbols; review fixes\n\n- v / Shift+V / n / N walk files: v marks the file being read Viewed (it folds) and goes to the next unviewed one. Symbols are no longer ticked: the tree and the outline list them to jump to; no x/y viewed in the header.\n- A structure response asked for before a tick's answer no longer overwrites it (per-file answer count).\n- A failed file or folder tick puts the fold back.\n- Symbol rows take their jump target from row_destination: a container of a removed symbol goes to the old side.\n",
+            "tree": {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/trees/0fbebdc9e3cb473d0a414f14144a002b22d5ec1b",
+                "sha": "0fbebdc9e3cb473d0a414f14144a002b22d5ec1b",
+                "created": "2026-12-01T22:38:46-05:00"
+            },
+            "verification": null
+        },
+        "author": null,
+        "committer": null,
+        "parents": [
+            {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/2a531d972ba2e75a8ee6dad9971a78f79db2c2a0",
+                "sha": "2a531d972ba2e75a8ee6dad9971a78f79db2c2a0",
+                "created": "0001-01-01T00:00:00Z"
+            }
+        ],
+        "files": null,
+        "stats": {
+            "total": 307,
+            "additions": 179,
+            "deletions": 128
+        }
+    },
+    {
+        "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/2a531d972ba2e75a8ee6dad9971a78f79db2c2a0",
+        "sha": "2a531d972ba2e75a8ee6dad9971a78f79db2c2a0",
+        "created": "2026-12-01T22:10:54-05:00",
+        "html_url": "https://git.example.com/rh/anvil/commit/2a531d972ba2e75a8ee6dad9971a78f79db2c2a0",
+        "commit": {
+            "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/2a531d972ba2e75a8ee6dad9971a78f79db2c2a0",
+            "author": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T22:10:54-05:00"
+            },
+            "committer": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T22:10:54-05:00"
+            },
+            "message": "Outline: chips wrap (up to five rows, then scroll inside) instead of scrolling sideways\n",
+            "tree": {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/trees/2a531d972ba2e75a8ee6dad9971a78f79db2c2a0",
+                "sha": "2a531d972ba2e75a8ee6dad9971a78f79db2c2a0",
+                "created": "2026-12-01T22:10:54-05:00"
+            },
+            "verification": null
+        },
+        "author": null,
+        "committer": null,
+        "parents": [
+            {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/933bd3c0d1dc5788cc111282a0c575df64c4b86c",
+                "sha": "933bd3c0d1dc5788cc111282a0c575df64c4b86c",
+                "created": "0001-01-01T00:00:00Z"
+            }
+        ],
+        "files": null,
+        "stats": {
+            "total": 12,
+            "additions": 8,
+            "deletions": 4
+        }
+    },
+    {
+        "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/933bd3c0d1dc5788cc111282a0c575df64c4b86c",
+        "sha": "933bd3c0d1dc5788cc111282a0c575df64c4b86c",
+        "created": "2026-12-01T22:08:50-05:00",
+        "html_url": "https://git.example.com/rh/anvil/commit/933bd3c0d1dc5788cc111282a0c575df64c4b86c",
+        "commit": {
+            "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/933bd3c0d1dc5788cc111282a0c575df64c4b86c",
+            "author": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T22:08:50-05:00"
+            },
+            "committer": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T22:08:50-05:00"
+            },
+            "message": "Diff header: style the Viewed checkbox for the dark header, as the donor's\n",
+            "tree": {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/trees/933bd3c0d1dc5788cc111282a0c575df64c4b86c",
+                "sha": "933bd3c0d1dc5788cc111282a0c575df64c4b86c",
+                "created": "2026-12-01T22:08:50-05:00"
+            },
+            "verification": null
+        },
+        "author": null,
+        "committer": null,
+        "parents": [
+            {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/44a42b7e5f8a620579e98667d8c8ba6ac5c092b5",
+                "sha": "44a42b7e5f8a620579e98667d8c8ba6ac5c092b5",
+                "created": "0001-01-01T00:00:00Z"
+            }
+        ],
+        "files": null,
+        "stats": {
+            "total": 15,
+            "additions": 13,
+            "deletions": 2
+        }
+    },
+    {
+        "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/44a42b7e5f8a620579e98667d8c8ba6ac5c092b5",
+        "sha": "44a42b7e5f8a620579e98667d8c8ba6ac5c092b5",
+        "created": "2026-12-01T22:06:23-05:00",
+        "html_url": "https://git.example.com/rh/anvil/commit/44a42b7e5f8a620579e98667d8c8ba6ac5c092b5",
+        "commit": {
+            "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/44a42b7e5f8a620579e98667d8c8ba6ac5c092b5",
+            "author": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T22:06:23-05:00"
+            },
+            "committer": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T22:06:23-05:00"
+            },
+            "message": "Diff: no band where two slices of a long hunk meet\n\nA hunk over 300 rows renders as 200-row slices, each a Pierre diff with its own top and bottom padding; at a seam both paddings showed as a dark band. Inner seams now drop them.\n",
+            "tree": {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/trees/44a42b7e5f8a620579e98667d8c8ba6ac5c092b5",
+                "sha": "44a42b7e5f8a620579e98667d8c8ba6ac5c092b5",
+                "created": "2026-12-01T22:06:23-05:00"
+            },
+            "verification": null
+        },
+        "author": null,
+        "committer": null,
+        "parents": [
+            {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/9778353b85881498621437d52aeda103a025956e",
+                "sha": "9778353b85881498621437d52aeda103a025956e",
+                "created": "0001-01-01T00:00:00Z"
+            }
+        ],
+        "files": null,
+        "stats": {
+            "total": 14,
+            "additions": 11,
+            "deletions": 3
+        }
+    },
+    {
+        "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/9778353b85881498621437d52aeda103a025956e",
+        "sha": "9778353b85881498621437d52aeda103a025956e",
+        "created": "2026-12-01T22:04:50-05:00",
+        "html_url": "https://git.example.com/rh/anvil/commit/9778353b85881498621437d52aeda103a025956e",
+        "commit": {
+            "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/9778353b85881498621437d52aeda103a025956e",
+            "author": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T22:04:50-05:00"
+            },
+            "committer": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T22:04:50-05:00"
+            },
+            "message": "G4b: tree file rows drop the x/y viewed count\n",
+            "tree": {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/trees/9778353b85881498621437d52aeda103a025956e",
+                "sha": "9778353b85881498621437d52aeda103a025956e",
+                "created": "2026-12-01T22:04:50-05:00"
+            },
+            "verification": null
+        },
+        "author": null,
+        "committer": null,
+        "parents": [
+            {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/fa0f8c2c4788e8f652e75317e3c2d13477d3e99c",
+                "sha": "fa0f8c2c4788e8f652e75317e3c2d13477d3e99c",
+                "created": "0001-01-01T00:00:00Z"
+            }
+        ],
+        "files": null,
+        "stats": {
+            "total": 4,
+            "additions": 1,
+            "deletions": 3
+        }
+    },
+    {
+        "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/fa0f8c2c4788e8f652e75317e3c2d13477d3e99c",
+        "sha": "fa0f8c2c4788e8f652e75317e3c2d13477d3e99c",
+        "created": "2026-12-01T22:01:06-05:00",
+        "html_url": "https://git.example.com/rh/anvil/commit/fa0f8c2c4788e8f652e75317e3c2d13477d3e99c",
+        "commit": {
+            "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/fa0f8c2c4788e8f652e75317e3c2d13477d3e99c",
+            "author": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T22:01:06-05:00"
+            },
+            "committer": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T22:01:06-05:00"
+            },
+            "message": "G4b: tree icons and collapsible files; a viewed file folds to its header\n\n- Tree rows: chevron when a row has rows under it (folders, files with symbols, symbols with children), then a folder, file-type (@pierre/vscode-icons, the donor's file-icons.ts) or symbol-kind icon tinted by change.\n- Ticking a file Viewed as a whole folds its diff to the header; unticking opens it; a jump into a folded file opens it.\n",
+            "tree": {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/trees/fa0f8c2c4788e8f652e75317e3c2d13477d3e99c",
+                "sha": "fa0f8c2c4788e8f652e75317e3c2d13477d3e99c",
+                "created": "2026-12-01T22:01:06-05:00"
+            },
+            "verification": null
+        },
+        "author": null,
+        "committer": null,
+        "parents": [
+            {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/9210afbfdf824532dff327d6cebfcb28e8a9cbfd",
+                "sha": "9210afbfdf824532dff327d6cebfcb28e8a9cbfd",
+                "created": "0001-01-01T00:00:00Z"
+            }
+        ],
+        "files": null,
+        "stats": {
+            "total": 273,
+            "additions": 248,
+            "deletions": 25
+        }
+    },
+    {
+        "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/9210afbfdf824532dff327d6cebfcb28e8a9cbfd",
+        "sha": "9210afbfdf824532dff327d6cebfcb28e8a9cbfd",
+        "created": "2026-12-01T21:53:42-05:00",
+        "html_url": "https://git.example.com/rh/anvil/commit/9210afbfdf824532dff327d6cebfcb28e8a9cbfd",
+        "commit": {
+            "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/9210afbfdf824532dff327d6cebfcb28e8a9cbfd",
+            "author": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T21:53:42-05:00"
+            },
+            "committer": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T21:53:42-05:00"
+            },
+            "message": "G4b: tree and outline without checkboxes; outline is sticky\n\n- Tree: viewed files and symbols are muted and struck through; no checkboxes. Folder \u2713 / \u21ba shows on hover.\n- Outline: one sticky line under the file header; chips jump, viewed chips are struck through. Hunk headers stick below it.\n- Ticks: v / Shift+V and the file header's Viewed checkbox.\n",
+            "tree": {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/trees/9210afbfdf824532dff327d6cebfcb28e8a9cbfd",
+                "sha": "9210afbfdf824532dff327d6cebfcb28e8a9cbfd",
+                "created": "2026-12-01T21:53:42-05:00"
+            },
+            "verification": null
+        },
+        "author": null,
+        "committer": null,
+        "parents": [
+            {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/f418bec3af442aaa89adaec79b8e4ab87f866ce6",
+                "sha": "f418bec3af442aaa89adaec79b8e4ab87f866ce6",
+                "created": "0001-01-01T00:00:00Z"
+            }
+        ],
+        "files": null,
+        "stats": {
+            "total": 120,
+            "additions": 55,
+            "deletions": 65
+        }
+    },
+    {
+        "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/f418bec3af442aaa89adaec79b8e4ab87f866ce6",
+        "sha": "f418bec3af442aaa89adaec79b8e4ab87f866ce6",
+        "created": "2026-12-01T21:46:12-05:00",
+        "html_url": "https://git.example.com/rh/anvil/commit/f418bec3af442aaa89adaec79b8e4ab87f866ce6",
+        "commit": {
+            "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/f418bec3af442aaa89adaec79b8e4ab87f866ce6",
+            "author": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T21:42:37-05:00"
+            },
+            "committer": {
+                "name": "rhsudo",
+                "email": "rhsudo@users.noreply.example",
+                "date": "2026-12-01T21:46:12-05:00"
+            },
+            "message": "G4b: changed symbols, outline, symbol tree, Viewed\n\n- core: symbol_outline, tree_symbols, tree_symbol_review, tree_viewed_files, outline_listing ported with their tests; viewed (content key, file and symbol marks)\n- server: viewed table (0004), SetViewed RPC, symbol rows + outline summary + ViewedState in GetFileParts, PrFile.viewed in GetPr; last tick marks the file, any untick unmarks it\n- ui: file tree (folders \u203a files \u203a symbols) with Viewed ticks and Mark folder viewed, outline bar, header Viewed checkbox, keys v / Shift+V / n / N, optimistic ticks via requestMachine\n- tests: core 40, server tests/viewed.rs 3, e2e tree/v/folder/reload\n- docs: parity, decisions, adding-a-group\n",
+            "tree": {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/trees/f418bec3af442aaa89adaec79b8e4ab87f866ce6",
+                "sha": "f418bec3af442aaa89adaec79b8e4ab87f866ce6",
+                "created": "2026-12-01T21:46:12-05:00"
+            },
+            "verification": null
+        },
+        "author": null,
+        "committer": null,
+        "parents": [
+            {
+                "url": "https://git.example.com/api/v1/repos/rh/anvil/git/commits/67ec1f0e9d0d3be7e3b4dba06d2e786a9cbe513b",
+                "sha": "67ec1f0e9d0d3be7e3b4dba06d2e786a9cbe513b",
+                "created": "0001-01-01T00:00:00Z"
+            }
+        ],
+        "files": null,
+        "stats": {
+            "total": 5654,
+            "additions": 5616,
+            "deletions": 38
+        }
+    }
+]

@@ -22,6 +22,9 @@ pub struct Forge {
     pub prs: Vec<Value>,
     pub reviews: HashMap<String, Vec<Value>>,
     pub comments: HashMap<String, Vec<Value>>,
+    /// Issue timelines (`/issues/{n}/timeline`) and PR commits (`/pulls/{n}/commits`) by `owner/name#n`.
+    pub timeline: HashMap<String, Vec<Value>>,
+    pub commits: HashMap<String, Vec<Value>>,
     /// Commit statuses by head SHA.
     pub statuses: HashMap<String, Vec<Value>>,
     /// Which PRs each search returns, by search flag (`created`, `assigned`, `review_requested`).
@@ -163,6 +166,18 @@ pub async fn start() -> (String, Shared) {
             "/api/v1/repos/{owner}/{name}/pulls/{n}/reviews",
             get(|State(forge): State<Shared>, Path((o, r, n)): Path<(String, String, u64)>| async move {
                 list(forge.lock().unwrap().reviews.get(&key(&format!("{o}/{r}"), n)).cloned().unwrap_or_default())
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/issues/{n}/timeline",
+            get(|State(forge): State<Shared>, Path((o, r, n)): Path<(String, String, u64)>| async move {
+                list(forge.lock().unwrap().timeline.get(&key(&format!("{o}/{r}"), n)).cloned().unwrap_or_default())
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/pulls/{n}/commits",
+            get(|State(forge): State<Shared>, Path((o, r, n)): Path<(String, String, u64)>| async move {
+                list(forge.lock().unwrap().commits.get(&key(&format!("{o}/{r}"), n)).cloned().unwrap_or_default())
             }),
         )
         .route(
