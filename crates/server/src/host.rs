@@ -427,30 +427,61 @@ pub async fn summary_sources(
 ) -> Result<SummarySources, HostFailure> {
     let (owner, name) = split(repo);
     let index = number as i64;
-    let commits_query = RepoGetPullRequestCommitsQuery {
-        verification: Some(false),
-        files: Some(false),
-    };
     let (timeline, reviews, commits) = futures::try_join!(
-        forgejo
-            .issue_get_comments_and_timeline(
-                owner,
-                name,
-                index,
-                IssueGetCommentsAndTimelineQuery::default()
-            )
-            .all(),
-        forgejo.repo_list_pull_reviews(owner, name, index).all(),
-        forgejo
-            .repo_get_pull_request_commits(owner, name, index, commits_query)
-            .all(),
-    )
-    .map_err(classify)?;
+        async {
+            forgejo
+                .issue_get_comments_and_timeline(
+                    owner,
+                    name,
+                    index,
+                    IssueGetCommentsAndTimelineQuery::default(),
+                )
+                .all()
+                .await
+                .map_err(classify)
+        },
+        async {
+            forgejo
+                .repo_list_pull_reviews(owner, name, index)
+                .all()
+                .await
+                .map_err(classify)
+        },
+        pull_commits(forgejo, repo, number),
+    )?;
     Ok(SummarySources {
         timeline: json_list(timeline),
         reviews: json_list(reviews),
-        commits: json_list(commits),
+        commits,
     })
+}
+
+/// The PR's commits as Forgejo's JSON, oldest first; without signatures or file lists, which the list needs neither.
+pub async fn pull_commits(
+    forgejo: &Forgejo,
+    repo: &str,
+    number: u64,
+) -> Result<Vec<serde_json::Value>, HostFailure> {
+    let (owner, name) = split(repo);
+    let query = RepoGetPullRequestCommitsQuery {
+        verification: Some(false),
+        files: Some(false),
+    };
+    forgejo
+        .repo_get_pull_request_commits(owner, name, number as i64, query)
+        .all()
+        .await
+        .map(json_list)
+        .map_err(classify)
+}
+
+/// One commit's diff against its first parent, as git writes it (`GET /git/commits/{sha}.diff`).
+pub async fn commit_diff(forgejo: &Forgejo, repo: &str, sha: &str) -> Result<String, HostFailure> {
+    let (owner, name) = split(repo);
+    forgejo
+        .repo_download_commit_diff_or_patch(owner, name, sha, "diff")
+        .await
+        .map_err(classify)
 }
 
 fn json_list<T: serde::Serialize>(v: Vec<T>) -> Vec<serde_json::Value> {

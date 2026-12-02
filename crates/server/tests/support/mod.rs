@@ -25,6 +25,8 @@ pub struct Forge {
     /// Issue timelines (`/issues/{n}/timeline`) and PR commits (`/pulls/{n}/commits`) by `owner/name#n`.
     pub timeline: HashMap<String, Vec<Value>>,
     pub commits: HashMap<String, Vec<Value>>,
+    /// Commit diffs (`/git/commits/{sha}.diff`) by sha.
+    pub commit_diffs: HashMap<String, String>,
     /// Commit statuses by head SHA.
     pub statuses: HashMap<String, Vec<Value>>,
     /// Which PRs each search returns, by search flag (`created`, `assigned`, `review_requested`).
@@ -218,13 +220,21 @@ pub async fn start() -> (String, Shared) {
         )
         .route(
             "/api/v1/repos/{owner}/{name}/git/commits/{sha}",
-            get(|Path((_, _, sha)): Path<(String, String, String)>| async move {
+            // `{sha}` and `{sha}.diff` share the route, as `/pulls/{n}` does.
+            get(|State(forge): State<Shared>, Path((_, _, sha)): Path<(String, String, String)>| async move {
+                if let Some(sha) = sha.strip_suffix(".diff") {
+                    return match forge.lock().unwrap().commit_diffs.get(sha) {
+                        Some(d) => d.clone().into_response(),
+                        None => (StatusCode::NOT_FOUND, Json(json!({"message": "not found"}))).into_response(),
+                    };
+                }
                 Json(json!({
                     "sha": sha,
                     "author": {"login": "someone"},
                     "committer": {"login": "someone"},
                     "commit": {"committer": {"date": "2026-11-01T09:00:00Z"}},
                 }))
+                .into_response()
             }),
         )
         .layer(axum::middleware::from_fn_with_state(forge.clone(), |s, h, uri, req: axum::extract::Request, next: axum::middleware::Next| async move {

@@ -17,7 +17,9 @@ use crate::actors::{
     SettingsActor, Subscribe, UpdateSettings,
 };
 use crate::host::Secret;
-use crate::pr::{GetFileParts, GetMoves, GetPr, GetSummary, PrActor, SetViewed};
+use crate::pr::{
+    GetCommit, GetCommits, GetFileParts, GetMoves, GetPr, GetSummary, PrActor, SetViewed,
+};
 use crate::proto::anvil::v1::*;
 use crate::queue::{
     EditFilters, Presets, QueueActor, Resync, SetMuted, SetStarred, Snooze, UndoSnooze, Unsnooze,
@@ -379,6 +381,41 @@ fn pr_ref(pr: Option<&PrRef>) -> Result<(String, u64), ConnectError> {
 }
 
 impl PrService for PrSvc {
+    async fn get_commits(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetCommitsRequest>,
+    ) -> ServiceResult<GetCommitsResponse> {
+        let (repo, number) = pr_ref(request.to_owned_message().pr.as_option())?;
+        let response = self
+            .actor
+            .send(GetCommits { repo, number })
+            .await
+            .map_err(internal)?
+            .map_err(app_error)?;
+        Response::ok(response)
+    }
+
+    async fn get_commit(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetCommitRequest>,
+    ) -> ServiceResult<GetCommitResponse> {
+        let r = request.to_owned_message();
+        let (repo, number) = pr_ref(r.pr.as_option())?;
+        let response = self
+            .actor
+            .send(GetCommit {
+                repo,
+                number,
+                sha: r.sha,
+            })
+            .await
+            .map_err(internal)?
+            .map_err(app_error)?;
+        Response::ok(response)
+    }
+
     async fn get_summary(
         &self,
         _: RequestContext,
@@ -439,6 +476,7 @@ impl PrService for PrSvc {
                     }),
                 shown_noise: r.shown_noise,
                 whole: r.whole,
+                commit: Some(r.commit).filter(|c| !c.is_empty()),
             })
             .await
             .map_err(internal)?
@@ -476,6 +514,7 @@ impl PrService for PrSvc {
                 paths: r.paths,
                 ids: r.ids,
                 viewed: r.viewed,
+                commit: Some(r.commit).filter(|c| !c.is_empty()),
             })
             .await
             .map_err(internal)?

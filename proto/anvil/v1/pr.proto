@@ -20,6 +20,10 @@ service PrService {
   // The Summary tab: the description rendered and sanitized, then one timeline of pushes, reviews, comments and
   // events, oldest first. Cached per head and update time.
   rpc GetSummary(GetSummaryRequest) returns (GetSummaryResponse);
+  // The PR's commits, newest first, each with whether all its files are marked Viewed.
+  rpc GetCommits(GetCommitsRequest) returns (GetCommitsResponse);
+  // One commit and its changed files (from its diff against its first parent).
+  rpc GetCommit(GetCommitRequest) returns (GetCommitResponse);
 }
 
 message PrRef {
@@ -83,6 +87,8 @@ message GetFilePartsRequest {
   repeated string shown_noise = 8; // keys of quiet hunks the reader opened (`DiffHunk.key`), or "file" for the whole file
   bool moves = 9; // include move notes and moved lines (after `GetMoves` answered)
   bool whole = 10; // a renamed file with its contents unchanged: show the file whole, as one hunk of context
+  // A commit of the PR (full sha): the file's diff in that commit, against its first parent. Quiet and moves are off.
+  string commit = 11;
 }
 
 // Which quiet changes are hidden. Formatting covers whitespace.
@@ -227,6 +233,8 @@ message SetViewedRequest {
   repeated string paths = 2; // files (a folder's, or one); with `ids`, exactly one
   repeated string ids = 3; // symbols of that one file; empty: the files themselves
   bool viewed = 4;
+  // Files of this commit (full sha): commit marks, apart from the PR's own. Whole files only: `ids` is refused.
+  string commit = 5;
 }
 
 message SetViewedResponse {
@@ -328,4 +336,36 @@ message TimelineEvents {
   string kind = 1; // force-push | review-requested
   string actor = 2;
   repeated TimelineEvent events = 3;
+}
+
+message PrCommit {
+  string sha = 1;
+  string subject = 2; // the message's first line
+  string body = 3; // the rest of the message, trimmed
+  string author = 4; // Forgejo login, else the git name
+  string authored_at = 5; // RFC 3339
+  string committer = 6;
+  string committed_at = 7;
+  repeated string parents = 8;
+  string url = 9; // the commit on Forgejo
+  bool viewed = 10; // every file of the commit is marked Viewed (in this commit)
+}
+
+message GetCommitsRequest {
+  PrRef pr = 1;
+}
+
+message GetCommitsResponse {
+  repeated PrCommit commits = 1;
+}
+
+message GetCommitRequest {
+  PrRef pr = 1;
+  string sha = 2;
+}
+
+message GetCommitResponse {
+  PrCommit commit = 1;
+  repeated PrFile files = 2; // `viewed` is the commit's mark
+  string parent = 3; // the first parent; empty for an initial commit
 }
