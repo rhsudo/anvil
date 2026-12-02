@@ -17,6 +17,9 @@ service PrService {
   // Matches moved code across the PR's files, once per head; answers when done. Files then ask for their parts with
   // `moves` set to get their notes.
   rpc GetMoves(GetMovesRequest) returns (GetMovesResponse);
+  // The Summary tab: the description rendered and sanitized, then one timeline of pushes, reviews, comments and
+  // events, oldest first. Cached per head and update time.
+  rpc GetSummary(GetSummaryRequest) returns (GetSummaryResponse);
 }
 
 message PrRef {
@@ -238,4 +241,91 @@ message GetMovesResponse {
   // done; or why there are none: off (code intelligence off), too-many (more files than are read), incomplete (a
   // language's files could not all be read).
   string status = 2;
+}
+
+message GetSummaryRequest {
+  PrRef pr = 1;
+}
+
+message GetSummaryResponse {
+  string description_html = 1; // sanitized HTML; empty when the PR has no description
+  string author = 2;
+  string opened_at = 3; // RFC 3339
+  uint32 files = 4;
+  uint32 additions = 5;
+  uint32 deletions = 6;
+  uint32 commits = 7;
+  repeated TimelineEntry entries = 8;
+  string url = 9; // the PR on Forgejo
+}
+
+// One row of the Summary timeline. Consecutive pushes by one author are one `commits` row; consecutive comments
+// by one bot one `bots` row; consecutive force-pushes or review requests by one person one `events` row.
+message TimelineEntry {
+  string key = 1;
+  string at = 2; // RFC 3339
+  oneof entry {
+    TimelineDescription description = 3;
+    TimelineItem item = 4;
+    TimelineBots bots = 5;
+    TimelineCommits commits = 6;
+    TimelineEvent event = 7;
+    TimelineEvents events = 8;
+  }
+}
+
+message TimelineDescription {
+  string author = 1;
+}
+
+// A comment or a review.
+message TimelineItem {
+  string kind = 1; // comment | review
+  string verdict = 2; // reviews: APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED
+  string author = 3;
+  string body_html = 4; // sanitized HTML; empty for a review with no body
+  string body_text = 5; // plain text, for one-line previews
+  bool bot = 6;
+  string url = 7;
+}
+
+message TimelineBots {
+  string login = 1;
+  string summary = 2; // the first few comments as one line
+  repeated TimelineItem items = 3;
+}
+
+message TimelineCommit {
+  string sha = 1;
+  string subject = 2;
+  string author = 3;
+}
+
+// A push's lines when shown whole: commits in order, each branch's merges as one line where its first one was.
+message TimelineCommitLine {
+  TimelineCommit commit = 1; // unset for a merges line
+  string merges_from = 2;
+  repeated TimelineCommit merges = 3;
+}
+
+message TimelineCommits {
+  string author = 1;
+  repeated TimelineCommit commits = 2;
+  string summary = 3; // "3 fix · 1 docs · 2 merges from main"
+  repeated TimelineCommit preview = 4; // the first meaningful subjects, for a big push
+  repeated TimelineCommitLine lines = 5;
+}
+
+message TimelineEvent {
+  string kind = 1; // force-push | review-requested | merged | closed | reopened
+  string actor = 2;
+  string before = 3; // force-push
+  string after = 4; // force-push
+  string reviewer = 5; // review-requested
+}
+
+message TimelineEvents {
+  string kind = 1; // force-push | review-requested
+  string actor = 2;
+  repeated TimelineEvent events = 3;
 }

@@ -159,6 +159,10 @@ test('a PR opens from the queue, shows its diff with gaps to reveal, and is read
 	await expect(page).toHaveURL(/\/pr\/team\/app\/1$/);
 	await expect(page.getByRole('heading', { name: 'Gaps and a huge file' })).toBeVisible();
 	await expect(page.getByTestId('pr-state')).toHaveText('open');
+	// A PR opens on Summary, as the donor's; the diff is on Changes.
+	await expect(page.getByRole('link', { name: 'Summary' })).toHaveAttribute('aria-current', 'page');
+	await page.getByRole('link', { name: /^Changes/ }).click();
+	await expect(page).toHaveURL(/\/pr\/team\/app\/1\?tab=changes$/);
 	// The files as a tree: folders, then the files in each.
 	const treeFiles = page.getByTestId('tree-file');
 	await expect(treeFiles).toHaveCount(4);
@@ -218,7 +222,7 @@ test('a PR opens from the queue, shows its diff with gaps to reveal, and is read
 
 test('hunks name the code around them; a crumb shows its definition and marks it, and a short one collapses', async ({ page }) => {
 	await signIn(page);
-	await page.goto('/pr/team/app/1');
+	await page.goto('/pr/team/app/1?tab=changes');
 	const file = page.getByRole('region', { name: 'src/scope.ts' });
 	const hunks = file.getByTestId('diff-hunk');
 	await expect(hunks).toHaveCount(2);
@@ -255,7 +259,7 @@ test('the tree lists changed symbols to jump to; v marks a file viewed and folds
 	page
 }) => {
 	await signIn(page);
-	await page.goto('/pr/team/app/1');
+	await page.goto('/pr/team/app/1?tab=changes');
 	const scopeFile = page.locator('[data-testid=tree-file][data-path="src/scope.ts"]');
 	const symbol = (name: string) => scopeFile.getByTestId('tree-symbol').filter({ hasText: name });
 	// Symbols start collapsed: only the files show. Expand all symbols opens them; Collapse closes them again.

@@ -1,25 +1,133 @@
 /* Tailwind v4, with the donor app's design tokens (src/tokens.css, copied unchanged). Components style themselves
    with utility classes; no component <style> blocks. */
-@import 'tailwindcss';
-@import './tokens.css';
+@import "tailwindcss";
+@import "./tokens.css";
 
 @custom-variant dark (&:is(.dark *));
 
 @layer base {
-	* {
-		@apply border-border outline-ring/50;
-	}
+  * {
+    @apply border-border outline-ring/50;
+  }
 
-	body {
-		@apply bg-background text-foreground antialiased;
-		font-family: var(--font-sans);
-		font-size: var(--type-body);
-		line-height: 1.55;
-	}
+  body {
+    @apply bg-background text-foreground antialiased;
+    font-family: var(--font-sans);
+    font-size: var(--type-body);
+    line-height: 1.55;
+  }
 
-	.tabular,
-	time,
-	[data-tabular] {
-		font-variant-numeric: tabular-nums;
-	}
+  .tabular,
+  time,
+  [data-tabular] {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Markdown rendered and sanitized by the server (crates/core/src/markdown.rs), shown with one {@html}: its elements
+   carry no classes, so they are styled here as descendants. From the donor's `.pr-markdown` and reading levels. */
+@layer components {
+  .anvil-markdown {
+    font-size: var(--type-prose);
+    line-height: var(--leading-prose);
+    overflow-wrap: anywhere;
+    text-wrap: pretty;
+  }
+  .anvil-markdown > :first-child {
+    margin-top: 0;
+  }
+  .anvil-markdown :is(p, ul, ol, blockquote, table, pre) {
+    margin: 0.75em 0;
+  }
+  .anvil-markdown :is(ul, ol) {
+    padding-left: 1.5em;
+  }
+  .anvil-markdown ul {
+    list-style: disc;
+  }
+  .anvil-markdown ol {
+    list-style: decimal;
+  }
+  .anvil-markdown li:has(> input[type="checkbox"]) {
+    list-style: none;
+    margin-left: -1.5em;
+  }
+  .anvil-markdown input[type="checkbox"] {
+    accent-color: var(--ring);
+    margin-right: 6px;
+  }
+  .anvil-markdown :is(h1, h2, h3, h4, h5, h6) {
+    margin: 1.2em 0 0.5em;
+    font-weight: 650;
+    line-height: 1.3;
+  }
+  .anvil-markdown [data-reading-level="1"] {
+    font-size: var(--type-reading-title);
+  }
+  .anvil-markdown [data-reading-level="2"] {
+    font-size: var(--type-reading-section);
+  }
+  .anvil-markdown [data-reading-level="3"] {
+    font-size: var(--type-reading-subsection);
+  }
+  .anvil-markdown [data-reading-level="4"] {
+    font-size: var(--type-reading-detail);
+  }
+  .anvil-markdown [data-reading-level="5"] {
+    font-size: var(--type-reading-minor);
+  }
+  .anvil-markdown [data-reading-level="6"] {
+    font-size: var(--type-reading-label);
+  }
+  .anvil-markdown a {
+    color: var(--ring);
+    text-decoration: underline;
+  }
+  .anvil-markdown code {
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+  }
+  .anvil-markdown :not(pre) > code {
+    background: var(--muted);
+    border: 1px solid var(--border);
+    border-radius: 3px;
+    padding: 0.05em 0.35em;
+  }
+  .anvil-markdown pre {
+    max-width: 100%;
+    overflow-x: auto;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--muted);
+  }
+  .anvil-markdown blockquote {
+    border-left: 3px solid var(--border);
+    padding-left: 12px;
+    color: var(--muted-foreground);
+  }
+  .anvil-markdown table {
+    display: block;
+    overflow-x: auto;
+    border-collapse: collapse;
+    font-size: var(--type-control);
+  }
+  .anvil-markdown :is(td, th) {
+    border: 1px solid var(--border);
+    padding: 4px 8px;
+    min-width: 8ch;
+    vertical-align: top;
+    overflow-wrap: normal;
+  }
+  .anvil-markdown img {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border-radius: 4px;
+  }
+  .anvil-markdown details {
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 10px 12px;
+  }
 }

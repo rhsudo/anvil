@@ -8,9 +8,10 @@ use anvil_core::queue_signals::{
 };
 use anvil_core::workbench::{PrState, ReviewMember, Role};
 use forgejo_api::structs::{
-    CombinedStatus, Comment, CommitStatusState, IssueGetCommentsQuery, IssueSearchIssuesQuery,
-    IssueSearchIssuesQueryState, IssueSearchIssuesQueryType, PullRequest, PullReview,
-    RepoDownloadPullDiffOrPatchQuery, RepoGetRawFileQuery, RepoGetSingleCommitQuery,
+    CombinedStatus, Comment, CommitStatusState, IssueGetCommentsAndTimelineQuery,
+    IssueGetCommentsQuery, IssueSearchIssuesQuery, IssueSearchIssuesQueryState,
+    IssueSearchIssuesQueryType, PullRequest, PullReview, RepoDownloadPullDiffOrPatchQuery,
+    RepoGetPullRequestCommitsQuery, RepoGetRawFileQuery, RepoGetSingleCommitQuery,
     RepoListPullRequestsQuery, RepoListPullRequestsQueryState, StateType,
 };
 use forgejo_api::{ApiErrorKind, Auth, Forgejo, ForgejoError};
@@ -415,6 +416,53 @@ pub async fn reviews(
     )
     .map_err(classify)?;
     Ok(review_signals(&member.url, reviews, comments, login))
+}
+
+/// What the Summary tab reads, as Forgejo's JSON: the PR's timeline, its reviews (the timeline names a review only
+/// by id) and its commits (a push names commits only by sha).
+pub async fn summary_sources(
+    forgejo: &Forgejo,
+    repo: &str,
+    number: u64,
+) -> Result<SummarySources, HostFailure> {
+    let (owner, name) = split(repo);
+    let index = number as i64;
+    let commits_query = RepoGetPullRequestCommitsQuery {
+        verification: Some(false),
+        files: Some(false),
+    };
+    let (timeline, reviews, commits) = futures::try_join!(
+        forgejo
+            .issue_get_comments_and_timeline(
+                owner,
+                name,
+                index,
+                IssueGetCommentsAndTimelineQuery::default()
+            )
+            .all(),
+        forgejo.repo_list_pull_reviews(owner, name, index).all(),
+        forgejo
+            .repo_get_pull_request_commits(owner, name, index, commits_query)
+            .all(),
+    )
+    .map_err(classify)?;
+    Ok(SummarySources {
+        timeline: json_list(timeline),
+        reviews: json_list(reviews),
+        commits: json_list(commits),
+    })
+}
+
+fn json_list<T: serde::Serialize>(v: Vec<T>) -> Vec<serde_json::Value> {
+    v.into_iter()
+        .filter_map(|x| serde_json::to_value(x).ok())
+        .collect()
+}
+
+pub struct SummarySources {
+    pub timeline: Vec<serde_json::Value>,
+    pub reviews: Vec<serde_json::Value>,
+    pub commits: Vec<serde_json::Value>,
 }
 
 /// Check counts from a commit's combined status. No statuses: neutral, never passing.

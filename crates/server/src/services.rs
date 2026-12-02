@@ -17,7 +17,7 @@ use crate::actors::{
     SettingsActor, Subscribe, UpdateSettings,
 };
 use crate::host::Secret;
-use crate::pr::{GetFileParts, GetMoves, GetPr, PrActor, SetViewed};
+use crate::pr::{GetFileParts, GetMoves, GetPr, GetSummary, PrActor, SetViewed};
 use crate::proto::anvil::v1::*;
 use crate::queue::{
     EditFilters, Presets, QueueActor, Resync, SetMuted, SetStarred, Snooze, UndoSnooze, Unsnooze,
@@ -379,6 +379,21 @@ fn pr_ref(pr: Option<&PrRef>) -> Result<(String, u64), ConnectError> {
 }
 
 impl PrService for PrSvc {
+    async fn get_summary(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetSummaryRequest>,
+    ) -> ServiceResult<GetSummaryResponse> {
+        let (repo, number) = pr_ref(request.to_owned_message().pr.as_option())?;
+        let response = self
+            .actor
+            .send(GetSummary { repo, number })
+            .await
+            .map_err(internal)?
+            .map_err(app_error)?;
+        Response::ok(response)
+    }
+
     async fn get_pr(
         &self,
         _: RequestContext,

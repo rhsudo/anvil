@@ -1,0 +1,175 @@
+//! Ported from the donor's `tests/pr-summary.test.ts` (heading scoping, `lib/markdown-headings.ts`), plus new cases for
+//! the Forgejo-source path of `components/Markdown.tsx`, which the donor did not unit test.
+//!
+//! Dropped: "stack readiness does not infer merge eligibility from checks or approval counts" (27): stacks and merge
+//! readiness are not part of the Summary.
+
+use anvil_core::markdown::{Links, render};
+use regex::Regex;
+
+fn links() -> Links {
+    Links {
+        base: "https://git.example".into(),
+        repo: "rh/anvil".into(),
+        head: "abc123".into(),
+    }
+}
+
+#[test]
+fn author_headings_are_scoped_beneath_the_section_without_skipped_levels() {
+    let heading = Regex::new(r#"<h(\d) data-reading-level="(\d)">"#).unwrap();
+    for start in [3u8, 4] {
+        let html = render("## a\n\n#### b\n\n# c\n\n###### d", &links(), start);
+        let found: Vec<(u8, u8)> = heading
+            .captures_iter(&html)
+            .map(|c| (c[1].parse().unwrap(), c[2].parse().unwrap()))
+            .collect();
+        assert_eq!(
+            found.iter().map(|f| f.1).collect::<Vec<_>>(),
+            [2, 4, 1, 6],
+            "Keep the source visual hierarchy when semantic levels are scoped"
+        );
+        assert_eq!(
+            found.iter().map(|f| f.0).collect::<Vec<_>>(),
+            [start, start + 1, start, start + 1]
+        );
+    }
+}
+
+#[test]
+fn headings_never_go_past_six() {
+    assert!(
+        render("# a\n\n## b\n\n### c\n\n#### d", &links(), 4)
+            .contains(r#"<h6 data-reading-level="3">c</h6>"#)
+    );
+    assert!(
+        render("# a\n\n## b\n\n### c\n\n#### d", &links(), 4)
+            .contains(r#"<h6 data-reading-level="4">d</h6>"#)
+    );
+}
+
+#[test]
+fn scripts_frames_handlers_and_javascript_urls_are_removed() {
+    let html = render(
+        "Hi <script>alert(1)</script> <iframe src=\"https://x\"></iframe> <img src=\"a.png\" onerror=\"alert(1)\"> [x](javascript:alert(1)) <style>p{}</style>",
+        &links(),
+        3,
+    );
+    for banned in [
+        "<script",
+        "alert(1)",
+        "<iframe",
+        "onerror",
+        "javascript:",
+        "<style",
+    ] {
+        assert!(!html.contains(banned), "{banned} survived: {html}");
+    }
+    assert!(html.contains("<p>Hi"));
+}
+
+#[test]
+fn gfm_tables_strikethrough_and_autolinks_render() {
+    let html = render(
+        "| a | b |\n|---|---|\n| 1 | 2 |\n\n~~gone~~ see https://example.com/x.",
+        &links(),
+        3,
+    );
+    assert!(
+        html.contains("<table>") && html.contains("<th>a</th>") && html.contains("<td>2</td>"),
+        "{html}"
+    );
+    assert!(html.contains("<del>gone</del>"));
+    assert!(html.contains(r#"<a href="https://example.com/x" target="_blank" rel="noopener noreferrer">https://example.com/x</a>."#), "{html}");
+}
+
+#[test]
+fn task_boxes_are_disabled_and_named_by_their_item() {
+    let html = render("- [x] Ship **it**\n- [ ] Test\n  - nested", &links(), 3);
+    // Attribute order is not stable (the sanitizer sets attributes from a hash map), so compare them as a set.
+    let attribute = Regex::new(r#"([a-z-]+)="([^"]*)""#).unwrap();
+    let inputs: Vec<Vec<(&str, &str)>> = Regex::new(r"<input [^>]*>")
+        .unwrap()
+        .find_iter(&html)
+        .map(|tag| {
+            let mut attrs: Vec<_> = attribute
+                .captures_iter(tag.as_str())
+                .map(|c| (c.get(1).unwrap().as_str(), c.get(2).unwrap().as_str()))
+                .collect();
+            attrs.sort();
+            attrs
+        })
+        .collect();
+    assert_eq!(
+        inputs[0],
+        [
+            ("aria-label", "Ship it"),
+            ("checked", ""),
+            ("disabled", ""),
+            ("type", "checkbox")
+        ],
+        "{html}"
+    );
+    assert_eq!(
+        inputs[1],
+        [
+            ("aria-label", "Test"),
+            ("disabled", ""),
+            ("type", "checkbox")
+        ],
+        "Nested lists are not part of the name"
+    );
+}
+
+#[test]
+fn relative_links_and_images_resolve_to_forgejo_at_the_head() {
+    let html = render(
+        "[doc](docs/a.md) ![shot](./img/p.png) [root](/rh/other) [out](https://e.com)",
+        &links(),
+        3,
+    );
+    assert!(html.contains(r#"<a href="https://git.example/rh/anvil/src/commit/abc123/docs/a.md" target="_blank" rel="noopener noreferrer">doc</a>"#), "{html}");
+    assert!(html.contains(r#"<img src="https://git.example/rh/anvil/raw/commit/abc123/img/p.png" alt="shot" loading="lazy">"#), "{html}");
+    assert!(html.contains(r#"href="https://git.example/rh/other""#));
+    assert!(html.contains(r#"href="https://e.com""#));
+}
+
+#[test]
+fn diagram_fences_stay_code_and_only_language_classes_survive() {
+    let html = render(
+        "```mermaid\ngraph\n```\n\n<code class=\"evil\">c</code>",
+        &links(),
+        3,
+    );
+    assert!(
+        html.contains(r#"<pre><code class="language-mermaid">graph"#),
+        "{html}"
+    );
+    assert!(html.contains("<code>c</code>"));
+}
+
+#[test]
+fn an_empty_body_renders_nothing() {
+    assert_eq!(render("", &links(), 3), "");
+    assert_eq!(render("  \n\t", &links(), 3), "");
+}
+
+#[test]
+fn in_page_anchors_stay_in_the_page() {
+    // As the donor's Markdown.tsx: `#` links scroll the page; every other link opens a new tab.
+    let html = render(
+        "[jump](#details) and [out](https://example.com)",
+        &links(),
+        3,
+    );
+    assert!(
+        html.contains(r##"<a href="#details" rel="noopener noreferrer">jump</a>"##),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            r#"<a href="https://example.com" target="_blank" rel="noopener noreferrer">out</a>"#
+        ),
+        "{html}"
+    );
+}

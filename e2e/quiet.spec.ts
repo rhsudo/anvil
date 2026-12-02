@@ -126,7 +126,7 @@ async function signIn(page: Page) {
 
 test('quiet changes hide behind a bar, w shows them, the choice survives a reload, and a move note jumps', async ({ page }) => {
 	await signIn(page);
-	await page.goto('/pr/team/quiet/1');
+	await page.goto('/pr/team/quiet/1?tab=changes');
 	const fmt = page.getByRole('region', { name: 'src/fmt.ts' });
 	const chip = page.getByTestId('quiet-chip').locator('summary');
 
@@ -156,7 +156,7 @@ test('quiet changes hide behind a bar, w shows them, the choice survives a reloa
 
 test('jumping to a symbol in split view scrolls down to it, not sideways', async ({ page }) => {
 	await signIn(page);
-	await page.goto('/pr/team/quiet/1');
+	await page.goto('/pr/team/quiet/1?tab=changes');
 	await page.getByRole('button', { name: 'Split' }).click();
 	const tree = page.locator('[data-testid=tree-file][data-path="src/to.ts"]');
 	await page.getByTestId('toggle-symbols').click();

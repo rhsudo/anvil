@@ -1,0 +1,135 @@
+import { expect, test, type Page } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+// The Summary tab against a Forgejo whose PR timeline is a real capture (this repository's PR #9: pushes, a force
+// push, the merge) plus one review, which a one-person repository could not produce.
+const TOKEN = 'e2e-summary-token-81a2';
+const data = (name: string) => JSON.parse(readFileSync(new URL(`../crates/server/tests/data/${name}`, import.meta.url), 'utf8'));
+const timeline = [
+	...data('forgejo-timeline.json'),
+	{ id: 9001, type: 'review', review_id: 77, body: '', user: { login: 'bo' }, created_at: '2026-12-02T01:00:00Z' }
+];
+const reviews = [{ id: 77, state: 'APPROVED', body: 'Looks **right**.', user: { login: 'bo' }, submitted_at: '2026-12-02T01:00:00Z' }];
+const commits = data('forgejo-pr-commits.json');
+
+let forgejo: Server;
+let base = '';
+
+const description = [
+	'# Why',
+	'',
+	'| Area | Change |',
+	'|---|---|',
+	'| queue | faster |',
+	'',
+	'- [ ] check the tree',
+	'',
+	'<script>window.pwned = true</script>',
+	'',
+	'See [the notes](docs/notes.md).'
+].join('\n');
+
+const pr = () => {
+	const repository = { full_name: 'team/sum', name: 'sum', owner: { login: 'team' } };
+	return {
+		number: 1,
+		html_url: `${base}/team/sum/pulls/1`,
+		title: 'A PR with a story',
+		body: description,
+		user: { login: 'ana' },
+		state: 'closed',
+		merged: true,
+		draft: false,
+		mergeable: false,
+		created_at: '2026-12-01T21:00:00Z',
+		updated_at: '2026-12-02T01:00:00Z',
+		labels: [],
+		requested_reviewers: [],
+		comments: 0,
+		review_comments: 0,
+		additions: 2,
+		deletions: 1,
+		changed_files: 1,
+		base: { ref: 'main', sha: 'base', repo: repository },
+		head: { ref: 'story', sha: 'headsum', repo: repository }
+	};
+};
+
+test.beforeAll(async () => {
+	forgejo = createServer((req, res) => {
+		const path = req.url?.split('?')[0] ?? '';
+		const json = (body: unknown, count?: number) => {
+			res.setHeader('content-type', 'application/json');
+			if (count !== undefined) res.setHeader('x-total-count', String(count));
+			res.end(JSON.stringify(body));
+		};
+		if (req.headers.authorization !== `token ${TOKEN}` && path !== '/api/v1/version') {
+			res.statusCode = 401;
+			return json({ message: 'user does not exist' });
+		}
+		if (path === '/api/v1/version') return json({ version: '15.0.11' });
+		if (path === '/api/v1/user') return json({ login: 'me' });
+		if (path === '/api/v1/repos/issues/search') return json([], 0);
+		if (path === '/api/v1/repos/team/sum/pulls/1') return json(pr());
+		if (path === '/api/v1/repos/team/sum/pulls/1.diff')
+			return res.end(
+				['diff --git a/a.ts b/a.ts', 'index 1..2 100644', '--- a/a.ts', '+++ b/a.ts', '@@ -1,1 +1,2 @@', '-a', '+b', '+c', ''].join('\n')
+			);
+		if (path === '/api/v1/repos/team/sum/issues/1/timeline') return json(timeline, timeline.length);
+		if (path === '/api/v1/repos/team/sum/pulls/1/reviews') return json(reviews, reviews.length);
+		if (path === '/api/v1/repos/team/sum/pulls/1/commits') return json(commits, commits.length);
+		if (/\/(reviews|comments)$/.test(path)) return json([], 0);
+		res.statusCode = 404;
+		json({ message: 'not found' });
+	});
+	await new Promise<void>((resolve) => forgejo.listen(0, '127.0.0.1', resolve));
+	base = `http://127.0.0.1:${(forgejo.address() as AddressInfo).port}`;
+});
+
+test.afterAll(() => forgejo.close());
+
+async function signIn(page: Page) {
+	await page.goto('/');
+	await page.getByLabel('Forgejo base URL').fill(base);
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status')).toHaveText('Saved');
+	await page.getByLabel(/access token/).fill(TOKEN);
+	await page.getByRole('button', { name: 'Sign in' }).click();
+	await expect(page.getByTestId('auth')).toContainText('Signed in as me');
+}
+
+test('a PR opens on Summary: its description rendered safely, then its timeline', async ({ page }) => {
+	await signIn(page);
+	await page.goto('/pr/team/sum/1');
+	await expect(page.getByRole('link', { name: 'Summary' })).toHaveAttribute('aria-current', 'page');
+
+	const text = page.getByTestId('description');
+	// The author's `# Why` sits under the page's title, not beside it.
+	await expect(text.getByRole('heading', { name: 'Why', level: 3 })).toBeVisible();
+	await expect(text.getByRole('table')).toBeVisible();
+	const box = text.getByRole('checkbox', { name: 'check the tree' });
+	await expect(box).toBeDisabled();
+	await expect(text.locator('script')).toHaveCount(0);
+	expect(await page.evaluate(() => (window as unknown as { pwned?: boolean }).pwned)).toBeUndefined();
+	await expect(text.getByRole('link', { name: 'the notes' })).toHaveAttribute('href', `${base}/team/sum/src/commit/headsum/docs/notes.md`);
+
+	const rail = page.getByRole('list', { name: 'Timeline' });
+	await expect(rail).toContainText('force-pushed');
+	await expect(rail).toContainText('merged this pull request');
+	// Pushes carry their subjects from the PR's commits; a push of more than 8 previews 4 until Show all.
+	await expect(rail).toContainText('G4b: tree and outline without checkboxes');
+	await expect(rail).not.toContainText('G4b review');
+	await rail.getByRole('button', { name: 'Show all 10' }).click();
+	await expect(rail).toContainText('G4b review: v marks files, not symbols');
+	await expect(rail.getByText('Approved', { exact: true })).toBeVisible();
+	await expect(rail).toContainText('Looks right.');
+
+	// Changes shows the diff; back on Summary the page is as it was.
+	await page.getByRole('link', { name: /^Changes/ }).click();
+	await expect(page).toHaveURL(/\?tab=changes$/);
+	await expect(page.getByTestId('tree-file')).toHaveCount(1);
+	await page.getByRole('link', { name: 'Summary' }).click();
+	await expect(page.getByTestId('description')).toBeVisible();
+});
