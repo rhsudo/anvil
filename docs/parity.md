@@ -28,7 +28,7 @@ Status: **ported** · **partial** (some of it, rest in a named group) · **defer
 | Changes tab: file tree | `@pierre/trees` in `PrChangesView.tsx` | diverged | G3 | A flat, filterable file list → no folders, no viewed marks (G4). |
 | Diff context-lines setting, whole-file diff | `lib/review-diff.ts` `contextLines`, jsdiff | deferred | G15 | Always Forgejo's 3 lines → widen with gap bars. |
 | Diff theme, highlighter, contrast pass | `lib/diff-highlighter.ts`, settings | deferred | G15 | One built-in dark theme (`pierre-dark`), Shiki in the main thread, no worker pool. |
-| Diff layout | `lib/diff-layout.ts`, `use-diff-layout.ts` | partial | G3, G15 | Unified / Split / Wrap buttons, kept in the browser; keys `d`/`u`/`s` and scroll anchoring later. |
+| Diff layout | `lib/diff-layout.ts`, `use-diff-layout.ts` | diverged | G3, G15 | Unified / Split / Wrap buttons, kept in the browser. Split applies to new and deleted files too (blank other side); the donor keeps them unified → every file follows the toggle. Keys `d`/`u`/`s` and scroll anchoring later. |
 | Unread PRs | `lib/pr-read-state.ts`, `src/pr-read-store.ts` | ported | G3 | Opening a PR's page reads it. No manual mark-unread yet. |
 | Code intelligence | `lib/syntax-scope.ts`, `lib/moved-*.ts` | deferred | G4 | — |
 | Summary, commits, checks | `lib/pr-summary.ts`, `lib/checks-view.ts` | deferred | G5 | — |

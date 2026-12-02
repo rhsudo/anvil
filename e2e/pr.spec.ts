@@ -24,6 +24,15 @@ const wholeDiff = () =>
 		'--- /dev/null',
 		'+++ b/zz/huge.ts',
 		diffGapFiles[1].patch,
+		// A second modified file, below the huge one, so it starts off-screen.
+		'diff --git a/src/last.ts b/src/last.ts',
+		'index 4444444..5555555 100644',
+		'--- a/src/last.ts',
+		'+++ b/src/last.ts',
+		'@@ -1,2 +1,2 @@',
+		' export const a = 1;',
+		'-export const b = 2;',
+		'+export const b = 3;',
 		''
 	].join('\n');
 
@@ -45,8 +54,8 @@ const pr = () => {
 		requested_reviewers: [{ login: 'me' }],
 		comments: 0,
 		review_comments: 0,
-		additions: 3003,
-		deletions: 2,
+		additions: 3004,
+		deletions: 3,
 		base: { ref: 'main', sha: 'base', repo: repository },
 		head: { ref: 'gaps', sha: head, repo: repository }
 	};
@@ -110,7 +119,7 @@ test('a PR opens from the queue, shows its diff with gaps to reveal, and is read
 	await expect(page).toHaveURL(/\/pr\/team\/app\/1$/);
 	await expect(page.getByRole('heading', { name: 'Gaps and a huge file' })).toBeVisible();
 	await expect(page.getByTestId('pr-state')).toHaveText('open');
-	await expect(page.getByTestId('file-list').getByRole('link')).toHaveText([/src\/gaps\.ts/, /zz\/huge\.ts/]);
+	await expect(page.getByTestId('file-list').getByRole('link')).toHaveText([/src\/gaps\.ts/, /zz\/huge\.ts/, /src\/last\.ts/]);
 
 	// The hunk headers name their new lines, as the core test asserts; the patch alone shows three gaps.
 	const ranges = gapsFile(page).getByTestId('hunk-range');
@@ -125,16 +134,24 @@ test('a PR opens from the queue, shows its diff with gaps to reveal, and is read
 	await expect(gapsFile(page).locator('[data-line]', { hasText: 'export const g73 = 73;' })).toHaveCount(1);
 	await expect(gapsFile(page).getByTestId('gap-bar').nth(1)).toContainText('73 hidden');
 
-	// The 3,000-line added file renders in 200-row slices of one hunk.
-	await expect(page.getByRole('region', { name: 'zz/huge.ts' }).getByTestId('hunk-range')).toHaveText('L1–3000');
+	// The 3,000-line added file renders in 200-row slices of one hunk; its patch is all of it, so no gap bar.
+	const huge = page.getByRole('region', { name: 'zz/huge.ts' });
+	await expect(huge.getByTestId('hunk-range')).toHaveText('L1–3000');
+	await expect(huge.getByTestId('gap-bar')).toHaveCount(0);
 
-	// Split layout, kept across a reload; added files stay unified.
+	// Split layout reaches every file, added ones too, and is kept across a reload.
+	const lastFile = page.getByRole('region', { name: 'src/last.ts' });
+	await expect(lastFile.locator('pre[data-diff-type="single"]')).toBeAttached();
 	await page.getByRole('button', { name: 'Split' }).click();
+	// Every modified file follows the toggle, not only the first.
 	await expect(gapsFile(page).locator('pre[data-diff-type="split"]').first()).toBeAttached();
+	await expect(lastFile.locator('pre[data-diff-type="split"]')).toBeAttached();
+	await expect(lastFile.locator('pre[data-diff-type="single"]')).toHaveCount(0);
 	await page.reload();
 	await expect(page.getByRole('button', { name: 'Split' })).toHaveAttribute('aria-pressed', 'true');
 	await expect(gapsFile(page).locator('pre[data-diff-type="split"]').first()).toBeAttached();
-	await expect(page.getByRole('region', { name: 'zz/huge.ts' }).locator('pre[data-diff-type="single"]').first()).toBeAttached();
+	await expect(huge.locator('pre[data-diff-type="split"]').first()).toBeAttached();
+	await expect(huge.locator('pre[data-diff-type="single"]')).toHaveCount(0);
 	await page.getByRole('button', { name: 'Unified' }).click();
 
 	// Opened, so read. Someone pushes: unread, until it is opened again.

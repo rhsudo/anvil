@@ -37,7 +37,6 @@
 	});
 
 	const reveal = (gap: number, direction: string) => () => (clicks = [...clicks, { gap, direction }]);
-	const layout = $derived(file.status === 'added' || file.status === 'deleted' ? 'unified' : appearance.layout);
 	const lines = (n: number) => `${n.toLocaleString()} ${n === 1 ? 'line' : 'lines'}`;
 	const bar =
 		'flex min-h-[calc(var(--leading-code)*1.5)] items-center gap-3 border-b border-black/40 bg-[#2d333b] pr-3 font-mono text-[length:var(--type-caption)] text-[#a9b4c2]';
@@ -74,8 +73,8 @@
 				{#each hunk.slices as s (s.key)}
 					<div
 						class="[content-visibility:auto] [--diffs-font-family:var(--font-mono)] [--diffs-font-size:var(--type-code)] [--diffs-line-height:var(--leading-code)]"
-						style:contain-intrinsic-height="{(layout === 'split' ? s.splitRows : s.unifiedRows) * 20 + 16}px"
-						{@attach slice({ patch: s.patch, name: file.path, prevName: file.previousPath, layout, wrap: appearance.wrap })}
+						style:contain-intrinsic-height="{(appearance.layout === 'split' ? s.splitRows : s.unifiedRows) * 20 + 16}px"
+						{@attach slice({ patch: s.patch, name: file.path, prevName: file.previousPath, layout: appearance.layout, wrap: appearance.wrap })}
 					></div>
 				{/each}
 			</div>

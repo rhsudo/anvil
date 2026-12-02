@@ -17,7 +17,8 @@ fn whole_diff() -> String {
     format!(
         "diff --git a/src/gaps.ts b/src/gaps.ts\nindex 1111111..2222222 100644\n--- a/src/gaps.ts\n+++ b/src/gaps.ts\n{}\n\
          diff --git a/logo.png b/logo.png\nindex 3333333..4444444 100644\nBinary files a/logo.png and b/logo.png differ\n\
-         diff --git a/old.txt b/old.txt\ndeleted file mode 100644\nindex 5555555..0000000\n--- a/old.txt\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-a\n-b\n-c\n",
+         diff --git a/old.txt b/old.txt\ndeleted file mode 100644\nindex 5555555..0000000\n--- a/old.txt\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-a\n-b\n-c\n\
+         diff --git a/new.txt b/new.txt\nnew file mode 100644\nindex 0000000..6666666\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1,3 @@\n+x\n+y\n+z\n",
         fixture::gaps_patch()
     )
 }
@@ -27,7 +28,7 @@ async fn forge_with_pr() -> (String, Shared) {
     {
         let mut f = forge.lock().unwrap();
         let mut p = pr(&base, "o/r", 1, "ana", "2026-11-16T10:00:00Z", "h1");
-        (p["additions"], p["deletions"]) = (json!(3), json!(5));
+        (p["additions"], p["deletions"]) = (json!(6), json!(5));
         f.prs = vec![p];
         f.search.insert("review_requested", vec![key("o/r", 1)]);
         f.diffs.insert(key("o/r", 1), whole_diff());
@@ -315,5 +316,25 @@ async fn a_deleted_file_shows_its_hunk_with_no_gap_bars_and_reads_no_text() {
         raw_calls(&forge),
         0,
         "A deleted file has no text at the head"
+    );
+}
+
+#[actix_rt::test]
+async fn an_added_file_shows_its_hunk_with_no_gap_bars_and_reads_no_text() {
+    let (forge_url, forge) = forge_with_pr().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (now, _) = clock(NOW);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    a.sign_in(&forge_url).await;
+    settle(&a).await;
+    let parts = |reveals: Value| json!({"pr": pr_ref(), "path": "new.txt", "reveals": reveals});
+    for reveals in [json!([]), json!([{"gap": 1, "direction": "all"}])] {
+        let r = a.call("PrService/GetFileParts", parts(reveals)).await;
+        assert_eq!(shape(&r["parts"]), vec!["hunk L1–3 +3 −?"], "{r}");
+    }
+    assert_eq!(
+        raw_calls(&forge),
+        0,
+        "An added file's patch is its whole text"
     );
 }
