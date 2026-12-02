@@ -36,7 +36,10 @@
 <div class={wide ? 'flex h-dvh flex-col' : 'min-h-screen'}>
 	<header class="border-b bg-card">
 		<nav class="mx-auto flex items-center gap-6 px-6 py-3 {wide ? 'max-w-none' : 'max-w-5xl'}">
-			<span class="font-semibold tracking-tight">Anvil</span>
+			<span class="flex items-center gap-2 font-semibold tracking-tight">
+				<svg viewBox="0 0 64 64" class="size-6 text-[#e8590c]" aria-hidden="true"><path fill="currentColor" d="M5 23C9 17 16 14 25 14H59V27H43V31H37V41C37 45 45 45 47 49V56H17V49C19 45 27 45 27 41V31L12 29C8 28 5 26 5 23Z" /></svg>
+				Anvil
+			</span>
 			{#each links as link (link.href)}
 				<a
 					href={link.href}
