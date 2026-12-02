@@ -641,6 +641,9 @@ pub fn readiness(
                 _ => "CLEAN",
             },
         ),
+        // Forgejo never reports a draft (a WIP title) as mergeable, so for a draft `false` says nothing.
+        Some(false) if member.is_draft => ("UNKNOWN", "UNKNOWN"),
+        // shortcut: also what Forgejo answers while it checks for conflicts; the next sync reads it again.
         Some(false) => ("CONFLICTING", "DIRTY"),
         None => ("UNKNOWN", "UNKNOWN"),
     };

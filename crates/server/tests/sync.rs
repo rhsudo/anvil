@@ -224,3 +224,38 @@ async fn an_unreadable_watched_repository_is_a_warning_not_a_failure() {
         "An unknown repository lists no PRs on this mock"
     );
 }
+
+/// Forgejo's `mergeable` is false while its conflict check runs, on a conflict, on a check error, and always for a
+/// draft (a WIP title); finishing the check does not change `updated_at`.
+#[actix_rt::test]
+async fn not_mergeable_is_read_again_until_it_settles_and_a_draft_is_not_a_conflict() {
+    let (base, forge) = start().await;
+    let mut checking = pr(&base, "o/r", 1, "ana", "2026-11-16T10:00:00Z", "h1");
+    checking["mergeable"] = json!(false);
+    {
+        let mut f = forge.lock().unwrap();
+        f.prs = vec![checking];
+        f.search.insert("review_requested", vec![key("o/r", 1)]);
+    }
+    let first = pass(&base, &prefs(&[]), &HashMap::new()).await;
+    let readiness = |c: &Cached| c.signals.as_ref().unwrap().readiness.clone().unwrap();
+    assert_eq!(readiness(&first[0]).mergeable, "CONFLICTING");
+
+    // The check finishes: same updated_at, now mergeable. The next pass reads the PR again.
+    forge.lock().unwrap().prs[0]["mergeable"] = json!(true);
+    let cache: HashMap<_, _> = first
+        .iter()
+        .map(|c| (c.member.url.clone(), c.clone()))
+        .collect();
+    let second = pass(&base, &prefs(&[]), &cache).await;
+    assert_eq!(readiness(&second[0]).mergeable, "MERGEABLE");
+
+    // A draft is never mergeable on Forgejo: unknown, not a conflict.
+    {
+        let mut f = forge.lock().unwrap();
+        f.prs[0]["mergeable"] = json!(false);
+        f.prs[0]["draft"] = json!(true);
+    }
+    let draft = pass(&base, &prefs(&[]), &HashMap::new()).await;
+    assert_eq!(readiness(&draft[0]).mergeable, "UNKNOWN");
+}
