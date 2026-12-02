@@ -127,6 +127,9 @@ async fn the_merged_prs_page_carries_the_base_branch_status() {
     let (now, _) = clock(NOW);
     let a = anvil(&dir.path().join("a.db"), now).await;
     a.sign_in(&base).await;
+    // Let the sign-in's sync finish: a sync still running when the test ends drops a database connection after the
+    // runtime is gone, which aborts the test binary.
+    a.snapshot(idle).await;
     let r = a
         .call(
             "PrService/GetPr",
