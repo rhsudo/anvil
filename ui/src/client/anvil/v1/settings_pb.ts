@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/settings.proto.
  */
 export const file_anvil_v1_settings: GenFile = /*@__PURE__*/
-  fileDesc("ChdhbnZpbC92MS9zZXR0aW5ncy5wcm90bxIIYW52aWwudjEijgEKCFNldHRpbmdzEhgKEGZvcmdlam9fYmFzZV91cmwYASABKAkSFQoNd2F0Y2hlZF9yZXBvcxgCIAMoCRIaChJwcl9pbmFjdGl2aXR5X2RheXMYAyABKA0SNQoRY29kZV9pbnRlbGxpZ2VuY2UYBCABKAsyGi5hbnZpbC52MS5Db2RlSW50ZWxsaWdlbmNlIlMKEENvZGVJbnRlbGxpZ2VuY2USDwoHZW5hYmxlZBgBIAEoCBISCgpzaG93X3Njb3BlGAIgASgIEhoKEmRpc2FibGVkX2xhbmd1YWdlcxgDIAMoCSIUChJHZXRTZXR0aW5nc1JlcXVlc3QiOwoTR2V0U2V0dGluZ3NSZXNwb25zZRIkCghzZXR0aW5ncxgBIAEoCzISLmFudmlsLnYxLlNldHRpbmdzIj0KFVVwZGF0ZVNldHRpbmdzUmVxdWVzdBIkCghzZXR0aW5ncxgBIAEoCzISLmFudmlsLnYxLlNldHRpbmdzIj4KFlVwZGF0ZVNldHRpbmdzUmVzcG9uc2USJAoIc2V0dGluZ3MYASABKAsyEi5hbnZpbC52MS5TZXR0aW5nczKyAQoPU2V0dGluZ3NTZXJ2aWNlEkoKC0dldFNldHRpbmdzEhwuYW52aWwudjEuR2V0U2V0dGluZ3NSZXF1ZXN0Gh0uYW52aWwudjEuR2V0U2V0dGluZ3NSZXNwb25zZRJTCg5VcGRhdGVTZXR0aW5ncxIfLmFudmlsLnYxLlVwZGF0ZVNldHRpbmdzUmVxdWVzdBogLmFudmlsLnYxLlVwZGF0ZVNldHRpbmdzUmVzcG9uc2ViBnByb3RvMw");
+  fileDesc("ChdhbnZpbC92MS9zZXR0aW5ncy5wcm90bxIIYW52aWwudjEiswEKCFNldHRpbmdzEhgKEGZvcmdlam9fYmFzZV91cmwYASABKAkSFQoNd2F0Y2hlZF9yZXBvcxgCIAMoCRIaChJwcl9pbmFjdGl2aXR5X2RheXMYAyABKA0SNQoRY29kZV9pbnRlbGxpZ2VuY2UYBCABKAsyGi5hbnZpbC52MS5Db2RlSW50ZWxsaWdlbmNlEiMKCGpvYl9sb2dzGAUgASgLMhEuYW52aWwudjEuSm9iTG9ncyI1CgdKb2JMb2dzEhQKDG1heF9hZ2VfZGF5cxgBIAEoDRIUCgxtYXhfdG90YWxfbWIYAiABKA0iUwoQQ29kZUludGVsbGlnZW5jZRIPCgdlbmFibGVkGAEgASgIEhIKCnNob3dfc2NvcGUYAiABKAgSGgoSZGlzYWJsZWRfbGFuZ3VhZ2VzGAMgAygJIhQKEkdldFNldHRpbmdzUmVxdWVzdCI7ChNHZXRTZXR0aW5nc1Jlc3BvbnNlEiQKCHNldHRpbmdzGAEgASgLMhIuYW52aWwudjEuU2V0dGluZ3MiPQoVVXBkYXRlU2V0dGluZ3NSZXF1ZXN0EiQKCHNldHRpbmdzGAEgASgLMhIuYW52aWwudjEuU2V0dGluZ3MiPgoWVXBkYXRlU2V0dGluZ3NSZXNwb25zZRIkCghzZXR0aW5ncxgBIAEoCzISLmFudmlsLnYxLlNldHRpbmdzMrIBCg9TZXR0aW5nc1NlcnZpY2USSgoLR2V0U2V0dGluZ3MSHC5hbnZpbC52MS5HZXRTZXR0aW5nc1JlcXVlc3QaHS5hbnZpbC52MS5HZXRTZXR0aW5nc1Jlc3BvbnNlElMKDlVwZGF0ZVNldHRpbmdzEh8uYW52aWwudjEuVXBkYXRlU2V0dGluZ3NSZXF1ZXN0GiAuYW52aWwudjEuVXBkYXRlU2V0dGluZ3NSZXNwb25zZWIGcHJvdG8z");
 
 /**
  * @generated from message anvil.v1.Settings
@@ -41,6 +41,13 @@ export type Settings = Message<"anvil.v1.Settings"> & {
    * @generated from field: anvil.v1.CodeIntelligence code_intelligence = 4;
    */
   codeIntelligence?: CodeIntelligence | undefined;
+
+  /**
+   * Unset in an update: left as it is.
+   *
+   * @generated from field: anvil.v1.JobLogs job_logs = 5;
+   */
+  jobLogs?: JobLogs | undefined;
 };
 
 /**
@@ -49,6 +56,30 @@ export type Settings = Message<"anvil.v1.Settings"> & {
  */
 export const SettingsSchema: GenMessage<Settings> = /*@__PURE__*/
   messageDesc(file_anvil_v1_settings, 0);
+
+/**
+ * Stored job logs are kept until these limits, oldest first; 0 keeps everything.
+ *
+ * @generated from message anvil.v1.JobLogs
+ */
+export type JobLogs = Message<"anvil.v1.JobLogs"> & {
+  /**
+   * @generated from field: uint32 max_age_days = 1;
+   */
+  maxAgeDays: number;
+
+  /**
+   * @generated from field: uint32 max_total_mb = 2;
+   */
+  maxTotalMb: number;
+};
+
+/**
+ * Describes the message anvil.v1.JobLogs.
+ * Use `create(JobLogsSchema)` to create a new message.
+ */
+export const JobLogsSchema: GenMessage<JobLogs> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_settings, 1);
 
 /**
  * Whether diffs show code structure (breadcrumbs, Show whole function), whether a short definition around a change
@@ -80,7 +111,7 @@ export type CodeIntelligence = Message<"anvil.v1.CodeIntelligence"> & {
  * Use `create(CodeIntelligenceSchema)` to create a new message.
  */
 export const CodeIntelligenceSchema: GenMessage<CodeIntelligence> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 1);
+  messageDesc(file_anvil_v1_settings, 2);
 
 /**
  * @generated from message anvil.v1.GetSettingsRequest
@@ -93,7 +124,7 @@ export type GetSettingsRequest = Message<"anvil.v1.GetSettingsRequest"> & {
  * Use `create(GetSettingsRequestSchema)` to create a new message.
  */
 export const GetSettingsRequestSchema: GenMessage<GetSettingsRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 2);
+  messageDesc(file_anvil_v1_settings, 3);
 
 /**
  * @generated from message anvil.v1.GetSettingsResponse
@@ -110,7 +141,7 @@ export type GetSettingsResponse = Message<"anvil.v1.GetSettingsResponse"> & {
  * Use `create(GetSettingsResponseSchema)` to create a new message.
  */
 export const GetSettingsResponseSchema: GenMessage<GetSettingsResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 3);
+  messageDesc(file_anvil_v1_settings, 4);
 
 /**
  * @generated from message anvil.v1.UpdateSettingsRequest
@@ -127,7 +158,7 @@ export type UpdateSettingsRequest = Message<"anvil.v1.UpdateSettingsRequest"> & 
  * Use `create(UpdateSettingsRequestSchema)` to create a new message.
  */
 export const UpdateSettingsRequestSchema: GenMessage<UpdateSettingsRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 4);
+  messageDesc(file_anvil_v1_settings, 5);
 
 /**
  * @generated from message anvil.v1.UpdateSettingsResponse
@@ -144,7 +175,7 @@ export type UpdateSettingsResponse = Message<"anvil.v1.UpdateSettingsResponse"> 
  * Use `create(UpdateSettingsResponseSchema)` to create a new message.
  */
 export const UpdateSettingsResponseSchema: GenMessage<UpdateSettingsResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_settings, 5);
+  messageDesc(file_anvil_v1_settings, 6);
 
 /**
  * @generated from service anvil.v1.SettingsService

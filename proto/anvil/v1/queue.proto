@@ -208,10 +208,12 @@ message OverviewRow {
   string stale_label = 10; // "Stale", with `stale_title` as its tooltip
   string stale_title = 11;
   string description = 12; // the row in words, for screen readers
+  string title = 13; // a row about more than the PR ("main is failing after #12 merged"); empty: the PR's title
+  string link = 14; // where the row's fix starts (the failing job); empty: the PR
 }
 
 message OverviewReason {
-  string id = 1; // review-requested | updated-since-review | changes-requested | replies | checks-failed | conflicts | ready-to-merge | review-pending | checks-pending
+  string id = 1; // review-requested | updated-since-review | changes-requested | replies | checks-failed | conflicts | ready-to-merge | review-pending | checks-pending | base-branch-failing
   string label = 2;
   string tone = 3; // review | danger | warning | success | info
 }

@@ -85,7 +85,8 @@ async fn health_and_settings_over_http() {
     let set = json!({"settings": {"forgejoBaseUrl": "https://forge.example"}});
     let got = json!({"settings": {
         "forgejoBaseUrl": "https://forge.example",
-        "codeIntelligence": {"enabled": true, "showScope": true}
+        "codeIntelligence": {"enabled": true, "showScope": true},
+        "jobLogs": {}
     }});
     assert_eq!(
         call(&base, "SettingsService/UpdateSettings", set).await,

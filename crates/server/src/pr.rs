@@ -49,6 +49,7 @@ use anvil_core::workbench::{ReviewMember, Role};
 
 use crate::actors::{self, AppError};
 use crate::host::{self, Secret};
+use crate::job_logs;
 use crate::moves::{self, PrMoves};
 use crate::proto::anvil::v1 as pb;
 use crate::queue::{Account, MarkRead, QueueActor, convert};
@@ -56,6 +57,7 @@ use crate::viewed::{self, FileOutline, file_outline, symbol_rows, viewed_state};
 use anvil_core::diff_files::is_unchanged_move;
 use anvil_core::moved_marks::{MoveMark, move_marks};
 use anvil_core::moved_symbols_view::moved_line_keys;
+use anvil_core::pr_checks::strip_ansi;
 use anvil_core::tree_symbol_review::{FileMark, file_after_tick, review_stops};
 use anvil_core::viewed::{content_key, file_mark, symbol_mark};
 
@@ -699,10 +701,14 @@ impl Handler<GetPr> for PrActor {
             let f = client(&pool).await?;
             let loaded = load(&f, &msg.repo, msg.number, cached).await?;
             let (_, marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
-            Ok::<_, AppError>((loaded, marks))
+            let base_ci = match loaded.member.merged {
+                true => merged_base_ci(&f, &pool, &msg.repo, msg.number).await,
+                false => None,
+            };
+            Ok::<_, AppError>((loaded, marks, base_ci))
         };
         Box::pin(job.into_actor(self).map(move |result, act, _| {
-            let (loaded, marks) = result?;
+            let (loaded, marks, base_ci) = result?;
             act.diffs.insert(key, loaded.clone());
             act.queue.do_send(MarkRead {
                 url: loaded.member.url.clone(),
@@ -719,10 +725,45 @@ impl Handler<GetPr> for PrActor {
                     })
                     .collect(),
                 diff_warning: diff_warning(&loaded),
+                base_ci: base_ci.into(),
                 ..Default::default()
             })
         }))
     }
+}
+
+/// A PR merged in the last 7 days: CI on the branch it merged into, when that is failing or still running.
+// shortcut: a failed read shows no line rather than an error; the Overview's sync reads the same branch.
+async fn merged_base_ci(
+    f: &Forgejo,
+    pool: &SqlitePool,
+    repo: &str,
+    number: u64,
+) -> Option<pb::BaseCi> {
+    use anvil_core::base_ci::{BASE_CI_WINDOW_MS, base_ci_of};
+    let (owner, name) = repo.split_once('/')?;
+    let pr = f
+        .repo_get_pull_request(owner, name, number as i64)
+        .await
+        .ok()?;
+    let merge = host::merge_of(pr)?;
+    if now_ms() - merge.merged_at > BASE_CI_WINDOW_MS {
+        return None;
+    }
+    let head = host::branch_head(f, repo, &merge.member.base_branch)
+        .await
+        .ok()?;
+    let combined = host::combined_status_json(f, repo, &head).await.ok()?;
+    let base = actors::base(pool).await.ok().flatten().unwrap_or_default();
+    let ci = base_ci_of(&merge, &head, &combined, &base);
+    (ci.state != "success").then(|| pb::BaseCi {
+        branch: ci.branch,
+        head_sha: ci.head_sha,
+        state: ci.state,
+        failing_url: ci.failing_url,
+        head_is_merge: ci.head_is_merge,
+        ..Default::default()
+    })
 }
 
 #[derive(Message)]
@@ -1665,5 +1706,333 @@ impl Handler<GetCommit> for PrActor {
                 ..Default::default()
             })
         }))
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+fn check_proto(c: &anvil_core::pr_checks::PrCheck, now: i64) -> pb::PrCheck {
+    use anvil_core::pr_checks::{check_duration, check_group, check_label};
+    let run = c.run.clone().unwrap_or_default();
+    pb::PrCheck {
+        id: c.id.clone(),
+        kind: c.kind.clone(),
+        name: c.name.clone(),
+        workflow: c.workflow.clone(),
+        group: check_group(&c.status, c.conclusion.as_deref())
+            .as_str()
+            .into(),
+        label: check_label(&c.status, c.conclusion.as_deref()).into(),
+        description: c.description.clone(),
+        url: c.url.clone(),
+        job_id: c.job_id,
+        attempt: c.attempt,
+        run_title: run.title,
+        run_number: run.number,
+        event: run.event,
+        duration: check_duration(
+            &c.status,
+            c.started_at.as_deref(),
+            c.completed_at.as_deref(),
+            now,
+        ),
+        started_at: c.started_at.clone().unwrap_or_default(),
+        steps: c
+            .steps
+            .iter()
+            .map(|s| pb::CheckStep {
+                name: s.name.clone(),
+                number: s.number,
+                group: check_group(&s.status, s.conclusion.as_deref())
+                    .as_str()
+                    .into(),
+                label: check_label(&s.status, s.conclusion.as_deref()).into(),
+                duration: check_duration(
+                    &s.status,
+                    s.started_at.as_deref(),
+                    s.completed_at.as_deref(),
+                    now,
+                ),
+                started_at: s.started_at.clone().unwrap_or_default(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+#[derive(Message)]
+#[rtype(result = "Result<pb::GetChecksResponse, AppError>")]
+pub struct GetChecks {
+    pub repo: String,
+    pub number: u64,
+}
+
+impl Handler<GetChecks> for PrActor {
+    type Result = ResponseActFuture<Self, Result<pb::GetChecksResponse, AppError>>;
+
+    /// The PR's head checks, read fresh each time: the tab re-reads while jobs run, as the donor's list does.
+    fn handle(&mut self, msg: GetChecks, _: &mut Context<Self>) -> Self::Result {
+        use anvil_core::pr_checks::{
+            CheckFilter, check_counts, check_summary, current_checks, from_forgejo_job,
+            from_forgejo_status, ordered_checks,
+        };
+        let pool = self.pool.clone();
+        let GetChecks { repo, number } = msg;
+        let job = async move {
+            let f = client(&pool).await?;
+            let base = actors::base(&pool).await?.unwrap_or_default();
+            let (member, _) = host::pull_with_base(&f, &repo, number, Role::Watched)
+                .await
+                .map_err(host_error(&repo))?;
+            let sha = member.head_sha.clone();
+            let (runs, statuses) = futures::try_join!(
+                host::action_runs(&f, &repo, &sha),
+                host::commit_statuses(&f, &repo, &sha),
+            )
+            .map_err(host_error(&repo))?;
+            let id = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_i64);
+            let run_ids: Vec<i64> = runs.iter().filter_map(|r| id(r, "id")).collect();
+            let jobs = host::run_jobs(&f, &repo, &run_ids)
+                .await
+                .map_err(host_error(&repo))?;
+            let mut all: Vec<_> = jobs
+                .iter()
+                .filter_map(|j| {
+                    let run = runs.iter().find(|r| id(r, "id") == id(j, "run_id"))?;
+                    Some(from_forgejo_job(j, run))
+                })
+                .collect();
+            // Statuses come newest first: the first of each context is its state now.
+            let mut seen = std::collections::HashSet::new();
+            all.extend(
+                statuses
+                    .iter()
+                    .filter(|s| {
+                        let key = s
+                            .get("context")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default();
+                        seen.insert(key.to_string())
+                    })
+                    .filter_map(|s| from_forgejo_status(s, &base, &repo)),
+            );
+            let (current, superseded) = current_checks(all);
+            let now = now_ms();
+            let counts = check_counts(&current);
+            Ok(pb::GetChecksResponse {
+                head_sha: sha,
+                summary: check_summary(&current),
+                attention: counts.attention as u32,
+                running: counts.running as u32,
+                checks: ordered_checks(&current, CheckFilter::All)
+                    .iter()
+                    .map(|c| check_proto(c, now))
+                    .collect(),
+                superseded: ordered_checks(&superseded, CheckFilter::All)
+                    .iter()
+                    .map(|c| check_proto(c, now))
+                    .collect(),
+                ..Default::default()
+            })
+        };
+        Box::pin(job.into_actor(self))
+    }
+}
+
+#[derive(Message)]
+#[rtype(result = "Result<pb::GetJobLogResponse, AppError>")]
+pub struct GetJobLog {
+    pub repo: String,
+    pub number: u64,
+    pub job_id: i64,
+    /// 0: the job's latest attempt.
+    pub attempt: u32,
+    /// The job is known to be one of the PR's (a stream checked it on its first read).
+    pub checked: bool,
+    /// Steps not to read again while the job runs: the stream has their whole log.
+    pub skip: Vec<u32>,
+}
+
+/// A log as the page shows it: by step when it is split, else whole; ANSI codes stripped.
+fn log_response(log: &job_logs::Log, stored: bool) -> pb::GetJobLogResponse {
+    let steps: Vec<pb::StepLog> = log
+        .parts()
+        .iter()
+        .enumerate()
+        .map(|(i, part)| pb::StepLog {
+            number: i as u32,
+            text: strip_ansi(part),
+            done: true,
+            ..Default::default()
+        })
+        .collect();
+    pb::GetJobLogResponse {
+        bytes: log.text.len() as u64,
+        text: if steps.is_empty() {
+            strip_ansi(&String::from_utf8_lossy(&log.text))
+        } else {
+            String::new()
+        },
+        steps,
+        stored,
+        ..Default::default()
+    }
+}
+
+fn finished(status: &str) -> bool {
+    matches!(status, "success" | "failure" | "cancelled" | "skipped")
+}
+
+impl Handler<GetJobLog> for PrActor {
+    type Result = ResponseActFuture<Self, Result<pb::GetJobLogResponse, AppError>>;
+
+    /// The job must be one of a run of the PR's head. A stored log is then read from SQLite. While it runs, each
+    /// started step's log is read from Forgejo (never stored); once it has completed, every step's log is read and
+    /// stored as one log with the steps' lengths.
+    fn handle(&mut self, msg: GetJobLog, _: &mut Context<Self>) -> Self::Result {
+        let pool = self.pool.clone();
+        let GetJobLog {
+            repo,
+            number,
+            job_id,
+            attempt,
+            checked,
+            skip,
+        } = msg;
+        let job = async move {
+            // Ownership first, even for a stored log: the store is shared by every account signed in here.
+            let f = client(&pool).await?;
+            let job = host::action_job(&f, &repo, job_id)
+                .await
+                .map_err(host_error(&repo))?;
+            if !checked {
+                let (member, _) = host::pull_with_base(&f, &repo, number, Role::Watched)
+                    .await
+                    .map_err(host_error(&repo))?;
+                let runs = host::action_runs(&f, &repo, &member.head_sha)
+                    .await
+                    .map_err(host_error(&repo))?;
+                let run_id = job.get("run_id").and_then(serde_json::Value::as_i64);
+                if !runs
+                    .iter()
+                    .any(|r| r.get("id").and_then(serde_json::Value::as_i64) == run_id)
+                {
+                    return Err(AppError::Invalid(
+                        "This job is not one of this pull request's checks.".into(),
+                    ));
+                }
+            }
+            let latest = job
+                .get("attempt")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1) as u32;
+            let attempt = if attempt == 0 { latest } else { attempt };
+            if let Some(log) = job_logs::read(&pool, &repo, job_id, attempt).await? {
+                return Ok(log_response(&log, true));
+            }
+            let text = |v: &serde_json::Value, k: &str| {
+                v.get(k)
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            // The job's steps describe its latest attempt only.
+            let steps: Vec<(u32, String)> = match attempt == latest {
+                true => job
+                    .get("steps")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|s| {
+                        let n = s.get("number").and_then(serde_json::Value::as_u64);
+                        (n.unwrap_or_default() as u32, text(s, "status"))
+                    })
+                    .collect(),
+                false => vec![],
+            };
+            let read = |step: Option<u32>| {
+                let (f, repo) = (&f, &repo);
+                async move {
+                    host::job_log(f, repo, job_id, attempt, step)
+                        .await
+                        .map_err(host_error(repo))
+                }
+            };
+            let status = text(&job, "status");
+            if attempt == latest && !finished(&status) {
+                // No runner has picked it up: Forgejo has no log yet (404), so there is nothing to read.
+                if matches!(status.as_str(), "waiting" | "blocked") && steps.is_empty() {
+                    return Ok(pb::GetJobLogResponse {
+                        live: true,
+                        ..Default::default()
+                    });
+                }
+                if steps.is_empty() {
+                    let bytes = read(None).await?;
+                    return Ok(pb::GetJobLogResponse {
+                        text: strip_ansi(&String::from_utf8_lossy(&bytes)),
+                        live: true,
+                        bytes: bytes.len() as u64,
+                        ..Default::default()
+                    });
+                }
+                let started: Vec<&(u32, String)> = steps
+                    .iter()
+                    .filter(|(n, status)| {
+                        !skip.contains(n) && !matches!(status.as_str(), "" | "waiting" | "blocked")
+                    })
+                    .collect();
+                let logs =
+                    futures::future::try_join_all(started.iter().map(|(n, _)| read(Some(*n))))
+                        .await?;
+                return Ok(pb::GetJobLogResponse {
+                    live: true,
+                    steps: started
+                        .iter()
+                        .zip(logs)
+                        .map(|((n, status), bytes)| pb::StepLog {
+                            number: *n,
+                            text: strip_ansi(&String::from_utf8_lossy(&bytes)),
+                            done: finished(status),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                });
+            }
+            let log = if steps.is_empty() {
+                job_logs::Log {
+                    text: read(None).await?,
+                    steps: vec![],
+                }
+            } else {
+                let parts =
+                    futures::future::try_join_all(steps.iter().map(|(n, _)| read(Some(*n))))
+                        .await?;
+                job_logs::Log {
+                    steps: parts.iter().map(Vec::len).collect(),
+                    text: parts.concat(),
+                }
+            };
+            let settings = actors::job_logs(&pool).await?;
+            let limits = job_logs::Limits {
+                max_age_days: settings.max_age_days,
+                max_total_mb: settings.max_total_mb,
+            };
+            match job_logs::store(&pool, &repo, job_id, attempt, &log, limits, now_ms()).await? {
+                job_logs::Stored::Refused(why) => Ok(pb::GetJobLogResponse {
+                    refused: why,
+                    bytes: log.text.len() as u64,
+                    ..Default::default()
+                }),
+                job_logs::Stored::Kept => Ok(log_response(&log, false)),
+            }
+        };
+        Box::pin(job.into_actor(self))
     }
 }

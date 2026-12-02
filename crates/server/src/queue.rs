@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use actix::prelude::*;
+use anvil_core::base_ci::BaseCi;
 use anvil_core::focus_refresh::freshness_label;
 use anvil_core::host_access::{HostFailure, access_message};
 use anvil_core::host_actors::same_login;
@@ -98,6 +99,12 @@ fn overview_proto(model: &OverviewModel) -> pb::Overview {
             .into(),
         stale_title: r.lane.stale_title().into(),
         description: overview_row_description(r),
+        title: if r.title == r.focus.title {
+            String::new()
+        } else {
+            r.title.clone()
+        },
+        link: r.link.clone().unwrap_or_default(),
         ..Default::default()
     };
     pb::Overview {
@@ -130,7 +137,7 @@ fn reason_tone(reason: OverviewReason) -> &'static str {
     use OverviewReason::*;
     match reason {
         ReviewRequested | UpdatedSinceReview => "review",
-        ChangesRequested | ChecksFailed | Conflicts => "danger",
+        ChangesRequested | ChecksFailed | Conflicts | BaseBranchFailing => "danger",
         Replies | ReviewPending | ChecksPending => "warning",
         ReadyToMerge => "success",
     }
@@ -192,6 +199,8 @@ pub struct QueueActor {
     undo_seq: u64,
     /// Which PRs changed since the user last opened them.
     reads: ReadStore,
+    /// Base branches after recent merges (plan.md G5): failing ones are Overview Fix rows.
+    base_ci: Vec<BaseCi>,
 }
 
 impl QueueActor {
@@ -214,6 +223,7 @@ impl QueueActor {
             undo: VecDeque::new(),
             undo_seq: 0,
             reads: ReadStore::default(),
+            base_ci: Vec::new(),
         }
     }
 
@@ -332,6 +342,7 @@ impl QueueActor {
             now,
             team_requests: false,
             excluded: None,
+            base_ci: &self.base_ci,
         });
         let action_groups = overview_action_groups(&model);
         let matching = |f: &QueueFilters| -> Vec<QueueItem> {
@@ -674,6 +685,7 @@ impl QueueActor {
         let pool = self.pool.clone();
         let now = (self.now)();
         let cache = self.cache.clone();
+        let previous_base = self.base_ci.clone();
         let starred: HashSet<String> = self.starred.iter().map(|s| s.member.url.clone()).collect();
         let include_watched = active_view_filters(&self.views).involvement == Default::default();
         let current = self.account.clone();
@@ -716,11 +728,14 @@ impl QueueActor {
             let prs = sync::refresh(&client, &login, found, watched, &cache, &prefs, now)
                 .await
                 .map_err(SyncError::Host)?;
+            let base_ci =
+                sync::base_ci(&client, &login, &prefs.watched, &previous_base, &base, now).await;
             Ok(Done {
                 login,
                 loaded,
                 prs,
                 warnings,
+                base_ci,
                 now,
             })
         };
@@ -777,6 +792,7 @@ impl QueueActor {
             self.undo.clear();
         }
         self.login = done.login;
+        self.base_ci = done.base_ci;
         self.cache = done
             .prs
             .into_iter()
@@ -858,6 +874,7 @@ struct Done {
     loaded: Option<Loaded>,
     prs: Vec<Cached>,
     warnings: Vec<String>,
+    base_ci: Vec<BaseCi>,
     now: i64,
 }
 

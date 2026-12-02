@@ -1,6 +1,7 @@
 //! Domain logic ported from the donor app. No I/O.
 
 pub mod attention;
+pub mod base_ci;
 pub mod code_intelligence;
 pub mod collate;
 pub mod diff_files;
@@ -25,6 +26,7 @@ pub mod moved_symbols_view;
 pub mod muted_prs;
 pub mod outline_listing;
 pub mod overview;
+pub mod pr_checks;
 pub mod pr_commits;
 pub mod pr_inactivity;
 pub mod pr_label_filter;

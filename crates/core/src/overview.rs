@@ -134,7 +134,7 @@ impl OverviewLane {
             OverviewLane::Merge => &[ReadyToMerge],
             OverviewLane::Answer => &[ChangesRequested, Replies],
             OverviewLane::Review => &[ReviewRequested, UpdatedSinceReview],
-            OverviewLane::Fix => &[ChecksFailed, Conflicts],
+            OverviewLane::Fix => &[ChecksFailed, Conflicts, BaseBranchFailing],
             OverviewLane::Waiting => &[ReviewPending, ChecksPending],
         }
     }
@@ -216,6 +216,8 @@ pub enum OverviewReason {
     ChangesRequested,
     ChecksFailed,
     Conflicts,
+    /// CI fails on the branch a PR merged into (`base_ci`).
+    BaseBranchFailing,
     Replies,
     ReadyToMerge,
     ReviewPending,
@@ -248,6 +250,7 @@ impl OverviewReason {
             OverviewReason::ReadyToMerge => AttentionKind::ReadyToMerge.label(),
             OverviewReason::ReviewPending => "Awaiting review",
             OverviewReason::ChecksPending => "Checks running",
+            OverviewReason::BaseBranchFailing => "Base branch failing",
         }
     }
 }
@@ -276,6 +279,8 @@ pub enum OverviewSinceSource {
     ChangeRequest,
     Reply,
     Approval,
+    /// A base-branch row: since the PR merged.
+    Merged,
     #[default]
     Updated,
 }
@@ -290,6 +295,7 @@ impl OverviewSinceSource {
             OverviewSinceSource::Reply => "since the latest reply",
             OverviewSinceSource::Approval => "since it was approved",
             OverviewSinceSource::Updated => "since the PR was last updated",
+            OverviewSinceSource::Merged => "since the PR merged",
         }
     }
 }
@@ -364,6 +370,9 @@ pub struct OverviewRow {
     pub deletions: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<u64>,
+    /// Where the fix starts when it is not the PR itself (a base-branch row's failing job).
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub link: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -412,6 +421,8 @@ pub struct OverviewInput<'a> {
     pub team_requests: bool,
     /// PRs to leave out, such as muted or snoozed ones the items still hold.
     pub excluded: Option<&'a HashSet<String>>,
+    /// Base branches after recent merges (`base_ci`): the failing ones are Fix rows.
+    pub base_ci: &'a [crate::base_ci::BaseCi],
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -847,6 +858,7 @@ pub fn overview_model(input: &OverviewInput) -> OverviewModel {
                 additions: sum(entries.iter().map(|e| e.member.additions)),
                 deletions: sum(entries.iter().map(|e| e.member.deletions)),
                 files: sum(entries.iter().map(|e| e.member.changed_file_count)),
+                link: None,
                 entries,
             };
             if let Some(list) = urls.get_mut(&lane) {
@@ -858,6 +870,14 @@ pub fn overview_model(input: &OverviewInput) -> OverviewModel {
             }
             lanes.entry(lane).or_default().push(row);
         }
+    }
+    for row in crate::base_ci::base_ci_rows(input.base_ci, now) {
+        if let Some(list) = urls.get_mut(&row.lane)
+            && !list.contains(&row.focus.url)
+        {
+            list.push(row.focus.url.clone());
+        }
+        lanes.entry(row.lane).or_default().push(row);
     }
     let states: Vec<OverviewLaneState> = OVERVIEW_LANES
         .iter()

@@ -29,6 +29,7 @@ time = { version = "0.3.55", features = ["formatting"] }
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-stream = "0.1.19"
 url = "2.5.9"
+zstd = "0.14.5"
 
 [build-dependencies]
 connectrpc-build = "0.9"

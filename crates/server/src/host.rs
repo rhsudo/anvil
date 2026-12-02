@@ -10,9 +10,10 @@ use anvil_core::workbench::{PrState, ReviewMember, Role};
 use forgejo_api::structs::{
     CombinedStatus, Comment, CommitStatusState, IssueGetCommentsAndTimelineQuery,
     IssueGetCommentsQuery, IssueSearchIssuesQuery, IssueSearchIssuesQueryState,
-    IssueSearchIssuesQueryType, PullRequest, PullReview, RepoDownloadPullDiffOrPatchQuery,
-    RepoGetPullRequestCommitsQuery, RepoGetRawFileQuery, RepoGetSingleCommitQuery,
-    RepoListPullRequestsQuery, RepoListPullRequestsQueryState, StateType,
+    IssueSearchIssuesQueryType, ListActionRunsQuery, PullRequest, PullReview,
+    RepoDownloadPullDiffOrPatchQuery, RepoGetActionJobLogsQuery, RepoGetPullRequestCommitsQuery,
+    RepoGetRawFileQuery, RepoGetSingleCommitQuery, RepoListPullRequestsQuery,
+    RepoListPullRequestsQueryState, RepoListStatusesQuery, StateType,
 };
 use forgejo_api::{ApiErrorKind, Auth, Forgejo, ForgejoError};
 use time::OffsetDateTime;
@@ -482,6 +483,229 @@ pub async fn commit_diff(forgejo: &Forgejo, repo: &str, sha: &str) -> Result<Str
         .repo_download_commit_diff_or_patch(owner, name, sha, "diff")
         .await
         .map_err(classify)
+}
+
+/// The Actions runs of one commit, as Forgejo's JSON.
+// shortcut: one page (Forgejo's default size); a commit with more runs than that loses the oldest. Page if it shows.
+pub async fn action_runs(
+    forgejo: &Forgejo,
+    repo: &str,
+    head_sha: &str,
+) -> Result<Vec<serde_json::Value>, HostFailure> {
+    let (owner, name) = split(repo);
+    let query = ListActionRunsQuery {
+        head_sha: Some(head_sha.to_string()),
+        ..Default::default()
+    };
+    let runs = forgejo
+        .list_action_runs(owner, name, query)
+        .await
+        .map_err(classify)?;
+    Ok(json_list(runs.workflow_runs.unwrap_or_default()))
+}
+
+/// How many Forgejo requests a fan-out (queue sync, checks, merges) has in flight at once.
+pub const CONCURRENCY: usize = 6;
+
+/// The jobs of these runs, each read on its own (Forgejo lists jobs without their steps); each carries its `run_id`.
+pub async fn run_jobs(
+    forgejo: &Forgejo,
+    repo: &str,
+    run_ids: &[i64],
+) -> Result<Vec<serde_json::Value>, HostFailure> {
+    use futures::{StreamExt, TryStreamExt};
+    let (owner, name) = split(repo);
+    let lists: Vec<Vec<_>> = futures::stream::iter(run_ids)
+        .map(|&run| async move {
+            forgejo
+                .list_action_run_jobs(owner, name, run)
+                .await
+                .map_err(classify)
+        })
+        .buffered(CONCURRENCY)
+        .try_collect()
+        .await?;
+    let jobs: Vec<_> = futures::stream::iter(lists.into_iter().flatten().filter_map(|j| j.id))
+        .map(|id| async move {
+            forgejo
+                .repo_get_action_job(owner, name, id)
+                .await
+                .map_err(classify)
+        })
+        .buffered(CONCURRENCY)
+        .try_collect()
+        .await?;
+    Ok(json_list(jobs))
+}
+
+/// One job, with its steps.
+pub async fn action_job(
+    forgejo: &Forgejo,
+    repo: &str,
+    job_id: i64,
+) -> Result<serde_json::Value, HostFailure> {
+    let (owner, name) = split(repo);
+    let job = forgejo
+        .repo_get_action_job(owner, name, job_id)
+        .await
+        .map_err(classify)?;
+    Ok(serde_json::to_value(job).unwrap_or_default())
+}
+
+/// A job's plaintext log, of one attempt (0: the latest).
+/// A job's log, or one step's (`step`): Forgejo's step logs are consecutive slices of the whole log.
+pub async fn job_log(
+    forgejo: &Forgejo,
+    repo: &str,
+    job_id: i64,
+    attempt: u32,
+    step: Option<u32>,
+) -> Result<Vec<u8>, HostFailure> {
+    let (owner, name) = split(repo);
+    let query = RepoGetActionJobLogsQuery {
+        attempt: (attempt > 0).then_some(attempt as i64),
+        step,
+        format: None,
+        q: None,
+        qi: None,
+    };
+    forgejo
+        .repo_get_action_job_logs(owner, name, job_id, query)
+        .await
+        .map(|b| b.to_vec())
+        .map_err(classify)
+}
+
+/// Every status of a commit, as Forgejo's JSON (newest first; a context's earlier states included).
+pub async fn commit_statuses(
+    forgejo: &Forgejo,
+    repo: &str,
+    sha: &str,
+) -> Result<Vec<serde_json::Value>, HostFailure> {
+    let (owner, name) = split(repo);
+    forgejo
+        .repo_list_statuses(owner, name, sha, RepoListStatusesQuery::default())
+        .all()
+        .await
+        .map(json_list)
+        .map_err(classify)
+}
+
+/// A merged PR as a base-CI candidate; None unless merged.
+pub fn merge_of(pr: PullRequest) -> Option<anvil_core::base_ci::Merge> {
+    let merged_at = pr.merged_at?.unix_timestamp() * 1000;
+    let merged_by = pr
+        .merged_by
+        .as_ref()
+        .and_then(|u| u.login.clone())
+        .unwrap_or_default();
+    let merge_sha = pr.merge_commit_sha.clone().unwrap_or_default();
+    let default_branch = pr
+        .base
+        .as_ref()
+        .and_then(|b| b.repo.as_ref())
+        .and_then(|r| r.default_branch.clone())
+        .unwrap_or_default();
+    let member = member(pr, Role::Author);
+    member.merged.then_some(anvil_core::base_ci::Merge {
+        member,
+        merged_at,
+        merged_by,
+        merge_sha,
+        default_branch,
+    })
+}
+
+/// The latest closed PRs of a repository (one page, most recently updated first), merged ones only.
+pub async fn recent_merges(
+    forgejo: &Forgejo,
+    repo: &str,
+) -> Result<Vec<anvil_core::base_ci::Merge>, HostFailure> {
+    let (owner, name) = split(repo);
+    let query = RepoListPullRequestsQuery {
+        state: Some(RepoListPullRequestsQueryState::Closed),
+        sort: Some(forgejo_api::structs::RepoListPullRequestsQuerySort::Recentupdate),
+        ..Default::default()
+    };
+    let (_, pulls) = forgejo
+        .repo_list_pull_requests(owner, name, query)
+        .await
+        .map_err(classify)?;
+    Ok(pulls.into_iter().filter_map(merge_of).collect())
+}
+
+/// PRs the user created or reviewed that merged since `since`, read in full (the search has no merger).
+pub async fn searched_merges(
+    forgejo: &Forgejo,
+    since: OffsetDateTime,
+) -> Result<Vec<anvil_core::base_ci::Merge>, HostFailure> {
+    let search = |created: bool| {
+        let query = IssueSearchIssuesQuery {
+            r#type: Some(IssueSearchIssuesQueryType::Pulls),
+            state: Some(IssueSearchIssuesQueryState::Closed),
+            since: Some(since),
+            created: created.then_some(true),
+            reviewed: (!created).then_some(true),
+            ..Default::default()
+        };
+        async move {
+            forgejo
+                .issue_search_issues(query)
+                .all()
+                .await
+                .map_err(classify)
+        }
+    };
+    let (created, reviewed) = futures::try_join!(search(true), search(false))?;
+    let mut hits: Vec<(String, i64)> = created
+        .into_iter()
+        .chain(reviewed)
+        .filter(|i| i.pull_request.as_ref().and_then(|p| p.merged) == Some(true))
+        .filter_map(|i| Some((i.repository?.full_name?, i.number?)))
+        .collect();
+    hits.sort();
+    hits.dedup();
+    use futures::{StreamExt, TryStreamExt};
+    let pulls: Vec<PullRequest> = futures::stream::iter(&hits)
+        .map(|(repo, n)| async move {
+            let (owner, name) = split(repo);
+            forgejo
+                .repo_get_pull_request(owner, name, *n)
+                .await
+                .map_err(classify)
+        })
+        .buffered(CONCURRENCY)
+        .try_collect()
+        .await?;
+    Ok(pulls.into_iter().filter_map(merge_of).collect())
+}
+
+/// A branch's head commit.
+pub async fn branch_head(
+    forgejo: &Forgejo,
+    repo: &str,
+    branch: &str,
+) -> Result<String, HostFailure> {
+    let (owner, name) = split(repo);
+    let b = forgejo
+        .repo_get_branch(owner, name, branch)
+        .await
+        .map_err(classify)?;
+    Ok(b.commit.and_then(|c| c.id).unwrap_or_default())
+}
+
+/// A commit's combined status as Forgejo's JSON (`state`, and the latest status per context).
+pub async fn combined_status_json(
+    forgejo: &Forgejo,
+    repo: &str,
+    sha: &str,
+) -> Result<serde_json::Value, HostFailure> {
+    let (owner, name) = split(repo);
+    let (_, status) = forgejo
+        .repo_get_combined_status_by_ref(owner, name, sha)
+        .await
+        .map_err(classify)?;
+    Ok(serde_json::to_value(status).unwrap_or_default())
 }
 
 fn json_list<T: serde::Serialize>(v: Vec<T>) -> Vec<serde_json::Value> {
