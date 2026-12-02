@@ -17,6 +17,15 @@ message Settings {
   CodeIntelligence code_intelligence = 4;
   // Unset in an update: left as it is.
   JobLogs job_logs = 5;
+  // Unset in an update: left as it is.
+  Ai ai = 6;
+}
+
+// Defaults for a new chat: a model pi lists (provider/id) and a thinking level; empty uses pi's first model and its
+// lowest level.
+message Ai {
+  string model = 1;
+  string thinking = 2;
 }
 
 // Stored job logs are kept until these limits, oldest first; 0 keeps everything.

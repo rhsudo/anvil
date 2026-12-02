@@ -50,6 +50,17 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    come from Settings (`actors::job_logs`); with none set, nothing is pruned. The mock (`tests/support/mod.rs`) serves
    runs by `head_sha`, a run's jobs as a bare array without steps (as Forgejo does), single jobs with steps, and logs by
    `job:attempt`; `Forge.calls` counts log reads.
+8. **Agent sessions** (G6): `crates/server/src/agent/` owns pi. `Agent` (in `Actors`) runs chats and `quick` one-shots
+   (isolated, `--no-session`). A chat is pi's saved session (`--session-id <chat>` under `pi/sessions/`), reopened by id
+   after a reload or restart; Anvil keeps no session table and never deletes one. Each chat has one pi and one event
+   stream (`WatchChat`: pi's `get_messages` as history, then events); `Send` is a command (`streamingBehavior` steer or
+   followUp while pi answers); Stop kills pi, and the next command restarts it on the session. Models come from the
+   `models.json` linked into Anvil's pi dir, no process. Code outside `agent/` talks to a session, never to pi; a future
+   interactive terminal kind belongs in `SessionKind`. pi's events and saved messages are mapped in
+   `anvil_core::pi_events` (pure). `$ANVIL_PI` picks the binary, `$ANVIL_PI_DIR` the config dir (default: `pi/` beside the
+   database). Tests never run the real pi: `tests/fake-pi/fake-pi.mjs` replays `crates/core/tests/data/pi/*.jsonl`
+   (recorded from pi 1.7.0, frozen), keeps a session file and queues steering; `tests/fake-pi/models.json` is the sample
+   model list (Playwright copies it into its temporary pi dir).
 
 ## 4. Tests
 

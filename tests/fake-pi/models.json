@@ -1,0 +1,14 @@
+{
+  "providers": {
+    "local": {
+      "name": "Local",
+      "api": "openai-completions",
+      "baseUrl": "http://models.local:8000/v1",
+      "apiKey": "not-a-key",
+      "models": [
+        { "id": "fast", "name": "Fast", "reasoning": true, "thinkingLevelMap": { "off": null, "minimal": "low", "low": "low", "medium": "medium", "high": "high" } },
+        { "id": "plain", "name": "Plain", "reasoning": false }
+      ]
+    }
+  }
+}

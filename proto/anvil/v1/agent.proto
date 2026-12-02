@@ -1,0 +1,152 @@
+syntax = "proto3";
+
+package anvil.v1;
+
+// AI sessions. pi drives them today; the names stay provider-neutral.
+service AgentService {
+  // The models pi lists, or why pi is unavailable.
+  rpc ListModels(ListModelsRequest) returns (ListModelsResponse);
+  // Opens a new chat, or reopens one by id: its saved session continues, also after Anvil restarts.
+  rpc OpenChat(OpenChatRequest) returns (OpenChatResponse);
+  // The chat so far, then everything pi does in it, for as long as the client listens.
+  rpc WatchChat(WatchChatRequest) returns (stream WatchChatResponse);
+  // A message: it starts a reply, or, while pi is answering, steers it or follows up after it.
+  rpc Send(SendRequest) returns (SendResponse);
+  // Ends the running reply (its process ends); the next message continues the conversation.
+  rpc Stop(StopRequest) returns (StopResponse);
+  // Ends the chat's process. Its saved session stays on disk.
+  rpc CloseChat(CloseChatRequest) returns (CloseChatResponse);
+}
+
+message Model {
+  // provider/id
+  string id = 1;
+  string name = 2;
+  // Accepted thinking levels, lowest first: off, minimal, low, medium, high, xhigh, max.
+  repeated string thinking = 3;
+}
+
+message ListModelsRequest {}
+
+message ListModelsResponse {
+  repeated Model models = 1;
+  // Set when pi cannot be used: not found, no models, failed to start.
+  string unavailable = 2;
+}
+
+message OpenChatRequest {
+  // Empty: a new chat. Letters, digits and dashes.
+  string chat_id = 3;
+  string model = 1;
+  // Empty: the model's lowest level.
+  string thinking = 2;
+}
+
+message OpenChatResponse {
+  string chat_id = 1;
+}
+
+message WatchChatRequest {
+  string chat_id = 1;
+}
+
+// The first message carries the history and whether pi is answering; every later one carries an event.
+message WatchChatResponse {
+  repeated Turn history = 1;
+  bool running = 2;
+  ChatEvent event = 3;
+}
+
+// One turn of the conversation: the user's message, or pi's whole reply (its tool calls included).
+message Turn {
+  bool user = 1;
+  // The user's text; for a reply, its text as markdown.
+  string text = 2;
+  // A reply's text, rendered.
+  string html = 3;
+  string thinking = 4;
+  repeated Tool tools = 5;
+  // Why the reply failed.
+  string error = 6;
+}
+
+message Tool {
+  string id = 1;
+  string name = 2;
+  string args_json = 3;
+  bool done = 4;
+  string result = 5;
+  bool is_error = 6;
+}
+
+message SendRequest {
+  string chat_id = 1;
+  string text = 2;
+  // While pi is answering: false steers the reply (taken in before pi's next step), true waits until it finishes.
+  bool follow_up = 3;
+}
+
+message SendResponse {}
+
+message ChatEvent {
+  oneof kind {
+    string text_delta = 1;
+    string thinking_delta = 2;
+    // A text block ended: its authoritative text, rendered.
+    TextDone text_done = 3;
+    ToolCall tool_call = 4;
+    ToolResult tool_result = 5;
+    Finished finished = 6;
+    ChatError error = 7;
+    // pi started working.
+    Started started = 8;
+    // pi took in a user message: the first, or one steered in or followed up.
+    string user_message = 9;
+    // Messages pi holds until it can take them in.
+    Queue queue = 10;
+  }
+}
+
+message Started {}
+
+message Queue {
+  repeated string steering = 1;
+  repeated string follow_up = 2;
+}
+
+message TextDone {
+  string text = 1;
+  string html = 2;
+}
+
+message ToolCall {
+  string id = 1;
+  string name = 2;
+  string args_json = 3;
+}
+
+message ToolResult {
+  string id = 1;
+  string text = 2;
+  bool is_error = 3;
+}
+
+message Finished {
+  bool stopped = 1;
+}
+
+message ChatError {
+  string message = 1;
+}
+
+message StopRequest {
+  string chat_id = 1;
+}
+
+message StopResponse {}
+
+message CloseChatRequest {
+  string chat_id = 1;
+}
+
+message CloseChatResponse {}

@@ -1,0 +1,125 @@
+#!/usr/bin/env node
+// A stand-in for `pi --mode rpc` in tests: answers the commands Anvil sends and replays a recorded transcript
+// (crates/core/tests/data/pi/) as each reply. Never the real pi. As pi does, it keeps the conversation in a session
+// file (`--session-dir`/`--session-id`), returns it from `get_messages`, and queues a message sent while it answers
+// (`streamingBehavior` "steer" or "followUp"), taking it in before the run settles. Environment:
+//   FAKE_PI_LOG         append {pid, argv} here on start
+//   FAKE_PI_TRANSCRIPT  the transcript to replay (default: plain.jsonl)
+//   FAKE_PI_DELAY_MS    pause between replayed events (a slow reply, for Stop)
+//   FAKE_PI_START_FAIL  print this on stderr and exit 1 before answering
+//   FAKE_PI_REJECT      refuse every prompt with this error
+//   FAKE_PI_SILENT      read commands, answer none (a pi that hangs)
+// A message containing "exit 1" makes it print to stderr and exit 1 mid-reply; one containing "slowly" replays slowly.
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const argv = process.argv.slice(2);
+const arg = (name) => {
+	const i = argv.indexOf(name);
+	return i < 0 ? undefined : argv[i + 1];
+};
+if (process.env.FAKE_PI_LOG) appendFileSync(process.env.FAKE_PI_LOG, JSON.stringify({ pid: process.pid, argv }) + '\n');
+if (argv.includes('--version')) {
+	console.log('1.7.0');
+	process.exit(0);
+}
+if (process.env.FAKE_PI_START_FAIL) {
+	process.stderr.write(process.env.FAKE_PI_START_FAIL + '\n');
+	process.exit(1);
+}
+
+const transcript = process.env.FAKE_PI_TRANSCRIPT ?? join(here, '../../crates/core/tests/data/pi/plain.jsonl');
+const send = (record) => process.stdout.write(JSON.stringify(record) + '\n');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The recorded reply: what pi emits after it takes in the user's message, up to the end of the run.
+const records = readFileSync(transcript, 'utf8')
+	.trim()
+	.split('\n')
+	.map((l) => JSON.parse(l))
+	.filter((r) => r.type !== 'response');
+const userEnd = records.findIndex((r) => r.type === 'message_end' && r.message.role === 'user');
+const end = records.findIndex((r) => r.type === 'agent_end');
+const reply = records.slice(userEnd + 1, end);
+const replyMessages = reply.filter((r) => r.type === 'message_end').map((r) => r.message);
+
+// The saved session: one message per line.
+const sessionDir = arg('--session-dir');
+const sessionId = arg('--session-id');
+const session = sessionDir && sessionId ? join(sessionDir, `${sessionId}.jsonl`) : undefined;
+const messages = session && existsSync(session) ? readFileSync(session, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+function keep(message) {
+	messages.push(message);
+	if (!session) return;
+	mkdirSync(sessionDir, { recursive: true });
+	appendFileSync(session, JSON.stringify(message) + '\n');
+}
+
+let running = false;
+const queue = { steering: [], followUp: [] };
+
+async function takeIn(text, delay) {
+	const message = { role: 'user', content: [{ type: 'text', text }] };
+	send({ type: 'message_start', message });
+	send({ type: 'message_end', message });
+	keep(message);
+	if (text.includes('exit 1')) {
+		await sleep(50);
+		process.stderr.write('model endpoint refused the request\n');
+		process.exit(1);
+	}
+	for (const r of reply) {
+		if (delay) await sleep(delay);
+		send(r);
+	}
+	replyMessages.forEach(keep);
+}
+
+async function run(text) {
+	running = true;
+	const delay = Number(process.env.FAKE_PI_DELAY_MS ?? (text.includes('slowly') ? 50 : 0));
+	send({ type: 'agent_start' });
+	await takeIn(text, delay);
+	// Steering is taken in before the run ends, follow-ups after it would have: both within this run here.
+	while (queue.steering.length || queue.followUp.length) {
+		const next = queue.steering.shift() ?? queue.followUp.shift();
+		send({ type: 'queue_update', steering: [...queue.steering], followUp: [...queue.followUp] });
+		await takeIn(next, delay);
+	}
+	running = false;
+	send({ type: 'agent_end', messages, willRetry: false });
+	send({ type: 'agent_settled', aborted: false });
+}
+
+let buffer = '';
+process.stdin.on('data', (chunk) => {
+	buffer += chunk;
+	let nl;
+	while ((nl = buffer.indexOf('\n')) >= 0) {
+		const line = buffer.slice(0, nl);
+		buffer = buffer.slice(nl + 1);
+		if (!line.trim()) continue;
+		const c = JSON.parse(line);
+		if (process.env.FAKE_PI_SILENT) continue;
+		const ok = (data) => send({ id: c.id, type: 'response', command: c.type, success: true, data });
+		if (c.type === 'get_messages') ok({ messages: [{ role: 'system', content: '' }, ...messages] });
+		else if (c.type === 'get_state') ok({ sessionId: sessionId ?? 'ephemeral', isStreaming: running });
+		else if (c.type === 'prompt') {
+			if (process.env.FAKE_PI_REJECT) send({ id: c.id, type: 'response', command: 'prompt', success: false, error: process.env.FAKE_PI_REJECT });
+			else if (running) {
+				if (!c.streamingBehavior) send({ id: c.id, type: 'response', command: 'prompt', success: false, error: 'Agent is streaming' });
+				else {
+					(c.streamingBehavior === 'followUp' ? queue.followUp : queue.steering).push(c.message);
+					send({ type: 'queue_update', steering: [...queue.steering], followUp: [...queue.followUp] });
+					ok({ disposition: 'queued' });
+				}
+			} else {
+				ok({ disposition: 'started' });
+				void run(c.message);
+			}
+		} else ok({});
+	}
+});
+process.stdin.on('end', () => process.exit(0));
