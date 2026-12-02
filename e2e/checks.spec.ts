@@ -1,0 +1,221 @@
+import { expect, test, type Page } from '@playwright/test';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+// The Checks tab: PR #1's head has a re-triggered run (the older one superseded) with a failed and a passed job; the
+// failed job's steps and log (ANSI stripped), stored after the first read. And CI on the base branch: PR #2, merged by
+// the user an hour ago, then `main` failing: a Fix row on the Overview and a status line on the merged PR.
+const TOKEN = 'e2e-checks-token-7a1d';
+const HEAD = 'c'.repeat(40);
+let forgejo: Server;
+let base = '';
+
+const repository = () => ({ full_name: 'team/app', name: 'app', owner: { login: 'team' }, default_branch: 'main' });
+const pr = (n: number, extra: Record<string, unknown> = {}) => ({
+	number: n,
+	html_url: `${base}/team/app/pulls/${n}`,
+	title: n === 1 ? 'Checked change' : 'Merged change',
+	body: '',
+	user: { login: n === 1 ? 'ana' : 'me' },
+	state: 'open',
+	merged: false,
+	draft: false,
+	mergeable: true,
+	created_at: '2026-11-01T09:00:00Z',
+	updated_at: '2026-11-03T10:00:00Z',
+	labels: [],
+	requested_reviewers: [],
+	comments: 0,
+	review_comments: 0,
+	additions: 1,
+	deletions: 1,
+	changed_files: 1,
+	base: { ref: 'main', sha: 'base', repo: repository() },
+	head: { ref: `b${n}`, sha: n === 1 ? HEAD : 'd'.repeat(40), repo: repository() },
+	...extra
+});
+const mergedAt = () => new Date(Date.now() - 60 * 60 * 1000).toISOString();
+const merged = () => pr(2, { state: 'closed', merged: true, merged_at: mergedAt(), merged_by: { login: 'me' }, merge_commit_sha: 'm2' });
+
+const run = (id: number) => ({
+	id,
+	index_in_repo: id - 100,
+	workflow_id: 'pr.yml',
+	event: 'pull_request',
+	title: 'Checked change',
+	commit_sha: HEAD,
+	html_url: `${base}/team/app/actions/runs/${id - 100}`
+});
+const job = (id: number, runId: number, name: string, status: string, last = status) => ({
+	id,
+	run_id: runId,
+	name,
+	status,
+	attempt: 1,
+	html_url: `${base}/team/app/actions/runs/${runId - 100}/jobs/0`,
+	steps: [
+		{ number: 0, name: 'Set up job', status: 'success', started: '2026-11-03T10:00:00Z', stopped: '2026-11-03T10:00:02Z' },
+		{ number: 1, name: 'cargo test', status: last, started: '2026-11-03T10:00:02Z', stopped: '2026-11-03T10:01:02Z' }
+	]
+});
+const jobs: Record<number, ReturnType<typeof job>[]> = {
+	202: [job(21, 202, 'test', 'failure'), job(22, 202, 'lint', 'success')],
+	201: [job(11, 201, 'test', 'failure')]
+};
+// Each job's log by step, as Forgejo slices it.
+const logs: Record<number, string[]> = { 21: ['set up\n', '\u001b[31merror\u001b[0m: test failed\n'], 11: ['set up\n', 'an older failure\n'] };
+let logReads = 0;
+
+test.beforeAll(async () => {
+	forgejo = createServer((req, res) => {
+		const url = new URL(req.url ?? '/', 'http://x');
+		const path = url.pathname;
+		const json = (body: unknown, count?: number) => {
+			res.setHeader('content-type', 'application/json');
+			if (count !== undefined) res.setHeader('x-total-count', String(count));
+			res.end(JSON.stringify(body));
+		};
+		if (req.headers.authorization !== `token ${TOKEN}` && path !== '/api/v1/version') {
+			res.statusCode = 401;
+			return json({ message: 'user does not exist' });
+		}
+		const repo = '/api/v1/repos/team/app';
+		let m: RegExpMatchArray | null;
+		if (path === '/api/v1/version') return json({ version: '17.0.2+gitea-1.22.0' });
+		if (path === '/api/v1/user') return json({ login: 'me' });
+		if (path === '/api/v1/repos/issues/search') {
+			// The user's merges: a closed search for PRs they created.
+			const hits =
+				url.searchParams.get('state') === 'closed' && url.searchParams.get('created') === 'true'
+					? [{ number: 2, updated_at: mergedAt(), repository: { full_name: 'team/app' }, pull_request: { merged: true } }]
+					: [];
+			return json(hits, hits.length);
+		}
+		if (path === `${repo}/pulls/1`) return json(pr(1));
+		if (path === `${repo}/pulls/2`) return json(merged());
+		if ((m = path.match(/\/pulls\/(\d)\.diff$/)))
+			return res.end(['diff --git a/a.ts b/a.ts', 'index 1..2 100644', '--- a/a.ts', '+++ b/a.ts', '@@ -1 +1 @@', '-a', '+b', ''].join('\n'));
+		if (path === `${repo}/branches/main`) return json({ name: 'main', commit: { id: 'm2' } });
+		if (path === `${repo}/commits/m2/status`)
+			return json({ state: 'failure', statuses: [{ id: 1, context: 'ci / test (push)', status: 'failure', target_url: '/team/app/actions/runs/9/jobs/0' }] });
+		if (path === `${repo}/statuses/${HEAD}`) return json([], 0);
+		if (path === `${repo}/actions/runs`) {
+			const runs = url.searchParams.get('head_sha') === HEAD ? [run(202), run(201)] : [];
+			return json({ workflow_runs: runs, total_count: runs.length });
+		}
+		if ((m = path.match(/\/actions\/runs\/(\d+)\/jobs$/))) {
+			// Listed without steps, as a bare array, as Forgejo lists them.
+			return json((jobs[Number(m[1])] ?? []).map((j) => ({ ...j, steps: null })));
+		}
+		if ((m = path.match(/\/actions\/jobs\/(\d+)\/logs$/))) {
+			logReads++;
+			const parts = logs[Number(m[1])] ?? [];
+			const step = url.searchParams.get('step');
+			return res.end(step === null ? parts.join('') : (parts[Number(step)] ?? ''));
+		}
+		if ((m = path.match(/\/actions\/jobs\/(\d+)$/))) {
+			const found = Object.values(jobs)
+				.flat()
+				.find((j) => j.id === Number(m![1]));
+			if (found) return json(found);
+		}
+		if (/\/pulls\/\d\/commits$/.test(path) || /\/issues\/\d\/timeline$/.test(path) || /\/(reviews|comments)$/.test(path)) return json([], 0);
+		res.statusCode = 404;
+		json({ message: 'not found' });
+	});
+	await new Promise<void>((resolve) => forgejo.listen(0, '127.0.0.1', resolve));
+	base = `http://127.0.0.1:${(forgejo.address() as AddressInfo).port}`;
+});
+
+test.afterAll(() => forgejo.close());
+
+async function signIn(page: Page) {
+	await page.goto('/');
+	await page.getByLabel('Forgejo base URL').fill(base);
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await page.getByLabel(/access token/).fill(TOKEN);
+	await page.getByRole('button', { name: 'Sign in' }).click();
+	await expect(page.getByTestId('auth')).toContainText('Signed in as me');
+}
+
+test('the Checks tab lists attention first, opens a job with its steps and stored log, and keeps superseded runs apart', async ({ page }) => {
+	await signIn(page);
+	await page.goto('/pr/team/app/1?tab=checks');
+	const rows = page.getByTestId('checks-list').getByTestId('check-row');
+	await expect(rows.first()).toHaveAttribute('data-check', 'job:21');
+	await expect(rows.nth(1)).toHaveAttribute('data-check', 'job:22');
+	await expect(page.getByRole('button', { name: 'Needs attention (1)' })).toBeVisible();
+
+	// The first check opens: the failed step open on its log (ANSI codes stripped), the finished one closed.
+	const detail = page.getByTestId('check-detail');
+	await expect(detail.getByRole('heading', { name: 'test' })).toBeVisible();
+	await expect(detail.getByText('2 of 2 complete')).toBeVisible();
+	const failed = detail.locator('li[data-state=attention]');
+	await expect(failed.getByRole('button')).toHaveAttribute('aria-expanded', 'true');
+	await expect(failed.getByTestId('step-log')).toHaveText('error: test failed');
+	const passed = detail.locator('li[data-state=passed]');
+	await expect(passed.getByTestId('step-log')).toHaveCount(0);
+	await passed.getByRole('button').click();
+	await expect(passed.getByTestId('step-log')).toHaveText('set up');
+	const log = detail.getByTestId('check-log');
+	await expect(log).toHaveAttribute('data-stored', 'false');
+
+	// Read again after a reload: from Anvil's store, not Forgejo.
+	const reads = logReads;
+	await page.goto('/pr/team/app/1?tab=checks&job=job%3A21');
+	await expect(log).toHaveAttribute('data-stored', 'true');
+	await expect(failed.getByTestId('step-log')).toHaveText('error: test failed');
+	expect(logReads).toBe(reads);
+
+	// The superseded run's job and its log.
+	await page.getByText('Superseded runs (1)').click();
+	await page.locator('[data-check="job:11"]').click();
+	await expect(page).toHaveURL(/job=job%3A11$/);
+	await expect(failed.getByTestId('step-log')).toHaveText('an older failure');
+});
+
+test('a running job updates on its own: its log follows the output, then it completes and is stored', async ({ page }) => {
+	// Job 23 runs: its first step is done, its second is writing.
+	jobs[202].push(job(23, 202, 'build', 'running', 'running'));
+	jobs[202][2].steps[0].status = 'success';
+	logs[23] = ['set up\n', 'compiling\n'];
+	await signIn(page);
+	await page.goto('/pr/team/app/1?tab=checks&job=job%3A23');
+	const detail = page.getByTestId('check-detail');
+	const running = detail.locator('li[data-state=running]');
+	await expect(running.getByTestId('step-log')).toHaveText('compiling');
+	await expect(page.getByRole('button', { name: 'Running (1)' })).toBeVisible();
+
+	// More output: it appears without a click, and the box stays at its end.
+	const more = Array.from({ length: 120 }, (_, i) => `line ${i}`).join('\n');
+	logs[23][1] = `compiling\n${more}\nlinking\n`;
+	const stepLog = running.getByTestId('step-log');
+	await expect(stepLog).toContainText('line 119\nlinking', { timeout: 10_000 });
+	await expect
+		.poll(() => stepLog.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight))
+		.toBeLessThan(8);
+
+	// It completes: the list updates, the passed step closes, and the log is stored.
+	jobs[202][2] = job(23, 202, 'build', 'success');
+	await expect(page.getByRole('button', { name: 'Running (0)' })).toBeVisible({ timeout: 10_000 });
+	await expect(detail.locator('li[data-state=running]')).toHaveCount(0);
+	await expect(detail.getByTestId('step-log')).toHaveCount(0);
+	await page.reload();
+	await expect(detail.getByTestId('check-log')).toHaveAttribute('data-stored', 'true');
+	await detail.locator('li[data-state=passed]').last().getByRole('button').click();
+	await expect(detail.getByTestId('step-log')).toContainText('line 119\nlinking');
+	jobs[202].pop();
+});
+
+test('a failing main after the user merged a PR is a Fix row, and the merged PR says so', async ({ page }) => {
+	await signIn(page);
+	await page.goto('/overview');
+	const row = page.locator('[data-lane=fix]').getByTestId('overview-row');
+	await expect(row).toContainText('main is failing after #2 merged', { timeout: 15_000 });
+	await expect(row.getByRole('link', { name: 'Open the failing job ↗' })).toHaveAttribute('href', `${base}/team/app/actions/runs/9/jobs/0`);
+
+	await row.getByText('main is failing after #2 merged').click();
+	await expect(page.getByTestId('base-ci')).toContainText("main's CI is failing since this merged");
+	await expect(page.getByTestId('base-ci').getByRole('link', { name: 'Open the failing job ↗' })).toBeVisible();
+});

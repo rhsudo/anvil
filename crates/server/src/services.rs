@@ -3,6 +3,8 @@
 // The generated traits return `impl Encodable`; concrete message types are the documented way to implement them.
 #![allow(refining_impl_trait)]
 
+use std::time::Duration;
+
 use actix::Addr;
 use connectrpc::{
     ConnectError, RequestContext, Response, ServiceRequest, ServiceResult, ServiceStream,
@@ -18,7 +20,8 @@ use crate::actors::{
 };
 use crate::host::Secret;
 use crate::pr::{
-    GetCommit, GetCommits, GetFileParts, GetMoves, GetPr, GetSummary, PrActor, SetViewed,
+    GetChecks, GetCommit, GetCommits, GetFileParts, GetJobLog, GetMoves, GetPr, GetSummary,
+    PrActor, SetViewed,
 };
 use crate::proto::anvil::v1::*;
 use crate::queue::{
@@ -358,6 +361,19 @@ impl QueueService for QueueSvc {
     }
 }
 
+/// How often a stream reads again: while something runs, and otherwise.
+const LIVE_EVERY: Duration = Duration::from_secs(2);
+const IDLE_EVERY: Duration = Duration::from_secs(15);
+
+/// What a log stream has sent: each step's text length, the steps that finished, the whole log's length.
+#[derive(Default)]
+struct Following {
+    checked: bool,
+    sent: std::collections::HashMap<u32, usize>,
+    done: Vec<u32>,
+    whole: usize,
+}
+
 pub struct PrSvc {
     pub actor: Addr<PrActor>,
 }
@@ -381,6 +397,145 @@ fn pr_ref(pr: Option<&PrRef>) -> Result<(String, u64), ConnectError> {
 }
 
 impl PrService for PrSvc {
+    async fn get_checks(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetChecksRequest>,
+    ) -> ServiceResult<GetChecksResponse> {
+        let (repo, number) = pr_ref(request.to_owned_message().pr.as_option())?;
+        let response = self
+            .actor
+            .send(GetChecks { repo, number })
+            .await
+            .map_err(internal)?
+            .map_err(app_error)?;
+        Response::ok(response)
+    }
+
+    async fn get_job_log(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetJobLogRequest>,
+    ) -> ServiceResult<GetJobLogResponse> {
+        let r = request.to_owned_message();
+        let (repo, number) = pr_ref(r.pr.as_option())?;
+        let response = self
+            .actor
+            .send(GetJobLog {
+                repo,
+                number,
+                job_id: r.job_id,
+                attempt: r.attempt,
+                checked: false,
+                skip: vec![],
+            })
+            .await
+            .map_err(internal)?
+            .map_err(app_error)?;
+        Response::ok(response)
+    }
+
+    async fn watch_checks(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, WatchChecksRequest>,
+    ) -> ServiceResult<ServiceStream<WatchChecksResponse>> {
+        let (repo, number) = pr_ref(request.to_owned_message().pr.as_option())?;
+        let actor = self.actor.clone();
+        let stream = futures::stream::unfold(Some(Duration::ZERO), move |wait| {
+            let (actor, repo) = (actor.clone(), repo.clone());
+            async move {
+                tokio::time::sleep(wait?).await;
+                let read = actor.send(GetChecks { repo, number }).await;
+                Some(
+                    match read.map_err(internal).and_then(|r| r.map_err(app_error)) {
+                        Ok(checks) => {
+                            let next = if checks.running > 0 {
+                                LIVE_EVERY
+                            } else {
+                                IDLE_EVERY
+                            };
+                            let item = WatchChecksResponse {
+                                checks: checks.into(),
+                                ..Default::default()
+                            };
+                            (Ok(item), Some(next))
+                        }
+                        Err(e) => (Err(e), None),
+                    },
+                )
+            }
+        });
+        Response::stream_ok(stream)
+    }
+
+    async fn watch_job_log(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, WatchJobLogRequest>,
+    ) -> ServiceResult<ServiceStream<WatchJobLogResponse>> {
+        let r = request.to_owned_message();
+        let (repo, number) = pr_ref(r.pr.as_option())?;
+        let (job_id, attempt) = (r.job_id, r.attempt);
+        let actor = self.actor.clone();
+        // Sends only the steps whose log changed; a finished step is not read again.
+        let stream = futures::stream::unfold(Some(Following::default()), move |state| {
+            let (actor, repo) = (actor.clone(), repo.clone());
+            async move {
+                let mut state = state?;
+                if state.checked {
+                    tokio::time::sleep(LIVE_EVERY).await;
+                }
+                let read = actor
+                    .send(GetJobLog {
+                        repo,
+                        number,
+                        job_id,
+                        attempt,
+                        checked: state.checked,
+                        skip: state.done.clone(),
+                    })
+                    .await;
+                let log = match read.map_err(internal).and_then(|r| r.map_err(app_error)) {
+                    Ok(log) => log,
+                    Err(e) => return Some((Some(Err(e)), None)),
+                };
+                let first = !state.checked;
+                state.checked = true;
+                if !log.live {
+                    let item = WatchJobLogResponse {
+                        log: log.into(),
+                        ..Default::default()
+                    };
+                    return Some((Some(Ok(item)), None));
+                }
+                let whole_changed = log.text.len() != state.whole;
+                state.whole = log.text.len();
+                let steps: Vec<StepLog> = log
+                    .steps
+                    .into_iter()
+                    .filter(|s| {
+                        let changed =
+                            state.sent.insert(s.number, s.text.len()) != Some(s.text.len());
+                        if s.done {
+                            state.done.push(s.number);
+                        }
+                        changed || s.done
+                    })
+                    .collect();
+                let item = (first || whole_changed || !steps.is_empty()).then(|| {
+                    Ok(WatchJobLogResponse {
+                        log: GetJobLogResponse { steps, ..log }.into(),
+                        ..Default::default()
+                    })
+                });
+                Some((item, Some(state)))
+            }
+        })
+        .filter_map(|item| async move { item });
+        Response::stream_ok(stream)
+    }
+
     async fn get_commits(
         &self,
         _: RequestContext,

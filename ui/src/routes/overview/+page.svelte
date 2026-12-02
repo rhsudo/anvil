@@ -65,7 +65,7 @@
 	{@const m = r.member!}
 	<li class="flex items-start gap-3 border-b py-3 last:border-b-0" data-testid="overview-row" data-url={m.url}>
 		<div class="min-w-0 flex-1">
-			<a href={resolve('/pr/[owner]/[repo]/[index]', prParams(m.repo, m.number))} class="font-medium hover:underline" aria-label={r.description || undefined}>{m.title}</a>
+			<a href={resolve('/pr/[owner]/[repo]/[index]', prParams(m.repo, m.number))} class="font-medium hover:underline" aria-label={r.description || undefined}>{r.title || m.title}</a>
 			<div class="mt-0.5 flex flex-wrap items-center gap-x-2 text-[length:var(--type-caption)] text-muted-foreground">
 				{#each r.reasons as reason (reason.id)}
 					<span class="font-medium {reasonTone[reason.tone] ?? ''}">{reason.label}</span>
@@ -74,6 +74,8 @@
 				<span>{m.repo}</span>
 				<span>#{m.number}</span>
 				{#if r.person}<span>{r.person}</span>{/if}
+				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the failing job on Forgejo, not an app route -->
+				{#if r.link}<a href={r.link} target="_blank" rel="noreferrer" class="hover:text-foreground hover:underline">Open the failing job ↗</a>{/if}
 			</div>
 		</div>
 		<span
@@ -83,7 +85,8 @@
 			<time datetime={new Date(Number(r.since)).toISOString()}>{r.waiting}</time>
 			{#if r.stale}<span class="rounded-full border border-current px-1.5" title={r.staleTitle}>{r.staleLabel}</span>{/if}
 		</span>
-		<SnoozeMenu member={m} login={s?.login ?? ''} />
+		<!-- A base-branch row (its own title) is about the branch, not the merged PR: nothing to snooze. -->
+		{#if !r.title}<SnoozeMenu member={m} login={s?.login ?? ''} />{/if}
 	</li>
 {/snippet}
 

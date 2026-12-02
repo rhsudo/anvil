@@ -1,17 +1,18 @@
 <script lang="ts">
 	// The donor's PR page (components/PrSummary.tsx) with its Summary (PrFeedbackView.tsx), Changes
-	// (PrChangesView.tsx) and Commits (PrCommitsView.tsx) tabs; a PR opens on Summary, as the donor's. Other tabs come with later groups. Opening the
+	// (PrChangesView.tsx), Commits (PrCommitsView.tsx) and Checks (PrChecksView.tsx) tabs; a PR opens on Summary, as the donor's. Other tabs come with later groups. Opening the
 	// page marks the PR read.
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import SummaryTab from '#lib/SummaryTab.svelte';
 	import CommitsTab from '#lib/CommitsTab.svelte';
+	import ChecksTab from '#lib/ChecksTab.svelte';
 	import { ConnectError } from '@connectrpc/connect';
 	import { pr } from '#lib/api.ts';
 	import { appearance, saveAppearance, toggleQuiet, type Layout } from '#lib/diff.svelte.ts';
 	import QuietChip from '#lib/QuietChip.svelte';
-	import { field, ghost } from '#lib/ui.ts';
+	import { field, ghost, tones } from '#lib/ui.ts';
 	import ChangesDiff from '#lib/ChangesDiff.svelte';
 	import DiffFileHeader from '#lib/DiffFileHeader.svelte';
 	import FileTree from '#lib/FileTree.svelte';
@@ -60,14 +61,17 @@
 	 * diffs and scroll survive a switch, as the donor keeps visited tabs. */
 	const tab = $derived.by(() => {
 		const t = page.url.searchParams.get('tab');
-		return t === 'changes' || t === 'commits' ? t : 'summary';
+		return t === 'changes' || t === 'commits' || t === 'checks' ? t : 'summary';
 	});
 	/** The open commit (`?commit=`), so a reload or a link keeps it; empty: the newest. */
 	const commit = $derived(page.url.searchParams.get('commit') ?? '');
-	const tabHref = (t: string, sha = '') =>
-		`${resolve('/pr/[owner]/[repo]/[index]', { owner: prRef.owner, repo: prRef.repo, index: String(prRef.index) })}?tab=${t}${sha ? `&commit=${sha}` : ''}`;
+	/** The open check (`?job=`), as `job:<id>` or `status:<id>`; empty: the first listed. */
+	const job = $derived(page.url.searchParams.get('job') ?? '');
+	/** The tab's link; `at` is its open commit (Commits) or check (Checks). */
+	const tabHref = (t: string, at = '') =>
+		`${resolve('/pr/[owner]/[repo]/[index]', { owner: prRef.owner, repo: prRef.repo, index: String(prRef.index) })}?tab=${t}${at ? `&${t === 'checks' ? 'job' : 'commit'}=${encodeURIComponent(at)}` : ''}`;
 	// eslint-disable-next-line svelte/no-navigation-without-resolve -- tabHref resolves the route; only the query differs
-	const show = (t: string, sha = '') => goto(tabHref(t, sha), { reset: false });
+	const show = (t: string, at = '') => goto(tabHref(t, at), { reset: false });
 
 	const p = $derived(detail?.pr);
 	const files = $derived(detail?.files ?? []);
@@ -183,6 +187,19 @@
 			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the PR on Forgejo, not an app route -->
 			<a href={p.url} target="_blank" rel="noreferrer" class="ml-auto hover:text-foreground hover:underline">Open in Forgejo ↗</a>
 		</div>
+		{#if detail?.baseCi}
+			{@const ci = detail.baseCi}
+			<p class="mt-2 text-[length:var(--type-control)] {ci.state === 'failure' ? tones.danger : tones.warning}" data-testid="base-ci" role="status">
+				{#if ci.state === 'failure'}
+					{ci.branch}'s CI is failing {ci.headIsMerge ? 'since this merged' : 'after later commits'}{#if ci.failingUrl}
+						·
+						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the failing job on Forgejo, not an app route -->
+						<a href={ci.failingUrl} target="_blank" rel="noreferrer" class="underline underline-offset-3">Open the failing job ↗</a>{/if}
+				{:else}
+					{ci.branch}'s CI is running…
+				{/if}
+			</p>
+		{/if}
 	</header>
 
 	{#if detail?.diffWarning}
@@ -192,9 +209,9 @@
 	{/if}
 
 	<nav class="mb-3 flex shrink-0 items-center gap-4 border-b" aria-label="Pull request">
-		{#each [{ id: 'summary', label: 'Summary', count: '' }, { id: 'changes', label: 'Changes', count: String(files.length) }, { id: 'commits', label: 'Commits', count: commitCount ? String(commitCount) : '' }] as t (t.id)}
+		{#each [{ id: 'summary', label: 'Summary', count: '' }, { id: 'changes', label: 'Changes', count: String(files.length) }, { id: 'commits', label: 'Commits', count: commitCount ? String(commitCount) : '' }, { id: 'checks', label: 'Checks', count: '' }] as t (t.id)}
 			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- tabHref resolves the route; only the query differs -->
-			<a href={tabHref(t.id, t.id === 'commits' ? commit : '')}
+			<a href={tabHref(t.id, t.id === 'commits' ? commit : t.id === 'checks' ? job : '')}
 				data-sveltekit-noscroll
 				data-sveltekit-keepfocus
 				class="-mb-px border-b-2 pb-2 text-[length:var(--type-control)] {tab === t.id
@@ -213,6 +230,10 @@
 
 	<div class={tab === 'commits' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
 		<CommitsTab {prRef} bind:count={commitCount} updatedAt={p.updatedAt} selected={commit} open={tab === 'commits'} onselect={(sha: string) => show('commits', sha)} />
+	</div>
+
+	<div class={tab === 'checks' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+		<ChecksTab {prRef} updatedAt={p.updatedAt} selected={job} open={tab === 'checks'} onselect={(id: string) => show('checks', id)} />
 	</div>
 
 	<div class={tab === 'changes' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>

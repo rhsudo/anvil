@@ -13,6 +13,9 @@
 	let baseUrl = $state('');
 	let watched = $state('');
 	let inactivityDays = $state(30);
+	/** Job log limits; empty (or 0) keeps every log. */
+	let logDays = $state<number | null>(null);
+	let logMb = $state<number | null>(null);
 	let saveMessage = $state('');
 	let token = $state('');
 	let authStatus = $state<AuthStatus | undefined>();
@@ -93,6 +96,8 @@
 		baseUrl = s?.forgejoBaseUrl ?? '';
 		watched = (s?.watchedRepos ?? []).join('\n');
 		inactivityDays = s?.prInactivityDays ?? 30;
+		logDays = s?.jobLogs?.maxAgeDays || null;
+		logMb = s?.jobLogs?.maxTotalMb || null;
 	}
 
 	async function saveCode(next: typeof code) {
@@ -121,7 +126,12 @@
 		event.preventDefault();
 		try {
 			const r = await settings.updateSettings({
-				settings: { forgejoBaseUrl: baseUrl, watchedRepos: watched.split('\n'), prInactivityDays: inactivityDays }
+				settings: {
+					forgejoBaseUrl: baseUrl,
+					watchedRepos: watched.split('\n'),
+					prInactivityDays: inactivityDays,
+					jobLogs: { maxAgeDays: logDays || 0, maxTotalMb: logMb || 0 }
+				}
 			});
 			show(r.settings);
 			saveMessage = 'Saved';
@@ -144,6 +154,14 @@
 			<textarea id="watched" rows="3" class={field} bind:value={watched}></textarea>
 			<label for="inactivity" class={label}>Hide PRs not updated for (days, 0 = never)</label>
 			<input id="inactivity" type="number" min="0" max="36500" class="{field} w-32" bind:value={inactivityDays} />
+			<h2 class="mt-2 text-[length:var(--type-section-title)] font-semibold">Job logs</h2>
+			<p class="text-[length:var(--type-caption)] text-muted-foreground">
+				Anvil keeps each completed job's log so it is not read from Forgejo again. Leave both empty to keep every log; set either to remove the oldest first.
+			</p>
+			<label for="log-days" class={label}>Keep for (days)</label>
+			<input id="log-days" type="number" min="0" max="36500" class="{field} w-32" bind:value={logDays} />
+			<label for="log-mb" class={label}>Keep at most (MB)</label>
+			<input id="log-mb" type="number" min="0" max="1000000" class="{field} w-32" bind:value={logMb} />
 			<div class="flex items-center gap-3">
 				<button type="submit" class={primary}>Save</button>
 				<span role="status" class="text-[length:var(--type-control)] text-muted-foreground">{saveMessage}</span>

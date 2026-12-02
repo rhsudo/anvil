@@ -29,6 +29,11 @@ pub struct Forge {
     pub commit_diffs: HashMap<String, String>,
     /// Commit statuses by head SHA.
     pub statuses: HashMap<String, Vec<Value>>,
+    /// Actions runs (`ActionRun` JSON) by head SHA; their jobs (`ActionRunJob` JSON, with `steps`) by run id.
+    pub runs: HashMap<String, Vec<Value>>,
+    pub jobs: HashMap<i64, Vec<Value>>,
+    /// Job logs by `job:attempt`.
+    pub job_logs: HashMap<String, String>,
     /// Which PRs each search returns, by search flag (`created`, `assigned`, `review_requested`).
     pub search: HashMap<&'static str, Vec<String>>,
     /// Branch JSON by `owner/name:branch`; a missing branch answers 404, which Anvil reads as unprotected.
@@ -117,20 +122,22 @@ pub async fn start() -> (String, Shared) {
             "/api/v1/repos/issues/search",
             get(|State(forge): State<Shared>, Query(q): Query<HashMap<String, String>>| async move {
                 let f = forge.lock().unwrap();
-                let flag = ["created", "assigned", "review_requested"]
+                let flag = ["created", "assigned", "review_requested", "reviewed"]
                     .into_iter()
                     .find(|k| q.get(*k).map(String::as_str) == Some("true"));
                 let keys = flag.and_then(|k| f.search.get(k)).cloned().unwrap_or_default();
+                // Open by default, as Anvil's searches ask; a closed search finds closed PRs.
+                let state = q.get("state").cloned().unwrap_or_else(|| "open".into());
                 let issues = keys
                     .iter()
                     .filter_map(|k| {
                         let (repo, n) = k.split_once('#')?;
                         let p = find(&f, repo, n.parse().ok()?)?;
-                        Some(json!({
+                        (p["state"] == state.as_str()).then(|| json!({
                             "number": p["number"],
                             "updated_at": p["updated_at"],
                             "repository": {"full_name": repo},
-                            "pull_request": {"draft": false, "merged": false},
+                            "pull_request": {"draft": false, "merged": p["merged"]},
                         }))
                     })
                     .collect();
@@ -139,10 +146,11 @@ pub async fn start() -> (String, Shared) {
         )
         .route(
             "/api/v1/repos/{owner}/{name}/pulls",
-            get(|State(forge): State<Shared>, Path((o, n)): Path<(String, String)>| async move {
+            get(|State(forge): State<Shared>, Path((o, n)): Path<(String, String)>, Query(q): Query<HashMap<String, String>>| async move {
                 let f = forge.lock().unwrap();
                 let repo = format!("{o}/{n}");
-                list(f.prs.iter().filter(|p| p["base"]["repo"]["full_name"] == repo.as_str() && p["state"] == "open").cloned().collect())
+                let state = q.get("state").cloned().unwrap_or_else(|| "open".into());
+                list(f.prs.iter().filter(|p| p["base"]["repo"]["full_name"] == repo.as_str() && p["state"] == state.as_str()).cloned().collect())
             }),
         )
         .route(
@@ -186,6 +194,59 @@ pub async fn start() -> (String, Shared) {
             "/api/v1/repos/{owner}/{name}/issues/{n}/comments",
             get(|State(forge): State<Shared>, Path((o, r, n)): Path<(String, String, u64)>| async move {
                 list(forge.lock().unwrap().comments.get(&key(&format!("{o}/{r}"), n)).cloned().unwrap_or_default())
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/statuses/{sha}",
+            get(|State(forge): State<Shared>, Path((_, _, sha)): Path<(String, String, String)>| async move {
+                list(forge.lock().unwrap().statuses.get(&sha).cloned().unwrap_or_default())
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/actions/runs",
+            get(|State(forge): State<Shared>, Query(q): Query<HashMap<String, String>>| async move {
+                let sha = q.get("head_sha").cloned().unwrap_or_default();
+                let runs = forge.lock().unwrap().runs.get(&sha).cloned().unwrap_or_default();
+                Json(json!({"total_count": runs.len(), "workflow_runs": runs}))
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/actions/runs/{run}/jobs",
+            get(|State(forge): State<Shared>, Path((_, _, run)): Path<(String, String, i64)>| async move {
+                // Listed without steps, as Forgejo lists them.
+                let jobs = forge.lock().unwrap().jobs.get(&run).cloned().unwrap_or_default();
+                Json(jobs.into_iter().map(|mut j| { j["steps"] = Value::Null; j }).collect::<Vec<_>>())
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/actions/jobs/{job}",
+            get(|State(forge): State<Shared>, Path((_, _, job)): Path<(String, String, i64)>| async move {
+                let found = forge.lock().unwrap().jobs.values().flatten().find(|j| j["id"] == job).cloned();
+                match found {
+                    Some(j) => Json(j).into_response(),
+                    None => (StatusCode::NOT_FOUND, Json(json!({"message": "not found"}))).into_response(),
+                }
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/actions/jobs/{job}/logs",
+            get(|State(forge): State<Shared>, Path((_, _, job)): Path<(String, String, i64)>, Query(q): Query<HashMap<String, String>>| async move {
+                let forge = forge.lock().unwrap();
+                let latest = forge.jobs.values().flatten().find(|j| j["id"] == job).and_then(|j| j["attempt"].as_i64()).unwrap_or(1);
+                let attempt = q.get("attempt").cloned().unwrap_or_else(|| latest.to_string());
+                // `job:attempt:step` holds a step's log; the whole log is its steps' in order, or `job:attempt`.
+                let key = format!("{job}:{attempt}");
+                let text = match q.get("step") {
+                    Some(step) => forge.job_logs.get(&format!("{key}:{step}")).cloned(),
+                    None => forge.job_logs.get(&key).cloned().or_else(|| {
+                        let parts: Vec<String> = (0..).map_while(|n| forge.job_logs.get(&format!("{key}:{n}")).cloned()).collect();
+                        (!parts.is_empty()).then(|| parts.concat())
+                    }),
+                };
+                match text {
+                    Some(text) => text.into_response(),
+                    None => (StatusCode::NOT_FOUND, Json(json!({"message": "not found"}))).into_response(),
+                }
             }),
         )
         .route(
@@ -273,6 +334,50 @@ pub async fn call(base: &str, method: &str, body: Value) -> (u16, Value) {
         .unwrap();
     let status = res.status().as_u16();
     (status, res.json().await.unwrap_or(Value::Null))
+}
+
+/// A server stream over the Connect protocol (JSON): each message as it arrives; an error ends it as `{"error": …}`.
+pub async fn stream(
+    base: &str,
+    method: &str,
+    body: Value,
+) -> tokio::sync::mpsc::UnboundedReceiver<Value> {
+    use futures::StreamExt;
+    let json = serde_json::to_vec(&body).unwrap();
+    let mut envelope = vec![0u8];
+    envelope.extend((json.len() as u32).to_be_bytes());
+    envelope.extend(json);
+    let res = reqwest::Client::new()
+        .post(format!("{base}/api/anvil.v1.{method}"))
+        .header("content-type", "application/connect+json")
+        .body(envelope)
+        .send()
+        .await
+        .unwrap();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut body = res.bytes_stream();
+        let mut buf: Vec<u8> = vec![];
+        while let Some(Ok(chunk)) = body.next().await {
+            buf.extend_from_slice(&chunk);
+            while buf.len() >= 5 {
+                let len = u32::from_be_bytes(buf[1..5].try_into().unwrap()) as usize;
+                if buf.len() < 5 + len {
+                    break;
+                }
+                let (flags, msg): (u8, Value) = (
+                    buf[0],
+                    serde_json::from_slice(&buf[5..5 + len]).unwrap_or(Value::Null),
+                );
+                buf.drain(..5 + len);
+                // Flag 2 ends the stream; it carries an error, if any.
+                if flags & 2 == 0 || msg.get("error").is_some() {
+                    let _ = tx.send(msg);
+                }
+            }
+        }
+    });
+    rx
 }
 
 pub struct Anvil {

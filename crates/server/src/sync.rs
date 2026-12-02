@@ -12,8 +12,7 @@ use futures::{StreamExt, TryStreamExt};
 
 use crate::host::{self, Found};
 
-/// How many PRs are read at once.
-const CONCURRENCY: usize = 6;
+use crate::host::CONCURRENCY;
 
 #[derive(Clone, Debug, Default)]
 pub struct Prefs {
@@ -243,4 +242,49 @@ async fn read_signals(
         checks,
         author_association: None,
     })
+}
+
+/// Base branches after the merges that count (`base_ci::latest_merges`): each branch's head and its combined status.
+/// A head already seen passing is not read again. Reads that fail leave that branch out for this pass.
+// shortcut: failures are dropped silently (base CI never stops the queue); surface them as warnings if they hide one.
+pub async fn base_ci(
+    forgejo: &Forgejo,
+    login: &str,
+    watched: &[String],
+    previous: &[anvil_core::base_ci::BaseCi],
+    base: &str,
+    now: i64,
+) -> Vec<anvil_core::base_ci::BaseCi> {
+    use anvil_core::base_ci::{BASE_CI_WINDOW_MS, base_ci_of, latest_merges};
+    let since = time::OffsetDateTime::from_unix_timestamp((now - BASE_CI_WINDOW_MS) / 1000)
+        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+    let mut merges = host::searched_merges(forgejo, since)
+        .await
+        .unwrap_or_default();
+    let lists = futures::stream::iter(watched)
+        .map(|repo| host::recent_merges(forgejo, repo))
+        .buffered(CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+    merges.extend(lists.into_iter().flatten().flatten());
+    futures::stream::iter(latest_merges(merges, login, watched, now))
+        .map(|m| async move {
+            let head = host::branch_head(forgejo, &m.member.repo, &m.member.base_branch)
+                .await
+                .ok()?;
+            let passed = previous.iter().find(|p| {
+                p.repo == m.member.repo && p.branch == m.member.base_branch && p.head_sha == head
+            });
+            if let Some(p) = passed.filter(|p| p.state == "success") {
+                return Some(p.clone());
+            }
+            let combined = host::combined_status_json(forgejo, &m.member.repo, &head)
+                .await
+                .ok()?;
+            Some(base_ci_of(&m, &head, &combined, base))
+        })
+        .buffered(CONCURRENCY)
+        .filter_map(|b| async move { b })
+        .collect()
+        .await
 }

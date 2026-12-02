@@ -1,0 +1,60 @@
+{
+ "id": 339,
+ "run_id": 274,
+ "attempt": 1,
+ "handle": "3066c3fb-83d6-49a3-93be-b5f1b72505b8",
+ "repo_id": 17,
+ "owner_id": 1,
+ "name": "checks",
+ "html_url": "https://git.example.com/rh/anvil/actions/runs/66/jobs/0/attempt/1",
+ "needs": null,
+ "runs_on": [
+  "self-hosted"
+ ],
+ "task_id": 318,
+ "status": "success",
+ "steps": [
+  {
+   "number": 0,
+   "name": "Set up job",
+   "status": "success",
+   "started": "2026-12-02T11:37:49-05:00",
+   "stopped": "2026-12-02T11:37:51-05:00"
+  },
+  {
+   "number": 1,
+   "name": "actions/checkout@v4",
+   "status": "success",
+   "started": "2026-12-02T11:37:51-05:00",
+   "stopped": "2026-12-02T11:37:52-05:00"
+  },
+  {
+   "number": 2,
+   "name": "actions/cache@v4",
+   "status": "success",
+   "started": "2026-12-02T11:37:52-05:00",
+   "stopped": "2026-12-02T11:38:29-05:00"
+  },
+  {
+   "number": 3,
+   "name": "actions/cache@v4",
+   "status": "success",
+   "started": "2026-12-02T11:38:29-05:00",
+   "stopped": "2026-12-02T11:38:34-05:00"
+  },
+  {
+   "number": 4,
+   "name": "apt-get update && apt-get install -y --no-install-recommends protobuf-compiler\n[ -x \"$HOME/.cargo/bin/rustup\" ] || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none\nexport PATH=\"$HOME/.ca\u2026",
+   "status": "success",
+   "started": "2026-12-02T11:38:34-05:00",
+   "stopped": "2026-12-02T11:40:30-05:00"
+  },
+  {
+   "number": 5,
+   "name": "Complete job",
+   "status": "success",
+   "started": "2026-12-02T11:40:30-05:00",
+   "stopped": "2026-12-02T11:40:32-05:00"
+  }
+ ]
+}

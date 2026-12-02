@@ -13,13 +13,14 @@ use anvil_core::pr_inactivity;
 use anvil_core::syntax_scope::SyntaxLanguage;
 
 use crate::host::{self, Secret};
-use crate::proto::anvil::v1::{AuthStatus, CodeIntelligence, QueueSnapshot, Settings};
+use crate::proto::anvil::v1::{AuthStatus, CodeIntelligence, JobLogs, QueueSnapshot, Settings};
 
 const FORGEJO_BASE_URL: &str = "forgejo_base_url";
 const FORGEJO_TOKEN: &str = "forgejo_token";
 const WATCHED_REPOS: &str = "watched_repos";
 const PR_INACTIVITY_DAYS: &str = "pr_inactivity_days";
 const CODE_INTELLIGENCE: &str = "code_intelligence";
+const JOB_LOGS: &str = "job_logs";
 
 /// Why an actor refused a request. Controllers map each kind to a ConnectRPC code.
 #[derive(Debug)]
@@ -87,6 +88,26 @@ pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
             .and_then(|d| d.parse().ok())
             .unwrap_or(pr_inactivity::DEFAULT_PR_INACTIVITY_DAYS),
         code_intelligence: code_intelligence_proto(&code_intelligence(pool).await?).into(),
+        job_logs: job_logs(pool).await?.into(),
+        ..Default::default()
+    })
+}
+
+/// Settings › Job logs (`{"maxAgeDays", "maxTotalMb"}`); 0 or unset keeps everything.
+pub(crate) async fn job_logs(pool: &SqlitePool) -> Result<JobLogs, sqlx::Error> {
+    let saved: serde_json::Value = get(pool, JOB_LOGS)
+        .await?
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let n = |k: &str| {
+        saved
+            .get(k)
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0) as u32
+    };
+    Ok(JobLogs {
+        max_age_days: n("maxAgeDays"),
+        max_total_mb: n("maxTotalMb"),
         ..Default::default()
     })
 }
@@ -177,6 +198,10 @@ impl Handler<UpdateSettings> for SettingsActor {
             // Unset: left as it is, so a form without these switches cannot reset them.
             if let Some(c) = s.code_intelligence.as_option() {
                 rows.push((CODE_INTELLIGENCE, code_intelligence_json(c)));
+            }
+            if let Some(j) = s.job_logs.as_option() {
+                let value = serde_json::json!({ "maxAgeDays": j.max_age_days, "maxTotalMb": j.max_total_mb });
+                rows.push((JOB_LOGS, value.to_string()));
             }
             for (key, value) in rows {
                 sqlx::query(

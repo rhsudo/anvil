@@ -24,6 +24,14 @@ service PrService {
   rpc GetCommits(GetCommitsRequest) returns (GetCommitsResponse);
   // One commit and its changed files (from its diff against its first parent).
   rpc GetCommit(GetCommitRequest) returns (GetCommitResponse);
+  // The checks of the PR's head commit: Forgejo Actions jobs (with their steps) and other commit statuses.
+  rpc GetChecks(GetChecksRequest) returns (GetChecksResponse);
+  // One job's log: from SQLite when stored, else from Forgejo (stored once the job has completed).
+  rpc GetJobLog(GetJobLogRequest) returns (GetJobLogResponse);
+  // The checks list again each time it changes: every 2 s while a check runs, every 15 s otherwise.
+  rpc WatchChecks(WatchChecksRequest) returns (stream WatchChecksResponse);
+  // A job's log as it grows: each running step's log every 2 s, until the job completes and its log is stored.
+  rpc WatchJobLog(WatchJobLogRequest) returns (stream WatchJobLogResponse);
 }
 
 message PrRef {
@@ -53,6 +61,17 @@ message GetPrResponse {
   string description = 2; // Markdown, as written
   repeated PrFile files = 3;
   string diff_warning = 4; // set when the diff's line counts disagree with the PR's
+  // A merged PR: CI on the branch it merged into, when that is failing or still running.
+  BaseCi base_ci = 5;
+}
+
+// CI on a base branch after a merge: the combined status of the branch's head commit.
+message BaseCi {
+  string branch = 1;
+  string head_sha = 2;
+  string state = 3; // failure | pending
+  string failing_url = 4; // the first failing job or status
+  bool head_is_merge = 5; // the branch head is this PR's merge commit
 }
 
 // One click on a gap bar.
@@ -368,4 +387,86 @@ message GetCommitResponse {
   PrCommit commit = 1;
   repeated PrFile files = 2; // `viewed` is the commit's mark
   string parent = 3; // the first parent; empty for an initial commit
+}
+
+message GetChecksRequest {
+  PrRef pr = 1;
+}
+
+message GetChecksResponse {
+  string head_sha = 1;
+  repeated PrCheck checks = 2; // current, in the donor's order: attention, running, passed, skipped
+  repeated PrCheck superseded = 3; // jobs of older runs of the same workflow and event
+  string summary = 4; // "2 running · 3 passed"
+  uint32 attention = 5;
+  uint32 running = 6;
+  string warning = 7;
+}
+
+message PrCheck {
+  string id = 1; // job:<id> | status:<id>
+  string kind = 2; // actions | status
+  string name = 3;
+  string workflow = 4; // the workflow file, or the status's context
+  string group = 5; // attention | running | passed | skipped
+  string label = 6; // "Failed", "Running", …
+  string description = 7; // a status's own text
+  string url = 8; // the job's page, or the status's target
+  int64 job_id = 9;
+  uint32 attempt = 10;
+  string run_title = 11;
+  int64 run_number = 12;
+  string event = 13;
+  string duration = 14; // "2m 47s"; empty while it has not started
+  repeated CheckStep steps = 15;
+  string started_at = 16; // RFC 3339, for a running job's ticking duration
+}
+
+message CheckStep {
+  string name = 1;
+  uint32 number = 2;
+  string group = 3;
+  string label = 4;
+  string duration = 5;
+  string started_at = 6;
+}
+
+message GetJobLogRequest {
+  PrRef pr = 1;
+  int64 job_id = 2;
+  uint32 attempt = 3; // 0: the latest
+}
+
+message GetJobLogResponse {
+  string text = 1; // the whole log, ANSI codes stripped, when it is not split by step (a job without steps)
+  bool stored = 2; // read from SQLite
+  bool live = 3; // the job is still running: read now, not stored
+  string refused = 4; // over the configured cap: why nothing is shown or stored
+  uint64 bytes = 5;
+  repeated StepLog steps = 6; // per step; on WatchJobLog, only the steps whose log changed
+}
+
+message WatchChecksRequest {
+  PrRef pr = 1;
+}
+
+message WatchChecksResponse {
+  GetChecksResponse checks = 1;
+}
+
+message WatchJobLogRequest {
+  PrRef pr = 1;
+  int64 job_id = 2;
+  uint32 attempt = 3; // 0: the latest
+}
+
+message WatchJobLogResponse {
+  GetJobLogResponse log = 1;
+}
+
+// One step's log so far, ANSI codes stripped. It replaces what the page had for that step.
+message StepLog {
+  uint32 number = 1;
+  string text = 2;
+  bool done = 3; // the step has finished: its log will not change
 }

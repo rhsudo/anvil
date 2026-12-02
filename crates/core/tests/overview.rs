@@ -45,6 +45,7 @@ fn model_at(
         now,
         team_requests: team,
         excluded,
+        base_ci: &[],
     })
 }
 

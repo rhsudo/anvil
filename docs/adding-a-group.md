@@ -44,6 +44,12 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 6. **Controller**: a struct in `services.rs` implementing the generated trait (`QueueSvc`, `services.rs:175`); it only
    sends messages and maps errors with `app_error` (`services.rs:30`). Register it in `app()` (`lib.rs:93`) and import
    `<Area>ServiceExt` (`lib.rs:26`).
+7. **Job logs** (G5c) are the one large blob store: table `job_logs` (`migrations/0005_job_logs.sql`), zstd through
+   `crates/server/src/job_logs.rs` (`read`, `store`, `prune`). Store only a completed job's log, keyed
+   (repo, job, attempt): Forgejo reruns a job in place under the same id, so the attempt keeps the earlier log. Limits
+   come from Settings (`actors::job_logs`); with none set, nothing is pruned. The mock (`tests/support/mod.rs`) serves
+   runs by `head_sha`, a run's jobs as a bare array without steps (as Forgejo does), single jobs with steps, and logs by
+   `job:attempt`; `Forge.calls` counts log reads.
 
 ## 4. Tests
 

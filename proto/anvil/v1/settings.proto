@@ -15,6 +15,14 @@ message Settings {
   uint32 pr_inactivity_days = 3;
   // Unset in an update: left as it is.
   CodeIntelligence code_intelligence = 4;
+  // Unset in an update: left as it is.
+  JobLogs job_logs = 5;
+}
+
+// Stored job logs are kept until these limits, oldest first; 0 keeps everything.
+message JobLogs {
+  uint32 max_age_days = 1;
+  uint32 max_total_mb = 2;
 }
 
 // Whether diffs show code structure (breadcrumbs, Show whole function), whether a short definition around a change
