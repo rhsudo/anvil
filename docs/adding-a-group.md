@@ -63,6 +63,10 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 - **Code structure in mocks**: `GetFileParts` with `structure: true` reads the head text (and the old side at the PR's
   `merge_base` for a delete-only hunk); give the mock PR a `merge_base` and serve `raw` at it. `Forge.reads` records
   each raw read as `sha:path`. `crates/server/tests/structure.rs` reuses the core syntax-scope fixture.
+- **Viewed in mocks**: `crates/server/tests/viewed.rs` ticks through `PrService/SetViewed` and reads marks back with
+  `GetPr`; a restart is a second `anvil()` on the same database. Symbol ticks need the file's structure first
+  (`GetFileParts` with `structure: true`), as the UI does. In Playwright, wait for a tick's response before a reload:
+  the browser drops a request still queued behind the structure requests.
 - **Pierre renders in a shadow root**: Playwright's `locator('[data-line]')` pierces it, but a failure's
   `error-context.md` snapshot leaves it out, so debug with `el.shadowRoot` in `evaluate`. `pre[data-diff-type="split" | "single"]` tells the layout.
 
@@ -71,7 +75,11 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 1. One line in `ui/src/lib/api.ts` (`queue`, `:13`).
 2. Streams: a `$state` store fed by one `for await` loop that reconnects (`ui/src/lib/queue.svelte.ts`).
 3. Optimistic actions: one XState actor per action (`ui/src/lib/optimistic.ts:24,72`). It shows the expected value,
-   settles when a snapshot reflects it, reverts on error, and never decides a domain result.
+   settles when a snapshot reflects it, reverts on error, and never decides a domain result. An action whose own
+   response is the answer (Viewed) uses `requestMachine` / `startRequest` in the same file
+   (`ui/src/lib/review.svelte.ts`).
+   Keyboard shortcuts: a `<svelte:window onkeydown>` on the page that owns them (the PR page's `v` / `n`); skip keys
+   typed into inputs and keys with Ctrl / Meta / Alt.
 4. Styling: Tailwind v4 utilities on the donor's tokens (`ui/src/app.css`, `ui/src/tokens.css`), shared control classes
    in `ui/src/lib/ui.ts`. No component `<style>` blocks. Look at how the donor styles the screen first.
 5. Shared pieces: `SyncLine.svelte` (sync state + Refresh), `SnoozeMenu.svelte` (snooze presets for one PR), `tones` in

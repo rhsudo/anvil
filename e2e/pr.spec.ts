@@ -159,7 +159,15 @@ test('a PR opens from the queue, shows its diff with gaps to reveal, and is read
 	await expect(page).toHaveURL(/\/pr\/team\/app\/1$/);
 	await expect(page.getByRole('heading', { name: 'Gaps and a huge file' })).toBeVisible();
 	await expect(page.getByTestId('pr-state')).toHaveText('open');
-	await expect(page.getByTestId('file-list').getByRole('link')).toHaveText([/src\/gaps\.ts/, /zz\/huge\.ts/, /src\/last\.ts/, /src\/scope\.ts/]);
+	// The files as a tree: folders, then the files in each.
+	const treeFiles = page.getByTestId('tree-file');
+	await expect(treeFiles).toHaveCount(4);
+	expect(await treeFiles.evaluateAll((rows) => rows.map((r) => r.getAttribute('data-path')))).toEqual([
+		'src/gaps.ts',
+		'src/last.ts',
+		'src/scope.ts',
+		'zz/huge.ts'
+	]);
 
 	// The hunk headers name their new lines, as the core test asserts; the patch alone shows three gaps.
 	const ranges = gapsFile(page).getByTestId('hunk-range');
@@ -241,4 +249,80 @@ test('hunks name the code around them; a crumb shows its definition and marks it
 	await crumbs.nth(1).click();
 	await expect(marked).toHaveAttribute('data-here', other);
 	expect(await marked.evaluate((el) => getComputedStyle(el, '::after').animationName)).toBe(`anvil-here-band-${other}`);
+});
+
+test('the tree lists changed symbols to jump to; v marks a file viewed and folds it; a folder marks viewed; both survive a reload', async ({
+	page
+}) => {
+	await signIn(page);
+	await page.goto('/pr/team/app/1');
+	const scopeFile = page.locator('[data-testid=tree-file][data-path="src/scope.ts"]');
+	const symbol = (name: string) => scopeFile.getByTestId('tree-symbol').filter({ hasText: name });
+	await expect(symbol('short')).toHaveCount(1);
+	await expect(symbol('save')).toHaveCount(1);
+	// The outline under the file header names the same symbols, and stays in view while the file scrolls.
+	const scope = page.getByRole('region', { name: 'src/scope.ts' });
+	const outline = scope.getByTestId('outline');
+	await expect(outline).toContainText('short');
+	await expect(outline).toHaveCSS('position', 'sticky');
+	// A long hunk renders in slices of 200 rows; where two meet, neither keeps its padding, so no band splits the hunk.
+	const slices = page.getByRole('region', { name: 'zz/huge.ts' }).locator('[data-testid=changes-diff] [style*=contain-intrinsic]');
+	await expect(slices.nth(0).locator('[data-code]').first()).toHaveCSS('padding-bottom', '0px');
+	await expect(slices.nth(1).locator('[data-code]').first()).toHaveCSS('padding-top', '0px');
+	await expect(slices.nth(0).locator('[data-code]').first()).toHaveCSS('scrollbar-width', 'none');
+	await expect(slices.last().locator('[data-code]').first()).toHaveCSS('scrollbar-width', 'thin');
+	// They scroll sideways as one: a narrow window makes the lines overflow; scrolling one slice moves the next.
+	await page.setViewportSize({ width: 700, height: 900 });
+	await slices.nth(1).scrollIntoViewIfNeeded();
+	const first = slices.nth(0).locator('[data-code]').first();
+	const second = slices.nth(1).locator('[data-code]').first();
+	await expect.poll(() => second.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+	await first.evaluate((el) => (el.scrollLeft = 120));
+	await expect.poll(() => second.evaluate((el) => el.scrollLeft)).toBe(120);
+	await page.setViewportSize({ width: 1280, height: 720 });
+
+	// A file with symbols collapses in the tree.
+	await scopeFile.getByRole('button', { name: 'Collapse src/scope.ts' }).click();
+	await expect(symbol('short')).toHaveCount(0);
+	await scopeFile.getByRole('button', { name: 'Expand src/scope.ts' }).click();
+	await expect(symbol('short')).toHaveCount(1);
+
+	// A tick that fails puts the fold back: the diff is there again.
+	await page.route('**/SetViewed', (route) => route.abort());
+	// A click, not check(): the failed tick may undo itself before check() can see the box ticked.
+	await scope.getByTestId('file-viewed').click();
+	await expect(page.getByRole('alert').filter({ hasText: 'Viewed not saved' })).toBeVisible();
+	await expect(scope.getByTestId('changes-diff')).toHaveCount(1);
+	await expect(scope.getByTestId('file-viewed')).not.toBeChecked();
+	await page.unroute('**/SetViewed');
+
+	// Going to short() and pressing v marks its file viewed: it folds to its header and is struck through in the tree.
+	await symbol('short').getByRole('button').click();
+	await Promise.all([page.waitForResponse(/SetViewed/), page.keyboard.press('v')]);
+	await expect(scopeFile).toHaveAttribute('data-viewed', 'true');
+	await expect(scope.getByTestId('changes-diff')).toHaveCount(0);
+	await expect(scope.getByTestId('file-viewed')).toBeChecked();
+
+	// Mark folder viewed ticks every file under it, and folds them.
+	const zz = page.locator('[data-testid=tree-folder][data-path="zz"]');
+	// A reload drops a tick still waiting in the browser's queue, so wait for it to land.
+	await Promise.all([
+		page.waitForResponse(/SetViewed/),
+		zz.getByRole('button', { name: 'Mark folder zz as viewed' }).click()
+	]);
+	const huge = page.locator('[data-testid=tree-file][data-path="zz/huge.ts"]');
+	await expect(huge).toHaveAttribute('data-viewed', 'true');
+	await expect(page.getByRole('region', { name: 'zz/huge.ts' }).getByTestId('changes-diff')).toHaveCount(0);
+
+	// Both stay viewed, and folded, across a reload.
+	await page.reload();
+	await expect(huge).toHaveAttribute('data-viewed', 'true');
+	await expect(scopeFile).toHaveAttribute('data-viewed', 'true');
+	await expect(scope.getByTestId('changes-diff')).toHaveCount(0);
+
+	// Unticking opens the diff again. Both are unticked, so the database the specs share starts clean.
+	await scope.getByTestId('file-viewed').uncheck();
+	await expect(scope.getByTestId('changes-diff')).toHaveCount(1);
+	await zz.getByRole('button', { name: 'Mark folder zz as unviewed' }).click();
+	await expect(huge).toHaveAttribute('data-viewed', 'false');
 });

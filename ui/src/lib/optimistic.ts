@@ -91,3 +91,45 @@ export function startOptimistic(
 	actor.start();
 	return pending;
 }
+
+/**
+ * An optimistic action whose own response is the server's answer (Viewed ticks): shown as expected while the request
+ * runs, then the response replaces it, or it reverts when the request fails.
+ */
+export const requestMachine = setup({
+	types: {
+		context: {} as { call: () => Promise<unknown>; error: string },
+		input: {} as { call: () => Promise<unknown> }
+	},
+	actors: { send: fromPromise(({ input }: { input: () => Promise<unknown> }) => input()) }
+}).createMachine({
+	id: 'request',
+	context: ({ input }) => ({ ...input, error: '' }),
+	initial: 'pending',
+	states: {
+		pending: {
+			invoke: {
+				src: 'send',
+				input: ({ context }) => context.call,
+				onDone: 'confirmed',
+				onError: {
+					target: 'failed',
+					actions: assign({ error: ({ event }) => ConnectError.from(event.error).rawMessage })
+				}
+			}
+		},
+		confirmed: { type: 'final' },
+		failed: { after: { 6_000: 'confirmed' } }
+	}
+});
+
+/** Starts one request action. `update` gets its state while it runs or has failed; `done` once it settles. */
+export function startRequest(
+	call: () => Promise<unknown>,
+	update: (state: 'pending' | 'failed', error: string) => void,
+	done: () => void
+) {
+	const actor = createActor(requestMachine, { input: { call } });
+	actor.subscribe((s) => (s.status === 'done' ? done() : update(s.value as 'pending' | 'failed', s.context.error)));
+	actor.start();
+}

@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/pr.proto.
  */
 export const file_anvil_v1_pr: GenFile = /*@__PURE__*/
-  fileDesc("ChFhbnZpbC92MS9wci5wcm90bxIIYW52aWwudjEiMwoFUHJSZWYSDQoFb3duZXIYASABKAkSDAoEcmVwbxgCIAEoCRINCgVpbmRleBgDIAEoDSKGAQoGUHJGaWxlEgwKBHBhdGgYASABKAkSFQoNcHJldmlvdXNfcGF0aBgCIAEoCRIOCgZzdGF0dXMYAyABKAkSEQoJYWRkaXRpb25zGAQgASgNEhEKCWRlbGV0aW9ucxgFIAEoDRIOCgZiaW5hcnkYBiABKAgSEQoJaGFzX3BhdGNoGAcgASgIIisKDEdldFByUmVxdWVzdBIbCgJwchgBIAEoCzIPLmFudmlsLnYxLlByUmVmIn4KDUdldFByUmVzcG9uc2USIQoCcHIYASABKAsyFS5hbnZpbC52MS5QdWxsUmVxdWVzdBITCgtkZXNjcmlwdGlvbhgCIAEoCRIfCgVmaWxlcxgDIAMoCzIQLmFudmlsLnYxLlByRmlsZRIUCgxkaWZmX3dhcm5pbmcYBCABKAkiKwoJR2FwUmV2ZWFsEgsKA2dhcBgBIAEoDRIRCglkaXJlY3Rpb24YAiABKAkiPAoQRGVmaW5pdGlvblJldmVhbBIMCgRraW5kGAEgASgJEg0KBXN0YXJ0GAIgASgNEgsKA2VuZBgDIAEoDSJTCg5TaG93RGVmaW5pdGlvbhIqCgZyZXZlYWwYASABKAsyGi5hbnZpbC52MS5EZWZpbml0aW9uUmV2ZWFsEhUKDWFmdGVyX3JldmVhbHMYAiABKA0itQEKE0dldEZpbGVQYXJ0c1JlcXVlc3QSGwoCcHIYASABKAsyDy5hbnZpbC52MS5QclJlZhIMCgRwYXRoGAIgASgJEiQKB3JldmVhbHMYAyADKAsyEy5hbnZpbC52MS5HYXBSZXZlYWwSJwoFc2hvd3MYBCADKAsyGC5hbnZpbC52MS5TaG93RGVmaW5pdGlvbhIRCgljb2xsYXBzZWQYBSADKAkSEQoJc3RydWN0dXJlGAYgASgIIlEKCURpZmZTbGljZRILCgNrZXkYASABKAkSDQoFcGF0Y2gYAiABKAkSFAoMdW5pZmllZF9yb3dzGAMgASgNEhIKCnNwbGl0X3Jvd3MYBCABKA0imAEKBUNydW1iEg0KBWNydW1iGAEgASgJEg8KB2tleXdvcmQYAiABKAkSEgoKanVtcF9sYWJlbBgDIAEoCRIqCgZyZXZlYWwYBCABKAsyGi5hbnZpbC52MS5EZWZpbml0aW9uUmV2ZWFsEg0KBXN0YXJ0GAUgASgNEhMKC3Byb3Zpc2lvbmFsGAYgASgIEgsKA2VuZBgHIAEoDSKsAgoIRGlmZkh1bmsSCwoDa2V5GAEgASgJEhMKC3JhbmdlX2xhYmVsGAIgASgJEhQKDHJhbmdlX3Nwb2tlbhgDIAEoCRINCgVhZGRlZBgEIAEoDRIPCgdkZWxldGVkGAUgASgNEiMKBnNsaWNlcxgGIAMoCzITLmFudmlsLnYxLkRpZmZTbGljZRIfCgZjcnVtYnMYByADKAsyDy5hbnZpbC52MS5DcnVtYhIVCg1jcnVtYnNfc3Bva2VuGAggASgJEioKBnJldmVhbBgJIAEoCzIaLmFudmlsLnYxLkRlZmluaXRpb25SZXZlYWwSFAoMcmV2ZWFsX2xhYmVsGAogASgJEhEKCXNjb3BlX2tleRgLIAEoCRIWCg5jb2xsYXBzZV9sYWJlbBgMIAEoCSKAAQoKRGlmZkdhcEJhchILCgNnYXAYASABKA0SDQoFc3RhcnQYAiABKA0SEAoDZW5kGAMgASgNSACIAQESEwoGaGlkZGVuGAQgASgNSAGIAQESDQoFYWJvdmUYBSABKAgSDQoFYmVsb3cYBiABKAhCBgoEX2VuZEIJCgdfaGlkZGVuIlsKCERpZmZQYXJ0EiIKBGh1bmsYASABKAsyEi5hbnZpbC52MS5EaWZmSHVua0gAEiMKA2dhcBgCIAEoCzIULmFudmlsLnYxLkRpZmZHYXBCYXJIAEIGCgRwYXJ0Ik0KFEdldEZpbGVQYXJ0c1Jlc3BvbnNlEiEKBXBhcnRzGAEgAygLMhIuYW52aWwudjEuRGlmZlBhcnQSEgoKZ2FwX3N0YXR1cxgCIAEoCTKUAQoJUHJTZXJ2aWNlEjgKBUdldFByEhYuYW52aWwudjEuR2V0UHJSZXF1ZXN0GhcuYW52aWwudjEuR2V0UHJSZXNwb25zZRJNCgxHZXRGaWxlUGFydHMSHS5hbnZpbC52MS5HZXRGaWxlUGFydHNSZXF1ZXN0Gh4uYW52aWwudjEuR2V0RmlsZVBhcnRzUmVzcG9uc2ViBnByb3RvMw", [file_anvil_v1_queue]);
+  fileDesc("ChFhbnZpbC92MS9wci5wcm90bxIIYW52aWwudjEiMwoFUHJSZWYSDQoFb3duZXIYASABKAkSDAoEcmVwbxgCIAEoCRINCgVpbmRleBgDIAEoDSKWAQoGUHJGaWxlEgwKBHBhdGgYASABKAkSFQoNcHJldmlvdXNfcGF0aBgCIAEoCRIOCgZzdGF0dXMYAyABKAkSEQoJYWRkaXRpb25zGAQgASgNEhEKCWRlbGV0aW9ucxgFIAEoDRIOCgZiaW5hcnkYBiABKAgSEQoJaGFzX3BhdGNoGAcgASgIEg4KBnZpZXdlZBgIIAEoCCIrCgxHZXRQclJlcXVlc3QSGwoCcHIYASABKAsyDy5hbnZpbC52MS5QclJlZiJ+Cg1HZXRQclJlc3BvbnNlEiEKAnByGAEgASgLMhUuYW52aWwudjEuUHVsbFJlcXVlc3QSEwoLZGVzY3JpcHRpb24YAiABKAkSHwoFZmlsZXMYAyADKAsyEC5hbnZpbC52MS5QckZpbGUSFAoMZGlmZl93YXJuaW5nGAQgASgJIisKCUdhcFJldmVhbBILCgNnYXAYASABKA0SEQoJZGlyZWN0aW9uGAIgASgJIjwKEERlZmluaXRpb25SZXZlYWwSDAoEa2luZBgBIAEoCRINCgVzdGFydBgCIAEoDRILCgNlbmQYAyABKA0iUwoOU2hvd0RlZmluaXRpb24SKgoGcmV2ZWFsGAEgASgLMhouYW52aWwudjEuRGVmaW5pdGlvblJldmVhbBIVCg1hZnRlcl9yZXZlYWxzGAIgASgNIrUBChNHZXRGaWxlUGFydHNSZXF1ZXN0EhsKAnByGAEgASgLMg8uYW52aWwudjEuUHJSZWYSDAoEcGF0aBgCIAEoCRIkCgdyZXZlYWxzGAMgAygLMhMuYW52aWwudjEuR2FwUmV2ZWFsEicKBXNob3dzGAQgAygLMhguYW52aWwudjEuU2hvd0RlZmluaXRpb24SEQoJY29sbGFwc2VkGAUgAygJEhEKCXN0cnVjdHVyZRgGIAEoCCJRCglEaWZmU2xpY2USCwoDa2V5GAEgASgJEg0KBXBhdGNoGAIgASgJEhQKDHVuaWZpZWRfcm93cxgDIAEoDRISCgpzcGxpdF9yb3dzGAQgASgNIpgBCgVDcnVtYhINCgVjcnVtYhgBIAEoCRIPCgdrZXl3b3JkGAIgASgJEhIKCmp1bXBfbGFiZWwYAyABKAkSKgoGcmV2ZWFsGAQgASgLMhouYW52aWwudjEuRGVmaW5pdGlvblJldmVhbBINCgVzdGFydBgFIAEoDRITCgtwcm92aXNpb25hbBgGIAEoCBILCgNlbmQYByABKA0irAIKCERpZmZIdW5rEgsKA2tleRgBIAEoCRITCgtyYW5nZV9sYWJlbBgCIAEoCRIUCgxyYW5nZV9zcG9rZW4YAyABKAkSDQoFYWRkZWQYBCABKA0SDwoHZGVsZXRlZBgFIAEoDRIjCgZzbGljZXMYBiADKAsyEy5hbnZpbC52MS5EaWZmU2xpY2USHwoGY3J1bWJzGAcgAygLMg8uYW52aWwudjEuQ3J1bWISFQoNY3J1bWJzX3Nwb2tlbhgIIAEoCRIqCgZyZXZlYWwYCSABKAsyGi5hbnZpbC52MS5EZWZpbml0aW9uUmV2ZWFsEhQKDHJldmVhbF9sYWJlbBgKIAEoCRIRCglzY29wZV9rZXkYCyABKAkSFgoOY29sbGFwc2VfbGFiZWwYDCABKAkigAEKCkRpZmZHYXBCYXISCwoDZ2FwGAEgASgNEg0KBXN0YXJ0GAIgASgNEhAKA2VuZBgDIAEoDUgAiAEBEhMKBmhpZGRlbhgEIAEoDUgBiAEBEg0KBWFib3ZlGAUgASgIEg0KBWJlbG93GAYgASgIQgYKBF9lbmRCCQoHX2hpZGRlbiJbCghEaWZmUGFydBIiCgRodW5rGAEgASgLMhIuYW52aWwudjEuRGlmZkh1bmtIABIjCgNnYXAYAiABKAsyFC5hbnZpbC52MS5EaWZmR2FwQmFySABCBgoEcGFydCKzAQoUR2V0RmlsZVBhcnRzUmVzcG9uc2USIQoFcGFydHMYASADKAsyEi5hbnZpbC52MS5EaWZmUGFydBISCgpnYXBfc3RhdHVzGAIgASgJEiQKB3N5bWJvbHMYAyADKAsyEy5hbnZpbC52MS5TeW1ib2xSb3cSFwoPb3V0bGluZV9zdW1tYXJ5GAQgASgJEiUKBnZpZXdlZBgFIAEoCzIVLmFudmlsLnYxLlZpZXdlZFN0YXRlIrkBCglTeW1ib2xSb3cSCgoCaWQYASABKAkSDAoEbmFtZRgCIAEoCRIMCgRraW5kGAMgASgJEg4KBmNoYW5nZRgEIAEoCRINCgVkZXB0aBgFIAEoDRIMCgRsaW5lGAYgASgNEgwKBHNpZGUYByABKAkSCwoDZW5kGAggASgNEgwKBGl0ZW0YCSABKAgSDQoFYWRkZWQYCiABKAUSDwoHZGVsZXRlZBgLIAEoBRIOCgZzcG9rZW4YDCABKAkiVQoLVmlld2VkU3RhdGUSDAoEcGF0aBgBIAEoCRIOCgZ2aWV3ZWQYAiABKAgSCwoDaWRzGAMgAygJEgwKBGRvbmUYBCABKA0SDQoFdG90YWwYBSABKA0iWwoQU2V0Vmlld2VkUmVxdWVzdBIbCgJwchgBIAEoCzIPLmFudmlsLnYxLlByUmVmEg0KBXBhdGhzGAIgAygJEgsKA2lkcxgDIAMoCRIOCgZ2aWV3ZWQYBCABKAgiOQoRU2V0Vmlld2VkUmVzcG9uc2USJAoFZmlsZXMYASADKAsyFS5hbnZpbC52MS5WaWV3ZWRTdGF0ZTLaAQoJUHJTZXJ2aWNlEjgKBUdldFByEhYuYW52aWwudjEuR2V0UHJSZXF1ZXN0GhcuYW52aWwudjEuR2V0UHJSZXNwb25zZRJNCgxHZXRGaWxlUGFydHMSHS5hbnZpbC52MS5HZXRGaWxlUGFydHNSZXF1ZXN0Gh4uYW52aWwudjEuR2V0RmlsZVBhcnRzUmVzcG9uc2USRAoJU2V0Vmlld2VkEhouYW52aWwudjEuU2V0Vmlld2VkUmVxdWVzdBobLmFudmlsLnYxLlNldFZpZXdlZFJlc3BvbnNlYgZwcm90bzM", [file_anvil_v1_queue]);
 
 /**
  * @generated from message anvil.v1.PrRef
@@ -85,6 +85,11 @@ export type PrFile = Message<"anvil.v1.PrFile"> & {
    * @generated from field: bool has_patch = 7;
    */
   hasPatch: boolean;
+
+  /**
+   * @generated from field: bool viewed = 8;
+   */
+  viewed: boolean;
 };
 
 /**
@@ -568,6 +573,26 @@ export type GetFilePartsResponse = Message<"anvil.v1.GetFilePartsResponse"> & {
    * @generated from field: string gap_status = 2;
    */
   gapStatus: string;
+
+  /**
+   * With structure: the file's changed symbols as tree rows, depth first. Empty before the file is parsed, or for a
+   * file without a grammar.
+   *
+   * @generated from field: repeated anvil.v1.SymbolRow symbols = 3;
+   */
+  symbols: SymbolRow[];
+
+  /**
+   * "Changes 2 functions and 1 class"
+   *
+   * @generated from field: string outline_summary = 4;
+   */
+  outlineSummary: string;
+
+  /**
+   * @generated from field: anvil.v1.ViewedState viewed = 5;
+   */
+  viewed?: ViewedState | undefined;
 };
 
 /**
@@ -576,6 +601,196 @@ export type GetFilePartsResponse = Message<"anvil.v1.GetFilePartsResponse"> & {
  */
 export const GetFilePartsResponseSchema: GenMessage<GetFilePartsResponse> = /*@__PURE__*/
   messageDesc(file_anvil_v1_pr, 13);
+
+/**
+ * A row of a file's symbol tree (file › class › method). The top-level changes, if any, come first.
+ *
+ * @generated from message anvil.v1.SymbolRow
+ */
+export type SymbolRow = Message<"anvil.v1.SymbolRow"> & {
+  /**
+   * `class:Store>method:flush`; what its Viewed tick is kept under
+   *
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string name = 2;
+   */
+  name: string;
+
+  /**
+   * function | method | class | interface | type | enum | variable | module | top | body
+   *
+   * @generated from field: string kind = 3;
+   */
+  kind: string;
+
+  /**
+   * added | modified | removed | context
+   *
+   * @generated from field: string change = 4;
+   */
+  change: string;
+
+  /**
+   * 0 under the file
+   *
+   * @generated from field: uint32 depth = 5;
+   */
+  depth: number;
+
+  /**
+   * its first changed line: where going to it lands
+   *
+   * @generated from field: uint32 line = 6;
+   */
+  line: number;
+
+  /**
+   * before | after: the side `line` is on
+   *
+   * @generated from field: string side = 7;
+   */
+  side: string;
+
+  /**
+   * its last line on that side
+   *
+   * @generated from field: uint32 end = 8;
+   */
+  end: number;
+
+  /**
+   * a review item: ticked, counted and walked by `v`
+   *
+   * @generated from field: bool item = 9;
+   */
+  item: boolean;
+
+  /**
+   * @generated from field: int32 added = 10;
+   */
+  added: number;
+
+  /**
+   * @generated from field: int32 deleted = 11;
+   */
+  deleted: number;
+
+  /**
+   * "function merge, added"
+   *
+   * @generated from field: string spoken = 12;
+   */
+  spoken: string;
+};
+
+/**
+ * Describes the message anvil.v1.SymbolRow.
+ * Use `create(SymbolRowSchema)` to create a new message.
+ */
+export const SymbolRowSchema: GenMessage<SymbolRow> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 14);
+
+/**
+ * What the reader has marked in one file.
+ *
+ * @generated from message anvil.v1.ViewedState
+ */
+export type ViewedState = Message<"anvil.v1.ViewedState"> & {
+  /**
+   * @generated from field: string path = 1;
+   */
+  path: string;
+
+  /**
+   * @generated from field: bool viewed = 2;
+   */
+  viewed: boolean;
+
+  /**
+   * the symbols ticked
+   *
+   * @generated from field: repeated string ids = 3;
+   */
+  ids: string[];
+
+  /**
+   * review items viewed (all of them when the file is)
+   *
+   * @generated from field: uint32 done = 4;
+   */
+  done: number;
+
+  /**
+   * review items; 0 before the file is parsed
+   *
+   * @generated from field: uint32 total = 5;
+   */
+  total: number;
+};
+
+/**
+ * Describes the message anvil.v1.ViewedState.
+ * Use `create(ViewedStateSchema)` to create a new message.
+ */
+export const ViewedStateSchema: GenMessage<ViewedState> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 15);
+
+/**
+ * @generated from message anvil.v1.SetViewedRequest
+ */
+export type SetViewedRequest = Message<"anvil.v1.SetViewedRequest"> & {
+  /**
+   * @generated from field: anvil.v1.PrRef pr = 1;
+   */
+  pr?: PrRef | undefined;
+
+  /**
+   * files (a folder's, or one); with `ids`, exactly one
+   *
+   * @generated from field: repeated string paths = 2;
+   */
+  paths: string[];
+
+  /**
+   * symbols of that one file; empty: the files themselves
+   *
+   * @generated from field: repeated string ids = 3;
+   */
+  ids: string[];
+
+  /**
+   * @generated from field: bool viewed = 4;
+   */
+  viewed: boolean;
+};
+
+/**
+ * Describes the message anvil.v1.SetViewedRequest.
+ * Use `create(SetViewedRequestSchema)` to create a new message.
+ */
+export const SetViewedRequestSchema: GenMessage<SetViewedRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 16);
+
+/**
+ * @generated from message anvil.v1.SetViewedResponse
+ */
+export type SetViewedResponse = Message<"anvil.v1.SetViewedResponse"> & {
+  /**
+   * @generated from field: repeated anvil.v1.ViewedState files = 1;
+   */
+  files: ViewedState[];
+};
+
+/**
+ * Describes the message anvil.v1.SetViewedResponse.
+ * Use `create(SetViewedResponseSchema)` to create a new message.
+ */
+export const SetViewedResponseSchema: GenMessage<SetViewedResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 17);
 
 /**
  * One pull request: its metadata and its diff. The server reads the PR's whole diff from Forgejo, splits it into
@@ -603,6 +818,17 @@ export const PrService: GenService<{
     methodKind: "unary";
     input: typeof GetFilePartsRequestSchema;
     output: typeof GetFilePartsResponseSchema;
+  },
+  /**
+   * Ticks or unticks files, or symbols of one file, as Viewed. The server decides what the file reads after it: the
+   * last symbol ticked marks the file, any untick unmarks it.
+   *
+   * @generated from rpc anvil.v1.PrService.SetViewed
+   */
+  setViewed: {
+    methodKind: "unary";
+    input: typeof SetViewedRequestSchema;
+    output: typeof SetViewedResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_anvil_v1_pr, 0);

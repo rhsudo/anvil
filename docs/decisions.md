@@ -76,3 +76,13 @@ Not ported yet: the donor's web fonts (`fonts.css`: Plus Jakarta Sans, JetBrains
 **View state replays on the server.** Gap clicks, shown definitions (ordered among the clicks by `after_reveals`) and collapsed show-scope keys travel with each `GetFileParts`, as G3's clicks do. A pinned signature splits a gap, so later clicks name gaps after the split; replaying in order keeps them right.
 
 **Code intelligence settings** are one JSON row (`code_intelligence`) in the settings table, read with the donor's parser. An update without the field leaves it unchanged, so the existing Settings form does not reset it.
+
+## Review progress (G4b)
+
+**Viewed lives on the server.** The donor keeps marks in its app-data SQLite through IPC; Anvil keeps them in its own (`viewed` table, one row per tick) and decides what a file reads after a tick on the server (`file_after_tick` in `SetViewed`). The UI shows a tick as expected while the request runs (`requestMachine` in `ui/src/lib/optimistic.ts`), then takes the server's answer.
+
+**Files are ticked, not symbols** (user's choice, G4b review). Symbols in the tree and the outline are for finding one's way; `v` marks the file. The server keeps its symbol-tick support (`file_after_tick`) for a later return.
+
+**Marks are keyed by content.** A file's key hashes path, previous path, status, blob and patch (the donor's `changeId`), so a new head that leaves a file's change alone keeps its marks and a new change starts afresh. Symbol marks sit under the file's key. The donor's per-item carry-over across a changed file (review prints) is not ported.
+
+**A native tree.** `@pierre/trees` lists paths; the donor encodes symbols as fake path segments with invisible markers to fit them in. Anvil's tree is a small Svelte component over the files and each file's symbol rows.

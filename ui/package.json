@@ -41,6 +41,7 @@
 		"@connectrpc/connect": "^2.3.0",
 		"@connectrpc/connect-web": "^2.3.0",
 		"@pierre/diffs": "^1.6.4",
+		"@pierre/vscode-icons": "^0.0.9",
 		"xstate": "^5.33.4"
 	}
 }

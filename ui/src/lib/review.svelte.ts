@@ -1,0 +1,105 @@
+// What the reader has reviewed in the open PR: each file's changed symbols (from its structure response, to find one's
+// way) and Viewed state (from the server), plus the ticks in flight. Files are ticked Viewed, not symbols; while a
+// tick runs, the file shows as expected.
+import { pr } from './api.ts';
+import { startRequest } from './optimistic.ts';
+import type { SymbolRow, ViewedState } from '../client/anvil/v1/pr_pb.ts';
+
+/** A PR as the page names it. */
+export interface PrRef {
+	owner: string;
+	repo: string;
+	index: number;
+}
+
+interface FileReview {
+	symbols: SymbolRow[];
+	summary: string;
+	state?: ViewedState;
+}
+interface Tick {
+	id: number;
+	path: string;
+	/** Empty: the file itself. */
+	ids: string[];
+	viewed: boolean;
+	state: 'pending' | 'failed';
+	error: string;
+}
+
+export const review: {
+	files: Record<string, FileReview>;
+	ticks: Tick[];
+	folded: Record<string, boolean>;
+	/** Per file, how many Viewed answers have landed: a structure response sent before one keeps the newer state. */
+	answers: Record<string, number>;
+} = $state({ files: {}, ticks: [], folded: {}, answers: {} });
+
+let nextId = 0;
+
+/** A new PR: forget the last one's. */
+export function resetReview() {
+	review.files = {};
+	review.ticks = [];
+	review.folded = {};
+	review.answers = {};
+}
+
+/** Whether a file's diff is folded to its header: a file ticked Viewed as a whole folds, unticked it opens again; a
+ * file the PR opens with Viewed starts folded. Ticking its symbols one by one leaves it open. */
+export const folded = (path: string, initial = false) => review.folded[path] ?? initial;
+export const unfold = (path: string) => (review.folded[path] = false);
+
+/** How many Viewed answers the file has had: read before a structure request, handed back to `setSymbols`. */
+export const answersFor = (path: string) => review.answers[path] ?? 0;
+
+/** A structure response: its Viewed state counts only if no tick's answer landed since it was asked for (`asked`). */
+export function setSymbols(
+	path: string,
+	symbols: SymbolRow[],
+	summary: string,
+	state: ViewedState | undefined,
+	asked: number
+) {
+	const fresh = state && asked === answersFor(path);
+	review.files[path] = { symbols, summary, state: fresh ? state : review.files[path]?.state };
+}
+
+export function setViewedStates(states: ViewedState[]) {
+	for (const s of states) {
+		review.files[s.path] = { ...(review.files[s.path] ?? { symbols: [], summary: '' }), state: s };
+		review.answers[s.path] = answersFor(s.path) + 1;
+	}
+}
+
+/** Ticks or unticks symbols of one file, or whole files (`ids` empty). */
+export function tick(prRef: PrRef, paths: string[], ids: string[], viewed: boolean) {
+	const id = nextId++;
+	const entries = paths.map((path) => ({ id, path, ids, viewed, state: 'pending' as const, error: '' }));
+	review.ticks = [...review.ticks, ...entries];
+	// A file ticked as a whole folds; a failed tick puts each file's fold back as it was.
+	const before = paths.map((path) => [path, review.folded[path]] as const);
+	if (!ids.length) for (const path of paths) review.folded[path] = viewed;
+	startRequest(
+		async () => setViewedStates((await pr.setViewed({ pr: prRef, paths, ids, viewed })).files),
+		(state, error) => {
+			review.ticks = review.ticks.map((t) => (t.id === id ? { ...t, state, error } : t));
+			if (state === 'failed' && !ids.length)
+				for (const [path, was] of before) {
+					if (was === undefined) delete review.folded[path];
+					else review.folded[path] = was;
+				}
+		},
+		() => (review.ticks = review.ticks.filter((t) => t.id !== id))
+	);
+}
+
+const inFlight = (path: string) => review.ticks.filter((t) => t.path === path && t.state === 'pending');
+
+/** Whether the file reads Viewed, with ticks in flight applied. */
+export function fileViewed(path: string, initial = false): boolean {
+	const file = inFlight(path).findLast((t) => !t.ids.length);
+	return file ? file.viewed : (review.files[path]?.state?.viewed ?? initial);
+}
+
+export const failedTicks = () => review.ticks.filter((t) => t.state === 'failed');
