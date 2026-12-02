@@ -38,7 +38,6 @@ export interface SliceView {
 	/** The file's path names the language. */
 	name: string;
 	prevName?: string;
-	/** Added and deleted files have one side: always unified. */
 	layout: Layout;
 	wrap: boolean;
 }
@@ -53,6 +52,8 @@ export function slice(view: SliceView): Attachment<HTMLElement> {
 		}
 		diff.name = view.name;
 		if (view.prevName) diff.prevName = view.prevName;
+		// Pierre drops the empty side of a new or deleted file; in split view the reader wants it, blank.
+		if (view.layout === 'split') diff.type = 'change';
 		const options: FileDiffOptions<undefined, undefined> = {
 			// shortcut: one built-in theme; the donor's theme picker and contrast pass come with settings.
 			theme: 'pierre-dark',

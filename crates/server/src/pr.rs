@@ -12,9 +12,9 @@ use sqlx::SqlitePool;
 
 use anvil_core::diff_files::{ChangedFile, FileStatus, files_of_unified_diff};
 use anvil_core::diff_gaps::{
-    GAP_STEP, GapDirection, GapPart, GapReveals, HUNK_SLICE_LIMIT, HUNK_SLICE_SIZE, SMALL_GAP,
-    after_lines, diff_gaps, hunk_counts, hunk_range, hunk_slices, matches_after, parse_patch,
-    reveal_gap, revealed_parts,
+    GAP_STEP, GapDirection, GapPart, GapReveals, HUNK_SLICE_LIMIT, HUNK_SLICE_SIZE, RowKind,
+    SMALL_GAP, after_lines, diff_gaps, hunk_counts, hunk_range, hunk_slices, matches_after,
+    parse_patch, reveal_gap, revealed_parts,
 };
 use anvil_core::host_access::access_message;
 use anvil_core::workbench::{ReviewMember, Role};
@@ -310,9 +310,21 @@ impl Handler<GetFileParts> for PrActor {
                 None => load(&client(&pool).await?, &repo, number, None).await?,
             };
             let mut file = find(&loaded)?;
-            // A deleted file has no text at the head (the donor reads none): its after side is empty, so no gap bars.
-            if file.status == FileStatus::Deleted {
-                return Ok((loaded, file, Some(Arc::new(Vec::new())), ""));
+            // A deleted file has no text at the head (the donor reads none), and an added file's patch is its whole
+            // text: both are known without a read, and neither has unchanged lines to reveal.
+            match file.status {
+                FileStatus::Deleted => return Ok((loaded, file, Some(Arc::new(Vec::new())), "")),
+                FileStatus::Added => {
+                    let rows = parse_patch(file.patch.as_deref().unwrap_or_default());
+                    let lines = rows
+                        .iter()
+                        .flat_map(|h| &h.rows)
+                        .filter(|r| r.kind != RowKind::Del)
+                        .map(|r| r.text.clone())
+                        .collect();
+                    return Ok((loaded, file, Some(Arc::new(lines)), ""));
+                }
+                _ => {}
             }
             // Reveals need the file's text at the head; until the first one, the patch is all there is.
             if !wants_text || file.patch.is_none() {
