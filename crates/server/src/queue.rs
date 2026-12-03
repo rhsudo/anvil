@@ -23,8 +23,8 @@ use anvil_core::pr_list_sort::sort_queue_items;
 use anvil_core::pr_read_state::{MarkPrReadRequest, ReadStore, unread_description};
 use anvil_core::pr_review_status::pr_review_status;
 use anvil_core::queue_filters::{
-    QueueFilters, describe_queue_filters, matches_queue_filters, normalize_queue_filters,
-    with_lane_urls,
+    QueueFilters, count_briefings, describe_queue_filters, matches_queue_filters,
+    normalize_queue_filters, with_lane_urls,
 };
 use anvil_core::queue_groups::group_queue_items_with;
 use anvil_core::queue_signals::{QueueSignalRequest, QueueSignals, viewer_review};
@@ -42,6 +42,8 @@ use anvil_core::workbench::{
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+
+use crate::briefings::BriefState;
 use sqlx::SqlitePool;
 
 use crate::actors::{self, AppError, Event, EventBus, Publish};
@@ -201,6 +203,8 @@ pub struct QueueActor {
     reads: ReadStore,
     /// Base branches after recent merges (plan.md G5): failing ones are Overview Fix rows.
     base_ci: Vec<BaseCi>,
+    /// Briefings and the run writing them (G7b).
+    pub(crate) briefs: BriefState,
 }
 
 impl QueueActor {
@@ -224,16 +228,17 @@ impl QueueActor {
             undo_seq: 0,
             reads: ReadStore::default(),
             base_ci: Vec::new(),
+            briefs: BriefState::default(),
         }
     }
 
-    fn publish(&self) {
+    pub(crate) fn publish(&self) {
         self.bus
             .do_send(Publish(Event::Queue(Arc::new(self.snapshot((self.now)())))));
     }
 
     /// A member Anvil knows by URL: from the last sync, else a starred or muted copy.
-    fn known(&self, url: &str) -> Option<ReviewMember> {
+    pub(crate) fn known(&self, url: &str) -> Option<ReviewMember> {
         self.cache
             .get(url)
             .map(|c| c.member.clone())
@@ -273,6 +278,7 @@ impl QueueActor {
             starred_urls: starred
                 .contains(&member.url)
                 .then(|| vec![member.url.clone()]),
+            briefing: self.briefs.item(member),
             subject,
             ..Default::default()
         }
@@ -311,6 +317,15 @@ impl QueueActor {
                     Some(&backs),
                 )
             })
+            .collect()
+    }
+
+    /// The PRs the queue shows now, in order.
+    pub(crate) fn shown_members(&self) -> Vec<ReviewMember> {
+        self.snapshot((self.now)())
+            .rows
+            .iter()
+            .filter_map(|r| self.known(&r.member.as_option()?.url))
             .collect()
     }
 
@@ -387,10 +402,24 @@ impl QueueActor {
                         .filter(|r| !r.unread.is_empty())
                         .map(|r| unread_description(&r.unread))
                         .unwrap_or_default(),
+                    briefing: self.briefs.row(member).into(),
                     ..Default::default()
                 }
             })
             .collect();
+        let briefings = self.briefs.status_proto(
+            &count_briefings(
+                &all,
+                &with_lane_urls(&filters, Some(&model.urls)),
+                now,
+                login,
+                Some(&merge),
+            ),
+            shown
+                .iter()
+                .filter(|i| self.briefs.needs(&i.subject.members[0]))
+                .count(),
+        );
         let views = &self.views;
         let saved = pb::SavedViews {
             views: views
@@ -448,6 +477,8 @@ impl QueueActor {
         let overview = overview_proto(&model);
         pb::QueueSnapshot {
             overview: overview.into(),
+            briefings: Some(briefings).into(),
+            daily: self.briefs.daily_proto().into(),
             sync: pb::SyncStatus {
                 status: match self.sync.status {
                     SyncStatus::Idle => "idle",

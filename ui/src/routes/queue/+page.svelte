@@ -8,6 +8,7 @@
 	import type { QueueFilters } from '../../client/anvil/v1/queue_pb.ts';
 	import { field, ghost, primary } from '#lib/ui.ts';
 	import SyncLine from '#lib/SyncLine.svelte';
+	import BriefingBar from '#lib/BriefingBar.svelte';
 	import { prParams } from '#lib/links.ts';
 
 	const tab =
@@ -231,6 +232,8 @@
 		</form>
 		<p data-testid="description" class="text-[length:var(--type-caption)] text-muted-foreground">{s.description || 'All PRs'} · {rows.length} of {s.total}
 			{#if f.lane}<button type="button" class="ml-2 underline" onclick={() => edit({ lane: '' })}>Clear lane</button>{/if}</p>
+
+		<BriefingBar {s} {edit} />
 
 		<ul class="rounded-lg border bg-card px-4">
 			{#each rows as { row, starred }, i (row.member?.url)}

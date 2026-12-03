@@ -9,10 +9,12 @@
 //   FAKE_PI_START_FAIL  print this on stderr and exit 1 before answering
 //   FAKE_PI_REJECT      refuse every prompt with this error
 //   FAKE_PI_SILENT      read commands, answer none (a pi that hangs)
-//   FAKE_PI_REPLIES     the answers to a guide prompt (one with an `<anvil-guide:id>` marker; default: the sample
-//                       guide-reply.txt here), `{NONCE}` replaced by the id: separated by a line `=====`, the first,
-//                       or one per prompt in order across runs when FAKE_PI_REPLIES_N names a file to count in (the
-//                       last repeats)
+//   FAKE_PI_REPLIES     the answers to a guide or briefing prompt (one with an `<anvil-guide:id>` or
+//                       `<anvil-briefing:id>` marker; default: the sample guide-reply.txt or briefing-reply.txt here),
+//                       `{NONCE}` replaced by the id: separated by a line `=====`, the first, or one per prompt in
+//                       order across runs when FAKE_PI_REPLIES_N names a file to count in (the last repeats)
+//   FAKE_PI_DAILY       the answer to a daily briefing prompt (`<anvil-daily:id>`; default: daily-reply.txt here),
+//                       `{NONCE}` replaced by the id and `{PR}` by the first PR the prompt lists
 //   FAKE_PI_PROMPTS     append {pid, prompt} here for each prompt
 // A message containing "exit 1" makes it print to stderr and exit 1 mid-reply; one containing "slowly" replays slowly.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -64,14 +66,21 @@ function keep(message) {
 let running = false;
 const queue = { steering: [], followUp: [] };
 
-/** The next scripted answer, with the prompt's guide marker id filled in. */
+const MARKER = /<anvil-(guide|briefing|daily):([0-9a-f]+)>/;
+
+/** The next scripted answer, with the prompt's marker id filled in. */
 function scripted(prompt) {
-	const file = process.env.FAKE_PI_REPLIES ?? join(here, 'guide-reply.txt');
+	const [, tag, nonce] = MARKER.exec(prompt);
+	if (tag === 'daily') {
+		const pr = /"pr":"([^"]+)"/.exec(prompt)?.[1] ?? '';
+		const text = readFileSync(process.env.FAKE_PI_DAILY ?? join(here, 'daily-reply.txt'), 'utf8');
+		return text.replaceAll('{NONCE}', nonce).replaceAll('{PR}', pr);
+	}
+	const file = process.env.FAKE_PI_REPLIES ?? join(here, `${tag}-reply.txt`);
 	const replies = readFileSync(file, 'utf8').split('\n=====\n');
 	const counter = process.env.FAKE_PI_REPLIES_N;
 	const n = counter && existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0;
 	if (counter) writeFileSync(counter, String(n + 1));
-	const nonce = /<anvil-guide:([0-9a-f]+)>/.exec(prompt)?.[1] ?? '';
 	return replies[Math.min(n, replies.length - 1)].replaceAll('{NONCE}', nonce);
 }
 
@@ -92,7 +101,7 @@ async function takeIn(text, delay) {
 	send({ type: 'message_end', message });
 	keep(message);
 	if (process.env.FAKE_PI_PROMPTS) appendFileSync(process.env.FAKE_PI_PROMPTS, JSON.stringify({ pid: process.pid, prompt: text }) + '\n');
-	if (text.includes('<anvil-guide:')) {
+	if (MARKER.test(text)) {
 		const records = textReply(scripted(text));
 		for (const r of records) {
 			if (delay) await sleep(delay);

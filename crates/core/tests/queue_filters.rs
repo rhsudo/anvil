@@ -4,9 +4,9 @@
 //! Dropped:
 //! - "briefing focus respects all filters and retains review priority…" (79): `prioritizeBriefings`, briefings group.
 //! - "retired dependency filters migrate to all stacks…" (97): stacks.
-//! - "briefing counts cover every state and name the reasons for paused briefings" (239) and "briefing counts apply
-//!   every other filter…" (269, except its last two assertions, kept below): `tallyBriefings`/`countBriefings`,
-//!   briefings group.
+//! - "briefing counts cover every state and name the reasons for paused briefings" (239): Anvil has no pauses; its
+//!   states are counted in `briefing_counts_cover_every_state_anvil_has`. "briefing counts apply every other filter…"
+//!   (269) is ported below with Anvil's states.
 //! - "a notification digest filters the queue to its PRs…" (309): notifications are not in the port.
 //! - The `prioritizeBriefings` assertions inside 108, 125, 199 and 220; the stack-only assertions of 48, 125, 140,
 //!   199 and 220 (a matching member keeps its whole stack).
@@ -612,6 +612,7 @@ fn the_briefing_filter_is_a_saved_removable_queue_filter() {
             pause_detail: None,
             manual: None,
             updated_at: "now".into(),
+            stale: false,
         }),
         ..item(member(5))
     };
@@ -714,4 +715,91 @@ fn the_lane_filter_is_saved_as_a_word_resolved_to_prs_and_ignored_where_unresolv
         }]
     );
     assert_eq!(active_queue_filter_count(&filters), 1);
+}
+
+fn briefed(n: u64, status: Option<BriefingStatus>, stale: bool, author: &str) -> QueueItem {
+    QueueItem {
+        briefing: status.map(|status| Briefing {
+            key: "b".into(),
+            status,
+            pause_reason: None,
+            pause_detail: None,
+            manual: None,
+            updated_at: "now".into(),
+            stale,
+        }),
+        ..item(ReviewMember {
+            author: author.into(),
+            ..member(n)
+        })
+    }
+}
+
+#[test]
+fn briefing_counts_cover_every_state_anvil_has() {
+    use BriefingStatus::*;
+    let items = [
+        briefed(1, Some(Ready), false, "alice"),
+        briefed(2, Some(Ready), true, "alice"),
+        briefed(3, Some(Generating), false, "alice"),
+        briefed(4, Some(Failed), false, "alice"),
+        briefed(5, Some(Cancelled), false, "alice"),
+        briefed(6, None, false, "alice"),
+    ];
+    assert_eq!(
+        tally_briefings(&items),
+        BriefingCounts {
+            all: 6,
+            generating: 1,
+            queued: 0,
+            ready: 1,
+            stale: 1,
+            failed: 1,
+            none: 2
+        }
+    );
+}
+
+#[test]
+fn briefing_counts_apply_every_other_filter_so_each_count_is_what_its_chip_shows() {
+    use BriefingStatus::*;
+    let items = [
+        briefed(1, Some(Ready), false, "alice"),
+        briefed(2, Some(Ready), true, "bob"),
+        briefed(3, Some(Ready), true, "alice"),
+        briefed(4, None, false, "alice"),
+    ];
+    let alice = QueueFilters {
+        author: "alice".into(),
+        ..d()
+    };
+    let counts = count_briefings(&items, &alice, now(), None, None);
+    assert_eq!(
+        (counts.all, counts.ready, counts.stale, counts.none),
+        (3, 1, 1, 1)
+    );
+    // A briefing filter never changes its own counts.
+    let stale_only = QueueFilters {
+        briefing: BriefingFilter::Stale,
+        ..alice.clone()
+    };
+    assert_eq!(
+        count_briefings(&items, &stale_only, now(), None, None),
+        counts
+    );
+    for (state, n) in [
+        (BriefingFilter::Ready, counts.ready),
+        (BriefingFilter::Stale, counts.stale),
+        (BriefingFilter::None, counts.none),
+    ] {
+        let f = QueueFilters {
+            briefing: state,
+            ..alice.clone()
+        };
+        assert_eq!(
+            items.iter().filter(|i| matches(i, &f)).count(),
+            n,
+            "{state:?}"
+        );
+    }
 }

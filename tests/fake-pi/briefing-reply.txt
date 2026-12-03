@@ -1,0 +1,4 @@
+I read the change.
+<anvil-briefing:{NONCE}>
+{"summary": "Uploads now retry three times before giving up.", "systems": ["uploads", "retry policy"], "priorities": ["Check that a retry cannot duplicate an upload."]}
+</anvil-briefing:{NONCE}>

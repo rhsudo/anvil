@@ -69,6 +69,13 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    writing state's `chat_id`, and later under "What pi did". The JSON retry is a reply in the same session. A model's answer is read from a nonce-tagged marker block, so text
    in a diff cannot pose as the answer. The fake pi answers any prompt with an `<anvil-guide:id>` marker from
    `tests/fake-pi/guide-reply.txt` (or `FAKE_PI_REPLIES`, with `FAKE_PI_REPLIES_N` to answer in order), echoing the id.
+10. **Briefings** (G7b): AI runs only when the user asks. Prompt, evidence caps, key and parsing are pure
+   (`anvil_core::briefing`); `crates/server/src/briefings.rs` runs one `Agent::quick` per PR in a single task (Brief
+   all, or one row's Brief) and keeps the latest per PR in SQLite (`briefings`). The queue owns the state the page
+   sees: `BriefState` lives in `QueueActor`, the runner changes it with `UpdateBriefs` (then a snapshot goes out), and
+   the snapshot computes "out of date" by comparing the stored key (head, title, description) with the row's. Model
+   output is shown as plain text, never Markdown. The fake pi answers `<anvil-briefing:id>` from
+   `briefing-reply.txt` and `<anvil-daily:id>` from `daily-reply.txt` (`{PR}` is the first PR the prompt lists).
 
 ## 4. Tests
 

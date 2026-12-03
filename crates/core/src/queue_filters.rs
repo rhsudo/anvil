@@ -1,9 +1,9 @@
 //! Ported from the donor's `lib/queue-filters.ts`.
 //!
-//! Not ported: briefing tallies and prioritization (the briefings group), the notification-digest `urls` filter
+//! Not ported: briefing prioritization (Anvil briefs only when asked, in the queue's order), the notification-digest `urls` filter
 //! (notifications are dropped), and the retired dependency migration (stacks are
-//! dropped, so `kind: "stack"` normalizes to `all`). The briefing and explanation filters are kept as data; until
-//! their groups land no item carries a briefing or explanation, so they match only `all` / `none`.
+//! dropped, so `kind: "stack"` normalizes to `all`). The explanation filter is kept as data: no item carries an
+//! explanation, so it matches only `all` / `none`. The briefing filter adds `stale` and `none` to the donor's states.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -70,7 +70,9 @@ choice!(BriefingFilter {
     Queued,
     Ready,
     Paused,
-    Failed
+    Failed,
+    Stale,
+    None
 });
 choice!(BriefingScope { Matches, All });
 choice!(MergeFilter { All, Conflicts });
@@ -313,17 +315,71 @@ pub fn matches_repositories(repo: &str, filters: &QueueFilters) -> bool {
             .is_none_or(|list| list.is_empty() || list.iter().any(|r| same(r, repo)))
 }
 
-/// Cancelled and missing briefings have no state of their own; they match only `All`.
+/// A briefing's filter state. Cancelled and missing briefings are `None`; a ready one written before the PR's latest
+/// change is `Stale`.
+fn briefing_state(briefing: Option<&Briefing>) -> BriefingFilter {
+    match briefing.map(|b| (b.status, b.stale)) {
+        Some((BriefingStatus::Generating, _)) => BriefingFilter::Generating,
+        Some((BriefingStatus::Queued, _)) => BriefingFilter::Queued,
+        Some((BriefingStatus::Ready, false)) => BriefingFilter::Ready,
+        Some((BriefingStatus::Ready, true)) => BriefingFilter::Stale,
+        Some((BriefingStatus::Paused, _)) => BriefingFilter::Paused,
+        Some((BriefingStatus::Failed, _)) => BriefingFilter::Failed,
+        Some((BriefingStatus::Cancelled, _)) | None => BriefingFilter::None,
+    }
+}
+
 fn briefing_matches(briefing: Option<&Briefing>, filter: BriefingFilter) -> bool {
-    let state = match briefing.map(|b| b.status) {
-        Some(BriefingStatus::Generating) => BriefingFilter::Generating,
-        Some(BriefingStatus::Queued) => BriefingFilter::Queued,
-        Some(BriefingStatus::Ready) => BriefingFilter::Ready,
-        Some(BriefingStatus::Paused) => BriefingFilter::Paused,
-        Some(BriefingStatus::Failed) => BriefingFilter::Failed,
-        Some(BriefingStatus::Cancelled) | None => return false,
+    briefing_state(briefing) == filter
+}
+
+/// Counts for the briefing chips.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BriefingCounts {
+    pub all: usize,
+    pub generating: usize,
+    pub queued: usize,
+    pub ready: usize,
+    pub stale: usize,
+    pub failed: usize,
+    pub none: usize,
+}
+
+/// The donor's `tallyBriefings`, with Anvil's states (no pauses; out-of-date and unbriefed counted).
+pub fn tally_briefings(items: &[QueueItem]) -> BriefingCounts {
+    let mut c = BriefingCounts::default();
+    for item in items {
+        c.all += 1;
+        match briefing_state(item.briefing.as_ref()) {
+            BriefingFilter::Generating => c.generating += 1,
+            BriefingFilter::Queued => c.queued += 1,
+            BriefingFilter::Ready => c.ready += 1,
+            BriefingFilter::Stale => c.stale += 1,
+            BriefingFilter::Failed => c.failed += 1,
+            _ => c.none += 1,
+        }
+    }
+    c
+}
+
+/// The donor's `countBriefings`: every other filter applies, so a chip's count is what clicking it shows.
+pub fn count_briefings(
+    items: &[QueueItem],
+    filters: &QueueFilters,
+    now: i64,
+    login: Option<&str>,
+    merge: Option<&MergeStates>,
+) -> BriefingCounts {
+    let scope = QueueFilters {
+        briefing: BriefingFilter::All,
+        ..filters.clone()
     };
-    state == filter
+    let shown: Vec<QueueItem> = items
+        .iter()
+        .filter(|i| matches_queue_filters(i, &scope, now, login, merge))
+        .cloned()
+        .collect();
+    tally_briefings(&shown)
 }
 
 /// Every PR-specific condition must match the same open PR. `merge` is required for the merge filter: a PR without
@@ -560,6 +616,8 @@ pub fn describe_queue_filters(f: &QueueFilters) -> Vec<FilterChip> {
                     BriefingFilter::Ready => "ready",
                     BriefingFilter::Paused => "paused",
                     BriefingFilter::Failed => "failed",
+                    BriefingFilter::Stale => "out of date",
+                    BriefingFilter::None => "none",
                 }
             ),
         ),

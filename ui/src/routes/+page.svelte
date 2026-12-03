@@ -23,6 +23,10 @@
 	let aiModel = $state('');
 	let aiThinking = $state('');
 	const aiLevels = $derived(models.find((m) => m.id === aiModel)?.thinking ?? []);
+	/** The model for briefings; empty uses the AI model with thinking off. */
+	let briefModel = $state('');
+	let briefThinking = $state('');
+	const briefLevels = $derived(models.find((m) => m.id === briefModel)?.thinking ?? []);
 	let saveMessage = $state('');
 	let token = $state('');
 	let authStatus = $state<AuthStatus | undefined>();
@@ -111,6 +115,8 @@
 		logMb = s?.jobLogs?.maxTotalMb || null;
 		aiModel = s?.ai?.model ?? '';
 		aiThinking = s?.ai?.thinking ?? '';
+		briefModel = s?.briefings?.model ?? '';
+		briefThinking = s?.briefings?.thinking ?? '';
 	}
 
 	async function saveCode(next: typeof code) {
@@ -145,7 +151,8 @@
 					prInactivityDays: inactivityDays,
 					jobLogs: { maxAgeDays: logDays || 0, maxTotalMb: logMb || 0 },
 					// With no levels known (pi unavailable, or the model gone), the stored level is kept.
-					ai: { model: aiModel, thinking: !aiLevels.length || aiLevels.includes(aiThinking) ? aiThinking : '' }
+					ai: { model: aiModel, thinking: !aiLevels.length || aiLevels.includes(aiThinking) ? aiThinking : '' },
+					briefings: { model: briefModel, thinking: !briefLevels.length || briefLevels.includes(briefThinking) ? briefThinking : '' }
 				}
 			});
 			show(r.settings);
@@ -190,6 +197,20 @@
 			<select id="ai-thinking" class="{field} w-40" bind:value={aiThinking} disabled={!aiLevels.length}>
 				<option value="">Lowest</option>
 				{#each aiLevels as l (l)}<option value={l}>{l}</option>{/each}
+			</select>
+			<h2 class="mt-2 text-[length:var(--type-section-title)] font-semibold">Briefings</h2>
+			<p class="text-[length:var(--type-caption)] text-muted-foreground">
+				Briefings are written only when you ask: Brief all on the queue, or Brief on a row.
+			</p>
+			<label for="brief-model" class={label}>Briefing model</label>
+			<select id="brief-model" class={field} bind:value={briefModel} disabled={!models.length}>
+				<option value="">The AI model, thinking off</option>
+				{#each models as m (m.id)}<option value={m.id}>{m.name} · {m.id}</option>{/each}
+			</select>
+			<label for="brief-thinking" class={label}>Briefing thinking</label>
+			<select id="brief-thinking" class="{field} w-40" bind:value={briefThinking} disabled={!briefLevels.length}>
+				<option value="">Lowest</option>
+				{#each briefLevels as l (l)}<option value={l}>{l}</option>{/each}
 			</select>
 			<div class="flex items-center gap-3">
 				<button type="submit" class={primary}>Save</button>

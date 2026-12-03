@@ -22,6 +22,7 @@ const PR_INACTIVITY_DAYS: &str = "pr_inactivity_days";
 const CODE_INTELLIGENCE: &str = "code_intelligence";
 const JOB_LOGS: &str = "job_logs";
 const AI: &str = "ai";
+const BRIEFINGS: &str = "briefings";
 
 /// Why an actor refused a request. Controllers map each kind to a ConnectRPC code.
 #[derive(Debug)]
@@ -91,13 +92,30 @@ pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
         code_intelligence: code_intelligence_proto(&code_intelligence(pool).await?).into(),
         job_logs: job_logs(pool).await?.into(),
         ai: ai(pool).await?.into(),
+        briefings: saved_ai(pool, BRIEFINGS).await?.into(),
         ..Default::default()
     })
 }
 
 /// Settings › AI (`{"model", "thinking"}`): defaults for a new chat.
 pub(crate) async fn ai(pool: &SqlitePool) -> Result<Ai, sqlx::Error> {
-    let saved: serde_json::Value = get(pool, AI)
+    saved_ai(pool, AI).await
+}
+
+/// The model briefings use: Settings › Briefings, else the chat default with thinking off.
+pub(crate) async fn briefing_ai(pool: &SqlitePool) -> Result<Ai, sqlx::Error> {
+    let b = saved_ai(pool, BRIEFINGS).await?;
+    if !b.model.is_empty() {
+        return Ok(b);
+    }
+    Ok(Ai {
+        thinking: "off".into(),
+        ..ai(pool).await?
+    })
+}
+
+async fn saved_ai(pool: &SqlitePool, key: &str) -> Result<Ai, sqlx::Error> {
+    let saved: serde_json::Value = get(pool, key)
         .await?
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default();
@@ -225,11 +243,13 @@ impl Handler<UpdateSettings> for SettingsActor {
                 let value = serde_json::json!({ "maxAgeDays": j.max_age_days, "maxTotalMb": j.max_total_mb });
                 rows.push((JOB_LOGS, value.to_string()));
             }
-            if let Some(a) = s.ai.as_option() {
-                rows.push((
-                    AI,
-                    serde_json::json!({ "model": a.model, "thinking": a.thinking }).to_string(),
-                ));
+            for (key, a) in [(AI, s.ai.as_option()), (BRIEFINGS, s.briefings.as_option())] {
+                if let Some(a) = a {
+                    rows.push((
+                        key,
+                        serde_json::json!({ "model": a.model, "thinking": a.thinking }).to_string(),
+                    ));
+                }
             }
             for (key, value) in rows {
                 sqlx::query(

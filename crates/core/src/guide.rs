@@ -115,10 +115,12 @@ bug, mention it briefly in that section's overview, but do not go looking for pr
 
 /// The marker tags around the guide's JSON; the nonce makes them unguessable from the diff's text.
 pub fn markers(nonce: &str) -> (String, String) {
-    (
-        format!("<anvil-guide:{nonce}>"),
-        format!("</anvil-guide:{nonce}>"),
-    )
+    tagged("anvil-guide", nonce)
+}
+
+/// The opening and closing marker for `tag` (briefings use their own tags).
+pub fn tagged(tag: &str, nonce: &str) -> (String, String) {
+    (format!("<{tag}:{nonce}>"), format!("</{tag}:{nonce}>"))
 }
 
 /// The output contract: the JSON shape and the marker block it must arrive in.
@@ -199,9 +201,14 @@ pub fn prompt(style: &str, nonce: &str, request: &str) -> String {
 
 /// The text inside the last complete marker block; `None` when there is none, or the last one never closes.
 pub fn extract_marked(text: &str, nonce: &str) -> Option<String> {
-    let (_, close) = markers(nonce);
+    extract_tagged(text, "anvil-guide", nonce)
+}
+
+/// As `extract_marked`, for the block tagged `tag`.
+pub fn extract_tagged(text: &str, tag: &str, nonce: &str) -> Option<String> {
+    let (_, close) = tagged(tag, nonce);
     // The opening tag may lack its `>` (models drop it before a line break); the id must still end there.
-    let open = format!("<anvil-guide:{nonce}");
+    let open = format!("<{tag}:{nonce}");
     let start = text
         .rmatch_indices(open.as_str())
         .map(|(i, _)| i + open.len())
