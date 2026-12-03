@@ -106,6 +106,48 @@
     padding-left: 12px;
     color: var(--muted-foreground);
   }
+  /* GFM callouts (> [!NOTE] …): a coloured bar and the kind's name above the text, as Forgejo shows them. */
+  .anvil-markdown blockquote[class^="markdown-alert-"] {
+    --alert: var(--muted-foreground);
+    border-left-color: var(--alert);
+    color: inherit;
+  }
+  .anvil-markdown blockquote[class^="markdown-alert-"]::before {
+    display: block;
+    margin-bottom: 0.25em;
+    font-weight: 600;
+    color: var(--alert);
+  }
+  .anvil-markdown blockquote.markdown-alert-note {
+    --alert: #0969da;
+  }
+  .anvil-markdown blockquote.markdown-alert-note::before {
+    content: "Note";
+  }
+  .anvil-markdown blockquote.markdown-alert-tip {
+    --alert: #1a7f37;
+  }
+  .anvil-markdown blockquote.markdown-alert-tip::before {
+    content: "Tip";
+  }
+  .anvil-markdown blockquote.markdown-alert-important {
+    --alert: #8250df;
+  }
+  .anvil-markdown blockquote.markdown-alert-important::before {
+    content: "Important";
+  }
+  .anvil-markdown blockquote.markdown-alert-warning {
+    --alert: #9a6700;
+  }
+  .anvil-markdown blockquote.markdown-alert-warning::before {
+    content: "Warning";
+  }
+  .anvil-markdown blockquote.markdown-alert-caution {
+    --alert: #cf222e;
+  }
+  .anvil-markdown blockquote.markdown-alert-caution::before {
+    content: "Caution";
+  }
   .anvil-markdown table {
     display: block;
     overflow-x: auto;

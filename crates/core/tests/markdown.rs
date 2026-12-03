@@ -186,3 +186,36 @@ fn without_a_pr_to_resolve_against_links_stay_as_written() {
     assert!(html.contains(r#"href="/docs/b.md""#), "{html}");
     assert!(html.contains(r#"src="img/c.png""#), "{html}");
 }
+
+#[test]
+fn callouts_render_as_alerts_also_when_the_text_follows_on_the_same_line() {
+    let own_line = render("> [!WARNING]\n> Careful here.", &links(), 3);
+    assert!(
+        own_line.contains(r#"<blockquote class="markdown-alert-warning">"#),
+        "{own_line}"
+    );
+    assert!(!own_line.contains("[!WARNING]"), "{own_line}");
+    let inline = render(
+        "> [!IMPORTANT] `markers` keeps the tags unguessable.",
+        &links(),
+        3,
+    );
+    assert!(
+        inline.contains(r#"<blockquote class="markdown-alert-important">"#),
+        "{inline}"
+    );
+    assert!(inline.contains("<code>markers</code> keeps"), "{inline}");
+    // Not a callout kind, and not in a quote: left as written; no other class gets through.
+    let other = render(
+        "> [!FOO] x\n\n[!NOTE] y\n\n<blockquote class=\"evil\">z</blockquote>",
+        &links(),
+        3,
+    );
+    assert!(
+        other.contains("[!FOO] x") && other.contains("[!NOTE] y") && !other.contains("evil"),
+        "{other}"
+    );
+    // Inside code it stays code.
+    let code = render("```\n> [!NOTE] x\n```", &links(), 3);
+    assert!(code.contains("&gt; [!NOTE] x"), "{code}");
+}
