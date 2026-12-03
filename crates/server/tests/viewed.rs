@@ -262,3 +262,41 @@ async fn a_container_of_a_removed_symbol_goes_to_the_old_side() {
         "The class ends on old line 8 (new line 5): {r}"
     );
 }
+
+#[actix_rt::test]
+async fn an_edited_symbol_whose_first_change_is_a_deletion_goes_to_its_new_definition() {
+    let (base, forge) = start().await;
+    let lines = |s: &str| s.lines().map(str::to_owned).collect::<Vec<_>>();
+    // A line replaced: the diff shows the old line first, so the symbol's first change is on the old side.
+    let before = lines("export class Store {\n  keep(): number {\n    return 1;\n  }\n}");
+    let after = lines("export class Store {\n  keep(): number {\n    return 2;\n  }\n}");
+    {
+        let mut f = forge.lock().unwrap();
+        let mut p = pr(&base, "o/r", 1, "ana", "2026-11-16T10:00:00Z", "h1");
+        p["merge_base"] = json!("mb");
+        p["changed_files"] = json!(1);
+        p.as_object_mut().unwrap().remove("additions");
+        p.as_object_mut().unwrap().remove("deletions");
+        f.prs = vec![p];
+        f.search.insert("review_requested", vec![key("o/r", 1)]);
+        f.diffs
+            .insert(key("o/r", 1), file_diff("src/store.ts", &before, &after));
+        f.files.insert("h1:src/store.ts".into(), text(&after));
+        f.files.insert("mb:src/store.ts".into(), text(&before));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let a = ready(&base, &dir.path().join("a.db")).await;
+    a.call("PrService/GetPr", json!({"pr": pr_ref()})).await;
+    let r = parts(&a, "src/store.ts").await;
+    let keep = r["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"].as_str().unwrap_or_default().contains("keep"))
+        .unwrap_or_else(|| panic!("{r}"));
+    assert_eq!(keep["change"], "modified", "{r}");
+    // The page marks only new lines: the row names the method's new lines, 2 to 4, so its jump marks it.
+    assert_eq!(keep["side"], "after", "{r}");
+    assert_eq!(keep["line"].as_u64(), Some(2), "{r}");
+    assert_eq!(keep["end"].as_u64(), Some(4), "{r}");
+}
