@@ -155,7 +155,7 @@ async fn models_come_from_models_json_without_starting_pi() {
 async fn a_reply_streams_to_the_chat_in_order_and_settles() {
     let f = fake(&[]);
     let chat = f.agent.open_chat("", "local/fast", "low").await.unwrap();
-    let (history, running, mut rx) = f.agent.watch(&chat).await.unwrap();
+    let (history, running, _, mut rx) = f.agent.watch(&chat).await.unwrap();
     assert!(history.is_empty() && !running);
     f.agent
         .send(&chat, "What is a pull request?", false)
@@ -210,7 +210,7 @@ async fn a_reply_streams_to_the_chat_in_order_and_settles() {
 async fn a_message_while_pi_answers_steers_it_or_follows_up() {
     let f = fake(&[("FAKE_PI_DELAY_MS", "20")]);
     let chat = f.agent.open_chat("", "local/fast", "").await.unwrap();
-    let (_, _, mut rx) = f.agent.watch(&chat).await.unwrap();
+    let (_, _, _, mut rx) = f.agent.watch(&chat).await.unwrap();
     f.agent.send(&chat, "first", false).await.unwrap();
     next_matching(&mut rx, |o| {
         matches!(o, Out::Event(ChatEvent::ThinkingDelta(_)))
@@ -241,7 +241,7 @@ async fn a_message_while_pi_answers_steers_it_or_follows_up() {
 async fn stop_kills_the_child_and_the_next_message_continues_the_same_session() {
     let f = fake(&[("FAKE_PI_DELAY_MS", "30")]);
     let chat = f.agent.open_chat("", "local/fast", "").await.unwrap();
-    let (_, _, mut rx) = f.agent.watch(&chat).await.unwrap();
+    let (_, _, _, mut rx) = f.agent.watch(&chat).await.unwrap();
     f.agent.send(&chat, "a long answer", false).await.unwrap();
     next_matching(&mut rx, |o| {
         matches!(o, Out::Event(ChatEvent::ThinkingDelta(_)))
@@ -274,7 +274,7 @@ async fn stop_kills_the_child_and_the_next_message_continues_the_same_session() 
         2,
         "one start after the Stop, on the same session"
     );
-    let (history, _, _) = f.agent.watch(&chat).await.unwrap();
+    let (history, _, _, _) = f.agent.watch(&chat).await.unwrap();
     let said: Vec<&str> = history
         .iter()
         .filter(|t| t.turn.user)
@@ -287,7 +287,7 @@ async fn stop_kills_the_child_and_the_next_message_continues_the_same_session() 
 async fn a_crashed_pi_reports_its_stderr_and_the_next_message_starts_it_again() {
     let f = fake(&[]);
     let chat = f.agent.open_chat("", "local/fast", "").await.unwrap();
-    let (_, _, mut rx) = f.agent.watch(&chat).await.unwrap();
+    let (_, _, _, mut rx) = f.agent.watch(&chat).await.unwrap();
     f.agent.send(&chat, "please exit 1", false).await.unwrap();
     let Some(Out::Event(ChatEvent::Error { message })) = until_settled(&mut rx).await.pop() else {
         panic!()
@@ -334,7 +334,7 @@ async fn a_pi_that_never_answers_times_out() {
 async fn a_chat_reopened_by_id_after_a_restart_shows_its_history_and_closing_keeps_the_session() {
     let f = fake(&[]);
     let chat = f.agent.open_chat("", "local/fast", "").await.unwrap();
-    let (_, _, mut rx) = f.agent.watch(&chat).await.unwrap();
+    let (_, _, _, mut rx) = f.agent.watch(&chat).await.unwrap();
     f.agent
         .send(&chat, "What is a pull request?", false)
         .await
@@ -355,7 +355,7 @@ async fn a_chat_reopened_by_id_after_a_restart_shows_its_history_and_closing_kee
         again.open_chat(&chat, "local/fast", "").await.unwrap(),
         chat
     );
-    let (history, running, _) = again.watch(&chat).await.unwrap();
+    let (history, running, _, _) = again.watch(&chat).await.unwrap();
     assert!(!running);
     assert_eq!(history.len(), 2);
     assert!(history[0].turn.user && history[0].turn.text == "What is a pull request?");
@@ -445,4 +445,54 @@ async fn the_api_lists_models_opens_a_chat_and_streams_it() {
             .as_str()
             .is_some_and(|h| h.contains("<p>"))
     }));
+}
+
+#[tokio::test]
+async fn a_page_that_starts_watching_mid_reply_gets_the_reply_so_far_then_the_rest() {
+    let f = fake(&[("FAKE_PI_DELAY_MS", "5")]);
+    let chat = f.agent.open_chat("", "local/fast", "low").await.unwrap();
+    let (_, _, _, mut first) = f.agent.watch(&chat).await.unwrap();
+    f.agent
+        .send(&chat, "What is a pull request?", false)
+        .await
+        .unwrap();
+    // Part of the reply is out.
+    next_matching(&mut first, |o| {
+        matches!(o, Out::Event(ChatEvent::TextDelta(_)))
+    })
+    .await;
+    let (history, running, mut late, mut rx) = f.agent.watch(&chat).await.unwrap();
+    assert!(running);
+    assert_eq!(
+        history.len(),
+        1,
+        "the message is saved; the reply is not yet"
+    );
+    assert!(
+        late.iter()
+            .any(|o| matches!(o, Out::Event(ChatEvent::TextDelta(_))))
+    );
+    late.extend(until_settled(&mut rx).await);
+    // Every piece of the reply once, none missing or doubled; the saved message is not replayed.
+    let deltas: String = late
+        .iter()
+        .filter_map(|o| match o {
+            Out::Event(ChatEvent::TextDelta(d)) => Some(d.as_str()),
+            _ => None,
+        })
+        .collect();
+    let Some(Out::TextHtml { text, .. }) = late.iter().find(|o| matches!(o, Out::TextHtml { .. }))
+    else {
+        panic!("{late:?}")
+    };
+    assert_eq!(&deltas, text);
+    assert!(
+        !late
+            .iter()
+            .any(|o| matches!(o, Out::Event(ChatEvent::UserMessage(_))))
+    );
+    // Once settled, a new watcher gets the saved history and nothing to replay.
+    let (history, running, replayed, _) = f.agent.watch(&chat).await.unwrap();
+    assert!(!running && replayed.is_empty(), "{replayed:?}");
+    assert_eq!(history.len(), 2);
 }

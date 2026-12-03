@@ -59,6 +59,16 @@ struct Chat {
     stopping: Arc<AtomicBool>,
     /// Everything pi does in this chat, for every page watching it.
     out: broadcast::Sender<Out>,
+    /// What pi sent since it last saved a message, for a page that starts watching mid-reply.
+    replay: Arc<std::sync::Mutex<Replay>>,
+}
+
+/// The events of the message pi is writing (its saved messages come from `get_messages`), and a count of the saves, so a
+/// watcher can tell whether one fell between reading the history and taking these.
+#[derive(Default)]
+struct Replay {
+    events: Vec<Out>,
+    saves: u64,
 }
 
 #[derive(Clone)]
@@ -179,6 +189,7 @@ impl Agent {
             running: false,
             stopping: Arc::default(),
             out: broadcast::channel(4096).0,
+            replay: Arc::default(),
         };
         self.chats
             .lock()
@@ -217,8 +228,14 @@ impl Agent {
         c.pi = Some(pi);
         c.start += 1;
         c.stopping.store(false, Ordering::SeqCst);
-        let (start, stopping, out, chat) =
-            (c.start, c.stopping.clone(), c.out.clone(), chat.clone());
+        *c.replay.lock().expect("replay") = Replay::default();
+        let (start, stopping, out, chat, replay) = (
+            c.start,
+            c.stopping.clone(),
+            c.out.clone(),
+            chat.clone(),
+            c.replay.clone(),
+        );
         tokio::spawn(async move {
             while let Some(event) = events.recv().await {
                 if event["type"] == "process_exited" {
@@ -240,19 +257,33 @@ impl Agent {
                     }
                     break;
                 }
+                let mut saved = event["type"] == "message_end";
                 for e in map(&event) {
                     match &e {
                         ChatEvent::Started => chat.lock().await.running = true,
-                        ChatEvent::Finished { .. } => chat.lock().await.running = false,
+                        ChatEvent::Finished { .. } | ChatEvent::Error { .. } => {
+                            chat.lock().await.running = false;
+                            saved = true;
+                        }
                         _ => {}
                     }
-                    let _ = out.send(match e {
+                    let o = match e {
                         ChatEvent::TextDone(text) => Out::TextHtml {
                             html: html(&text),
                             text,
                         },
                         e => Out::Event(e),
-                    });
+                    };
+                    // Kept and sent under one lock, so a new watcher gets each event once: kept, or live.
+                    let mut r = replay.lock().expect("replay");
+                    r.events.push(o.clone());
+                    let _ = out.send(o);
+                }
+                // Saved (or the run is over): it is in the history now.
+                if saved {
+                    let mut r = replay.lock().expect("replay");
+                    r.events.clear();
+                    r.saves += 1;
                 }
             }
         });
@@ -263,16 +294,23 @@ impl Agent {
     pub async fn watch(
         &self,
         id: &str,
-    ) -> Result<(Vec<Shown>, bool, broadcast::Receiver<Out>), String> {
+    ) -> Result<(Vec<Shown>, bool, Vec<Out>, broadcast::Receiver<Out>), String> {
         let chat = self.chat(id).await?;
         let mut c = chat.lock().await;
         self.ensure(id, &chat, &mut c).await?;
-        let rx = c.out.subscribe();
-        let messages =
-            c.pi.as_ref()
-                .expect("started")
-                .request(json!({"type": "get_messages"}), self.config.timeout)
-                .await?;
+        // The saved history, then what pi sent since its last save, then live; read again if pi saved in between.
+        let (messages, replayed, rx) = loop {
+            let saves = c.replay.lock().expect("replay").saves;
+            let messages =
+                c.pi.as_ref()
+                    .expect("started")
+                    .request(json!({"type": "get_messages"}), self.config.timeout)
+                    .await?;
+            let r = c.replay.lock().expect("replay");
+            if r.saves == saves {
+                break (messages, r.events.clone(), c.out.subscribe());
+            }
+        };
         let history = transcript(&messages["messages"])
             .into_iter()
             .map(|turn| Shown {
@@ -284,7 +322,7 @@ impl Agent {
                 turn,
             })
             .collect();
-        Ok((history, c.running, rx))
+        Ok((history, c.running, replayed, rx))
     }
 
     /// A message: it starts a reply, or, while pi answers, steers it (taken in before pi's next step) or follows up

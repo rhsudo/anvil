@@ -826,7 +826,7 @@ impl AgentService for AgentSvc {
         _: RequestContext,
         request: ServiceRequest<'_, WatchChatRequest>,
     ) -> ServiceResult<ServiceStream<WatchChatResponse>> {
-        let (history, running, rx) = self
+        let (history, running, replayed, rx) = self
             .agent
             .watch(&request.to_owned_message().chat_id)
             .await
@@ -852,7 +852,18 @@ impl AgentService for AgentSvc {
                 ..Default::default()
             })
         });
-        Response::stream_ok(futures::stream::once(async move { Ok(first) }).chain(live))
+        // A reply in progress: what pi sent of it so far, as if watched from the start.
+        let replayed = futures::stream::iter(replayed.into_iter().map(|out| {
+            Ok(WatchChatResponse {
+                event: chat_event(out).into(),
+                ..Default::default()
+            })
+        }));
+        Response::stream_ok(
+            futures::stream::once(async move { Ok(first) })
+                .chain(replayed)
+                .chain(live),
+        )
     }
 
     async fn send(
