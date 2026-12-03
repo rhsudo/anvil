@@ -28,6 +28,7 @@ use anvil_core::queue_filters::{
 };
 use anvil_core::queue_groups::group_queue_items_with;
 use anvil_core::queue_signals::{QueueSignalRequest, QueueSignals, viewer_review};
+use anvil_core::response_needed::response_needed;
 use anvil_core::saved_views::{
     QueueViewAction, QueueViewsState, active_view_filters, apply_view_action, edit_view_filters,
     normalize_views, view_is_modified,
@@ -38,7 +39,8 @@ use anvil_core::snooze::{
 };
 use anvil_core::starred_prs::StarredPr;
 use anvil_core::workbench::{
-    OwnReview, QueueItem, ReviewMember, ReviewSubject, attention_for, ms_iso, updated_since_review,
+    OwnReview, PrState, QueueItem, ReviewMember, ReviewSubject, attention_for, ms_iso,
+    updated_since_review,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -279,6 +281,18 @@ impl QueueActor {
                 .contains(&member.url)
                 .then(|| vec![member.url.clone()]),
             briefing: self.briefs.item(member),
+            responses: signals.map(|s| {
+                // shortcut: threads resolved in Anvil still count here; join `resolved_threads` if the Answer lane nags.
+                let r = response_needed(
+                    member.state == PrState::Open && !member.merged,
+                    &member.author,
+                    &self.login,
+                    s.threads.as_ref(),
+                    &Default::default(),
+                    s.opinions.as_deref().unwrap_or_default(),
+                );
+                [(member.url.clone(), r)].into()
+            }),
             subject,
             ..Default::default()
         }

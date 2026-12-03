@@ -1,6 +1,7 @@
 pub mod actors;
 pub mod agent;
 pub mod briefings;
+pub mod comments;
 pub mod guide;
 pub mod host;
 pub mod job_logs;

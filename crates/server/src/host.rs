@@ -8,12 +8,12 @@ use anvil_core::queue_signals::{
 };
 use anvil_core::workbench::{PrState, ReviewMember, Role};
 use forgejo_api::structs::{
-    CombinedStatus, Comment, CommitStatusState, IssueGetCommentsAndTimelineQuery,
-    IssueGetCommentsQuery, IssueSearchIssuesQuery, IssueSearchIssuesQueryState,
-    IssueSearchIssuesQueryType, ListActionRunsQuery, PullRequest, PullReview,
-    RepoDownloadPullDiffOrPatchQuery, RepoGetActionJobLogsQuery, RepoGetPullRequestCommitsQuery,
-    RepoGetRawFileQuery, RepoGetSingleCommitQuery, RepoListPullRequestsQuery,
-    RepoListPullRequestsQueryState, RepoListStatusesQuery, StateType,
+    CombinedStatus, Comment, CommitStatusState, CreatePullReviewComment, CreatePullReviewOptions,
+    IssueGetCommentsAndTimelineQuery, IssueGetCommentsQuery, IssueSearchIssuesQuery,
+    IssueSearchIssuesQueryState, IssueSearchIssuesQueryType, ListActionRunsQuery, PullRequest,
+    PullReview, PullReviewComment, RepoDownloadPullDiffOrPatchQuery, RepoGetActionJobLogsQuery,
+    RepoGetPullRequestCommitsQuery, RepoGetRawFileQuery, RepoGetSingleCommitQuery,
+    RepoListPullRequestsQuery, RepoListPullRequestsQueryState, RepoListStatusesQuery, StateType,
 };
 use forgejo_api::{ApiErrorKind, Auth, Forgejo, ForgejoError};
 use time::OffsetDateTime;
@@ -889,6 +889,111 @@ pub fn readiness(
         behind_by: None,
         merge_queue: false,
         queue_state: None,
+    }
+}
+
+/// The PR's submitted code comments, from every review that has any. Pending reviews (started in Forgejo's web page,
+/// not submitted) are not anyone's comments yet.
+pub async fn review_comments(
+    forgejo: &Forgejo,
+    repo: &str,
+    number: u64,
+) -> Result<Vec<anvil_core::review_threads::ReviewComment>, HostFailure> {
+    let (owner, name) = split(repo);
+    let index = number as i64;
+    let reviews = forgejo
+        .repo_list_pull_reviews(owner, name, index)
+        .all()
+        .await
+        .map_err(classify)?;
+    let ids: Vec<i64> = reviews
+        .iter()
+        .filter(|r| r.comments_count.unwrap_or(0) > 0 && r.state.as_deref() != Some("PENDING"))
+        .filter_map(|r| r.id)
+        .collect();
+    let lists = futures::future::try_join_all(ids.iter().map(|&id| async move {
+        forgejo
+            .repo_get_pull_review_comments(owner, name, index, id)
+            .await
+            .map(|list| (id, list))
+    }))
+    .await
+    .map_err(classify)?;
+    Ok(lists
+        .into_iter()
+        .flat_map(|(id, list)| list.into_iter().filter_map(move |c| review_comment(id, c)))
+        .collect())
+}
+
+/// Forgejo reports a comment's line as `position` on the new side, or `original_position` on the old side.
+fn review_comment(
+    review: i64,
+    c: PullReviewComment,
+) -> Option<anvil_core::review_threads::ReviewComment> {
+    use anvil_core::diff_gaps::Side;
+    let (side, line) = match (c.position.unwrap_or(0), c.original_position.unwrap_or(0)) {
+        (0, 0) => return None,
+        (0, old) => (Side::Before, old),
+        (new, _) => (Side::After, new),
+    };
+    Some(anvil_core::review_threads::ReviewComment {
+        id: c.id?,
+        review_id: c.pull_request_review_id.unwrap_or(review),
+        author: c.user.and_then(|u| u.login).unwrap_or_default(),
+        body: c.body.unwrap_or_default(),
+        created_at: iso(c.created_at),
+        path: c.path?,
+        side,
+        line: u32::try_from(line).ok()?,
+        diff_hunk: c.diff_hunk.unwrap_or_default(),
+        resolver: c.resolver.and_then(|u| u.login).filter(|l| !l.is_empty()),
+    })
+}
+
+/// Posts a review. Its url, when Forgejo gives one. A refusal carries Forgejo's own words.
+pub async fn create_review(
+    forgejo: &Forgejo,
+    repo: &str,
+    number: u64,
+    plan: &anvil_core::review_write::ReviewPlan,
+    head_sha: &str,
+) -> Result<String, String> {
+    let (owner, name) = split(repo);
+    let options = CreatePullReviewOptions {
+        body: Some(plan.body.clone()),
+        event: Some(plan.event.into()),
+        commit_id: Some(head_sha.into()),
+        comments: Some(
+            plan.comments
+                .iter()
+                .map(|c| CreatePullReviewComment {
+                    body: Some(c.body.clone()),
+                    path: Some(c.path.clone()),
+                    new_position: Some(c.new_position.into()),
+                    old_position: Some(c.old_position.into()),
+                    extra_lines_count: None,
+                })
+                .collect(),
+        ),
+    };
+    match forgejo
+        .repo_create_pull_review(owner, name, number as i64, options)
+        .await
+    {
+        Ok(r) => Ok(r.html_url.map(|u| u.to_string()).unwrap_or_default()),
+        Err(ForgejoError::ApiError(api))
+            if !matches!(api.error_kind(), ApiErrorKind::Unauthorized)
+                && api.message().is_some_and(|m| !m.is_empty()) =>
+        {
+            Err(format!(
+                "Forgejo refused it: {}",
+                api.message().unwrap_or_default()
+            ))
+        }
+        Err(e) => Err(anvil_core::host_access::access_message(
+            &classify(e),
+            Some(repo),
+        )),
     }
 }
 

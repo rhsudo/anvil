@@ -77,6 +77,18 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    output is shown as plain text, never Markdown. The fake pi answers `<anvil-briefing:id>` from
    `briefing-reply.txt` and `<anvil-daily:id>` from `daily-reply.txt` (`{PR}` is the first PR the prompt lists).
 
+11. **Writes to Forgejo** (G10): a write is a `host.rs` function that returns Forgejo's own refusal text
+   (`create_review`), since a 403 or 422 from a write means something to the user. A write never retries. The page
+   never guesses the result: every comment request (`comments.rs`, one `Comments` message on `PrActor` with an `Op`)
+   reads the PR's diff and code comments again after writing and answers with them. Forgejo's API has no line
+   ranges, no reply-to and no resolve: a comment is one line (`new_position` or `old_position`), a reply is a
+   comment on its thread's line quoting the comment it answers (`quoted_reply`: Forgejo's page groups a conversation
+   by review, which the API cannot join), and Resolve is the reader's own mark
+   in SQLite (`resolved_threads`). Drafts (`review_drafts`) carry the head they were written on; the review folds
+   ones from an older head, or off the diff, into its text. Comments are mounted into Pierre's line annotations
+   (`diff.svelte.ts` `slice`, `spots`) as Svelte components (`LineComments`) that read `comments.svelte.ts`; the
+   gutter "+" is Pierre's `enableGutterUtility`.
+
 ## 4. Tests
 
 - **Fixtures must match what Forgejo reports**: a direct review request names the user in `requested_reviewers`; a
@@ -95,6 +107,9 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 - **Code structure in mocks**: `GetFileParts` with `structure: true` reads the head text (and the old side at the PR's
   `merge_base` for a delete-only hunk); give the mock PR a `merge_base` and serve `raw` at it. `Forge.reads` records
   each raw read as `sha:path`. `crates/server/tests/structure.rs` reuses the core syntax-scope fixture.
+- **Comments in mocks**: `Forge.review_comments` (by review id) serves `/pulls/{n}/reviews/{id}/comments`; a
+  review lists only reviews with `comments_count` > 0. `POST /pulls/{n}/reviews` records into `Forge.posts` and adds
+  the review and its comments, as Forgejo would. Sync reads code comments for the reader's own open PRs only.
 - **Summary in mocks**: `Forge.timeline` and `Forge.commits` serve `/issues/{n}/timeline` and `/pulls/{n}/commits`.
 - **Commit diffs**: `GetFileParts` and `SetViewed` take an optional `commit` (full sha). A commit's `Loaded` (its diff against its first parent, `head_sha` = the commit, `merge_base` = the parent) lives in `PrActor.commits`, never in `diffs`, so it cannot replace the PR's. Its marks are `commit:["sha","key"]` and `commit-viewed:sha` in `viewed`. In the UI, `ChangesDiff` / `DiffFileHeader` with `commit` keep their state locally and never touch the path-keyed `review` store. The mock serves `/git/commits/{sha}.diff` from `Forge.commit_diffs`.
   `tests/data/forgejo-timeline.json` and `forgejo-pr-commits.json` are a real capture of this repository's PR #9

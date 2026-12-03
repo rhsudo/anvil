@@ -102,8 +102,12 @@ pub struct Activity {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Threads {
+    /// Ids of threads not resolved in Forgejo.
     pub unresolved: Vec<String>,
     pub complete: bool,
+    /// Ids of unresolved threads waiting for the reader's reply (`response_needed::thread_signals`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub awaiting: Vec<String>,
 }
 
 /// Merge state in the donor's vocabulary. Forgejo only reports `mergeable`; the server maps it (docs/decisions.md).

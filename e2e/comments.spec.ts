@@ -1,0 +1,212 @@
+import { expect, test, type Page } from '@playwright/test';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+// Comments and reviews (G10) against a Forgejo that keeps what is posted: a thread from ben on line 3, a comment
+// written as a draft from the gutter, kept over a reload, a reply, an approval carrying the draft, and a thread
+// resolved in Anvil only. Code threads also show on Summary.
+const TOKEN = 'e2e-comments-token-3f7b';
+const HEAD = 'headc1';
+
+let forgejo: Server;
+let base = '';
+type Review = { id: number; state: string; body: string; user: { login: string }; comments_count: number; submitted_at: string; commit_id: string };
+let reviews: Review[] = [];
+let codeComments: Record<number, unknown[]> = {};
+let posts: { body: string; event: string; comments: { path: string; body: string; new_position: number; old_position: number }[] }[] = [];
+
+function reset() {
+	posts = [];
+	reviews = [{ id: 1, state: 'COMMENT', body: '', user: { login: 'ben' }, comments_count: 1, submitted_at: '2026-12-01T10:00:00Z', commit_id: HEAD }];
+	codeComments = {
+		1: [
+			{
+				id: 11,
+				pull_request_review_id: 1,
+				path: 'src/app.ts',
+				position: 3,
+				original_position: 0,
+				body: 'Why **three**?',
+				user: { login: 'ben' },
+				created_at: '2026-12-01T10:00:00Z',
+				diff_hunk: '@@ -1,3 +1,4 @@\n const a = 1;\n-const b = 2;\n+const b = 3;\n+const c = 4;'
+			}
+		]
+	};
+}
+
+const pr = () => {
+	const repository = { full_name: 'team/talk', name: 'talk', owner: { login: 'team' } };
+	return {
+		number: 1,
+		html_url: `${base}/team/talk/pulls/1`,
+		title: 'A PR to talk about',
+		body: '',
+		user: { login: 'ana' },
+		state: 'open',
+		merged: false,
+		draft: false,
+		mergeable: true,
+		created_at: '2026-12-01T09:00:00Z',
+		updated_at: '2026-12-01T10:00:00Z',
+		labels: [],
+		requested_reviewers: [],
+		comments: 0,
+		review_comments: 1,
+		additions: 2,
+		deletions: 1,
+		changed_files: 1,
+		base: { ref: 'main', sha: 'basec', repo: repository },
+		head: { ref: 'talk', sha: HEAD, repo: repository }
+	};
+};
+
+const diff = [
+	'diff --git a/src/app.ts b/src/app.ts',
+	'index 1111111..2222222 100644',
+	'--- a/src/app.ts',
+	'+++ b/src/app.ts',
+	'@@ -1,3 +1,4 @@',
+	' const a = 1;',
+	'-const b = 2;',
+	'+const b = 3;',
+	'+const c = 4;',
+	' export { a };',
+	''
+].join('\n');
+
+test.beforeAll(async () => {
+	reset();
+	forgejo = createServer((req, res) => {
+		const path = req.url?.split('?')[0] ?? '';
+		const json = (body: unknown, count?: number) => {
+			res.setHeader('content-type', 'application/json');
+			if (count !== undefined) res.setHeader('x-total-count', String(count));
+			res.end(JSON.stringify(body));
+		};
+		if (req.headers.authorization !== `token ${TOKEN}` && path !== '/api/v1/version') {
+			res.statusCode = 401;
+			return json({ message: 'user does not exist' });
+		}
+		if (path === '/api/v1/version') return json({ version: '15.0.11' });
+		if (path === '/api/v1/user') return json({ login: 'me' });
+		if (path === '/api/v1/repos/issues/search') return json([], 0);
+		if (path === '/api/v1/repos/team/talk/pulls/1') return json(pr());
+		if (path === '/api/v1/repos/team/talk/pulls/1.diff') return res.end(diff);
+		if (path === '/api/v1/repos/team/talk/pulls/1/reviews' && req.method === 'POST') {
+			let raw = '';
+			req.on('data', (c) => (raw += c));
+			req.on('end', () => {
+				const body = JSON.parse(raw);
+				posts.push(body);
+				const id = 100 + posts.length;
+				const at = `2026-12-01T11:00:${String(posts.length).padStart(2, '0')}Z`;
+				reviews.push({ id, state: body.event, body: body.body, user: { login: 'me' }, comments_count: body.comments.length, submitted_at: at, commit_id: HEAD });
+				codeComments[id] = body.comments.map((c: { path: string; body: string; new_position: number; old_position: number }, i: number) => ({
+					id: id * 10 + i,
+					pull_request_review_id: id,
+					path: c.path,
+					position: c.new_position,
+					original_position: c.old_position,
+					body: c.body,
+					user: { login: 'me' },
+					created_at: at,
+					diff_hunk: ''
+				}));
+				json({ id, html_url: `${base}/team/talk/pulls/1#issuecomment-${id}` });
+			});
+			return;
+		}
+		if (path === '/api/v1/repos/team/talk/pulls/1/reviews') return json(reviews, reviews.length);
+		const listed = /\/pulls\/1\/reviews\/(\d+)\/comments$/.exec(path);
+		if (listed) return json(codeComments[Number(listed[1])] ?? []);
+		if (/\/(timeline|comments|commits)$/.test(path)) return json([], 0);
+		res.statusCode = 404;
+		json({ message: 'not found' });
+	});
+	await new Promise<void>((resolve) => forgejo.listen(0, '127.0.0.1', resolve));
+	base = `http://127.0.0.1:${(forgejo.address() as AddressInfo).port}`;
+});
+
+test.afterAll(() => forgejo.close());
+
+async function signIn(page: Page) {
+	await page.goto('/');
+	await page.getByLabel('Forgejo base URL').fill(base);
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status')).toHaveText('Saved');
+	await page.getByLabel(/access token/).fill(TOKEN);
+	await page.getByRole('button', { name: 'Sign in' }).click();
+	await expect(page.getByTestId('auth')).toContainText('Signed in as me');
+}
+
+const changes = (page: Page) => page.goto('/pr/team/talk/1?tab=changes');
+
+test('a draft from the gutter survives a reload, and an approval sends it', async ({ page }) => {
+	reset();
+	await signIn(page);
+	await changes(page);
+	const diffBox = page.getByTestId('changes-diff');
+	// ben's thread sits under new line 3.
+	await expect(diffBox.getByTestId('thread')).toContainText('Why three?');
+
+	// The "+" in the gutter of new line 4.
+	await diffBox.locator('[data-line="4"]').first().hover();
+	await diffBox.locator('[data-utility-button]').first().click();
+	await page.getByRole('textbox', { name: 'Comment' }).fill('Is c needed?');
+	await page.getByRole('button', { name: 'Add to review' }).click();
+	await expect(diffBox.getByTestId('draft')).toContainText('Is c needed?');
+	expect(posts).toHaveLength(0);
+
+	await page.reload();
+	await expect(page.getByTestId('changes-diff').getByTestId('draft')).toContainText('Is c needed?');
+	await expect(page.getByTestId('review-button')).toHaveText('Review · 1 draft');
+
+	await page.getByTestId('review-button').click();
+	await page.getByRole('radio', { name: /Approve/ }).check();
+	await page.getByRole('button', { name: 'Submit review' }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'Review posted' })).toBeVisible();
+	expect(posts).toHaveLength(1);
+	expect(posts[0].event).toBe('APPROVED');
+	expect(posts[0].comments).toEqual([{ path: 'src/app.ts', body: 'Is c needed?', new_position: 4, old_position: 0, extra_lines_count: null }]);
+	// Posted: a thread of its own now, and no draft left.
+	await expect(page.getByTestId('changes-diff').getByTestId('draft')).toHaveCount(0);
+	await expect(page.getByTestId('changes-diff').getByTestId('thread')).toHaveCount(2);
+});
+
+test('a reply joins its thread, and a thread resolved in Anvil says so and stays resolved', async ({ page }) => {
+	reset();
+	await signIn(page);
+	await changes(page);
+	const thread = page.getByTestId('changes-diff').getByTestId('thread');
+	await thread.getByRole('button', { name: 'Reply' }).click();
+	await page.getByRole('textbox', { name: 'Reply' }).fill('Three is the count.');
+	await page.getByRole('button', { name: 'Reply now' }).click();
+	await expect(thread).toContainText('Three is the count.');
+	expect(posts[0].comments[0]).toMatchObject({ path: 'src/app.ts', new_position: 3 });
+	// Forgejo's API cannot join a conversation: the reply quotes ben's comment.
+	expect(posts[0].comments[0].body).toMatch(/^> \*\*@ben\*\* \[wrote\]\(.*#issuecomment-11\):\n> Why \*\*three\*\*\?\n\nThree is the count\.$/);
+
+	await thread.getByRole('button', { name: 'Resolve (local)' }).click();
+	await expect(thread.getByTestId('thread-status')).toHaveText('Resolved (local)');
+	await page.reload();
+	const again = page.getByTestId('changes-diff').getByTestId('thread');
+	await expect(again.getByTestId('thread-status')).toHaveText('Resolved (local)');
+	expect(posts).toHaveLength(1);
+	// Folded; opened, it unresolves.
+	await again.getByRole('button', { name: 'Show' }).click();
+	await again.getByRole('button', { name: 'Unresolve (local)' }).click();
+	await expect(again.getByTestId('thread-status')).toHaveCount(0);
+});
+
+test('Summary shows a code thread in the timeline, and opens it in Changes', async ({ page }) => {
+	reset();
+	await signIn(page);
+	await page.goto('/pr/team/talk/1');
+	const thread = page.getByRole('list', { name: 'Timeline' }).getByTestId('thread');
+	await expect(thread).toContainText('src/app.ts:3');
+	await expect(thread).toContainText('Why three?');
+	await thread.getByRole('button', { name: 'Open in Changes' }).click();
+	await expect(page.getByRole('link', { name: /Changes/ })).toHaveAttribute('aria-current', 'page');
+	await expect(page.getByTestId('changes-diff').getByTestId('thread')).toBeVisible();
+});

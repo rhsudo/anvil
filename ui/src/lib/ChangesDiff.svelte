@@ -27,6 +27,7 @@
 	import { appearance, sharedScroll, slice } from '#lib/diff.svelte.ts';
 	import { markSection } from '#lib/here.ts';
 	import { answersFor, review, setNoise, setSymbols } from '#lib/review.svelte.ts';
+	import { spotsIn } from '#lib/comments.svelte.ts';
 	import type { SliceNote } from '#lib/diff.svelte.ts';
 	import type { Crumb, DefinitionReveal, DiffPart, FileNoise, GapReveal, MoveNote, PrFile, SymbolRow } from '../client/anvil/v1/pr_pb.ts';
 	import type { Place, PrRef } from '#lib/review.svelte.ts';
@@ -281,6 +282,8 @@
 				{#each hunk.slices as s, i (s.key)}
 					<!-- A const is compared by value: a response with the same patch (the structure pass) keeps the rendered slice. -->
 					{@const patch = s.patch}
+					<!-- Also by value: a comment change elsewhere keeps this slice; only a new set of lines here redraws it. -->
+					{@const spots = commit ? undefined : spotsIn(file.path)}
 					<div
 						class="[content-visibility:auto] data-pending:animate-pulse data-pending:bg-white/5 [--diffs-font-family:var(--font-mono)] [--diffs-font-size:var(--type-code)] [--diffs-line-height:var(--leading-code)]"
 						style:--slice-top={i > 0 ? '0px' : undefined}
@@ -296,7 +299,9 @@
 							quiet: hunk.quietLines.join(' '),
 							moved: hunk.movedLines.join(' '),
 							notes: noteJson(hunk.moveNotes.filter((n) => n.line > 0)),
-							go
+							go,
+							comments: !commit,
+							spots
 						})}
 					></div>
 				{/each}

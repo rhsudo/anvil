@@ -18,6 +18,7 @@ use crate::actors::{
     AppError, AuthActor, ClearToken, Event, EventBus, GetAuth, GetSettings, SetToken,
     SettingsActor, Subscribe, UpdateSettings,
 };
+use crate::comments::{Comments, Op, Written};
 use crate::host::Secret;
 use crate::pr::{
     GetChecks, GetCommit, GetCommits, GetFileParts, GetJobLog, GetMoves, GetPr, GetSummary,
@@ -425,7 +426,115 @@ fn pr_ref(pr: Option<&PrRef>) -> Result<(String, u64), ConnectError> {
     }
 }
 
+impl PrSvc {
+    async fn comments(&self, pr: Option<&PrRef>, op: Op) -> Result<Written, ConnectError> {
+        let (repo, number) = pr_ref(pr)?;
+        self.actor
+            .send(Comments { repo, number, op })
+            .await
+            .map_err(internal)?
+            .map_err(app_error)
+    }
+}
+
 impl PrService for PrSvc {
+    async fn get_threads(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetThreadsRequest>,
+    ) -> ServiceResult<GetThreadsResponse> {
+        let r = request.to_owned_message();
+        let w = self.comments(r.pr.as_option(), Op::Get).await?;
+        Response::ok(GetThreadsResponse {
+            threads: w.threads.into(),
+            ..Default::default()
+        })
+    }
+
+    async fn save_draft(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SaveDraftRequest>,
+    ) -> ServiceResult<SaveDraftResponse> {
+        let r = request.to_owned_message();
+        let draft = r.draft.as_option().cloned().unwrap_or_default();
+        let w = self.comments(r.pr.as_option(), Op::Save(draft)).await?;
+        Response::ok(SaveDraftResponse {
+            threads: w.threads.into(),
+            ..Default::default()
+        })
+    }
+
+    async fn delete_draft(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, DeleteDraftRequest>,
+    ) -> ServiceResult<DeleteDraftResponse> {
+        let r = request.to_owned_message();
+        let w = self.comments(r.pr.as_option(), Op::Delete(r.id)).await?;
+        Response::ok(DeleteDraftResponse {
+            threads: w.threads.into(),
+            ..Default::default()
+        })
+    }
+
+    async fn post_comment(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, PostCommentRequest>,
+    ) -> ServiceResult<PostCommentResponse> {
+        let r = request.to_owned_message();
+        let op = Op::Post {
+            path: r.path,
+            side: r.side,
+            line: r.line,
+            body: r.body,
+            head_sha: r.head_sha,
+            reply_to: r.reply_to,
+        };
+        let w = self.comments(r.pr.as_option(), op).await?;
+        Response::ok(PostCommentResponse {
+            threads: w.threads.into(),
+            ..Default::default()
+        })
+    }
+
+    async fn submit_review(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SubmitReviewRequest>,
+    ) -> ServiceResult<SubmitReviewResponse> {
+        let r = request.to_owned_message();
+        let op = Op::Submit {
+            event: r.event,
+            body: r.body,
+            head_sha: r.head_sha,
+        };
+        let w = self.comments(r.pr.as_option(), op).await?;
+        Response::ok(SubmitReviewResponse {
+            threads: w.threads.into(),
+            folded: w.folded,
+            url: w.url,
+            ..Default::default()
+        })
+    }
+
+    async fn set_thread_resolved(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetThreadResolvedRequest>,
+    ) -> ServiceResult<SetThreadResolvedResponse> {
+        let r = request.to_owned_message();
+        let op = Op::Resolve {
+            thread: r.thread_id,
+            resolved: r.resolved,
+        };
+        let w = self.comments(r.pr.as_option(), op).await?;
+        Response::ok(SetThreadResolvedResponse {
+            threads: w.threads.into(),
+            ..Default::default()
+        })
+    }
     async fn get_checks(
         &self,
         _: RequestContext,

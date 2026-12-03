@@ -46,6 +46,11 @@ pub struct Forge {
     pub reads: Vec<String>,
     /// Paths requested, in order.
     pub calls: Vec<String>,
+    /// Code comments (`PullReviewComment` JSON) by review id.
+    pub review_comments: HashMap<i64, Vec<Value>>,
+    /// Each write: its path and JSON body, in order. A posted review is also added to `reviews` and
+    /// `review_comments`, as Forgejo would.
+    pub posts: Vec<(String, Value)>,
 }
 
 pub type Shared = Arc<Mutex<Forge>>;
@@ -176,6 +181,33 @@ pub async fn start() -> (String, Shared) {
             "/api/v1/repos/{owner}/{name}/pulls/{n}/reviews",
             get(|State(forge): State<Shared>, Path((o, r, n)): Path<(String, String, u64)>| async move {
                 list(forge.lock().unwrap().reviews.get(&key(&format!("{o}/{r}"), n)).cloned().unwrap_or_default())
+            })
+            .post(
+                |State(forge): State<Shared>, Path((o, r, n)): Path<(String, String, u64)>, uri: Uri, Json(body): Json<Value>| async move {
+                    let mut f = forge.lock().unwrap();
+                    f.posts.push((uri.path().to_string(), body.clone()));
+                    let id = 5000 + f.posts.len() as i64;
+                    let event = body["event"].as_str().unwrap_or_default();
+                    let state = if event == "REQUEST_CHANGES" { "REQUEST_CHANGES" } else { event };
+                    let comments: Vec<Value> = body["comments"].as_array().cloned().unwrap_or_default().iter().enumerate().map(|(i, c)| json!({
+                        "id": id * 10 + i as i64, "pull_request_review_id": id, "body": c["body"], "path": c["path"],
+                        "position": c["new_position"], "original_position": c["old_position"], "diff_hunk": "",
+                        "user": {"login": LOGIN}, "created_at": format!("2026-12-02T00:00:{:02}Z", f.posts.len()),
+                    })).collect();
+                    let review = json!({"id": id, "state": state, "body": body["body"], "user": {"login": LOGIN},
+                        "comments_count": comments.len(), "commit_id": body["commit_id"],
+                        "html_url": format!("http://forge/{o}/{r}/pulls/{n}#issuecomment-{id}"),
+                        "submitted_at": "2026-12-02T00:00:00Z", "dismissed": false, "official": true});
+                    f.review_comments.insert(id, comments);
+                    f.reviews.entry(key(&format!("{o}/{r}"), n)).or_default().push(review.clone());
+                    Json(review).into_response()
+                },
+            ),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/pulls/{n}/reviews/{id}/comments",
+            get(|State(forge): State<Shared>, Path((_, _, _, id)): Path<(String, String, u64, i64)>| async move {
+                Json(Value::Array(forge.lock().unwrap().review_comments.get(&id).cloned().unwrap_or_default())).into_response()
             }),
         )
         .route(
