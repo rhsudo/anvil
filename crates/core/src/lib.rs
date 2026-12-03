@@ -33,6 +33,7 @@ pub mod muted_prs;
 pub mod outline_listing;
 pub mod overview;
 pub mod pi_events;
+pub mod pr_actions;
 pub mod pr_checks;
 pub mod pr_commits;
 pub mod pr_inactivity;

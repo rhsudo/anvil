@@ -1,0 +1,188 @@
+import { expect, test, type Page } from '@playwright/test';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+// PR actions (G11) against a Forgejo that applies what it is sent: convert to draft and back (the WIP title), a label
+// and a reviewer from the pickers, then a merge from Summary that turns the state badge to merged.
+const TOKEN = 'e2e-actions-token-8c2d';
+const HEAD = 'heada1';
+
+let forgejo: Server;
+let base = '';
+let state: Record<string, unknown> = {};
+let writes: { call: string; body: Record<string, unknown> }[] = [];
+let ci = 'success';
+/** Status reads left before `ci` turns success; -1: never. */
+let pendingReads = -1;
+const LABELS = [
+	{ id: 1, name: 'bug', color: 'ee0701' },
+	{ id: 2, name: 'docs', color: '0075ca' }
+];
+
+function reset() {
+	writes = [];
+	ci = 'success';
+	state = { title: 'Ship the button', draft: false, state: 'open', merged: false, labels: [], requested_reviewers: [] };
+}
+
+const pr = () => {
+	const repository = { full_name: 'team/act', name: 'act', owner: { login: 'team' } };
+	return {
+		number: 1,
+		html_url: `${base}/team/act/pulls/1`,
+		body: '',
+		user: { login: 'ana' },
+		mergeable: true,
+		created_at: '2026-12-01T09:00:00Z',
+		updated_at: `2026-12-01T10:00:${String(writes.length).padStart(2, '0')}Z`,
+		assignees: [],
+		comments: 0,
+		review_comments: 0,
+		additions: 1,
+		deletions: 0,
+		changed_files: 1,
+		base: { ref: 'main', sha: 'basea', repo: repository },
+		head: { ref: 'act', sha: HEAD, repo: repository },
+		...state
+	};
+};
+
+const diff = ['diff --git a/a.ts b/a.ts', 'index 1111111..2222222 100644', '--- a/a.ts', '+++ b/a.ts', '@@ -1 +1 @@', '-a', '+b', ''].join('\n');
+
+const read = (req: IncomingMessage) =>
+	new Promise<Record<string, unknown>>((resolve) => {
+		let raw = '';
+		req.on('data', (c) => (raw += c));
+		req.on('end', () => resolve(raw ? JSON.parse(raw) : {}));
+	});
+
+test.beforeAll(async () => {
+	reset();
+	forgejo = createServer(async (req, res) => {
+		const path = req.url?.split('?')[0] ?? '';
+		const json = (body: unknown, status = 200) => {
+			res.statusCode = status;
+			res.setHeader('content-type', 'application/json');
+			if (Array.isArray(body)) res.setHeader('x-total-count', String(body.length));
+			res.end(JSON.stringify(body));
+		};
+		if (req.headers.authorization !== `token ${TOKEN}` && path !== '/api/v1/version') return json({ message: 'user does not exist' }, 401);
+		if (path === '/api/v1/version') return json({ version: '15.0.11' });
+		if (path === '/api/v1/user') return json({ login: 'me' });
+		if (path === '/api/v1/repos/issues/search') return json([]);
+		const pulls = '/api/v1/repos/team/act/pulls/1';
+		if (req.method !== 'GET') {
+			const body = await read(req);
+			writes.push({ call: `${req.method} ${path}`, body });
+			if (path === pulls) {
+				if (typeof body.title === 'string') state = { ...state, title: body.title, draft: /^(wip:|\[wip\])/i.test(body.title) };
+				return json(pr(), 201);
+			}
+			if (path === `${pulls}/merge`) {
+				state = { ...state, merged: true, state: 'closed' };
+				return json({});
+			}
+			if (path === `${pulls}/requested_reviewers`) {
+				state = { ...state, requested_reviewers: (body.reviewers as string[]).map((login) => ({ login })) };
+				return json([], 201);
+			}
+			if (path === '/api/v1/repos/team/act/issues/1/labels') {
+				state = { ...state, labels: LABELS.filter((l) => (body.labels as number[]).includes(l.id)) };
+				return json(state.labels);
+			}
+			return json({ message: 'not found' }, 404);
+		}
+		if (path === pulls) return json(pr());
+		if (path === `${pulls}.diff`) return res.end(diff);
+		if (path === '/api/v1/repos/team/act')
+			return json({ full_name: 'team/act', default_branch: 'main', permissions: { push: true }, allow_merge_commits: true, allow_squash_merge: true, default_merge_style: 'squash' });
+		if (path === '/api/v1/repos/team/act/labels') return json(LABELS);
+		if (path === '/api/v1/repos/team/act/milestones') return json([]);
+		// Not paged: Forgejo sends no X-Total-Count here.
+		if (/\/(reviewers|assignees)$/.test(path)) {
+			res.setHeader('content-type', 'application/json');
+			return res.end(JSON.stringify([{ login: 'ben' }, { login: 'cy' }]));
+		}
+		if (path.includes(`/${HEAD}/status`) && pendingReads >= 0 && pendingReads-- === 0) ci = 'success';
+		const statuses = [{ id: 1, context: 'ci/test', status: ci, created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:00:00Z' }];
+		if (path === `/api/v1/repos/team/act/commits/${HEAD}/status`) return json({ sha: HEAD, state: ci, statuses });
+		if (path === `/api/v1/repos/team/act/statuses/${HEAD}`) return json(statuses);
+		if (path === '/api/v1/repos/team/act/actions/runs') return json({ total_count: 0, workflow_runs: [] });
+		if (/\/(timeline|comments|commits|reviews)$/.test(path)) return json([]);
+		json({ message: 'not found' }, 404);
+	});
+	await new Promise<void>((resolve) => forgejo.listen(0, '127.0.0.1', resolve));
+	base = `http://127.0.0.1:${(forgejo.address() as AddressInfo).port}`;
+});
+
+test.afterAll(() => forgejo.close());
+
+async function signIn(page: Page) {
+	await page.goto('/');
+	await page.getByLabel('Forgejo base URL').fill(base);
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status')).toHaveText('Saved');
+	await page.getByLabel(/access token/).fill(TOKEN);
+	await page.getByRole('button', { name: 'Sign in' }).click();
+	await expect(page.getByTestId('auth')).toContainText('Signed in as me');
+}
+
+test('draft, a label and a reviewer, then a merge from Summary', async ({ page }) => {
+	reset();
+	await signIn(page);
+	await page.goto('/pr/team/act/1');
+	const side = page.getByTestId('pr-sidebar');
+
+	await side.getByRole('button', { name: 'Convert to draft' }).click();
+	await expect(page.getByRole('heading', { level: 1 })).toHaveText('WIP: Ship the button');
+	await expect(page.getByTestId('pr-state')).toHaveText('draft');
+	await expect(side.getByRole('button', { name: 'Merge', exact: true })).toBeDisabled();
+	await side.getByRole('button', { name: 'Mark ready for review' }).click();
+	await expect(page.getByRole('heading', { level: 1 })).toHaveText('Ship the button');
+
+	await side.getByTestId('labels').getByRole('button', { name: 'Edit' }).click();
+	await side.getByTestId('picker-labels').getByLabel('docs').check();
+	await expect(side.getByTestId('labels')).toContainText('docs');
+	await side.getByTestId('reviewers').getByRole('button', { name: 'Edit' }).click();
+	await side.getByTestId('picker-reviewers').getByLabel('ben').check();
+	await expect(side.getByTestId('reviewers')).toContainText('ben');
+
+	await side.getByRole('button', { name: 'Merge', exact: true }).click();
+	const panel = side.getByTestId('merge-panel');
+	await expect(panel.getByLabel('Merge style')).toHaveValue('squash');
+	await panel.getByRole('button', { name: 'Confirm merge' }).click();
+	await expect(page.getByTestId('pr-state')).toHaveText('merged');
+	const merge = writes.find((w) => w.call.endsWith('/merge'));
+	expect(merge?.body).toMatchObject({ Do: 'squash', head_commit_id: HEAD });
+	expect(writes.map((w) => w.call)).toEqual([
+		'PATCH /api/v1/repos/team/act/pulls/1',
+		'PATCH /api/v1/repos/team/act/pulls/1',
+		'POST /api/v1/repos/team/act/issues/1/labels',
+		'POST /api/v1/repos/team/act/pulls/1/requested_reviewers',
+		'POST /api/v1/repos/team/act/pulls/1/merge'
+	]);
+});
+
+test('readiness follows checks that finish while the page is open', async ({ page }) => {
+	reset();
+	ci = 'pending';
+	await signIn(page);
+	await page.goto('/pr/team/act/1');
+	const side = page.getByTestId('pr-sidebar');
+	await expect(side.getByRole('button', { name: 'Merge when checks succeed' })).toBeVisible();
+	ci = 'success';
+	await expect(side.getByRole('button', { name: 'Merge when checks succeed' })).toHaveCount(0, { timeout: 10_000 });
+	await expect(side.getByRole('button', { name: 'Merge', exact: true })).toBeEnabled();
+});
+
+test('checks that finish before the page starts following them still update readiness', async ({ page }) => {
+	reset();
+	// The actions' read sees them running; every later read sees them passed (the race CI hit).
+	ci = 'pending';
+	pendingReads = 1;
+	await signIn(page);
+	await page.goto('/pr/team/act/1');
+	const side = page.getByTestId('pr-sidebar');
+	await expect(side.getByRole('button', { name: 'Merge', exact: true })).toBeEnabled({ timeout: 10_000 });
+	await expect(side.getByRole('button', { name: 'Merge when checks succeed' })).toHaveCount(0);
+});

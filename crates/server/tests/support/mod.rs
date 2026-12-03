@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::extract::{Path, Query, State};
+use axum::http::Method;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
 
@@ -51,6 +52,17 @@ pub struct Forge {
     /// Each write: its path and JSON body, in order. A posted review is also added to `reviews` and
     /// `review_comments`, as Forgejo would.
     pub posts: Vec<(String, Value)>,
+    /// Repository JSON by `owner/name` (G11); absent answers a writable repository allowing merge commits.
+    pub repos: HashMap<String, Value>,
+    /// Labels and open milestones by `owner/name`; reviewer and assignee candidates for every repository.
+    pub labels: HashMap<String, Vec<Value>>,
+    pub milestones: HashMap<String, Vec<Value>>,
+    pub people: Vec<String>,
+    /// PR writes (G11) as `METHOD path` with the JSON body (`null` when none), in order; applied to `prs` as Forgejo
+    /// would.
+    pub writes: Vec<(String, Value)>,
+    /// `METHOD path` Forgejo refuses, with its status and message.
+    pub refuse: HashMap<String, (u16, String)>,
 }
 
 pub type Shared = Arc<Mutex<Forge>>;
@@ -116,6 +128,143 @@ async fn record(State(forge): State<Shared>, h: HeaderMap, uri: Uri) -> Option<R
     })
 }
 
+/// A PR write (G11), recorded in `writes` and applied as Forgejo would.
+async fn write(
+    State(forge): State<Shared>,
+    method: Method,
+    uri: Uri,
+    body: axum::body::Bytes,
+) -> Response {
+    let path = uri.path().to_string();
+    let call = format!("{method} {path}");
+    let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let mut f = forge.lock().unwrap();
+    f.writes.push((call.clone(), body.clone()));
+    if let Some((status, message)) = f.refuse.get(&call) {
+        return (
+            StatusCode::from_u16(*status).unwrap(),
+            Json(json!({"message": message})),
+        )
+            .into_response();
+    }
+    let segs: Vec<&str> = path
+        .trim_start_matches("/api/v1/repos/")
+        .split('/')
+        .collect();
+    let repo = format!("{}/{}", segs[0], segs[1]);
+    if segs[2] == "branches" {
+        f.branches
+            .remove(&format!("{repo}:{}", segs[3..].join("/")));
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    let n: u64 = segs[3].parse().unwrap_or(0);
+    let k = key(&repo, n);
+    let labels = f.labels.get(&repo).cloned().unwrap_or_default();
+    let milestones = f.milestones.get(&repo).cloned().unwrap_or_default();
+    let mut scheduled = None;
+    let mut comment = None;
+    let Some(p) = f
+        .prs
+        .iter_mut()
+        .find(|p| p["number"] == n && p["base"]["repo"]["full_name"] == repo.as_str())
+    else {
+        return (StatusCode::NOT_FOUND, Json(json!({"message": "not found"}))).into_response();
+    };
+    match (method.as_str(), segs.get(4).copied(), segs.get(5).copied()) {
+        ("POST", Some("merge"), _) if body["merge_when_checks_succeed"] == true => {
+            scheduled = Some("pull_scheduled_merge")
+        }
+        ("POST", Some("merge"), _) => {
+            p["merged"] = json!(true);
+            p["state"] = json!("closed");
+        }
+        ("DELETE", Some("merge"), _) => scheduled = Some("pull_cancel_scheduled_merge"),
+        ("PATCH", None, _) => {
+            for field in ["title", "state", "assignees"] {
+                if !body[field].is_null() {
+                    p[field] = if field == "assignees" {
+                        Value::Array(
+                            body[field]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .map(|l| json!({"login": l}))
+                                .collect(),
+                        )
+                    } else {
+                        body[field].clone()
+                    };
+                }
+            }
+            if let Some(t) = body["title"].as_str() {
+                let t = t.to_ascii_uppercase();
+                p["draft"] = json!(t.starts_with("WIP:") || t.starts_with("[WIP]"));
+            }
+            if let Some(id) = body["milestone"].as_i64() {
+                p["milestone"] = milestones
+                    .iter()
+                    .find(|m| m["id"] == id)
+                    .cloned()
+                    .unwrap_or(Value::Null);
+            }
+        }
+        ("POST", Some("requested_reviewers"), _) => {
+            let list = p["requested_reviewers"].as_array_mut().unwrap();
+            list.extend(
+                body["reviewers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|l| json!({"login": l})),
+            );
+        }
+        ("DELETE", Some("requested_reviewers"), _) => {
+            let gone = body["reviewers"].as_array().unwrap().clone();
+            p["requested_reviewers"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|u| !gone.contains(&u["login"]));
+        }
+        ("POST", Some("labels"), _) => {
+            let ids = body["labels"].as_array().unwrap().clone();
+            let list = p["labels"].as_array_mut().unwrap();
+            list.extend(labels.iter().filter(|l| ids.contains(&l["id"])).cloned());
+        }
+        ("DELETE", Some("labels"), Some(id)) => {
+            let id: i64 = id.parse().unwrap();
+            p["labels"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|l| l["id"] != id);
+        }
+        ("POST", Some("comments"), _) => {
+            comment = Some(json!({"id": 900, "body": body["body"], "user": {"login": LOGIN}}))
+        }
+        _ => {}
+    }
+    // The statuses Forgejo answers each write with; the client refuses any other.
+    let mut out = match (method.as_str(), segs.get(4).copied()) {
+        ("PATCH", _) => (StatusCode::CREATED, Json(p.clone())).into_response(),
+        ("POST", Some("merge" | "update")) => StatusCode::OK.into_response(),
+        ("POST", Some("requested_reviewers")) => {
+            (StatusCode::CREATED, Json(json!([]))).into_response()
+        }
+        ("POST", Some("labels")) => Json(p["labels"].clone()).into_response(),
+        _ => StatusCode::NO_CONTENT.into_response(),
+    };
+    if let Some(t) = scheduled {
+        f.timeline
+            .entry(k.clone())
+            .or_default()
+            .push(json!({"type": t}));
+    }
+    if let Some(c) = comment {
+        f.comments.entry(k).or_default().push(c.clone());
+        out = (StatusCode::CREATED, Json(c)).into_response();
+    }
+    out
+}
+
 pub async fn start() -> (String, Shared) {
     let forge: Shared = Arc::default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -175,6 +324,48 @@ pub async fn start() -> (String, Shared) {
                     Some(p) => Json(p).into_response(),
                     None => not_found(),
                 }
+            })
+            .patch(write),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}",
+            get(|State(forge): State<Shared>, Path((o, r)): Path<(String, String)>| async move {
+                let repo = format!("{o}/{r}");
+                let found = forge.lock().unwrap().repos.get(&repo).cloned();
+                Json(found.unwrap_or_else(|| json!({"full_name": repo, "name": r, "owner": {"login": o}, "archived": false,
+                    "default_branch": "main", "permissions": {"admin": false, "push": true, "pull": true},
+                    "allow_merge_commits": true, "default_merge_style": "merge"})))
+            }),
+        )
+        .route("/api/v1/repos/{owner}/{name}/pulls/{n}/merge", post(write).delete(write))
+        .route("/api/v1/repos/{owner}/{name}/pulls/{n}/update", post(write))
+        .route("/api/v1/repos/{owner}/{name}/pulls/{n}/requested_reviewers", post(write).delete(write))
+        .route("/api/v1/repos/{owner}/{name}/issues/{n}/labels", post(write))
+        .route("/api/v1/repos/{owner}/{name}/issues/{n}/labels/{id}", delete(write))
+        .route(
+            "/api/v1/repos/{owner}/{name}/labels",
+            get(|State(forge): State<Shared>, Path((o, r)): Path<(String, String)>| async move {
+                list(forge.lock().unwrap().labels.get(&format!("{o}/{r}")).cloned().unwrap_or_default())
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/milestones",
+            get(|State(forge): State<Shared>, Path((o, r)): Path<(String, String)>| async move {
+                list(forge.lock().unwrap().milestones.get(&format!("{o}/{r}")).cloned().unwrap_or_default())
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/reviewers",
+            get(|State(forge): State<Shared>| async move {
+                // Not paged: Forgejo sends no X-Total-Count here.
+                Json(Value::Array(forge.lock().unwrap().people.iter().map(|l| json!({"login": l})).collect()))
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/assignees",
+            get(|State(forge): State<Shared>| async move {
+                // Not paged: Forgejo sends no X-Total-Count here.
+                Json(Value::Array(forge.lock().unwrap().people.iter().map(|l| json!({"login": l})).collect()))
             }),
         )
         .route(
@@ -226,7 +417,8 @@ pub async fn start() -> (String, Shared) {
             "/api/v1/repos/{owner}/{name}/issues/{n}/comments",
             get(|State(forge): State<Shared>, Path((o, r, n)): Path<(String, String, u64)>| async move {
                 list(forge.lock().unwrap().comments.get(&key(&format!("{o}/{r}"), n)).cloned().unwrap_or_default())
-            }),
+            })
+            .post(write),
         )
         .route(
             "/api/v1/repos/{owner}/{name}/statuses/{sha}",
@@ -309,7 +501,8 @@ pub async fn start() -> (String, Shared) {
                     Some(branch) => Json(branch.clone()).into_response(),
                     None => (StatusCode::NOT_FOUND, Json(json!({"message": "branch not found"}))).into_response(),
                 }
-            }),
+            })
+            .delete(write),
         )
         .route(
             "/api/v1/repos/{owner}/{name}/git/commits/{sha}",
@@ -480,6 +673,13 @@ impl Anvil {
         let (status, v) = call(&self.base, method, body.clone()).await;
         assert_eq!(status, 200, "{method} {body} → {v}");
         v
+    }
+
+    /// A call Anvil refuses: its message.
+    pub async fn refused(&self, method: &str, body: Value) -> String {
+        let (status, v) = call(&self.base, method, body.clone()).await;
+        assert_ne!(status, 200, "{method} {body} → {v}");
+        v["message"].as_str().unwrap_or_default().to_string()
     }
 
     pub async fn sign_in(&self, forge: &str) {

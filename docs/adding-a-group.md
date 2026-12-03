@@ -89,6 +89,15 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    (`diff.svelte.ts` `slice`, `spots`) as Svelte components (`LineComments`) that read `comments.svelte.ts`; the
    gutter "+" is Pierre's `enableGutterUtility`.
 
+12. **PR actions** (G11) follow the same pattern (`pr_actions.rs`, one `PrActions` message with an `Op`): read the
+   PR, its repository, reviews and timeline fresh; refuse a write the rules in `anvil_core::pr_actions` block, or one
+   pinned to a head the PR has left; send it once; read again and answer; then `Resync` the queue. Every write is a
+   `host::PrWrite` through `host::write_pull`. Forgejo reports `draft` but has no field to set it: a PR
+   becomes a draft when its title starts `WIP:` or `[WIP]` (`wip_title`) and does have auto-merge (`merge_when_checks_succeed`, cancelled with `DELETE …/merge`, seen
+   in the timeline). `forgejo-api` reads each write's success status exactly (merge 200, edit 201, review requests 201,
+   label add 200, deletes 204) and drops the body of merge's 405, so `refused` words that one itself. Mocks must
+   answer those statuses or the client reports "unexpected error".
+
 ## 4. Tests
 
 - **Fixtures must match what Forgejo reports**: a direct review request names the user in `requested_reviewers`; a

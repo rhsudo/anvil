@@ -44,6 +44,15 @@ service PrService {
   rpc SubmitReview(SubmitReviewRequest) returns (SubmitReviewResponse);
   // Marks a thread resolved for the reader only, in Anvil. Forgejo's API cannot resolve conversations.
   rpc SetThreadResolved(SetThreadResolvedRequest) returns (SetThreadResolvedResponse);
+
+  // What can be done to the PR now (merge, update, draft, close…), with a reason for each that cannot, and its people.
+  rpc GetPrActions(GetPrActionsRequest) returns (GetPrActionsResponse);
+  // Does one action on Forgejo, once, then answers the PR as Forgejo has it after.
+  rpc RunPrAction(RunPrActionRequest) returns (RunPrActionResponse);
+  // Who and what the reviewer, assignee, label and milestone pickers offer.
+  rpc GetPrCandidates(GetPrCandidatesRequest) returns (GetPrCandidatesResponse);
+  // Adds and removes reviewers, assignees or labels, or sets the milestone.
+  rpc EditPrPeople(EditPrPeopleRequest) returns (EditPrPeopleResponse);
 }
 
 message PrRef {
@@ -591,4 +600,95 @@ message SetThreadResolvedRequest {
 
 message SetThreadResolvedResponse {
   ReviewThreads threads = 1;
+}
+
+message MergeMethod {
+  string id = 1; // merge | rebase | rebase-merge | squash | fast-forward-only
+  string label = 2;
+}
+
+message ReviewerVerdict {
+  string login = 1;
+  string verdict = 2; // approved | changes-requested | commented | dismissed | pending
+}
+
+message PrLabel {
+  int64 id = 1;
+  string name = 2;
+  string color = 3; // hex, no #
+}
+
+message PrMilestone {
+  int64 id = 1;
+  string title = 2;
+}
+
+message PrActions {
+  string state = 1; // open | closed | merged
+  bool draft = 2;
+  string title = 3;
+  string head_sha = 4;
+  string head_branch = 5;
+  string base_branch = 6;
+  string readiness_label = 7;
+  string readiness_tone = 8; // danger | warning | success | info | muted
+  repeated string readiness_details = 9;
+  repeated MergeMethod methods = 10; // the repository's default first
+  bool delete_branch_default = 11;
+  bool auto_merge_scheduled = 12;
+  // Action kind (merge | auto-merge | cancel-auto-merge | update-merge | update-rebase | mark-ready | convert-draft |
+  // close | reopen | delete-branch) to why it cannot be done now; absent when it can.
+  map<string, string> blocked = 13;
+  repeated ReviewerVerdict reviewers = 14;
+  repeated string assignees = 15;
+  repeated PrLabel labels = 16;
+  PrMilestone milestone = 17;
+  // Field (reviewers | assignees | labels | milestone) to why it cannot be edited; absent when it can.
+  map<string, string> edit_blocked = 18;
+}
+
+message GetPrActionsRequest {
+  PrRef pr = 1;
+}
+
+message GetPrActionsResponse {
+  PrActions actions = 1;
+}
+
+message RunPrActionRequest {
+  PrRef pr = 1;
+  string kind = 2;
+  string head_sha = 3; // the head the page shows; the action is refused when the PR moved
+  string method = 4; // merge and auto-merge
+  string title = 5; // merge commit title; empty for Forgejo's
+  string message = 6; // merge commit message
+  bool delete_branch = 7; // after merging
+  string comment = 8; // close: posted first
+}
+
+message RunPrActionResponse {
+  PrActions actions = 1;
+}
+
+message GetPrCandidatesRequest {
+  PrRef pr = 1;
+}
+
+message GetPrCandidatesResponse {
+  repeated string reviewers = 1;
+  repeated string assignees = 2;
+  repeated PrLabel labels = 3;
+  repeated PrMilestone milestones = 4;
+}
+
+message EditPrPeopleRequest {
+  PrRef pr = 1;
+  string field = 2; // reviewers | assignees | labels | milestone
+  repeated string add = 3; // logins, or label ids
+  repeated string remove = 4;
+  int64 milestone_id = 5; // milestone: 0 clears
+}
+
+message EditPrPeopleResponse {
+  PrActions actions = 1;
 }

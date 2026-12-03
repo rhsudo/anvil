@@ -6,6 +6,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import SummaryTab from '#lib/SummaryTab.svelte';
+	import PrSidebar from '#lib/PrSidebar.svelte';
 	import CommitsTab from '#lib/CommitsTab.svelte';
 	import ChecksTab from '#lib/ChecksTab.svelte';
 	import GuideTab from '#lib/GuideTab.svelte';
@@ -63,6 +64,14 @@
 			.catch((e) => current && (error = ConnectError.from(e).rawMessage));
 		return () => (current = false);
 	});
+
+	/** After an action: the PR again (state, title, update time), keeping what the page shows. */
+	function reload() {
+		const ref = prRef;
+		pr.getPr({ pr: ref })
+			.then((r) => ref === prRef && (detail = r))
+			.catch(() => {});
+	}
 
 	/** The tab, in the URL (`?tab=changes`) so a reload or a link keeps it. Changes stays mounted while hidden, so its
 	 * diffs and scroll survive a switch, as the donor keeps visited tabs. */
@@ -229,8 +238,11 @@
 		{/each}
 	</nav>
 
-	<div class={tab === 'summary' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-		<SummaryTab {prRef} updatedAt={p.updatedAt} onchanges={() => show('changes')} onthread={openThread} />
+	<div class={tab === 'summary' ? 'flex min-h-0 flex-1 gap-6' : 'hidden'}>
+		<div class="flex min-w-0 flex-1 flex-col">
+			<SummaryTab {prRef} updatedAt={p.updatedAt} onchanges={() => show('changes')} onthread={openThread} />
+		</div>
+		<PrSidebar {prRef} headSha={p.headSha} updatedAt={p.updatedAt} onchanged={reload} />
 	</div>
 
 	<div class={tab === 'commits' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>

@@ -997,6 +997,299 @@ pub async fn create_review(
     }
 }
 
+/// A write's failure for the user: Forgejo's own words when it gave a reason, else the access message.
+fn refused(e: ForgejoError, repo: &str) -> String {
+    match e {
+        ForgejoError::ApiError(api)
+            if !matches!(api.error_kind(), ApiErrorKind::Unauthorized)
+                && api.message().is_some_and(|m| !m.is_empty()) =>
+        {
+            format!("Forgejo refused it: {}", api.message().unwrap_or_default())
+        }
+        // Merge's 405 comes without its reason (the client drops the body).
+        ForgejoError::ApiError(api)
+            if matches!(api.error_kind(), ApiErrorKind::Other(s) if s.as_u16() == 405) =>
+        {
+            "Forgejo would not merge it now: an approval, a check or a branch rule is not met. Its PR page says which."
+                .into()
+        }
+        e => anvil_core::host_access::access_message(&classify(e), Some(repo)),
+    }
+}
+
+/// What the PR actions read (G11), as Forgejo's JSON: the PR, its repository (merge styles, permissions), its
+/// reviews and its timeline (auto-merge events).
+pub struct ActionSources {
+    pub pull: serde_json::Value,
+    pub repo: serde_json::Value,
+    pub reviews: Vec<serde_json::Value>,
+    pub timeline: Vec<serde_json::Value>,
+}
+
+pub async fn action_sources(
+    forgejo: &Forgejo,
+    repo: &str,
+    number: u64,
+) -> Result<ActionSources, HostFailure> {
+    let (owner, name) = split(repo);
+    let index = number as i64;
+    let (pull, repository, reviews, timeline) = futures::try_join!(
+        async {
+            forgejo
+                .repo_get_pull_request(owner, name, index)
+                .await
+                .map_err(classify)
+        },
+        async { forgejo.repo_get(owner, name).await.map_err(classify) },
+        async {
+            forgejo
+                .repo_list_pull_reviews(owner, name, index)
+                .all()
+                .await
+                .map_err(classify)
+        },
+        async {
+            forgejo
+                .issue_get_comments_and_timeline(
+                    owner,
+                    name,
+                    index,
+                    IssueGetCommentsAndTimelineQuery::default(),
+                )
+                .all()
+                .await
+                .map_err(classify)
+        },
+    )?;
+    Ok(ActionSources {
+        pull: serde_json::to_value(pull).unwrap_or_default(),
+        repo: serde_json::to_value(repository).unwrap_or_default(),
+        reviews: json_list(reviews),
+        timeline: json_list(timeline),
+    })
+}
+
+/// Whether a branch is there; a 404 means no.
+pub async fn branch_exists(
+    forgejo: &Forgejo,
+    repo: &str,
+    branch: &str,
+) -> Result<bool, HostFailure> {
+    let (owner, name) = split(repo);
+    match forgejo
+        .repo_get_branch(owner, name, branch)
+        .await
+        .map_err(classify)
+    {
+        Ok(_) => Ok(true),
+        Err(HostFailure::NotFound) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// One PR write (G11). Each is sent once; a failure is Forgejo's words.
+pub enum PrWrite {
+    Merge {
+        method: String,
+        title: String,
+        message: String,
+        head_sha: String,
+        delete_branch: bool,
+        when_checks_succeed: bool,
+    },
+    CancelAutoMerge,
+    Update {
+        rebase: bool,
+    },
+    Edit(Box<forgejo_api::structs::EditPullRequestOption>),
+    Comment(String),
+    RequestReviewers(Vec<String>),
+    RemoveReviewers(Vec<String>),
+    AddLabels(Vec<i64>),
+    RemoveLabel(i64),
+    DeleteBranch {
+        repo: String,
+        branch: String,
+    },
+}
+
+pub async fn write_pull(
+    forgejo: &Forgejo,
+    repo: &str,
+    number: u64,
+    write: PrWrite,
+) -> Result<(), String> {
+    use forgejo_api::structs::*;
+    let (owner, name) = split(repo);
+    let index = number as i64;
+    let some = |s: String| Some(s).filter(|s| !s.is_empty());
+    let reviewers = |logins: Vec<String>| PullReviewRequestOptions {
+        reviewers: Some(logins),
+        team_reviewers: None,
+    };
+    let result = match write {
+        PrWrite::Merge {
+            method,
+            title,
+            message,
+            head_sha,
+            delete_branch,
+            when_checks_succeed,
+        } => {
+            let r#do: MergePullRequestOptionDo =
+                serde_json::from_value(serde_json::Value::String(method))
+                    .map_err(|_| "Unknown merge style.".to_string())?;
+            let body = MergePullRequestOption {
+                r#do,
+                merge_commit_id: None,
+                merge_message_field: some(message),
+                merge_title_field: some(title),
+                delete_branch_after_merge: Some(delete_branch),
+                force_merge: None,
+                head_commit_id: Some(head_sha),
+                merge_when_checks_succeed: Some(when_checks_succeed),
+            };
+            forgejo
+                .repo_merge_pull_request(owner, name, index, body)
+                .await
+        }
+        PrWrite::CancelAutoMerge => {
+            forgejo
+                .repo_cancel_scheduled_auto_merge(owner, name, index)
+                .await
+        }
+        PrWrite::Update { rebase } => {
+            let style = Some(if rebase {
+                RepoUpdatePullRequestQueryStyle::Rebase
+            } else {
+                RepoUpdatePullRequestQueryStyle::Merge
+            });
+            forgejo
+                .repo_update_pull_request(owner, name, index, RepoUpdatePullRequestQuery { style })
+                .await
+        }
+        PrWrite::Edit(body) => forgejo
+            .repo_edit_pull_request(owner, name, index, *body)
+            .await
+            .map(drop),
+        PrWrite::Comment(body) => forgejo
+            .issue_create_comment(
+                owner,
+                name,
+                index,
+                CreateIssueCommentOption {
+                    body,
+                    updated_at: None,
+                },
+            )
+            .await
+            .map(drop),
+        PrWrite::RequestReviewers(logins) => forgejo
+            .repo_create_pull_review_requests(owner, name, index, reviewers(logins))
+            .await
+            .map(drop),
+        PrWrite::RemoveReviewers(logins) => {
+            forgejo
+                .repo_delete_pull_review_requests(owner, name, index, reviewers(logins))
+                .await
+        }
+        PrWrite::AddLabels(ids) => forgejo
+            .issue_add_label(
+                owner,
+                name,
+                index,
+                IssueLabelsOption {
+                    labels: Some(ids.into_iter().map(serde_json::Value::from).collect()),
+                    updated_at: None,
+                },
+            )
+            .await
+            .map(drop),
+        PrWrite::RemoveLabel(id) => {
+            forgejo
+                .issue_remove_label(
+                    owner,
+                    name,
+                    index,
+                    &id.to_string(),
+                    DeleteLabelsOption { updated_at: None },
+                )
+                .await
+        }
+        PrWrite::DeleteBranch { repo: head, branch } => {
+            let (o, n) = split(&head);
+            return forgejo
+                .repo_delete_branch(o, n, &branch)
+                .await
+                .map_err(|e| refused(e, &head));
+        }
+    };
+    result.map_err(|e| refused(e, repo))
+}
+
+/// What the pickers offer: people who can review, people who can be assigned, labels and open milestones.
+pub struct Candidates {
+    pub reviewers: Vec<String>,
+    pub assignees: Vec<String>,
+    pub labels: Vec<serde_json::Value>,
+    pub milestones: Vec<serde_json::Value>,
+}
+
+pub async fn candidates(forgejo: &Forgejo, repo: &str) -> Result<Candidates, HostFailure> {
+    use forgejo_api::structs::{IssueGetMilestonesListQuery, IssueListLabelsQuery};
+    let (owner, name) = split(repo);
+    let logins = |users: Vec<forgejo_api::structs::User>| {
+        users
+            .into_iter()
+            .filter_map(|u| u.login)
+            .collect::<Vec<_>>()
+    };
+    // `/reviewers` and `/assignees` are not paged and send no X-Total-Count, which `.all()` needs.
+    let (reviewers, assignees, labels, milestones) = futures::try_join!(
+        async {
+            forgejo
+                .repo_get_reviewers(owner, name)
+                .await
+                .map(|(_, users)| users)
+                .map_err(classify)
+        },
+        async {
+            forgejo
+                .repo_get_assignees(owner, name)
+                .await
+                .map(|(_, users)| users)
+                .map_err(classify)
+        },
+        async {
+            forgejo
+                .issue_list_labels(owner, name, IssueListLabelsQuery::default())
+                .all()
+                .await
+                .map_err(classify)
+        },
+        async {
+            forgejo
+                .issue_get_milestones_list(
+                    owner,
+                    name,
+                    IssueGetMilestonesListQuery {
+                        state: Some("open".into()),
+                        ..Default::default()
+                    },
+                )
+                .all()
+                .await
+                .map_err(classify)
+        },
+    )?;
+    Ok(Candidates {
+        reviewers: logins(reviewers),
+        assignees: logins(assignees),
+        labels: json_list(labels),
+        milestones: json_list(milestones),
+    })
+}
+
 fn classify(e: ForgejoError) -> HostFailure {
     match e {
         ForgejoError::ApiError(api) => {
