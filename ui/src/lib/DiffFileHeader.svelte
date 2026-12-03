@@ -29,7 +29,7 @@
 </script>
 
 <header
-	class="sticky top-0 z-20 flex items-center gap-3 border-b border-black/40 bg-[#2d333b] px-3 py-2 font-mono text-[length:var(--type-diff-file)] text-[#c5ccd6]"
+	class="sticky top-[var(--diff-top,0px)] z-20 flex items-center gap-3 border-b border-black/40 bg-[#2d333b] px-3 py-2 font-mono text-[length:var(--type-diff-file)] text-[#c5ccd6]"
 	data-testid="diff-file-header"
 >
 	<span class="min-w-0 flex-1 truncate" title={file.path}>

@@ -1,0 +1,151 @@
+syntax = "proto3";
+
+package anvil.v1;
+
+import "anvil/v1/agent.proto";
+import "anvil/v1/pr.proto";
+
+// A PR's guide: its changes read as ordered sections, each with prose and the files it covers, written by pi.
+service GuideService {
+  // The options to start from (the last ones used) and the models to choose, each with whether this PR fits it.
+  rpc GetSetup(GetSetupRequest) returns (GetSetupResponse);
+  // The PR's guide state now, then each change, for as long as the client listens.
+  rpc WatchGuide(WatchGuideRequest) returns (stream WatchGuideResponse);
+  // Writes a new guide (replacing the PR's last one). Refused while one is being written.
+  rpc Generate(GenerateRequest) returns (GenerateResponse);
+  // Stops the guide being written; the PR's last guide, if any, stays.
+  rpc Cancel(CancelRequest) returns (CancelResponse);
+  // Marks a section read or unread.
+  rpc SetReviewed(SetReviewedRequest) returns (SetReviewedResponse);
+}
+
+message GuideOptions {
+  // concise, in-depth, educational or custom.
+  string style = 1;
+  string custom_instructions = 2;
+  // Leave hunks that are only whitespace, formatting, comments or widened imports out of the prompt.
+  bool reduce_noise = 3;
+  bool exclude_generated = 4;
+  bool exclude_tests = 5;
+  // Lower-case with the dot (".md"); "" for files without one.
+  repeated string hidden_extensions = 6;
+  // A model id from ListModels, and one of its thinking levels.
+  string model = 7;
+  string thinking = 8;
+}
+
+message GetSetupRequest {
+  PrRef pr = 1;
+}
+
+message SetupModel {
+  Model model = 1;
+  // Set when this PR's prompt (with the saved options) is too large for the model.
+  string too_large = 2;
+}
+
+message GetSetupResponse {
+  GuideOptions options = 1;
+  repeated SetupModel models = 2;
+  // Set when pi cannot be used.
+  string unavailable = 3;
+}
+
+message WatchGuideRequest {
+  PrRef pr = 1;
+}
+
+message GuideFile {
+  string path = 1;
+  string summary = 2;
+}
+
+message GuideSection {
+  string title = 1;
+  // Rendered and sanitized Markdown.
+  string overview_html = 2;
+  repeated GuideFile files = 3;
+  bool reviewed = 4;
+}
+
+// A changed file the guide does not place in a section, and why.
+message GuideUnplaced {
+  string path = 1;
+  // "Not placed in a section", a filter's reason ("Hidden extension: .md", a generated or test signal), or
+  // "Only noise".
+  string reason = 2;
+}
+
+// A hunk left out of the prompt as noise; the file's diff still shows it.
+message GuideLeftOut {
+  string path = 1;
+  // path:12-18
+  string label = 2;
+  string reason = 3;
+}
+
+message Guide {
+  string title = 1;
+  string intent = 2;
+  repeated GuideSection sections = 3;
+  repeated GuideUnplaced unplaced = 4;
+  repeated GuideLeftOut left_out = 5;
+  string head_sha = 6;
+  GuideOptions options = 7;
+  int64 written_ms = 8;
+  // The PR's head moved since the guide was written.
+  bool stale = 9;
+  // The pi session that wrote it (kept on disk), for what pi did; empty for a guide written before sessions were kept.
+  string chat_id = 10;
+  string model = 11;
+}
+
+message WatchGuideResponse {
+  // The PR's last guide, also while a new one is written or after a failed one.
+  Guide guide = 1;
+  oneof state {
+    Writing writing = 2;
+    Failed failed = 3;
+    TooLarge too_large = 4;
+  }
+  message Writing {
+    string model = 1;
+    int64 started_ms = 2;
+    // The pi session writing it: AgentService.WatchChat shows its work as it happens.
+    string chat_id = 3;
+  }
+  message Failed {
+    string message = 1;
+    // What pi answered, when its answer could not be read.
+    string answer = 2;
+    // The pi session that tried (kept on disk), for what pi did.
+    string chat_id = 3;
+    string model = 4;
+  }
+  message TooLarge {
+    uint64 prompt_tokens = 1;
+    uint64 limit = 2;
+    string model = 3;
+  }
+}
+
+message GenerateRequest {
+  PrRef pr = 1;
+  GuideOptions options = 2;
+}
+
+message GenerateResponse {}
+
+message CancelRequest {
+  PrRef pr = 1;
+}
+
+message CancelResponse {}
+
+message SetReviewedRequest {
+  PrRef pr = 1;
+  uint32 section = 2;
+  bool reviewed = 3;
+}
+
+message SetReviewedResponse {}

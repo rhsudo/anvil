@@ -376,6 +376,7 @@ async fn a_one_shot_returns_the_final_text_from_an_isolated_pi() {
             "Answer briefly.",
             "local/fast",
             "low",
+            Duration::from_secs(30),
         )
         .await
         .unwrap();

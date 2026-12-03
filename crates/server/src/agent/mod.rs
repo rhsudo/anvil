@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anvil_core::markdown::{Links, render};
 use anvil_core::pi_events::{ChatEvent, Turn, map, transcript};
-use anvil_core::provider_limits::{THINKING_LEVELS, briefing_model_timeout_ms};
+use anvil_core::provider_limits::THINKING_LEVELS;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, broadcast};
 
@@ -32,6 +32,9 @@ pub struct Model {
     pub name: String,
     /// The thinking levels the model accepts, lowest first; `["off"]` without reasoning.
     pub thinking: Vec<String>,
+    /// The context window and the longest answer, in tokens (`contextWindow`, `maxTokens`); 0 when not stated.
+    pub context_window: u64,
+    pub max_tokens: u64,
 }
 
 /// What a chat's stream carries: a pi event, with a finished text block rendered.
@@ -105,6 +108,8 @@ pub fn models_in(file: &Value) -> Vec<Model> {
                 id: format!("{provider}/{id}"),
                 name: m["name"].as_str().unwrap_or(id).to_string(),
                 thinking,
+                context_window: m["contextWindow"].as_u64().unwrap_or(0),
+                max_tokens: m["maxTokens"].as_u64().unwrap_or(0),
             });
         }
     }
@@ -379,14 +384,15 @@ impl Agent {
             .and_then(Pi::pid)
     }
 
-    /// One isolated run: no saved session, the user's resources off; returns the final text. Bounded by the
-    /// thinking level's timeout.
+    /// One isolated run: no saved session, the user's resources off; returns the final text. Bounded by `limit`
+    /// (`provider_limits::briefing_model_timeout_ms` for a briefing); dropping the future ends pi.
     pub async fn quick(
         &self,
         prompt: &str,
         system: &str,
         model: &str,
         thinking: &str,
+        limit: Duration,
     ) -> Result<String, String> {
         let (model, thinking) = self.checked(model, thinking).await?;
         let args: Vec<String> = vec![
@@ -422,7 +428,6 @@ impl Agent {
             }
             Err("pi exited".into())
         };
-        let limit = Duration::from_millis(briefing_model_timeout_ms(&thinking) as u64);
         let result = tokio::time::timeout(limit, run)
             .await
             .unwrap_or_else(|_| Err(format!("pi did not finish within {} s", limit.as_secs())));

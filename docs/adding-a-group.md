@@ -60,7 +60,15 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    `anvil_core::pi_events` (pure). `$ANVIL_PI` picks the binary, `$ANVIL_PI_DIR` the config dir (default: `pi/` beside the
    database). Tests never run the real pi: `tests/fake-pi/fake-pi.mjs` replays `crates/core/tests/data/pi/*.jsonl`
    (recorded from pi 1.7.0, frozen), keeps a session file and queues steering; `tests/fake-pi/models.json` is the sample
-   model list (Playwright copies it into its temporary pi dir).
+   model list (Playwright copies it into its temporary pi dir). pi gets no tools (`--no-tools`): PR text
+   reaches it, and even a read tool would let that text put a local file into a reply the browser renders.
+9. **Guides** (G7): the prompt, output contract, marker extraction and validation are pure (`anvil_core::guide`,
+   `guide_options`, `guide_noise`, `json_repair`); `crates/server/src/guide.rs` reads the PR through `PrActor`
+   (`GetGuideSource`), writes in a pi chat session per guide (`guide-<repo>-<n>-<time>`, kept on disk) in a task per PR, keeps the last guide per PR in SQLite (`guides`) and
+   pushes its state on a watch channel (`WatchGuide`); the page shows pi's work live with `PiLog` (a monospace log of fixed height) on the
+   writing state's `chat_id`, and later under "What pi did". The JSON retry is a reply in the same session. A model's answer is read from a nonce-tagged marker block, so text
+   in a diff cannot pose as the answer. The fake pi answers any prompt with an `<anvil-guide:id>` marker from
+   `tests/fake-pi/guide-reply.txt` (or `FAKE_PI_REPLIES`, with `FAKE_PI_REPLIES_N` to answer in order), echoing the id.
 
 ## 4. Tests
 

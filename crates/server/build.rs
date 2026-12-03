@@ -3,6 +3,7 @@ fn main() {
         .files(&[
             "../../proto/anvil/v1/agent.proto",
             "../../proto/anvil/v1/auth.proto",
+            "../../proto/anvil/v1/guide.proto",
             "../../proto/anvil/v1/health.proto",
             "../../proto/anvil/v1/pr.proto",
             "../../proto/anvil/v1/queue.proto",

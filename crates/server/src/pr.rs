@@ -2036,3 +2036,122 @@ impl Handler<GetJobLog> for PrActor {
         Box::pin(job.into_actor(self))
     }
 }
+
+/// What a guide is written from: the PR at its head, its files, and each file's noise blocks (classified as Changes
+/// classifies them; none for a file that cannot be).
+pub struct GuideSource {
+    pub url: String,
+    pub title: String,
+    pub description: String,
+    pub head_sha: String,
+    pub links: Links,
+    pub files: Vec<ChangedFile>,
+    pub noise: HashMap<String, Arc<Vec<NoiseBlock>>>,
+}
+
+#[derive(Message)]
+#[rtype(result = "Result<GuideSource, AppError>")]
+pub struct GetGuideSource {
+    pub repo: String,
+    pub number: u64,
+    /// Classify noise (a guide with noise reduction off skips reading the files).
+    pub noise: bool,
+}
+
+/// Files read at once while classifying a PR's noise.
+const GUIDE_READS: usize = 8;
+
+impl Handler<GetGuideSource> for PrActor {
+    type Result = ResponseActFuture<Self, Result<GuideSource, AppError>>;
+
+    fn handle(&mut self, msg: GetGuideSource, _: &mut Context<Self>) -> Self::Result {
+        use futures::StreamExt;
+        let key = format!("{}#{}", msg.repo, msg.number);
+        let cached = self.diffs.get(&key).cloned();
+        let known = self.noise.clone();
+        let pool = self.pool.clone();
+        let repo = msg.repo.clone();
+        let job = async move {
+            let f = client(&pool).await?;
+            let loaded = load(&f, &repo, msg.number, cached).await?;
+            let head = loaded.member.head_sha.clone();
+            let classifiable: Vec<&ChangedFile> = loaded
+                .files
+                .iter()
+                .filter(|file| {
+                    msg.noise
+                        && matches!(file.status, FileStatus::Modified | FileStatus::Renamed)
+                        && file.patch.is_some()
+                        && syntax_language(&file.filename).is_some()
+                })
+                .collect();
+            let classified: Vec<(String, Option<Arc<Vec<NoiseBlock>>>)> =
+                futures::stream::iter(classifiable)
+                    .map(|file| {
+                        let (f, repo, head) = (&f, &repo, &head);
+                        let at = (repo.clone(), head.clone(), file.filename.clone());
+                        let known = known.get(&at).cloned();
+                        async move {
+                            if let Some(blocks) = known {
+                                return (file.filename.clone(), blocks);
+                            }
+                            let Ok(after) = read_after(f, repo, &file.filename, head).await else {
+                                return (file.filename.clone(), None);
+                            };
+                            let language = syntax_language(&file.filename).expect("filtered");
+                            let (text, hunks, name) = (
+                                text_of(&after),
+                                parse_patch(file.patch.as_deref().unwrap_or_default()),
+                                file.filename.clone(),
+                            );
+                            let blocks = tokio::task::spawn_blocking(move || {
+                                let imports = ImportsRequest {
+                                    path: &name,
+                                    patch: &hunks,
+                                    before: None,
+                                };
+                                file_noise_blocks(language, &text, &hunks, Some(imports))
+                                    .map(Arc::new)
+                            })
+                            .await
+                            .ok()
+                            .flatten();
+                            (file.filename.clone(), blocks)
+                        }
+                    })
+                    .buffer_unordered(GUIDE_READS)
+                    .collect()
+                    .await;
+            let base = actors::base(&pool).await?.unwrap_or_default();
+            Ok::<_, AppError>((loaded, classified, base))
+        };
+        Box::pin(job.into_actor(self).map(move |result, act, _| {
+            let (loaded, classified, base) = result?;
+            act.diffs.insert(key, loaded.clone());
+            let head = loaded.member.head_sha.clone();
+            let mut noise = HashMap::new();
+            for (path, blocks) in classified {
+                act.noise.insert(
+                    (msg.repo.clone(), head.clone(), path.clone()),
+                    blocks.clone(),
+                );
+                if let Some(blocks) = blocks {
+                    noise.insert(path, blocks);
+                }
+            }
+            Ok(GuideSource {
+                url: loaded.member.url.clone(),
+                title: loaded.member.title.clone(),
+                description: loaded.member.description.clone(),
+                head_sha: head.clone(),
+                links: Links {
+                    base,
+                    repo: msg.repo.clone(),
+                    head,
+                },
+                files: loaded.files.clone(),
+                noise,
+            })
+        }))
+    }
+}
