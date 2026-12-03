@@ -152,7 +152,15 @@ pub fn symbol_rows(outline: &FileOutline) -> Vec<pb::SymbolRow> {
                     "after".to_owned(),
                     node.definition.end,
                 ),
-                |t| (t.first.line, word(t.first.side), t.definition.end),
+                |t| {
+                    // A symbol still in the new file whose first change is a deleted line: its new definition, as the
+                    // page marks only new lines.
+                    if t.first.side == Side::Before && t.side == Side::After {
+                        (t.definition.start, "after".to_owned(), t.definition.end)
+                    } else {
+                        (t.first.line, word(t.first.side), t.definition.end)
+                    }
+                },
             );
             let body = node.id.ends_with(">@body");
             rows.push(pb::SymbolRow {
