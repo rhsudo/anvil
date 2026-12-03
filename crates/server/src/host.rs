@@ -1149,9 +1149,18 @@ pub async fn write_pull(
                 head_commit_id: Some(head_sha),
                 merge_when_checks_succeed: Some(when_checks_succeed),
             };
-            forgejo
+            // Forgejo answers 201 when it schedules the merge for later; `forgejo-api` only takes merge's 200.
+            match forgejo
                 .repo_merge_pull_request(owner, name, index, body)
                 .await
+            {
+                Err(ForgejoError::UnexpectedStatusCode(s))
+                    if when_checks_succeed && s.as_u16() == 201 =>
+                {
+                    Ok(())
+                }
+                other => other,
+            }
         }
         PrWrite::CancelAutoMerge => {
             forgejo
