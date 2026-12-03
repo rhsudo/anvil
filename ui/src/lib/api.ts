@@ -1,5 +1,6 @@
 import { createClient } from '@connectrpc/connect';
 import { createConnectTransport } from '@connectrpc/connect-web';
+import { AiReviewService } from '../client/anvil/v1/ai_review_pb.ts';
 import { AgentService } from '../client/anvil/v1/agent_pb.ts';
 import { AuthService } from '../client/anvil/v1/auth_pb.ts';
 import { GuideService } from '../client/anvil/v1/guide_pb.ts';
@@ -19,3 +20,4 @@ export const pr = createClient(PrService, transport);
 export const agent = createClient(AgentService, transport);
 export const guide = createClient(GuideService, transport);
 export const local = createClient(LocalService, transport);
+export const aiReview = createClient(AiReviewService, transport);

@@ -1,0 +1,700 @@
+//! AI code review (G14b): pi reviews a PR or a local review the way Plannotator runs it (prompt, contract, parsing and
+//! placement in `anvil_core::ai_review`), in a checkout with every tool but edit and write (`Profile::Review`). Its
+//! findings become the reader's drafts (`review_drafts`, marked by run until edited); the run's verdict is kept in
+//! `ai_reviews`. One run per review at a time; its state is a watch channel, as the Guide's.
+//!
+//! Where pi runs: a local review's worktree; for a Forgejo PR, a disposable worktree at the PR head made in an added
+//! local repository whose remote points at the PR's repository (removed after the run, also on Cancel); else an empty
+//! folder, with the diff in the prompt.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use actix::Addr;
+use serde::{Deserialize, Serialize};
+use sqlx::SqlitePool;
+use tokio::sync::{Mutex, watch};
+use tokio::task::JoinHandle;
+
+use anvil_core::ai_review::{
+    self, Header, Note, Placement, Prompt, inline_message, local_message, placement, pr_message,
+};
+use anvil_core::diff_gaps::Side;
+use anvil_core::guide::{prompt_limit, prompt_tokens};
+use anvil_core::local_work::remote_repo;
+
+use crate::actors::{self, AppError};
+use crate::agent::{Agent, Profile};
+use crate::comments::{LOCAL_ACCOUNT, diff_lines, drafts};
+use crate::guide::{ask, message, nonce, now_ms};
+use crate::local::{self, parse_key};
+use crate::pr::{GetGuideSource, GuideSource, PrActor, load, source};
+use crate::proto::anvil::v1 as pb;
+use crate::queue::{Account, QueueActor};
+
+/// The settings key for the options last used.
+const OPTIONS: &str = "ai_review";
+/// How long one review may take; Cancel ends it sooner.
+const LIMIT: Duration = Duration::from_secs(30 * 60);
+const DIFF_ONLY: &str =
+    "pi sees only the diff: add this repository on Local to let it read the code.";
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Options {
+    pub model: String,
+    pub thinking: String,
+    pub prompt: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Summary {
+    correctness: String,
+    explanation: String,
+    confidence: f64,
+    important: u32,
+    nit: u32,
+    pre_existing: u32,
+}
+
+struct Run {
+    state: watch::Sender<pb::WatchAiReviewResponse>,
+    task: Option<JoinHandle<()>>,
+}
+
+#[derive(Clone)]
+pub struct AiReviews {
+    pool: SqlitePool,
+    agent: Agent,
+    pr: Addr<PrActor>,
+    queue: Addr<QueueActor>,
+    runs: Arc<Mutex<HashMap<String, Run>>>,
+}
+
+/// The folder pi runs in, removed when the run ends, is cancelled or fails: a temporary folder, holding a worktree of
+/// `repo` when there is one.
+struct Checkout {
+    dir: PathBuf,
+    cwd: PathBuf,
+    repo: Option<String>,
+}
+
+impl Drop for Checkout {
+    fn drop(&mut self) {
+        let (dir, cwd, repo) = (self.dir.clone(), self.cwd.clone(), self.repo.take());
+        // A cancelled run drops this inside an aborted task: clean up on a thread of its own.
+        std::thread::spawn(move || {
+            if let Some(repo) = repo {
+                let _ = std::process::Command::new("git")
+                    .current_dir(&repo)
+                    .args([
+                        "-c",
+                        "core.fsmonitor=false",
+                        "-c",
+                        "core.hooksPath=/dev/null",
+                    ])
+                    .args(["worktree", "remove", "--force"])
+                    .arg(&cwd)
+                    .env_remove("GIT_DIR")
+                    .env_remove("GIT_WORK_TREE")
+                    .output();
+                let _ = std::process::Command::new("git")
+                    .current_dir(&repo)
+                    .args(["worktree", "prune"])
+                    .env_remove("GIT_DIR")
+                    .output();
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        });
+    }
+}
+
+fn temp_dir() -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join(format!("anvil-review-{}", nonce()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // pi reports paths under the real folder (macOS's temp folder is behind a link).
+    dir.canonicalize().map_err(|e| e.to_string())
+}
+
+fn failed(
+    message: impl Into<String>,
+    chat_id: &str,
+    answer: String,
+    model: &str,
+) -> pb::watch_ai_review_response::State {
+    pb::watch_ai_review_response::State::Failed(Box::new(pb::watch_ai_review_response::Failed {
+        message: message.into(),
+        chat_id: chat_id.into(),
+        answer,
+        model: model.into(),
+        ..Default::default()
+    }))
+}
+
+/// The host of Forgejo's base URL, as a remote names it.
+fn host_of(base: &str) -> Option<String> {
+    remote_repo(&format!("{}/x", base.trim_end_matches('/'))).map(|(h, _)| h)
+}
+
+/// An added local repository with a remote pointing at `repo` on Forgejo, and that remote's name.
+async fn checkout_for(pool: &SqlitePool, repo: &str) -> Option<(String, String)> {
+    let host = host_of(&actors::base(pool).await.ok()??)?;
+    for path in local::repo_paths(pool).await.ok()? {
+        let Ok(out) = local::git(&path, &["config", "--get-regexp", r"^remote\..*\.url$"]).await
+        else {
+            continue;
+        };
+        for line in String::from_utf8_lossy(&out).lines() {
+            let Some((key, url)) = line.split_once(' ') else {
+                continue;
+            };
+            let Some(name) = key
+                .strip_prefix("remote.")
+                .and_then(|k| k.strip_suffix(".url"))
+            else {
+                continue;
+            };
+            if let Some((h, p)) = remote_repo(url)
+                && h == host
+                && (p == repo || p.ends_with(&format!("/{repo}")))
+            {
+                return Some((path, name.to_string()));
+            }
+        }
+    }
+    None
+}
+
+/// A worktree of `repo` at the PR's head, with its base fetched: `git diff <remote>/<base>...HEAD` is the PR.
+async fn pr_checkout(
+    repo: &str,
+    remote: &str,
+    number: u64,
+    head: &str,
+    base: &str,
+) -> Result<(Checkout, String), AppError> {
+    let fetch = |refspec: String| {
+        let (repo, remote) = (repo.to_string(), remote.to_string());
+        async move {
+            local::git(
+                &repo,
+                &[
+                    "-c",
+                    "gc.auto=0",
+                    "-c",
+                    "maintenance.auto=false",
+                    "fetch",
+                    "--quiet",
+                    "--no-tags",
+                    "--recurse-submodules=no",
+                    &remote,
+                    &refspec,
+                ],
+            )
+            .await
+        }
+    };
+    fetch(base.to_string()).await?;
+    fetch(format!("refs/pull/{number}/head")).await?;
+    let dir = temp_dir().map_err(AppError::Precondition)?;
+    let cwd = dir.join("checkout");
+    let checkout = Checkout {
+        dir,
+        cwd: cwd.clone(),
+        repo: Some(repo.to_string()),
+    };
+    let path = cwd.to_string_lossy().into_owned();
+    local::git(
+        repo,
+        &["worktree", "add", "--quiet", "--detach", &path, head],
+    )
+    .await?;
+    Ok((checkout, format!("{remote}/{base}")))
+}
+
+/// The PR's diff as one unified diff, for a review with no checkout.
+fn diff_text(s: &GuideSource) -> String {
+    s.files
+        .iter()
+        .map(|f| {
+            let p = &f.filename;
+            format!(
+                "diff --git a/{p} b/{p}\n--- a/{p}\n+++ b/{p}\n{}\n",
+                f.patch
+                    .as_deref()
+                    .unwrap_or("(binary or too large: no patch)")
+            )
+        })
+        .collect()
+}
+
+fn result_proto(
+    head: &str,
+    model: &str,
+    prompt: &str,
+    written: i64,
+    s: &Summary,
+    current: &str,
+) -> pb::AiReviewResult {
+    pb::AiReviewResult {
+        head_sha: head.into(),
+        model: model.into(),
+        written_ms: written,
+        correctness: s.correctness.clone(),
+        explanation: s.explanation.clone(),
+        confidence: s.confidence,
+        important: s.important,
+        nit: s.nit,
+        pre_existing: s.pre_existing,
+        stale: head != current,
+        prompt: prompt.into(),
+        ..Default::default()
+    }
+}
+
+impl AiReviews {
+    pub fn new(pool: SqlitePool, agent: Agent, pr: Addr<PrActor>, queue: Addr<QueueActor>) -> Self {
+        Self {
+            pool,
+            agent,
+            pr,
+            queue,
+            runs: Arc::default(),
+        }
+    }
+
+    pub fn with_agent(&self, agent: Agent) -> Self {
+        Self {
+            agent,
+            ..self.clone()
+        }
+    }
+
+    async fn source(&self, repo: &str, number: u64) -> Result<GuideSource, AppError> {
+        self.pr
+            .send(GetGuideSource {
+                repo: repo.into(),
+                number,
+                noise: false,
+            })
+            .await
+            .map_err(|e| AppError::Precondition(e.to_string()))?
+    }
+
+    /// Whose drafts: a local review's need no sign-in.
+    async fn account(&self, repo: &str) -> Result<String, AppError> {
+        if parse_key(repo).is_some() {
+            return Ok(LOCAL_ACCOUNT.into());
+        }
+        self.queue
+            .send(Account)
+            .await
+            .map_err(|_| AppError::Precondition("Sign in to review.".into()))?
+    }
+
+    async fn stored(
+        &self,
+        url: &str,
+        current: &str,
+    ) -> Result<Option<pb::AiReviewResult>, AppError> {
+        let row: Option<(String, String, String, i64, String)> = sqlx::query_as(
+            "SELECT head_sha, model, prompt, written_ms, summary FROM ai_reviews WHERE pr = ?",
+        )
+        .bind(url)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.and_then(|(head, model, prompt, written, summary)| {
+            let s: Summary = serde_json::from_str(&summary).ok()?;
+            Some(result_proto(&head, &model, &prompt, written, &s, current))
+        }))
+    }
+
+    /// The review's AI review state now, then each change. Keyed by the review's url: a local worktree has one,
+    /// whatever its mode.
+    pub async fn watch(
+        &self,
+        repo: &str,
+        number: u64,
+    ) -> Result<(String, watch::Receiver<pb::WatchAiReviewResponse>), AppError> {
+        let source = self.source(repo, number).await?;
+        let key = source.url.clone();
+        if let Some(run) = self.runs.lock().await.get(&key) {
+            run.state
+                .send_if_modified(|s| match s.result.as_option_mut() {
+                    Some(r) if r.stale != (r.head_sha != source.head_sha) => {
+                        r.stale = !r.stale;
+                        true
+                    }
+                    _ => false,
+                });
+            return Ok((key, run.state.subscribe()));
+        }
+        let result = self.stored(&key, &source.head_sha).await?;
+        let mut runs = self.runs.lock().await;
+        let run = runs.entry(key.clone()).or_insert_with(|| Run {
+            state: watch::Sender::new(pb::WatchAiReviewResponse {
+                result: result.into(),
+                ..Default::default()
+            }),
+            task: None,
+        });
+        Ok((key, run.state.subscribe()))
+    }
+
+    async fn options(&self) -> Result<Options, AppError> {
+        let mut o: Options = actors::get(&self.pool, OPTIONS)
+            .await?
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        if o.model.is_empty() {
+            let ai = actors::ai(&self.pool).await?;
+            (o.model, o.thinking) = (ai.model, ai.thinking);
+        }
+        o.prompt = Prompt::parse(&o.prompt).name().into();
+        Ok(o)
+    }
+
+    pub async fn setup(&self, repo: &str) -> Result<pb::GetAiReviewSetupResponse, AppError> {
+        let o = self.options().await?;
+        let options = pb::AiReviewOptions {
+            model: o.model,
+            thinking: o.thinking,
+            prompt: o.prompt,
+            ..Default::default()
+        };
+        let diff_only =
+            if parse_key(repo).is_none() && checkout_for(&self.pool, repo).await.is_none() {
+                DIFF_ONLY.to_string()
+            } else {
+                String::new()
+            };
+        Ok(match self.agent.models().await {
+            Ok(models) => pb::GetAiReviewSetupResponse {
+                options: Some(options).into(),
+                models: models.iter().map(crate::services::model_proto).collect(),
+                diff_only,
+                ..Default::default()
+            },
+            Err(unavailable) => pb::GetAiReviewSetupResponse {
+                options: Some(options).into(),
+                unavailable,
+                diff_only,
+                ..Default::default()
+            },
+        })
+    }
+
+    /// Starts a review; refused while one runs for the same review.
+    pub async fn start(&self, repo: &str, number: u64, options: Options) -> Result<(), AppError> {
+        let models = self.agent.models().await.map_err(AppError::Precondition)?;
+        let Some(model) = models.into_iter().find(|m| m.id == options.model) else {
+            return Err(AppError::Invalid(format!(
+                "pi has no model {:?}",
+                options.model
+            )));
+        };
+        let account = self.account(repo).await?;
+        let (key, mut rx) = self.watch(repo, number).await?;
+        let mut runs = self.runs.lock().await;
+        let run = runs.get_mut(&key).expect("watch made it");
+        if matches!(
+            rx.borrow_and_update().state,
+            Some(pb::watch_ai_review_response::State::Running(_))
+        ) {
+            return Err(AppError::Precondition(
+                "A review is already running here.".into(),
+            ));
+        }
+        actors::put(
+            &self.pool,
+            OPTIONS,
+            &serde_json::to_string(&options).unwrap_or_default(),
+        )
+        .await?;
+        run.state.send_modify(|s| {
+            s.state = Some(pb::watch_ai_review_response::State::Running(Box::new(
+                pb::watch_ai_review_response::Running {
+                    model: model.id.clone(),
+                    started_ms: now_ms(),
+                    ..Default::default()
+                },
+            )));
+        });
+        let (this, repo, state) = (self.clone(), repo.to_string(), run.state.clone());
+        run.task = Some(tokio::spawn(async move {
+            let chat = format!("review-{:x}-{}", now_ms(), nonce());
+            let mut answer = String::new();
+            let outcome = this
+                .review(
+                    &repo,
+                    number,
+                    &account,
+                    &options,
+                    &model,
+                    &chat,
+                    &state,
+                    &mut answer,
+                )
+                .await;
+            let _ = this.agent.close(&chat).await;
+            state.send_modify(|s| match outcome {
+                Ok(result) => {
+                    s.result = Some(result).into();
+                    s.state = None;
+                }
+                Err(e) => s.state = Some(failed(e, &chat, answer, &model.id)),
+            });
+        }));
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn review(
+        &self,
+        repo: &str,
+        number: u64,
+        account: &str,
+        options: &Options,
+        model: &crate::agent::Model,
+        chat: &str,
+        state: &watch::Sender<pb::WatchAiReviewResponse>,
+        // pi's answer, kept for the failure view when it cannot be read.
+        answer: &mut String,
+    ) -> Result<pb::AiReviewResult, String> {
+        let source = self.source(repo, number).await.map_err(message)?;
+        // `_checkout` lives until the run ends: dropping it removes the folder.
+        let (_checkout, cwd, msg) = match parse_key(repo) {
+            Some(r) => {
+                let res = local::resolve(&r).await.map_err(message)?;
+                let msg = local_message(res.mode, &res.base_label);
+                (None, PathBuf::from(res.top), msg)
+            }
+            None => match checkout_for(&self.pool, repo).await {
+                Some((path, remote)) => {
+                    let (c, remote_base) = pr_checkout(
+                        &path,
+                        &remote,
+                        number,
+                        &source.head_sha,
+                        &source.base_branch,
+                    )
+                    .await
+                    .map_err(message)?;
+                    let cwd = c.cwd.clone();
+                    (Some(c), cwd, pr_message(&source.url, &remote_base))
+                }
+                None => {
+                    let dir = temp_dir()?;
+                    let c = Checkout {
+                        dir: dir.clone(),
+                        cwd: dir.clone(),
+                        repo: None,
+                    };
+                    (
+                        Some(c),
+                        dir,
+                        inline_message(&source.url, &diff_text(&source)),
+                    )
+                }
+            },
+        };
+        let nonce = format!("pn{}", nonce());
+        let kind = Prompt::parse(&options.prompt);
+        let prompt = ai_review::prompt(kind, &nonce, &msg);
+        // Only the inline diff can outgrow the model: with a checkout the prompt is the method and a short message.
+        let inline = _checkout.as_ref().is_some_and(|c| c.repo.is_none());
+        let tokens = prompt_tokens(&prompt);
+        if let Some(limit) = prompt_limit(model.context_window, model.max_tokens)
+            && inline
+            && tokens > limit
+        {
+            return Err(format!(
+                "This review's prompt is about {tokens} tokens; {} takes {limit}. {DIFF_ONLY}",
+                model.id
+            ));
+        }
+        self.agent
+            .open_chat_in(
+                chat,
+                &model.id,
+                &options.thinking,
+                None,
+                Profile::Review { cwd: cwd.clone() },
+            )
+            .await?;
+        state.send_modify(|s| {
+            if let Some(pb::watch_ai_review_response::State::Running(r)) = &mut s.state {
+                r.chat_id = chat.into();
+            }
+        });
+        *answer = ask(&self.agent, chat, &prompt, LIMIT).await?;
+        let out = ai_review::parse(answer, &nonce)?;
+        let mut result = self
+            .save(
+                &source,
+                account,
+                &model.id,
+                kind,
+                &out,
+                &cwd.to_string_lossy(),
+            )
+            .await
+            .map_err(message)?;
+        // The head may have moved during the run: the result is stale against the head now.
+        if let Ok(now) = self.source(repo, number).await {
+            result.stale = result.head_sha != now.head_sha;
+        }
+        Ok(result)
+    }
+
+    /// The run's findings as drafts, replacing the last run's untouched ones, and its verdict.
+    async fn save(
+        &self,
+        source: &GuideSource,
+        account: &str,
+        model: &str,
+        kind: Prompt,
+        out: &ai_review::Output,
+        root: &str,
+    ) -> Result<pb::AiReviewResult, AppError> {
+        let run = nonce();
+        let written = now_ms();
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM review_drafts WHERE account = ? AND pr = ? AND ai_run != ''")
+            .bind(account)
+            .bind(&source.url)
+            .execute(&mut *tx)
+            .await?;
+        for (i, f) in out.findings.iter().enumerate() {
+            let (path, line, start) = match placement(f, root) {
+                Placement::Line { path, start, end } => {
+                    (path, end, if start < end { start } else { 0 })
+                }
+                Placement::File { path } => (path, 0, 0),
+                Placement::General => (String::new(), 0, 0),
+            };
+            sqlx::query(
+                "INSERT INTO review_drafts (id, account, pr, path, side, line, body, head_sha, reply_to, created_ms, \
+                 severity, reasoning, ai_run, start_line) VALUES (?, ?, ?, ?, 'after', ?, ?, ?, '', ?, ?, ?, ?, ?)",
+            )
+            .bind(nonce())
+            .bind(account)
+            .bind(&source.url)
+            .bind(path)
+            .bind(line as i64)
+            .bind(&f.description)
+            .bind(&source.head_sha)
+            .bind(written + i as i64)
+            .bind(&f.severity)
+            .bind(&f.reasoning)
+            .bind(&run)
+            .bind(start as i64)
+            .execute(&mut *tx)
+            .await?;
+        }
+        let (correctness, confidence) = ai_review::verdict(&out.findings);
+        let count = |s: &str| out.findings.iter().filter(|f| f.severity == s).count() as u32;
+        let summary = Summary {
+            correctness,
+            explanation: out.summary.explanation.clone(),
+            confidence,
+            important: count("important"),
+            nit: count("nit"),
+            pre_existing: count("pre_existing"),
+        };
+        sqlx::query(
+            "INSERT INTO ai_reviews (pr, run_id, head_sha, model, prompt, written_ms, summary) \
+             VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(pr) DO UPDATE SET run_id = excluded.run_id, \
+             head_sha = excluded.head_sha, model = excluded.model, prompt = excluded.prompt, \
+             written_ms = excluded.written_ms, summary = excluded.summary",
+        )
+        .bind(&source.url)
+        .bind(&run)
+        .bind(&source.head_sha)
+        .bind(model)
+        .bind(kind.name())
+        .bind(written)
+        .bind(serde_json::to_string(&summary).unwrap_or_default())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(result_proto(
+            &source.head_sha,
+            model,
+            kind.name(),
+            written,
+            &summary,
+            &source.head_sha,
+        ))
+    }
+
+    /// Ends the running review and its pi; the last result stays.
+    pub async fn cancel(&self, repo: &str, number: u64) -> Result<(), AppError> {
+        let source = self.source(repo, number).await?;
+        if let Some(run) = self.runs.lock().await.get_mut(&source.url) {
+            if let Some(task) = run.task.take() {
+                task.abort();
+            }
+            run.state.send_modify(|s| {
+                if let Some(pb::watch_ai_review_response::State::Running(r)) = &s.state {
+                    let (agent, chat) = (self.agent.clone(), r.chat_id.clone());
+                    tokio::spawn(async move { agent.close(&chat).await });
+                }
+                s.state = None;
+            });
+        }
+        Ok(())
+    }
+
+    /// Every draft of the review (the reader's and the AI's) as Plannotator's Markdown export.
+    pub async fn markdown(&self, repo: &str, number: u64) -> Result<String, AppError> {
+        let account = self.account(repo).await?;
+        let src = source(&self.pool, repo).await?;
+        let loaded = load(&src, repo, number, None).await?;
+        let m = &loaded.member;
+        let lines = diff_lines(&loaded);
+        let local = parse_key(repo);
+        let notes: Vec<Note> = drafts(&self.pool, &account, &m.url)
+            .await?
+            .into_iter()
+            .map(|d| {
+                let side = if d.side == "before" {
+                    Side::Before
+                } else {
+                    Side::After
+                };
+                let on_diff = lines
+                    .get(&d.path)
+                    .is_some_and(|l| l.contains_key(&(side, d.line)));
+                Note {
+                    outside_diff: d.line > 0 && !on_diff,
+                    // A local review's head token moves with every edit: there, outdated is "off the diff".
+                    outdated: local.is_none() && d.line > 0 && d.head_sha != m.head_sha,
+                    path: d.path,
+                    side: d.side,
+                    start: d.start_line,
+                    line: d.line,
+                    body: d.body,
+                    severity: d.severity,
+                    reasoning: d.reasoning,
+                }
+            })
+            .collect();
+        let header = match &local {
+            Some(r) => Header::Local {
+                mode: r.mode(),
+                base: m.base_branch.clone(),
+            },
+            None => Header::Pr {
+                repo: repo.into(),
+                number,
+                title: m.title.clone(),
+                head: m.head_branch.clone(),
+                base: m.base_branch.clone(),
+                url: m.url.clone(),
+            },
+        };
+        Ok(ai_review::handoff(&header, &notes))
+    }
+}

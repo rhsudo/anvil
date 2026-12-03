@@ -533,32 +533,8 @@ impl Guides {
         ))
     }
 
-    /// Sends `text` in the guide's session and returns pi's answer to it, once pi settles.
     async fn ask(&self, chat: &str, text: &str) -> Result<String, String> {
-        let (_, _, _, mut out) = self.agent.watch(chat).await?;
-        self.agent.send(chat, text, false).await?;
-        let collect = async {
-            let mut answer = String::new();
-            loop {
-                match out.recv().await {
-                    Ok(Out::TextHtml { text, .. }) => answer.push_str(&text),
-                    Ok(Out::Event(ChatEvent::Finished { .. })) => {
-                        return Ok(answer.trim().to_string());
-                    }
-                    Ok(Out::Event(ChatEvent::Error { message })) => return Err(message),
-                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(broadcast::error::RecvError::Closed) => return Err("pi exited".into()),
-                }
-            }
-        };
-        tokio::time::timeout(GUIDE_LIMIT, collect)
-            .await
-            .unwrap_or_else(|_| {
-                Err(format!(
-                    "pi did not finish within {} min",
-                    GUIDE_LIMIT.as_secs() / 60
-                ))
-            })
+        ask(&self.agent, chat, text, GUIDE_LIMIT).await
     }
 
     /// Ends the guide being written and its pi (the session stays on disk); the last guide stays.
@@ -620,6 +596,40 @@ impl Guides {
         }
         Ok(())
     }
+}
+
+/// Sends `text` in a chat and returns pi's answer to it, once pi settles, within `limit` (the guide's and the AI
+/// review's runs).
+pub(crate) async fn ask(
+    agent: &Agent,
+    chat: &str,
+    text: &str,
+    limit: Duration,
+) -> Result<String, String> {
+    let (_, _, _, mut out) = agent.watch(chat).await?;
+    agent.send(chat, text, false).await?;
+    let collect = async {
+        let mut answer = String::new();
+        loop {
+            match out.recv().await {
+                Ok(Out::TextHtml { text, .. }) => answer.push_str(&text),
+                Ok(Out::Event(ChatEvent::Finished { .. })) => {
+                    return Ok(answer.trim().to_string());
+                }
+                Ok(Out::Event(ChatEvent::Error { message })) => return Err(message),
+                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => return Err("pi exited".into()),
+            }
+        }
+    };
+    tokio::time::timeout(limit, collect)
+        .await
+        .unwrap_or_else(|_| {
+            Err(format!(
+                "pi did not finish within {} min",
+                limit.as_secs() / 60
+            ))
+        })
 }
 
 /// The guide JSON in pi's answer: the marker block, parsed with repair.

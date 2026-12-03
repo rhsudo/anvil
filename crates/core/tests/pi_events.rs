@@ -156,10 +156,14 @@ fn a_saved_conversation_reads_as_turns_with_tool_results_inside_the_reply() {
         .find(|r| r["type"] == "agent_end")
         .unwrap();
     let turns = transcript(&end["messages"]);
-    assert_eq!(turns.len(), 2, "{turns:#?}");
+    // Two steps: the tool call, then the answer after its result.
+    assert_eq!(turns.len(), 3, "{turns:#?}");
     assert!(turns[0].user && turns[0].text == "Read note.txt and tell me the answer in it.");
+    assert!(
+        !turns[2].user && turns[2].text == "\n\nThe answer is **42**." && turns[2].tools.is_empty()
+    );
     let reply = &turns[1];
-    assert!(!reply.user && reply.text == "\n\nThe answer is **42**." && !reply.thinking.is_empty());
+    assert!(!reply.user && !reply.thinking.is_empty());
     assert_eq!(reply.tools.len(), 1);
     assert_eq!(reply.tools[0].name, "read");
     assert_eq!(

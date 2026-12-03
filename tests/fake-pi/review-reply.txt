@@ -1,0 +1,13 @@
+I read the diff and the files around it.
+<anvil-review:{NONCE}>
+{
+  "findings": [
+    {"file": "a.txt", "line": 1, "end_line": 1, "severity": "important", "description": "a.txt loses its first value.", "reasoning": "Traced the only reader."},
+    {"file": "{CWD}/b.txt", "line": 1, "end_line": 3, "severity": "nit", "description": "b.txt's block reads oddly.", "reasoning": "Seen in context."},
+    {"file": "a.txt", "line": null, "end_line": null, "severity": "nit", "description": "a.txt could be split.", "reasoning": ""},
+    {"file": "src/app.ts", "line": 4, "end_line": 4, "severity": "nit", "description": "This line reads oddly.", "reasoning": "Read it twice."},
+    {"file": null, "line": null, "end_line": null, "severity": "pre_existing", "description": "The repo has no tests.", "reasoning": "Looked for them."}
+  ],
+  "summary": {"correctness": "Correct", "explanation": "One important issue.", "confidence": 0.99}
+}
+</anvil-review:{NONCE}>

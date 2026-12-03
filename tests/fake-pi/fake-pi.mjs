@@ -3,15 +3,16 @@
 // (crates/core/tests/data/pi/) as each reply. Never the real pi. As pi does, it keeps the conversation in a session
 // file (`--session-dir`/`--session-id`), returns it from `get_messages`, and queues a message sent while it answers
 // (`streamingBehavior` "steer" or "followUp"), taking it in before the run settles. Environment:
-//   FAKE_PI_LOG         append {pid, argv} here on start
+//   FAKE_PI_LOG         append {pid, argv, cwd} here on start
 //   FAKE_PI_TRANSCRIPT  the transcript to replay (default: plain.jsonl)
 //   FAKE_PI_DELAY_MS    pause between replayed events (a slow reply, for Stop)
 //   FAKE_PI_START_FAIL  print this on stderr and exit 1 before answering
 //   FAKE_PI_REJECT      refuse every prompt with this error
 //   FAKE_PI_SILENT      read commands, answer none (a pi that hangs)
-//   FAKE_PI_REPLIES     the answers to a guide or briefing prompt (one with an `<anvil-guide:id>` or
-//                       `<anvil-briefing:id>` marker; default: the sample guide-reply.txt or briefing-reply.txt here),
-//                       `{NONCE}` replaced by the id: separated by a line `=====`, the first, or one per prompt in
+//   FAKE_PI_REPLIES     the answers to a guide, briefing or AI review prompt (one with an `<anvil-guide:id>`,
+//                       `<anvil-briefing:id>` or `<anvil-review:id>` marker; default: the sample guide-reply.txt,
+//                       briefing-reply.txt or review-reply.txt here), `{NONCE}` replaced by the id and `{CWD}` by
+//                       the folder pi runs in: separated by a line `=====`, the first, or one per prompt in
 //                       order across runs when FAKE_PI_REPLIES_N names a file to count in (the last repeats)
 //   FAKE_PI_DAILY       the answer to a daily briefing prompt (`<anvil-daily:id>`; default: daily-reply.txt here),
 //                       `{NONCE}` replaced by the id and `{PR}` by the first PR the prompt lists
@@ -27,7 +28,7 @@ const arg = (name) => {
 	const i = argv.indexOf(name);
 	return i < 0 ? undefined : argv[i + 1];
 };
-if (process.env.FAKE_PI_LOG) appendFileSync(process.env.FAKE_PI_LOG, JSON.stringify({ pid: process.pid, argv }) + '\n');
+if (process.env.FAKE_PI_LOG) appendFileSync(process.env.FAKE_PI_LOG, JSON.stringify({ pid: process.pid, argv, cwd: process.cwd() }) + '\n');
 if (argv.includes('--version')) {
 	console.log('1.7.0');
 	process.exit(0);
@@ -54,19 +55,20 @@ const reply = records.slice(userEnd + 1, end);
 // The saved session: one message per line.
 const sessionDir = arg('--session-dir');
 const sessionId = arg('--session-id');
-const session = sessionDir && sessionId ? join(sessionDir, `${sessionId}.jsonl`) : undefined;
+// `--session <file>` reopens a saved session by its path, as pi does.
+const session = arg('--session') ?? (sessionDir && sessionId ? join(sessionDir, `${sessionId}.jsonl`) : undefined);
 const messages = session && existsSync(session) ? readFileSync(session, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
 function keep(message) {
 	messages.push(message);
 	if (!session) return;
-	mkdirSync(sessionDir, { recursive: true });
+	mkdirSync(dirname(session), { recursive: true });
 	appendFileSync(session, JSON.stringify(message) + '\n');
 }
 
 let running = false;
 const queue = { steering: [], followUp: [] };
 
-const MARKER = /<anvil-(guide|briefing|daily):([0-9a-f]+)>/;
+const MARKER = /<anvil-(guide|briefing|daily|review):([0-9a-z]+)>/;
 
 /** The next scripted answer, with the prompt's marker id filled in. */
 function scripted(prompt) {
@@ -81,7 +83,7 @@ function scripted(prompt) {
 	const counter = process.env.FAKE_PI_REPLIES_N;
 	const n = counter && existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0;
 	if (counter) writeFileSync(counter, String(n + 1));
-	return replies[Math.min(n, replies.length - 1)].replaceAll('{NONCE}', nonce);
+	return replies[Math.min(n, replies.length - 1)].replaceAll('{NONCE}', nonce).replaceAll('{CWD}', process.cwd());
 }
 
 /** A reply as pi streams it: one text block, then the message. */

@@ -1,5 +1,6 @@
 pub mod actors;
 pub mod agent;
+pub mod ai_review;
 pub mod briefings;
 pub mod comments;
 pub mod guide;
@@ -35,8 +36,8 @@ use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
 use actors::{AuthActor, EventBus, SettingsActor};
 use pr::PrActor;
 use proto::anvil::v1::{
-    AgentServiceExt, AuthServiceExt, GuideServiceExt, HealthServiceExt, LocalServiceExt,
-    PrServiceExt, QueueServiceExt, SettingsServiceExt,
+    AgentServiceExt, AiReviewServiceExt, AuthServiceExt, GuideServiceExt, HealthServiceExt,
+    LocalServiceExt, PrServiceExt, QueueServiceExt, SettingsServiceExt,
 };
 use queue::QueueActor;
 
@@ -65,6 +66,7 @@ pub struct Actors {
     pub agent: agent::Agent,
     pub guides: guide::Guides,
     pub briefings: briefings::Briefings,
+    pub ai_reviews: ai_review::AiReviews,
 }
 
 /// Starts the domain actors. Must run inside an actix `System`.
@@ -102,6 +104,12 @@ pub fn start_actors_with(
         pool: pool.clone(),
         settings: SettingsActor { pool: pool.clone() }.start(),
         auth: AuthActor { pool: pool.clone() }.start(),
+        ai_reviews: ai_review::AiReviews::new(
+            pool.clone(),
+            agent.clone(),
+            pr.clone(),
+            queue.clone(),
+        ),
         guides: guide::Guides::new(pool, agent.clone(), pr.clone()),
         briefings,
         pr,
@@ -116,6 +124,7 @@ impl Actors {
     pub fn set_agent(&mut self, agent: agent::Agent) {
         self.guides = self.guides.with_agent(agent.clone());
         self.briefings = self.briefings.with_agent(agent.clone());
+        self.ai_reviews = self.ai_reviews.with_agent(agent.clone());
         self.agent = agent;
     }
 }
@@ -153,6 +162,10 @@ pub fn app(actors: &Actors) -> Router {
     .register(connect);
     let connect = Arc::new(services::GuideSvc {
         guides: actors.guides.clone(),
+    })
+    .register(connect);
+    let connect = Arc::new(services::AiReviewSvc {
+        reviews: actors.ai_reviews.clone(),
     })
     .register(connect);
     let connect = Arc::new(services::PrSvc {

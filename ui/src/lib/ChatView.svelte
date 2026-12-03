@@ -12,7 +12,9 @@
 	import { tail } from './tail.ts';
 	import { field, primary, secondary } from './ui.ts';
 
-	let { chatId }: { chatId: string } = $props();
+	/** `model`: reopen the saved session (pi has ended) with it before reading. `readonly`: no message box (a finished
+	 * AI review's run, shown as it went). */
+	let { chatId, model = '', readonly = false }: { chatId: string; model?: string; readonly?: boolean } = $props();
 
 	let chat = $state<Chat | undefined>();
 	let watchError = $state('');
@@ -30,6 +32,7 @@
 		unwatch = () => abort.abort();
 		void (async () => {
 			try {
+				if (model) await agent.openChat({ chatId, model, thinking: '' });
 				for await (const r of agent.watchChat({ chatId }, { signal: abort.signal })) {
 					if (!r.event) chat = fromHistory(r.history, r.running);
 					else if (chat) apply(chat, r.event);
@@ -88,22 +91,22 @@
 		{/if}
 		{#each chat?.turns ?? [] as turn, i (i)}
 			<li class="flex flex-col gap-2 {turn.role === 'user' ? 'items-end' : 'items-start'}" data-role={turn.role} data-state={turn.state} data-testid="turn">
-				<span class={caption}>{turn.role === 'user' ? 'You' : 'Anvil'}</span>
+				<!-- pi's steps in a row share one label. -->
+				{#if chat?.turns[i - 1]?.role !== turn.role}<span class={caption}>{turn.role === 'user' ? 'You' : 'Anvil'}</span>{/if}
 				{#if turn.thinking}
-					<details class="{caption} max-w-full">
+					<!-- Open while the step is being written, so the reader sees what pi is weighing; folded once done. -->
+					<details class="{caption} max-w-full" open={turn.state === 'streaming'}>
 						<summary class="cursor-pointer">Thinking</summary>
 						<p class="mt-1 whitespace-pre-wrap" data-testid="thinking">{turn.thinking}</p>
 					</details>
 				{/if}
-				{#each turn.tools as tool (tool.id)}
-					<details class="{caption} max-w-full" data-testid="tool">
-						<summary class="cursor-pointer font-mono">{tool.name} {tool.args}{tool.result === undefined ? ' …' : ''}</summary>
-						{#if tool.result !== undefined}
-							<pre class="mt-1 max-h-60 overflow-auto rounded-md bg-muted p-2 {tool.isError ? 'text-destructive' : ''}">{tool.result}</pre>
-						{/if}
+				{#if turn.role === 'user' && turn.text.length > 600}
+					<!-- A prompt Anvil wrote (an AI review's), folded to a line. -->
+					<details class="max-w-[85%] rounded-xl bg-muted px-3 py-2.5">
+						<summary class="cursor-pointer {caption}">The prompt ({turn.text.split('\n').length} lines)</summary>
+						<p class="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{turn.text}</p>
 					</details>
-				{/each}
-				{#if turn.role === 'user'}
+				{:else if turn.role === 'user'}
 					<p class="max-w-[85%] rounded-xl bg-muted px-3 py-2.5 whitespace-pre-wrap [overflow-wrap:anywhere]">{turn.text}</p>
 				{:else if turn.html || turn.text}
 					<div class="max-w-full min-w-0 [overflow-wrap:anywhere]" data-testid="answer">
@@ -114,6 +117,15 @@
 						{#if turn.text}<p class="whitespace-pre-wrap">{turn.text}</p>{/if}
 					</div>
 				{/if}
+				<!-- A step reads as pi wrote it: thinking, text, then its calls. -->
+				{#each turn.tools as tool (tool.id)}
+					<details class="{caption} max-w-full" data-testid="tool">
+						<summary class="cursor-pointer font-mono">{tool.name} {tool.args}{tool.result === undefined ? ' …' : ''}</summary>
+						{#if tool.result !== undefined}
+							<pre class="mt-1 max-h-60 overflow-auto rounded-md bg-muted p-2 {tool.isError ? 'text-destructive' : ''}">{tool.result}</pre>
+						{/if}
+					</details>
+				{/each}
 				{#if turn.state === 'streaming'}
 					<span class={caption} role="status">{turn.html || turn.text ? 'Answering…' : 'Thinking…'}</span>
 				{:else if turn.state === 'failed'}
@@ -142,7 +154,7 @@
 		</p>
 	{/if}
 	{#if stopError}<p role="alert" class="text-[length:var(--type-caption)] text-destructive">{stopError}</p>{/if}
-	<form
+	{#if readonly}{:else}<form
 		class="flex items-end gap-2"
 		onsubmit={(e) => {
 			e.preventDefault();
@@ -164,5 +176,5 @@
 		{:else}
 			<button type="submit" class={primary} disabled={!draft.trim() || !chat}>Send</button>
 		{/if}
-	</form>
+	</form>{/if}
 </div>

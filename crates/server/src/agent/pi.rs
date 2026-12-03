@@ -28,6 +28,17 @@ const ISOLATED: [&str; 7] = [
     "--no-mcp",
     "--no-tools",
 ];
+/// How much of the machine a pi run may use. The one place isolation is decided (G14b; the G6 isolation-profile idea).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Profile {
+    /// Anvil's own pi config, no tools, none of the user's pi resources.
+    #[default]
+    Isolated,
+    /// An AI code review, as Plannotator runs pi: in a checkout, with the user's own pi setup and every tool but
+    /// edit and write (Bash included). The user chose this (G14b); its risk is in `docs/adding-a-group.md`.
+    Review { cwd: PathBuf },
+}
+
 /// The only variables the child inherits: pi's launcher needs PATH (node) and HOME; nothing of Anvil's leaks.
 const KEPT_ENV: [&str; 7] = ["PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "SHELL"];
 
@@ -85,13 +96,31 @@ pub struct Pi {
 }
 
 impl Pi {
-    /// Starts pi in RPC mode with the isolation flags and `args`.
-    pub async fn spawn(config: &PiConfig, args: &[String]) -> Result<Pi, String> {
+    /// Starts pi in RPC mode under `profile`, with `args`.
+    pub async fn spawn(
+        config: &PiConfig,
+        profile: &Profile,
+        args: &[String],
+    ) -> Result<Pi, String> {
         let mut command = Command::new(&config.bin);
+        command.args(["--mode", "rpc", "--offline"]);
+        match profile {
+            Profile::Isolated => {
+                command
+                    .arg("--agent-dir")
+                    .arg(&config.agent_dir)
+                    .args(ISOLATED)
+                    .current_dir(&config.agent_dir);
+            }
+            Profile::Review { cwd } => {
+                // `--no-approve` is Plannotator's security requirement: without it pi trusts the checkout, and a
+                // reviewed repo's own `.pi/` settings, extensions and skills would load.
+                command
+                    .args(["--no-approve", "--exclude-tools", "edit,write"])
+                    .current_dir(cwd);
+            }
+        }
         command
-            .args(["--mode", "rpc", "--offline", "--agent-dir"])
-            .arg(&config.agent_dir)
-            .args(ISOLATED)
             .args(args)
             .env_clear()
             .envs(
@@ -100,7 +129,6 @@ impl Pi {
                     .filter_map(|k| std::env::var_os(k).map(|v| (k, v))),
             )
             .envs(config.env.iter().cloned())
-            .current_dir(&config.agent_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // Read continuously below: an undrained stderr pipe blocks the child once it fills.

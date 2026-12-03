@@ -305,3 +305,28 @@ fn rows_go_by_folder_relative_to_the_checkouts_parent_folder() {
         "/private/tmp/agent-7f3a"
     );
 }
+
+#[test]
+fn a_remote_url_names_its_host_and_repository() {
+    // G14b: a Forgejo PR is reviewed in a checkout whose remote points at its repository.
+    use anvil_core::local_work::remote_repo;
+    let r = |u: &str| remote_repo(u).map(|(h, p)| format!("{h} {p}"));
+    assert_eq!(
+        r("git@git.example.ts.net:rh/anvil.git").as_deref(),
+        Some("git.example.ts.net rh/anvil")
+    );
+    assert_eq!(
+        r("ssh://git@git.example.ts.net:2222/rh/anvil.git").as_deref(),
+        Some("git.example.ts.net rh/anvil")
+    );
+    assert_eq!(
+        r("https://git.example.ts.net/rh/anvil").as_deref(),
+        Some("git.example.ts.net rh/anvil")
+    );
+    assert_eq!(
+        r("https://user@forge.example:3000/sub/rh/anvil.git/").as_deref(),
+        Some("forge.example sub/rh/anvil")
+    );
+    assert_eq!(r("/srv/git/anvil.git"), None, "a local path has no host");
+    assert_eq!(r(""), None);
+}

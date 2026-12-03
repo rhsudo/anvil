@@ -13,13 +13,13 @@ use anvil_core::host_actors::same_login;
 use anvil_core::markdown::{Links, render};
 use anvil_core::review_threads::{DiffLines, Thread, group_threads};
 use anvil_core::review_write::{
-    DraftComment, PrNow, ReviewEvent, plan_comment, plan_review, quoted_reply,
+    DraftComment, PrNow, ReviewEvent, plan_comment, plan_review, quoted_reply, ranged,
 };
 use anvil_core::workbench::PrState;
 
 use crate::actors::{self, AppError};
 use crate::host;
-use crate::pr::{Loaded, PrActor, client, host_error, load_forgejo};
+use crate::pr::{Loaded, PrActor, Src, client, host_error, load, load_forgejo, source};
 use crate::proto::anvil::v1 as pb;
 use crate::queue::{Account, QueueActor};
 
@@ -88,16 +88,31 @@ async fn account(queue: &Addr<QueueActor>) -> Result<String, AppError> {
         .map_err(|_| AppError::Precondition("Sign in to comment.".into()))?
 }
 
-type DraftRow = (String, String, String, i64, String, String, String);
+type DraftRow = (
+    String,
+    String,
+    String,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+);
 
-async fn drafts(
+/// The account a local review's drafts belong to: no sign-in is needed (G14).
+pub(crate) const LOCAL_ACCOUNT: &str = "local";
+
+pub(crate) async fn drafts(
     pool: &SqlitePool,
     account: &str,
     pr: &str,
 ) -> Result<Vec<pb::ReviewDraft>, AppError> {
     let rows: Vec<DraftRow> = sqlx::query_as(
-        "SELECT id, path, side, line, body, head_sha, reply_to FROM review_drafts WHERE account = ? AND pr = ? \
-         ORDER BY created_ms",
+        "SELECT id, path, side, line, body, head_sha, reply_to, severity, reasoning, ai_run, start_line \
+         FROM review_drafts WHERE account = ? AND pr = ? ORDER BY created_ms",
     )
     .bind(account)
     .bind(pr)
@@ -106,15 +121,33 @@ async fn drafts(
     Ok(rows
         .into_iter()
         .map(
-            |(id, path, side, line, body, head_sha, reply_to)| pb::ReviewDraft {
+            |(
                 id,
                 path,
                 side,
-                line: line as u32,
+                line,
                 body,
                 head_sha,
                 reply_to,
-                ..Default::default()
+                severity,
+                reasoning,
+                ai_run,
+                start,
+            )| {
+                pb::ReviewDraft {
+                    id,
+                    path,
+                    side,
+                    line: line as u32,
+                    body,
+                    head_sha,
+                    reply_to,
+                    severity,
+                    reasoning,
+                    ai: !ai_run.is_empty(),
+                    start_line: start as u32,
+                    ..Default::default()
+                }
             },
         )
         .collect())
@@ -155,7 +188,13 @@ fn quote(threads: &[Thread], pr_url: &str, thread: &str, body: &str) -> String {
     }
 }
 
-fn diff_lines(loaded: &Loaded) -> DiffLines {
+/// The Forgejo client, for the writes a local review refuses before getting here.
+fn forgejo(f: &Option<forgejo_api::Forgejo>) -> Result<&forgejo_api::Forgejo, AppError> {
+    f.as_ref()
+        .ok_or_else(|| AppError::Precondition("Not available for local reviews.".into()))
+}
+
+pub(crate) fn diff_lines(loaded: &Loaded) -> DiffLines {
     loaded
         .files
         .iter()
@@ -243,9 +282,25 @@ impl Handler<Comments> for PrActor {
         let (pool, queue) = (self.pool.clone(), self.queue.clone());
         let Comments { repo, number, op } = msg;
         let job = async move {
-            let account = account(&queue).await?;
-            let f = client(&pool).await?;
-            let loaded = load_forgejo(&f, &repo, number, cached).await?;
+            // A local review has drafts only: no account, no threads, nothing sent (G14b).
+            let src = source(&pool, &repo).await?;
+            let (account, f, loaded) = match src {
+                Src::Local(_) => {
+                    if !matches!(op, Op::Get | Op::Save(_) | Op::Delete(_)) {
+                        return Err(AppError::Precondition(
+                            "Not available for local reviews.".into(),
+                        ));
+                    }
+                    let loaded = load(&src, &repo, number, None).await?;
+                    (LOCAL_ACCOUNT.to_string(), None, loaded)
+                }
+                Src::Forgejo(_) => {
+                    let account = account(&queue).await?;
+                    let f = client(&pool).await?;
+                    let loaded = load_forgejo(&f, &repo, number, cached).await?;
+                    (account, Some(f), loaded)
+                }
+            };
             let lines = diff_lines(&loaded);
             let m = &loaded.member;
             let pr = PrNow {
@@ -272,10 +327,11 @@ impl Handler<Comments> for PrActor {
                     } else {
                         d.head_sha
                     };
+                    // An edited AI finding becomes the reader's own: the next AI run leaves it.
                     sqlx::query(
                         "INSERT INTO review_drafts (id, account, pr, path, side, line, body, head_sha, reply_to, \
                          created_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET \
-                         body = excluded.body WHERE review_drafts.account = excluded.account",
+                         body = excluded.body, ai_run = '' WHERE review_drafts.account = excluded.account",
                     )
                     .bind(id)
                     .bind(&account)
@@ -323,10 +379,11 @@ impl Handler<Comments> for PrActor {
                     head_sha,
                     reply_to,
                 } => {
+                    let f = forgejo(&f)?;
                     let body = if reply_to.is_empty() {
                         body
                     } else {
-                        let threads = read_threads(&f, &repo, number, &lines).await?;
+                        let threads = read_threads(f, &repo, number, &lines).await?;
                         quote(&threads, &m.url, &reply_to, &body)
                     };
                     let c = plan_comment(
@@ -346,7 +403,7 @@ impl Handler<Comments> for PrActor {
                         comments: vec![c],
                         folded: 0,
                     };
-                    written.url = host::create_review(&f, &repo, number, &plan, &m.head_sha)
+                    written.url = host::create_review(f, &repo, number, &plan, &m.head_sha)
                         .await
                         .map_err(AppError::Precondition)?;
                 }
@@ -361,9 +418,10 @@ impl Handler<Comments> for PrActor {
                         "comment" => ReviewEvent::Comment,
                         _ => return Err(AppError::Invalid("Unknown review action.".into())),
                     };
+                    let f = forgejo(&f)?;
                     let stored = drafts(&pool, &account, &m.url).await?;
                     let threads = if stored.iter().any(|d| !d.reply_to.is_empty()) {
-                        read_threads(&f, &repo, number, &lines).await?
+                        read_threads(f, &repo, number, &lines).await?
                     } else {
                         vec![]
                     };
@@ -374,7 +432,7 @@ impl Handler<Comments> for PrActor {
                             side: side_of(&d.side)?,
                             line: d.line,
                             body: if d.reply_to.is_empty() {
-                                d.body.clone()
+                                ranged(d.start_line, d.line, &d.body)
                             } else {
                                 quote(&threads, &m.url, &d.reply_to, &d.body)
                             },
@@ -383,7 +441,7 @@ impl Handler<Comments> for PrActor {
                     }
                     let plan = plan_review(event, &body, &list, &head_sha, &pr, &lines)
                         .map_err(AppError::Precondition)?;
-                    written.url = host::create_review(&f, &repo, number, &plan, &m.head_sha)
+                    written.url = host::create_review(f, &repo, number, &plan, &m.head_sha)
                         .await
                         .map_err(AppError::Precondition)?;
                     written.folded = plan.folded as u32;
@@ -396,7 +454,10 @@ impl Handler<Comments> for PrActor {
                     }
                 }
             }
-            let threads = read_threads(&f, &repo, number, &lines).await?;
+            let threads = match &f {
+                Some(f) => read_threads(f, &repo, number, &lines).await?,
+                None => vec![],
+            };
             written.threads = answer(&pool, &account, &repo, &loaded, threads, &lines).await?;
             Ok::<_, AppError>((loaded, written))
         };

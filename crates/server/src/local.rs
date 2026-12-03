@@ -874,7 +874,7 @@ pub(crate) async fn remove_repo(pool: &SqlitePool, path: &str) -> Result<(), App
     Ok(())
 }
 
-async fn repo_paths(pool: &SqlitePool) -> Result<Vec<String>, AppError> {
+pub(crate) async fn repo_paths(pool: &SqlitePool) -> Result<Vec<String>, AppError> {
     Ok(
         sqlx::query_scalar("SELECT path FROM local_repos ORDER BY path")
             .fetch_all(pool)

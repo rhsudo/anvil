@@ -37,3 +37,7 @@ ui/               SvelteKit, static build embedded in the binary
 tests/fixtures/   frozen fixtures from the donor app (MANIFEST.sha256 guards them)
 e2e/              Playwright
 ```
+
+## Third-party notices
+
+Anvil ports code from Gnosis and from Plannotator, both under the MIT License: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

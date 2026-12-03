@@ -179,7 +179,8 @@ pub fn transcript(messages: &Value) -> Vec<Turn> {
                 ..Default::default()
             }),
             Some("assistant") => {
-                if turns.last().is_none_or(|t| t.user) {
+                // A message after tool calls is pi's next step: its own turn, so a long run reads in order.
+                if turns.last().is_none_or(|t| t.user || !t.tools.is_empty()) {
                     turns.push(Turn::default());
                 }
                 let turn = turns.last_mut().expect("pushed");

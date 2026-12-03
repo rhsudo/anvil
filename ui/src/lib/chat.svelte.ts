@@ -43,10 +43,19 @@ export function fromHistory(history: SavedTurn[], running: boolean): Chat {
 	return { turns, running, queue: { steering: [], followUp: [] } };
 }
 
-/** The reply being written: the last turn if it is one, else a new one. */
+/** The step being written, even when its tool calls have all returned: results and the end land on it. */
+function current(chat: Chat): Turn {
+	const last = chat.turns[chat.turns.length - 1];
+	return last?.role === 'assistant' && last.state === 'streaming' ? last : reply(chat);
+}
+
+/** The reply being written: the last turn if it is one, else a new one. Once its tool calls have all returned, pi's
+ * next output is its next step, a turn of its own (as `transcript` saves them), so a long run reads in order. */
 function reply(chat: Chat): Turn {
 	const last = chat.turns[chat.turns.length - 1];
-	if (last?.role === 'assistant' && last.state === 'streaming') return last;
+	const stepDone = !!last?.tools.length && last.tools.every((t) => t.result !== undefined);
+	if (last?.role === 'assistant' && last.state === 'streaming' && !stepDone) return last;
+	if (last?.role === 'assistant' && last.state === 'streaming') last.state = 'done';
 	chat.turns.push(turn('assistant', 'streaming'));
 	return chat.turns[chat.turns.length - 1];
 }
@@ -89,17 +98,17 @@ export function apply(chat: Chat, event: ChatEvent | undefined) {
 			reply(chat).tools.push({ id: k.value.id, name: k.value.name, args: k.value.argsJson });
 			break;
 		case 'toolResult': {
-			const tool = reply(chat).tools.find((t) => t.id === k.value.id);
+			const tool = current(chat).tools.find((t) => t.id === k.value.id);
 			if (tool) Object.assign(tool, { result: k.value.text, isError: k.value.isError });
 			break;
 		}
 		case 'finished':
-			reply(chat).state = k.value.stopped ? 'stopped' : 'done';
+			current(chat).state = k.value.stopped ? 'stopped' : 'done';
 			chat.running = false;
 			chat.queue = { steering: [], followUp: [] };
 			break;
 		case 'error': {
-			const r = reply(chat);
+			const r = current(chat);
 			r.state = 'failed';
 			r.error = k.value.message;
 			chat.running = false;
