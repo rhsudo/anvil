@@ -66,7 +66,8 @@
 				for await (const m of pr.watchChecks({ pr: ref }, { signal: abort.signal })) {
 					// The first answer counts too: the checks may have finished between the actions' read and it.
 					const key = `${m.checks?.headSha}|${m.checks?.summary}`;
-					if (key !== last) void refresh(ref);
+					// A scheduled merge runs a moment after the checks pass: keep reading until it has.
+					if (key !== last || actions?.autoMergeScheduled) void refresh(ref);
 					last = key;
 				}
 			} catch {

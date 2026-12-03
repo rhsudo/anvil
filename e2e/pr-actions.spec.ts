@@ -14,6 +14,8 @@ let writes: { call: string; body: Record<string, unknown> }[] = [];
 let ci = 'success';
 /** Status reads left before `ci` turns success; -1: never. */
 let pendingReads = -1;
+/** An auto-merge is scheduled (the timeline says so until the PR merges). */
+let scheduled = false;
 const LABELS = [
 	{ id: 1, name: 'bug', color: 'ee0701' },
 	{ id: 2, name: 'docs', color: '0075ca' }
@@ -78,6 +80,10 @@ test.beforeAll(async () => {
 				if (typeof body.title === 'string') state = { ...state, title: body.title, draft: /^(wip:|\[wip\])/i.test(body.title) };
 				return json(pr(), 201);
 			}
+			if (path === `${pulls}/merge` && body.merge_when_checks_succeed) {
+				scheduled = true;
+				return json({}, 201);
+			}
 			if (path === `${pulls}/merge`) {
 				state = { ...state, merged: true, state: 'closed' };
 				return json({});
@@ -108,6 +114,7 @@ test.beforeAll(async () => {
 		if (path === `/api/v1/repos/team/act/commits/${HEAD}/status`) return json({ sha: HEAD, state: ci, statuses });
 		if (path === `/api/v1/repos/team/act/statuses/${HEAD}`) return json(statuses);
 		if (path === '/api/v1/repos/team/act/actions/runs') return json({ total_count: 0, workflow_runs: [] });
+		if (path.endsWith('/issues/1/timeline')) return json(scheduled ? [{ type: 'pull_scheduled_merge', created_at: '2026-12-01T10:00:00Z' }] : []);
 		if (/\/(timeline|comments|commits|reviews)$/.test(path)) return json([]);
 		json({ message: 'not found' }, 404);
 	});
@@ -185,4 +192,20 @@ test('checks that finish before the page starts following them still update read
 	const side = page.getByTestId('pr-sidebar');
 	await expect(side.getByRole('button', { name: 'Merge', exact: true })).toBeEnabled({ timeout: 10_000 });
 	await expect(side.getByRole('button', { name: 'Merge when checks succeed' })).toHaveCount(0);
+});
+
+test('a scheduled merge shows as merged when Forgejo runs it, without a reload', async ({ page }) => {
+	reset();
+	ci = 'pending';
+	await signIn(page);
+	await page.goto('/pr/team/act/1');
+	const side = page.getByTestId('pr-sidebar');
+	await side.getByRole('button', { name: 'Merge when checks succeed' }).click();
+	await side.getByTestId('merge-panel').getByRole('button', { name: 'Merge when checks succeed' }).click();
+	await expect(side).toContainText('Merges when its checks succeed.');
+	// The checks pass and the side column reads the PR still open; Forgejo merges a moment later.
+	ci = 'success';
+	await expect(side.getByTestId('readiness')).toHaveText('Ready to merge', { timeout: 10_000 });
+	state = { ...state, merged: true, state: 'closed' };
+	await expect(page.getByTestId('pr-state')).toHaveText('merged', { timeout: 20_000 });
 });
