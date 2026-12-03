@@ -59,6 +59,18 @@ message PrRef {
   string owner = 1;
   string repo = 2;
   uint32 index = 3;
+  // A local review instead of a PR: owner, repo and index are empty. Summary, checks, comments and actions refuse it.
+  LocalRef local = 4;
+}
+
+// A local review: a worktree and what it compares.
+message LocalRef {
+  // The worktree's folder, absolute.
+  string path = 1;
+  // all (default), committed, uncommitted, staged, unstaged or last-commit.
+  string mode = 2;
+  // A branch or commit to compare against (all and committed); empty: the repository's default branch.
+  string base = 3;
 }
 
 message PrFile {

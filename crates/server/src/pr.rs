@@ -50,6 +50,7 @@ use anvil_core::workbench::{ReviewMember, Role};
 use crate::actors::{self, AppError};
 use crate::host::{self, Secret};
 use crate::job_logs;
+use crate::local::{self, LocalRef};
 use crate::moves::{self, PrMoves};
 use crate::proto::anvil::v1 as pb;
 use crate::queue::{Account, MarkRead, QueueActor, convert};
@@ -134,20 +135,54 @@ pub(crate) async fn client(pool: &SqlitePool) -> Result<Forgejo, AppError> {
     host::client(&base, &Secret(token)).map_err(host_error(""))
 }
 
+/// Where a review's reads come from: a Forgejo PR, or a local checkout (G14), whose key stands in for `owner/name`.
+pub(crate) enum Src {
+    Forgejo(Forgejo),
+    Local(LocalRef),
+}
+
+/// The source for `repo`: a local review's key reads from Git and needs no sign-in.
+pub(crate) async fn source(pool: &SqlitePool, repo: &str) -> Result<Src, AppError> {
+    match local::parse_key(repo) {
+        Some(r) => Ok(Src::Local(r)),
+        None => Ok(Src::Forgejo(client(pool).await?)),
+    }
+}
+
+/// A file's text at `sha` (for a local review, a commit or a working-tree or index token).
+async fn read_text(f: &Src, repo: &str, path: &str, sha: &str) -> Result<String, AppError> {
+    match f {
+        Src::Forgejo(f) => host::raw_file(f, repo, path, sha)
+            .await
+            .map_err(host_error(repo)),
+        Src::Local(r) => local::read_text(r, path, sha).await,
+    }
+}
+
 async fn read_after(
-    f: &Forgejo,
+    f: &Src,
     repo: &str,
     path: &str,
     sha: &str,
 ) -> Result<Arc<Vec<String>>, AppError> {
-    let text = host::raw_file(f, repo, path, sha)
-        .await
-        .map_err(host_error(repo))?;
-    Ok(Arc::new(after_lines(&text)))
+    Ok(Arc::new(after_lines(&read_text(f, repo, path, sha).await?)))
+}
+
+/// The review now: a PR as Forgejo has it, or a local checkout as Git has it.
+pub(crate) async fn load(
+    f: &Src,
+    repo: &str,
+    number: u64,
+    cached: Option<Arc<Loaded>>,
+) -> Result<Arc<Loaded>, AppError> {
+    match f {
+        Src::Forgejo(f) => load_forgejo(f, repo, number, cached).await,
+        Src::Local(r) => Ok(Arc::new(local::load(r).await?)),
+    }
 }
 
 /// The PR as Forgejo has it now. Its diff is read again only when the head moved since `cached`.
-pub(crate) async fn load(
+pub(crate) async fn load_forgejo(
     f: &Forgejo,
     repo: &str,
     number: u64,
@@ -174,7 +209,11 @@ pub(crate) async fn load(
 }
 
 /// The PR's commits at its head, newest first.
-async fn commit_list(f: &Forgejo, repo: &str, number: u64) -> Result<Arc<Vec<PrCommit>>, AppError> {
+async fn commit_list(f: &Src, repo: &str, number: u64) -> Result<Arc<Vec<PrCommit>>, AppError> {
+    let f = match f {
+        Src::Forgejo(f) => f,
+        Src::Local(r) => return Ok(Arc::new(local::commit_list(r).await?)),
+    };
     let raw = host::pull_commits(f, repo, number)
         .await
         .map_err(host_error(repo))?;
@@ -184,16 +223,21 @@ async fn commit_list(f: &Forgejo, repo: &str, number: u64) -> Result<Arc<Vec<PrC
 /// One of the PR's commits as a `Loaded`: its diff against its first parent, read at the commit (`head_sha`) and
 /// the parent (`merge_base`; empty for an initial commit). A sha that is not one of the PR's commits is refused.
 async fn load_commit(
-    f: &Forgejo,
+    f: &Src,
     repo: &str,
     sha: &str,
     member: &ReviewMember,
     list: &[PrCommit],
 ) -> Result<Arc<Loaded>, AppError> {
     let commit = selected_commit(list, sha).map_err(AppError::Invalid)?;
-    let diff = host::commit_diff(f, repo, sha)
-        .await
-        .map_err(host_error(repo))?;
+    let diff = match f {
+        Src::Forgejo(f) => host::commit_diff(f, repo, sha)
+            .await
+            .map_err(host_error(repo))?,
+        Src::Local(r) => {
+            local::commit_diff(r, sha, commit.parents.first().map(String::as_str)).await?
+        }
+    };
     Ok(Arc::new(Loaded {
         member: ReviewMember {
             head_sha: sha.to_string(),
@@ -224,8 +268,12 @@ async fn marks_of(
     pool: &SqlitePool,
     pr_url: &str,
 ) -> Result<(String, std::collections::HashSet<String>), AppError> {
-    let Ok(Ok(account)) = queue.send(Account).await else {
-        return Ok((String::new(), Default::default()));
+    let account = match pr_url.starts_with("local:") {
+        true => local::LOCAL_ACCOUNT.to_string(),
+        false => match queue.send(Account).await {
+            Ok(Ok(a)) => a,
+            _ => return Ok((String::new(), Default::default())),
+        },
     };
     let marks = viewed::marks(pool, &account, pr_url).await?;
     Ok((account, marks))
@@ -700,12 +748,12 @@ impl Handler<GetPr> for PrActor {
         let pool = self.pool.clone();
         let queue = self.queue.clone();
         let job = async move {
-            let f = client(&pool).await?;
+            let f = source(&pool, &msg.repo).await?;
             let loaded = load(&f, &msg.repo, msg.number, cached).await?;
             let (_, marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
-            let base_ci = match loaded.member.merged {
-                true => merged_base_ci(&f, &pool, &msg.repo, msg.number).await,
-                false => None,
+            let base_ci = match (&f, loaded.member.merged) {
+                (Src::Forgejo(f), true) => merged_base_ci(f, &pool, &msg.repo, msg.number).await,
+                _ => None,
             };
             Ok::<_, AppError>((loaded, marks, base_ci))
         };
@@ -889,9 +937,9 @@ impl Handler<GetFileParts> for PrActor {
             };
             let mut loaded = match (cached, &commit) {
                 (Some(c), _) => c,
-                (None, None) => load(&client(&pool).await?, &repo, number, None).await?,
+                (None, None) => load(&source(&pool, &repo).await?, &repo, number, None).await?,
                 (None, Some(sha)) => {
-                    let f = client(&pool).await?;
+                    let f = source(&pool, &repo).await?;
                     let pr = match pr_cached {
                         Some(c) => c,
                         None => load(&f, &repo, number, None).await?,
@@ -902,7 +950,7 @@ impl Handler<GetFileParts> for PrActor {
             };
             let mut file = find(&loaded)?;
             if whole && is_unchanged_move(&file) {
-                let f = client(&pool).await?;
+                let f = source(&pool, &repo).await?;
                 let lines = read_after(&f, &repo, &path, &loaded.member.head_sha).await?;
                 file.patch = Some(context_patch(&lines));
             }
@@ -927,7 +975,7 @@ impl Handler<GetFileParts> for PrActor {
                 // Until the first reveal or structure request, the patch is all there is.
                 _ if !(wants_reveal || parse_now) || file.patch.is_none() => (None, ""),
                 _ => {
-                    let f = client(&pool).await?;
+                    let f = source(&pool, &repo).await?;
                     let read =
                         async |loaded: &Loaded,
                                file: &ChangedFile,
@@ -977,8 +1025,8 @@ impl Handler<GetFileParts> for PrActor {
                         let text = match text {
                             Some(t) => t,
                             None => {
-                                let f = client(&pool).await.ok()?;
-                                host::raw_file(&f, &repo, path, sha).await.ok()?
+                                let f = source(&pool, &repo).await.ok()?;
+                                read_text(&f, &repo, path, sha).await.ok()?
                             }
                         };
                         let d = parse(path, text).await;
@@ -1234,7 +1282,7 @@ impl Handler<SetViewed> for PrActor {
             }
             let loaded = match cached {
                 Some(c) => c,
-                None => load(&client(&pool).await?, &repo, number, None).await?,
+                None => load(&source(&pool, &repo).await?, &repo, number, None).await?,
             };
             let (account, mut marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
             if account.is_empty() {
@@ -1358,7 +1406,7 @@ impl Handler<GetMoves> for PrActor {
         let job = async move {
             let loaded = match cached {
                 Some(c) => c,
-                None => load(&client(&pool).await?, &repo, number, None).await?,
+                None => load(&source(&pool, &repo).await?, &repo, number, None).await?,
             };
             if let Some(m) = known {
                 return Ok((loaded, m, false));
@@ -1368,7 +1416,7 @@ impl Handler<GetMoves> for PrActor {
             let planned = moves::planned(&loaded.files, &allowed);
             let mut texts: HashMap<String, String> = HashMap::new();
             if planned.len() <= moves::MOVES_MAX_FILES {
-                let f = client(&pool).await?;
+                let f = source(&pool, &repo).await?;
                 let head = loaded.member.head_sha.clone();
                 let reads = planned
                     .iter()
@@ -1523,7 +1571,7 @@ impl PrActor {
             if let Some(c) = cached {
                 return Ok(c);
             }
-            let f = client(&pool).await?;
+            let f = source(&pool, &repo).await?;
             let pr = match pr {
                 Some(p) => p,
                 None => load(&f, &repo, number, None).await?,
@@ -1630,10 +1678,16 @@ impl Handler<GetCommits> for PrActor {
         let (pool, queue) = (self.pool.clone(), self.queue.clone());
         let GetCommits { repo, number } = msg;
         let job = async move {
-            let f = client(&pool).await?;
-            let (member, _) = host::pull_with_base(&f, &repo, number, Role::Watched)
-                .await
-                .map_err(host_error(&repo))?;
+            let f = source(&pool, &repo).await?;
+            let member = match &f {
+                Src::Forgejo(f) => {
+                    host::pull_with_base(f, &repo, number, Role::Watched)
+                        .await
+                        .map_err(host_error(&repo))?
+                        .0
+                }
+                Src::Local(r) => local::load(r).await?.member,
+            };
             let list = match lists.get(&member.url) {
                 Some((head, list)) if *head == member.head_sha => list.clone(),
                 _ => commit_list(&f, &repo, number).await?,
@@ -1681,7 +1735,7 @@ impl Handler<GetCommit> for PrActor {
             let loaded = load.await?;
             let commit = match lists.get(&loaded.member.url) {
                 Some((_, list)) if list.iter().any(|c| c.sha == sha) => list.clone(),
-                _ => commit_list(&client(&pool).await?, &repo, number).await?,
+                _ => commit_list(&source(&pool, &repo).await?, &repo, number).await?,
             };
             let commit = selected_commit(&commit, &sha)
                 .map_err(AppError::Invalid)?
@@ -2074,7 +2128,7 @@ impl Handler<GetGuideSource> for PrActor {
         let pool = self.pool.clone();
         let repo = msg.repo.clone();
         let job = async move {
-            let f = client(&pool).await?;
+            let f = source(&pool, &repo).await?;
             let loaded = load(&f, &repo, msg.number, cached).await?;
             let head = loaded.member.head_sha.clone();
             let classifiable: Vec<&ChangedFile> = loaded

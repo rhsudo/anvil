@@ -20,6 +20,7 @@ use crate::actors::{
 };
 use crate::comments::{Comments, Op, Written};
 use crate::host::Secret;
+use crate::local;
 use crate::pr::{
     GetChecks, GetCommit, GetCommits, GetFileParts, GetJobLog, GetMoves, GetPr, GetSummary,
     PrActor, SetViewed,
@@ -410,7 +411,13 @@ pub struct PrSvc {
 }
 
 /// `owner/name` and the index, refusing what cannot name a repository.
-fn pr_ref(pr: Option<&PrRef>) -> Result<(String, u64), ConnectError> {
+/// A Forgejo PR named by the request; a local review is refused (Forgejo-only reads and writes).
+fn forgejo_ref(pr: Option<&PrRef>) -> Result<(String, u64), ConnectError> {
+    if pr.is_some_and(|p| p.local.as_option().is_some()) {
+        return Err(ConnectError::failed_precondition(
+            "Not available for local reviews.",
+        ));
+    }
     match pr {
         Some(p)
             if !p.owner.is_empty()
@@ -427,9 +434,17 @@ fn pr_ref(pr: Option<&PrRef>) -> Result<(String, u64), ConnectError> {
     }
 }
 
+/// A PR, or a local review (its key stands for the repository, number 0): the reads both sources answer.
+fn pr_ref(pr: Option<&PrRef>) -> Result<(String, u64), ConnectError> {
+    match pr.and_then(|p| p.local.as_option()) {
+        Some(l) => Ok((local::local_ref(l).map_err(app_error)?.key(), 0)),
+        None => forgejo_ref(pr),
+    }
+}
+
 impl PrSvc {
     async fn comments(&self, pr: Option<&PrRef>, op: Op) -> Result<Written, ConnectError> {
-        let (repo, number) = pr_ref(pr)?;
+        let (repo, number) = forgejo_ref(pr)?;
         self.actor
             .send(Comments { repo, number, op })
             .await
@@ -444,7 +459,7 @@ impl PrSvc {
         pr: Option<&PrRef>,
         op: actions::Op,
     ) -> Result<crate::proto::anvil::v1::PrActions, ConnectError> {
-        let (repo, number) = pr_ref(pr)?;
+        let (repo, number) = forgejo_ref(pr)?;
         self.actor
             .send(PrActions { repo, number, op })
             .await
@@ -486,7 +501,7 @@ impl PrService for PrSvc {
         _: RequestContext,
         request: ServiceRequest<'_, GetPrCandidatesRequest>,
     ) -> ServiceResult<GetPrCandidatesResponse> {
-        let (repo, _) = pr_ref(request.to_owned_message().pr.as_option())?;
+        let (repo, _) = forgejo_ref(request.to_owned_message().pr.as_option())?;
         Response::ok(
             self.actor
                 .send(PrCandidates { repo })
@@ -612,7 +627,7 @@ impl PrService for PrSvc {
         _: RequestContext,
         request: ServiceRequest<'_, GetChecksRequest>,
     ) -> ServiceResult<GetChecksResponse> {
-        let (repo, number) = pr_ref(request.to_owned_message().pr.as_option())?;
+        let (repo, number) = forgejo_ref(request.to_owned_message().pr.as_option())?;
         let response = self
             .actor
             .send(GetChecks { repo, number })
@@ -628,7 +643,7 @@ impl PrService for PrSvc {
         request: ServiceRequest<'_, GetJobLogRequest>,
     ) -> ServiceResult<GetJobLogResponse> {
         let r = request.to_owned_message();
-        let (repo, number) = pr_ref(r.pr.as_option())?;
+        let (repo, number) = forgejo_ref(r.pr.as_option())?;
         let response = self
             .actor
             .send(GetJobLog {
@@ -650,7 +665,7 @@ impl PrService for PrSvc {
         _: RequestContext,
         request: ServiceRequest<'_, WatchChecksRequest>,
     ) -> ServiceResult<ServiceStream<WatchChecksResponse>> {
-        let (repo, number) = pr_ref(request.to_owned_message().pr.as_option())?;
+        let (repo, number) = forgejo_ref(request.to_owned_message().pr.as_option())?;
         let actor = self.actor.clone();
         let stream = futures::stream::unfold(Some(Duration::ZERO), move |wait| {
             let (actor, repo) = (actor.clone(), repo.clone());
@@ -685,7 +700,7 @@ impl PrService for PrSvc {
         request: ServiceRequest<'_, WatchJobLogRequest>,
     ) -> ServiceResult<ServiceStream<WatchJobLogResponse>> {
         let r = request.to_owned_message();
-        let (repo, number) = pr_ref(r.pr.as_option())?;
+        let (repo, number) = forgejo_ref(r.pr.as_option())?;
         let (job_id, attempt) = (r.job_id, r.attempt);
         let actor = self.actor.clone();
         // Sends only the steps whose log changed; a finished step is not read again.
@@ -786,7 +801,7 @@ impl PrService for PrSvc {
         _: RequestContext,
         request: ServiceRequest<'_, GetSummaryRequest>,
     ) -> ServiceResult<GetSummaryResponse> {
-        let (repo, number) = pr_ref(request.to_owned_message().pr.as_option())?;
+        let (repo, number) = forgejo_ref(request.to_owned_message().pr.as_option())?;
         let response = self
             .actor
             .send(GetSummary { repo, number })
@@ -901,6 +916,17 @@ pub fn model_proto(m: &crate::agent::Model) -> Model {
 
 pub struct AgentSvc {
     pub agent: crate::agent::Agent,
+    pub pool: sqlx::SqlitePool,
+}
+
+/// What a worktree's chat is told before the conversation: the review's changes.
+fn review_prompt(c: &local::ReviewContext) -> String {
+    format!(
+        "You help a reader review code changes in Anvil, a code review tool. Answer questions about the changes \
+         below; you cannot read other files or run commands, so say when a question needs more than you were \
+         shown.\n\n{}",
+        local::context_text(c)
+    )
 }
 
 fn agent_error(m: String) -> ConnectError {
@@ -1023,13 +1049,38 @@ impl AgentService for AgentSvc {
         request: ServiceRequest<'_, OpenChatRequest>,
     ) -> ServiceResult<OpenChatResponse> {
         let r = request.to_owned_message();
+        let Some(w) = r.workspace.as_option() else {
+            let chat_id = self
+                .agent
+                .open_chat(&r.chat_id, &r.model, &r.thinking)
+                .await
+                .map_err(agent_error)?;
+            return Response::ok(OpenChatResponse {
+                chat_id,
+                ..Default::default()
+            });
+        };
+        // One chat per worktree, kept across restarts: pi resumes its saved session.
+        let lr = local::local_ref(w).map_err(app_error)?;
+        let top = local::top_level(&lr.path).await.map_err(app_error)?;
+        let context = local::review_context(&lr).await.map_err(app_error)?;
+        let known = local::chat_of(&self.pool, &top).await.map_err(app_error)?;
+        let id = known.as_ref().map(|(id, _)| id.clone()).unwrap_or_default();
+        let fresh = id.is_empty() || !self.agent.is_open(&id).await;
         let chat_id = self
             .agent
-            .open_chat(&r.chat_id, &r.model, &r.thinking)
+            .open_chat_with(&id, &r.model, &r.thinking, Some(review_prompt(&context)))
             .await
             .map_err(agent_error)?;
+        // A chat started here is told the review as it is now; one already open keeps what it was told.
+        if fresh {
+            local::save_chat(&self.pool, &top, &chat_id, &context.key)
+                .await
+                .map_err(app_error)?;
+        }
         Response::ok(OpenChatResponse {
             chat_id,
+            context: Some(local::context_proto(&context)).into(),
             ..Default::default()
         })
     }
@@ -1102,6 +1153,69 @@ impl AgentService for AgentSvc {
             .await
             .map_err(agent_error)?;
         Response::ok(StopResponse::default())
+    }
+
+    async fn update_chat_context(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, UpdateChatContextRequest>,
+    ) -> ServiceResult<UpdateChatContextResponse> {
+        let r = request.to_owned_message();
+        let w = r
+            .workspace
+            .as_option()
+            .ok_or_else(|| ConnectError::invalid_argument("Name the local review."))?;
+        let lr = local::local_ref(w).map_err(app_error)?;
+        let top = local::top_level(&lr.path).await.map_err(app_error)?;
+        match local::chat_of(&self.pool, &top).await.map_err(app_error)? {
+            Some((id, _)) if id == r.chat_id => {}
+            _ => {
+                return Err(ConnectError::failed_precondition(
+                    "This chat is not this worktree's.",
+                ));
+            }
+        }
+        let context = local::review_context(&lr).await.map_err(app_error)?;
+        let text = format!(
+            "The changes under review were updated. Read them as they are now; reply briefly that you have.\n\n{}",
+            local::context_text(&context)
+        );
+        self.agent
+            .send(&r.chat_id, &text, true)
+            .await
+            .map_err(agent_error)?;
+        local::save_chat(&self.pool, &top, &r.chat_id, &context.key)
+            .await
+            .map_err(app_error)?;
+        Response::ok(UpdateChatContextResponse {
+            context: Some(local::context_proto(&context)).into(),
+            ..Default::default()
+        })
+    }
+
+    async fn get_chat_context(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetChatContextRequest>,
+    ) -> ServiceResult<GetChatContextResponse> {
+        let r = request.to_owned_message();
+        let w = r
+            .workspace
+            .as_option()
+            .ok_or_else(|| ConnectError::invalid_argument("Name the local review."))?;
+        let lr = local::local_ref(w).map_err(app_error)?;
+        let top = local::top_level(&lr.path).await.map_err(app_error)?;
+        let context = local::review_context(&lr).await.map_err(app_error)?;
+        let chat_key = local::chat_of(&self.pool, &top)
+            .await
+            .map_err(app_error)?
+            .map(|(_, k)| k)
+            .unwrap_or_default();
+        Response::ok(GetChatContextResponse {
+            context: Some(local::context_proto(&context)).into(),
+            chat_key,
+            ..Default::default()
+        })
     }
 
     async fn close_chat(
@@ -1188,5 +1302,96 @@ impl GuideService for GuideSvc {
             .await
             .map_err(app_error)?;
         Response::ok(SetReviewedResponse::default())
+    }
+}
+
+/// Local repositories (G14): added by folder, read from Git on request.
+pub struct LocalSvc {
+    pub pool: sqlx::SqlitePool,
+}
+
+fn local_of(l: Option<&LocalRef>) -> Result<local::LocalRef, ConnectError> {
+    local::local_ref(l.ok_or_else(|| ConnectError::invalid_argument("Name the local review."))?)
+        .map_err(app_error)
+}
+
+impl LocalService for LocalSvc {
+    async fn get_local(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, GetLocalRequest>,
+    ) -> ServiceResult<GetLocalResponse> {
+        Response::ok(GetLocalResponse {
+            repos: local::get_local(&self.pool).await.map_err(app_error)?,
+            ..Default::default()
+        })
+    }
+
+    async fn add_repo(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, AddRepoRequest>,
+    ) -> ServiceResult<AddRepoResponse> {
+        let path = local::add_repo(&self.pool, request.to_owned_message().path.trim())
+            .await
+            .map_err(app_error)?;
+        Response::ok(AddRepoResponse {
+            path,
+            ..Default::default()
+        })
+    }
+
+    async fn remove_repo(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, RemoveRepoRequest>,
+    ) -> ServiceResult<RemoveRepoResponse> {
+        local::remove_repo(&self.pool, &request.to_owned_message().path)
+            .await
+            .map_err(app_error)?;
+        Response::ok(RemoveRepoResponse::default())
+    }
+
+    async fn pick_folder(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, PickFolderRequest>,
+    ) -> ServiceResult<PickFolderResponse> {
+        Response::ok(PickFolderResponse {
+            path: local::pick_folder().await.map_err(app_error)?,
+            ..Default::default()
+        })
+    }
+
+    async fn refresh_local(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, RefreshLocalRequest>,
+    ) -> ServiceResult<RefreshLocalResponse> {
+        Response::ok(RefreshLocalResponse {
+            repos: local::refresh(&self.pool).await.map_err(app_error)?,
+            ..Default::default()
+        })
+    }
+
+    async fn get_fingerprint(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetFingerprintRequest>,
+    ) -> ServiceResult<GetFingerprintResponse> {
+        let r = local_of(request.to_owned_message().local.as_option())?;
+        Response::ok(GetFingerprintResponse {
+            fingerprint: local::fingerprint(&r).await.map_err(app_error)?,
+            ..Default::default()
+        })
+    }
+
+    async fn get_bases(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetBasesRequest>,
+    ) -> ServiceResult<GetBasesResponse> {
+        let r = local_of(request.to_owned_message().local.as_option())?;
+        Response::ok(local::bases(&r).await.map_err(app_error)?)
     }
 }

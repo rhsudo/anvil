@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package anvil.v1;
 
+import "anvil/v1/pr.proto";
+
 // AI sessions. pi drives them today; the names stay provider-neutral.
 service AgentService {
   // The models pi lists, or why pi is unavailable.
@@ -14,6 +16,10 @@ service AgentService {
   rpc Send(SendRequest) returns (SendResponse);
   // Ends the running reply (its process ends); the next message continues the conversation.
   rpc Stop(StopRequest) returns (StopResponse);
+  // Sends a local review's changes now, as a message, to the worktree's chat.
+  rpc UpdateChatContext(UpdateChatContextRequest) returns (UpdateChatContextResponse);
+  // The review's context now and what the worktree's chat last got, for "Update chat context".
+  rpc GetChatContext(GetChatContextRequest) returns (GetChatContextResponse);
   // Ends the chat's process. Its saved session stays on disk.
   rpc CloseChat(CloseChatRequest) returns (CloseChatResponse);
 }
@@ -43,10 +49,55 @@ message OpenChatRequest {
   string model = 1;
   // Empty: the model's lowest level.
   string thinking = 2;
+  // A chat about a local review: the worktree's own chat is found or made (chat_id is ignored), and pi is given the
+  // review's changes.
+  LocalRef workspace = 4;
 }
 
 message OpenChatResponse {
   string chat_id = 1;
+  // What pi was given about the review; unset for a plain chat.
+  ReviewContext context = 2;
+}
+
+// What pi knows about a review: the comparison and the files sent. Files that look like secrets are never sent.
+message ReviewContext {
+  string repo = 1;
+  string branch = 2;
+  // The mode's words: "All changes".
+  string mode = 3;
+  string base = 4;
+  repeated string files = 5;
+  repeated LeftOut left_out = 6;
+  // Over the size limit: only the file list was sent.
+  bool trimmed = 7;
+  // Changes when the review moves on (mode, base or files on disk).
+  string key = 8;
+}
+
+message LeftOut {
+  string path = 1;
+  string reason = 2;
+}
+
+message UpdateChatContextRequest {
+  string chat_id = 1;
+  LocalRef workspace = 2;
+}
+
+message UpdateChatContextResponse {
+  ReviewContext context = 1;
+}
+
+message GetChatContextRequest {
+  LocalRef workspace = 1;
+}
+
+message GetChatContextResponse {
+  // The review's context now.
+  ReviewContext context = 1;
+  // What the worktree's chat was last given; empty when it has none.
+  string chat_key = 2;
 }
 
 message WatchChatRequest {

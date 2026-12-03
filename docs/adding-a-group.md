@@ -98,6 +98,32 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    label add 200, deletes 204) and drops the body of merge's 405, so `refused` words that one itself. Mocks must
    answer those statuses or the client reports "unexpected error".
 
+13. **Sources** (G14): every PR read in `pr.rs` goes through a `Src`, `Forgejo` or `Local`. `pr::source(pool, repo)`
+   picks it from the key the RPC carries: `PrRef.local` set becomes `local:<json>` in place of `owner/name` (number
+   0), so caches, messages and handlers stay as they are. A read both sources answer (`load`, `read_text`,
+   `commit_list`, `load_commit`) matches on `Src`; a Forgejo-only RPC takes `forgejo_ref` in `services.rs`, which
+   refuses a local ref ("Not available for local reviews."). Local reviews keep Viewed marks under the account
+   `local`, keyed by the worktree (`local:<top level>`), so marks follow content across compare modes. The working
+   tree and the index have no sha: a review's head is `worktree@<fingerprint>` or `index@<fingerprint>`, which moves
+   when files change on disk.
+
+14. **Git** runs only through `local::git`: a subprocess (no libgit2) with `-c core.fsmonitor=false`,
+   `-c core.hooksPath=/dev/null`, `--no-optional-locks`, `--literal-pathspecs`, `core.quotePath=false`,
+   `GIT_TERMINAL_PROMPT=0`, SSH `BatchMode` unless the reader set their own command, and `GIT_DIR` and its kin
+   dropped. Diffs add `--no-ext-diff --no-textconv` and explicit `a/` `b/` prefixes; blobs are read with
+   `cat-file blob`, which runs no filter. A repository's own config must never run a command: the server test
+   `a_repositorys_config_never_runs_a_command` sets each hook and checks nothing ran. Tests point the repository at
+   an empty `core.excludesFile`, so the reader's global ignores (`.env*` is common) cannot change what they see.
+
+15. **What pi is sent** about local work goes through `local::review_context` (a `ReviewContext`: comparison, files
+   with patches, `left_out` with reasons, `trimmed`, a `key` that moves with the review). Secret filtering lives
+   there and in `local::secret_reason` (the Guide's local source uses it), never in a prompt builder, so every client
+   gets it. The worktree's chat (`local_chats`) formats the context into pi's system prompt; Update sends it as a
+   message. **The terminal slot**: an interactive agent session on the same workspace (pi or another agent CLI in a
+   terminal, reaching Anvil through an MCP server) is a later group. It adds a session kind and an isolation profile
+   next to `SessionKind`, a terminal view inside `SidePanel.svelte` beside `WorkspaceChat`, and MCP tools that return
+   `ReviewContext` and file text as they are; it should not need chat reshaped.
+
 ## 4. Tests
 
 - **Fixtures must match what Forgejo reports**: a direct review request names the user in `requested_reviewers`; a

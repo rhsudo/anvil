@@ -1,0 +1,1118 @@
+//! Local reviews (G14): a Git checkout reviewed without Forgejo. A review is one more source behind the PR reads
+//! (`pr::Src::Local`): its diff, file texts and commits come from `git` here, run as a subprocess with the donor's
+//! safety settings, so a repository's own config never runs a command (fsmonitor, external diff, textconv, hooks).
+//!
+//! The working tree and the index have no commit sha, so a review's "head" is a token: `worktree@<fingerprint>` or
+//! `index@<fingerprint>`, which moves when files change on disk and keeps the PR caches honest.
+
+use std::path::{Component, Path};
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use sqlx::SqlitePool;
+use tokio::process::Command;
+
+use anvil_core::diff_files::{ChangedFile, FileStatus, files_of_unified_diff};
+use anvil_core::local_changes::{
+    LOCAL_FILE_LIMIT, MODES, Mode, Rev, diff_args, local_subject, sides, takes_untracked,
+    untracked_diff, valid_ref_name, valid_sha,
+};
+use anvil_core::local_secrets::{Status, privacy_reason};
+use anvil_core::local_work::{
+    BaseCount, LocalWorktree, RECENT_WORKTREES, last_activity, list_worktrees, parse_left_right,
+    parse_status, parse_worktree_list, status_paths, uncommitted_count, worktree_folder_label,
+    worktree_summary,
+};
+use anvil_core::pr_commits::PrCommit;
+use anvil_core::workbench::ReviewMember;
+
+use crate::actors::AppError;
+use crate::pr::Loaded;
+use crate::proto::anvil::v1 as pb;
+
+/// Viewed marks and guides of local reviews are kept under this account, signed in to Forgejo or not.
+pub(crate) const LOCAL_ACCOUNT: &str = "local";
+
+const KEY_PREFIX: &str = "local:";
+const GIT_TIMEOUT: Duration = Duration::from_secs(60);
+/// Untracked files larger than this list as binary: their text is not read into the diff.
+const UNTRACKED_PATCH_BYTES: u64 = 1_000_000;
+/// The commits list holds at most this many.
+const COMMIT_LIMIT: usize = 250;
+
+/// A local review: a worktree and what it compares. Validated on the way in (`local_ref`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalRef {
+    pub path: String,
+    pub mode: String,
+    pub base: String,
+}
+
+impl LocalRef {
+    pub(crate) fn mode(&self) -> Mode {
+        Mode::parse(&self.mode).unwrap_or(Mode::All)
+    }
+    /// The key the PR actor caches a review under, in place of `owner/name`.
+    pub(crate) fn key(&self) -> String {
+        format!(
+            "{KEY_PREFIX}{}",
+            serde_json::to_string(self).unwrap_or_default()
+        )
+    }
+}
+
+/// A review key back into its ref; none for a Forgejo repository.
+pub(crate) fn parse_key(repo: &str) -> Option<LocalRef> {
+    serde_json::from_str(repo.strip_prefix(KEY_PREFIX)?).ok()
+}
+
+/// The ref a client sent, checked: an absolute folder, a known mode, a base Git cannot read as an option.
+pub(crate) fn local_ref(r: &pb::LocalRef) -> Result<LocalRef, AppError> {
+    let path = Path::new(&r.path);
+    if r.path.is_empty() || !path.is_absolute() || r.path.contains('\0') || !path.is_dir() {
+        return Err(AppError::Invalid(format!("{} is not a folder.", r.path)));
+    }
+    let mode = Mode::parse(&r.mode)
+        .ok_or_else(|| AppError::Invalid(format!("Unknown compare mode {}.", r.mode)))?;
+    if !r.base.is_empty() && !valid_ref_name(&r.base) && !valid_sha(&r.base) {
+        return Err(AppError::Invalid(format!(
+            "{} is not a branch or commit.",
+            r.base
+        )));
+    }
+    Ok(LocalRef {
+        path: r.path.trim_end_matches('/').to_string(),
+        mode: mode.name().into(),
+        base: r.base.clone(),
+    })
+}
+
+fn git_failed(args: &[&str], stderr: &[u8]) -> AppError {
+    let said = String::from_utf8_lossy(stderr);
+    let line = said
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("no message");
+    AppError::Precondition(format!(
+        "git {} failed: {line}",
+        args.first().unwrap_or(&"")
+    ))
+}
+
+/// Runs `git` in `cwd` with settings that keep a repository's config from running anything: no fsmonitor, no
+/// hooks, no prompts, no optional locks, pathspecs taken literally, paths unquoted. An inherited `GIT_DIR` and its
+/// kin are dropped so the folder decides the repository.
+pub(crate) async fn git(cwd: &str, args: &[&str]) -> Result<Vec<u8>, AppError> {
+    let mut cmd = Command::new("git");
+    cmd.current_dir(cwd)
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.quotePath=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "--no-optional-locks",
+            "--literal-pathspecs",
+        ])
+        .args(args)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    for v in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_EXTERNAL_DIFF",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_COUNT",
+    ] {
+        cmd.env_remove(v);
+    }
+    // A reader's own SSH command wins; otherwise a fetch never waits on a passphrase prompt.
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+        cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    }
+    let out = tokio::time::timeout(GIT_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| AppError::Precondition("Git took too long to answer.".into()))?
+        .map_err(|e| AppError::Precondition(format!("Could not run git: {e}")))?;
+    if !out.status.success() {
+        return Err(git_failed(args, &out.stderr));
+    }
+    Ok(out.stdout)
+}
+
+async fn git_text(cwd: &str, args: &[&str]) -> Result<String, AppError> {
+    Ok(String::from_utf8_lossy(&git(cwd, args).await?)
+        .trim_end()
+        .to_string())
+}
+
+/// The commit a ref names, or none.
+async fn commit_of(cwd: &str, rev: &str) -> Option<String> {
+    let spec = format!("{rev}^{{commit}}");
+    git_text(
+        cwd,
+        &["rev-parse", "--verify", "-q", "--end-of-options", &spec],
+    )
+    .await
+    .ok()
+    .filter(|s| !s.is_empty())
+}
+
+/// The repository's empty tree (SHA-1 or SHA-256, as the repository uses).
+async fn empty_tree(cwd: &str) -> Result<String, AppError> {
+    git_text(cwd, &["hash-object", "-t", "tree", "/dev/null"]).await
+}
+
+/// The folder's worktree top level.
+pub(crate) async fn top_level(path: &str) -> Result<String, AppError> {
+    git_text(path, &["rev-parse", "--show-toplevel"])
+        .await
+        .map_err(|_| AppError::Invalid(format!("{path} is not inside a Git repository.")))
+}
+
+/// The default branch the base menu starts from: the remote's HEAD (`origin/main`), else the first of main, master,
+/// trunk or develop that exists, remote-tracking first.
+pub(crate) async fn default_branch(cwd: &str) -> Option<String> {
+    let remotes = git_text(cwd, &["remote"]).await.unwrap_or_default();
+    let mut remotes: Vec<&str> = remotes.lines().collect();
+    remotes.sort_by_key(|r| *r != "origin");
+    for r in &remotes {
+        let head = format!("refs/remotes/{r}/HEAD");
+        if let Ok(s) = git_text(cwd, &["symbolic-ref", "-q", "--short", &head]).await
+            && !s.is_empty()
+        {
+            return Some(s);
+        }
+    }
+    for name in ["main", "master", "trunk", "develop"] {
+        for candidate in remotes
+            .iter()
+            .map(|r| format!("{r}/{name}"))
+            .chain([name.to_string()])
+        {
+            if commit_of(cwd, &candidate).await.is_some() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// What a review compares, worked out from the repository now.
+pub(crate) struct Resolved {
+    pub top: String,
+    pub mode: Mode,
+    /// The branch, or the folder for a detached HEAD.
+    pub branch: String,
+    /// HEAD's commit; the empty tree on an unborn branch.
+    pub head: String,
+    /// The commit the diff starts from.
+    pub from: String,
+    /// The base in words, for the title: "origin/main", "a1b2c3d", "HEAD".
+    pub base_label: String,
+    /// The two sides as tokens `read_text` takes: a commit, `index@…` or `worktree@…`.
+    pub before: String,
+    pub after: String,
+}
+
+/// The merge base with the review's base (the reader's branch or commit, else the default branch): the commit All
+/// changes and Committed start from, and the commits list's start.
+async fn base_commit(
+    top: &str,
+    base: &str,
+    head: Option<&str>,
+) -> Result<(String, String), AppError> {
+    let base = match base {
+        "" => default_branch(top).await.ok_or_else(|| {
+            AppError::Precondition(
+                "No default branch found: pick a branch or commit to compare against.".into(),
+            )
+        })?,
+        b => b.to_string(),
+    };
+    let Some(base_sha) = commit_of(top, &base).await else {
+        return Err(AppError::Precondition(format!(
+            "{base} is not a branch or commit here."
+        )));
+    };
+    // An exact commit is compared as it is; a branch from where this branch left it.
+    if valid_sha(&base) && base_sha.starts_with(&base.to_ascii_lowercase()) {
+        return Ok((base_sha, base[..7.min(base.len())].to_string()));
+    }
+    let Some(head) = head else {
+        return Ok((base_sha, base));
+    };
+    let mb = git_text(top, &["merge-base", &base_sha, head])
+        .await
+        .map_err(|_| {
+            AppError::Precondition(format!("This branch shares no history with {base}."))
+        })?;
+    Ok((mb, base))
+}
+
+pub(crate) async fn resolve(r: &LocalRef) -> Result<Resolved, AppError> {
+    let top = top_level(&r.path).await?;
+    let mode = r.mode();
+    let head_commit = commit_of(&top, "HEAD").await;
+    let tree = empty_tree(&top).await?;
+    let head = head_commit.clone().unwrap_or_else(|| tree.clone());
+    let branch = match git_text(&top, &["symbolic-ref", "-q", "--short", "HEAD"]).await {
+        Ok(b) if !b.is_empty() => b,
+        _ => Path::new(&top)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    };
+    let (from, base_label) = match mode {
+        Mode::All | Mode::Committed => match &head_commit {
+            Some(h) => base_commit(&top, &r.base, Some(h)).await?,
+            None => (tree.clone(), "nothing".into()),
+        },
+        Mode::Uncommitted | Mode::Staged | Mode::Unstaged => (head.clone(), "HEAD".into()),
+        Mode::LastCommit => {
+            if head_commit.is_none() {
+                return Err(AppError::Precondition(
+                    "This branch has no commits yet.".into(),
+                ));
+            }
+            let parent = commit_of(&top, "HEAD^1")
+                .await
+                .unwrap_or_else(|| tree.clone());
+            (parent, "HEAD^".into())
+        }
+    };
+    let state = match sides(mode, &from, &head) {
+        (_, Rev::Commit(_)) => String::new(),
+        _ => fingerprint_of(&top).await?,
+    };
+    let token = |rev: Rev| match rev {
+        Rev::Commit(c) => c,
+        Rev::Index => format!("index@{state}"),
+        Rev::WorkTree => format!("worktree@{state}"),
+    };
+    let (before, after) = sides(mode, &from, &head);
+    Ok(Resolved {
+        top,
+        mode,
+        branch,
+        head,
+        from,
+        base_label,
+        before: token(before),
+        after: token(after),
+    })
+}
+
+/// The patch options every local diff uses (the donor's), with the prefixes the diff parser expects.
+const PATCH_ARGS: [&str; 7] = [
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--inter-hunk-context=1",
+    "-M",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+
+async fn diff(top: &str, rest: &[String]) -> Result<String, AppError> {
+    let mut args: Vec<&str> = vec!["diff"];
+    args.extend(PATCH_ARGS);
+    args.extend(rest.iter().map(String::as_str));
+    args.push("--");
+    Ok(String::from_utf8_lossy(&git(top, &args).await?).into_owned())
+}
+
+/// A path inside the worktree, refused when it could leave it.
+fn inside(top: &str, path: &str) -> Result<std::path::PathBuf, AppError> {
+    let p = Path::new(path);
+    if p.is_absolute() || p.components().any(|c| !matches!(c, Component::Normal(_))) {
+        return Err(AppError::Invalid(format!(
+            "{path} is not a path in this worktree."
+        )));
+    }
+    Ok(Path::new(top).join(p))
+}
+
+/// A working-tree path's bytes as Git sees them: a symlink's target, else the file.
+async fn disk_bytes(top: &str, path: &str) -> Result<Vec<u8>, AppError> {
+    let full = inside(top, path)?;
+    let meta = tokio::fs::symlink_metadata(&full).await;
+    let read = match meta {
+        Ok(m) if m.file_type().is_symlink() => tokio::fs::read_link(&full)
+            .await
+            .map(|t| t.to_string_lossy().into_owned().into_bytes()),
+        _ => tokio::fs::read(&full).await,
+    };
+    read.map_err(|e| AppError::Precondition(format!("Could not read {path}: {e}")))
+}
+
+/// Untracked files that are not ignored, as `git diff` would write them new. Nested repositories are left out.
+async fn untracked(top: &str, limit: usize) -> Result<String, AppError> {
+    let out = git(top, &["ls-files", "-z", "--others", "--exclude-standard"]).await?;
+    let mut text = String::new();
+    for path in String::from_utf8_lossy(&out)
+        .split('\0')
+        .filter(|p| !p.is_empty() && !p.ends_with('/'))
+        .take(limit)
+    {
+        let full = inside(top, path)?;
+        let big = tokio::fs::symlink_metadata(&full)
+            .await
+            .is_ok_and(|m| m.is_file() && m.len() > UNTRACKED_PATCH_BYTES);
+        let bytes = match big {
+            true => vec![0],
+            false => disk_bytes(top, path).await.unwrap_or_else(|_| vec![0]),
+        };
+        text.push_str(&untracked_diff(path, &bytes));
+    }
+    Ok(text)
+}
+
+/// The review as a `Loaded`, as the PR reads take it.
+pub(crate) async fn load(r: &LocalRef) -> Result<Loaded, AppError> {
+    let res = resolve(r).await?;
+    let (before, after) = sides(res.mode, &res.from, &res.head);
+    let mut text = diff(&res.top, &diff_args(&before, &after)).await?;
+    if takes_untracked(res.mode) {
+        text.push_str(&untracked(&res.top, LOCAL_FILE_LIMIT).await?);
+    }
+    let mut files = files_of_unified_diff(&text);
+    files.truncate(LOCAL_FILE_LIMIT);
+    Ok(Loaded {
+        member: member(r, &res, &files),
+        merge_base: res.before.clone(),
+        files,
+    })
+}
+
+fn folder_name(top: &str) -> String {
+    Path::new(top)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| top.to_string())
+}
+
+/// The review dressed as a PR: one per worktree (`local:<folder>`), so Viewed marks, which follow content, carry
+/// across modes.
+fn member(r: &LocalRef, res: &Resolved, files: &[ChangedFile]) -> ReviewMember {
+    ReviewMember {
+        url: format!("{KEY_PREFIX}{}", res.top),
+        repo: folder_name(&res.top),
+        title: local_subject(res.mode, &res.branch, &res.base_label),
+        head_branch: res.branch.clone(),
+        base_branch: res.base_label.clone(),
+        head_sha: res.after.clone(),
+        base_sha: res.from.clone(),
+        changed_file_count: Some(files.len() as u64),
+        additions: Some(files.iter().map(|f| f.additions as u64).sum()),
+        deletions: Some(files.iter().map(|f| f.deletions as u64).sum()),
+        description: format!("{}: {}", r.mode().label(), r.mode().description()),
+        ..Default::default()
+    }
+}
+
+/// A file's text on one side: a commit, the index (`index@…`) or the working tree (`worktree@…`). Never runs a
+/// filter: blobs are read raw.
+pub(crate) async fn read_text(r: &LocalRef, path: &str, rev: &str) -> Result<String, AppError> {
+    let top = top_level(&r.path).await?;
+    inside(&top, path)?;
+    let bytes = if rev.starts_with("worktree@") {
+        disk_bytes(&top, path).await?
+    } else {
+        let spec = match rev.starts_with("index@") {
+            true => format!(":{path}"),
+            false => format!("{rev}:{path}"),
+        };
+        git(&top, &["cat-file", "blob", &spec]).await?
+    };
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The branch's commits since its base, newest first, at most 250. Without a base, HEAD's last 250.
+pub(crate) async fn commit_list(r: &LocalRef) -> Result<Vec<PrCommit>, AppError> {
+    let top = top_level(&r.path).await?;
+    let Some(head) = commit_of(&top, "HEAD").await else {
+        return Ok(vec![]);
+    };
+    let range = match base_commit(&top, &r.base, Some(&head)).await {
+        Ok((from, _)) => format!("{from}..{head}"),
+        Err(_) => head,
+    };
+    let limit = format!("-n{COMMIT_LIMIT}");
+    let out = git_text(
+        &top,
+        &[
+            "log",
+            "--topo-order",
+            &limit,
+            "--format=%H%x00%P%x00%an%x00%aI%x00%cn%x00%cI%x00%B%x1e",
+            &range,
+            "--",
+        ],
+    )
+    .await?;
+    Ok(out
+        .split('\x1e')
+        .filter_map(|rec| {
+            let f: Vec<&str> = rec.trim_start_matches('\n').splitn(7, '\0').collect();
+            let [
+                sha,
+                parents,
+                author,
+                authored,
+                committer,
+                committed,
+                message,
+            ] = f[..]
+            else {
+                return None;
+            };
+            let (subject, body) = message.split_once('\n').unwrap_or((message, ""));
+            Some(PrCommit {
+                sha: sha.into(),
+                subject: subject.trim().into(),
+                body: body.trim().into(),
+                author: author.into(),
+                authored_at: authored.into(),
+                committer: committer.into(),
+                committed_at: committed.into(),
+                parents: parents
+                    .split(' ')
+                    .filter(|p| !p.is_empty())
+                    .map(Into::into)
+                    .collect(),
+                url: String::new(),
+                viewed: false,
+            })
+        })
+        .collect())
+}
+
+/// One commit's diff against its first parent (the empty tree for a root commit).
+pub(crate) async fn commit_diff(
+    r: &LocalRef,
+    sha: &str,
+    parent: Option<&str>,
+) -> Result<String, AppError> {
+    let top = top_level(&r.path).await?;
+    let parent = match parent {
+        Some(p) => p.to_string(),
+        None => empty_tree(&top).await?,
+    };
+    diff(&top, &[parent, sha.to_string()]).await
+}
+
+/// The worktree's state on disk: HEAD, what `git status` lists, and each listed path's size and modification time,
+/// so editing an already-modified file moves it too.
+async fn fingerprint_of(top: &str) -> Result<String, AppError> {
+    let head = commit_of(top, "HEAD").await.unwrap_or_default();
+    let status = git(
+        top,
+        &["status", "--porcelain=v2", "-z", "--untracked-files=all"],
+    )
+    .await?;
+    let mut h = Sha256::new();
+    h.update(head.as_bytes());
+    h.update(&status);
+    for path in status_paths(&String::from_utf8_lossy(&status), LOCAL_FILE_LIMIT) {
+        if let Ok(m) = tokio::fs::symlink_metadata(Path::new(top).join(&path)).await {
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+            h.update(format!("{path}\0{}\0{:?}\0", m.len(), mtime).as_bytes());
+        }
+    }
+    Ok(h.finalize()
+        .iter()
+        .take(8)
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+pub(crate) async fn fingerprint(r: &LocalRef) -> Result<String, AppError> {
+    let top = top_level(&r.path).await?;
+    let base = match r.mode().uses_base() {
+        true => base_commit(&top, &r.base, commit_of(&top, "HEAD").await.as_deref())
+            .await
+            .map(|b| b.0)
+            .unwrap_or_default(),
+        false => String::new(),
+    };
+    Ok(format!("{}{base}", fingerprint_of(&top).await?))
+}
+
+/// The base menu: the default branch, the local and remote branches, and this branch's recent commits.
+pub(crate) async fn bases(r: &LocalRef) -> Result<pb::GetBasesResponse, AppError> {
+    let res = resolve(r).await;
+    let top = top_level(&r.path).await?;
+    let default = default_branch(&top).await.unwrap_or_default();
+    let refs = git_text(
+        &top,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "--sort=-committerdate",
+            "--count=200",
+            "refs/heads",
+            "refs/remotes",
+        ],
+    )
+    .await
+    .unwrap_or_default();
+    let branches = refs
+        .lines()
+        .filter(|b| !b.ends_with("/HEAD") && valid_ref_name(b))
+        .map(String::from)
+        .collect();
+    let commits = git_text(
+        &top,
+        &["log", "-n50", "--format=%H%x00%s%x00%cI", "HEAD", "--"],
+    )
+    .await
+    .unwrap_or_default()
+    .lines()
+    .filter_map(|l| {
+        let mut f = l.split('\0');
+        Some(pb::BaseCommit {
+            sha: f.next()?.into(),
+            subject: f.next()?.into(),
+            date: f.next()?.into(),
+            ..Default::default()
+        })
+    })
+    .collect();
+    let (subject, branch) = match &res {
+        Ok(res) => (
+            local_subject(res.mode, &res.branch, &res.base_label),
+            res.branch.clone(),
+        ),
+        Err(_) => (String::new(), String::new()),
+    };
+    Ok(pb::GetBasesResponse {
+        default_branch: default,
+        branches,
+        commits,
+        modes: MODES
+            .iter()
+            .map(|m| pb::CompareMode {
+                id: m.name().into(),
+                label: m.label().into(),
+                description: m.description().into(),
+                uses_base: m.uses_base(),
+                ..Default::default()
+            })
+            .collect(),
+        subject,
+        branch,
+        ..Default::default()
+    })
+}
+
+// --- What pi is sent ------------------------------------------------------------------------------------------------
+
+/// The size past which the context sends the file list only.
+pub(crate) const CONTEXT_LIMIT: usize = 60_000;
+
+/// What a client of the review may hand an agent: the comparison and each file's patch, with files that look like
+/// secrets left out. The chat formats it into its prompt; a later MCP tool can return it as it is.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ReviewContext {
+    pub repo: String,
+    pub branch: String,
+    pub mode: String,
+    pub base: String,
+    pub files: Vec<ContextFile>,
+    pub left_out: Vec<(String, String)>,
+    pub trimmed: bool,
+    /// Moves when the review does: mode, base, head or the files on disk.
+    pub key: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ContextFile {
+    pub path: String,
+    pub status: String,
+    pub additions: u32,
+    pub deletions: u32,
+    pub patch: Option<String>,
+}
+
+fn privacy_status(s: FileStatus) -> Status {
+    match s {
+        FileStatus::Added => Status::Added,
+        FileStatus::Deleted => Status::Deleted,
+        FileStatus::Renamed => Status::Renamed,
+        FileStatus::Modified => Status::Modified,
+    }
+}
+
+/// Why a local file must not be sent to pi (it looks like a secret, or could not be checked), or none.
+pub(crate) fn secret_reason(f: &ChangedFile) -> Option<String> {
+    let empty = f.patch.is_none() && !f.binary && f.additions == 0;
+    privacy_reason(
+        &f.filename,
+        privacy_status(f.status),
+        f.patch.as_deref(),
+        empty,
+    )
+}
+
+/// The files of a review that may be sent to pi, and the ones left out with why.
+pub(crate) fn sendable(files: &[ChangedFile]) -> (Vec<&ChangedFile>, Vec<(String, String)>) {
+    let mut send = vec![];
+    let mut out = vec![];
+    for f in files {
+        match secret_reason(f) {
+            Some(why) => out.push((f.filename.clone(), why)),
+            None => send.push(f),
+        }
+    }
+    (send, out)
+}
+
+pub(crate) async fn review_context(r: &LocalRef) -> Result<ReviewContext, AppError> {
+    let loaded = load(r).await?;
+    let (send, left_out) = sendable(&loaded.files);
+    let mut files: Vec<ContextFile> = send
+        .into_iter()
+        .map(|f| ContextFile {
+            path: f.filename.clone(),
+            status: f.status.as_str().into(),
+            additions: f.additions,
+            deletions: f.deletions,
+            patch: f.patch.clone(),
+        })
+        .collect();
+    let size: usize = files
+        .iter()
+        .map(|f| f.patch.as_deref().map_or(0, str::len))
+        .sum();
+    let trimmed = size > CONTEXT_LIMIT;
+    if trimmed {
+        files.iter_mut().for_each(|f| f.patch = None);
+    }
+    let m = &loaded.member;
+    Ok(ReviewContext {
+        repo: m.repo.clone(),
+        branch: m.head_branch.clone(),
+        mode: r.mode().label().into(),
+        base: m.base_branch.clone(),
+        key: format!("{}|{}|{}|{}", r.mode, m.base_sha, m.head_sha, files.len()),
+        files,
+        left_out,
+        trimmed,
+    })
+}
+
+pub(crate) fn context_proto(c: &ReviewContext) -> pb::ReviewContext {
+    pb::ReviewContext {
+        repo: c.repo.clone(),
+        branch: c.branch.clone(),
+        mode: c.mode.clone(),
+        base: c.base.clone(),
+        files: c.files.iter().map(|f| f.path.clone()).collect(),
+        left_out: c
+            .left_out
+            .iter()
+            .map(|(path, reason)| pb::LeftOut {
+                path: path.clone(),
+                reason: reason.clone(),
+                ..Default::default()
+            })
+            .collect(),
+        trimmed: c.trimmed,
+        key: c.key.clone(),
+        ..Default::default()
+    }
+}
+
+/// The context as text for pi: what is reviewed, then each file's patch.
+pub(crate) fn context_text(c: &ReviewContext) -> String {
+    let mut s = format!(
+        "The reader is reviewing local changes in the repository {} on branch {}: {} (compared with {}).\n",
+        c.repo, c.branch, c.mode, c.base
+    );
+    if !c.left_out.is_empty() {
+        s.push_str("Some files are not shown to you because they may hold secrets: ");
+        s.push_str(
+            &c.left_out
+                .iter()
+                .map(|(p, _)| p.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        );
+        s.push_str(".\n");
+    }
+    if c.trimmed {
+        s.push_str("The changes are too large to send whole; only the file list follows.\n");
+    }
+    for f in &c.files {
+        s.push_str(&format!(
+            "\n=== {} ({}, +{} -{})\n",
+            f.path, f.status, f.additions, f.deletions
+        ));
+        if let Some(p) = &f.patch {
+            s.push_str(p);
+            s.push('\n');
+        }
+    }
+    s
+}
+
+// --- Repositories ---------------------------------------------------------------------------------------------------
+
+/// `~` and `~/…` as the reader's home folder; any other path as it is.
+pub(crate) fn expand_home(path: &str, home: Option<&Path>) -> String {
+    match (path.strip_prefix('~'), home) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+            format!("{}{rest}", home.display())
+        }
+        _ => path.to_string(),
+    }
+}
+
+/// The system's folder dialog, run on this machine: AppleScript on macOS, zenity or kdialog elsewhere. Empty when
+/// the reader cancels.
+pub(crate) async fn pick_folder() -> Result<String, AppError> {
+    const PROMPT: &str = "Add a repository to Anvil";
+    let tries: Vec<(&str, Vec<String>)> = if cfg!(target_os = "macos") {
+        // `activate` brings the dialog in front of the browser.
+        let script = format!("activate\nPOSIX path of (choose folder with prompt \"{PROMPT}\")");
+        vec![("osascript", vec!["-e".into(), script])]
+    } else {
+        vec![
+            (
+                "zenity",
+                vec![
+                    "--file-selection".into(),
+                    "--directory".into(),
+                    format!("--title={PROMPT}"),
+                ],
+            ),
+            (
+                "kdialog",
+                vec![
+                    "--getexistingdirectory".into(),
+                    "~".into(),
+                    "--title".into(),
+                    PROMPT.into(),
+                ],
+            ),
+        ]
+    };
+    for (bin, args) in tries {
+        let out = match Command::new(bin)
+            .args(&args)
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output()
+            .await
+        {
+            Ok(out) => out,
+            // Not installed: try the next one.
+            Err(_) => continue,
+        };
+        // Cancel exits non-zero (osascript says -128); nothing was chosen.
+        if !out.status.success() {
+            return Ok(String::new());
+        }
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        return Ok(match path.len() > 1 {
+            true => path.trim_end_matches('/').to_string(),
+            false => path,
+        });
+    }
+    Err(AppError::Precondition(
+        "No folder dialog on this system: type the folder's path.".into(),
+    ))
+}
+
+pub(crate) async fn add_repo(pool: &SqlitePool, path: &str) -> Result<String, AppError> {
+    let path = &expand_home(path, dirs::home_dir().as_deref());
+    if !Path::new(path).is_absolute() || !Path::new(path).is_dir() {
+        return Err(AppError::Invalid(format!("{path} is not a folder.")));
+    }
+    let top = top_level(path).await?;
+    // A linked worktree adds its main checkout: the repository, with every worktree.
+    let common = git_text(
+        &top,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )
+    .await?;
+    let main = match Path::new(&common).file_name().is_some_and(|n| n == ".git") {
+        true => Path::new(&common)
+            .parent()
+            .map_or(top.clone(), |p| p.to_string_lossy().into_owned()),
+        false => top,
+    };
+    sqlx::query("INSERT OR IGNORE INTO local_repos (path, added_ms) VALUES (?, ?)")
+        .bind(&main)
+        .bind(now_ms())
+        .execute(pool)
+        .await?;
+    Ok(main)
+}
+
+pub(crate) async fn remove_repo(pool: &SqlitePool, path: &str) -> Result<(), AppError> {
+    sqlx::query("DELETE FROM local_repos WHERE path = ?")
+        .bind(path)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+async fn repo_paths(pool: &SqlitePool) -> Result<Vec<String>, AppError> {
+    Ok(
+        sqlx::query_scalar("SELECT path FROM local_repos ORDER BY path")
+            .fetch_all(pool)
+            .await?,
+    )
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+async fn mtime_ms(path: &Path) -> Option<i64> {
+    let m = tokio::fs::symlink_metadata(path).await.ok()?;
+    let t = m
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    Some(t.as_millis() as i64)
+}
+
+/// One worktree's state: status, counts against the default branch, last activity.
+async fn read_worktree(mut w: LocalWorktree, default: Option<&str>) -> LocalWorktree {
+    let status = match git(
+        &w.path,
+        &[
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=normal",
+        ],
+    )
+    .await
+    {
+        Ok(s) => String::from_utf8_lossy(&s).into_owned(),
+        Err(e) => {
+            w.error = Some(match e {
+                AppError::Precondition(m) | AppError::Invalid(m) => m,
+                _ => "Could not read this worktree.".into(),
+            });
+            return w;
+        }
+    };
+    w.status = Some(parse_status(&status));
+    if let Some(base) = default {
+        let range = format!("{base}...HEAD");
+        if let Ok(out) = git_text(
+            &w.path,
+            &["rev-list", "--left-right", "--count", &range, "--"],
+        )
+        .await
+            && let Some((behind, ahead)) = parse_left_right(&out)
+        {
+            w.base = Some(BaseCount {
+                base_ref: base.into(),
+                ahead,
+                behind,
+            });
+        }
+    }
+    let commit = git_text(&w.path, &["show", "-s", "--format=%ct", "HEAD", "--"])
+        .await
+        .ok()
+        .and_then(|s| s.parse::<i64>().ok())
+        .map(|s| s * 1000);
+    let index = match git_text(
+        &w.path,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    )
+    .await
+    {
+        Ok(p) => mtime_ms(Path::new(&p)).await,
+        Err(_) => None,
+    };
+    let mut paths = vec![];
+    for p in status_paths(&status, 50) {
+        paths.push(mtime_ms(&Path::new(&w.path).join(p)).await);
+    }
+    w.activity = last_activity(commit, index, &paths);
+    w
+}
+
+fn worktree_proto(w: &LocalWorktree, checkout: &str) -> pb::Worktree {
+    pb::Worktree {
+        path: w.path.clone(),
+        label: worktree_folder_label(&w.path, checkout),
+        branch: w.branch.clone().unwrap_or_default(),
+        head: w.head.clone().unwrap_or_default(),
+        main: w.main,
+        detached: w.detached,
+        locked: w.locked.is_some(),
+        summary: worktree_summary(w),
+        ahead: w.base.as_ref().map_or(0, |b| b.ahead),
+        behind: w.base.as_ref().map_or(0, |b| b.behind),
+        uncommitted: uncommitted_count(w),
+        activity_ms: w.activity.unwrap_or(0),
+        error: w.error.clone().unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
+async fn read_repo(path: &str) -> pb::LocalRepo {
+    let mut repo = pb::LocalRepo {
+        path: path.into(),
+        name: folder_name(path),
+        ..Default::default()
+    };
+    let listed = match git(path, &["worktree", "list", "--porcelain", "-z"]).await {
+        Ok(out) => out,
+        // Git before 2.36 has no -z here.
+        Err(_) => match git(path, &["worktree", "list", "--porcelain"]).await {
+            Ok(out) => out,
+            Err(e) => {
+                repo.error = match e {
+                    AppError::Precondition(m) | AppError::Invalid(m) => m,
+                    _ => "Could not read this repository.".into(),
+                };
+                return repo;
+            }
+        },
+    };
+    let default = default_branch(path).await;
+    repo.default_branch = default.clone().unwrap_or_default();
+    let mut worktrees = vec![];
+    for (i, e) in parse_worktree_list(&String::from_utf8_lossy(&listed))
+        .into_iter()
+        .filter(|e| !e.bare)
+        .enumerate()
+    {
+        let w = LocalWorktree {
+            path: e.path,
+            branch: e.branch,
+            head: e.head,
+            main: i == 0,
+            detached: e.detached,
+            locked: e.locked,
+            prunable: e.prunable,
+            ..Default::default()
+        };
+        worktrees.push(match w.prunable {
+            Some(_) => w,
+            None => read_worktree(w, default.as_deref()).await,
+        });
+    }
+    let list = list_worktrees(&worktrees, path, None, false, RECENT_WORKTREES);
+    repo.worktrees = list
+        .recent
+        .iter()
+        .map(|w| worktree_proto(w, path))
+        .collect();
+    repo.more = list.more.iter().map(|w| worktree_proto(w, path)).collect();
+    repo
+}
+
+pub(crate) async fn get_local(pool: &SqlitePool) -> Result<Vec<pb::LocalRepo>, AppError> {
+    let mut repos = vec![];
+    for p in repo_paths(pool).await? {
+        repos.push(read_repo(&p).await);
+    }
+    Ok(repos)
+}
+
+/// Fetches each repository's remotes (no tags, no submodules, no gc), then reads them again.
+pub(crate) async fn refresh(pool: &SqlitePool) -> Result<Vec<pb::LocalRepo>, AppError> {
+    let mut repos = vec![];
+    for p in repo_paths(pool).await? {
+        let fetched = git(
+            &p,
+            &[
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "maintenance.auto=false",
+                "fetch",
+                "--quiet",
+                "--no-tags",
+                "--recurse-submodules=no",
+                "--all",
+            ],
+        )
+        .await;
+        let mut repo = read_repo(&p).await;
+        if let Err(AppError::Precondition(m)) = fetched {
+            repo.fetch_error = m;
+        }
+        repos.push(repo);
+    }
+    Ok(repos)
+}
+
+// --- Workspace chats ------------------------------------------------------------------------------------------------
+
+/// The worktree's chat and the context key it was last given.
+pub(crate) async fn chat_of(
+    pool: &SqlitePool,
+    top: &str,
+) -> Result<Option<(String, String)>, AppError> {
+    Ok(
+        sqlx::query_as("SELECT chat_id, context_key FROM local_chats WHERE path = ?")
+            .bind(top)
+            .fetch_optional(pool)
+            .await?,
+    )
+}
+
+pub(crate) async fn save_chat(
+    pool: &SqlitePool,
+    top: &str,
+    chat_id: &str,
+    key: &str,
+) -> Result<(), AppError> {
+    sqlx::query(
+        "INSERT INTO local_chats (path, chat_id, context_key) VALUES (?, ?, ?)
+         ON CONFLICT(path) DO UPDATE SET chat_id = excluded.chat_id, context_key = excluded.context_key",
+    )
+    .bind(top)
+    .bind(chat_id)
+    .bind(key)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expand_home;
+    use std::path::Path;
+
+    #[test]
+    fn a_leading_tilde_is_the_home_folder() {
+        let home = Some(Path::new("/Users/me"));
+        assert_eq!(expand_home("~", home), "/Users/me");
+        assert_eq!(expand_home("~/src/anvil", home), "/Users/me/src/anvil");
+        assert_eq!(expand_home("~other/x", home), "~other/x");
+        assert_eq!(expand_home("/abs/~/x", home), "/abs/~/x");
+        assert_eq!(expand_home("~/x", None), "~/x");
+    }
+}

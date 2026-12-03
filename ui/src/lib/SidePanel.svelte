@@ -1,0 +1,39 @@
+<!--
+	A panel beside a review (G14): a header saying what its content knows, and the content. It hosts the worktree's
+	chat now; a terminal session on the same workspace could take its place later without reshaping the page. Its
+	width is kept in the browser.
+-->
+<script lang="ts">
+	import type { Snippet } from 'svelte';
+	import { ghost } from './ui.ts';
+
+	let { title, header, children, onclose }: { title: string; header?: Snippet; children: Snippet; onclose: () => void } = $props();
+
+	const KEY = 'anvil.sidePanel.width';
+	let width = $state(Number(globalThis.localStorage?.getItem(KEY)) || 420);
+
+	/** Drags the left edge: wider to the left, kept between 280 px and 70% of the window. */
+	function resize(e: PointerEvent) {
+		const start = e.clientX;
+		const from = width;
+		const move = (m: PointerEvent) => (width = Math.min(Math.max(from + start - m.clientX, 280), innerWidth * 0.7));
+		const up = () => {
+			removeEventListener('pointermove', move);
+			removeEventListener('pointerup', up);
+			localStorage.setItem(KEY, String(Math.round(width)));
+		};
+		addEventListener('pointermove', move);
+		addEventListener('pointerup', up);
+	}
+</script>
+
+<aside class="relative flex min-h-0 shrink-0 flex-col gap-2 border-l pb-4 pl-4" style:width="{width}px" aria-label={title} data-testid="side-panel">
+	<!-- svelte-ignore a11y_no_static_element_interactions -->
+	<div class="absolute inset-y-0 -left-1 w-2 cursor-col-resize" onpointerdown={resize} title="Drag to resize"></div>
+	<div class="flex items-center gap-2">
+		<h2 class="font-semibold">{title}</h2>
+		<button type="button" class="{ghost} ml-auto" onclick={onclose} aria-label="Close {title}">✕</button>
+	</div>
+	{@render header?.()}
+	<div class="flex min-h-0 flex-1 flex-col">{@render children()}</div>
+</aside>
