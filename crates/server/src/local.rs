@@ -216,6 +216,8 @@ pub(crate) struct Resolved {
     pub mode: Mode,
     /// The branch, or the folder for a detached HEAD.
     pub branch: String,
+    /// HEAD is a branch (not detached).
+    pub on_branch: bool,
     /// HEAD's commit; the empty tree on an unborn branch.
     pub head: String,
     /// The commit the diff starts from.
@@ -268,12 +270,16 @@ pub(crate) async fn resolve(r: &LocalRef) -> Result<Resolved, AppError> {
     let head_commit = commit_of(&top, "HEAD").await;
     let tree = empty_tree(&top).await?;
     let head = head_commit.clone().unwrap_or_else(|| tree.clone());
-    let branch = match git_text(&top, &["symbolic-ref", "-q", "--short", "HEAD"]).await {
-        Ok(b) if !b.is_empty() => b,
-        _ => Path::new(&top)
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+    let (branch, on_branch) = match git_text(&top, &["symbolic-ref", "-q", "--short", "HEAD"]).await
+    {
+        Ok(b) if !b.is_empty() => (b, true),
+        _ => (
+            Path::new(&top)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            false,
+        ),
     };
     let (from, base_label) = match mode {
         Mode::All | Mode::Committed => match &head_commit {
@@ -307,6 +313,7 @@ pub(crate) async fn resolve(r: &LocalRef) -> Result<Resolved, AppError> {
         top,
         mode,
         branch,
+        on_branch,
         head,
         from,
         base_label,
@@ -404,11 +411,15 @@ fn folder_name(top: &str) -> String {
         .unwrap_or_else(|| top.to_string())
 }
 
-/// The review dressed as a PR: one per worktree (`local:<folder>`), so Viewed marks, which follow content, carry
-/// across modes.
+/// The review dressed as a PR: one per worktree and branch (`local:<folder>@<branch>`; a detached HEAD, `local:<folder>`),
+/// so its AI review, guide, drafts and Viewed marks stay with the branch, and carry across modes.
 fn member(r: &LocalRef, res: &Resolved, files: &[ChangedFile]) -> ReviewMember {
     ReviewMember {
-        url: format!("{KEY_PREFIX}{}", res.top),
+        url: if res.on_branch {
+            format!("{KEY_PREFIX}{}@{}", res.top, res.branch)
+        } else {
+            format!("{KEY_PREFIX}{}", res.top)
+        },
         repo: folder_name(&res.top),
         title: local_subject(res.mode, &res.branch, &res.base_label),
         head_branch: res.branch.clone(),

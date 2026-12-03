@@ -529,3 +529,21 @@ async fn cancel_ends_the_run_and_removes_its_worktree() {
         .expect("removed");
     assert!(t.drafts(&forgejo()).await.is_empty());
 }
+
+#[actix_rt::test]
+async fn a_local_review_belongs_to_its_branch() {
+    let t = setup(&[]).await;
+    let pr = t.local();
+    t.start(&pr, "standard").await;
+    assert!(t.settled(&pr).await["result"].is_object());
+    assert!(!t.drafts(&pr).await.is_empty());
+    // Another branch in the same folder starts with no review and no drafts.
+    git(&t.repo, &["checkout", "-qb", "other"]);
+    let s = t.settled(&pr).await;
+    assert!(s.get("result").is_none(), "{s}");
+    assert!(t.drafts(&pr).await.is_empty());
+    // Back on the branch, its review and drafts are there again.
+    git(&t.repo, &["checkout", "-q", "feature"]);
+    assert!(t.settled(&pr).await["result"].is_object());
+    assert!(!t.drafts(&pr).await.is_empty());
+}
