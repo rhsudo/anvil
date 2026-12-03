@@ -220,9 +220,14 @@ test('a PR opens from the queue, shows its diff with gaps to reveal, and is read
 	await expect(row.getByTestId('unread')).toHaveCount(0);
 });
 
+/** The file's structure request has answered. They queue two at a time, so on a slow runner this can take a while. */
+const structured = (page: Page, path: string) =>
+	expect(page.locator(`[data-testid=changes-diff][data-path="${path}"]`)).toHaveAttribute('data-structured', 'true', { timeout: 30_000 });
+
 test('hunks name the code around them; a crumb shows its definition and marks it, and a short one collapses', async ({ page }) => {
 	await signIn(page);
 	await page.goto('/pr/team/app/1?tab=changes');
+	await structured(page, 'src/scope.ts');
 	const file = page.getByRole('region', { name: 'src/scope.ts' });
 	const hunks = file.getByTestId('diff-hunk');
 	await expect(hunks).toHaveCount(2);
@@ -260,6 +265,7 @@ test('the tree lists changed symbols to jump to; v marks a file viewed and folds
 }) => {
 	await signIn(page);
 	await page.goto('/pr/team/app/1?tab=changes');
+	await structured(page, 'src/scope.ts');
 	const scopeFile = page.locator('[data-testid=tree-file][data-path="src/scope.ts"]');
 	const symbol = (name: string) => scopeFile.getByTestId('tree-symbol').filter({ hasText: name });
 	// Symbols start collapsed: only the files show. Expand all symbols opens them; Collapse closes them again.

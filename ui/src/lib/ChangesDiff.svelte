@@ -56,6 +56,8 @@
 	let shows = $state<{ reveal: DefinitionReveal; afterReveals: number }[]>([]);
 	let collapsed = $state<string[]>([]);
 	let structure = $state(false);
+	/** The file's structure has arrived (crumbs resolved, outline read): tests wait on it rather than on time. */
+	let structured = $state(false);
 	/** Quiet hunks the reader opened (their keys), or "file" for an all-quiet file. */
 	let shownNoise = $state<string[]>([]);
 	/** An unchanged rename the reader asked to see. */
@@ -111,6 +113,7 @@
 					noise = r.noise;
 					setNoise(file.path, r.noise);
 				}
+				if (request.structure) structured = true;
 				structure = true;
 				if (here && host) {
 					await tick();
@@ -150,7 +153,7 @@
 <div
 	class="bg-[#22272e]"
 	style:--outline-h={items.length ? `${outlineHeight}px` : undefined}
-	data-testid="changes-diff" data-path={file.path} aria-busy={loading} bind:this={host}>
+	data-testid="changes-diff" data-path={file.path} data-structured={structured || undefined} aria-busy={loading} bind:this={host}>
 	{#if error}
 		<p class="px-3 py-2 text-[length:var(--type-caption)] text-[color:var(--code-deleted)]" role="alert">{error}</p>
 	{:else if file.binary}
