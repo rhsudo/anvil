@@ -6,10 +6,22 @@
 	import { ghost, tones } from '#lib/ui.ts';
 	import SnoozeMenu from '#lib/SnoozeMenu.svelte';
 	import { prParams } from '#lib/links.ts';
+	import { ConnectError } from '@connectrpc/connect';
 
 	let { row, starred, login }: { row: QueueRow; starred: boolean; login: string } = $props();
 
 	const m = $derived(row.member!);
+	const b = $derived(row.briefing);
+	let open = $state(false);
+	let briefError = $state('');
+	async function brief() {
+		try {
+			await queue.brief({ url: m.url });
+			briefError = '';
+		} catch (e) {
+			briefError = ConnectError.from(e).rawMessage;
+		}
+	}
 	const checks = $derived(
 		row.checks
 			? row.checks.total
@@ -44,6 +56,34 @@
 			{#if checks}· {checks}{/if}
 			{#if row.conflict === 'conflicts'}· <strong class="text-destructive">Conflicts</strong>{/if}
 			{#each m.labels.slice(0, 3) as label (label)}<span class="rounded-full border px-1.5">{label}</span>{/each}
+		</div>
+		<div class="mt-1 text-[length:var(--type-caption)]" data-testid="briefing">
+			<button type="button" class="max-w-full truncate text-left text-muted-foreground hover:text-foreground" aria-expanded={open} onclick={() => (open = !open)}>
+				{#if b?.status === 'generating'}Briefing…
+				{:else if b?.status === 'queued'}Waiting to be briefed
+				{:else if b?.status === 'failed'}<span class="text-destructive">Briefing failed</span>
+				{:else if b?.summary}{#if b.stale}<span class="mr-1 rounded-full border px-1.5">out of date</span>{/if}{b.summary}
+				{:else}No briefing{/if}
+			</button>
+			{#if open}
+				<div class="mt-1 flex flex-col gap-1.5 rounded-md border bg-muted/30 p-2 text-[length:var(--type-control)]" data-testid="briefing-detail">
+					{#if b?.summary}<p class="whitespace-pre-wrap">{b.summary}</p>{/if}
+					{#if b?.error}<p class="text-destructive">{b.error}</p>{/if}
+					{#if b?.systems.length}
+						<div class="flex flex-wrap gap-1">{#each b.systems as sys (sys)}<span class="rounded-full border px-1.5 text-[length:var(--type-caption)]">{sys}</span>{/each}</div>
+					{/if}
+					{#if b?.priorities.length}
+						<ul class="list-disc pl-5">{#each b.priorities as p (p)}<li>{p}</li>{/each}</ul>
+					{/if}
+					<div class="flex items-center gap-2 text-[length:var(--type-caption)] text-muted-foreground">
+						{#if b?.model}<span>Briefing model: {b.model}</span>{/if}
+						<button type="button" class={ghost} disabled={b?.status === 'generating' || b?.status === 'queued'} onclick={brief}
+							>{b?.summary || b?.error ? 'Brief again' : 'Brief'}</button
+						>
+						{#if briefError}<span role="alert" class="text-destructive">{briefError}</span>{/if}
+					</div>
+				</div>
+			{/if}
 		</div>
 		{#if row.backLine}<div class="mt-1 text-[length:var(--type-caption)] text-sky-700 dark:text-sky-400">{row.backLine}</div>{/if}
 	</div>

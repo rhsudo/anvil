@@ -173,7 +173,7 @@ pub enum PauseReason {
     Manual,
 }
 
-/// An AI briefing. Nothing generates one until the briefings group; the queue still reads the shape.
+/// An AI briefing of one PR, as the queue filters read it (written in `anvil_server::briefings`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Briefing {
@@ -186,6 +186,9 @@ pub struct Briefing {
     #[serde(default)]
     pub manual: Option<bool>,
     pub updated_at: String,
+    /// Written before the PR's latest commit, title or description.
+    #[serde(default)]
+    pub stale: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

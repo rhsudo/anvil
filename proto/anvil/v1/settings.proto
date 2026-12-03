@@ -19,6 +19,8 @@ message Settings {
   JobLogs job_logs = 5;
   // Unset in an update: left as it is.
   Ai ai = 6;
+  // The model for briefings; an empty model uses `ai`'s with thinking off. Unset in an update: left as it is.
+  Ai briefings = 7;
 }
 
 // Defaults for a new chat: a model pi lists (provider/id) and a thinking level; empty uses pi's first model and its

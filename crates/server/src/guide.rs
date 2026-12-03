@@ -130,13 +130,13 @@ fn chat_id(repo: &str, number: u64) -> String {
     format!("guide-{name}-{number}-{:x}", now_ms())
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-fn nonce() -> String {
+pub(crate) fn nonce() -> String {
     format!("{:012x}", rand_u64() & 0xffff_ffff_ffff)
 }
 
@@ -626,7 +626,7 @@ fn read(answer: &str, nonce: &str) -> Result<serde_json::Value, String> {
     })
 }
 
-fn message(e: AppError) -> String {
+pub(crate) fn message(e: AppError) -> String {
     match e {
         AppError::Invalid(m) | AppError::Precondition(m) | AppError::Host(m, _) => m,
         AppError::Db(e) => e.to_string(),

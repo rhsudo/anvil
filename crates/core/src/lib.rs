@@ -2,6 +2,7 @@
 
 pub mod attention;
 pub mod base_ci;
+pub mod briefing;
 pub mod code_intelligence;
 pub mod collate;
 pub mod diff_files;

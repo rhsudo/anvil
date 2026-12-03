@@ -1,5 +1,6 @@
 pub mod actors;
 pub mod agent;
+pub mod briefings;
 pub mod guide;
 pub mod host;
 pub mod job_logs;
@@ -59,6 +60,7 @@ pub struct Actors {
     pub pr: Addr<PrActor>,
     pub agent: agent::Agent,
     pub guides: guide::Guides,
+    pub briefings: briefings::Briefings,
 }
 
 /// Starts the domain actors. Must run inside an actix `System`.
@@ -84,10 +86,19 @@ pub fn start_actors_with(
     let agent = agent::Agent::new(agent::PiConfig::new(
         &dirs::data_dir().unwrap_or_default().join("anvil"),
     ));
+    let briefings =
+        briefings::Briefings::new(pool.clone(), agent.clone(), pr.clone(), queue.clone());
+    let load = briefings.clone();
+    actix::spawn(async move {
+        if let Err(e) = load.load().await {
+            eprintln!("anvil: reading briefings failed: {e:?}");
+        }
+    });
     Actors {
         settings: SettingsActor { pool: pool.clone() }.start(),
         auth: AuthActor { pool: pool.clone() }.start(),
         guides: guide::Guides::new(pool, agent.clone(), pr.clone()),
+        briefings,
         pr,
         agent,
         queue,
@@ -99,6 +110,7 @@ impl Actors {
     /// Runs pi through `agent` (another config directory), for chats and guides alike.
     pub fn set_agent(&mut self, agent: agent::Agent) {
         self.guides = self.guides.with_agent(agent.clone());
+        self.briefings = self.briefings.with_agent(agent.clone());
         self.agent = agent;
     }
 }
@@ -122,6 +134,7 @@ pub fn app(actors: &Actors) -> Router {
     let connect = Arc::new(services::QueueSvc {
         actor: actors.queue.clone(),
         bus: actors.bus.clone(),
+        briefings: actors.briefings.clone(),
     })
     .register(connect);
     let connect = Arc::new(services::AgentSvc {

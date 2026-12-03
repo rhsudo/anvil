@@ -182,6 +182,7 @@ impl AuthService for AuthSvc {
 pub struct QueueSvc {
     pub actor: Addr<QueueActor>,
     pub bus: Addr<EventBus>,
+    pub briefings: crate::briefings::Briefings,
 }
 
 impl QueueService for QueueSvc {
@@ -211,6 +212,34 @@ impl QueueService for QueueSvc {
     ) -> ServiceResult<RefreshResponse> {
         self.actor.send(Resync).await.map_err(internal)?;
         Response::ok(RefreshResponse::default())
+    }
+
+    async fn brief_all(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, BriefAllRequest>,
+    ) -> ServiceResult<BriefAllResponse> {
+        self.briefings.brief_all().await.map_err(app_error)?;
+        Response::ok(BriefAllResponse::default())
+    }
+
+    async fn brief(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, BriefRequest>,
+    ) -> ServiceResult<BriefResponse> {
+        let r = request.to_owned_message();
+        self.briefings.brief(&r.url).await.map_err(app_error)?;
+        Response::ok(BriefResponse::default())
+    }
+
+    async fn cancel_briefing(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, CancelBriefingRequest>,
+    ) -> ServiceResult<CancelBriefingResponse> {
+        self.briefings.cancel().await;
+        Response::ok(CancelBriefingResponse::default())
     }
 
     async fn set_starred(

@@ -20,6 +20,13 @@ service QueueService {
   // Replaces the active filters (the active view's draft, or the queue draft when no view is active).
   rpc EditViewFilters(EditViewFiltersRequest) returns (EditViewFiltersResponse);
   rpc ViewAction(ViewActionRequest) returns (ViewActionResponse);
+  // Briefs every PR in the current view whose briefing is missing or out of date, then writes the daily briefing.
+  // Returns at once; progress arrives on Watch. Only when the user asks: nothing is briefed on its own.
+  rpc BriefAll(BriefAllRequest) returns (BriefAllResponse);
+  // Briefs one PR (again, if it has a briefing). No daily briefing.
+  rpc Brief(BriefRequest) returns (BriefResponse);
+  // Stops the run; what is written stays.
+  rpc CancelBriefing(CancelBriefingRequest) returns (CancelBriefingResponse);
 }
 
 message PrListSort {
@@ -52,8 +59,8 @@ message QueueFilters {
   string kind = 15; // all | pr
   string explanation = 16; // all | none | ready | outdated | generating | failed
   string attention = 17; // all | updated | requested | other
-  string briefing = 18; // all | generating | queued | ready | paused | failed
-  string briefing_scope = 19; // matches | all
+  string briefing = 18; // all | generating | queued | ready | stale | failed | none (paused: unused)
+  string briefing_scope = 19; // matches | all (unused: nothing is briefed automatically)
   string merge = 20; // all | conflicts
   string lane = 21; // empty, or an Overview lane: only the PRs in it
 }
@@ -106,6 +113,48 @@ message QueueRow {
   string back_line = 7; // why a snoozed PR came back, until read
   string group_key = 8;
   string unread = 9; // why the PR is unread, in words ("New commits since your last visit"); empty when read
+  QueueBriefing briefing = 10; // absent until briefed or queued
+}
+
+// An AI briefing of one PR. Plain text: it is shown as written, never as Markdown.
+message QueueBriefing {
+  string status = 1; // queued | generating | ready | failed
+  string summary = 2;
+  repeated string systems = 3;
+  repeated string priorities = 4; // review risks
+  string error = 5; // failed: why
+  string model = 6;
+  bool stale = 7; // written before the PR's latest commit, title or description
+  int64 updated_ms = 8;
+}
+
+// The briefing run and the chip counts (each count applies every other filter).
+message BriefingStatus {
+  bool running = 1;
+  uint32 done = 2;
+  uint32 total = 3;
+  string current = 4; // the PR being briefed, as owner/repo#n
+  string error = 5; // why the last run's daily briefing failed
+  uint32 ready = 6;
+  uint32 stale = 7;
+  uint32 failed = 8;
+  uint32 none = 9;
+  uint32 to_brief = 10; // rows in the view that Brief all would brief
+}
+
+// A briefing across the queue's briefed PRs, written after Brief all.
+message DailyBriefing {
+  string summary = 1;
+  repeated DailyItem items = 2; // in the order to look at them
+  int64 written_ms = 3;
+  uint32 prs = 4; // briefings it was written from
+  string model = 5;
+}
+
+message DailyItem {
+  string pr = 1; // owner/repo#n
+  string url = 2;
+  string line = 3;
 }
 
 message QueueGroup {
@@ -171,6 +220,8 @@ message QueueSnapshot {
   FilterOptions options = 10;
   uint32 total = 11; // rows before filtering
   Overview overview = 12; // the Overview lanes, from the same PRs before the queue's filters
+  BriefingStatus briefings = 13;
+  DailyBriefing daily = 14; // absent until written
 }
 
 // The Overview: what needs the user now, in lanes. Built on the server from the unsnoozed, unmuted PRs; every
@@ -228,6 +279,20 @@ message QueueServiceWatchRequest {}
 message QueueServiceWatchResponse {
   QueueSnapshot snapshot = 1;
 }
+
+message BriefAllRequest {}
+
+message BriefAllResponse {}
+
+message BriefRequest {
+  string url = 1;
+}
+
+message BriefResponse {}
+
+message CancelBriefingRequest {}
+
+message CancelBriefingResponse {}
 
 message RefreshRequest {}
 
