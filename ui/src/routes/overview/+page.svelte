@@ -8,6 +8,7 @@
 	import { tones } from '#lib/ui.ts';
 	import SyncLine from '#lib/SyncLine.svelte';
 	import SnoozeMenu from '#lib/SnoozeMenu.svelte';
+	import QuickMerge from '#lib/QuickMerge.svelte';
 	import { prParams } from '#lib/links.ts';
 	import type { OverviewLane, OverviewRow } from '../../client/anvil/v1/queue_pb.ts';
 
@@ -61,7 +62,7 @@
 	}
 </script>
 
-{#snippet row(r: OverviewRow)}
+{#snippet row(r: OverviewRow, ready = false)}
 	{@const m = r.member!}
 	<li class="flex items-start gap-3 border-b py-3 last:border-b-0" data-testid="overview-row" data-url={m.url}>
 		<div class="min-w-0 flex-1">
@@ -86,6 +87,7 @@
 			{#if r.stale}<span class="rounded-full border border-current px-1.5" title={r.staleTitle}>{r.staleLabel}</span>{/if}
 		</span>
 		<!-- A base-branch row (its own title) is about the branch, not the merged PR: nothing to snooze. -->
+		{#if ready && !r.title}<QuickMerge member={m} />{/if}
 		{#if !r.title}<SnoozeMenu member={m} login={s?.login ?? ''} />{/if}
 	</li>
 {/snippet}
@@ -113,7 +115,7 @@
 		</div>
 		{#if rows.length && !collapsed}
 			<ul class="rounded-lg border bg-card px-4">
-				{#each rows.slice(0, LIMIT) as r (r.id)}{@render row(r)}{/each}
+				{#each rows.slice(0, LIMIT) as r (r.id)}{@render row(r, l.id === 'merge')}{/each}
 			</ul>
 			{#if rows.length > LIMIT}
 				<button type="button" class="self-start text-[length:var(--type-control)] text-muted-foreground hover:text-foreground" onclick={() => showLane(l.id)}

@@ -24,6 +24,7 @@ use crate::pr::{
     GetChecks, GetCommit, GetCommits, GetFileParts, GetJobLog, GetMoves, GetPr, GetSummary,
     PrActor, SetViewed,
 };
+use crate::pr_actions::{self as actions, PrActions, PrCandidates};
 use crate::proto::anvil::v1::*;
 use crate::queue::{
     EditFilters, Presets, QueueActor, Resync, SetMuted, SetStarred, Snooze, UndoSnooze, Unsnooze,
@@ -437,7 +438,78 @@ impl PrSvc {
     }
 }
 
+impl PrSvc {
+    async fn actions(
+        &self,
+        pr: Option<&PrRef>,
+        op: actions::Op,
+    ) -> Result<crate::proto::anvil::v1::PrActions, ConnectError> {
+        let (repo, number) = pr_ref(pr)?;
+        self.actor
+            .send(PrActions { repo, number, op })
+            .await
+            .map_err(internal)?
+            .map_err(app_error)
+    }
+}
+
 impl PrService for PrSvc {
+    async fn get_pr_actions(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetPrActionsRequest>,
+    ) -> ServiceResult<GetPrActionsResponse> {
+        let r = request.to_owned_message();
+        let actions = self.actions(r.pr.as_option(), actions::Op::Get).await?;
+        Response::ok(GetPrActionsResponse {
+            actions: actions.into(),
+            ..Default::default()
+        })
+    }
+
+    async fn run_pr_action(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, RunPrActionRequest>,
+    ) -> ServiceResult<RunPrActionResponse> {
+        let r = request.to_owned_message();
+        let pr = r.pr.as_option().cloned();
+        let actions = self.actions(pr.as_ref(), actions::Op::Run(r)).await?;
+        Response::ok(RunPrActionResponse {
+            actions: actions.into(),
+            ..Default::default()
+        })
+    }
+
+    async fn get_pr_candidates(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetPrCandidatesRequest>,
+    ) -> ServiceResult<GetPrCandidatesResponse> {
+        let (repo, _) = pr_ref(request.to_owned_message().pr.as_option())?;
+        Response::ok(
+            self.actor
+                .send(PrCandidates { repo })
+                .await
+                .map_err(internal)?
+                .map_err(app_error)?,
+        )
+    }
+
+    async fn edit_pr_people(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, EditPrPeopleRequest>,
+    ) -> ServiceResult<EditPrPeopleResponse> {
+        let r = request.to_owned_message();
+        let pr = r.pr.as_option().cloned();
+        let actions = self.actions(pr.as_ref(), actions::Op::Edit(r)).await?;
+        Response::ok(EditPrPeopleResponse {
+            actions: actions.into(),
+            ..Default::default()
+        })
+    }
+
     async fn get_threads(
         &self,
         _: RequestContext,
