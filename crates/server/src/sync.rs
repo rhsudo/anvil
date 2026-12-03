@@ -4,9 +4,12 @@
 use std::collections::{HashMap, HashSet};
 
 use anvil_core::host_access::HostFailure;
+use anvil_core::host_actors::same_login;
 use anvil_core::pr_inactivity::is_pr_recently_updated;
 use anvil_core::queue_signals::{ChecksState, QUEUE_SIGNALS_TTL, QueueSignals};
-use anvil_core::workbench::{ReviewMember, Role};
+use anvil_core::response_needed::thread_signals;
+use anvil_core::review_threads::group_threads;
+use anvil_core::workbench::{PrState, ReviewMember, Role};
 use forgejo_api::Forgejo;
 use futures::{StreamExt, TryStreamExt};
 
@@ -217,11 +220,24 @@ async fn read_signals(
             None => host::head_commit(forgejo, &member.repo, &member.head_sha).await,
         }
     };
-    let (reviews, checks, (head, committed), rules) = futures::try_join!(
+    // The reader's own open PRs: their code threads, for replies waiting in the Overview's Answer lane.
+    let threads = async {
+        if member.state != PrState::Open
+            || member.merged
+            || !same_login(Some(&member.author), Some(login))
+        {
+            return Ok(None);
+        }
+        let comments = host::review_comments(forgejo, &member.repo, member.number).await?;
+        let threads = group_threads(comments, &Default::default());
+        Ok(Some(thread_signals(&threads, login, &member.author)))
+    };
+    let (reviews, checks, (head, committed), rules, threads) = futures::try_join!(
         host::reviews(forgejo, member, login),
         host::combined_status(forgejo, &member.repo, &member.head_sha),
         head,
         host::base_rules(forgejo, &member.repo, &member.base_branch),
+        threads,
     )?;
     let readiness = host::readiness(member, &reviews.opinions, checks.state, rules);
     let mut activity = reviews.activity;
@@ -237,7 +253,7 @@ async fn read_signals(
         mine: Some(reviews.mine),
         head_committed_at: committed,
         activity: Some(activity),
-        threads: None,
+        threads,
         readiness: Some(readiness),
         checks,
         author_association: None,

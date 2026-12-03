@@ -1,0 +1,44 @@
+<script lang="ts">
+	// The donor's ChangesCommentComposer: text for a new comment, a reply, or a draft being edited. "Add to review" keeps
+	// it as a draft (⌘↩); "Comment now" posts it alone. Forgejo comments are on one line: there are no ranges.
+	import { close, comments, postNow, saveDraft } from '#lib/comments.svelte.ts';
+	import { ghost, primary, secondary } from '#lib/ui.ts';
+
+	const c = $derived(comments.composer);
+	const ready = $derived(!!c?.body.trim() && !comments.busy);
+	const focus = (el: HTMLTextAreaElement) => el.focus();
+	function onkeydown(e: KeyboardEvent) {
+		if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && c && ready) {
+			e.preventDefault();
+			void saveDraft(c);
+		} else if (e.key === 'Escape') close();
+	}
+</script>
+
+{#if c}
+	<form
+		class="flex flex-col gap-2 rounded-md border bg-background p-2 font-sans text-foreground"
+		data-testid="comment-composer"
+		onsubmit={(e) => {
+			e.preventDefault();
+			if (ready) void saveDraft(c);
+		}}
+	>
+		<textarea
+			class="min-h-20 w-full resize-y rounded-md border border-input bg-background px-2.5 py-1.5 text-[length:var(--type-control)] focus-visible:outline-2 focus-visible:outline-ring"
+			aria-label={c.replyTo ? 'Reply' : 'Comment'}
+			placeholder={c.replyTo ? 'Reply…' : 'Leave a comment'}
+			bind:value={c.body}
+			{onkeydown}
+			{@attach focus}
+		></textarea>
+		{#if comments.error}<p class="text-[length:var(--type-caption)] text-destructive" role="alert">{comments.error}</p>{/if}
+		<div class="flex items-center gap-2">
+			<button type="submit" class={primary} disabled={!ready}>{c.draft ? 'Save draft' : 'Add to review'}</button>
+			{#if !c.draft}
+				<button type="button" class={secondary} disabled={!ready} onclick={() => postNow(c)}>{c.replyTo ? 'Reply now' : 'Comment now'}</button>
+			{/if}
+			<button type="button" class={ghost} onclick={close}>Cancel</button>
+		</div>
+	</form>
+{/if}

@@ -128,6 +128,7 @@
 					<option value="mine">Mine</option>
 					<option value="review">Review requested</option>
 					<option value="authored">Authored</option>
+					<option value="response">Needs my response</option>
 				</select>
 			</label>
 			<label class={filterLabel}

@@ -62,11 +62,11 @@ use anvil_core::tree_symbol_review::{FileMark, file_after_tick, review_stops};
 use anvil_core::viewed::{content_key, file_mark, symbol_mark};
 
 /// A PR with its diff, at one head commit.
-struct Loaded {
-    member: ReviewMember,
+pub(crate) struct Loaded {
+    pub(crate) member: ReviewMember,
     /// The commit the diff is taken from: the old side of a file is read here.
-    merge_base: String,
-    files: Vec<ChangedFile>,
+    pub(crate) merge_base: String,
+    pub(crate) files: Vec<ChangedFile>,
 }
 
 /// (repo, commit sha, path)
@@ -74,10 +74,10 @@ type AtCommit = (String, String, String);
 type Definitions = Arc<Vec<SyntaxDefinition>>;
 
 pub struct PrActor {
-    pool: SqlitePool,
-    queue: Addr<QueueActor>,
+    pub(crate) pool: SqlitePool,
+    pub(crate) queue: Addr<QueueActor>,
     /// By `owner/name#index`.
-    diffs: HashMap<String, Arc<Loaded>>,
+    pub(crate) diffs: HashMap<String, Arc<Loaded>>,
     /// After-side lines by (repo, head sha, path).
     afters: HashMap<AtCommit, Arc<Vec<String>>>,
     /// Parsed definitions of a file's text at a commit; none when it would not parse.
@@ -116,11 +116,13 @@ impl Actor for PrActor {
     type Context = Context<Self>;
 }
 
-fn host_error(repo: &str) -> impl Fn(anvil_core::host_access::HostFailure) -> AppError + '_ {
+pub(crate) fn host_error(
+    repo: &str,
+) -> impl Fn(anvil_core::host_access::HostFailure) -> AppError + '_ {
     move |f| AppError::Host(access_message(&f, Some(repo).filter(|r| !r.is_empty())), f)
 }
 
-async fn client(pool: &SqlitePool) -> Result<Forgejo, AppError> {
+pub(crate) async fn client(pool: &SqlitePool) -> Result<Forgejo, AppError> {
     let (Some(base), Some(token)) = (
         actors::base(pool).await?,
         actors::get(pool, "forgejo_token").await?,
@@ -145,7 +147,7 @@ async fn read_after(
 }
 
 /// The PR as Forgejo has it now. Its diff is read again only when the head moved since `cached`.
-async fn load(
+pub(crate) async fn load(
     f: &Forgejo,
     repo: &str,
     number: u64,

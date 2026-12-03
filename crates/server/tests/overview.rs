@@ -196,3 +196,35 @@ async fn branch_protection_keeps_unready_prs_out_of_merge() {
         s["overview"]
     );
 }
+
+#[actix_rt::test]
+async fn your_pr_with_a_reply_waiting_lands_in_answer() {
+    let (forge_url, forge) = forge_with_lanes().await;
+    {
+        let mut f = forge.lock().unwrap();
+        // Your PR #4: ben asked on a line and you have not answered.
+        f.reviews.insert(
+            key("o/r", 4),
+            vec![json!({"id": 40, "user": {"login": "ben"}, "state": "COMMENT", "submitted_at": RECENT,
+                        "comments_count": 1, "official": true, "dismissed": false})],
+        );
+        f.review_comments.insert(
+            40,
+            vec![
+                json!({"id": 401, "pull_request_review_id": 40, "path": "a.ts", "position": 1,
+                        "user": {"login": "ben"}, "body": "Why?", "created_at": RECENT}),
+            ],
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (now, _) = clock(NOW);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    a.sign_in(&forge_url).await;
+    let s = a.snapshot(|s| idle(s) && rows(s).len() == 4).await;
+    assert_eq!(
+        lane_urls(&s, "answer"),
+        vec![format!("{forge_url}/o/r/pulls/4")],
+        "{}",
+        s["overview"]
+    );
+}

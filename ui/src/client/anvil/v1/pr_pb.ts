@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/pr.proto.
  */
 export const file_anvil_v1_pr: GenFile = /*@__PURE__*/
-  fileDesc("ChFhbnZpbC92MS9wci5wcm90bxIIYW52aWwudjEiMwoFUHJSZWYSDQoFb3duZXIYASABKAkSDAoEcmVwbxgCIAEoCRINCgVpbmRleBgDIAEoDSKuAQoGUHJGaWxlEgwKBHBhdGgYASABKAkSFQoNcHJldmlvdXNfcGF0aBgCIAEoCRIOCgZzdGF0dXMYAyABKAkSEQoJYWRkaXRpb25zGAQgASgNEhEKCWRlbGV0aW9ucxgFIAEoDRIOCgZiaW5hcnkYBiABKAgSEQoJaGFzX3BhdGNoGAcgASgIEg4KBnZpZXdlZBgIIAEoCBIWCg51bmNoYW5nZWRfbW92ZRgJIAEoCCIrCgxHZXRQclJlcXVlc3QSGwoCcHIYASABKAsyDy5hbnZpbC52MS5QclJlZiKhAQoNR2V0UHJSZXNwb25zZRIhCgJwchgBIAEoCzIVLmFudmlsLnYxLlB1bGxSZXF1ZXN0EhMKC2Rlc2NyaXB0aW9uGAIgASgJEh8KBWZpbGVzGAMgAygLMhAuYW52aWwudjEuUHJGaWxlEhQKDGRpZmZfd2FybmluZxgEIAEoCRIhCgdiYXNlX2NpGAUgASgLMhAuYW52aWwudjEuQmFzZUNpImUKBkJhc2VDaRIOCgZicmFuY2gYASABKAkSEAoIaGVhZF9zaGEYAiABKAkSDQoFc3RhdGUYAyABKAkSEwoLZmFpbGluZ191cmwYBCABKAkSFQoNaGVhZF9pc19tZXJnZRgFIAEoCCIrCglHYXBSZXZlYWwSCwoDZ2FwGAEgASgNEhEKCWRpcmVjdGlvbhgCIAEoCSI8ChBEZWZpbml0aW9uUmV2ZWFsEgwKBGtpbmQYASABKAkSDQoFc3RhcnQYAiABKA0SCwoDZW5kGAMgASgNIlMKDlNob3dEZWZpbml0aW9uEioKBnJldmVhbBgBIAEoCzIaLmFudmlsLnYxLkRlZmluaXRpb25SZXZlYWwSFQoNYWZ0ZXJfcmV2ZWFscxgCIAEoDSKeAgoTR2V0RmlsZVBhcnRzUmVxdWVzdBIbCgJwchgBIAEoCzIPLmFudmlsLnYxLlByUmVmEgwKBHBhdGgYAiABKAkSJAoHcmV2ZWFscxgDIAMoCzITLmFudmlsLnYxLkdhcFJldmVhbBInCgVzaG93cxgEIAMoCzIYLmFudmlsLnYxLlNob3dEZWZpbml0aW9uEhEKCWNvbGxhcHNlZBgFIAMoCRIRCglzdHJ1Y3R1cmUYBiABKAgSJAoFcXVpZXQYByABKAsyFS5hbnZpbC52MS5RdWlldEZpbHRlchITCgtzaG93bl9ub2lzZRgIIAMoCRINCgVtb3ZlcxgJIAEoCBINCgV3aG9sZRgKIAEoCBIOCgZjb21taXQYCyABKAkiWAoLUXVpZXRGaWx0ZXISEgoKd2hpdGVzcGFjZRgBIAEoCBISCgpmb3JtYXR0aW5nGAIgASgIEhAKCGNvbW1lbnRzGAMgASgIEg8KB2ltcG9ydHMYBCABKAgifwoITW92ZU5vdGUSDAoEc2lkZRgBIAEoCRIMCgRsaW5lGAIgASgNEgwKBHRleHQYAyABKAkSDQoFdGl0bGUYBCABKAkSEgoKb3RoZXJfcGF0aBgFIAEoCRISCgpvdGhlcl9zaWRlGAYgASgJEhIKCm90aGVyX2xpbmUYByABKA0iUQoJRGlmZlNsaWNlEgsKA2tleRgBIAEoCRINCgVwYXRjaBgCIAEoCRIUCgx1bmlmaWVkX3Jvd3MYAyABKA0SEgoKc3BsaXRfcm93cxgEIAEoDSKYAQoFQ3J1bWISDQoFY3J1bWIYASABKAkSDwoHa2V5d29yZBgCIAEoCRISCgpqdW1wX2xhYmVsGAMgASgJEioKBnJldmVhbBgEIAEoCzIaLmFudmlsLnYxLkRlZmluaXRpb25SZXZlYWwSDQoFc3RhcnQYBSABKA0SEwoLcHJvdmlzaW9uYWwYBiABKAgSCwoDZW5kGAcgASgNIqgDCghEaWZmSHVuaxILCgNrZXkYASABKAkSEwoLcmFuZ2VfbGFiZWwYAiABKAkSFAoMcmFuZ2Vfc3Bva2VuGAMgASgJEg0KBWFkZGVkGAQgASgNEg8KB2RlbGV0ZWQYBSABKA0SIwoGc2xpY2VzGAYgAygLMhMuYW52aWwudjEuRGlmZlNsaWNlEh8KBmNydW1icxgHIAMoCzIPLmFudmlsLnYxLkNydW1iEhUKDWNydW1ic19zcG9rZW4YCCABKAkSKgoGcmV2ZWFsGAkgASgLMhouYW52aWwudjEuRGVmaW5pdGlvblJldmVhbBIUCgxyZXZlYWxfbGFiZWwYCiABKAkSEQoJc2NvcGVfa2V5GAsgASgJEhYKDmNvbGxhcHNlX2xhYmVsGAwgASgJEhMKC25vaXNlX2xhYmVsGA0gASgJEhMKC25vaXNlX2xpbmVzGA4gASgNEhMKC3F1aWV0X2xpbmVzGA8gAygJEhMKC21vdmVkX2xpbmVzGBAgAygJEiYKCm1vdmVfbm90ZXMYESADKAsyEi5hbnZpbC52MS5Nb3ZlTm90ZSKAAQoKRGlmZkdhcEJhchILCgNnYXAYASABKA0SDQoFc3RhcnQYAiABKA0SEAoDZW5kGAMgASgNSACIAQESEwoGaGlkZGVuGAQgASgNSAGIAQESDQoFYWJvdmUYBSABKAgSDQoFYmVsb3cYBiABKAhCBgoEX2VuZEIJCgdfaGlkZGVuIlsKCERpZmZQYXJ0EiIKBGh1bmsYASABKAsyEi5hbnZpbC52MS5EaWZmSHVua0gAEiMKA2dhcBgCIAEoCzIULmFudmlsLnYxLkRpZmZHYXBCYXJIAEIGCgRwYXJ0ItcBChRHZXRGaWxlUGFydHNSZXNwb25zZRIhCgVwYXJ0cxgBIAMoCzISLmFudmlsLnYxLkRpZmZQYXJ0EhIKCmdhcF9zdGF0dXMYAiABKAkSJAoHc3ltYm9scxgDIAMoCzITLmFudmlsLnYxLlN5bWJvbFJvdxIXCg9vdXRsaW5lX3N1bW1hcnkYBCABKAkSJQoGdmlld2VkGAUgASgLMhUuYW52aWwudjEuVmlld2VkU3RhdGUSIgoFbm9pc2UYBiABKAsyEy5hbnZpbC52MS5GaWxlTm9pc2UiqgEKCUZpbGVOb2lzZRISCgphbGxfaGlkZGVuGAEgASgIEg0KBWxhYmVsGAIgASgJEgwKBHN0YXQYAyABKAkSEgoKY29kZV9hZGRlZBgEIAEoDRIUCgxjb2RlX2RlbGV0ZWQYBSABKA0SDwoHY2hhbmdlcxgGIAEoDRINCgVsaW5lcxgHIAEoDRIMCgR3b3JkGAggASgJEhQKDGhpZGRlbl9saW5lcxgJIAEoDSK2AgoJU3ltYm9sUm93EgoKAmlkGAEgASgJEgwKBG5hbWUYAiABKAkSDAoEa2luZBgDIAEoCRIOCgZjaGFuZ2UYBCABKAkSDQoFZGVwdGgYBSABKA0SDAoEbGluZRgGIAEoDRIMCgRzaWRlGAcgASgJEgsKA2VuZBgIIAEoDRIMCgRpdGVtGAkgASgIEg0KBWFkZGVkGAogASgFEg8KB2RlbGV0ZWQYCyABKAUSDgoGc3Bva2VuGAwgASgJEg0KBXF1aWV0GA0gASgJEg0KBW1vdmVkGA4gASgJEhEKCW1vdmVfYXdheRgPIAEoCBIRCgltb3ZlX2ludG8YECABKAgSEQoJbW92ZV9wYXRoGBEgASgJEhEKCW1vdmVfc2lkZRgSIAEoCRIRCgltb3ZlX2xpbmUYEyABKA0iVQoLVmlld2VkU3RhdGUSDAoEcGF0aBgBIAEoCRIOCgZ2aWV3ZWQYAiABKAgSCwoDaWRzGAMgAygJEgwKBGRvbmUYBCABKA0SDQoFdG90YWwYBSABKA0iawoQU2V0Vmlld2VkUmVxdWVzdBIbCgJwchgBIAEoCzIPLmFudmlsLnYxLlByUmVmEg0KBXBhdGhzGAIgAygJEgsKA2lkcxgDIAMoCRIOCgZ2aWV3ZWQYBCABKAgSDgoGY29tbWl0GAUgASgJIjkKEVNldFZpZXdlZFJlc3BvbnNlEiQKBWZpbGVzGAEgAygLMhUuYW52aWwudjEuVmlld2VkU3RhdGUiLgoPR2V0TW92ZXNSZXF1ZXN0EhsKAnByGAEgASgLMg8uYW52aWwudjEuUHJSZWYiMQoQR2V0TW92ZXNSZXNwb25zZRINCgVwYXRocxgBIAMoCRIOCgZzdGF0dXMYAiABKAkiMAoRR2V0U3VtbWFyeVJlcXVlc3QSGwoCcHIYASABKAsyDy5hbnZpbC52MS5QclJlZiLOAQoSR2V0U3VtbWFyeVJlc3BvbnNlEhgKEGRlc2NyaXB0aW9uX2h0bWwYASABKAkSDgoGYXV0aG9yGAIgASgJEhEKCW9wZW5lZF9hdBgDIAEoCRINCgVmaWxlcxgEIAEoDRIRCglhZGRpdGlvbnMYBSABKA0SEQoJZGVsZXRpb25zGAYgASgNEg8KB2NvbW1pdHMYByABKA0SKAoHZW50cmllcxgIIAMoCzIXLmFudmlsLnYxLlRpbWVsaW5lRW50cnkSCwoDdXJsGAkgASgJIrsCCg1UaW1lbGluZUVudHJ5EgsKA2tleRgBIAEoCRIKCgJhdBgCIAEoCRI0CgtkZXNjcmlwdGlvbhgDIAEoCzIdLmFudmlsLnYxLlRpbWVsaW5lRGVzY3JpcHRpb25IABImCgRpdGVtGAQgASgLMhYuYW52aWwudjEuVGltZWxpbmVJdGVtSAASJgoEYm90cxgFIAEoCzIWLmFudmlsLnYxLlRpbWVsaW5lQm90c0gAEiwKB2NvbW1pdHMYBiABKAsyGS5hbnZpbC52MS5UaW1lbGluZUNvbW1pdHNIABIoCgVldmVudBgHIAEoCzIXLmFudmlsLnYxLlRpbWVsaW5lRXZlbnRIABIqCgZldmVudHMYCCABKAsyGC5hbnZpbC52MS5UaW1lbGluZUV2ZW50c0gAQgcKBWVudHJ5IiUKE1RpbWVsaW5lRGVzY3JpcHRpb24SDgoGYXV0aG9yGAEgASgJIn0KDFRpbWVsaW5lSXRlbRIMCgRraW5kGAEgASgJEg8KB3ZlcmRpY3QYAiABKAkSDgoGYXV0aG9yGAMgASgJEhEKCWJvZHlfaHRtbBgEIAEoCRIRCglib2R5X3RleHQYBSABKAkSCwoDYm90GAYgASgIEgsKA3VybBgHIAEoCSJVCgxUaW1lbGluZUJvdHMSDQoFbG9naW4YASABKAkSDwoHc3VtbWFyeRgCIAEoCRIlCgVpdGVtcxgDIAMoCzIWLmFudmlsLnYxLlRpbWVsaW5lSXRlbSI+Cg5UaW1lbGluZUNvbW1pdBILCgNzaGEYASABKAkSDwoHc3ViamVjdBgCIAEoCRIOCgZhdXRob3IYAyABKAkifQoSVGltZWxpbmVDb21taXRMaW5lEigKBmNvbW1pdBgBIAEoCzIYLmFudmlsLnYxLlRpbWVsaW5lQ29tbWl0EhMKC21lcmdlc19mcm9tGAIgASgJEigKBm1lcmdlcxgDIAMoCzIYLmFudmlsLnYxLlRpbWVsaW5lQ29tbWl0IrUBCg9UaW1lbGluZUNvbW1pdHMSDgoGYXV0aG9yGAEgASgJEikKB2NvbW1pdHMYAiADKAsyGC5hbnZpbC52MS5UaW1lbGluZUNvbW1pdBIPCgdzdW1tYXJ5GAMgASgJEikKB3ByZXZpZXcYBCADKAsyGC5hbnZpbC52MS5UaW1lbGluZUNvbW1pdBIrCgVsaW5lcxgFIAMoCzIcLmFudmlsLnYxLlRpbWVsaW5lQ29tbWl0TGluZSJdCg1UaW1lbGluZUV2ZW50EgwKBGtpbmQYASABKAkSDQoFYWN0b3IYAiABKAkSDgoGYmVmb3JlGAMgASgJEg0KBWFmdGVyGAQgASgJEhAKCHJldmlld2VyGAUgASgJIlYKDlRpbWVsaW5lRXZlbnRzEgwKBGtpbmQYASABKAkSDQoFYWN0b3IYAiABKAkSJwoGZXZlbnRzGAMgAygLMhcuYW52aWwudjEuVGltZWxpbmVFdmVudCKyAQoIUHJDb21taXQSCwoDc2hhGAEgASgJEg8KB3N1YmplY3QYAiABKAkSDAoEYm9keRgDIAEoCRIOCgZhdXRob3IYBCABKAkSEwoLYXV0aG9yZWRfYXQYBSABKAkSEQoJY29tbWl0dGVyGAYgASgJEhQKDGNvbW1pdHRlZF9hdBgHIAEoCRIPCgdwYXJlbnRzGAggAygJEgsKA3VybBgJIAEoCRIOCgZ2aWV3ZWQYCiABKAgiMAoRR2V0Q29tbWl0c1JlcXVlc3QSGwoCcHIYASABKAsyDy5hbnZpbC52MS5QclJlZiI5ChJHZXRDb21taXRzUmVzcG9uc2USIwoHY29tbWl0cxgBIAMoCzISLmFudmlsLnYxLlByQ29tbWl0IjwKEEdldENvbW1pdFJlcXVlc3QSGwoCcHIYASABKAsyDy5hbnZpbC52MS5QclJlZhILCgNzaGEYAiABKAkiaAoRR2V0Q29tbWl0UmVzcG9uc2USIgoGY29tbWl0GAEgASgLMhIuYW52aWwudjEuUHJDb21taXQSHwoFZmlsZXMYAiADKAsyEC5hbnZpbC52MS5QckZpbGUSDgoGcGFyZW50GAMgASgJIi8KEEdldENoZWNrc1JlcXVlc3QSGwoCcHIYASABKAsyDy5hbnZpbC52MS5QclJlZiK1AQoRR2V0Q2hlY2tzUmVzcG9uc2USEAoIaGVhZF9zaGEYASABKAkSIQoGY2hlY2tzGAIgAygLMhEuYW52aWwudjEuUHJDaGVjaxIlCgpzdXBlcnNlZGVkGAMgAygLMhEuYW52aWwudjEuUHJDaGVjaxIPCgdzdW1tYXJ5GAQgASgJEhEKCWF0dGVudGlvbhgFIAEoDRIPCgdydW5uaW5nGAYgASgNEg8KB3dhcm5pbmcYByABKAkipAIKB1ByQ2hlY2sSCgoCaWQYASABKAkSDAoEa2luZBgCIAEoCRIMCgRuYW1lGAMgASgJEhAKCHdvcmtmbG93GAQgASgJEg0KBWdyb3VwGAUgASgJEg0KBWxhYmVsGAYgASgJEhMKC2Rlc2NyaXB0aW9uGAcgASgJEgsKA3VybBgIIAEoCRIOCgZqb2JfaWQYCSABKAMSDwoHYXR0ZW1wdBgKIAEoDRIRCglydW5fdGl0bGUYCyABKAkSEgoKcnVuX251bWJlchgMIAEoAxINCgVldmVudBgNIAEoCRIQCghkdXJhdGlvbhgOIAEoCRIiCgVzdGVwcxgPIAMoCzITLmFudmlsLnYxLkNoZWNrU3RlcBISCgpzdGFydGVkX2F0GBAgASgJIm0KCUNoZWNrU3RlcBIMCgRuYW1lGAEgASgJEg4KBm51bWJlchgCIAEoDRINCgVncm91cBgDIAEoCRINCgVsYWJlbBgEIAEoCRIQCghkdXJhdGlvbhgFIAEoCRISCgpzdGFydGVkX2F0GAYgASgJIlAKEEdldEpvYkxvZ1JlcXVlc3QSGwoCcHIYASABKAsyDy5hbnZpbC52MS5QclJlZhIOCgZqb2JfaWQYAiABKAMSDwoHYXR0ZW1wdBgDIAEoDSKBAQoRR2V0Sm9iTG9nUmVzcG9uc2USDAoEdGV4dBgBIAEoCRIOCgZzdG9yZWQYAiABKAgSDAoEbGl2ZRgDIAEoCBIPCgdyZWZ1c2VkGAQgASgJEg0KBWJ5dGVzGAUgASgEEiAKBXN0ZXBzGAYgAygLMhEuYW52aWwudjEuU3RlcExvZyIxChJXYXRjaENoZWNrc1JlcXVlc3QSGwoCcHIYASABKAsyDy5hbnZpbC52MS5QclJlZiJCChNXYXRjaENoZWNrc1Jlc3BvbnNlEisKBmNoZWNrcxgBIAEoCzIbLmFudmlsLnYxLkdldENoZWNrc1Jlc3BvbnNlIlIKEldhdGNoSm9iTG9nUmVxdWVzdBIbCgJwchgBIAEoCzIPLmFudmlsLnYxLlByUmVmEg4KBmpvYl9pZBgCIAEoAxIPCgdhdHRlbXB0GAMgASgNIj8KE1dhdGNoSm9iTG9nUmVzcG9uc2USKAoDbG9nGAEgASgLMhsuYW52aWwudjEuR2V0Sm9iTG9nUmVzcG9uc2UiNQoHU3RlcExvZxIOCgZudW1iZXIYASABKA0SDAoEdGV4dBgCIAEoCRIMCgRkb25lGAMgASgIMp0GCglQclNlcnZpY2USOAoFR2V0UHISFi5hbnZpbC52MS5HZXRQclJlcXVlc3QaFy5hbnZpbC52MS5HZXRQclJlc3BvbnNlEk0KDEdldEZpbGVQYXJ0cxIdLmFudmlsLnYxLkdldEZpbGVQYXJ0c1JlcXVlc3QaHi5hbnZpbC52MS5HZXRGaWxlUGFydHNSZXNwb25zZRJECglTZXRWaWV3ZWQSGi5hbnZpbC52MS5TZXRWaWV3ZWRSZXF1ZXN0GhsuYW52aWwudjEuU2V0Vmlld2VkUmVzcG9uc2USQQoIR2V0TW92ZXMSGS5hbnZpbC52MS5HZXRNb3Zlc1JlcXVlc3QaGi5hbnZpbC52MS5HZXRNb3Zlc1Jlc3BvbnNlEkcKCkdldFN1bW1hcnkSGy5hbnZpbC52MS5HZXRTdW1tYXJ5UmVxdWVzdBocLmFudmlsLnYxLkdldFN1bW1hcnlSZXNwb25zZRJHCgpHZXRDb21taXRzEhsuYW52aWwudjEuR2V0Q29tbWl0c1JlcXVlc3QaHC5hbnZpbC52MS5HZXRDb21taXRzUmVzcG9uc2USRAoJR2V0Q29tbWl0EhouYW52aWwudjEuR2V0Q29tbWl0UmVxdWVzdBobLmFudmlsLnYxLkdldENvbW1pdFJlc3BvbnNlEkQKCUdldENoZWNrcxIaLmFudmlsLnYxLkdldENoZWNrc1JlcXVlc3QaGy5hbnZpbC52MS5HZXRDaGVja3NSZXNwb25zZRJECglHZXRKb2JMb2cSGi5hbnZpbC52MS5HZXRKb2JMb2dSZXF1ZXN0GhsuYW52aWwudjEuR2V0Sm9iTG9nUmVzcG9uc2USTAoLV2F0Y2hDaGVja3MSHC5hbnZpbC52MS5XYXRjaENoZWNrc1JlcXVlc3QaHS5hbnZpbC52MS5XYXRjaENoZWNrc1Jlc3BvbnNlMAESTAoLV2F0Y2hKb2JMb2cSHC5hbnZpbC52MS5XYXRjaEpvYkxvZ1JlcXVlc3QaHS5hbnZpbC52MS5XYXRjaEpvYkxvZ1Jlc3BvbnNlMAFiBnByb3RvMw", [file_anvil_v1_queue]);
+  fileDesc("ChFhbnZpbC92MS9wci5wcm90bxIIYW52aWwudjEiMwoFUHJSZWYSDQoFb3duZXIYASABKAkSDAoEcmVwbxgCIAEoCRINCgVpbmRleBgDIAEoDSKuAQoGUHJGaWxlEgwKBHBhdGgYASABKAkSFQoNcHJldmlvdXNfcGF0aBgCIAEoCRIOCgZzdGF0dXMYAyABKAkSEQoJYWRkaXRpb25zGAQgASgNEhEKCWRlbGV0aW9ucxgFIAEoDRIOCgZiaW5hcnkYBiABKAgSEQoJaGFzX3BhdGNoGAcgASgIEg4KBnZpZXdlZBgIIAEoCBIWCg51bmNoYW5nZWRfbW92ZRgJIAEoCCIrCgxHZXRQclJlcXVlc3QSGwoCcHIYASABKAsyDy5hbnZpbC52MS5QclJlZiKhAQoNR2V0UHJSZXNwb25zZRIhCgJwchgBIAEoCzIVLmFudmlsLnYxLlB1bGxSZXF1ZXN0EhMKC2Rlc2NyaXB0aW9uGAIgASgJEh8KBWZpbGVzGAMgAygLMhAuYW52aWwudjEuUHJGaWxlEhQKDGRpZmZfd2FybmluZxgEIAEoCRIhCgdiYXNlX2NpGAUgASgLMhAuYW52aWwudjEuQmFzZUNpImUKBkJhc2VDaRIOCgZicmFuY2gYASABKAkSEAoIaGVhZF9zaGEYAiABKAkSDQoFc3RhdGUYAyABKAkSEwoLZmFpbGluZ191cmwYBCABKAkSFQoNaGVhZF9pc19tZXJnZRgFIAEoCCIrCglHYXBSZXZlYWwSCwoDZ2FwGAEgASgNEhEKCWRpcmVjdGlvbhgCIAEoCSI8ChBEZWZpbml0aW9uUmV2ZWFsEgwKBGtpbmQYASABKAkSDQoFc3RhcnQYAiABKA0SCwoDZW5kGAMgASgNIlMKDlNob3dEZWZpbml0aW9uEioKBnJldmVhbBgBIAEoCzIaLmFudmlsLnYxLkRlZmluaXRpb25SZXZlYWwSFQoNYWZ0ZXJfcmV2ZWFscxgCIAEoDSKeAgoTR2V0RmlsZVBhcnRzUmVxdWVzdBIbCgJwchgBIAEoCzIPLmFudmlsLnYxLlByUmVmEgwKBHBhdGgYAiABKAkSJAoHcmV2ZWFscxgDIAMoCzITLmFudmlsLnYxLkdhcFJldmVhbBInCgVzaG93cxgEIAMoCzIYLmFudmlsLnYxLlNob3dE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VGltZWxpbmVJdGVtSAASJgoEYm90cxgFIAEoCzIWLmFudmlsLnYxLlRpbWVsaW5lQm90c0gAEiwKB2NvbW1pdHMYBiABKAsyGS5hbnZpbC52MS5UaW1lbGluZUNvbW1pdHNIABIoCgVldmVudBgHIAEoCzIXLmFudmlsLnYxLlRpbWVsaW5lRXZlbnRIABIqCgZldmVudHMYCCABKAsyGC5hbnZpbC52MS5UaW1lbGluZUV2ZW50c0gAQgcKBWVudHJ5IiUKE1RpbWVsaW5lRGVzY3JpcHRpb24SDgoGYXV0aG9yGAEgASgJIn0KDFRpbWVsaW5lSXRlbRIMCgRraW5kGAEgASgJEg8KB3ZlcmRpY3QYAiABKAkSDgoGYXV0aG9yGAMgASgJEhEKCWJvZHlfaHRtbBgEIAEoCRIRCglib2R5X3RleHQYBSABKAkSCwoDYm90GAYgASgIEgsKA3VybBgHIAEoCSJVCgxUaW1lbGluZUJvdHMSDQoFbG9naW4YASABKAkSDwoHc3VtbWFyeRgCIAEoCRIlCgVpdGVtcxgDIAMoCzIWLmFudmlsLnYxLlRpbWVsaW5lSXRlbSI+Cg5UaW1lbGluZUNvbW1pdBILCgNzaGEYASABKAkSDwoHc3ViamVjdBgCIAEoCRIOCgZhdXRob3IYAyABKAkifQoSVGltZWxpbmVDb21taXRMaW5lEigKBmNvbW1pdBgBIAEoCzIYLmFudmlsLnYxLlRpbWVsaW5lQ29tbWl0EhMKC21lcmdlc19mcm9tGAIgASgJEigKBm1lcmdlcxgDIAMoCzIYLmFudmlsLnYxLlRpbWVsaW5lQ29tbWl0IrUBCg9UaW1lbGluZUNvbW1pdHMSDgoGYXV0aG9yGAEgASgJEikKB2NvbW1pdHMYAiADKAsyGC5hbnZpbC52MS5UaW1lbGluZUNvbW1pdBIPCgdzdW1tYXJ5GAMgASgJEikKB3ByZXZpZXcYBCADKAsyGC5hbnZpbC52MS5UaW1lbGluZUNvbW1pdBIrCgVsaW5lcxgFIAMoCzIcLmFudmlsLnYxLlRpbWVsaW5lQ29tbWl0TGluZSJdCg1UaW1lbGluZUV2ZW50EgwKBGtpbmQYASABKAkSDQoFYWN0b3IYAiABKAkSDgoGYmVmb3JlGAMgASgJEg0KBWFmdGVyGAQgASgJEhAKCHJldmlld2VyGAUgASgJIlYKDlRpbWVsaW5lRXZlbnRzEgwKBGtpbmQYASABKAkSDQoFYWN0b3IYAiABKAkSJwoGZXZlbnRzGAMgAygLMhcuYW52aWwudjEuVGltZWxpbmVFdmVudCKyAQoIUHJDb21taXQSCwoDc2hhGAEgASgJEg8KB3N1YmplY3QYAiABKAkSDAoEYm9keRgDIAEoCRIOCgZhdXRob3IYBCABKAkSEwoLYXV0aG9yZWRfYXQYBSABKAkSEQoJY29tbWl0dGVyGAYgASgJEhQKDGNvbW1pdHRlZF9hdBgHIAEoCRIPCgdwYXJlbnRzGAggAygJEgsKA3VybBgJIAEoCRIOCgZ2aWV3ZWQYCiABKAgiMAoRR2V0Q29tbWl0c1JlcXVlc3QSGwoCcHIYASABKAsyDy5hbnZpbC52MS5QclJlZiI5ChJHZXRDb21taXRzUmVzcG9uc2USIwoHY29tbWl0cxgBIAMoCzISLmFudmlsLnYxLlByQ29tbWl0IjwKEEdldENvbW1pdFJlcXVlc3QSGwoCcHIYASABKAsyDy5hbnZpbC52MS5QclJlZhILCgNzaGEYAiABKAkiaAoRR2V0Q29tbWl0UmVzcG9uc2USIgoGY29tbWl0GAEgASgLMhIuYW52aWwudjEuUHJDb21taXQSHwoFZmlsZXMYAiADKAsyEC5hbnZpbC52MS5QckZpbGUSDgoGcGFyZW50GAMgASgJIi8KEEdldENoZWNrc1JlcXVlc3QSGwoCcHIYASABKAsyDy5hbnZpbC52MS5QclJlZiK1AQoRR2V0Q2hlY2tzUmVzcG9uc2USEAoIaGVhZF9zaGEYASABKAkSIQoGY2hlY2tzGAIgAygLMhEuYW52aWwudjEuUHJDaGVjaxIlCgpzdXBlcnNlZGVkGAMgAygLMhEuYW52aWwudjEuUHJDaGVjaxIPCgdzdW1tYXJ5GAQgASgJEhEKCWF0dGVudGlvbhgFIAEoDRIPCgdydW5uaW5nGAYgASgNEg8KB3dhcm5pbmcYByABKAkipAIKB1ByQ2hlY2sSCgoCaWQYASABKAkSDAoEa2luZBgCIAEoCRIMCgRuYW1lGAMgASgJEhAKCHdvcmtmbG93GAQgASgJEg0KBWdyb3VwGAUgASgJEg0KBWxhYmVsGAYgASgJEhMKC2Rlc2NyaXB0aW9uGAcgASgJEgsKA3VybBgIIAEoCRIOCgZqb2JfaWQYCSABKAMSDwoHYXR0ZW1wdBgKIAEoDRIRCglydW5fdGl0bGUYCyABKAkSEgoKcnVuX251bWJlchgMIAEoAxINCgVldmVudBgNIAEoCRIQCghkdXJhdGlvbhgOIAEoCRIiCgVzdGVwcxgPIAMoCzITLmFudmlsLnYxLkNoZWNrU3RlcBISCgpzdGFydGVkX2F0GBAgASgJIm0KCUNoZWNrU3RlcBIMCgRuYW1lGAEgASgJEg4KBm51bWJlchgCIAEoDRINCgVncm91cBgDIAEoCRINCgVsYWJlbBgEIAEoCRIQCghkdXJhdGlvbhgFIAEoCRISCgpzdGFydGVkX2F0GAYgASgJIlAKEEdldEpvYkxvZ1JlcXVlc3QSGwoCcHIYASABKAsyDy5hbnZpbC52MS5QclJlZhIOCgZqb2JfaWQYAiABKAMSDwoHYXR0ZW1wdBgDIAEoDSKBAQoRR2V0Sm9iTG9nUmVzcG9uc2USDAoEdGV4dBgBIAEoCRIOCgZzdG9yZWQYAiABKAgSDAoEbGl2ZRgDIAEoCBIPCgdyZWZ1c2VkGAQgASgJEg0KBWJ5dGVzGAUgASgEEiAKBXN0ZXBzGAYgAygLMhEuYW52aWwudjEuU3RlcExvZyIxChJXYXRjaENoZWNrc1JlcXVlc3QSGwoCcHIYASABKAsyDy5hbnZpbC52MS5QclJlZiJCChNXYXRjaENoZWNrc1Jlc3BvbnNlEisKBmNoZWNrcxgBIAEoCzIbLmFudmlsLnYxLkdldENoZWNrc1Jlc3BvbnNlIlIKEldhdGNoSm9iTG9nUmVxdWVzdBIbCgJwchgBIAEoCzIPLmFudmlsLnYxLlByUmVmEg4KBmpvYl9pZBgCIAEoAxIPCgdhdHRlbXB0GAMgASgNIj8KE1dhdGNoSm9iTG9nUmVzcG9uc2USKAoDbG9nGAEgASgLMhsuYW52aWwudjEuR2V0Sm9iTG9nUmVzcG9uc2UiNQoHU3RlcExvZxIOCgZudW1iZXIYASABKA0SDAoEdGV4dBgCIAEoCRIMCgRkb25lGAMgASgIIl8KDVRocmVhZENvbW1lbnQSCgoCaWQYASABKAMSDgoGYXV0aG9yGAIgASgJEhEKCWJvZHlfaHRtbBgDIAEoCRISCgpjcmVhdGVkX2F0GAQgASgJEgsKA3VybBgFIAEoCSLJAQoMUmV2aWV3VGhyZWFkEgoKAmlkGAEgASgJEgwKBHBhdGgYAiABKAkSDAoEc2lkZRgDIAEoCRIMCgRsaW5lGAQgASgNEhAKCG91dGRhdGVkGAUgASgIEikKCGNvbW1lbnRzGAYgAygLMhcuYW52aWwudjEuVGhyZWFkQ29tbWVudBIbChNmb3JnZWpvX3Jlc29sdmVkX2J5GAcgASgJEhYKDmxvY2FsX3Jlc29sdmVkGAggASgIEhEKCWRpZmZfaHVuaxgJIAEoCSJ1CgtSZXZpZXdEcmFmdBIKCgJpZBgBIAEoCRIMCgRwYXRoGAIgASgJEgwKBHNpZGUYAyABKAkSDAoEbGluZRgEIAEoDRIMCgRib2R5GAUgASgJEhAKCGhlYWRfc2hhGAYgASgJEhAKCHJlcGx5X3RvGAcgASgJIosCCg1SZXZpZXdUaHJlYWRzEicKB3RocmVhZHMYASADKAsyFi5hbnZpbC52MS5SZXZpZXdUaHJlYWQSJQoGZHJhZnRzGAIgAygLMhUuYW52aWwudjEuUmV2aWV3RHJhZnQSEAoIaGVhZF9zaGEYAyABKAkSDAoEb3BlbhgEIAEoCBIRCglpc19hdXRob3IYBSABKAgSMQoFbGluZXMYBiADKAsyIi5hbnZpbC52MS5SZXZpZXdUaHJlYWRzLkxpbmVzRW50cnkaRAoKTGluZXNFbnRyeRILCgNrZXkYASABKAkSJQoFdmFsdWUYAiABKAsyFi5hbnZpbC52MS5Db21tZW50TGluZXM6AjgBIhwKDENvbW1lbnRMaW5lcxIMCgRrZXlzGAEgAygJIjAKEUdldFRocmVhZHNSZXF1ZXN0EhsKAnByGAEgASgLMg8uYW52aWwudjEuUHJSZWYiPgoSR2V0VGhyZWFkc1Jlc3BvbnNlEigKB3RocmVhZHMYASABKAsyFy5hbnZpbC52MS5SZXZpZXdUaHJlYWRzIlUKEFNhdmVEcmFmdFJlcXVlc3QSGwoCcHIYASABKAsyDy5hbnZpbC52MS5QclJlZhIkCgVkcmFmdBgCIAEoCzIVLmFudmlsLnYxLlJldmlld0RyYWZ0Ij0KEVNhdmVEcmFmdFJlc3BvbnNlEigKB3RocmVhZHMYASABKAsyFy5hbnZpbC52MS5SZXZpZXdUaHJlYWRzIj0KEkRlbGV0ZURyYWZ0UmVxdWVzdBIbCgJwchgBIAEoCzIPLmFudmlsLnYxLlByUmVmEgoKAmlkGAIgASgJIj8KE0RlbGV0ZURyYWZ0UmVzcG9uc2USKAoHdGhyZWFkcxgBIAEoCzIXLmFudmlsLnYxLlJldmlld1RocmVhZHMijQEKElBvc3RDb21tZW50UmVxdWVzdBIbCgJwchgBIAEoCzIPLmFudmlsLnYxLlByUmVmEgwKBHBhdGgYAiABKAkSDAoEc2lkZRgDIAEoCRIMCgRsaW5lGAQgASgNEgwKBGJvZHkYBSABKAkSEAoIaGVhZF9zaGEYBiABKAkSEAoIcmVwbHlfdG8YByABKAkiPwoTUG9zdENvbW1lbnRSZXNwb25zZRIoCgd0aHJlYWRzGAEgASgLMhcuYW52aWwudjEuUmV2aWV3VGhyZWFkcyJhChNTdWJtaXRSZXZpZXdSZXF1ZXN0EhsKAnByGAEgASgLMg8uYW52aWwudjEuUHJSZWYSDQoFZXZlbnQYAiABKAkSDAoEYm9keRgDIAEoCRIQCghoZWFkX3NoYRgEIAEoCSJdChRTdWJtaXRSZXZpZXdSZXNwb25zZRIoCgd0aHJlYWRzGAEgASgLMhcuYW52aWwudjEuUmV2aWV3VGhyZWFkcxIOCgZmb2xkZWQYAiABKA0SCwoDdXJsGAMgASgJIlwKGFNldFRocmVhZFJlc29sdmVkUmVxdWVzdBIbCgJwchgBIAEoCzIPLmFudmlsLnYxLlByUmVmEhEKCXRocmVhZF9pZBgCIAEoCRIQCghyZXNvbHZlZBgDIAEoCCJFChlTZXRUaHJlYWRSZXNvbHZlZFJlc3BvbnNlEigKB3RocmVhZHMYASABKAsyFy5hbnZpbC52MS5SZXZpZXdUaHJlYWRzMvEJCglQclNlcnZpY2USOAoFR2V0UHISFi5hbnZpbC52MS5HZXRQclJlcXVlc3QaFy5hbnZpbC52MS5HZXRQclJlc3BvbnNlEk0KDEdldEZpbGVQYXJ0cxIdLmFudmlsLnYxLkdldEZpbGVQYXJ0c1JlcXVlc3QaHi5hbnZpbC52MS5HZXRGaWxlUGFydHNSZXNwb25zZRJECglTZXRWaWV3ZWQSGi5hbnZpbC52MS5TZXRWaWV3ZWRSZXF1ZXN0GhsuYW52aWwudjEuU2V0Vmlld2VkUmVzcG9uc2USQQoIR2V0TW92ZXMSGS5hbnZpbC52MS5HZXRNb3Zlc1JlcXVlc3QaGi5hbnZpbC52MS5HZXRNb3Zlc1Jlc3BvbnNlEkcKCkdldFN1bW1hcnkSGy5hbnZpbC52MS5HZXRTdW1tYXJ5UmVxdWVzdBocLmFudmlsLnYxLkdldFN1bW1hcnlSZXNwb25zZRJHCgpHZXRDb21taXRzEhsuYW52aWwudjEuR2V0Q29tbWl0c1JlcXVlc3QaHC5hbnZpbC52MS5HZXRDb21taXRzUmVzcG9uc2USRAoJR2V0Q29tbWl0EhouYW52aWwudjEuR2V0Q29tbWl0UmVxdWVzdBobLmFudmlsLnYxLkdldENvbW1pdFJlc3BvbnNlEkQKCUdldENoZWNrcxIaLmFudmlsLnYxLkdldENoZWNrc1JlcXVlc3QaGy5hbnZpbC52MS5HZXRDaGVja3NSZXNwb25zZRJECglHZXRKb2JMb2cSGi5hbnZpbC52MS5HZXRKb2JMb2dSZXF1ZXN0GhsuYW52aWwudjEuR2V0Sm9iTG9nUmVzcG9uc2USTAoLV2F0Y2hDaGVja3MSHC5hbnZpbC52MS5XYXRjaENoZWNrc1JlcXVlc3QaHS5hbnZpbC52MS5XYXRjaENoZWNrc1Jlc3BvbnNlMAESTAoLV2F0Y2hKb2JMb2cSHC5hbnZpbC52MS5XYXRjaEpvYkxvZ1JlcXVlc3QaHS5hbnZpbC52MS5XYXRjaEpvYkxvZ1Jlc3BvbnNlMAESRwoKR2V0VGhyZWFkcxIbLmFudmlsLnYxLkdldFRocmVhZHNSZXF1ZXN0GhwuYW52aWwudjEuR2V0VGhyZWFkc1Jlc3BvbnNlEkQKCVNhdmVEcmFmdBIaLmFudmlsLnYxLlNhdmVEcmFmdFJlcXVlc3QaGy5hbnZpbC52MS5TYXZlRHJhZnRSZXNwb25zZRJKCgtEZWxldGVEcmFmdBIcLmFudmlsLnYxLkRlbGV0ZURyYWZ0UmVxdWVzdBodLmFudmlsLnYxLkRlbGV0ZURyYWZ0UmVzcG9uc2USSgoLUG9zdENvbW1lbnQSHC5hbnZpbC52MS5Qb3N0Q29tbWVudFJlcXVlc3QaHS5hbnZpbC52MS5Qb3N0Q29tbWVudFJlc3BvbnNlEk0KDFN1Ym1pdFJldmlldxIdLmFudmlsLnYxLlN1Ym1pdFJldmlld1JlcXVlc3QaHi5hbnZpbC52MS5TdWJtaXRSZXZpZXdSZXNwb25zZRJcChFTZXRUaHJlYWRSZXNvbHZlZBIiLmFudmlsLnYxLlNldFRocmVhZFJlc29sdmVkUmVxdWVzdBojLmFudmlsLnYxLlNldFRocmVhZFJlc29sdmVkUmVzcG9uc2ViBnByb3RvMw", [file_anvil_v1_queue]);
 
 /**
  * @generated from message anvil.v1.PrRef
@@ -2184,6 +2184,527 @@ export const StepLogSchema: GenMessage<StepLog> = /*@__PURE__*/
   messageDesc(file_anvil_v1_pr, 50);
 
 /**
+ * One comment of a review thread.
+ *
+ * @generated from message anvil.v1.ThreadComment
+ */
+export type ThreadComment = Message<"anvil.v1.ThreadComment"> & {
+  /**
+   * @generated from field: int64 id = 1;
+   */
+  id: bigint;
+
+  /**
+   * @generated from field: string author = 2;
+   */
+  author: string;
+
+  /**
+   * sanitized HTML
+   *
+   * @generated from field: string body_html = 3;
+   */
+  bodyHtml: string;
+
+  /**
+   * RFC 3339
+   *
+   * @generated from field: string created_at = 4;
+   */
+  createdAt: string;
+
+  /**
+   * @generated from field: string url = 5;
+   */
+  url: string;
+};
+
+/**
+ * Describes the message anvil.v1.ThreadComment.
+ * Use `create(ThreadCommentSchema)` to create a new message.
+ */
+export const ThreadCommentSchema: GenMessage<ThreadComment> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 51);
+
+/**
+ * A conversation on one line. Side is `before` (the old file) or `after`.
+ *
+ * @generated from message anvil.v1.ReviewThread
+ */
+export type ReviewThread = Message<"anvil.v1.ReviewThread"> & {
+  /**
+   * its first comment's id
+   *
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string path = 2;
+   */
+  path: string;
+
+  /**
+   * @generated from field: string side = 3;
+   */
+  side: string;
+
+  /**
+   * @generated from field: uint32 line = 4;
+   */
+  line: number;
+
+  /**
+   * its line left the diff, or reads differently now
+   *
+   * @generated from field: bool outdated = 5;
+   */
+  outdated: boolean;
+
+  /**
+   * @generated from field: repeated anvil.v1.ThreadComment comments = 6;
+   */
+  comments: ThreadComment[];
+
+  /**
+   * who resolved it in Forgejo; empty when not
+   *
+   * @generated from field: string forgejo_resolved_by = 7;
+   */
+  forgejoResolvedBy: string;
+
+  /**
+   * resolved by the reader in Anvil
+   *
+   * @generated from field: bool local_resolved = 8;
+   */
+  localResolved: boolean;
+
+  /**
+   * the last lines of code it was written on
+   *
+   * @generated from field: string diff_hunk = 9;
+   */
+  diffHunk: string;
+};
+
+/**
+ * Describes the message anvil.v1.ReviewThread.
+ * Use `create(ReviewThreadSchema)` to create a new message.
+ */
+export const ReviewThreadSchema: GenMessage<ReviewThread> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 52);
+
+/**
+ * A comment waiting to be posted. A reply names its thread; its place is the thread's.
+ *
+ * @generated from message anvil.v1.ReviewDraft
+ */
+export type ReviewDraft = Message<"anvil.v1.ReviewDraft"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string path = 2;
+   */
+  path: string;
+
+  /**
+   * @generated from field: string side = 3;
+   */
+  side: string;
+
+  /**
+   * @generated from field: uint32 line = 4;
+   */
+  line: number;
+
+  /**
+   * @generated from field: string body = 5;
+   */
+  body: string;
+
+  /**
+   * the head it was written on
+   *
+   * @generated from field: string head_sha = 6;
+   */
+  headSha: string;
+
+  /**
+   * a thread id
+   *
+   * @generated from field: string reply_to = 7;
+   */
+  replyTo: string;
+};
+
+/**
+ * Describes the message anvil.v1.ReviewDraft.
+ * Use `create(ReviewDraftSchema)` to create a new message.
+ */
+export const ReviewDraftSchema: GenMessage<ReviewDraft> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 53);
+
+/**
+ * @generated from message anvil.v1.ReviewThreads
+ */
+export type ReviewThreads = Message<"anvil.v1.ReviewThreads"> & {
+  /**
+   * @generated from field: repeated anvil.v1.ReviewThread threads = 1;
+   */
+  threads: ReviewThread[];
+
+  /**
+   * @generated from field: repeated anvil.v1.ReviewDraft drafts = 2;
+   */
+  drafts: ReviewDraft[];
+
+  /**
+   * the head the threads were placed on
+   *
+   * @generated from field: string head_sha = 3;
+   */
+  headSha: string;
+
+  /**
+   * @generated from field: bool open = 4;
+   */
+  open: boolean;
+
+  /**
+   * the reader wrote the PR: Forgejo takes only comments from them
+   *
+   * @generated from field: bool is_author = 5;
+   */
+  isAuthor: boolean;
+
+  /**
+   * Lines that take a comment, by path: `a12` (new line 12) or `b7` (old line 7).
+   *
+   * @generated from field: map<string, anvil.v1.CommentLines> lines = 6;
+   */
+  lines: { [key: string]: CommentLines };
+};
+
+/**
+ * Describes the message anvil.v1.ReviewThreads.
+ * Use `create(ReviewThreadsSchema)` to create a new message.
+ */
+export const ReviewThreadsSchema: GenMessage<ReviewThreads> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 54);
+
+/**
+ * @generated from message anvil.v1.CommentLines
+ */
+export type CommentLines = Message<"anvil.v1.CommentLines"> & {
+  /**
+   * @generated from field: repeated string keys = 1;
+   */
+  keys: string[];
+};
+
+/**
+ * Describes the message anvil.v1.CommentLines.
+ * Use `create(CommentLinesSchema)` to create a new message.
+ */
+export const CommentLinesSchema: GenMessage<CommentLines> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 55);
+
+/**
+ * @generated from message anvil.v1.GetThreadsRequest
+ */
+export type GetThreadsRequest = Message<"anvil.v1.GetThreadsRequest"> & {
+  /**
+   * @generated from field: anvil.v1.PrRef pr = 1;
+   */
+  pr?: PrRef | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.GetThreadsRequest.
+ * Use `create(GetThreadsRequestSchema)` to create a new message.
+ */
+export const GetThreadsRequestSchema: GenMessage<GetThreadsRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 56);
+
+/**
+ * @generated from message anvil.v1.GetThreadsResponse
+ */
+export type GetThreadsResponse = Message<"anvil.v1.GetThreadsResponse"> & {
+  /**
+   * @generated from field: anvil.v1.ReviewThreads threads = 1;
+   */
+  threads?: ReviewThreads | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.GetThreadsResponse.
+ * Use `create(GetThreadsResponseSchema)` to create a new message.
+ */
+export const GetThreadsResponseSchema: GenMessage<GetThreadsResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 57);
+
+/**
+ * @generated from message anvil.v1.SaveDraftRequest
+ */
+export type SaveDraftRequest = Message<"anvil.v1.SaveDraftRequest"> & {
+  /**
+   * @generated from field: anvil.v1.PrRef pr = 1;
+   */
+  pr?: PrRef | undefined;
+
+  /**
+   * @generated from field: anvil.v1.ReviewDraft draft = 2;
+   */
+  draft?: ReviewDraft | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.SaveDraftRequest.
+ * Use `create(SaveDraftRequestSchema)` to create a new message.
+ */
+export const SaveDraftRequestSchema: GenMessage<SaveDraftRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 58);
+
+/**
+ * @generated from message anvil.v1.SaveDraftResponse
+ */
+export type SaveDraftResponse = Message<"anvil.v1.SaveDraftResponse"> & {
+  /**
+   * @generated from field: anvil.v1.ReviewThreads threads = 1;
+   */
+  threads?: ReviewThreads | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.SaveDraftResponse.
+ * Use `create(SaveDraftResponseSchema)` to create a new message.
+ */
+export const SaveDraftResponseSchema: GenMessage<SaveDraftResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 59);
+
+/**
+ * @generated from message anvil.v1.DeleteDraftRequest
+ */
+export type DeleteDraftRequest = Message<"anvil.v1.DeleteDraftRequest"> & {
+  /**
+   * @generated from field: anvil.v1.PrRef pr = 1;
+   */
+  pr?: PrRef | undefined;
+
+  /**
+   * @generated from field: string id = 2;
+   */
+  id: string;
+};
+
+/**
+ * Describes the message anvil.v1.DeleteDraftRequest.
+ * Use `create(DeleteDraftRequestSchema)` to create a new message.
+ */
+export const DeleteDraftRequestSchema: GenMessage<DeleteDraftRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 60);
+
+/**
+ * @generated from message anvil.v1.DeleteDraftResponse
+ */
+export type DeleteDraftResponse = Message<"anvil.v1.DeleteDraftResponse"> & {
+  /**
+   * @generated from field: anvil.v1.ReviewThreads threads = 1;
+   */
+  threads?: ReviewThreads | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.DeleteDraftResponse.
+ * Use `create(DeleteDraftResponseSchema)` to create a new message.
+ */
+export const DeleteDraftResponseSchema: GenMessage<DeleteDraftResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 61);
+
+/**
+ * @generated from message anvil.v1.PostCommentRequest
+ */
+export type PostCommentRequest = Message<"anvil.v1.PostCommentRequest"> & {
+  /**
+   * @generated from field: anvil.v1.PrRef pr = 1;
+   */
+  pr?: PrRef | undefined;
+
+  /**
+   * @generated from field: string path = 2;
+   */
+  path: string;
+
+  /**
+   * @generated from field: string side = 3;
+   */
+  side: string;
+
+  /**
+   * @generated from field: uint32 line = 4;
+   */
+  line: number;
+
+  /**
+   * @generated from field: string body = 5;
+   */
+  body: string;
+
+  /**
+   * the head the page shows
+   *
+   * @generated from field: string head_sha = 6;
+   */
+  headSha: string;
+
+  /**
+   * a thread id: post on its line
+   *
+   * @generated from field: string reply_to = 7;
+   */
+  replyTo: string;
+};
+
+/**
+ * Describes the message anvil.v1.PostCommentRequest.
+ * Use `create(PostCommentRequestSchema)` to create a new message.
+ */
+export const PostCommentRequestSchema: GenMessage<PostCommentRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 62);
+
+/**
+ * @generated from message anvil.v1.PostCommentResponse
+ */
+export type PostCommentResponse = Message<"anvil.v1.PostCommentResponse"> & {
+  /**
+   * @generated from field: anvil.v1.ReviewThreads threads = 1;
+   */
+  threads?: ReviewThreads | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.PostCommentResponse.
+ * Use `create(PostCommentResponseSchema)` to create a new message.
+ */
+export const PostCommentResponseSchema: GenMessage<PostCommentResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 63);
+
+/**
+ * @generated from message anvil.v1.SubmitReviewRequest
+ */
+export type SubmitReviewRequest = Message<"anvil.v1.SubmitReviewRequest"> & {
+  /**
+   * @generated from field: anvil.v1.PrRef pr = 1;
+   */
+  pr?: PrRef | undefined;
+
+  /**
+   * approve | request-changes | comment
+   *
+   * @generated from field: string event = 2;
+   */
+  event: string;
+
+  /**
+   * @generated from field: string body = 3;
+   */
+  body: string;
+
+  /**
+   * the head the page shows
+   *
+   * @generated from field: string head_sha = 4;
+   */
+  headSha: string;
+};
+
+/**
+ * Describes the message anvil.v1.SubmitReviewRequest.
+ * Use `create(SubmitReviewRequestSchema)` to create a new message.
+ */
+export const SubmitReviewRequestSchema: GenMessage<SubmitReviewRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 64);
+
+/**
+ * @generated from message anvil.v1.SubmitReviewResponse
+ */
+export type SubmitReviewResponse = Message<"anvil.v1.SubmitReviewResponse"> & {
+  /**
+   * @generated from field: anvil.v1.ReviewThreads threads = 1;
+   */
+  threads?: ReviewThreads | undefined;
+
+  /**
+   * drafts written into the body
+   *
+   * @generated from field: uint32 folded = 2;
+   */
+  folded: number;
+
+  /**
+   * the review on Forgejo
+   *
+   * @generated from field: string url = 3;
+   */
+  url: string;
+};
+
+/**
+ * Describes the message anvil.v1.SubmitReviewResponse.
+ * Use `create(SubmitReviewResponseSchema)` to create a new message.
+ */
+export const SubmitReviewResponseSchema: GenMessage<SubmitReviewResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 65);
+
+/**
+ * @generated from message anvil.v1.SetThreadResolvedRequest
+ */
+export type SetThreadResolvedRequest = Message<"anvil.v1.SetThreadResolvedRequest"> & {
+  /**
+   * @generated from field: anvil.v1.PrRef pr = 1;
+   */
+  pr?: PrRef | undefined;
+
+  /**
+   * @generated from field: string thread_id = 2;
+   */
+  threadId: string;
+
+  /**
+   * @generated from field: bool resolved = 3;
+   */
+  resolved: boolean;
+};
+
+/**
+ * Describes the message anvil.v1.SetThreadResolvedRequest.
+ * Use `create(SetThreadResolvedRequestSchema)` to create a new message.
+ */
+export const SetThreadResolvedRequestSchema: GenMessage<SetThreadResolvedRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 66);
+
+/**
+ * @generated from message anvil.v1.SetThreadResolvedResponse
+ */
+export type SetThreadResolvedResponse = Message<"anvil.v1.SetThreadResolvedResponse"> & {
+  /**
+   * @generated from field: anvil.v1.ReviewThreads threads = 1;
+   */
+  threads?: ReviewThreads | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.SetThreadResolvedResponse.
+ * Use `create(SetThreadResolvedResponseSchema)` to create a new message.
+ */
+export const SetThreadResolvedResponseSchema: GenMessage<SetThreadResolvedResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_pr, 67);
+
+/**
  * One pull request: its metadata and its diff. The server reads the PR's whole diff from Forgejo, splits it into
  * files and works out each file's hunks and context gaps; the UI renders the patches it is given.
  *
@@ -2302,6 +2823,65 @@ export const PrService: GenService<{
     methodKind: "server_streaming";
     input: typeof WatchJobLogRequestSchema;
     output: typeof WatchJobLogResponseSchema;
+  },
+  /**
+   * The PR's code review threads, as Forgejo groups them (by file, side and line), the reader's drafts, and what
+   * they may submit. Every write below answers with the threads read again.
+   *
+   * @generated from rpc anvil.v1.PrService.GetThreads
+   */
+  getThreads: {
+    methodKind: "unary";
+    input: typeof GetThreadsRequestSchema;
+    output: typeof GetThreadsResponseSchema;
+  },
+  /**
+   * Creates a draft (no id) or changes one. Drafts are kept in SQLite until submitted or deleted.
+   *
+   * @generated from rpc anvil.v1.PrService.SaveDraft
+   */
+  saveDraft: {
+    methodKind: "unary";
+    input: typeof SaveDraftRequestSchema;
+    output: typeof SaveDraftResponseSchema;
+  },
+  /**
+   * @generated from rpc anvil.v1.PrService.DeleteDraft
+   */
+  deleteDraft: {
+    methodKind: "unary";
+    input: typeof DeleteDraftRequestSchema;
+    output: typeof DeleteDraftResponseSchema;
+  },
+  /**
+   * Posts one comment now, as a comment review holding it.
+   *
+   * @generated from rpc anvil.v1.PrService.PostComment
+   */
+  postComment: {
+    methodKind: "unary";
+    input: typeof PostCommentRequestSchema;
+    output: typeof PostCommentResponseSchema;
+  },
+  /**
+   * Posts a review with every draft; drafts whose line left the diff are written into its body.
+   *
+   * @generated from rpc anvil.v1.PrService.SubmitReview
+   */
+  submitReview: {
+    methodKind: "unary";
+    input: typeof SubmitReviewRequestSchema;
+    output: typeof SubmitReviewResponseSchema;
+  },
+  /**
+   * Marks a thread resolved for the reader only, in Anvil. Forgejo's API cannot resolve conversations.
+   *
+   * @generated from rpc anvil.v1.PrService.SetThreadResolved
+   */
+  setThreadResolved: {
+    methodKind: "unary";
+    input: typeof SetThreadResolvedRequestSchema;
+    output: typeof SetThreadResolvedResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_anvil_v1_pr, 0);

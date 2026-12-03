@@ -18,8 +18,12 @@
 	import DiffFileHeader from '#lib/DiffFileHeader.svelte';
 	import FileTree from '#lib/FileTree.svelte';
 	import { markSection } from '#lib/here.ts';
+	import ReviewBar from '#lib/ReviewBar.svelte';
+	import ThreadView from '#lib/ThreadView.svelte';
+	import { comments, loadThreads, outdatedThreads } from '#lib/comments.svelte.ts';
+	import type { ReviewThread } from '../../../../../client/anvil/v1/pr_pb.ts';
 	import { failedTicks, fileViewed, folded, resetReview, tick, unfold, type Place } from '#lib/review.svelte.ts';
-	import { tick as rendered } from 'svelte';
+	import { tick as rendered, untrack } from 'svelte';
 	import type { GetPrResponse } from '../../../../../client/anvil/v1/pr_pb.ts';
 
 	// Keyed by a string, so a tab switch (same PR, new query) keeps the same object and nothing reloads.
@@ -43,6 +47,8 @@
 		error = '';
 		moved = false;
 		resetReview();
+		// Untracked: it reads and writes the comments store, which would run this effect again.
+		untrack(() => void loadThreads(ref));
 		cursor = undefined;
 		stack = [];
 		pr.getPr({ pr: ref })
@@ -124,6 +130,13 @@
 			const path = all[(from + dir * i + all.length * i) % all.length];
 			if (!done(path)) return path;
 		}
+	}
+
+	/** A thread from Summary or the outdated list: Changes, at its line; one whose line left the diff, in that list. */
+	async function openThread(t: ReviewThread) {
+		await show('changes');
+		if (t.outdated) comments.showOutdated = true;
+		else await jump(t.path, { side: t.side, line: t.line, end: t.line });
 	}
 
 	function onkeydown(e: KeyboardEvent) {
@@ -217,7 +230,7 @@
 	</nav>
 
 	<div class={tab === 'summary' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-		<SummaryTab {prRef} updatedAt={p.updatedAt} onchanges={() => show('changes')} />
+		<SummaryTab {prRef} updatedAt={p.updatedAt} onchanges={() => show('changes')} onthread={openThread} />
 	</div>
 
 	<div class={tab === 'commits' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
@@ -241,8 +254,13 @@
 			>
 			<span class="text-[color:var(--code-deleted)]">−{p.deletions}</span></span
 		>
-		<div class="ml-auto"><DiffLayoutBar /></div>
+		<div class="ml-auto flex items-center gap-2"><ReviewBar /><DiffLayoutBar /></div>
 	</div>
+	{#if comments.showOutdated && outdatedThreads().length}
+		<div class="mb-3 flex max-h-[40vh] shrink-0 flex-col gap-2 overflow-y-auto" data-testid="outdated-threads">
+			{#each outdatedThreads() as t (t.id)}<ThreadView thread={t} onopen={() => openThread({ ...t, outdated: false })} />{/each}
+		</div>
+	{/if}
 
 	<!-- Below the pinned header, the tree and the diffs scroll apart. -->
 	<div class="grid min-h-0 flex-1 grid-cols-[16rem_minmax(0,1fr)] gap-4">

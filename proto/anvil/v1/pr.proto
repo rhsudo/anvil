@@ -32,6 +32,18 @@ service PrService {
   rpc WatchChecks(WatchChecksRequest) returns (stream WatchChecksResponse);
   // A job's log as it grows: each running step's log every 2 s, until the job completes and its log is stored.
   rpc WatchJobLog(WatchJobLogRequest) returns (stream WatchJobLogResponse);
+  // The PR's code review threads, as Forgejo groups them (by file, side and line), the reader's drafts, and what
+  // they may submit. Every write below answers with the threads read again.
+  rpc GetThreads(GetThreadsRequest) returns (GetThreadsResponse);
+  // Creates a draft (no id) or changes one. Drafts are kept in SQLite until submitted or deleted.
+  rpc SaveDraft(SaveDraftRequest) returns (SaveDraftResponse);
+  rpc DeleteDraft(DeleteDraftRequest) returns (DeleteDraftResponse);
+  // Posts one comment now, as a comment review holding it.
+  rpc PostComment(PostCommentRequest) returns (PostCommentResponse);
+  // Posts a review with every draft; drafts whose line left the diff are written into its body.
+  rpc SubmitReview(SubmitReviewRequest) returns (SubmitReviewResponse);
+  // Marks a thread resolved for the reader only, in Anvil. Forgejo's API cannot resolve conversations.
+  rpc SetThreadResolved(SetThreadResolvedRequest) returns (SetThreadResolvedResponse);
 }
 
 message PrRef {
@@ -469,4 +481,114 @@ message StepLog {
   uint32 number = 1;
   string text = 2;
   bool done = 3; // the step has finished: its log will not change
+}
+
+// One comment of a review thread.
+message ThreadComment {
+  int64 id = 1;
+  string author = 2;
+  string body_html = 3; // sanitized HTML
+  string created_at = 4; // RFC 3339
+  string url = 5;
+}
+
+// A conversation on one line. Side is `before` (the old file) or `after`.
+message ReviewThread {
+  string id = 1; // its first comment's id
+  string path = 2;
+  string side = 3;
+  uint32 line = 4;
+  bool outdated = 5; // its line left the diff, or reads differently now
+  repeated ThreadComment comments = 6;
+  string forgejo_resolved_by = 7; // who resolved it in Forgejo; empty when not
+  bool local_resolved = 8; // resolved by the reader in Anvil
+  string diff_hunk = 9; // the last lines of code it was written on
+}
+
+// A comment waiting to be posted. A reply names its thread; its place is the thread's.
+message ReviewDraft {
+  string id = 1;
+  string path = 2;
+  string side = 3;
+  uint32 line = 4;
+  string body = 5;
+  string head_sha = 6; // the head it was written on
+  string reply_to = 7; // a thread id
+}
+
+message ReviewThreads {
+  repeated ReviewThread threads = 1;
+  repeated ReviewDraft drafts = 2;
+  string head_sha = 3; // the head the threads were placed on
+  bool open = 4;
+  bool is_author = 5; // the reader wrote the PR: Forgejo takes only comments from them
+  // Lines that take a comment, by path: `a12` (new line 12) or `b7` (old line 7).
+  map<string, CommentLines> lines = 6;
+}
+
+message CommentLines {
+  repeated string keys = 1;
+}
+
+message GetThreadsRequest {
+  PrRef pr = 1;
+}
+
+message GetThreadsResponse {
+  ReviewThreads threads = 1;
+}
+
+message SaveDraftRequest {
+  PrRef pr = 1;
+  ReviewDraft draft = 2;
+}
+
+message SaveDraftResponse {
+  ReviewThreads threads = 1;
+}
+
+message DeleteDraftRequest {
+  PrRef pr = 1;
+  string id = 2;
+}
+
+message DeleteDraftResponse {
+  ReviewThreads threads = 1;
+}
+
+message PostCommentRequest {
+  PrRef pr = 1;
+  string path = 2;
+  string side = 3;
+  uint32 line = 4;
+  string body = 5;
+  string head_sha = 6; // the head the page shows
+  string reply_to = 7; // a thread id: post on its line
+}
+
+message PostCommentResponse {
+  ReviewThreads threads = 1;
+}
+
+message SubmitReviewRequest {
+  PrRef pr = 1;
+  string event = 2; // approve | request-changes | comment
+  string body = 3;
+  string head_sha = 4; // the head the page shows
+}
+
+message SubmitReviewResponse {
+  ReviewThreads threads = 1;
+  uint32 folded = 2; // drafts written into the body
+  string url = 3; // the review on Forgejo
+}
+
+message SetThreadResolvedRequest {
+  PrRef pr = 1;
+  string thread_id = 2;
+  bool resolved = 3;
+}
+
+message SetThreadResolvedResponse {
+  ReviewThreads threads = 1;
 }

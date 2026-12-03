@@ -1,7 +1,10 @@
 // The diff renderer (@pierre/diffs, as the donor uses) and the reader's diff appearance.
-import { FileDiff, processFile, type FileDiffOptions } from '@pierre/diffs';
+import { FileDiff, processFile, type DiffLineAnnotation, type FileDiffOptions } from '@pierre/diffs';
+import { mount, unmount } from 'svelte';
 import type { Attachment } from 'svelte/attachments';
 import { HERE_CSS } from '#lib/here.ts';
+import LineComments from '#lib/LineComments.svelte';
+import { commentable, open as openComposer } from '#lib/comments.svelte.ts';
 
 export type Layout = 'unified' | 'split';
 
@@ -95,6 +98,27 @@ export interface SliceView {
 	/** Notes under a line (a move's "Moved from …"), as JSON `SliceNote[]`; `go` follows one's link. */
 	notes?: string;
 	go?: (note: SliceNote) => void;
+	/** The PR's diff takes comments (not a commit's): a "+" in the gutter opens the composer on a line that takes one. */
+	comments?: boolean;
+	/** Lines with threads, drafts or the composer under them, as `after:12 before:3` (`comments.svelte.ts` `spotsIn`). */
+	spots?: string;
+}
+
+/** What sits under a line: a move note, or the line's comments. */
+type Annotation = SliceNote | { spot: string };
+
+/** The lines a slice's patch shows, as `after:12` and `before:3`. */
+function sliceLines(patch: string): string[] {
+	const out: string[] = [];
+	let [before, after] = [0, 0];
+	for (const line of patch.split('\n')) {
+		const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
+		if (header) [before, after] = [Number(header[1]), Number(header[2])];
+		else if (line[0] === '+') out.push(`after:${after++}`);
+		else if (line[0] === '-') out.push(`before:${before++}`);
+		else if (line[0] === ' ') out.push(`after:${after++}`, `before:${before++}`);
+	}
+	return out;
 }
 
 export interface SliceNote {
@@ -151,7 +175,8 @@ export function slice(view: SliceView): Attachment<HTMLElement> {
 		if (view.prevName) diff.prevName = view.prevName;
 		// Pierre drops the empty side of a new or deleted file; in split view the reader wants it, blank.
 		if (view.layout === 'split') diff.type = 'change';
-		const options: FileDiffOptions<SliceNote, undefined> = {
+		const mounted: ReturnType<typeof mount>[] = [];
+		const options: FileDiffOptions<Annotation, undefined> = {
 			// shortcut: one built-in theme; the donor's theme picker and contrast pass come with settings.
 			theme: 'pierre-dark',
 			themeType: 'dark',
@@ -160,7 +185,22 @@ export function slice(view: SliceView): Attachment<HTMLElement> {
 			disableFileHeader: true,
 			hunkSeparators: 'simple',
 			unsafeCSS: CHANGES_CSS + HERE_CSS,
-			renderAnnotation: (annotation) => (annotation.metadata ? noteElement(annotation.metadata, view.go) : undefined),
+			renderAnnotation: (annotation) => {
+				const m = annotation.metadata;
+				if (!m) return undefined;
+				if (!('spot' in m)) return noteElement(m, view.go);
+				const el = document.createElement('div');
+				const [side, line] = m.spot.split(':');
+				mounted.push(mount(LineComments, { target: el, props: { spot: { path: view.name, side, line: Number(line) } } }));
+				return el;
+			},
+			...(view.comments && {
+				enableGutterUtility: true,
+				onGutterUtilityClick: (range) => {
+					const spot = { path: view.name, side: range.side === 'deletions' ? 'before' : 'after', line: range.end };
+					if (commentable(spot)) openComposer({ ...spot, body: '' });
+				}
+			}),
 			// Pending until the rows are drawn: Pierre draws nothing until its highlighter has loaded.
 			onPostRender: (container, _, phase) => {
 				if (phase !== 'unmount' && container.shadowRoot?.querySelector('[data-line]')) node.removeAttribute('data-pending');
@@ -174,13 +214,22 @@ export function slice(view: SliceView): Attachment<HTMLElement> {
 		node.setAttribute('data-pending', '');
 		const rendered = new FileDiff(options);
 		const notes = view.notes ? (JSON.parse(view.notes) as SliceNote[]) : [];
-		const lineAnnotations = notes.map((metadata) => ({
-			side: metadata.side === 'before' ? ('deletions' as const) : ('additions' as const),
+		const side = (s: string) => (s === 'before' ? ('deletions' as const) : ('additions' as const));
+		const lineAnnotations: DiffLineAnnotation<Annotation>[] = notes.map((metadata) => ({
+			side: side(metadata.side),
 			lineNumber: metadata.line,
 			metadata
 		}));
+		const shown = view.spots ? sliceLines(view.patch) : [];
+		for (const spot of view.spots?.split(' ') ?? []) {
+			const [s, line] = spot.split(':');
+			if (shown.includes(spot)) lineAnnotations.push({ side: side(s), lineNumber: Number(line), metadata: { spot } });
+		}
 		rendered.render({ fileDiff: diff, containerWrapper: node, lineAnnotations });
-		return () => rendered.cleanUp();
+		return () => {
+			rendered.cleanUp();
+			for (const m of mounted) void unmount(m);
+		};
 	};
 }
 
