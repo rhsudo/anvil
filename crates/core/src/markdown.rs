@@ -26,12 +26,35 @@ pub fn render(markdown: &str, links: &Links, start_level: u8) -> String {
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_GFM;
-    let mut events = autolink(Parser::new_ext(markdown, options));
+    let markdown = callouts_on_own_line(markdown);
+    let mut events = autolink(Parser::new_ext(&markdown, options));
     scope_headings(&mut events, start_level);
     name_tasks(&mut events);
     let mut out = String::new();
     html::push_html(&mut out, events.into_iter());
     sanitize(&out, links)
+}
+
+static INLINE_CALLOUT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^([ \t]*>[ \t]*)\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]+(\S.*)$").unwrap()
+});
+
+/// GFM reads a callout only when `[!KIND]` stands alone on the quote's first line; models often write the text after
+/// it, so that text moves to the next line of the quote (outside fenced code).
+fn callouts_on_own_line(markdown: &str) -> String {
+    let mut fenced = false;
+    let mut out = Vec::new();
+    for line in markdown.split('\n') {
+        let t = line.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            fenced = !fenced;
+        }
+        match INLINE_CALLOUT.captures(line) {
+            Some(c) if !fenced => out.push(format!("{}[!{}]\n{}{}", &c[1], &c[2], &c[1], &c[3])),
+            _ => out.push(line.to_string()),
+        }
+    }
+    out.join("\n")
 }
 
 static BARE_URL: LazyLock<Regex> =
@@ -150,6 +173,7 @@ fn sanitize(html: &str, links: &Links) -> String {
         .set_tag_attribute_value("input", "type", "checkbox")
         .set_tag_attribute_value("input", "disabled", "")
         .add_tag_attributes("code", ["class"])
+        .add_tag_attributes("blockquote", ["class"])
         .set_tag_attribute_value("img", "loading", "lazy")
         .add_tag_attributes("h1", ["data-reading-level"])
         .add_tag_attributes("h2", ["data-reading-level"])
@@ -160,6 +184,9 @@ fn sanitize(html: &str, links: &Links) -> String {
         .attribute_filter(
             move |element, attribute, value| match (element, attribute) {
                 ("code", "class") => value.starts_with("language-").then(|| value.into()),
+                ("blockquote", "class") => {
+                    value.starts_with("markdown-alert-").then(|| value.into())
+                }
                 ("a", "href") => Some(resolve(value, false, &links).into()),
                 ("img", "src") => Some(resolve(value, true, &links).into()),
                 _ => Some(value.into()),
