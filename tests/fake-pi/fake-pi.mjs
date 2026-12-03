@@ -9,8 +9,13 @@
 //   FAKE_PI_START_FAIL  print this on stderr and exit 1 before answering
 //   FAKE_PI_REJECT      refuse every prompt with this error
 //   FAKE_PI_SILENT      read commands, answer none (a pi that hangs)
+//   FAKE_PI_REPLIES     the answers to a guide prompt (one with an `<anvil-guide:id>` marker; default: the sample
+//                       guide-reply.txt here), `{NONCE}` replaced by the id: separated by a line `=====`, the first,
+//                       or one per prompt in order across runs when FAKE_PI_REPLIES_N names a file to count in (the
+//                       last repeats)
+//   FAKE_PI_PROMPTS     append {pid, prompt} here for each prompt
 // A message containing "exit 1" makes it print to stderr and exit 1 mid-reply; one containing "slowly" replays slowly.
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -59,11 +64,43 @@ function keep(message) {
 let running = false;
 const queue = { steering: [], followUp: [] };
 
+/** The next scripted answer, with the prompt's guide marker id filled in. */
+function scripted(prompt) {
+	const file = process.env.FAKE_PI_REPLIES ?? join(here, 'guide-reply.txt');
+	const replies = readFileSync(file, 'utf8').split('\n=====\n');
+	const counter = process.env.FAKE_PI_REPLIES_N;
+	const n = counter && existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0;
+	if (counter) writeFileSync(counter, String(n + 1));
+	const nonce = /<anvil-guide:([0-9a-f]+)>/.exec(prompt)?.[1] ?? '';
+	return replies[Math.min(n, replies.length - 1)].replaceAll('{NONCE}', nonce);
+}
+
+/** A reply as pi streams it: one text block, then the message. */
+function textReply(text) {
+	const message = { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop' };
+	return [
+		{ type: 'message_start', message: { role: 'assistant', content: [] } },
+		{ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: text }, message },
+		{ type: 'message_update', assistantMessageEvent: { type: 'text_end', contentIndex: 0, content: text }, message },
+		{ type: 'message_end', message }
+	];
+}
+
 async function takeIn(text, delay) {
 	const message = { role: 'user', content: [{ type: 'text', text }] };
 	send({ type: 'message_start', message });
 	send({ type: 'message_end', message });
 	keep(message);
+	if (process.env.FAKE_PI_PROMPTS) appendFileSync(process.env.FAKE_PI_PROMPTS, JSON.stringify({ pid: process.pid, prompt: text }) + '\n');
+	if (text.includes('<anvil-guide:')) {
+		const records = textReply(scripted(text));
+		for (const r of records) {
+			if (delay) await sleep(delay);
+			send(r);
+		}
+		keep(records[records.length - 1].message);
+		return;
+	}
 	if (text.includes('exit 1')) {
 		await sleep(50);
 		process.stderr.write('model endpoint refused the request\n');

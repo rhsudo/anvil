@@ -1,5 +1,6 @@
 pub mod actors;
 pub mod agent;
+pub mod guide;
 pub mod host;
 pub mod job_logs;
 pub mod moves;
@@ -30,8 +31,8 @@ use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
 use actors::{AuthActor, EventBus, SettingsActor};
 use pr::PrActor;
 use proto::anvil::v1::{
-    AgentServiceExt, AuthServiceExt, HealthServiceExt, PrServiceExt, QueueServiceExt,
-    SettingsServiceExt,
+    AgentServiceExt, AuthServiceExt, GuideServiceExt, HealthServiceExt, PrServiceExt,
+    QueueServiceExt, SettingsServiceExt,
 };
 use queue::QueueActor;
 
@@ -57,6 +58,7 @@ pub struct Actors {
     pub queue: Addr<QueueActor>,
     pub pr: Addr<PrActor>,
     pub agent: agent::Agent,
+    pub guides: guide::Guides,
 }
 
 /// Starts the domain actors. Must run inside an actix `System`.
@@ -78,15 +80,26 @@ pub fn start_actors_with(
 ) -> Actors {
     let bus = EventBus::new(tick_every).start();
     let queue = QueueActor::new(pool.clone(), bus.clone(), now, sync_every).start();
+    let pr = PrActor::new(pool.clone(), queue.clone()).start();
+    let agent = agent::Agent::new(agent::PiConfig::new(
+        &dirs::data_dir().unwrap_or_default().join("anvil"),
+    ));
     Actors {
         settings: SettingsActor { pool: pool.clone() }.start(),
         auth: AuthActor { pool: pool.clone() }.start(),
-        pr: PrActor::new(pool, queue.clone()).start(),
-        agent: agent::Agent::new(agent::PiConfig::new(
-            &dirs::data_dir().unwrap_or_default().join("anvil"),
-        )),
+        guides: guide::Guides::new(pool, agent.clone(), pr.clone()),
+        pr,
+        agent,
         queue,
         bus,
+    }
+}
+
+impl Actors {
+    /// Runs pi through `agent` (another config directory), for chats and guides alike.
+    pub fn set_agent(&mut self, agent: agent::Agent) {
+        self.guides = self.guides.with_agent(agent.clone());
+        self.agent = agent;
     }
 }
 
@@ -113,6 +126,10 @@ pub fn app(actors: &Actors) -> Router {
     .register(connect);
     let connect = Arc::new(services::AgentSvc {
         agent: actors.agent.clone(),
+    })
+    .register(connect);
+    let connect = Arc::new(services::GuideSvc {
+        guides: actors.guides.clone(),
     })
     .register(connect);
     let connect = Arc::new(services::PrSvc {

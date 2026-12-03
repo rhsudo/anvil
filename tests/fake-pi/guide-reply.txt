@@ -1,0 +1,12 @@
+I read the diff once and grouped it.
+<anvil-guide:{NONCE}>
+{
+  "title": "Retry uploads three times",
+  "intent": "A dropped connection no longer loses an upload.",
+  "sections": [
+    { "title": "Retry count", "overview": "`retry` now tries **three** times before it gives up.", "diffs": [{ "file": "src/retry.ts", "summary": "Raises the attempt count." }] },
+    { "title": "Housekeeping", "overview": "A respaced helper.", "diffs": [{ "file": "src/fmt.ts" }] }
+  ],
+  "unplacedFiles": []
+}
+</anvil-guide:{NONCE}>

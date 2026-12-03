@@ -8,11 +8,12 @@
 	import SummaryTab from '#lib/SummaryTab.svelte';
 	import CommitsTab from '#lib/CommitsTab.svelte';
 	import ChecksTab from '#lib/ChecksTab.svelte';
+	import GuideTab from '#lib/GuideTab.svelte';
 	import { ConnectError } from '@connectrpc/connect';
 	import { pr } from '#lib/api.ts';
-	import { appearance, saveAppearance, toggleQuiet, type Layout } from '#lib/diff.svelte.ts';
-	import QuietChip from '#lib/QuietChip.svelte';
-	import { field, ghost, tones } from '#lib/ui.ts';
+	import { toggleQuiet } from '#lib/diff.svelte.ts';
+	import DiffLayoutBar from '#lib/DiffLayoutBar.svelte';
+	import { field, tones } from '#lib/ui.ts';
 	import ChangesDiff from '#lib/ChangesDiff.svelte';
 	import DiffFileHeader from '#lib/DiffFileHeader.svelte';
 	import FileTree from '#lib/FileTree.svelte';
@@ -61,7 +62,7 @@
 	 * diffs and scroll survive a switch, as the donor keeps visited tabs. */
 	const tab = $derived.by(() => {
 		const t = page.url.searchParams.get('tab');
-		return t === 'changes' || t === 'commits' || t === 'checks' ? t : 'summary';
+		return t === 'changes' || t === 'commits' || t === 'checks' || t === 'guide' ? t : 'summary';
 	});
 	/** The open commit (`?commit=`), so a reload or a link keeps it; empty: the newest. */
 	const commit = $derived(page.url.searchParams.get('commit') ?? '');
@@ -155,15 +156,6 @@
 		e.preventDefault();
 	}
 
-	function choose(layout: Layout) {
-		appearance.layout = layout;
-		saveAppearance();
-	}
-	function toggleWrap() {
-		appearance.wrap = !appearance.wrap;
-		saveAppearance();
-	}
-	const pressed = 'aria-pressed:bg-accent aria-pressed:text-accent-foreground aria-pressed:font-medium';
 </script>
 
 <svelte:window {onkeydown} />
@@ -209,7 +201,7 @@
 	{/if}
 
 	<nav class="mb-3 flex shrink-0 items-center gap-4 border-b" aria-label="Pull request">
-		{#each [{ id: 'summary', label: 'Summary', count: '' }, { id: 'changes', label: 'Changes', count: String(files.length) }, { id: 'commits', label: 'Commits', count: commitCount ? String(commitCount) : '' }, { id: 'checks', label: 'Checks', count: '' }] as t (t.id)}
+		{#each [{ id: 'summary', label: 'Summary', count: '' }, { id: 'changes', label: 'Changes', count: String(files.length) }, { id: 'commits', label: 'Commits', count: commitCount ? String(commitCount) : '' }, { id: 'checks', label: 'Checks', count: '' }, { id: 'guide', label: 'Guide', count: '' }] as t (t.id)}
 			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- tabHref resolves the route; only the query differs -->
 			<a href={tabHref(t.id, t.id === 'commits' ? commit : t.id === 'checks' ? job : '')}
 				data-sveltekit-noscroll
@@ -236,6 +228,10 @@
 		<ChecksTab {prRef} updatedAt={p.updatedAt} selected={job} open={tab === 'checks'} onselect={(id: string) => show('checks', id)} />
 	</div>
 
+	<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+		<GuideTab {prRef} {files} open={tab === 'guide'} />
+	</div>
+
 	<div class={tab === 'changes' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
 
 	<div class="mb-3 flex shrink-0 items-center gap-2">
@@ -245,16 +241,7 @@
 			>
 			<span class="text-[color:var(--code-deleted)]">−{p.deletions}</span></span
 		>
-		<div class="ml-auto flex items-center gap-1" role="group" aria-label="Layout">
-			<QuietChip />
-			<button type="button" class="{ghost} {pressed}" aria-pressed={appearance.layout === 'unified'} onclick={() => choose('unified')}
-				>Unified</button
-			>
-			<button type="button" class="{ghost} {pressed}" aria-pressed={appearance.layout === 'split'} onclick={() => choose('split')}
-				>Split</button
-			>
-			<button type="button" class="{ghost} {pressed}" aria-pressed={appearance.wrap} onclick={toggleWrap}>Wrap</button>
-		</div>
+		<div class="ml-auto"><DiffLayoutBar /></div>
 	</div>
 
 	<!-- Below the pinned header, the tree and the diffs scroll apart. -->

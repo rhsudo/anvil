@@ -179,7 +179,7 @@
 		<!-- Under the file header, sticky with it; the hunk headers stick below it. Its chips wrap, up to four lines, then
 		     it scrolls inside. -->
 		<div
-			class="{bar} sticky top-[calc(var(--type-diff-file)*1.5+1rem)] z-10 max-h-[calc(var(--leading-code)*6+0.5rem)] flex-wrap gap-y-1 overflow-y-auto py-1 pl-3 [scrollbar-width:thin]"
+			class="{bar} sticky top-[calc(var(--diff-top,0px)+var(--type-diff-file)*1.5+1rem)] z-10 max-h-[calc(var(--leading-code)*6+0.5rem)] flex-wrap gap-y-1 overflow-y-auto py-1 pl-3 [scrollbar-width:thin]"
 			data-testid="outline"
 			bind:offsetHeight={outlineHeight}
 		>
@@ -198,7 +198,7 @@
 		{#if part.part.case === 'hunk'}
 			{@const hunk = part.part.value}
 			<div class="diff-hunk" data-testid="diff-hunk">
-				<div class="{bar} sticky top-[calc(var(--type-diff-file)*1.5+1rem+var(--outline-h,0px))] z-10 pl-3" data-hunk-header>
+				<div class="{bar} sticky top-[calc(var(--diff-top,0px)+var(--type-diff-file)*1.5+1rem+var(--outline-h,0px))] z-10 pl-3" data-hunk-header>
 					{#if hunk.crumbs.length}
 						{@const provisional = hunk.crumbs.some((c) => c.provisional)}
 						<span

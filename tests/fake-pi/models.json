@@ -6,8 +6,8 @@
       "baseUrl": "http://models.local:8000/v1",
       "apiKey": "not-a-key",
       "models": [
-        { "id": "fast", "name": "Fast", "reasoning": true, "thinkingLevelMap": { "off": null, "minimal": "low", "low": "low", "medium": "medium", "high": "high" } },
-        { "id": "plain", "name": "Plain", "reasoning": false }
+        { "id": "fast", "name": "Fast", "reasoning": true, "thinkingLevelMap": { "off": null, "minimal": "low", "low": "low", "medium": "medium", "high": "high" }, "contextWindow": 512000, "maxTokens": 65536 },
+        { "id": "plain", "name": "Plain", "reasoning": false, "contextWindow": 1000, "maxTokens": 900 }
       ]
     }
   }

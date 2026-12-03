@@ -24,6 +24,9 @@ message Model {
   string name = 2;
   // Accepted thinking levels, lowest first: off, minimal, low, medium, high, xhigh, max.
   repeated string thinking = 3;
+  // The model's context window and its longest answer, in tokens, from models.json; 0 when not stated.
+  uint64 context_window = 4;
+  uint64 max_tokens = 5;
 }
 
 message ListModelsRequest {}

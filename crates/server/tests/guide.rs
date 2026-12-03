@@ -1,0 +1,396 @@
+//! G7: guides against the mock Forgejo and the fake pi (`tests/fake-pi/fake-pi.mjs` with scripted answers).
+
+#[path = "../../core/tests/support/syntax_scope_fixture.rs"]
+mod fixture;
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anvil_core::guide_options::GuideOptions;
+use anvil_server::agent::{Agent, PiConfig};
+use anvil_server::guide::Guides;
+use anvil_server::proto::anvil::v1::{WatchGuideResponse, watch_guide_response::State};
+use serde_json::{Value, json};
+use support::*;
+
+const NOW: i64 = 1_795_000_000_000;
+const FAKE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fake-pi/fake-pi.mjs"
+);
+const MODELS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fake-pi/models.json"
+);
+
+fn lines(text: &str) -> Vec<String> {
+    text.lines().map(String::from).collect()
+}
+
+fn file_diff(path: &str, before: &str, after: &str) -> String {
+    format!(
+        "diff --git a/{path} b/{path}\nindex 1111111..2222222 100644\n--- a/{path}\n+++ b/{path}\n{}\n",
+        fixture::patch_of(&lines(before), &lines(after), true)
+    )
+}
+
+const FMT_BEFORE: &str = "export function sum(a: number, b: number) {\n  return a+b;\n}\n";
+const FMT_AFTER: &str = "export function sum(a: number, b: number) {\n  return a + b;\n}\n";
+const MAIN_BEFORE: &str = "export function retry() {\n  return 1;\n}\n";
+const MAIN_AFTER: &str = "export function retry() {\n  return 3;\n}\n";
+const TEST_AFTER: &str = "test('retries', () => expect(retry()).toBe(3));\n";
+
+async fn forge_with_pr(head: &str) -> (String, Shared) {
+    let (base, forge) = start().await;
+    {
+        let mut f = forge.lock().unwrap();
+        let mut p = pr(&base, "o/r", 1, "ana", "2026-11-16T10:00:00Z", head);
+        p["merge_base"] = json!("mb");
+        p["title"] = json!("Retry three times");
+        f.prs = vec![p];
+        f.search.insert("review_requested", vec![key("o/r", 1)]);
+        f.diffs.insert(
+            key("o/r", 1),
+            file_diff("src/main.ts", MAIN_BEFORE, MAIN_AFTER)
+                + &file_diff("src/fmt.ts", FMT_BEFORE, FMT_AFTER)
+                + &file_diff("src/main.test.ts", "", TEST_AFTER)
+                + &file_diff("Cargo.lock", "a = 1\n", "a = 2\n"),
+        );
+        for (path, text) in [
+            ("src/main.ts", MAIN_AFTER),
+            ("src/fmt.ts", FMT_AFTER),
+            ("src/main.test.ts", TEST_AFTER),
+        ] {
+            f.files.insert(format!("{head}:{path}"), text.into());
+        }
+    }
+    (base, forge)
+}
+
+struct Setup {
+    a: Anvil,
+    guides: Guides,
+    forge: Shared,
+    replies: PathBuf,
+    prompts: PathBuf,
+    argv: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+/// Anvil signed in to the mock Forgejo, with guides written by the fake pi answering `replies` in order.
+async fn setup(replies: &[String], env: &[(&str, &str)]) -> Setup {
+    let dir = tempfile::tempdir().unwrap();
+    let (forge_url, forge) = forge_with_pr("h1").await;
+    let (now, _) = clock(NOW);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    a.sign_in(&forge_url).await;
+    a.snapshot(|s| idle(s) && s["login"] == LOGIN).await;
+    let replies_file = dir.path().join("replies.txt");
+    std::fs::write(&replies_file, replies.join("\n=====\n")).unwrap();
+    let agent_dir = dir.path().join("pi");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::copy(MODELS, agent_dir.join("models.json")).unwrap();
+    let path = |p: &Path| p.display().to_string();
+    let mut vars = vec![
+        ("FAKE_PI_REPLIES".to_string(), path(&replies_file)),
+        (
+            "FAKE_PI_REPLIES_N".to_string(),
+            path(&dir.path().join("replies.n")),
+        ),
+        (
+            "FAKE_PI_PROMPTS".to_string(),
+            path(&dir.path().join("prompts.jsonl")),
+        ),
+        (
+            "FAKE_PI_LOG".to_string(),
+            path(&dir.path().join("argv.jsonl")),
+        ),
+    ];
+    vars.extend(env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    let agent = Agent::new(PiConfig {
+        bin: FAKE.into(),
+        agent_dir,
+        env: vars,
+        timeout: Duration::from_secs(5),
+    });
+    let guides = a.actors.guides.with_agent(agent);
+    Setup {
+        a,
+        guides,
+        forge,
+        replies: replies_file,
+        prompts: dir.path().join("prompts.jsonl"),
+        argv: dir.path().join("argv.jsonl"),
+        _dir: dir,
+    }
+}
+
+fn options() -> GuideOptions {
+    GuideOptions::normalize(&json!({"model": "local/fast", "thinking": "low"}))
+}
+
+fn answer(guide: Value) -> String {
+    format!("Here it is.\n<anvil-guide:{{NONCE}}>\n{guide}\n</anvil-guide:{{NONCE}}>")
+}
+
+fn good() -> String {
+    answer(json!({
+        "title": "Retry three times",
+        "intent": "Uploads retry instead of failing once.",
+        "sections": [
+            {"title": "Retry count", "overview": "`retry` now returns **3**.", "diffs": [{"file": "src/main.ts", "summary": "Three tries."}]},
+            {"title": "Housekeeping", "overview": "Formatting.", "diffs": [{"file": "src/fmt.ts"}, {"file": "not/changed.ts"}]}
+        ],
+        "unplacedFiles": []
+    }))
+}
+
+/// Waits for a state that is not "writing".
+async fn settled(guides: &Guides) -> WatchGuideResponse {
+    let mut rx = guides.watch("o/r", 1).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let s = rx.borrow_and_update().clone();
+            if !matches!(s.state, Some(State::Writing(_))) {
+                return s;
+            }
+            rx.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the guide settles")
+}
+
+fn read_lines(path: &Path) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[actix_rt::test]
+async fn a_guide_is_written_stored_and_reread_with_everything_placed() {
+    let s = setup(&[good()], &[]).await;
+    s.guides.generate("o/r", 1, options()).await.unwrap();
+    let state = settled(&s.guides).await;
+    assert!(state.state.is_none(), "{:?}", state.state);
+    let g = state.guide.as_option().unwrap();
+    assert_eq!(g.title, "Retry three times");
+    let titles: Vec<&str> = g.sections.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!(titles, ["Retry count", "Housekeeping"]);
+    assert!(
+        g.sections[0].overview_html.contains("<strong>3</strong>"),
+        "{}",
+        g.sections[0].overview_html
+    );
+    assert_eq!(g.sections[0].files[0].summary, "Three tries.");
+    // The fabricated path went nowhere; every changed file is in a section or in Everything else, with why.
+    let unplaced: Vec<(&str, &str)> = g
+        .unplaced
+        .iter()
+        .map(|u| (u.path.as_str(), u.reason.as_str()))
+        .collect();
+    assert_eq!(
+        unplaced,
+        [
+            ("src/main.test.ts", "Not placed in a section"),
+            ("Cargo.lock", "Known lockfile: Cargo.lock")
+        ],
+        "generated files are filtered out by default"
+    );
+    assert!(!g.stale);
+    // pi's session is kept, so what pi did can be read again.
+    assert!(g.chat_id.starts_with("guide-o-r-1-"), "{}", g.chat_id);
+    let session = s
+        ._dir
+        .path()
+        .join(format!("pi/sessions/{}.jsonl", g.chat_id));
+    assert!(session.exists(), "{}", session.display());
+
+    // The prompt: the test file is in (tests are included by default), the lock file is not, and the respaced
+    // (space-only) hunk is left out as noise.
+    let prompt = read_lines(&s.prompts)[0]["prompt"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(prompt.contains("- src/main.test.ts (+1/-1)"), "{prompt}");
+    assert!(!prompt.contains("Cargo.lock"));
+    assert!(
+        prompt.contains("- src/fmt.ts:2 (whitespace only)"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("return a + b"));
+    assert!(g.left_out.iter().any(|l| l.label == "src/fmt.ts:2"));
+    // pi ran isolated with only its read-only tools, on a saved session the page can watch.
+    let argv = read_lines(&s.argv)[0]["argv"].clone();
+    for flag in ["--session-id", "--no-tools", "--no-extensions"] {
+        assert!(
+            argv.as_array().unwrap().contains(&json!(flag)),
+            "{flag} in {argv}"
+        );
+    }
+
+    // Reviewed persists, and a fresh Anvil on the same database reads the guide back.
+    s.guides.set_reviewed("o/r", 1, 1, true).await.unwrap();
+    assert!(
+        s.guides.set_reviewed("o/r", 1, 2, true).await.is_err(),
+        "a section past the guide's end is refused"
+    );
+    let reread = Guides::new(
+        anvil_server::open_db(&s._dir.path().join("a.db"))
+            .await
+            .unwrap(),
+        Agent::new(PiConfig::new(s._dir.path())),
+        s.a.actors.pr.clone(),
+    );
+    let again = settled(&reread).await;
+    let g = again.guide.as_option().unwrap();
+    assert_eq!(
+        g.sections.iter().map(|s| s.reviewed).collect::<Vec<_>>(),
+        [false, true]
+    );
+}
+
+#[actix_rt::test]
+async fn an_unreadable_answer_is_retried_once_then_fails_with_what_pi_said() {
+    let s = setup(&["no block at all".into(), good()], &[]).await;
+    s.guides.generate("o/r", 1, options()).await.unwrap();
+    let state = settled(&s.guides).await;
+    assert!(
+        state.state.is_none(),
+        "the retry's good answer is used: {:?}",
+        state.state
+    );
+    let prompts = read_lines(&s.prompts);
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[1]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("Your previous response was not valid JSON (no complete guide block)")
+    );
+
+    std::fs::write(&s.replies, "nothing\n=====\nstill nothing").unwrap();
+    std::fs::remove_file(s.replies.with_file_name("replies.n")).unwrap();
+    s.guides.generate("o/r", 1, options()).await.unwrap();
+    let state = settled(&s.guides).await;
+    let Some(State::Failed(f)) = state.state else {
+        panic!("{:?}", state.state)
+    };
+    assert!(f.message.contains("not a readable guide"), "{}", f.message);
+    assert_eq!(f.answer, "still nothing");
+    // The session that tried is named, so the page can show what pi did.
+    assert!(f.chat_id.starts_with("guide-o-r-1-"), "{}", f.chat_id);
+    assert_eq!(f.model, "local/fast");
+    assert_eq!(
+        state.guide.as_option().unwrap().title,
+        "Retry three times",
+        "the last guide stays"
+    );
+}
+
+#[actix_rt::test]
+async fn a_guide_naming_only_outside_files_fails_and_says_so() {
+    let outside = answer(json!({"title": "t", "intent": "", "sections": [
+        {"title": "S", "overview": "o", "diffs": [{"file": "elsewhere.rs"}]}
+    ], "unplacedFiles": []}));
+    let s = setup(&[outside], &[]).await;
+    s.guides.generate("o/r", 1, options()).await.unwrap();
+    let Some(State::Failed(f)) = settled(&s.guides).await.state else {
+        panic!()
+    };
+    assert!(
+        f.message.contains("outside this pull request"),
+        "{}",
+        f.message
+    );
+}
+
+#[actix_rt::test]
+async fn cancel_ends_pi_and_keeps_no_writing_state() {
+    let s = setup(&[good()], &[("FAKE_PI_DELAY_MS", "2000")]).await;
+    s.guides.generate("o/r", 1, options()).await.unwrap();
+    // Wait for pi to start, then cancel.
+    for _ in 0..100 {
+        if !read_lines(&s.argv).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let pid = read_lines(&s.argv)[0]["pid"].as_u64().unwrap();
+    assert!(
+        s.guides.generate("o/r", 1, options()).await.is_err(),
+        "one guide at a time"
+    );
+    s.guides.cancel("o/r", 1).await;
+    let state = settled(&s.guides).await;
+    assert!(state.state.is_none() && state.guide.as_option().is_none());
+    for _ in 0..50 {
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success();
+        if !alive {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("pi {pid} still runs after Cancel");
+}
+
+#[actix_rt::test]
+async fn a_pr_too_large_for_the_model_is_refused_before_pi_starts() {
+    let s = setup(&[good()], &[]).await;
+    // local/plain states a 1,000-token window with 900 for its answer.
+    let mut o = options();
+    o.model = "local/plain".into();
+    o.thinking = "off".into();
+    s.guides.generate("o/r", 1, o).await.unwrap();
+    let Some(State::TooLarge(t)) = settled(&s.guides).await.state else {
+        panic!()
+    };
+    assert_eq!(t.limit, 100);
+    assert!(t.prompt_tokens > 100);
+    assert!(read_lines(&s.argv).is_empty(), "pi never started");
+    let setup = s.guides.setup("o/r", 1).await.unwrap();
+    let plain = setup
+        .models
+        .iter()
+        .find(|m| m.model.as_option().unwrap().id == "local/plain")
+        .unwrap();
+    assert!(
+        plain.too_large.contains("this model takes 100"),
+        "{}",
+        plain.too_large
+    );
+    assert_eq!(
+        setup.options.as_option().unwrap().model,
+        "local/plain",
+        "the last options are the next default"
+    );
+}
+
+#[actix_rt::test]
+async fn a_guide_is_stale_once_the_head_moves() {
+    let s = setup(&[good()], &[]).await;
+    s.guides.generate("o/r", 1, options()).await.unwrap();
+    settled(&s.guides).await;
+    assert!(!settled(&s.guides).await.guide.as_option().unwrap().stale);
+    {
+        let mut f = s.forge.lock().unwrap();
+        f.prs[0]["head"]["sha"] = json!("h2");
+    }
+    // The same Anvil, its guide already watched: opening the tab again checks the head.
+    assert!(settled(&s.guides).await.guide.as_option().unwrap().stale);
+    let fresh = Guides::new(
+        anvil_server::open_db(&s._dir.path().join("a.db"))
+            .await
+            .unwrap(),
+        Agent::new(PiConfig::new(s._dir.path())),
+        s.a.actors.pr.clone(),
+    );
+    assert!(settled(&fresh).await.guide.as_option().unwrap().stale);
+}

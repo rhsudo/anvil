@@ -17,7 +17,8 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 pub const START_TIMEOUT: Duration = Duration::from_secs(10);
 /// The tail of stderr kept for an error message.
 const STDERR_TAIL: usize = 8 * 1024;
-/// Every spawn ignores the user's own pi resources; tools are off until a group decides chat tools.
+/// Every spawn ignores the user's own pi resources, and has no tools: a PR's text reaches pi, and even a read tool
+/// would let it put a local file into a reply the browser renders (an image URL sends it out).
 const ISOLATED: [&str; 7] = [
     "--no-extensions",
     "--no-skills",

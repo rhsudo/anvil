@@ -24,7 +24,9 @@ fn main() -> std::io::Result<()> {
         let mut actors = anvil_server::start_actors(pool, Duration::from_secs(1));
         // pi's config directory sits beside the database, so a copy of the database gets its own.
         if let Some(dir) = db.parent() {
-            actors.agent = anvil_server::agent::Agent::new(anvil_server::agent::PiConfig::new(dir));
+            actors.set_agent(anvil_server::agent::Agent::new(
+                anvil_server::agent::PiConfig::new(dir),
+            ));
         }
         let listener = tokio::net::TcpListener::bind(&addr).await?;
         println!("Anvil: http://{addr}  (db: {})", db.display());
