@@ -12,19 +12,12 @@
 	import GuideTab from '#lib/GuideTab.svelte';
 	import { ConnectError } from '@connectrpc/connect';
 	import { pr } from '#lib/api.ts';
-	import { toggleQuiet } from '#lib/diff.svelte.ts';
-	import DiffLayoutBar from '#lib/DiffLayoutBar.svelte';
-	import { field, tones } from '#lib/ui.ts';
-	import ChangesDiff from '#lib/ChangesDiff.svelte';
-	import DiffFileHeader from '#lib/DiffFileHeader.svelte';
-	import FileTree from '#lib/FileTree.svelte';
-	import { markSection } from '#lib/here.ts';
-	import ReviewBar from '#lib/ReviewBar.svelte';
-	import ThreadView from '#lib/ThreadView.svelte';
-	import { comments, loadThreads, outdatedThreads } from '#lib/comments.svelte.ts';
+	import { tones } from '#lib/ui.ts';
+	import ChangesTab from '#lib/ChangesTab.svelte';
+	import { comments, loadThreads } from '#lib/comments.svelte.ts';
 	import type { ReviewThread } from '../../../../../client/anvil/v1/pr_pb.ts';
-	import { failedTicks, fileViewed, folded, resetReview, tick, unfold, type Place } from '#lib/review.svelte.ts';
-	import { tick as rendered, untrack } from 'svelte';
+	import { resetReview, type Place } from '#lib/review.svelte.ts';
+	import { untrack } from 'svelte';
 	import type { GetPrResponse } from '../../../../../client/anvil/v1/pr_pb.ts';
 
 	// Keyed by a string, so a tab switch (same PR, new query) keeps the same object and nothing reloads.
@@ -35,11 +28,12 @@
 	});
 	let detail = $state<GetPrResponse>();
 	let error = $state('');
-	let filter = $state('');
 	/** The PR's moves are matched (`GetMoves` answered): each file asks again for its notes. */
 	let moved = $state(false);
 	/** The Commits tab's count, once it has listed them. */
 	let commitCount = $state(0);
+	/** The Changes tab, for jumps from Summary's threads. */
+	let changes = $state<{ jump: (path: string, row?: Place) => Promise<void>; reset: () => void }>();
 
 	$effect(() => {
 		const ref = prRef;
@@ -50,8 +44,7 @@
 		resetReview();
 		// Untracked: it reads and writes the comments store, which would run this effect again.
 		untrack(() => void loadThreads(ref));
-		cursor = undefined;
-		stack = [];
+		untrack(() => changes?.reset());
 		pr.getPr({ pr: ref })
 			.then((r) => {
 				if (!current) return;
@@ -91,7 +84,6 @@
 
 	const p = $derived(detail?.pr);
 	const files = $derived(detail?.files ?? []);
-	const shown = $derived(files.filter((f) => f.path.toLowerCase().includes(filter.trim().toLowerCase())));
 	const prState = $derived(p ? (p.merged ? 'merged' : p.isDraft && p.state === 'open' ? 'draft' : p.state) : '');
 	const stateTone: Record<string, string> = {
 		open: 'bg-emerald-600 text-white',
@@ -99,88 +91,14 @@
 		merged: 'bg-violet-600 text-white',
 		closed: 'bg-destructive text-white'
 	};
-	const anchor = (path: string) => `file-${encodeURIComponent(path)}`;
-
-	// Review keys walk files, in the order they show: `v` marks the file being read Viewed (it folds) and goes to the
-	// next unviewed one. Symbols are for finding your way (the tree and the outline jump to them); they are not ticked.
-	let cursor = $state<string>();
-	/** The diffs' own scroll box: what "the top of the screen" means for the file being read. */
-	let scroller = $state<HTMLElement>();
-	let stack: string[] = [];
-	const done = (path: string) => fileViewed(path, files.find((f) => f.path === path)?.viewed);
-	const mark = (path: string, viewed: boolean) => tick(prRef, [path], [], viewed);
-
-	/** Goes to a file, or to one of its symbols (a folded file opens first), and marks the place. */
-	async function jump(path: string, row?: Place) {
-		cursor = path;
-		if (row && folded(path, files.find((f) => f.path === path)?.viewed)) {
-			unfold(path);
-			await rendered();
-		}
-		const section = document.getElementById(anchor(path));
-		if (!section) return;
-		// shortcut: a removed symbol (old side) or one inside a hidden gap scrolls to its file; revealing it comes later.
-		if (row && row.side === 'after' && markSection(section, row.line, Math.max(row.line, row.end))) return;
-		section.scrollIntoView({ block: 'start' });
-	}
-
-	/** The file being read: the last one gone to, else the one at the top of the screen. */
-	function current(all: string[]): number {
-		const at = cursor ? all.indexOf(cursor) : -1;
-		if (at >= 0) return at;
-		const edge = (scroller?.getBoundingClientRect().top ?? 0) + 40;
-		const top = all.findIndex((path) => (document.getElementById(anchor(path))?.getBoundingClientRect().bottom ?? 0) > edge);
-		return Math.max(top, 0);
-	}
-
-	/** The next unviewed file from `from`, in `dir`, wrapping; none when every file is viewed. */
-	function unviewed(all: string[], from: number, dir: 1 | -1): string | undefined {
-		for (let i = 1; i <= all.length; i++) {
-			const path = all[(from + dir * i + all.length * i) % all.length];
-			if (!done(path)) return path;
-		}
-	}
-
 	/** A thread from Summary or the outdated list: Changes, at its line; one whose line left the diff, in that list. */
 	async function openThread(t: ReviewThread) {
 		await show('changes');
 		if (t.outdated) comments.showOutdated = true;
-		else await jump(t.path, { side: t.side, line: t.line, end: t.line });
-	}
-
-	function onkeydown(e: KeyboardEvent) {
-		const target = e.target as HTMLElement | null;
-		if (tab !== 'changes') return;
-		if (e.ctrlKey || e.metaKey || e.altKey || target?.closest('input, textarea, select, [contenteditable]')) return;
-		const all = shown.map((f) => f.path);
-		if (!all.length) return;
-		const at = current(all);
-		const go = (path: string | undefined) => void (path && jump(path));
-		if (e.key === 'v') {
-			// Mark the file being read Viewed and go to the next unviewed one; on a viewed file, untick it and stay.
-			const path = all[at];
-			if (done(path)) mark(path, false);
-			else {
-				mark(path, true);
-				stack.push(path);
-				go(unviewed(all, at, 1));
-			}
-		} else if (e.key === 'V') {
-			const path = stack.pop();
-			if (path) {
-				mark(path, false);
-				go(path);
-			}
-		} else if (e.key === 'n') go(unviewed(all, at, 1));
-		else if (e.key === 'N') go(unviewed(all, at, -1));
-		else if (e.key === 'w') toggleQuiet();
-		else return;
-		e.preventDefault();
+		else await changes?.jump(t.path, { side: t.side, line: t.line, end: t.line });
 	}
 
 </script>
-
-<svelte:window {onkeydown} />
 
 <svelte:head><title>{p ? `${p.title} · #${p.number}` : 'Pull request'} · Anvil</title></svelte:head>
 
@@ -258,45 +176,6 @@
 	</div>
 
 	<div class={tab === 'changes' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-
-	<div class="mb-3 flex shrink-0 items-center gap-2">
-		<span class="text-[length:var(--type-caption)] text-muted-foreground"
-			>{files.length} {files.length === 1 ? 'file' : 'files'} · <span class="text-[color:var(--code-added)]"
-				>+{p.additions}</span
-			>
-			<span class="text-[color:var(--code-deleted)]">−{p.deletions}</span></span
-		>
-		<div class="ml-auto flex items-center gap-2"><ReviewBar /><DiffLayoutBar /></div>
-	</div>
-	{#if comments.showOutdated && outdatedThreads().length}
-		<div class="mb-3 flex max-h-[40vh] shrink-0 flex-col gap-2 overflow-y-auto" data-testid="outdated-threads">
-			{#each outdatedThreads() as t (t.id)}<ThreadView thread={t} onopen={() => openThread({ ...t, outdated: false })} />{/each}
-		</div>
-	{/if}
-
-	<!-- Below the pinned header, the tree and the diffs scroll apart. -->
-	<div class="grid min-h-0 flex-1 grid-cols-[16rem_minmax(0,1fr)] gap-4">
-		<aside class="flex min-h-0 flex-col gap-2 pb-4" aria-label="Files">
-			<input class={field} type="search" placeholder="Find a file" aria-label="Find a file" bind:value={filter} />
-			{#if shown.length}
-				<FileTree {prRef} files={shown} onjump={jump} />
-			{:else}
-				<p class="px-2 py-1 text-[length:var(--type-caption)] text-muted-foreground">No files match.</p>
-			{/if}
-			{#each failedTicks() as t (t.id + t.path)}
-				<p role="alert" class="text-[length:var(--type-caption)] text-destructive">Viewed not saved: {t.error}</p>
-			{/each}
-		</aside>
-		<div class="flex min-w-0 flex-col gap-4 overflow-y-auto pb-4" bind:this={scroller} data-testid="diff-scroller">
-			{#each shown as f (f.path)}
-				<section id={anchor(f.path)} class="scroll-mt-4 overflow-clip rounded-md border border-black/40" aria-label={f.path}>
-					<DiffFileHeader {prRef} file={f} />
-					{#if !folded(f.path, f.viewed)}
-						<ChangesDiff {prRef} file={f} moves={moved} onjump={jump} />
-					{/if}
-				</section>
-			{/each}
-		</div>
-	</div>
+		<ChangesTab bind:this={changes} {prRef} {files} additions={p.additions} deletions={p.deletions} {moved} active={tab === 'changes'} onthread={openThread} />
 	</div>
 {/if}

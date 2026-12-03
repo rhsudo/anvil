@@ -5,6 +5,7 @@ pub mod comments;
 pub mod guide;
 pub mod host;
 pub mod job_logs;
+pub mod local;
 pub mod moves;
 pub mod pr;
 pub mod pr_actions;
@@ -34,8 +35,8 @@ use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
 use actors::{AuthActor, EventBus, SettingsActor};
 use pr::PrActor;
 use proto::anvil::v1::{
-    AgentServiceExt, AuthServiceExt, GuideServiceExt, HealthServiceExt, PrServiceExt,
-    QueueServiceExt, SettingsServiceExt,
+    AgentServiceExt, AuthServiceExt, GuideServiceExt, HealthServiceExt, LocalServiceExt,
+    PrServiceExt, QueueServiceExt, SettingsServiceExt,
 };
 use queue::QueueActor;
 
@@ -55,6 +56,7 @@ pub async fn open_db(path: &Path) -> Result<SqlitePool, sqlx::Error> {
 }
 
 pub struct Actors {
+    pub pool: SqlitePool,
     pub settings: Addr<SettingsActor>,
     pub auth: Addr<AuthActor>,
     pub bus: Addr<EventBus>,
@@ -97,6 +99,7 @@ pub fn start_actors_with(
         }
     });
     Actors {
+        pool: pool.clone(),
         settings: SettingsActor { pool: pool.clone() }.start(),
         auth: AuthActor { pool: pool.clone() }.start(),
         guides: guide::Guides::new(pool, agent.clone(), pr.clone()),
@@ -141,6 +144,11 @@ pub fn app(actors: &Actors) -> Router {
     .register(connect);
     let connect = Arc::new(services::AgentSvc {
         agent: actors.agent.clone(),
+        pool: actors.pool.clone(),
+    })
+    .register(connect);
+    let connect = Arc::new(services::LocalSvc {
+        pool: actors.pool.clone(),
     })
     .register(connect);
     let connect = Arc::new(services::GuideSvc {

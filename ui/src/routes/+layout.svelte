@@ -17,12 +17,13 @@
 		return () => dark.removeEventListener('change', apply);
 	});
 
-	// A PR's diff needs the whole window, split layout most of all.
-	const wide = $derived(page.route.id?.startsWith('/pr/') ?? false);
+	// A PR's diff (or a local review's) needs the whole window, split layout most of all.
+	const wide = $derived((page.route.id?.startsWith('/pr/') || page.route.id === '/local/review') ?? false);
 
 	const links = [
 		{ href: resolve('/overview'), label: 'Overview' },
 		{ href: resolve('/queue'), label: 'Queue' },
+		{ href: resolve('/local'), label: 'Local' },
 		{ href: resolve('/chat'), label: 'Chat' },
 		{ href: resolve('/'), label: 'Settings' }
 	];

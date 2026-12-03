@@ -19,7 +19,7 @@ use anvil_core::workbench::PrState;
 
 use crate::actors::{self, AppError};
 use crate::host;
-use crate::pr::{Loaded, PrActor, client, host_error, load};
+use crate::pr::{Loaded, PrActor, client, host_error, load_forgejo};
 use crate::proto::anvil::v1 as pb;
 use crate::queue::{Account, QueueActor};
 
@@ -245,7 +245,7 @@ impl Handler<Comments> for PrActor {
         let job = async move {
             let account = account(&queue).await?;
             let f = client(&pool).await?;
-            let loaded = load(&f, &repo, number, cached).await?;
+            let loaded = load_forgejo(&f, &repo, number, cached).await?;
             let lines = diff_lines(&loaded);
             let m = &loaded.member;
             let pr = PrNow {

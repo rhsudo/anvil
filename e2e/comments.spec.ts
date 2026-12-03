@@ -1,6 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 // Comments and reviews (G10) against a Forgejo that keeps what is posted: a thread from ben on line 3, a comment
 // written as a draft from the gutter, kept over a reload, a reply, an approval carrying the draft, and a thread
@@ -209,4 +213,35 @@ test('Summary shows a code thread in the timeline, and opens it in Changes', asy
 	await thread.getByRole('button', { name: 'Open in Changes' }).click();
 	await expect(page.getByRole('link', { name: /Changes/ })).toHaveAttribute('aria-current', 'page');
 	await expect(page.getByTestId('changes-diff').getByTestId('thread')).toBeVisible();
+});
+
+test('a local review opened after a PR shows none of its threads and offers no comment', async ({ page }) => {
+	reset();
+	await signIn(page);
+	await changes(page);
+	await expect(page.getByTestId('changes-diff').getByTestId('thread')).toContainText('Why three?');
+
+	// A checkout with the same file, reached without a page load: the PR's threads must not follow.
+	const dir = realpathSync(mkdtempSync(join(tmpdir(), 'anvil-local-')));
+	const git = (...args: string[]) =>
+		execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd: dir });
+	git('init', '-q');
+	git('commit', '-q', '--allow-empty', '-m', 'base');
+	git('checkout', '-qb', 'threads');
+	mkdirSync(join(dir, 'src'));
+	writeFileSync(join(dir, 'src/app.ts'), 'a\nb\nc\nd\n');
+	await page.getByRole('link', { name: 'Local' }).click();
+	await page.getByLabel('Repository folder').fill(dir);
+	await page.getByRole('button', { name: 'Add' }).click();
+	await page.getByTestId('worktree').filter({ hasText: 'threads' }).click();
+	const diffBox = page.getByTestId('changes-diff');
+	await expect(diffBox.locator('[data-line="3"]').first()).toBeVisible();
+	await expect(diffBox.getByTestId('thread')).toHaveCount(0);
+	await diffBox.locator('[data-line="4"]').first().hover();
+	await diffBox.locator('[data-utility-button]').first().click({ force: true, timeout: 2000 }).catch(() => {});
+	await expect(page.getByRole('textbox', { name: 'Comment' })).toHaveCount(0);
+	// Later specs add their own checkout.
+	await page.getByRole('link', { name: 'Local' }).click();
+	await page.getByRole('button', { name: 'Remove' }).click();
+	await expect(page.getByTestId('worktree')).toHaveCount(0);
 });

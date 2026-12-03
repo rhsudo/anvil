@@ -53,6 +53,9 @@ export function loadThreads(ref: PrRef) {
 	return run((pr_) => pr.getThreads({ pr: pr_ }));
 }
 
+/** Forgets the PR's threads: a local review has none, and must not write to the PR read before it. */
+export const resetThreads = () => Object.assign(comments, { ref: undefined, data: undefined, composer: undefined, error: '' });
+
 /** Whether a line takes a comment: it is in the PR's diff, on its side. */
 export function commentable(s: Spot) {
 	return !!comments.data?.lines[s.path]?.keys.includes(`${s.side === 'before' ? 'b' : 'a'}${s.line}`);

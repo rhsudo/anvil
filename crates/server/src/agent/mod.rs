@@ -54,6 +54,8 @@ pub struct Shown {
 struct Chat {
     model: String,
     thinking: String,
+    /// What pi is told before the conversation (a local review's changes); pi's own prompt when none.
+    system: Option<String>,
     pi: Option<Pi>,
     /// Which start of pi is current, so an old process's exit cannot clear a newer one.
     start: u64,
@@ -168,6 +170,22 @@ impl Agent {
 
     /// A new chat, or one reopened by id: pi continues its saved session (`--session-id`) when it starts.
     pub async fn open_chat(&self, id: &str, model: &str, thinking: &str) -> Result<String, String> {
+        self.open_chat_with(id, model, thinking, None).await
+    }
+
+    /// Whether the chat is open in this process (its pi may or may not be running).
+    pub async fn is_open(&self, id: &str) -> bool {
+        self.chats.lock().await.contains_key(id)
+    }
+
+    /// As `open_chat`, with a system prompt pi gets each time it starts. A chat already open keeps its own.
+    pub async fn open_chat_with(
+        &self,
+        id: &str,
+        model: &str,
+        thinking: &str,
+        system: Option<String>,
+    ) -> Result<String, String> {
         if !id.is_empty() && !valid_id(id) {
             return Err(format!("not a chat id: {id:?}"));
         }
@@ -189,6 +207,7 @@ impl Agent {
         let chat = Chat {
             model,
             thinking,
+            system,
             pi: None,
             start: 0,
             running: false,
@@ -218,7 +237,7 @@ impl Agent {
         if c.pi.is_some() {
             return Ok(());
         }
-        let args = vec![
+        let mut args = vec![
             "--session-dir".into(),
             self.config.sessions().display().to_string(),
             "--session-id".into(),
@@ -228,6 +247,9 @@ impl Agent {
             "--thinking".into(),
             c.thinking.clone(),
         ];
+        if let Some(system) = &c.system {
+            args.extend(["--system-prompt".into(), system.clone()]);
+        }
         let pi = Pi::spawn(&self.config, &args).await?;
         let mut events = pi.subscribe().await;
         c.pi = Some(pi);

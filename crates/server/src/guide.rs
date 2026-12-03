@@ -59,7 +59,12 @@ fn build(source: &GuideSource, options: &GuideOptions, nonce: &str) -> Built {
     let mut excluded = vec![];
     let mut included = vec![];
     for file in &source.files {
-        match exclusion(&file.filename, options) {
+        // A local review's files that look like secrets never reach pi.
+        let secret = || match source.url.starts_with("local:") {
+            true => crate::local::secret_reason(file),
+            false => None,
+        };
+        match exclusion(&file.filename, options).or_else(secret) {
             Some(reason) => excluded.push((file.filename.clone(), reason)),
             None => included.push(file),
         }

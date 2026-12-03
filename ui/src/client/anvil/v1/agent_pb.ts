@@ -4,13 +4,15 @@
 
 import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
 import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
+import type { LocalRef } from "./pr_pb";
+import { file_anvil_v1_pr } from "./pr_pb";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file anvil/v1/agent.proto.
  */
 export const file_anvil_v1_agent: GenFile = /*@__PURE__*/
-  fileDesc("ChRhbnZpbC92MS9hZ2VudC5wcm90bxIIYW52aWwudjEiXwoFTW9kZWwSCgoCaWQYASABKAkSDAoEbmFtZRgCIAEoCRIQCgh0aGlua2luZxgDIAMoCRIWCg5jb250ZXh0X3dpbmRvdxgEIAEoBBISCgptYXhfdG9rZW5zGAUgASgEIhMKEUxpc3RNb2RlbHNSZXF1ZXN0IkoKEkxpc3RNb2RlbHNSZXNwb25zZRIfCgZtb2RlbHMYASADKAsyDy5hbnZpbC52MS5Nb2RlbBITCgt1bmF2YWlsYWJsZRgCIAEoCSJDCg9PcGVuQ2hhdFJlcXVlc3QSDwoHY2hhdF9pZBgDIAEoCRINCgVtb2RlbBgBIAEoCRIQCgh0aGlua2luZxgCIAEoCSIjChBPcGVuQ2hhdFJlc3BvbnNlEg8KB2NoYXRfaWQYASABKAkiIwoQV2F0Y2hDaGF0UmVxdWVzdBIPCgdjaGF0X2lkGAEgASgJImkKEVdhdGNoQ2hhdFJlc3BvbnNlEh8KB2hpc3RvcnkYASADKAsyDi5hbnZpbC52MS5UdXJuEg8KB3J1bm5pbmcYAiABKAgSIgoFZXZlbnQYAyABKAsyEy5hbnZpbC52MS5DaGF0RXZlbnQicAoEVHVybhIMCgR1c2VyGAEgASgIEgwKBHRleHQYAiABKAkSDAoEaHRtbBgDIAEoCRIQCgh0aGlua2luZxgEIAEoCRIdCgV0b29scxgFIAMoCzIOLmFudmlsLnYxLlRvb2wSDQoFZXJyb3IYBiABKAkiYwoEVG9vbBIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEhEKCWFyZ3NfanNvbhgDIAEoCRIMCgRkb25lGAQgASgIEg4KBnJlc3VsdBgFIAEoCRIQCghpc19lcnJvchgGIAEoCCI/CgtTZW5kUmVxdWVzdBIPCgdjaGF0X2lkGAEgASgJEgwKBHRleHQYAiABKAkSEQoJZm9sbG93X3VwGAMgASgIIg4KDFNlbmRSZXNwb25zZSLwAgoJQ2hhdEV2ZW50EhQKCnRleHRfZGVsdGEYASABKAlIABIYCg50aGlua2luZ19kZWx0YRgCIAEoCUgAEicKCXRleHRfZG9uZRgDIAEoCzISLmFudmlsLnYxLlRleHREb25lSAASJwoJdG9vbF9jYWxsGAQgASgLMhIuYW52aWwudjEuVG9vbENhbGxIABIrCgt0b29sX3Jlc3VsdBgFIAEoCzIULmFudmlsLnYxLlRvb2xSZXN1bHRIABImCghmaW5pc2hlZBgGIAEoCzISLmFudmlsLnYxLkZpbmlzaGVkSAASJAoFZXJyb3IYByABKAsyEy5hbnZpbC52MS5DaGF0RXJyb3JIABIkCgdzdGFydGVkGAggASgLMhEuYW52aWwudjEuU3RhcnRlZEgAEhYKDHVzZXJfbWVzc2FnZRgJIAEoCUgAEiAKBXF1ZXVlGAogASgLMg8uYW52aWwudjEuUXVldWVIAEIGCgRraW5kIgkKB1N0YXJ0ZWQiLAoFUXVldWUSEAoIc3RlZXJpbmcYASADKAkSEQoJZm9sbG93X3VwGAIgAygJIiYKCFRleHREb25lEgwKBHRleHQYASABKAkSDAoEaHRtbBgCIAEoCSI3CghUb29sQ2FsbBIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEhEKCWFyZ3NfanNvbhgDIAEoCSI4CgpUb29sUmVzdWx0EgoKAmlkGAEgASgJEgwKBHRleHQYAiABKAkSEAoIaXNfZXJyb3IYAyABKAgiGwoIRmluaXNoZWQSDwoHc3RvcHBlZBgBIAEoCCIcCglDaGF0RXJyb3ISDwoHbWVzc2FnZRgBIAEoCSIeCgtTdG9wUmVxdWVzdBIPCgdjaGF0X2lkGAEgASgJIg4KDFN0b3BSZXNwb25zZSIjChBDbG9zZUNoYXRSZXF1ZXN0Eg8KB2NoYXRfaWQYASABKAkiEwoRQ2xvc2VDaGF0UmVzcG9uc2UylgMKDEFnZW50U2VydmljZRJHCgpMaXN0TW9kZWxzEhsuYW52aWwudjEuTGlzdE1vZGVsc1JlcXVlc3QaHC5hbnZpbC52MS5MaXN0TW9kZWxzUmVzcG9uc2USQQoIT3BlbkNoYXQSGS5hbnZpbC52MS5PcGVuQ2hhdFJlcXVlc3QaGi5hbnZpbC52MS5PcGVuQ2hhdFJlc3BvbnNlEkYKCVdhdGNoQ2hhdBIaLmFudmlsLnYxLldhdGNoQ2hhdFJlcXVlc3QaGy5hbnZpbC52MS5XYXRjaENoYXRSZXNwb25zZTABEjUKBFNlbmQSFS5hbnZpbC52MS5TZW5kUmVxdWVzdBoWLmFudmlsLnYxLlNlbmRSZXNwb25zZRI1CgRTdG9wEhUuYW52aWwudjEuU3RvcFJlcXVlc3QaFi5hbnZpbC52MS5TdG9wUmVzcG9uc2USRAoJQ2xvc2VDaGF0EhouYW52aWwudjEuQ2xvc2VDaGF0UmVxdWVzdBobLmFudmlsLnYxLkNsb3NlQ2hhdFJlc3BvbnNlYgZwcm90bzM");
+  fileDesc("ChRhbnZpbC92MS9hZ2VudC5wcm90bxIIYW52aWwudjEiXwoFTW9kZWwSCgoCaWQYASABKAkSDAoEbmFtZRgCIAEoCRIQCgh0aGlua2luZxgDIAMoCRIWCg5jb250ZXh0X3dpbmRvdxgEIAEoBBISCgptYXhfdG9rZW5zGAUgASgEIhMKEUxpc3RNb2RlbHNSZXF1ZXN0IkoKEkxpc3RNb2RlbHNSZXNwb25zZRIfCgZtb2RlbHMYASADKAsyDy5hbnZpbC52MS5Nb2RlbBITCgt1bmF2YWlsYWJsZRgCIAEoCSJqCg9PcGVuQ2hhdFJlcXVlc3QSDwoHY2hhdF9pZBgDIAEoCRINCgVtb2RlbBgBIAEoCRIQCgh0aGlua2luZxgCIAEoCRIlCgl3b3Jrc3BhY2UYBCABKAsyEi5hbnZpbC52MS5Mb2NhbFJlZiJNChBPcGVuQ2hhdFJlc3BvbnNlEg8KB2NoYXRfaWQYASABKAkSKAoHY29udGV4dBgCIAEoCzIXLmFudmlsLnYxLlJldmlld0NvbnRleHQimwEKDVJldmlld0NvbnRleHQSDAoEcmVwbxgBIAEoCRIOCgZicmFuY2gYAiABKAkSDAoEbW9kZRgDIAEoCRIMCgRiYXNlGAQgASgJEg0KBWZpbGVzGAUgAygJEiMKCGxlZnRfb3V0GAYgAygLMhEuYW52aWwudjEuTGVmdE91dBIPCgd0cmltbWVkGAcgASgIEgsKA2tleRgIIAEoCSInCgdMZWZ0T3V0EgwKBHBhdGgYASABKAkSDgoGcmVhc29uGAIgASgJIlIKGFVwZGF0ZUNoYXRDb250ZXh0UmVxdWVzdBIPCgdjaGF0X2lkGAEgASgJEiUKCXdvcmtzcGFjZRgCIAEoCzISLmFudmlsLnYxLkxvY2FsUmVmIkUKGVVwZGF0ZUNoYXRDb250ZXh0UmVzcG9uc2USKAoHY29udGV4dBgBIAEoCzIXLmFudmlsLnYxLlJldmlld0NvbnRleHQiPgoVR2V0Q2hhdENvbnRleHRSZXF1ZXN0EiUKCXdvcmtzcGFjZRgBIAEoCzISLmFudmlsLnYxLkxvY2FsUmVmIlQKFkdldENoYXRDb250ZXh0UmVzcG9uc2USKAoHY29udGV4dBgBIAEoCzIXLmFudmlsLnYxLlJldmlld0NvbnRleHQSEAoIY2hhdF9rZXkYAiABKAkiIwoQV2F0Y2hDaGF0UmVxdWVzdBIPCgdjaGF0X2lkGAEgASgJImkKEVdhdGNoQ2hhdFJlc3BvbnNlEh8KB2hpc3RvcnkYASADKAsyDi5hbnZpbC52MS5UdXJuEg8KB3J1bm5pbmcYAiABKAgSIgoFZXZlbnQYAyABKAsyEy5hbnZpbC52MS5DaGF0RXZlbnQicAoEVHVybhIMCgR1c2VyGAEgASgIEgwKBHRleHQYAiABKAkSDAoEaHRtbBgDIAEoCRIQCgh0aGlua2luZxgEIAEoCRIdCgV0b29scxgFIAMoCzIOLmFudmlsLnYxLlRvb2wSDQoFZXJyb3IYBiABKAkiYwoEVG9vbBIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEhEKCWFyZ3NfanNvbhgDIAEoCRIMCgRkb25lGAQgASgIEg4KBnJlc3VsdBgFIAEoCRIQCghpc19lcnJvchgGIAEoCCI/CgtTZW5kUmVxdWVzdBIPCgdjaGF0X2lkGAEgASgJEgwKBHRleHQYAiABKAkSEQoJZm9sbG93X3VwGAMgASgIIg4KDFNlbmRSZXNwb25zZSLwAgoJQ2hhdEV2ZW50EhQKCnRleHRfZGVsdGEYASABKAlIABIYCg50aGlua2luZ19kZWx0YRgCIAEoCUgAEicKCXRleHRfZG9uZRgDIAEoCzISLmFudmlsLnYxLlRleHREb25lSAASJwoJdG9vbF9jYWxsGAQgASgLMhIuYW52aWwudjEuVG9vbENhbGxIABIrCgt0b29sX3Jlc3VsdBgFIAEoCzIULmFudmlsLnYxLlRvb2xSZXN1bHRIABImCghmaW5pc2hlZBgGIAEoCzISLmFudmlsLnYxLkZpbmlzaGVkSAASJAoFZXJyb3IYByABKAsyEy5hbnZpbC52MS5DaGF0RXJyb3JIABIkCgdzdGFydGVkGAggASgLMhEuYW52aWwudjEuU3RhcnRlZEgAEhYKDHVzZXJfbWVzc2FnZRgJIAEoCUgAEiAKBXF1ZXVlGAogASgLMg8uYW52aWwudjEuUXVldWVIAEIGCgRraW5kIgkKB1N0YXJ0ZWQiLAoFUXVldWUSEAoIc3RlZXJpbmcYASADKAkSEQoJZm9sbG93X3VwGAIgAygJIiYKCFRleHREb25lEgwKBHRleHQYASABKAkSDAoEaHRtbBgCIAEoCSI3CghUb29sQ2FsbBIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEhEKCWFyZ3NfanNvbhgDIAEoCSI4CgpUb29sUmVzdWx0EgoKAmlkGAEgASgJEgwKBHRleHQYAiABKAkSEAoIaXNfZXJyb3IYAyABKAgiGwoIRmluaXNoZWQSDwoHc3RvcHBlZBgBIAEoCCIcCglDaGF0RXJyb3ISDwoHbWVzc2FnZRgBIAEoCSIeCgtTdG9wUmVxdWVzdBIPCgdjaGF0X2lkGAEgASgJIg4KDFN0b3BSZXNwb25zZSIjChBDbG9zZUNoYXRSZXF1ZXN0Eg8KB2NoYXRfaWQYASABKAkiEwoRQ2xvc2VDaGF0UmVzcG9uc2UyyQQKDEFnZW50U2VydmljZRJHCgpMaXN0TW9kZWxzEhsuYW52aWwudjEuTGlzdE1vZGVsc1JlcXVlc3QaHC5hbnZpbC52MS5MaXN0TW9kZWxzUmVzcG9uc2USQQoIT3BlbkNoYXQSGS5hbnZpbC52MS5PcGVuQ2hhdFJlcXVlc3QaGi5hbnZpbC52MS5PcGVuQ2hhdFJlc3BvbnNlEkYKCVdhdGNoQ2hhdBIaLmFudmlsLnYxLldhdGNoQ2hhdFJlcXVlc3QaGy5hbnZpbC52MS5XYXRjaENoYXRSZXNwb25zZTABEjUKBFNlbmQSFS5hbnZpbC52MS5TZW5kUmVxdWVzdBoWLmFudmlsLnYxLlNlbmRSZXNwb25zZRI1CgRTdG9wEhUuYW52aWwudjEuU3RvcFJlcXVlc3QaFi5hbnZpbC52MS5TdG9wUmVzcG9uc2USXAoRVXBkYXRlQ2hhdENvbnRleHQSIi5hbnZpbC52MS5VcGRhdGVDaGF0Q29udGV4dFJlcXVlc3QaIy5hbnZpbC52MS5VcGRhdGVDaGF0Q29udGV4dFJlc3BvbnNlElMKDkdldENoYXRDb250ZXh0Eh8uYW52aWwudjEuR2V0Q2hhdENvbnRleHRSZXF1ZXN0GiAuYW52aWwudjEuR2V0Q2hhdENvbnRleHRSZXNwb25zZRJECglDbG9zZUNoYXQSGi5hbnZpbC52MS5DbG9zZUNoYXRSZXF1ZXN0GhsuYW52aWwudjEuQ2xvc2VDaGF0UmVzcG9uc2ViBnByb3RvMw", [file_anvil_v1_pr]);
 
 /**
  * @generated from message anvil.v1.Model
@@ -114,6 +116,14 @@ export type OpenChatRequest = Message<"anvil.v1.OpenChatRequest"> & {
    * @generated from field: string thinking = 2;
    */
   thinking: string;
+
+  /**
+   * A chat about a local review: the worktree's own chat is found or made (chat_id is ignored), and pi is given the
+   * review's changes.
+   *
+   * @generated from field: anvil.v1.LocalRef workspace = 4;
+   */
+  workspace?: LocalRef | undefined;
 };
 
 /**
@@ -131,6 +141,13 @@ export type OpenChatResponse = Message<"anvil.v1.OpenChatResponse"> & {
    * @generated from field: string chat_id = 1;
    */
   chatId: string;
+
+  /**
+   * What pi was given about the review; unset for a plain chat.
+   *
+   * @generated from field: anvil.v1.ReviewContext context = 2;
+   */
+  context?: ReviewContext | undefined;
 };
 
 /**
@@ -139,6 +156,170 @@ export type OpenChatResponse = Message<"anvil.v1.OpenChatResponse"> & {
  */
 export const OpenChatResponseSchema: GenMessage<OpenChatResponse> = /*@__PURE__*/
   messageDesc(file_anvil_v1_agent, 4);
+
+/**
+ * What pi knows about a review: the comparison and the files sent. Files that look like secrets are never sent.
+ *
+ * @generated from message anvil.v1.ReviewContext
+ */
+export type ReviewContext = Message<"anvil.v1.ReviewContext"> & {
+  /**
+   * @generated from field: string repo = 1;
+   */
+  repo: string;
+
+  /**
+   * @generated from field: string branch = 2;
+   */
+  branch: string;
+
+  /**
+   * The mode's words: "All changes".
+   *
+   * @generated from field: string mode = 3;
+   */
+  mode: string;
+
+  /**
+   * @generated from field: string base = 4;
+   */
+  base: string;
+
+  /**
+   * @generated from field: repeated string files = 5;
+   */
+  files: string[];
+
+  /**
+   * @generated from field: repeated anvil.v1.LeftOut left_out = 6;
+   */
+  leftOut: LeftOut[];
+
+  /**
+   * Over the size limit: only the file list was sent.
+   *
+   * @generated from field: bool trimmed = 7;
+   */
+  trimmed: boolean;
+
+  /**
+   * Changes when the review moves on (mode, base or files on disk).
+   *
+   * @generated from field: string key = 8;
+   */
+  key: string;
+};
+
+/**
+ * Describes the message anvil.v1.ReviewContext.
+ * Use `create(ReviewContextSchema)` to create a new message.
+ */
+export const ReviewContextSchema: GenMessage<ReviewContext> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_agent, 5);
+
+/**
+ * @generated from message anvil.v1.LeftOut
+ */
+export type LeftOut = Message<"anvil.v1.LeftOut"> & {
+  /**
+   * @generated from field: string path = 1;
+   */
+  path: string;
+
+  /**
+   * @generated from field: string reason = 2;
+   */
+  reason: string;
+};
+
+/**
+ * Describes the message anvil.v1.LeftOut.
+ * Use `create(LeftOutSchema)` to create a new message.
+ */
+export const LeftOutSchema: GenMessage<LeftOut> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_agent, 6);
+
+/**
+ * @generated from message anvil.v1.UpdateChatContextRequest
+ */
+export type UpdateChatContextRequest = Message<"anvil.v1.UpdateChatContextRequest"> & {
+  /**
+   * @generated from field: string chat_id = 1;
+   */
+  chatId: string;
+
+  /**
+   * @generated from field: anvil.v1.LocalRef workspace = 2;
+   */
+  workspace?: LocalRef | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.UpdateChatContextRequest.
+ * Use `create(UpdateChatContextRequestSchema)` to create a new message.
+ */
+export const UpdateChatContextRequestSchema: GenMessage<UpdateChatContextRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_agent, 7);
+
+/**
+ * @generated from message anvil.v1.UpdateChatContextResponse
+ */
+export type UpdateChatContextResponse = Message<"anvil.v1.UpdateChatContextResponse"> & {
+  /**
+   * @generated from field: anvil.v1.ReviewContext context = 1;
+   */
+  context?: ReviewContext | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.UpdateChatContextResponse.
+ * Use `create(UpdateChatContextResponseSchema)` to create a new message.
+ */
+export const UpdateChatContextResponseSchema: GenMessage<UpdateChatContextResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_agent, 8);
+
+/**
+ * @generated from message anvil.v1.GetChatContextRequest
+ */
+export type GetChatContextRequest = Message<"anvil.v1.GetChatContextRequest"> & {
+  /**
+   * @generated from field: anvil.v1.LocalRef workspace = 1;
+   */
+  workspace?: LocalRef | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.GetChatContextRequest.
+ * Use `create(GetChatContextRequestSchema)` to create a new message.
+ */
+export const GetChatContextRequestSchema: GenMessage<GetChatContextRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_agent, 9);
+
+/**
+ * @generated from message anvil.v1.GetChatContextResponse
+ */
+export type GetChatContextResponse = Message<"anvil.v1.GetChatContextResponse"> & {
+  /**
+   * The review's context now.
+   *
+   * @generated from field: anvil.v1.ReviewContext context = 1;
+   */
+  context?: ReviewContext | undefined;
+
+  /**
+   * What the worktree's chat was last given; empty when it has none.
+   *
+   * @generated from field: string chat_key = 2;
+   */
+  chatKey: string;
+};
+
+/**
+ * Describes the message anvil.v1.GetChatContextResponse.
+ * Use `create(GetChatContextResponseSchema)` to create a new message.
+ */
+export const GetChatContextResponseSchema: GenMessage<GetChatContextResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_agent, 10);
 
 /**
  * @generated from message anvil.v1.WatchChatRequest
@@ -155,7 +336,7 @@ export type WatchChatRequest = Message<"anvil.v1.WatchChatRequest"> & {
  * Use `create(WatchChatRequestSchema)` to create a new message.
  */
 export const WatchChatRequestSchema: GenMessage<WatchChatRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 5);
+  messageDesc(file_anvil_v1_agent, 11);
 
 /**
  * The first message carries the history and whether pi is answering; every later one carries an event.
@@ -184,7 +365,7 @@ export type WatchChatResponse = Message<"anvil.v1.WatchChatResponse"> & {
  * Use `create(WatchChatResponseSchema)` to create a new message.
  */
 export const WatchChatResponseSchema: GenMessage<WatchChatResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 6);
+  messageDesc(file_anvil_v1_agent, 12);
 
 /**
  * One turn of the conversation: the user's message, or pi's whole reply (its tool calls included).
@@ -234,7 +415,7 @@ export type Turn = Message<"anvil.v1.Turn"> & {
  * Use `create(TurnSchema)` to create a new message.
  */
 export const TurnSchema: GenMessage<Turn> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 7);
+  messageDesc(file_anvil_v1_agent, 13);
 
 /**
  * @generated from message anvil.v1.Tool
@@ -276,7 +457,7 @@ export type Tool = Message<"anvil.v1.Tool"> & {
  * Use `create(ToolSchema)` to create a new message.
  */
 export const ToolSchema: GenMessage<Tool> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 8);
+  messageDesc(file_anvil_v1_agent, 14);
 
 /**
  * @generated from message anvil.v1.SendRequest
@@ -305,7 +486,7 @@ export type SendRequest = Message<"anvil.v1.SendRequest"> & {
  * Use `create(SendRequestSchema)` to create a new message.
  */
 export const SendRequestSchema: GenMessage<SendRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 9);
+  messageDesc(file_anvil_v1_agent, 15);
 
 /**
  * @generated from message anvil.v1.SendResponse
@@ -318,7 +499,7 @@ export type SendResponse = Message<"anvil.v1.SendResponse"> & {
  * Use `create(SendResponseSchema)` to create a new message.
  */
 export const SendResponseSchema: GenMessage<SendResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 10);
+  messageDesc(file_anvil_v1_agent, 16);
 
 /**
  * @generated from message anvil.v1.ChatEvent
@@ -403,7 +584,7 @@ export type ChatEvent = Message<"anvil.v1.ChatEvent"> & {
  * Use `create(ChatEventSchema)` to create a new message.
  */
 export const ChatEventSchema: GenMessage<ChatEvent> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 11);
+  messageDesc(file_anvil_v1_agent, 17);
 
 /**
  * @generated from message anvil.v1.Started
@@ -416,7 +597,7 @@ export type Started = Message<"anvil.v1.Started"> & {
  * Use `create(StartedSchema)` to create a new message.
  */
 export const StartedSchema: GenMessage<Started> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 12);
+  messageDesc(file_anvil_v1_agent, 18);
 
 /**
  * @generated from message anvil.v1.Queue
@@ -438,7 +619,7 @@ export type Queue = Message<"anvil.v1.Queue"> & {
  * Use `create(QueueSchema)` to create a new message.
  */
 export const QueueSchema: GenMessage<Queue> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 13);
+  messageDesc(file_anvil_v1_agent, 19);
 
 /**
  * @generated from message anvil.v1.TextDone
@@ -460,7 +641,7 @@ export type TextDone = Message<"anvil.v1.TextDone"> & {
  * Use `create(TextDoneSchema)` to create a new message.
  */
 export const TextDoneSchema: GenMessage<TextDone> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 14);
+  messageDesc(file_anvil_v1_agent, 20);
 
 /**
  * @generated from message anvil.v1.ToolCall
@@ -487,7 +668,7 @@ export type ToolCall = Message<"anvil.v1.ToolCall"> & {
  * Use `create(ToolCallSchema)` to create a new message.
  */
 export const ToolCallSchema: GenMessage<ToolCall> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 15);
+  messageDesc(file_anvil_v1_agent, 21);
 
 /**
  * @generated from message anvil.v1.ToolResult
@@ -514,7 +695,7 @@ export type ToolResult = Message<"anvil.v1.ToolResult"> & {
  * Use `create(ToolResultSchema)` to create a new message.
  */
 export const ToolResultSchema: GenMessage<ToolResult> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 16);
+  messageDesc(file_anvil_v1_agent, 22);
 
 /**
  * @generated from message anvil.v1.Finished
@@ -531,7 +712,7 @@ export type Finished = Message<"anvil.v1.Finished"> & {
  * Use `create(FinishedSchema)` to create a new message.
  */
 export const FinishedSchema: GenMessage<Finished> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 17);
+  messageDesc(file_anvil_v1_agent, 23);
 
 /**
  * @generated from message anvil.v1.ChatError
@@ -548,7 +729,7 @@ export type ChatError = Message<"anvil.v1.ChatError"> & {
  * Use `create(ChatErrorSchema)` to create a new message.
  */
 export const ChatErrorSchema: GenMessage<ChatError> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 18);
+  messageDesc(file_anvil_v1_agent, 24);
 
 /**
  * @generated from message anvil.v1.StopRequest
@@ -565,7 +746,7 @@ export type StopRequest = Message<"anvil.v1.StopRequest"> & {
  * Use `create(StopRequestSchema)` to create a new message.
  */
 export const StopRequestSchema: GenMessage<StopRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 19);
+  messageDesc(file_anvil_v1_agent, 25);
 
 /**
  * @generated from message anvil.v1.StopResponse
@@ -578,7 +759,7 @@ export type StopResponse = Message<"anvil.v1.StopResponse"> & {
  * Use `create(StopResponseSchema)` to create a new message.
  */
 export const StopResponseSchema: GenMessage<StopResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 20);
+  messageDesc(file_anvil_v1_agent, 26);
 
 /**
  * @generated from message anvil.v1.CloseChatRequest
@@ -595,7 +776,7 @@ export type CloseChatRequest = Message<"anvil.v1.CloseChatRequest"> & {
  * Use `create(CloseChatRequestSchema)` to create a new message.
  */
 export const CloseChatRequestSchema: GenMessage<CloseChatRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 21);
+  messageDesc(file_anvil_v1_agent, 27);
 
 /**
  * @generated from message anvil.v1.CloseChatResponse
@@ -608,7 +789,7 @@ export type CloseChatResponse = Message<"anvil.v1.CloseChatResponse"> & {
  * Use `create(CloseChatResponseSchema)` to create a new message.
  */
 export const CloseChatResponseSchema: GenMessage<CloseChatResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 22);
+  messageDesc(file_anvil_v1_agent, 28);
 
 /**
  * AI sessions. pi drives them today; the names stay provider-neutral.
@@ -665,6 +846,26 @@ export const AgentService: GenService<{
     methodKind: "unary";
     input: typeof StopRequestSchema;
     output: typeof StopResponseSchema;
+  },
+  /**
+   * Sends a local review's changes now, as a message, to the worktree's chat.
+   *
+   * @generated from rpc anvil.v1.AgentService.UpdateChatContext
+   */
+  updateChatContext: {
+    methodKind: "unary";
+    input: typeof UpdateChatContextRequestSchema;
+    output: typeof UpdateChatContextResponseSchema;
+  },
+  /**
+   * The review's context now and what the worktree's chat last got, for "Update chat context".
+   *
+   * @generated from rpc anvil.v1.AgentService.GetChatContext
+   */
+  getChatContext: {
+    methodKind: "unary";
+    input: typeof GetChatContextRequestSchema;
+    output: typeof GetChatContextResponseSchema;
   },
   /**
    * Ends the chat's process. Its saved session stays on disk.

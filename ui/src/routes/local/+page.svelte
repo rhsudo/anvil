@@ -1,0 +1,124 @@
+<!--
+	Local repositories (G14, the donor's LocalWorkNav): Git checkouts on this machine, each with its worktrees, newest
+	activity first, the rest folded under "N more". A worktree opens as a local review. Needs no Forgejo sign-in.
+-->
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { resolve } from '$app/paths';
+	import { ConnectError } from '@connectrpc/connect';
+	import { local } from '#lib/api.ts';
+	import { field, ghost, primary, secondary } from '#lib/ui.ts';
+	import type { LocalRepo, Worktree } from '../../client/anvil/v1/local_pb.ts';
+
+	let repos = $state<LocalRepo[]>([]);
+	let loading = $state(true);
+	let busy = $state(false);
+	let error = $state('');
+	let folder = $state('');
+
+	async function run(work: () => Promise<LocalRepo[] | void>) {
+		busy = true;
+		error = '';
+		try {
+			const r = await work();
+			repos = r ?? (await local.getLocal({})).repos;
+		} catch (e) {
+			error = ConnectError.from(e).rawMessage;
+		} finally {
+			busy = loading = false;
+		}
+	}
+	onMount(() => void run(async () => {}));
+
+	function add(e: SubmitEvent) {
+		e.preventDefault();
+		const path = folder.trim();
+		if (!path) return;
+		void run(async () => {
+			await local.addRepo({ path });
+			folder = '';
+		});
+	}
+
+	/** The system's folder dialog (the server opens it: a page cannot learn a folder's path); the choice is added. */
+	function pick() {
+		void run(async () => {
+			const { path } = await local.pickFolder({});
+			if (path) await local.addRepo({ path });
+		});
+	}
+
+	const review = (w: Worktree) => `${resolve('/local/review')}?${new URLSearchParams({ path: w.path })}`;
+	function age(ms: bigint) {
+		if (!ms) return '';
+		const min = Math.round((Date.now() - Number(ms)) / 60000);
+		if (min < 60) return `${Math.max(min, 1)} min ago`;
+		if (min < 60 * 24) return `${Math.round(min / 60)} h ago`;
+		return `${Math.round(min / (60 * 24))} d ago`;
+	}
+</script>
+
+<svelte:head><title>Local · Anvil</title></svelte:head>
+
+{#snippet row(w: Worktree)}
+	<li>
+		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- review() resolves the route; only the query differs -->
+		<a href={review(w)} class="flex items-baseline gap-3 rounded-md px-2 py-1.5 hover:bg-accent" data-testid="worktree">
+			<span class="font-medium">{w.branch || w.label}</span>
+			<span class="text-[length:var(--type-caption)] text-muted-foreground">{w.label}</span>
+			{#if w.detached}<span class="text-[length:var(--type-caption)] text-muted-foreground">detached</span>{/if}
+			{#if w.locked}<span class="text-[length:var(--type-caption)] text-muted-foreground">locked</span>{/if}
+			<span class="ml-auto text-[length:var(--type-caption)] text-muted-foreground">
+				{#if w.error}<span class="text-destructive">{w.error}</span>{:else}{w.summary}{w.summary && w.activityMs ? ' · ' : ''}{age(w.activityMs)}{/if}
+			</span>
+		</a>
+	</li>
+{/snippet}
+
+<div class="flex flex-col gap-6">
+	<div class="flex items-center gap-3">
+		<h1 class="mr-auto text-xl font-semibold">Local repositories</h1>
+		<button type="button" class={secondary} disabled={busy || !repos.length} onclick={() => run(async () => (await local.refreshLocal({})).repos)}
+			>Fetch and refresh</button
+		>
+	</div>
+
+	<form class="flex items-end gap-2" onsubmit={add}>
+		<label class="flex flex-1 flex-col gap-1">
+			<span class="text-[length:var(--type-control)] font-medium">Add a repository</span>
+			<input class={field} placeholder="/path/to/a/checkout or ~/…" bind:value={folder} aria-label="Repository folder" />
+		</label>
+		<button type="button" class={secondary} disabled={busy} onclick={pick}>Choose folder…</button>
+		<button class={primary} disabled={busy || !folder.trim()}>Add</button>
+	</form>
+
+	{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
+	{#if loading}
+		<p class="text-muted-foreground" role="status">Reading repositories…</p>
+	{:else if !repos.length}
+		<p class="text-muted-foreground">No repositories yet. Add a checkout's folder to review its branches and uncommitted work without Forgejo.</p>
+	{/if}
+
+	{#each repos as r (r.path)}
+		<section class="rounded-md border bg-card p-3" aria-label={r.name}>
+			<header class="mb-2 flex items-baseline gap-2">
+				<h2 class="font-semibold">{r.name}</h2>
+				<span class="text-[length:var(--type-caption)] text-muted-foreground">{r.path}</span>
+				<button type="button" class="{ghost} ml-auto" disabled={busy} onclick={() => run(() => local.removeRepo({ path: r.path }).then(() => {}))}>Remove</button>
+			</header>
+			{#if r.error}<p role="alert" class="text-destructive">{r.error}</p>{/if}
+			{#if r.fetchError}<p class="text-[length:var(--type-caption)] text-amber-600 dark:text-amber-400">Fetch failed: {r.fetchError}</p>{/if}
+			<ul>
+				{#each r.worktrees as w (w.path)}{@render row(w)}{/each}
+			</ul>
+			{#if r.more.length}
+				<details>
+					<summary class="cursor-pointer px-2 py-1 text-[length:var(--type-caption)] text-muted-foreground">{r.more.length} more</summary>
+					<ul>
+						{#each r.more as w (w.path)}{@render row(w)}{/each}
+					</ul>
+				</details>
+			{/if}
+		</section>
+	{/each}
+</div>

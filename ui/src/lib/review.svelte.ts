@@ -8,11 +8,19 @@ import type { FileNoise, SymbolRow, ViewedState } from '../client/anvil/v1/pr_pb
 /** Where a jump lands: a symbol row, or the other end of a move. */
 export type Place = Pick<SymbolRow, 'side' | 'line' | 'end'>;
 
-/** A PR as the page names it. */
+/** A PR as the page names it; a local review (G14) names its worktree and comparison instead. */
 export interface PrRef {
 	owner: string;
 	repo: string;
 	index: number;
+	local?: LocalRef;
+}
+
+/** A local review: the worktree's folder, the compare mode and the base (empty: the default branch). */
+export interface LocalRef {
+	path: string;
+	mode: string;
+	base: string;
 }
 
 interface FileReview {

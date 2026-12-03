@@ -1,0 +1,127 @@
+syntax = "proto3";
+
+package anvil.v1;
+
+import "anvil/v1/pr.proto";
+
+// Local repositories: Git checkouts on this machine, reviewed without Forgejo. A review itself reads through
+// PrService with a PrRef whose `local` is set.
+service LocalService {
+  // The added repositories with their worktrees, read from Git now.
+  rpc GetLocal(GetLocalRequest) returns (GetLocalResponse);
+  // Adds the repository holding this folder (its top level is stored).
+  rpc AddRepo(AddRepoRequest) returns (AddRepoResponse);
+  rpc RemoveRepo(RemoveRepoRequest) returns (RemoveRepoResponse);
+  // Opens the system's folder dialog on this machine (a page cannot learn a folder's path); empty when cancelled.
+  rpc PickFolder(PickFolderRequest) returns (PickFolderResponse);
+  // Fetches each repository's remotes, then reads them again.
+  rpc RefreshLocal(RefreshLocalRequest) returns (RefreshLocalResponse);
+  // The review's state on disk: another value means its files changed.
+  rpc GetFingerprint(GetFingerprintRequest) returns (GetFingerprintResponse);
+  // What a review can compare against: the default branch, other branches, recent commits.
+  rpc GetBases(GetBasesRequest) returns (GetBasesResponse);
+}
+
+message LocalRepo {
+  string path = 1;
+  // The folder's name.
+  string name = 2;
+  repeated Worktree worktrees = 3;
+  // Folded under "N more".
+  repeated Worktree more = 4;
+  // Why its worktrees could not be read.
+  string error = 5;
+  // The default branch the counts use ("origin/main", "main"); empty when none is known.
+  string default_branch = 6;
+  // The last fetch failed with this message.
+  string fetch_error = 7;
+}
+
+message Worktree {
+  string path = 1;
+  // The folder relative to the repository's parent folder.
+  string label = 2;
+  string branch = 3;
+  string head = 4;
+  bool main = 5;
+  bool detached = 6;
+  bool locked = 7;
+  // "3 unpushed · 2 uncommitted".
+  string summary = 8;
+  uint32 ahead = 9;
+  uint32 behind = 10;
+  uint32 uncommitted = 11;
+  // ms since the epoch; 0 when unknown.
+  int64 activity_ms = 12;
+  string error = 13;
+}
+
+message GetLocalRequest {}
+
+message GetLocalResponse {
+  repeated LocalRepo repos = 1;
+}
+
+message AddRepoRequest {
+  string path = 1;
+}
+
+message AddRepoResponse {
+  // The repository's top level, as stored.
+  string path = 1;
+}
+
+message PickFolderRequest {}
+
+message PickFolderResponse {
+  string path = 1;
+}
+
+message RemoveRepoRequest {
+  string path = 1;
+}
+
+message RemoveRepoResponse {}
+
+message RefreshLocalRequest {}
+
+message RefreshLocalResponse {
+  repeated LocalRepo repos = 1;
+}
+
+message GetFingerprintRequest {
+  LocalRef local = 1;
+}
+
+message GetFingerprintResponse {
+  string fingerprint = 1;
+}
+
+message GetBasesRequest {
+  LocalRef local = 1;
+}
+
+message BaseCommit {
+  string sha = 1;
+  string subject = 2;
+  string date = 3;
+}
+
+message CompareMode {
+  string id = 1;
+  string label = 2;
+  string description = 3;
+  // The base menu applies.
+  bool uses_base = 4;
+}
+
+message GetBasesResponse {
+  string default_branch = 1;
+  repeated string branches = 2;
+  // The branch's commits since the default branch, newest first (at most 50).
+  repeated BaseCommit commits = 3;
+  repeated CompareMode modes = 4;
+  // What the review compares now, in words: "feature-x vs main".
+  string subject = 5;
+  string branch = 6;
+}
