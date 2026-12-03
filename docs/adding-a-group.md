@@ -94,7 +94,7 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    pinned to a head the PR has left; send it once; read again and answer; then `Resync` the queue. Every write is a
    `host::PrWrite` through `host::write_pull`. Forgejo reports `draft` but has no field to set it: a PR
    becomes a draft when its title starts `WIP:` or `[WIP]` (`wip_title`) and does have auto-merge (`merge_when_checks_succeed`, cancelled with `DELETE …/merge`, seen
-   in the timeline). `forgejo-api` reads each write's success status exactly (merge 200, edit 201, review requests 201,
+   in the timeline). `forgejo-api` reads each write's success status exactly (merge 200, though Forgejo answers 201 for a scheduled one; edit 201, review requests 201,
    label add 200, deletes 204) and drops the body of merge's 405, so `refused` words that one itself. Mocks must
    answer those statuses or the client reports "unexpected error".
 

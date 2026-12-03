@@ -245,6 +245,8 @@ async fn write(
     // The statuses Forgejo answers each write with; the client refuses any other.
     let mut out = match (method.as_str(), segs.get(4).copied()) {
         ("PATCH", _) => (StatusCode::CREATED, Json(p.clone())).into_response(),
+        // A merge scheduled for when checks succeed is 201.
+        ("POST", Some("merge")) if scheduled.is_some() => StatusCode::CREATED.into_response(),
         ("POST", Some("merge" | "update")) => StatusCode::OK.into_response(),
         ("POST", Some("requested_reviewers")) => {
             (StatusCode::CREATED, Json(json!([]))).into_response()
