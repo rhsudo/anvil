@@ -43,7 +43,6 @@ const records = readFileSync(transcript, 'utf8')
 const userEnd = records.findIndex((r) => r.type === 'message_end' && r.message.role === 'user');
 const end = records.findIndex((r) => r.type === 'agent_end');
 const reply = records.slice(userEnd + 1, end);
-const replyMessages = reply.filter((r) => r.type === 'message_end').map((r) => r.message);
 
 // The saved session: one message per line.
 const sessionDir = arg('--session-dir');
@@ -73,8 +72,9 @@ async function takeIn(text, delay) {
 	for (const r of reply) {
 		if (delay) await sleep(delay);
 		send(r);
+		// pi saves each message as it ends.
+		if (r.type === 'message_end') keep(r.message);
 	}
-	replyMessages.forEach(keep);
 }
 
 async function run(text) {
