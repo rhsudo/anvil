@@ -75,6 +75,11 @@ const CHANGES_CSS = `[data-code] {
   background-image: linear-gradient(color-mix(in srgb, var(--diffs-bg) 70%, transparent), color-mix(in srgb, var(--diffs-bg) 70%, transparent));
 }
 [data-moved-line] [data-diff-span] { background-color: transparent; }
+/* The lines a range draft covers (an AI finding on lines 4–9, G14b): a steady amber band and gutter bar. */
+[data-line][data-draft-range], [data-column-number][data-draft-range] {
+  background-image: linear-gradient(rgb(245 158 11 / 12%), rgb(245 158 11 / 12%));
+}
+[data-column-number][data-draft-range] { box-shadow: inset 3px 0 0 rgb(245 158 11 / 70%); }
 /* As wide as the hunk's widest slice in this column (sharedScroll), so every slice scrolls as far. */
 [data-code]::after {
   content: '';
@@ -102,6 +107,8 @@ export interface SliceView {
 	comments?: boolean;
 	/** Lines with threads, drafts or the composer under them, as `after:12 before:3` (`comments.svelte.ts` `spotsIn`). */
 	spots?: string;
+	/** New lines a range draft covers, as `a4 a5` (`comments.svelte.ts` `rangesIn`). */
+	ranged?: string;
 }
 
 /** What sits under a line: a move note, or the line's comments. */
@@ -114,6 +121,8 @@ function sliceLines(patch: string): string[] {
 	for (const line of patch.split('\n')) {
 		const header = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
 		if (header) [before, after] = [Number(header[1]), Number(header[2])];
+		// The `---`/`+++` file header comes before any hunk: not a line (a whole-file draft has line 0).
+		else if (!after && !before) continue;
 		else if (line[0] === '+') out.push(`after:${after++}`);
 		else if (line[0] === '-') out.push(`before:${before++}`);
 		else if (line[0] === ' ') out.push(`after:${after++}`, `before:${before++}`);
@@ -207,6 +216,7 @@ export function slice(view: SliceView): Attachment<HTMLElement> {
 				if (phase !== 'unmount' && container.shadowRoot) {
 					markRows(container.shadowRoot, view.quiet, 'data-noise-line');
 					markRows(container.shadowRoot, view.moved, 'data-moved-line');
+					markRows(container.shadowRoot, view.ranged, 'data-draft-range');
 				}
 				if (phase !== 'unmount') node.dispatchEvent(new Event('slicerender', { bubbles: true }));
 			}

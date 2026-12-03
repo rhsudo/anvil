@@ -629,13 +629,26 @@ pub fn clock(
 
 /// Anvil on `db`, with a long sync interval so only the start, settings changes and Refresh sync.
 pub async fn anvil(db: &std::path::Path, now: anvil_server::queue::Clock) -> Anvil {
+    anvil_with(db, now, None).await
+}
+
+/// As `anvil`, running pi through `agent` (the fake) when given.
+#[allow(dead_code)]
+pub async fn anvil_with(
+    db: &std::path::Path,
+    now: anvil_server::queue::Clock,
+    agent: Option<anvil_server::agent::Agent>,
+) -> Anvil {
     let pool = anvil_server::open_db(db).await.unwrap();
-    let actors = anvil_server::start_actors_with(
+    let mut actors = anvil_server::start_actors_with(
         pool,
         Duration::from_secs(60),
         now,
         Duration::from_secs(3600),
     );
+    if let Some(agent) = agent {
+        actors.set_agent(agent);
+    }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = anvil_server::app(&actors);

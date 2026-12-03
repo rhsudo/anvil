@@ -215,7 +215,7 @@ test('Summary shows a code thread in the timeline, and opens it in Changes', asy
 	await expect(page.getByTestId('changes-diff').getByTestId('thread')).toBeVisible();
 });
 
-test('a local review opened after a PR shows none of its threads and offers no comment', async ({ page }) => {
+test('a local review opened after a PR shows none of its threads, and keeps drafts it never sends', async ({ page }) => {
 	reset();
 	await signIn(page);
 	await changes(page);
@@ -237,11 +237,38 @@ test('a local review opened after a PR shows none of its threads and offers no c
 	const diffBox = page.getByTestId('changes-diff');
 	await expect(diffBox.locator('[data-line="3"]').first()).toBeVisible();
 	await expect(diffBox.getByTestId('thread')).toHaveCount(0);
-	await diffBox.locator('[data-line="4"]').first().hover();
-	await diffBox.locator('[data-utility-button]').first().click({ force: true, timeout: 2000 }).catch(() => {});
-	await expect(page.getByRole('textbox', { name: 'Comment' })).toHaveCount(0);
+	// G14b: a local draft is kept, never sent. The row can redraw under the pointer while drafts load: hover again.
+	await expect(async () => {
+		await diffBox.locator('[data-line="4"]').first().hover();
+		await diffBox.locator('[data-utility-button]').first().click({ timeout: 1000 });
+		await expect(page.getByRole('textbox', { name: 'Comment' })).toBeVisible({ timeout: 1000 });
+	}).toPass();
+	await expect(page.getByRole('button', { name: 'Comment now' })).toHaveCount(0);
+	await expect(page.getByTestId('review-button')).toHaveCount(0);
 	// Later specs add their own checkout.
 	await page.getByRole('link', { name: 'Local' }).click();
 	await page.getByRole('button', { name: 'Remove' }).click();
 	await expect(page.getByTestId('worktree')).toHaveCount(0);
+});
+
+test('an AI review of a PR puts a finding under its line, and a review sends the rest in its text', async ({ page }) => {
+	reset();
+	await signIn(page);
+	await page.goto('/pr/team/talk/1?tab=review');
+	// No added checkout points at team/talk: pi sees only the diff.
+	await expect(page.getByText(/pi sees only the diff/)).toBeVisible();
+	await page.getByRole('button', { name: 'Run review' }).click();
+	await expect(page.getByTestId('verdict')).toContainText('Issues Found');
+	// a.txt is not in this PR: its findings, the whole-file one and the general one are not on a diff line.
+	await expect(page.getByTestId('unplaced-finding')).toHaveCount(4);
+	await page.getByTestId('finding').filter({ hasText: 'This line reads oddly.' }).click();
+	const diffBox = page.getByTestId('changes-diff');
+	await expect(diffBox.getByTestId('draft').filter({ hasText: 'This line reads oddly.' })).toContainText('AI review');
+
+	await page.getByTestId('review-button').click();
+	await page.getByRole('button', { name: 'Submit review' }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'Review posted' })).toBeVisible();
+	expect(posts).toHaveLength(1);
+	expect(posts[0].comments).toEqual([{ path: 'src/app.ts', body: 'This line reads oddly.', new_position: 4, old_position: 0, extra_lines_count: null }]);
+	expect(posts[0].body).toContain('The repo has no tests.');
 });

@@ -344,3 +344,31 @@ pub fn list_worktrees(
     }
     list
 }
+
+/// The host and repository path a remote URL points at (`git@host:o/r.git`, `ssh://git@host:22/o/r`,
+/// `https://host/o/r`), without a port, user or `.git`; `None` for a local path (G14b: a PR's checkout).
+pub fn remote_repo(url: &str) -> Option<(String, String)> {
+    let url = url.trim().trim_end_matches('/');
+    let (host, path) = match url.split_once("://") {
+        Some((_, rest)) => rest.split_once('/')?,
+        // scp-like `user@host:path`: a colon before any slash.
+        None => {
+            let (host, path) = url.split_once(':')?;
+            if host.contains('/') {
+                return None;
+            }
+            (host, path)
+        }
+    };
+    let host = host
+        .rsplit('@')
+        .next()?
+        .split(':')
+        .next()?
+        .to_ascii_lowercase();
+    let path = path
+        .trim_matches('/')
+        .trim_end_matches(".git")
+        .trim_matches('/');
+    (!host.is_empty() && !path.is_empty()).then(|| (host, path.to_string()))
+}

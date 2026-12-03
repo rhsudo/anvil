@@ -2,6 +2,7 @@ fn main() {
     connectrpc_build::Config::new()
         .files(&[
             "../../proto/anvil/v1/agent.proto",
+            "../../proto/anvil/v1/ai_review.proto",
             "../../proto/anvil/v1/auth.proto",
             "../../proto/anvil/v1/guide.proto",
             "../../proto/anvil/v1/health.proto",

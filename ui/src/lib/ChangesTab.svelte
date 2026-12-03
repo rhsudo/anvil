@@ -125,7 +125,7 @@
 		>{files.length} {files.length === 1 ? 'file' : 'files'} · <span class="text-[color:var(--code-added)]">+{additions}</span>
 		<span class="text-[color:var(--code-deleted)]">−{deletions}</span></span
 	>
-	<div class="ml-auto flex items-center gap-2"><ReviewBar /><DiffLayoutBar /></div>
+	<div class="ml-auto flex items-center gap-2">{#if !prRef.local}<ReviewBar />{/if}<DiffLayoutBar /></div>
 </div>
 {#if comments.showOutdated && outdatedThreads().length}
 	<div class="mb-3 flex max-h-[40vh] shrink-0 flex-col gap-2 overflow-y-auto" data-testid="outdated-threads">

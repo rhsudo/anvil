@@ -161,6 +161,34 @@ fn a_review_sends_drafts_inline_and_folds_the_rest_into_its_body() {
 }
 
 #[test]
+fn a_range_posts_on_its_last_line_and_file_or_general_notes_fold_without_a_line() {
+    // Forgejo takes one line: an AI finding on lines 2–3 posts on 3 and names its range (G14b).
+    assert_eq!(ranged(2, 3, "Leaks"), "Lines 2–3: Leaks");
+    assert_eq!(ranged(0, 3, "One"), "One");
+    assert_eq!(ranged(3, 3, "Same"), "Same");
+    let file = DraftComment {
+        line: 0,
+        ..draft(0, "Split it", "head")
+    };
+    let general = DraftComment {
+        path: String::new(),
+        ..draft(0, "Overall fine", "head")
+    };
+    let r = plan_review(
+        ReviewEvent::Comment,
+        "",
+        &[file, general],
+        "head",
+        &pr("head"),
+        &lines(),
+    )
+    .unwrap();
+    assert_eq!(r.folded, 2);
+    assert!(r.body.contains("**queue.ts** — Split it"), "{}", r.body);
+    assert!(r.body.ends_with("\n\nOverall fine"), "{}", r.body);
+}
+
+#[test]
 fn a_review_needs_words_unless_it_approves_and_the_author_only_comments() {
     let (l, p) = (lines(), pr("head"));
     assert!(plan_review(ReviewEvent::Comment, " ", &[], "head", &p, &l).is_err());

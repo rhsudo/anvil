@@ -123,6 +123,21 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    terminal, reaching Anvil through an MCP server) is a later group. It adds a session kind and an isolation profile
    next to `SessionKind`, a terminal view inside `SidePanel.svelte` beside `WorkspaceChat`, and MCP tools that return
    `ReviewContext` and file text as they are; it should not need chat reshaped.
+16. **pi profiles** (G14b): `agent::Profile` says how pi starts. `Isolated` (the default: chats, the Guide, `quick`)
+   runs pi under Anvil's own `--agent-dir` with no tools, skills or extensions, in that dir. `Review { cwd }` (the AI
+   review only) is Plannotator's pi invocation: the user's own pi setup, cwd a checkout, every tool except
+   `--exclude-tools edit,write` (Bash included), and `--no-approve` (the checkout's own `.pi/` settings, extensions and
+   skills never load). Every chat, a review too, is saved in Anvil's sessions dir (`--session-dir`, `--session-id`),
+   never in the reader's pi history; a saved one reopens by its file (`--session <file>`), since pi finds an id only
+   among sessions started in the same cwd and a review ran in its checkout. Use `Review` only where the user asked pi to read code
+   on disk, and say so in the UI. **Its risk**: code under review is text pi reads, so a PR can carry instructions that
+   Bash then runs on this machine, and pi can read any file (the local `.env` filter does not hold). A Forgejo PR is
+   reviewed in a disposable `git worktree` (`ai_review::Checkout`, removed on drop, so also on cancel or failure), from
+   an added local repo whose remote is the PR's repo; with none, pi gets an empty folder and the diff inline.
+   **Drafts with a range** (`start_line`..`line`) sit under their last line in Changes with the rows tinted
+   (`rangesIn`); Forgejo takes one line, so a range posts on its last line, "Lines a–b:" before its text
+   (`review_write::ranged`). A whole-file draft has line 0 and a general one path "": both fold into the review text.
+   Local reviews keep drafts too (account `local`), never sent.
 
 ## 4. Tests
 

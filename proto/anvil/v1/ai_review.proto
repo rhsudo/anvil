@@ -1,0 +1,94 @@
+syntax = "proto3";
+
+package anvil.v1;
+
+import "anvil/v1/agent.proto";
+import "anvil/v1/pr.proto";
+
+// AI code review (G14b): pi reviews a PR or a local review and its findings become the reader's drafts.
+service AiReviewService {
+  rpc GetAiReviewSetup(GetAiReviewSetupRequest) returns (GetAiReviewSetupResponse);
+  rpc WatchAiReview(WatchAiReviewRequest) returns (stream WatchAiReviewResponse);
+  rpc StartAiReview(StartAiReviewRequest) returns (StartAiReviewResponse);
+  rpc CancelAiReview(CancelAiReviewRequest) returns (CancelAiReviewResponse);
+  rpc GetReviewMarkdown(GetReviewMarkdownRequest) returns (GetReviewMarkdownResponse);
+}
+
+message AiReviewOptions {
+  string model = 1;
+  string thinking = 2;
+  string prompt = 3; // `standard` or `deep`
+}
+
+message GetAiReviewSetupRequest {
+  PrRef pr = 1;
+}
+
+message GetAiReviewSetupResponse {
+  AiReviewOptions options = 1;
+  repeated Model models = 2;
+  string unavailable = 3; // why no review can run (no pi, no model)
+  // pi reads only the diff: a Forgejo PR whose repository is not added on Local. Empty when pi has a checkout.
+  string diff_only = 4;
+}
+
+message WatchAiReviewRequest {
+  PrRef pr = 1;
+}
+
+// The last run's result; its findings are drafts (GetThreads).
+message AiReviewResult {
+  string head_sha = 1;
+  string model = 2;
+  int64 written_ms = 3;
+  string correctness = 4; // "Correct" or "Issues Found", from the counts
+  string explanation = 5;
+  double confidence = 6;
+  uint32 important = 7;
+  uint32 nit = 8;
+  uint32 pre_existing = 9;
+  bool stale = 10; // the review's head moved since
+  string prompt = 11;
+}
+
+message WatchAiReviewResponse {
+  AiReviewResult result = 1;
+  oneof state {
+    Running running = 2;
+    Failed failed = 3;
+  }
+  message Running {
+    string model = 1;
+    int64 started_ms = 2;
+    string chat_id = 3;
+  }
+  message Failed {
+    string message = 1;
+    string chat_id = 2;
+    // What pi answered, when it answered something Anvil could not read.
+    string answer = 3;
+    // The run's model: its saved session reopens with it.
+    string model = 4;
+  }
+}
+
+message StartAiReviewRequest {
+  PrRef pr = 1;
+  AiReviewOptions options = 2;
+}
+
+message StartAiReviewResponse {}
+
+message CancelAiReviewRequest {
+  PrRef pr = 1;
+}
+
+message CancelAiReviewResponse {}
+
+message GetReviewMarkdownRequest {
+  PrRef pr = 1;
+}
+
+message GetReviewMarkdownResponse {
+  string text = 1;
+}

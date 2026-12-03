@@ -1,7 +1,7 @@
 <script lang="ts">
 	// The donor's ChangesCommentComposer: text for a new comment, a reply, or a draft being edited. "Add to review" keeps
 	// it as a draft (⌘↩); "Comment now" posts it alone. Forgejo comments are on one line: there are no ranges.
-	import { close, comments, postNow, saveDraft } from '#lib/comments.svelte.ts';
+	import { close, comments, isLocal, postNow, saveDraft } from '#lib/comments.svelte.ts';
 	import { ghost, primary, secondary } from '#lib/ui.ts';
 
 	const c = $derived(comments.composer);
@@ -35,7 +35,7 @@
 		{#if comments.error}<p class="text-[length:var(--type-caption)] text-destructive" role="alert">{comments.error}</p>{/if}
 		<div class="flex items-center gap-2">
 			<button type="submit" class={primary} disabled={!ready}>{c.draft ? 'Save draft' : 'Add to review'}</button>
-			{#if !c.draft}
+			{#if !c.draft && !isLocal()}
 				<button type="button" class={secondary} disabled={!ready} onclick={() => postNow(c)}>{c.replyTo ? 'Reply now' : 'Comment now'}</button>
 			{/if}
 			<button type="button" class={ghost} onclick={close}>Cancel</button>

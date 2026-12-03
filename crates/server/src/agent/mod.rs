@@ -14,7 +14,7 @@ use anvil_core::provider_limits::THINKING_LEVELS;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, broadcast};
 
-pub use pi::{Pi, PiConfig};
+pub use pi::{Pi, PiConfig, Profile};
 
 /// The kinds of session Anvil runs. A future interactive terminal kind goes here; it is not built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,6 +56,7 @@ struct Chat {
     thinking: String,
     /// What pi is told before the conversation (a local review's changes); pi's own prompt when none.
     system: Option<String>,
+    profile: Profile,
     pi: Option<Pi>,
     /// Which start of pi is current, so an old process's exit cannot clear a newer one.
     start: u64,
@@ -186,6 +187,19 @@ impl Agent {
         thinking: &str,
         system: Option<String>,
     ) -> Result<String, String> {
+        self.open_chat_in(id, model, thinking, system, Profile::Isolated)
+            .await
+    }
+
+    /// As `open_chat_with`, under a pi profile (an AI review runs in a checkout).
+    pub async fn open_chat_in(
+        &self,
+        id: &str,
+        model: &str,
+        thinking: &str,
+        system: Option<String>,
+        profile: Profile,
+    ) -> Result<String, String> {
         if !id.is_empty() && !valid_id(id) {
             return Err(format!("not a chat id: {id:?}"));
         }
@@ -208,6 +222,7 @@ impl Agent {
             model,
             thinking,
             system,
+            profile,
             pi: None,
             start: 0,
             running: false,
@@ -237,20 +252,25 @@ impl Agent {
         if c.pi.is_some() {
             return Ok(());
         }
-        let mut args = vec![
-            "--session-dir".into(),
-            self.config.sessions().display().to_string(),
-            "--session-id".into(),
-            id.into(),
+        // Every chat is saved in Anvil's own sessions dir (a review too, so its log can be read after the run; never
+        // in the reader's pi history). A saved one reopens by its file: pi finds `--session-id` only among sessions
+        // started in the same cwd, and a review ran in its checkout, not here.
+        let dir = self.config.sessions();
+        let mut args: Vec<String> = vec!["--session-dir".into(), dir.display().to_string()];
+        match saved_session(&dir, id) {
+            Some(file) => args.extend(["--session".into(), file.display().to_string()]),
+            None => args.extend(["--session-id".into(), id.into()]),
+        }
+        args.extend([
             "--model".into(),
             c.model.clone(),
             "--thinking".into(),
             c.thinking.clone(),
-        ];
+        ]);
         if let Some(system) = &c.system {
             args.extend(["--system-prompt".into(), system.clone()]);
         }
-        let pi = Pi::spawn(&self.config, &args).await?;
+        let pi = Pi::spawn(&self.config, &c.profile, &args).await?;
         let mut events = pi.subscribe().await;
         c.pi = Some(pi);
         c.start += 1;
@@ -426,7 +446,7 @@ impl Agent {
             "--system-prompt".into(),
             system.into(),
         ];
-        let mut pi = Pi::spawn(&self.config, &args).await?;
+        let mut pi = Pi::spawn(&self.config, &Profile::Isolated, &args).await?;
         let mut events = pi.subscribe().await;
         let run = async {
             pi.request(
@@ -456,4 +476,18 @@ impl Agent {
         pi.kill().await;
         result
     }
+}
+
+/// A chat's saved session file in `dir`: pi names it `<timestamp>_<id>.jsonl`.
+fn saved_session(dir: &std::path::Path, id: &str) -> Option<std::path::PathBuf> {
+    let suffix = format!("_{id}.jsonl");
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with(&suffix) || n == format!("{id}.jsonl"))
+        })
 }

@@ -1,12 +1,20 @@
 <script lang="ts">
-	// One draft (the donor's ChangesDraftComment): kept in Anvil until the review is submitted.
+	// One draft (the donor's ChangesDraftComment): kept in Anvil until the review is submitted. An AI review's finding
+	// (G14b) shows its severity, its lines when it spans several, and how pi confirmed it.
 	import CommentComposer from '#lib/CommentComposer.svelte';
-	import { comments, deleteDraft, open } from '#lib/comments.svelte.ts';
+	import { comments, deleteDraft, isLocal, open } from '#lib/comments.svelte.ts';
 	import { ghost } from '#lib/ui.ts';
 	import type { ReviewDraft } from '../client/anvil/v1/pr_pb.ts';
 
 	let { draft }: { draft: ReviewDraft } = $props();
-	const earlier = $derived(!!comments.data && draft.headSha !== comments.data.headSha);
+	// A local review's head moves with every edit: a draft shows under its line while the line is in the diff.
+	const earlier = $derived(!!comments.data && !isLocal() && draft.headSha !== comments.data.headSha);
+	const range = $derived(draft.startLine && draft.startLine < draft.line ? `Lines ${draft.startLine}–${draft.line}` : '');
+	const tone: Record<string, string> = {
+		important: 'border-destructive/50 text-destructive',
+		nit: 'border-amber-500/50 text-amber-700 dark:text-amber-400',
+		pre_existing: 'border-border text-muted-foreground'
+	};
 </script>
 
 {#if comments.composer?.draft === draft.id}
@@ -15,6 +23,9 @@
 	<div class="rounded-md border border-dashed bg-background p-2 font-sans text-foreground" data-testid="draft">
 		<div class="flex items-center gap-2 text-[length:var(--type-caption)] text-muted-foreground">
 			<span class="rounded-full border px-2 font-medium">Draft</span>
+			{#if draft.severity}<span class="rounded-full border px-2 font-medium {tone[draft.severity] ?? ''}" data-testid="severity">{draft.severity.replace('_', ' ')}</span>{/if}
+			{#if draft.ai}<span>AI review</span>{/if}
+			{#if range}<span class="font-mono" data-testid="draft-range">{range}</span>{/if}
 			{#if earlier}<span>Written on an earlier commit: the review adds it to its text.</span>{/if}
 			<button
 				type="button"
@@ -25,5 +36,11 @@
 			<button type="button" class={ghost} disabled={comments.busy} onclick={() => deleteDraft(draft.id)}>Delete</button>
 		</div>
 		<p class="mt-1 whitespace-pre-wrap text-[length:var(--type-control)]">{draft.body}</p>
+		{#if draft.reasoning}
+			<details class="mt-1 text-[length:var(--type-caption)] text-muted-foreground">
+				<summary class="cursor-pointer">Reasoning</summary>
+				<p class="mt-1 whitespace-pre-wrap">{draft.reasoning}</p>
+			</details>
+		{/if}
 	</div>
 {/if}

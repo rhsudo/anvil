@@ -160,7 +160,11 @@ pub fn plan_review(
             .iter()
             .map(|d| {
                 let side = if d.side == Side::Before { " (old)" } else { "" };
-                format!("**{}:{}{side}** — {}", d.path, d.line, d.body)
+                match (d.path.as_str(), d.line) {
+                    ("", _) => d.body.clone(),
+                    (path, 0) => format!("**{path}** — {}", d.body),
+                    (path, line) => format!("**{path}:{line}{side}** — {}", d.body),
+                }
             })
             .collect();
         text += &notes.join("\n\n");
@@ -174,6 +178,16 @@ pub fn plan_review(
             .collect(),
         folded: folded.len(),
     })
+}
+
+/// A comment on lines `start`–`line` as Forgejo takes it: on the last line, naming its range (G14b's AI findings).
+/// `start` 0, or the same line, is a one-line comment.
+pub fn ranged(start: u32, line: u32, body: &str) -> String {
+    if start > 0 && start < line {
+        format!("Lines {start}–{line}: {body}")
+    } else {
+        body.into()
+    }
 }
 
 /// A reply as Forgejo will show it. Its API cannot add a comment to a conversation (the web page's Reply can), so

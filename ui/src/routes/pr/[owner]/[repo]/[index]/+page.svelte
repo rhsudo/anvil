@@ -10,6 +10,7 @@
 	import CommitsTab from '#lib/CommitsTab.svelte';
 	import ChecksTab from '#lib/ChecksTab.svelte';
 	import GuideTab from '#lib/GuideTab.svelte';
+	import ReviewTab from '#lib/ReviewTab.svelte';
 	import { ConnectError } from '@connectrpc/connect';
 	import { pr } from '#lib/api.ts';
 	import { tones } from '#lib/ui.ts';
@@ -70,7 +71,7 @@
 	 * diffs and scroll survive a switch, as the donor keeps visited tabs. */
 	const tab = $derived.by(() => {
 		const t = page.url.searchParams.get('tab');
-		return t === 'changes' || t === 'commits' || t === 'checks' || t === 'guide' ? t : 'summary';
+		return t === 'changes' || t === 'commits' || t === 'checks' || t === 'guide' || t === 'review' ? t : 'summary';
 	});
 	/** The open commit (`?commit=`), so a reload or a link keeps it; empty: the newest. */
 	const commit = $derived(page.url.searchParams.get('commit') ?? '');
@@ -91,6 +92,11 @@
 		merged: 'bg-violet-600 text-white',
 		closed: 'bg-destructive text-white'
 	};
+	/** A finding from the Review tab: Changes, at its lines. */
+	async function findingAt(path: string, start: number, end: number) {
+		await show('changes');
+		await changes?.jump(path, { side: 'after', line: start, end });
+	}
 	/** A thread from Summary or the outdated list: Changes, at its line; one whose line left the diff, in that list. */
 	async function openThread(t: ReviewThread) {
 		await show('changes');
@@ -141,7 +147,7 @@
 	{/if}
 
 	<nav class="mb-3 flex shrink-0 items-center gap-4 border-b" aria-label="Pull request">
-		{#each [{ id: 'summary', label: 'Summary', count: '' }, { id: 'changes', label: 'Changes', count: String(files.length) }, { id: 'commits', label: 'Commits', count: commitCount ? String(commitCount) : '' }, { id: 'checks', label: 'Checks', count: '' }, { id: 'guide', label: 'Guide', count: '' }] as t (t.id)}
+		{#each [{ id: 'summary', label: 'Summary', count: '' }, { id: 'changes', label: 'Changes', count: String(files.length) }, { id: 'commits', label: 'Commits', count: commitCount ? String(commitCount) : '' }, { id: 'checks', label: 'Checks', count: '' }, { id: 'guide', label: 'Guide', count: '' }, { id: 'review', label: 'Review', count: '' }] as t (t.id)}
 			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- tabHref resolves the route; only the query differs -->
 			<a href={tabHref(t.id, t.id === 'commits' ? commit : t.id === 'checks' ? job : '')}
 				data-sveltekit-noscroll
@@ -173,6 +179,9 @@
 
 	<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
 		<GuideTab {prRef} {files} open={tab === 'guide'} />
+	</div>
+	<div class={tab === 'review' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+		<ReviewTab {prRef} open={tab === 'review'} onjump={findingAt} />
 	</div>
 
 	<div class={tab === 'changes' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>

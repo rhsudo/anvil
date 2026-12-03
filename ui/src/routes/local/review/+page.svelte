@@ -14,7 +14,8 @@
 	import CommitsTab from '#lib/CommitsTab.svelte';
 	import GuideTab from '#lib/GuideTab.svelte';
 	import WorkspaceChat from '#lib/WorkspaceChat.svelte';
-	import { resetThreads } from '#lib/comments.svelte.ts';
+	import { loadThreads } from '#lib/comments.svelte.ts';
+	import ReviewTab from '#lib/ReviewTab.svelte';
 	import { resetReview, type Place, type PrRef } from '#lib/review.svelte.ts';
 	import { field, secondary } from '#lib/ui.ts';
 	import type { GetPrResponse } from '../../../client/anvil/v1/pr_pb.ts';
@@ -47,7 +48,8 @@
 		error = '';
 		moved = false;
 		resetReview();
-		resetThreads();
+		// This review's drafts (G14b); the last PR's threads and composer go with it.
+		untrack(() => void loadThreads(ref));
 		untrack(() => changes?.reset());
 		local
 			.getFingerprint({ local: ref.local })
@@ -88,7 +90,7 @@
 
 	const tab = $derived.by(() => {
 		const t = q.get('tab');
-		return t === 'commits' || t === 'guide' ? t : 'changes';
+		return t === 'commits' || t === 'guide' || t === 'review' ? t : 'changes';
 	});
 	const commit = $derived(q.get('commit') ?? '');
 	function href(change: Record<string, string>) {
@@ -102,6 +104,11 @@
 	}
 	// eslint-disable-next-line svelte/no-navigation-without-resolve -- href() resolves the route; only the query differs
 	const go = (change: Record<string, string>) => goto(href(change), { reset: false });
+	/** A finding from the Review tab: Changes, at its lines. */
+	async function findingAt(path: string, start: number, end: number) {
+		await go({ tab: '' });
+		await changes?.jump(path, { side: 'after', line: start, end });
+	}
 
 	const mode = $derived(bases?.modes.find((m) => m.id === workspace.mode) ?? bases?.modes[0]);
 	const p = $derived(detail?.pr);
@@ -168,7 +175,7 @@
 				<p class="mb-3 shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-700 dark:text-amber-400" role="status">{detail.diffWarning}</p>
 			{/if}
 			<nav class="mb-3 flex shrink-0 items-center gap-4 border-b" aria-label="Local review">
-				{#each [{ id: 'changes', label: 'Changes', count: String(files.length) }, { id: 'commits', label: 'Commits', count: commitCount ? String(commitCount) : '' }, { id: 'guide', label: 'Guide', count: '' }] as t (t.id)}
+				{#each [{ id: 'changes', label: 'Changes', count: String(files.length) }, { id: 'commits', label: 'Commits', count: commitCount ? String(commitCount) : '' }, { id: 'guide', label: 'Guide', count: '' }, { id: 'review', label: 'Review', count: '' }] as t (t.id)}
 					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- href() resolves the route; only the query differs -->
 					<a href={href({ tab: t.id === 'changes' ? '' : t.id })}
 						data-sveltekit-noscroll
@@ -193,6 +200,9 @@
 			</div>
 			<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
 				<GuideTab {prRef} {files} open={tab === 'guide'} />
+			</div>
+			<div class={tab === 'review' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+				<ReviewTab {prRef} open={tab === 'review'} onjump={findingAt} />
 			</div>
 		{/if}
 	</div>

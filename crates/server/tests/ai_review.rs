@@ -1,0 +1,531 @@
+//! G14b: the AI code review against the fake pi, on a local review (real temporary Git repositories) and on a Forgejo
+//! PR (the mock Forgejo), with and without a local checkout of the PR's repository.
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use anvil_server::agent::{Agent, PiConfig};
+use serde_json::{Value, json};
+use support::*;
+
+const FAKE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fake-pi/fake-pi.mjs"
+);
+const MODELS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fake-pi/models.json"
+);
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args([
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "init.defaultBranch=main",
+        ])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// `main` with a.txt and b.txt; `feature` changes both in a commit.
+fn repo(dir: &Path) -> PathBuf {
+    let r = dir.join("repo");
+    std::fs::create_dir(&r).unwrap();
+    git(&r, &["init", "-q"]);
+    git(&r, &["config", "core.excludesFile", "/dev/null"]);
+    std::fs::write(r.join("a.txt"), "a1\n").unwrap();
+    std::fs::write(r.join("b.txt"), "b1\nb2\nb3\n").unwrap();
+    git(&r, &["add", "."]);
+    git(&r, &["commit", "-qm", "base"]);
+    git(&r, &["checkout", "-qb", "feature"]);
+    std::fs::write(r.join("a.txt"), "a2\n").unwrap();
+    std::fs::write(r.join("b.txt"), "B1\nB2\nB3\n").unwrap();
+    git(&r, &["commit", "-qam", "feature work"]);
+    r.canonicalize().unwrap()
+}
+
+struct T {
+    a: Anvil,
+    forge: Shared,
+    forge_url: String,
+    dir: tempfile::TempDir,
+    repo: PathBuf,
+}
+
+/// Anvil signed in to the mock Forgejo, with pi the fake (`env` added to its environment).
+async fn setup(env: &[(&str, String)]) -> T {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo(dir.path());
+    let (forge_url, forge) = start().await;
+    let agent_dir = dir.path().join("pi");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::copy(MODELS, agent_dir.join("models.json")).unwrap();
+    let p = |n: &str| dir.path().join(n).display().to_string();
+    let mut vars = vec![
+        ("FAKE_PI_LOG".to_string(), p("argv.jsonl")),
+        ("FAKE_PI_PROMPTS".to_string(), p("prompts.jsonl")),
+    ];
+    vars.extend(env.iter().map(|(k, v)| (k.to_string(), v.clone())));
+    let agent = Agent::new(PiConfig {
+        bin: FAKE.into(),
+        agent_dir,
+        env: vars,
+        timeout: Duration::from_secs(5),
+    });
+    let (now, _) = clock(1_795_000_000_000);
+    let a = anvil_with(&dir.path().join("a.db"), now, Some(agent)).await;
+    a.sign_in(&forge_url).await;
+    a.snapshot(|s| idle(s) && s["login"] == LOGIN).await;
+    T {
+        a,
+        forge,
+        forge_url,
+        dir,
+        repo,
+    }
+}
+
+impl T {
+    fn local(&self) -> Value {
+        json!({"local": {"path": self.repo.display().to_string(), "mode": "all", "base": ""}})
+    }
+    fn log(&self, name: &str) -> Vec<Value> {
+        std::fs::read_to_string(self.dir.path().join(name))
+            .unwrap_or_default()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    }
+    /// The last pi start's folder and arguments.
+    fn last_start(&self) -> (String, Vec<String>) {
+        let last = self.log("argv.jsonl").pop().expect("pi started");
+        let argv = last["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a.as_str().unwrap().to_string())
+            .collect();
+        (last["cwd"].as_str().unwrap().to_string(), argv)
+    }
+    fn last_prompt(&self) -> String {
+        self.log("prompts.jsonl").pop().unwrap()["prompt"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+    async fn start(&self, pr: &Value, prompt: &str) {
+        self.a
+            .call(
+                "AiReviewService/StartAiReview",
+                json!({"pr": pr, "options": {"model": "local/fast", "prompt": prompt}}),
+            )
+            .await;
+    }
+    /// Waits for the run to end: its state with no `running`.
+    async fn settled(&self, pr: &Value) -> Value {
+        let mut rx = stream(
+            &self.a.base,
+            "AiReviewService/WatchAiReview",
+            json!({"pr": pr}),
+        )
+        .await;
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let v = rx.recv().await.expect("the watch stays open");
+                if v.get("running").is_none() {
+                    return v;
+                }
+            }
+        })
+        .await
+        .expect("the review ends")
+    }
+    async fn drafts(&self, pr: &Value) -> Vec<Value> {
+        let v = self.a.call("PrService/GetThreads", json!({"pr": pr})).await;
+        v["threads"]["drafts"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+fn place(d: &Value) -> String {
+    format!(
+        "{}:{}-{} {} ai={}",
+        d["path"].as_str().unwrap_or(""),
+        d["startLine"].as_u64().unwrap_or(0),
+        d["line"].as_u64().unwrap_or(0),
+        d["severity"].as_str().unwrap_or(""),
+        d["ai"].as_bool().unwrap_or(false)
+    )
+}
+
+#[actix::test]
+async fn a_local_review_runs_pi_in_the_worktree_and_places_every_finding_as_a_draft() {
+    let t = setup(&[]).await;
+    let pr = t.local();
+    t.start(&pr, "standard").await;
+    let s = t.settled(&pr).await;
+    let r = &s["result"];
+    // The verdict comes from the counts: one important finding, whatever pi said.
+    assert_eq!(r["correctness"], "Issues Found", "{s}");
+    assert!((r["confidence"].as_f64().unwrap() - 0.8).abs() < 1e-9);
+    assert_eq!(
+        (
+            r["important"].as_u64(),
+            r["nit"].as_u64(),
+            r["preExisting"].as_u64()
+        ),
+        (Some(1), Some(3), Some(1))
+    );
+    let (cwd, argv) = t.last_start();
+    assert_eq!(cwd, t.repo.display().to_string(), "pi runs in the worktree");
+    assert!(
+        argv.windows(2)
+            .any(|w| w == ["--exclude-tools", "edit,write"]),
+        "{argv:?}"
+    );
+    assert!(
+        argv.iter().any(|a| a == "--no-approve"),
+        "the checkout's own pi settings never load"
+    );
+    assert!(argv.iter().any(|a| a == "--session-id"), "{argv:?}");
+    for isolated in ["--no-tools", "--agent-dir", "--no-skills"] {
+        assert!(
+            !argv.iter().any(|a| a == isolated),
+            "{isolated} in {argv:?}"
+        );
+    }
+    let prompt = t.last_prompt();
+    assert!(prompt.starts_with("# Code Review\n"), "the standard prompt");
+    assert!(
+        prompt.contains("git merge-base main HEAD"),
+        "All changes against main"
+    );
+    let mut places: Vec<String> = t.drafts(&pr).await.iter().map(place).collect();
+    places.sort();
+    assert_eq!(
+        places,
+        [
+            ":0-0 pre_existing ai=true",
+            "a.txt:0-0 nit ai=true",
+            "a.txt:0-1 important ai=true",
+            "b.txt:1-3 nit ai=true",
+            "src/app.ts:0-4 nit ai=true"
+        ],
+        "a general note, a whole-file one, a line and a range (its absolute path made relative)"
+    );
+    // The deep prompt, when picked.
+    t.start(&pr, "deep").await;
+    t.settled(&pr).await;
+    assert!(t.last_prompt().contains("Pass 1"));
+}
+
+#[actix::test]
+async fn a_rerun_replaces_untouched_findings_and_keeps_an_edited_one() {
+    let t = setup(&[]).await;
+    let pr = t.local();
+    t.start(&pr, "standard").await;
+    t.settled(&pr).await;
+    let drafts = t.drafts(&pr).await;
+    let mut edited = drafts
+        .iter()
+        .find(|d| d["severity"] == "important")
+        .unwrap()
+        .clone();
+    edited["body"] = json!("My own words now.");
+    t.a.call("PrService/SaveDraft", json!({"pr": pr, "draft": edited}))
+        .await;
+    t.start(&pr, "standard").await;
+    t.settled(&pr).await;
+    let after = t.drafts(&pr).await;
+    assert_eq!(after.len(), 6, "five new findings and the edited one");
+    let mine = after.iter().find(|d| d["id"] == edited["id"]).unwrap();
+    assert_eq!(mine["body"], "My own words now.");
+    assert!(
+        mine["ai"].as_bool() != Some(true),
+        "an edited finding is the reader's"
+    );
+    assert_eq!(after.iter().filter(|d| d["ai"] == true).count(), 5);
+}
+
+#[actix::test]
+async fn an_unreadable_answer_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let replies = dir.path().join("replies.txt");
+    std::fs::write(
+        &replies,
+        "No block here, <anvil-review:{NONCE}> only an opening.",
+    )
+    .unwrap();
+    let t = setup(&[("FAKE_PI_REPLIES", replies.display().to_string())]).await;
+    let pr = t.local();
+    t.start(&pr, "standard").await;
+    let s = t.settled(&pr).await;
+    assert!(
+        s["failed"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unparseable"),
+        "{s}"
+    );
+    // What pi answered is kept for the reader, with the model its saved session reopens with.
+    assert!(
+        s["failed"]["answer"]
+            .as_str()
+            .unwrap()
+            .starts_with("No block here")
+    );
+    assert!(
+        !s["failed"]["model"].as_str().unwrap_or("").is_empty(),
+        "{s}"
+    );
+    let (_, argv) = t.last_start();
+    assert!(
+        argv.windows(2).any(|w| w[0] == "--session-id"),
+        "the run is saved, so its log can be read: {argv:?}"
+    );
+    assert!(t.drafts(&pr).await.is_empty());
+
+    // What pi did: the saved run reopens by its file (pi finds an id only among sessions from the same cwd, and the
+    // review ran in the checkout), with the prompt in its history.
+    let chat = s["failed"]["chatId"].clone();
+    t.a.call(
+        "AgentService/OpenChat",
+        json!({"chatId": chat, "model": s["failed"]["model"]}),
+    )
+    .await;
+    let mut rx = stream(&t.a.base, "AgentService/WatchChat", json!({"chatId": chat})).await;
+    let first = rx.recv().await.unwrap();
+    assert!(
+        first["history"][0]["text"]
+            .as_str()
+            .is_some_and(|p| p.starts_with("# Code Review")),
+        "{first}"
+    );
+    let (_, argv) = t.last_start();
+    assert!(
+        argv.windows(2)
+            .any(|w| w[0] == "--session"
+                && w[1].ends_with(&format!("{}.jsonl", chat.as_str().unwrap()))),
+        "{argv:?}"
+    );
+}
+
+#[actix::test]
+async fn local_drafts_are_kept_never_sent_and_copied_as_markdown() {
+    let t = setup(&[]).await;
+    let pr = t.local();
+    t.a.call(
+        "PrService/SaveDraft",
+        json!({"pr": pr, "draft": {"path": "a.txt", "side": "after", "line": 1, "body": "Mine."}}),
+    )
+    .await;
+    assert_eq!(t.drafts(&pr).await.len(), 1);
+    let refused =
+        t.a.refused(
+            "PrService/SubmitReview",
+            json!({"pr": pr, "event": "comment", "body": "x", "headSha": "h"}),
+        )
+        .await;
+    assert_eq!(refused, "Not available for local reviews.");
+    t.start(&pr, "standard").await;
+    t.settled(&pr).await;
+    let md =
+        t.a.call("AiReviewService/GetReviewMarkdown", json!({"pr": pr}))
+            .await;
+    let text = md["text"].as_str().unwrap();
+    assert!(
+        text.starts_with(
+            "# Code Review Feedback\n\n**Diff:** All changes since `main` (committed + uncommitted + untracked)\n\n\
+             ## Global comments\n\n[pre_existing] The repo has no tests.\n\n**Reasoning:** Looked for them.\n\n"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("### Line 1 (new)\nMine.\n"), "{text}");
+    // Plannotator's suffix: the agent checks each finding and changes nothing yet.
+    assert!(
+        text.ends_with(
+            "Do not change any code until we have discussed the verdicts and validated findings."
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("### Lines 1-3 (new)\n[nit] b.txt's block reads oddly."),
+        "{text}"
+    );
+}
+
+/// A bare "Forgejo" repository holding `repo`'s branches and the PR's head as `refs/pull/1/head`; `repo`'s origin
+/// names it by the mock Forgejo's URL (rewritten to the bare folder), so Anvil matches it to the PR.
+fn as_forgejo_checkout(t: &T) -> String {
+    let bare = t.dir.path().join("forge.git");
+    git(
+        t.dir.path(),
+        &["init", "-q", "--bare", bare.to_str().unwrap()],
+    );
+    let url = format!("{}/o/r.git", t.forge_url);
+    git(&t.repo, &["remote", "add", "origin", &url]);
+    git(
+        &t.repo,
+        &["config", &format!("url.{}.insteadOf", bare.display()), &url],
+    );
+    git(
+        &t.repo,
+        &[
+            "push",
+            "-q",
+            "origin",
+            "main",
+            "feature",
+            "feature:refs/pull/1/head",
+        ],
+    );
+    git(&t.repo, &["checkout", "-q", "main"]);
+    git(&t.repo, &["rev-parse", "feature"])
+}
+
+fn add_pr(t: &T, head: &str) {
+    let diff = git(&t.repo, &["diff", "main", head]) + "\n";
+    let mut f = t.forge.lock().unwrap();
+    f.prs = vec![pr(
+        &t.forge_url,
+        "o/r",
+        1,
+        "ana",
+        "2026-11-16T10:00:00Z",
+        head,
+    )];
+    f.diffs.insert(key("o/r", 1), diff);
+}
+
+fn forgejo() -> Value {
+    json!({"owner": "o", "repo": "r", "index": 1})
+}
+
+#[actix::test]
+async fn a_pr_with_an_added_checkout_is_reviewed_in_a_worktree_at_its_head_removed_after() {
+    let t = setup(&[]).await;
+    let head = as_forgejo_checkout(&t);
+    add_pr(&t, &head);
+    t.a.call(
+        "LocalService/AddRepo",
+        json!({"path": t.repo.display().to_string()}),
+    )
+    .await;
+    let setup =
+        t.a.call("AiReviewService/GetAiReviewSetup", json!({"pr": forgejo()}))
+            .await;
+    assert!(setup.get("diffOnly").is_none(), "{setup}");
+    t.start(&forgejo(), "standard").await;
+    let s = t.settled(&forgejo()).await;
+    assert_eq!(s["result"]["correctness"], "Issues Found", "{s}");
+    let (cwd, _) = t.last_start();
+    assert_ne!(cwd, t.repo.display().to_string());
+    assert!(t.last_prompt().contains("git diff origin/main...HEAD"));
+    // The worktree is gone once the run ended, and git forgot it.
+    let gone = async {
+        while Path::new(&cwd).exists() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), gone)
+        .await
+        .expect("removed");
+    assert!(!git(&t.repo, &["worktree", "list"]).contains(&cwd));
+    // The findings are this account's drafts; a range sent to Forgejo names its lines.
+    let drafts = t.drafts(&forgejo()).await;
+    assert_eq!(drafts.len(), 5);
+    t.a.call(
+        "PrService/SubmitReview",
+        json!({"pr": forgejo(), "event": "comment", "body": "", "headSha": head}),
+    )
+    .await;
+    let posts = format!("{:?}", t.forge.lock().unwrap().posts);
+    assert!(
+        posts.contains("Lines 1–3: b.txt's block reads oddly."),
+        "{posts}"
+    );
+}
+
+#[actix::test]
+async fn a_pr_without_a_checkout_sends_its_diff() {
+    let t = setup(&[]).await;
+    let head = git(&t.repo, &["rev-parse", "feature"]);
+    add_pr(&t, &head);
+    let setup =
+        t.a.call("AiReviewService/GetAiReviewSetup", json!({"pr": forgejo()}))
+            .await;
+    assert!(
+        setup["diffOnly"]
+            .as_str()
+            .unwrap()
+            .contains("add this repository on Local")
+    );
+    t.start(&forgejo(), "standard").await;
+    t.settled(&forgejo()).await;
+    let prompt = t.last_prompt();
+    assert!(
+        prompt.contains("```diff\ndiff --git a/a.txt b/a.txt"),
+        "{prompt}"
+    );
+}
+
+#[actix::test]
+async fn cancel_ends_the_run_and_removes_its_worktree() {
+    let t = setup(&[("FAKE_PI_DELAY_MS", "3000".into())]).await;
+    let head = as_forgejo_checkout(&t);
+    add_pr(&t, &head);
+    t.a.call(
+        "LocalService/AddRepo",
+        json!({"path": t.repo.display().to_string()}),
+    )
+    .await;
+    t.start(&forgejo(), "standard").await;
+    // Wait until pi started in its worktree.
+    let started = async {
+        loop {
+            if !t.log("prompts.jsonl").is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), started)
+        .await
+        .expect("pi started");
+    let (cwd, _) = t.last_start();
+    assert!(Path::new(&cwd).exists());
+    t.a.call("AiReviewService/CancelAiReview", json!({"pr": forgejo()}))
+        .await;
+    let s = t.settled(&forgejo()).await;
+    assert!(
+        s.get("result").is_none() && s.get("failed").is_none(),
+        "{s}"
+    );
+    let gone = async {
+        while Path::new(&cwd).exists() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), gone)
+        .await
+        .expect("removed");
+    assert!(t.drafts(&forgejo()).await.is_empty());
+}

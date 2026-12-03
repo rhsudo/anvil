@@ -535,6 +535,11 @@ message ReviewDraft {
   string body = 5;
   string head_sha = 6; // the head it was written on
   string reply_to = 7; // a thread id
+  // From an AI review (G14b): `important`, `nit` or `pre_existing`; empty for the reader's own.
+  string severity = 8;
+  string reasoning = 9;
+  bool ai = 10; // written by the last AI review and not edited since
+  uint32 start_line = 11; // a range `start_line`..`line`; 0 for one line. `line` 0 is a whole-file note, `path` "" a general one
 }
 
 message ReviewThreads {

@@ -423,8 +423,9 @@ async fn a_repositorys_config_never_runs_a_command() {
 #[actix::test]
 async fn forgejo_only_reads_refuse_a_local_review() {
     let l = setup().await;
+    // GetThreads answers since G14b (local drafts); sending them still is not.
     for method in [
-        "PrService/GetThreads",
+        "PrService/SubmitReview",
         "PrService/GetSummary",
         "PrService/GetChecks",
         "PrService/GetPrActions",

@@ -2099,6 +2099,9 @@ pub struct GuideSource {
     pub url: String,
     pub title: String,
     pub description: String,
+    pub head_branch: String,
+    /// The branch the PR merges into; for a local review, the base in words ("origin/main").
+    pub base_branch: String,
     pub head_sha: String,
     pub links: Links,
     pub files: Vec<ChangedFile>,
@@ -2199,6 +2202,8 @@ impl Handler<GetGuideSource> for PrActor {
                 url: loaded.member.url.clone(),
                 title: loaded.member.title.clone(),
                 description: loaded.member.description.clone(),
+                head_branch: loaded.member.head_branch.clone(),
+                base_branch: loaded.member.base_branch.clone(),
                 head_sha: head.clone(),
                 links: Links {
                     base,
