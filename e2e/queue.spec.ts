@@ -125,6 +125,8 @@ test('the queue lists, filters, saves a view, stars, snoozes and mutes, and keep
 	await row(page, 1).getByText('Snooze…').click();
 	await row(page, 1).getByRole('button', { name: /^Tomorrow morning/ }).click();
 	await expect(row(page, 1)).toHaveCount(0);
+	// The row leaves at once (optimistic); the count is the server's. A reload before it could cancel the request.
+	await expect(page.getByText(/^Snoozed \(1\)/)).toBeVisible();
 	await page.reload();
 	await expect(row(page, 1)).toHaveCount(0);
 	await page.getByText(/^Snoozed \(1\)/).click();
@@ -135,6 +137,7 @@ test('the queue lists, filters, saves a view, stars, snoozes and mutes, and keep
 	// Mute #2: hidden, still hidden after a reload, and Unmute brings it back.
 	await row(page, 2).getByRole('button', { name: 'Mute' }).click();
 	await expect(row(page, 2)).toHaveCount(0);
+	await expect(page.getByText(/^Muted \(1\)/)).toBeVisible();
 	await page.reload();
 	await expect(row(page, 2)).toHaveCount(0);
 	await page.getByText(/^Muted \(1\)/).click();
