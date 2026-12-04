@@ -1529,3 +1529,109 @@ impl AiReviewService for AiReviewSvc {
         })
     }
 }
+
+pub struct TerminalSvc {
+    pub terminals: crate::terminals::Terminals,
+    pub pool: sqlx::SqlitePool,
+}
+
+impl TerminalService for TerminalSvc {
+    async fn watch_terminals(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, WatchTerminalsRequest>,
+    ) -> ServiceResult<ServiceStream<WatchTerminalsResponse>> {
+        let rx = self.terminals.watch();
+        let lists = futures::stream::unfold((rx, true), |(mut rx, first)| async move {
+            if !first && rx.changed().await.is_err() {
+                return None;
+            }
+            let r = WatchTerminalsResponse {
+                sessions: rx.borrow_and_update().clone(),
+                ..Default::default()
+            };
+            Some((Ok(r), (rx, false)))
+        });
+        Response::stream_ok(lists)
+    }
+
+    async fn start_terminal(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, StartTerminalRequest>,
+    ) -> ServiceResult<StartTerminalResponse> {
+        let r = request.to_owned_message();
+        let commands = crate::actors::terminals(&self.pool)
+            .await
+            .map_err(internal)?;
+        let command = match r.kind.as_str() {
+            "claude" => commands.claude_command,
+            "pi" => commands.pi_command,
+            _ => String::new(),
+        };
+        let size = (r.cols.min(1000) as u16, r.rows.min(1000) as u16);
+        let session = self
+            .terminals
+            .start_session(&r.kind, &r.cwd, &r.prompt, &command, size)
+            .await
+            .map_err(app_error)?;
+        Response::ok(StartTerminalResponse {
+            session: session.into(),
+            ..Default::default()
+        })
+    }
+
+    async fn stop_terminal(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, StopTerminalRequest>,
+    ) -> ServiceResult<StopTerminalResponse> {
+        self.terminals
+            .stop(&request.to_owned_message().id)
+            .map_err(app_error)?;
+        Response::ok(StopTerminalResponse::default())
+    }
+
+    async fn stop_all_terminals(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, StopAllTerminalsRequest>,
+    ) -> ServiceResult<StopAllTerminalsResponse> {
+        self.terminals.stop_all();
+        Response::ok(StopAllTerminalsResponse::default())
+    }
+
+    async fn dismiss_terminal(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, DismissTerminalRequest>,
+    ) -> ServiceResult<DismissTerminalResponse> {
+        self.terminals
+            .dismiss(&request.to_owned_message().id)
+            .await
+            .map_err(app_error)?;
+        Response::ok(DismissTerminalResponse::default())
+    }
+
+    async fn mark_terminal_seen(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, MarkTerminalSeenRequest>,
+    ) -> ServiceResult<MarkTerminalSeenResponse> {
+        self.terminals
+            .mark_seen(&request.to_owned_message().id)
+            .await;
+        Response::ok(MarkTerminalSeenResponse::default())
+    }
+
+    async fn get_terminal_token(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, GetTerminalTokenRequest>,
+    ) -> ServiceResult<GetTerminalTokenResponse> {
+        Response::ok(GetTerminalTokenResponse {
+            token: self.terminals.token().to_owned(),
+            ..Default::default()
+        })
+    }
+}

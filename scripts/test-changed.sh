@@ -31,6 +31,7 @@ for f in $changed; do
     crates/core/src/*.rs) add_core "$stem"; add_server "$stem"; add_spec "${stem//_/-}" ;;
     crates/core/tests/*/* | crates/core/tests/fixtures.rs | tests/fixtures/*) all_core=1 ;;
     crates/core/tests/*.rs) add_core "$stem" ;;
+    tests/fake-cli/*) add_server terminals; add_spec terminals ;;
     crates/server/src/agent/* | tests/fake-pi/*)
       add_server agent guide ai_review briefings; add_spec chat guide ai-review briefings ;;
     crates/server/src/*.rs) add_server "$stem"; add_spec "${stem//_/-}" ;;
@@ -52,11 +53,13 @@ for f in $changed; do
           | *review.svelte* | *QuietChip* | *icons*) add_spec pr quiet local ;;
         *CommitsTab*) add_spec commits ;;
         *ChecksTab* | *tail.ts) add_spec checks ;;
-        *MergePanel* | *QuickMerge* | *PrSidebar* | *SidePanel*) add_spec pr-actions ;;
+        *MergePanel* | *QuickMerge* | *PrSidebar*) add_spec pr-actions ;;
+        *SidePanel*) add_spec pr-actions local terminals ;;
         *BriefingBar*) add_spec briefings ;;
         *queue.svelte* | *QueueRow* | *SnoozeMenu* | *SyncLine* | */routes/queue/*) add_spec queue ;;
         */routes/overview/*) add_spec overview ;;
-        */routes/local/*) add_spec local ;;
+        *Terminal* | *terminals.svelte*) add_spec terminals ;;
+        */routes/local/*) add_spec local terminals ;;
         */routes/pr/*) add_spec pr ;;
         ui/src/routes/+page.svelte) add_spec auth smoke ;;
         *) all_e2e=1 ;; # shared UI: api.ts, ui.ts, the layout, styles

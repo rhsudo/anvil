@@ -1,0 +1,123 @@
+import { expect, test, type Page } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { scratch } from './scratch.ts';
+
+// Agent terminals: a session started from the Local tab runs the agent CLI (the fake, set in Settings as a reader
+// would) in a real PTY. It takes the first prompt and a session id, echoes typing, follows resizes, survives a reload
+// and a second tab, shows in the header, wants the reader after a bell, sits beside a review, and stops.
+
+const fake = `node ${join(import.meta.dirname, '../tests/fake-cli/fake-cli.mjs')}`;
+
+function repo(): string {
+	const dir = scratch('term-');
+	const git = (...args: string[]) =>
+		execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd: dir });
+	git('init', '-q');
+	git('config', 'core.excludesFile', '/dev/null');
+	writeFileSync(join(dir, 'a.txt'), 'a\n');
+	git('add', '.');
+	git('commit', '-qm', 'base');
+	return dir;
+}
+
+async function setCommands(page: Page, command: string) {
+	await page.goto('/');
+	await page.getByLabel('Claude Code command').fill(command);
+	await page.getByLabel('pi command').fill(command);
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+}
+
+const screen = (page: Page) => page.getByTestId('terminal').locator('.xterm-rows');
+
+async function say(page: Page, text: string) {
+	await page.getByTestId('terminal').click();
+	await page.keyboard.type(text);
+	await page.keyboard.press('Enter');
+}
+
+test('an agent terminal runs beside a review, survives a reload and a second tab, and stops', async ({ page, context }) => {
+	await setCommands(page, fake);
+	try {
+		const dir = repo();
+		await page.goto('/local');
+		await page.getByLabel('Repository folder').fill(dir);
+		await page.getByRole('button', { name: 'Add' }).click();
+		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
+
+		// New session: Claude Code with a first prompt opens at full width. The view's first token request fails (Anvil
+		// restarting, say): it says so and tries again rather than staying blank.
+		let failOnce = true;
+		await page.route('**/GetTerminalToken', (route) => (failOnce ? ((failOnce = false), route.abort()) : route.continue()));
+		await page.getByRole('button', { name: 'New session in main' }).click();
+		await page.getByLabel('First prompt (optional)').fill('fix the bug');
+		await page.getByRole('button', { name: 'Start' }).click();
+		await expect(page).toHaveURL(/\/local\/terminal\?id=/);
+		await expect(screen(page)).toContainText(/argv:--session-id\|[0-9a-f-]{36}\|--\|fix the bug/);
+		await say(page, 'hello');
+		await expect(screen(page)).toContainText('you said: hello');
+
+		// The view's size follows the window.
+		await page.setViewportSize({ width: 900, height: 600 });
+		await expect(screen(page)).toContainText(/size:\d+x\d+/);
+
+		// The header counts it; a reload redraws the screen as it was.
+		await expect(page.getByTestId('terminal-count')).toHaveText('Terminals: 1');
+		await page.reload();
+		await expect(screen(page)).toContainText('you said: hello');
+
+		// A second tab shows the same session; what one types, both see.
+		const second = await context.newPage();
+		await second.goto(page.url());
+		await expect(screen(second)).toContainText('you said: hello');
+		await say(second, 'from two');
+		await expect(screen(page)).toContainText('you said: from two');
+		await second.close();
+
+		// A bell wants the reader: a dot in the header and the list, cleared by opening the session.
+		await say(page, 'bell');
+		await expect(screen(page)).toContainText('rang');
+		await page.getByRole('link', { name: 'Local' }).click();
+		const row = page.getByTestId('terminal-session');
+		await expect(row.getByLabel('Wants you')).toBeVisible();
+		await expect(page.getByLabel('A session wants you')).toBeVisible();
+		await row.getByRole('link').click();
+		await expect(screen(page)).toContainText('rang');
+		await expect(page.getByLabel('A session wants you')).toHaveCount(0);
+
+		// Collapse returns to the review with the session in its panel; a shell joins it there.
+		await page.getByRole('link', { name: 'Back to the review panel' }).click();
+		const panel = page.getByTestId('side-panel');
+		await expect(panel.getByRole('tab', { name: 'Claude Code' })).toBeVisible();
+		await expect(screen(page)).toContainText('you said: hello');
+		await panel.getByRole('button', { name: '+ New session' }).click();
+		await panel.getByLabel('Shell').check();
+		await expect(panel.getByLabel('First prompt (optional)')).toHaveCount(0);
+		await panel.getByRole('button', { name: 'Start' }).click();
+		await expect(panel.getByRole('tab', { name: 'Shell' })).toBeVisible();
+		await expect(page.getByTestId('terminal-count')).toHaveText('Terminals: 2');
+
+		// A second Claude Code after the shell is numbered among its kind: 1 and 2, not by its place in the row.
+		await panel.getByRole('button', { name: '+ New session' }).click();
+		await panel.getByRole('button', { name: 'Start' }).click();
+		await expect(panel.getByRole('tab', { name: 'Claude Code 2' })).toBeVisible();
+		await expect(panel.getByRole('tab', { name: 'Claude Code 1' })).toBeVisible();
+		await expect(page.getByTestId('terminal-count')).toHaveText('Terminals: 3');
+		await panel.getByRole('link', { name: 'Expand' }).click();
+		await expect(page).toHaveURL(/\/local\/terminal\?id=/);
+
+		// Stop all ends both; ended sessions stay listed until dismissed.
+		await page.getByRole('link', { name: 'Local' }).click();
+		await page.getByRole('button', { name: 'Stop all' }).click();
+		await expect(row.filter({ hasText: 'ended' })).toHaveCount(3);
+		await expect(page.getByTestId('terminal-count')).toHaveCount(0);
+		for (let n = 3; n > 0; n--) {
+			await row.first().getByRole('button', { name: 'Dismiss' }).click();
+			await expect(row).toHaveCount(n - 1);
+		}
+	} finally {
+		await setCommands(page, '');
+	}
+});

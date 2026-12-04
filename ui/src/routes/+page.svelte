@@ -29,6 +29,9 @@
 	const briefLevels = $derived(models.find((m) => m.id === briefModel)?.thinking ?? []);
 	/** How many model calls run at once (G8). */
 	let modelCalls = $state(1);
+	/** The commands agent terminals start; empty runs `claude` or `pi` from PATH. */
+	let claudeCommand = $state('');
+	let piCommand = $state('');
 	let saveMessage = $state('');
 	let token = $state('');
 	let authStatus = $state<AuthStatus | undefined>();
@@ -120,6 +123,8 @@
 		briefModel = s?.briefings?.model ?? '';
 		briefThinking = s?.briefings?.thinking ?? '';
 		modelCalls = s?.modelCalls?.atOnce || 1;
+		claudeCommand = s?.terminals?.claudeCommand ?? '';
+		piCommand = s?.terminals?.piCommand ?? '';
 	}
 
 	async function saveCode(next: typeof code) {
@@ -156,7 +161,8 @@
 					// With no levels known (pi unavailable, or the model gone), the stored level is kept.
 					ai: { model: aiModel, thinking: !aiLevels.length || aiLevels.includes(aiThinking) ? aiThinking : '' },
 					briefings: { model: briefModel, thinking: !briefLevels.length || briefLevels.includes(briefThinking) ? briefThinking : '' },
-					modelCalls: { atOnce: modelCalls || 1 }
+					modelCalls: { atOnce: modelCalls || 1 },
+					terminals: { claudeCommand, piCommand }
 				}
 			});
 			show(r.settings);
@@ -226,6 +232,14 @@
 				<option value="">Lowest</option>
 				{#each briefLevels as l (l)}<option value={l}>{l}</option>{/each}
 			</select>
+			<h2 class="mt-2 text-[length:var(--type-section-title)] font-semibold">Terminals</h2>
+			<p class="text-[length:var(--type-caption)] text-muted-foreground">
+				What a Claude Code or pi session in the Local tab runs, as a command line. Empty runs <code>claude</code> or <code>pi</code> from your PATH. A Shell session runs your login shell.
+			</p>
+			<label for="claude-command" class={label}>Claude Code command</label>
+			<input id="claude-command" class={field} bind:value={claudeCommand} placeholder="claude" />
+			<label for="pi-command" class={label}>pi command</label>
+			<input id="pi-command" class={field} bind:value={piCommand} placeholder="pi" />
 			<div class="flex items-center gap-3">
 				<button type="submit" class={primary}>Save</button>
 				<span role="status" class="text-[length:var(--type-control)] text-muted-foreground">{saveMessage}</span>

@@ -94,7 +94,8 @@ async fn health_and_settings_over_http() {
         "jobLogs": {},
         "ai": {},
         "briefings": {},
-        "modelCalls": {"atOnce": 1}
+        "modelCalls": {"atOnce": 1},
+        "terminals": {}
     }});
     assert_eq!(
         call(&base, "SettingsService/UpdateSettings", set).await,

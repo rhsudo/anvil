@@ -119,10 +119,10 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    with patches, `left_out` with reasons, `trimmed`, a `key` that moves with the review). Secret filtering lives
    there and in `local::secret_reason` (the Guide's local source uses it), never in a prompt builder, so every client
    gets it. The worktree's chat (`local_chats`) formats the context into pi's system prompt; Update sends it as a
-   message. **The terminal slot**: an interactive agent session on the same workspace (pi or another agent CLI in a
-   terminal, reaching Anvil through an MCP server) is a later group. It adds a session kind and an isolation profile
-   next to `SessionKind`, a terminal view inside `SidePanel.svelte` beside `WorkspaceChat`, and MCP tools that return
-   `ReviewContext` and file text as they are; it should not need chat reshaped.
+   message. **Terminals** (agent terminals) are not a pi session: `crates/server/src/terminals.rs` runs Claude Code,
+   pi or a shell interactively in a PTY, outside `agent/` and its model queue (`docs/decisions.md`, Agent terminals).
+   An MCP server that lets those CLIs read `ReviewContext` and file text is a later goal; it should not need chat
+   reshaped.
 16. **pi profiles** (G14b): `agent::Profile` says how pi starts. `Isolated` (the default: chats, the Guide, `quick`)
    runs pi under Anvil's own `--agent-dir` with no tools, skills or extensions, in that dir. `Review { cwd }` (the AI
    review only) is Plannotator's pi invocation: the user's own pi setup, cwd a checkout, every tool except

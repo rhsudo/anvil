@@ -9,6 +9,7 @@ import { LocalService } from '../client/anvil/v1/local_pb.ts';
 import { PrService } from '../client/anvil/v1/pr_pb.ts';
 import { QueueService } from '../client/anvil/v1/queue_pb.ts';
 import { SettingsService } from '../client/anvil/v1/settings_pb.ts';
+import { TerminalService } from '../client/anvil/v1/terminal_pb.ts';
 
 const transport = createConnectTransport({ baseUrl: '/api' });
 
@@ -21,3 +22,4 @@ export const agent = createClient(AgentService, transport);
 export const guide = createClient(GuideService, transport);
 export const local = createClient(LocalService, transport);
 export const aiReview = createClient(AiReviewService, transport);
+export const terminal = createClient(TerminalService, transport);

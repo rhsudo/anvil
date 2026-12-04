@@ -1,0 +1,52 @@
+<!--
+	Starts a terminal session in a folder (agent terminals): Claude Code or pi, with an optional first prompt, or a
+	plain shell. The CLI runs as you, with your own setup, and stays interactive after the prompt.
+-->
+<script lang="ts">
+	import { ConnectError } from '@connectrpc/connect';
+	import { terminal } from './api.ts';
+	import { field, ghost, label, primary } from './ui.ts';
+
+	let { cwd, onstarted, oncancel }: { cwd: string; onstarted: (id: string) => void; oncancel?: () => void } = $props();
+
+	let kind = $state('claude');
+	let prompt = $state('');
+	let busy = $state(false);
+	let error = $state('');
+
+	async function start(e: SubmitEvent) {
+		e.preventDefault();
+		busy = true;
+		error = '';
+		try {
+			const r = await terminal.startTerminal({ kind, cwd, prompt: kind === 'shell' ? '' : prompt });
+			prompt = '';
+			onstarted(r.session?.id ?? '');
+		} catch (err) {
+			error = ConnectError.from(err).rawMessage;
+		} finally {
+			busy = false;
+		}
+	}
+</script>
+
+<form class="flex flex-col gap-2" onsubmit={start} aria-label="New session">
+	<fieldset class="flex items-center gap-3 text-[length:var(--type-control)]">
+		<legend class="sr-only">Run</legend>
+		{#each [['claude', 'Claude Code'], ['pi', 'pi'], ['shell', 'Shell']] as [value, text] (value)}
+			<label class="flex items-center gap-1"><input type="radio" name="kind" {value} bind:group={kind} />{text}</label>
+		{/each}
+	</fieldset>
+	{#if kind !== 'shell'}
+		<label class="flex flex-col gap-1">
+			<span class={label}>First prompt (optional)</span>
+			<textarea rows="3" class={field} bind:value={prompt} placeholder="What should it do? You can keep talking to it afterwards."></textarea>
+		</label>
+	{/if}
+	<p class="text-[length:var(--type-caption)] text-muted-foreground">Runs in {cwd} as you, with your own skills, plugins and MCP servers. Model calls it makes are not in Anvil's model queue.</p>
+	{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
+	<div class="flex gap-2">
+		<button class={primary} disabled={busy}>Start</button>
+		{#if oncancel}<button type="button" class={ghost} onclick={oncancel}>Cancel</button>{/if}
+	</div>
+</form>

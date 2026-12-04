@@ -5,6 +5,8 @@
 	import { resolve } from '$app/paths';
 	import favicon from '#lib/assets/favicon.svg';
 	import ModelQueue from '#lib/ModelQueue.svelte';
+	import TerminalCount from '#lib/TerminalCount.svelte';
+	import { watchTerminals } from '#lib/terminals.svelte.ts';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -18,8 +20,15 @@
 		return () => dark.removeEventListener('change', apply);
 	});
 
+	// Terminal sessions, for the header's count and every view of them.
+	onMount(() => {
+		const abort = new AbortController();
+		void watchTerminals(abort.signal);
+		return () => abort.abort();
+	});
+
 	// A PR's diff (or a local review's) needs the whole window, split layout most of all.
-	const wide = $derived((page.route.id?.startsWith('/pr/') || page.route.id === '/local/review') ?? false);
+	const wide = $derived((page.route.id?.startsWith('/pr/') || page.route.id === '/local/review' || page.route.id === '/local/terminal') ?? false);
 
 	const links = [
 		{ href: resolve('/overview'), label: 'Overview' },
@@ -51,7 +60,10 @@
 					aria-current={page.url.pathname === link.href ? 'page' : undefined}>{link.label}</a
 				>
 			{/each}
-			<ModelQueue />
+			<span class="ml-auto flex items-center gap-4">
+				<ModelQueue />
+				<TerminalCount />
+			</span>
 		</nav>
 	</header>
 	<div class="mx-auto px-6 {wide ? 'flex min-h-0 w-full max-w-none flex-1 flex-col pt-4' : 'max-w-5xl py-6'}">

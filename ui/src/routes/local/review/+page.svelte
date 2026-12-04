@@ -14,6 +14,7 @@
 	import CommitsTab from '#lib/CommitsTab.svelte';
 	import GuideTab from '#lib/GuideTab.svelte';
 	import WorkspaceChat from '#lib/WorkspaceChat.svelte';
+	import WorktreeTerminals from '#lib/WorktreeTerminals.svelte';
 	import { loadThreads } from '#lib/comments.svelte.ts';
 	import ReviewTab from '#lib/ReviewTab.svelte';
 	import { resetReview, type Place, type PrRef } from '#lib/review.svelte.ts';
@@ -120,6 +121,15 @@
 		chatOpen = open;
 		localStorage.setItem(CHAT, open ? '1' : '0');
 	}
+
+	// The worktree's terminals (agent terminals): opened by its button, or by a link naming a session (`terminal=`).
+	const TERMINAL = 'anvil.localTerminal.open';
+	let terminalOpen = $state(globalThis.localStorage?.getItem(TERMINAL) === '1' || !!page.url.searchParams.get('terminal'));
+	let terminalId = $state(page.url.searchParams.get('terminal') ?? '');
+	function setTerminal(open: boolean) {
+		terminalOpen = open;
+		localStorage.setItem(TERMINAL, open ? '1' : '0');
+	}
 </script>
 
 <svelte:head><title>{p?.title ?? 'Local review'} · Anvil</title></svelte:head>
@@ -153,6 +163,7 @@
 					</label>
 				{/if}
 				<button type="button" class={secondary} aria-pressed={chatOpen} onclick={() => setChat(!chatOpen)}>Chat</button>
+				<button type="button" class={secondary} aria-pressed={terminalOpen} onclick={() => setTerminal(!terminalOpen)}>Terminal</button>
 			</div>
 			<p class="mt-1 text-[length:var(--type-control)] text-muted-foreground">
 				{workspace.path}{#if mode} · {mode.description}{/if}
@@ -208,5 +219,8 @@
 	</div>
 	{#if chatOpen}
 		<WorkspaceChat {workspace} fingerprint={seen} onclose={() => setChat(false)} />
+	{/if}
+	{#if terminalOpen}
+		<WorktreeTerminals cwd={workspace.path} bind:selected={terminalId} onclose={() => setTerminal(false)} />
 	{/if}
 </div>

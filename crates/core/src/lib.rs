@@ -67,6 +67,7 @@ pub mod summary;
 pub mod symbol_outline;
 pub mod syntax_contents;
 pub mod syntax_scope;
+pub mod terminal;
 pub mod tree_symbol_review;
 pub mod tree_symbols;
 pub mod tree_viewed_files;
