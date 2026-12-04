@@ -161,6 +161,21 @@
 	/** Pictures (G8): how many the guide planned, and the sections still drawing, in the order the server draws them. */
 	const planned = $derived(current?.sections.filter((s) => s.picture).length ?? 0);
 	const drawing = $derived(current?.sections.flatMap((s, i) => (s.picture?.state.case === 'drawing' ? [i] : [])) ?? []);
+	/** Pictures whose drawing stopped before it finished (Anvil stopped, Cancel): Draw again draws them. */
+	const stopped = $derived(current?.sections.filter((s) => s.picture?.stopped).length ?? 0);
+
+	let redrawing = $state(false);
+	async function drawAgain() {
+		actionError = '';
+		redrawing = true;
+		try {
+			await guide.drawPictures({ pr: prRef });
+		} catch (e) {
+			actionError = ConnectError.from(e).rawMessage;
+		} finally {
+			redrawing = false;
+		}
+	}
 	const written = $derived(current ? new Date(Number(current.writtenMs)).toLocaleString() : '');
 	/** A file's card in its section, brought into view from the section's file list. */
 	const fileId = (i: number, path: string) => `guide-${i + 1}-${path.replace(/[^A-Za-z0-9]+/g, '-')}`;
@@ -289,6 +304,13 @@
 						<span class="rounded border border-border px-1.5 text-foreground/80" role="status" data-testid="pictures-progress"
 							>Pictures: {planned - drawing.length} of {planned} done, drawing “{current.sections[drawing[0]].title}”</span
 						>
+						<button type="button" class="underline hover:text-foreground" onclick={cancel}>Stop</button>
+					{:else if stopped}
+						<span>·</span>
+						<span class="rounded border border-border px-1.5 text-foreground/80" data-testid="pictures-stopped"
+							>{stopped} {stopped === 1 ? 'picture' : 'pictures'} stopped before {stopped === 1 ? 'it' : 'they'} finished</span
+						>
+						<button type="button" class="underline hover:text-foreground disabled:opacity-50" disabled={redrawing} onclick={drawAgain}>Draw again</button>
 					{/if}
 					{#if current.stale}
 						<span class="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 text-amber-700 dark:text-amber-400" role="status"

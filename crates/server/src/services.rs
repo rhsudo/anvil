@@ -1329,6 +1329,19 @@ impl GuideService for GuideSvc {
         Response::ok(CancelResponse::default())
     }
 
+    async fn draw_pictures(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, DrawPicturesRequest>,
+    ) -> ServiceResult<DrawPicturesResponse> {
+        let (repo, number) = pr_ref(request.to_owned_message().pr.as_option())?;
+        self.guides
+            .draw_again(&repo, number)
+            .await
+            .map_err(app_error)?;
+        Response::ok(DrawPicturesResponse::default())
+    }
+
     async fn set_reviewed(
         &self,
         _: RequestContext,

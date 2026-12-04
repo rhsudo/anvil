@@ -75,6 +75,8 @@ struct Setup {
     replies: PathBuf,
     prompts: PathBuf,
     argv: PathBuf,
+    /// The fake pi, for a fresh `Guides` (a restart) that writes with it.
+    agent: Agent,
     _dir: tempfile::TempDir,
 }
 
@@ -114,10 +116,11 @@ async fn setup(replies: &[String], env: &[(&str, &str)]) -> Setup {
         env: vars,
         timeout: Duration::from_secs(5),
     });
-    let guides = a.actors.guides.with_agent(agent);
+    let guides = a.actors.guides.with_agent(agent.clone());
     Setup {
         a,
         guides,
+        agent,
         forge,
         replies: replies_file,
         prompts: dir.path().join("prompts.jsonl"),
@@ -580,6 +583,8 @@ async fn a_failed_regenerate_leaves_no_picture_drawing_forever() {
             marked(json!({"svgIllustration": sample_picture()})),
             "not json".into(),
             "still not".into(),
+            marked(json!({"svgIllustration": sample_picture()})),
+            marked(json!({"verdict": "accept", "findings": []})),
         ],
         &[("FAKE_PI_DELAY_MS", "300")],
     )
@@ -609,5 +614,71 @@ async fn a_failed_regenerate_leaves_no_picture_drawing_forever() {
             .as_option()
             .and_then(|p| p.state.clone()),
         Some(P::Omitted("Drawing stopped before it finished.".into()))
+    );
+    // The failed regenerate does not block Draw again for the guide still showing.
+    s.guides.draw_again("o/r", 1).await.unwrap();
+    let Some(P::Ready(_)) = picture_of(&s.guides, 0).await.state else {
+        panic!("not drawn again")
+    };
+}
+
+/// A picture whose drawing never finished (Anvil stopped mid-drawing: nothing stored) shows as stopped after a restart,
+/// and Draw again draws it, only it, through the same pipeline. With nothing left, Draw again is refused.
+#[actix_rt::test]
+async fn a_picture_stopped_by_a_restart_is_drawn_again_on_request() {
+    use anvil_server::proto::anvil::v1::picture::State as P;
+    let pic = marked(json!({"svgIllustration": sample_picture()}));
+    let ok = marked(json!({"verdict": "accept", "findings": []}));
+    let s = setup(&[planned(), pic.clone(), ok.clone(), pic, ok], &[]).await;
+    s.guides.generate("o/r", 1, with_pictures()).await.unwrap();
+    settled(&s.guides).await;
+    picture_of(&s.guides, 0).await;
+    // As if Anvil had stopped before the picture was saved, then started again.
+    sqlx::query("DELETE FROM guide_pictures WHERE pr = 'o/r#1'")
+        .execute(&s.a.actors.pool)
+        .await
+        .unwrap();
+    let restarted = Guides::new(
+        s.a.actors.pool.clone(),
+        s.agent.clone(),
+        s.a.actors.pr.clone(),
+    );
+    let stopped = picture_of(&restarted, 0).await;
+    assert!(stopped.stopped, "{stopped:?}");
+    assert!(
+        settled(&restarted)
+            .await
+            .guide
+            .as_option()
+            .unwrap()
+            .sections[1]
+            .picture
+            .as_option()
+            .is_none(),
+        "no brief, nothing to draw"
+    );
+
+    // Two clicks at once: one draws, the other is refused (no second drawing out of Stop's reach).
+    let (a, b) = tokio::join!(
+        restarted.draw_again("o/r", 1),
+        restarted.draw_again("o/r", 1)
+    );
+    assert!(a.is_ok() != b.is_ok(), "{a:?} {b:?}");
+    let Some(P::Ready(_)) = picture_of(&restarted, 0).await.state else {
+        panic!("not drawn again")
+    };
+    let writers = read_lines(&s.prompts)
+        .iter()
+        .filter(|p| {
+            p["prompt"]
+                .as_str()
+                .is_some_and(|t| t.contains("Why three?"))
+        })
+        .count();
+    assert_eq!(writers, 2, "the first drawing, then the one drawn again");
+    let refused = restarted.draw_again("o/r", 1).await.unwrap_err();
+    assert!(
+        format!("{refused:?}").contains("No picture is left"),
+        "nothing left to draw"
     );
 }

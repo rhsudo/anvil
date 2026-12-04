@@ -13,8 +13,11 @@ service GuideService {
   rpc WatchGuide(WatchGuideRequest) returns (stream WatchGuideResponse);
   // Writes a new guide (replacing the PR's last one). Refused while one is being written.
   rpc Generate(GenerateRequest) returns (GenerateResponse);
-  // Stops the guide being written; the PR's last guide, if any, stays.
+  // Stops the guide being written, and its pictures being drawn; the PR's last guide, if any, stays.
   rpc Cancel(CancelRequest) returns (CancelResponse);
+  // Draws the guide's pictures whose drawing stopped before it finished (Anvil stopped, Cancel), one after another
+  // in the background. Refused while a guide is written or pictures are drawn, and when the PR moved since the guide.
+  rpc DrawPictures(DrawPicturesRequest) returns (DrawPicturesResponse);
   // Marks a section read or unread.
   rpc SetReviewed(SetReviewedRequest) returns (SetReviewedResponse);
 }
@@ -80,6 +83,8 @@ message Picture {
     // Why there is no picture: the check or the critic turned it down, or a call failed.
     string omitted = 3;
   }
+  // Omitted because its drawing stopped before it finished: DrawPictures draws it.
+  bool stopped = 4;
   // Waiting for the model queue or being drawn: AgentService.WatchModelQueue tells which ("Pictures · owner/repo#12").
   message Drawing {}
 }
@@ -226,6 +231,12 @@ message CancelRequest {
 }
 
 message CancelResponse {}
+
+message DrawPicturesRequest {
+  PrRef pr = 1;
+}
+
+message DrawPicturesResponse {}
 
 message SetReviewedRequest {
   PrRef pr = 1;

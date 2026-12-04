@@ -231,7 +231,7 @@ fn guide_proto(
                     Some(p) => Some(p.clone()).into(),
                     // Planned, but no drawing finished or runs (Anvil stopped while it drew).
                     None if s.diagram_brief.is_some() && stored.options.draw_pictures => {
-                        Some(omitted("Drawing stopped before it finished.")).into()
+                        Some(stopped()).into()
                     }
                     None => None.into(),
                 },
@@ -264,9 +264,21 @@ struct Run {
     task: Option<JoinHandle<()>>,
     /// The sections' pictures being drawn (G8), one after another.
     pictures: Option<JoinHandle<()>>,
+    /// A Draw again is preparing its pictures (reading the guide and the PR): a second one is refused.
+    claimed: bool,
 }
 
 impl Run {
+    /// A guide being written or pictures being drawn (or about to be).
+    fn busy(&self) -> bool {
+        self.claimed
+            || self.pictures.as_ref().is_some_and(|p| !p.is_finished())
+            || matches!(
+                self.state.borrow().state,
+                Some(pb::watch_guide_response::State::Writing(_))
+            )
+    }
+
     fn stop_pictures(&mut self) {
         if let Some(task) = self.pictures.take() {
             task.abort();
@@ -279,6 +291,53 @@ struct PictureJob {
     section: usize,
     source: String,
     brief: serde_json::Value,
+}
+
+/// The pictures a guide plans (sections with a brief, when it draws pictures) that `pick` keeps, with what the writer
+/// and critic read: the section and its files' patches.
+fn picture_jobs(
+    stored: &Stored,
+    source: &GuideSource,
+    pick: impl Fn(usize) -> bool,
+) -> Vec<PictureJob> {
+    if !stored.options.draw_pictures {
+        return vec![];
+    }
+    stored
+        .guide
+        .sections
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| pick(*i))
+        .filter_map(|(i, s)| {
+            let mut text = format!("# {}\n\n{}\n", s.title, s.overview);
+            for d in &s.diffs {
+                let patch = source
+                    .files
+                    .iter()
+                    .find(|f| f.filename == d.file)
+                    .and_then(|f| f.patch.as_deref());
+                text.push_str(&format!(
+                    "\ndiff --git a/{0} b/{0}\n{1}\n",
+                    d.file,
+                    patch.unwrap_or("(no text diff)")
+                ));
+            }
+            Some(PictureJob {
+                section: i,
+                source: text,
+                brief: s.diagram_brief.clone()?,
+            })
+        })
+        .collect()
+}
+
+/// A picture whose drawing ended before it finished (Anvil stopped, Cancel, Regenerate): Draw again draws it.
+fn stopped() -> pb::Picture {
+    pb::Picture {
+        stopped: true,
+        ..omitted("Drawing stopped before it finished.")
+    }
 }
 
 fn omitted(why: &str) -> pb::Picture {
@@ -311,7 +370,7 @@ impl Drop for Leftovers {
                     section.picture.as_option().and_then(|p| p.state.as_ref()),
                     Some(pb::picture::State::Drawing(_))
                 ) {
-                    section.picture = Some(omitted("Drawing stopped before it finished.")).into();
+                    section.picture = Some(stopped()).into();
                     changed = true;
                 }
             }
@@ -430,6 +489,7 @@ impl Guides {
             }),
             task: None,
             pictures: None,
+            claimed: false,
         });
         Ok(run.state.subscribe())
     }
@@ -633,35 +693,7 @@ impl Guides {
             .execute(&self.pool)
             .await
             .map_err(|e| failed(e.to_string(), ""))?;
-        let jobs: Vec<PictureJob> = match options.draw_pictures {
-            false => vec![],
-            true => stored
-                .guide
-                .sections
-                .iter()
-                .enumerate()
-                .filter_map(|(i, s)| {
-                    let mut text = format!("# {}\n\n{}\n", s.title, s.overview);
-                    for d in &s.diffs {
-                        let patch = source
-                            .files
-                            .iter()
-                            .find(|f| f.filename == d.file)
-                            .and_then(|f| f.patch.as_deref());
-                        text.push_str(&format!(
-                            "\ndiff --git a/{0} b/{0}\n{1}\n",
-                            d.file,
-                            patch.unwrap_or("(no text diff)")
-                        ));
-                    }
-                    Some(PictureJob {
-                        section: i,
-                        source: text,
-                        brief: s.diagram_brief.clone()?,
-                    })
-                })
-                .collect(),
-        };
+        let jobs = picture_jobs(&stored, &source, |_| true);
         let drawing = pb::Picture {
             state: Some(pb::picture::State::Drawing(Default::default())),
             ..Default::default()
@@ -690,7 +722,22 @@ impl Guides {
         jobs: Vec<PictureJob>,
     ) {
         let mut runs = self.runs.lock().await;
-        let Some(run) = runs.get_mut(key) else { return };
+        if let Some(run) = runs.get_mut(key) {
+            self.start_pictures(run, key, label, options, jobs);
+        }
+    }
+
+    /// Starts drawing `jobs` for `run`, ending any drawing it still had, so no drawing task is ever out of reach of
+    /// Stop.
+    fn start_pictures(
+        &self,
+        run: &mut Run,
+        key: &str,
+        label: &str,
+        options: &GuideOptions,
+        jobs: Vec<PictureJob>,
+    ) {
+        run.stop_pictures();
         let (agent, pool, state, key) = (
             self.agent.clone(),
             self.pool.clone(),
@@ -760,6 +807,91 @@ impl Guides {
             }
         })
         .await
+    }
+
+    /// Draws the guide's pictures that stopped before they finished (no stored picture, though planned), as after a
+    /// guide is written: in order, in the background, cancellable. Only for the guide of the PR's current head.
+    pub async fn draw_again(&self, repo: &str, number: u64) -> Result<(), AppError> {
+        let busy = || {
+            AppError::Precondition(
+                "This guide is being written or its pictures drawn already.".into(),
+            )
+        };
+        self.watch(repo, number).await?;
+        let key = format!("{repo}#{number}");
+        // Claimed under the lock before the slow reads, so a second click is refused instead of starting a second drawing.
+        {
+            let mut runs = self.runs.lock().await;
+            let run = runs.get_mut(&key).expect("watch made it");
+            if run.busy() {
+                return Err(busy());
+            }
+            run.claimed = true;
+        }
+        let prepared = self.stopped_pictures(&key, repo, number).await;
+        let mut runs = self.runs.lock().await;
+        let run = runs.get_mut(&key).expect("watch made it");
+        run.claimed = false;
+        let (written_ms, options, jobs) = prepared?;
+        // A Generate may have started, or finished with a new guide, while the PR was read.
+        let showing = run.state.borrow().guide.as_option().map(|g| g.written_ms);
+        if run.busy() || showing != Some(written_ms) {
+            return Err(busy());
+        }
+        let drawing = pb::Picture {
+            state: Some(pb::picture::State::Drawing(Default::default())),
+            ..Default::default()
+        };
+        run.state.send_modify(|s| {
+            if let Some(g) = s.guide.as_option_mut() {
+                for j in &jobs {
+                    if let Some(section) = g.sections.get_mut(j.section) {
+                        section.picture = Some(drawing.clone()).into();
+                    }
+                }
+            }
+        });
+        self.start_pictures(
+            run,
+            &key,
+            &crate::local::label(repo, number),
+            &options,
+            jobs,
+        );
+        Ok(())
+    }
+
+    /// The stored guide's pictures with nothing stored, to draw again: its `written_ms`, options and jobs.
+    async fn stopped_pictures(
+        &self,
+        key: &str,
+        repo: &str,
+        number: u64,
+    ) -> Result<(i64, GuideOptions, Vec<PictureJob>), AppError> {
+        let row: Option<(String, i64, String)> =
+            sqlx::query_as("SELECT head_sha, written_ms, guide FROM guides WHERE pr = ?")
+                .bind(key)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some((head, written_ms, stored)) =
+            row.and_then(|(h, w, g)| Some((h, w, serde_json::from_str::<Stored>(&g).ok()?)))
+        else {
+            return Err(AppError::Precondition("This PR has no guide.".into()));
+        };
+        let source = self
+            .source(repo, number, stored.options.reduce_noise)
+            .await?;
+        if source.head_sha != head {
+            return Err(AppError::Precondition(
+                "The PR has new commits since this guide: generate a new one.".into(),
+            ));
+        }
+        let drawn = pictures(&self.pool, key).await;
+        let jobs = picture_jobs(&stored, &source, |i| !drawn.contains_key(&i));
+        if jobs.is_empty() {
+            return Err(AppError::Precondition("No picture is left to draw.".into()));
+        }
+        Ok((written_ms, stored.options, jobs))
     }
 
     /// Ends the guide being written and its pi (the session stays on disk); the last guide stays.
