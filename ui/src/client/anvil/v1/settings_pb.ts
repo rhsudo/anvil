@@ -64,7 +64,7 @@ export type Settings = Message<"anvil.v1.Settings"> & {
   briefings?: Ai | undefined;
 
   /**
-   * How many model calls run at once (G8). Unset in an update: left as it is.
+   * How many calls to each model run at once (G8). Unset in an update: left as it is.
    *
    * @generated from field: anvil.v1.ModelCalls model_calls = 8;
    */
@@ -79,8 +79,8 @@ export const SettingsSchema: GenMessage<Settings> = /*@__PURE__*/
   messageDesc(file_anvil_v1_settings, 0);
 
 /**
- * At most `at_once` model calls run together; the rest wait their turn, chats and reviews ahead of pictures and
- * briefings. 0 means 1, the default.
+ * At most `at_once` calls to each model run together (different models run side by side); the rest wait their turn,
+ * chats and reviews ahead of pictures and briefings. 0 means 1, the default.
  *
  * @generated from message anvil.v1.ModelCalls
  */

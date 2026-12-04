@@ -592,3 +592,26 @@ async fn a_waiter_that_gives_up_leaves_the_line() {
     until_settled(&mut ra).await;
     queue_until(&mut q, |s| s.running.is_empty()).await;
 }
+
+#[tokio::test]
+async fn each_model_has_its_own_slot() {
+    let f = fake(&[("FAKE_PI_DELAY_MS", "30")]);
+    let a = f.agent.open_chat("", "local/fast", "low").await.unwrap();
+    let b = f.agent.open_chat("", "local/plain", "").await.unwrap();
+    let (_, _, _, mut ra) = f.agent.watch(&a).await.unwrap();
+    let (_, _, _, mut rb) = f.agent.watch(&b).await.unwrap();
+    f.agent.send(&a, "slowly", false).await.unwrap();
+    // One slot, but another model: the second chat starts without waiting for the first.
+    f.agent.send(&b, "at once", false).await.unwrap();
+    let mut q = f.agent.model_queue();
+    let s = queue_until(&mut q, |s| s.running.len() == 2).await;
+    assert!(s.waiting.is_empty(), "{s:?}");
+    let rest = until_settled(&mut rb).await;
+    assert!(
+        !rest
+            .iter()
+            .any(|o| matches!(o, Out::Event(ChatEvent::Waiting { .. }))),
+        "{rest:?}"
+    );
+    until_settled(&mut ra).await;
+}

@@ -105,7 +105,7 @@ pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
     })
 }
 
-/// How many model calls run at once (G8): Settings › Model calls at once, 1 when unset.
+/// How many model calls run at once (G8): Settings › Calls at once per model, 1 when unset.
 pub(crate) async fn model_calls(pool: &SqlitePool) -> Result<u32, sqlx::Error> {
     Ok(get(pool, MODEL_CALLS)
         .await?
@@ -266,7 +266,7 @@ impl Handler<UpdateSettings> for SettingsActor {
             if let Some(m) = s.model_calls.as_option() {
                 if m.at_once > MAX_MODEL_CALLS {
                     return Err(AppError::Invalid(format!(
-                        "Model calls at once must be at most {MAX_MODEL_CALLS}."
+                        "Calls at once per model must be at most {MAX_MODEL_CALLS}."
                     )));
                 }
                 rows.push((MODEL_CALLS, m.at_once.max(1).to_string()));

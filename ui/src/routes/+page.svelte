@@ -202,10 +202,11 @@
 				<option value="">Lowest</option>
 				{#each aiLevels as l (l)}<option value={l}>{l}</option>{/each}
 			</select>
-			<label for="model-calls" class={label}>Model calls at once</label>
+			<label for="model-calls" class={label}>Calls at once per model</label>
 			<input id="model-calls" type="number" min="1" max="8" class="{field} w-32" bind:value={modelCalls} />
 			<p class="text-[length:var(--type-caption)] text-muted-foreground">
-				The rest wait their turn: chats, reviews and guides go ahead of pictures and briefings. 1 runs one at a time.
+				Different models run side by side. Calls to the same model beyond this wait their turn: chats, reviews and guides
+				go ahead of pictures and briefings.
 			</p>
 			<h2 class="mt-2 text-[length:var(--type-section-title)] font-semibold">Briefings</h2>
 			<p class="text-[length:var(--type-caption)] text-muted-foreground">

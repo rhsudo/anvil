@@ -1,6 +1,7 @@
-//! The model queue's policy (G8, new): at most `limit` model calls run at once (0 means 1). A free slot goes to the
-//! oldest interactive waiter (a chat, Run review, Generate guide), then the oldest background one (pictures,
-//! briefings). Nothing running is ever stopped. Pure: the server's `Agent` wraps it with the waiting itself.
+//! The model queue's policy (G8, new): at most `limit` calls to each model run at once (0 means 1); different models
+//! run side by side. A model's free slot goes to its oldest interactive waiter (a chat, Run review, Generate guide),
+//! then its oldest background one (pictures, briefings). Nothing running is ever stopped. Pure: the server's `Agent`
+//! wraps it with the waiting itself.
 
 use std::collections::VecDeque;
 
@@ -19,12 +20,15 @@ pub struct Snapshot {
     pub waiting: Vec<String>,
 }
 
+/// A call in the line: its id, the model it calls, and how the queue names it.
+type Entry = (u64, String, String);
+
 #[derive(Debug)]
 pub struct Line {
     limit: u32,
-    running: Vec<(u64, String)>,
-    interactive: VecDeque<(u64, String)>,
-    background: VecDeque<(u64, String)>,
+    running: Vec<Entry>,
+    interactive: VecDeque<Entry>,
+    background: VecDeque<Entry>,
 }
 
 impl Line {
@@ -41,10 +45,10 @@ impl Line {
         self.limit
     }
 
-    /// Joins the line; true when the call may start now.
-    pub fn join(&mut self, id: u64, priority: Priority, label: &str) -> bool {
-        let entry = (id, label.to_string());
-        if self.waiters() == 0 && (self.running.len() as u32) < self.limit {
+    /// Joins the line for `model`; true when the call may start now.
+    pub fn join(&mut self, id: u64, priority: Priority, model: &str, label: &str) -> bool {
+        let entry = (id, model.to_string(), label.to_string());
+        if !self.order().any(|e| e.1 == model) && self.free(model) {
             self.running.push(entry);
             return true;
         }
@@ -57,9 +61,9 @@ impl Line {
 
     /// Ends a call, or a wait given up: the ids that may start now.
     pub fn release(&mut self, id: u64) -> Vec<u64> {
-        self.interactive.retain(|(i, _)| *i != id);
-        self.background.retain(|(i, _)| *i != id);
-        self.running.retain(|(i, _)| *i != id);
+        self.interactive.retain(|e| e.0 != id);
+        self.background.retain(|e| e.0 != id);
+        self.running.retain(|e| e.0 != id);
         self.admit()
     }
 
@@ -69,39 +73,58 @@ impl Line {
         self.admit()
     }
 
-    /// How many waiters run before `id`.
+    /// How many waiters for the same model run before `id`.
     pub fn ahead(&self, id: u64) -> usize {
-        self.order().position(|(i, _)| *i == id).unwrap_or(0)
+        let Some(model) = self.order().find(|e| e.0 == id).map(|e| &e.1) else {
+            return 0;
+        };
+        self.order()
+            .take_while(|e| e.0 != id)
+            .filter(|e| &e.1 == model)
+            .count()
     }
 
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             limit: self.limit,
-            running: self.running.iter().map(|(_, l)| l.clone()).collect(),
-            waiting: self.order().map(|(_, l)| l.clone()).collect(),
+            running: self.running.iter().map(|e| e.2.clone()).collect(),
+            waiting: self.order().map(|e| e.2.clone()).collect(),
         }
     }
 
-    fn waiters(&self) -> usize {
-        self.interactive.len() + self.background.len()
+    fn free(&self, model: &str) -> bool {
+        (self.running.iter().filter(|e| e.1 == model).count() as u32) < self.limit
     }
 
-    fn order(&self) -> impl Iterator<Item = &(u64, String)> {
+    fn order(&self) -> impl Iterator<Item = &Entry> {
         self.interactive.iter().chain(self.background.iter())
     }
 
+    /// Starts every waiter whose model has a free slot, interactive first, each line oldest first.
     fn admit(&mut self) -> Vec<u64> {
         let mut started = vec![];
-        while (self.running.len() as u32) < self.limit {
-            let Some(next) = self
-                .interactive
-                .pop_front()
-                .or_else(|| self.background.pop_front())
-            else {
-                break;
-            };
-            started.push(next.0);
-            self.running.push(next);
+        for interactive in [true, false] {
+            let mut i = 0;
+            loop {
+                let line = if interactive {
+                    &self.interactive
+                } else {
+                    &self.background
+                };
+                let Some(e) = line.get(i) else { break };
+                if self.free(&e.1) {
+                    let line = if interactive {
+                        &mut self.interactive
+                    } else {
+                        &mut self.background
+                    };
+                    let e = line.remove(i).expect("present");
+                    started.push(e.0);
+                    self.running.push(e);
+                } else {
+                    i += 1;
+                }
+            }
         }
         started
     }
