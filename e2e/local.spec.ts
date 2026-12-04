@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { scratch } from './scratch.ts';
 
 // G14: a local checkout reviewed with no Forgejo sign-in. Add the repository, open its branch (All changes), switch to
 // Uncommitted, mark a file viewed, see a change on disk announced, and chat with pi (the fake) beside the diff.
@@ -11,7 +11,7 @@ import { join } from 'node:path';
 const secret = ['AK', 'IA', 'Q'.repeat(16)].join('');
 
 function repo(): string {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), 'anvil-local-')));
+	const dir = scratch('repo-');
 	const git = (...args: string[]) =>
 		execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd: dir });
 	git('init', '-q');

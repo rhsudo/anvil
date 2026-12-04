@@ -1,14 +1,21 @@
 import { defineConfig } from '@playwright/test';
-import { copyFileSync, mkdirSync, mkdtempSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 // CI sets ANVIL_E2E_PORT per run: runs share the runner's network, and two at once must not share a port.
 const addr = `127.0.0.1:${process.env.ANVIL_E2E_PORT ?? '7880'}`;
 
-const data = mkdtempSync(join(tmpdir(), 'anvil-e2e-'));
+// One data folder per run: the worker loads this file again and inherits it. The process that made it removes it on
+// exit, after Playwright has stopped the server: the database, pi's sessions and the specs' scratch repositories.
+if (!process.env.ANVIL_E2E_DATA) {
+	const made = mkdtempSync(join(tmpdir(), 'anvil-e2e-'));
+	process.env.ANVIL_E2E_DATA = made;
+	process.on('exit', () => rmSync(made, { recursive: true, force: true }));
+}
+const data = process.env.ANVIL_E2E_DATA;
 const piDir = join(data, 'pi');
-mkdirSync(piDir);
+mkdirSync(piDir, { recursive: true });
 copyFileSync(join(import.meta.dirname, 'tests/fake-pi/models.json'), join(piDir, 'models.json'));
 
 export default defineConfig({

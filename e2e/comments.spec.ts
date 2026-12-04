@@ -1,10 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { scratch } from './scratch.ts';
 
 // Comments and reviews (G10) against a Forgejo that keeps what is posted: a thread from ben on line 3, a comment
 // written as a draft from the gutter, kept over a reload, a reply, an approval carrying the draft, and a thread
@@ -222,7 +222,7 @@ test('a local review opened after a PR shows none of its threads, and keeps draf
 	await expect(page.getByTestId('changes-diff').getByTestId('thread')).toContainText('Why three?');
 
 	// A checkout with the same file, reached without a page load: the PR's threads must not follow.
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), 'anvil-local-')));
+	const dir = scratch('repo-');
 	const git = (...args: string[]) =>
 		execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd: dir });
 	git('init', '-q');

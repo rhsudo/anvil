@@ -1,15 +1,15 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { scratch } from './scratch.ts';
 
 // G14b: an AI review of a local checkout (pi is the fake, answering tests/fake-pi/review-reply.txt). Run it, see the
 // verdict, follow a finding to its line in Changes (a range tinted over its lines), edit a finding, add a note of
 // your own, and copy every draft as Markdown.
 
 function repo(): string {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), 'anvil-review-')));
+	const dir = scratch('repo-');
 	const git = (...args: string[]) =>
 		execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd: dir });
 	git('init', '-q');
