@@ -43,9 +43,11 @@
 				Anvil
 			</span>
 			{#each links as link (link.href)}
+				<!-- The bold copy below, invisible, holds each link at its bold width: the current page moves nothing. -->
 				<a
 					href={link.href}
-					class="text-[length:var(--type-control)] text-muted-foreground hover:text-foreground aria-[current=page]:font-medium aria-[current=page]:text-foreground"
+					data-label={link.label}
+					class="inline-flex flex-col text-[length:var(--type-control)] text-muted-foreground after:invisible after:h-0 after:overflow-hidden after:font-medium after:content-[attr(data-label)] hover:text-foreground aria-[current=page]:font-medium aria-[current=page]:text-foreground"
 					aria-current={page.url.pathname === link.href ? 'page' : undefined}>{link.label}</a
 				>
 			{/each}

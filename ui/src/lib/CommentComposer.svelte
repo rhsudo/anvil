@@ -8,6 +8,9 @@
 	const ready = $derived(!!c?.body.trim() && !comments.busy);
 	const focus = (el: HTMLTextAreaElement) => el.focus();
 	function onkeydown(e: KeyboardEvent) {
+		// An input method (CJK, accents) uses Enter to finish a word: never save half of it. Safari sends that Enter after
+		// the composition ends, with isComposing false and keyCode 229.
+		if (e.isComposing || e.keyCode === 229) return;
 		if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && c && ready) {
 			e.preventDefault();
 			void saveDraft(c);

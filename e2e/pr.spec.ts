@@ -345,3 +345,22 @@ test('the tree lists changed symbols to jump to; v marks a file viewed and folds
 	await zz.getByRole('button', { name: 'Mark folder zz as unviewed' }).click();
 	await expect(huge).toHaveAttribute('data-viewed', 'false');
 });
+
+// comment-editor / inspection hardening (donor browser checks): a gap read that fails says so, and a second click reads it.
+test('a gap read that fails says so, and clicking again reveals the lines', async ({ page }) => {
+	await signIn(page);
+	await page.goto('/pr/team/app/1?tab=changes');
+	const ranges = gapsFile(page).getByTestId('hunk-range');
+	await expect(ranges).toHaveText(['L47–54', 'L148–154']);
+	await page.route('**/api/anvil.v1.PrService/GetFileParts', (route) =>
+		route.fulfill({ status: 503, json: { code: 'unavailable', message: 'Forgejo did not answer' } })
+	);
+	const below = gapsFile(page).getByRole('button', { name: 'Show 20 lines below the change above' }).first();
+	await below.click();
+	await expect(gapsFile(page).getByRole('alert')).toContainText('Forgejo did not answer');
+	await page.unroute('**/api/anvil.v1.PrService/GetFileParts');
+	await below.click();
+	await expect(gapsFile(page).getByRole('alert')).toHaveCount(0);
+	await expect(ranges.first()).not.toHaveText('L47–54');
+	await expect(gapsFile(page).locator('[data-line]', { hasText: 'export const g73 = 73;' })).toHaveCount(1);
+});

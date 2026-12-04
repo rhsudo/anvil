@@ -24,3 +24,45 @@ test('deep URLs get the app shell', async ({ request }) => {
 	expect(res.headers()['content-type']).toContain('text/html');
 	expect(await res.text()).toContain('/_app/');
 });
+
+// model-settings-flow and the failed-save check (donor browser checks): the model and its thinking level are saved
+// together; a stored model pi no longer lists still shows; a save the server refuses says so and keeps what was typed.
+test('model and thinking save together, a model pi no longer has still shows, a refused save keeps the form', async ({ page }) => {
+	await page.goto('/');
+	await expect(page.getByLabel('Model', { exact: true })).toBeEnabled();
+	await page.getByLabel('Model', { exact: true }).selectOption('local/fast');
+	await page.getByLabel('Thinking', { exact: true }).selectOption('high');
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status')).toHaveText('Saved');
+	await page.reload();
+	await expect(page.getByLabel('Model', { exact: true })).toHaveValue('local/fast');
+	await expect(page.getByLabel('Thinking', { exact: true })).toHaveValue('high');
+
+	// The stored model is one models.json no longer has.
+	await page.route('**/api/anvil.v1.SettingsService/GetSettings', async (route) => {
+		const body = await (await route.fetch()).json();
+		body.settings.ai = { model: 'gone/old', thinking: 'high' };
+		await route.fulfill({ json: body });
+	});
+	await page.reload();
+	await expect(page.getByLabel('Model', { exact: true })).toHaveValue('gone/old');
+	await page.unroute('**/api/anvil.v1.SettingsService/GetSettings');
+
+	await page.reload();
+	await page.route('**/api/anvil.v1.SettingsService/UpdateSettings', (route) =>
+		route.fulfill({ status: 500, json: { code: 'internal', message: 'disk full' } })
+	);
+	await expect(page.getByLabel('Model', { exact: true })).toBeEnabled();
+	await page.getByLabel(/Hide PRs not updated for/).fill('7');
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status')).toContainText('Not saved:');
+	await expect(page.getByRole('status')).toContainText('disk full');
+	await expect(page.getByLabel(/Hide PRs not updated for/)).toHaveValue('7');
+	await page.unroute('**/api/anvil.v1.SettingsService/UpdateSettings');
+
+	// Back to the defaults the other specs expect.
+	await page.reload();
+	await page.getByLabel('Model', { exact: true }).selectOption('');
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status')).toHaveText('Saved');
+});

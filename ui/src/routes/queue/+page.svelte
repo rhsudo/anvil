@@ -5,7 +5,8 @@
 	import { act, failures, store, visibleRows, watchQueue } from '#lib/queue.svelte.ts';
 	import QueueRowView from '#lib/QueueRow.svelte';
 	import { ConnectError } from '@connectrpc/connect';
-	import type { QueueFilters } from '../../client/anvil/v1/queue_pb.ts';
+	import { create } from '@bufbuild/protobuf';
+	import { LabelFilterSchema, type QueueFilters } from '../../client/anvil/v1/queue_pb.ts';
 	import { field, ghost, primary } from '#lib/ui.ts';
 	import SyncLine from '#lib/SyncLine.svelte';
 	import BriefingBar from '#lib/BriefingBar.svelte';
@@ -153,7 +154,8 @@
 					value={f.labels?.unlabelled ? '-' : (f.labels?.names[0] ?? '')}
 					onchange={(e) => {
 						const v = target(e);
-						edit({ labels: { names: v && v !== '-' ? [v] : [], match: 'any', unlabelled: v === '-' } as QueueFilters['labels'] });
+						// A message, not a plain object: the filters it joins are one, and protobuf-es refuses a plain nested value.
+						edit({ labels: create(LabelFilterSchema, { names: v && v !== '-' ? [v] : [], match: 'any', unlabelled: v === '-' }) });
 					}}
 				>
 					<option value="">Any</option>

@@ -195,6 +195,8 @@
 			<label for="ai-model" class={label}>Model</label>
 			<select id="ai-model" class={field} bind:value={aiModel} disabled={!models.length}>
 				<option value="">pi's first model</option>
+				<!-- A stored model pi no longer lists stays as it is, rather than turning into the default on the next save. -->
+				{#if aiModel && models.length && !models.some((m) => m.id === aiModel)}<option value={aiModel}>{aiModel} · not in models.json</option>{/if}
 				{#each models as m (m.id)}<option value={m.id}>{m.name} · {m.id}</option>{/each}
 			</select>
 			<label for="ai-thinking" class={label}>Thinking</label>
@@ -215,6 +217,8 @@
 			<label for="brief-model" class={label}>Briefing model</label>
 			<select id="brief-model" class={field} bind:value={briefModel} disabled={!models.length}>
 				<option value="">The AI model, thinking off</option>
+				<!-- A stored model pi no longer lists stays as it is, rather than turning into the default on the next save. -->
+				{#if briefModel && models.length && !models.some((m) => m.id === briefModel)}<option value={briefModel}>{briefModel} · not in models.json</option>{/if}
 				{#each models as m (m.id)}<option value={m.id}>{m.name} · {m.id}</option>{/each}
 			</select>
 			<label for="brief-thinking" class={label}>Briefing thinking</label>

@@ -16,6 +16,11 @@ let ci = 'success';
 let pendingReads = -1;
 /** An auto-merge is scheduled (the timeline says so until the PR merges). */
 let scheduled = false;
+/** A merge Forgejo refuses: its status and message. */
+let refuseMerge: { status: number; message: string } | undefined;
+/** The head branch is still on Forgejo (Reopen needs it). */
+let branch = true;
+const MILESTONES = [{ id: 3, title: 'v1.0' }];
 const LABELS = [
 	{ id: 1, name: 'bug', color: 'ee0701' },
 	{ id: 2, name: 'docs', color: '0075ca' }
@@ -24,6 +29,8 @@ const LABELS = [
 function reset() {
 	writes = [];
 	ci = 'success';
+	refuseMerge = undefined;
+	branch = true;
 	state = { title: 'Ship the button', draft: false, state: 'open', merged: false, labels: [], requested_reviewers: [] };
 }
 
@@ -78,12 +85,16 @@ test.beforeAll(async () => {
 			writes.push({ call: `${req.method} ${path}`, body });
 			if (path === pulls) {
 				if (typeof body.title === 'string') state = { ...state, title: body.title, draft: /^(wip:|\[wip\])/i.test(body.title) };
+				if (typeof body.state === 'string') state = { ...state, state: body.state };
+				if (Array.isArray(body.assignees)) state = { ...state, assignees: (body.assignees as string[]).map((login) => ({ login })) };
+				if (typeof body.milestone === 'number') state = { ...state, milestone: MILESTONES.find((m) => m.id === body.milestone) ?? null };
 				return json(pr(), 201);
 			}
 			if (path === `${pulls}/merge` && body.merge_when_checks_succeed) {
 				scheduled = true;
 				return json({}, 201);
 			}
+			if (path === `${pulls}/merge` && refuseMerge) return json({ message: refuseMerge.message }, refuseMerge.status);
 			if (path === `${pulls}/merge`) {
 				state = { ...state, merged: true, state: 'closed' };
 				return json({});
@@ -96,14 +107,20 @@ test.beforeAll(async () => {
 				state = { ...state, labels: LABELS.filter((l) => (body.labels as number[]).includes(l.id)) };
 				return json(state.labels);
 			}
+			if (path === '/api/v1/repos/team/act/issues/1/comments') return json({ id: 1, body: body.body }, 201);
+			if (path === '/api/v1/repos/team/act/branches/act') {
+				branch = false;
+				return json({}, 204);
+			}
 			return json({ message: 'not found' }, 404);
 		}
 		if (path === pulls) return json(pr());
+		if (path === '/api/v1/repos/team/act/branches/act') return branch ? json({ name: 'act', commit: { id: HEAD } }) : json({ message: 'not found' }, 404);
 		if (path === `${pulls}.diff`) return res.end(diff);
 		if (path === '/api/v1/repos/team/act')
 			return json({ full_name: 'team/act', default_branch: 'main', permissions: { push: true }, allow_merge_commits: true, allow_squash_merge: true, default_merge_style: 'squash' });
 		if (path === '/api/v1/repos/team/act/labels') return json(LABELS);
-		if (path === '/api/v1/repos/team/act/milestones') return json([]);
+		if (path === '/api/v1/repos/team/act/milestones') return json(MILESTONES);
 		// Not paged: Forgejo sends no X-Total-Count here.
 		if (/\/(reviewers|assignees)$/.test(path)) {
 			res.setHeader('content-type', 'application/json');
@@ -208,4 +225,61 @@ test('a scheduled merge shows as merged when Forgejo runs it, without a reload',
 	await expect(side.getByTestId('readiness')).toHaveText('Ready to merge', { timeout: 10_000 });
 	state = { ...state, merged: true, state: 'closed' };
 	await expect(page.getByTestId('pr-state')).toHaveText('merged', { timeout: 20_000 });
+});
+
+// merge-readiness (donor browser check): a merge Forgejo refuses shows its message, and nothing merges.
+test('a merge Forgejo refuses says why and leaves the PR open', async ({ page }) => {
+	reset();
+	scheduled = false;
+	refuseMerge = { status: 405, message: 'Not all required status checks have passed' };
+	await signIn(page);
+	await page.goto('/pr/team/act/1');
+	const side = page.getByTestId('pr-sidebar');
+	await side.getByRole('button', { name: 'Merge', exact: true }).click();
+	await side.getByTestId('merge-panel').getByRole('button', { name: 'Confirm merge' }).click();
+	await expect(side.getByRole('alert')).toContainText('Forgejo would not merge it now');
+	await expect(page.getByTestId('pr-state')).toHaveText('open');
+	expect(state.merged).toBe(false);
+});
+
+// pr-actions (donor browser check): close with a comment, reopen, then delete the branch, each shown without a reload.
+test('close with a comment, reopen, and delete the branch, each without a reload', async ({ page }) => {
+	reset();
+	scheduled = false;
+	await signIn(page);
+	await page.goto('/pr/team/act/1');
+	const side = page.getByTestId('pr-sidebar');
+	await side.getByRole('button', { name: 'Close', exact: true }).click();
+	await side.getByLabel('Closing comment').fill('Superseded by #2');
+	await side.getByRole('button', { name: 'Close PR' }).click();
+	await expect(page.getByTestId('pr-state')).toHaveText('closed');
+	await side.getByRole('button', { name: 'Reopen' }).click();
+	await expect(page.getByTestId('pr-state')).toHaveText('open');
+	await side.getByRole('button', { name: 'Close', exact: true }).click();
+	await side.getByRole('button', { name: 'Close PR' }).click();
+	await expect(page.getByTestId('pr-state')).toHaveText('closed');
+	await side.getByRole('button', { name: 'Delete branch' }).click();
+	await expect.poll(() => writes.map((w) => w.call)).toContain('DELETE /api/v1/repos/team/act/branches/act');
+	await expect(side.getByText('Its branch is deleted. Restore the branch on Forgejo first.')).toBeVisible();
+	const comment = writes.find((w) => w.call.endsWith('/issues/1/comments'));
+	expect(comment?.body).toMatchObject({ body: 'Superseded by #2' });
+});
+
+// pr-actions pickers (donor browser check): an assignee and a milestone apply and show. Anvil applies each tick at once;
+// the donor applied the picker on close.
+test('an assignee and a milestone from the pickers apply and show', async ({ page }) => {
+	reset();
+	scheduled = false;
+	await signIn(page);
+	await page.goto('/pr/team/act/1');
+	const side = page.getByTestId('pr-sidebar');
+	await side.getByTestId('assignees').getByRole('button', { name: 'Edit' }).click();
+	await side.getByTestId('picker-assignees').getByLabel('ben').check();
+	await expect(side.getByTestId('assignees').locator('p').first()).toHaveText('ben');
+	await side.getByTestId('milestone').getByRole('button', { name: 'Edit' }).click();
+	await side.getByLabel('Milestone').selectOption({ label: 'v1.0' });
+	await expect(side.getByTestId('milestone').locator('p').first()).toHaveText('v1.0');
+	expect(writes).toHaveLength(2);
+	expect(writes[0].body).toMatchObject({ assignees: ['ben'] });
+	expect(writes[1].body).toMatchObject({ milestone: 3 });
 });

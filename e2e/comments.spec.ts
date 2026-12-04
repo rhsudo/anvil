@@ -272,3 +272,61 @@ test('an AI review of a PR puts a finding under its line, and a review sends the
 	expect(posts[0].comments).toEqual([{ path: 'src/app.ts', body: 'This line reads oddly.', new_position: 4, old_position: 0, extra_lines_count: null }]);
 	expect(posts[0].body).toContain('The repo has no tests.');
 });
+
+// comment-editor and inspection-hardening (donor browser checks): ⌘↩ while an input method is composing does not save;
+// review-entry-points: Request changes sends that verdict.
+test('⌘↩ during input composition keeps the comment open; Request changes sends that verdict', async ({ page }) => {
+	reset();
+	await signIn(page);
+	await changes(page);
+	const diffBox = page.getByTestId('changes-diff');
+	await diffBox.locator('[data-line="4"]').first().hover();
+	await diffBox.locator('[data-utility-button]').first().click();
+	const box = page.getByRole('textbox', { name: 'Comment' });
+	await box.fill('仕様は');
+	await box.dispatchEvent('keydown', { key: 'Enter', metaKey: true, isComposing: true, bubbles: true });
+	// Safari's: sent after the composition ends, isComposing false and keyCode 229.
+	await box.dispatchEvent('keydown', { key: 'Enter', metaKey: true, keyCode: 229, bubbles: true });
+	// Nothing to wait for when nothing happens: give a save the time it would take, then look.
+	await page.waitForTimeout(500);
+	await expect(page.getByTestId('comment-composer')).toBeVisible();
+	await expect(diffBox.getByTestId('draft')).toHaveCount(0);
+	await box.press('Meta+Enter');
+	await expect(diffBox.getByTestId('draft')).toContainText('仕様は');
+
+	await page.getByTestId('review-button').click();
+	await page.getByRole('radio', { name: /Request changes/ }).check();
+	await page.getByLabel('Review summary').fill('Please split this.');
+	await page.getByRole('button', { name: 'Submit review' }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'Review posted' })).toBeVisible();
+	expect(posts.at(-1)?.event).toBe('REQUEST_CHANGES');
+});
+
+// review-entry-points (donor browser check): a review from a head the PR has moved past is refused and its drafts stay.
+test('a review sent from an older head is refused and keeps its drafts', async ({ page }) => {
+	reset();
+	await signIn(page);
+	await changes(page);
+	const diffBox = page.getByTestId('changes-diff');
+	await diffBox.locator('[data-line="4"]').first().hover();
+	await diffBox.locator('[data-utility-button]').first().click();
+	await page.getByRole('textbox', { name: 'Comment' }).fill('Kept?');
+	await page.getByRole('button', { name: 'Add to review' }).click();
+	await expect(diffBox.getByTestId('draft')).toContainText('Kept?');
+
+	// The page sends the head it showed; here, one the PR has since moved past.
+	await page.route('**/api/anvil.v1.PrService/SubmitReview', (route) =>
+		route.continue({ postData: JSON.stringify({ ...route.request().postDataJSON(), headSha: 'older0' }) })
+	);
+	await page.getByTestId('review-button').click();
+	await page.getByRole('button', { name: 'Submit review' }).click();
+	await expect(page.getByTestId('review-panel').getByRole('alert')).toHaveText('This PR changed since it was loaded. Reload before posting. Your drafts are kept.');
+	expect(posts).toHaveLength(0);
+	await expect(diffBox.getByTestId('draft')).toContainText('Kept?');
+
+	// Sent from the current head, it goes.
+	await page.unroute('**/api/anvil.v1.PrService/SubmitReview');
+	await page.getByRole('button', { name: 'Submit review' }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'Review posted' })).toBeVisible();
+	expect(posts).toHaveLength(1);
+});

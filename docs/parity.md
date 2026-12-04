@@ -103,7 +103,21 @@ donor test names it in its header, with the cases it leaves out and why; `git gr
     `irc:` passing the sanitizer; fixed.
   - tailwind-has and banned-icons → `ui/src/lib/source-guards.test.ts`;
   - optimistic-patches (rollback, replace, expire) → `ui/src/lib/optimistic.test.ts`.
-- **Browser checks:** G16b (Playwright) and G16c (perf), listed with those PRs.
+- **Browser checks (G16b, Playwright):**
+  - pr-list-sort, queue-grouping, label-filter, queue-metadata (Conflicts), pr-inactivity, response-filter, the host
+    sync checks (Refresh, rows arriving without a reload), optimistic-actions (star and mute revert) → `queue-filters`.
+    It found the Label filter throwing on every pick; fixed.
+  - pr-state-icons, pr-header-stability, layout-consistency, entity-badges, moved-files → `pr-page`. It found the app
+    nav shifting on every page change; fixed.
+  - merge-readiness (refused merge), pr-actions (close, reopen, delete branch, pickers) → `pr-actions`.
+  - comment-editor, inspection-hardening (input-method Enter), review-entry-points (Request changes, stale head) →
+    `comments`. It found half-composed text being saved or sent (comments and chat); fixed.
+  - the failed gap read → `pr`; pr-checks (late log after a job switch) → `checks`.
+  - explainer (sandbox), typography (no foreign requests), explanation-tab (failure, Generate again),
+    explanation-options, inspector select and Clear → `guide`; mermaid pan keys → `summary`.
+  - searchable-selection (model and thinking saved together), the failed settings save → `smoke`. It found a stored
+    model pi no longer lists being erased on the next save; fixed.
+- **Perf (G16c):** listed with that PR.
 
 **Not ported, by reason:**
 
@@ -124,4 +138,5 @@ donor test names it in its header, with the cases it leaves out and why; `git gr
 | Deferred: the morning Overview | overview-morning, overview-starred, saved-queue, guided-session, session-store; browser overview (morning page), overview-starred, guided-session |
 | Parked in `ideas.md` (G16 survey, user) | review-images, markdown-review, markdown-review-service, review-evidence, review-peek, git-lfs (UI), feedback extras, sync-health diagnostics, activity-capsule, ai-job-activity, workbench, file-filters, pr-badge-previews, queue-status, list-scroll-anchor, polish, loading-states, onboarding |
 | Dropped (G16 survey, user) | agent-brief, diagram-exploration canvas, local-clones, multi-selection, sidebar-layout, tooltip, jump-retry, status-clock, settle-wait, site-docs, docs-screenshots |
+| Browser parts with no flow in Anvil (each spec's header says which) | label Any/All, group collapse, snooze Undo, queue-row state icons, the sync line's ageing text; reduced motion (the player runs in the sandbox; ui illustration tests); a close made on Forgejo turning the badge without a reload; inspection-scroll moves to G16c |
 | Covered by an Anvil test under another name | planner-json-retry (server `guide.rs` retry), stale-diff-refresh (server `pr.rs` reload once) |

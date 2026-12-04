@@ -106,6 +106,12 @@ async function takeIn(text, delay) {
 	send({ type: 'message_end', message });
 	keep(message);
 	if (process.env.FAKE_PI_PROMPTS) appendFileSync(process.env.FAKE_PI_PROMPTS, JSON.stringify({ pid: process.pid, prompt: text }) + '\n');
+	// Before the scripted answers, so a guide or review whose PR says "exit 1" fails too.
+	if (text.includes('exit 1')) {
+		await sleep(50);
+		process.stderr.write('model endpoint refused the request\n');
+		process.exit(1);
+	}
 	if (MARKER.test(text)) {
 		const records = textReply(scripted(text));
 		for (const r of records) {
@@ -114,11 +120,6 @@ async function takeIn(text, delay) {
 		}
 		keep(records[records.length - 1].message);
 		return;
-	}
-	if (text.includes('exit 1')) {
-		await sleep(50);
-		process.stderr.write('model endpoint refused the request\n');
-		process.exit(1);
 	}
 	for (const r of reply) {
 		if (delay) await sleep(delay);
