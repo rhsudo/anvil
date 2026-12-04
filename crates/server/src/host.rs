@@ -800,6 +800,8 @@ pub struct BaseRules {
     pub required_approvals: u32,
     /// Whether the signed-in user may merge into the branch (Forgejo's merge allowlist).
     pub can_merge: bool,
+    /// Whether a PR must be up to date with the branch to merge (`block_on_outdated_branch`).
+    pub must_be_current: bool,
 }
 
 impl Default for BaseRules {
@@ -807,6 +809,7 @@ impl Default for BaseRules {
         Self {
             required_approvals: 0,
             can_merge: true,
+            must_be_current: false,
         }
     }
 }
@@ -818,27 +821,59 @@ pub async fn base_rules(
     branch: &str,
 ) -> Result<BaseRules, HostFailure> {
     let (owner, name) = split(repo);
-    match forgejo.repo_get_branch(owner, name, branch).await {
-        Ok(b) => Ok(BaseRules {
-            required_approvals: b.required_approvals.unwrap_or(0).max(0) as u32,
-            can_merge: b.user_can_merge.unwrap_or(true),
-        }),
-        Err(e) => match classify(e) {
-            HostFailure::NotFound => Ok(BaseRules::default()),
-            other => Err(other),
-        },
-    }
+    let b = match forgejo.repo_get_branch(owner, name, branch).await {
+        Ok(b) => b,
+        Err(e) => {
+            return match classify(e) {
+                HostFailure::NotFound => Ok(BaseRules::default()),
+                other => Err(other),
+            };
+        }
+    };
+    // The protection rule itself; Forgejo shows it to repository admins only, so to others it asks nothing more.
+    let rule = b.effective_branch_protection_name.filter(|n| !n.is_empty());
+    let must_be_current = match rule {
+        Some(rule) if b.protected == Some(true) => forgejo
+            .repo_get_branch_protection(owner, name, &rule)
+            .await
+            .ok()
+            .and_then(|p| p.block_on_outdated_branch)
+            .unwrap_or(false),
+        _ => false,
+    };
+    Ok(BaseRules {
+        required_approvals: b.required_approvals.unwrap_or(0).max(0) as u32,
+        can_merge: b.user_can_merge.unwrap_or(true),
+        must_be_current,
+    })
+}
+
+/// How many commits the base branch has that the PR's head lacks; `None` when Forgejo cannot compare them.
+pub async fn behind_by(forgejo: &Forgejo, member: &ReviewMember) -> Option<u32> {
+    let (owner, name) = split(&member.repo);
+    let basehead = format!("{}...{}", member.head_sha, member.base_branch);
+    let query = forgejo_api::structs::RepoCompareDiffQuery {
+        verification: Some(false),
+        files: Some(false),
+    };
+    let compare = forgejo
+        .repo_compare_diff(owner, name, &basehead, query)
+        .await
+        .ok()?;
+    compare.total_commits.map(|n| n.max(0) as u32)
 }
 
 /// The donor's readiness fields from what Forgejo reports: `mergeable`, the combined status, the official approvals
-/// and the base branch's rules. No behind-by or merge queue (docs/decisions.md). A mergeable PR is CLEAN once its
-/// checks pass and the branch rules are met, BLOCKED while checks run, approvals are missing or the user may not merge,
-/// and UNSTABLE when checks fail, as the donor's host reports them.
+/// the base branch's rules and how far behind it the PR is. No merge queue (docs/decisions.md). A mergeable PR is BEHIND
+/// when the rules require an up-to-date branch and it is not, CLEAN once its checks pass and the branch rules are met,
+/// BLOCKED while checks run, approvals are missing or the user may not merge, and UNSTABLE when checks fail, as the
+/// donor's host reports them.
 pub fn readiness(
     member: &ReviewMember,
     opinions: &[SignalReview],
     checks: ChecksState,
     rules: BaseRules,
+    behind_by: Option<u32>,
 ) -> Readiness {
     let has = |state: &str| opinions.iter().filter(|o| o.state == state).count();
     // shortcut: counts every official approval, also on older commits; read `dismiss_stale_approvals` from the
@@ -859,6 +894,10 @@ pub fn readiness(
         Some(true) => (
             "MERGEABLE",
             match checks {
+                // Updating reruns the checks, so it comes first.
+                _ if rules.must_be_current && behind_by.is_some_and(|b| b > 0) => "BEHIND",
+                // The base must be current, but the compare failed: not known to be mergeable.
+                _ if rules.must_be_current && behind_by.is_none() => "UNKNOWN",
                 ChecksState::Pending => "BLOCKED",
                 ChecksState::Failure => "UNSTABLE",
                 _ if review_blocks || !rules.can_merge => "BLOCKED",
@@ -886,7 +925,7 @@ pub fn readiness(
         review_decision,
         base_branch: member.base_branch.clone(),
         base_sha: member.base_sha.clone(),
-        behind_by: None,
+        behind_by,
         merge_queue: false,
         queue_state: None,
     }

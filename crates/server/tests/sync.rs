@@ -259,3 +259,64 @@ async fn not_mergeable_is_read_again_until_it_settles_and_a_draft_is_not_a_confl
     let draft = pass(&base, &prefs(&[]), &HashMap::new()).await;
     assert_eq!(readiness(&draft[0]).mergeable, "UNKNOWN");
 }
+
+/// Forgejo's PR page offers "Update branch" once the base moved on; the queue says how far behind (the donor's
+/// `behindBy`), and a base branch whose protection blocks outdated branches makes it a merge blocker (`BEHIND`).
+#[actix_rt::test]
+async fn a_pr_behind_its_base_says_by_how_much_and_needs_an_update_when_the_branch_rules_say_so() {
+    let (base, forge) = start().await;
+    {
+        let mut f = forge.lock().unwrap();
+        f.prs = vec![pr(&base, "o/r", 1, "ana", "2026-11-16T10:00:00Z", "h1")];
+        f.search.insert("review_requested", vec![key("o/r", 1)]);
+        f.compares.insert("o/r:h1...main".into(), 3);
+    }
+    let readiness = |c: &[Cached]| c[0].signals.as_ref().unwrap().readiness.clone().unwrap();
+    let optional = readiness(&pass(&base, &prefs(&[]), &HashMap::new()).await);
+    assert_eq!(
+        (optional.behind_by, optional.merge_state.as_str()),
+        (Some(3), "CLEAN")
+    );
+
+    {
+        let mut f = forge.lock().unwrap();
+        f.branches.insert(
+            "o/r:main".into(),
+            json!({"name": "main", "protected": true, "effective_branch_protection_name": "main"}),
+        );
+        f.protections.insert(
+            "o/r:main".into(),
+            json!({"rule_name": "main", "block_on_outdated_branch": true}),
+        );
+    }
+    let required = readiness(&pass(&base, &prefs(&[]), &HashMap::new()).await);
+    assert_eq!(
+        (required.behind_by, required.merge_state.as_str()),
+        (Some(3), "BEHIND")
+    );
+
+    // Up to date: nothing to update.
+    forge
+        .lock()
+        .unwrap()
+        .compares
+        .insert("o/r:h1...main".into(), 0);
+    let current = readiness(&pass(&base, &prefs(&[]), &HashMap::new()).await);
+    assert_eq!(
+        (current.behind_by, current.merge_state.as_str()),
+        (Some(0), "CLEAN")
+    );
+    // A compare Forgejo cannot answer: unknown while the base must be current, never ready by default.
+    forge.lock().unwrap().compares.clear();
+    let unknown = readiness(&pass(&base, &prefs(&[]), &HashMap::new()).await);
+    assert_eq!(
+        (unknown.behind_by, unknown.merge_state.as_str()),
+        (None, "UNKNOWN")
+    );
+    forge.lock().unwrap().protections.clear();
+    let unruled = readiness(&pass(&base, &prefs(&[]), &HashMap::new()).await);
+    assert_eq!(
+        (unruled.behind_by, unruled.merge_state.as_str()),
+        (None, "CLEAN")
+    );
+}

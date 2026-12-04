@@ -192,14 +192,21 @@ async fn read_signals(
         if !stale {
             return Ok(old.clone());
         }
-        let (checks, rules) = futures::try_join!(
+        let (checks, rules, behind) = futures::try_join!(
             host::combined_status(forgejo, &member.repo, &member.head_sha),
             host::base_rules(forgejo, &member.repo, &member.base_branch),
+            async { Ok(host::behind_by(forgejo, member).await) },
         )?;
         // The merge state follows the checks and the branch rules, so it is re-derived with them.
         let opinions = old.opinions.as_deref().unwrap_or_default();
         return Ok(QueueSignals {
-            readiness: Some(host::readiness(member, opinions, checks.state, rules)),
+            readiness: Some(host::readiness(
+                member,
+                opinions,
+                checks.state,
+                rules,
+                behind,
+            )),
             checks,
             checked_at: now,
             ..old.clone()
@@ -232,14 +239,15 @@ async fn read_signals(
         let threads = group_threads(comments, &Default::default());
         Ok(Some(thread_signals(&threads, login, &member.author)))
     };
-    let (reviews, checks, (head, committed), rules, threads) = futures::try_join!(
+    let (reviews, checks, (head, committed), rules, threads, behind) = futures::try_join!(
         host::reviews(forgejo, member, login),
         host::combined_status(forgejo, &member.repo, &member.head_sha),
         head,
         host::base_rules(forgejo, &member.repo, &member.base_branch),
         threads,
+        async { Ok(host::behind_by(forgejo, member).await) },
     )?;
-    let readiness = host::readiness(member, &reviews.opinions, checks.state, rules);
+    let readiness = host::readiness(member, &reviews.opinions, checks.state, rules, behind);
     let mut activity = reviews.activity;
     activity.head = Some(head);
     Ok(QueueSignals {
