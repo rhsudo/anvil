@@ -321,3 +321,69 @@ async fn a_reader_without_write_access_is_told_why() {
             .contains("write access to o/r")
     );
 }
+
+/// Forgejo can do a write and still answer with an error (a proxy's timeout, a late failure), and its work can land
+/// after its answer. A fresh read decides: an update that moved the branch and left it current happened, and so did a
+/// merge that merged; a moved head still behind its base is someone's push, not the update.
+#[actix_rt::test]
+async fn a_write_that_happened_is_done_whatever_forgejo_answered() {
+    let (a, forge, _d) = setup(LOGIN).await;
+    let update = "POST /api/v1/repos/o/r/pulls/1/update".to_string();
+    let run = |kind: &'static str| {
+        a.call(
+            "PrService/RunPrAction",
+            with(json!({"kind": kind, "headSha": "h1", "method": "merge"})),
+        )
+    };
+    {
+        let mut f = forge.lock().unwrap();
+        f.refuse
+            .insert(update.clone(), (500, "context deadline exceeded".into()));
+        f.compares.insert("o/r:h2...main".into(), 3);
+        f.compares.insert("o/r:h3...main".into(), 0);
+    }
+    // Nothing moved: the error stands.
+    let refused = a
+        .refused(
+            "PrService/RunPrAction",
+            with(json!({"kind": "update-merge", "headSha": "h1"})),
+        )
+        .await;
+    assert!(refused.contains("(500)"), "{refused}");
+
+    // The head moved but is still behind: a push, not the update.
+    forge
+        .lock()
+        .unwrap()
+        .moves_head
+        .insert(update.clone(), ("h2".into(), 0));
+    let pushed = a
+        .refused(
+            "PrService/RunPrAction",
+            with(json!({"kind": "update-merge", "headSha": "h1"})),
+        )
+        .await;
+    assert!(pushed.contains("(500)"), "{pushed}");
+
+    // The update lands half a second after Forgejo's error answer: the second read sees it.
+    {
+        let mut f = forge.lock().unwrap();
+        f.prs[0]["head"]["sha"] = json!("h1");
+        f.moves_head.insert(update, ("h3".into(), 500));
+    }
+    let done = run("update-merge").await;
+    assert_eq!(done["actions"]["headSha"], "h3", "{done}");
+
+    // A merge that merged though its answer was an error.
+    {
+        let mut f = forge.lock().unwrap();
+        f.prs[0]["head"]["sha"] = json!("h1");
+        let merge = "POST /api/v1/repos/o/r/pulls/1/merge".to_string();
+        f.refuse
+            .insert(merge.clone(), (500, "context deadline exceeded".into()));
+        f.done_anyway.insert(merge);
+    }
+    let merged = run("merge").await;
+    assert_eq!(merged["actions"]["state"], "merged", "{merged}");
+    settle(&a).await;
+}

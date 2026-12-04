@@ -67,6 +67,11 @@ pub struct Forge {
     pub writes: Vec<(String, Value)>,
     /// `METHOD path` Forgejo refuses, with its status and message.
     pub refuse: HashMap<String, (u16, String)>,
+    /// `METHOD path` that moves the PR's head to this SHA, also when refused (a write Forgejo did though its answer
+    /// said otherwise), after this many milliseconds: 0 before answering, more for work that lands after the answer.
+    pub moves_head: HashMap<String, (String, u64)>,
+    /// `METHOD path` in `refuse` that is still carried out, as Forgejo would, before the refusal is answered.
+    pub done_anyway: std::collections::HashSet<String>,
 }
 
 pub type Shared = Arc<Mutex<Forge>>;
@@ -144,9 +149,38 @@ async fn write(
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let mut f = forge.lock().unwrap();
     f.writes.push((call.clone(), body.clone()));
-    if let Some((status, message)) = f.refuse.get(&call) {
+    if let Some((sha, after_ms)) = f.moves_head.get(&call).cloned() {
+        let segs: Vec<&str> = path
+            .trim_start_matches("/api/v1/repos/")
+            .split('/')
+            .collect();
+        let (repo, n) = (
+            format!("{}/{}", segs[0], segs[1]),
+            segs[3].parse::<u64>().unwrap_or(0),
+        );
+        let shared = forge.clone();
+        let mv = move |f: &mut Forge| {
+            if let Some(p) = f
+                .prs
+                .iter_mut()
+                .find(|p| p["number"] == n && p["base"]["repo"]["full_name"] == repo.as_str())
+            {
+                p["head"]["sha"] = json!(sha);
+            }
+        };
+        if after_ms == 0 {
+            mv(&mut f);
+        } else {
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(after_ms)).await;
+                mv(&mut shared.lock().unwrap());
+            });
+        }
+    }
+    let refusal = f.refuse.get(&call).cloned();
+    if let Some((status, message)) = refusal.clone().filter(|_| !f.done_anyway.contains(&call)) {
         return (
-            StatusCode::from_u16(*status).unwrap(),
+            StatusCode::from_u16(status).unwrap(),
             Json(json!({"message": message})),
         )
             .into_response();
@@ -267,6 +301,13 @@ async fn write(
     if let Some(c) = comment {
         f.comments.entry(k).or_default().push(c.clone());
         out = (StatusCode::CREATED, Json(c)).into_response();
+    }
+    if let Some((status, message)) = refusal {
+        out = (
+            StatusCode::from_u16(status).unwrap(),
+            Json(json!({"message": message})),
+        )
+            .into_response();
     }
     out
 }
