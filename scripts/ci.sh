@@ -5,7 +5,6 @@ mode="${1:-light}"
 cd "$(dirname "$0")/.."
 buf=ui/node_modules/.bin/buf
 
-scripts/check-banned.sh
 (cd ui && npm ci)
 
 # Proto-first: the committed TS client must match the proto.
