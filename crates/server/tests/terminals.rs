@@ -1,5 +1,6 @@
 //! Agent terminals (new: no donor test). Real PTYs running `sh` as a stand-in agent CLI (set through Settings, as a
-//! reader would), viewed over the WebSocket the page uses.
+//! reader would), in the real `anvil pty` helper (one per test: its socket sits beside the test's database), viewed
+//! over the WebSocket the page uses.
 
 mod support;
 
@@ -20,6 +21,7 @@ type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn setup() -> (tempfile::TempDir, String) {
+    anvil_server::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
     let dir = tempfile::tempdir().unwrap();
     let base = serve(&dir.path().join("anvil.db")).await;
     let (status, _) = call(
@@ -310,4 +312,251 @@ async fn an_ended_session_keeps_only_its_visible_screen() {
         "{} lines",
         screen.lines().count()
     );
+}
+
+fn alive(pid: u32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    unsafe { libc::kill(pid as i32, 0) == 0 }
+}
+
+async fn helper_pid(dir: &std::path::Path) -> u32 {
+    let r = anvil_server::terminals::request_at(
+        &dir.join("pty.sock"),
+        &anvil_server::pty::Request::Hello,
+    )
+    .await
+    .unwrap();
+    r.hello.unwrap().pid
+}
+
+async fn until(what: &str, ok: impl Fn() -> bool) {
+    for _ in 0..100 {
+        if ok() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("never: {what}");
+}
+
+#[actix::test]
+async fn a_session_outlives_an_anvil_restart_and_redraws_in_the_new_one() {
+    let (dir, base) = setup().await;
+    let id = start(&base, dir.path(), "").await;
+    let mut s = view(&base, &id).await;
+    read_until(&mut s, "ready").await;
+    type_in(&mut s, "before the restart\r").await;
+    read_until(&mut s, "before the restart").await;
+
+    // The helper's socket is the reader's alone.
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(dir.path().join("pty.sock"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    // A new Anvil on the same database finds the session running in the helper and redraws it.
+    let again = serve(&dir.path().join("anvil.db")).await;
+    let l = list_until(&again, |l| l.len() == 1 && l[0]["running"] == true).await;
+    assert_eq!(l[0]["id"], id.as_str());
+    let mut s2 = view(&again, &id).await;
+    read_until(&mut s2, "before the restart").await;
+    type_in(&mut s2, "after the restart\r").await;
+    read_until(&mut s2, "after the restart").await;
+}
+
+#[actix::test]
+async fn the_helper_leaves_when_no_session_is_left() {
+    let (dir, base) = setup().await;
+    let id = start(&base, dir.path(), "").await;
+    let pid = helper_pid(dir.path()).await;
+    assert!(alive(pid));
+    call(&base, "TerminalService/StopTerminal", json!({ "id": id })).await;
+    list_until(&base, |l| l[0]["endedAt"].is_string()).await;
+    until("the helper exits", || !alive(pid)).await;
+    assert!(!dir.path().join("pty.sock").exists());
+
+    // The next session starts a new one.
+    let id = start(&base, dir.path(), "").await;
+    let mut s = view(&base, &id).await;
+    read_until(&mut s, "ready").await;
+    assert_ne!(helper_pid(dir.path()).await, pid);
+}
+
+#[actix::test]
+async fn a_crashed_helper_ends_its_sessions_and_resume_reopens_the_conversation() {
+    let (dir, base) = setup().await;
+    let agent = start(&base, dir.path(), "first").await;
+    let (_, r) = call(
+        &base,
+        "TerminalService/StartTerminal",
+        json!({ "kind": "shell", "cwd": dir.path() }),
+    )
+    .await;
+    let shell = r["session"]["id"].as_str().unwrap().to_owned();
+    let mut s = view(&base, &agent).await;
+    read_until(&mut s, "ready").await;
+    type_in(&mut s, "on screen when it died\r").await;
+    read_until(&mut s, "on screen when it died").await;
+    // The screen is saved on the next list (every 2 s) before the crash.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+
+    let pid = helper_pid(dir.path()).await;
+    // SAFETY: kills the test's own helper.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    let l = list_until(&base, |l| {
+        l.len() == 2 && l.iter().all(|s| s["endedAt"].is_string())
+    })
+    .await;
+    let by_id = |id: &str| l.iter().find(|s| s["id"] == id).unwrap().clone();
+    let a = by_id(&agent);
+    assert_eq!(a["resumable"], true);
+    assert!(
+        a["lastScreen"]
+            .as_str()
+            .unwrap()
+            .contains("on screen when it died"),
+        "{a}"
+    );
+    assert!(
+        by_id(&shell).get("resumable").is_none(),
+        "a shell has no conversation"
+    );
+    let (status, _) = call(
+        &base,
+        "TerminalService/ResumeTerminal",
+        json!({ "id": shell }),
+    )
+    .await;
+    assert_ne!(status, 200);
+
+    // Resume relaunches the CLI with its resume flag and the same id, in the same row.
+    let (status, r) = call(
+        &base,
+        "TerminalService/ResumeTerminal",
+        json!({ "id": agent }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    list_until(&base, |l| {
+        l.iter().any(|s| s["id"] == agent && s["running"] == true)
+    })
+    .await;
+    let mut s = view(&base, &agent).await;
+    let out = read_until(&mut s, "ready").await;
+    assert!(out.contains(&format!("argv:--resume|{agent}|")), "{out:?}");
+}
+
+#[actix::test]
+async fn a_helper_from_another_version_waits_for_the_reader_to_restart_it() {
+    anvil_server::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("pty.sock");
+    let mut old = std::process::Command::new(env!("CARGO_BIN_EXE_anvil"))
+        .arg("pty")
+        .arg(&socket)
+        .env("ANVIL_PTY_VERSION", "0.0.0+old")
+        .spawn()
+        .unwrap();
+    until("the old helper listens", || socket.exists()).await;
+    // An old helper that matters still runs a session (an idle one leaves on its own after 5 s).
+    let r = anvil_server::terminals::request_at(
+        &socket,
+        &anvil_server::pty::Request::Spawn {
+            id: "old".into(),
+            argv: vec!["sleep".into(), "60".into()],
+            cwd: dir.path().to_str().unwrap().into(),
+            cols: 80,
+            rows: 24,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(r.error.is_none(), "{r:?}");
+
+    let base = serve(&dir.path().join("anvil.db")).await;
+    let mut rx = stream(&base, "TerminalService/WatchTerminals", json!({})).await;
+    let problem = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let m = rx.recv().await.unwrap();
+            if let Some(p) = m["helperProblem"].as_str() {
+                return p.to_owned();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(problem.contains("0.0.0+old"), "{problem}");
+    call(
+        &base,
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "terminals": { "claudeCommand": FAKE } } }),
+    )
+    .await;
+    let (status, _) = call(
+        &base,
+        "TerminalService/StartTerminal",
+        json!({ "kind": "claude", "cwd": dir.path() }),
+    )
+    .await;
+    assert_ne!(status, 200, "nothing starts in another version's helper");
+
+    let (status, _) = call(&base, "TerminalService/RestartTerminalHelper", json!({})).await;
+    assert_eq!(status, 200);
+    assert!(old.wait().unwrap().success(), "the old helper leaves");
+    let id = start(&base, dir.path(), "").await;
+    let mut s = view(&base, &id).await;
+    read_until(&mut s, "ready").await;
+}
+
+#[actix::test]
+async fn a_garbled_answer_from_the_helper_ends_nothing_and_an_unlisted_open_row_stays_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("pty.sock");
+    // A "helper" that answers every request with something that is not a reply.
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let garbled = tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf).await;
+                let _ = s.write_all(b"garbage\n").await;
+            });
+        }
+    });
+    let base = serve(&dir.path().join("anvil.db")).await;
+    let pool = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        dir.path().join("anvil.db").display()
+    ))
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO terminals (id, kind, cwd, argv, agent_session_id, started_ms) VALUES ('x', 'claude', ?, '[]', 'x', 1)",
+    )
+    .bind(dir.path().to_str().unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    // Several rounds of garbled answers: the row is open, so it shows running, neither resumable nor ended.
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    let l = list_until(&base, |l| l.len() == 1).await;
+    assert_eq!(l[0]["running"], true, "{l:?}");
+    assert!(
+        l[0].get("endedAt").is_none() && l[0].get("resumable").is_none(),
+        "{l:?}"
+    );
+
+    // The helper is really gone (nothing listens): now the row ends, and the conversation can be resumed.
+    garbled.abort();
+    let _ = std::fs::remove_file(&socket);
+    let l = list_until(&base, |l| l[0]["endedAt"].is_string()).await;
+    assert_eq!(l[0]["exitCode"], -1);
+    assert_eq!(l[0]["resumable"], true);
 }

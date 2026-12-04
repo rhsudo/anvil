@@ -72,11 +72,29 @@ pub fn argv(
     Ok(argv)
 }
 
+/// The argv that reopens an agent CLI's conversation after its process died (a helper crash, a reboot): Claude Code
+/// `--resume <id>`, pi `--session-id <id>` (which opens the folder's session with that id). A shell has none.
+pub fn resume_argv(kind: Kind, command: &str, session_id: &str) -> Result<Vec<String>, String> {
+    let flag = match kind {
+        Kind::Claude => "--resume",
+        Kind::Pi => "--session-id",
+        Kind::Shell => return Err("A shell session cannot be resumed.".to_owned()),
+    };
+    if session_id.is_empty() {
+        return Err("This session has no conversation to resume.".to_owned());
+    }
+    let mut argv = argv(kind, command, "", session_id, "")?;
+    argv.truncate(argv.len() - 2);
+    argv.extend([flag.to_owned(), session_id.to_owned()]);
+    Ok(argv)
+}
+
 /// How long an agent CLI prints nothing after the reader typed before it counts as waiting for them.
 pub const IDLE_MS: i64 = 10_000;
 
 /// A session's activity, in epoch milliseconds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Activity {
     pub last_input: Option<i64>,
     pub last_output: Option<i64>,

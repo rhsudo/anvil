@@ -1,6 +1,7 @@
 <!--
 	One terminal session at full width (agent terminals): opened from the session list or expanded from a review's
-	panel. Back to the review returns to that panel with the same session.
+	panel. Back to the review returns to that panel with the same session. An ended one shows its last screen, and an
+	agent's conversation can be resumed from here.
 -->
 <script lang="ts">
 	import { page } from '$app/state';
@@ -24,7 +25,13 @@
 			<a class={ghost} href="{resolve('/local/review')}?path={encodeURIComponent(s.cwd)}&terminal={encodeURIComponent(s.id)}" aria-label="Back to the review panel">Collapse</a>
 		{/if}
 		{#if s?.running}<button type="button" class={secondary} onclick={() => void terminal.stopTerminal({ id })}>Stop</button>{/if}
+		{#if s?.resumable}<button type="button" class={secondary} onclick={() => void terminal.resumeTerminal({ id })}>Resume</button>{/if}
 	</header>
 	{#if s}<p class="text-[length:var(--type-control)] text-muted-foreground">{s.cwd}</p>{/if}
-	{#key id}<Terminal {id} />{/key}
+	{#if !s || s.running}
+		{#key id}<Terminal {id} />{/key}
+	{:else}
+		<p class="text-[length:var(--type-control)] text-muted-foreground" role="status">Ended {new Date(s.endedAt).toLocaleString()}{s.exitCode ? ` (exit ${s.exitCode})` : ''}. Its last screen:</p>
+		<pre class="min-h-0 flex-1 overflow-auto rounded-md bg-black p-2 font-mono text-[13px] text-white" data-testid="last-screen">{s.lastScreen}</pre>
+	{/if}
 </div>

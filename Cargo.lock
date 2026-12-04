@@ -146,6 +146,7 @@ dependencies = [
  "forgejo-api",
  "futures",
  "getrandom 0.4.3",
+ "libc",
  "libghostty-vt",
  "mime_guess",
  "portable-pty",
