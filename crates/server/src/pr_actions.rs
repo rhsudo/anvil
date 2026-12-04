@@ -42,6 +42,38 @@ struct Now {
     sources: host::ActionSources,
     readiness: anvil_core::merge_readiness::MergeReadiness,
     verdicts: Vec<(String, &'static str)>,
+    /// Commits on the base the head lacks; `None` when Forgejo could not compare them.
+    behind: Option<u32>,
+}
+
+/// A write whose effect a fresh read shows, so a write that errored can still be seen to have happened.
+#[derive(Clone, Copy)]
+enum Effect {
+    /// The head moved and is no longer behind its base: what an update produces (a push alone leaves it behind).
+    Updated,
+    Merged,
+}
+
+impl Effect {
+    fn of(w: &PrWrite) -> Option<Effect> {
+        match w {
+            PrWrite::Update { .. } => Some(Effect::Updated),
+            PrWrite::Merge {
+                when_checks_succeed: false,
+                ..
+            } => Some(Effect::Merged),
+            _ => None,
+        }
+    }
+
+    fn shown(self, before: &Now, after: &Now) -> bool {
+        match self {
+            Effect::Updated => {
+                after.member.head_sha != before.member.head_sha && after.behind == Some(0)
+            }
+            Effect::Merged => after.member.merged,
+        }
+    }
 }
 
 async fn read(
@@ -135,6 +167,7 @@ async fn read(
         sources,
         readiness,
         verdicts,
+        behind,
     })
 }
 
@@ -383,19 +416,44 @@ impl Handler<PrActions> for PrActor {
                 Op::Edit(r) => plan_edit(&f, &now, &repo, r).await?,
             };
             let wrote = !writes.is_empty();
-            let mut result = Ok(());
+            let mut failed = None;
             for w in writes {
+                let effect = Effect::of(&w);
                 // Never retried: a write that failed may still have happened.
-                result = host::write_pull(&f, &repo, number, w).await;
-                if result.is_err() {
+                if let Err(e) = host::write_pull(&f, &repo, number, w).await {
+                    failed = Some((e, effect));
                     break;
                 }
             }
             if wrote {
                 queue.do_send(Resync);
             }
-            result.map_err(AppError::Precondition)?;
-            Ok(answer(&read(&f, &repo, number, &account).await?, &repo))
+            // The PR as it is now. Forgejo may still be finishing a write (its answer can come before its work, as
+            // with a proxy's timeout), so a read that fails, or that doesn't yet show a failed write's effect, is
+            // tried once more a second later.
+            let pause = || tokio::time::sleep(std::time::Duration::from_secs(1));
+            let mut after = read(&f, &repo, number, &account).await;
+            let shown = |a: &Result<Now, AppError>| match (&failed, a) {
+                (Some((_, Some(effect))), Ok(a)) => effect.shown(&now, a),
+                _ => false,
+            };
+            let unseen = matches!(&failed, Some((_, Some(_)))) && !shown(&after);
+            if after.is_err() || unseen {
+                pause().await;
+                after = read(&f, &repo, number, &account).await;
+            }
+            if let Some((e, _)) = &failed
+                && !shown(&after)
+            {
+                return Err(AppError::Precondition(e.clone()));
+            }
+            let after = after.map_err(|e| {
+                AppError::Precondition(format!(
+                    "Done on Forgejo, but Anvil could not read the PR again: {} Reload to see it.",
+                    crate::guide::message(e)
+                ))
+            })?;
+            Ok(answer(&after, &repo))
         })
     }
 }
