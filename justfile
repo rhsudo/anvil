@@ -41,6 +41,10 @@ lint:
 e2e:
     npx playwright test
 
+# Perf measures against large synthetic PRs, report-only (docs/continuous-integration.md, Performance); about a minute
+perf:
+    ANVIL_PERF=1 npx playwright test e2e/perf.spec.ts
+
 # What a pull request runs in CI
 ci:
     scripts/ci.sh light

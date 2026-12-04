@@ -117,7 +117,10 @@ donor test names it in its header, with the cases it leaves out and why; `git gr
     explanation-options, inspector select and Clear → `guide`; mermaid pan keys → `summary`.
   - searchable-selection (model and thinking saved together), the failed settings save → `smoke`. It found a stored
     model pi no longer lists being erased on the next save; fixed.
-- **Perf (G16c):** listed with that PR.
+- **G16c:** inspection-scroll (threads arriving late move nothing) → `pr`. Perf: interaction-perf, comment-typing, the
+  feedback-inline timeline, breadcrumb-nav, resize-performance and the closed-tab heap check → `e2e/perf.spec.ts`, on
+  request only (`ANVIL_PERF=1`), every budget the donor's and report-only. Not measured: queue j/k and feedback next
+  item (no such controls), open check (checks.spec covers it), background-sync input delay (Anvil syncs on the server).
 
 **Not ported, by reason:**
 
@@ -138,5 +141,5 @@ donor test names it in its header, with the cases it leaves out and why; `git gr
 | Deferred: the morning Overview | overview-morning, overview-starred, saved-queue, guided-session, session-store; browser overview (morning page), overview-starred, guided-session |
 | Parked in `ideas.md` (G16 survey, user) | review-images, markdown-review, markdown-review-service, review-evidence, review-peek, git-lfs (UI), feedback extras, sync-health diagnostics, activity-capsule, ai-job-activity, workbench, file-filters, pr-badge-previews, queue-status, list-scroll-anchor, polish, loading-states, onboarding |
 | Dropped (G16 survey, user) | agent-brief, diagram-exploration canvas, local-clones, multi-selection, sidebar-layout, tooltip, jump-retry, status-clock, settle-wait, site-docs, docs-screenshots |
-| Browser parts with no flow in Anvil (each spec's header says which) | label Any/All, group collapse, snooze Undo, queue-row state icons, the sync line's ageing text; reduced motion (the player runs in the sandbox; ui illustration tests); a close made on Forgejo turning the badge without a reload; inspection-scroll moves to G16c |
+| Browser parts with no flow in Anvil (each spec's header says which) | label Any/All, group collapse, snooze Undo, queue-row state icons, the sync line's ageing text; reduced motion (the player runs in the sandbox; ui illustration tests); a close made on Forgejo turning the badge without a reload |
 | Covered by an Anvil test under another name | planner-json-retry (server `guide.rs` retry), stale-diff-refresh (server `pr.rs` reload once) |

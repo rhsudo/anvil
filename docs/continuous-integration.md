@@ -31,3 +31,22 @@ A changed lockfile misses its exact key, restores the newest older entry (`resto
 ## Concurrent runs
 
 Job containers share the runner's network, so two runs at once (a push to `main` and a PR, say) see each other's ports. `scripts/ci.sh` gives Playwright a random port per run (`ANVIL_E2E_PORT`, 20000–39999); locally it stays 7880. Found when `main`'s run and a PR's overlapped and the second failed with "127.0.0.1:7880 is already used".
+
+## Performance
+
+`e2e/perf.spec.ts` measures the donor's perf checks against large synthetic data it makes itself: a queue of 502 PRs, a PR of 600 files with a 3,000-line file and 50 hunks with crumbs, a timeline of 500 comments. It runs only on request, never in CI: a run takes about a minute, and timing on a shared runner is noise.
+
+```sh
+just perf    # ANVIL_PERF=1 npx playwright test e2e/perf.spec.ts
+```
+
+Each measure prints one line, `[perf] <name>: <value> <unit> (budget <n> <unit>)`, with `over budget (report-only)` when it is. The budgets are the donor's. Nothing fails on a budget; only a broken measurement (not a number) fails. The helpers are in `e2e/perf.ts`:
+
+- input to paint: the Event Timing duration of an input (0 when it painted within 16 ms, the browser's floor);
+- long tasks: main-thread tasks over 50 ms while an action ran;
+- wall: Node's clock from an action to the paint after it;
+- style, layout and heap: from the Chrome DevTools Protocol (`Performance.getMetrics`, `Runtime.getHeapUsage` after garbage collection).
+
+An interaction reports two numbers. `(input to paint)` is the donor's measure and carries its budget; in Anvil a click paints at once and its data arrives later, so it is often 0. `(to content)` is the time until what the reader asked for is on screen (no donor budget). Lines starting `server:` time the backend alone: the first sync of 502 PRs on a new database, and the file parts of the large files (built, then again).
+
+Compare a change's numbers with `main`'s on the same machine, not with the budgets alone; run it twice before trusting one that moved.

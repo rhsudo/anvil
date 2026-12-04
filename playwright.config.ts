@@ -22,6 +22,8 @@ export default defineConfig({
 	testDir: 'e2e',
 	// All specs share one server and database: run them one at a time.
 	workers: 1,
+	// The perf spec runs only on request (ANVIL_PERF=1): it takes minutes and CI timing is noise. docs/continuous-integration.md, Performance.
+	testIgnore: process.env.ANVIL_PERF ? [] : ['**/perf.spec.ts'],
 	use: { baseURL: `http://${addr}` },
 	webServer: {
 		command: 'npm --prefix ui run build && cargo run -q -p anvil-server',

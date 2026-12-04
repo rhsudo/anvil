@@ -185,6 +185,19 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
   the browser drops a request still queued behind the structure requests.
 - **Pierre renders in a shadow root**: Playwright's `locator('[data-line]')` pierces it, but a failure's
   `error-context.md` snapshot leaves it out, so debug with `el.shadowRoot` in `evaluate`. `pre[data-diff-type="split" | "single"]` tells the layout.
+- **Specs share one server and one database** (`workers: 1`), in file order, so one spec's state is the next one's
+  start (found in G16b):
+  - Give each spec its own repository or head sha. Anvil keeps a PR's diff until its head moves, so two specs with
+    `team/app` #1 at `head1` read each other's diff.
+  - Wait for `Saved` after every settings save, sign-in included: the token is checked against the base URL the server
+    holds, which is the previous spec's closed fake until the save lands.
+  - Restore a shared setting (inactivity days, the AI model) in `finally`, and clear what the UI keeps (the queue's
+    Search is saved with its filters).
+  - Run touched specs together once (`npx playwright test e2e/a.spec.ts e2e/b.spec.ts`) when they share data.
+- **Prove a negative**: wait as long as the thing would take, then look (`waitForTimeout` before `toHaveCount(0)`), and
+  check the test fails with the guard removed. A route that never matches, or an element that is never on the page,
+  passes silently.
+- **Perf**: `e2e/perf.spec.ts`, on request only; see `docs/continuous-integration.md`, Performance.
 
 ## 5. UI
 

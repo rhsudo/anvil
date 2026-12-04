@@ -10,6 +10,8 @@ const TOKEN = 'e2e-pr-token-5c1d';
 let forgejo: Server;
 let base = '';
 let head = 'head1';
+/** A code thread on src/gaps.ts line 50, served only while the late-threads test runs. */
+let thread = false;
 
 // A TypeScript file for code structure: short() is changed near its top, close enough to its end to show whole; a
 // change deep in the 40-line Store.save() keeps its context and names its place.
@@ -125,6 +127,10 @@ test.beforeAll(async () => {
 		if (path === '/api/v1/repos/team/app/pulls/1.diff') return res.end(wholeDiff());
 		if (decodeURIComponent(path) === '/api/v1/repos/team/app/raw/src/gaps.ts') return res.end(diffGapsAfter);
 		if (decodeURIComponent(path) === '/api/v1/repos/team/app/raw/src/scope.ts') return res.end(`${scopeAfter.join('\n')}\n`);
+		if (thread && path === '/api/v1/repos/team/app/pulls/1/reviews')
+			return json([{ id: 1, state: 'COMMENT', body: '', user: { login: 'ben' }, comments_count: 1, submitted_at: '2026-12-01T10:00:00Z', commit_id: head }], 1);
+		if (thread && path === '/api/v1/repos/team/app/pulls/1/reviews/1/comments')
+			return json([{ id: 11, pull_request_review_id: 1, path: 'src/gaps.ts', position: 50, original_position: 0, body: 'Is this needed?', user: { login: 'ben' }, created_at: '2026-12-01T10:00:00Z' }]);
 		if (/\/(reviews|comments)$/.test(path)) return json([], 0);
 		if (path.endsWith('/status')) return json({ statuses: [] });
 		if (path.includes('/git/commits/')) return json({ author: { login: 'ana' }, committer: { login: 'ana' }, commit: {} });
@@ -363,4 +369,32 @@ test('a gap read that fails says so, and clicking again reveals the lines', asyn
 	await expect(gapsFile(page).getByRole('alert')).toHaveCount(0);
 	await expect(ranges.first()).not.toHaveText('L47–54');
 	await expect(gapsFile(page).locator('[data-line]', { hasText: 'export const g73 = 73;' })).toHaveCount(1);
+});
+
+// inspection-scroll (donor browser check): threads that arrive after the reader has scrolled do not move what they read.
+test('a thread that loads late above the reader does not move what they are reading', async ({ page }) => {
+	thread = true;
+	try {
+		await signIn(page);
+		// The threads' answer waits until the reader has scrolled.
+		let release = () => {};
+		const held = new Promise<void>((r) => (release = r));
+		await page.route('**/api/anvil.v1.PrService/GetThreads', async (route) => {
+			await held;
+			await route.continue();
+		});
+		await page.goto('/pr/team/app/1?tab=changes');
+		await expect(gapsFile(page).getByTestId('hunk-range')).toHaveText(['L47–54', 'L148–154']);
+		const last = page.getByRole('region', { name: 'src/last.ts' });
+		await last.scrollIntoViewIfNeeded();
+		await expect(last).toBeInViewport();
+		const before = (await last.boundingBox())?.y;
+		release();
+		await expect(gapsFile(page).getByTestId('thread')).toContainText('Is this needed?');
+		await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+		const after = (await last.boundingBox())?.y;
+		expect(Math.abs((after ?? 0) - (before ?? 0)), `src/last.ts moved from ${before} to ${after}`).toBeLessThanOrEqual(2);
+	} finally {
+		thread = false;
+	}
 });

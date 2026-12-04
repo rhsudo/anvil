@@ -2,6 +2,16 @@
 
 Reviews pull requests on Forgejo. One Rust binary serves a Svelte UI over ConnectRPC; open it in a browser tab.
 
+## What it does
+
+- **Queue**: the open PRs you are asked to review, assigned or wrote, with sort, group, filters, stars, mutes and snoozes; briefings on request.
+- **Overview**: the same PRs in lanes (Merge, Answer, Review, Fix, Waiting).
+- **A PR**: Summary (description and timeline), Changes (the diff with gaps, code structure, quiet changes, comments and drafts), Commits, Checks (jobs and their logs), Guide (pi explains the PR section by section, with pictures if asked), Review (an AI review whose findings land under their lines); merge, close, draft and the reviewer, assignee, label and milestone pickers.
+- **Local**: a Guide or review of a local branch, never sending a secret file.
+- **Chat**: talk to pi about a PR.
+
+AI work runs through `pi` with your own `~/.pi/agent/models.json`, only when you ask, and every call can be seen and stopped.
+
 ## Run
 
 `just` lists every task (`just setup`, `just run`, `just test`, `just lint`, `just ci`). Without `just`:
@@ -22,7 +32,9 @@ UI development: `cargo run -p anvil-server` in one terminal, `cd ui && npm run d
 
 ```sh
 scripts/ci.sh          # what a pull request runs
-scripts/ci.sh full     # plus buf breaking and Playwright
+scripts/ci.sh full     # plus buf breaking
+scripts/test-changed.sh -n   # the tests a change touches (drop -n to run them)
+just perf               # perf, on request only (docs/continuous-integration.md)
 ```
 
 Needs Rust (pinned in `rust-toolchain.toml`), Node, and `protoc`.
