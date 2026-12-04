@@ -287,6 +287,17 @@ fn activity_is_the_latest_known_time_from_status_paths_capped_at_50() {
 }
 
 #[test]
+fn an_ai_reviews_checkout_says_so() {
+    assert_eq!(
+        worktree_folder_label(
+            "/private/var/folders/nn/T/anvil-review-anvil-32-1a2b3c/checkout",
+            "/Users/me/anvil"
+        ),
+        "AI review of anvil-32 (removed when the review ends)"
+    );
+}
+
+#[test]
 fn rows_go_by_folder_relative_to_the_checkouts_parent_folder() {
     assert_eq!(
         worktree_folder_label("/Users/me/anvil", "/Users/me/anvil"),

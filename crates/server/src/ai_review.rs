@@ -8,7 +8,7 @@
 //! folder, with the diff in the prompt.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -78,43 +78,116 @@ struct Checkout {
     dir: PathBuf,
     cwd: PathBuf,
     repo: Option<String>,
+    /// Held while the run lives (the OS frees it when the process dies), so `sweep` never takes a running review's
+    /// folder, also another Anvil's.
+    _lock: std::fs::File,
 }
 
 impl Drop for Checkout {
     fn drop(&mut self) {
         let (dir, cwd, repo) = (self.dir.clone(), self.cwd.clone(), self.repo.take());
         // A cancelled run drops this inside an aborted task: clean up on a thread of its own.
-        std::thread::spawn(move || {
-            if let Some(repo) = repo {
-                let _ = std::process::Command::new("git")
-                    .current_dir(&repo)
-                    .args([
-                        "-c",
-                        "core.fsmonitor=false",
-                        "-c",
-                        "core.hooksPath=/dev/null",
-                    ])
-                    .args(["worktree", "remove", "--force"])
-                    .arg(&cwd)
-                    .env_remove("GIT_DIR")
-                    .env_remove("GIT_WORK_TREE")
-                    .output();
-                let _ = std::process::Command::new("git")
-                    .current_dir(&repo)
-                    .args(["worktree", "prune"])
-                    .env_remove("GIT_DIR")
-                    .output();
-            }
-            let _ = std::fs::remove_dir_all(&dir);
-        });
+        std::thread::spawn(move || remove(&dir, &cwd, repo.as_deref()));
     }
 }
 
-fn temp_dir() -> Result<PathBuf, String> {
-    let dir = std::env::temp_dir().join(format!("anvil-review-{}", nonce()));
+/// Removes a review folder and, when it holds a worktree of `repo`, the worktree's registration there.
+fn remove(dir: &Path, cwd: &Path, repo: Option<&str>) {
+    if let Some(repo) = repo {
+        let _ = std::process::Command::new("git")
+            .current_dir(repo)
+            .args([
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(["worktree", "remove", "--force"])
+            .arg(cwd)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .output();
+        let _ = std::process::Command::new("git")
+            .current_dir(repo)
+            .args(["worktree", "prune"])
+            .env_remove("GIT_DIR")
+            .output();
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+const PREFIX: &str = "anvil-review-";
+
+/// A new review folder, locked: `anvil-review-<name>-<random>` in the temp folder ("anvil-review-anvil-32-1a2b3c").
+fn temp_dir(name: &str) -> Result<(PathBuf, std::fs::File), String> {
+    let name: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .take(40)
+        .collect();
+    let dir = std::env::temp_dir().join(format!("{PREFIX}{name}-{}", &nonce()[..6]));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    // pi reports paths under the real folder (macOS's temp folder is behind a link).
-    dir.canonicalize().map_err(|e| e.to_string())
+    let made = (|| {
+        // Locked before it is named `.lock`, so `sweep` never finds an unlocked lock of a starting review. Where the
+        // filesystem has no locks the review still runs; `sweep` cannot lock its folder either and leaves it.
+        let staged = dir.join(".lock.new");
+        let lock = std::fs::File::create(&staged)?;
+        let _ = lock.try_lock();
+        std::fs::rename(&staged, dir.join(".lock"))?;
+        // pi reports paths under the real folder (macOS's temp folder is behind a link).
+        Ok((dir.canonicalize()?, lock))
+    })();
+    made.map_err(|e: std::io::Error| {
+        remove(&dir, &dir.join("checkout"), None);
+        e.to_string()
+    })
+}
+
+/// The review folder's name for a PR: the repository's name and the PR's number ("anvil-32").
+fn folder_name(repo: &str, number: u64) -> String {
+    format!("{}-{number}", repo.rsplit('/').next().unwrap_or(repo))
+}
+
+/// Removes review folders a run left behind (Anvil stopped mid-review: no `Drop`), with their worktrees. Only folders
+/// whose lock is free: a running review, in this Anvil or another, keeps its own. Folders without a lock are not
+/// Anvil's (or predate it) and are left alone. Returns how many were removed.
+pub fn sweep(temp: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(temp) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for dir in entries.flatten().map(|e| e.path()) {
+        let ours = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(PREFIX));
+        let Some(lock) = ours
+            .then(|| std::fs::File::open(dir.join(".lock")).ok())
+            .flatten()
+        else {
+            continue;
+        };
+        // A held lock is a running review (`.lock` is only ever named once locked).
+        if lock.try_lock().is_err() {
+            continue;
+        }
+        let cwd = dir.join("checkout");
+        // The repository the worktree belongs to: the folder holding its common `.git`.
+        let repo = std::process::Command::new("git")
+            .current_dir(&cwd)
+            .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+            .env_remove("GIT_DIR")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| {
+                let common = PathBuf::from(String::from_utf8_lossy(&o.stdout).trim());
+                Some(common.parent()?.to_string_lossy().into_owned())
+            });
+        remove(&dir, &cwd, repo.as_deref());
+        removed += 1;
+    }
+    removed
 }
 
 fn failed(
@@ -173,6 +246,7 @@ async fn pr_checkout(
     number: u64,
     head: &str,
     base: &str,
+    name: &str,
 ) -> Result<(Checkout, String), AppError> {
     let fetch = |refspec: String| {
         let (repo, remote) = (repo.to_string(), remote.to_string());
@@ -197,12 +271,13 @@ async fn pr_checkout(
     };
     fetch(base.to_string()).await?;
     fetch(format!("refs/pull/{number}/head")).await?;
-    let dir = temp_dir().map_err(AppError::Precondition)?;
+    let (dir, lock) = temp_dir(name).map_err(AppError::Precondition)?;
     let cwd = dir.join("checkout");
     let checkout = Checkout {
         dir,
         cwd: cwd.clone(),
         repo: Some(repo.to_string()),
+        _lock: lock,
     };
     let path = cwd.to_string_lossy().into_owned();
     local::git(
@@ -479,6 +554,7 @@ impl AiReviews {
                         number,
                         &source.head_sha,
                         &source.base_branch,
+                        &folder_name(repo, number),
                     )
                     .await
                     .map_err(message)?;
@@ -486,11 +562,12 @@ impl AiReviews {
                     (Some(c), cwd, pr_message(&source.url, &remote_base))
                 }
                 None => {
-                    let dir = temp_dir()?;
+                    let (dir, lock) = temp_dir(&folder_name(repo, number))?;
                     let c = Checkout {
                         dir: dir.clone(),
                         cwd: dir.clone(),
                         repo: None,
+                        _lock: lock,
                     };
                     (
                         Some(c),

@@ -104,6 +104,8 @@ pub fn start_actors_with(
             Err(e) => eprintln!("anvil: reading the model-call limit failed: {e:?}"),
         }
     });
+    // Review folders a stopped Anvil left behind, with their worktrees (never a running review's).
+    std::thread::spawn(|| ai_review::sweep(&std::env::temp_dir()));
     let load = briefings.clone();
     actix::spawn(async move {
         if let Err(e) = load.load().await {

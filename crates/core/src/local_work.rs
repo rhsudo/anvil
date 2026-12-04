@@ -278,10 +278,18 @@ fn segments(v: &str) -> Vec<&str> {
     v.split(['/', '\\']).filter(|s| !s.is_empty()).collect()
 }
 
-/// A worktree row's name: its folder relative to the folder holding the main checkout, else the full path.
+/// A worktree row's name: its folder relative to the folder holding the main checkout, else the full path. An AI
+/// review's checkout (`<temp>/anvil-review-<name>-<random>/checkout`) says whose it is.
 pub fn worktree_folder_label(worktree: &str, checkout: &str) -> String {
     let clone = segments(checkout);
     let folder = segments(worktree);
+    if let [.., review, "checkout"] = folder.as_slice()
+        && let Some((name, _random)) = review
+            .strip_prefix("anvil-review-")
+            .and_then(|r| r.rsplit_once('-'))
+    {
+        return format!("AI review of {name} (removed when the review ends)");
+    }
     let parent = &clone[..clone.len().saturating_sub(1)];
     if folder.len() > parent.len() && folder.starts_with(parent) {
         folder[parent.len()..].join("/")
