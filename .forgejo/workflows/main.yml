@@ -19,6 +19,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 2
+      # zstd lets actions/cache compress on every core; without it, it gzips several GB on one (8 min to save).
+      - run: apt-get update && apt-get install -y --no-install-recommends zstd
       # Toolchain, crates and build output. A lockfile change saves a new entry seeded from the newest old one.
       - uses: actions/cache@v4
         with:
