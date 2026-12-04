@@ -1,4 +1,6 @@
-//! Ported from the donor's `tests/queue-filters.test.ts`. Stacks are not in the port, so cases built on a two-PR
+//! Ported from the donor's `tests/queue-filters.test.ts`, and the pure cases of `tests/merge-filter.test.ts` (the
+//! `merge_filter_*` tests below). Left out of merge-filter: the stack case (stacks), the state signature (a renderer
+//! memo, not ported), and the batched status reads (the donor host's GraphQL; Anvil's re-read is in the server's `sync.rs`). Stacks are not in the port, so cases built on a two-PR
 //! stack are translated with single-PR items where the condition still applies.
 //!
 //! Dropped:
@@ -802,4 +804,227 @@ fn briefing_counts_apply_every_other_filter_so_each_count_is_what_its_chip_shows
             "{state:?}"
         );
     }
+}
+
+fn conflicts() -> QueueFilters {
+    QueueFilters {
+        merge: MergeFilter::Conflicts,
+        ..d()
+    }
+}
+
+fn readiness_signals(
+    m: &ReviewMember,
+    mergeable: &str,
+    merge_state: &str,
+) -> anvil_core::queue_signals::QueueSignals {
+    anvil_core::queue_signals::QueueSignals {
+        url: m.url.clone(),
+        head_sha: m.head_sha.clone(),
+        checked_at: now(),
+        readiness: Some(anvil_core::queue_signals::Readiness {
+            state: "OPEN".into(),
+            mergeable: mergeable.into(),
+            merge_state: merge_state.into(),
+            base_branch: "main".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+fn states(
+    entries: &[(
+        &ReviewMember,
+        anvil_core::merge_conflicts::MergeConflictState,
+    )],
+) -> MergeStates {
+    entries
+        .iter()
+        .map(|(m, s)| (format!("{}@{}", m.url, m.head_sha), *s))
+        .collect()
+}
+
+fn request(m: &ReviewMember) -> anvil_core::queue_signals::QueueSignalRequest {
+    anvil_core::queue_signals::QueueSignalRequest {
+        url: m.url.clone(),
+        head_sha: m.head_sha.clone(),
+    }
+}
+
+/// merge-filter.test.ts: "merge filter parses, defaults to any, counts as active and has a removable chip".
+#[test]
+fn merge_filter_parses_defaults_to_all_counts_as_active_and_has_a_chip() {
+    assert_eq!(d().merge, MergeFilter::All);
+    assert_eq!(
+        normalize_queue_filters(&json!(null)).merge,
+        MergeFilter::All
+    );
+    assert_eq!(
+        normalize_queue_filters(&json!({"merge": "conflicts"})).merge,
+        MergeFilter::Conflicts
+    );
+    assert_eq!(
+        normalize_queue_filters(&json!({"merge": "CONFLICTING"})).merge,
+        MergeFilter::All,
+        "Unknown values fall back to all"
+    );
+    assert_eq!(
+        normalize_queue_filters(&json!({"merge": true})).merge,
+        MergeFilter::All
+    );
+    assert_eq!(active_queue_filter_count(&d()), 0);
+    assert_eq!(active_queue_filter_count(&conflicts()), 1);
+    assert_eq!(
+        describe_queue_filters(&conflicts()),
+        [FilterChip {
+            key: "merge",
+            label: "Merge conflicts".into()
+        }]
+    );
+    assert!(describe_queue_filters(&d()).is_empty());
+}
+
+/// merge-filter.test.ts: "merge fields map to conflict states, including DIRTY while mergeable is UNKNOWN".
+#[test]
+fn merge_filter_states_come_from_readiness_and_only_for_the_current_head() {
+    use anvil_core::merge_conflicts::{
+        MergeConflictState as S, merge_conflict_state, merge_states,
+    };
+    let m = member(1);
+    let state = |mergeable: &str, merge_state: &str| {
+        merge_conflict_state(Some(&readiness_signals(&m, mergeable, merge_state)))
+    };
+    assert_eq!(state("CONFLICTING", "DIRTY"), S::Conflicts);
+    assert_eq!(state("UNKNOWN", "DIRTY"), S::Conflicts);
+    assert_eq!(state("CONFLICTING", "UNKNOWN"), S::Conflicts);
+    assert_eq!(state("UNKNOWN", "UNKNOWN"), S::Computing);
+    assert_eq!(state("MERGEABLE", "BLOCKED"), S::Clear);
+    assert_eq!(state("MERGEABLE", "BEHIND"), S::Clear);
+    assert_eq!(merge_conflict_state(None), S::Unchecked);
+    let older = anvil_core::queue_signals::QueueSignals {
+        readiness: None,
+        ..readiness_signals(&m, "MERGEABLE", "CLEAN")
+    };
+    assert_eq!(
+        merge_conflict_state(Some(&older)),
+        S::Unchecked,
+        "Older cache entries have no readiness"
+    );
+    let other = member(2);
+    let stale = ReviewMember {
+        head_sha: "old".into(),
+        ..other.clone()
+    };
+    let (a, b) = (
+        readiness_signals(&m, "UNKNOWN", "DIRTY"),
+        readiness_signals(&stale, "CONFLICTING", "DIRTY"),
+    );
+    let map = merge_states(&[request(&m), request(&other)], &[&a, &b]);
+    assert_eq!(map[&format!("{}@{}", m.url, m.head_sha)], S::Conflicts);
+    assert_eq!(
+        map[&format!("{}@{}", other.url, other.head_sha)],
+        S::Unchecked,
+        "A previous revision never decides the current one"
+    );
+}
+
+/// merge-filter.test.ts: "a PR matches only when it reports conflicts for its current revision".
+#[test]
+fn merge_filter_matches_only_a_known_conflict_on_an_open_pr() {
+    use anvil_core::merge_conflicts::MergeConflictState as S;
+    let m = member(1);
+    let pr = item(m.clone());
+    let at =
+        |s: S| matches_queue_filters(&pr, &conflicts(), now(), None, Some(&states(&[(&m, s)])));
+    assert!(at(S::Conflicts));
+    assert!(!at(S::Clear));
+    assert!(!at(S::Computing), "Unknown is not listed");
+    assert!(!at(S::Unchecked));
+    assert!(
+        !matches_queue_filters(&pr, &conflicts(), now(), None, None),
+        "Without loaded states nothing is known to conflict"
+    );
+    assert!(matches(&pr, &d()), "Off, merge state is ignored");
+    let closed = ReviewMember {
+        state: PrState::Closed,
+        ..member(3)
+    };
+    let filters = QueueFilters {
+        starred_only: true,
+        ..conflicts()
+    };
+    let mut closed_item = item(closed.clone());
+    // Starred, so the starred-only filter lists it and the merge clause is what decides.
+    closed_item.starred_urls = Some(vec![closed.url.clone()]);
+    assert!(
+        !matches_queue_filters(
+            &closed_item,
+            &filters,
+            now(),
+            None,
+            Some(&states(&[(&closed, S::Conflicts)]))
+        ),
+        "A closed PR has nothing to merge"
+    );
+}
+
+/// merge-filter.test.ts: "unknown PRs are counted, not listed, and briefing counts use the same states as the list".
+#[test]
+fn merge_filter_counts_unknown_prs_without_listing_them() {
+    use anvil_core::merge_conflicts::{MergeConflictState as S, count_unsettled};
+    let (a, b, c, e) = (member(1), member(2), member(3), member(4));
+    let items: Vec<QueueItem> = [&a, &b, &c, &e]
+        .iter()
+        .map(|m| item((*m).clone()))
+        .collect();
+    let merge = states(&[(&a, S::Conflicts), (&b, S::Conflicts), (&c, S::Computing)]);
+    let requests: Vec<_> = [&a, &b, &c, &e].iter().map(|m| request(m)).collect();
+    assert_eq!(count_unsettled(&requests, Some(&merge)), (1, 1));
+    let listed = items
+        .iter()
+        .filter(|i| matches_queue_filters(i, &conflicts(), now(), None, Some(&merge)))
+        .count();
+    assert_eq!(listed, 2);
+    assert_eq!(
+        count_briefings(&items, &conflicts(), now(), None, Some(&merge)).all,
+        2,
+        "Briefing counts use the same states as the list"
+    );
+}
+
+/// merge-filter.test.ts: "saved views keep the merge filter through storage".
+#[test]
+fn merge_filter_is_kept_by_a_saved_view() {
+    use anvil_core::saved_views::*;
+    let mut id = 0;
+    let mut next = || {
+        id += 1;
+        id.to_string()
+    };
+    let state = normalize_views(
+        &json!(null),
+        Some(&json!({"merge": "conflicts", "author": "alice"})),
+    );
+    let state = apply_view_action(
+        &state,
+        &QueueViewAction::Create {
+            name: "Conflicts".into(),
+        },
+        &mut next,
+    )
+    .unwrap();
+    let restored = normalize_views(&serde_json::to_value(&state).unwrap(), None);
+    assert_eq!(active_view_filters(&restored).merge, MergeFilter::Conflicts);
+    assert_eq!(restored.views[0].filters.merge, MergeFilter::Conflicts);
+    assert!(!view_is_modified(&restored.views[0], None));
+    let legacy = normalize_views(
+        &json!({"views": [{"id": "old", "name": "Old", "filters": {"author": "bob"}}], "activeId": "old"}),
+        None,
+    );
+    assert_eq!(
+        active_view_filters(&legacy).merge,
+        MergeFilter::All,
+        "Views saved before the filter existed keep showing every PR"
+    );
 }

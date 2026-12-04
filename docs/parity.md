@@ -87,3 +87,41 @@ Status: **ported** · **partial** (some of it, rest in a named group) · **defer
 |---|---|---|
 | Design tokens, Tailwind v4 | ported (G2a) | `ui/src/tokens.css` copied unchanged. Donor web fonts (Plus Jakarta Sans, JetBrains Mono) not yet ported → system font. |
 | Text collation | diverged (G2a) | Case-insensitive numeric sort, not accent-insensitive (no ICU). |
+
+## Donor tests (G16)
+
+Every donor test at `3e1d1de3` has one fate. Unit tests are `tests/*.test.ts`; browser checks are `tests/*-browser.ts`
+(Electron scripts against fixture pages, rewritten as Playwright where the flow exists). An Anvil test that ports a
+donor test names it in its header, with the cases it leaves out and why; `git grep '<name>.test.ts'` finds it.
+
+**Ported in G16** (the rest of the ported tests landed with their groups):
+- **Unit tests:**
+  - queue-signals (no checks are neutral, skipped apart from passed) → server `sync.rs`;
+  - merge-filter → core `queue_filters.rs`;
+  - worktree-explanation (a local Guide never sends a secret) → server `local.rs`;
+  - github-markdown (image URLs) and markdown-tasks → core `markdown.rs`. It found image sources with `mailto:` or
+    `irc:` passing the sanitizer; fixed.
+  - tailwind-has and banned-icons → `ui/src/lib/source-guards.test.ts`;
+  - optimistic-patches (rollback, replace, expire) → `ui/src/lib/optimistic.test.ts`.
+- **Browser checks:** G16b (Playwright) and G16c (perf), listed with those PRs.
+
+**Not ported, by reason:**
+
+| Reason | Donor tests |
+|---|---|
+| GitHub (dropped for good) | Unit: github-auth, -blob-content, -cache-reset, -cache-storage, -change-signals, -client, -content, -priority, -profile, -sync, -write-refresh, discovery-starvation, file-metadata-history, pr-metadata-batch, explanation-context-reads, pr-status, pr-changes, pr-file-cache, pr-inspection-cache, pr-open-preloader, preload-settings, inspection-resilience, pr-heads, sync-health, permission-gaps. Browser: change-signals, github-auth, github-author, github-cache-reset. |
+| The two other AI providers (dropped) | claude, codex, cli-detection, harness-environment (unit and browser), onboarding-setup (unit and browser) |
+| Chat, G9 (dropped by the user) | chat-citations, chat-context-definitions, chat-diffs, chat-pr-context, chat-preferences, chat-runs, chat-selection, chat-trace, file-chat, slide-chat; browser chat |
+| Electron shell, updater, telemetry | app-windows, single-instance, quit-flush, quit-flush-running-save, startup, startup-preferences, safe-input, stat-cache, app-data-store, renderer-review-state, desktop-setup, main-sync-blocking, workbench-delta, workbench-revision, workbench-store, update-checks, update-state, updater, version, analytics-startup, interaction-latency; browser update-banner, shell-hardening, setup-hardening |
+| Menubar, notifications, extension, editor | menubar-hint, -panel-state, -position, -settings, -state, -tour-stop, tray-signature; notification-actions, -comments, -events, -noise, -rereview, -routing, -service, -settings, -store, comment-event-reads; browser-extension-dom, browser-extension-link; open-in-editor; browser menubar, notifications, open-in-editor |
+| Stacks | stack-ancestry, stack-changes, stack-conflict-plan, stack-workspace, group-subjects; browser stack-changes, stack-conflict-plan, stack-hierarchy, stack-layout, stack-merge-details, stack-overview |
+| Donor test tooling | browser-suite-registration, browser-suite-result, unit-shards |
+| Guide diverged (G7: one call, not the staged pipeline) | diff-parse, explanation-slices, -ranges, -focus, -excerpts, explained-markers, explanation-progress, -setup, -workspace, -column-layout, review-planning, review-preparation, review-overview, review-refinement, review-start-source, slide-file-groups, inline-explanations, file-summaries, file-list-summary, viewed-parts, review-diff, explainer (unit); browser explanation-tab |
+| Not ported by a group's recorded decision | G8: mechanism (unit and browser), resize-activity. G5c: workflow-graph, workflow-graph-warm. G3/G4: diff-here, review-prints, since-viewed, review-paging, jump-waiting-key, entry-selection, diff-render-key, token-gradient. G10: review-discussion-cache, pr-header-review. G11: merge-pr-status, pr-lifecycle, pr-state. G14: local-clone, local-pr-link, local-viewed, local-work-hidden. G2b: overview-freshness, discovery-progress. G7b: repository-settings (unit and browser). G5a: pr-image. |
+| Deferred: G12 suggestions | suggestions, suggestion-commit, suggestion-draft-request, staged-edits, pr-commit-service; browser quick-edits, suggestion-apply, suggestions, suggestions-chat |
+| Deferred: G13 conflicts | conflict-blocks, -carry, -cascade, -checks, -confirm, -entry-gating, -flow, -inline-edit, -lab, -model, -moved, -object-store, -offer, -precompute, -resolution-shallow, -resolution, -resolver-audit, -shortcuts, -stats, -type-check, -union, -verify, action-steps; browser conflict-gallery, conflict-resolution |
+| Deferred: G15 shell | deep-link-grammar, deep-link-routing, deep-link-service, deep-link, navigation-graph, navigation-history, navigation-predictor, workspace-tabs, workspace-listings, command-search, sqlite-search, saved-view-sync, recently-viewed, row-intent, diff-layout, diff-highlighter-preference, highlights-theme, code-contrast, code-palette, held-queue-layout, close-when-hidden; browser breadcrumbs, command-center, deep-links, navigation-history, saved-view-sync, workspace-tabs, workspace-tabs-hardening, pr-preload, instant-views, preload-activity, diff-navigation, context-menus, sidebar, highlighter-settings |
+| Deferred: the morning Overview | overview-morning, overview-starred, saved-queue, guided-session, session-store; browser overview (morning page), overview-starred, guided-session |
+| Parked in `ideas.md` (G16 survey, user) | review-images, markdown-review, markdown-review-service, review-evidence, review-peek, git-lfs (UI), feedback extras, sync-health diagnostics, activity-capsule, ai-job-activity, workbench, file-filters, pr-badge-previews, queue-status, list-scroll-anchor, polish, loading-states, onboarding |
+| Dropped (G16 survey, user) | agent-brief, diagram-exploration canvas, local-clones, multi-selection, sidebar-layout, tooltip, jump-retry, status-clock, settle-wait, site-docs, docs-screenshots |
+| Covered by an Anvil test under another name | planner-json-retry (server `guide.rs` retry), stale-diff-refresh (server `pr.rs` reload once) |

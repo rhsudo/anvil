@@ -1,4 +1,10 @@
 //! Queue discovery and status reads against the mock Forgejo.
+//!
+//! From the donor's `tests/queue-signals.test.ts`: "a PR with no check rollup is neutral, never reported as passing" and
+//! "skipped checks are separate from successful checks" (`no_checks_are_neutral_and_skipped_ones_are_not_passed`), and
+//! each writer's latest opinion (`reviews_map_onto_opinions_and_the_review_decision`). Left out: GraphQL batching,
+//! caching across instances, rate limits, read priorities and the PR read riding along (the donor host's transport; Anvil reads
+//! Forgejo's REST per PR), held fork runs, and the comment totals and recent authors (no Forgejo field Anvil reads).
 
 mod support;
 
@@ -318,5 +324,42 @@ async fn a_pr_behind_its_base_says_by_how_much_and_needs_an_update_when_the_bran
     assert_eq!(
         (unruled.behind_by, unruled.merge_state.as_str()),
         (None, "CLEAN")
+    );
+}
+
+#[actix_rt::test]
+async fn no_checks_are_neutral_and_skipped_ones_are_not_passed() {
+    let (base, forge) = start().await;
+    {
+        let mut f = forge.lock().unwrap();
+        f.prs = vec![
+            pr(&base, "o/r", 1, LOGIN, "2026-11-16T10:00:00Z", "h1"),
+            pr(&base, "o/r", 2, LOGIN, "2026-11-16T10:00:00Z", "h2"),
+        ];
+        f.search
+            .insert("created", vec![key("o/r", 1), key("o/r", 2)]);
+        f.statuses.insert(
+            "h2".into(),
+            vec![
+                json!({"status": "success", "context": "build"}),
+                json!({"status": "skipped", "context": "deploy"}),
+                json!({"status": "skipped", "context": "docs"}),
+            ],
+        );
+    }
+    let prs = pass(&base, &prefs(&[]), &HashMap::new()).await;
+    let counts = |i: usize| {
+        let c = &prs[i].signals.as_ref().unwrap().checks;
+        (c.state, c.passed, c.skipped, c.failed, c.running, c.total)
+    };
+    assert_eq!(
+        counts(0),
+        (ChecksState::Neutral, 0, Some(0), Some(0), Some(0), 0),
+        "No checks: neutral, never passing"
+    );
+    assert_eq!(
+        counts(1),
+        (ChecksState::Success, 1, Some(2), Some(0), Some(0), 3),
+        "Skipped checks are counted apart from the passed one"
     );
 }

@@ -1,5 +1,11 @@
 //! G14: local reviews on real temporary Git repositories (as the donor's tests build them), with no Forgejo sign-in,
 //! and the worktree's chat against the fake pi.
+//!
+//! From the donor's `tests/worktree-explanation.test.ts`: "withheld files are not in the diff…" and "the planner request
+//! holds the included code and nothing of the withheld files" (`a_local_guide_sends_the_code_but_never_a_secret`); the
+//! secret flags are in core `local_changes.rs`, "never a host read" in `forgejo_only_reads_refuse_a_local_review`, and
+//! renames in `each_mode_lists_its_files_without_a_forgejo_sign_in`. Left out: the pinned list, its eviction and "the
+//! worktree moved" (the donor's renderer cache; Anvil reads Git on each request).
 
 mod support;
 
@@ -552,4 +558,33 @@ async fn the_worktrees_chat_reopens_after_a_restart() {
     .await;
     assert_eq!(a["chatId"], b["chatId"]);
     assert!(a["chatId"].as_str().is_some_and(|s| !s.is_empty()));
+}
+
+#[actix::test]
+async fn a_local_guide_sends_the_code_but_never_a_secret() {
+    let l = setup().await;
+    l.ok(
+        "GuideService/Generate",
+        json!({"pr": l.pr("all", ""), "options": {"model": "local/fast", "thinking": "low"}}),
+    )
+    .await;
+    let mut prompts = vec![];
+    for _ in 0..50 {
+        prompts = lines(&l.prompts);
+        if !prompts.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let sent = prompts[0]["prompt"].as_str().unwrap();
+    assert!(sent.contains("+a3"), "the included code is sent: {sent}");
+    assert!(
+        sent.contains("diff --git a/c.txt b/c.txt") && sent.contains("-c1"),
+        "a deletion is sent with its removed lines"
+    );
+    assert!(
+        !sent.contains(&secret()),
+        "the secret's contents never reach pi"
+    );
+    assert!(!sent.contains(".env"), "nor the withheld file's name");
 }
