@@ -2,9 +2,10 @@
 //!
 //! Not ported: `subjectReadiness` (stacks), and the token-scope explanations of a BLOCKED answer (`read:org`,
 //! `workflow`, fine-grained tokens): the donor host's token scopes have no Forgejo counterpart. The server derives the
-//! merge state from `mergeable`, the checks and the base branch's protection (docs/decisions.md): CLEAN, DIRTY,
-//! BLOCKED (checks running, approvals missing, or no merge rights) and UNSTABLE (checks failing) occur; BEHIND,
-//! HAS_HOOKS and merge queues never do, and their branches are kept so the wording stays one port.
+//! merge state from `mergeable`, the checks, the base branch's protection and a compare with the base
+//! (docs/decisions.md): CLEAN, DIRTY, BEHIND (the protection blocks outdated branches), BLOCKED (checks running,
+//! approvals missing, or no merge rights) and UNSTABLE (checks failing) occur; HAS_HOOKS and merge queues never do,
+//! and their branches are kept so the wording stays one port.
 
 use serde::{Deserialize, Serialize};
 

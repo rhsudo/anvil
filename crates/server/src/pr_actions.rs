@@ -54,10 +54,11 @@ async fn read(
     let member = host::pull(f, repo, number, Role::Watched)
         .await
         .map_err(&err)?;
-    let (sources, checks, rules) = futures::try_join!(
+    let (sources, checks, rules, behind) = futures::try_join!(
         host::action_sources(f, repo, number),
         host::combined_status(f, repo, &member.head_sha),
         host::base_rules(f, repo, &member.base_branch),
+        async { Ok(host::behind_by(f, &member).await) },
     )
     .map_err(&err)?;
     let lifecycle = match (member.merged, member.state) {
@@ -117,7 +118,13 @@ async fn read(
         url: member.url.clone(),
         head_sha: member.head_sha.clone(),
         checked_at: now,
-        readiness: Some(host::readiness(&member, &opinions, checks.state, rules)),
+        readiness: Some(host::readiness(
+            &member,
+            &opinions,
+            checks.state,
+            rules,
+            behind,
+        )),
         checks,
         ..Default::default()
     };

@@ -39,6 +39,10 @@ pub struct Forge {
     pub search: HashMap<&'static str, Vec<String>>,
     /// Branch JSON by `owner/name:branch`; a missing branch answers 404, which Anvil reads as unprotected.
     pub branches: HashMap<String, Value>,
+    /// Branch protection JSON by `owner/name:rule`; a missing rule answers 404.
+    pub protections: HashMap<String, Value>,
+    /// How many commits each `/compare/{basehead}` holds, by `owner/name:basehead`; a missing one answers 404.
+    pub compares: HashMap<String, i64>,
     /// Whole diffs (`/pulls/{n}.diff`) by `owner/name#n`.
     pub diffs: HashMap<String, String>,
     /// File texts (`/raw/{path}?ref=`) by `sha:path`.
@@ -505,6 +509,24 @@ pub async fn start() -> (String, Shared) {
                 }
             })
             .delete(write),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/branch_protections/{rule}",
+            get(|State(forge): State<Shared>, Path((o, r, b)): Path<(String, String, String)>| async move {
+                match forge.lock().unwrap().protections.get(&format!("{o}/{r}:{b}")) {
+                    Some(rule) => Json(rule.clone()).into_response(),
+                    None => (StatusCode::NOT_FOUND, Json(json!({"message": "not found"}))).into_response(),
+                }
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/compare/{*basehead}",
+            get(|State(forge): State<Shared>, Path((o, r, b)): Path<(String, String, String)>| async move {
+                match forge.lock().unwrap().compares.get(&format!("{o}/{r}:{b}")) {
+                    Some(n) => Json(json!({"total_commits": n, "commits": []})).into_response(),
+                    None => (StatusCode::NOT_FOUND, Json(json!({"message": "not found"}))).into_response(),
+                }
+            }),
         )
         .route(
             "/api/v1/repos/{owner}/{name}/git/commits/{sha}",
