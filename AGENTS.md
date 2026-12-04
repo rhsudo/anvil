@@ -12,7 +12,7 @@ Plans and progress notes for each goal are local and not in this repository (`go
 4. Fixtures in `tests/fixtures/` are frozen copies from the donor; never regenerate them, so a mismatch is a bug.
 5. The UI is styled with Tailwind v4 on the donor's design tokens (`ui/src/tokens.css`). Use utility classes and the shared control classes in `ui/src/lib/ui.ts`; no component `<style>` blocks.
 6. AI runs only when the user asks, and every run can be seen and stopped: no hidden background model work.
-7. Never log, print or return a token.
+7. Never log, print or return the Forgejo token. The terminal WebSocket's token is the one returned, by `GetTerminalToken` only, and is never logged or printed (`docs/decisions.md`, Agent terminals).
 
 ## Commands
 

@@ -1,0 +1,37 @@
+// Terminal sessions as the server last sent them: one Watch stream, started by the layout, read by every view.
+import { terminal } from './api.ts';
+import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
+
+export const sessions = $state({ list: [] as TerminalSession[] });
+
+/** Reads the list until `signal` aborts, reconnecting after a failure (Anvil restarted). */
+export async function watchTerminals(signal: AbortSignal) {
+	while (!signal.aborted) {
+		try {
+			for await (const r of terminal.watchTerminals({}, { signal })) sessions.list = r.sessions;
+		} catch {
+			if (signal.aborted) return;
+		}
+		await new Promise((r) => setTimeout(r, 2000));
+	}
+}
+
+export const kindLabel = (kind: string) => ({ claude: 'Claude Code', pi: 'pi', shell: 'Shell' })[kind] ?? kind;
+
+/** The last part of a folder path. */
+export const folderName = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path;
+
+let token: Promise<string> | undefined;
+/** The WebSocket's secret, asked once per page (it changes only when Anvil restarts; a refused socket asks again). */
+export function socketToken(fresh = false) {
+	if (fresh || !token)
+		token = terminal
+			.getTerminalToken({})
+			.then((r) => r.token)
+			.catch((e: unknown) => {
+				// Not kept: the next view asks again rather than inheriting the failure.
+				token = undefined;
+				throw e;
+			});
+	return token;
+}

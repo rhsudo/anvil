@@ -14,7 +14,7 @@ use anvil_core::syntax_scope::SyntaxLanguage;
 
 use crate::host::{self, Secret};
 use crate::proto::anvil::v1::{
-    Ai, AuthStatus, CodeIntelligence, JobLogs, ModelCalls, QueueSnapshot, Settings,
+    Ai, AuthStatus, CodeIntelligence, JobLogs, ModelCalls, QueueSnapshot, Settings, Terminals,
 };
 
 const FORGEJO_BASE_URL: &str = "forgejo_base_url";
@@ -26,6 +26,7 @@ const JOB_LOGS: &str = "job_logs";
 const AI: &str = "ai";
 const BRIEFINGS: &str = "briefings";
 const MODEL_CALLS: &str = "model_calls";
+const TERMINALS: &str = "terminals";
 
 /// Why an actor refused a request. Controllers map each kind to a ConnectRPC code.
 #[derive(Debug)]
@@ -101,6 +102,27 @@ pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
             ..Default::default()
         }
         .into(),
+        terminals: terminals(pool).await?.into(),
+        ..Default::default()
+    })
+}
+
+/// Settings › Terminals (`{"claude", "pi"}`): the commands agent terminals start; empty runs the default.
+pub(crate) async fn terminals(pool: &SqlitePool) -> Result<Terminals, sqlx::Error> {
+    let saved: serde_json::Value = get(pool, TERMINALS)
+        .await?
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let s = |k: &str| {
+        saved
+            .get(k)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    Ok(Terminals {
+        claude_command: s("claude"),
+        pi_command: s("pi"),
         ..Default::default()
     })
 }
@@ -270,6 +292,15 @@ impl Handler<UpdateSettings> for SettingsActor {
                     )));
                 }
                 rows.push((MODEL_CALLS, m.at_once.max(1).to_string()));
+            }
+            if let Some(t) = s.terminals.as_option() {
+                for c in [&t.claude_command, &t.pi_command] {
+                    if shlex::split(c).is_none() {
+                        return Err(AppError::Invalid(format!("Cannot read the command: {c}")));
+                    }
+                }
+                let value = serde_json::json!({ "claude": t.claude_command.trim(), "pi": t.pi_command.trim() });
+                rows.push((TERMINALS, value.to_string()));
             }
             for (key, a) in [(AI, s.ai.as_option()), (BRIEFINGS, s.briefings.as_option())] {
                 if let Some(a) = a {

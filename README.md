@@ -37,7 +37,7 @@ scripts/test-changed.sh -n   # the tests a change touches (drop -n to run them)
 just perf               # perf, on request only (docs/continuous-integration.md)
 ```
 
-Needs Rust (pinned in `rust-toolchain.toml`), Node, and `protoc`.
+Needs Rust (pinned in `rust-toolchain.toml`), Node, `protoc`, and Zig **0.15.2** first on PATH (Ghostty's terminal library builds only with it): `brew install zig@0.15`, then `export PATH="$(brew --prefix zig@0.15)/bin:$PATH"` in a gitignored `.envrc` (direnv) or your shell.
 
 ## Layout
 

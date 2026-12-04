@@ -6,7 +6,10 @@
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
+	import { goto } from '$app/navigation';
 	import { local } from '#lib/api.ts';
+	import NewTerminal from '#lib/NewTerminal.svelte';
+	import TerminalList from '#lib/TerminalList.svelte';
 	import { field, ghost, primary, secondary } from '#lib/ui.ts';
 	import type { LocalRepo, Worktree } from '../../client/anvil/v1/local_pb.ts';
 
@@ -15,6 +18,13 @@
 	let busy = $state(false);
 	let error = $state('');
 	let folder = $state('');
+	/** Whose New session form is open: `repo:` or `worktree:` and its folder (a repository's top level is also its main
+	 * worktree). */
+	let starting = $state('');
+	function opened(id: string) {
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- the route is resolved; only the query differs
+		void goto(`${resolve('/local/terminal')}?id=${encodeURIComponent(id)}`);
+	}
 
 	async function run(work: () => Promise<LocalRepo[] | void>) {
 		busy = true;
@@ -60,10 +70,16 @@
 
 <svelte:head><title>Local · Anvil</title></svelte:head>
 
+{#snippet newSession(key: string, path: string)}
+	{#if starting === key}
+		<div class="my-2 basis-full rounded-md border p-3"><NewTerminal cwd={path} onstarted={opened} oncancel={() => (starting = '')} /></div>
+	{/if}
+{/snippet}
+
 {#snippet row(w: Worktree)}
-	<li>
+	<li class="flex flex-wrap items-center gap-1">
 		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- review() resolves the route; only the query differs -->
-		<a href={review(w)} class="flex items-baseline gap-3 rounded-md px-2 py-1.5 hover:bg-accent" data-testid="worktree">
+		<a href={review(w)} class="flex flex-1 items-baseline gap-3 rounded-md px-2 py-1.5 hover:bg-accent" data-testid="worktree">
 			<span class="font-medium">{w.branch || w.label}</span>
 			<span class="text-[length:var(--type-caption)] text-muted-foreground">{w.label}</span>
 			{#if w.detached}<span class="text-[length:var(--type-caption)] text-muted-foreground">detached</span>{/if}
@@ -72,6 +88,8 @@
 				{#if w.error}<span class="text-destructive">{w.error}</span>{:else}{w.summary}{w.summary && w.activityMs ? ' · ' : ''}{age(w.activityMs)}{/if}
 			</span>
 		</a>
+		<button type="button" class={ghost} onclick={() => (starting = `worktree:${w.path}`)} aria-label="New session in {w.branch || w.label}">New session</button>
+		{@render newSession(`worktree:${w.path}`, w.path)}
 	</li>
 {/snippet}
 
@@ -92,6 +110,8 @@
 		<button class={primary} disabled={busy || !folder.trim()}>Add</button>
 	</form>
 
+	<TerminalList />
+
 	{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
 	{#if loading}
 		<p class="text-muted-foreground" role="status">Reading repositories…</p>
@@ -104,8 +124,10 @@
 			<header class="mb-2 flex items-baseline gap-2">
 				<h2 class="font-semibold">{r.name}</h2>
 				<span class="text-[length:var(--type-caption)] text-muted-foreground">{r.path}</span>
-				<button type="button" class="{ghost} ml-auto" disabled={busy} onclick={() => run(() => local.removeRepo({ path: r.path }).then(() => {}))}>Remove</button>
+				<button type="button" class="{ghost} ml-auto" onclick={() => (starting = `repo:${r.path}`)} aria-label="New session in {r.name}">New session</button>
+				<button type="button" class={ghost} disabled={busy} onclick={() => run(() => local.removeRepo({ path: r.path }).then(() => {}))}>Remove</button>
 			</header>
+			{@render newSession(`repo:${r.path}`, r.path)}
 			{#if r.error}<p role="alert" class="text-destructive">{r.error}</p>{/if}
 			{#if r.fetchError}<p class="text-[length:var(--type-caption)] text-amber-600 dark:text-amber-400">Fetch failed: {r.fetchError}</p>{/if}
 			<ul>

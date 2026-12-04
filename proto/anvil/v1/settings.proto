@@ -23,6 +23,15 @@ message Settings {
   Ai briefings = 7;
   // How many calls to each model run at once (G8). Unset in an update: left as it is.
   ModelCalls model_calls = 8;
+  // The commands terminal sessions start (agent terminals). Unset in an update: left as it is.
+  Terminals terminals = 9;
+}
+
+// What a Claude Code or pi terminal session runs: a command line (shell-style quoting); empty runs `claude` or `pi`
+// from PATH. Shell sessions run $SHELL.
+message Terminals {
+  string claude_command = 1;
+  string pi_command = 2;
 }
 
 // At most `at_once` calls to each model run together (different models run side by side); the rest wait their turn,

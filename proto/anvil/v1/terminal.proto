@@ -1,0 +1,91 @@
+syntax = "proto3";
+
+package anvil.v1;
+
+// Terminal sessions in the Local tab: an agent CLI or a shell in a real PTY, run as the reader in a worktree. This
+// service lists and controls them; a session's bytes and resizes travel over the WebSocket at /terminal/{id}
+// (docs/decisions.md, Terminals), which takes the token from GetTerminalToken as its subprotocol.
+service TerminalService {
+  // Every session the database knows, then the list again on each change.
+  rpc WatchTerminals(WatchTerminalsRequest) returns (stream WatchTerminalsResponse);
+  rpc StartTerminal(StartTerminalRequest) returns (StartTerminalResponse);
+  rpc StopTerminal(StopTerminalRequest) returns (StopTerminalResponse);
+  rpc StopAllTerminals(StopAllTerminalsRequest) returns (StopAllTerminalsResponse);
+  // Removes an ended session from the list.
+  rpc DismissTerminal(DismissTerminalRequest) returns (DismissTerminalResponse);
+  // The reader opened or focused the session: its attention badge clears.
+  rpc MarkTerminalSeen(MarkTerminalSeenRequest) returns (MarkTerminalSeenResponse);
+  // The secret the terminal WebSocket requires, new each time Anvil starts.
+  rpc GetTerminalToken(GetTerminalTokenRequest) returns (GetTerminalTokenResponse);
+}
+
+message TerminalSession {
+  string id = 1;
+  // claude | pi | shell
+  string kind = 2;
+  // The folder it runs in.
+  string cwd = 3;
+  string started_at = 4; // ISO-8601
+  // Empty while it runs.
+  string ended_at = 5; // ISO-8601
+  bool running = 6;
+  // How it exited; meaningless while it runs.
+  int32 exit_code = 7;
+  // Its folder no longer exists (the worktree was removed); it keeps running.
+  bool folder_gone = 8;
+  // It rang the bell, or an agent went quiet after the reader's input, since the reader last looked.
+  bool attention = 9;
+  // The first prompt it was started with, if any.
+  string prompt = 10;
+}
+
+message WatchTerminalsRequest {}
+
+message WatchTerminalsResponse {
+  // Newest first.
+  repeated TerminalSession sessions = 1;
+}
+
+message StartTerminalRequest {
+  // claude | pi | shell
+  string kind = 1;
+  // An existing folder: a worktree or a repository's top level.
+  string cwd = 2;
+  // Passed to an agent CLI at start; ignored for a shell.
+  string prompt = 3;
+  // The terminal's size in the page that starts it, so the first screen is drawn to fit; 0 uses 80x24.
+  uint32 cols = 4;
+  uint32 rows = 5;
+}
+
+message StartTerminalResponse {
+  TerminalSession session = 1;
+}
+
+message StopTerminalRequest {
+  string id = 1;
+}
+
+message StopTerminalResponse {}
+
+message StopAllTerminalsRequest {}
+
+message StopAllTerminalsResponse {}
+
+message DismissTerminalRequest {
+  string id = 1;
+}
+
+message DismissTerminalResponse {}
+
+message MarkTerminalSeenRequest {
+  string id = 1;
+}
+
+message MarkTerminalSeenResponse {}
+
+message GetTerminalTokenRequest {}
+
+message GetTerminalTokenResponse {
+  string token = 1;
+}

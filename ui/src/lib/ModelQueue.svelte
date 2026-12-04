@@ -27,7 +27,7 @@
 
 {#if running.length}
 	<span
-		class="ml-auto text-[length:var(--type-caption)] text-muted-foreground"
+		class="text-[length:var(--type-caption)] text-muted-foreground"
 		role="status"
 		data-testid="model-queue"
 		title={waiting.length ? `Waiting: ${waiting.join(', ')}` : undefined}

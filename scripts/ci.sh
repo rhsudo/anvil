@@ -12,6 +12,26 @@ buf=ui/node_modules/.bin/buf
 git diff --exit-code -- ui/src/client
 "$buf" lint
 
+# Ghostty's VT library (libghostty-vt, agent terminals) builds only with Zig 0.15.2: put it first on PATH, kept in
+# ~/.cargo/bin (cached) after the first run. Locally, .envrc already does (docs/continuous-integration.md).
+if [ "$(zig version 2>/dev/null)" != 0.15.2 ]; then
+  zig_dir="$HOME/.cargo/bin/zig-0.15.2"
+  if [ ! -x "$zig_dir/zig" ]; then
+    case "$(uname -m)" in
+      x86_64) zig_arch=x86_64 zig_sum=02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239 ;;
+      aarch64 | arm64) zig_arch=aarch64 zig_sum=958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f ;;
+      *) echo "No Zig 0.15.2 pinned for $(uname -m)" >&2; exit 1 ;;
+    esac
+    tarball="$(mktemp)"
+    curl --proto '=https' -sSfL "https://ziglang.org/download/0.15.2/zig-$zig_arch-linux-0.15.2.tar.xz" -o "$tarball"
+    echo "$zig_sum  $tarball" | sha256sum -c -
+    mkdir -p "$zig_dir"
+    tar xJf "$tarball" --strip-components=1 -C "$zig_dir"
+    rm "$tarball"
+  fi
+  export PATH="$zig_dir:$PATH"
+fi
+
 cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo test -p anvil-core -p anvil-server

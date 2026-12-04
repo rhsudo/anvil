@@ -1,0 +1,98 @@
+<!--
+	One terminal session's screen (agent terminals): xterm.js over the session's WebSocket. Anvil keeps the screen, so
+	opening this view (again, or in a second tab) starts from the screen as it is. Keys and paste go to the session;
+	the view's size follows its box. Opening or focusing it tells Anvil the reader has looked (the attention badge).
+-->
+<script lang="ts">
+	import '@xterm/xterm/css/xterm.css';
+	import { onMount } from 'svelte';
+	import { Terminal } from '@xterm/xterm';
+	import { FitAddon } from '@xterm/addon-fit';
+	import { terminal } from './api.ts';
+	import { socketToken } from './terminals.svelte.ts';
+
+	let { id }: { id: string } = $props();
+
+	let box: HTMLDivElement;
+	/** Why the view has no live session. */
+	let closed = $state('');
+
+	onMount(() => {
+		const term = new Terminal({
+			cursorBlink: true,
+			fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+			fontSize: 13,
+			scrollback: 10_000,
+			allowProposedApi: true
+		});
+		const fit = new FitAddon();
+		term.loadAddon(fit);
+		term.open(box);
+		fit.fit();
+		const seen = () => void terminal.markTerminalSeen({ id }).catch(() => {});
+		seen();
+		box.addEventListener('focusin', seen);
+
+		let ws: WebSocket | undefined;
+		let stopped = false;
+		const encoder = new TextEncoder();
+		const send = (data: string | Uint8Array<ArrayBuffer>) => {
+			if (ws?.readyState === WebSocket.OPEN) ws.send(data);
+		};
+		const resize = () => send(JSON.stringify({ resize: [term.cols, term.rows] }));
+
+		async function connect(fresh: boolean) {
+			let token: string;
+			try {
+				token = await socketToken(fresh);
+			} catch {
+				// Anvil is restarting or unreachable: say so, and try again shortly.
+				closed = 'Could not reach Anvil. Retrying…';
+				if (!stopped) setTimeout(() => void connect(true), 2000);
+				return;
+			}
+			if (stopped) return;
+			let opened = false;
+			const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
+			ws = new WebSocket(`${scheme}://${location.host}/terminal/${encodeURIComponent(id)}`, [token]);
+			ws.binaryType = 'arraybuffer';
+			ws.onopen = () => {
+				opened = true;
+				closed = '';
+				term.reset();
+				resize();
+			};
+			ws.onmessage = (e) => term.write(new Uint8Array(e.data as ArrayBuffer));
+			ws.onclose = () => {
+				if (stopped) return;
+				// Refused before opening: the token is stale (Anvil restarted) or the session is gone. Try once anew.
+				if (!opened && !fresh) return void connect(true);
+				closed = 'The session has ended.';
+			};
+		}
+		void connect(false);
+
+		const typed = term.onData((d) => send(encoder.encode(d)));
+		const binary = term.onBinary((d) => send(Uint8Array.from(d, (c) => c.charCodeAt(0))));
+		const sized = term.onResize(resize);
+		const observer = new ResizeObserver(() => fit.fit());
+		observer.observe(box);
+		term.focus();
+
+		return () => {
+			stopped = true;
+			observer.disconnect();
+			typed.dispose();
+			binary.dispose();
+			sized.dispose();
+			box.removeEventListener('focusin', seen);
+			ws?.close();
+			term.dispose();
+		};
+	});
+</script>
+
+<div class="flex min-h-0 flex-1 flex-col gap-1">
+	<div bind:this={box} class="min-h-0 flex-1 rounded-md bg-black p-1" data-testid="terminal"></div>
+	{#if closed}<p role="status" class="text-[length:var(--type-caption)] text-muted-foreground">{closed}</p>{/if}
+</div>

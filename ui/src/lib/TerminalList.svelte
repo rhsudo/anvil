@@ -1,0 +1,53 @@
+<!--
+	Every terminal session (agent terminals): what runs where, with Open, Stop and Stop all; ended ones stay until
+	dismissed. A dot marks a session that wants you (it rang the bell, or an agent went quiet after your input).
+-->
+<script lang="ts">
+	import { resolve } from '$app/paths';
+	import { ConnectError } from '@connectrpc/connect';
+	import { terminal } from './api.ts';
+	import { folderName, kindLabel, sessions } from './terminals.svelte.ts';
+	import { ghost, secondary } from './ui.ts';
+
+	let error = $state('');
+	const running = $derived(sessions.list.filter((s) => s.running).length);
+
+	async function act(call: () => Promise<unknown>) {
+		error = '';
+		try {
+			await call();
+		} catch (e) {
+			error = ConnectError.from(e).rawMessage;
+		}
+	}
+	const when = (iso: string) => (iso ? new Date(iso).toLocaleString() : '');
+</script>
+
+<section id="terminals" class="flex flex-col gap-2" aria-labelledby="terminals-title">
+	<div class="flex items-center gap-3">
+		<h2 id="terminals-title" class="mr-auto font-semibold">Terminal sessions</h2>
+		{#if running > 1}<button type="button" class={secondary} onclick={() => act(() => terminal.stopAllTerminals({}))}>Stop all</button>{/if}
+	</div>
+	{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
+	{#if !sessions.list.length}
+		<p class="text-[length:var(--type-control)] text-muted-foreground">None. Start one with New session on a repository or worktree below.</p>
+	{/if}
+	<ul class="flex flex-col">
+		{#each sessions.list as s (s.id)}
+			<li class="flex items-baseline gap-3 rounded-md px-2 py-1.5 hover:bg-accent" data-testid="terminal-session">
+				{#if s.attention}<span class="size-2 self-center rounded-full bg-amber-500" title="Wants you" aria-label="Wants you"></span>{/if}
+				<a class="font-medium hover:underline" href="{resolve('/local/terminal')}?id={encodeURIComponent(s.id)}">{kindLabel(s.kind)} · {folderName(s.cwd)}</a>
+				{#if s.prompt}<span class="max-w-64 truncate text-[length:var(--type-caption)] text-muted-foreground" title={s.prompt}>{s.prompt}</span>{/if}
+				<span class="ml-auto text-[length:var(--type-caption)] text-muted-foreground">
+					{#if s.folderGone}<span class="text-amber-600 dark:text-amber-400">folder gone · </span>{/if}
+					{s.running ? `running since ${when(s.startedAt)}` : `ended ${when(s.endedAt)}${s.exitCode ? ` (exit ${s.exitCode})` : ''}`}
+				</span>
+				{#if s.running}
+					<button type="button" class={ghost} onclick={() => act(() => terminal.stopTerminal({ id: s.id }))}>Stop</button>
+				{:else}
+					<button type="button" class={ghost} onclick={() => act(() => terminal.dismissTerminal({ id: s.id }))}>Dismiss</button>
+				{/if}
+			</li>
+		{/each}
+	</ul>
+</section>

@@ -15,6 +15,7 @@ pub mod pr_actions;
 pub mod queue;
 pub mod services;
 pub mod sync;
+pub mod terminals;
 pub mod viewed;
 
 pub mod proto {
@@ -26,8 +27,8 @@ use std::{path::Path, sync::Arc, time::Duration};
 use actix::{Actor, Addr};
 use axum::{
     Router,
-    extract::Request,
-    http::{StatusCode, Uri, header},
+    extract::{Path as UrlPath, Request, ws::WebSocketUpgrade},
+    http::{HeaderMap, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
@@ -39,7 +40,7 @@ use actors::{AuthActor, EventBus, SettingsActor};
 use pr::PrActor;
 use proto::anvil::v1::{
     AgentServiceExt, AiReviewServiceExt, AuthServiceExt, GuideServiceExt, HealthServiceExt,
-    LocalServiceExt, PrServiceExt, QueueServiceExt, SettingsServiceExt,
+    LocalServiceExt, PrServiceExt, QueueServiceExt, SettingsServiceExt, TerminalServiceExt,
 };
 use queue::QueueActor;
 
@@ -69,6 +70,7 @@ pub struct Actors {
     pub guides: guide::Guides,
     pub briefings: briefings::Briefings,
     pub ai_reviews: ai_review::AiReviews,
+    pub terminals: terminals::Terminals,
 }
 
 /// Starts the domain actors. Must run inside an actix `System`.
@@ -115,6 +117,7 @@ pub fn start_actors_with(
     Actors {
         pool: pool.clone(),
         settings: SettingsActor { pool: pool.clone() }.start(),
+        terminals: terminals::Terminals::start(pool.clone()),
         auth: AuthActor { pool: pool.clone() }.start(),
         ai_reviews: ai_review::AiReviews::new(
             pool.clone(),
@@ -185,9 +188,23 @@ pub fn app(actors: &Actors) -> Router {
         actor: actors.pr.clone(),
     })
     .register(connect);
+    let connect = Arc::new(services::TerminalSvc {
+        terminals: actors.terminals.clone(),
+        pool: actors.pool.clone(),
+    })
+    .register(connect);
+    let sessions = actors.terminals.clone();
     Router::new()
         .route("/api/health", get(|| async { "ok" }))
         .nest_service("/api", connect.into_axum_service())
+        .route(
+            "/terminal/{id}",
+            get(
+                move |UrlPath(id): UrlPath<String>, headers: HeaderMap, ws: WebSocketUpgrade| {
+                    terminals::socket(sessions.clone(), id, headers, ws)
+                },
+            ),
+        )
         .fallback(ui)
         .layer(middleware::from_fn(loopback_only))
 }

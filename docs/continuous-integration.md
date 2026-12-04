@@ -27,6 +27,10 @@ Entries are zstd-compressed: the first step installs `zstd`, without which `acti
 
 A changed lockfile misses its exact key, restores the newest older entry (`restore-keys`), and saves a new one after the run. `just act` uses act's own local cache, so the first local run is slow and later ones take seconds.
 
+## Zig
+
+Agent terminals link Ghostty's VT library, which builds from source with exactly Zig 0.15.2. `scripts/ci.sh` downloads it (checksum pinned per architecture) into `~/.cargo/bin/zig-0.15.2`, which the Rust cache keeps, unless `zig version` already says 0.15.2. Locally, put `zig@0.15` first on PATH (README). The first build after a cache miss also clones Ghostty and fetches its Zig packages into `target/` (docs/decisions.md, Agent terminals).
+
 ## Concurrent runs
 
 Job containers share the runner's network, so two runs at once (a push to `main` and a PR, say) see each other's ports. `scripts/ci.sh` gives Playwright a random port per run (`ANVIL_E2E_PORT`, 20000–39999); locally it stays 7880. Found when `main`'s run and a PR's overlapped and the second failed with "127.0.0.1:7880 is already used".
