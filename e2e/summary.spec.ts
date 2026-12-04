@@ -169,4 +169,20 @@ test('d2 and mermaid fences in a description are drawn; a broken one shows its e
 	await expect(page.getByRole('dialog')).toBeVisible();
 	await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
 	await expect(page.getByRole('dialog')).toBeHidden();
+	// mermaid pan keys (donor browser check): the focused canvas zooms with +, pans with an arrow, and 0 puts it back.
+	// In the page, not the dialog: there this small diagram fits whole even at the largest zoom, so it never pans.
+	const canvas = drawn.getByRole('group', { name: 'Diagram', exact: true });
+	const art = canvas.locator('div').first();
+	const transform = () => art.evaluate((e) => e.style.transform);
+	const start = await transform();
+	await canvas.focus();
+	const zoomIn = drawn.getByRole('button', { name: 'Zoom in' });
+	while (await zoomIn.isEnabled()) await page.keyboard.press('+');
+	const zoomed = await transform();
+	await page.keyboard.press('ArrowRight');
+	await page.keyboard.press('ArrowDown');
+	await expect.poll(transform).not.toBe(zoomed);
+	await expect(drawn.getByRole('button', { name: 'Reset view' })).toBeEnabled();
+	await page.keyboard.press('0');
+	await expect.poll(transform).toBe(start);
 });

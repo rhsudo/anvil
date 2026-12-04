@@ -219,3 +219,22 @@ test('a failing main after the user merged a PR is a Fix row, and the merged PR 
 	await expect(page.getByTestId('base-ci')).toContainText("main's CI is failing since this merged");
 	await expect(page.getByTestId('base-ci').getByRole('link', { name: 'Open the failing job ↗' })).toBeVisible();
 });
+
+// pr-checks (donor browser check): switching job while a log is on its way never shows the first job's log.
+test('a log that arrives after switching job is not shown', async ({ page }) => {
+	await signIn(page);
+	await page.goto('/pr/team/app/1?tab=checks');
+	const failed = page.getByTestId('check-detail').locator('li[data-state=attention]');
+	await expect(failed.getByTestId('step-log')).toHaveText('error: test failed');
+	// The superseded job's log takes a second and a half.
+	await page.route('**/api/anvil.v1.PrService/WatchJobLog', async (route) => {
+		if (route.request().postData()?.includes('"11"')) await new Promise((r) => setTimeout(r, 1500));
+		await route.continue().catch(() => {});
+	});
+	await page.getByText('Superseded runs (1)').click();
+	await page.locator('[data-check="job:11"]').click();
+	await page.locator('[data-check="job:21"]').click();
+	await expect(page).toHaveURL(/job=job%3A21$/);
+	await page.waitForTimeout(2000);
+	await expect(failed.getByTestId('step-log')).toHaveText('error: test failed');
+});

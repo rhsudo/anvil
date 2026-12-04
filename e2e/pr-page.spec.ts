@@ -1,0 +1,162 @@
+// G16b: the donor's PR page browser checks for flows Anvil has: pr-state-icons (the header badge), pr-header-stability
+// and layout-consistency (the header and tab bar hold still across tabs; the app's nav holds still across its pages), entity-badges (a long branch name never
+// scrolls the page sideways) and moved-files (a pure rename shows no diff). Donor file names: docs/parity.md, Donor
+// tests. Left out: queue-row state icons (Anvil's rows have none) and the badge turning in place without a reload
+// (covered for merges by pr-actions.spec "a scheduled merge shows as merged…"; a close made elsewhere shows on reload).
+import { expect, test, type Page } from '@playwright/test';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+const TOKEN = 'e2e-pr-page-token-9e4a';
+const LONG = `feature/${'a-very-long-branch-name-segment-'.repeat(8)}end`;
+
+let forgejo: Server;
+let base = '';
+
+const states: Record<number, { state: string; merged?: boolean; draft?: boolean }> = {
+	1: { state: 'open' },
+	2: { state: 'open', draft: true },
+	3: { state: 'closed', merged: true },
+	4: { state: 'closed' }
+};
+
+const pr = (n: number) => {
+	const repository = { full_name: 'team/page', name: 'page', owner: { login: 'team' } };
+	const s = states[n];
+	return {
+		number: n,
+		html_url: `${base}/team/page/pulls/${n}`,
+		title: `State ${n}`,
+		body: 'A description.',
+		user: { login: 'ana' },
+		state: s.state,
+		merged: s.merged ?? false,
+		draft: s.draft ?? false,
+		mergeable: true,
+		created_at: new Date(Date.now() - 86_400_000).toISOString(),
+		updated_at: new Date(Date.now() - 3_600_000).toISOString(),
+		labels: [],
+		requested_reviewers: [{ login: 'me' }],
+		comments: 0,
+		review_comments: 0,
+		additions: 1,
+		deletions: 1,
+		base: { ref: 'main', sha: 'base', repo: repository },
+		head: { ref: n === 1 ? LONG : `b${n}`, sha: `page${n}`, repo: repository }
+	};
+};
+
+// A pure rename next to an edit.
+const diff = [
+	'diff --git a/src/old-name.ts b/src/new-name.ts',
+	'similarity index 100%',
+	'rename from src/old-name.ts',
+	'rename to src/new-name.ts',
+	'diff --git a/src/edit.ts b/src/edit.ts',
+	'index 1111111..2222222 100644',
+	'--- a/src/edit.ts',
+	'+++ b/src/edit.ts',
+	'@@ -1 +1 @@',
+	'-export const a = 1;',
+	'+export const a = 2;',
+	''
+].join('\n');
+
+test.beforeAll(async () => {
+	forgejo = createServer((req, res) => {
+		const path = req.url?.split('?')[0] ?? '';
+		const json = (body: unknown, count?: number) => {
+			res.setHeader('content-type', 'application/json');
+			if (count !== undefined) res.setHeader('x-total-count', String(count));
+			res.end(JSON.stringify(body));
+		};
+		if (req.headers.authorization !== `token ${TOKEN}` && path !== '/api/v1/version') {
+			res.statusCode = 401;
+			return json({ message: 'user does not exist' });
+		}
+		if (path === '/api/v1/version') return json({ version: '15.0.11' });
+		if (path === '/api/v1/user') return json({ login: 'me' });
+		if (path === '/api/v1/repos/issues/search') return json([], 0);
+		const one = /^\/api\/v1\/repos\/team\/page\/pulls\/(\d+)(\.diff)?$/.exec(path);
+		if (one && states[Number(one[1])]) return one[2] ? res.end(diff) : json(pr(Number(one[1])));
+		if (path === '/api/v1/repos/team/page')
+			return json({ full_name: 'team/page', default_branch: 'main', permissions: { push: true }, allow_merge_commits: true, default_merge_style: 'merge' });
+		if (path === '/api/v1/repos/team/page/actions/runs') return json({ total_count: 0, workflow_runs: [] });
+		if (/\/(reviews|comments|timeline|commits|files|labels|milestones|reviewers|assignees)$/.test(path)) return json([], 0);
+		if (path.endsWith('/status')) return json({ statuses: [] });
+		if (path.includes('/git/commits/')) return json({ author: { login: 'ana' }, committer: { login: 'ana' }, commit: {} });
+		res.statusCode = 404;
+		json({ message: 'not found' });
+	});
+	await new Promise<void>((resolve) => forgejo.listen(0, '127.0.0.1', resolve));
+	base = `http://127.0.0.1:${(forgejo.address() as AddressInfo).port}`;
+});
+
+test.afterAll(() => forgejo.close());
+
+async function signIn(page: Page) {
+	await page.goto('/');
+	await page.getByLabel('Forgejo base URL').fill(base);
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status')).toHaveText('Saved');
+	await page.getByLabel(/access token/).fill(TOKEN);
+	await page.getByRole('button', { name: 'Sign in' }).click();
+	await expect(page.getByTestId('auth')).toContainText('Signed in as me');
+}
+
+test('the header badge names the state: open, draft, merged, closed', async ({ page }) => {
+	await signIn(page);
+	for (const [n, label] of [
+		[1, 'open'],
+		[2, 'draft'],
+		[3, 'merged'],
+		[4, 'closed']
+	] as const) {
+		await page.goto(`/pr/team/page/${n}`);
+		await expect(page.getByTestId('pr-state')).toHaveText(label);
+	}
+});
+
+test('the header and tab bar hold still across tabs, and a long branch name never scrolls the page sideways', async ({ page }) => {
+	await signIn(page);
+	await page.goto('/pr/team/page/1');
+	const title = page.getByRole('heading', { level: 1, name: 'State 1' });
+	const tabs = page.getByRole('navigation', { name: 'Pull request' });
+	await expect(title).toBeVisible();
+	const at = async () => ({ title: await title.boundingBox(), tabs: await tabs.boundingBox() });
+	const first = await at();
+	for (const tab of ['Changes', 'Commits', 'Checks', 'Guide', 'Review', 'Summary']) {
+		await tabs.getByRole('link', { name: new RegExp(`^${tab}`) }).click();
+		await expect(tabs.getByRole('link', { name: new RegExp(`^${tab}`) })).toHaveAttribute('aria-current', 'page');
+		expect(await at(), tab).toEqual(first);
+	}
+	// The merge panel names the head branch ("Delete … after merging").
+	await page.getByRole('button', { name: 'Merge', exact: true }).click();
+	await expect(page.getByText(LONG)).toBeVisible();
+	const sideways = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+	for (const width of [1280, 960]) {
+		await page.setViewportSize({ width, height: 800 });
+		await expect.poll(sideways, { message: `at ${width}px` }).toBeLessThanOrEqual(0);
+	}
+});
+
+test('a pure rename says the contents are unchanged and shows no diff', async ({ page }) => {
+	await signIn(page);
+	await page.goto('/pr/team/page/1?tab=changes');
+	const renamed = page.getByRole('region', { name: /new-name\.ts/ });
+	await expect(renamed.getByTestId('unchanged-move')).toHaveText('Moved · contents unchanged');
+	await expect(page.getByRole('region', { name: 'src/edit.ts' })).toContainText('export const a = 2;');
+});
+
+test('the app nav holds still across Overview, Queue, Local and Chat', async ({ page }) => {
+	await signIn(page);
+	const nav = page.locator('header nav');
+	const at = async () => Promise.all(['Overview', 'Queue', 'Local', 'Chat'].map((n) => nav.getByRole('link', { name: n, exact: true }).boundingBox()));
+	await page.goto('/overview');
+	const first = await at();
+	for (const path of ['/queue', '/local', '/chat']) {
+		await page.goto(path);
+		await expect(nav.getByRole('link', { name: 'Overview', exact: true })).toBeVisible();
+		expect(await at(), path).toEqual(first);
+	}
+});

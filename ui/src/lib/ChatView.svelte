@@ -74,7 +74,8 @@
 	}
 
 	function keydown(e: KeyboardEvent) {
-		if (e.key === 'Enter' && !e.shiftKey) {
+		// Not while an input method composes a word (its Enter picks the word; Safari's comes with keyCode 229).
+		if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
 			e.preventDefault();
 			send(false);
 		}

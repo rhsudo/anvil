@@ -6,6 +6,8 @@ import type { AddressInfo } from 'node:net';
 const TOKEN = 'e2e-guide-token-3b7e';
 let forgejo: Server;
 let base = '';
+/** The PR's description; "exit 1" in a prompt makes the fake pi fail. */
+let description = 'Uploads retry.';
 
 const texts: Record<string, [string, string]> = {
 	'src/retry.ts': ['export function attempts() {\n\twait();\n\treturn 3;\n}\n', 'export function attempts() {\n\treturn 3;\n}\n'],
@@ -45,7 +47,7 @@ const pr = () => {
 		number: 1,
 		html_url: `${base}/team/guide/pulls/1`,
 		title: 'Retry uploads',
-		body: 'Uploads retry.',
+		body: description,
 		user: { login: 'ana' },
 		state: 'open',
 		merged: false,
@@ -166,4 +168,76 @@ test('a guide is generated, its sections show their diffs, pi\'s work reads as a
 	await page.reload();
 	await expect(page.getByTestId('guide').getByText('1/2 reviewed')).toBeVisible();
 	await expect(page.getByTestId('guide-section').first().getByLabel('Reviewed')).toBeChecked();
+});
+
+// explainer (donor browser check): the picture runs sandboxed, without allow-same-origin, and cannot reach the network;
+// typography: the page loads nothing from another origin; explanation-tab: a failed guide says so and can be written
+// again; explanation-options: the setup keeps the last options and starts nothing. Left out: reduced motion (the player's timing runs inside the sandbox; covered by ui illustration tests).
+test('the picture is sandboxed, nothing loads from elsewhere, and a failed guide can be written again', async ({ page, baseURL }) => {
+	const outside: string[] = [];
+	page.on('request', (r) => {
+		const url = r.url();
+		if (!url.startsWith(baseURL ?? '') && !/^(data|blob|about):/.test(url)) outside.push(url);
+	});
+	await signIn(page);
+	await page.goto('/pr/team/guide/1?tab=guide');
+	// Alone, it writes its own guide; after the test above, it unfolds the section that one left reviewed.
+	const setup = page.getByRole('form', { name: 'Guide setup' });
+	await expect(setup.or(page.getByTestId('guide-section').first())).toBeVisible({ timeout: 15_000 });
+	if (await setup.isVisible()) {
+		await expect(setup.getByLabel('Model')).toBeEnabled();
+		await setup.getByLabel('Model').selectOption('local/fast');
+		await setup.getByLabel('Draw pictures').check();
+		await setup.getByRole('button', { name: 'Generate' }).click();
+	}
+	const section = page.getByTestId('guide-section').first();
+	if (await section.getByLabel('Reviewed').isChecked()) await section.getByLabel('Reviewed').uncheck();
+	const picture = section.getByTestId('illustration');
+	await expect(picture.getByRole('button', { name: 'Play illustration' })).toBeEnabled({ timeout: 15_000 });
+	const frame = picture.locator('iframe').first();
+	await expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
+	const reach = await frame.contentFrame().locator('body').evaluate((_, url) => fetch(url).then(() => 'reached', () => 'blocked'), `${baseURL}/api/health`);
+	expect(reach).toBe('blocked');
+
+	// Play and pause; Explore opens it large, with the inspector; Escape closes it.
+	await picture.getByRole('button', { name: 'Play illustration' }).click();
+	await picture.getByRole('button', { name: 'Pause illustration' }).click();
+	await expect(picture.getByRole('button', { name: 'Play illustration' })).toBeVisible();
+	await picture.getByRole('button', { name: 'Explore diagram' }).click();
+	const dialog = page.getByRole('dialog');
+	await expect(dialog).toBeVisible();
+	// The inspector: a component picked in the picture shows its details, and Clear lets it go.
+	await dialog.locator('iframe').first().contentFrame().locator('[data-entity-id="retry"]').first().click();
+	const details = dialog.getByRole('complementary', { name: 'Diagram details' });
+	await expect(details.getByRole('button', { name: 'Clear diagram selection' })).toBeVisible();
+	await expect(details).toContainText('Retry');
+	await details.getByRole('button', { name: 'Clear diagram selection' }).click();
+	await expect(details.getByRole('button', { name: 'Clear diagram selection' })).toHaveCount(0);
+	await page.keyboard.press('Escape');
+	await expect(page.getByRole('dialog')).toHaveCount(0);
+
+	// pi fails: the guide says so, and the last guide stays; then it is written again.
+	description = 'exit 1';
+	try {
+		await page.getByRole('button', { name: 'Regenerate' }).click();
+		await page.getByRole('form', { name: 'Guide setup' }).getByRole('button', { name: 'Generate' }).click();
+		await expect(page.getByRole('alert').filter({ hasText: 'The guide was not written.' })).toBeVisible({ timeout: 15_000 });
+	} finally {
+		description = 'Uploads retry.';
+	}
+	await page.getByRole('button', { name: 'Regenerate' }).click();
+	await page.getByRole('form', { name: 'Guide setup' }).getByRole('button', { name: 'Generate' }).click();
+	await expect(page.getByRole('alert').filter({ hasText: 'The guide was not written.' })).toHaveCount(0, { timeout: 15_000 });
+	await expect(page.getByTestId('guide').getByRole('heading', { name: 'Retry uploads three times' })).toBeVisible();
+
+	// explanation-options: the setup shows the options last sent, after a reload, and opening it starts no model call.
+	await page.reload();
+	await page.getByRole('button', { name: 'Regenerate' }).click();
+	const again = page.getByRole('form', { name: 'Guide setup' });
+	await expect(again.getByLabel('Model')).toHaveValue('local/fast');
+	await expect(again.getByLabel('Draw pictures')).toBeChecked();
+	await page.waitForTimeout(500);
+	await expect(page.getByTestId('model-queue')).toHaveCount(0);
+
+	expect(outside).toEqual([]);
 });
