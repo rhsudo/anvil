@@ -6,7 +6,7 @@
 //!   three days; the rest are Parked, which the counts leave out.
 //! - **Answer:** replies to you, and changes requested on your PRs.
 //! - **Review:** review requested of you, and updates since your review.
-//! - **Fix:** failed checks and conflicts on your PRs.
+//! - **Fix:** failed checks, conflicts and required updates (not in the donor) on your PRs.
 //! - **Waiting on others:** your PRs waiting on someone's review, or on checks that are still running.
 //!
 //! Waiting time ("since") is the best timestamp the snapshot has for when the PR entered that state:
@@ -134,7 +134,7 @@ impl OverviewLane {
             OverviewLane::Merge => &[ReadyToMerge],
             OverviewLane::Answer => &[ChangesRequested, Replies],
             OverviewLane::Review => &[ReviewRequested, UpdatedSinceReview],
-            OverviewLane::Fix => &[ChecksFailed, Conflicts, BaseBranchFailing],
+            OverviewLane::Fix => &[ChecksFailed, Conflicts, UpdateRequired, BaseBranchFailing],
             OverviewLane::Waiting => &[ReviewPending, ChecksPending],
         }
     }
@@ -216,6 +216,7 @@ pub enum OverviewReason {
     ChangesRequested,
     ChecksFailed,
     Conflicts,
+    UpdateRequired,
     /// CI fails on the branch a PR merged into (`base_ci`).
     BaseBranchFailing,
     Replies,
@@ -232,6 +233,7 @@ impl From<AttentionKind> for OverviewReason {
             AttentionKind::ChangesRequested => OverviewReason::ChangesRequested,
             AttentionKind::ChecksFailed => OverviewReason::ChecksFailed,
             AttentionKind::Conflicts => OverviewReason::Conflicts,
+            AttentionKind::UpdateRequired => OverviewReason::UpdateRequired,
             AttentionKind::Replies => OverviewReason::Replies,
             AttentionKind::ReadyToMerge => OverviewReason::ReadyToMerge,
         }
@@ -246,6 +248,7 @@ impl OverviewReason {
             OverviewReason::ChangesRequested => AttentionKind::ChangesRequested.label(),
             OverviewReason::ChecksFailed => AttentionKind::ChecksFailed.label(),
             OverviewReason::Conflicts => AttentionKind::Conflicts.label(),
+            OverviewReason::UpdateRequired => AttentionKind::UpdateRequired.label(),
             OverviewReason::Replies => AttentionKind::Replies.label(),
             OverviewReason::ReadyToMerge => AttentionKind::ReadyToMerge.label(),
             OverviewReason::ReviewPending => "Awaiting review",
@@ -262,11 +265,12 @@ const DOMINANT_LANES: [OverviewLane; 3] = [
     OverviewLane::Waiting,
 ];
 /// Work for you on your own PR. Any of it comes before merging.
-const OWN_WORK: [OverviewReason; 4] = [
+const OWN_WORK: [OverviewReason; 5] = [
     OverviewReason::ChangesRequested,
     OverviewReason::Replies,
     OverviewReason::ChecksFailed,
     OverviewReason::Conflicts,
+    OverviewReason::UpdateRequired,
 ];
 
 /// Which timestamp a waiting time came from, for its tooltip.

@@ -8,7 +8,8 @@ package anvil.v1;
 service QueueService {
   // The current snapshot first, then one per change.
   rpc Watch(QueueServiceWatchRequest) returns (stream QueueServiceWatchResponse);
-  // Starts a sync now. Returns at once; progress arrives on Watch.
+  // Starts a sync now that reads every PR's status again (checks, branch rules, behind), however recently it was read.
+  // Returns at once; progress arrives on Watch.
   rpc Refresh(RefreshRequest) returns (RefreshResponse);
   rpc SetStarred(SetStarredRequest) returns (SetStarredResponse);
   rpc SetMuted(SetMutedRequest) returns (SetMutedResponse);
@@ -264,7 +265,7 @@ message OverviewRow {
 }
 
 message OverviewReason {
-  string id = 1; // review-requested | updated-since-review | changes-requested | replies | checks-failed | conflicts | ready-to-merge | review-pending | checks-pending | base-branch-failing
+  string id = 1; // review-requested | updated-since-review | changes-requested | replies | checks-failed | conflicts | update-required | ready-to-merge | review-pending | checks-pending | base-branch-failing
   string label = 2;
   string tone = 3; // review | danger | warning | success | info
 }

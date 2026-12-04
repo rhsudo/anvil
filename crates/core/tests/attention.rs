@@ -262,3 +262,23 @@ fn merged_and_closed_prs_leave_the_needs_you_list_even_with_replies() {
     assert_eq!(kinds(&updated, None, t0()), vec![]);
     assert!(is_own_pr(&mine(1), "ODDUR"));
 }
+
+/// Not in the donor: Forgejo's branch rules can require an up-to-date branch (`BEHIND`, from `block_on_outdated_branch`);
+/// your PR then needs an update before it can merge. Behind a base that does not require it asks for nothing.
+#[test]
+fn a_pr_the_branch_rules_require_updating_needs_an_update() {
+    let pr = mine(1);
+    let s = signals(
+        &pr,
+        Opts {
+            merge_state: "BEHIND",
+            ..Default::default()
+        },
+    );
+    assert_eq!(of(pr.clone(), Some(s)), vec![AttentionKind::UpdateRequired]);
+    assert_eq!(AttentionKind::UpdateRequired.group(), AttentionGroup::Fix);
+    assert_eq!(AttentionKind::UpdateRequired.label(), "Update required");
+    let mut optional = ready_signals(&pr);
+    optional.readiness.as_mut().unwrap().behind_by = Some(3);
+    assert_eq!(of(pr, Some(optional)), vec![AttentionKind::ReadyToMerge]);
+}

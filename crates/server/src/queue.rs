@@ -142,7 +142,7 @@ fn reason_tone(reason: OverviewReason) -> &'static str {
     match reason {
         ReviewRequested | UpdatedSinceReview => "review",
         ChangesRequested | ChecksFailed | Conflicts | BaseBranchFailing => "danger",
-        Replies | ReviewPending | ChecksPending => "warning",
+        Replies | UpdateRequired | ReviewPending | ChecksPending => "warning",
         ReadyToMerge => "success",
     }
 }
@@ -169,6 +169,8 @@ struct SyncState {
     message: String,
     running: bool,
     again: bool,
+    /// Refresh asked for every PR's status now: the next sync reads it however recently it was read.
+    force: bool,
 }
 
 /// One undoable snooze: the entries and Back reasons it replaced.
@@ -729,7 +731,13 @@ impl QueueActor {
         self.publish();
         let pool = self.pool.clone();
         let now = (self.now)();
-        let cache = self.cache.clone();
+        let mut cache = self.cache.clone();
+        if std::mem::take(&mut self.sync.force) {
+            // Out of date as far as the status TTL goes: checks, branch rules and behind are read again.
+            for s in cache.values_mut().filter_map(|c| c.signals.as_mut()) {
+                s.checked_at = i64::MIN / 2;
+            }
+        }
         let previous_base = self.base_ci.clone();
         let starred: HashSet<String> = self.starred.iter().map(|s| s.member.url.clone()).collect();
         let include_watched = active_view_filters(&self.views).involvement == Default::default();
@@ -1033,7 +1041,7 @@ impl Actor for QueueActor {
     }
 }
 
-/// Sync now: on Refresh, and after the base URL, token or watched repositories change.
+/// Sync now: after a write, and after the base URL, token or watched repositories change.
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct Resync;
@@ -1042,6 +1050,20 @@ impl Handler<Resync> for QueueActor {
     type Result = ();
 
     fn handle(&mut self, _: Resync, ctx: &mut Context<Self>) {
+        self.start_sync(ctx);
+    }
+}
+
+/// Refresh: sync now, reading every PR's status (checks, branch rules, behind) rather than reusing a recent read.
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct RefreshAll;
+
+impl Handler<RefreshAll> for QueueActor {
+    type Result = ();
+
+    fn handle(&mut self, _: RefreshAll, ctx: &mut Context<Self>) {
+        self.sync.force = true;
         self.start_sync(ctx);
     }
 }
