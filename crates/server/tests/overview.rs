@@ -228,3 +228,46 @@ async fn your_pr_with_a_reply_waiting_lands_in_answer() {
         s["overview"]
     );
 }
+
+/// Not in the donor: when the base branch's rules require an up-to-date branch and your PR falls behind, it needs an
+/// update (Fix lane). Refresh reads every PR's status again, so it shows at once rather than when the status TTL ends
+/// (the clock here never moves).
+#[actix_rt::test]
+async fn refresh_shows_at_once_that_your_pr_needs_an_update() {
+    let (forge_url, forge) = forge_with_lanes().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (now, _) = clock(NOW);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    a.sign_in(&forge_url).await;
+    let u3 = format!("{forge_url}/o/r/pulls/3");
+    a.snapshot(|s| idle(s) && lane_urls(s, "merge") == [u3.clone()])
+        .await;
+
+    // main moves on, and its protection blocks outdated branches.
+    {
+        let mut f = forge.lock().unwrap();
+        f.branches.insert(
+            "o/r:main".into(),
+            json!({"name": "main", "protected": true, "effective_branch_protection_name": "main"}),
+        );
+        f.protections.insert(
+            "o/r:main".into(),
+            json!({"rule_name": "main", "block_on_outdated_branch": true}),
+        );
+        f.compares.insert("o/r:h3...main".into(), 2);
+    }
+    a.call("QueueService/Refresh", json!({})).await;
+    let s = a
+        .snapshot(|s| idle(s) && lane_urls(s, "fix").contains(&u3))
+        .await;
+    assert!(lane_urls(&s, "merge").is_empty(), "{}", s["overview"]);
+    let row = s["overview"]["lanes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["id"] == "fix")
+        .flat_map(|l| l["rows"].as_array().unwrap().clone())
+        .find(|r| r["member"]["url"] == u3.as_str())
+        .unwrap();
+    assert!(row.to_string().contains("update-required"), "{row}");
+}

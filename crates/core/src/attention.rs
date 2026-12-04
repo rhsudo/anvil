@@ -22,16 +22,19 @@ pub enum AttentionKind {
     ChangesRequested,
     ChecksFailed,
     Conflicts,
+    /// Not in the donor: the base branch's rules require an up-to-date branch and the PR is behind (`BEHIND`).
+    UpdateRequired,
     Replies,
     ReadyToMerge,
 }
 
-pub const ATTENTION_RANK: [AttentionKind; 7] = [
+pub const ATTENTION_RANK: [AttentionKind; 8] = [
     AttentionKind::ReviewRequested,
     AttentionKind::UpdatedSinceReview,
     AttentionKind::ChangesRequested,
     AttentionKind::ChecksFailed,
     AttentionKind::Conflicts,
+    AttentionKind::UpdateRequired,
     AttentionKind::Replies,
     AttentionKind::ReadyToMerge,
 ];
@@ -49,7 +52,9 @@ impl AttentionKind {
         use AttentionKind::*;
         match self {
             ReviewRequested | UpdatedSinceReview => AttentionGroup::Review,
-            ChangesRequested | ChecksFailed | Conflicts | Replies => AttentionGroup::Fix,
+            ChangesRequested | ChecksFailed | Conflicts | UpdateRequired | Replies => {
+                AttentionGroup::Fix
+            }
             ReadyToMerge => AttentionGroup::Ready,
         }
     }
@@ -62,6 +67,7 @@ impl AttentionKind {
             ChangesRequested => "Changes requested",
             ChecksFailed => "Checks failed",
             Conflicts => "Merge conflicts",
+            UpdateRequired => "Update required",
             Replies => "Awaiting your reply",
             ReadyToMerge => "Ready to merge",
         }
@@ -158,6 +164,16 @@ pub fn member_attention(
         kinds.insert(
             AttentionKind::Conflicts,
             format!("{}:{base}", member.head_sha),
+        );
+    }
+    if let Some(r) = current
+        .readiness
+        .as_ref()
+        .filter(|r| r.merge_state == "BEHIND")
+    {
+        kinds.insert(
+            AttentionKind::UpdateRequired,
+            format!("{}:{}", member.head_sha, r.base_sha),
         );
     }
     if merge_readiness(member, Some(current), current.checked_at).ready {

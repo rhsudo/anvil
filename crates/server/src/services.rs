@@ -218,7 +218,10 @@ impl QueueService for QueueSvc {
         _: RequestContext,
         _: ServiceRequest<'_, RefreshRequest>,
     ) -> ServiceResult<RefreshResponse> {
-        self.actor.send(Resync).await.map_err(internal)?;
+        self.actor
+            .send(crate::queue::RefreshAll)
+            .await
+            .map_err(internal)?;
         Response::ok(RefreshResponse::default())
     }
 

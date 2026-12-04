@@ -1269,7 +1269,7 @@ export const OverviewRowSchema: GenMessage<OverviewRow> = /*@__PURE__*/
  */
 export type OverviewReason = Message<"anvil.v1.OverviewReason"> & {
   /**
-   * review-requested | updated-since-review | changes-requested | replies | checks-failed | conflicts | ready-to-merge | review-pending | checks-pending | base-branch-failing
+   * review-requested | updated-since-review | changes-requested | replies | checks-failed | conflicts | update-required | ready-to-merge | review-pending | checks-pending | base-branch-failing
    *
    * @generated from field: string id = 1;
    */
@@ -1926,7 +1926,8 @@ export const QueueService: GenService<{
     output: typeof QueueServiceWatchResponseSchema;
   },
   /**
-   * Starts a sync now. Returns at once; progress arrives on Watch.
+   * Starts a sync now that reads every PR's status again (checks, branch rules, behind), however recently it was read.
+   * Returns at once; progress arrives on Watch.
    *
    * @generated from rpc anvil.v1.QueueService.Refresh
    */
