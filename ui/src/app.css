@@ -101,6 +101,15 @@
     border-radius: 5px;
     background: var(--muted);
   }
+  /* A drawn ```d2 or ```mermaid fence (lib/diagrams/fences.ts): the <pre> only holds the diagram. */
+  .anvil-markdown pre[data-diagram] {
+    overflow: visible;
+    padding: 0;
+    border: 0;
+    background: none;
+    white-space: normal;
+    font-family: inherit;
+  }
   .anvil-markdown blockquote {
     border-left: 3px solid var(--border);
     padding-left: 12px;

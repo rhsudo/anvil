@@ -29,6 +29,10 @@ pub struct GuideOptions {
     pub hidden_extensions: Vec<String>,
     pub model: String,
     pub thinking: String,
+    /// Draw a picture for each section the guide plans one for (G8). Off unless turned on: pictures take several long
+    /// model calls each, in the background (user, 2026-12-03).
+    #[serde(default)]
+    pub draw_pictures: bool,
 }
 
 impl GuideOptions {
@@ -63,6 +67,7 @@ impl GuideOptions {
             hidden_extensions,
             model: text("model"),
             thinking: text("thinking"),
+            draw_pictures: value["drawPictures"].as_bool().unwrap_or(false),
         }
     }
 }

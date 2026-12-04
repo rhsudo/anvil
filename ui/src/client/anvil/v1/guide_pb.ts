@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/guide.proto.
  */
 export const file_anvil_v1_guide: GenFile = /*@__PURE__*/
-  fileDesc("ChRhbnZpbC92MS9ndWlkZS5wcm90bxIIYW52aWwudjEivgEKDEd1aWRlT3B0aW9ucxINCgVzdHlsZRgBIAEoCRIbChNjdXN0b21faW5zdHJ1Y3Rpb25zGAIgASgJEhQKDHJlZHVjZV9ub2lzZRgDIAEoCBIZChFleGNsdWRlX2dlbmVyYXRlZBgEIAEoCBIVCg1leGNsdWRlX3Rlc3RzGAUgASgIEhkKEWhpZGRlbl9leHRlbnNpb25zGAYgAygJEg0KBW1vZGVsGAcgASgJEhAKCHRoaW5raW5nGAggASgJIi4KD0dldFNldHVwUmVxdWVzdBIbCgJwchgBIAEoCzIPLmFudmlsLnYxLlByUmVmIj8KClNldHVwTW9kZWwSHgoFbW9kZWwYASABKAsyDy5hbnZpbC52MS5Nb2RlbBIRCgl0b29fbGFyZ2UYAiABKAkidgoQR2V0U2V0dXBSZXNwb25zZRInCgdvcHRpb25zGAEgASgLMhYuYW52aWwudjEuR3VpZGVPcHRpb25zEiQKBm1vZGVscxgCIAMoCzIULmFudmlsLnYxLlNldHVwTW9kZWwSEwoLdW5hdmFpbGFibGUYAyABKAkiMAoRV2F0Y2hHdWlkZVJlcXVlc3QSGwoCcHIYASABKAsyDy5hbnZpbC52MS5QclJlZiIqCglHdWlkZUZpbGUSDAoEcGF0aBgBIAEoCRIPCgdzdW1tYXJ5GAIgASgJImoKDEd1aWRlU2VjdGlvbhINCgV0aXRsZRgBIAEoCRIVCg1vdmVydmlld19odG1sGAIgASgJEiIKBWZpbGVzGAMgAygLMhMuYW52aWwudjEuR3VpZGVGaWxlEhAKCHJldmlld2VkGAQgASgIIi0KDUd1aWRlVW5wbGFjZWQSDAoEcGF0aBgBIAEoCRIOCgZyZWFzb24YAiABKAkiOwoMR3VpZGVMZWZ0T3V0EgwKBHBhdGgYASABKAkSDQoFbGFiZWwYAiABKAkSDgoGcmVhc29uGAMgASgJIqMCCgVHdWlkZRINCgV0aXRsZRgBIAEoCRIOCgZpbnRlbnQYAiABKAkSKAoIc2VjdGlvbnMYAyADKAsyFi5hbnZpbC52MS5HdWlkZVNlY3Rpb24SKQoIdW5wbGFjZWQYBCADKAsyFy5hbnZpbC52MS5HdWlkZVVucGxhY2VkEigKCGxlZnRfb3V0GAUgAygLMhYuYW52aWwudjEuR3VpZGVMZWZ0T3V0EhAKCGhlYWRfc2hhGAYgASgJEicKB29wdGlvbnMYByABKAsyFi5hbnZpbC52MS5HdWlkZU9wdGlvbnMSEgoKd3JpdHRlbl9tcxgIIAEoAxINCgVzdGFsZRgJIAEoCBIPCgdjaGF0X2lkGAogASgJEg0KBW1vZGVsGAsgASgJIrQDChJXYXRjaEd1aWRlUmVzcG9uc2USHgoFZ3VpZGUYASABKAsyDy5hbnZpbC52MS5HdWlkZRI3Cgd3cml0aW5nGAIgASgLMiQuYW52aWwudjEuV2F0Y2hHdWlkZVJlc3BvbnNlLldyaXRpbmdIABI1CgZmYWlsZWQYAyABKAsyIy5hbnZpbC52MS5XYXRjaEd1aWRlUmVzcG9uc2UuRmFpbGVkSAASOgoJdG9vX2xhcmdlGAQgASgLMiUuYW52aWwudjEuV2F0Y2hHdWlkZVJlc3BvbnNlLlRvb0xhcmdlSAAaPQoHV3JpdGluZxINCgVtb2RlbBgBIAEoCRISCgpzdGFydGVkX21zGAIgASgDEg8KB2NoYXRfaWQYAyABKAkaSQoGRmFpbGVkEg8KB21lc3NhZ2UYASABKAkSDgoGYW5zd2VyGAIgASgJEg8KB2NoYXRfaWQYAyABKAkSDQoFbW9kZWwYBCABKAkaPwoIVG9vTGFyZ2USFQoNcHJvbXB0X3Rva2VucxgBIAEoBBINCgVsaW1pdBgCIAEoBBINCgVtb2RlbBgDIAEoCUIHCgVzdGF0ZSJXCg9HZW5lcmF0ZVJlcXVlc3QSGwoCcHIYASABKAsyDy5hbnZpbC52MS5QclJlZhInCgdvcHRpb25zGAIgASgLMhYuYW52aWwudjEuR3VpZGVPcHRpb25zIhIKEEdlbmVyYXRlUmVzcG9uc2UiLAoNQ2FuY2VsUmVxdWVzdBIbCgJwchgBIAEoCzIPLmFudmlsLnYxLlByUmVmIhAKDkNhbmNlbFJlc3BvbnNlIlQKElNldFJldmlld2VkUmVxdWVzdBIbCgJwchgBIAEoCzIPLmFudmlsLnYxLlByUmVmEg8KB3NlY3Rpb24YAiABKA0SEAoIcmV2aWV3ZWQYAyABKAgiFQoTU2V0UmV2aWV3ZWRSZXNwb25zZTLoAgoMR3VpZGVTZXJ2aWNlEkEKCEdldFNldHVwEhkuYW52aWwudjEuR2V0U2V0dXBSZXF1ZXN0GhouYW52aWwudjEuR2V0U2V0dXBSZXNwb25zZRJJCgpXYXRjaEd1aWRlEhsuYW52aWwudjEuV2F0Y2hHdWlkZVJlcXVlc3QaHC5hbnZpbC52MS5XYXRjaEd1aWRlUmVzcG9uc2UwARJBCghHZW5lcmF0ZRIZLmFudmlsLnYxLkdlbmVyYXRlUmVxdWVzdBoaLmFudmlsLnYxLkdlbmVyYXRlUmVzcG9uc2USOwoGQ2FuY2VsEhcuYW52aWwudjEuQ2FuY2VsUmVxdWVzdBoYLmFudmlsLnYxLkNhbmNlbFJlc3BvbnNlEkoKC1NldFJldmlld2VkEhwuYW52aWwudjEuU2V0UmV2aWV3ZWRSZXF1ZXN0Gh0uYW52aWwudjEuU2V0UmV2aWV3ZWRSZXNwb25zZWIGcHJvdG8z", [file_anvil_v1_agent, file_anvil_v1_pr]);
+  fileDesc("ChRhbnZpbC92MS9ndWlkZS5wcm90bxIIYW52aWwudjEi1QEKDEd1aWRlT3B0aW9ucxINCgVzdHlsZRgBIAEoCRIbChNjdXN0b21faW5zdHJ1Y3Rpb25zGAIgASgJEhQKDHJlZHVjZV9ub2lzZRgDIAEoCBIZChFleGNsdWRlX2dlbmVyYXRlZBgEIAEoCBIVCg1leGNsdWRlX3Rlc3RzGAUgASgIEhkKEWhpZGRlbl9leHRlbnNpb25zGAYgAygJEg0KBW1vZGVsGAcgASgJEhAKCHRoaW5raW5nGAggASgJEhUKDWRyYXdfcGljdHVyZXMYCSABKAgiLgoPR2V0U2V0dXBSZXF1ZXN0EhsKAnByGAEgASgLMg8uYW52aWwudjEuUHJSZWYiPwoKU2V0dXBNb2RlbBIeCgVtb2RlbBgBIAEoCzIPLmFudmlsLnYxLk1vZGVsEhEKCXRvb19sYXJnZRgCIAEoCSJ2ChBHZXRTZXR1cFJlc3BvbnNlEicKB29wdGlvbnMYASABKAsyFi5hbnZpbC52MS5HdWlkZU9wdGlvbnMSJAoGbW9kZWxzGAIgAygLMhQuYW52aWwudjEuU2V0dXBNb2RlbBITCgt1bmF2YWlsYWJsZRgDIAEoCSIwChFXYXRjaEd1aWRlUmVxdWVzdBIbCgJwchgBIAEoCzIPLmFudmlsLnYxLlByUmVmIioKCUd1aWRlRmlsZRIMCgRwYXRoGAEgASgJEg8KB3N1bW1hcnkYAiABKAkijgEKDEd1aWRlU2VjdGlvbhINCgV0aXRsZRgBIAEoCRIVCg1vdmVydmlld19odG1sGAIgASgJEiIKBWZpbGVzGAMgAygLMhMuYW52aWwudjEuR3VpZGVGaWxlEhAKCHJldmlld2VkGAQgASgIEiIKB3BpY3R1cmUYBSABKAsyES5hbnZpbC52MS5QaWN0dXJlIocBCgdQaWN0dXJlEiwKB2RyYXdpbmcYASABKAsyGS5hbnZpbC52MS5QaWN0dXJlLkRyYXdpbmdIABInCgVyZWFkeRgCIAEoCzIWLmFudmlsLnYxLklsbHVzdHJhdGlvbkgAEhEKB29taXR0ZWQYAyABKAlIABoJCgdEcmF3aW5nQgcKBXN0YXRlIs0BCgxJbGx1c3RyYXRpb24SDQoFdGl0bGUYASABKAkSEAoIdGFrZWF3YXkYAiABKAkSEwoLYXNzdW1wdGlvbnMYAyABKAkSKAoEcGxhbhgEIAEoCzIaLmFudmlsLnYxLklsbHVzdHJhdGlvblBsYW4SMQoJc2NlbmFyaW9zGAUgAygLMh4uYW52aWwudjEuSWxsdXN0cmF0aW9uU2NlbmFyaW8SKgoLZXhwbG9yYXRpb24YBiABKAsyFS5hbnZpbC52MS5FeHBsb3JhdGlvbiKiAQoQSWxsdXN0cmF0aW9uUGxhbhIQCghxdWVzdGlvbhgBIAEoCRIXCg92aXN1YWxfYXBwcm9hY2gYAiABKAkSFQoNd2h5X3RoaXNfZm9ybRgDIAEoCRIRCgllbmNvZGluZ3MYBCABKAkSDgoGbW90aW9uGAUgASgJEhIKCnByZWRpY3Rpb24YBiABKAkSFQoNcmVzdGluZ19zdGF0ZRgHIAEoCSJtChRJbGx1c3RyYXRpb25TY2VuYXJpbxIKCgJpZBgBIAEoCRINCgV0aXRsZRgCIAEoCRINCgVpbnB1dBgDIAEoCRIrCgZmcmFtZXMYBCADKAsyGy5hbnZpbC52MS5JbGx1c3RyYXRpb25GcmFtZSJmChFJbGx1c3RyYXRpb25GcmFtZRINCgV0aXRsZRgBIAEoCRIPCgdjYXB0aW9uGAIgASgJEgsKA3N2ZxgDIAEoCRIkCghldmlkZW5jZRgEIAEoCzISLmFudmlsLnYxLkV2aWRlbmNlIjEKCEV2aWRlbmNlEhEKCWZpbGVfcGF0aBgBIAEoCRISCgpzdGFydF9saW5lGAIgASgNIoQBCgtFeHBsb3JhdGlvbhIMCgRraW5kGAEgASgJEi0KCGVudGl0aWVzGAIgAygLMhsuYW52aWwudjEuRXhwbG9yYXRpb25FbnRpdHkSOAoNcmVsYXRpb25zaGlwcxgDIAMoCzIhLmFudmlsLnYxLkV4cGxvcmF0aW9uUmVsYXRpb25zaGlwInUKEUV4cGxvcmF0aW9uRW50aXR5EgoKAmlkGAEgASgJEg0KBWxhYmVsGAIgASgJEg8KB3N1bW1hcnkYAyABKAkSDgoGY2hhbmdlGAQgASgJEiQKCGV2aWRlbmNlGAUgASgLMhIuYW52aWwudjEuRXZpZGVuY2UihQEKF0V4cGxvcmF0aW9uUmVsYXRpb25zaGlwEgoKAmlkGAEgASgJEgwKBGZyb20YAiABKAkSCgoCdG8YAyABKAkSDQoFbGFiZWwYBCABKAkSDwoHc3VtbWFyeRgFIAEoCRIkCghldmlkZW5jZRgGIAEoCzISLmFudmlsLnYxLkV2aWRlbmNlIi0KDUd1aWRlVW5wbGFjZWQSDAoEcGF0aBgBIAEoCRIOCgZyZWFzb24YAiABKAkiOwoMR3VpZGVMZWZ0T3V0EgwKBHBhdGgYASABKAkSDQoFbGFiZWwYAiABKAkSDgoGcmVhc29uGAMgASgJIqMCCgVHdWlkZRINCgV0aXRsZRgBIAEoCRIOCgZpbnRlbnQYAiABKAkSKAoIc2VjdGlvbnMYAyADKAsyFi5hbnZpbC52MS5HdWlkZVNlY3Rpb24SKQoIdW5wbGFjZWQYBCADKAsyFy5hbnZpbC52MS5HdWlkZVVucGxhY2VkEigKCGxlZnRfb3V0GAUgAygLMhYuYW52aWwudjEuR3VpZGVMZWZ0T3V0EhAKCGhlYWRfc2hhGAYgASgJEicKB29wdGlvbnMYByABKAsyFi5hbnZpbC52MS5HdWlkZU9wdGlvbnMSEgoKd3JpdHRlbl9tcxgIIAEoAxINCgVzdGFsZRgJIAEoCBIPCgdjaGF0X2lkGAogASgJEg0KBW1vZGVsGAsgASgJIsUDChJXYXRjaEd1aWRlUmVzcG9uc2USHgoFZ3VpZGUYASABKAsyDy5hbnZpbC52MS5HdWlkZRI3Cgd3cml0aW5nGAIgASgLMiQuYW52aWwudjEuV2F0Y2hHdWlkZVJlc3BvbnNlLldyaXRpbmdIABI1CgZmYWlsZWQYAyABKAsyIy5hbnZpbC52MS5XYXRjaEd1aWRlUmVzcG9uc2UuRmFpbGVkSAASOgoJdG9vX2xhcmdlGAQgASgLMiUuYW52aWwudjEuV2F0Y2hHdWlkZVJlc3BvbnNlLlRvb0xhcmdlSAAaTgoHV3JpdGluZxINCgVtb2RlbBgBIAEoCRISCgpzdGFydGVkX21zGAIgASgDEg8KB2NoYXRfaWQYAyABKAkSDwoHd2FpdGluZxgEIAEoCBpJCgZGYWlsZWQSDwoHbWVzc2FnZRgBIAEoCRIOCgZhbnN3ZXIYAiABKAkSDwoHY2hhdF9pZBgDIAEoCRINCgVtb2RlbBgEIAEoCRo/CghUb29MYXJnZRIVCg1wcm9tcHRfdG9rZW5zGAEgASgEEg0KBWxpbWl0GAIgASgEEg0KBW1vZGVsGAMgASgJQgcKBXN0YXRlIlcKD0dlbmVyYXRlUmVxdWVzdBIbCgJwchgBIAEoCzIPLmFudmlsLnYxLlByUmVmEicKB29wdGlvbnMYAiABKAsyFi5hbnZpbC52MS5HdWlkZU9wdGlvbnMiEgoQR2VuZXJhdGVSZXNwb25zZSIsCg1DYW5jZWxSZXF1ZXN0EhsKAnByGAEgASgLMg8uYW52aWwudjEuUHJSZWYiEAoOQ2FuY2VsUmVzcG9uc2UiVAoSU2V0UmV2aWV3ZWRSZXF1ZXN0EhsKAnByGAEgASgLMg8uYW52aWwudjEuUHJSZWYSDwoHc2VjdGlvbhgCIAEoDRIQCghyZXZpZXdlZBgDIAEoCCIVChNTZXRSZXZpZXdlZFJlc3BvbnNlMugCCgxHdWlkZVNlcnZpY2USQQoIR2V0U2V0dXASGS5hbnZpbC52MS5HZXRTZXR1cFJlcXVlc3QaGi5hbnZpbC52MS5HZXRTZXR1cFJlc3BvbnNlEkkKCldhdGNoR3VpZGUSGy5hbnZpbC52MS5XYXRjaEd1aWRlUmVxdWVzdBocLmFudmlsLnYxLldhdGNoR3VpZGVSZXNwb25zZTABEkEKCEdlbmVyYXRlEhkuYW52aWwudjEuR2VuZXJhdGVSZXF1ZXN0GhouYW52aWwudjEuR2VuZXJhdGVSZXNwb25zZRI7CgZDYW5jZWwSFy5hbnZpbC52MS5DYW5jZWxSZXF1ZXN0GhguYW52aWwudjEuQ2FuY2VsUmVzcG9uc2USSgoLU2V0UmV2aWV3ZWQSHC5hbnZpbC52MS5TZXRSZXZpZXdlZFJlcXVlc3QaHS5hbnZpbC52MS5TZXRSZXZpZXdlZFJlc3BvbnNlYgZwcm90bzM", [file_anvil_v1_agent, file_anvil_v1_pr]);
 
 /**
  * @generated from message anvil.v1.GuideOptions
@@ -67,6 +67,13 @@ export type GuideOptions = Message<"anvil.v1.GuideOptions"> & {
    * @generated from field: string thinking = 8;
    */
   thinking: string;
+
+  /**
+   * Draw a picture for each section the guide plans one for (G8); off by default (several long model calls each).
+   *
+   * @generated from field: bool draw_pictures = 9;
+   */
+  drawPictures: boolean;
 };
 
 /**
@@ -210,6 +217,13 @@ export type GuideSection = Message<"anvil.v1.GuideSection"> & {
    * @generated from field: bool reviewed = 4;
    */
   reviewed: boolean;
+
+  /**
+   * The section's picture (G8): unset when the guide planned none.
+   *
+   * @generated from field: anvil.v1.Picture picture = 5;
+   */
+  picture?: Picture | undefined;
 };
 
 /**
@@ -218,6 +232,352 @@ export type GuideSection = Message<"anvil.v1.GuideSection"> & {
  */
 export const GuideSectionSchema: GenMessage<GuideSection> = /*@__PURE__*/
   messageDesc(file_anvil_v1_guide, 6);
+
+/**
+ * A section's picture: being drawn, drawn, or left out (the prose stays either way).
+ *
+ * @generated from message anvil.v1.Picture
+ */
+export type Picture = Message<"anvil.v1.Picture"> & {
+  /**
+   * @generated from oneof anvil.v1.Picture.state
+   */
+  state: {
+    /**
+     * @generated from field: anvil.v1.Picture.Drawing drawing = 1;
+     */
+    value: Picture_Drawing;
+    case: "drawing";
+  } | {
+    /**
+     * @generated from field: anvil.v1.Illustration ready = 2;
+     */
+    value: Illustration;
+    case: "ready";
+  } | {
+    /**
+     * Why there is no picture: the check or the critic turned it down, or a call failed.
+     *
+     * @generated from field: string omitted = 3;
+     */
+    value: string;
+    case: "omitted";
+  } | { case: undefined; value?: undefined };
+};
+
+/**
+ * Describes the message anvil.v1.Picture.
+ * Use `create(PictureSchema)` to create a new message.
+ */
+export const PictureSchema: GenMessage<Picture> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_guide, 7);
+
+/**
+ * Waiting for the model queue or being drawn: AgentService.WatchModelQueue tells which ("Pictures · owner/repo#12").
+ *
+ * @generated from message anvil.v1.Picture.Drawing
+ */
+export type Picture_Drawing = Message<"anvil.v1.Picture.Drawing"> & {
+};
+
+/**
+ * Describes the message anvil.v1.Picture.Drawing.
+ * Use `create(Picture_DrawingSchema)` to create a new message.
+ */
+export const Picture_DrawingSchema: GenMessage<Picture_Drawing> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_guide, 7, 0);
+
+/**
+ * A purpose-designed SVG illustration, as the donor's `SvgIllustration` (field names match its JSON). The SVG is
+ * model-written: show it only inside the sandboxed illustration document.
+ *
+ * @generated from message anvil.v1.Illustration
+ */
+export type Illustration = Message<"anvil.v1.Illustration"> & {
+  /**
+   * @generated from field: string title = 1;
+   */
+  title: string;
+
+  /**
+   * @generated from field: string takeaway = 2;
+   */
+  takeaway: string;
+
+  /**
+   * @generated from field: string assumptions = 3;
+   */
+  assumptions: string;
+
+  /**
+   * @generated from field: anvil.v1.IllustrationPlan plan = 4;
+   */
+  plan?: IllustrationPlan | undefined;
+
+  /**
+   * @generated from field: repeated anvil.v1.IllustrationScenario scenarios = 5;
+   */
+  scenarios: IllustrationScenario[];
+
+  /**
+   * Selectable entities and relationships; unset when the picture has none.
+   *
+   * @generated from field: anvil.v1.Exploration exploration = 6;
+   */
+  exploration?: Exploration | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.Illustration.
+ * Use `create(IllustrationSchema)` to create a new message.
+ */
+export const IllustrationSchema: GenMessage<Illustration> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_guide, 8);
+
+/**
+ * @generated from message anvil.v1.IllustrationPlan
+ */
+export type IllustrationPlan = Message<"anvil.v1.IllustrationPlan"> & {
+  /**
+   * @generated from field: string question = 1;
+   */
+  question: string;
+
+  /**
+   * @generated from field: string visual_approach = 2;
+   */
+  visualApproach: string;
+
+  /**
+   * @generated from field: string why_this_form = 3;
+   */
+  whyThisForm: string;
+
+  /**
+   * @generated from field: string encodings = 4;
+   */
+  encodings: string;
+
+  /**
+   * @generated from field: string motion = 5;
+   */
+  motion: string;
+
+  /**
+   * @generated from field: string prediction = 6;
+   */
+  prediction: string;
+
+  /**
+   * @generated from field: string resting_state = 7;
+   */
+  restingState: string;
+};
+
+/**
+ * Describes the message anvil.v1.IllustrationPlan.
+ * Use `create(IllustrationPlanSchema)` to create a new message.
+ */
+export const IllustrationPlanSchema: GenMessage<IllustrationPlan> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_guide, 9);
+
+/**
+ * @generated from message anvil.v1.IllustrationScenario
+ */
+export type IllustrationScenario = Message<"anvil.v1.IllustrationScenario"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string title = 2;
+   */
+  title: string;
+
+  /**
+   * @generated from field: string input = 3;
+   */
+  input: string;
+
+  /**
+   * @generated from field: repeated anvil.v1.IllustrationFrame frames = 4;
+   */
+  frames: IllustrationFrame[];
+};
+
+/**
+ * Describes the message anvil.v1.IllustrationScenario.
+ * Use `create(IllustrationScenarioSchema)` to create a new message.
+ */
+export const IllustrationScenarioSchema: GenMessage<IllustrationScenario> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_guide, 10);
+
+/**
+ * @generated from message anvil.v1.IllustrationFrame
+ */
+export type IllustrationFrame = Message<"anvil.v1.IllustrationFrame"> & {
+  /**
+   * @generated from field: string title = 1;
+   */
+  title: string;
+
+  /**
+   * @generated from field: string caption = 2;
+   */
+  caption: string;
+
+  /**
+   * @generated from field: string svg = 3;
+   */
+  svg: string;
+
+  /**
+   * @generated from field: anvil.v1.Evidence evidence = 4;
+   */
+  evidence?: Evidence | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.IllustrationFrame.
+ * Use `create(IllustrationFrameSchema)` to create a new message.
+ */
+export const IllustrationFrameSchema: GenMessage<IllustrationFrame> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_guide, 11);
+
+/**
+ * A line of a changed file, on the new side.
+ *
+ * @generated from message anvil.v1.Evidence
+ */
+export type Evidence = Message<"anvil.v1.Evidence"> & {
+  /**
+   * @generated from field: string file_path = 1;
+   */
+  filePath: string;
+
+  /**
+   * @generated from field: uint32 start_line = 2;
+   */
+  startLine: number;
+};
+
+/**
+ * Describes the message anvil.v1.Evidence.
+ * Use `create(EvidenceSchema)` to create a new message.
+ */
+export const EvidenceSchema: GenMessage<Evidence> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_guide, 12);
+
+/**
+ * @generated from message anvil.v1.Exploration
+ */
+export type Exploration = Message<"anvil.v1.Exploration"> & {
+  /**
+   * architecture, component, sequence or dataflow.
+   *
+   * @generated from field: string kind = 1;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: repeated anvil.v1.ExplorationEntity entities = 2;
+   */
+  entities: ExplorationEntity[];
+
+  /**
+   * @generated from field: repeated anvil.v1.ExplorationRelationship relationships = 3;
+   */
+  relationships: ExplorationRelationship[];
+};
+
+/**
+ * Describes the message anvil.v1.Exploration.
+ * Use `create(ExplorationSchema)` to create a new message.
+ */
+export const ExplorationSchema: GenMessage<Exploration> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_guide, 13);
+
+/**
+ * @generated from message anvil.v1.ExplorationEntity
+ */
+export type ExplorationEntity = Message<"anvil.v1.ExplorationEntity"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string label = 2;
+   */
+  label: string;
+
+  /**
+   * @generated from field: string summary = 3;
+   */
+  summary: string;
+
+  /**
+   * changed or context.
+   *
+   * @generated from field: string change = 4;
+   */
+  change: string;
+
+  /**
+   * @generated from field: anvil.v1.Evidence evidence = 5;
+   */
+  evidence?: Evidence | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.ExplorationEntity.
+ * Use `create(ExplorationEntitySchema)` to create a new message.
+ */
+export const ExplorationEntitySchema: GenMessage<ExplorationEntity> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_guide, 14);
+
+/**
+ * @generated from message anvil.v1.ExplorationRelationship
+ */
+export type ExplorationRelationship = Message<"anvil.v1.ExplorationRelationship"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string from = 2;
+   */
+  from: string;
+
+  /**
+   * @generated from field: string to = 3;
+   */
+  to: string;
+
+  /**
+   * @generated from field: string label = 4;
+   */
+  label: string;
+
+  /**
+   * @generated from field: string summary = 5;
+   */
+  summary: string;
+
+  /**
+   * @generated from field: anvil.v1.Evidence evidence = 6;
+   */
+  evidence?: Evidence | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.ExplorationRelationship.
+ * Use `create(ExplorationRelationshipSchema)` to create a new message.
+ */
+export const ExplorationRelationshipSchema: GenMessage<ExplorationRelationship> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_guide, 15);
 
 /**
  * A changed file the guide does not place in a section, and why.
@@ -244,7 +604,7 @@ export type GuideUnplaced = Message<"anvil.v1.GuideUnplaced"> & {
  * Use `create(GuideUnplacedSchema)` to create a new message.
  */
 export const GuideUnplacedSchema: GenMessage<GuideUnplaced> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_guide, 7);
+  messageDesc(file_anvil_v1_guide, 16);
 
 /**
  * A hunk left out of the prompt as noise; the file's diff still shows it.
@@ -275,7 +635,7 @@ export type GuideLeftOut = Message<"anvil.v1.GuideLeftOut"> & {
  * Use `create(GuideLeftOutSchema)` to create a new message.
  */
 export const GuideLeftOutSchema: GenMessage<GuideLeftOut> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_guide, 8);
+  messageDesc(file_anvil_v1_guide, 17);
 
 /**
  * @generated from message anvil.v1.Guide
@@ -346,7 +706,7 @@ export type Guide = Message<"anvil.v1.Guide"> & {
  * Use `create(GuideSchema)` to create a new message.
  */
 export const GuideSchema: GenMessage<Guide> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_guide, 9);
+  messageDesc(file_anvil_v1_guide, 18);
 
 /**
  * @generated from message anvil.v1.WatchGuideResponse
@@ -388,7 +748,7 @@ export type WatchGuideResponse = Message<"anvil.v1.WatchGuideResponse"> & {
  * Use `create(WatchGuideResponseSchema)` to create a new message.
  */
 export const WatchGuideResponseSchema: GenMessage<WatchGuideResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_guide, 10);
+  messageDesc(file_anvil_v1_guide, 19);
 
 /**
  * @generated from message anvil.v1.WatchGuideResponse.Writing
@@ -410,6 +770,13 @@ export type WatchGuideResponse_Writing = Message<"anvil.v1.WatchGuideResponse.Wr
    * @generated from field: string chat_id = 3;
    */
   chatId: string;
+
+  /**
+   * Waiting for the model queue (G8); `started_ms` is when it got its turn.
+   *
+   * @generated from field: bool waiting = 4;
+   */
+  waiting: boolean;
 };
 
 /**
@@ -417,7 +784,7 @@ export type WatchGuideResponse_Writing = Message<"anvil.v1.WatchGuideResponse.Wr
  * Use `create(WatchGuideResponse_WritingSchema)` to create a new message.
  */
 export const WatchGuideResponse_WritingSchema: GenMessage<WatchGuideResponse_Writing> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_guide, 10, 0);
+  messageDesc(file_anvil_v1_guide, 19, 0);
 
 /**
  * @generated from message anvil.v1.WatchGuideResponse.Failed
@@ -453,7 +820,7 @@ export type WatchGuideResponse_Failed = Message<"anvil.v1.WatchGuideResponse.Fai
  * Use `create(WatchGuideResponse_FailedSchema)` to create a new message.
  */
 export const WatchGuideResponse_FailedSchema: GenMessage<WatchGuideResponse_Failed> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_guide, 10, 1);
+  messageDesc(file_anvil_v1_guide, 19, 1);
 
 /**
  * @generated from message anvil.v1.WatchGuideResponse.TooLarge
@@ -480,7 +847,7 @@ export type WatchGuideResponse_TooLarge = Message<"anvil.v1.WatchGuideResponse.T
  * Use `create(WatchGuideResponse_TooLargeSchema)` to create a new message.
  */
 export const WatchGuideResponse_TooLargeSchema: GenMessage<WatchGuideResponse_TooLarge> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_guide, 10, 2);
+  messageDesc(file_anvil_v1_guide, 19, 2);
 
 /**
  * @generated from message anvil.v1.GenerateRequest
@@ -502,7 +869,7 @@ export type GenerateRequest = Message<"anvil.v1.GenerateRequest"> & {
  * Use `create(GenerateRequestSchema)` to create a new message.
  */
 export const GenerateRequestSchema: GenMessage<GenerateRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_guide, 11);
+  messageDesc(file_anvil_v1_guide, 20);
 
 /**
  * @generated from message anvil.v1.GenerateResponse
@@ -515,7 +882,7 @@ export type GenerateResponse = Message<"anvil.v1.GenerateResponse"> & {
  * Use `create(GenerateResponseSchema)` to create a new message.
  */
 export const GenerateResponseSchema: GenMessage<GenerateResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_guide, 12);
+  messageDesc(file_anvil_v1_guide, 21);
 
 /**
  * @generated from message anvil.v1.CancelRequest
@@ -532,7 +899,7 @@ export type CancelRequest = Message<"anvil.v1.CancelRequest"> & {
  * Use `create(CancelRequestSchema)` to create a new message.
  */
 export const CancelRequestSchema: GenMessage<CancelRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_guide, 13);
+  messageDesc(file_anvil_v1_guide, 22);
 
 /**
  * @generated from message anvil.v1.CancelResponse
@@ -545,7 +912,7 @@ export type CancelResponse = Message<"anvil.v1.CancelResponse"> & {
  * Use `create(CancelResponseSchema)` to create a new message.
  */
 export const CancelResponseSchema: GenMessage<CancelResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_guide, 14);
+  messageDesc(file_anvil_v1_guide, 23);
 
 /**
  * @generated from message anvil.v1.SetReviewedRequest
@@ -572,7 +939,7 @@ export type SetReviewedRequest = Message<"anvil.v1.SetReviewedRequest"> & {
  * Use `create(SetReviewedRequestSchema)` to create a new message.
  */
 export const SetReviewedRequestSchema: GenMessage<SetReviewedRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_guide, 15);
+  messageDesc(file_anvil_v1_guide, 24);
 
 /**
  * @generated from message anvil.v1.SetReviewedResponse
@@ -585,7 +952,7 @@ export type SetReviewedResponse = Message<"anvil.v1.SetReviewedResponse"> & {
  * Use `create(SetReviewedResponseSchema)` to create a new message.
  */
 export const SetReviewedResponseSchema: GenMessage<SetReviewedResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_guide, 16);
+  messageDesc(file_anvil_v1_guide, 25);
 
 /**
  * A PR's guide: its changes read as ordered sections, each with prose and the files it covers, written by pi.

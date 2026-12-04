@@ -17,7 +17,7 @@ cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
 cargo test -p anvil-core -p anvil-server
 
-(cd ui && npm run check && npm run lint && npm run build)
+(cd ui && npm run check && npm run lint && npm run test && npm run build)
 
 # Browser flows run on PRs too, so a PR cannot merge green and break main.
 npm ci

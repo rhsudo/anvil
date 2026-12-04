@@ -25,6 +25,8 @@ export interface Chat {
 	turns: Turn[];
 	running: boolean;
 	queue: { steering: string[]; followUp: string[] };
+	/** Waiting for the model queue (G8): how many calls run first; undefined once pi starts. */
+	waiting?: number;
 }
 
 const turn = (role: Turn['role'], state: ReplyState, text = ''): Turn => ({ role, text, html: '', thinking: '', tools: [], state, error: '' });
@@ -64,8 +66,12 @@ function reply(chat: Chat): Turn {
 export function apply(chat: Chat, event: ChatEvent | undefined) {
 	const k = event?.kind;
 	switch (k?.case) {
+		case 'waiting':
+			chat.waiting = k.value.ahead;
+			break;
 		case 'started':
 			chat.running = true;
+			chat.waiting = undefined;
 			break;
 		case 'userMessage': {
 			// pi took a message in: the reply so far ends there (an empty one goes), and a new one starts.
@@ -105,6 +111,7 @@ export function apply(chat: Chat, event: ChatEvent | undefined) {
 		case 'finished':
 			current(chat).state = k.value.stopped ? 'stopped' : 'done';
 			chat.running = false;
+			chat.waiting = undefined;
 			chat.queue = { steering: [], followUp: [] };
 			break;
 		case 'error': {
@@ -112,6 +119,7 @@ export function apply(chat: Chat, event: ChatEvent | undefined) {
 			r.state = 'failed';
 			r.error = k.value.message;
 			chat.running = false;
+			chat.waiting = undefined;
 			break;
 		}
 	}

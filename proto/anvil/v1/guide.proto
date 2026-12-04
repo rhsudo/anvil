@@ -32,6 +32,8 @@ message GuideOptions {
   // A model id from ListModels, and one of its thinking levels.
   string model = 7;
   string thinking = 8;
+  // Draw a picture for each section the guide plans one for (G8); off by default (several long model calls each).
+  bool draw_pictures = 9;
 }
 
 message GetSetupRequest {
@@ -66,6 +68,87 @@ message GuideSection {
   string overview_html = 2;
   repeated GuideFile files = 3;
   bool reviewed = 4;
+  // The section's picture (G8): unset when the guide planned none.
+  Picture picture = 5;
+}
+
+// A section's picture: being drawn, drawn, or left out (the prose stays either way).
+message Picture {
+  oneof state {
+    Drawing drawing = 1;
+    Illustration ready = 2;
+    // Why there is no picture: the check or the critic turned it down, or a call failed.
+    string omitted = 3;
+  }
+  // Waiting for the model queue or being drawn: AgentService.WatchModelQueue tells which ("Pictures · owner/repo#12").
+  message Drawing {}
+}
+
+// A purpose-designed SVG illustration, as the donor's `SvgIllustration` (field names match its JSON). The SVG is
+// model-written: show it only inside the sandboxed illustration document.
+message Illustration {
+  string title = 1;
+  string takeaway = 2;
+  string assumptions = 3;
+  IllustrationPlan plan = 4;
+  repeated IllustrationScenario scenarios = 5;
+  // Selectable entities and relationships; unset when the picture has none.
+  Exploration exploration = 6;
+}
+
+message IllustrationPlan {
+  string question = 1;
+  string visual_approach = 2;
+  string why_this_form = 3;
+  string encodings = 4;
+  string motion = 5;
+  string prediction = 6;
+  string resting_state = 7;
+}
+
+message IllustrationScenario {
+  string id = 1;
+  string title = 2;
+  string input = 3;
+  repeated IllustrationFrame frames = 4;
+}
+
+message IllustrationFrame {
+  string title = 1;
+  string caption = 2;
+  string svg = 3;
+  Evidence evidence = 4;
+}
+
+// A line of a changed file, on the new side.
+message Evidence {
+  string file_path = 1;
+  uint32 start_line = 2;
+}
+
+message Exploration {
+  // architecture, component, sequence or dataflow.
+  string kind = 1;
+  repeated ExplorationEntity entities = 2;
+  repeated ExplorationRelationship relationships = 3;
+}
+
+message ExplorationEntity {
+  string id = 1;
+  string label = 2;
+  string summary = 3;
+  // changed or context.
+  string change = 4;
+  Evidence evidence = 5;
+}
+
+message ExplorationRelationship {
+  string id = 1;
+  string from = 2;
+  string to = 3;
+  string label = 4;
+  string summary = 5;
+  Evidence evidence = 6;
 }
 
 // A changed file the guide does not place in a section, and why.
@@ -113,6 +196,8 @@ message WatchGuideResponse {
     int64 started_ms = 2;
     // The pi session writing it: AgentService.WatchChat shows its work as it happens.
     string chat_id = 3;
+    // Waiting for the model queue (G8); `started_ms` is when it got its turn.
+    bool waiting = 4;
   }
   message Failed {
     string message = 1;

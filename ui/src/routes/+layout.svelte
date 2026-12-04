@@ -4,6 +4,7 @@
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import favicon from '#lib/assets/favicon.svg';
+	import ModelQueue from '#lib/ModelQueue.svelte';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -48,6 +49,7 @@
 					aria-current={page.url.pathname === link.href ? 'page' : undefined}>{link.label}</a
 				>
 			{/each}
+			<ModelQueue />
 		</nav>
 	</header>
 	<div class="mx-auto px-6 {wide ? 'flex min-h-0 w-full max-w-none flex-1 flex-col pt-4' : 'max-w-5xl py-6'}">

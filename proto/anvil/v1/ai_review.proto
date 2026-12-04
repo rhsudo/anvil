@@ -61,6 +61,8 @@ message WatchAiReviewResponse {
     string model = 1;
     int64 started_ms = 2;
     string chat_id = 3;
+    // Waiting for the model queue (G8); `started_ms` is when it got its turn.
+    bool waiting = 4;
   }
   message Failed {
     string message = 1;

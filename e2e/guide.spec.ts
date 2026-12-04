@@ -111,6 +111,9 @@ test('a guide is generated, its sections show their diffs, pi\'s work reads as a
 	const setup = page.getByRole('form', { name: 'Guide setup' });
 	await expect(setup.getByLabel('Model')).toBeEnabled();
 	await setup.getByLabel('Model').selectOption('local/fast');
+	// Pictures are off by default.
+	await expect(setup.getByLabel('Draw pictures')).not.toBeChecked();
+	await setup.getByLabel('Draw pictures').check();
 	await setup.getByRole('button', { name: 'Generate' }).click();
 
 	const guide = page.getByTestId('guide');
@@ -121,6 +124,19 @@ test('a guide is generated, its sections show their diffs, pi\'s work reads as a
 	await expect(first.getByLabel('src/retry.ts', { exact: true })).toBeVisible();
 	// The respaced file was left out of the prompt as noise, and still has its section and diff.
 	await expect(guide.getByText('1 hunk left out of the prompt as noise')).toBeVisible();
+
+	// The section with a planned picture gets one after the guide (tests/fake-pi/picture-reply.txt): it steps through its
+	// frames, and its evidence opens the line in the section's diff.
+	const picture = first.getByTestId('illustration');
+	await expect(picture.getByText('Retry calls the upload up to three times.')).toBeVisible({ timeout: 15_000 });
+	await expect(picture.getByRole('button', { name: 'Play illustration' })).toBeEnabled();
+	await expect(picture.getByText('First try', { exact: true })).toBeVisible();
+	await picture.getByRole('button', { name: 'Next illustration step' }).click();
+	await expect(picture.getByText('Third try', { exact: true })).toBeVisible();
+	await picture.getByRole('button', { name: 'Previous illustration step' }).click();
+	await picture.getByRole('button', { name: 'Show supporting code' }).click();
+	await expect(first.getByLabel('src/retry.ts', { exact: true }).locator('[data-line][data-here]').first()).toBeAttached();
+	await expect(guide.getByTestId('guide-section').nth(1).getByTestId('illustration')).toHaveCount(0);
 
 	// The diff's layout controls are on the guide too.
 	await expect(guide.getByRole('group', { name: 'Layout' }).getByRole('button', { name: 'Wrap' })).toBeVisible();

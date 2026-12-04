@@ -103,7 +103,12 @@ fn build(source: &GuideSource, options: &GuideOptions, nonce: &str) -> Built {
         .collect();
     let request = user_message(&source.title, &source.description, &files, &diff, &left_out);
     Built {
-        prompt: guide::prompt(&instructions(options), nonce, &request),
+        prompt: guide::prompt(
+            &instructions(options),
+            nonce,
+            &request,
+            options.draw_pictures,
+        ),
         changed: files.into_iter().map(|(p, _, _)| p).collect(),
         excluded,
         left_out: left_out
@@ -163,6 +168,7 @@ fn options_proto(o: &GuideOptions) -> pb::GuideOptions {
         hidden_extensions: o.hidden_extensions.clone(),
         model: o.model.clone(),
         thinking: o.thinking.clone(),
+        draw_pictures: o.draw_pictures,
         ..Default::default()
     }
 }
@@ -172,6 +178,7 @@ pub fn options_of(o: &pb::GuideOptions) -> GuideOptions {
         "style": o.style, "customInstructions": o.custom_instructions, "reduceNoise": o.reduce_noise,
         "excludeGenerated": o.exclude_generated, "excludeTests": o.exclude_tests,
         "hiddenExtensions": o.hidden_extensions, "model": o.model, "thinking": o.thinking,
+        "drawPictures": o.draw_pictures,
     }))
 }
 
@@ -183,6 +190,7 @@ fn guide_proto(
     written_ms: i64,
     current_head: Option<&str>,
     links: &anvil_core::markdown::Links,
+    pictures: &HashMap<usize, pb::Picture>,
 ) -> pb::Guide {
     let g = &stored.guide;
     let mut unplaced: Vec<pb::GuideUnplaced> = g
@@ -219,6 +227,14 @@ fn guide_proto(
                     })
                     .collect(),
                 reviewed: reviewed.get(i).copied().unwrap_or(false),
+                picture: match pictures.get(&i) {
+                    Some(p) => Some(p.clone()).into(),
+                    // Planned, but no drawing finished or runs (Anvil stopped while it drew).
+                    None if s.diagram_brief.is_some() && stored.options.draw_pictures => {
+                        Some(omitted("Drawing stopped before it finished.")).into()
+                    }
+                    None => None.into(),
+                },
                 ..Default::default()
             })
             .collect(),
@@ -246,6 +262,75 @@ fn guide_proto(
 struct Run {
     state: watch::Sender<pb::WatchGuideResponse>,
     task: Option<JoinHandle<()>>,
+    /// The sections' pictures being drawn (G8), one after another.
+    pictures: Option<JoinHandle<()>>,
+}
+
+impl Run {
+    fn stop_pictures(&mut self) {
+        if let Some(task) = self.pictures.take() {
+            task.abort();
+        }
+    }
+}
+
+/// A section's picture to draw: the section, what the writer and critic read, and the planner's brief.
+struct PictureJob {
+    section: usize,
+    source: String,
+    brief: serde_json::Value,
+}
+
+fn omitted(why: &str) -> pb::Picture {
+    pb::Picture {
+        state: Some(pb::picture::State::Omitted(why.into())),
+        ..Default::default()
+    }
+}
+
+/// Owned by a guide's drawing task: when the task ends, whether finished, aborted (Cancel, Regenerate) or by a panic,
+/// the sections it had not drawn stop showing as drawing. Only that guide's (its `written_ms`): a new one may be showing.
+struct Leftovers {
+    state: watch::Sender<pb::WatchGuideResponse>,
+    written_ms: i64,
+}
+
+impl Drop for Leftovers {
+    fn drop(&mut self) {
+        self.state.send_if_modified(|s| {
+            let Some(g) = s
+                .guide
+                .as_option_mut()
+                .filter(|g| g.written_ms == self.written_ms)
+            else {
+                return false;
+            };
+            let mut changed = false;
+            for section in &mut g.sections {
+                if matches!(
+                    section.picture.as_option().and_then(|p| p.state.as_ref()),
+                    Some(pb::picture::State::Drawing(_))
+                ) {
+                    section.picture = Some(omitted("Drawing stopped before it finished.")).into();
+                    changed = true;
+                }
+            }
+            changed
+        });
+    }
+}
+
+/// The stored pictures of a guide, by section.
+async fn pictures(pool: &SqlitePool, key: &str) -> HashMap<usize, pb::Picture> {
+    let rows: Vec<(i64, String)> =
+        sqlx::query_as("SELECT section, picture FROM guide_pictures WHERE pr = ?")
+            .bind(key)
+            .fetch_all(pool)
+            .await
+            .unwrap_or_default();
+    rows.into_iter()
+        .filter_map(|(i, p)| Some((i as usize, serde_json::from_str(&p).ok()?)))
+        .collect()
 }
 
 #[derive(Clone)]
@@ -300,6 +385,7 @@ impl Guides {
                 .bind(key)
                 .fetch_optional(&self.pool)
                 .await?;
+        let pictures = pictures(&self.pool, key).await;
         Ok(row.and_then(|(head, written, guide, reviewed)| {
             let stored: Stored = serde_json::from_str(&guide).ok()?;
             let reviewed: Vec<bool> = serde_json::from_str(&reviewed).unwrap_or_default();
@@ -310,6 +396,7 @@ impl Guides {
                 written,
                 Some(&source.head_sha),
                 &source.links,
+                &pictures,
             ))
         }))
     }
@@ -342,6 +429,7 @@ impl Guides {
                 ..Default::default()
             }),
             task: None,
+            pictures: None,
         });
         Ok(run.state.subscribe())
     }
@@ -427,16 +515,25 @@ impl Guides {
             .open_chat(&chat, &model.id, &options.thinking)
             .await
             .map_err(AppError::Precondition)?;
+        self.agent
+            .set_label(
+                &chat,
+                &format!("Guide · {}", crate::local::label(repo, number)),
+            )
+            .await;
         run.state.send_modify(|s| {
             s.state = Some(pb::watch_guide_response::State::Writing(Box::new(
                 pb::watch_guide_response::Writing {
                     model: model.id.clone(),
                     started_ms: now_ms(),
                     chat_id: chat.clone(),
+                    waiting: true,
                     ..Default::default()
                 },
             )));
         });
+        // A new guide replaces the last one's pictures, drawn or not.
+        run.stop_pictures();
         let (this, repo, state) = (self.clone(), repo.to_string(), run.state.clone());
         run.task = Some(tokio::spawn(async move {
             let outcome = this
@@ -444,10 +541,12 @@ impl Guides {
                 .await;
             // pi ends with the guide; its session stays on disk.
             let _ = this.agent.close(&chat).await;
+            let mut jobs = vec![];
             state.send_modify(|s| match outcome {
-                Ok(guide) => {
+                Ok((guide, drawn)) => {
                     s.guide = Some(guide).into();
                     s.state = None;
+                    jobs = drawn;
                 }
                 Err(mut e) => {
                     if let pb::watch_guide_response::State::Failed(f) = &mut e {
@@ -457,6 +556,8 @@ impl Guides {
                     s.state = Some(e);
                 }
             });
+            this.draw_pictures(&key, &crate::local::label(&repo, number), &options, jobs)
+                .await;
         }));
         Ok(())
     }
@@ -469,7 +570,7 @@ impl Guides {
         options: &GuideOptions,
         model: &Model,
         chat: &str,
-    ) -> Result<pb::Guide, pb::watch_guide_response::State> {
+    ) -> Result<(pb::Guide, Vec<PictureJob>), pb::watch_guide_response::State> {
         let source = self
             .source(repo, number, options.reduce_noise)
             .await
@@ -480,7 +581,7 @@ impl Guides {
             return Err(pb::watch_guide_response::State::TooLarge(Box::new(t)));
         }
         let answer = self
-            .ask(chat, &built.prompt)
+            .ask(key, chat, &built.prompt)
             .await
             .map_err(|e| failed(e, ""))?;
         // The donor's retry, as a reply in the same session: pi still has the diff, so only the fix is asked for.
@@ -493,7 +594,10 @@ impl Guides {
                      quotes and backslashes, and write line breaks as \\n. Return only the guide JSON between {open} \
                      and {close}."
                 );
-                let answer = self.ask(chat, &again).await.map_err(|e| failed(e, ""))?;
+                let answer = self
+                    .ask(key, chat, &again)
+                    .await
+                    .map_err(|e| failed(e, ""))?;
                 read(&answer, &nonce).map_err(|problem| {
                     failed(
                         format!("pi's answer was not a readable guide ({problem})."),
@@ -523,18 +627,139 @@ impl Guides {
         .execute(&self.pool)
         .await
         .map_err(|e| failed(e.to_string(), ""))?;
-        Ok(guide_proto(
+        // A new guide replaces the last one's pictures; its own are drawn next.
+        sqlx::query("DELETE FROM guide_pictures WHERE pr = ?")
+            .bind(key)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| failed(e.to_string(), ""))?;
+        let jobs: Vec<PictureJob> = match options.draw_pictures {
+            false => vec![],
+            true => stored
+                .guide
+                .sections
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| {
+                    let mut text = format!("# {}\n\n{}\n", s.title, s.overview);
+                    for d in &s.diffs {
+                        let patch = source
+                            .files
+                            .iter()
+                            .find(|f| f.filename == d.file)
+                            .and_then(|f| f.patch.as_deref());
+                        text.push_str(&format!(
+                            "\ndiff --git a/{0} b/{0}\n{1}\n",
+                            d.file,
+                            patch.unwrap_or("(no text diff)")
+                        ));
+                    }
+                    Some(PictureJob {
+                        section: i,
+                        source: text,
+                        brief: s.diagram_brief.clone()?,
+                    })
+                })
+                .collect(),
+        };
+        let drawing = pb::Picture {
+            state: Some(pb::picture::State::Drawing(Default::default())),
+            ..Default::default()
+        };
+        let pictures = jobs.iter().map(|j| (j.section, drawing.clone())).collect();
+        let guide = guide_proto(
             &stored,
             &[],
             &source.head_sha,
             written,
             None,
             &source.links,
-        ))
+            &pictures,
+        );
+        Ok((guide, jobs))
     }
 
-    async fn ask(&self, chat: &str, text: &str) -> Result<String, String> {
-        ask(&self.agent, chat, text, GUIDE_LIMIT).await
+    /// Draws the new guide's pictures (G8) in section order, one after another, through the model queue's background
+    /// line: the first arrives after its own calls instead of all near the end, and the reader sees which is being
+    /// drawn (the first still drawing). Each is saved and shown as it finishes.
+    async fn draw_pictures(
+        &self,
+        key: &str,
+        label: &str,
+        options: &GuideOptions,
+        jobs: Vec<PictureJob>,
+    ) {
+        let mut runs = self.runs.lock().await;
+        let Some(run) = runs.get_mut(key) else { return };
+        let (agent, pool, state, key) = (
+            self.agent.clone(),
+            self.pool.clone(),
+            run.state.clone(),
+            key.to_string(),
+        );
+        let (options, label, count) = (options.clone(), label.to_string(), jobs.len());
+        let written_ms = state.borrow().guide.as_option().map_or(0, |g| g.written_ms);
+        run.pictures = Some(tokio::spawn(async move {
+            let _leftovers = Leftovers {
+                state: state.clone(),
+                written_ms,
+            };
+            for (i, job) in jobs.into_iter().enumerate() {
+                let model = crate::illustrations::PiAsk {
+                    agent: agent.clone(),
+                    model: options.model.clone(),
+                    thinking: options.thinking.clone(),
+                    label: format!("Picture {} of {count} · {label}", i + 1),
+                };
+                let picture =
+                    match crate::illustrations::draw(&model, &job.source, &job.brief).await {
+                        Ok(drawn) => match serde_json::from_value::<pb::Illustration>(drawn) {
+                            Ok(ready) => pb::Picture {
+                                state: Some(pb::picture::State::Ready(Box::new(ready))),
+                                ..Default::default()
+                            },
+                            Err(e) => omitted(&format!("The picture could not be read back: {e}")),
+                        },
+                        Err(why) => omitted(&why),
+                    };
+                let _ = sqlx::query(
+                    "INSERT INTO guide_pictures (pr, section, picture) VALUES (?, ?, ?) \
+                     ON CONFLICT(pr, section) DO UPDATE SET picture = excluded.picture",
+                )
+                .bind(&key)
+                .bind(job.section as i64)
+                .bind(serde_json::to_string(&picture).unwrap_or_default())
+                .execute(&pool)
+                .await;
+                state.send_modify(|s| {
+                    if let Some(section) = s
+                        .guide
+                        .as_option_mut()
+                        .and_then(|g| g.sections.get_mut(job.section))
+                    {
+                        section.picture = Some(picture).into();
+                    }
+                });
+            }
+        }));
+    }
+
+    async fn ask(&self, key: &str, chat: &str, text: &str) -> Result<String, String> {
+        let state = self.runs.lock().await.get(key).map(|r| r.state.clone());
+        ask(&self.agent, chat, text, GUIDE_LIMIT, || {
+            // The clock starts when the model is free, not while the guide waits its turn.
+            if let Some(state) = state {
+                state.send_if_modified(|s| match &mut s.state {
+                    Some(pb::watch_guide_response::State::Writing(w)) if w.waiting => {
+                        w.waiting = false;
+                        w.started_ms = now_ms();
+                        true
+                    }
+                    _ => false,
+                });
+            }
+        })
+        .await
     }
 
     /// Ends the guide being written and its pi (the session stays on disk); the last guide stays.
@@ -543,6 +768,8 @@ impl Guides {
             if let Some(task) = run.task.take() {
                 task.abort();
             }
+            run.stop_pictures();
+            // Pictures still being drawn stop with the guide (`Leftovers`); the drawn ones stay.
             run.state.send_modify(|s| {
                 if let Some(pb::watch_guide_response::State::Writing(w)) = &s.state {
                     let (agent, chat) = (self.agent.clone(), w.chat_id.clone());
@@ -599,15 +826,18 @@ impl Guides {
 }
 
 /// Sends `text` in a chat and returns pi's answer to it, once pi settles, within `limit` (the guide's and the AI
-/// review's runs).
+/// review's runs). The wait for a model-queue slot comes first and does not count against `limit`; `on_start` runs
+/// once the slot is taken.
 pub(crate) async fn ask(
     agent: &Agent,
     chat: &str,
     text: &str,
     limit: Duration,
+    on_start: impl FnOnce(),
 ) -> Result<String, String> {
     let (_, _, _, mut out) = agent.watch(chat).await?;
     agent.send(chat, text, false).await?;
+    on_start();
     let collect = async {
         let mut answer = String::new();
         loop {

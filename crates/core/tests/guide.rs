@@ -188,10 +188,15 @@ fn the_prompt_carries_the_style_the_contract_and_the_request() {
     assert!(request.contains("- src/a.ts (+3/-1)"));
     assert!(request.contains("- src/b.ts:3-5 (formatting only)"));
     assert!(request.contains("Because."));
-    let p = prompt("Style: Concise.", "n1", &request);
+    let p = prompt("Style: Concise.", "n1", &request, false);
     assert!(
         p.contains("Style: Concise.") && p.contains("<anvil-guide:n1>") && p.ends_with(&request)
     );
+    // G8: with pictures on, the planner's directive and the brief's place in the JSON join the prompt.
+    assert!(!p.contains("diagramBrief"));
+    let drawn = prompt("Style: Concise.", "n1", &request, true);
+    assert!(drawn.contains("DIAGRAM PLAN") && drawn.contains("\"diagramBrief\": null"));
+    assert!(drawn.ends_with(&request));
     assert!(output_contract("n1").contains("</anvil-guide:n1>"));
 }
 
@@ -215,4 +220,26 @@ fn an_opening_tag_missing_its_closing_bracket_still_marks_the_block() {
         extract_marked("<anvil-guide:abc12\n{}\n</anvil-guide:abc123>", "abc123"),
         None
     );
+}
+
+#[test]
+fn a_section_keeps_its_planned_picture_brief_and_a_malformed_brief_means_no_picture() {
+    let raw = serde_json::json!({
+        "title": "T",
+        "intent": "I",
+        "sections": [
+            {"title": "A", "overview": "o", "diffs": [{"file": "a.ts"}],
+             "diagramBrief": {"question": " Who owns it? ", "takeaway": "The cache.", "omit": ["logs"]}},
+            {"title": "B", "overview": "o", "diffs": [{"file": "b.ts"}], "diagramBrief": {"question": "Why?"}},
+            {"title": "C", "overview": "o", "diffs": [{"file": "c.ts"}]}
+        ],
+        "unplacedFiles": []
+    });
+    let changed = ["a.ts".to_string(), "b.ts".to_string(), "c.ts".to_string()];
+    let guide = validate(&raw, &changed).unwrap();
+    let brief = guide.sections[0].diagram_brief.as_ref().unwrap();
+    assert_eq!(brief["question"], "Who owns it?");
+    assert_eq!(brief["omit"], serde_json::json!(["logs"]));
+    assert_eq!(guide.sections[1].diagram_brief, None);
+    assert_eq!(guide.sections[2].diagram_brief, None);
 }

@@ -91,6 +91,8 @@ impl HealthService for Health {
 pub struct SettingsSvc {
     pub actor: Addr<SettingsActor>,
     pub queue: Addr<QueueActor>,
+    /// Takes the model-queue limit when Settings change it.
+    pub agent: crate::agent::Agent,
 }
 
 impl SettingsService for SettingsSvc {
@@ -129,6 +131,9 @@ impl SettingsService for SettingsSvc {
             .map_err(internal)?
             .map_err(app_error)?;
         self.queue.do_send(Resync);
+        if let Some(m) = s.model_calls.as_option() {
+            self.agent.set_model_calls(m.at_once);
+        }
         Response::ok(UpdateSettingsResponse {
             settings: s.into(),
             ..Default::default()
@@ -949,6 +954,11 @@ fn chat_event(out: crate::agent::Out) -> ChatEvent {
         .into(),
         crate::agent::Out::Event(e) => match e {
             E::Started => Started::default().into(),
+            E::Waiting { ahead } => Waiting {
+                ahead,
+                ..Default::default()
+            }
+            .into(),
             E::UserMessage(text) => Kind::UserMessage(text),
             E::Queue {
                 steering,
@@ -1232,6 +1242,28 @@ impl AgentService for AgentSvc {
             .await
             .map_err(agent_error)?;
         Response::ok(CloseChatResponse::default())
+    }
+
+    async fn watch_model_queue(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, WatchModelQueueRequest>,
+    ) -> ServiceResult<ServiceStream<WatchModelQueueResponse>> {
+        let rx = self.agent.model_queue();
+        let states = futures::stream::unfold((rx, true), |(mut rx, first)| async move {
+            if !first && rx.changed().await.is_err() {
+                return None;
+            }
+            let s = rx.borrow_and_update().clone();
+            let r = WatchModelQueueResponse {
+                limit: s.limit,
+                running: s.running,
+                waiting: s.waiting,
+                ..Default::default()
+            };
+            Some((Ok(r), (rx, false)))
+        });
+        Response::stream_ok(states)
     }
 }
 

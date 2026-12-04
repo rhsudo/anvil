@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/agent.proto.
  */
 export const file_anvil_v1_agent: GenFile = /*@__PURE__*/
-  fileDesc("ChRhbnZpbC92MS9hZ2VudC5wcm90bxIIYW52aWwudjEiXwoFTW9kZWwSCgoCaWQYASABKAkSDAoEbmFtZRgCIAEoCRIQCgh0aGlua2luZxgDIAMoCRIWCg5jb250ZXh0X3dpbmRvdxgEIAEoBBISCgptYXhfdG9rZW5zGAUgASgEIhMKEUxpc3RNb2RlbHNSZXF1ZXN0IkoKEkxpc3RNb2RlbHNSZXNwb25zZRIfCgZtb2RlbHMYASADKAsyDy5hbnZpbC52MS5Nb2RlbBITCgt1bmF2YWlsYWJsZRgCIAEoCSJqCg9PcGVuQ2hhdFJlcXVlc3QSDwoHY2hhdF9pZBgDIAEoCRINCgVtb2RlbBgBIAEoCRIQCgh0aGlua2luZxgCIAEoCRIlCgl3b3Jrc3BhY2UYBCABKAsyEi5hbnZpbC52MS5Mb2NhbFJlZiJNChBPcGVuQ2hhdFJlc3BvbnNlEg8KB2NoYXRfaWQYASABKAkSKAoHY29udGV4dBgCIAEoCzIXLmFudmlsLnYxLlJldmlld0NvbnRleHQimwEKDVJldmlld0NvbnRleHQSDAoEcmVwbxgBIAEoCRIOCgZicmFuY2gYAiABKAkSDAoEbW9kZRgDIAEoCRIMCgRiYXNlGAQgASgJEg0KBWZpbGVzGAUgAygJEiMKCGxlZnRfb3V0GAYgAygLMhEuYW52aWwudjEuTGVmdE91dBIPCgd0cmltbWVkGAcgASgIEgsKA2tleRgIIAEoCSInCgdMZWZ0T3V0EgwKBHBhdGgYASABKAkSDgoGcmVhc29uGAIgASgJIlIKGFVwZGF0ZUNoYXRDb250ZXh0UmVxdWVzdBIPCgdjaGF0X2lkGAEgASgJEiUKCXdvcmtzcGFjZRgCIAEoCzISLmFudmlsLnYxLkxvY2FsUmVmIkUKGVVwZGF0ZUNoYXRDb250ZXh0UmVzcG9uc2USKAoHY29udGV4dBgBIAEoCzIXLmFudmlsLnYxLlJldmlld0NvbnRleHQiPgoVR2V0Q2hhdENvbnRleHRSZXF1ZXN0EiUKCXdvcmtzcGFjZRgBIAEoCzISLmFudmlsLnYxLkxvY2FsUmVmIlQKFkdldENoYXRDb250ZXh0UmVzcG9uc2USKAoHY29udGV4dBgBIAEoCzIXLmFudmlsLnYxLlJldmlld0NvbnRleHQSEAoIY2hhdF9rZXkYAiABKAkiIwoQV2F0Y2hDaGF0UmVxdWVzdBIPCgdjaGF0X2lkGAEgASgJImkKEVdhdGNoQ2hhdFJlc3BvbnNlEh8KB2hpc3RvcnkYASADKAsyDi5hbnZpbC52MS5UdXJuEg8KB3J1bm5pbmcYAiABKAgSIgoFZXZlbnQYAyABKAsyEy5hbnZpbC52MS5DaGF0RXZlbnQicAoEVHVybhIMCgR1c2VyGAEgASgIEgwKBHRleHQYAiABKAkSDAoEaHRtbBgDIAEoCRIQCgh0aGlua2luZxgEIAEoCRIdCgV0b29scxgFIAMoCzIOLmFudmlsLnYxLlRvb2wSDQoFZXJyb3IYBiABKAkiYwoEVG9vbBIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEhEKCWFyZ3NfanNvbhgDIAEoCRIMCgRkb25lGAQgASgIEg4KBnJlc3VsdBgFIAEoCRIQCghpc19lcnJvchgGIAEoCCI/CgtTZW5kUmVxdWVzdBIPCgdjaGF0X2lkGAEgASgJEgwKBHRleHQYAiABKAkSEQoJZm9sbG93X3VwGAMgASgIIg4KDFNlbmRSZXNwb25zZSLwAgoJQ2hhdEV2ZW50EhQKCnRleHRfZGVsdGEYASABKAlIABIYCg50aGlua2luZ19kZWx0YRgCIAEoCUgAEicKCXRleHRfZG9uZRgDIAEoCzISLmFudmlsLnYxLlRleHREb25lSAASJwoJdG9vbF9jYWxsGAQgASgLMhIuYW52aWwudjEuVG9vbENhbGxIABIrCgt0b29sX3Jlc3VsdBgFIAEoCzIULmFudmlsLnYxLlRvb2xSZXN1bHRIABImCghmaW5pc2hlZBgGIAEoCzISLmFudmlsLnYxLkZpbmlzaGVkSAASJAoFZXJyb3IYByABKAsyEy5hbnZpbC52MS5DaGF0RXJyb3JIABIkCgdzdGFydGVkGAggASgLMhEuYW52aWwudjEuU3RhcnRlZEgAEhYKDHVzZXJfbWVzc2FnZRgJIAEoCUgAEiAKBXF1ZXVlGAogASgLMg8uYW52aWwudjEuUXVldWVIAEIGCgRraW5kIgkKB1N0YXJ0ZWQiLAoFUXVldWUSEAoIc3RlZXJpbmcYASADKAkSEQoJZm9sbG93X3VwGAIgAygJIiYKCFRleHREb25lEgwKBHRleHQYASABKAkSDAoEaHRtbBgCIAEoCSI3CghUb29sQ2FsbBIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEhEKCWFyZ3NfanNvbhgDIAEoCSI4CgpUb29sUmVzdWx0EgoKAmlkGAEgASgJEgwKBHRleHQYAiABKAkSEAoIaXNfZXJyb3IYAyABKAgiGwoIRmluaXNoZWQSDwoHc3RvcHBlZBgBIAEoCCIcCglDaGF0RXJyb3ISDwoHbWVzc2FnZRgBIAEoCSIeCgtTdG9wUmVxdWVzdBIPCgdjaGF0X2lkGAEgASgJIg4KDFN0b3BSZXNwb25zZSIjChBDbG9zZUNoYXRSZXF1ZXN0Eg8KB2NoYXRfaWQYASABKAkiEwoRQ2xvc2VDaGF0UmVzcG9uc2UyyQQKDEFnZW50U2VydmljZRJHCgpMaXN0TW9kZWxzEhsuYW52aWwudjEuTGlzdE1vZGVsc1JlcXVlc3QaHC5hbnZpbC52MS5MaXN0TW9kZWxzUmVzcG9uc2USQQoIT3BlbkNoYXQSGS5hbnZpbC52MS5PcGVuQ2hhdFJlcXVlc3QaGi5hbnZpbC52MS5PcGVuQ2hhdFJlc3BvbnNlEkYKCVdhdGNoQ2hhdBIaLmFudmlsLnYxLldhdGNoQ2hhdFJlcXVlc3QaGy5hbnZpbC52MS5XYXRjaENoYXRSZXNwb25zZTABEjUKBFNlbmQSFS5hbnZpbC52MS5TZW5kUmVxdWVzdBoWLmFudmlsLnYxLlNlbmRSZXNwb25zZRI1CgRTdG9wEhUuYW52aWwudjEuU3RvcFJlcXVlc3QaFi5hbnZpbC52MS5TdG9wUmVzcG9uc2USXAoRVXBkYXRlQ2hhdENvbnRleHQSIi5hbnZpbC52MS5VcGRhdGVDaGF0Q29udGV4dFJlcXVlc3QaIy5hbnZpbC52MS5VcGRhdGVDaGF0Q29udGV4dFJlc3BvbnNlElMKDkdldENoYXRDb250ZXh0Eh8uYW52aWwudjEuR2V0Q2hhdENvbnRleHRSZXF1ZXN0GiAuYW52aWwudjEuR2V0Q2hhdENvbnRleHRSZXNwb25zZRJECglDbG9zZUNoYXQSGi5hbnZpbC52MS5DbG9zZUNoYXRSZXF1ZXN0GhsuYW52aWwudjEuQ2xvc2VDaGF0UmVzcG9uc2ViBnByb3RvMw", [file_anvil_v1_pr]);
+  fileDesc("ChRhbnZpbC92MS9hZ2VudC5wcm90bxIIYW52aWwudjEiXwoFTW9kZWwSCgoCaWQYASABKAkSDAoEbmFtZRgCIAEoCRIQCgh0aGlua2luZxgDIAMoCRIWCg5jb250ZXh0X3dpbmRvdxgEIAEoBBISCgptYXhfdG9rZW5zGAUgASgEIhMKEUxpc3RNb2RlbHNSZXF1ZXN0IkoKEkxpc3RNb2RlbHNSZXNwb25zZRIfCgZtb2RlbHMYASADKAsyDy5hbnZpbC52MS5Nb2RlbBITCgt1bmF2YWlsYWJsZRgCIAEoCSJqCg9PcGVuQ2hhdFJlcXVlc3QSDwoHY2hhdF9pZBgDIAEoCRINCgVtb2RlbBgBIAEoCRIQCgh0aGlua2luZxgCIAEoCRIlCgl3b3Jrc3BhY2UYBCABKAsyEi5hbnZpbC52MS5Mb2NhbFJlZiJNChBPcGVuQ2hhdFJlc3BvbnNlEg8KB2NoYXRfaWQYASABKAkSKAoHY29udGV4dBgCIAEoCzIXLmFudmlsLnYxLlJldmlld0NvbnRleHQimwEKDVJldmlld0NvbnRleHQSDAoEcmVwbxgBIAEoCRIOCgZicmFuY2gYAiABKAkSDAoEbW9kZRgDIAEoCRIMCgRiYXNlGAQgASgJEg0KBWZpbGVzGAUgAygJEiMKCGxlZnRfb3V0GAYgAygLMhEuYW52aWwudjEuTGVmdE91dBIPCgd0cmltbWVkGAcgASgIEgsKA2tleRgIIAEoCSInCgdMZWZ0T3V0EgwKBHBhdGgYASABKAkSDgoGcmVhc29uGAIgASgJIlIKGFVwZGF0ZUNoYXRDb250ZXh0UmVxdWVzdBIPCgdjaGF0X2lkGAEgASgJEiUKCXdvcmtzcGFjZRgCIAEoCzISLmFudmlsLnYxLkxvY2FsUmVmIkUKGVVwZGF0ZUNoYXRDb250ZXh0UmVzcG9uc2USKAoHY29udGV4dBgBIAEoCzIXLmFudmlsLnYxLlJldmlld0NvbnRleHQiPgoVR2V0Q2hhdENvbnRleHRSZXF1ZXN0EiUKCXdvcmtzcGFjZRgBIAEoCzISLmFudmlsLnYxLkxvY2FsUmVmIlQKFkdldENoYXRDb250ZXh0UmVzcG9uc2USKAoHY29udGV4dBgBIAEoCzIXLmFudmlsLnYxLlJldmlld0NvbnRleHQSEAoIY2hhdF9rZXkYAiABKAkiIwoQV2F0Y2hDaGF0UmVxdWVzdBIPCgdjaGF0X2lkGAEgASgJImkKEVdhdGNoQ2hhdFJlc3BvbnNlEh8KB2hpc3RvcnkYASADKAsyDi5hbnZpbC52MS5UdXJuEg8KB3J1bm5pbmcYAiABKAgSIgoFZXZlbnQYAyABKAsyEy5hbnZpbC52MS5DaGF0RXZlbnQicAoEVHVybhIMCgR1c2VyGAEgASgIEgwKBHRleHQYAiABKAkSDAoEaHRtbBgDIAEoCRIQCgh0aGlua2luZxgEIAEoCRIdCgV0b29scxgFIAMoCzIOLmFudmlsLnYxLlRvb2wSDQoFZXJyb3IYBiABKAkiYwoEVG9vbBIKCgJpZBgBIAEoCRIMCgRuYW1lGAIgASgJEhEKCWFyZ3NfanNvbhgDIAEoCRIMCgRkb25lGAQgASgIEg4KBnJlc3VsdBgFIAEoCRIQCghpc19lcnJvchgGIAEoCCI/CgtTZW5kUmVxdWVzdBIPCgdjaGF0X2lkGAEgASgJEgwKBHRleHQYAiABKAkSEQoJZm9sbG93X3VwGAMgASgIIg4KDFNlbmRSZXNwb25zZSKWAwoJQ2hhdEV2ZW50EhQKCnRleHRfZGVsdGEYASABKAlIABIYCg50aGlua2luZ19kZWx0YRgCIAEoCUgAEicKCXRleHRfZG9uZRgDIAEoCzISLmFudmlsLnYxLlRleHREb25lSAASJwoJdG9vbF9jYWxsGAQgASgLMhIuYW52aWwudjEuVG9vbENhbGxIABIrCgt0b29sX3Jlc3VsdBgFIAEoCzIULmFudmlsLnYxLlRvb2xSZXN1bHRIABImCghmaW5pc2hlZBgGIAEoCzISLmFudmlsLnYxLkZpbmlzaGVkSAASJAoFZXJyb3IYByABKAsyEy5hbnZpbC52MS5DaGF0RXJyb3JIABIkCgdzdGFydGVkGAggASgLMhEuYW52aWwudjEuU3RhcnRlZEgAEhYKDHVzZXJfbWVzc2FnZRgJIAEoCUgAEiAKBXF1ZXVlGAogASgLMg8uYW52aWwudjEuUXVldWVIABIkCgd3YWl0aW5nGAsgASgLMhEuYW52aWwudjEuV2FpdGluZ0gAQgYKBGtpbmQiGAoHV2FpdGluZxINCgVhaGVhZBgBIAEoDSIJCgdTdGFydGVkIiwKBVF1ZXVlEhAKCHN0ZWVyaW5nGAEgAygJEhEKCWZvbGxvd191cBgCIAMoCSImCghUZXh0RG9uZRIMCgR0ZXh0GAEgASgJEgwKBGh0bWwYAiABKAkiNwoIVG9vbENhbGwSCgoCaWQYASABKAkSDAoEbmFtZRgCIAEoCRIRCglhcmdzX2pzb24YAyABKAkiOAoKVG9vbFJlc3VsdBIKCgJpZBgBIAEoCRIMCgR0ZXh0GAIgASgJEhAKCGlzX2Vycm9yGAMgASgIIhsKCEZpbmlzaGVkEg8KB3N0b3BwZWQYASABKAgiHAoJQ2hhdEVycm9yEg8KB21lc3NhZ2UYASABKAkiHgoLU3RvcFJlcXVlc3QSDwoHY2hhdF9pZBgBIAEoCSIOCgxTdG9wUmVzcG9uc2UiIwoQQ2xvc2VDaGF0UmVxdWVzdBIPCgdjaGF0X2lkGAEgASgJIhMKEUNsb3NlQ2hhdFJlc3BvbnNlIhgKFldhdGNoTW9kZWxRdWV1ZVJlcXVlc3QiSgoXV2F0Y2hNb2RlbFF1ZXVlUmVzcG9uc2USDQoFbGltaXQYASABKA0SDwoHcnVubmluZxgCIAMoCRIPCgd3YWl0aW5nGAMgAygJMqMFCgxBZ2VudFNlcnZpY2USRwoKTGlzdE1vZGVscxIbLmFudmlsLnYxLkxpc3RNb2RlbHNSZXF1ZXN0GhwuYW52aWwudjEuTGlzdE1vZGVsc1Jlc3BvbnNlEkEKCE9wZW5DaGF0EhkuYW52aWwudjEuT3BlbkNoYXRSZXF1ZXN0GhouYW52aWwudjEuT3BlbkNoYXRSZXNwb25zZRJGCglXYXRjaENoYXQSGi5hbnZpbC52MS5XYXRjaENoYXRSZXF1ZXN0GhsuYW52aWwudjEuV2F0Y2hDaGF0UmVzcG9uc2UwARI1CgRTZW5kEhUuYW52aWwudjEuU2VuZFJlcXVlc3QaFi5hbnZpbC52MS5TZW5kUmVzcG9uc2USNQoEU3RvcBIVLmFudmlsLnYxLlN0b3BSZXF1ZXN0GhYuYW52aWwudjEuU3RvcFJlc3BvbnNlElwKEVVwZGF0ZUNoYXRDb250ZXh0EiIuYW52aWwudjEuVXBkYXRlQ2hhdENvbnRleHRSZXF1ZXN0GiMuYW52aWwudjEuVXBkYXRlQ2hhdENvbnRleHRSZXNwb25zZRJTCg5HZXRDaGF0Q29udGV4dBIfLmFudmlsLnYxLkdldENoYXRDb250ZXh0UmVxdWVzdBogLmFudmlsLnYxLkdldENoYXRDb250ZXh0UmVzcG9uc2USRAoJQ2xvc2VDaGF0EhouYW52aWwudjEuQ2xvc2VDaGF0UmVxdWVzdBobLmFudmlsLnYxLkNsb3NlQ2hhdFJlc3BvbnNlElgKD1dhdGNoTW9kZWxRdWV1ZRIgLmFudmlsLnYxLldhdGNoTW9kZWxRdWV1ZVJlcXVlc3QaIS5hbnZpbC52MS5XYXRjaE1vZGVsUXVldWVSZXNwb25zZTABYgZwcm90bzM", [file_anvil_v1_pr]);
 
 /**
  * @generated from message anvil.v1.Model
@@ -576,6 +576,14 @@ export type ChatEvent = Message<"anvil.v1.ChatEvent"> & {
      */
     value: Queue;
     case: "queue";
+  } | {
+    /**
+     * The message waits for the model queue (G8): `ahead` calls run first.
+     *
+     * @generated from field: anvil.v1.Waiting waiting = 11;
+     */
+    value: Waiting;
+    case: "waiting";
   } | { case: undefined; value?: undefined };
 };
 
@@ -585,6 +593,23 @@ export type ChatEvent = Message<"anvil.v1.ChatEvent"> & {
  */
 export const ChatEventSchema: GenMessage<ChatEvent> = /*@__PURE__*/
   messageDesc(file_anvil_v1_agent, 17);
+
+/**
+ * @generated from message anvil.v1.Waiting
+ */
+export type Waiting = Message<"anvil.v1.Waiting"> & {
+  /**
+   * @generated from field: uint32 ahead = 1;
+   */
+  ahead: number;
+};
+
+/**
+ * Describes the message anvil.v1.Waiting.
+ * Use `create(WaitingSchema)` to create a new message.
+ */
+export const WaitingSchema: GenMessage<Waiting> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_agent, 18);
 
 /**
  * @generated from message anvil.v1.Started
@@ -597,7 +622,7 @@ export type Started = Message<"anvil.v1.Started"> & {
  * Use `create(StartedSchema)` to create a new message.
  */
 export const StartedSchema: GenMessage<Started> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 18);
+  messageDesc(file_anvil_v1_agent, 19);
 
 /**
  * @generated from message anvil.v1.Queue
@@ -619,7 +644,7 @@ export type Queue = Message<"anvil.v1.Queue"> & {
  * Use `create(QueueSchema)` to create a new message.
  */
 export const QueueSchema: GenMessage<Queue> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 19);
+  messageDesc(file_anvil_v1_agent, 20);
 
 /**
  * @generated from message anvil.v1.TextDone
@@ -641,7 +666,7 @@ export type TextDone = Message<"anvil.v1.TextDone"> & {
  * Use `create(TextDoneSchema)` to create a new message.
  */
 export const TextDoneSchema: GenMessage<TextDone> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 20);
+  messageDesc(file_anvil_v1_agent, 21);
 
 /**
  * @generated from message anvil.v1.ToolCall
@@ -668,7 +693,7 @@ export type ToolCall = Message<"anvil.v1.ToolCall"> & {
  * Use `create(ToolCallSchema)` to create a new message.
  */
 export const ToolCallSchema: GenMessage<ToolCall> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 21);
+  messageDesc(file_anvil_v1_agent, 22);
 
 /**
  * @generated from message anvil.v1.ToolResult
@@ -695,7 +720,7 @@ export type ToolResult = Message<"anvil.v1.ToolResult"> & {
  * Use `create(ToolResultSchema)` to create a new message.
  */
 export const ToolResultSchema: GenMessage<ToolResult> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 22);
+  messageDesc(file_anvil_v1_agent, 23);
 
 /**
  * @generated from message anvil.v1.Finished
@@ -712,7 +737,7 @@ export type Finished = Message<"anvil.v1.Finished"> & {
  * Use `create(FinishedSchema)` to create a new message.
  */
 export const FinishedSchema: GenMessage<Finished> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 23);
+  messageDesc(file_anvil_v1_agent, 24);
 
 /**
  * @generated from message anvil.v1.ChatError
@@ -729,7 +754,7 @@ export type ChatError = Message<"anvil.v1.ChatError"> & {
  * Use `create(ChatErrorSchema)` to create a new message.
  */
 export const ChatErrorSchema: GenMessage<ChatError> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 24);
+  messageDesc(file_anvil_v1_agent, 25);
 
 /**
  * @generated from message anvil.v1.StopRequest
@@ -746,7 +771,7 @@ export type StopRequest = Message<"anvil.v1.StopRequest"> & {
  * Use `create(StopRequestSchema)` to create a new message.
  */
 export const StopRequestSchema: GenMessage<StopRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 25);
+  messageDesc(file_anvil_v1_agent, 26);
 
 /**
  * @generated from message anvil.v1.StopResponse
@@ -759,7 +784,7 @@ export type StopResponse = Message<"anvil.v1.StopResponse"> & {
  * Use `create(StopResponseSchema)` to create a new message.
  */
 export const StopResponseSchema: GenMessage<StopResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 26);
+  messageDesc(file_anvil_v1_agent, 27);
 
 /**
  * @generated from message anvil.v1.CloseChatRequest
@@ -776,7 +801,7 @@ export type CloseChatRequest = Message<"anvil.v1.CloseChatRequest"> & {
  * Use `create(CloseChatRequestSchema)` to create a new message.
  */
 export const CloseChatRequestSchema: GenMessage<CloseChatRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 27);
+  messageDesc(file_anvil_v1_agent, 28);
 
 /**
  * @generated from message anvil.v1.CloseChatResponse
@@ -789,7 +814,51 @@ export type CloseChatResponse = Message<"anvil.v1.CloseChatResponse"> & {
  * Use `create(CloseChatResponseSchema)` to create a new message.
  */
 export const CloseChatResponseSchema: GenMessage<CloseChatResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_agent, 28);
+  messageDesc(file_anvil_v1_agent, 29);
+
+/**
+ * @generated from message anvil.v1.WatchModelQueueRequest
+ */
+export type WatchModelQueueRequest = Message<"anvil.v1.WatchModelQueueRequest"> & {
+};
+
+/**
+ * Describes the message anvil.v1.WatchModelQueueRequest.
+ * Use `create(WatchModelQueueRequestSchema)` to create a new message.
+ */
+export const WatchModelQueueRequestSchema: GenMessage<WatchModelQueueRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_agent, 30);
+
+/**
+ * @generated from message anvil.v1.WatchModelQueueResponse
+ */
+export type WatchModelQueueResponse = Message<"anvil.v1.WatchModelQueueResponse"> & {
+  /**
+   * How many model calls may run at once.
+   *
+   * @generated from field: uint32 limit = 1;
+   */
+  limit: number;
+
+  /**
+   * What runs, oldest first, and what waits, in the order it will run ("Guide · team/app#12", "Briefing").
+   *
+   * @generated from field: repeated string running = 2;
+   */
+  running: string[];
+
+  /**
+   * @generated from field: repeated string waiting = 3;
+   */
+  waiting: string[];
+};
+
+/**
+ * Describes the message anvil.v1.WatchModelQueueResponse.
+ * Use `create(WatchModelQueueResponseSchema)` to create a new message.
+ */
+export const WatchModelQueueResponseSchema: GenMessage<WatchModelQueueResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_agent, 31);
 
 /**
  * AI sessions. pi drives them today; the names stay provider-neutral.
@@ -876,6 +945,16 @@ export const AgentService: GenService<{
     methodKind: "unary";
     input: typeof CloseChatRequestSchema;
     output: typeof CloseChatResponseSchema;
+  },
+  /**
+   * The model queue (G8): what runs and what waits, now and on each change.
+   *
+   * @generated from rpc anvil.v1.AgentService.WatchModelQueue
+   */
+  watchModelQueue: {
+    methodKind: "server_streaming";
+    input: typeof WatchModelQueueRequestSchema;
+    output: typeof WatchModelQueueResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_anvil_v1_agent, 0);

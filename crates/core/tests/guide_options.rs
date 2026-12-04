@@ -65,6 +65,12 @@ fn malformed_options_are_normalized() {
         GuideOptions::normalize(&json!(null)).reduce_noise,
         "noise reduction is on by default"
     );
+    // G8: pictures cost several long model calls each, so they are off until the reader turns them on.
+    assert!(!GuideOptions::normalize(&json!(null)).draw_pictures);
+    let mut before = serde_json::to_value(GuideOptions::normalize(&json!(null))).unwrap();
+    before.as_object_mut().unwrap().remove("drawPictures");
+    let saved: GuideOptions = serde_json::from_value(before).unwrap();
+    assert!(!saved.draw_pictures, "options saved before G8 read as off");
 }
 
 #[test]

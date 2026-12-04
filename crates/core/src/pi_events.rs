@@ -6,6 +6,10 @@ use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChatEvent {
+    /// The message waits for the model queue (G8): `ahead` calls run before it. Anvil's own, never from pi.
+    Waiting {
+        ahead: u32,
+    },
     /// pi started working on a message.
     Started,
     /// pi took in a user message: the one that started the run, or one steered in or followed up.

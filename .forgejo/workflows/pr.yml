@@ -37,7 +37,7 @@ jobs:
           key: node-${{ hashFiles('package-lock.json', 'ui/package-lock.json') }}
           restore-keys: node-
       - run: |
-          apt-get update && apt-get install -y --no-install-recommends protobuf-compiler
+          apt-get update && apt-get install -y --no-install-recommends protobuf-compiler fonts-dejavu-core
           [ -x "$HOME/.cargo/bin/rustup" ] || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
           export PATH="$HOME/.cargo/bin:$PATH"
           scripts/ci.sh light

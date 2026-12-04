@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::guide_noise::LeftOut;
+use crate::illustration::{ILLUSTRATION_PLANNER_DIRECTIVE, normalize_brief};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FileRef {
@@ -21,6 +22,9 @@ pub struct Section {
     /// Markdown.
     pub overview: String,
     pub diffs: Vec<FileRef>,
+    /// The planner's brief for this section's picture (G8, the donor's `diagramBrief`); None: no picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagram_brief: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -191,13 +195,27 @@ pub fn user_message(
     out
 }
 
-/// The whole prompt sent to pi: the style, the method, the contract, then the request.
-pub fn prompt(style: &str, nonce: &str, request: &str) -> String {
+/// The whole prompt sent to pi: the style, the method, the contract, then the request. With `pictures`, the donor's
+/// planner directive and the optional `diagramBrief` per section join it (G8).
+pub fn prompt(style: &str, nonce: &str, request: &str, pictures: bool) -> String {
+    let pictures = if pictures {
+        format!(
+            "\n\n## Pictures\n{}\n\n{PICTURES_CONTRACT}",
+            *ILLUSTRATION_PLANNER_DIRECTIVE
+        )
+    } else {
+        String::new()
+    };
     format!(
-        "{GUIDE_PROMPT}\n\n## Style\n{style}\n\n{}\n\n---\n\n{request}",
+        "{GUIDE_PROMPT}\n\n## Style\n{style}{pictures}\n\n{}\n\n---\n\n{request}",
         output_contract(nonce)
     )
 }
+
+/// Where the planner's brief goes in the guide's JSON (G8).
+const PICTURES_CONTRACT: &str = "Each section object may also carry \"diagramBrief\": null, or {\"question\": string, \
+\"takeaway\": string, \"assumedKnowledge\": [string], \"essentialConcepts\": [string], \"omit\": [string], \
+\"visualApproach\": string}, as DIAGRAM PLAN describes. A separate writer draws each planned picture after the guide.";
 
 /// The text inside the last complete marker block; `None` when there is none, or the last one never closes.
 pub fn extract_marked(text: &str, nonce: &str) -> Option<String> {
@@ -267,6 +285,7 @@ fn sections_of(raw: &Value) -> Vec<(Section, usize)> {
                 title,
                 overview,
                 diffs,
+                diagram_brief: normalize_brief(&s["diagramBrief"]),
             },
             count,
         ));
