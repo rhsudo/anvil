@@ -188,7 +188,7 @@ fn sanitize(html: &str, links: &Links) -> String {
                     value.starts_with("markdown-alert-").then(|| value.into())
                 }
                 ("a", "href") => Some(resolve(value, false, &links).into()),
-                ("img", "src") => Some(resolve(value, true, &links).into()),
+                ("img", "src") => loadable(resolve(value, true, &links)).map(Into::into),
                 _ => Some(value.into()),
             },
         )
@@ -221,6 +221,25 @@ fn new_tab(html: &str) -> String {
             }
         })
         .into_owned()
+}
+
+/// An image source the page may load: a web address with a host, or a path; never another scheme (`mailto:`, `irc:`,
+/// which ammonia allows on links) or an in-page anchor, as the donor's image URL rule. A protocol-relative address
+/// loads over https, as the donor's does.
+fn loadable(src: String) -> Option<String> {
+    let host = |rest: &str| rest.split('/').next().is_some_and(|h| !h.is_empty());
+    if let Some(rest) = src.strip_prefix("//") {
+        return host(rest).then(|| format!("https://{rest}"));
+    }
+    let lower = src.to_ascii_lowercase();
+    if let Some(p) = ["https://", "http://"]
+        .iter()
+        .find(|p| lower.starts_with(**p))
+    {
+        return host(&src[p.len()..]).then_some(src);
+    }
+    let scheme = src.split_once(':').is_some_and(|(s, _)| !s.contains('/'));
+    (!scheme && !src.starts_with('#')).then_some(src)
 }
 
 /// Repository-relative content resolves at the PR's head on Forgejo, never at the app's origin. Absolute URLs pass

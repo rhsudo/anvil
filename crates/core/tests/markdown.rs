@@ -1,6 +1,10 @@
 //! Ported from the donor's `tests/pr-summary.test.ts` (heading scoping, `lib/markdown-headings.ts`), plus new cases for
 //! the Forgejo-source path of `components/Markdown.tsx`, which the donor did not unit test.
 //!
+//! Also the donor's image URL case ("PR Markdown rejects executable, local, and malformed image URLs"; its file is
+//! named in docs/parity.md, Donor tests; the file's other cases are host raw-URL and prop-equality helpers) and
+//! `tests/markdown-tasks.test.ts` (nested and loose tasks).
+//!
 //! Dropped: "stack readiness does not infer merge eligibility from checks or approval counts" (27): stacks and merge
 //! readiness are not part of the Summary.
 
@@ -218,4 +222,61 @@ fn callouts_render_as_alerts_also_when_the_text_follows_on_the_same_line() {
     // Inside code it stays code.
     let code = render("```\n> [!NOTE] x\n```", &links(), 3);
     assert!(code.contains("&gt; [!NOTE] x"), "{code}");
+}
+
+/// The aria-label of each task box, in order.
+fn task_names(html: &str) -> Vec<String> {
+    Regex::new(r#"<input [^>]*aria-label="([^"]*)""#)
+        .unwrap()
+        .captures_iter(html)
+        .map(|c| c[1].to_string())
+        .collect()
+}
+
+#[test]
+fn nested_and_loose_tasks_are_named_by_their_own_item() {
+    let html = render(
+        "- [x] Ship **queue** `limits`\n  - [ ] Check [retry](https://example.com)\n\n- [ ] ![Diagram](https://example.com/image.png) checked",
+        &links(),
+        3,
+    );
+    assert_eq!(
+        task_names(&html),
+        ["Ship queue limits", "Check retry", "Diagram checked"],
+        "{html}"
+    );
+}
+
+#[test]
+fn executable_local_and_malformed_image_urls_are_never_loaded() {
+    for url in [
+        "javascript:alert(1)",
+        "data:text/html,hello",
+        "file:///etc/passwd",
+        "https://",
+        "mailto:test@example.com",
+        "irc://example.com",
+        "#anchor",
+    ] {
+        let html = render(&format!("![x]({url})"), &links(), 3);
+        assert!(!html.contains(" src="), "{url}: {html}");
+    }
+    // Web images load: a plain one, a scheme in capitals, and a protocol-relative one over https, as the donor's rule.
+    for (url, src) in [
+        (
+            "https://example.com/demo.gif",
+            "https://example.com/demo.gif",
+        ),
+        (
+            "HTTPS://example.com/demo.gif",
+            "HTTPS://example.com/demo.gif",
+        ),
+        ("//cdn.example/i.png", "https://cdn.example/i.png"),
+    ] {
+        let html = render(&format!("![x]({url})"), &links(), 3);
+        assert!(html.contains(&format!(r#"src="{src}""#)), "{url}: {html}");
+    }
+    // A protocol-relative address needs a host too.
+    let html = render("![x](///etc/passwd)", &links(), 3);
+    assert!(!html.contains(" src="), "{html}");
 }
