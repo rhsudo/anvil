@@ -75,7 +75,10 @@ if [ -n "$all_server" ]; then run+=("cargo test -q -p anvil-server")
 elif [ -n "$server" ]; then run+=("cargo test -q -p anvil-server $(args "$server")"); fi
 [ -n "$ui_unit" ] && run+=("(cd ui && npm run -s test)")
 if [ -n "$all_e2e" ]; then run+=("npx playwright test")
-elif [ -n "$specs" ]; then run+=("npx playwright test $(uniq_words "$specs")"); fi
+elif [ -n "$specs" ]; then
+  # The perf spec is skipped unless ANVIL_PERF is set (playwright.config.ts); a change to it means run it.
+  case "$specs" in *perf.spec.ts*) perf="ANVIL_PERF=1 " ;; *) perf="" ;; esac
+  run+=("${perf}npx playwright test $(uniq_words "$specs")"); fi
 
 if [ ${#run[@]} -eq 0 ]; then echo "No tests for these changes."; exit 0; fi
 printf 'Changed since %s: %s files. Running:\n' "$(git rev-parse --short "$base")" "$(wc -w <<<"$changed" | tr -d ' ')"
