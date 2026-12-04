@@ -1,6 +1,7 @@
-//! The model queue (G8): every model call takes a permit first, so at most `limit` run at once (Settings › Model calls
-//! at once, default 1). The policy is `anvil_core::model_queue::Line`; this adds the waiting. A permit is released when
-//! dropped, also when its waiter gives up (a cancelled run), so the line never stalls.
+//! The model queue (G8): every model call takes a permit for its model first, so at most `limit` calls to each model
+//! run at once (Settings › Calls at once per model, default 1); different models run side by side. The policy is
+//! `anvil_core::model_queue::Line`; this adds the waiting. A permit is released when dropped, also when its waiter
+//! gives up (a cancelled run), so the line never stalls.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -50,10 +51,12 @@ impl Gate {
         })
     }
 
-    /// Waits for a slot. `on_wait` hears how many run before this call when it has to wait (not called otherwise).
+    /// Waits for a slot on `model`. `on_wait` hears how many run before this call when it has to wait (not called
+    /// otherwise).
     pub async fn acquire(
         self: &Arc<Self>,
         priority: Priority,
+        model: &str,
         label: &str,
         on_wait: impl FnOnce(usize),
     ) -> Permit {
@@ -61,7 +64,7 @@ impl Gate {
             let mut i = self.inner.lock().expect("gate");
             let id = i.next;
             i.next += 1;
-            let now = i.line.join(id, priority, label);
+            let now = i.line.join(id, priority, model, label);
             let permit = Permit {
                 gate: self.clone(),
                 id,

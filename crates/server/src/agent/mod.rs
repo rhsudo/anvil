@@ -91,7 +91,7 @@ pub struct Agent {
     config: PiConfig,
     chats: Arc<Mutex<HashMap<String, Arc<Mutex<Chat>>>>>,
     next: Arc<AtomicU64>,
-    /// Every model call takes a slot here first (G8): one at a time unless Settings says more.
+    /// Every model call takes a slot for its model here first (G8): one at a time per model unless Settings says more.
     gate: Arc<Gate>,
 }
 
@@ -165,7 +165,7 @@ impl Agent {
         }
     }
 
-    /// How many model calls may run at once (Settings › Model calls at once; 0 means 1). Running calls finish.
+    /// How many calls to each model may run at once (Settings › Calls at once per model; 0 means 1). Running calls finish.
     pub fn set_model_calls(&self, limit: u32) {
         self.gate.set_limit(limit);
     }
@@ -432,20 +432,21 @@ impl Agent {
     /// while it waits, the chat's watchers see `Waiting`. The wait happens outside the chat's lock.
     pub async fn send(&self, id: &str, text: &str, follow_up: bool) -> Result<(), String> {
         let chat = self.chat(id).await?;
-        let (idle, out, replay, label) = {
+        let (idle, out, replay, label, model) = {
             let c = chat.lock().await;
             (
                 c.permit.is_none(),
                 c.out.clone(),
                 c.replay.clone(),
                 c.label.clone(),
+                c.model.clone(),
             )
         };
         let permit = if idle {
             let (out, replay) = (out.clone(), replay.clone());
             Some(
                 self.gate
-                    .acquire(Priority::Interactive, &label, move |ahead| {
+                    .acquire(Priority::Interactive, &model, &label, move |ahead| {
                         let ahead = ahead as u32;
                         emit(&replay, &out, Out::Event(ChatEvent::Waiting { ahead }));
                     })
@@ -553,7 +554,7 @@ impl Agent {
             priority,
         } = q;
         let (model, thinking) = self.checked(model, thinking).await?;
-        let _slot = self.gate.acquire(priority, label, |_| {}).await;
+        let _slot = self.gate.acquire(priority, &model, label, |_| {}).await;
         let args: Vec<String> = vec![
             "--no-session".into(),
             "--model".into(),

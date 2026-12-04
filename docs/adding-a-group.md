@@ -139,8 +139,8 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    (`review_write::ranged`). A whole-file draft has line 0 and a general one path "": both fold into the review text.
    Local reviews keep drafts too (account `local`), never sent.
 17. **The model queue** (G8): every model call goes through `Agent`, which takes a permit from one `agent::Gate`
-   (policy in `anvil_core::model_queue`). Default 1 call at a time; Settings → "Model calls at once" (1–8, key
-   `model_calls`) resizes it at once. Interactive work (chats, Generate guide, Run review) goes before background work
+   (policy in `anvil_core::model_queue`). The limit is per model: different models run side by side. Default 1 call
+   at a time per model; Settings → "Calls at once per model" (1–8, key `model_calls`) resizes it at once. Interactive work (chats, Generate guide, Run review) goes before background work
    (pictures, briefings). Pick the priority and a label ("Pictures · repo#12"; the header's `ModelQueue.svelte` shows it)
    when you add a call: `quick_run(Quick { priority, label, images, … })`, or `set_label` before a chat's `send`. Wait
    outside a call's time limit (`quick` does; `guide::ask` starts its clock with `on_start`), and set `waiting` on a
