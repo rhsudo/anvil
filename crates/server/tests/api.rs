@@ -3,7 +3,7 @@ use std::time::Duration;
 use anvil_server::{
     actors::{GetSettings, UpdateSettings},
     app, open_db,
-    proto::anvil::v1::{CodeIntelligence, Settings},
+    proto::anvil::v1::{CodeIntelligence, ModelCalls, Settings},
     start_actors,
 };
 use futures::StreamExt;
@@ -43,6 +43,11 @@ async fn settings_survive_reopening_the_database() {
             enabled: true,
             show_scope: false,
             disabled_languages: vec!["rust".into()],
+            ..Default::default()
+        }
+        .into(),
+        model_calls: ModelCalls {
+            at_once: 3,
             ..Default::default()
         }
         .into(),
@@ -88,7 +93,8 @@ async fn health_and_settings_over_http() {
         "codeIntelligence": {"enabled": true, "showScope": true},
         "jobLogs": {},
         "ai": {},
-        "briefings": {}
+        "briefings": {},
+        "modelCalls": {"atOnce": 1}
     }});
     assert_eq!(
         call(&base, "SettingsService/UpdateSettings", set).await,

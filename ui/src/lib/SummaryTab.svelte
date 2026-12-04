@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { fences } from './diagrams/fences.ts';
 	// The donor's Summary tab (components/PrFeedbackView.tsx): the PR's description, then one timeline of pushes,
 	// reviews, comments and events, oldest first, on a rail (components/ui/timeline.tsx). Code threads (G10) take their
 	// place by their first comment's time, with Reply and Resolve (local) as in the diff; unread marks, filters and keys
@@ -119,7 +120,7 @@
 	{#if item.bodyHtml}
 		<div class="mt-2 rounded-md border bg-background px-4 py-3">
 			<!-- eslint-disable-next-line svelte/no-at-html-tags -- sanitized on the server (crates/core/src/markdown.rs) -->
-			<div class="anvil-markdown">{@html item.bodyHtml}</div>
+			<div {@attach fences} class="anvil-markdown">{@html item.bodyHtml}</div>
 		</div>
 	{/if}
 {/snippet}
@@ -258,7 +259,7 @@
 			</div>
 			{#if summary.descriptionHtml}
 				<!-- eslint-disable-next-line svelte/no-at-html-tags -- sanitized on the server (crates/core/src/markdown.rs) -->
-				<div class="anvil-markdown" data-testid="description">{@html summary.descriptionHtml}</div>
+				<div {@attach fences} class="anvil-markdown" data-testid="description">{@html summary.descriptionHtml}</div>
 			{:else}
 				<p class="text-muted-foreground italic" data-testid="description">No description provided by @{summary.author}.</p>
 			{/if}

@@ -9,9 +9,10 @@
 //   FAKE_PI_START_FAIL  print this on stderr and exit 1 before answering
 //   FAKE_PI_REJECT      refuse every prompt with this error
 //   FAKE_PI_SILENT      read commands, answer none (a pi that hangs)
-//   FAKE_PI_REPLIES     the answers to a guide, briefing or AI review prompt (one with an `<anvil-guide:id>`,
-//                       `<anvil-briefing:id>` or `<anvil-review:id>` marker; default: the sample guide-reply.txt,
-//                       briefing-reply.txt or review-reply.txt here), `{NONCE}` replaced by the id and `{CWD}` by
+//   FAKE_PI_REPLIES     the answers to a guide, briefing, AI review or picture prompt (one with an `<anvil-guide:id>`,
+//                       `<anvil-briefing:id>`, `<anvil-review:id>` or `<anvil-picture:id>` marker; default: the sample
+//                       guide-reply.txt, briefing-reply.txt, review-reply.txt, picture-reply.txt or, for a picture's
+//                       critic, picture-review-reply.txt here), `{NONCE}` replaced by the id and `{CWD}` by
 //                       the folder pi runs in: separated by a line `=====`, the first, or one per prompt in
 //                       order across runs when FAKE_PI_REPLIES_N names a file to count in (the last repeats)
 //   FAKE_PI_DAILY       the answer to a daily briefing prompt (`<anvil-daily:id>`; default: daily-reply.txt here),
@@ -68,7 +69,7 @@ function keep(message) {
 let running = false;
 const queue = { steering: [], followUp: [] };
 
-const MARKER = /<anvil-(guide|briefing|daily|review):([0-9a-z]+)>/;
+const MARKER = /<anvil-(guide|briefing|daily|review|picture):([0-9a-z]+)>/;
 
 /** The next scripted answer, with the prompt's marker id filled in. */
 function scripted(prompt) {
@@ -78,7 +79,9 @@ function scripted(prompt) {
 		const text = readFileSync(process.env.FAKE_PI_DAILY ?? join(here, 'daily-reply.txt'), 'utf8');
 		return text.replaceAll('{NONCE}', nonce).replaceAll('{PR}', pr);
 	}
-	const file = process.env.FAKE_PI_REPLIES ?? join(here, `${tag}-reply.txt`);
+	// A picture's critic is sent {"illustration", "source"}; its writer {"brief", "source"}.
+	const sample = tag === 'picture' && prompt.startsWith('{"illustration"') ? 'picture-review' : tag;
+	const file = process.env.FAKE_PI_REPLIES ?? join(here, `${sample}-reply.txt`);
 	const replies = readFileSync(file, 'utf8').split('\n=====\n');
 	const counter = process.env.FAKE_PI_REPLIES_N;
 	const n = counter && existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0;
@@ -165,6 +168,8 @@ process.stdin.on('data', (chunk) => {
 				}
 			} else {
 				ok({ disposition: 'started' });
+				// Images (a picture's contact sheets) are only counted: the log says how many came with the prompt.
+				if (process.env.FAKE_PI_PROMPTS && c.images?.length) appendFileSync(process.env.FAKE_PI_PROMPTS, JSON.stringify({ pid: process.pid, images: c.images.length }) + '\n');
 				void run(c.message);
 			}
 		} else ok({});

@@ -138,6 +138,20 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    (`rangesIn`); Forgejo takes one line, so a range posts on its last line, "Lines a–b:" before its text
    (`review_write::ranged`). A whole-file draft has line 0 and a general one path "": both fold into the review text.
    Local reviews keep drafts too (account `local`), never sent.
+17. **The model queue** (G8): every model call goes through `Agent`, which takes a permit from one `agent::Gate`
+   (policy in `anvil_core::model_queue`). Default 1 call at a time; Settings → "Model calls at once" (1–8, key
+   `model_calls`) resizes it at once. Interactive work (chats, Generate guide, Run review) goes before background work
+   (pictures, briefings). Pick the priority and a label ("Pictures · repo#12"; the header's `ModelQueue.svelte` shows it)
+   when you add a call: `quick_run(Quick { priority, label, images, … })`, or `set_label` before a chat's `send`. Wait
+   outside a call's time limit (`quick` does; `guide::ask` starts its clock with `on_start`), and set `waiting` on a
+   state the UI shows so it reads "Waiting for the model…". A chat holds its permit from send until pi finishes, errors
+   or exits; never hold one across the reader's think-time.
+18. **Pictures** (G8): `illustrations::draw` (writer, render check, critic with contact sheets, one repair) runs per
+   Guide section with a `diagramBrief`, after the guide, in the background line. The render check is
+   `illustration_check::check` (roxmltree structure, usvg geometry, resvg sheets; no browser). Pictures are stored per
+   (PR, section) in `guide_pictures` as proto3 JSON, replaced with the guide, stopped by Cancel. The fake pi answers
+   `<anvil-picture:id>` prompts: `picture-reply.txt` for a writer, `picture-review-reply.txt` for a critic (its prompt
+   starts `{"illustration"`).
 
 ## 4. Tests
 
@@ -205,3 +219,8 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 10. Lint rules to expect: `svelte/no-navigation-without-resolve` (use `resolve()` from `$app/paths`; external Forgejo
    links get a disable comment), and wrapping `<label>`s pull option text into accessible names, so give controls an
    explicit `aria-label`.
+11. Diagrams in markdown (G8): the server leaves ```d2 / ```mermaid as `<pre><code class="language-…">`; add
+   `{@attach fences}` (`ui/src/lib/diagrams/fences.ts`) to the element holding the `{@html}` and the blocks render
+   (d2 wasm and mermaid load lazily; mermaid `strict` plus DOMPurify). The diagram mounts inside the `<pre>`, so it stays
+   within `{@html}`'s nodes. A picture plays in a sandboxed iframe (`ui/src/lib/illustration/document.ts`); model SVG
+   never enters the page. UI unit tests: `npm run test` (`node --test`, `src/**/*.test.ts`).

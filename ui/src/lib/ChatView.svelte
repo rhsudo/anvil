@@ -4,6 +4,7 @@
 	message steers the reply (pi takes it in before its next step) or follows up once it finishes; both are pi's own.
 -->
 <script lang="ts">
+	import { fences } from './diagrams/fences.ts';
 	import { onMount } from 'svelte';
 	import { ConnectError } from '@connectrpc/connect';
 	import { agent } from './api.ts';
@@ -112,7 +113,7 @@
 					<div class="max-w-full min-w-0 [overflow-wrap:anywhere]" data-testid="answer">
 						{#if turn.html}
 							<!-- eslint-disable-next-line svelte/no-at-html-tags -- sanitized on the server (crates/core/src/markdown.rs) -->
-							<div class="anvil-markdown">{@html turn.html}</div>
+							<div {@attach fences} class="anvil-markdown">{@html turn.html}</div>
 						{/if}
 						{#if turn.text}<p class="whitespace-pre-wrap">{turn.text}</p>{/if}
 					</div>
@@ -136,6 +137,11 @@
 			</li>
 		{/each}
 	</ol>
+	{#if chat?.waiting !== undefined}
+		<p class={caption} role="status">
+			Waiting for the model…{chat.waiting ? ` (${chat.waiting} ahead)` : ' (next)'}
+		</p>
+	{/if}
 	{#if chat?.queue.steering.length || chat?.queue.followUp.length || sending.length}
 		<ul class="flex flex-col gap-1 {caption}" aria-label="Waiting for pi" data-testid="queue">
 			{#each sending as m (m.id)}

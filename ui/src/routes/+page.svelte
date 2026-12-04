@@ -27,6 +27,8 @@
 	let briefModel = $state('');
 	let briefThinking = $state('');
 	const briefLevels = $derived(models.find((m) => m.id === briefModel)?.thinking ?? []);
+	/** How many model calls run at once (G8). */
+	let modelCalls = $state(1);
 	let saveMessage = $state('');
 	let token = $state('');
 	let authStatus = $state<AuthStatus | undefined>();
@@ -117,6 +119,7 @@
 		aiThinking = s?.ai?.thinking ?? '';
 		briefModel = s?.briefings?.model ?? '';
 		briefThinking = s?.briefings?.thinking ?? '';
+		modelCalls = s?.modelCalls?.atOnce || 1;
 	}
 
 	async function saveCode(next: typeof code) {
@@ -152,7 +155,8 @@
 					jobLogs: { maxAgeDays: logDays || 0, maxTotalMb: logMb || 0 },
 					// With no levels known (pi unavailable, or the model gone), the stored level is kept.
 					ai: { model: aiModel, thinking: !aiLevels.length || aiLevels.includes(aiThinking) ? aiThinking : '' },
-					briefings: { model: briefModel, thinking: !briefLevels.length || briefLevels.includes(briefThinking) ? briefThinking : '' }
+					briefings: { model: briefModel, thinking: !briefLevels.length || briefLevels.includes(briefThinking) ? briefThinking : '' },
+					modelCalls: { atOnce: modelCalls || 1 }
 				}
 			});
 			show(r.settings);
@@ -198,6 +202,11 @@
 				<option value="">Lowest</option>
 				{#each aiLevels as l (l)}<option value={l}>{l}</option>{/each}
 			</select>
+			<label for="model-calls" class={label}>Model calls at once</label>
+			<input id="model-calls" type="number" min="1" max="8" class="{field} w-32" bind:value={modelCalls} />
+			<p class="text-[length:var(--type-caption)] text-muted-foreground">
+				The rest wait their turn: chats, reviews and guides go ahead of pictures and briefings. 1 runs one at a time.
+			</p>
 			<h2 class="mt-2 text-[length:var(--type-section-title)] font-semibold">Briefings</h2>
 			<p class="text-[length:var(--type-caption)] text-muted-foreground">
 				Briefings are written only when you ask: Brief all on the queue, or Brief on a row.

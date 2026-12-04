@@ -1,0 +1,3 @@
+<anvil-picture:{NONCE}>
+{"verdict": "accept", "findings": []}
+</anvil-picture:{NONCE}>

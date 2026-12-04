@@ -4,6 +4,7 @@
 	diffs, drawn by the same components as Changes; a Reviewed tick per section; everything not placed at the end.
 -->
 <script lang="ts">
+	import { fences } from './diagrams/fences.ts';
 	import { ConnectError } from '@connectrpc/connect';
 	import { guide } from '#lib/api.ts';
 	import DiffLayoutBar from '#lib/DiffLayoutBar.svelte';
@@ -14,8 +15,9 @@
 	import { tick as rendered } from 'svelte';
 	import { field, ghost, label, primary, secondary } from '#lib/ui.ts';
 	import ChangesDiff from '#lib/ChangesDiff.svelte';
+	import SvgIllustration from '#lib/illustration/SvgIllustration.svelte';
 	import DiffFileHeader from '#lib/DiffFileHeader.svelte';
-	import type { GetSetupResponse, GuideOptions, WatchGuideResponse } from '../client/anvil/v1/guide_pb.ts';
+	import type { Evidence, GetSetupResponse, GuideOptions, WatchGuideResponse } from '../client/anvil/v1/guide_pb.ts';
 	import type { PrFile } from '../client/anvil/v1/pr_pb.ts';
 	import type { PrRef } from '#lib/review.svelte.ts';
 
@@ -137,6 +139,8 @@
 	const fileOf = (path: string) => files.find((f) => f.path === path);
 	/** Goes to a file's diff in the guide, or to one of its symbols (a file folded as Viewed opens first), and marks it,
 	 * as Changes does. */
+	/** A picture's evidence: its line in the section's diff. */
+	const showCode = (e: Evidence) => void jump(e.filePath, { side: 'after', line: e.startLine, end: e.startLine });
 	async function jump(path: string, row?: Place) {
 		if (row && fileFolded(path, fileOf(path)?.viewed)) {
 			unfold(path);
@@ -154,6 +158,9 @@
 	let workOpen = $state(false);
 	const position = (i: number) => `${String(i + 1).padStart(2, '0')} / ${String(current?.sections.length ?? 0).padStart(2, '0')}`;
 	const reviewedCount = $derived(current?.sections.filter((_, i) => reviewed(i)).length ?? 0);
+	/** Pictures (G8): how many the guide planned, and the sections still drawing, in the order the server draws them. */
+	const planned = $derived(current?.sections.filter((s) => s.picture).length ?? 0);
+	const drawing = $derived(current?.sections.flatMap((s, i) => (s.picture?.state.case === 'drawing' ? [i] : [])) ?? []);
 	const written = $derived(current ? new Date(Number(current.writtenMs)).toLocaleString() : '');
 	/** A file's card in its section, brought into view from the section's file list. */
 	const fileId = (i: number, path: string) => `guide-${i + 1}-${path.replace(/[^A-Za-z0-9]+/g, '-')}`;
@@ -172,7 +179,7 @@
 	{#if writing}
 		<div class="flex flex-col gap-3 rounded-lg border border-border/50 bg-card px-4 py-3">
 			<div class="flex items-center gap-3" role="status">
-				<span>Writing the guide with {writing.model}… <span class="font-mono tabular-nums">{elapsed}</span></span>
+				{#if writing.waiting}<span>Waiting for the model ({writing.model})…</span>{:else}<span>Writing the guide with {writing.model}… <span class="font-mono tabular-nums">{elapsed}</span></span>{/if}
 				<button type="button" class="{secondary} ml-auto" onclick={cancel}>Cancel</button>
 			</div>
 			{#if writing.chatId}{#key writing.chatId}<PiLog chatId={writing.chatId} />{/key}{/if}
@@ -227,6 +234,13 @@
 				<label class="flex items-center gap-2"><input type="checkbox" bind:checked={options.reduceNoise} /> Leave out noise (whitespace, formatting, comments, widened imports)</label>
 				<label class="flex items-center gap-2"><input type="checkbox" bind:checked={options.excludeGenerated} /> Leave out generated files</label>
 				<label class="flex items-center gap-2"><input type="checkbox" bind:checked={options.excludeTests} /> Leave out tests</label>
+				<label class="flex items-center gap-2"
+					><input type="checkbox" bind:checked={options.drawPictures} /> Draw pictures</label
+				>
+				<p class="-mt-1 ml-6 text-[length:var(--type-caption)] text-muted-foreground">
+					After the guide is written, one section at a time, in the background. Each takes several minutes; the guide's header shows
+					progress.
+				</p>
 				<label class="flex flex-col gap-1">
 					<span class={label}>Leave out extensions</span>
 					<input class={field} placeholder=".md .snap" bind:value={extensions} />
@@ -270,6 +284,12 @@
 					<span>·</span><span>{current.model}</span>
 					<span>·</span><span>{written}</span>
 					<span>·</span><span>{current.headSha.slice(0, 7)}</span>
+					{#if drawing.length}
+						<span>·</span>
+						<span class="rounded border border-border px-1.5 text-foreground/80" role="status" data-testid="pictures-progress"
+							>Pictures: {planned - drawing.length} of {planned} done, drawing “{current.sections[drawing[0]].title}”</span
+						>
+					{/if}
 					{#if current.stale}
 						<span class="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 text-amber-700 dark:text-amber-400" role="status"
 							>older head: new commits are not in it</span
@@ -322,8 +342,34 @@
 								<div
 									class="px-4 py-4 md:sticky md:top-[var(--diff-top)] md:flex md:max-h-[calc(100dvh-var(--diff-top)-1rem)] md:flex-col md:overflow-y-auto md:px-6 md:py-5"
 								>
+									{#if s.picture?.state.case === 'ready'}
+										<SvgIllustration
+											illustration={s.picture.state.value}
+											onshowcode={showCode}
+										/>
+									{:else if s.picture?.state.case === 'drawing'}
+										{@const ahead = drawing.indexOf(i)}
+										<div
+											class="mb-4 flex aspect-[560/300] w-full flex-col items-center justify-center gap-1 rounded-md border border-dashed border-border bg-muted/40 px-4 text-center text-[13px] text-muted-foreground"
+											role="status"
+											data-testid="picture-drawing"
+										>
+											{#if ahead === 0}
+												<span class="animate-pulse font-medium text-foreground/80">Drawing this picture now…</span>
+												<span class="text-[length:var(--type-caption)]">Several model calls (draw, check, critique); it can take minutes.</span>
+											{:else}
+												<span class="font-medium">Picture waiting to be drawn</span>
+												<span class="text-[length:var(--type-caption)]">{ahead} {ahead === 1 ? 'picture' : 'pictures'} ahead of it.</span>
+											{/if}
+										</div>
+									{:else if s.picture?.state.case === 'omitted'}
+										<details class="mb-4 text-[length:var(--type-caption)] text-muted-foreground" data-testid="picture-omitted">
+											<summary class="cursor-pointer">No picture</summary>
+											<p>{s.picture.state.value}</p>
+										</details>
+									{/if}
 									<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (crates/core/src/markdown.rs) -->
-									<div class="anvil-markdown text-[13.5px] text-muted-foreground">{@html s.overviewHtml}</div>
+									<div {@attach fences} class="anvil-markdown text-[13.5px] text-muted-foreground">{@html s.overviewHtml}</div>
 									<ul class="mt-5 space-y-1.5">
 										{#each s.files as gf (gf.path)}
 											{@const f = fileOf(gf.path)}

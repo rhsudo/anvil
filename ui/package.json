@@ -15,7 +15,8 @@
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
 		"lint": "eslint .",
-		"gen": "cd .. && buf generate"
+		"gen": "cd .. && buf generate",
+		"test": "node --test 'src/**/*.test.ts'"
 	},
 	"devDependencies": {
 		"@bufbuild/buf": "^1.75.0",
@@ -40,8 +41,11 @@
 		"@bufbuild/protobuf": "^2.17.0",
 		"@connectrpc/connect": "^2.3.0",
 		"@connectrpc/connect-web": "^2.3.0",
+		"@d2lang/d2": "^0.1.34",
 		"@pierre/diffs": "^1.6.4",
 		"@pierre/vscode-icons": "^0.0.9",
+		"dompurify": "^3.5.1",
+		"mermaid": "^11.17.2",
 		"xstate": "^5.33.4"
 	}
 }

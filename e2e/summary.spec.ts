@@ -28,7 +28,22 @@ const description = [
 	'',
 	'<script>window.pwned = true</script>',
 	'',
-	'See [the notes](docs/notes.md).'
+	'See [the notes](docs/notes.md).',
+	'',
+	'```d2',
+	'queue -> worker: dispatch',
+	'steps: { next: { worker.style.stroke-width: 4 } }',
+	'```',
+	'',
+	'```mermaid',
+	'flowchart LR',
+	'  Sync --> Queue',
+	'```',
+	'',
+	'```mermaid',
+	'flowchart LR',
+	'  A -->',
+	'```'
 ].join('\n');
 
 const pr = () => {
@@ -132,4 +147,26 @@ test('a PR opens on Summary: its description rendered safely, then its timeline'
 	await expect(page.getByTestId('tree-file')).toHaveCount(1);
 	await page.getByRole('link', { name: 'Summary' }).click();
 	await expect(page.getByTestId('description')).toBeVisible();
+});
+
+test('d2 and mermaid fences in a description are drawn; a broken one shows its error and source', async ({ page }) => {
+	await signIn(page);
+	await page.goto('/pr/team/sum/1');
+	const text = page.getByTestId('description');
+	const d2 = text.locator('[data-testid="fence-diagram"][data-lang="d2"]');
+	await expect(d2.locator('svg').first()).toBeVisible({ timeout: 20000 });
+	await expect(d2).toContainText('dispatch');
+	// Its step is a frame of its own.
+	await d2.getByRole('button', { name: 'next', exact: true }).click();
+	await expect(d2.getByRole('button', { name: 'next', exact: true })).toHaveAttribute('aria-pressed', 'true');
+	const [drawn, broken] = [text.locator('[data-lang="mermaid"]').first(), text.locator('[data-lang="mermaid"]').nth(1)];
+	await expect(drawn.locator('svg').first()).toBeVisible({ timeout: 20000 });
+	await expect(drawn).toContainText('Queue');
+	await expect(broken.getByRole('alert')).toContainText('Could not draw this diagram');
+	await expect(broken.locator('pre')).toContainText('A -->');
+	// The expanded view opens in a dialog and closes.
+	await drawn.getByRole('button', { name: 'Expand diagram' }).click();
+	await expect(page.getByRole('dialog')).toBeVisible();
+	await page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+	await expect(page.getByRole('dialog')).toBeHidden();
 });

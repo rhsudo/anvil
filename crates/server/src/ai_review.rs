@@ -417,6 +417,7 @@ impl AiReviews {
                 pb::watch_ai_review_response::Running {
                     model: model.id.clone(),
                     started_ms: now_ms(),
+                    waiting: true,
                     ..Default::default()
                 },
             )));
@@ -528,7 +529,21 @@ impl AiReviews {
                 r.chat_id = chat.into();
             }
         });
-        *answer = ask(&self.agent, chat, &prompt, LIMIT).await?;
+        self.agent
+            .set_label(chat, &format!("Review · {}", local::label(repo, number)))
+            .await;
+        *answer = ask(&self.agent, chat, &prompt, LIMIT, || {
+            // The clock starts when the model is free, not while the review waits its turn.
+            state.send_if_modified(|s| match &mut s.state {
+                Some(pb::watch_ai_review_response::State::Running(r)) if r.waiting => {
+                    r.waiting = false;
+                    r.started_ms = now_ms();
+                    true
+                }
+                _ => false,
+            });
+        })
+        .await?;
         let out = ai_review::parse(answer, &nonce)?;
         let mut result = self
             .save(

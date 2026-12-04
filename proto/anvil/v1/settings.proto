@@ -21,6 +21,14 @@ message Settings {
   Ai ai = 6;
   // The model for briefings; an empty model uses `ai`'s with thinking off. Unset in an update: left as it is.
   Ai briefings = 7;
+  // How many model calls run at once (G8). Unset in an update: left as it is.
+  ModelCalls model_calls = 8;
+}
+
+// At most `at_once` model calls run together; the rest wait their turn, chats and reviews ahead of pictures and
+// briefings. 0 means 1, the default.
+message ModelCalls {
+  uint32 at_once = 1;
 }
 
 // Defaults for a new chat: a model pi lists (provider/id) and a thinking level; empty uses pi's first model and its

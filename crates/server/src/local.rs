@@ -63,6 +63,17 @@ impl LocalRef {
     }
 }
 
+/// A review as the model queue's header names it: `repo#12`, or a local review's folder.
+pub(crate) fn label(repo: &str, number: u64) -> String {
+    match parse_key(repo) {
+        Some(r) => Path::new(&r.path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or(r.path),
+        None => format!("{repo}#{number}"),
+    }
+}
+
 /// A review key back into its ref; none for a Forgejo repository.
 pub(crate) fn parse_key(repo: &str) -> Option<LocalRef> {
     serde_json::from_str(repo.strip_prefix(KEY_PREFIX)?).ok()

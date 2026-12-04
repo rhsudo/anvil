@@ -497,3 +497,98 @@ async fn a_page_that_starts_watching_mid_reply_gets_the_reply_so_far_then_the_re
     assert!(!running && replayed.is_empty(), "{replayed:?}");
     assert_eq!(history.len(), 2);
 }
+
+// G8: the model queue. One call at a time by default; chats go ahead of background work; waiting is visible.
+
+/// Waits up to 10 s for the model queue to match.
+async fn queue_until(
+    q: &mut tokio::sync::watch::Receiver<anvil_server::agent::Snapshot>,
+    f: impl FnMut(&anvil_server::agent::Snapshot) -> bool,
+) -> anvil_server::agent::Snapshot {
+    tokio::time::timeout(Duration::from_secs(10), q.wait_for(f))
+        .await
+        .expect("the queue never got there")
+        .unwrap()
+        .clone()
+}
+
+fn started_at(out: &[Out]) -> usize {
+    out.iter()
+        .position(|o| matches!(o, Out::Event(ChatEvent::Started)))
+        .expect("started")
+}
+
+#[tokio::test]
+async fn with_one_slot_a_second_chat_waits_until_the_first_settles() {
+    let f = fake(&[("FAKE_PI_DELAY_MS", "10")]);
+    let a = f.agent.open_chat("", "local/fast", "low").await.unwrap();
+    let b = f.agent.open_chat("", "local/fast", "low").await.unwrap();
+    let (_, _, _, mut ra) = f.agent.watch(&a).await.unwrap();
+    let (_, _, _, mut rb) = f.agent.watch(&b).await.unwrap();
+    f.agent.send(&a, "first", false).await.unwrap();
+    let (agent, chat) = (f.agent.clone(), b.clone());
+    let second = tokio::spawn(async move { agent.send(&chat, "second", false).await });
+    let waiting = next_matching(&mut rb, |o| {
+        matches!(
+            o,
+            Out::Event(ChatEvent::Waiting { .. } | ChatEvent::Started)
+        )
+    })
+    .await;
+    assert_eq!(waiting, Out::Event(ChatEvent::Waiting { ahead: 0 }));
+    until_settled(&mut ra).await;
+    second.await.unwrap().unwrap();
+    let rest = until_settled(&mut rb).await;
+    assert!(started_at(&rest) < rest.len());
+    let q = f.agent.model_queue().borrow().clone();
+    assert!(q.running.is_empty() && q.waiting.is_empty(), "{q:?}");
+}
+
+#[tokio::test]
+async fn a_chat_waits_ahead_of_a_briefing_and_a_raised_limit_lets_both_run() {
+    let f = fake(&[("FAKE_PI_DELAY_MS", "30")]);
+    let a = f.agent.open_chat("", "local/fast", "low").await.unwrap();
+    let b = f.agent.open_chat("", "local/fast", "low").await.unwrap();
+    f.agent.set_label(&b, "Chat · b").await;
+    let (_, _, _, mut ra) = f.agent.watch(&a).await.unwrap();
+    f.agent.send(&a, "slowly", false).await.unwrap();
+    let agent = f.agent.clone();
+    // The briefing's own limit is short: its time in the line must not count.
+    let briefing = tokio::spawn(async move {
+        agent
+            .quick("hi", "sys", "local/fast", "", Duration::from_secs(5))
+            .await
+    });
+    let mut q = f.agent.model_queue();
+    queue_until(&mut q, |s| s.waiting.len() == 1).await;
+    let (agent, chat) = (f.agent.clone(), b.clone());
+    let chat_b = tokio::spawn(async move { agent.send(&chat, "second", false).await });
+    let s = queue_until(&mut q, |s| s.waiting.len() == 2).await;
+    assert_eq!(s.waiting, ["Chat · b", "Briefing"]);
+    f.agent.set_model_calls(3);
+    let s = queue_until(&mut q, |s| s.waiting.is_empty()).await;
+    assert_eq!(s.running.len(), 3, "{s:?}");
+    chat_b.await.unwrap().unwrap();
+    assert!(briefing.await.unwrap().is_ok());
+    until_settled(&mut ra).await;
+}
+
+#[tokio::test]
+async fn a_waiter_that_gives_up_leaves_the_line() {
+    let f = fake(&[("FAKE_PI_DELAY_MS", "10")]);
+    let a = f.agent.open_chat("", "local/fast", "low").await.unwrap();
+    let (_, _, _, mut ra) = f.agent.watch(&a).await.unwrap();
+    f.agent.send(&a, "first", false).await.unwrap();
+    let agent = f.agent.clone();
+    let gone = tokio::spawn(async move {
+        agent
+            .quick("hi", "sys", "local/fast", "", Duration::from_secs(5))
+            .await
+    });
+    let mut q = f.agent.model_queue();
+    queue_until(&mut q, |s| s.waiting.len() == 1).await;
+    gone.abort();
+    queue_until(&mut q, |s| s.waiting.is_empty()).await;
+    until_settled(&mut ra).await;
+    queue_until(&mut q, |s| s.running.is_empty()).await;
+}

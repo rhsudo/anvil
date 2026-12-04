@@ -5,6 +5,8 @@ pub mod briefings;
 pub mod comments;
 pub mod guide;
 pub mod host;
+pub mod illustration_check;
+pub mod illustrations;
 pub mod job_logs;
 pub mod local;
 pub mod moves;
@@ -94,6 +96,14 @@ pub fn start_actors_with(
     ));
     let briefings =
         briefings::Briefings::new(pool.clone(), agent.clone(), pr.clone(), queue.clone());
+    // The model queue's limit, as Settings left it.
+    let (limit, read) = (agent.clone(), pool.clone());
+    actix::spawn(async move {
+        match actors::model_calls(&read).await {
+            Ok(n) => limit.set_model_calls(n),
+            Err(e) => eprintln!("anvil: reading the model-call limit failed: {e:?}"),
+        }
+    });
     let load = briefings.clone();
     actix::spawn(async move {
         if let Err(e) = load.load().await {
@@ -138,6 +148,7 @@ pub fn app(actors: &Actors) -> Router {
     let connect = Arc::new(services::SettingsSvc {
         actor: actors.settings.clone(),
         queue: actors.queue.clone(),
+        agent: actors.agent.clone(),
     })
     .register(connect);
     let connect = Arc::new(services::AuthSvc {

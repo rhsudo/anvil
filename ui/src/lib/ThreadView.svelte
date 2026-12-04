@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { fences } from './diagrams/fences.ts';
 	// One review thread (the donor's review-thread and FeedbackCodeThread components): its comments oldest first, then the
 	// reader's draft replies and Reply. Forgejo's API cannot resolve a conversation, so Resolve here is the reader's own
 	// mark, kept in Anvil and labelled local; one resolved in Forgejo shows who resolved it. Resolved threads fold.
@@ -47,7 +48,7 @@
 						<b class="font-semibold text-foreground">{c.author}</b> · <time datetime={c.createdAt}>{when(c.createdAt)}</time>
 					</p>
 					<!-- eslint-disable-next-line svelte/no-at-html-tags -- sanitized on the server (crates/core/src/markdown.rs) -->
-					<div class="anvil-markdown mt-1 text-[length:var(--type-control)]">{@html c.bodyHtml}</div>
+					<div {@attach fences} class="anvil-markdown mt-1 text-[length:var(--type-control)]">{@html c.bodyHtml}</div>
 				</li>
 			{/each}
 		</ol>

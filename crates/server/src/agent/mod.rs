@@ -1,6 +1,7 @@
 //! AI sessions, driven by pi. The rest of Anvil talks to "a session", never to a pi process, and nothing assumes
 //! every session speaks JSON: a future interactive terminal kind (a PTY shown in the page) slots in beside these.
 
+pub mod gate;
 pub mod pi;
 
 use std::collections::HashMap;
@@ -9,10 +10,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use anvil_core::markdown::{Links, render};
+pub use anvil_core::model_queue::{Priority, Snapshot};
 use anvil_core::pi_events::{ChatEvent, Turn, map, transcript};
 use anvil_core::provider_limits::THINKING_LEVELS;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{Mutex, broadcast, watch};
+
+use gate::{Gate, Permit};
 
 pub use pi::{Pi, PiConfig, Profile};
 
@@ -67,6 +71,11 @@ struct Chat {
     out: broadcast::Sender<Out>,
     /// What pi sent since it last saved a message, for a page that starts watching mid-reply.
     replay: Arc<std::sync::Mutex<Replay>>,
+    /// The model-queue slot of the turn in progress: held from the message that starts a turn until pi settles,
+    /// errs or exits. While held, steering and follow-ups take no second slot.
+    permit: Option<Permit>,
+    /// How the model queue names this chat's turns.
+    label: String,
 }
 
 /// The events of the message pi is writing (its saved messages come from `get_messages`), and a count of the saves, so a
@@ -82,6 +91,28 @@ pub struct Agent {
     config: PiConfig,
     chats: Arc<Mutex<HashMap<String, Arc<Mutex<Chat>>>>>,
     next: Arc<AtomicU64>,
+    /// Every model call takes a slot here first (G8): one at a time unless Settings says more.
+    gate: Arc<Gate>,
+}
+
+/// One isolated run (`Agent::quick`): the prompt, images pi sees with it (`{type: "image", data, mimeType}`), and
+/// how the model queue names it.
+pub struct Quick<'a> {
+    pub prompt: &'a str,
+    pub images: Vec<Value>,
+    pub system: &'a str,
+    pub model: &'a str,
+    pub thinking: &'a str,
+    pub limit: Duration,
+    pub label: &'a str,
+    pub priority: Priority,
+}
+
+/// Sends a chat event to its watchers and keeps it for one that starts watching mid-reply.
+fn emit(replay: &std::sync::Mutex<Replay>, out: &broadcast::Sender<Out>, o: Out) {
+    let mut r = replay.lock().expect("replay");
+    r.events.push(o.clone());
+    let _ = out.send(o);
 }
 
 /// A chat reply rendered on its own: relative links stay as written (no PR to resolve them against).
@@ -130,6 +161,24 @@ impl Agent {
             config,
             chats: Arc::default(),
             next: Arc::default(),
+            gate: Gate::new(1),
+        }
+    }
+
+    /// How many model calls may run at once (Settings › Model calls at once; 0 means 1). Running calls finish.
+    pub fn set_model_calls(&self, limit: u32) {
+        self.gate.set_limit(limit);
+    }
+
+    /// The model queue: what runs and what waits, now and on each change.
+    pub fn model_queue(&self) -> watch::Receiver<Snapshot> {
+        self.gate.watch()
+    }
+
+    /// How the model queue names a chat's turns ("Guide · team/app#12").
+    pub async fn set_label(&self, id: &str, label: &str) {
+        if let Ok(chat) = self.chat(id).await {
+            chat.lock().await.label = label.to_string();
         }
     }
 
@@ -229,6 +278,8 @@ impl Agent {
             stopping: Arc::default(),
             out: broadcast::channel(4096).0,
             replay: Arc::default(),
+            permit: None,
+            label: format!("Chat · {id}"),
         };
         self.chats
             .lock()
@@ -301,6 +352,7 @@ impl Agent {
                             let _ = out.send(Out::Event(end));
                         }
                         c.running = false;
+                        c.permit = None;
                     }
                     break;
                 }
@@ -309,7 +361,10 @@ impl Agent {
                     match &e {
                         ChatEvent::Started => chat.lock().await.running = true,
                         ChatEvent::Finished { .. } | ChatEvent::Error { .. } => {
-                            chat.lock().await.running = false;
+                            let mut c = chat.lock().await;
+                            c.running = false;
+                            // The turn is over: its model-queue slot passes on.
+                            c.permit = None;
                             saved = true;
                         }
                         _ => {}
@@ -322,9 +377,7 @@ impl Agent {
                         e => Out::Event(e),
                     };
                     // Kept and sent under one lock, so a new watcher gets each event once: kept, or live.
-                    let mut r = replay.lock().expect("replay");
-                    r.events.push(o.clone());
-                    let _ = out.send(o);
+                    emit(&replay, &out, o);
                 }
                 // Saved (or the run is over): it is in the history now.
                 if saved {
@@ -374,17 +427,54 @@ impl Agent {
 
     /// A message: it starts a reply, or, while pi answers, steers it (taken in before pi's next step) or follows up
     /// once it finishes. pi decides which applies; the chat's watchers see it taken in.
+    ///
+    /// A message that starts a turn first takes a model-queue slot (interactive: ahead of pictures and briefings);
+    /// while it waits, the chat's watchers see `Waiting`. The wait happens outside the chat's lock.
     pub async fn send(&self, id: &str, text: &str, follow_up: bool) -> Result<(), String> {
         let chat = self.chat(id).await?;
+        let (idle, out, replay, label) = {
+            let c = chat.lock().await;
+            (
+                c.permit.is_none(),
+                c.out.clone(),
+                c.replay.clone(),
+                c.label.clone(),
+            )
+        };
+        let permit = if idle {
+            let (out, replay) = (out.clone(), replay.clone());
+            Some(
+                self.gate
+                    .acquire(Priority::Interactive, &label, move |ahead| {
+                        let ahead = ahead as u32;
+                        emit(&replay, &out, Out::Event(ChatEvent::Waiting { ahead }));
+                    })
+                    .await,
+            )
+        } else {
+            None
+        };
         let mut c = chat.lock().await;
-        self.ensure(id, &chat, &mut c).await?;
-        let behavior = if follow_up { "followUp" } else { "steer" };
-        let command = json!({"type": "prompt", "message": text, "streamingBehavior": behavior});
-        c.pi.as_ref()
-            .expect("started")
-            .request(command, self.config.timeout)
-            .await
-            .map(drop)
+        // Two messages raced for the slot: the first keeps it, the second's goes back.
+        let took = permit.is_some() && c.permit.is_none();
+        if took {
+            c.permit = permit;
+        }
+        let sent = async {
+            self.ensure(id, &chat, &mut c).await?;
+            let behavior = if follow_up { "followUp" } else { "steer" };
+            let command = json!({"type": "prompt", "message": text, "streamingBehavior": behavior});
+            c.pi.as_ref()
+                .expect("started")
+                .request(command, self.config.timeout)
+                .await
+                .map(drop)
+        }
+        .await;
+        if sent.is_err() && took {
+            c.permit = None;
+        }
+        sent
     }
 
     /// Stops the reply by ending the pi process; the next message restarts it on the same session.
@@ -427,7 +517,8 @@ impl Agent {
     }
 
     /// One isolated run: no saved session, the user's resources off; returns the final text. Bounded by `limit`
-    /// (`provider_limits::briefing_model_timeout_ms` for a briefing); dropping the future ends pi.
+    /// (`provider_limits::briefing_model_timeout_ms` for a briefing); dropping the future ends pi. A background call
+    /// in the model queue (a briefing).
     pub async fn quick(
         &self,
         prompt: &str,
@@ -436,7 +527,33 @@ impl Agent {
         thinking: &str,
         limit: Duration,
     ) -> Result<String, String> {
+        self.quick_run(Quick {
+            prompt,
+            images: vec![],
+            system,
+            model,
+            thinking,
+            limit,
+            label: "Briefing",
+            priority: Priority::Background,
+        })
+        .await
+    }
+
+    /// As `quick`, with images and a place in the model queue. The wait for a slot does not count against `limit`.
+    pub async fn quick_run(&self, q: Quick<'_>) -> Result<String, String> {
+        let Quick {
+            prompt,
+            images,
+            system,
+            model,
+            thinking,
+            limit,
+            label,
+            priority,
+        } = q;
         let (model, thinking) = self.checked(model, thinking).await?;
+        let _slot = self.gate.acquire(priority, label, |_| {}).await;
         let args: Vec<String> = vec![
             "--no-session".into(),
             "--model".into(),
@@ -449,11 +566,11 @@ impl Agent {
         let mut pi = Pi::spawn(&self.config, &Profile::Isolated, &args).await?;
         let mut events = pi.subscribe().await;
         let run = async {
-            pi.request(
-                json!({"type": "prompt", "message": prompt}),
-                self.config.timeout,
-            )
-            .await?;
+            let mut command = json!({"type": "prompt", "message": prompt});
+            if !images.is_empty() {
+                command["images"] = Value::Array(images);
+            }
+            pi.request(command, self.config.timeout).await?;
             let mut text = String::new();
             while let Some(event) = events.recv().await {
                 if event["type"] == "process_exited" {

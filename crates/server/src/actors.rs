@@ -13,7 +13,9 @@ use anvil_core::pr_inactivity;
 use anvil_core::syntax_scope::SyntaxLanguage;
 
 use crate::host::{self, Secret};
-use crate::proto::anvil::v1::{Ai, AuthStatus, CodeIntelligence, JobLogs, QueueSnapshot, Settings};
+use crate::proto::anvil::v1::{
+    Ai, AuthStatus, CodeIntelligence, JobLogs, ModelCalls, QueueSnapshot, Settings,
+};
 
 const FORGEJO_BASE_URL: &str = "forgejo_base_url";
 const FORGEJO_TOKEN: &str = "forgejo_token";
@@ -23,6 +25,7 @@ const CODE_INTELLIGENCE: &str = "code_intelligence";
 const JOB_LOGS: &str = "job_logs";
 const AI: &str = "ai";
 const BRIEFINGS: &str = "briefings";
+const MODEL_CALLS: &str = "model_calls";
 
 /// Why an actor refused a request. Controllers map each kind to a ConnectRPC code.
 #[derive(Debug)]
@@ -93,9 +96,26 @@ pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
         job_logs: job_logs(pool).await?.into(),
         ai: ai(pool).await?.into(),
         briefings: saved_ai(pool, BRIEFINGS).await?.into(),
+        model_calls: ModelCalls {
+            at_once: model_calls(pool).await?,
+            ..Default::default()
+        }
+        .into(),
         ..Default::default()
     })
 }
+
+/// How many model calls run at once (G8): Settings › Model calls at once, 1 when unset.
+pub(crate) async fn model_calls(pool: &SqlitePool) -> Result<u32, sqlx::Error> {
+    Ok(get(pool, MODEL_CALLS)
+        .await?
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(1)
+        .clamp(1, MAX_MODEL_CALLS))
+}
+
+/// The most model calls Settings allows at once.
+pub const MAX_MODEL_CALLS: u32 = 8;
 
 /// Settings › AI (`{"model", "thinking"}`): defaults for a new chat.
 pub(crate) async fn ai(pool: &SqlitePool) -> Result<Ai, sqlx::Error> {
@@ -242,6 +262,14 @@ impl Handler<UpdateSettings> for SettingsActor {
             if let Some(j) = s.job_logs.as_option() {
                 let value = serde_json::json!({ "maxAgeDays": j.max_age_days, "maxTotalMb": j.max_total_mb });
                 rows.push((JOB_LOGS, value.to_string()));
+            }
+            if let Some(m) = s.model_calls.as_option() {
+                if m.at_once > MAX_MODEL_CALLS {
+                    return Err(AppError::Invalid(format!(
+                        "Model calls at once must be at most {MAX_MODEL_CALLS}."
+                    )));
+                }
+                rows.push((MODEL_CALLS, m.at_once.max(1).to_string()));
             }
             for (key, a) in [(AI, s.ai.as_option()), (BRIEFINGS, s.briefings.as_option())] {
                 if let Some(a) = a {

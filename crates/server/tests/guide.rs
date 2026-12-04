@@ -130,6 +130,13 @@ fn options() -> GuideOptions {
     GuideOptions::normalize(&json!({"model": "local/fast", "thinking": "low"}))
 }
 
+/// Options with pictures turned on (they are off by default).
+fn with_pictures() -> GuideOptions {
+    GuideOptions::normalize(
+        &json!({"model": "local/fast", "thinking": "low", "drawPictures": true}),
+    )
+}
+
 fn answer(guide: Value) -> String {
     format!("Here it is.\n<anvil-guide:{{NONCE}}>\n{guide}\n</anvil-guide:{{NONCE}}>")
 }
@@ -393,4 +400,214 @@ async fn a_guide_is_stale_once_the_head_moves() {
         s.a.actors.pr.clone(),
     );
     assert!(settled(&fresh).await.guide.as_option().unwrap().stale);
+}
+
+/// G8: a guide whose first section plans a picture.
+fn planned() -> String {
+    answer(json!({
+        "title": "Retry three times",
+        "intent": "Uploads retry instead of failing once.",
+        "sections": [
+            {"title": "Retry count", "overview": "`retry` now returns **3**.", "diffs": [{"file": "src/main.ts"}],
+             "diagramBrief": {"question": "Why three?", "takeaway": "The third try is the last."}},
+            {"title": "Housekeeping", "overview": "Formatting.", "diffs": [{"file": "src/fmt.ts"}]}
+        ],
+        "unplacedFiles": []
+    }))
+}
+
+fn marked(v: Value) -> String {
+    format!("<anvil-picture:{{NONCE}}>\n{v}\n</anvil-picture:{{NONCE}}>")
+}
+
+fn sample_picture() -> Value {
+    let path = format!(
+        "{}/../../tests/fixtures/illustration-generated.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let all: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    all.as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == "queue")
+        .unwrap()["slide"]["svgIllustration"]
+        .clone()
+}
+
+/// Waits until the section's picture is no longer being drawn.
+async fn picture_of(guides: &Guides, section: usize) -> anvil_server::proto::anvil::v1::Picture {
+    let mut rx = guides.watch("o/r", 1).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            let p = rx
+                .borrow_and_update()
+                .guide
+                .as_option()
+                .and_then(|g| g.sections[section].picture.as_option().cloned());
+            if let Some(p) = p
+                && !matches!(
+                    p.state,
+                    Some(anvil_server::proto::anvil::v1::picture::State::Drawing(_))
+                )
+            {
+                return p;
+            }
+            rx.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the picture settles")
+}
+
+#[actix_rt::test]
+async fn a_planned_picture_is_drawn_checked_critiqued_with_its_frames_and_kept_until_the_guide_is_rewritten()
+ {
+    use anvil_server::proto::anvil::v1::picture::State as P;
+    let s = setup(
+        &[
+            planned(),
+            marked(json!({"svgIllustration": sample_picture()})),
+            marked(json!({"verdict": "accept", "findings": []})),
+            good(),
+        ],
+        &[],
+    )
+    .await;
+    s.guides.generate("o/r", 1, with_pictures()).await.unwrap();
+    let state = settled(&s.guides).await;
+    let g = state.guide.as_option().unwrap();
+    assert!(
+        g.sections[1].picture.as_option().is_none(),
+        "no brief, no picture"
+    );
+    let Some(P::Ready(ready)) = picture_of(&s.guides, 0).await.state else {
+        panic!("not drawn")
+    };
+    assert_eq!(ready.scenarios.len(), 2);
+    assert!(ready.scenarios[0].frames[0].svg.starts_with("<svg"));
+    // The writer read the section's patch; the critic saw the drawn frames.
+    let prompts = read_lines(&s.prompts);
+    let texts: Vec<&str> = prompts
+        .iter()
+        .filter_map(|p| p["prompt"].as_str())
+        .collect();
+    assert!(texts[1].contains("Why three?") && texts[1].contains("diff --git a/src/main.ts"));
+    assert!(prompts.iter().any(|p| p["images"] == 1), "{prompts:?}");
+    // Kept with the PR: a fresh read from the database has it.
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM guide_pictures WHERE pr = 'o/r#1'")
+        .fetch_one(&s.a.actors.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 1);
+    // A new guide replaces it.
+    s.guides.generate("o/r", 1, with_pictures()).await.unwrap();
+    settled(&s.guides).await;
+    let stored: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM guide_pictures WHERE pr = 'o/r#1'")
+        .fetch_one(&s.a.actors.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
+}
+
+#[actix_rt::test]
+async fn with_pictures_off_the_guide_plans_none_and_no_picture_is_drawn() {
+    let s = setup(&[planned()], &[]).await;
+    let mut options = options();
+    options.draw_pictures = false;
+    s.guides.generate("o/r", 1, options).await.unwrap();
+    let state = settled(&s.guides).await;
+    assert!(
+        state.guide.as_option().unwrap().sections[0]
+            .picture
+            .as_option()
+            .is_none()
+    );
+    let prompts = read_lines(&s.prompts);
+    assert_eq!(prompts.len(), 1);
+    assert!(
+        !prompts[0]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("diagramBrief")
+    );
+}
+
+#[actix_rt::test]
+async fn pictures_are_drawn_one_after_another_in_section_order() {
+    let two = answer(json!({
+        "title": "Retry three times",
+        "intent": "Uploads retry.",
+        "sections": [
+            {"title": "Retry count", "overview": "Three.", "diffs": [{"file": "src/main.ts"}],
+             "diagramBrief": {"question": "First?", "takeaway": "One."}},
+            {"title": "Housekeeping", "overview": "Formatting.", "diffs": [{"file": "src/fmt.ts"}],
+             "diagramBrief": {"question": "Second?", "takeaway": "Two."}}
+        ],
+        "unplacedFiles": []
+    }));
+    let pic = marked(json!({"svgIllustration": sample_picture()}));
+    let ok = marked(json!({"verdict": "accept", "findings": []}));
+    let s = setup(&[two, pic.clone(), ok.clone(), pic, ok], &[]).await;
+    s.guides.generate("o/r", 1, with_pictures()).await.unwrap();
+    settled(&s.guides).await;
+    picture_of(&s.guides, 1).await;
+    let prompts = read_lines(&s.prompts);
+    let order: Vec<&str> = prompts
+        .iter()
+        .filter_map(|p| p["prompt"].as_str())
+        .skip(1)
+        .map(|p| {
+            if p.starts_with("{\"illustration\"") {
+                "critic"
+            } else if p.contains("First?") {
+                "writer 1"
+            } else {
+                "writer 2"
+            }
+        })
+        .collect();
+    assert_eq!(order, ["writer 1", "critic", "writer 2", "critic"]);
+}
+
+#[actix_rt::test]
+async fn a_failed_regenerate_leaves_no_picture_drawing_forever() {
+    use anvil_server::proto::anvil::v1::picture::State as P;
+    // Slow replies keep the first picture's writer running while the guide is generated again; its answers are
+    // unreadable twice, so the new guide fails and the old one stays on the page.
+    let s = setup(
+        &[
+            planned(),
+            marked(json!({"svgIllustration": sample_picture()})),
+            "not json".into(),
+            "still not".into(),
+        ],
+        &[("FAKE_PI_DELAY_MS", "300")],
+    )
+    .await;
+    s.guides.generate("o/r", 1, with_pictures()).await.unwrap();
+    let state = settled(&s.guides).await;
+    let drawing = |g: &WatchGuideResponse| {
+        matches!(
+            g.guide
+                .as_option()
+                .and_then(|g| g.sections[0].picture.as_option())
+                .and_then(|p| p.state.as_ref()),
+            Some(P::Drawing(_))
+        )
+    };
+    assert!(drawing(&state), "the picture is being drawn");
+    s.guides.generate("o/r", 1, with_pictures()).await.unwrap();
+    let state = settled(&s.guides).await;
+    assert!(
+        matches!(state.state, Some(State::Failed(_))),
+        "{:?}",
+        state.state
+    );
+    assert_eq!(
+        state.guide.as_option().unwrap().sections[0]
+            .picture
+            .as_option()
+            .and_then(|p| p.state.clone()),
+        Some(P::Omitted("Drawing stopped before it finished.".into()))
+    );
 }

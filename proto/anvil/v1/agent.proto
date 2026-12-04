@@ -22,6 +22,8 @@ service AgentService {
   rpc GetChatContext(GetChatContextRequest) returns (GetChatContextResponse);
   // Ends the chat's process. Its saved session stays on disk.
   rpc CloseChat(CloseChatRequest) returns (CloseChatResponse);
+  // The model queue (G8): what runs and what waits, now and on each change.
+  rpc WatchModelQueue(WatchModelQueueRequest) returns (stream WatchModelQueueResponse);
 }
 
 message Model {
@@ -158,7 +160,13 @@ message ChatEvent {
     string user_message = 9;
     // Messages pi holds until it can take them in.
     Queue queue = 10;
+    // The message waits for the model queue (G8): `ahead` calls run first.
+    Waiting waiting = 11;
   }
+}
+
+message Waiting {
+  uint32 ahead = 1;
 }
 
 message Started {}
@@ -204,3 +212,13 @@ message CloseChatRequest {
 }
 
 message CloseChatResponse {}
+
+message WatchModelQueueRequest {}
+
+message WatchModelQueueResponse {
+  // How many model calls may run at once.
+  uint32 limit = 1;
+  // What runs, oldest first, and what waits, in the order it will run ("Guide · team/app#12", "Briefing").
+  repeated string running = 2;
+  repeated string waiting = 3;
+}

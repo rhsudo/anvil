@@ -152,7 +152,7 @@
 	{#if running}
 		<div class="flex flex-col gap-3 rounded-lg border border-border/50 bg-card px-4 py-3">
 			<div class="flex items-center gap-3" role="status">
-				<span>Reviewing with {running.model}… <span class="font-mono tabular-nums">{elapsed}</span></span>
+				{#if running.waiting}<span>Waiting for the model ({running.model})…</span>{:else}<span>Reviewing with {running.model}… <span class="font-mono tabular-nums">{elapsed}</span></span>{/if}
 				<button type="button" class="{secondary} ml-auto" onclick={cancel}>Cancel</button>
 			</div>
 			<!-- pi's run as a chat: its thinking, each command and what it returned, its answer. Read only: Cancel stops it. -->
