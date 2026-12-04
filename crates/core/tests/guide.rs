@@ -194,9 +194,13 @@ fn the_prompt_carries_the_style_the_contract_and_the_request() {
     );
     // G8: with pictures on, the planner's directive and the brief's place in the JSON join the prompt.
     assert!(!p.contains("diagramBrief"));
+    // Pictures off: a diagram may still come as a fence in the overview; with pictures on, the picture is the diagram.
+    assert!(p.contains("```mermaid or ```d2 fence"));
+    // The overview's 2-5 line cap on code blocks would cut a diagram down; the rule lifts it for the diagram.
+    assert!(p.contains("2-5 line limit for code blocks does not apply to this diagram"));
     let drawn = prompt("Style: Concise.", "n1", &request, true);
     assert!(drawn.contains("DIAGRAM PLAN") && drawn.contains("\"diagramBrief\": null"));
-    assert!(drawn.ends_with(&request));
+    assert!(drawn.ends_with(&request) && !drawn.contains("```mermaid"));
     assert!(output_contract("n1").contains("</anvil-guide:n1>"));
 }
 

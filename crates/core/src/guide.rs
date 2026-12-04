@@ -196,7 +196,8 @@ pub fn user_message(
 }
 
 /// The whole prompt sent to pi: the style, the method, the contract, then the request. With `pictures`, the donor's
-/// planner directive and the optional `diagramBrief` per section join it (G8).
+/// planner directive and the optional `diagramBrief` per section join it (G8); without, a section may draw a diagram
+/// in its overview as a fence instead.
 pub fn prompt(style: &str, nonce: &str, request: &str, pictures: bool) -> String {
     let pictures = if pictures {
         format!(
@@ -204,13 +205,22 @@ pub fn prompt(style: &str, nonce: &str, request: &str, pictures: bool) -> String
             *ILLUSTRATION_PLANNER_DIRECTIVE
         )
     } else {
-        String::new()
+        format!("\n\n## Diagrams\n{FENCE_DIAGRAMS}")
     };
     format!(
         "{GUIDE_PROMPT}\n\n## Style\n{style}{pictures}\n\n{}\n\n---\n\n{request}",
         output_contract(nonce)
     )
 }
+
+/// When pictures are off, a section's diagram as a fence in its overview (rendered wherever markdown shows). Adapted
+/// from Plannotator's chapter-diagram rule (`INBOX_REVIEW_CHAPTER_DIAGRAM_DOC`).
+const FENCE_DIAGRAMS: &str = "A section may start its overview with one diagram, when a picture explains it better \
+than words: a ```mermaid or ```d2 fence. A section whose code is a flow of 3 or more steps or outcomes (a request \
+through middleware and a cache, a state machine, a handshake) gets one. A rename, a config value or one small function \
+gets none. If a flow runs across several sections, draw it once, in the section that holds most of it. Keep it to a \
+handful of boxes and prefer a left-to-right flow (`flowchart LR`, or `direction: right` in d2). The 2-5 line limit for \
+code blocks does not apply to this diagram.";
 
 /// Where the planner's brief goes in the guide's JSON (G8).
 const PICTURES_CONTRACT: &str = "Each section object may also carry \"diagramBrief\": null, or {\"question\": string, \
