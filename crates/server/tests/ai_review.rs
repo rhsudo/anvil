@@ -547,3 +547,57 @@ async fn a_local_review_belongs_to_its_branch() {
     assert!(t.settled(&pr).await["result"].is_object());
     assert!(!t.drafts(&pr).await.is_empty());
 }
+
+/// A review folder Anvil left behind (stopped mid-review, so no cleanup ran) is removed at the next start, with its
+/// worktree's registration, however recently it was made; a running review's folder (its lock held, here or in another
+/// Anvil), one still being made (its lock not yet named `.lock`) and folders that are not Anvil's stay.
+#[test]
+fn a_review_folder_left_behind_is_swept_with_its_worktree_and_a_running_one_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo(dir.path());
+    let temp = dir.path().join("tmp");
+    let folder = |name: &str, lock: Option<&str>| {
+        let d = temp.join(name);
+        std::fs::create_dir_all(&d).unwrap();
+        lock.map(|l| std::fs::File::create(d.join(l)).unwrap())
+    };
+    // Left behind seconds ago: Anvil stopped right after starting the review.
+    folder("anvil-review-anvil-32-aaaaaa", Some(".lock"));
+    let left = temp.join("anvil-review-anvil-32-aaaaaa/checkout");
+    git(
+        &repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            left.to_str().unwrap(),
+            "main",
+        ],
+    );
+    folder("anvil-review-anvil-35-dddddd", Some(".lock"));
+    let running = folder("anvil-review-anvil-33-bbbbbb", Some(".lock")).unwrap();
+    running.try_lock().unwrap();
+    // Still being made: its lock is not yet named `.lock`.
+    folder("anvil-review-anvil-34-cccccc", Some(".lock.new"));
+    folder("anvil-review-Q7QPEl", None);
+    folder("elsewhere", Some(".lock"));
+
+    assert_eq!(anvil_server::ai_review::sweep(&temp), 2);
+    let mut kept: Vec<_> = std::fs::read_dir(&temp)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    kept.sort();
+    assert_eq!(
+        kept,
+        [
+            "anvil-review-Q7QPEl",
+            "anvil-review-anvil-33-bbbbbb",
+            "anvil-review-anvil-34-cccccc",
+            "elsewhere"
+        ]
+    );
+    assert!(!git(&repo, &["worktree", "list"]).contains("anvil-32"));
+    drop(running);
+}
