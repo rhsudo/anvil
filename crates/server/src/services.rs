@@ -1546,10 +1546,7 @@ impl TerminalService for TerminalSvc {
             if !first && rx.changed().await.is_err() {
                 return None;
             }
-            let r = WatchTerminalsResponse {
-                sessions: rx.borrow_and_update().clone(),
-                ..Default::default()
-            };
+            let r = rx.borrow_and_update().clone();
             Some((Ok(r), (rx, false)))
         });
         Response::stream_ok(lists)
@@ -1588,6 +1585,7 @@ impl TerminalService for TerminalSvc {
     ) -> ServiceResult<StopTerminalResponse> {
         self.terminals
             .stop(&request.to_owned_message().id)
+            .await
             .map_err(app_error)?;
         Response::ok(StopTerminalResponse::default())
     }
@@ -1597,8 +1595,43 @@ impl TerminalService for TerminalSvc {
         _: RequestContext,
         _: ServiceRequest<'_, StopAllTerminalsRequest>,
     ) -> ServiceResult<StopAllTerminalsResponse> {
-        self.terminals.stop_all();
+        self.terminals.stop_all().await;
         Response::ok(StopAllTerminalsResponse::default())
+    }
+
+    async fn resume_terminal(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, ResumeTerminalRequest>,
+    ) -> ServiceResult<ResumeTerminalResponse> {
+        let id = request.to_owned_message().id;
+        let commands = crate::actors::terminals(&self.pool)
+            .await
+            .map_err(internal)?;
+        let kind: Option<String> = sqlx::query_scalar("SELECT kind FROM terminals WHERE id = ?")
+            .bind(&id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(internal)?;
+        let command = match kind.as_deref() {
+            Some("claude") => commands.claude_command,
+            Some("pi") => commands.pi_command,
+            _ => String::new(),
+        };
+        self.terminals
+            .resume(&id, &command)
+            .await
+            .map_err(app_error)?;
+        Response::ok(ResumeTerminalResponse::default())
+    }
+
+    async fn restart_terminal_helper(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, RestartTerminalHelperRequest>,
+    ) -> ServiceResult<RestartTerminalHelperResponse> {
+        self.terminals.restart_helper().await;
+        Response::ok(RestartTerminalHelperResponse::default())
     }
 
     async fn dismiss_terminal(

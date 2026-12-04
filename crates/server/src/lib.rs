@@ -12,6 +12,7 @@ pub mod local;
 pub mod moves;
 pub mod pr;
 pub mod pr_actions;
+pub mod pty;
 pub mod queue;
 pub mod services;
 pub mod sync;

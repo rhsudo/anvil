@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/terminal.proto.
  */
 export const file_anvil_v1_terminal: GenFile = /*@__PURE__*/
-  fileDesc("ChdhbnZpbC92MS90ZXJtaW5hbC5wcm90bxIIYW52aWwudjEiugEKD1Rlcm1pbmFsU2Vzc2lvbhIKCgJpZBgBIAEoCRIMCgRraW5kGAIgASgJEgsKA2N3ZBgDIAEoCRISCgpzdGFydGVkX2F0GAQgASgJEhAKCGVuZGVkX2F0GAUgASgJEg8KB3J1bm5pbmcYBiABKAgSEQoJZXhpdF9jb2RlGAcgASgFEhMKC2ZvbGRlcl9nb25lGAggASgIEhEKCWF0dGVudGlvbhgJIAEoCBIOCgZwcm9tcHQYCiABKAkiFwoVV2F0Y2hUZXJtaW5hbHNSZXF1ZXN0IkUKFldhdGNoVGVybWluYWxzUmVzcG9uc2USKwoIc2Vzc2lvbnMYASADKAsyGS5hbnZpbC52MS5UZXJtaW5hbFNlc3Npb24iXQoUU3RhcnRUZXJtaW5hbFJlcXVlc3QSDAoEa2luZBgBIAEoCRILCgNjd2QYAiABKAkSDgoGcHJvbXB0GAMgASgJEgwKBGNvbHMYBCABKA0SDAoEcm93cxgFIAEoDSJDChVTdGFydFRlcm1pbmFsUmVzcG9uc2USKgoHc2Vzc2lvbhgBIAEoCzIZLmFudmlsLnYxLlRlcm1pbmFsU2Vzc2lvbiIhChNTdG9wVGVybWluYWxSZXF1ZXN0EgoKAmlkGAEgASgJIhYKFFN0b3BUZXJtaW5hbFJlc3BvbnNlIhkKF1N0b3BBbGxUZXJtaW5hbHNSZXF1ZXN0IhoKGFN0b3BBbGxUZXJtaW5hbHNSZXNwb25zZSIkChZEaXNtaXNzVGVybWluYWxSZXF1ZXN0EgoKAmlkGAEgASgJIhkKF0Rpc21pc3NUZXJtaW5hbFJlc3BvbnNlIiUKF01hcmtUZXJtaW5hbFNlZW5SZXF1ZXN0EgoKAmlkGAEgASgJIhoKGE1hcmtUZXJtaW5hbFNlZW5SZXNwb25zZSIZChdHZXRUZXJtaW5hbFRva2VuUmVxdWVzdCIpChhHZXRUZXJtaW5hbFRva2VuUmVzcG9uc2USDQoFdG9rZW4YASABKAky8gQKD1Rlcm1pbmFsU2VydmljZRJVCg5XYXRjaFRlcm1pbmFscxIfLmFudmlsLnYxLldhdGNoVGVybWluYWxzUmVxdWVzdBogLmFudmlsLnYxLldhdGNoVGVybWluYWxzUmVzcG9uc2UwARJQCg1TdGFydFRlcm1pbmFsEh4uYW52aWwudjEuU3RhcnRUZXJtaW5hbFJlcXVlc3QaHy5hbnZpbC52MS5TdGFydFRlcm1pbmFsUmVzcG9uc2USTQoMU3RvcFRlcm1pbmFsEh0uYW52aWwudjEuU3RvcFRlcm1pbmFsUmVxdWVzdBoeLmFudmlsLnYxLlN0b3BUZXJtaW5hbFJlc3BvbnNlElkKEFN0b3BBbGxUZXJtaW5hbHMSIS5hbnZpbC52MS5TdG9wQWxsVGVybWluYWxzUmVxdWVzdBoiLmFudmlsLnYxLlN0b3BBbGxUZXJtaW5hbHNSZXNwb25zZRJWCg9EaXNtaXNzVGVybWluYWwSIC5hbnZpbC52MS5EaXNtaXNzVGVybWluYWxSZXF1ZXN0GiEuYW52aWwudjEuRGlzbWlzc1Rlcm1pbmFsUmVzcG9uc2USWQoQTWFya1Rlcm1pbmFsU2VlbhIhLmFudmlsLnYxLk1hcmtUZXJtaW5hbFNlZW5SZXF1ZXN0GiIuYW52aWwudjEuTWFya1Rlcm1pbmFsU2VlblJlc3BvbnNlElkKEEdldFRlcm1pbmFsVG9rZW4SIS5hbnZpbC52MS5HZXRUZXJtaW5hbFRva2VuUmVxdWVzdBoiLmFudmlsLnYxLkdldFRlcm1pbmFsVG9rZW5SZXNwb25zZWIGcHJvdG8z");
+  fileDesc("ChdhbnZpbC92MS90ZXJtaW5hbC5wcm90bxIIYW52aWwudjEi4gEKD1Rlcm1pbmFsU2Vzc2lvbhIKCgJpZBgBIAEoCRIMCgRraW5kGAIgASgJEgsKA2N3ZBgDIAEoCRISCgpzdGFydGVkX2F0GAQgASgJEhAKCGVuZGVkX2F0GAUgASgJEg8KB3J1bm5pbmcYBiABKAgSEQoJZXhpdF9jb2RlGAcgASgFEhMKC2ZvbGRlcl9nb25lGAggASgIEhEKCWF0dGVudGlvbhgJIAEoCBIOCgZwcm9tcHQYCiABKAkSEQoJcmVzdW1hYmxlGAsgASgIEhMKC2xhc3Rfc2NyZWVuGAwgASgJIhcKFVdhdGNoVGVybWluYWxzUmVxdWVzdCJdChZXYXRjaFRlcm1pbmFsc1Jlc3BvbnNlEisKCHNlc3Npb25zGAEgAygLMhkuYW52aWwudjEuVGVybWluYWxTZXNzaW9uEhYKDmhlbHBlcl9wcm9ibGVtGAIgASgJIl0KFFN0YXJ0VGVybWluYWxSZXF1ZXN0EgwKBGtpbmQYASABKAkSCwoDY3dkGAIgASgJEg4KBnByb21wdBgDIAEoCRIMCgRjb2xzGAQgASgNEgwKBHJvd3MYBSABKA0iQwoVU3RhcnRUZXJtaW5hbFJlc3BvbnNlEioKB3Nlc3Npb24YASABKAsyGS5hbnZpbC52MS5UZXJtaW5hbFNlc3Npb24iIQoTU3RvcFRlcm1pbmFsUmVxdWVzdBIKCgJpZBgBIAEoCSIWChRTdG9wVGVybWluYWxSZXNwb25zZSIZChdTdG9wQWxsVGVybWluYWxzUmVxdWVzdCIaChhTdG9wQWxsVGVybWluYWxzUmVzcG9uc2UiIwoVUmVzdW1lVGVybWluYWxSZXF1ZXN0EgoKAmlkGAEgASgJIhgKFlJlc3VtZVRlcm1pbmFsUmVzcG9uc2UiHgocUmVzdGFydFRlcm1pbmFsSGVscGVyUmVxdWVzdCIfCh1SZXN0YXJ0VGVybWluYWxIZWxwZXJSZXNwb25zZSIkChZEaXNtaXNzVGVybWluYWxSZXF1ZXN0EgoKAmlkGAEgASgJIhkKF0Rpc21pc3NUZXJtaW5hbFJlc3BvbnNlIiUKF01hcmtUZXJtaW5hbFNlZW5SZXF1ZXN0EgoKAmlkGAEgASgJIhoKGE1hcmtUZXJtaW5hbFNlZW5SZXNwb25zZSIZChdHZXRUZXJtaW5hbFRva2VuUmVxdWVzdCIpChhHZXRUZXJtaW5hbFRva2VuUmVzcG9uc2USDQoFdG9rZW4YASABKAkysQYKD1Rlcm1pbmFsU2VydmljZRJVCg5XYXRjaFRlcm1pbmFscxIfLmFudmlsLnYxLldhdGNoVGVybWluYWxzUmVxdWVzdBogLmFudmlsLnYxLldhdGNoVGVybWluYWxzUmVzcG9uc2UwARJQCg1TdGFydFRlcm1pbmFsEh4uYW52aWwudjEuU3RhcnRUZXJtaW5hbFJlcXVlc3QaHy5hbnZpbC52MS5TdGFydFRlcm1pbmFsUmVzcG9uc2USTQoMU3RvcFRlcm1pbmFsEh0uYW52aWwudjEuU3RvcFRlcm1pbmFsUmVxdWVzdBoeLmFudmlsLnYxLlN0b3BUZXJtaW5hbFJlc3BvbnNlElkKEFN0b3BBbGxUZXJtaW5hbHMSIS5hbnZpbC52MS5TdG9wQWxsVGVybWluYWxzUmVxdWVzdBoiLmFudmlsLnYxLlN0b3BBbGxUZXJtaW5hbHNSZXNwb25zZRJTCg5SZXN1bWVUZXJtaW5hbBIfLmFudmlsLnYxLlJlc3VtZVRlcm1pbmFsUmVxdWVzdBogLmFudmlsLnYxLlJlc3VtZVRlcm1pbmFsUmVzcG9uc2USaAoVUmVzdGFydFRlcm1pbmFsSGVscGVyEiYuYW52aWwudjEuUmVzdGFydFRlcm1pbmFsSGVscGVyUmVxdWVzdBonLmFudmlsLnYxLlJlc3RhcnRUZXJtaW5hbEhlbHBlclJlc3BvbnNlElYKD0Rpc21pc3NUZXJtaW5hbBIgLmFudmlsLnYxLkRpc21pc3NUZXJtaW5hbFJlcXVlc3QaIS5hbnZpbC52MS5EaXNtaXNzVGVybWluYWxSZXNwb25zZRJZChBNYXJrVGVybWluYWxTZWVuEiEuYW52aWwudjEuTWFya1Rlcm1pbmFsU2VlblJlcXVlc3QaIi5hbnZpbC52MS5NYXJrVGVybWluYWxTZWVuUmVzcG9uc2USWQoQR2V0VGVybWluYWxUb2tlbhIhLmFudmlsLnYxLkdldFRlcm1pbmFsVG9rZW5SZXF1ZXN0GiIuYW52aWwudjEuR2V0VGVybWluYWxUb2tlblJlc3BvbnNlYgZwcm90bzM");
 
 /**
  * @generated from message anvil.v1.TerminalSession
@@ -83,6 +83,20 @@ export type TerminalSession = Message<"anvil.v1.TerminalSession"> & {
    * @generated from field: string prompt = 10;
    */
   prompt: string;
+
+  /**
+   * Ended, an agent CLI with a conversation id, and its folder still there: Resume can reopen it.
+   *
+   * @generated from field: bool resumable = 11;
+   */
+  resumable: boolean;
+
+  /**
+   * An ended session's last visible screen, as plain text; empty while it runs.
+   *
+   * @generated from field: string last_screen = 12;
+   */
+  lastScreen: string;
 };
 
 /**
@@ -115,6 +129,13 @@ export type WatchTerminalsResponse = Message<"anvil.v1.WatchTerminalsResponse"> 
    * @generated from field: repeated anvil.v1.TerminalSession sessions = 1;
    */
   sessions: TerminalSession[];
+
+  /**
+   * Why new sessions cannot start (the helper is from another Anvil version); empty when they can.
+   *
+   * @generated from field: string helper_problem = 2;
+   */
+  helperProblem: string;
 };
 
 /**
@@ -243,6 +264,62 @@ export const StopAllTerminalsResponseSchema: GenMessage<StopAllTerminalsResponse
   messageDesc(file_anvil_v1_terminal, 8);
 
 /**
+ * @generated from message anvil.v1.ResumeTerminalRequest
+ */
+export type ResumeTerminalRequest = Message<"anvil.v1.ResumeTerminalRequest"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+};
+
+/**
+ * Describes the message anvil.v1.ResumeTerminalRequest.
+ * Use `create(ResumeTerminalRequestSchema)` to create a new message.
+ */
+export const ResumeTerminalRequestSchema: GenMessage<ResumeTerminalRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_terminal, 9);
+
+/**
+ * @generated from message anvil.v1.ResumeTerminalResponse
+ */
+export type ResumeTerminalResponse = Message<"anvil.v1.ResumeTerminalResponse"> & {
+};
+
+/**
+ * Describes the message anvil.v1.ResumeTerminalResponse.
+ * Use `create(ResumeTerminalResponseSchema)` to create a new message.
+ */
+export const ResumeTerminalResponseSchema: GenMessage<ResumeTerminalResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_terminal, 10);
+
+/**
+ * @generated from message anvil.v1.RestartTerminalHelperRequest
+ */
+export type RestartTerminalHelperRequest = Message<"anvil.v1.RestartTerminalHelperRequest"> & {
+};
+
+/**
+ * Describes the message anvil.v1.RestartTerminalHelperRequest.
+ * Use `create(RestartTerminalHelperRequestSchema)` to create a new message.
+ */
+export const RestartTerminalHelperRequestSchema: GenMessage<RestartTerminalHelperRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_terminal, 11);
+
+/**
+ * @generated from message anvil.v1.RestartTerminalHelperResponse
+ */
+export type RestartTerminalHelperResponse = Message<"anvil.v1.RestartTerminalHelperResponse"> & {
+};
+
+/**
+ * Describes the message anvil.v1.RestartTerminalHelperResponse.
+ * Use `create(RestartTerminalHelperResponseSchema)` to create a new message.
+ */
+export const RestartTerminalHelperResponseSchema: GenMessage<RestartTerminalHelperResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_terminal, 12);
+
+/**
  * @generated from message anvil.v1.DismissTerminalRequest
  */
 export type DismissTerminalRequest = Message<"anvil.v1.DismissTerminalRequest"> & {
@@ -257,7 +334,7 @@ export type DismissTerminalRequest = Message<"anvil.v1.DismissTerminalRequest"> 
  * Use `create(DismissTerminalRequestSchema)` to create a new message.
  */
 export const DismissTerminalRequestSchema: GenMessage<DismissTerminalRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_terminal, 9);
+  messageDesc(file_anvil_v1_terminal, 13);
 
 /**
  * @generated from message anvil.v1.DismissTerminalResponse
@@ -270,7 +347,7 @@ export type DismissTerminalResponse = Message<"anvil.v1.DismissTerminalResponse"
  * Use `create(DismissTerminalResponseSchema)` to create a new message.
  */
 export const DismissTerminalResponseSchema: GenMessage<DismissTerminalResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_terminal, 10);
+  messageDesc(file_anvil_v1_terminal, 14);
 
 /**
  * @generated from message anvil.v1.MarkTerminalSeenRequest
@@ -287,7 +364,7 @@ export type MarkTerminalSeenRequest = Message<"anvil.v1.MarkTerminalSeenRequest"
  * Use `create(MarkTerminalSeenRequestSchema)` to create a new message.
  */
 export const MarkTerminalSeenRequestSchema: GenMessage<MarkTerminalSeenRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_terminal, 11);
+  messageDesc(file_anvil_v1_terminal, 15);
 
 /**
  * @generated from message anvil.v1.MarkTerminalSeenResponse
@@ -300,7 +377,7 @@ export type MarkTerminalSeenResponse = Message<"anvil.v1.MarkTerminalSeenRespons
  * Use `create(MarkTerminalSeenResponseSchema)` to create a new message.
  */
 export const MarkTerminalSeenResponseSchema: GenMessage<MarkTerminalSeenResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_terminal, 12);
+  messageDesc(file_anvil_v1_terminal, 16);
 
 /**
  * @generated from message anvil.v1.GetTerminalTokenRequest
@@ -313,7 +390,7 @@ export type GetTerminalTokenRequest = Message<"anvil.v1.GetTerminalTokenRequest"
  * Use `create(GetTerminalTokenRequestSchema)` to create a new message.
  */
 export const GetTerminalTokenRequestSchema: GenMessage<GetTerminalTokenRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_terminal, 13);
+  messageDesc(file_anvil_v1_terminal, 17);
 
 /**
  * @generated from message anvil.v1.GetTerminalTokenResponse
@@ -330,11 +407,11 @@ export type GetTerminalTokenResponse = Message<"anvil.v1.GetTerminalTokenRespons
  * Use `create(GetTerminalTokenResponseSchema)` to create a new message.
  */
 export const GetTerminalTokenResponseSchema: GenMessage<GetTerminalTokenResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_terminal, 14);
+  messageDesc(file_anvil_v1_terminal, 18);
 
 /**
- * Terminal sessions in the Local tab: an agent CLI or a shell in a real PTY, run as the reader in a worktree. This
- * service lists and controls them; a session's bytes and resizes travel over the WebSocket at /terminal/{id}
+ * Terminal sessions in the Local tab: an agent CLI or a shell in a real PTY, run as the reader in a worktree, owned by
+ * the `anvil pty` helper so they outlive an Anvil restart. This service lists and controls them; a session's bytes and resizes travel over the WebSocket at /terminal/{id}
  * (docs/decisions.md, Terminals), which takes the token from GetTerminalToken as its subprotocol.
  *
  * @generated from service anvil.v1.TerminalService
@@ -373,6 +450,27 @@ export const TerminalService: GenService<{
     methodKind: "unary";
     input: typeof StopAllTerminalsRequestSchema;
     output: typeof StopAllTerminalsResponseSchema;
+  },
+  /**
+   * Reopens an ended Claude Code or pi session's conversation (its CLI's resume flag) in a new process, same id.
+   *
+   * @generated from rpc anvil.v1.TerminalService.ResumeTerminal
+   */
+  resumeTerminal: {
+    methodKind: "unary";
+    input: typeof ResumeTerminalRequestSchema;
+    output: typeof ResumeTerminalResponseSchema;
+  },
+  /**
+   * Stops the terminal helper and every session in it; the next session starts a new one. For a helper from another
+   * Anvil version, which new sessions wait for.
+   *
+   * @generated from rpc anvil.v1.TerminalService.RestartTerminalHelper
+   */
+  restartTerminalHelper: {
+    methodKind: "unary";
+    input: typeof RestartTerminalHelperRequestSchema;
+    output: typeof RestartTerminalHelperResponseSchema;
   },
   /**
    * Removes an ended session from the list.

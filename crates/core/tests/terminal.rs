@@ -1,6 +1,6 @@
 //! Terminal sessions (new: no donor module): the argv a session starts with, and when it wants the reader.
 
-use anvil_core::terminal::{Activity, IDLE_MS, Kind, argv, attention, uuid_v4};
+use anvil_core::terminal::{Activity, IDLE_MS, Kind, argv, attention, resume_argv, uuid_v4};
 
 #[test]
 fn an_agent_cli_gets_its_session_id_and_the_prompt_after_a_double_dash() {
@@ -98,4 +98,18 @@ fn a_uuid_has_the_version_4_shape() {
     let id = uuid_v4([0xff; 16]);
     assert_eq!(id, "ffffffff-ffff-4fff-bfff-ffffffffffff");
     assert_eq!(uuid_v4([0; 16]), "00000000-0000-4000-8000-000000000000");
+}
+
+#[test]
+fn a_resume_reopens_the_conversation_by_its_id() {
+    assert_eq!(
+        resume_argv(Kind::Claude, "claude --model opus", "id-1").unwrap(),
+        ["claude", "--model", "opus", "--resume", "id-1"]
+    );
+    assert_eq!(
+        resume_argv(Kind::Pi, "", "id-2").unwrap(),
+        ["pi", "--session-id", "id-2"]
+    );
+    assert!(resume_argv(Kind::Shell, "", "id-3").is_err());
+    assert!(resume_argv(Kind::Claude, "", "").is_err());
 }

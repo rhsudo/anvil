@@ -1,7 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { createConnection } from 'node:net';
+import { basename, join } from 'node:path';
 import { scratch } from './scratch.ts';
 
 // Agent terminals: a session started from the Local tab runs the agent CLI (the fake, set in Settings as a reader
@@ -51,7 +52,7 @@ test('an agent terminal runs beside a review, survives a reload and a second tab
 		// restarting, say): it says so and tries again rather than staying blank.
 		let failOnce = true;
 		await page.route('**/GetTerminalToken', (route) => (failOnce ? ((failOnce = false), route.abort()) : route.continue()));
-		await page.getByRole('button', { name: 'New session in main' }).click();
+		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: 'New session in main' }).click();
 		await page.getByLabel('First prompt (optional)').fill('fix the bug');
 		await page.getByRole('button', { name: 'Start' }).click();
 		await expect(page).toHaveURL(/\/local\/terminal\?id=/);
@@ -117,6 +118,85 @@ test('an agent terminal runs beside a review, survives a reload and a second tab
 			await row.first().getByRole('button', { name: 'Dismiss' }).click();
 			await expect(row).toHaveCount(n - 1);
 		}
+	} finally {
+		await setCommands(page, '');
+	}
+});
+
+test('a view whose session cannot attach says it ended instead of retrying forever', async ({ page }) => {
+	await setCommands(page, fake);
+	try {
+		const dir = repo();
+		await page.goto('/local');
+		await page.getByLabel('Repository folder').fill(dir);
+		await page.getByRole('button', { name: 'Add' }).click();
+		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: 'New session in main' }).click();
+		await page.getByRole('button', { name: 'Start' }).click();
+		await expect(screen(page)).toContainText('ready');
+		// Every socket opens and closes at once without a byte, as when the helper cannot attach the session.
+		let opened = 0;
+		await page.routeWebSocket(/\/terminal\//, (ws) => {
+			opened++;
+			// Open first (the page sees it connect), then close with nothing sent.
+			setTimeout(() => void ws.close(), 100);
+		});
+		await page.reload();
+		await expect(page.getByText('The session has ended.')).toBeVisible();
+		await page.waitForTimeout(3000);
+		expect(opened).toBeLessThanOrEqual(3);
+		await page.unrouteAll();
+		await page.getByRole('button', { name: 'Stop' }).click();
+		await page.getByRole('link', { name: 'Local' }).click();
+		await page.getByTestId('terminal-session').getByRole('button', { name: 'Dismiss' }).click();
+		await expect(page.getByTestId('terminal-session')).toHaveCount(0);
+	} finally {
+		await setCommands(page, '');
+	}
+});
+
+/** The `anvil pty` helper's PID, asked over its socket beside this run's database (playwright.config.ts). */
+function helperPid(): Promise<number> {
+	return new Promise((resolve, reject) => {
+		const sock = createConnection(join(process.env.ANVIL_E2E_DATA!, 'pty.sock'));
+		let got = '';
+		sock.on('connect', () => sock.write('{"op":"hello"}\n'));
+		sock.on('data', (d) => {
+			got += d.toString();
+			if (got.includes('\n')) {
+				sock.end();
+				resolve((JSON.parse(got) as { hello: { pid: number } }).hello.pid);
+			}
+		});
+		sock.on('error', reject);
+	});
+}
+
+test('after the terminal helper crashes, an agent session shows its last screen and resumes its conversation', async ({ page }) => {
+	await setCommands(page, fake);
+	try {
+		const dir = repo();
+		await page.goto('/local');
+		await page.getByLabel('Repository folder').fill(dir);
+		await page.getByRole('button', { name: 'Add' }).click();
+		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: 'New session in main' }).click();
+		await page.getByRole('button', { name: 'Start' }).click();
+		await say(page, 'remember me');
+		await expect(screen(page)).toContainText('you said: remember me');
+		// Anvil saves a changed screen every 2 s; let it.
+		await page.waitForTimeout(2500);
+
+		process.kill(await helperPid(), 'SIGKILL');
+		await expect(page.getByTestId('last-screen')).toContainText('you said: remember me');
+		await page.getByRole('button', { name: 'Resume' }).click();
+		await expect(screen(page)).toContainText(/argv:--resume\|[0-9a-f-]{36}ready/);
+		await say(page, 'back again');
+		await expect(screen(page)).toContainText('you said: back again');
+
+		await page.getByRole('button', { name: 'Stop' }).click();
+		await expect(page.getByTestId('last-screen')).toBeVisible();
+		await page.getByRole('link', { name: 'Local' }).click();
+		await page.getByTestId('terminal-session').getByRole('button', { name: 'Dismiss' }).click();
+		await expect(page.getByTestId('terminal-session')).toHaveCount(0);
 	} finally {
 		await setCommands(page, '');
 	}

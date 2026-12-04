@@ -2,8 +2,8 @@ syntax = "proto3";
 
 package anvil.v1;
 
-// Terminal sessions in the Local tab: an agent CLI or a shell in a real PTY, run as the reader in a worktree. This
-// service lists and controls them; a session's bytes and resizes travel over the WebSocket at /terminal/{id}
+// Terminal sessions in the Local tab: an agent CLI or a shell in a real PTY, run as the reader in a worktree, owned by
+// the `anvil pty` helper so they outlive an Anvil restart. This service lists and controls them; a session's bytes and resizes travel over the WebSocket at /terminal/{id}
 // (docs/decisions.md, Terminals), which takes the token from GetTerminalToken as its subprotocol.
 service TerminalService {
   // Every session the database knows, then the list again on each change.
@@ -11,6 +11,11 @@ service TerminalService {
   rpc StartTerminal(StartTerminalRequest) returns (StartTerminalResponse);
   rpc StopTerminal(StopTerminalRequest) returns (StopTerminalResponse);
   rpc StopAllTerminals(StopAllTerminalsRequest) returns (StopAllTerminalsResponse);
+  // Reopens an ended Claude Code or pi session's conversation (its CLI's resume flag) in a new process, same id.
+  rpc ResumeTerminal(ResumeTerminalRequest) returns (ResumeTerminalResponse);
+  // Stops the terminal helper and every session in it; the next session starts a new one. For a helper from another
+  // Anvil version, which new sessions wait for.
+  rpc RestartTerminalHelper(RestartTerminalHelperRequest) returns (RestartTerminalHelperResponse);
   // Removes an ended session from the list.
   rpc DismissTerminal(DismissTerminalRequest) returns (DismissTerminalResponse);
   // The reader opened or focused the session: its attention badge clears.
@@ -37,6 +42,10 @@ message TerminalSession {
   bool attention = 9;
   // The first prompt it was started with, if any.
   string prompt = 10;
+  // Ended, an agent CLI with a conversation id, and its folder still there: Resume can reopen it.
+  bool resumable = 11;
+  // An ended session's last visible screen, as plain text; empty while it runs.
+  string last_screen = 12;
 }
 
 message WatchTerminalsRequest {}
@@ -44,6 +53,8 @@ message WatchTerminalsRequest {}
 message WatchTerminalsResponse {
   // Newest first.
   repeated TerminalSession sessions = 1;
+  // Why new sessions cannot start (the helper is from another Anvil version); empty when they can.
+  string helper_problem = 2;
 }
 
 message StartTerminalRequest {
@@ -71,6 +82,16 @@ message StopTerminalResponse {}
 message StopAllTerminalsRequest {}
 
 message StopAllTerminalsResponse {}
+
+message ResumeTerminalRequest {
+  string id = 1;
+}
+
+message ResumeTerminalResponse {}
+
+message RestartTerminalHelperRequest {}
+
+message RestartTerminalHelperResponse {}
 
 message DismissTerminalRequest {
   string id = 1;

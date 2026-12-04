@@ -35,6 +35,8 @@
 
 		let ws: WebSocket | undefined;
 		let stopped = false;
+		/** Connections in a row that opened and closed without a byte: the helper cannot attach the session. */
+		let empty = 0;
 		const encoder = new TextEncoder();
 		const send = (data: string | Uint8Array<ArrayBuffer>) => {
 			if (ws?.readyState === WebSocket.OPEN) ws.send(data);
@@ -62,9 +64,18 @@
 				term.reset();
 				resize();
 			};
-			ws.onmessage = (e) => term.write(new Uint8Array(e.data as ArrayBuffer));
+			let received = false;
+			ws.onmessage = (e) => {
+				received = true;
+				empty = 0;
+				term.write(new Uint8Array(e.data as ArrayBuffer));
+			};
 			ws.onclose = () => {
 				if (stopped) return;
+				// Open until now: Anvil restarted (the session lives on in its helper) or the session ended. Ask again;
+				// a refusal then says which.
+				if (opened && !received) empty++;
+				if (opened && empty < 2) return void setTimeout(() => void connect(true), 1000);
 				// Refused before opening: the token is stale (Anvil restarted) or the session is gone. Try once anew.
 				if (!opened && !fresh) return void connect(true);
 				closed = 'The session has ended.';

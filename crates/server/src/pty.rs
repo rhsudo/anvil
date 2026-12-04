@@ -1,0 +1,606 @@
+//! `anvil pty`: the helper process that owns terminal sessions, so they outlive an Anvil restart.
+//!
+//! Anvil starts it detached on the first session. It listens on a Unix socket beside the database (mode 0600) and
+//! speaks newline-delimited JSON: one request per connection (`Request`), answered by one `Reply` line, except
+//! `attach`, which turns the connection into a view (`Out` lines to Anvil, `In` lines back). Each session is a `Pane`:
+//! the PTY child and a screen thread that owns a libghostty-vt terminal fed with every byte the child prints. The helper
+//! exits when no session is left (once Anvil has collected how they ended), on `shutdown`, or when its socket file is
+//! removed (its data folder is gone). `hello` and `shutdown` must keep their shape across versions: they are how a new
+//! Anvil recognises an old helper and replaces it.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc as std_mpsc};
+use std::time::{Duration, Instant};
+
+use anvil_core::terminal::Activity;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{broadcast, oneshot};
+
+/// Bumped when a request or reply changes shape; part of the version a helper reports.
+pub const PROTOCOL: u32 = 1;
+
+/// What this build calls its helper version. A helper reporting another is from another Anvil.
+pub fn version() -> String {
+    std::env::var("ANVIL_PTY_VERSION")
+        .unwrap_or_else(|_| format!("{}+p{PROTOCOL}", env!("CARGO_PKG_VERSION")))
+}
+
+/// Lines of scrollback each screen keeps.
+const SCROLLBACK: usize = 10_000;
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum Request {
+    Hello,
+    List,
+    Spawn {
+        id: String,
+        argv: Vec<String>,
+        cwd: String,
+        cols: u16,
+        rows: u16,
+    },
+    Kill {
+        id: String,
+    },
+    KillAll,
+    Seen {
+        id: String,
+    },
+    Attach {
+        id: String,
+    },
+    Shutdown,
+}
+
+#[derive(Serialize, Deserialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Reply {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hello: Option<Hello>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list: Option<Listed>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct Hello {
+    pub version: String,
+    pub pid: u32,
+}
+
+#[derive(Serialize, Deserialize, Debug, Default)]
+pub struct Listed {
+    pub running: Vec<Live>,
+    /// Sessions that ended since the last `list`; each is reported once.
+    pub ended: Vec<Ended>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Live {
+    pub id: String,
+    pub activity: Activity,
+    /// The visible screen, when it changed since the last `list`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+pub struct Ended {
+    pub id: String,
+    pub code: i64,
+    pub screen: String,
+}
+
+/// A line the helper sends a view: the screen redrawn (first), then output, base64.
+#[derive(Serialize, Deserialize)]
+pub struct Out {
+    pub out: String,
+}
+
+/// A line a view sends: keystrokes (base64) or a resize.
+#[derive(Serialize, Deserialize, Default)]
+pub struct In {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resize: Option<(u16, u16)>,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default()
+}
+
+/// A view's start: the screen redrawn as VT sequences, and the bytes printed after it.
+type Attached = (Vec<u8>, broadcast::Receiver<Arc<[u8]>>);
+
+enum ScreenMsg {
+    Output(Vec<u8>),
+    Resize(u16, u16),
+    Attach(oneshot::Sender<Attached>),
+    /// The visible screen as plain text (its last `rows` lines, not the scrollback).
+    Plain(oneshot::Sender<String>),
+    /// The session ended: views see their output close.
+    Close,
+}
+
+struct Pane {
+    input: Mutex<Box<dyn Write + Send>>,
+    master: Mutex<Box<dyn MasterPty + Send>>,
+    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    screen: std_mpsc::Sender<ScreenMsg>,
+    activity: Arc<Mutex<Activity>>,
+    /// Output arrived since the screen was last sent to Anvil.
+    dirty: Arc<AtomicBool>,
+}
+
+impl Pane {
+    async fn ask<T>(&self, msg: impl FnOnce(oneshot::Sender<T>) -> ScreenMsg) -> Option<T> {
+        let (tx, rx) = oneshot::channel();
+        self.screen.send(msg(tx)).ok()?;
+        rx.await.ok()
+    }
+
+    fn write(&self, bytes: &[u8]) {
+        self.activity.lock().unwrap().last_input = Some(now_ms());
+        let mut input = self.input.lock().unwrap();
+        // A failed write means the child is gone; its exit is reported by the waiter.
+        let _ = input.write_all(bytes).and_then(|()| input.flush());
+    }
+
+    fn resize(&self, cols: u16, rows: u16) {
+        if cols == 0 || rows == 0 {
+            return;
+        }
+        let size = PtySize {
+            rows,
+            cols,
+            ..Default::default()
+        };
+        let _ = self.master.lock().unwrap().resize(size);
+        let _ = self.screen.send(ScreenMsg::Resize(cols, rows));
+    }
+
+    fn kill(&self) {
+        // SIGHUP, as closing a terminal window does.
+        let _ = self.killer.lock().unwrap().kill();
+    }
+}
+
+/// The thread that owns a session's screen (a libghostty-vt terminal is not `Send`). Every byte the child prints is
+/// written to the screen, then broadcast, in one place, so an attach sees each byte exactly once: in its redraw or
+/// after it.
+fn screen_thread(
+    cols: u16,
+    rows: u16,
+    msgs: std_mpsc::Receiver<ScreenMsg>,
+    activity: Arc<Mutex<Activity>>,
+    dirty: Arc<AtomicBool>,
+) {
+    use libghostty_vt::fmt::{Format, Formatter, FormatterOptions};
+    use libghostty_vt::terminal::{Options, Terminal};
+
+    let rang = Arc::new(AtomicBool::new(false));
+    let mut term = match Terminal::new(Options {
+        cols,
+        rows,
+        max_scrollback: SCROLLBACK,
+    }) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("anvil pty: a terminal screen could not start: {e:?}");
+            return;
+        }
+    };
+    let bell = rang.clone();
+    // shortcut: queries an app sends (device attributes, cursor position) are answered by the attached xterm.js,
+    // not here, so an app that waits for an answer with no view open waits until one opens.
+    let _ = term.on_bell(move |_| bell.store(true, Ordering::Relaxed));
+    let (out, _) = broadcast::channel::<Arc<[u8]>>(1024);
+    let format = |term: &Terminal, f: Format| -> Vec<u8> {
+        let opts = FormatterOptions::new()
+            .with_format(f)
+            .with_trim(f == Format::Plain)
+            .with_unwrap(f == Format::Plain)
+            .with_modes(f == Format::Vt)
+            .with_cursor(f == Format::Vt)
+            .with_style(f == Format::Vt);
+        Formatter::new(term, opts)
+            .and_then(|mut fm| fm.format_alloc(None).map(|b| b.to_vec()))
+            .unwrap_or_default()
+    };
+    for msg in msgs {
+        match msg {
+            ScreenMsg::Output(bytes) => {
+                term.vt_write(&bytes);
+                let now = now_ms();
+                let mut a = activity.lock().unwrap();
+                a.last_output = Some(now);
+                if rang.swap(false, Ordering::Relaxed) {
+                    a.last_bell = Some(now);
+                }
+                drop(a);
+                dirty.store(true, Ordering::Relaxed);
+                let _ = out.send(bytes.into());
+            }
+            ScreenMsg::Resize(cols, rows) => {
+                let _ = term.resize(cols, rows, 0, 0);
+            }
+            ScreenMsg::Attach(reply) => {
+                let _ = reply.send((format(&term, Format::Vt), out.subscribe()));
+            }
+            ScreenMsg::Plain(reply) => {
+                let text = String::from_utf8_lossy(&format(&term, Format::Plain)).into_owned();
+                // The formatter writes the whole history; Anvil keeps only what was on screen.
+                let rows = term.rows().map_or(24, usize::from);
+                let lines: Vec<&str> = text.lines().collect();
+                let _ = reply.send(lines[lines.len().saturating_sub(rows)..].join("\n"));
+            }
+            ScreenMsg::Close => return,
+        }
+    }
+}
+
+/// Copies the child's output to its screen until the PTY closes.
+fn pump(mut reader: Box<dyn Read + Send>, screen: std_mpsc::Sender<ScreenMsg>) {
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        match reader.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => {
+                if screen.send(ScreenMsg::Output(buf[..n].to_vec())).is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    panes: HashMap<String, Arc<Pane>>,
+    ended: Vec<Ended>,
+    /// When the last session ended, so the helper can leave once it has nothing left.
+    idle_since: Option<Instant>,
+}
+
+type Shared = Arc<Mutex<State>>;
+
+fn spawn(
+    state: &Shared,
+    id: String,
+    argv: Vec<String>,
+    cwd: &str,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    if argv.is_empty() {
+        return Err("Nothing to run.".into());
+    }
+    if state.lock().unwrap().panes.contains_key(&id) {
+        return Err("That session is already running.".into());
+    }
+    let (cols, rows) = if cols == 0 || rows == 0 {
+        (80, 24)
+    } else {
+        (cols, rows)
+    };
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows,
+            cols,
+            ..Default::default()
+        })
+        .map_err(|e| format!("Could not open a terminal: {e}"))?;
+    let mut cmd = CommandBuilder::from_argv(argv.iter().map(Into::into).collect());
+    cmd.cwd(cwd);
+    // The reader's own environment (inherited from the Anvil that started this helper), so their PATH, HOME, skills and
+    // MCP servers load as in their terminal. shortcut: an Anvil started outside a login shell (launchd) passes a thin
+    // PATH; run the CLI through `$SHELL -l -c` then.
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    let mut child = pair
+        .slave
+        .spawn_command(cmd)
+        .map_err(|e| format!("Could not start {}: {e}", argv[0]))?;
+    drop(pair.slave);
+    let reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
+    let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+
+    let activity = Arc::new(Mutex::new(Activity {
+        seen: now_ms(),
+        ..Default::default()
+    }));
+    let dirty = Arc::new(AtomicBool::new(false));
+    let (screen, msgs) = std_mpsc::channel();
+    let (a, d) = (activity.clone(), dirty.clone());
+    std::thread::spawn(move || screen_thread(cols, rows, msgs, a, d));
+    let to_screen = screen.clone();
+    std::thread::spawn(move || pump(reader, to_screen));
+    let pane = Arc::new(Pane {
+        input: Mutex::new(writer),
+        master: Mutex::new(pair.master),
+        killer: Mutex::new(child.clone_killer()),
+        screen,
+        activity,
+        dirty,
+    });
+    state.lock().unwrap().panes.insert(id.clone(), pane);
+
+    let (state, rt) = (state.clone(), tokio::runtime::Handle::current());
+    std::thread::spawn(move || {
+        let code = child.wait().map(|s| s.exit_code() as i64).unwrap_or(-1);
+        rt.block_on(ended(&state, id, code));
+    });
+    Ok(())
+}
+
+/// The child exited: keep its last screen and code for Anvil, close its views, forget the pane.
+async fn ended(state: &Shared, id: String, code: i64) {
+    let Some(pane) = state.lock().unwrap().panes.remove(&id) else {
+        return;
+    };
+    let screen = pane.ask(ScreenMsg::Plain).await.unwrap_or_default();
+    let _ = pane.screen.send(ScreenMsg::Close);
+    let mut s = state.lock().unwrap();
+    s.ended.push(Ended { id, code, screen });
+    if s.panes.is_empty() {
+        s.idle_since = Some(Instant::now());
+    }
+}
+
+async fn list(state: &Shared) -> Listed {
+    let (panes, ended): (Vec<_>, Vec<_>) = {
+        let mut s = state.lock().unwrap();
+        let panes = s
+            .panes
+            .iter()
+            .map(|(id, p)| (id.clone(), p.clone()))
+            .collect();
+        (panes, std::mem::take(&mut s.ended))
+    };
+    let mut running = vec![];
+    for (id, pane) in panes {
+        let screen = if pane.dirty.swap(false, Ordering::Relaxed) {
+            pane.ask(ScreenMsg::Plain).await
+        } else {
+            None
+        };
+        let activity = *pane.activity.lock().unwrap();
+        running.push(Live {
+            id,
+            activity,
+            screen,
+        });
+    }
+    Listed { running, ended }
+}
+
+async fn write_line(w: &mut (impl AsyncWriteExt + Unpin), value: &impl Serialize) -> bool {
+    let mut line = serde_json::to_vec(value).expect("serializable");
+    line.push(b'\n');
+    w.write_all(&line).await.is_ok()
+}
+
+async fn serve(
+    state: Shared,
+    stream: UnixStream,
+    socket: Arc<PathBuf>,
+    exit: tokio::sync::mpsc::Sender<()>,
+) {
+    let (read, mut write) = stream.into_split();
+    let mut lines = BufReader::new(read).lines();
+    let Ok(Some(line)) = lines.next_line().await else {
+        return;
+    };
+    let request: Request = match serde_json::from_str(&line) {
+        Ok(r) => r,
+        Err(e) => {
+            let reply = Reply {
+                error: Some(format!("Unknown request: {e}")),
+                ..Default::default()
+            };
+            write_line(&mut write, &reply).await;
+            return;
+        }
+    };
+    let pane = |id: &str| state.lock().unwrap().panes.get(id).cloned();
+    let fail = |m: &str| Reply {
+        error: Some(m.to_owned()),
+        ..Default::default()
+    };
+    let reply = match request {
+        Request::Hello => Reply {
+            hello: Some(Hello {
+                version: version(),
+                pid: std::process::id(),
+            }),
+            ..Default::default()
+        },
+        Request::List => Reply {
+            list: Some(list(&state).await),
+            ..Default::default()
+        },
+        Request::Spawn {
+            id,
+            argv,
+            cwd,
+            cols,
+            rows,
+        } => match spawn(&state, id, argv, &cwd, cols, rows) {
+            Ok(()) => Reply::default(),
+            Err(e) => fail(&e),
+        },
+        Request::Kill { id } => match pane(&id) {
+            Some(p) => {
+                p.kill();
+                Reply::default()
+            }
+            None => fail("That session is not running."),
+        },
+        Request::KillAll => {
+            let panes: Vec<_> = state.lock().unwrap().panes.values().cloned().collect();
+            panes.iter().for_each(|p| p.kill());
+            Reply::default()
+        }
+        Request::Seen { id } => {
+            if let Some(p) = pane(&id) {
+                p.activity.lock().unwrap().seen = now_ms();
+            }
+            Reply::default()
+        }
+        Request::Shutdown => {
+            let panes: Vec<_> = state.lock().unwrap().panes.values().cloned().collect();
+            panes.iter().for_each(|p| p.kill());
+            // Gone before the reply, so the helper Anvil starts next binds a fresh socket.
+            let _ = std::fs::remove_file(&*socket);
+            write_line(&mut write, &Reply::default()).await;
+            let _ = exit.send(()).await;
+            return;
+        }
+        Request::Attach { id } => {
+            let Some(p) = pane(&id) else {
+                write_line(&mut write, &fail("That session is not running.")).await;
+                return;
+            };
+            if write_line(&mut write, &Reply::default()).await {
+                view(p, lines, write).await;
+            }
+            return;
+        }
+    };
+    write_line(&mut write, &reply).await;
+}
+
+/// One view of a session: its redraw, then output; keystrokes and resizes come back.
+async fn view(
+    pane: Arc<Pane>,
+    mut lines: tokio::io::Lines<BufReader<tokio::net::unix::OwnedReadHalf>>,
+    mut write: tokio::net::unix::OwnedWriteHalf,
+) {
+    let Some((redraw, mut output)) = pane.ask(ScreenMsg::Attach).await else {
+        return;
+    };
+    let send = |bytes: &[u8]| Out {
+        out: B64.encode(bytes),
+    };
+    if !write_line(&mut write, &send(&redraw)).await {
+        return;
+    }
+    loop {
+        tokio::select! {
+            out = output.recv() => match out {
+                Ok(bytes) => {
+                    if !write_line(&mut write, &send(&bytes)).await {
+                        return;
+                    }
+                }
+                // Too slow to keep up: start over from a fresh redraw (reset first, so nothing doubles).
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    let Some((redraw, rx)) = pane.ask(ScreenMsg::Attach).await else { return };
+                    output = rx;
+                    let mut frame = b"\x1bc".to_vec();
+                    frame.extend(redraw);
+                    if !write_line(&mut write, &send(&frame)).await {
+                        return;
+                    }
+                }
+                // The session ended.
+                Err(broadcast::error::RecvError::Closed) => return,
+            },
+            line = lines.next_line() => match line {
+                Ok(Some(line)) => {
+                    let Ok(msg) = serde_json::from_str::<In>(&line) else { continue };
+                    if let Some(bytes) = msg.input.and_then(|b| B64.decode(b).ok()) {
+                        pane.write(&bytes);
+                    }
+                    if let Some((cols, rows)) = msg.resize {
+                        pane.resize(cols, rows);
+                    }
+                }
+                _ => return,
+            },
+        }
+    }
+}
+
+/// Binds the socket, unless a live helper already holds it (then this one leaves at once). A stale file is replaced.
+async fn bind(socket: &Path) -> std::io::Result<Option<UnixListener>> {
+    if UnixStream::connect(socket).await.is_ok() {
+        return Ok(None);
+    }
+    let _ = std::fs::remove_file(socket);
+    if let Some(dir) = socket.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let listener = UnixListener::bind(socket)?;
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
+    Ok(Some(listener))
+}
+
+/// `anvil pty <socket>`: runs until no session is left, `shutdown`, or the socket file disappears.
+pub fn run(socket: PathBuf) -> std::io::Result<()> {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(async move {
+        let Some(listener) = bind(&socket).await? else {
+            return Ok(());
+        };
+        let state: Shared = Arc::new(Mutex::new(State {
+            idle_since: Some(Instant::now()),
+            ..Default::default()
+        }));
+        let (exit, mut exiting) = tokio::sync::mpsc::channel::<()>(1);
+        let path = Arc::new(socket.clone());
+        // Only an idle exit removes the socket: after `shutdown` or its removal, the path may be a newer helper's.
+        let mut idle = false;
+        let mut every = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            tokio::select! {
+                conn = listener.accept() => {
+                    if let Ok((stream, _)) = conn {
+                        tokio::spawn(serve(state.clone(), stream, path.clone(), exit.clone()));
+                    }
+                }
+                _ = exiting.recv() => break,
+                _ = every.tick() => {
+                    if !socket.exists() {
+                        break;
+                    }
+                    let s = state.lock().unwrap();
+                    // Nothing runs: leave once Anvil has collected how sessions ended, or after a minute regardless.
+                    if let Some(since) = s.idle_since.filter(|_| s.panes.is_empty()) {
+                        let waited = since.elapsed();
+                        if (s.ended.is_empty() && waited >= Duration::from_secs(5))
+                            || waited >= Duration::from_secs(60)
+                        {
+                            idle = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let panes: Vec<_> = state.lock().unwrap().panes.values().cloned().collect();
+        panes.iter().for_each(|p| p.kill());
+        if idle {
+            let _ = std::fs::remove_file(&socket);
+        }
+        Ok(())
+    })
+}

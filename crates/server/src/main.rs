@@ -1,6 +1,14 @@
 use std::{path::PathBuf, time::Duration};
 
 fn main() -> std::io::Result<()> {
+    // `anvil pty <socket>`: the terminal helper Anvil starts (crates/server/src/pty.rs).
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("pty") {
+        let socket = args
+            .get(2)
+            .ok_or_else(|| std::io::Error::other("usage: anvil pty <socket>"))?;
+        return anvil_server::pty::run(socket.into());
+    }
     let rt = || {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()

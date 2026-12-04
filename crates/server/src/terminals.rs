@@ -1,30 +1,30 @@
 //! Agent terminals: Claude Code, pi or a shell in a real PTY, run as the reader in a worktree.
 //!
-//! Each running session is a `Pane`: the PTY child, and a screen thread that owns a libghostty-vt terminal fed with
-//! every byte the child prints. A browser view attaches over the WebSocket (`socket`), gets the screen redrawn as VT
-//! sequences, then the live bytes. Sessions are rows in `terminals`; the list goes to pages on a watch channel.
-//! shortcut: panes live inside Anvil, so a restart ends them; the `anvil pty` helper (PR B) keeps them alive.
+//! The sessions themselves live in the `anvil pty` helper (`pty.rs`), so they outlive an Anvil restart. This side
+//! starts the helper on the first session, keeps the rows (`terminals`), lists them to pages on a watch channel, and
+//! proxies each browser view (the WebSocket, `socket`) to the helper. Every 2 s it asks the helper what runs, saves
+//! changed screens, and records sessions that ended. A helper that is gone (crashed, machine rebooted) ends its
+//! sessions; Claude Code and pi ones can be resumed by their conversation id.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
-use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc as std_mpsc};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use anvil_core::terminal::{Activity, Kind, argv, attention, uuid_v4};
+use anvil_core::terminal::{Activity, Kind, argv, attention, resume_argv, uuid_v4};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 use sqlx::SqlitePool;
-use tokio::sync::{broadcast, oneshot, watch};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::UnixStream;
+use tokio::sync::watch;
 
 use crate::actors::AppError;
-use crate::proto::anvil::v1::TerminalSession;
-
-/// Lines of scrollback each screen keeps.
-const SCROLLBACK: usize = 10_000;
+use crate::proto::anvil::v1::{TerminalSession, WatchTerminalsResponse};
+use crate::pty::{self, In, Out, Reply, Request};
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -45,136 +45,50 @@ fn random_hex(n: usize) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// A view's start: the screen redrawn as VT sequences, and the bytes printed after it.
-type Attached = (Vec<u8>, broadcast::Receiver<Arc<[u8]>>);
+static HELPER_BIN: OnceLock<PathBuf> = OnceLock::new();
 
-/// A session row: id, kind, cwd, prompt, started, ended, exit code.
-type Row = (String, String, String, String, i64, Option<i64>, i64);
-
-enum ScreenMsg {
-    Output(Vec<u8>),
-    Resize(u16, u16),
-    Attach(oneshot::Sender<Attached>),
-    /// The visible screen as plain text (its last `rows` lines, not the scrollback).
-    Plain(oneshot::Sender<String>),
-    /// The session ended: views see their output close.
-    Close,
+/// The binary started as the helper: this one (`anvil pty`), unless a test names the built `anvil`.
+pub fn use_helper_bin(path: impl Into<PathBuf>) {
+    let _ = HELPER_BIN.set(path.into());
 }
 
-struct Pane {
-    kind: Kind,
-    input: Mutex<Box<dyn Write + Send>>,
-    master: Mutex<Box<dyn MasterPty + Send>>,
-    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
-    screen: std_mpsc::Sender<ScreenMsg>,
-    activity: Arc<Mutex<Activity>>,
+fn helper_bin() -> PathBuf {
+    HELPER_BIN
+        .get()
+        .cloned()
+        .or_else(|| std::env::current_exe().ok())
+        .unwrap_or_else(|| "anvil".into())
 }
 
-impl Pane {
-    async fn attach(&self) -> Option<Attached> {
-        let (tx, rx) = oneshot::channel();
-        self.screen.send(ScreenMsg::Attach(tx)).ok()?;
-        rx.await.ok()
-    }
-
-    fn write(&self, bytes: &[u8]) {
-        self.activity.lock().unwrap().last_input = Some(now_ms());
-        let mut input = self.input.lock().unwrap();
-        // A failed write means the child is gone; its exit is reported by the waiter.
-        let _ = input.write_all(bytes).and_then(|()| input.flush());
-    }
-
-    fn resize(&self, cols: u16, rows: u16) {
-        if cols == 0 || rows == 0 {
-            return;
-        }
-        let size = PtySize {
-            rows,
-            cols,
-            ..Default::default()
-        };
-        let _ = self.master.lock().unwrap().resize(size);
-        let _ = self.screen.send(ScreenMsg::Resize(cols, rows));
-    }
+/// The helper's socket: beside the database, so a test or demo database gets its own helper.
+pub fn socket_path(db: &Path) -> PathBuf {
+    db.parent().unwrap_or(Path::new(".")).join("pty.sock")
 }
 
-/// The thread that owns a session's screen (a libghostty-vt terminal is not `Send`). Every byte the child prints is
-/// written to the screen, then broadcast, in one place, so an attach sees each byte exactly once: in its redraw or
-/// after it.
-fn screen_thread(
-    cols: u16,
-    rows: u16,
-    msgs: std_mpsc::Receiver<ScreenMsg>,
-    activity: Arc<Mutex<Activity>>,
-) {
-    use libghostty_vt::fmt::{Format, Formatter, FormatterOptions};
-    use libghostty_vt::terminal::{Options, Terminal};
-
-    let rang = Arc::new(AtomicBool::new(false));
-    let mut term = match Terminal::new(Options {
-        cols,
-        rows,
-        max_scrollback: SCROLLBACK,
-    }) {
-        Ok(t) => t,
-        Err(e) => {
-            eprintln!("anvil: a terminal screen could not start: {e:?}");
-            return;
-        }
-    };
-    let bell = rang.clone();
-    // shortcut: queries an app sends (device attributes, cursor position) are answered by the attached xterm.js,
-    // not here, so an app that waits for an answer with no view open waits until one opens.
-    let _ = term.on_bell(move |_| bell.store(true, Ordering::Relaxed));
-    let (out, _) = broadcast::channel::<Arc<[u8]>>(1024);
-    let format = |term: &Terminal, f: Format| -> Vec<u8> {
-        let opts = FormatterOptions::new()
-            .with_format(f)
-            .with_trim(f == Format::Plain)
-            .with_unwrap(f == Format::Plain)
-            .with_modes(f == Format::Vt)
-            .with_cursor(f == Format::Vt)
-            .with_style(f == Format::Vt);
-        Formatter::new(term, opts)
-            .and_then(|mut fm| fm.format_alloc(None).map(|b| b.to_vec()))
-            .unwrap_or_default()
-    };
-    for msg in msgs {
-        match msg {
-            ScreenMsg::Output(bytes) => {
-                term.vt_write(&bytes);
-                let now = now_ms();
-                let mut a = activity.lock().unwrap();
-                a.last_output = Some(now);
-                if rang.swap(false, Ordering::Relaxed) {
-                    a.last_bell = Some(now);
-                }
-                drop(a);
-                let _ = out.send(bytes.into());
-            }
-            ScreenMsg::Resize(cols, rows) => {
-                let _ = term.resize(cols, rows, 0, 0);
-            }
-            ScreenMsg::Attach(reply) => {
-                let _ = reply.send((format(&term, Format::Vt), out.subscribe()));
-            }
-            ScreenMsg::Plain(reply) => {
-                let text = String::from_utf8_lossy(&format(&term, Format::Plain)).into_owned();
-                // The formatter writes the whole history; an ended session keeps only what was on screen.
-                let rows = term.rows().map_or(24, usize::from);
-                let lines: Vec<&str> = text.lines().collect();
-                let _ = reply.send(lines[lines.len().saturating_sub(rows)..].join("\n"));
-            }
-            ScreenMsg::Close => return,
-        }
-    }
-}
+/// A session row: id, kind, cwd, prompt, agent session id, started, ended, exit code, last screen.
+type Row = (
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    Option<i64>,
+    i64,
+    String,
+);
 
 struct Inner {
     pool: SqlitePool,
     token: String,
-    panes: Mutex<HashMap<String, Arc<Pane>>>,
-    list: watch::Sender<Vec<TerminalSession>>,
+    socket: PathBuf,
+    /// What runs in the helper, as its last list said (and sessions started since).
+    live: Mutex<HashMap<String, Activity>>,
+    /// The helper is from another Anvil: new sessions wait until the reader restarts it.
+    problem: Mutex<Option<String>>,
+    list: watch::Sender<WatchTerminalsResponse>,
+    /// One conversation with the helper about what runs at a time: a start, a resume or a sync.
+    sync: tokio::sync::Mutex<()>,
 }
 
 /// The terminal sessions: a cheap handle.
@@ -182,31 +96,28 @@ struct Inner {
 pub struct Terminals(Arc<Inner>);
 
 impl Terminals {
-    /// Rows a stopped Anvil left running are marked ended (their processes died with it), and a list ticker starts:
-    /// attention after a quiet spell and a removed folder change without any event.
-    /// Must run inside a Tokio runtime.
+    /// Must run inside a Tokio runtime. A helper left running by a previous Anvil is adopted (or, from another
+    /// version, reported); rows it no longer has are marked ended.
     pub fn start(pool: SqlitePool) -> Self {
+        let socket = socket_path(pool.connect_options().get_filename());
         let t = Self(Arc::new(Inner {
             pool,
             token: random_hex(32),
-            panes: Mutex::default(),
-            list: watch::channel(vec![]).0,
+            socket,
+            live: Mutex::default(),
+            problem: Mutex::default(),
+            list: watch::channel(WatchTerminalsResponse::default()).0,
+            sync: tokio::sync::Mutex::new(()),
         }));
         let tick = t.clone();
         tokio::spawn(async move {
-            let ended = sqlx::query(
-                "UPDATE terminals SET ended_ms = ?, exit_code = -1 WHERE ended_ms IS NULL",
-            )
-            .bind(now_ms())
-            .execute(&tick.0.pool)
-            .await;
-            if let Err(e) = ended {
-                eprintln!("anvil: closing terminal sessions a stopped Anvil left failed: {e}");
+            if tick.0.socket.exists() {
+                let _ = tick.hello().await;
             }
             let mut every = tokio::time::interval(Duration::from_secs(2));
             loop {
                 every.tick().await;
-                tick.publish().await;
+                tick.sync().await;
             }
         });
         t
@@ -217,18 +128,137 @@ impl Terminals {
         &self.0.token
     }
 
-    pub fn watch(&self) -> watch::Receiver<Vec<TerminalSession>> {
+    pub fn watch(&self) -> watch::Receiver<WatchTerminalsResponse> {
         self.0.list.subscribe()
     }
 
-    fn pane(&self, id: &str) -> Option<Arc<Pane>> {
-        self.0.panes.lock().unwrap().get(id).cloned()
+    fn running(&self, id: &str) -> bool {
+        self.0.live.lock().unwrap().contains_key(id)
+    }
+
+    async fn request(&self, request: &Request) -> std::io::Result<Reply> {
+        request_at(&self.0.socket, request).await
+    }
+
+    /// Asks the helper its version; a different one blocks new sessions until the reader restarts it.
+    async fn hello(&self) -> Result<(), AppError> {
+        let reply = self.request(&Request::Hello).await.map_err(|e| {
+            AppError::Precondition(format!("The terminal helper did not answer: {e}"))
+        })?;
+        let theirs = reply.hello.map(|h| h.version).unwrap_or_default();
+        let ours = pty::version();
+        let problem = (theirs != ours).then(|| {
+            format!(
+                "The terminal helper is from another Anvil ({theirs}; this is {ours}). Restart it to start sessions: its sessions stop."
+            )
+        });
+        let refused = problem.clone().map(AppError::Precondition);
+        *self.0.problem.lock().unwrap() = problem;
+        refused.map_or(Ok(()), Err)
+    }
+
+    /// A helper that answers, started if none does.
+    async fn helper(&self) -> Result<(), AppError> {
+        if let Some(p) = self.0.problem.lock().unwrap().clone() {
+            return Err(AppError::Precondition(p));
+        }
+        match self.hello().await {
+            Ok(()) => return Ok(()),
+            // Another version answered: that is the reader's call, not a reason to start a second helper.
+            Err(e) if self.0.problem.lock().unwrap().is_some() => return Err(e),
+            Err(_) => {}
+        }
+        launch(&self.0.socket).map_err(|e| {
+            AppError::Precondition(format!("Could not start the terminal helper: {e}"))
+        })?;
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if UnixStream::connect(&self.0.socket).await.is_ok() {
+                return self.hello().await;
+            }
+        }
+        Err(AppError::Precondition(
+            "The terminal helper did not start.".into(),
+        ))
+    }
+
+    /// Asks the helper what runs: saves changed screens, records ended sessions, and ends rows it no longer has.
+    async fn sync(&self) {
+        let _one = self.0.sync.lock().await;
+        let usable = self.0.problem.lock().unwrap().is_none();
+        if usable && let Err(e) = self.sync_rows().await {
+            eprintln!("anvil: updating terminal sessions failed: {e}");
+        }
+        self.publish().await;
+    }
+
+    async fn sync_rows(&self) -> Result<(), sqlx::Error> {
+        let pool = &self.0.pool;
+        // Only a helper that is gone (no socket file, or nothing listening on it) ends rows. A slow or garbled answer
+        // from a live one skips this round: ending its rows would be wrong, and permanent.
+        let listed = if !self.0.socket.exists() {
+            Default::default()
+        } else {
+            match self.request(&Request::List).await {
+                Ok(Reply { list: Some(l), .. }) => l,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound
+                    ) =>
+                {
+                    Default::default()
+                }
+                Ok(_) | Err(_) => return Ok(()),
+            }
+        };
+        for e in &listed.ended {
+            sqlx::query(
+                "UPDATE terminals SET ended_ms = ?, exit_code = ?, last_screen = ? WHERE id = ? AND ended_ms IS NULL",
+            )
+            .bind(now_ms())
+            .bind(e.code)
+            .bind(&e.screen)
+            .bind(&e.id)
+            .execute(pool)
+            .await?;
+        }
+        for l in &listed.running {
+            if let Some(screen) = &l.screen {
+                sqlx::query("UPDATE terminals SET last_screen = ? WHERE id = ?")
+                    .bind(screen)
+                    .bind(&l.id)
+                    .execute(pool)
+                    .await?;
+            }
+        }
+        // Rows still open that the helper does not run died with it (a crash, a reboot, an Anvil before the helper).
+        let open: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM terminals WHERE ended_ms IS NULL")
+                .fetch_all(pool)
+                .await?;
+        for id in open {
+            if !listed.running.iter().any(|l| l.id == id) {
+                sqlx::query("UPDATE terminals SET ended_ms = ?, exit_code = -1 WHERE id = ?")
+                    .bind(now_ms())
+                    .bind(&id)
+                    .execute(pool)
+                    .await?;
+            }
+        }
+        *self.0.live.lock().unwrap() = listed
+            .running
+            .into_iter()
+            .map(|l| (l.id, l.activity))
+            .collect();
+        Ok(())
     }
 
     /// Reads every row again and sends the list when it changed.
     async fn publish(&self) {
         let rows: Vec<Row> = match sqlx::query_as(
-            "SELECT id, kind, cwd, prompt, started_ms, ended_ms, exit_code FROM terminals ORDER BY started_ms DESC",
+            "SELECT id, kind, cwd, prompt, agent_session_id, started_ms, ended_ms, exit_code, last_screen \
+             FROM terminals ORDER BY started_ms DESC",
         )
         .fetch_all(&self.0.pool)
         .await
@@ -240,31 +270,47 @@ impl Terminals {
             }
         };
         let now = now_ms();
-        let list: Vec<TerminalSession> = rows
+        let problem = self.0.problem.lock().unwrap().clone().unwrap_or_default();
+        let live = self.0.live.lock().unwrap().clone();
+        let sessions = rows
             .into_iter()
-            .map(|(id, kind, cwd, prompt, started, ended, exit_code)| {
-                let pane = self.pane(&id);
-                let wants = pane
-                    .as_ref()
-                    .is_some_and(|p| attention(p.kind, *p.activity.lock().unwrap(), now));
-                TerminalSession {
-                    running: pane.is_some(),
-                    folder_gone: pane.is_some() && !Path::new(&cwd).is_dir(),
-                    attention: wants,
-                    id,
-                    kind,
-                    cwd,
-                    prompt,
-                    started_at: iso(started),
-                    ended_at: ended.map(iso).unwrap_or_default(),
-                    exit_code: exit_code as i32,
-                    ..Default::default()
-                }
-            })
+            .map(
+                |(id, kind, cwd, prompt, agent, started, ended, exit_code, screen)| {
+                    let activity = live.get(&id);
+                    // Ended only once recorded: an open row not listed yet (a just-restarted Anvil, a helper from
+                    // another version) is still running, not resumable or dismissible.
+                    let running = activity.is_some() || ended.is_none();
+                    let parsed = Kind::parse(&kind).unwrap_or(Kind::Shell);
+                    let folder_gone = !Path::new(&cwd).is_dir();
+                    TerminalSession {
+                        running,
+                        folder_gone,
+                        attention: activity.is_some_and(|a| attention(parsed, *a, now)),
+                        resumable: !running
+                            && parsed != Kind::Shell
+                            && !agent.is_empty()
+                            && !folder_gone,
+                        last_screen: if running { String::new() } else { screen },
+                        id,
+                        kind,
+                        cwd,
+                        prompt,
+                        started_at: iso(started),
+                        ended_at: ended.map(iso).unwrap_or_default(),
+                        exit_code: exit_code as i32,
+                        ..Default::default()
+                    }
+                },
+            )
             .collect();
+        let next = WatchTerminalsResponse {
+            sessions,
+            helper_problem: problem,
+            ..Default::default()
+        };
         self.0.list.send_if_modified(|old| {
-            let changed = *old != list;
-            *old = list;
+            let changed = *old != next;
+            *old = next;
             changed
         });
     }
@@ -293,136 +339,128 @@ impl Terminals {
             prompt.trim()
         };
         let argv = argv(kind, command, &shell, &id, prompt).map_err(AppError::Invalid)?;
-        let (cols, rows) = match size {
-            (0, _) | (_, 0) => (80, 24),
-            s => s,
-        };
-
-        let pair = native_pty_system()
-            .openpty(PtySize {
-                rows,
-                cols,
-                ..Default::default()
-            })
-            .map_err(|e| AppError::Precondition(format!("Could not open a terminal: {e}")))?;
-        let mut cmd = CommandBuilder::from_argv(argv.iter().map(Into::into).collect());
-        cmd.cwd(cwd);
-        // The reader's own environment (Anvil's), so their PATH, HOME, skills and MCP servers load as in their
-        // terminal. shortcut: Anvil started outside a login shell (launchd) gives the CLI a thin PATH; run it
-        // through `$SHELL -l -c` then.
-        cmd.env("TERM", "xterm-256color");
-        cmd.env("COLORTERM", "truecolor");
-        let mut child = pair
-            .slave
-            .spawn_command(cmd)
-            .map_err(|e| AppError::Precondition(format!("Could not start {}: {e}", argv[0])))?;
-        drop(pair.slave);
-        let reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|e| AppError::Precondition(e.to_string()))?;
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|e| AppError::Precondition(e.to_string()))?;
-
-        let started = now_ms();
-        let agent_session = if kind == Kind::Shell { "" } else { id.as_str() };
-        sqlx::query(
-            "INSERT INTO terminals (id, kind, cwd, argv, prompt, agent_session_id, started_ms) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&id)
-        .bind(kind.as_str())
-        .bind(cwd)
-        .bind(serde_json::to_string(&argv).expect("strings serialize"))
-        .bind(prompt)
-        .bind(agent_session)
-        .bind(started)
-        .execute(&self.0.pool)
-        .await?;
-
-        let activity = Arc::new(Mutex::new(Activity {
-            seen: started,
-            ..Default::default()
-        }));
-        let (screen, msgs) = std_mpsc::channel();
-        let a = activity.clone();
-        std::thread::spawn(move || screen_thread(cols, rows, msgs, a));
-        let to_screen = screen.clone();
-        std::thread::spawn(move || pump(reader, to_screen));
-        let pane = Arc::new(Pane {
-            kind,
-            input: Mutex::new(writer),
-            master: Mutex::new(pair.master),
-            killer: Mutex::new(child.clone_killer()),
-            screen,
-            activity,
-        });
-        self.0
-            .panes
-            .lock()
-            .unwrap()
-            .insert(id.clone(), pane.clone());
-
-        let (this, rt, waited) = (self.clone(), tokio::runtime::Handle::current(), id.clone());
-        std::thread::spawn(move || {
-            let code = child.wait().map(|s| s.exit_code() as i64).unwrap_or(-1);
-            rt.block_on(this.ended(&waited, code));
-        });
+        {
+            let _one = self.0.sync.lock().await;
+            self.spawn(&id, &argv, cwd, size).await?;
+            let agent_session = if kind == Kind::Shell { "" } else { id.as_str() };
+            sqlx::query(
+                "INSERT INTO terminals (id, kind, cwd, argv, prompt, agent_session_id, started_ms) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&id)
+            .bind(kind.as_str())
+            .bind(cwd)
+            .bind(serde_json::to_string(&argv).expect("strings serialize"))
+            .bind(prompt)
+            .bind(agent_session)
+            .bind(now_ms())
+            .execute(&self.0.pool)
+            .await?;
+        }
         self.publish().await;
-        let session = self.0.list.borrow().iter().find(|s| s.id == id).cloned();
+        let session = self
+            .0
+            .list
+            .borrow()
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .cloned();
         Ok(session.unwrap_or_default())
     }
 
-    /// The child exited: keep its last screen, forget the pane.
-    async fn ended(&self, id: &str, code: i64) {
-        let Some(pane) = self.0.panes.lock().unwrap().remove(id) else {
-            return;
-        };
-        let (tx, rx) = oneshot::channel();
-        let screen = match pane.screen.send(ScreenMsg::Plain(tx)) {
-            Ok(()) => rx.await.unwrap_or_default(),
-            Err(_) => String::new(),
-        };
-        let _ = pane.screen.send(ScreenMsg::Close);
-        let saved = sqlx::query(
-            "UPDATE terminals SET ended_ms = ?, exit_code = ?, last_screen = ? WHERE id = ?",
-        )
-        .bind(now_ms())
-        .bind(code)
-        .bind(screen)
-        .bind(id)
-        .execute(&self.0.pool)
-        .await;
-        if let Err(e) = saved {
-            eprintln!("anvil: saving an ended terminal session failed: {e}");
+    /// Runs `argv` in the helper as session `id`. Call with the sync lock held.
+    async fn spawn(
+        &self,
+        id: &str,
+        argv: &[String],
+        cwd: &str,
+        (cols, rows): (u16, u16),
+    ) -> Result<(), AppError> {
+        self.helper().await?;
+        let reply = self
+            .request(&Request::Spawn {
+                id: id.to_owned(),
+                argv: argv.to_vec(),
+                cwd: cwd.to_owned(),
+                cols,
+                rows,
+            })
+            .await
+            .map_err(|e| AppError::Precondition(format!("The terminal helper failed: {e}")))?;
+        if let Some(e) = reply.error {
+            return Err(AppError::Precondition(e));
         }
-        self.publish().await;
-    }
-
-    /// Hangs up on a session (SIGHUP, as closing a terminal window does); its exit is recorded when it goes.
-    pub fn stop(&self, id: &str) -> Result<(), AppError> {
-        let pane = self
-            .pane(id)
-            .ok_or_else(|| AppError::Precondition("That session is not running.".into()))?;
-        let _ = pane.killer.lock().unwrap().kill();
+        self.0.live.lock().unwrap().insert(
+            id.to_owned(),
+            Activity {
+                seen: now_ms(),
+                ..Default::default()
+            },
+        );
         Ok(())
     }
 
-    pub fn stop_all(&self) {
-        let panes: Vec<_> = self.0.panes.lock().unwrap().values().cloned().collect();
-        for p in panes {
-            let _ = p.killer.lock().unwrap().kill();
+    /// Reopens an ended Claude Code or pi session's conversation in a new process, in the same row.
+    pub async fn resume(&self, id: &str, command: &str) -> Result<(), AppError> {
+        let row: Option<(String, String, String, Option<i64>)> = sqlx::query_as(
+            "SELECT kind, cwd, agent_session_id, ended_ms FROM terminals WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.0.pool)
+        .await?;
+        let Some((kind, cwd, agent, ended)) = row else {
+            return Err(AppError::Invalid("No such session.".into()));
+        };
+        if ended.is_none() || self.running(id) {
+            return Err(AppError::Precondition("That session is running.".into()));
+        }
+        if !Path::new(&cwd).is_dir() {
+            return Err(AppError::Precondition(format!("Its folder is gone: {cwd}")));
+        }
+        let kind = Kind::parse(&kind).unwrap_or(Kind::Shell);
+        let argv = resume_argv(kind, command, &agent).map_err(AppError::Precondition)?;
+        {
+            let _one = self.0.sync.lock().await;
+            self.spawn(id, &argv, &cwd, (0, 0)).await?;
+            sqlx::query(
+                "UPDATE terminals SET ended_ms = NULL, exit_code = 0, argv = ?, started_ms = ? WHERE id = ?",
+            )
+            .bind(serde_json::to_string(&argv).expect("strings serialize"))
+            .bind(now_ms())
+            .bind(id)
+            .execute(&self.0.pool)
+            .await?;
+        }
+        self.publish().await;
+        Ok(())
+    }
+
+    /// Hangs up on a session (SIGHUP, as closing a terminal window does); its end is recorded when it goes.
+    pub async fn stop(&self, id: &str) -> Result<(), AppError> {
+        if !self.running(id) {
+            return Err(AppError::Precondition(
+                "That session is not running.".into(),
+            ));
+        }
+        self.request(&Request::Kill { id: id.to_owned() })
+            .await
+            .map_err(|e| AppError::Precondition(format!("The terminal helper failed: {e}")))?;
+        Ok(())
+    }
+
+    pub async fn stop_all(&self) {
+        if self.0.socket.exists() {
+            let _ = self.request(&Request::KillAll).await;
         }
     }
 
     pub async fn dismiss(&self, id: &str) -> Result<(), AppError> {
-        if self.pane(id).is_some() {
+        if self.running(id) {
             return Err(AppError::Precondition(
                 "Stop the session before dismissing it.".into(),
             ));
         }
-        sqlx::query("DELETE FROM terminals WHERE id = ?")
+        sqlx::query("DELETE FROM terminals WHERE id = ? AND ended_ms IS NOT NULL")
             .bind(id)
             .execute(&self.0.pool)
             .await?;
@@ -431,26 +469,75 @@ impl Terminals {
     }
 
     pub async fn mark_seen(&self, id: &str) {
-        if let Some(p) = self.pane(id) {
-            p.activity.lock().unwrap().seen = now_ms();
+        if let Some(a) = self.0.live.lock().unwrap().get_mut(id) {
+            a.seen = now_ms();
+        }
+        if self.running(id) {
+            let _ = self.request(&Request::Seen { id: id.to_owned() }).await;
             self.publish().await;
         }
     }
+
+    /// Stops the helper and every session in it, so the next session starts this Anvil's own.
+    pub async fn restart_helper(&self) {
+        let _one = self.0.sync.lock().await;
+        let _ = self.request(&Request::Shutdown).await;
+        *self.0.problem.lock().unwrap() = None;
+        self.0.live.lock().unwrap().clear();
+        if let Err(e) = self.sync_rows().await {
+            eprintln!("anvil: updating terminal sessions failed: {e}");
+        }
+        drop(_one);
+        self.publish().await;
+    }
 }
 
-/// Copies the child's output to its screen until the PTY closes.
-fn pump(mut reader: Box<dyn Read + Send>, screen: std_mpsc::Sender<ScreenMsg>) {
-    let mut buf = [0u8; 16 * 1024];
-    loop {
-        match reader.read(&mut buf) {
-            Ok(0) | Err(_) => return,
-            Ok(n) => {
-                if screen.send(ScreenMsg::Output(buf[..n].to_vec())).is_err() {
-                    return;
-                }
-            }
-        }
+/// One request on its own connection, answered by one line.
+pub async fn request_at(socket: &Path, request: &Request) -> std::io::Result<Reply> {
+    let stream = tokio::time::timeout(Duration::from_secs(5), UnixStream::connect(socket))
+        .await
+        .map_err(std::io::Error::other)??;
+    let (read, mut write) = stream.into_split();
+    let mut line = serde_json::to_vec(request).expect("serializable");
+    line.push(b'\n');
+    write.write_all(&line).await?;
+    let answer = tokio::time::timeout(
+        Duration::from_secs(10),
+        BufReader::new(read).lines().next_line(),
+    )
+    .await
+    .map_err(std::io::Error::other)??
+    .ok_or_else(|| std::io::Error::other("the helper closed the connection"))?;
+    serde_json::from_str(&answer).map_err(std::io::Error::other)
+}
+
+/// Starts `anvil pty <socket>` in its own session (`setsid`), so it outlives this process and its terminal.
+fn launch(socket: &Path) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    if let Some(dir) = socket.parent() {
+        std::fs::create_dir_all(dir)?;
     }
+    let log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(socket.with_file_name("pty.log"))?;
+    let mut cmd = std::process::Command::new(helper_bin());
+    cmd.arg("pty")
+        .arg(socket)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(log);
+    // SAFETY: setsid is async-signal-safe and touches no memory of this process.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn()?;
+    // Reaped when it exits, so it never lingers as a zombie of this process.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// `GET /terminal/{id}`: a view of one session. Browsers apply no CORS to WebSockets, so any page could open one:
@@ -477,12 +564,17 @@ pub async fn socket(
     if !offered.split(',').any(|p| p.trim() == token) {
         return (StatusCode::FORBIDDEN, "Missing or wrong token").into_response();
     }
-    let Some(pane) = terminals.pane(&id) else {
+    // Just after a restart the list may not have asked the helper yet: ask once before refusing.
+    if !terminals.running(&id) {
+        terminals.sync().await;
+    }
+    if !terminals.running(&id) {
         return (StatusCode::NOT_FOUND, "That session is not running").into_response();
-    };
+    }
+    let helper = terminals.0.socket.clone();
     // The protocol must be echoed back or the browser drops the socket.
     ws.protocols([token.to_owned()])
-        .on_upgrade(move |socket| view(pane, socket))
+        .on_upgrade(move |socket| view(helper, id, socket))
 }
 
 /// Control frames a view sends as text; input travels as binary.
@@ -491,42 +583,62 @@ struct Control {
     resize: Option<(u16, u16)>,
 }
 
-async fn view(pane: Arc<Pane>, mut socket: WebSocket) {
-    let Some((redraw, mut output)) = pane.attach().await else {
+/// Joins a browser view to the helper's view of the session until either side closes.
+async fn view(helper: PathBuf, id: String, mut socket: WebSocket) {
+    let Ok(stream) = UnixStream::connect(&helper).await else {
+        let _ = socket.send(Message::Close(None)).await;
         return;
     };
-    if socket.send(Message::Binary(redraw.into())).await.is_err() {
+    let (read, mut write) = stream.into_split();
+    let mut lines = BufReader::new(read).lines();
+    let send = |w: In| {
+        let mut line = serde_json::to_vec(&w).expect("serializable");
+        line.push(b'\n');
+        line
+    };
+    let mut attach = serde_json::to_vec(&Request::Attach { id }).expect("serializable");
+    attach.push(b'\n');
+    let accepted = match write.write_all(&attach).await {
+        Ok(()) => lines.next_line().await.ok().flatten(),
+        Err(_) => None,
+    };
+    if accepted
+        .and_then(|l| serde_json::from_str::<Reply>(&l).ok())
+        .is_none_or(|r| r.error.is_some())
+    {
+        let _ = socket.send(Message::Close(None)).await;
         return;
     }
     loop {
         tokio::select! {
-            out = output.recv() => match out {
-                Ok(bytes) => {
-                    if socket.send(Message::Binary(bytes.to_vec().into())).await.is_err() {
+            line = lines.next_line() => match line {
+                Ok(Some(line)) => {
+                    let Some(bytes) = serde_json::from_str::<Out>(&line).ok().and_then(|o| B64.decode(o.out).ok()) else {
+                        continue;
+                    };
+                    if socket.send(Message::Binary(bytes.into())).await.is_err() {
                         return;
                     }
                 }
-                // Too slow to keep up: start over from a fresh redraw (reset first, so nothing doubles).
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    let Some((redraw, rx)) = pane.attach().await else { return };
-                    output = rx;
-                    let mut frame = b"\x1bc".to_vec();
-                    frame.extend(redraw);
-                    if socket.send(Message::Binary(frame.into())).await.is_err() {
-                        return;
-                    }
-                }
-                // The session ended.
-                Err(broadcast::error::RecvError::Closed) => {
+                // The session ended, or the helper went away.
+                _ => {
                     let _ = socket.send(Message::Close(None)).await;
                     return;
                 }
             },
             msg = socket.recv() => match msg {
-                Some(Ok(Message::Binary(bytes))) => pane.write(&bytes),
+                Some(Ok(Message::Binary(bytes))) => {
+                    let line = send(In { input: Some(B64.encode(&bytes)), ..Default::default() });
+                    if write.write_all(&line).await.is_err() {
+                        return;
+                    }
+                }
                 Some(Ok(Message::Text(t))) => {
-                    if let Ok(Control { resize: Some((cols, rows)) }) = serde_json::from_str(&t) {
-                        pane.resize(cols, rows);
+                    if let Ok(Control { resize: Some(size) }) = serde_json::from_str(&t) {
+                        let line = send(In { resize: Some(size), ..Default::default() });
+                        if write.write_all(&line).await.is_err() {
+                            return;
+                        }
                     }
                 }
                 Some(Ok(_)) => {}

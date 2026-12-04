@@ -119,8 +119,10 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    with patches, `left_out` with reasons, `trimmed`, a `key` that moves with the review). Secret filtering lives
    there and in `local::secret_reason` (the Guide's local source uses it), never in a prompt builder, so every client
    gets it. The worktree's chat (`local_chats`) formats the context into pi's system prompt; Update sends it as a
-   message. **Terminals** (agent terminals) are not a pi session: `crates/server/src/terminals.rs` runs Claude Code,
-   pi or a shell interactively in a PTY, outside `agent/` and its model queue (`docs/decisions.md`, Agent terminals).
+   message. **Terminals** (agent terminals) are not a pi session: Claude Code, pi or a shell run interactively in a
+   PTY owned by the `anvil pty` helper (`pty.rs`); `terminals.rs` is Anvil's side (rows, list, WebSocket proxy),
+   outside `agent/` and its model queue (`docs/decisions.md`, Agent terminals). Server tests start the built binary as
+   the helper (`terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"))`); its socket sits beside each test's database.
    An MCP server that lets those CLIs read `ReviewContext` and file text is a later goal; it should not need chat
    reshaped.
 16. **pi profiles** (G14b): `agent::Profile` says how pi starts. `Isolated` (the default: chats, the Guide, `quick`)

@@ -2,13 +2,20 @@
 import { terminal } from './api.ts';
 import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 
-export const sessions = $state({ list: [] as TerminalSession[] });
+export const sessions = $state({
+	list: [] as TerminalSession[],
+	/** Why new sessions cannot start (the helper is from another Anvil); empty when they can. */
+	problem: ''
+});
 
 /** Reads the list until `signal` aborts, reconnecting after a failure (Anvil restarted). */
 export async function watchTerminals(signal: AbortSignal) {
 	while (!signal.aborted) {
 		try {
-			for await (const r of terminal.watchTerminals({}, { signal })) sessions.list = r.sessions;
+			for await (const r of terminal.watchTerminals({}, { signal })) {
+				sessions.list = r.sessions;
+				sessions.problem = r.helperProblem;
+			}
 		} catch {
 			if (signal.aborted) return;
 		}

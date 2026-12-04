@@ -1,6 +1,7 @@
 <!--
 	Every terminal session (agent terminals): what runs where, with Open, Stop and Stop all; ended ones stay until
-	dismissed. A dot marks a session that wants you (it rang the bell, or an agent went quiet after your input).
+	dismissed, and an agent's conversation can be resumed. A dot marks a session that wants you (it rang the bell, or an
+	agent went quiet after your input). Sessions run in the `anvil pty` helper and outlive an Anvil restart.
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
@@ -29,6 +30,12 @@
 		{#if running > 1}<button type="button" class={secondary} onclick={() => act(() => terminal.stopAllTerminals({}))}>Stop all</button>{/if}
 	</div>
 	{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
+	{#if sessions.problem}
+		<div role="alert" class="flex items-center gap-3 rounded-md border border-amber-500/50 p-2 text-[length:var(--type-control)]">
+			<span class="mr-auto">{sessions.problem}</span>
+			<button type="button" class={secondary} onclick={() => act(() => terminal.restartTerminalHelper({}))}>Restart helper</button>
+		</div>
+	{/if}
 	{#if !sessions.list.length}
 		<p class="text-[length:var(--type-control)] text-muted-foreground">None. Start one with New session on a repository or worktree below.</p>
 	{/if}
@@ -45,6 +52,7 @@
 				{#if s.running}
 					<button type="button" class={ghost} onclick={() => act(() => terminal.stopTerminal({ id: s.id }))}>Stop</button>
 				{:else}
+					{#if s.resumable}<button type="button" class={ghost} onclick={() => act(() => terminal.resumeTerminal({ id: s.id }))}>Resume</button>{/if}
 					<button type="button" class={ghost} onclick={() => act(() => terminal.dismissTerminal({ id: s.id }))}>Dismiss</button>
 				{/if}
 			</li>
