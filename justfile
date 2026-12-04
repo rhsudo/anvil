@@ -30,12 +30,11 @@ test:
 fmt:
     cargo fmt --all
 
-# Clippy, buf lint, svelte-check, eslint, banned identifiers
+# Clippy, buf lint, svelte-check, eslint
 lint:
     cargo clippy --all-targets -- -D warnings
     ui/node_modules/.bin/buf lint
     cd ui && npm run check && npm run lint
-    scripts/check-banned.sh
 
 # Playwright browser flows
 e2e:

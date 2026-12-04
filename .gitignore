@@ -6,3 +6,6 @@ node_modules/
 *.db-*
 /test-results/
 /playwright-report/
+
+# Agent instructions are tracked here (the global gitignore ignores AGENTS.md).
+!AGENTS.md

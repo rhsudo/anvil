@@ -1,0 +1,79 @@
+# Agent instructions — Anvil
+
+Anvil reviews pull requests on Forgejo. One Rust binary serves a Svelte UI over ConnectRPC and opens in a browser tab. AI work runs through `pi`. It began as a port of an Electron app (the donor, below); that port is finished.
+
+Plans and progress notes for each goal are local and not in this repository (`goals/`, `.ai/`). A pull request's description is its public record: what now works, the tests, deviations from the plan, known limits. A reviewer gets the context from it and from this file.
+
+## Invariants
+
+1. No Electron. A browser tab talks to the local service.
+2. Domain state lives in Rust and is pushed to the UI as events. The UI keeps a projection plus one XState machine per optimistic action; it never decides a domain transition.
+3. Proto-first: `proto/anvil/v1/*.proto` is the single source of truth. Never hand-edit `ui/src/client/`.
+4. Fixtures in `tests/fixtures/` are frozen copies from the donor; never regenerate them, so a mismatch is a bug.
+5. The UI is styled with Tailwind v4 on the donor's design tokens (`ui/src/tokens.css`). Use utility classes and the shared control classes in `ui/src/lib/ui.ts`; no component `<style>` blocks.
+6. AI runs only when the user asks, and every run can be seen and stopped: no hidden background model work.
+7. Never log, print or return a token.
+
+## Commands
+
+```sh
+cargo fmt                                    # CI checks it
+cargo clippy --all-targets -- -D warnings
+cargo test -p anvil-core -p anvil-server
+buf lint && buf breaking --against '.git#branch=main'   # when protos change
+cd ui && npm run check && npm run lint       # when the UI changes
+scripts/test-changed.sh                      # the tests a change touches (-n prints the plan)
+just perf                                    # the perf spec, on request only
+```
+
+Run only what a change touches, once. The full suites take about 10 minutes; CI runs them.
+
+## Tests
+
+- A new test must fail without the change: check it by stashing the source.
+- Playwright specs share one server and one database, in file order. Give each spec its own repository or head sha, wait for `Saved` after every settings save (sign-in included), and restore shared settings afterwards (the queue's Search is saved with its filters).
+- To prove a negative, wait as long as the thing would take, then look, and check the test fails with the guard removed.
+- More in `docs/adding-a-group.md`, section 4.
+
+## Commits and pull requests
+
+The repo is on Forgejo (`origin` = `git.example.com/rh/anvil`). You may commit, push and open PRs without asking.
+
+- `main` is unprotected and there is one contributor: small fixes (CI, docs, typos) may go straight to `main`.
+- A piece of planned work gets its own branch and PR, so light CI runs and the PR records it.
+- PRs merge by squash only, so a branch's history does not need tidying.
+- Open PRs with `tea` and the `drover` login:
+  `tea pr create --login drover --repo rh/anvil --base main --head <branch> --title "…" --description "…"`
+- CI: `Checks (light)` on PRs, `Checks (full)` on pushes to `main`. A branch push alone runs nothing.
+- Never merge a PR; the user merges.
+- Review findings: give a verdict on each (Confirmed / Partly / Not a bug / Intended, with code evidence) and change no code until the user says to fix.
+
+## Running Anvil locally
+
+- The user's own Anvil runs on `127.0.0.1:7878`: never touch it. Demos use `ANVIL_ADDR=127.0.0.1:7879` and are stopped by PID or port, never by process name.
+- Never share `CARGO_TARGET_DIR` between a git worktree and the main checkout: debug builds read `ui/build` from the path they were built at.
+
+## Docs (read when)
+
+| File | Read when |
+|---|---|
+| `docs/adding-a-group.md` | adding a feature: the proto → actor → service → UI wiring, mocks, tests |
+| `docs/decisions.md` | changing a library or a design choice recorded there |
+| `docs/continuous-integration.md` | CI, its cache, or the perf spec |
+| `docs/parity.md` | touching a screen or test ported from the donor: what was kept, changed or dropped |
+
+## Layout
+
+```
+proto/anvil/v1/     ConnectRPC schema
+crates/core/         domain logic, no I/O
+crates/server/       axum + ConnectRPC services, SQLite, Forgejo adapter, pi driver
+ui/                  SvelteKit (static adapter), XState
+ui/src/client/       generated ConnectRPC client, never edited
+tests/fixtures/      frozen fixtures copied from the donor
+e2e/                 Playwright
+```
+
+## Donor repo
+
+`/Users/me/workspace/gnosis`, the original Electron app at `3e1d1de3`. Read-only: never modify it or commit to it, and never use its name in identifiers. `docs/parity.md` names its files.
