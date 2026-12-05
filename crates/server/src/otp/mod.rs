@@ -91,13 +91,14 @@ macro_rules! requests {
         }
     };
     ($server:ty, $call:ident { $( $msg:ident => $out:ty $(, timeout = $t:expr)? );+ $(;)? }) => {
-        pub enum $call { $( $msg($msg, $crate::otp::ReplyTo<$out>), )+ }
+        // Boxed: a call is as small as a pointer, whatever its message carries.
+        pub enum $call { $( $msg(Box<$msg>, $crate::otp::ReplyTo<$out>), )+ }
         $(
             impl $crate::otp::Request<$server> for $msg {
                 type Out = $out;
                 $( const TIMEOUT: std::time::Duration = $t; )?
                 fn call(self, from: $crate::otp::ReplyTo<$out>) -> $call {
-                    $call::$msg(self, from)
+                    $call::$msg(Box::new(self), from)
                 }
             }
         )+
@@ -105,7 +106,7 @@ macro_rules! requests {
             async fn dispatch(self, server: &mut $server, me: &$crate::otp::Ctx<$server>) -> $crate::otp::Flow {
                 match self {
                     $( $call::$msg(m, from) =>
-                        <$server as $crate::otp::HandleCall<$msg>>::handle_call(server, m, me)
+                        <$server as $crate::otp::HandleCall<$msg>>::handle_call(server, *m, me)
                             .await
                             .answer(from, server, me), )+
                 }

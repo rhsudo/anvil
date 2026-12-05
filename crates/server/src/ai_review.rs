@@ -9,14 +9,16 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
-use crate::otp::Handle;
+use crate::otp::{
+    CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, INFINITY, Reason, Reply,
+};
+use crate::{casts, requests};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
-use tokio::sync::{Mutex, watch};
-use tokio::task::JoinHandle;
+use tokio::sync::watch;
+use tokio::task::AbortHandle;
 
 use anvil_core::ai_review::{
     self, Header, Note, Placement, Prompt, inline_message, local_message, placement, pr_message,
@@ -58,18 +60,13 @@ struct Summary {
     pre_existing: u32,
 }
 
-struct Run {
-    state: watch::Sender<pb::WatchAiReviewResponse>,
-    task: Option<JoinHandle<()>>,
-}
-
+/// What the reviews' work reads and calls: no state of its own, so a handle and a running review each hold a copy.
 #[derive(Clone)]
-pub struct AiReviews {
+struct Work {
     pool: SqlitePool,
     agent: Agent,
     pr: Handle<PrActor>,
     queue: Handle<QueueActor>,
-    runs: Arc<Mutex<HashMap<String, Run>>>,
 }
 
 /// The folder pi runs in, removed when the run ends, is cancelled or fails: a temporary folder, holding a worktree of
@@ -328,29 +325,7 @@ fn result_proto(
     }
 }
 
-impl AiReviews {
-    pub fn new(
-        pool: SqlitePool,
-        agent: Agent,
-        pr: Handle<PrActor>,
-        queue: Handle<QueueActor>,
-    ) -> Self {
-        Self {
-            pool,
-            agent,
-            pr,
-            queue,
-            runs: Arc::default(),
-        }
-    }
-
-    pub fn with_agent(&self, agent: Agent) -> Self {
-        Self {
-            agent,
-            ..self.clone()
-        }
-    }
-
+impl Work {
     async fn source(&self, repo: &str, number: u64) -> Result<GuideSource, AppError> {
         self.pr
             .send(GetGuideSource {
@@ -390,38 +365,6 @@ impl AiReviews {
         }))
     }
 
-    /// The review's AI review state now, then each change. Keyed by the review's url: a local worktree has one,
-    /// whatever its mode.
-    pub async fn watch(
-        &self,
-        repo: &str,
-        number: u64,
-    ) -> Result<(String, watch::Receiver<pb::WatchAiReviewResponse>), AppError> {
-        let source = self.source(repo, number).await?;
-        let key = source.url.clone();
-        if let Some(run) = self.runs.lock().await.get(&key) {
-            run.state
-                .send_if_modified(|s| match s.result.as_option_mut() {
-                    Some(r) if r.stale != (r.head_sha != source.head_sha) => {
-                        r.stale = !r.stale;
-                        true
-                    }
-                    _ => false,
-                });
-            return Ok((key, run.state.subscribe()));
-        }
-        let result = self.stored(&key, &source.head_sha).await?;
-        let mut runs = self.runs.lock().await;
-        let run = runs.entry(key.clone()).or_insert_with(|| Run {
-            state: watch::Sender::new(pb::WatchAiReviewResponse {
-                result: result.into(),
-                ..Default::default()
-            }),
-            task: None,
-        });
-        Ok((key, run.state.subscribe()))
-    }
-
     async fn options(&self) -> Result<Options, AppError> {
         let mut o: Options = actors::get(&self.pool, OPTIONS)
             .await?
@@ -435,7 +378,7 @@ impl AiReviews {
         Ok(o)
     }
 
-    pub async fn setup(&self, repo: &str) -> Result<pb::GetAiReviewSetupResponse, AppError> {
+    async fn setup(&self, repo: &str) -> Result<pb::GetAiReviewSetupResponse, AppError> {
         let o = self.options().await?;
         let options = pb::AiReviewOptions {
             model: o.model,
@@ -463,71 +406,6 @@ impl AiReviews {
                 ..Default::default()
             },
         })
-    }
-
-    /// Starts a review; refused while one runs for the same review.
-    pub async fn start(&self, repo: &str, number: u64, options: Options) -> Result<(), AppError> {
-        let models = self.agent.models().await.map_err(AppError::Precondition)?;
-        let Some(model) = models.into_iter().find(|m| m.id == options.model) else {
-            return Err(AppError::Invalid(format!(
-                "pi has no model {:?}",
-                options.model
-            )));
-        };
-        let account = self.account(repo).await?;
-        let (key, mut rx) = self.watch(repo, number).await?;
-        let mut runs = self.runs.lock().await;
-        let run = runs.get_mut(&key).expect("watch made it");
-        if matches!(
-            rx.borrow_and_update().state,
-            Some(pb::watch_ai_review_response::State::Running(_))
-        ) {
-            return Err(AppError::Precondition(
-                "A review is already running here.".into(),
-            ));
-        }
-        actors::put(
-            &self.pool,
-            OPTIONS,
-            &serde_json::to_string(&options).unwrap_or_default(),
-        )
-        .await?;
-        run.state.send_modify(|s| {
-            s.state = Some(pb::watch_ai_review_response::State::Running(Box::new(
-                pb::watch_ai_review_response::Running {
-                    model: model.id.clone(),
-                    started_ms: now_ms(),
-                    waiting: true,
-                    ..Default::default()
-                },
-            )));
-        });
-        let (this, repo, state) = (self.clone(), repo.to_string(), run.state.clone());
-        run.task = Some(tokio::spawn(async move {
-            let chat = format!("review-{:x}-{}", now_ms(), nonce());
-            let mut answer = String::new();
-            let outcome = this
-                .review(
-                    &repo,
-                    number,
-                    &account,
-                    &options,
-                    &model,
-                    &chat,
-                    &state,
-                    &mut answer,
-                )
-                .await;
-            let _ = this.agent.close(&chat).await;
-            state.send_modify(|s| match outcome {
-                Ok(result) => {
-                    s.result = Some(result).into();
-                    s.state = None;
-                }
-                Err(e) => s.state = Some(failed(e, &chat, answer, &model.id)),
-            });
-        }));
-        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -726,26 +604,8 @@ impl AiReviews {
         ))
     }
 
-    /// Ends the running review and its pi; the last result stays.
-    pub async fn cancel(&self, repo: &str, number: u64) -> Result<(), AppError> {
-        let source = self.source(repo, number).await?;
-        if let Some(run) = self.runs.lock().await.get_mut(&source.url) {
-            if let Some(task) = run.task.take() {
-                task.abort();
-            }
-            run.state.send_modify(|s| {
-                if let Some(pb::watch_ai_review_response::State::Running(r)) = &s.state {
-                    let (agent, chat) = (self.agent.clone(), r.chat_id.clone());
-                    tokio::spawn(async move { agent.close(&chat).await });
-                }
-                s.state = None;
-            });
-        }
-        Ok(())
-    }
-
     /// Every draft of the review (the reader's and the AI's) as Plannotator's Markdown export.
-    pub async fn markdown(&self, repo: &str, number: u64) -> Result<String, AppError> {
+    async fn markdown(&self, repo: &str, number: u64) -> Result<String, AppError> {
         let account = self.account(repo).await?;
         let src = source(&self.pool, repo).await?;
         let loaded = load(&src, repo, number, None).await?;
@@ -793,5 +653,362 @@ impl AiReviews {
             },
         };
         Ok(ai_review::handoff(&header, &notes))
+    }
+}
+
+/// The AI reviews: a cheap handle to the `ai_reviews` server, which owns each review's run (its state channel and the
+/// task running it). Reads that change no run (the PR, the stored result, the setup, the export) run in the caller.
+#[derive(Clone)]
+pub struct AiReviews {
+    work: Work,
+    server: Handle<AiReviewsServer>,
+}
+
+/// The server is restarting (or gone): the call is refused, not lost.
+fn down(e: CallError) -> AppError {
+    AppError::Precondition(format!("The AI reviews are unavailable: {e}"))
+}
+
+/// Ends a review's chat (its saved session stays on disk), off the caller's way; a failure is reported.
+fn close_chat(agent: &Agent, chat: String) {
+    let agent = agent.clone();
+    tokio::spawn(async move {
+        if let Err(e) = agent.close(&chat).await {
+            eprintln!("anvil: closing chat {chat} failed: {e}");
+        }
+    });
+}
+
+impl AiReviews {
+    /// The handle; nothing runs until `child_spec` is started under `runs_sup`.
+    pub fn new(
+        pool: SqlitePool,
+        agent: Agent,
+        pr: Handle<PrActor>,
+        queue: Handle<QueueActor>,
+    ) -> Self {
+        Self {
+            work: Work {
+                pool,
+                agent,
+                pr,
+                queue,
+            },
+            server: Handle::new(),
+        }
+    }
+
+    pub fn child_spec(&self) -> ChildSpec {
+        ChildSpec::worker("ai_reviews", &self.server, ())
+    }
+
+    pub fn with_agent(&self, agent: Agent) -> Self {
+        let mut me = self.clone();
+        me.work.agent = agent;
+        me
+    }
+
+    /// The review's AI review state now, then each change. Keyed by the review's url: a local worktree has one,
+    /// whatever its mode.
+    pub async fn watch(
+        &self,
+        repo: &str,
+        number: u64,
+    ) -> Result<(String, watch::Receiver<pb::WatchAiReviewResponse>), AppError> {
+        let attach = self.attach(repo, number).await?;
+        let key = attach.key.clone();
+        Ok((key, self.server.send(attach).await.map_err(down)?))
+    }
+
+    async fn attach(&self, repo: &str, number: u64) -> Result<ai_reviews::Attach, AppError> {
+        let source = self.work.source(repo, number).await?;
+        let result = self.work.stored(&source.url, &source.head_sha).await?;
+        Ok(ai_reviews::Attach {
+            key: source.url,
+            head_sha: source.head_sha,
+            result,
+        })
+    }
+
+    pub async fn setup(&self, repo: &str) -> Result<pb::GetAiReviewSetupResponse, AppError> {
+        self.work.setup(repo).await
+    }
+
+    /// Starts a review; refused while one runs for the same review.
+    pub async fn start(&self, repo: &str, number: u64, options: Options) -> Result<(), AppError> {
+        let models = self
+            .work
+            .agent
+            .models()
+            .await
+            .map_err(AppError::Precondition)?;
+        let Some(model) = models.into_iter().find(|m| m.id == options.model) else {
+            return Err(AppError::Invalid(format!(
+                "pi has no model {:?}",
+                options.model
+            )));
+        };
+        let account = self.work.account(repo).await?;
+        let msg = ai_reviews::Begin {
+            attach: self.attach(repo, number).await?,
+            repo: repo.to_owned(),
+            number,
+            account,
+            model,
+            options,
+            work: self.work.clone(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Ends the running review and its pi; the last result stays.
+    pub async fn cancel(&self, repo: &str, number: u64) -> Result<(), AppError> {
+        let source = self.work.source(repo, number).await?;
+        let msg = ai_reviews::Cancel(source.url, self.work.agent.clone());
+        self.server.send(msg).await.map_err(down)
+    }
+
+    /// Every draft of the review (the reader's and the AI's) as Plannotator's Markdown export.
+    pub async fn markdown(&self, repo: &str, number: u64) -> Result<String, AppError> {
+        self.work.markdown(repo, number).await
+    }
+}
+
+struct Run {
+    state: watch::Sender<pb::WatchAiReviewResponse>,
+    /// The review running, a monitored task; numbered so a cancelled one's end changes nothing.
+    task: Option<(u64, AbortHandle)>,
+}
+
+/// The `ai_reviews` server: each review's run, by its url.
+pub struct AiReviewsServer {
+    runs: HashMap<String, Run>,
+    started: u64,
+}
+
+/// What a finished (or crashed) review brings back to the server.
+pub struct Ran {
+    key: String,
+    n: u64,
+    /// The result or why it failed, with pi's answer for the failure view.
+    outcome: Result<(Result<pb::AiReviewResult, String>, String), Reason>,
+    chat: String,
+    model: String,
+    agent: Agent,
+}
+
+pub mod ai_reviews {
+    use super::*;
+
+    /// The review's run, made from its stored result when it has none yet.
+    pub struct Attach {
+        pub key: String,
+        pub head_sha: String,
+        pub result: Option<pb::AiReviewResult>,
+    }
+    pub struct Begin {
+        pub attach: Attach,
+        pub repo: String,
+        pub number: u64,
+        pub account: String,
+        pub model: crate::agent::Model,
+        pub options: Options,
+        pub(super) work: Work,
+    }
+    pub struct Cancel(pub String, pub Agent);
+
+    requests!(AiReviewsServer, Call {
+        Attach => watch::Receiver<pb::WatchAiReviewResponse>;
+        Begin => Result<(), AppError>, timeout = INFINITY;
+        Cancel => ();
+    });
+    casts!(AiReviewsServer, Cast {});
+}
+
+impl GenServer for AiReviewsServer {
+    type Args = ();
+    type Call = ai_reviews::Call;
+    type Cast = ai_reviews::Cast;
+    type Info = Box<Ran>;
+
+    async fn init(_: (), _: &Ctx<Self>) -> Result<Self, String> {
+        Ok(Self {
+            runs: HashMap::new(),
+            started: 0,
+        })
+    }
+
+    async fn handle_info(&mut self, r: Box<Ran>, _: &Ctx<Self>) -> Flow {
+        let Ran {
+            key,
+            n,
+            outcome,
+            chat,
+            model,
+            agent,
+        } = *r;
+        let Some(run) = self.runs.get_mut(&key) else {
+            return Flow::Continue;
+        };
+        // Cancelled, or replaced by a newer review: that one owns the run now.
+        if run.task.as_ref().is_none_or(|(m, _)| *m != n) {
+            return Flow::Continue;
+        }
+        run.task = None;
+        close_chat(&agent, chat.clone());
+        run.state.send_modify(|s| match outcome {
+            Ok((Ok(result), _)) => {
+                s.result = Some(result).into();
+                s.state = None;
+            }
+            Ok((Err(e), answer)) => s.state = Some(failed(e, &chat, answer, &model)),
+            Err(reason) => {
+                s.state = Some(failed(
+                    format!("The review stopped: {reason}"),
+                    &chat,
+                    String::new(),
+                    &model,
+                ))
+            }
+        });
+        Flow::Continue
+    }
+}
+
+impl AiReviewsServer {
+    /// The review's run, made from its stored result when it has none; its stale mark follows the head.
+    fn attach(&mut self, a: &ai_reviews::Attach) -> &mut Run {
+        let run = self.runs.entry(a.key.clone()).or_insert_with(|| Run {
+            state: watch::Sender::new(pb::WatchAiReviewResponse {
+                result: a.result.clone().into(),
+                ..Default::default()
+            }),
+            task: None,
+        });
+        run.state
+            .send_if_modified(|s| match s.result.as_option_mut() {
+                Some(r) if r.stale != (r.head_sha != a.head_sha) => {
+                    r.stale = !r.stale;
+                    true
+                }
+                _ => false,
+            });
+        run
+    }
+}
+
+impl HandleCall<ai_reviews::Attach> for AiReviewsServer {
+    async fn handle_call(
+        &mut self,
+        a: ai_reviews::Attach,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, ai_reviews::Attach> {
+        Reply::now(self.attach(&a).state.subscribe())
+    }
+}
+
+impl HandleCall<ai_reviews::Begin> for AiReviewsServer {
+    async fn handle_call(
+        &mut self,
+        b: ai_reviews::Begin,
+        me: &Ctx<Self>,
+    ) -> Reply<Self, ai_reviews::Begin> {
+        let ai_reviews::Begin {
+            attach,
+            repo,
+            number,
+            account,
+            model,
+            options,
+            work,
+        } = b;
+        if matches!(
+            self.attach(&attach).state.borrow().state,
+            Some(pb::watch_ai_review_response::State::Running(_))
+        ) {
+            return Reply::now(Err(AppError::Precondition(
+                "A review is already running here.".into(),
+            )));
+        }
+        let saved = actors::put(
+            &work.pool,
+            OPTIONS,
+            &serde_json::to_string(&options).unwrap_or_default(),
+        )
+        .await;
+        if let Err(e) = saved {
+            return Reply::now(Err(e.into()));
+        }
+        self.started += 1;
+        let n = self.started;
+        // Borrowed again after the await; nothing else ran meanwhile (one message at a time).
+        let run = self.attach(&attach);
+        run.state.send_modify(|s| {
+            s.state = Some(pb::watch_ai_review_response::State::Running(Box::new(
+                pb::watch_ai_review_response::Running {
+                    model: model.id.clone(),
+                    started_ms: now_ms(),
+                    waiting: true,
+                    ..Default::default()
+                },
+            )));
+        });
+        let (state, chat) = (
+            run.state.clone(),
+            format!("review-{:x}-{}", now_ms(), nonce()),
+        );
+        let (key, model_id, agent) = (attach.key, model.id.clone(), work.agent.clone());
+        let task = {
+            let chat = chat.clone();
+            tokio::spawn(async move {
+                let mut answer = String::new();
+                let outcome = work
+                    .review(
+                        &repo,
+                        number,
+                        &account,
+                        &options,
+                        &model,
+                        &chat,
+                        &state,
+                        &mut answer,
+                    )
+                    .await;
+                (outcome, answer)
+            })
+        };
+        run.task = Some((n, task.abort_handle()));
+        me.monitor(task, move |outcome| {
+            Box::new(Ran {
+                key,
+                n,
+                outcome,
+                chat,
+                model: model_id,
+                agent,
+            })
+        });
+        Reply::now(Ok(()))
+    }
+}
+
+impl HandleCall<ai_reviews::Cancel> for AiReviewsServer {
+    async fn handle_call(
+        &mut self,
+        ai_reviews::Cancel(key, agent): ai_reviews::Cancel,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, ai_reviews::Cancel> {
+        if let Some(run) = self.runs.get_mut(&key) {
+            if let Some((_, task)) = run.task.take() {
+                task.abort();
+            }
+            run.state.send_modify(|s| {
+                if let Some(pb::watch_ai_review_response::State::Running(r)) = &s.state {
+                    close_chat(&agent, r.chat_id.clone());
+                }
+                s.state = None;
+            });
+        }
+        Reply::now(())
     }
 }

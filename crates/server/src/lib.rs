@@ -43,7 +43,7 @@ use rust_embed::RustEmbed;
 use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
 
 use actors::{AuthActor, EventBus, SettingsActor};
-use otp::{ChildSpec, Flags, Handle, Root, Strategy};
+use otp::{ChildSpec, Flags, Handle, Root, Strategy, Supervisor};
 use pr::PrActor;
 use proto::anvil::v1::{
     AgentServiceExt, AiReviewServiceExt, AuthServiceExt, GoalServiceExt, GuideServiceExt,
@@ -126,6 +126,12 @@ pub async fn start_actors_with(
     let agent = agent::Agent::new(agent::PiConfig::new(
         &dirs::data_dir().unwrap_or_default().join("anvil"),
     ));
+    let briefings =
+        briefings::Briefings::new(pool.clone(), agent.clone(), pr.clone(), queue.clone());
+    let ai_reviews =
+        ai_review::AiReviews::new(pool.clone(), agent.clone(), pr.clone(), queue.clone());
+    let guides = guide::Guides::new(pool.clone(), agent.clone(), pr.clone());
+    let runs_sup = Handle::<Supervisor>::new();
     let root = Root::start(
         ROOT_FLAGS,
         vec![
@@ -139,6 +145,21 @@ pub async fn start_actors_with(
                 (pool.clone(), bus.clone(), now, sync_every),
             ),
             ChildSpec::worker("pr", &pr, (pool.clone(), queue.clone())),
+            // Each run a monitored task of its server; one server's crash leaves the others' runs alone.
+            ChildSpec::supervisor(
+                "runs_sup",
+                &runs_sup,
+                Flags {
+                    strategy: Strategy::OneForOne,
+                    intensity: 3,
+                    period: Duration::from_secs(60),
+                },
+                vec![
+                    guides.child_spec(),
+                    ai_reviews.child_spec(),
+                    briefings.child_spec(),
+                ],
+            ),
             board.child_spec(),
             terminals.child_spec(),
             issues.child_spec(pool.clone()),
@@ -146,8 +167,6 @@ pub async fn start_actors_with(
         ],
     )
     .await?;
-    let briefings =
-        briefings::Briefings::new(pool.clone(), agent.clone(), pr.clone(), queue.clone());
     // The model queue's limit, as Settings left it.
     let (limit, read) = (agent.clone(), pool.clone());
     tokio::spawn(async move {
@@ -166,13 +185,8 @@ pub async fn start_actors_with(
         terminals,
         issues,
         auth,
-        ai_reviews: ai_review::AiReviews::new(
-            pool.clone(),
-            agent.clone(),
-            pr.clone(),
-            queue.clone(),
-        ),
-        guides: guide::Guides::new(pool, agent.clone(), pr.clone()),
+        ai_reviews,
+        guides,
         briefings,
         pr,
         agent,

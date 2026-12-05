@@ -3,14 +3,16 @@
 //! page listens to. The last guide per PR is kept in SQLite with the sections marked reviewed.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::otp::Handle;
+use crate::otp::{
+    CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, INFINITY, Reason, Reply, Root,
+};
+use crate::{casts, requests};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
-use tokio::sync::{Mutex, watch};
-use tokio::task::JoinHandle;
+use tokio::sync::watch;
+use tokio::task::AbortHandle;
 
 use anvil_core::guide::{
     self, extract_marked, prompt_limit, prompt_tokens, user_message, validate,
@@ -259,35 +261,8 @@ fn guide_proto(
     }
 }
 
-struct Run {
-    state: watch::Sender<pb::WatchGuideResponse>,
-    task: Option<JoinHandle<()>>,
-    /// The sections' pictures being drawn (G8), one after another.
-    pictures: Option<JoinHandle<()>>,
-    /// A Draw again is preparing its pictures (reading the guide and the PR): a second one is refused.
-    claimed: bool,
-}
-
-impl Run {
-    /// A guide being written or pictures being drawn (or about to be).
-    fn busy(&self) -> bool {
-        self.claimed
-            || self.pictures.as_ref().is_some_and(|p| !p.is_finished())
-            || matches!(
-                self.state.borrow().state,
-                Some(pb::watch_guide_response::State::Writing(_))
-            )
-    }
-
-    fn stop_pictures(&mut self) {
-        if let Some(task) = self.pictures.take() {
-            task.abort();
-        }
-    }
-}
-
 /// A section's picture to draw: the section, what the writer and critic read, and the planner's brief.
-struct PictureJob {
+pub struct PictureJob {
     section: usize,
     source: String,
     brief: serde_json::Value,
@@ -392,12 +367,20 @@ async fn pictures(pool: &SqlitePool, key: &str) -> HashMap<usize, pb::Picture> {
         .collect()
 }
 
+/// What the guides' work reads and calls: no state of its own, so a handle and a running task each hold a copy.
 #[derive(Clone)]
-pub struct Guides {
+struct Work {
     pool: SqlitePool,
     agent: Agent,
     pr: Handle<PrActor>,
-    runs: Arc<Mutex<HashMap<String, Run>>>,
+}
+
+/// The guides: a cheap handle to the `guides` server, which owns each PR's run (its state channel, the task writing
+/// it and the pictures being drawn). Reads that change no run (the PR, the stored guide, the setup) run in the caller.
+#[derive(Clone)]
+pub struct Guides {
+    work: Work,
+    server: Handle<GuidesServer>,
 }
 
 fn failed(message: impl Into<String>, answer: &str) -> pb::watch_guide_response::State {
@@ -408,24 +391,158 @@ fn failed(message: impl Into<String>, answer: &str) -> pb::watch_guide_response:
     }))
 }
 
+/// The server is restarting (or gone): the call is refused, not lost.
+fn down(e: CallError) -> AppError {
+    AppError::Precondition(format!("The guides are unavailable: {e}"))
+}
+
+/// Ends a chat whose run is over or cancelled; its saved session stays on disk. Off the caller's way, and reported.
+fn close_chat(agent: &Agent, chat: String) {
+    let agent = agent.clone();
+    tokio::spawn(async move {
+        if let Err(e) = agent.close(&chat).await {
+            eprintln!("anvil: closing chat {chat} failed: {e}");
+        }
+    });
+}
+
 impl Guides {
+    /// The handle; nothing runs until `child_spec` is started (under `runs_sup`, or by `start`).
     pub fn new(pool: SqlitePool, agent: Agent, pr: Handle<PrActor>) -> Self {
         Self {
-            pool,
-            agent,
-            pr,
-            runs: Arc::default(),
+            work: Work { pool, agent, pr },
+            server: Handle::new(),
         }
+    }
+
+    pub fn child_spec(&self) -> ChildSpec {
+        ChildSpec::worker("guides", &self.server, ())
+    }
+
+    /// Guides on their own tree, outside Anvil's root (tests: another Anvil reading what this one stored).
+    pub async fn start(
+        pool: SqlitePool,
+        agent: Agent,
+        pr: Handle<PrActor>,
+    ) -> Result<(Self, Root), String> {
+        let guides = Self::new(pool, agent, pr);
+        let root = Root::start(crate::ROOT_FLAGS, vec![guides.child_spec()]).await?;
+        Ok((guides, root))
     }
 
     /// The same guides, written through another agent.
     pub fn with_agent(&self, agent: Agent) -> Self {
-        Self {
-            agent,
-            ..self.clone()
-        }
+        let mut me = self.clone();
+        me.work.agent = agent;
+        me
     }
 
+    /// The PR's guide state now, then each change.
+    pub async fn watch(
+        &self,
+        repo: &str,
+        number: u64,
+    ) -> Result<watch::Receiver<pb::WatchGuideResponse>, AppError> {
+        let key = format!("{repo}#{number}");
+        let source = self.work.source(repo, number, false).await?;
+        let guide = self.work.stored(&key, &source).await?;
+        let msg = guides::Attach {
+            key,
+            head_sha: source.head_sha,
+            guide,
+        };
+        self.server.send(msg).await.map_err(down)
+    }
+
+    /// The options to start from, and each model with whether this PR fits it.
+    pub async fn setup(&self, repo: &str, number: u64) -> Result<pb::GetSetupResponse, AppError> {
+        self.work.setup(repo, number).await
+    }
+
+    /// Starts writing a guide; refused while one is being written.
+    pub async fn generate(
+        &self,
+        repo: &str,
+        number: u64,
+        options: GuideOptions,
+    ) -> Result<(), AppError> {
+        let models = self
+            .work
+            .agent
+            .models()
+            .await
+            .map_err(AppError::Precondition)?;
+        let Some(model) = models.into_iter().find(|m| m.id == options.model) else {
+            return Err(AppError::Invalid(format!(
+                "pi has no model {:?}",
+                options.model
+            )));
+        };
+        let key = format!("{repo}#{number}");
+        let source = self.work.source(repo, number, false).await?;
+        let guide = self.work.stored(&key, &source).await?;
+        let msg = guides::Begin {
+            attach: guides::Attach {
+                key,
+                head_sha: source.head_sha,
+                guide,
+            },
+            repo: repo.to_owned(),
+            number,
+            model,
+            options,
+            work: self.work.clone(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Draws the guide's pictures that stopped before they finished (no stored picture, though planned), as after a
+    /// guide is written: in order, in the background, cancellable. Only for the guide of the PR's current head.
+    pub async fn draw_again(&self, repo: &str, number: u64) -> Result<(), AppError> {
+        self.watch(repo, number).await?;
+        let key = format!("{repo}#{number}");
+        // Claimed before the slow reads, so a second click is refused instead of starting a second drawing.
+        self.server
+            .send(guides::Claim(key.clone()))
+            .await
+            .map_err(down)??;
+        let prepared = self.work.stopped_pictures(&key, repo, number).await;
+        let msg = guides::Draw {
+            key,
+            label: crate::local::label(repo, number),
+            prepared,
+            work: self.work.clone(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Ends the guide being written and its pi (the session stays on disk); the last guide stays.
+    pub async fn cancel(&self, repo: &str, number: u64) -> Result<(), AppError> {
+        let msg = guides::Cancel(format!("{repo}#{number}"), self.work.agent.clone());
+        self.server.send(msg).await.map_err(down)
+    }
+
+    pub async fn set_reviewed(
+        &self,
+        repo: &str,
+        number: u64,
+        section: usize,
+        reviewed: bool,
+    ) -> Result<(), AppError> {
+        let key = self
+            .work
+            .set_reviewed(repo, number, section, reviewed)
+            .await?;
+        let msg = guides::Reviewed {
+            key,
+            section,
+            reviewed,
+        };
+        self.server.send(msg).await.map_err(down)
+    }
+}
+
+impl Work {
     async fn source(&self, repo: &str, number: u64, noise: bool) -> Result<GuideSource, AppError> {
         self.pr
             .send(GetGuideSource {
@@ -458,40 +575,6 @@ impl Guides {
                 &pictures,
             ))
         }))
-    }
-
-    /// The PR's guide state now, then each change.
-    pub async fn watch(
-        &self,
-        repo: &str,
-        number: u64,
-    ) -> Result<watch::Receiver<pb::WatchGuideResponse>, AppError> {
-        let key = format!("{repo}#{number}");
-        let source = self.source(repo, number, false).await?;
-        if let Some(run) = self.runs.lock().await.get(&key) {
-            // The head may have moved since the guide was written or last watched.
-            run.state
-                .send_if_modified(|s| match s.guide.as_option_mut() {
-                    Some(g) if g.stale != (g.head_sha != source.head_sha) => {
-                        g.stale = !g.stale;
-                        true
-                    }
-                    _ => false,
-                });
-            return Ok(run.state.subscribe());
-        }
-        let guide = self.stored(&key, &source).await?;
-        let mut runs = self.runs.lock().await;
-        let run = runs.entry(key).or_insert_with(|| Run {
-            state: watch::Sender::new(pb::WatchGuideResponse {
-                guide: guide.into(),
-                ..Default::default()
-            }),
-            task: None,
-            pictures: None,
-            claimed: false,
-        });
-        Ok(run.state.subscribe())
     }
 
     /// The options to start from, and each model with whether this PR fits it.
@@ -538,99 +621,36 @@ impl Guides {
         })
     }
 
-    /// Starts writing a guide; refused while one is being written.
-    pub async fn generate(
+    async fn ask(
         &self,
-        repo: &str,
-        number: u64,
-        options: GuideOptions,
-    ) -> Result<(), AppError> {
-        let models = self.agent.models().await.map_err(AppError::Precondition)?;
-        let Some(model) = models.into_iter().find(|m| m.id == options.model) else {
-            return Err(AppError::Invalid(format!(
-                "pi has no model {:?}",
-                options.model
-            )));
-        };
-        let mut rx = self.watch(repo, number).await?;
-        let key = format!("{repo}#{number}");
-        let mut runs = self.runs.lock().await;
-        let run = runs.get_mut(&key).expect("watch made it");
-        if matches!(
-            rx.borrow_and_update().state,
-            Some(pb::watch_guide_response::State::Writing(_))
-        ) {
-            return Err(AppError::Precondition(
-                "A guide is already being written for this PR.".into(),
-            ));
-        }
-        actors::put(
-            &self.pool,
-            OPTIONS,
-            &serde_json::to_string(&options).unwrap_or_default(),
-        )
-        .await?;
-        let chat = chat_id(repo, number);
-        self.agent
-            .open_chat(&chat, &model.id, &options.thinking)
-            .await
-            .map_err(AppError::Precondition)?;
-        self.agent
-            .set_label(
-                &chat,
-                &format!("Guide · {}", crate::local::label(repo, number)),
-            )
-            .await;
-        run.state.send_modify(|s| {
-            s.state = Some(pb::watch_guide_response::State::Writing(Box::new(
-                pb::watch_guide_response::Writing {
-                    model: model.id.clone(),
-                    started_ms: now_ms(),
-                    chat_id: chat.clone(),
-                    waiting: true,
-                    ..Default::default()
-                },
-            )));
-        });
-        // A new guide replaces the last one's pictures, drawn or not.
-        run.stop_pictures();
-        let (this, repo, state) = (self.clone(), repo.to_string(), run.state.clone());
-        run.task = Some(tokio::spawn(async move {
-            let outcome = this
-                .write(&key, &repo, number, &options, &model, &chat)
-                .await;
-            // pi ends with the guide; its session stays on disk.
-            let _ = this.agent.close(&chat).await;
-            let mut jobs = vec![];
-            state.send_modify(|s| match outcome {
-                Ok((guide, drawn)) => {
-                    s.guide = Some(guide).into();
-                    s.state = None;
-                    jobs = drawn;
+        state: &watch::Sender<pb::WatchGuideResponse>,
+        chat: &str,
+        text: &str,
+    ) -> Result<String, String> {
+        ask(&self.agent, chat, text, GUIDE_LIMIT, || {
+            // The clock starts when the model is free, not while the guide waits its turn.
+            state.send_if_modified(|s| match &mut s.state {
+                Some(pb::watch_guide_response::State::Writing(w)) if w.waiting => {
+                    w.waiting = false;
+                    w.started_ms = now_ms();
+                    true
                 }
-                Err(mut e) => {
-                    if let pb::watch_guide_response::State::Failed(f) = &mut e {
-                        f.chat_id = chat.clone();
-                        f.model = options.model.clone();
-                    }
-                    s.state = Some(e);
-                }
+                _ => false,
             });
-            this.draw_pictures(&key, &crate::local::label(&repo, number), &options, jobs)
-                .await;
-        }));
-        Ok(())
+        })
+        .await
     }
 
     async fn write(
         &self,
-        key: &str,
         repo: &str,
         number: u64,
         options: &GuideOptions,
         model: &Model,
         chat: &str,
+        state: &watch::Sender<pb::WatchGuideResponse>,
     ) -> Result<(pb::Guide, Vec<PictureJob>), pb::watch_guide_response::State> {
+        let key = format!("{repo}#{number}");
         let source = self
             .source(repo, number, options.reduce_noise)
             .await
@@ -641,7 +661,7 @@ impl Guides {
             return Err(pb::watch_guide_response::State::TooLarge(Box::new(t)));
         }
         let answer = self
-            .ask(key, chat, &built.prompt)
+            .ask(state, chat, &built.prompt)
             .await
             .map_err(|e| failed(e, ""))?;
         // The donor's retry, as a reply in the same session: pi still has the diff, so only the fix is asked for.
@@ -655,7 +675,7 @@ impl Guides {
                      and {close}."
                 );
                 let answer = self
-                    .ask(key, chat, &again)
+                    .ask(state, chat, &again)
                     .await
                     .map_err(|e| failed(e, ""))?;
                 read(&answer, &nonce).map_err(|problem| {
@@ -680,7 +700,7 @@ impl Guides {
              ON CONFLICT(pr) DO UPDATE SET head_sha = excluded.head_sha, written_ms = excluded.written_ms, \
              guide = excluded.guide, reviewed = '[]'",
         )
-        .bind(key)
+        .bind(&key)
         .bind(&source.head_sha)
         .bind(written)
         .bind(serde_json::to_string(&stored).unwrap_or_default())
@@ -689,7 +709,7 @@ impl Guides {
         .map_err(|e| failed(e.to_string(), ""))?;
         // A new guide replaces the last one's pictures; its own are drawn next.
         sqlx::query("DELETE FROM guide_pictures WHERE pr = ?")
-            .bind(key)
+            .bind(&key)
             .execute(&self.pool)
             .await
             .map_err(|e| failed(e.to_string(), ""))?;
@@ -709,156 +729,6 @@ impl Guides {
             &pictures,
         );
         Ok((guide, jobs))
-    }
-
-    /// Draws the new guide's pictures (G8) in section order, one after another, through the model queue's background
-    /// line: the first arrives after its own calls instead of all near the end, and the reader sees which is being
-    /// drawn (the first still drawing). Each is saved and shown as it finishes.
-    async fn draw_pictures(
-        &self,
-        key: &str,
-        label: &str,
-        options: &GuideOptions,
-        jobs: Vec<PictureJob>,
-    ) {
-        let mut runs = self.runs.lock().await;
-        if let Some(run) = runs.get_mut(key) {
-            self.start_pictures(run, key, label, options, jobs);
-        }
-    }
-
-    /// Starts drawing `jobs` for `run`, ending any drawing it still had, so no drawing task is ever out of reach of
-    /// Stop.
-    fn start_pictures(
-        &self,
-        run: &mut Run,
-        key: &str,
-        label: &str,
-        options: &GuideOptions,
-        jobs: Vec<PictureJob>,
-    ) {
-        run.stop_pictures();
-        let (agent, pool, state, key) = (
-            self.agent.clone(),
-            self.pool.clone(),
-            run.state.clone(),
-            key.to_string(),
-        );
-        let (options, label, count) = (options.clone(), label.to_string(), jobs.len());
-        let written_ms = state.borrow().guide.as_option().map_or(0, |g| g.written_ms);
-        run.pictures = Some(tokio::spawn(async move {
-            let _leftovers = Leftovers {
-                state: state.clone(),
-                written_ms,
-            };
-            for (i, job) in jobs.into_iter().enumerate() {
-                let model = crate::illustrations::PiAsk {
-                    agent: agent.clone(),
-                    model: options.model.clone(),
-                    thinking: options.thinking.clone(),
-                    label: format!("Picture {} of {count} · {label}", i + 1),
-                };
-                let picture =
-                    match crate::illustrations::draw(&model, &job.source, &job.brief).await {
-                        Ok(drawn) => match serde_json::from_value::<pb::Illustration>(drawn) {
-                            Ok(ready) => pb::Picture {
-                                state: Some(pb::picture::State::Ready(Box::new(ready))),
-                                ..Default::default()
-                            },
-                            Err(e) => omitted(&format!("The picture could not be read back: {e}")),
-                        },
-                        Err(why) => omitted(&why),
-                    };
-                let _ = sqlx::query(
-                    "INSERT INTO guide_pictures (pr, section, picture) VALUES (?, ?, ?) \
-                     ON CONFLICT(pr, section) DO UPDATE SET picture = excluded.picture",
-                )
-                .bind(&key)
-                .bind(job.section as i64)
-                .bind(serde_json::to_string(&picture).unwrap_or_default())
-                .execute(&pool)
-                .await;
-                state.send_modify(|s| {
-                    if let Some(section) = s
-                        .guide
-                        .as_option_mut()
-                        .and_then(|g| g.sections.get_mut(job.section))
-                    {
-                        section.picture = Some(picture).into();
-                    }
-                });
-            }
-        }));
-    }
-
-    async fn ask(&self, key: &str, chat: &str, text: &str) -> Result<String, String> {
-        let state = self.runs.lock().await.get(key).map(|r| r.state.clone());
-        ask(&self.agent, chat, text, GUIDE_LIMIT, || {
-            // The clock starts when the model is free, not while the guide waits its turn.
-            if let Some(state) = state {
-                state.send_if_modified(|s| match &mut s.state {
-                    Some(pb::watch_guide_response::State::Writing(w)) if w.waiting => {
-                        w.waiting = false;
-                        w.started_ms = now_ms();
-                        true
-                    }
-                    _ => false,
-                });
-            }
-        })
-        .await
-    }
-
-    /// Draws the guide's pictures that stopped before they finished (no stored picture, though planned), as after a
-    /// guide is written: in order, in the background, cancellable. Only for the guide of the PR's current head.
-    pub async fn draw_again(&self, repo: &str, number: u64) -> Result<(), AppError> {
-        let busy = || {
-            AppError::Precondition(
-                "This guide is being written or its pictures drawn already.".into(),
-            )
-        };
-        self.watch(repo, number).await?;
-        let key = format!("{repo}#{number}");
-        // Claimed under the lock before the slow reads, so a second click is refused instead of starting a second drawing.
-        {
-            let mut runs = self.runs.lock().await;
-            let run = runs.get_mut(&key).expect("watch made it");
-            if run.busy() {
-                return Err(busy());
-            }
-            run.claimed = true;
-        }
-        let prepared = self.stopped_pictures(&key, repo, number).await;
-        let mut runs = self.runs.lock().await;
-        let run = runs.get_mut(&key).expect("watch made it");
-        run.claimed = false;
-        let (written_ms, options, jobs) = prepared?;
-        // A Generate may have started, or finished with a new guide, while the PR was read.
-        let showing = run.state.borrow().guide.as_option().map(|g| g.written_ms);
-        if run.busy() || showing != Some(written_ms) {
-            return Err(busy());
-        }
-        let drawing = pb::Picture {
-            state: Some(pb::picture::State::Drawing(Default::default())),
-            ..Default::default()
-        };
-        run.state.send_modify(|s| {
-            if let Some(g) = s.guide.as_option_mut() {
-                for j in &jobs {
-                    if let Some(section) = g.sections.get_mut(j.section) {
-                        section.picture = Some(drawing.clone()).into();
-                    }
-                }
-            }
-        });
-        self.start_pictures(
-            run,
-            &key,
-            &crate::local::label(repo, number),
-            &options,
-            jobs,
-        );
-        Ok(())
     }
 
     /// The stored guide's pictures with nothing stored, to draw again: its `written_ms`, options and jobs.
@@ -894,31 +764,14 @@ impl Guides {
         Ok((written_ms, stored.options, jobs))
     }
 
-    /// Ends the guide being written and its pi (the session stays on disk); the last guide stays.
-    pub async fn cancel(&self, repo: &str, number: u64) {
-        if let Some(run) = self.runs.lock().await.get_mut(&format!("{repo}#{number}")) {
-            if let Some(task) = run.task.take() {
-                task.abort();
-            }
-            run.stop_pictures();
-            // Pictures still being drawn stop with the guide (`Leftovers`); the drawn ones stay.
-            run.state.send_modify(|s| {
-                if let Some(pb::watch_guide_response::State::Writing(w)) = &s.state {
-                    let (agent, chat) = (self.agent.clone(), w.chat_id.clone());
-                    tokio::spawn(async move { agent.close(&chat).await });
-                }
-                s.state = None;
-            });
-        }
-    }
-
-    pub async fn set_reviewed(
+    /// Stores the mark; the PR's key, for the run to show it.
+    async fn set_reviewed(
         &self,
         repo: &str,
         number: u64,
         section: usize,
         reviewed: bool,
-    ) -> Result<(), AppError> {
+    ) -> Result<String, AppError> {
         let key = format!("{repo}#{number}");
         let saved: Option<(String, String)> =
             sqlx::query_as("SELECT reviewed, guide FROM guides WHERE pr = ?")
@@ -944,16 +797,440 @@ impl Guides {
             .bind(&key)
             .execute(&self.pool)
             .await?;
-        if let Some(run) = self.runs.lock().await.get(&key) {
+        Ok(key)
+    }
+}
+
+/// One PR's guide: its state channel and the work changing it.
+struct Run {
+    state: watch::Sender<pb::WatchGuideResponse>,
+    /// The guide being written, a monitored task; numbered so a cancelled one's end changes nothing.
+    task: Option<(u64, AbortHandle)>,
+    /// The sections' pictures being drawn (G8), one after another.
+    pictures: Option<AbortHandle>,
+    /// A Draw again is preparing its pictures (reading the guide and the PR): a second one is refused.
+    claimed: bool,
+}
+
+impl Run {
+    /// A guide being written or pictures being drawn (or about to be).
+    fn busy(&self) -> bool {
+        self.claimed
+            || self.pictures.as_ref().is_some_and(|p| !p.is_finished())
+            || matches!(
+                self.state.borrow().state,
+                Some(pb::watch_guide_response::State::Writing(_))
+            )
+    }
+
+    fn stop_pictures(&mut self) {
+        if let Some(task) = self.pictures.take() {
+            task.abort();
+        }
+    }
+
+    /// Starts drawing `jobs`, ending any drawing it still had, so no drawing task is ever out of reach of Stop.
+    fn start_pictures(
+        &mut self,
+        work: &Work,
+        key: &str,
+        label: &str,
+        options: &GuideOptions,
+        jobs: Vec<PictureJob>,
+    ) {
+        self.stop_pictures();
+        let (agent, pool, state, key) = (
+            work.agent.clone(),
+            work.pool.clone(),
+            self.state.clone(),
+            key.to_string(),
+        );
+        let (options, label, count) = (options.clone(), label.to_string(), jobs.len());
+        let written_ms = state.borrow().guide.as_option().map_or(0, |g| g.written_ms);
+        let task = tokio::spawn(async move {
+            let _leftovers = Leftovers {
+                state: state.clone(),
+                written_ms,
+            };
+            for (i, job) in jobs.into_iter().enumerate() {
+                let model = crate::illustrations::PiAsk {
+                    agent: agent.clone(),
+                    model: options.model.clone(),
+                    thinking: options.thinking.clone(),
+                    label: format!("Picture {} of {count} · {label}", i + 1),
+                };
+                let picture =
+                    match crate::illustrations::draw(&model, &job.source, &job.brief).await {
+                        Ok(drawn) => match serde_json::from_value::<pb::Illustration>(drawn) {
+                            Ok(ready) => pb::Picture {
+                                state: Some(pb::picture::State::Ready(Box::new(ready))),
+                                ..Default::default()
+                            },
+                            Err(e) => omitted(&format!("The picture could not be read back: {e}")),
+                        },
+                        Err(why) => omitted(&why),
+                    };
+                let saved = sqlx::query(
+                    "INSERT INTO guide_pictures (pr, section, picture) VALUES (?, ?, ?) \
+                     ON CONFLICT(pr, section) DO UPDATE SET picture = excluded.picture",
+                )
+                .bind(&key)
+                .bind(job.section as i64)
+                .bind(serde_json::to_string(&picture).unwrap_or_default())
+                .execute(&pool)
+                .await;
+                // Shown anyway; only a later Anvil misses it.
+                if let Err(e) = saved {
+                    eprintln!("anvil: saving a guide picture failed: {e}");
+                }
+                state.send_modify(|s| {
+                    if let Some(section) = s
+                        .guide
+                        .as_option_mut()
+                        .and_then(|g| g.sections.get_mut(job.section))
+                    {
+                        section.picture = Some(picture).into();
+                    }
+                });
+            }
+        });
+        self.pictures = Some(task.abort_handle());
+    }
+}
+
+/// The `guides` server: each PR's run, by `owner/name#n`.
+pub struct GuidesServer {
+    runs: HashMap<String, Run>,
+    started: u64,
+}
+
+/// What a finished (or crashed) guide task brings back to the server.
+pub struct Written {
+    key: String,
+    n: u64,
+    outcome: Result<Result<(pb::Guide, Vec<PictureJob>), pb::watch_guide_response::State>, Reason>,
+    chat: String,
+    label: String,
+    options: GuideOptions,
+    work: Work,
+}
+
+pub mod guides {
+    use super::*;
+
+    /// The PR's run, made from its stored guide when it has none yet.
+    pub struct Attach {
+        pub key: String,
+        pub head_sha: String,
+        pub guide: Option<pb::Guide>,
+    }
+    pub struct Begin {
+        pub attach: Attach,
+        pub repo: String,
+        pub number: u64,
+        pub model: Model,
+        pub options: GuideOptions,
+        pub(super) work: Work,
+    }
+    pub struct Claim(pub String);
+    pub struct Draw {
+        pub key: String,
+        pub label: String,
+        pub prepared: Result<(i64, GuideOptions, Vec<PictureJob>), AppError>,
+        pub(super) work: Work,
+    }
+    pub struct Cancel(pub String, pub Agent);
+    pub struct Reviewed {
+        pub key: String,
+        pub section: usize,
+        pub reviewed: bool,
+    }
+
+    requests!(GuidesServer, Call {
+        Attach => watch::Receiver<pb::WatchGuideResponse>;
+        // Opens the guide's chat through the agent.
+        Begin => Result<(), AppError>, timeout = INFINITY;
+        Claim => Result<(), AppError>;
+        Draw => Result<(), AppError>;
+        Cancel => ();
+        Reviewed => ();
+    });
+    casts!(GuidesServer, Cast {});
+}
+
+impl GenServer for GuidesServer {
+    type Args = ();
+    type Call = guides::Call;
+    type Cast = guides::Cast;
+    type Info = Box<Written>;
+
+    async fn init(_: (), _: &Ctx<Self>) -> Result<Self, String> {
+        Ok(Self {
+            runs: HashMap::new(),
+            started: 0,
+        })
+    }
+
+    async fn handle_info(&mut self, w: Box<Written>, _: &Ctx<Self>) -> Flow {
+        let Written {
+            key,
+            n,
+            outcome,
+            chat,
+            label,
+            options,
+            work,
+        } = *w;
+        let Some(run) = self.runs.get_mut(&key) else {
+            return Flow::Continue;
+        };
+        // Cancelled, or replaced by a newer guide: that one owns the run now.
+        if run.task.as_ref().is_none_or(|(m, _)| *m != n) {
+            return Flow::Continue;
+        }
+        run.task = None;
+        // pi ends with the guide; its session stays on disk.
+        close_chat(&work.agent, chat.clone());
+        let mut jobs = vec![];
+        run.state.send_modify(|s| match outcome {
+            Ok(Ok((guide, drawn))) => {
+                s.guide = Some(guide).into();
+                s.state = None;
+                jobs = drawn;
+            }
+            Ok(Err(mut e)) => {
+                if let pb::watch_guide_response::State::Failed(f) = &mut e {
+                    f.chat_id = chat.clone();
+                    f.model = options.model.clone();
+                }
+                s.state = Some(e);
+            }
+            Err(reason) => {
+                s.state = Some(failed(format!("The guide stopped: {reason}"), ""));
+            }
+        });
+        run.start_pictures(&work, &key, &label, &options, jobs);
+        Flow::Continue
+    }
+}
+
+impl GuidesServer {
+    /// The PR's run, made from its stored guide when it has none; its stale mark follows the PR's head.
+    fn attach(&mut self, a: &guides::Attach) -> &mut Run {
+        let run = self.runs.entry(a.key.clone()).or_insert_with(|| Run {
+            state: watch::Sender::new(pb::WatchGuideResponse {
+                guide: a.guide.clone().into(),
+                ..Default::default()
+            }),
+            task: None,
+            pictures: None,
+            claimed: false,
+        });
+        // The head may have moved since the guide was written or last watched.
+        run.state
+            .send_if_modified(|s| match s.guide.as_option_mut() {
+                Some(g) if g.stale != (g.head_sha != a.head_sha) => {
+                    g.stale = !g.stale;
+                    true
+                }
+                _ => false,
+            });
+        run
+    }
+}
+
+impl HandleCall<guides::Attach> for GuidesServer {
+    async fn handle_call(
+        &mut self,
+        a: guides::Attach,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, guides::Attach> {
+        Reply::now(self.attach(&a).state.subscribe())
+    }
+}
+
+impl HandleCall<guides::Begin> for GuidesServer {
+    async fn handle_call(
+        &mut self,
+        b: guides::Begin,
+        me: &Ctx<Self>,
+    ) -> Reply<Self, guides::Begin> {
+        let guides::Begin {
+            attach,
+            repo,
+            number,
+            model,
+            options,
+            work,
+        } = b;
+        let key = attach.key.clone();
+        self.started += 1;
+        let n = self.started;
+        let run = self.attach(&attach);
+        if matches!(
+            run.state.borrow().state,
+            Some(pb::watch_guide_response::State::Writing(_))
+        ) {
+            return Reply::now(Err(AppError::Precondition(
+                "A guide is already being written for this PR.".into(),
+            )));
+        }
+        let saved = actors::put(
+            &work.pool,
+            OPTIONS,
+            &serde_json::to_string(&options).unwrap_or_default(),
+        )
+        .await;
+        if let Err(e) = saved {
+            return Reply::now(Err(e.into()));
+        }
+        let chat = chat_id(&repo, number);
+        if let Err(e) = work
+            .agent
+            .open_chat(&chat, &model.id, &options.thinking)
+            .await
+        {
+            return Reply::now(Err(AppError::Precondition(e)));
+        }
+        let label = crate::local::label(&repo, number);
+        work.agent
+            .set_label(&chat, &format!("Guide · {label}"))
+            .await;
+        // Borrowed again after the awaits; nothing else ran meanwhile (one message at a time).
+        let run = self.attach(&attach);
+        run.state.send_modify(|s| {
+            s.state = Some(pb::watch_guide_response::State::Writing(Box::new(
+                pb::watch_guide_response::Writing {
+                    model: model.id.clone(),
+                    started_ms: now_ms(),
+                    chat_id: chat.clone(),
+                    waiting: true,
+                    ..Default::default()
+                },
+            )));
+        });
+        // A new guide replaces the last one's pictures, drawn or not, and any claim a Draw again left.
+        run.claimed = false;
+        run.stop_pictures();
+        let state = run.state.clone();
+        let task = {
+            let (work, chat, options) = (work.clone(), chat.clone(), options.clone());
+            tokio::spawn(async move {
+                work.write(&repo, number, &options, &model, &chat, &state)
+                    .await
+            })
+        };
+        run.task = Some((n, task.abort_handle()));
+        me.monitor(task, move |outcome| {
+            Box::new(Written {
+                key,
+                n,
+                outcome,
+                chat,
+                label,
+                options,
+                work,
+            })
+        });
+        Reply::now(Ok(()))
+    }
+}
+
+fn busy() -> AppError {
+    AppError::Precondition("This guide is being written or its pictures drawn already.".into())
+}
+
+impl HandleCall<guides::Claim> for GuidesServer {
+    async fn handle_call(
+        &mut self,
+        guides::Claim(key): guides::Claim,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, guides::Claim> {
+        let Some(run) = self.runs.get_mut(&key) else {
+            return Reply::now(Err(AppError::Precondition("This PR has no guide.".into())));
+        };
+        if run.busy() {
+            return Reply::now(Err(busy()));
+        }
+        run.claimed = true;
+        Reply::now(Ok(()))
+    }
+}
+
+impl HandleCall<guides::Draw> for GuidesServer {
+    async fn handle_call(&mut self, d: guides::Draw, _: &Ctx<Self>) -> Reply<Self, guides::Draw> {
+        let Some(run) = self.runs.get_mut(&d.key) else {
+            return Reply::now(Err(AppError::Precondition("This PR has no guide.".into())));
+        };
+        run.claimed = false;
+        let (written_ms, options, jobs) = match d.prepared {
+            Ok(p) => p,
+            Err(e) => return Reply::now(Err(e)),
+        };
+        // A Generate may have started, or finished with a new guide, while the PR was read.
+        let showing = run.state.borrow().guide.as_option().map(|g| g.written_ms);
+        if run.busy() || showing != Some(written_ms) {
+            return Reply::now(Err(busy()));
+        }
+        let drawing = pb::Picture {
+            state: Some(pb::picture::State::Drawing(Default::default())),
+            ..Default::default()
+        };
+        run.state.send_modify(|s| {
+            if let Some(g) = s.guide.as_option_mut() {
+                for j in &jobs {
+                    if let Some(section) = g.sections.get_mut(j.section) {
+                        section.picture = Some(drawing.clone()).into();
+                    }
+                }
+            }
+        });
+        run.start_pictures(&d.work, &d.key, &d.label, &options, jobs);
+        Reply::now(Ok(()))
+    }
+}
+
+impl HandleCall<guides::Cancel> for GuidesServer {
+    async fn handle_call(
+        &mut self,
+        guides::Cancel(key, agent): guides::Cancel,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, guides::Cancel> {
+        if let Some(run) = self.runs.get_mut(&key) {
+            if let Some((_, task)) = run.task.take() {
+                task.abort();
+            }
+            // A Draw again whose caller went away mid-read never sends its Draw: its claim ends here.
+            run.claimed = false;
+            run.stop_pictures();
+            // Pictures still being drawn stop with the guide (`Leftovers`); the drawn ones stay.
+            run.state.send_modify(|s| {
+                if let Some(pb::watch_guide_response::State::Writing(w)) = &s.state {
+                    close_chat(&agent, w.chat_id.clone());
+                }
+                s.state = None;
+            });
+        }
+        Reply::now(())
+    }
+}
+
+impl HandleCall<guides::Reviewed> for GuidesServer {
+    async fn handle_call(
+        &mut self,
+        r: guides::Reviewed,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, guides::Reviewed> {
+        if let Some(run) = self.runs.get(&r.key) {
             run.state.send_modify(|s| {
                 if let Some(g) = s.guide.as_option_mut()
-                    && let Some(sec) = g.sections.get_mut(section)
+                    && let Some(sec) = g.sections.get_mut(r.section)
                 {
-                    sec.reviewed = reviewed;
+                    sec.reviewed = r.reviewed;
                 }
             });
         }
-        Ok(())
+        Reply::now(())
     }
 }
 
@@ -1007,5 +1284,49 @@ pub(crate) fn message(e: AppError) -> String {
     match e {
         AppError::Invalid(m) | AppError::Precondition(m) | AppError::Host(m, _) => m,
         AppError::Db(e) => e.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancel_ends_a_draw_again_claim_whose_caller_went_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        let agent = Agent::new(crate::agent::PiConfig::new(dir.path()));
+        let (guides, mut root) = Guides::start(pool, agent.clone(), Handle::new())
+            .await
+            .unwrap();
+        let key = "o/r#1".to_string();
+        let attach = guides::Attach {
+            key: key.clone(),
+            head_sha: "h".into(),
+            guide: None,
+        };
+        guides.server.send(attach).await.unwrap();
+        // A Draw again claimed, then its caller dropped before sending Draw.
+        guides
+            .server
+            .send(guides::Claim(key.clone()))
+            .await
+            .unwrap()
+            .unwrap();
+        guides
+            .server
+            .send(guides::Cancel(key.clone(), agent))
+            .await
+            .unwrap();
+        assert!(
+            guides
+                .server
+                .send(guides::Claim(key))
+                .await
+                .unwrap()
+                .is_ok(),
+            "the claim ended with Cancel"
+        );
+        root.shutdown().await;
     }
 }

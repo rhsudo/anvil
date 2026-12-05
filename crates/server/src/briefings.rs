@@ -4,13 +4,11 @@
 //! `UpdateBriefs`, so every change goes out in the next snapshot. The latest briefing per PR is kept in SQLite.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
-use tokio::sync::Mutex;
-use tokio::task::JoinHandle;
+use tokio::task::AbortHandle;
 
 use anvil_core::briefing::{
     self, Brief, DAILY_SYSTEM, DailyInput, SYSTEM, daily_prompt, evidence, parse, parse_daily,
@@ -22,10 +20,13 @@ use anvil_core::workbench::{Briefing, BriefingStatus, ReviewMember};
 use crate::actors::{self, AppError};
 use crate::agent::Agent;
 use crate::guide::{message, nonce, now_ms};
-use crate::otp::{CallError, Ctx, Handle, HandleCall, Reply};
+use crate::otp::{
+    CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, INFINITY, Reason, Reply,
+};
 use crate::pr::{GetGuideSource, PrActor};
 use crate::proto::anvil::v1 as pb;
 use crate::queue::QueueActor;
+use crate::{casts, requests};
 
 /// The settings key of the latest daily briefing.
 const DAILY: &str = "daily_briefing";
@@ -249,16 +250,15 @@ pub(crate) async fn stored(
     Ok((stored, daily))
 }
 
+/// The briefings: a cheap handle to the `briefings` server, which owns the one run writing them (a monitored task).
 #[derive(Clone)]
 pub struct Briefings {
-    pool: SqlitePool,
-    agent: Agent,
-    pr: Handle<PrActor>,
-    queue: Handle<QueueActor>,
-    task: Arc<Mutex<Option<JoinHandle<()>>>>,
+    work: Work,
+    server: Handle<BriefingsServer>,
 }
 
 impl Briefings {
+    /// The handle; nothing runs until `child_spec` is started under `runs_sup`.
     pub fn new(
         pool: SqlitePool,
         agent: Agent,
@@ -266,40 +266,36 @@ impl Briefings {
         queue: Handle<QueueActor>,
     ) -> Self {
         Self {
-            pool,
-            agent,
-            pr,
-            queue,
-            task: Arc::default(),
+            work: Work {
+                pool,
+                agent,
+                pr,
+                queue,
+            },
+            server: Handle::new(),
         }
+    }
+
+    pub fn child_spec(&self) -> ChildSpec {
+        ChildSpec::worker("briefings", &self.server, ())
     }
 
     /// The same briefings, written through another agent.
     pub fn with_agent(&self, agent: Agent) -> Self {
-        Self {
-            agent,
-            ..self.clone()
-        }
-    }
-
-    async fn update(&self, change: impl FnOnce(&mut BriefState) + Send + 'static) {
-        let _ = self.queue.send(UpdateBriefs(Box::new(change))).await;
+        let mut me = self.clone();
+        me.work.agent = agent;
+        me
     }
 
     /// Hands the stored briefings and the daily briefing to the queue (its `init` reads them too).
     pub async fn load(&self) -> Result<(), AppError> {
-        let (stored, daily) = stored(&self.pool).await?;
-        self.update(move |s| {
-            s.stored = stored;
-            s.daily = daily;
-        })
-        .await;
-        Ok(())
+        self.work.load().await
     }
 
     /// Briefs the view's PRs that need it, then writes the daily briefing.
     pub async fn brief_all(&self) -> Result<(), AppError> {
         let members = self
+            .work
             .queue
             .send(ViewMembers { needing: true })
             .await
@@ -309,6 +305,7 @@ impl Briefings {
 
     pub async fn brief(&self, url: &str) -> Result<(), AppError> {
         let m = self
+            .work
             .queue
             .send(MemberOf(url.into()))
             .await
@@ -318,41 +315,168 @@ impl Briefings {
     }
 
     /// Stops the run; what is written stays.
-    pub async fn cancel(&self) {
-        if let Some(task) = self.task.lock().await.take() {
-            task.abort();
-        }
-        self.update(|s| s.run = None).await;
+    pub async fn cancel(&self) -> Result<(), AppError> {
+        self.server
+            .send(run::Cancel(self.work.clone()))
+            .await
+            .map_err(mailbox)?
     }
 
     async fn start(&self, members: Vec<ReviewMember>, daily: bool) -> Result<(), AppError> {
-        let mut task = self.task.lock().await;
-        if task.as_ref().is_some_and(|t| !t.is_finished()) {
-            return Err(AppError::Precondition(
-                "Briefing is already running.".into(),
-            ));
-        }
-        let queued: Vec<String> = members.iter().map(|m| m.url.clone()).collect();
-        let total = queued.len() as u32;
-        self.update(move |s| {
-            s.run = Some(Progress {
-                total,
-                queued,
-                ..Default::default()
-            });
-            s.error.clear();
+        let msg = run::Start {
+            members,
+            daily,
+            work: self.work.clone(),
+        };
+        self.server.send(msg).await.map_err(mailbox)?
+    }
+}
+
+/// The `briefings` server: the run writing briefings, numbered so a cancelled one's end changes nothing.
+pub struct BriefingsServer {
+    task: Option<(u64, AbortHandle, Work)>,
+    started: u64,
+}
+
+pub mod run {
+    use super::*;
+
+    pub struct Start {
+        pub members: Vec<ReviewMember>,
+        pub daily: bool,
+        pub(super) work: Work,
+    }
+    pub struct Cancel(pub(super) Work);
+
+    // The queue answers both (it shows the run): it may be busy syncing.
+    requests!(BriefingsServer, Call {
+        Start => Result<(), AppError>, timeout = INFINITY;
+        Cancel => Result<(), AppError>, timeout = INFINITY;
+    });
+    casts!(BriefingsServer, Cast {});
+}
+
+impl GenServer for BriefingsServer {
+    type Args = ();
+    type Call = run::Call;
+    type Cast = run::Cast;
+    /// A run ended: its number, and why when it crashed.
+    type Info = (u64, Result<(), Reason>);
+
+    async fn init(_: (), _: &Ctx<Self>) -> Result<Self, String> {
+        Ok(Self {
+            task: None,
+            started: 0,
         })
-        .await;
-        let me = self.clone();
-        *task = Some(tokio::spawn(async move { me.run(members, daily).await }));
-        Ok(())
+    }
+
+    async fn handle_info(&mut self, (n, ended): (u64, Result<(), Reason>), _: &Ctx<Self>) -> Flow {
+        let work = match self.task.take() {
+            Some((m, _, work)) if m == n => work,
+            // Cancelled, and perhaps followed by a newer run: that one owns the task now.
+            other => {
+                self.task = other;
+                return Flow::Continue;
+            }
+        };
+        if let Err(reason) = ended {
+            // A crashed run shows why, as a finished one shows its daily briefing's error.
+            let error = format!("Briefing stopped: {reason}");
+            work.show(move |s| {
+                s.run = None;
+                s.error = error;
+            })
+            .await;
+        }
+        Flow::Continue
+    }
+}
+
+impl HandleCall<run::Start> for BriefingsServer {
+    async fn handle_call(&mut self, m: run::Start, me: &Ctx<Self>) -> Reply<Self, run::Start> {
+        if self.task.is_some() {
+            return Reply::now(Err(AppError::Precondition(
+                "Briefing is already running.".into(),
+            )));
+        }
+        let queued: Vec<String> = m.members.iter().map(|m| m.url.clone()).collect();
+        let total = queued.len() as u32;
+        let shown = m
+            .work
+            .update(move |s| {
+                s.run = Some(Progress {
+                    total,
+                    queued,
+                    ..Default::default()
+                });
+                s.error.clear();
+            })
+            .await;
+        if let Err(e) = shown {
+            return Reply::now(Err(e));
+        }
+        self.started += 1;
+        let (n, work, members, daily) = (self.started, m.work.clone(), m.members, m.daily);
+        let task = tokio::spawn(async move { work.run(members, daily).await });
+        self.task = Some((n, task.abort_handle(), m.work));
+        me.monitor(task, move |ended| (n, ended));
+        Reply::now(Ok(()))
+    }
+}
+
+impl HandleCall<run::Cancel> for BriefingsServer {
+    async fn handle_call(&mut self, m: run::Cancel, _: &Ctx<Self>) -> Reply<Self, run::Cancel> {
+        if let Some((_, task, _)) = self.task.take() {
+            task.abort();
+        }
+        // Always: the queue may show a run this server no longer holds (one left by a restart).
+        Reply::now(m.0.update(|s| s.run = None).await)
+    }
+}
+
+/// What a briefing run reads and calls: no state of its own, so a handle and the running task each hold a copy.
+#[derive(Clone)]
+struct Work {
+    pool: SqlitePool,
+    agent: Agent,
+    pr: Handle<PrActor>,
+    queue: Handle<QueueActor>,
+}
+
+impl Work {
+    /// Changes the briefings the queue shows. Fails while the queue is restarting (its `init` reads what is stored).
+    async fn update(
+        &self,
+        change: impl FnOnce(&mut BriefState) + Send + 'static,
+    ) -> Result<(), AppError> {
+        self.queue
+            .send(UpdateBriefs(Box::new(change)))
+            .await
+            .map_err(mailbox)
+    }
+
+    /// As `update`, during a run: a lost change is reported, and the run goes on (what it writes is stored).
+    async fn show(&self, change: impl FnOnce(&mut BriefState) + Send + 'static) {
+        if let Err(e) = self.update(change).await {
+            eprintln!("anvil: showing briefing progress failed: {e:?}");
+        }
+    }
+
+    /// Hands the stored briefings and the daily briefing to the queue (its `init` reads them too).
+    async fn load(&self) -> Result<(), AppError> {
+        let (stored, daily) = stored(&self.pool).await?;
+        self.update(move |s| {
+            s.stored = stored;
+            s.daily = daily;
+        })
+        .await
     }
 
     async fn run(&self, members: Vec<ReviewMember>, daily: bool) {
         for (i, m) in members.into_iter().enumerate() {
             let url = m.url.clone();
             let current = url.clone();
-            self.update(move |s| {
+            self.show(move |s| {
                 if let Some(p) = &mut s.run {
                     p.queued.retain(|u| *u != current);
                     p.current = current;
@@ -363,7 +487,7 @@ impl Briefings {
             if let Err(e) = self.save(&url, &stored).await {
                 eprintln!("anvil: saving a briefing failed: {e}");
             }
-            self.update(move |s| {
+            self.show(move |s| {
                 s.stored.insert(url, stored);
                 if let Some(p) = &mut s.run {
                     p.done = i as u32 + 1;
@@ -377,7 +501,7 @@ impl Briefings {
         } else {
             String::new()
         };
-        self.update(move |s| {
+        self.show(move |s| {
             s.run = None;
             s.error = error;
         })
@@ -529,7 +653,9 @@ impl Briefings {
         )
         .await
         .map_err(|e| e.to_string())?;
-        self.update(move |s| s.daily = Some(daily)).await;
+        self.update(move |s| s.daily = Some(daily))
+            .await
+            .map_err(|e| format!("The daily briefing was written but not shown: {e:?}"))?;
         Ok(())
     }
 }
@@ -572,5 +698,30 @@ impl HandleCall<MemberOf> for QueueActor {
 impl HandleCall<Briefed> for QueueActor {
     async fn handle_call(&mut self, m: Briefed, _: &Ctx<Self>) -> Reply<Self, Briefed> {
         Reply::now(self.briefed(m))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_run_the_queue_cannot_show_is_refused_not_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        // The queue never started: every call to it fails at once.
+        let briefings = Briefings::new(
+            pool,
+            Agent::new(crate::agent::PiConfig::new(dir.path())),
+            Handle::new(),
+            Handle::new(),
+        );
+        let mut root = crate::otp::Root::start(crate::ROOT_FLAGS, vec![briefings.child_spec()])
+            .await
+            .unwrap();
+        assert!(briefings.start(vec![], false).await.is_err());
+        // Cancel clears the queue's run even with no task here, so it reaches the (stopped) queue.
+        assert!(briefings.cancel().await.is_err());
+        root.shutdown().await;
     }
 }
