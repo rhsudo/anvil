@@ -8,7 +8,7 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anvil_server::agent::{Agent, PiConfig};
+use anvil_server::agent::PiConfig;
 use anvil_server::briefings::Briefings;
 use serde_json::{Value, json};
 use support::*;
@@ -90,7 +90,7 @@ async fn setup_with(replies: Option<&[&str]>, env: &[(&str, &str)], model: bool)
         ));
     }
     vars.extend(env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-    let agent = Agent::new(PiConfig {
+    let agent = a.actors.agent.with_config(PiConfig {
         bin: FAKE.into(),
         agent_dir,
         env: vars,

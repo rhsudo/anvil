@@ -720,12 +720,12 @@ pub async fn anvil(db: &std::path::Path, now: anvil_server::queue::Clock) -> Anv
     anvil_with(db, now, None).await
 }
 
-/// As `anvil`, running pi through `agent` (the fake) when given.
+/// As `anvil`, running pi with `config` (the fake) when given.
 #[allow(dead_code)]
 pub async fn anvil_with(
     db: &std::path::Path,
     now: anvil_server::queue::Clock,
-    agent: Option<anvil_server::agent::Agent>,
+    config: Option<anvil_server::agent::PiConfig>,
 ) -> Anvil {
     let pool = anvil_server::open_db(db).await.unwrap();
     let mut actors = anvil_server::start_actors_with(
@@ -736,8 +736,8 @@ pub async fn anvil_with(
     )
     .await
     .unwrap();
-    if let Some(agent) = agent {
-        actors.set_agent(agent);
+    if let Some(config) = config {
+        actors.set_agent(actors.agent.with_config(config));
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());

@@ -97,12 +97,12 @@ struct Local {
     repo: PathBuf,
 }
 
-fn fake_agent(dir: &Path) -> Agent {
+fn fake_agent(agent: &Agent, dir: &Path) -> Agent {
     let agent_dir = dir.join("pi");
     std::fs::create_dir_all(&agent_dir).unwrap();
     std::fs::copy(MODELS, agent_dir.join("models.json")).unwrap();
     let p = |n: &str| dir.join(n).display().to_string();
-    Agent::new(PiConfig {
+    agent.with_config(PiConfig {
         bin: FAKE.into(),
         agent_dir,
         env: vec![
@@ -119,7 +119,7 @@ async fn serve(dir: &Path, db: &Path) -> String {
     let mut actors = anvil_server::start_actors(pool, Duration::from_secs(60))
         .await
         .unwrap();
-    actors.set_agent(fake_agent(dir));
+    actors.set_agent(fake_agent(&actors.agent, dir));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let app = anvil_server::app(&actors);
