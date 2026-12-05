@@ -1530,6 +1530,42 @@ impl AiReviewService for AiReviewSvc {
     }
 }
 
+pub struct IssueSvc {
+    pub issues: crate::issues::Issues,
+}
+
+impl IssueService for IssueSvc {
+    async fn watch_proposals(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, WatchProposalsRequest>,
+    ) -> ServiceResult<ServiceStream<WatchProposalsResponse>> {
+        let rx = self.issues.watch();
+        let lists = futures::stream::unfold((rx, true), |(mut rx, first)| async move {
+            if !first && rx.changed().await.is_err() {
+                return None;
+            }
+            let r = rx.borrow_and_update().clone();
+            Some((Ok(r), (rx, false)))
+        });
+        Response::stream_ok(lists)
+    }
+
+    async fn decide_proposal(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, DecideProposalRequest>,
+    ) -> ServiceResult<DecideProposalResponse> {
+        let r = request.to_owned_message();
+        let decision = r.decision.as_known().unwrap_or_default();
+        self.issues
+            .decide(&r.session_id, decision, &r.feedback)
+            .await
+            .map_err(app_error)?;
+        Response::ok(DecideProposalResponse::default())
+    }
+}
+
 pub struct TerminalSvc {
     pub terminals: crate::terminals::Terminals,
     pub pool: sqlx::SqlitePool,
@@ -1569,7 +1605,7 @@ impl TerminalService for TerminalSvc {
         let size = (r.cols.min(1000) as u16, r.rows.min(1000) as u16);
         let session = self
             .terminals
-            .start_session(&r.kind, &r.cwd, &r.prompt, &command, size)
+            .start_session(&r.kind, &r.cwd, &r.prompt, &command, size, &r.purpose)
             .await
             .map_err(app_error)?;
         Response::ok(StartTerminalResponse {

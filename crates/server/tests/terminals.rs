@@ -469,6 +469,7 @@ async fn a_helper_from_another_version_waits_for_the_reader_to_restart_it() {
             cwd: dir.path().to_str().unwrap().into(),
             cols: 80,
             rows: 24,
+            env: vec![],
         },
     )
     .await
