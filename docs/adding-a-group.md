@@ -32,15 +32,19 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 
 1. **Forgejo calls** go in `crates/server/src/host.rs` only, returning core types, errors through `classify`.
    `forgejo-api`'s `.all()` needs an `x-total-count` header on every page or it fails.
-2. **State** lives in an actor. Small actors go in `actors.rs`; a large one gets its own module (`queue.rs`). Settings
-   helpers `get`, `load`, `base` are `pub(crate)` in `actors.rs:37,74,198`.
+2. **State** lives in a `gen_server` (`crates/server/src/otp`, `docs/decisions.md` "OTP actors"): `init` loads it
+   from SQLite (a restart reloads it), handlers stay short, and a long wait is a deferred reply or a monitored task.
+   `crates/server/tests/otp.rs` shows a whole server. Older components are still actix actors or `Arc<Inner>` handles
+   until the migration converts them; write new ones as gen_servers. Settings helpers `get`, `load`, `base` are
+   `pub(crate)` in `actors.rs:37,74,198`.
 3. **Persistence**: add `crates/server/migrations/NNNN_<area>.sql`; JSON columns hold core serde types. Write through
    `ctx.wait(...)` after a user action (`QueueActor::commit`, `queue.rs:530`) so the write lands before the next
    message and a reload never misses it.
 4. **Events**: add a variant to `Event` (`actors.rs:286`) and send it with `Publish` (`actors.rs:347`). The bus replays
    the latest queue snapshot to new subscribers; do the same for any state a fresh page needs at once.
-5. **Register** the actor: a field in `Actors` and a `.start()` in `start_actors_with` (`lib.rs:48,62`). Inject the
-   clock (`queue::Clock`) and intervals there so tests control time.
+5. **Register** the actor: a field in `Actors` and a `.start()` in `start_actors_with` (`lib.rs:48,62`); a
+   gen_server gets a `Handle` there and a `ChildSpec` under its supervisor. Inject the clock (`queue::Clock`) and
+   intervals there so tests control time.
 6. **Controller**: a struct in `services.rs` implementing the generated trait (`QueueSvc`, `services.rs:175`); it only
    sends messages and maps errors with `app_error` (`services.rs:30`). Register it in `app()` (`lib.rs:93`) and import
    `<Area>ServiceExt` (`lib.rs:26`).

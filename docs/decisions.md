@@ -8,7 +8,14 @@ The generated service traits return `impl Encodable<…>`; handlers return concr
 
 ## Actors behind axum (G0)
 
-axum routes requests; ConnectRPC controllers in `services.rs` only translate a request into an actix message. Domain state lives in actors (`actors.rs`). Both run on one multi-threaded tokio runtime (`actix_rt::System::with_tokio_rt`). Events reach the UI through the `EventBus` actor: a stream subscribes and gets an unbounded channel; dropped streams are pruned on the next broadcast.
+axum routes requests; ConnectRPC controllers in `services.rs` only translate a request into an actor message. Both run on one multi-threaded tokio runtime. Events reach the UI through the `EventBus` actor: a stream subscribes and gets an unbounded channel; dropped streams are pruned on the next broadcast.
+
+**OTP actors (`crates/server/src/otp`), replacing actix.** Every component with state is a `gen_server` under a supervisor, as close to Erlang/OTP as Rust allows; hand-rolled on tokio, no actor crate. Until the migration lands, only some components follow it.
+- *Why.* The server had drifted into two models. G0's actix actors (Settings, Auth, EventBus, Queue, PR) suit synchronous handlers. From G6 on, async work (pi, PTYs, MCP waits) went into `Arc<Inner>` handles with hand-taken mutexes. A missed lock was the #49 race, and a crashed component stayed dead until Anvil restarted.
+- *`gen_server`.* One task owns the state and handles call (5 s default timeout), cast and info one at a time. A deferred reply (`CallResult::NoReply`, then `ReplyTo::reply`) answers later without blocking the mailbox. `Ctx::send_after` sets timers and `Ctx::monitor` watches tasks. A `Handle` stays valid across restarts (OTP's registered name): calls wait while the server is down, and fail with `NoProc` once it will not come back. A panic is a crash; `terminate` runs on a handler's `Stop` and on shutdown, not after a panic.
+- *`supervisor`.* Child specs are permanent, transient or temporary, with a shutdown timeout, brutal kill or infinity. Strategies are `one_for_one`, `one_for_all` and `rest_for_one`, with children started at runtime by `start_child`. More than *intensity* restarts within *period* (default 1 in 5 s) stops the supervisor and escalates to its parent. Children stop in reverse start order. A supervisor is itself a `gen_server`, so trees nest.
+- *Deviations from OTP.* A root that gives up turns health failed and the process keeps running. Links exist only between supervisors and children; everything else uses monitors. Handles stand in for registered names. A CLI session's supervisor will report `crashing` on its row instead of escalating. There is no hot code upgrade or distribution.
+- *Panics must unwind* (`Cargo.toml`), or a crash would end the process instead of restarting a server.
 
 ## Fixtures (G0)
 

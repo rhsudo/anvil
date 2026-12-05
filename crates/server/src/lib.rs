@@ -14,6 +14,7 @@ pub mod job_logs;
 pub mod local;
 pub mod mcp;
 pub mod moves;
+pub mod otp;
 pub mod pr;
 pub mod pr_actions;
 pub mod proposals;
