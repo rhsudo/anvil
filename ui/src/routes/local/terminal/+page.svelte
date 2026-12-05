@@ -8,11 +8,14 @@
 	import { resolve } from '$app/paths';
 	import { terminal } from '#lib/api.ts';
 	import Terminal from '#lib/Terminal.svelte';
+	import ProposalReview from '#lib/ProposalReview.svelte';
+	import { proposals } from '#lib/issues.svelte.ts';
 	import { folderName, kindLabel, sessions } from '#lib/terminals.svelte.ts';
 	import { ghost, secondary } from '#lib/ui.ts';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	const s = $derived(sessions.list.find((x) => x.id === id));
+	const proposal = $derived(proposals.list.find((p) => p.sessionId === id));
 </script>
 
 <svelte:head><title>{s ? `${kindLabel(s.kind)} · ${folderName(s.cwd)}` : 'Terminal'} · Anvil</title></svelte:head>
@@ -29,7 +32,10 @@
 	</header>
 	{#if s}<p class="text-[length:var(--type-control)] text-muted-foreground">{s.cwd}</p>{/if}
 	{#if !s || s.running}
-		{#key id}<Terminal {id} />{/key}
+		<div class="flex min-h-0 flex-1 gap-3">
+			{#key id}<Terminal {id} />{/key}
+			{#if proposal}<aside class="w-[28rem] shrink-0 min-h-0"><ProposalReview {proposal} /></aside>{/if}
+		</div>
 	{:else}
 		<p class="text-[length:var(--type-control)] text-muted-foreground" role="status">Ended {new Date(s.endedAt).toLocaleString()}{s.exitCode ? ` (exit ${s.exitCode})` : ''}. Its last screen:</p>
 		<pre class="min-h-0 flex-1 overflow-auto rounded-md bg-black p-2 font-mono text-[13px] text-white" data-testid="last-screen">{s.lastScreen}</pre>

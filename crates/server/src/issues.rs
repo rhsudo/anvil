@@ -153,6 +153,7 @@ impl Issues {
             n: n as i32,
             title: title.to_owned(),
             body: body.to_owned(),
+            body_html: anvil_core::markdown::render(body, &Default::default(), 2),
             ..Default::default()
         };
         let old = self.0.pending.lock().unwrap().insert(

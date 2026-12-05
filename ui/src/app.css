@@ -24,6 +24,11 @@
   }
 }
 
+/* A proposed issue's commented text (ProposalReview.svelte), marked with the CSS Custom Highlight API. */
+::highlight(anvil-annotation) {
+  background-color: color-mix(in oklab, var(--color-amber-400) 40%, transparent);
+}
+
 /* Markdown rendered and sanitized by the server (crates/core/src/markdown.rs), shown with one {@html}: its elements
    carry no classes, so they are styled here as descendants. From the donor's `.pr-markdown` and reading levels. */
 @layer components {

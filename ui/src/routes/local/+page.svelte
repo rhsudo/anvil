@@ -8,6 +8,7 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { goto } from '$app/navigation';
 	import { local } from '#lib/api.ts';
+	import NewIssue from '#lib/NewIssue.svelte';
 	import NewTerminal from '#lib/NewTerminal.svelte';
 	import TerminalList from '#lib/TerminalList.svelte';
 	import { field, ghost, primary, secondary } from '#lib/ui.ts';
@@ -124,10 +125,14 @@
 			<header class="mb-2 flex items-baseline gap-2">
 				<h2 class="font-semibold">{r.name}</h2>
 				<span class="text-[length:var(--type-caption)] text-muted-foreground">{r.path}</span>
-				<button type="button" class="{ghost} ml-auto" onclick={() => (starting = `repo:${r.path}`)} aria-label="New session in {r.name}">New session</button>
+				<button type="button" class="{ghost} ml-auto" onclick={() => (starting = `issue:${r.path}`)} aria-label="New issue in {r.name}">New issue</button>
+				<button type="button" class={ghost} onclick={() => (starting = `repo:${r.path}`)} aria-label="New session in {r.name}">New session</button>
 				<button type="button" class={ghost} disabled={busy} onclick={() => run(() => local.removeRepo({ path: r.path }).then(() => {}))}>Remove</button>
 			</header>
 			{@render newSession(`repo:${r.path}`, r.path)}
+			{#if starting === `issue:${r.path}`}
+				<div class="my-2 rounded-md border p-3"><NewIssue cwd={r.path} onstarted={opened} oncancel={() => (starting = '')} /></div>
+			{/if}
 			{#if r.error}<p role="alert" class="text-destructive">{r.error}</p>{/if}
 			{#if r.fetchError}<p class="text-[length:var(--type-caption)] text-amber-600 dark:text-amber-400">Fetch failed: {r.fetchError}</p>{/if}
 			<ul>
