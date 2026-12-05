@@ -110,7 +110,7 @@ async fn setup(replies: &[String], env: &[(&str, &str)]) -> Setup {
         ),
     ];
     vars.extend(env.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-    let agent = Agent::new(PiConfig {
+    let agent = a.actors.agent.with_config(PiConfig {
         bin: FAKE.into(),
         agent_dir,
         env: vars,

@@ -6,7 +6,7 @@ pub mod pi;
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use anvil_core::markdown::{Links, render};
@@ -14,8 +14,13 @@ pub use anvil_core::model_queue::{Priority, Snapshot};
 use anvil_core::pi_events::{ChatEvent, Turn, map, transcript};
 use anvil_core::provider_limits::THINKING_LEVELS;
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, broadcast, watch};
+use tokio::sync::{broadcast, watch};
 
+use crate::otp::{
+    CallError, ChildSpec, Ctx, Flags, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY,
+    Reason, Reply, Restart, Root, Strategy, Supervisor,
+};
+use crate::{casts, requests};
 use gate::{Gate, Permit};
 
 pub use pi::{Pi, PiConfig, Profile};
@@ -55,44 +60,11 @@ pub struct Shown {
     pub html: String,
 }
 
-struct Chat {
-    model: String,
-    thinking: String,
-    /// What pi is told before the conversation (a local review's changes); pi's own prompt when none.
-    system: Option<String>,
-    profile: Profile,
-    pi: Option<Pi>,
-    /// Which start of pi is current, so an old process's exit cannot clear a newer one.
-    start: u64,
-    running: bool,
-    /// Set by Stop, so the exit that follows reads as stopped rather than failed.
-    stopping: Arc<AtomicBool>,
-    /// Everything pi does in this chat, for every page watching it.
-    out: broadcast::Sender<Out>,
-    /// What pi sent since it last saved a message, for a page that starts watching mid-reply.
-    replay: Arc<std::sync::Mutex<Replay>>,
-    /// The model-queue slot of the turn in progress: held from the message that starts a turn until pi settles,
-    /// errs or exits. While held, steering and follow-ups take no second slot.
-    permit: Option<Permit>,
-    /// How the model queue names this chat's turns.
-    label: String,
-}
-
-/// The events of the message pi is writing (its saved messages come from `get_messages`), and a count of the saves, so a
-/// watcher can tell whether one fell between reading the history and taking these.
+/// The events of the message pi is writing (its saved messages come from `get_messages`), for a page that starts
+/// watching mid-reply.
 #[derive(Default)]
 struct Replay {
     events: Vec<Out>,
-    saves: u64,
-}
-
-#[derive(Clone)]
-pub struct Agent {
-    config: PiConfig,
-    chats: Arc<Mutex<HashMap<String, Arc<Mutex<Chat>>>>>,
-    next: Arc<AtomicU64>,
-    /// Every model call takes a slot for its model here first (G8): one at a time per model unless Settings says more.
-    gate: Arc<Gate>,
 }
 
 /// One isolated run (`Agent::quick`): the prompt, images pi sees with it (`{type: "image", data, mimeType}`), and
@@ -106,13 +78,6 @@ pub struct Quick<'a> {
     pub limit: Duration,
     pub label: &'a str,
     pub priority: Priority,
-}
-
-/// Sends a chat event to its watchers and keeps it for one that starts watching mid-reply.
-fn emit(replay: &std::sync::Mutex<Replay>, out: &broadcast::Sender<Out>, o: Out) {
-    let mut r = replay.lock().expect("replay");
-    r.events.push(o.clone());
-    let _ = out.send(o);
 }
 
 /// A chat reply rendered on its own: relative links stay as written (no PR to resolve them against).
@@ -155,13 +120,80 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
+/// The agent: a cheap handle to `agent_sup`, its registry of chats and the model queue.
+///
+/// The tree (`child_spec`), one_for_all so the registry and the chats it names never disagree:
+/// ```text
+/// agent_sup
+/// ├── chats    dynamic: one `chat:<id>` (ChatServer, transient) per open chat
+/// └── agent    AgentServer: which chats are open
+/// ```
+#[derive(Clone)]
+pub struct Agent {
+    config: PiConfig,
+    /// Every model call takes a slot for its model here first (G8): one at a time per model unless Settings says more.
+    /// A semaphore with a line, shared by every caller; not a server's state.
+    gate: Arc<Gate>,
+    next: Arc<AtomicU64>,
+    server: Handle<AgentServer>,
+    chats: Handle<Supervisor>,
+    sup: Handle<Supervisor>,
+}
+
+/// A chat that crashes this often within the period takes the chats supervisor, and so every chat, down with it.
+const CHAT_FLAGS: Flags = Flags {
+    strategy: Strategy::OneForOne,
+    intensity: 3,
+    period: Duration::from_secs(60),
+};
+
+/// The agent or the chat stopped (a restart, or Anvil shutting down): the call is refused, not lost.
+fn down(e: CallError) -> String {
+    format!("the agent is unavailable: {e}")
+}
+
 impl Agent {
+    /// The handle; nothing runs until `child_spec` is started (under the root, or by `start`).
     pub fn new(config: PiConfig) -> Self {
         Self {
             config,
-            chats: Arc::default(),
-            next: Arc::default(),
             gate: Gate::new(1),
+            next: Arc::default(),
+            server: Handle::new(),
+            chats: Handle::new(),
+            sup: Handle::new(),
+        }
+    }
+
+    /// `agent_sup`: the chats supervisor first, since the agent starts its children.
+    pub fn child_spec(&self) -> ChildSpec {
+        ChildSpec::supervisor(
+            "agent_sup",
+            &self.sup,
+            Flags {
+                strategy: Strategy::OneForAll,
+                intensity: 3,
+                period: Duration::from_secs(60),
+            },
+            vec![
+                ChildSpec::supervisor("chats", &self.chats, CHAT_FLAGS, vec![]),
+                ChildSpec::worker("agent", &self.server, self.chats.clone()),
+            ],
+        )
+    }
+
+    /// An agent on its own tree, outside Anvil's root (tests, tools). Dropping the `Root` stops it.
+    pub async fn start(config: PiConfig) -> Result<(Self, Root), String> {
+        let agent = Self::new(config);
+        let root = Root::start(crate::ROOT_FLAGS, vec![agent.child_spec()]).await?;
+        Ok((agent, root))
+    }
+
+    /// The same running agent and model queue; chats it opens from now on run pi with `config`.
+    pub fn with_config(&self, config: PiConfig) -> Self {
+        Self {
+            config,
+            ..self.clone()
         }
     }
 
@@ -175,10 +207,20 @@ impl Agent {
         self.gate.watch()
     }
 
+    async fn chat(&self, id: &str) -> Result<Handle<ChatServer>, String> {
+        self.server
+            .send(registry::Lookup(id.to_owned()))
+            .await
+            .map_err(down)?
+            .ok_or_else(|| format!("no chat {id}"))
+    }
+
     /// How the model queue names a chat's turns ("Guide · team/app#12").
     pub async fn set_label(&self, id: &str, label: &str) {
-        if let Ok(chat) = self.chat(id).await {
-            chat.lock().await.label = label.to_string();
+        if let Ok(chat) = self.chat(id).await
+            && let Err(e) = chat.send(chat::SetLabel(label.to_owned())).await
+        {
+            eprintln!("anvil: naming chat {id} failed: {e}");
         }
     }
 
@@ -224,8 +266,10 @@ impl Agent {
     }
 
     /// Whether the chat is open in this process (its pi may or may not be running).
-    pub async fn is_open(&self, id: &str) -> bool {
-        self.chats.lock().await.contains_key(id)
+    /// An unavailable agent is an error, never "not open": a caller deciding whether a chat is fresh must not guess.
+    pub async fn is_open(&self, id: &str) -> Result<bool, String> {
+        let found = self.server.send(registry::Lookup(id.to_owned())).await;
+        Ok(found.map_err(down)?.is_some())
     }
 
     /// As `open_chat`, with a system prompt pi gets each time it starts. A chat already open keeps its own.
@@ -252,7 +296,7 @@ impl Agent {
         if !id.is_empty() && !valid_id(id) {
             return Err(format!("not a chat id: {id:?}"));
         }
-        if let Some(_open) = self.chats.lock().await.get(id) {
+        if !id.is_empty() && self.is_open(id).await? {
             return Ok(id.to_string());
         }
         let (model, thinking) = self.checked(model, thinking).await?;
@@ -267,127 +311,19 @@ impl Agent {
         } else {
             id.to_string()
         };
-        let chat = Chat {
+        let args = ChatArgs {
+            id: id.clone(),
+            config: self.config.clone(),
             model,
             thinking,
             system,
             profile,
-            pi: None,
-            start: 0,
-            running: false,
-            stopping: Arc::default(),
-            out: broadcast::channel(4096).0,
-            replay: Arc::default(),
-            permit: None,
-            label: format!("Chat · {id}"),
         };
-        self.chats
-            .lock()
+        self.server
+            .send(registry::Open(args))
             .await
-            .entry(id.clone())
-            .or_insert_with(|| Arc::new(Mutex::new(chat)));
+            .map_err(down)??;
         Ok(id)
-    }
-
-    async fn chat(&self, id: &str) -> Result<Arc<Mutex<Chat>>, String> {
-        self.chats
-            .lock()
-            .await
-            .get(id)
-            .cloned()
-            .ok_or_else(|| format!("no chat {id}"))
-    }
-
-    /// Starts the chat's pi if it isn't running, and forwards everything it does to the chat's watchers.
-    async fn ensure(&self, id: &str, chat: &Arc<Mutex<Chat>>, c: &mut Chat) -> Result<(), String> {
-        if c.pi.is_some() {
-            return Ok(());
-        }
-        // Every chat is saved in Anvil's own sessions dir (a review too, so its log can be read after the run; never
-        // in the reader's pi history). A saved one reopens by its file: pi finds `--session-id` only among sessions
-        // started in the same cwd, and a review ran in its checkout, not here.
-        let dir = self.config.sessions();
-        let mut args: Vec<String> = vec!["--session-dir".into(), dir.display().to_string()];
-        match saved_session(&dir, id) {
-            Some(file) => args.extend(["--session".into(), file.display().to_string()]),
-            None => args.extend(["--session-id".into(), id.into()]),
-        }
-        args.extend([
-            "--model".into(),
-            c.model.clone(),
-            "--thinking".into(),
-            c.thinking.clone(),
-        ]);
-        if let Some(system) = &c.system {
-            args.extend(["--system-prompt".into(), system.clone()]);
-        }
-        let pi = Pi::spawn(&self.config, &c.profile, &args).await?;
-        let mut events = pi.subscribe().await;
-        c.pi = Some(pi);
-        c.start += 1;
-        c.stopping.store(false, Ordering::SeqCst);
-        *c.replay.lock().expect("replay") = Replay::default();
-        let (start, stopping, out, chat, replay) = (
-            c.start,
-            c.stopping.clone(),
-            c.out.clone(),
-            chat.clone(),
-            c.replay.clone(),
-        );
-        tokio::spawn(async move {
-            while let Some(event) = events.recv().await {
-                if event["type"] == "process_exited" {
-                    let end = if stopping.load(Ordering::SeqCst) {
-                        ChatEvent::Finished { stopped: true }
-                    } else {
-                        ChatEvent::Error {
-                            message: event["message"].as_str().unwrap_or("pi exited").into(),
-                        }
-                    };
-                    // A process that died is dropped, so the next message starts pi again on the saved session.
-                    let mut c = chat.lock().await;
-                    if c.start == start {
-                        c.pi = None;
-                        if c.running {
-                            let _ = out.send(Out::Event(end));
-                        }
-                        c.running = false;
-                        c.permit = None;
-                    }
-                    break;
-                }
-                let mut saved = event["type"] == "message_end";
-                for e in map(&event) {
-                    match &e {
-                        ChatEvent::Started => chat.lock().await.running = true,
-                        ChatEvent::Finished { .. } | ChatEvent::Error { .. } => {
-                            let mut c = chat.lock().await;
-                            c.running = false;
-                            // The turn is over: its model-queue slot passes on.
-                            c.permit = None;
-                            saved = true;
-                        }
-                        _ => {}
-                    }
-                    let o = match e {
-                        ChatEvent::TextDone(text) => Out::TextHtml {
-                            html: html(&text),
-                            text,
-                        },
-                        e => Out::Event(e),
-                    };
-                    // Kept and sent under one lock, so a new watcher gets each event once: kept, or live.
-                    emit(&replay, &out, o);
-                }
-                // Saved (or the run is over): it is in the history now.
-                if saved {
-                    let mut r = replay.lock().expect("replay");
-                    r.events.clear();
-                    r.saves += 1;
-                }
-            }
-        });
-        Ok(())
     }
 
     /// The chat so far (from pi's own record) and whether pi is answering, then everything it does next.
@@ -395,126 +331,59 @@ impl Agent {
         &self,
         id: &str,
     ) -> Result<(Vec<Shown>, bool, Vec<Out>, broadcast::Receiver<Out>), String> {
-        let chat = self.chat(id).await?;
-        let mut c = chat.lock().await;
-        self.ensure(id, &chat, &mut c).await?;
-        // The saved history, then what pi sent since its last save, then live; read again if pi saved in between.
-        let (messages, replayed, rx) = loop {
-            let saves = c.replay.lock().expect("replay").saves;
-            let messages =
-                c.pi.as_ref()
-                    .expect("started")
-                    .request(json!({"type": "get_messages"}), self.config.timeout)
-                    .await?;
-            let r = c.replay.lock().expect("replay");
-            if r.saves == saves {
-                break (messages, r.events.clone(), c.out.subscribe());
-            }
-        };
-        let history = transcript(&messages["messages"])
-            .into_iter()
-            .map(|turn| Shown {
-                html: if turn.user {
-                    String::new()
-                } else {
-                    html(&turn.text)
-                },
-                turn,
-            })
-            .collect();
-        Ok((history, c.running, replayed, rx))
+        self.chat(id).await?.send(chat::Watch).await.map_err(down)?
     }
 
     /// A message: it starts a reply, or, while pi answers, steers it (taken in before pi's next step) or follows up
     /// once it finishes. pi decides which applies; the chat's watchers see it taken in.
     ///
     /// A message that starts a turn first takes a model-queue slot (interactive: ahead of pictures and briefings);
-    /// while it waits, the chat's watchers see `Waiting`. The wait happens outside the chat's lock.
+    /// while it waits, the chat's watchers see `Waiting`, and the chat goes on answering other calls.
+    ///
+    /// The slot is waited for in the caller's future: a caller that goes away (a cancelled run, a closed page) drops it
+    /// with its place in the line, and nothing is sent.
     pub async fn send(&self, id: &str, text: &str, follow_up: bool) -> Result<(), String> {
         let chat = self.chat(id).await?;
-        let (idle, out, replay, label, model) = {
-            let c = chat.lock().await;
-            (
-                c.permit.is_none(),
-                c.out.clone(),
-                c.replay.clone(),
-                c.label.clone(),
-                c.model.clone(),
-            )
+        let begin = chat::Begin {
+            text: text.to_owned(),
+            follow_up,
         };
-        let permit = if idle {
-            let (out, replay) = (out.clone(), replay.clone());
-            Some(
-                self.gate
-                    .acquire(Priority::Interactive, &model, &label, move |ahead| {
-                        let ahead = ahead as u32;
-                        emit(&replay, &out, Out::Event(ChatEvent::Waiting { ahead }));
-                    })
-                    .await,
-            )
-        } else {
-            None
+        let (model, label) = match chat.send(begin).await.map_err(down)?? {
+            chat::Begun::Sent => return Ok(()),
+            chat::Begun::NeedsSlot { model, label } => (model, label),
         };
-        let mut c = chat.lock().await;
-        // Two messages raced for the slot: the first keeps it, the second's goes back.
-        let took = permit.is_some() && c.permit.is_none();
-        if took {
-            c.permit = permit;
-        }
-        let sent = async {
-            self.ensure(id, &chat, &mut c).await?;
-            let behavior = if follow_up { "followUp" } else { "steer" };
-            let command = json!({"type": "prompt", "message": text, "streamingBehavior": behavior});
-            c.pi.as_ref()
-                .expect("started")
-                .request(command, self.config.timeout)
-                .await
-                .map(drop)
-        }
-        .await;
-        if sent.is_err() && took {
-            c.permit = None;
-        }
-        sent
+        let waiting = chat.clone();
+        let permit = self
+            .gate
+            .acquire(Priority::Interactive, &model, &label, move |ahead| {
+                // Fails only when the chat has stopped; the `Prompt` below then reports it.
+                let _ = waiting.cast(chat::Waiting(ahead));
+            })
+            .await;
+        let prompt = chat::Prompt {
+            text: text.to_owned(),
+            follow_up,
+            permit,
+        };
+        chat.send(prompt).await.map_err(down)?
     }
 
     /// Stops the reply by ending the pi process; the next message restarts it on the same session.
     pub async fn stop(&self, id: &str) -> Result<(), String> {
-        let chat = self.chat(id).await?;
-        let mut c = chat.lock().await;
-        c.stopping.store(true, Ordering::SeqCst);
-        if let Some(mut pi) = c.pi.take() {
-            pi.kill().await;
-        }
-        Ok(())
+        self.chat(id).await?.send(chat::Stop).await.map_err(down)
     }
 
     /// Ends the chat's process. The saved session stays on disk; the chat can be reopened by its id.
     pub async fn close(&self, id: &str) -> Result<(), String> {
-        let chat = self
-            .chats
-            .lock()
+        self.server
+            .send(registry::Close(id.to_owned()))
             .await
-            .remove(id)
-            .ok_or_else(|| format!("no chat {id}"))?;
-        let mut c = chat.lock().await;
-        c.stopping.store(true, Ordering::SeqCst);
-        if let Some(mut pi) = c.pi.take() {
-            pi.kill().await;
-        }
-        Ok(())
+            .map_err(down)?
     }
 
     /// The pid of a chat's running pi, if any (tests).
     pub async fn pid(&self, id: &str) -> Option<u32> {
-        self.chat(id)
-            .await
-            .ok()?
-            .lock()
-            .await
-            .pi
-            .as_ref()
-            .and_then(Pi::pid)
+        self.chat(id).await.ok()?.send(chat::Pid).await.ok()?
     }
 
     /// One isolated run: no saved session, the user's resources off; returns the final text. Bounded by `limit`
@@ -593,6 +462,415 @@ impl Agent {
             .unwrap_or_else(|_| Err(format!("pi did not finish within {} s", limit.as_secs())));
         pi.kill().await;
         result
+    }
+}
+
+/// What a chat starts from, and again after a crash: pi then starts on the saved session at the next message.
+#[derive(Clone)]
+pub struct ChatArgs {
+    id: String,
+    config: PiConfig,
+    model: String,
+    thinking: String,
+    /// What pi is told before the conversation (a local review's changes); pi's own prompt when none.
+    system: Option<String>,
+    profile: Profile,
+}
+
+/// The `agent` server: which chats are open, each a `chat:<id>` child of `chats`.
+pub struct AgentServer {
+    chats: Handle<Supervisor>,
+    /// Each open chat and its child's id under `chats`.
+    open: HashMap<String, (Handle<ChatServer>, String)>,
+    /// Numbers the children, so a chat reopened while its old run still shuts down gets another child id.
+    started: u64,
+}
+
+pub mod registry {
+    use super::*;
+
+    pub struct Open(pub ChatArgs);
+    pub struct Lookup(pub String);
+    pub struct Close(pub String);
+
+    requests!(AgentServer, Call {
+        Open => Result<(), String>;
+        Lookup => Option<Handle<ChatServer>>;
+        // Waits for the chat to end its pi.
+        Close => Result<(), String>, timeout = INFINITY;
+    });
+    casts!(AgentServer, Cast {});
+}
+
+impl GenServer for AgentServer {
+    type Args = Handle<Supervisor>;
+    type Call = registry::Call;
+    type Cast = registry::Cast;
+    type Info = ();
+
+    async fn init(chats: Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
+        Ok(Self {
+            chats,
+            open: HashMap::new(),
+            started: 0,
+        })
+    }
+}
+
+impl HandleCall<registry::Open> for AgentServer {
+    async fn handle_call(
+        &mut self,
+        registry::Open(args): registry::Open,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, registry::Open> {
+        if self.open.contains_key(&args.id) {
+            return Reply::now(Ok(()));
+        }
+        self.started += 1;
+        let (id, chat) = (args.id.clone(), Handle::<ChatServer>::new());
+        let child = format!("chat:{id}:{}", self.started);
+        let spec = ChildSpec::worker(child.clone(), &chat, args).restart(Restart::Transient);
+        let started = self.chats.start_child(spec).await;
+        if started.is_ok() {
+            self.open.insert(id, (chat, child));
+        }
+        Reply::now(started)
+    }
+}
+
+impl HandleCall<registry::Lookup> for AgentServer {
+    async fn handle_call(
+        &mut self,
+        registry::Lookup(id): registry::Lookup,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, registry::Lookup> {
+        Reply::now(self.open.get(&id).map(|(chat, _)| chat.clone()))
+    }
+}
+
+impl HandleCall<registry::Close> for AgentServer {
+    async fn handle_call(
+        &mut self,
+        registry::Close(id): registry::Close,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, registry::Close> {
+        let Some((_, child)) = self.open.remove(&id) else {
+            return Reply::now(Err(format!("no chat {id}")));
+        };
+        // Off the loop: a chat busy in a pi request finishes it first (up to its shutdown timeout), and other chats'
+        // lookups must not wait for that. Its `terminate` ends pi.
+        let chats = self.chats.clone();
+        Reply::off(async move { chats.terminate_child(&child).await })
+    }
+}
+
+/// One chat: its pi process and everything it does, for every page watching it. pi's events arrive as casts from a
+/// task reading the process, so a watcher's history, replay and subscription are taken in one handler.
+pub struct ChatServer {
+    args: ChatArgs,
+    pi: Option<Pi>,
+    /// Which start of pi is current, so an old process's events (its exit too) cannot touch a newer one.
+    start: u64,
+    running: bool,
+    /// Set by Stop, so the exit that follows reads as stopped rather than failed.
+    stopping: bool,
+    /// Everything pi does in this chat, for every page watching it.
+    out: broadcast::Sender<Out>,
+    /// What pi sent since it last saved a message, for a page that starts watching mid-reply.
+    replay: Replay,
+    /// The model-queue slot of the turn in progress: held from the message that starts a turn until pi settles,
+    /// errs or exits. While held, steering and follow-ups take no second slot.
+    permit: Option<Permit>,
+    /// How the model queue names this chat's turns.
+    label: String,
+}
+
+pub mod chat {
+    use super::*;
+
+    pub struct Watch;
+    /// A message: sent at once while a turn runs (it steers or follows up), else the caller is told to take a slot.
+    pub struct Begin {
+        pub text: String,
+        pub follow_up: bool,
+    }
+    pub enum Begun {
+        Sent,
+        NeedsSlot { model: String, label: String },
+    }
+    /// The message, with the slot its caller took.
+    pub struct Prompt {
+        pub text: String,
+        pub follow_up: bool,
+        pub permit: Permit,
+    }
+    pub struct Stop;
+    pub struct SetLabel(pub String);
+    pub struct Pid;
+
+    pub type Watched = Result<(Vec<Shown>, bool, Vec<Out>, broadcast::Receiver<Out>), String>;
+
+    // Infinity: pi's requests have their own timeout (`PiConfig::timeout`), and every call may queue behind one that
+    // asks pi.
+    requests!(ChatServer, Call {
+        Watch => Watched, timeout = INFINITY;
+        Begin => Result<Begun, String>, timeout = INFINITY;
+        Prompt => Result<(), String>, timeout = INFINITY;
+        Stop => (), timeout = INFINITY;
+        SetLabel => (), timeout = INFINITY;
+        Pid => Option<u32>, timeout = INFINITY;
+    });
+
+    /// One record from the pi process started `start`-th.
+    pub struct PiEvent {
+        pub start: u64,
+        pub event: Value,
+    }
+    /// The waiting message's place in the model queue.
+    pub struct Waiting(pub usize);
+
+    casts!(ChatServer, Cast { PiEvent, Waiting });
+}
+
+impl GenServer for ChatServer {
+    type Args = ChatArgs;
+    type Call = chat::Call;
+    type Cast = chat::Cast;
+    type Info = ();
+
+    async fn init(args: Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
+        Ok(Self {
+            label: format!("Chat · {}", args.id),
+            args,
+            pi: None,
+            start: 0,
+            running: false,
+            stopping: false,
+            out: broadcast::channel(4096).0,
+            replay: Replay::default(),
+            permit: None,
+        })
+    }
+
+    async fn terminate(&mut self, _: &Reason) {
+        self.kill().await;
+    }
+}
+
+impl ChatServer {
+    /// Sends a chat event to its watchers and keeps it for one that starts watching mid-reply.
+    fn emit(&mut self, o: Out) {
+        self.replay.events.push(o.clone());
+        // Fails only when nobody watches: the replay keeps it for the next one.
+        let _ = self.out.send(o);
+    }
+
+    async fn kill(&mut self) {
+        self.stopping = true;
+        if let Some(mut pi) = self.pi.take() {
+            pi.kill().await;
+        }
+    }
+
+    /// Starts the chat's pi if it isn't running; a task casts everything it does to this server.
+    async fn ensure(&mut self, me: &Ctx<Self>) -> Result<&Pi, String> {
+        if self.pi.is_none() {
+            let a = &self.args;
+            // Every chat is saved in Anvil's own sessions dir (a review too, so its log can be read after the run;
+            // never in the reader's pi history). A saved one reopens by its file: pi finds `--session-id` only among
+            // sessions started in the same cwd, and a review ran in its checkout, not here.
+            let dir = a.config.sessions();
+            let mut argv: Vec<String> = vec!["--session-dir".into(), dir.display().to_string()];
+            match saved_session(&dir, &a.id) {
+                Some(file) => argv.extend(["--session".into(), file.display().to_string()]),
+                None => argv.extend(["--session-id".into(), a.id.clone()]),
+            }
+            argv.extend([
+                "--model".into(),
+                a.model.clone(),
+                "--thinking".into(),
+                a.thinking.clone(),
+            ]);
+            if let Some(system) = &a.system {
+                argv.extend(["--system-prompt".into(), system.clone()]);
+            }
+            let pi = Pi::spawn(&a.config, &a.profile, &argv).await?;
+            let mut events = pi.subscribe().await;
+            self.start += 1;
+            self.stopping = false;
+            self.replay = Replay::default();
+            let (start, me) = (self.start, me.handle());
+            tokio::spawn(async move {
+                while let Some(event) = events.recv().await {
+                    // The chat has stopped: nobody is left to tell.
+                    if me.cast(chat::PiEvent { start, event }).is_err() {
+                        break;
+                    }
+                }
+            });
+            self.pi = Some(pi);
+        }
+        self.pi
+            .as_ref()
+            .ok_or_else(|| "pi is not running".to_string())
+    }
+
+    /// Sends the message to pi (started on the saved session if it isn't running).
+    async fn prompt(&mut self, text: &str, follow_up: bool, me: &Ctx<Self>) -> Result<(), String> {
+        let timeout = self.args.config.timeout;
+        let behavior = if follow_up { "followUp" } else { "steer" };
+        let command = json!({"type": "prompt", "message": text, "streamingBehavior": behavior});
+        self.ensure(me)
+            .await?
+            .request(command, timeout)
+            .await
+            .map(drop)
+    }
+}
+
+impl HandleCall<chat::Watch> for ChatServer {
+    async fn handle_call(&mut self, _: chat::Watch, me: &Ctx<Self>) -> Reply<Self, chat::Watch> {
+        let timeout = self.args.config.timeout;
+        // History, replay and subscription in one handler: no event of pi's can fall between them.
+        let messages = match self.ensure(me).await {
+            Ok(pi) => pi.request(json!({"type": "get_messages"}), timeout).await,
+            Err(e) => Err(e),
+        };
+        let messages = match messages {
+            Ok(m) => m,
+            Err(e) => return Reply::now(Err(e)),
+        };
+        let history = transcript(&messages["messages"])
+            .into_iter()
+            .map(|turn| Shown {
+                html: if turn.user {
+                    String::new()
+                } else {
+                    html(&turn.text)
+                },
+                turn,
+            })
+            .collect();
+        Reply::now(Ok((
+            history,
+            self.running,
+            self.replay.events.clone(),
+            self.out.subscribe(),
+        )))
+    }
+}
+
+impl HandleCall<chat::Begin> for ChatServer {
+    async fn handle_call(&mut self, m: chat::Begin, me: &Ctx<Self>) -> Reply<Self, chat::Begin> {
+        if self.permit.is_none() {
+            return Reply::now(Ok(chat::Begun::NeedsSlot {
+                model: self.args.model.clone(),
+                label: self.label.clone(),
+            }));
+        }
+        let sent = self.prompt(&m.text, m.follow_up, me).await;
+        Reply::now(sent.map(|()| chat::Begun::Sent))
+    }
+}
+
+impl HandleCall<chat::Prompt> for ChatServer {
+    async fn handle_call(&mut self, m: chat::Prompt, me: &Ctx<Self>) -> Reply<Self, chat::Prompt> {
+        // Two messages raced for the slot: the first keeps it, the second's goes back.
+        let took = self.permit.is_none();
+        if took {
+            self.permit = Some(m.permit);
+        }
+        let sent = self.prompt(&m.text, m.follow_up, me).await;
+        if sent.is_err() && took {
+            self.permit = None;
+        }
+        Reply::now(sent)
+    }
+}
+
+impl HandleCall<chat::Stop> for ChatServer {
+    async fn handle_call(&mut self, _: chat::Stop, _: &Ctx<Self>) -> Reply<Self, chat::Stop> {
+        self.kill().await;
+        Reply::now(())
+    }
+}
+
+impl HandleCall<chat::SetLabel> for ChatServer {
+    async fn handle_call(
+        &mut self,
+        chat::SetLabel(label): chat::SetLabel,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, chat::SetLabel> {
+        self.label = label;
+        Reply::now(())
+    }
+}
+
+impl HandleCall<chat::Pid> for ChatServer {
+    async fn handle_call(&mut self, _: chat::Pid, _: &Ctx<Self>) -> Reply<Self, chat::Pid> {
+        Reply::now(self.pi.as_ref().and_then(Pi::pid))
+    }
+}
+
+impl HandleCast<chat::PiEvent> for ChatServer {
+    async fn handle_cast(&mut self, e: chat::PiEvent, _: &Ctx<Self>) -> Flow {
+        if e.start != self.start {
+            return Flow::Continue;
+        }
+        let event = e.event;
+        if event["type"] == "process_exited" {
+            let end = if self.stopping {
+                ChatEvent::Finished { stopped: true }
+            } else {
+                ChatEvent::Error {
+                    message: event["message"].as_str().unwrap_or("pi exited").into(),
+                }
+            };
+            // A process that died is dropped, so the next message starts pi again on the saved session.
+            self.pi = None;
+            if self.running {
+                // Fails only when nobody watches: the next watcher reads the end from pi's saved history.
+                let _ = self.out.send(Out::Event(end));
+            }
+            self.running = false;
+            self.permit = None;
+            return Flow::Continue;
+        }
+        let mut saved = event["type"] == "message_end";
+        for e in map(&event) {
+            match &e {
+                ChatEvent::Started => self.running = true,
+                ChatEvent::Finished { .. } | ChatEvent::Error { .. } => {
+                    self.running = false;
+                    // The turn is over: its model-queue slot passes on.
+                    self.permit = None;
+                    saved = true;
+                }
+                _ => {}
+            }
+            let o = match e {
+                ChatEvent::TextDone(text) => Out::TextHtml {
+                    html: html(&text),
+                    text,
+                },
+                e => Out::Event(e),
+            };
+            self.emit(o);
+        }
+        // Saved (or the run is over): it is in the history now.
+        if saved {
+            self.replay.events.clear();
+        }
+        Flow::Continue
+    }
+}
+
+impl HandleCast<chat::Waiting> for ChatServer {
+    async fn handle_cast(&mut self, chat::Waiting(ahead): chat::Waiting, _: &Ctx<Self>) -> Flow {
+        self.emit(Out::Event(ChatEvent::Waiting {
+            ahead: ahead as u32,
+        }));
+        Flow::Continue
     }
 }
 

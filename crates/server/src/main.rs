@@ -32,9 +32,11 @@ fn main() -> std::io::Result<()> {
             .map_err(|e| std::io::Error::other(format!("starting Anvil's servers failed: {e}")))?;
         // pi's config directory sits beside the database, so a copy of the database gets its own.
         if let Some(dir) = db.parent() {
-            actors.set_agent(anvil_server::agent::Agent::new(
-                anvil_server::agent::PiConfig::new(dir),
-            ));
+            actors.set_agent(
+                actors
+                    .agent
+                    .with_config(anvil_server::agent::PiConfig::new(dir)),
+            );
         }
         let listener = tokio::net::TcpListener::bind(&addr).await?;
         // Anvil's CLI directories point their MCP entry at this address. Best effort: a file there that Anvil does not

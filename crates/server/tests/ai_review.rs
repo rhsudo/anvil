@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use anvil_server::agent::{Agent, PiConfig};
+use anvil_server::agent::PiConfig;
 use serde_json::{Value, json};
 use support::*;
 
@@ -82,14 +82,14 @@ async fn setup(env: &[(&str, String)]) -> T {
         ("FAKE_PI_PROMPTS".to_string(), p("prompts.jsonl")),
     ];
     vars.extend(env.iter().map(|(k, v)| (k.to_string(), v.clone())));
-    let agent = Agent::new(PiConfig {
+    let config = PiConfig {
         bin: FAKE.into(),
         agent_dir,
         env: vars,
         timeout: Duration::from_secs(5),
-    });
+    };
     let (now, _) = clock(1_795_000_000_000);
-    let a = anvil_with(&dir.path().join("a.db"), now, Some(agent)).await;
+    let a = anvil_with(&dir.path().join("a.db"), now, Some(config)).await;
     a.sign_in(&forge_url).await;
     a.snapshot(|s| idle(s) && s["login"] == LOGIN).await;
     T {

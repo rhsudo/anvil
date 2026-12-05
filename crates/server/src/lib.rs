@@ -123,12 +123,16 @@ pub async fn start_actors_with(
     let board = proposals::Board::default();
     let issues = issues::Issues::new(board.clone());
     let goals = goals::Goals::new(board.clone());
+    let agent = agent::Agent::new(agent::PiConfig::new(
+        &dirs::data_dir().unwrap_or_default().join("anvil"),
+    ));
     let root = Root::start(
         ROOT_FLAGS,
         vec![
             ChildSpec::worker("event_bus", &bus, tick_every),
             ChildSpec::worker("settings", &settings, pool.clone()),
             ChildSpec::worker("auth", &auth, pool.clone()),
+            agent.child_spec(),
             ChildSpec::worker(
                 "queue",
                 &queue,
@@ -142,9 +146,6 @@ pub async fn start_actors_with(
         ],
     )
     .await?;
-    let agent = agent::Agent::new(agent::PiConfig::new(
-        &dirs::data_dir().unwrap_or_default().join("anvil"),
-    ));
     let briefings =
         briefings::Briefings::new(pool.clone(), agent.clone(), pr.clone(), queue.clone());
     // The model queue's limit, as Settings left it.
@@ -181,7 +182,8 @@ pub async fn start_actors_with(
 }
 
 impl Actors {
-    /// Runs pi through `agent` (another config directory), for chats and guides alike.
+    /// Runs pi through `agent` (the running agent with another config, `Agent::with_config`), for chats and guides
+    /// alike.
     pub fn set_agent(&mut self, agent: agent::Agent) {
         self.guides = self.guides.with_agent(agent.clone());
         self.briefings = self.briefings.with_agent(agent.clone());

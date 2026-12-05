@@ -1109,7 +1109,7 @@ impl AgentService for AgentSvc {
         let context = local::review_context(&lr).await.map_err(app_error)?;
         let known = local::chat_of(&self.pool, &top).await.map_err(app_error)?;
         let id = known.as_ref().map(|(id, _)| id.clone()).unwrap_or_default();
-        let fresh = id.is_empty() || !self.agent.is_open(&id).await;
+        let fresh = id.is_empty() || !self.agent.is_open(&id).await.map_err(agent_error)?;
         let chat_id = self
             .agent
             .open_chat_with(&id, &r.model, &r.thinking, Some(review_prompt(&context)))
