@@ -51,11 +51,11 @@ use crate::host::{self, Secret};
 use crate::job_logs;
 use crate::local::{self, LocalRef};
 use crate::moves::{self, PrMoves};
-use crate::otp::{Ctx, Flow, GenServer, Handle, INFINITY, Reason, ReplyOf};
+use crate::otp::{Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1 as pb;
 use crate::queue::{Account, MarkRead, QueueActor, convert};
-use crate::requests;
 use crate::viewed::{self, FileOutline, file_outline, symbol_rows, viewed_state};
+use crate::{casts, requests};
 use anvil_core::diff_files::is_unchanged_move;
 use anvil_core::moved_marks::{MoveMark, move_marks};
 use anvil_core::moved_symbols_view::moved_line_keys;
@@ -115,10 +115,12 @@ impl PrActor {
 }
 
 // The PR server's messages. Every call reads Forgejo or Git, so none has a timeout of its own (`INFINITY`): the
-// clients bound the wait. A handler starts the read as a monitored task and returns; the task ends in a closure
-// that caches the result and replies, run in the server's loop as `Info::Done` (`PrActor::run`).
+// clients bound the wait. A handler returns `Reply::then`: the read runs off the loop and ends in a step that caches
+// the result and makes the reply, run in the server's loop.
 pub use crate::comments::{Comments, Written};
 pub use crate::pr_actions::{PrActions, PrCandidates};
+
+casts!(PrActor, Cast {});
 
 requests!(PrActor, Call {
     GetPr => Result<pb::GetPrResponse, AppError>, timeout = INFINITY;
@@ -136,65 +138,15 @@ requests!(PrActor, Call {
     PrCandidates => Result<pb::GetPrCandidatesResponse, AppError>, timeout = INFINITY;
 });
 
-/// A read came back: what to do with its result (cache it, reply), or why its task stopped.
-pub enum Info {
-    Done(Result<Apply, Reason>),
-}
-
-pub type Apply = Box<dyn FnOnce(&mut PrActor) + Send>;
-
-impl PrActor {
-    /// Runs a handler's read in a monitored task. The task ends in what to do with its result, run here as
-    /// `Info::Done`: the server's state is touched only in its own loop, and each reply has its request's type.
-    pub(crate) fn run<F: FnOnce(&mut PrActor) + Send + 'static>(
-        &self,
-        me: &Ctx<Self>,
-        job: impl Future<Output = F> + Send + 'static,
-    ) {
-        me.monitor(tokio::spawn(job), |done| {
-            Info::Done(done.map(|apply| Box::new(apply) as Apply))
-        });
-    }
-}
-
 impl GenServer for PrActor {
     type Args = (SqlitePool, Handle<QueueActor>);
     type Call = Call;
-    type Cast = ();
-    type Info = Info;
+    type Cast = Cast;
+    type Info = ();
 
     /// Starts with nothing cached: a restart reads again what it needs.
     async fn init((pool, queue): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
         Ok(Self::new(pool, queue))
-    }
-
-    async fn handle_call(&mut self, msg: Call, me: &Ctx<Self>) -> Flow {
-        use Call as C;
-        match msg {
-            C::GetPr(m, from) => self.on_get_pr(m, from, me),
-            C::GetFileParts(m, from) => self.on_get_file_parts(m, from, me),
-            C::SetViewed(m, from) => self.on_set_viewed(m, from, me),
-            C::GetMoves(m, from) => self.on_get_moves(m, from, me),
-            C::GetSummary(m, from) => self.on_get_summary(m, from, me),
-            C::GetCommits(m, from) => self.on_get_commits(m, from, me),
-            C::GetCommit(m, from) => self.on_get_commit(m, from, me),
-            C::GetChecks(m, from) => self.on_get_checks(m, from, me),
-            C::GetJobLog(m, from) => self.on_get_job_log(m, from, me),
-            C::GetGuideSource(m, from) => self.on_get_guide_source(m, from, me),
-            C::Comments(m, from) => self.on_comments(m, from, me),
-            C::PrActions(m, from) => self.on_pr_actions(m, from, me),
-            C::PrCandidates(m, from) => self.on_pr_candidates(m, from, me),
-        }
-        Flow::Continue
-    }
-
-    /// A read that panicked drops its reply: the caller gets `Stopped`, and the server carries on.
-    async fn handle_info(&mut self, msg: Info, _: &Ctx<Self>) -> Flow {
-        let Info::Done(done) = msg;
-        if let Ok(apply) = done {
-            apply(self);
-        }
-        Flow::Continue
     }
 }
 
@@ -818,54 +770,6 @@ pub struct GetPr {
     pub number: u64,
 }
 
-impl PrActor {
-    pub(crate) fn on_get_pr(&mut self, msg: GetPr, from: ReplyOf<PrActor, GetPr>, me: &Ctx<Self>) {
-        let key = format!("{}#{}", msg.repo, msg.number);
-        let cached = self.diffs.get(&key).cloned();
-        let pool = self.pool.clone();
-        let queue = self.queue.clone();
-        let job = async move {
-            let f = source(&pool, &msg.repo).await?;
-            let loaded = load(&f, &msg.repo, msg.number, cached).await?;
-            let (_, marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
-            let base_ci = match (&f, loaded.member.merged) {
-                (Src::Forgejo(f), true) => merged_base_ci(f, &pool, &msg.repo, msg.number).await,
-                _ => None,
-            };
-            Ok::<_, AppError>((loaded, marks, base_ci))
-        };
-
-        self.run(me, async move {
-            let result = job.await;
-            move |act: &mut PrActor| {
-                let reply = (|| -> Result<_, AppError> {
-                    let (loaded, marks, base_ci) = result?;
-                    act.diffs.insert(key, loaded.clone());
-                    let _ = act.queue.cast(MarkRead {
-                        url: loaded.member.url.clone(),
-                    });
-                    Ok(pb::GetPrResponse {
-                        pr: convert::<pb::PullRequest>(&loaded.member).into(),
-                        description: loaded.member.description.clone(),
-                        files: loaded
-                            .files
-                            .iter()
-                            .map(|f| pb::PrFile {
-                                viewed: marks.contains(&file_mark(&content_key(f))),
-                                ..file_proto(f)
-                            })
-                            .collect(),
-                        diff_warning: diff_warning(&loaded),
-                        base_ci: base_ci.into(),
-                        ..Default::default()
-                    })
-                })();
-                from.reply(reply)
-            }
-        });
-    }
-}
-
 /// A PR merged in the last 7 days: CI on the branch it merged into, when that is failing or still running.
 // shortcut: a failed read shows no line rather than an error; the Overview's sync reads the same branch.
 async fn merged_base_ci(
@@ -937,13 +841,326 @@ struct Read {
     classified: Option<Option<Arc<Vec<NoiseBlock>>>>,
 }
 
+pub struct SetViewed {
+    pub repo: String,
+    pub number: u64,
+    pub paths: Vec<String>,
+    /// Symbols of the one file in `paths`; empty: the files themselves.
+    pub ids: Vec<String>,
+    pub viewed: bool,
+    /// Files of this commit (full sha): commit marks, apart from the PR's.
+    pub commit: Option<String>,
+}
+
+pub struct GetMoves {
+    pub repo: String,
+    pub number: u64,
+}
+
+pub struct GetSummary {
+    pub repo: String,
+    pub number: u64,
+}
+
 impl PrActor {
-    pub(crate) fn on_get_file_parts(
-        &mut self,
-        msg: GetFileParts,
-        from: ReplyOf<PrActor, GetFileParts>,
-        me: &Ctx<Self>,
-    ) {
+    /// The commit's `Loaded` (cached, or read and validated against the PR's commits) and the PR's current list.
+    fn commit_job(
+        &self,
+        repo: &str,
+        number: u64,
+        sha: &str,
+    ) -> impl std::future::Future<Output = Result<Arc<Loaded>, AppError>> + 'static {
+        let cached = self
+            .commits
+            .get(&(repo.to_string(), number, sha.to_string()))
+            .cloned();
+        let pr = self.diffs.get(&format!("{repo}#{number}")).cloned();
+        let (pool, repo, sha) = (self.pool.clone(), repo.to_string(), sha.to_string());
+        async move {
+            if let Some(c) = cached {
+                return Ok(c);
+            }
+            let f = source(&pool, &repo).await?;
+            let pr = match pr {
+                Some(p) => p,
+                None => load(&f, &repo, number, None).await?,
+            };
+            let list = commit_list(&f, &repo, number).await?;
+            load_commit(&f, &repo, &sha, &pr.member, &list).await
+        }
+    }
+}
+
+pub struct GetCommits {
+    pub repo: String,
+    pub number: u64,
+}
+
+pub struct GetCommit {
+    pub repo: String,
+    pub number: u64,
+    pub sha: String,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+fn check_proto(c: &anvil_core::pr_checks::PrCheck, now: i64) -> pb::PrCheck {
+    use anvil_core::pr_checks::{check_duration, check_group, check_label};
+    let run = c.run.clone().unwrap_or_default();
+    pb::PrCheck {
+        id: c.id.clone(),
+        kind: c.kind.clone(),
+        name: c.name.clone(),
+        workflow: c.workflow.clone(),
+        group: check_group(&c.status, c.conclusion.as_deref())
+            .as_str()
+            .into(),
+        label: check_label(&c.status, c.conclusion.as_deref()).into(),
+        description: c.description.clone(),
+        url: c.url.clone(),
+        job_id: c.job_id,
+        attempt: c.attempt,
+        run_title: run.title,
+        run_number: run.number,
+        event: run.event,
+        duration: check_duration(
+            &c.status,
+            c.started_at.as_deref(),
+            c.completed_at.as_deref(),
+            now,
+        ),
+        started_at: c.started_at.clone().unwrap_or_default(),
+        steps: c
+            .steps
+            .iter()
+            .map(|s| pb::CheckStep {
+                name: s.name.clone(),
+                number: s.number,
+                group: check_group(&s.status, s.conclusion.as_deref())
+                    .as_str()
+                    .into(),
+                label: check_label(&s.status, s.conclusion.as_deref()).into(),
+                duration: check_duration(
+                    &s.status,
+                    s.started_at.as_deref(),
+                    s.completed_at.as_deref(),
+                    now,
+                ),
+                started_at: s.started_at.clone().unwrap_or_default(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+pub struct GetChecks {
+    pub repo: String,
+    pub number: u64,
+}
+
+pub struct GetJobLog {
+    pub repo: String,
+    pub number: u64,
+    pub job_id: i64,
+    /// 0: the job's latest attempt.
+    pub attempt: u32,
+    /// The job is known to be one of the PR's (a stream checked it on its first read).
+    pub checked: bool,
+    /// Steps not to read again while the job runs: the stream has their whole log.
+    pub skip: Vec<u32>,
+}
+
+/// A log as the page shows it: by step when it is split, else whole; ANSI codes stripped.
+fn log_response(log: &job_logs::Log, stored: bool) -> pb::GetJobLogResponse {
+    let steps: Vec<pb::StepLog> = log
+        .parts()
+        .iter()
+        .enumerate()
+        .map(|(i, part)| pb::StepLog {
+            number: i as u32,
+            text: strip_ansi(part),
+            done: true,
+            ..Default::default()
+        })
+        .collect();
+    pb::GetJobLogResponse {
+        bytes: log.text.len() as u64,
+        text: if steps.is_empty() {
+            strip_ansi(&String::from_utf8_lossy(&log.text))
+        } else {
+            String::new()
+        },
+        steps,
+        stored,
+        ..Default::default()
+    }
+}
+
+fn finished(status: &str) -> bool {
+    matches!(status, "success" | "failure" | "cancelled" | "skipped")
+}
+
+/// What a guide is written from: the PR at its head, its files, and each file's noise blocks (classified as Changes
+/// classifies them; none for a file that cannot be).
+pub struct GuideSource {
+    pub url: String,
+    pub title: String,
+    pub description: String,
+    pub head_branch: String,
+    /// The branch the PR merges into; for a local review, the base in words ("origin/main").
+    pub base_branch: String,
+    pub head_sha: String,
+    pub links: Links,
+    pub files: Vec<ChangedFile>,
+    pub noise: HashMap<String, Arc<Vec<NoiseBlock>>>,
+}
+
+pub struct GetGuideSource {
+    pub repo: String,
+    pub number: u64,
+    /// Classify noise (a guide with noise reduction off skips reading the files).
+    pub noise: bool,
+}
+
+/// Files read at once while classifying a PR's noise.
+const GUIDE_READS: usize = 8;
+
+impl PrActor {
+    /// Ticks files of one commit. Its last file marked marks the commit; any untick unmarks it. The PR's own marks
+    /// are never touched (the donor's "Viewed progress is for this comparison").
+    fn set_commit_viewed(&mut self, msg: SetViewed, sha: String) -> Reply<Self, SetViewed> {
+        let load = self.commit_job(&msg.repo, msg.number, &sha);
+        let (pool, queue) = (self.pool.clone(), self.queue.clone());
+        let (repo, number, cache_sha) = (msg.repo.clone(), msg.number, sha.clone());
+        let job = async move {
+            if !msg.ids.is_empty() {
+                return Err(AppError::Invalid(
+                    "A commit's files are ticked whole, not by symbol.".into(),
+                ));
+            }
+            let loaded = load.await?;
+            let (account, mut marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
+            if account.is_empty() {
+                return Err(AppError::Precondition(
+                    "Sign in to mark files viewed.".into(),
+                ));
+            }
+            let (mut add, mut remove) = (Vec::new(), Vec::new());
+            for path in &msg.paths {
+                let file = loaded
+                    .files
+                    .iter()
+                    .find(|f| &f.filename == path)
+                    .ok_or_else(|| {
+                        AppError::Invalid(format!("This commit does not change {path}."))
+                    })?;
+                let mark = commit_mark(&sha, &content_key(file));
+                if msg.viewed {
+                    add.push(mark)
+                } else {
+                    remove.push(mark)
+                }
+            }
+            for m in &remove {
+                marks.remove(m);
+            }
+            marks.extend(add.iter().cloned());
+            let all = !loaded.files.is_empty()
+                && loaded
+                    .files
+                    .iter()
+                    .all(|f| marks.contains(&commit_mark(&sha, &content_key(f))));
+            if all {
+                add.push(commit_viewed_mark(&sha))
+            } else {
+                remove.push(commit_viewed_mark(&sha))
+            }
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64);
+            viewed::write(&pool, &account, &loaded.member.url, &add, &remove, at).await?;
+            let marks = commit_file_marks(&marks, &sha);
+            let files = msg
+                .paths
+                .iter()
+                .filter_map(|p| loaded.files.iter().find(|f| &f.filename == p))
+                .map(|f| viewed_state(&f.filename, &content_key(f), None, &marks))
+                .collect();
+            Ok((
+                loaded,
+                pb::SetViewedResponse {
+                    files,
+                    ..Default::default()
+                },
+            ))
+        };
+
+        Reply::then(async move {
+            let result = job.await;
+            move |act: &mut PrActor| -> Result<_, AppError> {
+                let (loaded, response) = result?;
+                act.commits.insert((repo, number, cache_sha), loaded);
+                Ok(response)
+            }
+        })
+    }
+}
+
+impl HandleCall<GetPr> for PrActor {
+    async fn handle_call(&mut self, msg: GetPr, _: &Ctx<Self>) -> Reply<Self, GetPr> {
+        let key = format!("{}#{}", msg.repo, msg.number);
+        let cached = self.diffs.get(&key).cloned();
+        let pool = self.pool.clone();
+        let queue = self.queue.clone();
+        let job = async move {
+            let f = source(&pool, &msg.repo).await?;
+            let loaded = load(&f, &msg.repo, msg.number, cached).await?;
+            let (_, marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
+            let base_ci = match (&f, loaded.member.merged) {
+                (Src::Forgejo(f), true) => merged_base_ci(f, &pool, &msg.repo, msg.number).await,
+                _ => None,
+            };
+            Ok::<_, AppError>((loaded, marks, base_ci))
+        };
+
+        Reply::then(async move {
+            let result = job.await;
+            move |act: &mut PrActor| -> Result<_, AppError> {
+                let (loaded, marks, base_ci) = result?;
+                act.diffs.insert(key, loaded.clone());
+                // The queue is restarting: the PR stays unread until the next open.
+                if let Err(e) = act.queue.cast(MarkRead {
+                    url: loaded.member.url.clone(),
+                }) {
+                    eprintln!("anvil: marking {} read failed: {e}", loaded.member.url);
+                }
+                Ok(pb::GetPrResponse {
+                    pr: convert::<pb::PullRequest>(&loaded.member).into(),
+                    description: loaded.member.description.clone(),
+                    files: loaded
+                        .files
+                        .iter()
+                        .map(|f| pb::PrFile {
+                            viewed: marks.contains(&file_mark(&content_key(f))),
+                            ..file_proto(f)
+                        })
+                        .collect(),
+                    diff_warning: diff_warning(&loaded),
+                    base_ci: base_ci.into(),
+                    ..Default::default()
+                })
+            }
+        })
+    }
+}
+
+impl HandleCall<GetFileParts> for PrActor {
+    async fn handle_call(&mut self, msg: GetFileParts, _: &Ctx<Self>) -> Reply<Self, GetFileParts> {
         let key = format!("{}#{}", msg.repo, msg.number);
         let pr_cached = self.diffs.get(&key).cloned();
         let cached = match &msg.commit {
@@ -1229,101 +1446,82 @@ impl PrActor {
             })
         };
 
-        self.run(me, async move {
+        Reply::then(async move {
             let result = job.await;
-            move |act: &mut PrActor| {
-                let reply = (|| -> Result<_, AppError> {
-                    let r = result?;
-                    let repo = key.split('#').next().unwrap_or_default().to_owned();
-                    if let Some(lines) = &r.lines
-                        && matches!(r.file.status, FileStatus::Modified | FileStatus::Renamed)
-                    {
-                        act.afters.insert(
-                            (
-                                repo,
-                                r.loaded.member.head_sha.clone(),
-                                r.file.filename.clone(),
-                            ),
-                            lines.clone(),
-                        );
-                    }
-                    act.structures.extend(r.parsed);
-                    if let Some(blocks) = r.classified {
-                        act.noise.insert(
-                            (
-                                key.split('#').next().unwrap_or_default().to_owned(),
-                                r.loaded.member.head_sha.clone(),
-                                r.file.filename.clone(),
-                            ),
-                            blocks,
-                        );
-                    }
-                    match &caching {
-                        Some(sha) => {
-                            let repo = key.split('#').next().unwrap_or_default().to_owned();
-                            act.commits.insert((repo, number, sha.clone()), r.loaded);
-                        }
-                        None => {
-                            act.diffs.insert(key, r.loaded);
-                        }
-                    }
-                    let view = View {
-                        clicks: &reveals,
-                        shows: &shows,
-                        collapsed: &collapsed,
-                        show_scope: r.settings.show_scope,
-                        provisional: r.wanted,
-                        noise: r.noise.as_deref().map_or(&[], Vec::as_slice),
-                        filter: quiet,
-                        shown_noise: &shown_noise,
-                    };
-                    let parts = file_parts(
-                        &r.file,
-                        r.lines.as_deref().map(Vec::as_slice),
-                        r.structure.as_ref(),
-                        view,
-                        &r.marks,
+            move |act: &mut PrActor| -> Result<_, AppError> {
+                let r = result?;
+                let repo = key.split('#').next().unwrap_or_default().to_owned();
+                if let Some(lines) = &r.lines
+                    && matches!(r.file.status, FileStatus::Modified | FileStatus::Renamed)
+                {
+                    act.afters.insert(
+                        (
+                            repo,
+                            r.loaded.member.head_sha.clone(),
+                            r.file.filename.clone(),
+                        ),
+                        lines.clone(),
                     );
-                    Ok(pb::GetFilePartsResponse {
-                        parts,
-                        gap_status: r.status.into(),
-                        symbols: r.outline.as_ref().map(symbol_rows).unwrap_or_default(),
-                        outline_summary: r.outline.map(|o| o.summary).unwrap_or_default(),
-                        viewed: r.viewed.into(),
-                        noise: r
-                            .noise
-                            .as_deref()
-                            .and_then(|blocks| noise_proto(&r.file, blocks, &quiet))
-                            .into(),
-                        ..Default::default()
-                    })
-                })();
-                from.reply(reply)
+                }
+                act.structures.extend(r.parsed);
+                if let Some(blocks) = r.classified {
+                    act.noise.insert(
+                        (
+                            key.split('#').next().unwrap_or_default().to_owned(),
+                            r.loaded.member.head_sha.clone(),
+                            r.file.filename.clone(),
+                        ),
+                        blocks,
+                    );
+                }
+                match &caching {
+                    Some(sha) => {
+                        let repo = key.split('#').next().unwrap_or_default().to_owned();
+                        act.commits.insert((repo, number, sha.clone()), r.loaded);
+                    }
+                    None => {
+                        act.diffs.insert(key, r.loaded);
+                    }
+                }
+                let view = View {
+                    clicks: &reveals,
+                    shows: &shows,
+                    collapsed: &collapsed,
+                    show_scope: r.settings.show_scope,
+                    provisional: r.wanted,
+                    noise: r.noise.as_deref().map_or(&[], Vec::as_slice),
+                    filter: quiet,
+                    shown_noise: &shown_noise,
+                };
+                let parts = file_parts(
+                    &r.file,
+                    r.lines.as_deref().map(Vec::as_slice),
+                    r.structure.as_ref(),
+                    view,
+                    &r.marks,
+                );
+                Ok(pb::GetFilePartsResponse {
+                    parts,
+                    gap_status: r.status.into(),
+                    symbols: r.outline.as_ref().map(symbol_rows).unwrap_or_default(),
+                    outline_summary: r.outline.map(|o| o.summary).unwrap_or_default(),
+                    viewed: r.viewed.into(),
+                    noise: r
+                        .noise
+                        .as_deref()
+                        .and_then(|blocks| noise_proto(&r.file, blocks, &quiet))
+                        .into(),
+                    ..Default::default()
+                })
             }
-        });
+        })
     }
 }
 
-pub struct SetViewed {
-    pub repo: String,
-    pub number: u64,
-    pub paths: Vec<String>,
-    /// Symbols of the one file in `paths`; empty: the files themselves.
-    pub ids: Vec<String>,
-    pub viewed: bool,
-    /// Files of this commit (full sha): commit marks, apart from the PR's.
-    pub commit: Option<String>,
-}
-
-impl PrActor {
-    pub(crate) fn on_set_viewed(
-        &mut self,
-        msg: SetViewed,
-        from: ReplyOf<PrActor, SetViewed>,
-        me: &Ctx<Self>,
-    ) {
+impl HandleCall<SetViewed> for PrActor {
+    async fn handle_call(&mut self, msg: SetViewed, _: &Ctx<Self>) -> Reply<Self, SetViewed> {
         if let Some(sha) = msg.commit.clone() {
-            return self.set_commit_viewed(msg, sha, from, me);
+            return self.set_commit_viewed(msg, sha);
         }
         let key = format!("{}#{}", msg.repo, msg.number);
         let cached = self.diffs.get(&key).cloned();
@@ -1455,24 +1653,14 @@ impl PrActor {
                 ..Default::default()
             })
         };
-        me.reply_later(from, job);
+        Reply::off(job)
     }
 }
 
-pub struct GetMoves {
-    pub repo: String,
-    pub number: u64,
-}
-
-impl PrActor {
-    /// Matches the PR's moves once per revision: reads the new sides it needs, `READS_AT_ONCE` at a time, and
-    /// fingerprints and matches them on a blocking thread.
-    pub(crate) fn on_get_moves(
-        &mut self,
-        msg: GetMoves,
-        from: ReplyOf<PrActor, GetMoves>,
-        me: &Ctx<Self>,
-    ) {
+/// Matches the PR's moves once per revision: reads the new sides it needs, `READS_AT_ONCE` at a time, and
+/// fingerprints and matches them on a blocking thread.
+impl HandleCall<GetMoves> for PrActor {
+    async fn handle_call(&mut self, msg: GetMoves, _: &Ctx<Self>) -> Reply<Self, GetMoves> {
         use futures::StreamExt;
         let key = format!("{}#{}", msg.repo, msg.number);
         let cached = self.diffs.get(&key).cloned();
@@ -1551,56 +1739,43 @@ impl PrActor {
             Ok::<_, AppError>((loaded, Arc::new(result), true))
         };
 
-        self.run(me, async move {
+        Reply::then(async move {
             let result = job.await;
-            move |act: &mut PrActor| {
-                let reply = (|| -> Result<_, AppError> {
-                    let (loaded, found, fresh) = result?;
-                    let repo = key.split('#').next().unwrap_or_default().to_owned();
-                    if fresh {
-                        act.moves.insert(
-                            (
-                                repo,
-                                loaded.member.head_sha.clone(),
-                                loaded.merge_base.clone(),
-                            ),
-                            found.clone(),
-                        );
-                    }
-                    act.diffs.insert(key, loaded);
-                    let mut paths: Vec<String> = found
-                        .moves
-                        .iter()
-                        .flat_map(|m| [m.from.diff_path.clone(), m.to.diff_path.clone()])
-                        .collect();
-                    paths.sort();
-                    paths.dedup();
-                    Ok(pb::GetMovesResponse {
-                        paths,
-                        status: found.status.into(),
-                        ..Default::default()
-                    })
-                })();
-                from.reply(reply)
+            move |act: &mut PrActor| -> Result<_, AppError> {
+                let (loaded, found, fresh) = result?;
+                let repo = key.split('#').next().unwrap_or_default().to_owned();
+                if fresh {
+                    act.moves.insert(
+                        (
+                            repo,
+                            loaded.member.head_sha.clone(),
+                            loaded.merge_base.clone(),
+                        ),
+                        found.clone(),
+                    );
+                }
+                act.diffs.insert(key, loaded);
+                let mut paths: Vec<String> = found
+                    .moves
+                    .iter()
+                    .flat_map(|m| [m.from.diff_path.clone(), m.to.diff_path.clone()])
+                    .collect();
+                paths.sort();
+                paths.dedup();
+                Ok(pb::GetMovesResponse {
+                    paths,
+                    status: found.status.into(),
+                    ..Default::default()
+                })
             }
-        });
+        })
     }
 }
 
-pub struct GetSummary {
-    pub repo: String,
-    pub number: u64,
-}
-
-impl PrActor {
-    /// Reads the PR (cheap) to learn whether the cached summary is current; reads the timeline, reviews and commits
-    /// only when it is not.
-    pub(crate) fn on_get_summary(
-        &mut self,
-        msg: GetSummary,
-        from: ReplyOf<PrActor, GetSummary>,
-        me: &Ctx<Self>,
-    ) {
+/// Reads the PR (cheap) to learn whether the cached summary is current; reads the timeline, reviews and commits
+/// only when it is not.
+impl HandleCall<GetSummary> for PrActor {
+    async fn handle_call(&mut self, msg: GetSummary, _: &Ctx<Self>) -> Reply<Self, GetSummary> {
         let pool = self.pool.clone();
         let known = self.summaries.clone();
         let GetSummary { repo, number } = msg;
@@ -1645,154 +1820,24 @@ impl PrActor {
             ))
         };
 
-        self.run(me, async move {
+        Reply::then(async move {
             let result = job.await;
-            move |act: &mut PrActor| {
-                let reply = (|| -> Result<_, AppError> {
-                    let (key, summary, fresh) = result?;
-                    if fresh {
-                        // One summary per PR: an older revision's is dropped.
-                        act.summaries.retain(|(url, _, _), _| *url != key.0);
-                        act.summaries.insert(key, summary.clone());
-                    }
-                    Ok((*summary).clone())
-                })();
-                from.reply(reply)
-            }
-        });
-    }
-}
-
-impl PrActor {
-    /// The commit's `Loaded` (cached, or read and validated against the PR's commits) and the PR's current list.
-    fn commit_job(
-        &self,
-        repo: &str,
-        number: u64,
-        sha: &str,
-    ) -> impl std::future::Future<Output = Result<Arc<Loaded>, AppError>> + 'static {
-        let cached = self
-            .commits
-            .get(&(repo.to_string(), number, sha.to_string()))
-            .cloned();
-        let pr = self.diffs.get(&format!("{repo}#{number}")).cloned();
-        let (pool, repo, sha) = (self.pool.clone(), repo.to_string(), sha.to_string());
-        async move {
-            if let Some(c) = cached {
-                return Ok(c);
-            }
-            let f = source(&pool, &repo).await?;
-            let pr = match pr {
-                Some(p) => p,
-                None => load(&f, &repo, number, None).await?,
-            };
-            let list = commit_list(&f, &repo, number).await?;
-            load_commit(&f, &repo, &sha, &pr.member, &list).await
-        }
-    }
-
-    /// Ticks files of one commit. Its last file marked marks the commit; any untick unmarks it. The PR's own marks
-    /// are never touched (the donor's "Viewed progress is for this comparison").
-    fn set_commit_viewed(
-        &mut self,
-        msg: SetViewed,
-        sha: String,
-        from: ReplyOf<PrActor, SetViewed>,
-        me: &Ctx<Self>,
-    ) {
-        let load = self.commit_job(&msg.repo, msg.number, &sha);
-        let (pool, queue) = (self.pool.clone(), self.queue.clone());
-        let (repo, number, cache_sha) = (msg.repo.clone(), msg.number, sha.clone());
-        let job = async move {
-            if !msg.ids.is_empty() {
-                return Err(AppError::Invalid(
-                    "A commit's files are ticked whole, not by symbol.".into(),
-                ));
-            }
-            let loaded = load.await?;
-            let (account, mut marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
-            if account.is_empty() {
-                return Err(AppError::Precondition(
-                    "Sign in to mark files viewed.".into(),
-                ));
-            }
-            let (mut add, mut remove) = (Vec::new(), Vec::new());
-            for path in &msg.paths {
-                let file = loaded
-                    .files
-                    .iter()
-                    .find(|f| &f.filename == path)
-                    .ok_or_else(|| {
-                        AppError::Invalid(format!("This commit does not change {path}."))
-                    })?;
-                let mark = commit_mark(&sha, &content_key(file));
-                if msg.viewed {
-                    add.push(mark)
-                } else {
-                    remove.push(mark)
+            move |act: &mut PrActor| -> Result<_, AppError> {
+                let (key, summary, fresh) = result?;
+                if fresh {
+                    // One summary per PR: an older revision's is dropped.
+                    act.summaries.retain(|(url, _, _), _| *url != key.0);
+                    act.summaries.insert(key, summary.clone());
                 }
+                Ok((*summary).clone())
             }
-            for m in &remove {
-                marks.remove(m);
-            }
-            marks.extend(add.iter().cloned());
-            let all = !loaded.files.is_empty()
-                && loaded
-                    .files
-                    .iter()
-                    .all(|f| marks.contains(&commit_mark(&sha, &content_key(f))));
-            if all {
-                add.push(commit_viewed_mark(&sha))
-            } else {
-                remove.push(commit_viewed_mark(&sha))
-            }
-            let at = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as i64);
-            viewed::write(&pool, &account, &loaded.member.url, &add, &remove, at).await?;
-            let marks = commit_file_marks(&marks, &sha);
-            let files = msg
-                .paths
-                .iter()
-                .filter_map(|p| loaded.files.iter().find(|f| &f.filename == p))
-                .map(|f| viewed_state(&f.filename, &content_key(f), None, &marks))
-                .collect();
-            Ok((
-                loaded,
-                pb::SetViewedResponse {
-                    files,
-                    ..Default::default()
-                },
-            ))
-        };
-
-        self.run(me, async move {
-            let result = job.await;
-            move |act: &mut PrActor| {
-                let reply = (|| -> Result<_, AppError> {
-                    let (loaded, response) = result?;
-                    act.commits.insert((repo, number, cache_sha), loaded);
-                    Ok(response)
-                })();
-                from.reply(reply)
-            }
-        });
+        })
     }
 }
 
-pub struct GetCommits {
-    pub repo: String,
-    pub number: u64,
-}
-
-impl PrActor {
-    /// Reads the PR (cheap) for its head; the list is read again only when the head moved.
-    pub(crate) fn on_get_commits(
-        &mut self,
-        msg: GetCommits,
-        from: ReplyOf<PrActor, GetCommits>,
-        me: &Ctx<Self>,
-    ) {
+/// Reads the PR (cheap) for its head; the list is read again only when the head moved.
+impl HandleCall<GetCommits> for PrActor {
+    async fn handle_call(&mut self, msg: GetCommits, _: &Ctx<Self>) -> Reply<Self, GetCommits> {
         let lists = self.commit_lists.clone();
         let (pool, queue) = (self.pool.clone(), self.queue.clone());
         let GetCommits { repo, number } = msg;
@@ -1815,45 +1860,31 @@ impl PrActor {
             Ok::<_, AppError>((member, list, marks))
         };
 
-        self.run(me, async move {
+        Reply::then(async move {
             let result = job.await;
-            move |act: &mut PrActor| {
-                let reply = (|| -> Result<_, AppError> {
-                    let (member, list, marks) = result?;
-                    act.commit_lists
-                        .insert(member.url.clone(), (member.head_sha.clone(), list.clone()));
-                    Ok(pb::GetCommitsResponse {
-                        commits: list
-                            .iter()
-                            .map(|c| {
-                                convert::<pb::PrCommit>(&PrCommit {
-                                    viewed: marks.contains(&commit_viewed_mark(&c.sha)),
-                                    ..c.clone()
-                                })
+            move |act: &mut PrActor| -> Result<_, AppError> {
+                let (member, list, marks) = result?;
+                act.commit_lists
+                    .insert(member.url.clone(), (member.head_sha.clone(), list.clone()));
+                Ok(pb::GetCommitsResponse {
+                    commits: list
+                        .iter()
+                        .map(|c| {
+                            convert::<pb::PrCommit>(&PrCommit {
+                                viewed: marks.contains(&commit_viewed_mark(&c.sha)),
+                                ..c.clone()
                             })
-                            .collect(),
-                        ..Default::default()
-                    })
-                })();
-                from.reply(reply)
+                        })
+                        .collect(),
+                    ..Default::default()
+                })
             }
-        });
+        })
     }
 }
 
-pub struct GetCommit {
-    pub repo: String,
-    pub number: u64,
-    pub sha: String,
-}
-
-impl PrActor {
-    pub(crate) fn on_get_commit(
-        &mut self,
-        msg: GetCommit,
-        from: ReplyOf<PrActor, GetCommit>,
-        me: &Ctx<Self>,
-    ) {
+impl HandleCall<GetCommit> for PrActor {
+    async fn handle_call(&mut self, msg: GetCommit, _: &Ctx<Self>) -> Reply<Self, GetCommit> {
         let load = self.commit_job(&msg.repo, msg.number, &msg.sha);
         let lists = self.commit_lists.clone();
         let (pool, queue) = (self.pool.clone(), self.queue.clone());
@@ -1871,103 +1902,34 @@ impl PrActor {
             Ok::<_, AppError>((repo, sha, loaded, commit, marks))
         };
 
-        self.run(me, async move {
+        Reply::then(async move {
             let result = job.await;
-            move |act: &mut PrActor| {
-                let reply = (|| -> Result<_, AppError> {
-                    let (repo, sha, loaded, commit, marks) = result?;
-                    act.commits
-                        .insert((repo, number, sha.clone()), loaded.clone());
-                    let viewed = marks.contains(&commit_viewed_mark(&sha));
-                    Ok(pb::GetCommitResponse {
-                        commit: convert::<pb::PrCommit>(&PrCommit { viewed, ..commit }).into(),
-                        files: loaded
-                            .files
-                            .iter()
-                            .map(|f| pb::PrFile {
-                                viewed: marks.contains(&commit_mark(&sha, &content_key(f))),
-                                ..file_proto(f)
-                            })
-                            .collect(),
-                        parent: loaded.merge_base.clone(),
-                        ..Default::default()
-                    })
-                })();
-                from.reply(reply)
+            move |act: &mut PrActor| -> Result<_, AppError> {
+                let (repo, sha, loaded, commit, marks) = result?;
+                act.commits
+                    .insert((repo, number, sha.clone()), loaded.clone());
+                let viewed = marks.contains(&commit_viewed_mark(&sha));
+                Ok(pb::GetCommitResponse {
+                    commit: convert::<pb::PrCommit>(&PrCommit { viewed, ..commit }).into(),
+                    files: loaded
+                        .files
+                        .iter()
+                        .map(|f| pb::PrFile {
+                            viewed: marks.contains(&commit_mark(&sha, &content_key(f))),
+                            ..file_proto(f)
+                        })
+                        .collect(),
+                    parent: loaded.merge_base.clone(),
+                    ..Default::default()
+                })
             }
-        });
+        })
     }
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
-}
-
-fn check_proto(c: &anvil_core::pr_checks::PrCheck, now: i64) -> pb::PrCheck {
-    use anvil_core::pr_checks::{check_duration, check_group, check_label};
-    let run = c.run.clone().unwrap_or_default();
-    pb::PrCheck {
-        id: c.id.clone(),
-        kind: c.kind.clone(),
-        name: c.name.clone(),
-        workflow: c.workflow.clone(),
-        group: check_group(&c.status, c.conclusion.as_deref())
-            .as_str()
-            .into(),
-        label: check_label(&c.status, c.conclusion.as_deref()).into(),
-        description: c.description.clone(),
-        url: c.url.clone(),
-        job_id: c.job_id,
-        attempt: c.attempt,
-        run_title: run.title,
-        run_number: run.number,
-        event: run.event,
-        duration: check_duration(
-            &c.status,
-            c.started_at.as_deref(),
-            c.completed_at.as_deref(),
-            now,
-        ),
-        started_at: c.started_at.clone().unwrap_or_default(),
-        steps: c
-            .steps
-            .iter()
-            .map(|s| pb::CheckStep {
-                name: s.name.clone(),
-                number: s.number,
-                group: check_group(&s.status, s.conclusion.as_deref())
-                    .as_str()
-                    .into(),
-                label: check_label(&s.status, s.conclusion.as_deref()).into(),
-                duration: check_duration(
-                    &s.status,
-                    s.started_at.as_deref(),
-                    s.completed_at.as_deref(),
-                    now,
-                ),
-                started_at: s.started_at.clone().unwrap_or_default(),
-                ..Default::default()
-            })
-            .collect(),
-        ..Default::default()
-    }
-}
-
-pub struct GetChecks {
-    pub repo: String,
-    pub number: u64,
-}
-
-impl PrActor {
-    /// The PR's head checks, read fresh each time: the tab re-reads while jobs run, as the donor's list does.
-    pub(crate) fn on_get_checks(
-        &mut self,
-        msg: GetChecks,
-        from: ReplyOf<PrActor, GetChecks>,
-        me: &Ctx<Self>,
-    ) {
+/// The PR's head checks, read fresh each time: the tab re-reads while jobs run, as the donor's list does.
+impl HandleCall<GetChecks> for PrActor {
+    async fn handle_call(&mut self, msg: GetChecks, _: &Ctx<Self>) -> Reply<Self, GetChecks> {
         use anvil_core::pr_checks::{
             CheckFilter, check_counts, check_summary, current_checks, from_forgejo_job,
             from_forgejo_status, ordered_checks,
@@ -2031,62 +1993,15 @@ impl PrActor {
                 ..Default::default()
             })
         };
-        me.reply_later(from, job);
+        Reply::off(job)
     }
 }
 
-pub struct GetJobLog {
-    pub repo: String,
-    pub number: u64,
-    pub job_id: i64,
-    /// 0: the job's latest attempt.
-    pub attempt: u32,
-    /// The job is known to be one of the PR's (a stream checked it on its first read).
-    pub checked: bool,
-    /// Steps not to read again while the job runs: the stream has their whole log.
-    pub skip: Vec<u32>,
-}
-
-/// A log as the page shows it: by step when it is split, else whole; ANSI codes stripped.
-fn log_response(log: &job_logs::Log, stored: bool) -> pb::GetJobLogResponse {
-    let steps: Vec<pb::StepLog> = log
-        .parts()
-        .iter()
-        .enumerate()
-        .map(|(i, part)| pb::StepLog {
-            number: i as u32,
-            text: strip_ansi(part),
-            done: true,
-            ..Default::default()
-        })
-        .collect();
-    pb::GetJobLogResponse {
-        bytes: log.text.len() as u64,
-        text: if steps.is_empty() {
-            strip_ansi(&String::from_utf8_lossy(&log.text))
-        } else {
-            String::new()
-        },
-        steps,
-        stored,
-        ..Default::default()
-    }
-}
-
-fn finished(status: &str) -> bool {
-    matches!(status, "success" | "failure" | "cancelled" | "skipped")
-}
-
-impl PrActor {
-    /// The job must be one of a run of the PR's head. A stored log is then read from SQLite. While it runs, each
-    /// started step's log is read from Forgejo (never stored); once it has completed, every step's log is read and
-    /// stored as one log with the steps' lengths.
-    pub(crate) fn on_get_job_log(
-        &mut self,
-        msg: GetJobLog,
-        from: ReplyOf<PrActor, GetJobLog>,
-        me: &Ctx<Self>,
-    ) {
+/// The job must be one of a run of the PR's head. A stored log is then read from SQLite. While it runs, each
+/// started step's log is read from Forgejo (never stored); once it has completed, every step's log is read and
+/// stored as one log with the steps' lengths.
+impl HandleCall<GetJobLog> for PrActor {
+    async fn handle_call(&mut self, msg: GetJobLog, _: &Ctx<Self>) -> Reply<Self, GetJobLog> {
         let pool = self.pool.clone();
         let GetJobLog {
             repo,
@@ -2225,42 +2140,16 @@ impl PrActor {
                 job_logs::Stored::Kept => Ok(log_response(&log, false)),
             }
         };
-        me.reply_later(from, job);
+        Reply::off(job)
     }
 }
 
-/// What a guide is written from: the PR at its head, its files, and each file's noise blocks (classified as Changes
-/// classifies them; none for a file that cannot be).
-pub struct GuideSource {
-    pub url: String,
-    pub title: String,
-    pub description: String,
-    pub head_branch: String,
-    /// The branch the PR merges into; for a local review, the base in words ("origin/main").
-    pub base_branch: String,
-    pub head_sha: String,
-    pub links: Links,
-    pub files: Vec<ChangedFile>,
-    pub noise: HashMap<String, Arc<Vec<NoiseBlock>>>,
-}
-
-pub struct GetGuideSource {
-    pub repo: String,
-    pub number: u64,
-    /// Classify noise (a guide with noise reduction off skips reading the files).
-    pub noise: bool,
-}
-
-/// Files read at once while classifying a PR's noise.
-const GUIDE_READS: usize = 8;
-
-impl PrActor {
-    pub(crate) fn on_get_guide_source(
+impl HandleCall<GetGuideSource> for PrActor {
+    async fn handle_call(
         &mut self,
         msg: GetGuideSource,
-        from: ReplyOf<PrActor, GetGuideSource>,
-        me: &Ctx<Self>,
-    ) {
+        _: &Ctx<Self>,
+    ) -> Reply<Self, GetGuideSource> {
         use futures::StreamExt;
         let key = format!("{}#{}", msg.repo, msg.number);
         let cached = self.diffs.get(&key).cloned();
@@ -2326,41 +2215,38 @@ impl PrActor {
             Ok::<_, AppError>((loaded, classified, base))
         };
 
-        self.run(me, async move {
+        Reply::then(async move {
             let result = job.await;
-            move |act: &mut PrActor| {
-                let reply = (|| -> Result<_, AppError> {
-                    let (loaded, classified, base) = result?;
-                    act.diffs.insert(key, loaded.clone());
-                    let head = loaded.member.head_sha.clone();
-                    let mut noise = HashMap::new();
-                    for (path, blocks) in classified {
-                        act.noise.insert(
-                            (msg_repo.clone(), head.clone(), path.clone()),
-                            blocks.clone(),
-                        );
-                        if let Some(blocks) = blocks {
-                            noise.insert(path, blocks);
-                        }
+            move |act: &mut PrActor| -> Result<_, AppError> {
+                let (loaded, classified, base) = result?;
+                act.diffs.insert(key, loaded.clone());
+                let head = loaded.member.head_sha.clone();
+                let mut noise = HashMap::new();
+                for (path, blocks) in classified {
+                    act.noise.insert(
+                        (msg_repo.clone(), head.clone(), path.clone()),
+                        blocks.clone(),
+                    );
+                    if let Some(blocks) = blocks {
+                        noise.insert(path, blocks);
                     }
-                    Ok(GuideSource {
-                        url: loaded.member.url.clone(),
-                        title: loaded.member.title.clone(),
-                        description: loaded.member.description.clone(),
-                        head_branch: loaded.member.head_branch.clone(),
-                        base_branch: loaded.member.base_branch.clone(),
-                        head_sha: head.clone(),
-                        links: Links {
-                            base,
-                            repo: msg_repo.clone(),
-                            head,
-                        },
-                        files: loaded.files.clone(),
-                        noise,
-                    })
-                })();
-                from.reply(reply)
+                }
+                Ok(GuideSource {
+                    url: loaded.member.url.clone(),
+                    title: loaded.member.title.clone(),
+                    description: loaded.member.description.clone(),
+                    head_branch: loaded.member.head_branch.clone(),
+                    base_branch: loaded.member.base_branch.clone(),
+                    head_sha: head.clone(),
+                    links: Links {
+                        base,
+                        repo: msg_repo.clone(),
+                        head,
+                    },
+                    files: loaded.files.clone(),
+                    noise,
+                })
             }
-        });
+        })
     }
 }

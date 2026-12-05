@@ -35,10 +35,10 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 2. **State** lives in a `gen_server` (`crates/server/src/otp`, `docs/decisions.md` "OTP actors"): `init` loads it
    from SQLite (a restart reloads it), handlers stay short, and a long wait is a deferred reply or a monitored task.
    `crates/server/tests/otp.rs` shows a whole server; `SettingsActor` (`actors.rs`) a small real one. Messages are
-   plain structs listed in `requests!` with their reply types; each `Call` variant carries a typed `ReplyTo`, and
-   callers write `handle.send(GetSettings).await`. A read that goes to Forgejo or Git runs in a monitored task that
-   ends in a closure applied in the server's loop (`PrActor::run`, `pr.rs`), so the mailbox never waits on the
-   network. One supervisor per running thing (a session, later a group) is started with `start_child` under a
+   plain structs listed in `requests!` (with their reply types) and `casts!`; each gets its own
+   `impl HandleCall<M>` / `impl HandleCast<M>`, and callers write `handle.send(GetSettings).await`. A read that goes
+   to Forgejo or Git returns `Reply::then(work)`: the work runs off the loop and ends in a step that updates the state
+   and returns the reply, run in the server's loop (`pr.rs`), so the mailbox never waits on the network. One supervisor per running thing (a session, later a group) is started with `start_child` under a
    dynamic supervisor and watched with `Ctx::monitor_server` (`TerminalsServer::supervise_one`, `terminals.rs`); a
    worker under it never calls the server that starts it (it casts), or `start_child` would wait on itself. The
    exception to short handlers: the terminals server holds its mailbox while the helper spawns a CLI (up to 5 s),

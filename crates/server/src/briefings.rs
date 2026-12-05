@@ -22,7 +22,7 @@ use anvil_core::workbench::{Briefing, BriefingStatus, ReviewMember};
 use crate::actors::{self, AppError};
 use crate::agent::Agent;
 use crate::guide::{message, nonce, now_ms};
-use crate::otp::{CallError, Handle};
+use crate::otp::{CallError, Ctx, Handle, HandleCall, Reply};
 use crate::pr::{GetGuideSource, PrActor};
 use crate::proto::anvil::v1 as pb;
 use crate::queue::QueueActor;
@@ -193,23 +193,23 @@ pub struct Briefed;
 
 /// The queue's handlers for these (`queue::Call`).
 impl QueueActor {
-    pub(crate) fn on_update_briefs(&mut self, UpdateBriefs(change): UpdateBriefs) {
+    fn update_briefs(&mut self, UpdateBriefs(change): UpdateBriefs) {
         change(&mut self.briefs);
         self.publish();
     }
 
-    pub(crate) fn on_view_members(&mut self, msg: ViewMembers) -> Vec<ReviewMember> {
+    fn view_members(&mut self, msg: ViewMembers) -> Vec<ReviewMember> {
         self.shown_members()
             .into_iter()
             .filter(|m| !msg.needing || self.briefs.needs(m))
             .collect()
     }
 
-    pub(crate) fn on_member_of(&mut self, MemberOf(url): MemberOf) -> Option<ReviewMember> {
+    fn member_of(&mut self, MemberOf(url): MemberOf) -> Option<ReviewMember> {
         self.known(&url)
     }
 
-    pub(crate) fn on_briefed(&mut self, _: Briefed) -> Vec<(ReviewMember, Brief)> {
+    fn briefed(&mut self, _: Briefed) -> Vec<(ReviewMember, Brief)> {
         self.shown_members()
             .into_iter()
             .filter_map(|m| {
@@ -548,4 +548,29 @@ fn mailbox(e: CallError) -> AppError {
 
 fn limit(thinking: &str) -> Duration {
     Duration::from_millis(briefing_model_timeout_ms(thinking).max(0) as u64)
+}
+
+impl HandleCall<UpdateBriefs> for QueueActor {
+    async fn handle_call(&mut self, m: UpdateBriefs, _: &Ctx<Self>) -> Reply<Self, UpdateBriefs> {
+        self.update_briefs(m);
+        Reply::now(())
+    }
+}
+
+impl HandleCall<ViewMembers> for QueueActor {
+    async fn handle_call(&mut self, m: ViewMembers, _: &Ctx<Self>) -> Reply<Self, ViewMembers> {
+        Reply::now(self.view_members(m))
+    }
+}
+
+impl HandleCall<MemberOf> for QueueActor {
+    async fn handle_call(&mut self, m: MemberOf, _: &Ctx<Self>) -> Reply<Self, MemberOf> {
+        Reply::now(self.member_of(m))
+    }
+}
+
+impl HandleCall<Briefed> for QueueActor {
+    async fn handle_call(&mut self, m: Briefed, _: &Ctx<Self>) -> Reply<Self, Briefed> {
+        Reply::now(self.briefed(m))
+    }
 }

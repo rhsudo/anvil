@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anvil_server::otp::{
-    CallError, ChildSpec, Ctx, Flags, Flow, GenServer, Handle, Reason, ReplyTo, Restart, Root,
-    Shutdown, Strategy, Supervisor,
+    CallError, ChildSpec, Ctx, Flags, Flow, GenServer, Handle, HandleCall, HandleCast, Reason,
+    Reply, ReplyTo, Restart, Root, Shutdown, Strategy, Supervisor,
 };
 
 type Log = Arc<Mutex<Vec<String>>>;
@@ -24,6 +24,10 @@ struct Defer;
 struct DropDeferred;
 struct Panic;
 struct Stop(Reason);
+/// Adds `n` after work off the loop, in the loop, and replies the new total.
+struct Then(i64);
+/// Replies `n` from a worker; with `None`, the worker panics.
+struct Off(Option<i64>);
 
 anvil_server::requests!(Probe, Call {
     Get => i64;
@@ -32,12 +36,15 @@ anvil_server::requests!(Probe, Call {
     DropDeferred => i64;
     Panic => i64;
     Stop => i64;
+    Then => i64;
+    Off => i64;
 });
 
-enum Cast {
-    Add(i64),
-    ReplyDeferred(i64),
-}
+struct Add(i64);
+/// Answers the call `Defer` kept.
+struct ReplyDeferred(i64);
+
+anvil_server::casts!(Probe, Cast { Add, ReplyDeferred });
 
 impl GenServer for Probe {
     type Args = (String, Log);
@@ -58,39 +65,6 @@ impl GenServer for Probe {
         })
     }
 
-    async fn handle_call(&mut self, msg: Call, _me: &Ctx<Self>) -> Flow {
-        match msg {
-            Call::Get(Get, from) => from.reply(self.total),
-            Call::Sleep(Sleep(d), from) => {
-                tokio::time::sleep(d).await;
-                from.reply(self.total)
-            }
-            Call::Defer(Defer, from) => self.kept = Some(from),
-            Call::DropDeferred(DropDeferred, from) => {
-                self.kept = None;
-                from.reply(0)
-            }
-            Call::Panic(Panic, _) => panic!("{} was told to crash", self.name),
-            Call::Stop(Stop(r), from) => {
-                from.reply(self.total);
-                return Flow::Stop(r);
-            }
-        }
-        Flow::Continue
-    }
-
-    async fn handle_cast(&mut self, msg: Cast, _me: &Ctx<Self>) -> Flow {
-        match msg {
-            Cast::Add(n) => self.total += n,
-            Cast::ReplyDeferred(n) => {
-                if let Some(f) = self.kept.take() {
-                    f.reply(n);
-                }
-            }
-        }
-        Flow::Continue
-    }
-
     async fn handle_info(&mut self, msg: i64, _me: &Ctx<Self>) -> Flow {
         self.total *= msg;
         Flow::Continue
@@ -101,6 +75,78 @@ impl GenServer for Probe {
             .lock()
             .unwrap()
             .push(format!("terminate {}", self.name));
+    }
+}
+
+impl HandleCall<Get> for Probe {
+    async fn handle_call(&mut self, _: Get, _: &Ctx<Self>) -> Reply<Self, Get> {
+        Reply::now(self.total)
+    }
+}
+
+impl HandleCall<Sleep> for Probe {
+    async fn handle_call(&mut self, Sleep(d): Sleep, _: &Ctx<Self>) -> Reply<Self, Sleep> {
+        tokio::time::sleep(d).await;
+        Reply::now(self.total)
+    }
+}
+
+impl HandleCall<Defer> for Probe {
+    async fn handle_call(&mut self, _: Defer, _: &Ctx<Self>) -> Reply<Self, Defer> {
+        Reply::hold(|p: &mut Probe, from| p.kept = Some(from))
+    }
+}
+
+impl HandleCall<DropDeferred> for Probe {
+    async fn handle_call(&mut self, _: DropDeferred, _: &Ctx<Self>) -> Reply<Self, DropDeferred> {
+        self.kept = None;
+        Reply::now(0)
+    }
+}
+
+impl HandleCall<Panic> for Probe {
+    async fn handle_call(&mut self, _: Panic, _: &Ctx<Self>) -> Reply<Self, Panic> {
+        panic!("{} was told to crash", self.name)
+    }
+}
+
+impl HandleCall<Stop> for Probe {
+    async fn handle_call(&mut self, Stop(r): Stop, _: &Ctx<Self>) -> Reply<Self, Stop> {
+        Reply::stop(self.total, r)
+    }
+}
+
+impl HandleCall<Then> for Probe {
+    async fn handle_call(&mut self, Then(n): Then, _: &Ctx<Self>) -> Reply<Self, Then> {
+        Reply::then(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            move |p: &mut Probe| {
+                p.total += n;
+                p.total
+            }
+        })
+    }
+}
+
+impl HandleCall<Off> for Probe {
+    async fn handle_call(&mut self, Off(n): Off, _: &Ctx<Self>) -> Reply<Self, Off> {
+        Reply::off(async move { n.unwrap_or_else(|| panic!("the worker was told to crash")) })
+    }
+}
+
+impl HandleCast<Add> for Probe {
+    async fn handle_cast(&mut self, Add(n): Add, _: &Ctx<Self>) -> Flow {
+        self.total += n;
+        Flow::Continue
+    }
+}
+
+impl HandleCast<ReplyDeferred> for Probe {
+    async fn handle_cast(&mut self, ReplyDeferred(n): ReplyDeferred, _: &Ctx<Self>) -> Flow {
+        if let Some(f) = self.kept.take() {
+            f.reply(n);
+        }
+        Flow::Continue
     }
 }
 
@@ -144,10 +190,10 @@ async fn messages_are_handled_one_at_a_time_in_arrival_order() {
     let (h, l) = (Handle::new(), log());
     let _r = root(Flags::default(), vec![probe("a", &h, &l)]).await;
     for n in 1..=100 {
-        h.cast(Cast::Add(n)).unwrap();
+        h.cast(Add(n)).unwrap();
     }
     h.info(2).unwrap();
-    h.cast(Cast::Add(1)).unwrap();
+    h.cast(Add(1)).unwrap();
     // (5050 × 2) + 1: the info came between the casts, as sent.
     assert_eq!(h.send(Get).await, Ok(10101));
 }
@@ -163,7 +209,7 @@ async fn a_call_times_out_without_harming_the_server_and_a_missing_server_is_nop
 
     let never: Handle<Probe> = Handle::new();
     assert_eq!(never.send(Get).await, Err(CallError::NoProc));
-    assert_eq!(never.cast(Cast::Add(1)), Err(CallError::NoProc));
+    assert_eq!(never.cast(Add(1)), Err(CallError::NoProc));
 }
 
 #[tokio::test]
@@ -175,9 +221,9 @@ async fn a_deferred_reply_reaches_the_caller_and_a_dropped_one_is_stopped() {
         async move { h.send(Defer).await }
     });
     // The server keeps working while the caller waits.
-    h.cast(Cast::Add(3)).unwrap();
+    h.cast(Add(3)).unwrap();
     assert_eq!(h.send(Get).await, Ok(3));
-    h.cast(Cast::ReplyDeferred(42)).unwrap();
+    h.cast(ReplyDeferred(42)).unwrap();
     assert_eq!(waiting.await.unwrap(), Ok(42));
 
     let waiting = tokio::spawn({
@@ -197,7 +243,7 @@ async fn a_panic_is_a_crash_the_supervisor_restarts_and_an_old_handle_still_work
         vec![probe("a", &h, &l)],
     )
     .await;
-    h.cast(Cast::Add(7)).unwrap();
+    h.cast(Add(7)).unwrap();
     assert_eq!(h.send(Get).await, Ok(7));
     assert_eq!(h.send(Panic).await, Err(CallError::Stopped));
     // Restarted from init: the state is new, and the handle made before the crash reaches it.
@@ -478,21 +524,18 @@ struct Watcher {
     log: Log,
 }
 
-enum NoCalls {}
+anvil_server::requests!(Watcher, WatcherCall {});
+anvil_server::casts!(Watcher, WatcherCast {});
 
 impl GenServer for Watcher {
     type Args = (Handle<Probe>, Log);
-    type Call = NoCalls;
-    type Cast = ();
+    type Call = WatcherCall;
+    type Cast = WatcherCast;
     type Info = Reason;
 
     async fn init((watched, log): Self::Args, me: &Ctx<Self>) -> Result<Self, String> {
         me.monitor_server(&watched, |reason| reason);
         Ok(Watcher { log })
-    }
-
-    async fn handle_call(&mut self, msg: NoCalls, _: &Ctx<Self>) -> Flow {
-        match msg {}
     }
 
     async fn handle_info(&mut self, reason: Reason, _: &Ctx<Self>) -> Flow {
@@ -547,4 +590,24 @@ async fn a_monitor_sees_a_shutdown_as_a_shutdown() {
     .await;
     r.sup.terminate_child("a").await.unwrap();
     assert_eq!(logged(&seen, 1).await, ["down shutdown"]);
+}
+
+#[tokio::test]
+async fn then_applies_its_step_in_the_loop_and_replies_off_replies_from_a_worker() {
+    let (h, l) = (Handle::new(), log());
+    let _r = root(Flags::default(), vec![probe("a", &h, &l)]).await;
+    // The server keeps handling while the work runs.
+    let then = tokio::spawn({
+        let h = h.clone();
+        async move { h.send(Then(5)).await }
+    });
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(h.send(Get).await, Ok(0));
+    assert_eq!(then.await.unwrap(), Ok(5));
+    assert_eq!(h.send(Get).await, Ok(5));
+
+    assert_eq!(h.send(Off(Some(9))).await, Ok(9));
+    // A worker that panics drops the reply; the server is unharmed.
+    assert_eq!(h.send(Off(None)).await, Err(CallError::Stopped));
+    assert_eq!(h.send(Get).await, Ok(5));
 }

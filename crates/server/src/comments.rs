@@ -18,7 +18,7 @@ use anvil_core::workbench::PrState;
 
 use crate::actors::{self, AppError};
 use crate::host;
-use crate::otp::{Ctx, Handle, ReplyOf};
+use crate::otp::{Ctx, Handle, HandleCall, Reply};
 use crate::pr::{Loaded, PrActor, Src, client, host_error, load, load_forgejo, source};
 use crate::proto::anvil::v1 as pb;
 use crate::queue::{Account, QueueActor};
@@ -271,13 +271,8 @@ async fn answer(
     Ok(out)
 }
 
-impl PrActor {
-    pub(crate) fn on_comments(
-        &mut self,
-        msg: Comments,
-        from: ReplyOf<PrActor, Comments>,
-        me: &Ctx<Self>,
-    ) {
+impl HandleCall<Comments> for PrActor {
+    async fn handle_call(&mut self, msg: Comments, _: &Ctx<Self>) -> Reply<Self, Comments> {
         let key = format!("{}#{}", msg.repo, msg.number);
         let cached = self.diffs.get(&key).cloned();
         let (pool, queue) = (self.pool.clone(), self.queue.clone());
@@ -463,16 +458,13 @@ impl PrActor {
             Ok::<_, AppError>((loaded, written))
         };
 
-        self.run(me, async move {
+        Reply::then(async move {
             let result = job.await;
-            move |act: &mut PrActor| {
-                let reply = (|| -> Result<_, AppError> {
-                    let (loaded, written) = result?;
-                    act.diffs.insert(key, loaded);
-                    Ok(written)
-                })();
-                from.reply(reply)
+            move |act: &mut PrActor| -> Result<_, AppError> {
+                let (loaded, written) = result?;
+                act.diffs.insert(key, loaded);
+                Ok(written)
             }
-        });
+        })
     }
 }

@@ -12,11 +12,11 @@ use anvil_core::pr_inactivity;
 use anvil_core::syntax_scope::SyntaxLanguage;
 
 use crate::host::{self, Secret};
-use crate::otp::{Ctx, Flow, GenServer, INFINITY};
+use crate::otp::{Ctx, Flow, GenServer, HandleCall, HandleCast, INFINITY, Reply};
 use crate::proto::anvil::v1::{
     Ai, AuthStatus, CodeIntelligence, JobLogs, ModelCalls, QueueSnapshot, Settings, Terminals,
 };
-use crate::requests;
+use crate::{casts, requests};
 
 const FORGEJO_BASE_URL: &str = "forgejo_base_url";
 const FORGEJO_TOKEN: &str = "forgejo_token";
@@ -80,27 +80,33 @@ pub mod settings {
         GetSettings => Result<Settings, sqlx::Error>;
         UpdateSettings => Result<Settings, AppError>;
     });
+    casts!(SettingsActor, Cast {});
 }
 
 impl GenServer for SettingsActor {
     type Args = SqlitePool;
     type Call = settings::Call;
-    type Cast = ();
+    type Cast = settings::Cast;
     type Info = ();
 
     async fn init(pool: SqlitePool, _: &Ctx<Self>) -> Result<Self, String> {
         Ok(Self { pool })
     }
+}
 
-    async fn handle_call(&mut self, msg: settings::Call, _: &Ctx<Self>) -> Flow {
-        use settings::Call;
-        match msg {
-            Call::GetSettings(_, from) => from.reply(load(&self.pool).await),
-            Call::UpdateSettings(UpdateSettings(s), from) => {
-                from.reply(update(&self.pool, *s).await)
-            }
-        }
-        Flow::Continue
+impl HandleCall<GetSettings> for SettingsActor {
+    async fn handle_call(&mut self, _: GetSettings, _: &Ctx<Self>) -> Reply<Self, GetSettings> {
+        Reply::now(load(&self.pool).await)
+    }
+}
+
+impl HandleCall<UpdateSettings> for SettingsActor {
+    async fn handle_call(
+        &mut self,
+        UpdateSettings(s): UpdateSettings,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, UpdateSettings> {
+        Reply::now(update(&self.pool, *s).await)
     }
 }
 
@@ -374,30 +380,42 @@ pub mod auth {
         SetToken => Result<AuthStatus, AppError>, timeout = INFINITY;
         ClearToken => Result<AuthStatus, AppError>;
     });
+    casts!(AuthActor, Cast {});
 }
 
 impl GenServer for AuthActor {
     type Args = SqlitePool;
     type Call = auth::Call;
-    type Cast = ();
+    type Cast = auth::Cast;
     type Info = ();
 
     async fn init(pool: SqlitePool, _: &Ctx<Self>) -> Result<Self, String> {
         Ok(Self { pool })
     }
+}
 
-    /// Nothing here is state: a worker asks Forgejo and answers, so a slow Forgejo never holds the mailbox.
-    async fn handle_call(&mut self, msg: auth::Call, me: &Ctx<Self>) -> Flow {
-        use auth::Call;
+// Nothing here is state: a worker asks Forgejo and answers, so a slow Forgejo never holds the mailbox.
+impl HandleCall<GetAuth> for AuthActor {
+    async fn handle_call(&mut self, _: GetAuth, _: &Ctx<Self>) -> Reply<Self, GetAuth> {
         let pool = self.pool.clone();
-        match msg {
-            Call::GetAuth(_, from) => me.reply_later(from, async move { get_auth(&pool).await }),
-            Call::SetToken(SetToken(token), from) => {
-                me.reply_later(from, async move { set_token(&pool, token).await })
-            }
-            Call::ClearToken(_, from) => from.reply(clear_token(&self.pool).await),
-        }
-        Flow::Continue
+        Reply::off(async move { get_auth(&pool).await })
+    }
+}
+
+impl HandleCall<SetToken> for AuthActor {
+    async fn handle_call(
+        &mut self,
+        SetToken(token): SetToken,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, SetToken> {
+        let pool = self.pool.clone();
+        Reply::off(async move { set_token(&pool, token).await })
+    }
+}
+
+impl HandleCall<ClearToken> for AuthActor {
+    async fn handle_call(&mut self, _: ClearToken, _: &Ctx<Self>) -> Reply<Self, ClearToken> {
+        Reply::now(clear_token(&self.pool).await)
     }
 }
 
@@ -508,16 +526,7 @@ pub mod bus {
     requests!(EventBus, Call {
         Subscribe => mpsc::UnboundedReceiver<Event>;
     });
-
-    pub enum Cast {
-        Publish(Publish),
-    }
-
-    impl From<Publish> for Cast {
-        fn from(p: Publish) -> Self {
-            Cast::Publish(p)
-        }
-    }
+    casts!(EventBus, Cast { Publish });
 
     pub struct Tick;
 }
@@ -534,30 +543,32 @@ impl GenServer for EventBus {
         Ok(Self::new(tick_every))
     }
 
-    async fn handle_call(&mut self, msg: bus::Call, _: &Ctx<Self>) -> Flow {
-        let bus::Call::Subscribe(_, from) = msg;
-        let (tx, rx) = mpsc::unbounded_channel();
-        if let Some(q) = &self.queue {
-            let _ = tx.send(Event::Queue(q.clone()));
-        }
-        self.subscribers.push(tx);
-        from.reply(rx);
-        Flow::Continue
-    }
-
-    async fn handle_cast(&mut self, msg: bus::Cast, _: &Ctx<Self>) -> Flow {
-        let bus::Cast::Publish(Publish(event)) = msg;
-        if let Event::Queue(q) = &event {
-            self.queue = Some(q.clone());
-        }
-        self.broadcast(event);
-        Flow::Continue
-    }
-
     async fn handle_info(&mut self, _: bus::Tick, me: &Ctx<Self>) -> Flow {
         self.tick += 1;
         self.broadcast(Event::Tick(self.tick));
         me.send_after(self.tick_every, bus::Tick);
+        Flow::Continue
+    }
+}
+
+impl HandleCall<Subscribe> for EventBus {
+    async fn handle_call(&mut self, _: Subscribe, _: &Ctx<Self>) -> Reply<Self, Subscribe> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        if let Some(q) = &self.queue {
+            // Cannot fail: the receiver is `rx`, still here.
+            let _ = tx.send(Event::Queue(q.clone()));
+        }
+        self.subscribers.push(tx);
+        Reply::now(rx)
+    }
+}
+
+impl HandleCast<Publish> for EventBus {
+    async fn handle_cast(&mut self, Publish(event): Publish, _: &Ctx<Self>) -> Flow {
+        if let Event::Queue(q) = &event {
+            self.queue = Some(q.clone());
+        }
+        self.broadcast(event);
         Flow::Continue
     }
 }

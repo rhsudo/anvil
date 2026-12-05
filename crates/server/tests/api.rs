@@ -182,21 +182,18 @@ async fn requests_for_other_host_names_are_refused() {
 /// A server that crashes as soon as it starts. It takes no calls.
 struct Crash;
 
-enum Never {}
+anvil_server::requests!(Crash, CrashCall {});
+anvil_server::casts!(Crash, CrashCast {});
 
 impl GenServer for Crash {
     type Args = ();
-    type Call = Never;
-    type Cast = ();
+    type Call = CrashCall;
+    type Cast = CrashCast;
     type Info = ();
 
     async fn init(_: (), me: &Ctx<Self>) -> Result<Self, String> {
         me.info(());
         Ok(Crash)
-    }
-
-    async fn handle_call(&mut self, _: Never, _: &Ctx<Self>) -> Flow {
-        Flow::Continue
     }
 
     async fn handle_info(&mut self, _: (), _: &Ctx<Self>) -> Flow {

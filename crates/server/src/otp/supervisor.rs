@@ -10,7 +10,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
-use super::gen_server::{self, Ctx, Flow, GenServer, Handle, Reason};
+use super::gen_server::{self, Ctx, Flow, GenServer, Handle, HandleCall, Reason, Reply};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Restart {
@@ -123,6 +123,8 @@ pub struct Supervisor {
 pub struct StartChild(pub ChildSpec);
 pub struct TerminateChild(pub String);
 pub struct WhichChildren;
+
+crate::casts!(Supervisor, Cast {});
 
 crate::requests!(Supervisor, Call {
     StartChild => Result<(), String>;
@@ -255,7 +257,7 @@ async fn stop(c: &mut Child) {
 impl GenServer for Supervisor {
     type Args = (Flags, Vec<ChildSpec>);
     type Call = Call;
-    type Cast = ();
+    type Cast = Cast;
     type Info = Info;
 
     /// Starts the children in order; when one fails, stops those started (in reverse) and fails.
@@ -277,35 +279,6 @@ impl GenServer for Supervisor {
             }
         }
         Ok(sup)
-    }
-
-    async fn handle_call(&mut self, msg: Call, me: &Ctx<Self>) -> Flow {
-        match msg {
-            Call::StartChild(StartChild(spec), from) => {
-                from.reply(if self.children.iter().any(|c| c.spec.id == spec.id) {
-                    Err(format!("{} is already a child", spec.id))
-                } else {
-                    self.start_child(spec, me)
-                        .await
-                        .map(|c| self.children.push(c))
-                })
-            }
-            Call::TerminateChild(TerminateChild(id), from) => {
-                from.reply(match self.children.iter().position(|c| c.spec.id == id) {
-                    Some(i) => {
-                        let mut c = self.children.remove(i);
-                        stop(&mut c).await;
-                        (c.spec.stopped)();
-                        Ok(())
-                    }
-                    None => Err(format!("{id} is not a child")),
-                })
-            }
-            Call::WhichChildren(WhichChildren, from) => {
-                from.reply(self.children.iter().map(|c| c.spec.id.clone()).collect())
-            }
-        }
-        Flow::Continue
     }
 
     async fn handle_info(&mut self, msg: Info, me: &Ctx<Self>) -> Flow {
@@ -342,6 +315,46 @@ impl GenServer for Supervisor {
             stop(&mut c).await;
             (c.spec.stopped)();
         }
+    }
+}
+
+impl HandleCall<StartChild> for Supervisor {
+    async fn handle_call(
+        &mut self,
+        StartChild(spec): StartChild,
+        me: &Ctx<Self>,
+    ) -> Reply<Self, StartChild> {
+        Reply::now(if self.children.iter().any(|c| c.spec.id == spec.id) {
+            Err(format!("{} is already a child", spec.id))
+        } else {
+            self.start_child(spec, me)
+                .await
+                .map(|c| self.children.push(c))
+        })
+    }
+}
+
+impl HandleCall<TerminateChild> for Supervisor {
+    async fn handle_call(
+        &mut self,
+        TerminateChild(id): TerminateChild,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, TerminateChild> {
+        Reply::now(match self.children.iter().position(|c| c.spec.id == id) {
+            Some(i) => {
+                let mut c = self.children.remove(i);
+                stop(&mut c).await;
+                (c.spec.stopped)();
+                Ok(())
+            }
+            None => Err(format!("{id} is not a child")),
+        })
+    }
+}
+
+impl HandleCall<WhichChildren> for Supervisor {
+    async fn handle_call(&mut self, _: WhichChildren, _: &Ctx<Self>) -> Reply<Self, WhichChildren> {
+        Reply::now(self.children.iter().map(|c| c.spec.id.clone()).collect())
     }
 }
 
