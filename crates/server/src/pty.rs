@@ -25,7 +25,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{broadcast, oneshot};
 
 /// Bumped when a request or reply changes shape; part of the version a helper reports.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 /// What this build calls its helper version. A helper reporting another is from another Anvil.
 pub fn version() -> String {
@@ -47,6 +47,10 @@ pub enum Request {
         cwd: String,
         cols: u16,
         rows: u16,
+        /// Variables added to the inherited environment (a New issue session's CLI directory and MCP token). Since
+        /// protocol 2; never logged.
+        #[serde(default)]
+        env: Vec<(String, String)>,
     },
     Kill {
         id: String,
@@ -284,8 +288,8 @@ fn spawn(
     id: String,
     argv: Vec<String>,
     cwd: &str,
-    cols: u16,
-    rows: u16,
+    (cols, rows): (u16, u16),
+    env: Vec<(String, String)>,
 ) -> Result<(), String> {
     if argv.is_empty() {
         return Err("Nothing to run.".into());
@@ -312,6 +316,9 @@ fn spawn(
     // PATH; run the CLI through `$SHELL -l -c` then.
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
     let mut child = pair
         .slave
         .spawn_command(cmd)
@@ -440,7 +447,8 @@ async fn serve(
             cwd,
             cols,
             rows,
-        } => match spawn(&state, id, argv, &cwd, cols, rows) {
+            env,
+        } => match spawn(&state, id, argv, &cwd, (cols, rows), env) {
             Ok(()) => Reply::default(),
             Err(e) => fail(&e),
         },

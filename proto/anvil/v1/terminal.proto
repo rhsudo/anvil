@@ -46,6 +46,8 @@ message TerminalSession {
   bool resumable = 11;
   // An ended session's last visible screen, as plain text; empty while it runs.
   string last_screen = 12;
+  // "issue" for a New issue session, else empty.
+  string purpose = 13;
 }
 
 message WatchTerminalsRequest {}
@@ -67,6 +69,9 @@ message StartTerminalRequest {
   // The terminal's size in the page that starts it, so the first screen is drawn to fit; 0 uses 80x24.
   uint32 cols = 4;
   uint32 rows = 5;
+  // "issue" starts a New issue session: Anvil's own CLI directory, its issue skill and its MCP tools (goals/new-issue).
+  // Empty for an ordinary session. Rejected for a shell.
+  string purpose = 6;
 }
 
 message StartTerminalResponse {

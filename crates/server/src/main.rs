@@ -37,6 +37,11 @@ fn main() -> std::io::Result<()> {
             ));
         }
         let listener = tokio::net::TcpListener::bind(&addr).await?;
+        // Anvil's CLI directories point their MCP entry at this address. Best effort: a file there that Anvil does not
+        // own (Claude Code's `.claude.json`, say) must never stop Anvil from serving.
+        if let Err(e) = actors.terminals.cli().write(&addr) {
+            eprintln!("anvil: setting up the CLI directories failed: {e}");
+        }
         println!("Anvil: http://{addr}  (db: {})", db.display());
         axum::serve(listener, anvil_server::app(&actors)).await
     })

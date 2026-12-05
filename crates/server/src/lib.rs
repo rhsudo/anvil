@@ -2,13 +2,16 @@ pub mod actors;
 pub mod agent;
 pub mod ai_review;
 pub mod briefings;
+pub mod cli_dirs;
 pub mod comments;
 pub mod guide;
 pub mod host;
 pub mod illustration_check;
 pub mod illustrations;
+pub mod issues;
 pub mod job_logs;
 pub mod local;
+pub mod mcp;
 pub mod moves;
 pub mod pr;
 pub mod pr_actions;
@@ -41,7 +44,8 @@ use actors::{AuthActor, EventBus, SettingsActor};
 use pr::PrActor;
 use proto::anvil::v1::{
     AgentServiceExt, AiReviewServiceExt, AuthServiceExt, GuideServiceExt, HealthServiceExt,
-    LocalServiceExt, PrServiceExt, QueueServiceExt, SettingsServiceExt, TerminalServiceExt,
+    IssueServiceExt, LocalServiceExt, PrServiceExt, QueueServiceExt, SettingsServiceExt,
+    TerminalServiceExt,
 };
 use queue::QueueActor;
 
@@ -72,6 +76,7 @@ pub struct Actors {
     pub briefings: briefings::Briefings,
     pub ai_reviews: ai_review::AiReviews,
     pub terminals: terminals::Terminals,
+    pub issues: issues::Issues,
 }
 
 /// Starts the domain actors. Must run inside an actix `System`.
@@ -119,6 +124,7 @@ pub fn start_actors_with(
         pool: pool.clone(),
         settings: SettingsActor { pool: pool.clone() }.start(),
         terminals: terminals::Terminals::start(pool.clone()),
+        issues: issues::Issues::new(pool.clone()),
         auth: AuthActor { pool: pool.clone() }.start(),
         ai_reviews: ai_review::AiReviews::new(
             pool.clone(),
@@ -194,7 +200,13 @@ pub fn app(actors: &Actors) -> Router {
         pool: actors.pool.clone(),
     })
     .register(connect);
+    let connect = Arc::new(services::IssueSvc {
+        issues: actors.issues.clone(),
+    })
+    .register(connect);
     let sessions = actors.terminals.clone();
+    let mcp = mcp::service(actors.issues.clone(), actors.terminals.clone());
+    let token = actors.terminals.cli().token().clone();
     Router::new()
         .route("/api/health", get(|| async { "ok" }))
         .nest_service("/api", connect.into_axum_service())
@@ -205,6 +217,11 @@ pub fn app(actors: &Actors) -> Router {
                     terminals::socket(sessions.clone(), id, headers, ws)
                 },
             ),
+        )
+        .merge(
+            Router::new()
+                .route_service("/mcp", mcp)
+                .route_layer(middleware::from_fn_with_state(token, mcp::guard)),
         )
         .fallback(ui)
         .layer(middleware::from_fn(loopback_only))

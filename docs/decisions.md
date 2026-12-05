@@ -120,3 +120,24 @@ Not ported yet: the donor's web fonts (`fonts.css`: Plus Jakarta Sans, JetBrains
 - *Upgrades*: `hello` reports a version (crate version plus `pty::PROTOCOL`). A helper from another version is never used and never replaced automatically: the Local tab says so and offers Restart helper, which sends `shutdown` (its sessions stop). `hello` and `shutdown` must keep their shape across versions.
 - *Resume*: Claude Code and pi are started with `--session-id <uuid>` (the row's id). An ended agent session whose folder exists can be resumed: the same row runs `--resume <id>` (Claude Code) or `--session-id <id>` (pi, which reopens the folder's session with that id). A shell has no conversation to resume.
 - *Why a helper and not tmux or herdr*: tmux would put a second terminal emulator between the CLI and the browser and become a runtime dependency; herdr is a fast-moving external daemon whose attach protocol is internal. Resume alone (no helper) would cut off a turn in flight on every restart.
+
+## New issue: `/mcp` and Anvil's CLI directories (goals/new-issue)
+
+**Anvil's MCP server is `/mcp` on Anvil's own address** (`mcp.rs`, `rmcp` 3.12, streamable HTTP, stateless: `with_legacy_session_mode(false)`, JSON responses). HTTP rather than a stdio bridge or a Unix socket, so it keeps working when Anvil later runs behind an HTTPS proxy. Any local process or web page can reach 127.0.0.1, so it is guarded like the terminal socket:
+- a bearer token, compared in constant time (`mcp::guard`, 401 without it);
+- a foreign `Origin` is refused (403); a CLI sends none;
+- `loopback_only` limits `Host` for the whole app, so rmcp's own host check is off.
+
+The token lives in `cli/mcp-token` beside the database (0600) and stays across restarts, so a session that outlived an Anvil restart in the pty helper can still call. It is never logged, printed or returned (invariant 7). A tool learns its caller from `X-Anvil-Session`, which must name a running New issue session (`Terminals::issue_session`).
+
+**Anvil's own config directory per CLI.** `cli/claude` (`CLAUDE_CONFIG_DIR`) and `cli/pi` (`PI_CODING_AGENT_DIR`) beside the database, written at start by `cli_dirs::CliDirs::write` (after the listener binds: the MCP entry needs the address). This is ida's image without Docker:
+- Anvil installs what a New issue session needs from its binary: the `new-issue` skill (`crates/server/kit/new-issue.md`, ida's issue-create plus grill-me) and its MCP entry `anvil`;
+- the CLI then starts plainly, with nothing passed per session;
+- only Anvil's skill and its `mcpServers.anvil` are rewritten; Claude Code's own state in `.claude.json`, and anything the reader installs there, stays;
+- pi's `models.json` and `auth.json` are symlinks to `~/.pi/agent/`, never copies;
+- the reader's `~/.claude` and `~/.pi` are never written;
+- Claude Code asks for its own sign-in once in its directory.
+
+**The MCP entry names the token and session through the environment**: headers `Authorization: Bearer ${ANVIL_MCP_TOKEN}` and `X-Anvil-Session: ${ANVIL_SESSION}`, both expanded by the CLI. Checked for Claude Code 2.1.337 under `CLAUDE_CONFIG_DIR`, and documented for pi (`mcp.md`). The values reach only a New issue session, through a new `env` field of the helper's `spawn` (protocol 2), never through argv. Argv is stored in the `terminals` row and shows in `ps`.
+
+**Waiting for the reader.** `propose_issue` returns only when the reader decides, the session ends, or the call is cancelled. pi's entry sets `"timeout": 86400` (seconds) and Claude Code's session gets `MCP_TOOL_TIMEOUT=86400000` (ms). Ordinary terminals keep the reader's own setup (PR #44); only New issue sessions use Anvil's directories.

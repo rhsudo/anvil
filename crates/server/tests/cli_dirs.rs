@@ -1,0 +1,145 @@
+//! Anvil's own CLI directories (goals/new-issue, new: no donor test). Its own test binary: it points HOME at a
+//! temporary folder for the whole process, to prove the reader's `~/.claude` and `~/.pi` are never written.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+use anvil_core::terminal::Kind;
+use anvil_server::cli_dirs::CliDirs;
+use serde_json::{Value, json};
+
+fn files_under(dir: &Path) -> Vec<String> {
+    let mut out = vec![];
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                out.extend(files_under(&p));
+            } else {
+                out.push(p.display().to_string());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_everything_else() {
+    let home = tempfile::tempdir().unwrap();
+    // SAFETY: this test binary has one test, and it sets HOME before anything reads it.
+    unsafe { std::env::set_var("HOME", home.path()) };
+    std::fs::create_dir_all(home.path().join(".pi/agent")).unwrap();
+    std::fs::write(home.path().join(".pi/agent/models.json"), "{}").unwrap();
+    std::fs::write(home.path().join(".pi/agent/auth.json"), "{}").unwrap();
+    let before = files_under(home.path());
+
+    let data = tempfile::tempdir().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    cli.write("127.0.0.1:4321").unwrap();
+    let root = data.path().join("cli");
+
+    for kind in ["claude", "pi"] {
+        let skill =
+            std::fs::read_to_string(root.join(kind).join("skills/new-issue/SKILL.md")).unwrap();
+        assert!(
+            skill.contains("name: new-issue") && skill.contains("propose_issue"),
+            "{kind}"
+        );
+    }
+    let claude: Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("claude/.claude.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        claude["mcpServers"]["anvil"]["url"],
+        "http://127.0.0.1:4321/mcp"
+    );
+    assert_eq!(
+        claude["mcpServers"]["anvil"]["headers"]["Authorization"],
+        "Bearer ${ANVIL_MCP_TOKEN}"
+    );
+    assert_eq!(
+        claude["mcpServers"]["anvil"]["headers"]["X-Anvil-Session"],
+        "${ANVIL_SESSION}"
+    );
+    let pi: Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("pi/mcp.json")).unwrap()).unwrap();
+    assert_eq!(
+        pi["mcpServers"]["anvil"]["url"],
+        "http://127.0.0.1:4321/mcp"
+    );
+    assert_eq!(pi["mcpServers"]["anvil"]["timeout"], 86400);
+    for name in ["models.json", "auth.json"] {
+        let link = std::fs::read_link(root.join("pi").join(name)).unwrap();
+        assert_eq!(
+            link,
+            home.path().join(".pi/agent").join(name),
+            "linked, not copied"
+        );
+    }
+
+    // What the reader (or the CLI) put there stays across a restart.
+    std::fs::write(root.join("pi/settings.json"), r#"{"theme":"mine"}"#).unwrap();
+    let mut claude = claude;
+    claude["numStartups"] = json!(7);
+    claude["mcpServers"]["theirs"] = json!({ "url": "http://example/mcp" });
+    std::fs::write(root.join("claude/.claude.json"), claude.to_string()).unwrap();
+    let token = cli.token().0.clone();
+
+    let again = CliDirs::open(data.path()).unwrap();
+    again.write("127.0.0.1:9999").unwrap();
+    assert_eq!(again.token().0, token, "the token outlives a restart");
+    assert_eq!(
+        std::fs::read_to_string(root.join("pi/settings.json")).unwrap(),
+        r#"{"theme":"mine"}"#
+    );
+    let claude: Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("claude/.claude.json")).unwrap())
+            .unwrap();
+    assert_eq!(claude["numStartups"], 7);
+    assert_eq!(claude["mcpServers"]["theirs"]["url"], "http://example/mcp");
+    assert_eq!(
+        claude["mcpServers"]["anvil"]["url"],
+        "http://127.0.0.1:9999/mcp"
+    );
+
+    let mode = std::fs::metadata(root.join("mcp-token"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(token.len(), 64);
+    assert!(again.dir(Kind::Pi).ends_with("cli/pi"));
+
+    assert_eq!(
+        files_under(home.path()),
+        before,
+        "nothing is written in the reader's home"
+    );
+
+    // An unchanged entry is not rewritten: a running Claude Code may be writing its file.
+    let compact = claude.to_string();
+    std::fs::write(root.join("claude/.claude.json"), &compact).unwrap();
+    again.write("127.0.0.1:9999").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.join("claude/.claude.json")).unwrap(),
+        compact
+    );
+
+    // A file Anvil cannot read is left alone and reported, and the rest is still written.
+    std::fs::write(root.join("claude/.claude.json"), "{ half").unwrap();
+    std::fs::remove_file(root.join("pi/skills/new-issue/SKILL.md")).unwrap();
+    let e = again.write("127.0.0.1:5555").unwrap_err();
+    assert!(e.to_string().contains("is not JSON"), "{e}");
+    assert_eq!(
+        std::fs::read_to_string(root.join("claude/.claude.json")).unwrap(),
+        "{ half"
+    );
+    assert!(root.join("pi/skills/new-issue/SKILL.md").exists());
+    let pi: Value =
+        serde_json::from_str(&std::fs::read_to_string(root.join("pi/mcp.json")).unwrap()).unwrap();
+    assert_eq!(
+        pi["mcpServers"]["anvil"]["url"],
+        "http://127.0.0.1:5555/mcp"
+    );
+}

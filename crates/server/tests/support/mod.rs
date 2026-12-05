@@ -606,7 +606,9 @@ pub async fn serve(db: &std::path::Path) -> String {
         Duration::from_secs(60),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
+    let addr = listener.local_addr().unwrap().to_string();
+    actors.terminals.cli().write(&addr).unwrap();
+    let base = format!("http://{addr}");
     tokio::spawn(async move {
         axum::serve(listener, anvil_server::app(&actors))
             .await

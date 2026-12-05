@@ -6,6 +6,7 @@
 //! changed screens, and records sessions that ended. A helper that is gone (crashed, machine rebooted) ends its
 //! sessions; Claude Code and pi ones can be resumed by their conversation id.
 
+use crate::cli_dirs::CliDirs;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -39,7 +40,7 @@ fn iso(ms: i64) -> String {
         .unwrap_or_default()
 }
 
-fn random_hex(n: usize) -> String {
+pub(crate) fn random_hex(n: usize) -> String {
     let mut b = vec![0u8; n];
     getrandom::fill(&mut b).expect("the system's random source");
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -65,7 +66,7 @@ pub fn socket_path(db: &Path) -> PathBuf {
     db.parent().unwrap_or(Path::new(".")).join("pty.sock")
 }
 
-/// A session row: id, kind, cwd, prompt, agent session id, started, ended, exit code, last screen.
+/// A session row: id, kind, cwd, prompt, agent session id, started, ended, exit code, last screen, purpose.
 type Row = (
     String,
     String,
@@ -76,12 +77,18 @@ type Row = (
     Option<i64>,
     i64,
     String,
+    String,
 );
+
+/// A New issue session (goals/new-issue): its CLI gets Anvil's own config directory and MCP token.
+pub const ISSUE: &str = "issue";
 
 struct Inner {
     pool: SqlitePool,
     token: String,
     socket: PathBuf,
+    /// Anvil's CLI directories and MCP token, for New issue sessions.
+    cli: CliDirs,
     /// What runs in the helper, as its last list said (and sessions started since).
     live: Mutex<HashMap<String, Activity>>,
     /// The helper is from another Anvil: new sessions wait until the reader restarts it.
@@ -99,11 +106,15 @@ impl Terminals {
     /// Must run inside a Tokio runtime. A helper left running by a previous Anvil is adopted (or, from another
     /// version, reported); rows it no longer has are marked ended.
     pub fn start(pool: SqlitePool) -> Self {
-        let socket = socket_path(pool.connect_options().get_filename());
+        let db = pool.connect_options().get_filename().to_owned();
+        let socket = socket_path(&db);
+        let cli = CliDirs::open(db.parent().unwrap_or(Path::new(".")))
+            .expect("Anvil's data directory must be writable");
         let t = Self(Arc::new(Inner {
             pool,
             token: random_hex(32),
             socket,
+            cli,
             live: Mutex::default(),
             problem: Mutex::default(),
             list: watch::channel(WatchTerminalsResponse::default()).0,
@@ -128,11 +139,45 @@ impl Terminals {
         &self.0.token
     }
 
+    /// Anvil's CLI directories and MCP token.
+    pub fn cli(&self) -> &CliDirs {
+        &self.0.cli
+    }
+
+    /// A running New issue session: its kind and folder. Anything else (unknown, ended, ordinary) is `None`.
+    pub async fn issue_session(&self, id: &str) -> Option<(Kind, String)> {
+        if !self.running(id) {
+            // Right after an Anvil restart nothing is listed yet: ask the helper before refusing.
+            self.sync().await;
+        }
+        if !self.running(id) {
+            return None;
+        }
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT kind, cwd FROM terminals WHERE id = ? AND purpose = ? AND ended_ms IS NULL",
+        )
+        .bind(id)
+        .bind(ISSUE)
+        .fetch_optional(&self.0.pool)
+        .await
+        .ok()?;
+        row.and_then(|(kind, cwd)| Some((Kind::parse(&kind)?, cwd)))
+    }
+
+    /// The extra environment a session gets: a New issue session's CLI directory, MCP token and id.
+    fn env(&self, kind: Kind, purpose: &str, id: &str) -> Vec<(String, String)> {
+        if purpose == ISSUE && kind != Kind::Shell {
+            self.0.cli.env(kind, id)
+        } else {
+            vec![]
+        }
+    }
+
     pub fn watch(&self) -> watch::Receiver<WatchTerminalsResponse> {
         self.0.list.subscribe()
     }
 
-    fn running(&self, id: &str) -> bool {
+    pub(crate) fn running(&self, id: &str) -> bool {
         self.0.live.lock().unwrap().contains_key(id)
     }
 
@@ -257,8 +302,8 @@ impl Terminals {
     /// Reads every row again and sends the list when it changed.
     async fn publish(&self) {
         let rows: Vec<Row> = match sqlx::query_as(
-            "SELECT id, kind, cwd, prompt, agent_session_id, started_ms, ended_ms, exit_code, last_screen \
-             FROM terminals ORDER BY started_ms DESC",
+            "SELECT id, kind, cwd, prompt, agent_session_id, started_ms, ended_ms, exit_code, last_screen, \
+             purpose FROM terminals ORDER BY started_ms DESC",
         )
         .fetch_all(&self.0.pool)
         .await
@@ -275,7 +320,7 @@ impl Terminals {
         let sessions = rows
             .into_iter()
             .map(
-                |(id, kind, cwd, prompt, agent, started, ended, exit_code, screen)| {
+                |(id, kind, cwd, prompt, agent, started, ended, exit_code, screen, purpose)| {
                     let activity = live.get(&id);
                     // Ended only once recorded: an open row not listed yet (a just-restarted Anvil, a helper from
                     // another version) is still running, not resumable or dismissible.
@@ -298,6 +343,7 @@ impl Terminals {
                         started_at: iso(started),
                         ended_at: ended.map(iso).unwrap_or_default(),
                         exit_code: exit_code as i32,
+                        purpose,
                         ..Default::default()
                     }
                 },
@@ -315,7 +361,7 @@ impl Terminals {
         });
     }
 
-    /// Starts a session in `cwd`. `command` is the Settings field for an agent CLI.
+    /// Starts a session in `cwd`. `command` is the Settings field for an agent CLI; `purpose` is `ISSUE` or empty.
     pub async fn start_session(
         &self,
         kind: &str,
@@ -323,9 +369,20 @@ impl Terminals {
         prompt: &str,
         command: &str,
         size: (u16, u16),
+        purpose: &str,
     ) -> Result<TerminalSession, AppError> {
         let kind = Kind::parse(kind)
             .ok_or_else(|| AppError::Invalid(format!("Unknown terminal kind: {kind}")))?;
+        let purpose = match purpose {
+            "" => "",
+            ISSUE if kind != Kind::Shell => ISSUE,
+            ISSUE => {
+                return Err(AppError::Invalid(
+                    "A shell cannot be a New issue session.".into(),
+                ));
+            }
+            other => return Err(AppError::Invalid(format!("Unknown purpose: {other}"))),
+        };
         if !Path::new(cwd).is_dir() {
             return Err(AppError::Invalid(format!("Not a folder: {cwd}")));
         }
@@ -338,13 +395,22 @@ impl Terminals {
         } else {
             prompt.trim()
         };
-        let argv = argv(kind, command, &shell, &id, prompt).map_err(AppError::Invalid)?;
+        // A New issue session opens on the skill, with the reader's problem as their first words. The row keeps
+        // what the reader wrote.
+        let first = if purpose == ISSUE {
+            format!("Use the new-issue skill. The problem, in my words:\n\n{prompt}")
+        } else {
+            prompt.to_owned()
+        };
+        let argv = argv(kind, command, &shell, &id, &first).map_err(AppError::Invalid)?;
         {
             let _one = self.0.sync.lock().await;
-            self.spawn(&id, &argv, cwd, size).await?;
+            self.spawn(&id, &argv, cwd, size, self.env(kind, purpose, &id))
+                .await?;
             let agent_session = if kind == Kind::Shell { "" } else { id.as_str() };
             sqlx::query(
-                "INSERT INTO terminals (id, kind, cwd, argv, prompt, agent_session_id, started_ms) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO terminals (id, kind, cwd, argv, prompt, agent_session_id, started_ms, purpose) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(kind.as_str())
@@ -353,6 +419,7 @@ impl Terminals {
             .bind(prompt)
             .bind(agent_session)
             .bind(now_ms())
+            .bind(purpose)
             .execute(&self.0.pool)
             .await?;
         }
@@ -375,6 +442,7 @@ impl Terminals {
         argv: &[String],
         cwd: &str,
         (cols, rows): (u16, u16),
+        env: Vec<(String, String)>,
     ) -> Result<(), AppError> {
         self.helper().await?;
         let reply = self
@@ -384,6 +452,7 @@ impl Terminals {
                 cwd: cwd.to_owned(),
                 cols,
                 rows,
+                env,
             })
             .await
             .map_err(|e| AppError::Precondition(format!("The terminal helper failed: {e}")))?;
@@ -402,13 +471,13 @@ impl Terminals {
 
     /// Reopens an ended Claude Code or pi session's conversation in a new process, in the same row.
     pub async fn resume(&self, id: &str, command: &str) -> Result<(), AppError> {
-        let row: Option<(String, String, String, Option<i64>)> = sqlx::query_as(
-            "SELECT kind, cwd, agent_session_id, ended_ms FROM terminals WHERE id = ?",
+        let row: Option<(String, String, String, Option<i64>, String)> = sqlx::query_as(
+            "SELECT kind, cwd, agent_session_id, ended_ms, purpose FROM terminals WHERE id = ?",
         )
         .bind(id)
         .fetch_optional(&self.0.pool)
         .await?;
-        let Some((kind, cwd, agent, ended)) = row else {
+        let Some((kind, cwd, agent, ended, purpose)) = row else {
             return Err(AppError::Invalid("No such session.".into()));
         };
         if ended.is_none() || self.running(id) {
@@ -421,7 +490,8 @@ impl Terminals {
         let argv = resume_argv(kind, command, &agent).map_err(AppError::Precondition)?;
         {
             let _one = self.0.sync.lock().await;
-            self.spawn(id, &argv, &cwd, (0, 0)).await?;
+            self.spawn(id, &argv, &cwd, (0, 0), self.env(kind, &purpose, id))
+                .await?;
             sqlx::query(
                 "UPDATE terminals SET ended_ms = NULL, exit_code = 0, argv = ?, started_ms = ? WHERE id = ?",
             )

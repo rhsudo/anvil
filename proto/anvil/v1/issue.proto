@@ -1,0 +1,46 @@
+syntax = "proto3";
+
+package anvil.v1;
+
+// New issue (goals/new-issue): an agent in a New issue terminal session interviews the reader, then proposes the issue
+// through Anvil's MCP tool `propose_issue`. The proposal waits here for the reader's decision; nothing is saved or filed
+// by the agent.
+service IssueService {
+  // The proposals waiting for a decision, then the list again on each change.
+  rpc WatchProposals(WatchProposalsRequest) returns (stream WatchProposalsResponse);
+  // The reader's decision on a session's waiting proposal; it becomes the tool's answer to the agent.
+  rpc DecideProposal(DecideProposalRequest) returns (DecideProposalResponse);
+}
+
+message Proposal {
+  // The terminal session that proposed it.
+  string session_id = 1;
+  string issue_id = 2;
+  // 1 for the first proposal of the issue, then 2, 3… after each deny.
+  int32 n = 3;
+  string title = 4;
+  // Markdown.
+  string body = 5;
+}
+
+message WatchProposalsRequest {}
+
+message WatchProposalsResponse {
+  repeated Proposal proposals = 1;
+}
+
+enum Decision {
+  DECISION_UNSPECIFIED = 0;
+  DECISION_APPROVE = 1;
+  DECISION_APPROVE_WITH_FEEDBACK = 2;
+  DECISION_DENY = 3;
+}
+
+message DecideProposalRequest {
+  string session_id = 1;
+  Decision decision = 2;
+  // The reader's annotations as markdown; empty for a plain approve.
+  string feedback = 3;
+}
+
+message DecideProposalResponse {}
