@@ -40,7 +40,8 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    to Forgejo or Git returns `Reply::then(work)`: the work runs off the loop and ends in a step that updates the state
    and returns the reply, run in the server's loop (`pr.rs`), so the mailbox never waits on the network. One supervisor per running thing (a session, later a group) is started with `start_child` under a
    dynamic supervisor and watched with `Ctx::monitor_server` (`TerminalsServer::supervise_one`, `terminals.rs`); a
-   worker under it never calls the server that starts it (it casts), or `start_child` would wait on itself. The
+   worker under it never calls the server that starts it (it casts), or `start_child` would wait on itself (a
+   server calling itself is refused with `CallError::Deadlock`; a cycle through another server is not caught). The
    exception to short handlers: the terminals server holds its mailbox while the helper spawns a CLI (up to 5 s),
    since one at a time is what keeps an id from being spawned twice. Older components are still `Arc<Inner>` handles until the migration
    converts them; write new ones as gen_servers. Settings helpers `get`, `load`, `base` are `pub(crate)` in
