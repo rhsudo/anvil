@@ -275,7 +275,7 @@ impl QueueService for QueueSvc {
         _: RequestContext,
         _: ServiceRequest<'_, CancelBriefingRequest>,
     ) -> ServiceResult<CancelBriefingResponse> {
-        self.briefings.cancel().await;
+        self.briefings.cancel().await.map_err(app_error)?;
         Response::ok(CancelBriefingResponse::default())
     }
 
@@ -1351,7 +1351,7 @@ impl GuideService for GuideSvc {
         request: ServiceRequest<'_, CancelRequest>,
     ) -> ServiceResult<CancelResponse> {
         let (repo, number) = pr_ref(request.to_owned_message().pr.as_option())?;
-        self.guides.cancel(&repo, number).await;
+        self.guides.cancel(&repo, number).await.map_err(app_error)?;
         Response::ok(CancelResponse::default())
     }
 

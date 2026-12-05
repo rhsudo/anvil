@@ -50,7 +50,7 @@ use sqlx::SqlitePool;
 use crate::actors::{self, AppError, Event, EventBus, Publish};
 use crate::briefings::{Briefed, MemberOf, UpdateBriefs, ViewMembers};
 use crate::host::{self, Secret};
-use crate::otp::{Ctx, Flow, GenServer, Handle, HandleCall, HandleCast, Reason, Reply};
+use crate::otp::{Ctx, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY, Reason, Reply};
 use crate::proto::anvil::v1 as pb;
 use crate::sync::{self, Cached, Prefs};
 use crate::{casts, requests};
@@ -1034,7 +1034,8 @@ requests!(QueueActor, Call {
     Presets => Vec<pb::SnoozePreset>;
     EditFilters => Result<(), AppError>;
     ViewAction => Result<Option<String>, AppError>;
-    UpdateBriefs => ();
+    // A timed-out change is still applied later: wait, so a caller never acts as if it was not.
+    UpdateBriefs => (), timeout = INFINITY;
     ViewMembers => Vec<ReviewMember>;
     MemberOf => Option<ReviewMember>;
     Briefed => Vec<(ReviewMember, Brief)>;

@@ -293,7 +293,7 @@ async fn cancel_stops_the_run_and_keeps_what_was_written() {
             .await;
     assert_eq!(row(&v, 2)["briefing"]["status"], "queued");
     assert!(s.briefings.brief_all().await.is_err(), "one run at a time");
-    s.briefings.cancel().await;
+    s.briefings.cancel().await.unwrap();
     let v = s.a.snapshot(|v| !running(v)).await;
     assert!(row(&v, 1)["briefing"].is_null());
     assert!(row(&v, 2)["briefing"].is_null());

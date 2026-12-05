@@ -248,13 +248,15 @@ async fn a_guide_is_written_stored_and_reread_with_everything_placed() {
         s.guides.set_reviewed("o/r", 1, 2, true).await.is_err(),
         "a section past the guide's end is refused"
     );
-    let reread = Guides::new(
+    let (reread, _tree) = Guides::start(
         anvil_server::open_db(&s._dir.path().join("a.db"))
             .await
             .unwrap(),
         Agent::new(PiConfig::new(s._dir.path())),
         s.a.actors.pr.clone(),
-    );
+    )
+    .await
+    .unwrap();
     let again = settled(&reread).await;
     let g = again.guide.as_option().unwrap();
     assert_eq!(
@@ -334,7 +336,7 @@ async fn cancel_ends_pi_and_keeps_no_writing_state() {
         s.guides.generate("o/r", 1, options()).await.is_err(),
         "one guide at a time"
     );
-    s.guides.cancel("o/r", 1).await;
+    s.guides.cancel("o/r", 1).await.unwrap();
     let state = settled(&s.guides).await;
     assert!(state.state.is_none() && state.guide.as_option().is_none());
     for _ in 0..50 {
@@ -395,13 +397,15 @@ async fn a_guide_is_stale_once_the_head_moves() {
     }
     // The same Anvil, its guide already watched: opening the tab again checks the head.
     assert!(settled(&s.guides).await.guide.as_option().unwrap().stale);
-    let fresh = Guides::new(
+    let (fresh, _tree) = Guides::start(
         anvil_server::open_db(&s._dir.path().join("a.db"))
             .await
             .unwrap(),
         Agent::new(PiConfig::new(s._dir.path())),
         s.a.actors.pr.clone(),
-    );
+    )
+    .await
+    .unwrap();
     assert!(settled(&fresh).await.guide.as_option().unwrap().stale);
 }
 
@@ -638,11 +642,13 @@ async fn a_picture_stopped_by_a_restart_is_drawn_again_on_request() {
         .execute(&s.a.actors.pool)
         .await
         .unwrap();
-    let restarted = Guides::new(
+    let (restarted, _tree) = Guides::start(
         s.a.actors.pool.clone(),
         s.agent.clone(),
         s.a.actors.pr.clone(),
-    );
+    )
+    .await
+    .unwrap();
     let stopped = picture_of(&restarted, 0).await;
     assert!(stopped.stopped, "{stopped:?}");
     assert!(
