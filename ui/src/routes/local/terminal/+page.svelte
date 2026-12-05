@@ -1,7 +1,8 @@
 <!--
 	One terminal session at full width (agent terminals): opened from the session list or expanded from a review's
 	panel. Back to the review returns to that panel with the same session. An ended one shows its last screen, and an
-	agent's conversation can be resumed from here.
+	agent's conversation can be resumed from here. A New issue session has Pause/Resume, Cancel and Close (once its
+	issue is approved; Close saves it) instead of Stop, and restarts by itself when its CLI exits.
 -->
 <script lang="ts">
 	import { page } from '$app/state';
@@ -13,7 +14,8 @@
 	import IssueActions from '#lib/IssueActions.svelte';
 	import type { Issue } from '../../../client/anvil/v1/issue_pb.ts';
 	import { folderName, kindLabel, sessions } from '#lib/terminals.svelte.ts';
-	import { ghost, secondary } from '#lib/ui.ts';
+	import { ghost, primary, secondary } from '#lib/ui.ts';
+	import { ConnectError } from '@connectrpc/connect';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	const s = $derived(sessions.list.find((x) => x.id === id));
@@ -27,6 +29,17 @@
 	$effect(() => {
 		if (proposal || approved?.sessionId !== id) approved = undefined;
 	});
+
+	let error = $state('');
+	async function act(call: () => Promise<unknown>) {
+		error = '';
+		try {
+			await call();
+		} catch (e) {
+			error = ConnectError.from(e).rawMessage;
+		}
+	}
+	const live = $derived(s?.state === 'running' || s?.state === 'paused' || s?.state === 'crashing');
 </script>
 
 <svelte:head><title>{s ? `${kindLabel(s.kind)} · ${folderName(s.cwd)}` : 'Terminal'} · Anvil</title></svelte:head>
@@ -38,9 +51,18 @@
 		{#if s && !s.folderGone}
 			<a class={ghost} href="{resolve('/local/review')}?path={encodeURIComponent(s.cwd)}&terminal={encodeURIComponent(s.id)}" aria-label="Back to the review panel">Collapse</a>
 		{/if}
-		{#if s?.running}<button type="button" class={secondary} onclick={() => void terminal.stopTerminal({ id })}>Stop</button>{/if}
-		{#if s?.resumable}<button type="button" class={secondary} onclick={() => void terminal.resumeTerminal({ id })}>Resume</button>{/if}
+		{#if s?.state}
+			{#if s.state === 'crashing'}<span class="text-[length:var(--type-control)] text-amber-600 dark:text-amber-400" role="status">keeps exiting</span>{/if}
+			{#if s.state === 'running'}<button type="button" class={secondary} onclick={() => act(() => terminal.pauseSession({ id }))}>Pause</button>{/if}
+			{#if s.state === 'paused'}<button type="button" class={secondary} onclick={() => act(() => terminal.resumeSession({ id }))}>Resume</button>{/if}
+			{#if live}<button type="button" class={secondary} onclick={() => act(() => terminal.cancelSession({ id }))}>Cancel</button>{/if}
+			{#if s.canClose}<button type="button" class={primary} onclick={() => act(() => terminal.closeSession({ id }))}>Close</button>{/if}
+		{:else}
+			{#if s?.running}<button type="button" class={secondary} onclick={() => act(() => terminal.stopTerminal({ id }))}>Stop</button>{/if}
+			{#if s?.resumable}<button type="button" class={secondary} onclick={() => act(() => terminal.resumeTerminal({ id }))}>Resume</button>{/if}
+		{/if}
 	</header>
+	{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
 	{#if s}<p class="text-[length:var(--type-control)] text-muted-foreground">{s.cwd}</p>{/if}
 	{#if !s || s.running}
 		<div class="flex min-h-0 flex-1 gap-3">
@@ -56,7 +78,7 @@
 			{/if}
 		</div>
 	{:else}
-		<p class="text-[length:var(--type-control)] text-muted-foreground" role="status">Ended {new Date(s.endedAt).toLocaleString()}{s.exitCode ? ` (exit ${s.exitCode})` : ''}. Its last screen:</p>
+		<p class="text-[length:var(--type-control)] text-muted-foreground" role="status">{s.state === 'closed' ? 'Closed' : s.state === 'cancelled' ? 'Cancelled' : s.state === 'paused' ? 'Paused' : 'Ended'} {new Date(s.endedAt).toLocaleString()}{s.exitCode ? ` (exit ${s.exitCode})` : ''}. Its last screen:</p>
 		<pre class="min-h-0 flex-1 overflow-auto rounded-md bg-black p-2 font-mono text-[13px] text-white" data-testid="last-screen">{s.lastScreen}</pre>
 	{/if}
 </div>

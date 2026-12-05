@@ -86,6 +86,8 @@ const api = (page: Page, method: string, data: object) => page.request.post(`/ap
 
 /** The specs after this one share the server: no sessions or repository of ours stay behind. */
 async function cleanup(page: Page, dir: string) {
+	// New issue sessions have no Stop (stopped, they would restart): Cancel ends those still open.
+	for (const id of ids) await api(page, 'TerminalService/CancelSession', { id });
 	await api(page, 'TerminalService/StopAllTerminals', {});
 	await page.goto('/local');
 	const rows = page.getByTestId('terminal-session');
@@ -281,6 +283,56 @@ test('an approved issue is filed from beside the terminal, after a refusal; its 
 	} finally {
 		await cleanup(page, dir);
 		await api(page, 'AuthService/ClearToken', {});
+		await setCommands(page, '');
+	}
+});
+
+// Button-driven sessions (goals/group-sessions PR 1): the CLI exiting brings it back in the same conversation; Close
+// saves the approved issue and ends the session; Cancel discards its issue.
+test('a New issue session comes back after exit; Close saves its issue, Cancel discards it', async ({ page }) => {
+	test.setTimeout(90_000);
+	await setCommands(page, fake);
+	const dir = repo();
+	try {
+		await page.goto('/local');
+		await page.getByLabel('Repository folder').fill(dir);
+		await page.getByRole('button', { name: 'Add' }).click();
+		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
+
+		await newIssue(page, dir, 'Exits and comes back', 'Start with Claude Code');
+		const id = ids.at(-1)!;
+		await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden();
+		await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeHidden();
+		await say(page, 'exit');
+		await expect(screen(page)).toContainText(`argv:--resume|${id}`);
+		await expect(screen(page)).toContainText('ready');
+
+		// Approved, Close appears; it saves the issue and ends the session.
+		await say(page, 'propose Keep this one');
+		const review = page.getByRole('region', { name: 'Proposed issue' });
+		await review.getByRole('button', { name: 'Approve', exact: true }).click();
+		await expect(screen(page)).toContainText('answer: approved');
+		await page.getByRole('button', { name: 'Close', exact: true }).click();
+		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
+		const listed = () => page.getByRole('list', { name: `Issues in ${basename(dir)}` }).getByTestId('issue');
+		await page.goto('/local');
+		await expect(listed()).toHaveCount(1);
+		await expect(listed()).toContainText('Keep this one');
+		const kept = (await (await api(page, 'IssueService/ListIssues', {})).json()).issues.find((i: { title: string }) => i.title === 'Keep this one');
+		expect(kept.progress).toBe('saved');
+
+		// Another session: approved, then cancelled. Its issue goes; the saved one stays.
+		await newIssue(page, dir, 'Changed my mind', 'Start with Claude Code');
+		await say(page, 'propose Drop this one');
+		await review.getByRole('button', { name: 'Approve', exact: true }).click();
+		await expect(screen(page)).toContainText('answer: approved');
+		await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+		await expect(page.getByRole('status').filter({ hasText: /^Cancelled/ })).toBeVisible();
+		await page.goto('/local');
+		await expect(listed()).toHaveCount(1);
+		await expect(listed()).toContainText('Keep this one');
+	} finally {
+		await cleanup(page, dir);
 		await setCommands(page, '');
 	}
 });

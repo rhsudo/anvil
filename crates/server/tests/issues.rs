@@ -339,7 +339,7 @@ async fn after_an_anvil_restart_a_running_issue_session_can_propose_at_once() {
 }
 
 #[actix::test]
-async fn stopping_the_session_withdraws_its_waiting_proposal() {
+async fn pausing_the_session_withdraws_its_waiting_proposal() {
     let a = setup().await;
     let work = tempfile::tempdir().unwrap();
     let session = start(&a.base, "claude", work.path(), "issue").await;
@@ -348,7 +348,7 @@ async fn stopping_the_session_withdraws_its_waiting_proposal() {
     proposals_until(&a.base, |p| p.len() == 1).await;
     let (status, _) = call(
         &a.base,
-        "TerminalService/StopTerminal",
+        "TerminalService/PauseSession",
         json!({ "id": session }),
     )
     .await;

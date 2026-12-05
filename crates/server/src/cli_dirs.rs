@@ -88,12 +88,20 @@ impl CliDirs {
         // Claude Code keeps its own state in `.claude.json` too: only `mcpServers.anvil` is ours.
         step(merge(
             &self.dir(Kind::Claude).join(".claude.json"),
+            &["mcpServers", SERVER],
             json!({ "type": "http", "url": url, "headers": headers }),
         ));
         step(merge(
             &self.dir(Kind::Pi).join("mcp.json"),
+            &["mcpServers", SERVER],
             json!({ "url": url, "headers": headers, "timeout": WAIT_S,
                     "description": "Anvil: propose the issue to the reader" }),
+        ));
+        // Commits and PRs are the reader's: no Co-Authored-By trailer, no "Generated with" line.
+        step(merge(
+            &self.dir(Kind::Claude).join("settings.json"),
+            &["attribution"],
+            json!({ "commit": "", "pr": "" }),
         ));
         // pi's model servers and keys stay the reader's: linked, never copied (as `PiConfig::prepare` does).
         if let Some(theirs) = dirs::home_dir().map(|h| h.join(".pi/agent")) {
@@ -130,9 +138,9 @@ impl CliDirs {
     }
 }
 
-/// Sets `mcpServers.anvil` in the JSON file at `path`, keeping every other key. An unreadable file is left alone
-/// (it is the CLI's or the reader's) and reported.
-fn merge(path: &Path, entry: Value) -> std::io::Result<()> {
+/// Sets the key at `keys` (e.g. `mcpServers.anvil`) in the JSON file at `path`, keeping every other key. An
+/// unreadable file is left alone (it is the CLI's or the reader's) and reported.
+fn merge(path: &Path, keys: &[&str], entry: Value) -> std::io::Result<()> {
     let mut doc = match std::fs::read_to_string(path) {
         Ok(text) => serde_json::from_str::<Value>(&text).map_err(|e| {
             std::io::Error::other(format!(
@@ -149,15 +157,20 @@ fn merge(path: &Path, entry: Value) -> std::io::Result<()> {
             path.display()
         )));
     };
-    let servers = obj.entry("mcpServers").or_insert_with(|| json!({}));
-    if !servers.is_object() {
-        *servers = json!({});
+    let (last, parents) = keys.split_last().expect("a key");
+    let mut at = obj;
+    for k in parents {
+        let next = at.entry(*k).or_insert_with(|| json!({}));
+        if !next.is_object() {
+            *next = json!({});
+        }
+        at = next.as_object_mut().expect("an object");
     }
-    if servers.get(SERVER) == Some(&entry) {
+    if at.get(*last) == Some(&entry) {
         // Unchanged: leave the file alone, so a running CLI's own writes to it are never raced.
         return Ok(());
     }
-    servers[SERVER] = entry;
+    at.insert((*last).to_owned(), entry);
     let tmp = path.with_extension("anvil-tmp");
     std::fs::write(
         &tmp,
