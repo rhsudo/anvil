@@ -9,5 +9,7 @@ publish = false
 
 # Every debug build, local or CI: file:line in panics and backtraces without full debug symbols, which made each of the
 # ~80 test binaries several times larger (target/ reached 129 GB). Not only in CI's env (.forgejo/workflows).
+# Panics must unwind in every profile (never `panic = "abort"`): an OTP supervisor (crates/server/src/otp) restarts a
+# server whose handler panicked, and an abort would take the whole process down instead.
 [profile.dev]
 debug = "line-tables-only"
