@@ -11,11 +11,10 @@ use serde_json::{Value, json};
 use support::{call, serve, stream};
 use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
 
-/// An agent CLI stand-in: prints the arguments it got and a marker, then prints back each line it is sent (`cat`,
-/// with the PTY's echo off, which would show an escape as `^[`). So colours, the bell and the alternate screen
-/// reach the screen when the test types them.
-const FAKE: &str =
-    r#"sh -c 'stty -echo; printf "argv:"; printf "%s|" "$@"; printf "\nready\n"; exec cat' fake"#;
+/// An agent CLI stand-in: prints the arguments it got and a marker, then prints back each line it is sent (with
+/// the PTY's echo off, which would show an escape as `^[`), so colours, the bell and the alternate screen reach the
+/// screen when the test types them. The line `exit` makes it exit with 0, as `/exit` does.
+const FAKE: &str = r#"sh -c 'stty -echo; printf "argv:"; printf "%s|" "$@"; printf "\nready\n"; while IFS= read -r l; do [ "$l" = exit ] && exit 0; printf "%s\n" "$l"; done' fake"#;
 
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -560,4 +559,214 @@ async fn a_garbled_answer_from_the_helper_ends_nothing_and_an_unlisted_open_row_
     let l = list_until(&base, |l| l[0]["endedAt"].is_string()).await;
     assert_eq!(l[0]["exitCode"], -1);
     assert_eq!(l[0]["resumable"], true);
+}
+
+// ---- Supervised sessions (goals/group-sessions PR 1) ----
+
+async fn start_issue(base: &str, cwd: &std::path::Path) -> String {
+    let (status, r) = call(
+        base,
+        "TerminalService/StartTerminal",
+        json!({ "kind": "claude", "cwd": cwd, "prompt": "a problem", "purpose": "issue" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    assert_eq!(r["session"]["state"], "running", "{r}");
+    r["session"]["id"].as_str().unwrap().to_owned()
+}
+
+/// Waits for session `id` in the list to satisfy `ok`.
+async fn session_until(base: &str, id: &str, ok: impl Fn(&Value) -> bool) -> Value {
+    let l = list_until(base, |l| l.iter().any(|s| s["id"] == id && ok(s))).await;
+    l.into_iter().find(|s| s["id"] == id).unwrap()
+}
+
+/// Waits until a view of `id` shows its CLI reopened with the resume flag; returns that view.
+async fn until_resumed(base: &str, id: &str) -> Socket {
+    let want = format!("argv:--resume|{id}|");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while tokio::time::Instant::now() < deadline {
+        // Until the list notices the exit, a view may open on the gone process and close at once.
+        if let Ok(mut s) = open(base, id, Some(base), Some(&token(base).await)).await
+            && read_until_or_closed(&mut s, "ready").await.contains(&want)
+        {
+            return s;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    panic!("{id} was never resumed");
+}
+
+/// Like `read_until`, but a view that closes first returns what it saw.
+async fn read_until_or_closed(s: &mut Socket, want: &str) -> String {
+    let mut seen = String::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(Ok(m)) = s.next().await {
+            if let Message::Binary(b) = m {
+                seen.push_str(&String::from_utf8_lossy(&b));
+                if seen.contains(want) {
+                    return;
+                }
+            }
+        }
+    })
+    .await;
+    seen
+}
+
+/// Types `exit` and waits for the view to close.
+async fn exit(s: &mut Socket) {
+    type_in(s, "exit\r").await;
+    read_until_or_closed(s, "never printed").await;
+}
+
+#[actix::test]
+async fn an_issue_session_that_exits_is_restarted_in_the_same_conversation() {
+    let (dir, base) = setup().await;
+    let id = start_issue(&base, dir.path()).await;
+    let mut s = view(&base, &id).await;
+    read_until(&mut s, "ready").await;
+    exit(&mut s).await;
+    let mut s = until_resumed(&base, &id).await;
+    type_in(&mut s, "back again\r").await;
+    read_until(&mut s, "back again").await;
+    let l = session_until(&base, &id, |s| s["running"] == true).await;
+    assert_eq!(l["state"], "running");
+}
+
+#[actix::test]
+async fn an_ordinary_session_that_exits_is_not_restarted() {
+    let (dir, base) = setup().await;
+    let id = start(&base, dir.path(), "").await;
+    let mut s = view(&base, &id).await;
+    read_until(&mut s, "ready").await;
+    exit(&mut s).await;
+    session_until(&base, &id, |s| s["endedAt"].is_string()).await;
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    let l = session_until(&base, &id, |_| true).await;
+    assert!(
+        l.get("running").is_none() && l.get("state").is_none(),
+        "{l}"
+    );
+}
+
+#[actix::test]
+async fn three_quick_exits_leave_the_session_crashing() {
+    let (dir, base) = setup().await;
+    let id = start_issue(&base, dir.path()).await;
+    let mut s = view(&base, &id).await;
+    read_until(&mut s, "ready").await;
+    exit(&mut s).await;
+    let mut s = until_resumed(&base, &id).await;
+    exit(&mut s).await;
+    let mut s = until_resumed(&base, &id).await;
+    exit(&mut s).await;
+    session_until(&base, &id, |s| s["state"] == "crashing").await;
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    let l = session_until(&base, &id, |_| true).await;
+    assert!(l.get("running").is_none(), "not restarted: {l}");
+    assert_eq!(l["state"], "crashing");
+
+    // Cancel still ends it.
+    let (status, r) = call(&base, "TerminalService/CancelSession", json!({ "id": id })).await;
+    assert_eq!(status, 200, "{r}");
+    session_until(&base, &id, |s| s["state"] == "cancelled").await;
+}
+
+#[actix::test]
+async fn a_paused_session_stays_stopped_until_resumed() {
+    let (dir, base) = setup().await;
+    let id = start_issue(&base, dir.path()).await;
+    let mut s = view(&base, &id).await;
+    read_until(&mut s, "ready").await;
+    let (status, r) = call(&base, "TerminalService/PauseSession", json!({ "id": id })).await;
+    assert_eq!(status, 200, "{r}");
+    session_until(&base, &id, |s| {
+        s["state"] == "paused" && s["endedAt"].is_string()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    let l = session_until(&base, &id, |_| true).await;
+    assert!(l.get("running").is_none(), "not restarted: {l}");
+    assert!(
+        l.get("resumable").is_none(),
+        "its own Resume, not the ended one's: {l}"
+    );
+
+    // It still holds the conversation: not dismissed, nor resumed as an ended session.
+    let (status, _) = call(
+        &base,
+        "TerminalService/DismissTerminal",
+        json!({ "id": id }),
+    )
+    .await;
+    assert_ne!(status, 200);
+    let (status, _) = call(&base, "TerminalService/ResumeTerminal", json!({ "id": id })).await;
+    assert_ne!(status, 200);
+
+    let (status, r) = call(&base, "TerminalService/ResumeSession", json!({ "id": id })).await;
+    assert_eq!(status, 200, "{r}");
+    until_resumed(&base, &id).await;
+    session_until(&base, &id, |s| s["state"] == "running").await;
+}
+
+#[actix::test]
+async fn stop_stop_all_and_an_early_close_leave_an_issue_session_running() {
+    let (dir, base) = setup().await;
+    let id = start_issue(&base, dir.path()).await;
+    let mut s = view(&base, &id).await;
+    read_until(&mut s, "ready").await;
+    let (status, _) = call(&base, "TerminalService/StopTerminal", json!({ "id": id })).await;
+    assert_ne!(status, 200);
+    let (status, r) = call(&base, "TerminalService/CloseSession", json!({ "id": id })).await;
+    assert_ne!(status, 200);
+    assert!(r.to_string().contains("Approve the issue"), "{r}");
+    // Stop all leaves it be (stopped, it would only restart, with a new start time).
+    let started = session_until(&base, &id, |_| true).await["startedAt"].clone();
+    let (status, _) = call(&base, "TerminalService/StopAllTerminals", json!({})).await;
+    assert_eq!(status, 200);
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let l = session_until(&base, &id, |_| true).await;
+    assert_eq!(l["running"], true, "{l}");
+    assert_eq!(l["state"], "running");
+    assert_eq!(l["startedAt"], started, "not restarted");
+    assert!(l.get("canClose").is_none(), "{l}");
+    type_in(&mut s, "still here\r").await;
+    read_until(&mut s, "still here").await;
+}
+
+#[actix::test]
+async fn a_new_anvil_resumes_a_running_issue_session_and_leaves_a_paused_one() {
+    anvil_server::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("anvil.db");
+    // What the last Anvil left: the reader's commands, a running session and a paused one, and no helper.
+    let pool = anvil_server::open_db(&db).await.unwrap();
+    sqlx::query("INSERT INTO settings (key, value) VALUES ('terminals', ?)")
+        .bind(json!({ "claude": FAKE, "pi": FAKE }).to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (id, state) in [("run", "running"), ("rest", "paused")] {
+        sqlx::query(
+            "INSERT INTO terminals (id, kind, cwd, argv, agent_session_id, started_ms, purpose, state) \
+             VALUES (?, 'claude', ?, '[]', ?, 1, 'issue', ?)",
+        )
+        .bind(id)
+        .bind(dir.path().to_str().unwrap())
+        .bind(id)
+        .bind(state)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    pool.close().await;
+
+    let base = serve(&db).await;
+    until_resumed(&base, "run").await;
+    let rest = session_until(&base, "rest", |s| s["endedAt"].is_string()).await;
+    assert_eq!(rest["state"], "paused");
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let rest = session_until(&base, "rest", |_| true).await;
+    assert!(rest.get("running").is_none(), "{rest}");
 }

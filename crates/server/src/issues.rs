@@ -238,6 +238,29 @@ impl Issues {
         Ok(())
     }
 
+    /// The latest issue `session` proposed, and its progress.
+    pub async fn of_session(&self, session: &str) -> Result<Option<(String, String)>, AppError> {
+        Ok(sqlx::query_as(
+            "SELECT id, progress FROM issues WHERE session_id = ? ORDER BY created_ms DESC LIMIT 1",
+        )
+        .bind(session)
+        .fetch_optional(&self.0.pool)
+        .await?)
+    }
+
+    /// Cancel on a New issue session: its waiting proposal is withdrawn and its unsaved issues are deleted (a saved
+    /// or filed one stays).
+    pub async fn discard(&self, session: &str) -> Result<(), AppError> {
+        self.cancel(session);
+        sqlx::query(
+            "DELETE FROM issues WHERE session_id = ? AND progress IN ('drafted', 'approved')",
+        )
+        .bind(session)
+        .execute(&self.0.pool)
+        .await?;
+        Ok(())
+    }
+
     /// Withdraws `session`'s waiting proposal (the session ended, or the agent stopped waiting).
     pub fn cancel(&self, session: &str) {
         let gone = self.0.pending.lock().unwrap().remove(session);

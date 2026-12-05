@@ -1619,6 +1619,36 @@ pub struct TerminalSvc {
     pub pool: sqlx::SqlitePool,
 }
 
+impl TerminalSvc {
+    /// The session's purpose and state; refused when there is no such session.
+    async fn purpose_state(&self, id: &str) -> Result<(String, String), ConnectError> {
+        self.terminals
+            .purpose_state(id)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| app_error(AppError::Invalid("No such session.".into())))
+    }
+
+    /// A purpose session in one of `states`, else refused with `why`.
+    async fn purpose_in(
+        &self,
+        id: &str,
+        states: &[&str],
+        why: &str,
+    ) -> Result<String, ConnectError> {
+        let (purpose, state) = self.purpose_state(id).await?;
+        if purpose.is_empty() || !states.contains(&state.as_str()) {
+            return Err(app_error(AppError::Precondition(why.into())));
+        }
+        Ok(purpose)
+    }
+
+    /// Records the session's end state, then stops its CLI if it runs (the supervisor leaves it stopped).
+    async fn end(&self, id: &str, state: &str) -> Result<(), ConnectError> {
+        self.terminals.end(id, state).await.map_err(app_error)
+    }
+}
+
 impl TerminalService for TerminalSvc {
     async fn watch_terminals(
         &self,
@@ -1693,23 +1723,13 @@ impl TerminalService for TerminalSvc {
         request: ServiceRequest<'_, ResumeTerminalRequest>,
     ) -> ServiceResult<ResumeTerminalResponse> {
         let id = request.to_owned_message().id;
-        let commands = crate::actors::terminals(&self.pool)
-            .await
-            .map_err(internal)?;
-        let kind: Option<String> = sqlx::query_scalar("SELECT kind FROM terminals WHERE id = ?")
-            .bind(&id)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(internal)?;
-        let command = match kind.as_deref() {
-            Some("claude") => commands.claude_command,
-            Some("pi") => commands.pi_command,
-            _ => String::new(),
-        };
-        self.terminals
-            .resume(&id, &command)
-            .await
-            .map_err(app_error)?;
+        // A purpose session is resumed with ResumeSession; this would revive a closed or cancelled one.
+        if !self.purpose_state(&id).await?.0.is_empty() {
+            return Err(app_error(AppError::Precondition(
+                "Use Resume on the session's page.".into(),
+            )));
+        }
+        self.terminals.resume(&id).await.map_err(app_error)?;
         Response::ok(ResumeTerminalResponse::default())
     }
 
@@ -1743,6 +1763,89 @@ impl TerminalService for TerminalSvc {
             .mark_seen(&request.to_owned_message().id)
             .await;
         Response::ok(MarkTerminalSeenResponse::default())
+    }
+
+    async fn pause_session(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, PauseSessionRequest>,
+    ) -> ServiceResult<PauseSessionResponse> {
+        let id = request.to_owned_message().id;
+        self.purpose_in(&id, &["running"], "Only a running session can be paused.")
+            .await?;
+        self.end(&id, "paused").await?;
+        Response::ok(PauseSessionResponse::default())
+    }
+
+    async fn resume_session(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, ResumeSessionRequest>,
+    ) -> ServiceResult<ResumeSessionResponse> {
+        let id = request.to_owned_message().id;
+        self.purpose_in(&id, &["paused"], "Only a paused session can be resumed.")
+            .await?;
+        // Running first, so the supervisor keeps it up from here; it also retries if this start fails.
+        self.terminals
+            .set_state(&id, "running")
+            .await
+            .map_err(internal)?;
+        if !self.terminals.running(&id) {
+            self.terminals.resume(&id).await.map_err(app_error)?;
+        }
+        Response::ok(ResumeSessionResponse::default())
+    }
+
+    async fn cancel_session(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, CancelSessionRequest>,
+    ) -> ServiceResult<CancelSessionResponse> {
+        let id = request.to_owned_message().id;
+        let purpose = self
+            .purpose_in(
+                &id,
+                &["running", "paused", "crashing"],
+                "That session has already ended.",
+            )
+            .await?;
+        self.end(&id, "cancelled").await?;
+        if purpose == crate::terminals::ISSUE {
+            self.issues.discard(&id).await.map_err(app_error)?;
+        }
+        Response::ok(CancelSessionResponse::default())
+    }
+
+    async fn close_session(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, CloseSessionRequest>,
+    ) -> ServiceResult<CloseSessionResponse> {
+        let id = request.to_owned_message().id;
+        let purpose = self
+            .purpose_in(
+                &id,
+                &["running", "paused", "crashing"],
+                "That session has already ended.",
+            )
+            .await?;
+        if purpose == crate::terminals::ISSUE {
+            let issue = self.issues.of_session(&id).await.map_err(app_error)?;
+            let Some((issue, progress)) = issue else {
+                return Err(app_error(AppError::Precondition(
+                    "Approve the issue before closing.".into(),
+                )));
+            };
+            if !matches!(progress.as_str(), "approved" | "saved" | "filed") {
+                return Err(app_error(AppError::Precondition(
+                    "Approve the issue before closing.".into(),
+                )));
+            }
+            // Saved before the session ends, so a failure leaves everything as it was.
+            self.issues.save(&issue).await.map_err(app_error)?;
+        }
+        self.end(&id, "closed").await?;
+        Response::ok(CloseSessionResponse::default())
     }
 
     async fn get_terminal_token(

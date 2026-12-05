@@ -1,7 +1,8 @@
 <!--
 	Every terminal session (agent terminals): what runs where, with Open, Stop and Stop all; ended ones stay until
 	dismissed, and an agent's conversation can be resumed. A dot marks a session that wants you (it rang the bell, or an
-	agent went quiet after your input). Sessions run in the `anvil pty` helper and outlive an Anvil restart.
+	agent went quiet after your input). Sessions run in the `anvil pty` helper and outlive an Anvil restart. A New issue
+	session shows its state and has Pause, Cancel and Close on its page instead of Stop.
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
@@ -23,6 +24,7 @@
 		}
 	}
 	const when = (iso: string) => (iso ? new Date(iso).toLocaleString() : '');
+	const settled = (state: string) => !state || state === 'closed' || state === 'cancelled';
 </script>
 
 <section id="terminals" class="flex flex-col gap-2" aria-labelledby="terminals-title">
@@ -49,13 +51,15 @@
 				{#if s.prompt}<span class="max-w-64 truncate text-[length:var(--type-caption)] text-muted-foreground" title={s.prompt}>{s.prompt}</span>{/if}
 				<span class="ml-auto text-[length:var(--type-caption)] text-muted-foreground">
 					{#if s.folderGone}<span class="text-amber-600 dark:text-amber-400">folder gone · </span>{/if}
+					{#if s.state === 'crashing'}<span class="text-amber-600 dark:text-amber-400">keeps exiting · </span>
+					{:else if s.state && s.state !== 'running'}{s.state} · {/if}
 					{s.running ? `running since ${when(s.startedAt)}` : `ended ${when(s.endedAt)}${s.exitCode ? ` (exit ${s.exitCode})` : ''}`}
 				</span>
 				{#if s.running}
-					<button type="button" class={ghost} onclick={() => act(() => terminal.stopTerminal({ id: s.id }))}>Stop</button>
+					{#if !s.state}<button type="button" class={ghost} onclick={() => act(() => terminal.stopTerminal({ id: s.id }))}>Stop</button>{/if}
 				{:else}
 					{#if s.resumable}<button type="button" class={ghost} onclick={() => act(() => terminal.resumeTerminal({ id: s.id }))}>Resume</button>{/if}
-					<button type="button" class={ghost} onclick={() => act(() => terminal.dismissTerminal({ id: s.id }))}>Dismiss</button>
+					{#if settled(s.state)}<button type="button" class={ghost} onclick={() => act(() => terminal.dismissTerminal({ id: s.id }))}>Dismiss</button>{/if}
 				{/if}
 			</li>
 		{/each}

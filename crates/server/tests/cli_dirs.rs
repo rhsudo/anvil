@@ -69,6 +69,12 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
         "http://127.0.0.1:4321/mcp"
     );
     assert_eq!(pi["mcpServers"]["anvil"]["timeout"], 86400);
+    // Attribution off: no Co-Authored-By trailer, no "Generated with" line.
+    let settings = || -> Value {
+        serde_json::from_str(&std::fs::read_to_string(root.join("claude/settings.json")).unwrap())
+            .unwrap()
+    };
+    assert_eq!(settings()["attribution"], json!({ "commit": "", "pr": "" }));
     for name in ["models.json", "auth.json"] {
         let link = std::fs::read_link(root.join("pi").join(name)).unwrap();
         assert_eq!(
@@ -84,6 +90,11 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
     claude["numStartups"] = json!(7);
     claude["mcpServers"]["theirs"] = json!({ "url": "http://example/mcp" });
     std::fs::write(root.join("claude/.claude.json"), claude.to_string()).unwrap();
+    std::fs::write(
+        root.join("claude/settings.json"),
+        r#"{"theme":"dark","attribution":{"commit":"mine"}}"#,
+    )
+    .unwrap();
     let token = cli.token().0.clone();
 
     let again = CliDirs::open(data.path()).unwrap();
@@ -97,6 +108,8 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
         serde_json::from_str(&std::fs::read_to_string(root.join("claude/.claude.json")).unwrap())
             .unwrap();
     assert_eq!(claude["numStartups"], 7);
+    assert_eq!(settings()["theme"], "dark");
+    assert_eq!(settings()["attribution"], json!({ "commit": "", "pr": "" }));
     assert_eq!(claude["mcpServers"]["theirs"]["url"], "http://example/mcp");
     assert_eq!(
         claude["mcpServers"]["anvil"]["url"],

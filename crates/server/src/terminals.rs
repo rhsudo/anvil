@@ -66,7 +66,8 @@ pub fn socket_path(db: &Path) -> PathBuf {
     db.parent().unwrap_or(Path::new(".")).join("pty.sock")
 }
 
-/// A session row: id, kind, cwd, prompt, agent session id, started, ended, exit code, last screen, purpose.
+/// A session row: id, kind, cwd, prompt, agent session id, started, ended, exit code, last screen, purpose, state,
+/// can close.
 type Row = (
     String,
     String,
@@ -78,10 +79,16 @@ type Row = (
     i64,
     String,
     String,
+    Option<String>,
+    bool,
 );
 
 /// A New issue session (goals/new-issue): its CLI gets Anvil's own config directory and MCP token.
 pub const ISSUE: &str = "issue";
+
+/// A purpose session that exits this many times within `CRASH_WINDOW_MS` stops restarting (`crashing`).
+const CRASH_EXITS: usize = 3;
+const CRASH_WINDOW_MS: i64 = 10_000;
 
 struct Inner {
     pool: SqlitePool,
@@ -96,6 +103,8 @@ struct Inner {
     list: watch::Sender<WatchTerminalsResponse>,
     /// One conversation with the helper about what runs at a time: a start, a resume or a sync.
     sync: tokio::sync::Mutex<()>,
+    /// When each supervised session last exited, for the crash rule.
+    exits: Mutex<HashMap<String, Vec<i64>>>,
 }
 
 /// The terminal sessions: a cheap handle.
@@ -119,6 +128,7 @@ impl Terminals {
             problem: Mutex::default(),
             list: watch::channel(WatchTerminalsResponse::default()).0,
             sync: tokio::sync::Mutex::new(()),
+            exits: Mutex::default(),
         }));
         let tick = t.clone();
         tokio::spawn(async move {
@@ -234,7 +244,69 @@ impl Terminals {
         if usable && let Err(e) = self.sync_rows().await {
             eprintln!("anvil: updating terminal sessions failed: {e}");
         }
+        if usable && let Err(e) = self.supervise().await {
+            eprintln!("anvil: restarting terminal sessions failed: {e}");
+        }
         self.publish().await;
+    }
+
+    /// Restarts each running purpose session whose CLI is gone (it exited, its helper died, Anvil restarted), in the
+    /// same conversation. One that keeps exiting, restarts that fail included, is left `crashing`. Call with the sync
+    /// lock held, so a session is never spawned twice.
+    async fn supervise(&self) -> Result<(), sqlx::Error> {
+        let gone: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM terminals WHERE purpose != '' AND state = 'running' AND ended_ms IS NOT NULL",
+        )
+        .fetch_all(&self.0.pool)
+        .await?;
+        for id in gone {
+            let now = now_ms();
+            let crashing = {
+                let mut exits = self.0.exits.lock().unwrap();
+                let times = exits.entry(id.clone()).or_default();
+                times.retain(|t| now - t < CRASH_WINDOW_MS);
+                times.push(now);
+                times.len() >= CRASH_EXITS
+            };
+            if crashing {
+                self.set_state(&id, "crashing").await?;
+            } else if let Err(e) = self.respawn(&id).await {
+                eprintln!("anvil: restarting session {id} failed: {e:?}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets a purpose session's state (`running`, `paused`, `crashing`, `cancelled`, `closed`).
+    pub async fn set_state(&self, id: &str, state: &str) -> Result<(), sqlx::Error> {
+        if state == "running" {
+            self.0.exits.lock().unwrap().remove(id);
+        }
+        sqlx::query("UPDATE terminals SET state = ? WHERE id = ? AND purpose != ''")
+            .bind(state)
+            .bind(id)
+            .execute(&self.0.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Ends a purpose session (`paused`, `cancelled`, `closed`): records the state, then hangs up if it runs. Under
+    /// the sync lock, so a restart the supervisor already chose has finished (and is hung up on here), or never starts.
+    pub async fn end(&self, id: &str, state: &str) -> Result<(), AppError> {
+        let _one = self.0.sync.lock().await;
+        self.set_state(id, state).await?;
+        if self.running(id) {
+            self.kill(id).await?;
+        }
+        Ok(())
+    }
+
+    /// A session's purpose and state: `None` when there is no such session.
+    pub async fn purpose_state(&self, id: &str) -> Result<Option<(String, String)>, sqlx::Error> {
+        sqlx::query_as("SELECT purpose, COALESCE(state, '') FROM terminals WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.0.pool)
+            .await
     }
 
     async fn sync_rows(&self) -> Result<(), sqlx::Error> {
@@ -303,7 +375,10 @@ impl Terminals {
     async fn publish(&self) {
         let rows: Vec<Row> = match sqlx::query_as(
             "SELECT id, kind, cwd, prompt, agent_session_id, started_ms, ended_ms, exit_code, last_screen, \
-             purpose FROM terminals ORDER BY started_ms DESC",
+             purpose, state, purpose = 'issue' AND state IN ('running', 'paused', 'crashing') AND EXISTS (\
+               SELECT 1 FROM issues WHERE issues.session_id = terminals.id \
+               AND progress IN ('approved', 'saved', 'filed')) \
+             FROM terminals ORDER BY started_ms DESC",
         )
         .fetch_all(&self.0.pool)
         .await
@@ -320,7 +395,20 @@ impl Terminals {
         let sessions = rows
             .into_iter()
             .map(
-                |(id, kind, cwd, prompt, agent, started, ended, exit_code, screen, purpose)| {
+                |(
+                    id,
+                    kind,
+                    cwd,
+                    prompt,
+                    agent,
+                    started,
+                    ended,
+                    exit_code,
+                    screen,
+                    purpose,
+                    state,
+                    can_close,
+                )| {
                     let activity = live.get(&id);
                     // Ended only once recorded: an open row not listed yet (a just-restarted Anvil, a helper from
                     // another version) is still running, not resumable or dismissible.
@@ -331,7 +419,9 @@ impl Terminals {
                         running,
                         folder_gone,
                         attention: activity.is_some_and(|a| attention(parsed, *a, now)),
+                        // A purpose session is resumed by its own buttons (ResumeSession), never as an ended one.
                         resumable: !running
+                            && state.is_none()
                             && parsed != Kind::Shell
                             && !agent.is_empty()
                             && !folder_gone,
@@ -344,6 +434,8 @@ impl Terminals {
                         ended_at: ended.map(iso).unwrap_or_default(),
                         exit_code: exit_code as i32,
                         purpose,
+                        state: state.unwrap_or_default(),
+                        can_close,
                         ..Default::default()
                     }
                 },
@@ -409,8 +501,8 @@ impl Terminals {
                 .await?;
             let agent_session = if kind == Kind::Shell { "" } else { id.as_str() };
             sqlx::query(
-                "INSERT INTO terminals (id, kind, cwd, argv, prompt, agent_session_id, started_ms, purpose) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO terminals (id, kind, cwd, argv, prompt, agent_session_id, started_ms, purpose, state) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(kind.as_str())
@@ -420,6 +512,7 @@ impl Terminals {
             .bind(agent_session)
             .bind(now_ms())
             .bind(purpose)
+            .bind((!purpose.is_empty()).then_some("running"))
             .execute(&self.0.pool)
             .await?;
         }
@@ -470,7 +563,17 @@ impl Terminals {
     }
 
     /// Reopens an ended Claude Code or pi session's conversation in a new process, in the same row.
-    pub async fn resume(&self, id: &str, command: &str) -> Result<(), AppError> {
+    pub async fn resume(&self, id: &str) -> Result<(), AppError> {
+        {
+            let _one = self.0.sync.lock().await;
+            self.respawn(id).await?;
+        }
+        self.publish().await;
+        Ok(())
+    }
+
+    /// `resume` without the lock or the list: call with the sync lock held.
+    async fn respawn(&self, id: &str) -> Result<(), AppError> {
         let row: Option<(String, String, String, Option<i64>, String)> = sqlx::query_as(
             "SELECT kind, cwd, agent_session_id, ended_ms, purpose FROM terminals WHERE id = ?",
         )
@@ -487,26 +590,43 @@ impl Terminals {
             return Err(AppError::Precondition(format!("Its folder is gone: {cwd}")));
         }
         let kind = Kind::parse(&kind).unwrap_or(Kind::Shell);
-        let argv = resume_argv(kind, command, &agent).map_err(AppError::Precondition)?;
-        {
-            let _one = self.0.sync.lock().await;
-            self.spawn(id, &argv, &cwd, (0, 0), self.env(kind, &purpose, id))
-                .await?;
-            sqlx::query(
-                "UPDATE terminals SET ended_ms = NULL, exit_code = 0, argv = ?, started_ms = ? WHERE id = ?",
-            )
-            .bind(serde_json::to_string(&argv).expect("strings serialize"))
-            .bind(now_ms())
-            .bind(id)
-            .execute(&self.0.pool)
+        let commands = crate::actors::terminals(&self.0.pool).await?;
+        let command = match kind {
+            Kind::Claude => commands.claude_command,
+            Kind::Pi => commands.pi_command,
+            Kind::Shell => String::new(),
+        };
+        let argv = resume_argv(kind, &command, &agent).map_err(AppError::Precondition)?;
+        self.spawn(id, &argv, &cwd, (0, 0), self.env(kind, &purpose, id))
             .await?;
-        }
-        self.publish().await;
+        sqlx::query(
+            "UPDATE terminals SET ended_ms = NULL, exit_code = 0, argv = ?, started_ms = ? WHERE id = ?",
+        )
+        .bind(serde_json::to_string(&argv).expect("strings serialize"))
+        .bind(now_ms())
+        .bind(id)
+        .execute(&self.0.pool)
+        .await?;
         Ok(())
     }
 
-    /// Hangs up on a session (SIGHUP, as closing a terminal window does); its end is recorded when it goes.
+    /// Hangs up on an ordinary session. A purpose session has Pause, Cancel and Close instead: Stop would only
+    /// restart it.
     pub async fn stop(&self, id: &str) -> Result<(), AppError> {
+        if self
+            .purpose_state(id)
+            .await?
+            .is_some_and(|(purpose, _)| !purpose.is_empty())
+        {
+            return Err(AppError::Precondition(
+                "Use Pause, Cancel or Close for this session.".into(),
+            ));
+        }
+        self.kill(id).await
+    }
+
+    /// Hangs up on a session (SIGHUP, as closing a terminal window does); its end is recorded when it goes.
+    pub async fn kill(&self, id: &str) -> Result<(), AppError> {
         if !self.running(id) {
             return Err(AppError::Precondition(
                 "That session is not running.".into(),
@@ -518,9 +638,16 @@ impl Terminals {
         Ok(())
     }
 
+    /// Stops every ordinary session. Purpose sessions are left alone: stopped, they would only restart.
     pub async fn stop_all(&self) {
-        if self.0.socket.exists() {
-            let _ = self.request(&Request::KillAll).await;
+        let plain: Vec<String> = sqlx::query_scalar("SELECT id FROM terminals WHERE purpose = ''")
+            .fetch_all(&self.0.pool)
+            .await
+            .unwrap_or_default();
+        for id in plain {
+            if self.running(&id) {
+                let _ = self.kill(&id).await;
+            }
         }
     }
 
@@ -528,6 +655,16 @@ impl Terminals {
         if self.running(id) {
             return Err(AppError::Precondition(
                 "Stop the session before dismissing it.".into(),
+            ));
+        }
+        // A paused or crashing purpose session still holds its conversation.
+        if self
+            .purpose_state(id)
+            .await?
+            .is_some_and(|(_, state)| matches!(state.as_str(), "running" | "paused" | "crashing"))
+        {
+            return Err(AppError::Precondition(
+                "Cancel or Close the session before dismissing it.".into(),
             ));
         }
         sqlx::query("DELETE FROM terminals WHERE id = ? AND ended_ms IS NOT NULL")
@@ -715,5 +852,45 @@ async fn view(helper: PathBuf, id: String, mut socket: WebSocket) {
                 Some(Err(_)) | None => return,
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[actix_rt::test]
+    async fn ending_a_session_waits_for_a_restart_in_flight() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        // Paused and ended, so the supervisor itself leaves it alone.
+        sqlx::query(
+            "INSERT INTO terminals (id, kind, cwd, argv, agent_session_id, started_ms, ended_ms, purpose, state) \
+             VALUES ('x', 'claude', ?, '[]', 'x', 1, 2, 'issue', 'paused')",
+        )
+        .bind(dir.path().to_str().unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+        let t = Terminals::start(pool.clone());
+        let state = || async {
+            sqlx::query_scalar::<_, String>("SELECT state FROM terminals WHERE id = 'x'")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+
+        // The supervisor holds the lock while it restarts what it found: Cancel waits until it is done.
+        let restarting = t.0.sync.lock().await;
+        let ending = tokio::spawn({
+            let t = t.clone();
+            async move { t.end("x", "cancelled").await }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!ending.is_finished());
+        assert_eq!(state().await, "paused");
+        drop(restarting);
+        ending.await.unwrap().unwrap();
+        assert_eq!(state().await, "cancelled");
     }
 }

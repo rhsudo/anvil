@@ -12,6 +12,7 @@ service TerminalService {
   rpc WatchTerminals(WatchTerminalsRequest) returns (stream WatchTerminalsResponse);
   rpc StartTerminal(StartTerminalRequest) returns (StartTerminalResponse);
   rpc StopTerminal(StopTerminalRequest) returns (StopTerminalResponse);
+  // Stops every ordinary session; purpose sessions (New issue) keep running.
   rpc StopAllTerminals(StopAllTerminalsRequest) returns (StopAllTerminalsResponse);
   // Reopens an ended Claude Code or pi session's conversation (its CLI's resume flag) in a new process, same id.
   rpc ResumeTerminal(ResumeTerminalRequest) returns (ResumeTerminalResponse);
@@ -24,6 +25,13 @@ service TerminalService {
   rpc MarkTerminalSeen(MarkTerminalSeenRequest) returns (MarkTerminalSeenResponse);
   // The secret the terminal WebSocket requires, new each time Anvil starts.
   rpc GetTerminalToken(GetTerminalTokenRequest) returns (GetTerminalTokenResponse);
+  // A purpose session (New issue): Pause stops its CLI and keeps it from restarting; Resume reopens the conversation.
+  rpc PauseSession(PauseSessionRequest) returns (PauseSessionResponse);
+  rpc ResumeSession(ResumeSessionRequest) returns (ResumeSessionResponse);
+  // Ends a purpose session and discards its unsaved work (New issue: the drafted issue).
+  rpc CancelSession(CancelSessionRequest) returns (CancelSessionResponse);
+  // Ends a purpose session and keeps its work (New issue: saves the approved issue). Refused until can_close.
+  rpc CloseSession(CloseSessionRequest) returns (CloseSessionResponse);
 }
 
 message TerminalSession {
@@ -50,6 +58,11 @@ message TerminalSession {
   string last_screen = 12;
   // "issue" for a New issue session, else empty.
   string purpose = 13;
+  // A purpose session's state: running | paused | crashing (it kept exiting) | cancelled | closed. Empty for an
+  // ordinary session, which has Stop instead. A running one whose CLI exits is restarted in the same conversation.
+  string state = 14;
+  // Close is allowed now (New issue: the issue is approved). Decided by Anvil.
+  bool can_close = 15;
 }
 
 message WatchTerminalsRequest {}
@@ -120,3 +133,27 @@ message GetTerminalTokenRequest {}
 message GetTerminalTokenResponse {
   string token = 1;
 }
+
+message PauseSessionRequest {
+  string id = 1;
+}
+
+message PauseSessionResponse {}
+
+message ResumeSessionRequest {
+  string id = 1;
+}
+
+message ResumeSessionResponse {}
+
+message CancelSessionRequest {
+  string id = 1;
+}
+
+message CancelSessionResponse {}
+
+message CloseSessionRequest {
+  string id = 1;
+}
+
+message CloseSessionResponse {}

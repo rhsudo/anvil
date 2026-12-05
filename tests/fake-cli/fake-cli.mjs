@@ -60,6 +60,7 @@ process.stdin.on('data', (chunk) => {
 		}
 		process.stdout.write('\r\n');
 		if (line === 'bell') process.stdout.write('\x07rang\r\n');
+		else if (line === 'exit') process.exit(0);
 		else if (line === 'alt') process.stdout.write('\x1b[?1049h\x1b[HALT SCREEN\r\n');
 		else if (line.startsWith('propose ')) {
 			transcript('assistant', `I propose: ${line.slice(8)}`);
