@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/health.proto.
  */
 export const file_anvil_v1_health: GenFile = /*@__PURE__*/
-  fileDesc("ChVhbnZpbC92MS9oZWFsdGgucHJvdG8SCGFudmlsLnYxIg4KDENoZWNrUmVxdWVzdCIwCg1DaGVja1Jlc3BvbnNlEg4KBnN0YXR1cxgBIAEoCRIPCgd2ZXJzaW9uGAIgASgJIg4KDFdhdGNoUmVxdWVzdCItCg1XYXRjaFJlc3BvbnNlEgwKBHRpY2sYASABKAQSDgoGZmFpbGVkGAIgASgJMoUBCg1IZWFsdGhTZXJ2aWNlEjgKBUNoZWNrEhYuYW52aWwudjEuQ2hlY2tSZXF1ZXN0GhcuYW52aWwudjEuQ2hlY2tSZXNwb25zZRI6CgVXYXRjaBIWLmFudmlsLnYxLldhdGNoUmVxdWVzdBoXLmFudmlsLnYxLldhdGNoUmVzcG9uc2UwAWIGcHJvdG8z");
+  fileDesc("ChVhbnZpbC92MS9oZWFsdGgucHJvdG8SCGFudmlsLnYxIg4KDENoZWNrUmVxdWVzdCJACg1DaGVja1Jlc3BvbnNlEg4KBnN0YXR1cxgBIAEoCRIPCgd2ZXJzaW9uGAIgASgJEg4KBmZhaWxlZBgDIAEoCSIOCgxXYXRjaFJlcXVlc3QiLQoNV2F0Y2hSZXNwb25zZRIMCgR0aWNrGAEgASgEEg4KBmZhaWxlZBgCIAEoCTKFAQoNSGVhbHRoU2VydmljZRI4CgVDaGVjaxIWLmFudmlsLnYxLkNoZWNrUmVxdWVzdBoXLmFudmlsLnYxLkNoZWNrUmVzcG9uc2USOgoFV2F0Y2gSFi5hbnZpbC52MS5XYXRjaFJlcXVlc3QaFy5hbnZpbC52MS5XYXRjaFJlc3BvbnNlMAFiBnByb3RvMw");
 
 /**
  * @generated from message anvil.v1.CheckRequest
@@ -30,7 +30,7 @@ export const CheckRequestSchema: GenMessage<CheckRequest> = /*@__PURE__*/
  */
 export type CheckResponse = Message<"anvil.v1.CheckResponse"> & {
   /**
-   * "ok", or "failed" once the supervision tree gave up (Watch carries why).
+   * "ok", or "failed" once the supervision tree gave up.
    *
    * @generated from field: string status = 1;
    */
@@ -40,6 +40,14 @@ export type CheckResponse = Message<"anvil.v1.CheckResponse"> & {
    * @generated from field: string version = 2;
    */
   version: string;
+
+  /**
+   * Why the supervision tree gave up; empty while it runs. The app-wide banner polls this rather than holding Watch
+   * open: a browser allows six connections per host, and every open stream holds one.
+   *
+   * @generated from field: string failed = 3;
+   */
+  failed: string;
 };
 
 /**

@@ -237,9 +237,15 @@ async fn a_root_that_gives_up_turns_health_failed_and_calls_unavailable() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app(&actors)).await.unwrap() });
 
-    assert_eq!(
-        call(&base, "HealthService/Check", json!({})).await["status"],
-        "failed"
+    let check = call(&base, "HealthService/Check", json!({})).await;
+    assert_eq!(check["status"], "failed");
+    // The banner polls Check, so it must say why too.
+    assert!(
+        check["failed"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("crash"),
+        "{check}"
     );
 
     let mut request = vec![0, 0, 0, 0, 2];

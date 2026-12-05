@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { agent, auth, health, settings } from '#lib/api.ts';
-	import { server } from '#lib/health.svelte.ts';
+	import { server, watchHealth } from '#lib/health.svelte.ts';
 	import type { Model } from '../client/anvil/v1/agent_pb.ts';
 	import { ConnectError } from '@connectrpc/connect';
 	import type { AuthStatus } from '../client/anvil/v1/auth_pb.ts';
@@ -83,6 +83,13 @@
 		// Kept on failure so a typo can be fixed without pasting again.
 		if (await authCall(() => auth.setToken({ token }))) token = '';
 	}
+
+	// The tick: the event stream, open only while this page is.
+	onMount(() => {
+		const abort = new AbortController();
+		void watchHealth(abort.signal);
+		return () => abort.abort();
+	});
 
 	onMount(() => {
 		void health.check({}).then(

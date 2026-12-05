@@ -12,9 +12,12 @@ service HealthService {
 message CheckRequest {}
 
 message CheckResponse {
-  // "ok", or "failed" once the supervision tree gave up (Watch carries why).
+  // "ok", or "failed" once the supervision tree gave up.
   string status = 1;
   string version = 2;
+  // Why the supervision tree gave up; empty while it runs. The app-wide banner polls this rather than holding Watch
+  // open: a browser allows six connections per host, and every open stream holds one.
+  string failed = 3;
 }
 
 message WatchRequest {}
