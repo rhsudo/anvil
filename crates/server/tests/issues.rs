@@ -205,6 +205,13 @@ async fn a_proposal_waits_for_the_readers_decision_and_the_agent_gets_it() {
         );
     let p = proposals_until(&a.base, |p| p.len() == 1).await;
     assert_eq!(p[0]["title"], "Speed up reviews");
+    assert!(
+        p[0]["bodyHtml"]
+            .as_str()
+            .unwrap()
+            .contains("<p>Big PRs take long to review.</p>"),
+        "{p:?}"
+    );
     assert_eq!(p[0]["n"], 1);
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(!first.is_finished(), "the tool waits for the reader");

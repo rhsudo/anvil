@@ -197,6 +197,7 @@ pub fn app(actors: &Actors) -> Router {
     .register(connect);
     let connect = Arc::new(services::TerminalSvc {
         terminals: actors.terminals.clone(),
+        issues: actors.issues.clone(),
         pool: actors.pool.clone(),
     })
     .register(connect);

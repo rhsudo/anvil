@@ -103,7 +103,8 @@
 	});
 </script>
 
-<div class="flex min-h-0 flex-1 flex-col gap-1">
+<!-- min-w-0: beside a panel it must shrink below the width xterm was fitted to. -->
+<div class="flex min-h-0 min-w-0 flex-1 flex-col gap-1">
 	<div bind:this={box} class="min-h-0 flex-1 rounded-md bg-black p-1" data-testid="terminal"></div>
 	{#if closed}<p role="status" class="text-[length:var(--type-caption)] text-muted-foreground">{closed}</p>{/if}
 </div>

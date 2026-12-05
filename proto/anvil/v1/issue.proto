@@ -21,6 +21,8 @@ message Proposal {
   string title = 4;
   // Markdown.
   string body = 5;
+  // The body as sanitized HTML, for the reader to annotate.
+  string body_html = 6;
 }
 
 message WatchProposalsRequest {}

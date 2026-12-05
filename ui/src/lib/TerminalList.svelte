@@ -8,6 +8,7 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { terminal } from './api.ts';
 	import { folderName, kindLabel, sessions } from './terminals.svelte.ts';
+	import { waiting } from './issues.svelte.ts';
 	import { ghost, secondary } from './ui.ts';
 
 	let error = $state('');
@@ -44,6 +45,7 @@
 			<li class="flex items-baseline gap-3 rounded-md px-2 py-1.5 hover:bg-accent" data-testid="terminal-session">
 				{#if s.attention}<span class="size-2 self-center rounded-full bg-amber-500" title="Wants you" aria-label="Wants you"></span>{/if}
 				<a class="font-medium hover:underline" href="{resolve('/local/terminal')}?id={encodeURIComponent(s.id)}">{kindLabel(s.kind)} · {folderName(s.cwd)}</a>
+				{#if waiting(s.id)}<span class="text-[length:var(--type-caption)] font-medium text-amber-600 dark:text-amber-400">waiting for you</span>{/if}
 				{#if s.prompt}<span class="max-w-64 truncate text-[length:var(--type-caption)] text-muted-foreground" title={s.prompt}>{s.prompt}</span>{/if}
 				<span class="ml-auto text-[length:var(--type-caption)] text-muted-foreground">
 					{#if s.folderGone}<span class="text-amber-600 dark:text-amber-400">folder gone · </span>{/if}

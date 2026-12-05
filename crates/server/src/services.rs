@@ -1568,6 +1568,7 @@ impl IssueService for IssueSvc {
 
 pub struct TerminalSvc {
     pub terminals: crate::terminals::Terminals,
+    pub issues: crate::issues::Issues,
     pub pool: sqlx::SqlitePool,
 }
 
@@ -1577,13 +1578,17 @@ impl TerminalService for TerminalSvc {
         _: RequestContext,
         _: ServiceRequest<'_, WatchTerminalsRequest>,
     ) -> ServiceResult<ServiceStream<WatchTerminalsResponse>> {
-        let rx = self.terminals.watch();
-        let lists = futures::stream::unfold((rx, true), |(mut rx, first)| async move {
-            if !first && rx.changed().await.is_err() {
-                return None;
+        let state = (self.terminals.watch(), self.issues.watch(), true);
+        let lists = futures::stream::unfold(state, |(mut rx, mut px, first)| async move {
+            if !first {
+                tokio::select! {
+                    r = rx.changed() => r.ok()?,
+                    r = px.changed() => r.ok()?,
+                }
             }
-            let r = rx.borrow_and_update().clone();
-            Some((Ok(r), (rx, false)))
+            let mut r = rx.borrow_and_update().clone();
+            r.proposals = px.borrow_and_update().proposals.clone();
+            Some((Ok(r), (rx, px, false)))
         });
         Response::stream_ok(lists)
     }

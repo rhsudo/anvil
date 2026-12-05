@@ -1,6 +1,7 @@
 // Terminal sessions as the server last sent them: one Watch stream, started by the layout, read by every view.
 import { terminal } from './api.ts';
 import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
+import { proposals } from './issues.svelte.ts';
 
 export const sessions = $state({
 	list: [] as TerminalSession[],
@@ -15,6 +16,7 @@ export async function watchTerminals(signal: AbortSignal) {
 			for await (const r of terminal.watchTerminals({}, { signal })) {
 				sessions.list = r.sessions;
 				sessions.problem = r.helperProblem;
+				proposals.list = r.proposals;
 			}
 		} catch {
 			if (signal.aborted) return;
