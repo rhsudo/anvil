@@ -33,9 +33,8 @@ Writing code is getting cheap; judging it and explaining it are not. With agents
 ## Planned goals, in order
 
 1. **New issue, end to end:** the work record in SQLite, the MCP server's first tools, Plannotator's interview screen in Anvil, and a New issue session in Local.
-2. **Goal setup:** facts and the plan gate, in Anvil.
-3. **Group sessions:** from an approved plan to a pull request per group.
-4. **Files:** a file tree and the Monaco editor, for code and for everything in the work record.
-5. **Search:** web search and page fetch as markdown, built into Anvil.
+2. **Goal setup and group sessions** (one goal, `goals/group-sessions`): facts and the plan gate in Anvil, then from the approved plan to a pull request per group.
+3. **Files:** a file tree and the Monaco editor, for code and for everything in the work record.
+4. **Search:** web search and page fetch as markdown, built into Anvil.
 
 Anvil's predecessor, ida, was a command line that stepped a change through judged gates. What is worth keeping from it (the issue interview, the forge steps, Claude Code sessions, package review, the sandbox later) is ported into these goals as a UI.

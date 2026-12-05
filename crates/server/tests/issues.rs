@@ -335,7 +335,7 @@ async fn after_an_anvil_restart_a_running_issue_session_can_propose_at_once() {
     let session = start(&a.base, "claude", work.path(), "issue").await;
     // A second Anvil on the same database and helper, asked before its first list of what runs.
     let restarted = anvil_server::terminals::Terminals::start(a.pool().await);
-    assert!(restarted.issue_session(&session).await.is_some());
+    assert!(restarted.purpose_session(&session, "issue").await.is_some());
 }
 
 #[actix::test]

@@ -34,6 +34,7 @@
 		{ href: resolve('/overview'), label: 'Overview' },
 		{ href: resolve('/queue'), label: 'Queue' },
 		{ href: resolve('/local'), label: 'Local' },
+		{ href: resolve('/goals'), label: 'Goals' },
 		{ href: resolve('/chat'), label: 'Chat' },
 		{ href: resolve('/'), label: 'Settings' }
 	];

@@ -4,6 +4,7 @@ pub mod ai_review;
 pub mod briefings;
 pub mod cli_dirs;
 pub mod comments;
+pub mod goals;
 pub mod guide;
 pub mod host;
 pub mod illustration_check;
@@ -15,6 +16,7 @@ pub mod mcp;
 pub mod moves;
 pub mod pr;
 pub mod pr_actions;
+pub mod proposals;
 pub mod pty;
 pub mod queue;
 pub mod services;
@@ -43,9 +45,9 @@ use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
 use actors::{AuthActor, EventBus, SettingsActor};
 use pr::PrActor;
 use proto::anvil::v1::{
-    AgentServiceExt, AiReviewServiceExt, AuthServiceExt, GuideServiceExt, HealthServiceExt,
-    IssueServiceExt, LocalServiceExt, PrServiceExt, QueueServiceExt, SettingsServiceExt,
-    TerminalServiceExt,
+    AgentServiceExt, AiReviewServiceExt, AuthServiceExt, GoalServiceExt, GuideServiceExt,
+    HealthServiceExt, IssueServiceExt, LocalServiceExt, PrServiceExt, QueueServiceExt,
+    SettingsServiceExt, TerminalServiceExt,
 };
 use queue::QueueActor;
 
@@ -77,6 +79,7 @@ pub struct Actors {
     pub ai_reviews: ai_review::AiReviews,
     pub terminals: terminals::Terminals,
     pub issues: issues::Issues,
+    pub goals: goals::Goals,
 }
 
 /// Starts the domain actors. Must run inside an actix `System`.
@@ -120,11 +123,15 @@ pub fn start_actors_with(
             eprintln!("anvil: reading briefings failed: {e:?}");
         }
     });
+    let board = proposals::Board::default();
+    let terminals = terminals::Terminals::start(pool.clone());
+    let issues = issues::Issues::new(pool.clone(), board.clone());
     Actors {
         pool: pool.clone(),
         settings: SettingsActor { pool: pool.clone() }.start(),
-        terminals: terminals::Terminals::start(pool.clone()),
-        issues: issues::Issues::new(pool.clone()),
+        goals: goals::Goals::new(pool.clone(), board, terminals.clone(), issues.clone()),
+        terminals,
+        issues,
         auth: AuthActor { pool: pool.clone() }.start(),
         ai_reviews: ai_review::AiReviews::new(
             pool.clone(),
@@ -198,7 +205,12 @@ pub fn app(actors: &Actors) -> Router {
     let connect = Arc::new(services::TerminalSvc {
         terminals: actors.terminals.clone(),
         issues: actors.issues.clone(),
+        goals: actors.goals.clone(),
         pool: actors.pool.clone(),
+    })
+    .register(connect);
+    let connect = Arc::new(services::GoalSvc {
+        goals: actors.goals.clone(),
     })
     .register(connect);
     let connect = Arc::new(services::IssueSvc {
@@ -206,7 +218,11 @@ pub fn app(actors: &Actors) -> Router {
     })
     .register(connect);
     let sessions = actors.terminals.clone();
-    let mcp = mcp::service(actors.issues.clone(), actors.terminals.clone());
+    let mcp = mcp::service(
+        actors.issues.clone(),
+        actors.goals.clone(),
+        actors.terminals.clone(),
+    );
     let token = actors.terminals.cli().token().clone();
     Router::new()
         .route("/api/health", get(|| async { "ok" }))

@@ -1,0 +1,101 @@
+---
+name: goal-setup
+description: Turn a saved issue into a goal - the facts that define done, then a plan of groups and checked steps - proposing each to the reader through Anvil's propose_interview, propose_facts and propose_plan tools. Use when a goal setup session starts in Anvil.
+---
+
+# Goal setup
+
+Your job: turn the issue in the first message into a goal the reader approves.
+- **Facts:** what is true when the goal is done.
+- **Plan:** groups of steps, each group one pull request, each step with a check.
+
+You propose each through Anvil's tools. Anvil shows it beside this terminal and returns the reader's decision. You write no files and change no code: the goal lives in Anvil, and groups are worked later in their own sessions.
+
+## 1. Restate
+
+Say back what the goal is in two or three sentences. If the issue is vague, explore the code briefly first to ground it. Wait for the reader to confirm or correct you.
+
+**Optional: grill first.** When the goal carries many decisions that depend on each other, offer to grill the reader before going further. Run it whenever they ask for it ("grill me first"):
+
+> Interview me relentlessly about every aspect of this plan until we reach a shared understanding. Walk down each
+> branch of the design tree, resolving dependencies between decisions one-by-one. For each question, provide your
+> recommended answer.
+>
+> Ask the questions one at a time.
+>
+> If a question can be answered by exploring the codebase, explore the codebase instead.
+
+(Adapted from the grill-me skill by Matt Pocock, MIT.)
+
+## 2. Interview, only if real questions remain
+
+The issue's own interview already asked most of what matters. Call `propose_interview` only when the issue, the conversation so far and the code leave questions only the reader can answer. For a small goal, go straight to facts.
+
+When you do:
+- Send few, high-leverage questions. Each has options, and the ids of the options you recommend in `recommended`.
+- Never ask what you can infer or find in the code.
+- Areas that usually matter:
+  - what changes, and for whom;
+  - what is in and out of scope;
+  - edge cases;
+  - constraints and precedent.
+
+The tool returns the answers with the reader's notes. A note that asks something or says "not sure" needs an answer in chat before you go on.
+
+## 3. Facts
+
+A fact is one simple, checkable outcome of the goal: a behaviour, a screen, a rule. Write it so the reader can picture it. Call `propose_facts` with every fact:
+- `id`: `1`, `2`, `3`…;
+- `text`;
+- `automated`: whether a command can check it.
+
+The tool returns one of two answers:
+- **accepted**: the final facts, with the reader's edits, by id. Use those ids from here on.
+- **revise**: the reader's comments. Revise the facts and call `propose_facts` again.
+
+When this goal continues another, the first message lists the old facts with their ids:
+- Keep the id of a fact you keep or change.
+- Give new facts new ids.
+
+## 4. Plan
+
+Explore the code. Find the path to each fact: the files and systems involved, the order of work, the risks. Then write the plan in exactly this template and call `propose_plan` with the whole markdown:
+
+```markdown
+# Plan: <title>
+
+<the approach, briefly>
+
+## Group 1: <title>
+
+<what this group changes and why; one group is one pull request, merged before the next starts>
+
+Facts: 1, 2
+
+- [ ] <what to do> — verify: `<command that proves it>`
+- [ ] <what to check by hand> — verify: manual
+
+## Group 2: <title>
+
+Facts: 3
+
+- [ ] <what to do> — verify: `<command>`
+
+## Risks
+
+- <what could go wrong, and what you will do then>
+```
+
+The rules Anvil checks:
+- Groups are numbered 1, 2, 3… with no gaps. Each has at least one step.
+- Every step is one line: `- [ ] <text> — verify: \`<command>\`` or `— verify: manual`.
+  - A command runs in the repository and passes when it exits 0.
+  - A fact marked `automated` needs a real command; use `manual` only for what a person must see.
+- `Facts:` names accepted fact ids only, and every accepted fact is in some group.
+- Code blocks are ignored, so examples are safe inside them.
+
+The tool's answer:
+- **refused**: every issue with its line. Fix all of them and call `propose_plan` again. The reader never saw that plan.
+- **approved** or **approved with feedback**: stop. The reader closes this session, and Anvil stores the plan and its groups.
+- **denied**: revise with the reader's feedback, asking first if it is unclear, then call `propose_plan` again.
+- **cancelled**: stop.

@@ -7,13 +7,15 @@
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
 	import { goto } from '$app/navigation';
-	import { issue, local } from '#lib/api.ts';
+	import { goal, issue, local } from '#lib/api.ts';
+	import GoalList from '#lib/GoalList.svelte';
 	import NewIssue from '#lib/NewIssue.svelte';
 	import NewTerminal from '#lib/NewTerminal.svelte';
 	import TerminalList from '#lib/TerminalList.svelte';
 	import { field, ghost, primary, secondary } from '#lib/ui.ts';
 	import type { LocalRepo, Worktree } from '../../client/anvil/v1/local_pb.ts';
 	import type { Issue } from '../../client/anvil/v1/issue_pb.ts';
+	import type { Goal } from '../../client/anvil/v1/goal_pb.ts';
 
 	let repos = $state<LocalRepo[]>([]);
 	let loading = $state(true);
@@ -48,6 +50,12 @@
 		issue.listIssues({}).then((r) => (issues = r.issues), () => {});
 	});
 	const issuesIn = (path: string) => issues.filter((i) => i.cwd === path);
+	// Goals set up from those issues (goals/group-sessions).
+	let goals = $state<Goal[]>([]);
+	onMount(() => {
+		goal.listGoals({}).then((r) => (goals = r.goals), () => {});
+	});
+	const goalsIn = (path: string) => goals.filter((g) => g.cwd === path);
 	const issueLink = (i: Issue) => `${resolve('/local/issue')}?id=${encodeURIComponent(i.id)}`;
 
 	function add(e: SubmitEvent) {
@@ -170,6 +178,10 @@
 						</li>
 					{/each}
 				</ul>
+			{/if}
+			{#if goalsIn(r.path).length}
+				<h3 class="mt-2 px-2 text-[length:var(--type-caption)] font-medium text-muted-foreground">Goals</h3>
+				<GoalList goals={goalsIn(r.path)} label="Goals in {r.name}" />
 			{/if}
 		</section>
 	{/each}

@@ -85,6 +85,8 @@ type Row = (
 
 /// A New issue session (goals/new-issue): its CLI gets Anvil's own config directory and MCP token.
 pub const ISSUE: &str = "issue";
+/// A goal setup session (goals/group-sessions): Anvil's CLI directory, the goal-setup skill and its MCP tools.
+pub const SETUP: &str = "setup";
 
 /// A purpose session that exits this many times within `CRASH_WINDOW_MS` stops restarting (`crashing`).
 const CRASH_EXITS: usize = 3;
@@ -154,8 +156,9 @@ impl Terminals {
         &self.0.cli
     }
 
-    /// A running New issue session: its kind and folder. Anything else (unknown, ended, ordinary) is `None`.
-    pub async fn issue_session(&self, id: &str) -> Option<(Kind, String)> {
+    /// A running session with this purpose: its kind and folder. Anything else (unknown, ended, another purpose) is
+    /// `None`.
+    pub async fn purpose_session(&self, id: &str, purpose: &str) -> Option<(Kind, String)> {
         if !self.running(id) {
             // Right after an Anvil restart nothing is listed yet: ask the helper before refusing.
             self.sync().await;
@@ -167,16 +170,16 @@ impl Terminals {
             "SELECT kind, cwd FROM terminals WHERE id = ? AND purpose = ? AND ended_ms IS NULL",
         )
         .bind(id)
-        .bind(ISSUE)
+        .bind(purpose)
         .fetch_optional(&self.0.pool)
         .await
         .ok()?;
         row.and_then(|(kind, cwd)| Some((Kind::parse(&kind)?, cwd)))
     }
 
-    /// The extra environment a session gets: a New issue session's CLI directory, MCP token and id.
+    /// The extra environment a session gets: a purpose session's CLI directory, MCP token and id.
     fn env(&self, kind: Kind, purpose: &str, id: &str) -> Vec<(String, String)> {
-        if purpose == ISSUE && kind != Kind::Shell {
+        if !purpose.is_empty() && kind != Kind::Shell {
             self.0.cli.env(kind, id)
         } else {
             vec![]
@@ -375,9 +378,15 @@ impl Terminals {
     async fn publish(&self) {
         let rows: Vec<Row> = match sqlx::query_as(
             "SELECT id, kind, cwd, prompt, agent_session_id, started_ms, ended_ms, exit_code, last_screen, \
-             purpose, state, purpose = 'issue' AND state IN ('running', 'paused', 'crashing') AND EXISTS (\
-               SELECT 1 FROM issues WHERE issues.session_id = terminals.id \
-               AND progress IN ('approved', 'saved', 'filed')) \
+             purpose, state, state IN ('running', 'paused', 'crashing') AND (\
+               purpose = 'issue' AND EXISTS (\
+                 SELECT 1 FROM issues WHERE issues.session_id = terminals.id \
+                 AND progress IN ('approved', 'saved', 'filed')) \
+               OR purpose = 'setup' AND EXISTS (\
+                 SELECT 1 FROM goals g JOIN goal_stages s ON s.goal_id = g.id \
+                 WHERE g.session_id = terminals.id AND g.progress = 'setup' AND s.stage = 'plan' \
+                 AND s.n = (SELECT MAX(n) FROM goal_stages WHERE goal_id = g.id AND stage = 'plan') \
+                 AND json_extract(s.json, '$.decision') IN ('approved', 'approved_with_feedback'))) \
              FROM terminals ORDER BY started_ms DESC",
         )
         .fetch_all(&self.0.pool)
@@ -453,7 +462,8 @@ impl Terminals {
         });
     }
 
-    /// Starts a session in `cwd`. `command` is the Settings field for an agent CLI; `purpose` is `ISSUE` or empty.
+    /// Starts a session in `cwd`. `command` is the Settings field for an agent CLI; `purpose` is `ISSUE`, `SETUP` or
+    /// empty.
     pub async fn start_session(
         &self,
         kind: &str,
@@ -467,12 +477,13 @@ impl Terminals {
             .ok_or_else(|| AppError::Invalid(format!("Unknown terminal kind: {kind}")))?;
         let purpose = match purpose {
             "" => "",
-            ISSUE if kind != Kind::Shell => ISSUE,
-            ISSUE => {
+            ISSUE | SETUP if kind == Kind::Shell => {
                 return Err(AppError::Invalid(
-                    "A shell cannot be a New issue session.".into(),
+                    "A shell cannot run a New issue or goal setup session.".into(),
                 ));
             }
+            ISSUE => ISSUE,
+            SETUP => SETUP,
             other => return Err(AppError::Invalid(format!("Unknown purpose: {other}"))),
         };
         if !Path::new(cwd).is_dir() {
@@ -590,12 +601,7 @@ impl Terminals {
             return Err(AppError::Precondition(format!("Its folder is gone: {cwd}")));
         }
         let kind = Kind::parse(&kind).unwrap_or(Kind::Shell);
-        let commands = crate::actors::terminals(&self.0.pool).await?;
-        let command = match kind {
-            Kind::Claude => commands.claude_command,
-            Kind::Pi => commands.pi_command,
-            Kind::Shell => String::new(),
-        };
+        let command = self.command(kind).await?;
         let argv = resume_argv(kind, &command, &agent).map_err(AppError::Precondition)?;
         self.spawn(id, &argv, &cwd, (0, 0), self.env(kind, &purpose, id))
             .await?;
@@ -608,6 +614,16 @@ impl Terminals {
         .execute(&self.0.pool)
         .await?;
         Ok(())
+    }
+
+    /// The Settings › Terminals command for `kind` (empty: the CLI's default).
+    pub async fn command(&self, kind: Kind) -> Result<String, sqlx::Error> {
+        let commands = crate::actors::terminals(&self.0.pool).await?;
+        Ok(match kind {
+            Kind::Claude => commands.claude_command,
+            Kind::Pi => commands.pi_command,
+            Kind::Shell => String::new(),
+        })
     }
 
     /// Hangs up on an ordinary session. A purpose session has Pause, Cancel and Close instead: Stop would only

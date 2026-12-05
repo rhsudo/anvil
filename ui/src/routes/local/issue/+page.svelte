@@ -1,24 +1,31 @@
 <!--
 	One issue from a New issue session (goals/new-issue): the issue, Save or File on Forgejo while it can be, each
 	proposal with your decision and feedback, and the conversation read from the session's transcript. Export as
-	markdown downloads the whole record.
+	markdown downloads the whole record. A saved issue can be set up as a goal (goals/group-sessions), and links to its
+	goals.
 -->
 <script lang="ts">
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
-	import { issue as issues } from '#lib/api.ts';
+	import { goto } from '$app/navigation';
+	import { goal, issue as issues } from '#lib/api.ts';
+	import type { Goal } from '../../../client/anvil/v1/goal_pb.ts';
 	import IssueActions from '#lib/IssueActions.svelte';
-	import { secondary } from '#lib/ui.ts';
+	import { primary, secondary } from '#lib/ui.ts';
 	import type { GetIssueResponse } from '../../../client/anvil/v1/issue_pb.ts';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	let got = $state<GetIssueResponse>();
 	let error = $state('');
 
+	let goals = $state<Goal[]>([]);
+	let starting = $state(false);
+
 	async function load() {
 		try {
 			got = await issues.getIssue({ id });
+			goals = (await goal.listGoals({})).goals.filter((g) => g.issueId === id);
 			error = '';
 		} catch (e) {
 			error = ConnectError.from(e).rawMessage;
@@ -34,6 +41,23 @@
 		const j = JSON.parse(json || '{}') as { decision?: string; feedback?: string };
 		return { decision: (j.decision ?? 'not decided').replaceAll('_', ' '), feedback: j.feedback ?? '' };
 	};
+
+	// A goal being set up or worked on hides Set up goal (Anvil refuses a second one).
+	const live = $derived(goals.some((g) => g.progress === 'setup' || g.progress === 'ready'));
+
+	async function setUp(kind: string) {
+		starting = true;
+		error = '';
+		try {
+			const r = await goal.startSetup({ issueId: id, kind });
+			// eslint-disable-next-line svelte/no-navigation-without-resolve -- the route is resolved; only the query differs
+			await goto(`${resolve('/local/terminal')}?id=${encodeURIComponent(r.sessionId)}`);
+		} catch (e) {
+			error = ConnectError.from(e).rawMessage;
+		} finally {
+			starting = false;
+		}
+	}
 
 	function exportMarkdown() {
 		if (!got?.issue) return;
@@ -58,6 +82,19 @@
 		</header>
 		<p class="text-[length:var(--type-caption)] text-muted-foreground">{i.cwd} · {new Date(Number(i.createdMs)).toLocaleString()}</p>
 		<IssueActions issue={i} onchange={() => void load()} />
+		{#if (i.progress === 'saved' || i.progress === 'filed') && !live}
+			<div class="flex flex-wrap gap-2">
+				<button type="button" class={primary} disabled={starting} onclick={() => setUp('claude')}>Set up goal with Claude Code</button>
+				<button type="button" class={secondary} disabled={starting} onclick={() => setUp('pi')}>Set up goal with pi</button>
+			</div>
+		{/if}
+		{#if goals.length}
+			<ul class="flex flex-col gap-1 text-[length:var(--type-control)]" aria-label="Goals of this issue">
+				{#each goals as g (g.id)}
+					<li><a class="underline" href="{resolve('/local/goal')}?id={encodeURIComponent(g.id)}">Goal: {g.title}</a> <span class="text-muted-foreground">· {g.progress.replaceAll('_', ' ')}</span></li>
+				{/each}
+			</ul>
+		{/if}
 		<pre class="whitespace-pre-wrap rounded-md border bg-card p-3 font-sans text-[length:var(--type-prose)]" data-testid="issue-body">{i.body}</pre>
 
 		{#if proposals.length}
