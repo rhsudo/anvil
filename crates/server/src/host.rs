@@ -1126,6 +1126,33 @@ pub async fn branch_exists(
     }
 }
 
+/// Creates an issue on `repo` (goals/new-issue), sent once: its page on Forgejo, or Forgejo's words.
+#[allow(deprecated)] // `assignee`, a field of the struct
+pub async fn create_issue(
+    forgejo: &Forgejo,
+    repo: &str,
+    title: &str,
+    body: &str,
+) -> Result<String, String> {
+    let (owner, name) = split(repo);
+    let option = forgejo_api::structs::CreateIssueOption {
+        assignee: None,
+        assignees: None,
+        body: Some(body.to_owned()),
+        closed: None,
+        due_date: None,
+        labels: None,
+        milestone: None,
+        r#ref: None,
+        title: title.to_owned(),
+    };
+    let issue = forgejo
+        .issue_create_issue(owner, name, option)
+        .await
+        .map_err(|e| refused(e, repo))?;
+    Ok(issue.html_url.map(|u| u.to_string()).unwrap_or_default())
+}
+
 /// One PR write (G11). Each is sent once; a failure is Forgejo's words.
 pub enum PrWrite {
     Merge {

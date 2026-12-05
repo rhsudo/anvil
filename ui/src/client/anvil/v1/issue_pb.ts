@@ -10,7 +10,271 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/issue.proto.
  */
 export const file_anvil_v1_issue: GenFile = /*@__PURE__*/
-  fileDesc("ChRhbnZpbC92MS9pc3N1ZS5wcm90bxIIYW52aWwudjEiawoIUHJvcG9zYWwSEgoKc2Vzc2lvbl9pZBgBIAEoCRIQCghpc3N1ZV9pZBgCIAEoCRIJCgFuGAMgASgFEg0KBXRpdGxlGAQgASgJEgwKBGJvZHkYBSABKAkSEQoJYm9keV9odG1sGAYgASgJIhcKFVdhdGNoUHJvcG9zYWxzUmVxdWVzdCI/ChZXYXRjaFByb3Bvc2Fsc1Jlc3BvbnNlEiUKCXByb3Bvc2FscxgBIAMoCzISLmFudmlsLnYxLlByb3Bvc2FsImMKFURlY2lkZVByb3Bvc2FsUmVxdWVzdBISCgpzZXNzaW9uX2lkGAEgASgJEiQKCGRlY2lzaW9uGAIgASgOMhIuYW52aWwudjEuRGVjaXNpb24SEAoIZmVlZGJhY2sYAyABKAkiGAoWRGVjaWRlUHJvcG9zYWxSZXNwb25zZSpxCghEZWNpc2lvbhIYChRERUNJU0lPTl9VTlNQRUNJRklFRBAAEhQKEERFQ0lTSU9OX0FQUFJPVkUQARIiCh5ERUNJU0lPTl9BUFBST1ZFX1dJVEhfRkVFREJBQ0sQAhIRCg1ERUNJU0lPTl9ERU5ZEAMyugEKDElzc3VlU2VydmljZRJVCg5XYXRjaFByb3Bvc2FscxIfLmFudmlsLnYxLldhdGNoUHJvcG9zYWxzUmVxdWVzdBogLmFudmlsLnYxLldhdGNoUHJvcG9zYWxzUmVzcG9uc2UwARJTCg5EZWNpZGVQcm9wb3NhbBIfLmFudmlsLnYxLkRlY2lkZVByb3Bvc2FsUmVxdWVzdBogLmFudmlsLnYxLkRlY2lkZVByb3Bvc2FsUmVzcG9uc2ViBnByb3RvMw");
+  fileDesc("ChRhbnZpbC92MS9pc3N1ZS5wcm90bxIIYW52aWwudjEixAEKBUlzc3VlEgoKAmlkGAEgASgJEgsKA2N3ZBgCIAEoCRISCgpzZXNzaW9uX2lkGAMgASgJEgwKBGtpbmQYBCABKAkSDQoFdGl0bGUYBSABKAkSDAoEYm9keRgGIAEoCRIQCghwcm9ncmVzcxgHIAEoCRITCgtmb3JnZWpvX3VybBgIIAEoCRISCgpjcmVhdGVkX21zGAkgASgDEhIKCnVwZGF0ZWRfbXMYCiABKAMSFAoMZm9yZ2Vqb19yZXBvGAsgASgJIloKCklzc3VlU3RhZ2USDQoFc3RhZ2UYASABKAkSCQoBbhgCIAEoBRIQCghtYXJrZG93bhgDIAEoCRIMCgRqc29uGAQgASgJEhIKCmNyZWF0ZWRfbXMYBSABKAMiEwoRTGlzdElzc3Vlc1JlcXVlc3QiNQoSTGlzdElzc3Vlc1Jlc3BvbnNlEh8KBmlzc3VlcxgBIAMoCzIPLmFudmlsLnYxLklzc3VlIh0KD0dldElzc3VlUmVxdWVzdBIKCgJpZBgBIAEoCSJqChBHZXRJc3N1ZVJlc3BvbnNlEh4KBWlzc3VlGAEgASgLMg8uYW52aWwudjEuSXNzdWUSJAoGc3RhZ2VzGAIgAygLMhQuYW52aWwudjEuSXNzdWVTdGFnZRIQCghtYXJrZG93bhgDIAEoCSIeChBTYXZlSXNzdWVSZXF1ZXN0EgoKAmlkGAEgASgJIjMKEVNhdmVJc3N1ZVJlc3BvbnNlEh4KBWlzc3VlGAEgASgLMg8uYW52aWwudjEuSXNzdWUiHgoQRmlsZUlzc3VlUmVxdWVzdBIKCgJpZBgBIAEoCSIzChFGaWxlSXNzdWVSZXNwb25zZRIeCgVpc3N1ZRgBIAEoCzIPLmFudmlsLnYxLklzc3VlImsKCFByb3Bvc2FsEhIKCnNlc3Npb25faWQYASABKAkSEAoIaXNzdWVfaWQYAiABKAkSCQoBbhgDIAEoBRINCgV0aXRsZRgEIAEoCRIMCgRib2R5GAUgASgJEhEKCWJvZHlfaHRtbBgGIAEoCSIXChVXYXRjaFByb3Bvc2Fsc1JlcXVlc3QiPwoWV2F0Y2hQcm9wb3NhbHNSZXNwb25zZRIlCglwcm9wb3NhbHMYASADKAsyEi5hbnZpbC52MS5Qcm9wb3NhbCJjChVEZWNpZGVQcm9wb3NhbFJlcXVlc3QSEgoKc2Vzc2lvbl9pZBgBIAEoCRIkCghkZWNpc2lvbhgCIAEoDjISLmFudmlsLnYxLkRlY2lzaW9uEhAKCGZlZWRiYWNrGAMgASgJIhgKFkRlY2lkZVByb3Bvc2FsUmVzcG9uc2UqcQoIRGVjaXNpb24SGAoUREVDSVNJT05fVU5TUEVDSUZJRUQQABIUChBERUNJU0lPTl9BUFBST1ZFEAESIgoeREVDSVNJT05fQVBQUk9WRV9XSVRIX0ZFRURCQUNLEAISEQoNREVDSVNJT05fREVOWRADMtIDCgxJc3N1ZVNlcnZpY2USVQoOV2F0Y2hQcm9wb3NhbHMSHy5hbnZpbC52MS5XYXRjaFByb3Bvc2Fsc1JlcXVlc3QaIC5hbnZpbC52MS5XYXRjaFByb3Bvc2Fsc1Jlc3BvbnNlMAESUwoORGVjaWRlUHJvcG9zYWwSHy5hbnZpbC52MS5EZWNpZGVQcm9wb3NhbFJlcXVlc3QaIC5hbnZpbC52MS5EZWNpZGVQcm9wb3NhbFJlc3BvbnNlEkcKCkxpc3RJc3N1ZXMSGy5hbnZpbC52MS5MaXN0SXNzdWVzUmVxdWVzdBocLmFudmlsLnYxLkxpc3RJc3N1ZXNSZXNwb25zZRJBCghHZXRJc3N1ZRIZLmFudmlsLnYxLkdldElzc3VlUmVxdWVzdBoaLmFudmlsLnYxLkdldElzc3VlUmVzcG9uc2USRAoJU2F2ZUlzc3VlEhouYW52aWwudjEuU2F2ZUlzc3VlUmVxdWVzdBobLmFudmlsLnYxLlNhdmVJc3N1ZVJlc3BvbnNlEkQKCUZpbGVJc3N1ZRIaLmFudmlsLnYxLkZpbGVJc3N1ZVJlcXVlc3QaGy5hbnZpbC52MS5GaWxlSXNzdWVSZXNwb25zZWIGcHJvdG8z");
+
+/**
+ * @generated from message anvil.v1.Issue
+ */
+export type Issue = Message<"anvil.v1.Issue"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * The repository folder the session ran in.
+   *
+   * @generated from field: string cwd = 2;
+   */
+  cwd: string;
+
+  /**
+   * @generated from field: string session_id = 3;
+   */
+  sessionId: string;
+
+  /**
+   * claude | pi
+   *
+   * @generated from field: string kind = 4;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: string title = 5;
+   */
+  title: string;
+
+  /**
+   * Markdown.
+   *
+   * @generated from field: string body = 6;
+   */
+  body: string;
+
+  /**
+   * drafted | approved | saved | filed
+   *
+   * @generated from field: string progress = 7;
+   */
+  progress: string;
+
+  /**
+   * The issue on Forgejo once filed.
+   *
+   * @generated from field: string forgejo_url = 8;
+   */
+  forgejoUrl: string;
+
+  /**
+   * @generated from field: int64 created_ms = 9;
+   */
+  createdMs: bigint;
+
+  /**
+   * @generated from field: int64 updated_ms = 10;
+   */
+  updatedMs: bigint;
+
+  /**
+   * `owner/name` on the configured Forgejo when the origin is there; empty when it can't be filed.
+   *
+   * @generated from field: string forgejo_repo = 11;
+   */
+  forgejoRepo: string;
+};
+
+/**
+ * Describes the message anvil.v1.Issue.
+ * Use `create(IssueSchema)` to create a new message.
+ */
+export const IssueSchema: GenMessage<Issue> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_issue, 0);
+
+/**
+ * One stage of an issue, stored as markdown with its JSON beside it.
+ *
+ * @generated from message anvil.v1.IssueStage
+ */
+export type IssueStage = Message<"anvil.v1.IssueStage"> & {
+  /**
+   * interview | proposal | issue
+   *
+   * @generated from field: string stage = 1;
+   */
+  stage: string;
+
+  /**
+   * @generated from field: int32 n = 2;
+   */
+  n: number;
+
+  /**
+   * @generated from field: string markdown = 3;
+   */
+  markdown: string;
+
+  /**
+   * @generated from field: string json = 4;
+   */
+  json: string;
+
+  /**
+   * @generated from field: int64 created_ms = 5;
+   */
+  createdMs: bigint;
+};
+
+/**
+ * Describes the message anvil.v1.IssueStage.
+ * Use `create(IssueStageSchema)` to create a new message.
+ */
+export const IssueStageSchema: GenMessage<IssueStage> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_issue, 1);
+
+/**
+ * @generated from message anvil.v1.ListIssuesRequest
+ */
+export type ListIssuesRequest = Message<"anvil.v1.ListIssuesRequest"> & {
+};
+
+/**
+ * Describes the message anvil.v1.ListIssuesRequest.
+ * Use `create(ListIssuesRequestSchema)` to create a new message.
+ */
+export const ListIssuesRequestSchema: GenMessage<ListIssuesRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_issue, 2);
+
+/**
+ * @generated from message anvil.v1.ListIssuesResponse
+ */
+export type ListIssuesResponse = Message<"anvil.v1.ListIssuesResponse"> & {
+  /**
+   * @generated from field: repeated anvil.v1.Issue issues = 1;
+   */
+  issues: Issue[];
+};
+
+/**
+ * Describes the message anvil.v1.ListIssuesResponse.
+ * Use `create(ListIssuesResponseSchema)` to create a new message.
+ */
+export const ListIssuesResponseSchema: GenMessage<ListIssuesResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_issue, 3);
+
+/**
+ * @generated from message anvil.v1.GetIssueRequest
+ */
+export type GetIssueRequest = Message<"anvil.v1.GetIssueRequest"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+};
+
+/**
+ * Describes the message anvil.v1.GetIssueRequest.
+ * Use `create(GetIssueRequestSchema)` to create a new message.
+ */
+export const GetIssueRequestSchema: GenMessage<GetIssueRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_issue, 4);
+
+/**
+ * @generated from message anvil.v1.GetIssueResponse
+ */
+export type GetIssueResponse = Message<"anvil.v1.GetIssueResponse"> & {
+  /**
+   * @generated from field: anvil.v1.Issue issue = 1;
+   */
+  issue?: Issue | undefined;
+
+  /**
+   * @generated from field: repeated anvil.v1.IssueStage stages = 2;
+   */
+  stages: IssueStage[];
+
+  /**
+   * The whole record as one markdown document (Export as markdown).
+   *
+   * @generated from field: string markdown = 3;
+   */
+  markdown: string;
+};
+
+/**
+ * Describes the message anvil.v1.GetIssueResponse.
+ * Use `create(GetIssueResponseSchema)` to create a new message.
+ */
+export const GetIssueResponseSchema: GenMessage<GetIssueResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_issue, 5);
+
+/**
+ * @generated from message anvil.v1.SaveIssueRequest
+ */
+export type SaveIssueRequest = Message<"anvil.v1.SaveIssueRequest"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+};
+
+/**
+ * Describes the message anvil.v1.SaveIssueRequest.
+ * Use `create(SaveIssueRequestSchema)` to create a new message.
+ */
+export const SaveIssueRequestSchema: GenMessage<SaveIssueRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_issue, 6);
+
+/**
+ * @generated from message anvil.v1.SaveIssueResponse
+ */
+export type SaveIssueResponse = Message<"anvil.v1.SaveIssueResponse"> & {
+  /**
+   * @generated from field: anvil.v1.Issue issue = 1;
+   */
+  issue?: Issue | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.SaveIssueResponse.
+ * Use `create(SaveIssueResponseSchema)` to create a new message.
+ */
+export const SaveIssueResponseSchema: GenMessage<SaveIssueResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_issue, 7);
+
+/**
+ * @generated from message anvil.v1.FileIssueRequest
+ */
+export type FileIssueRequest = Message<"anvil.v1.FileIssueRequest"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+};
+
+/**
+ * Describes the message anvil.v1.FileIssueRequest.
+ * Use `create(FileIssueRequestSchema)` to create a new message.
+ */
+export const FileIssueRequestSchema: GenMessage<FileIssueRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_issue, 8);
+
+/**
+ * @generated from message anvil.v1.FileIssueResponse
+ */
+export type FileIssueResponse = Message<"anvil.v1.FileIssueResponse"> & {
+  /**
+   * @generated from field: anvil.v1.Issue issue = 1;
+   */
+  issue?: Issue | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.FileIssueResponse.
+ * Use `create(FileIssueResponseSchema)` to create a new message.
+ */
+export const FileIssueResponseSchema: GenMessage<FileIssueResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_issue, 9);
 
 /**
  * @generated from message anvil.v1.Proposal
@@ -60,7 +324,7 @@ export type Proposal = Message<"anvil.v1.Proposal"> & {
  * Use `create(ProposalSchema)` to create a new message.
  */
 export const ProposalSchema: GenMessage<Proposal> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 0);
+  messageDesc(file_anvil_v1_issue, 10);
 
 /**
  * @generated from message anvil.v1.WatchProposalsRequest
@@ -73,7 +337,7 @@ export type WatchProposalsRequest = Message<"anvil.v1.WatchProposalsRequest"> & 
  * Use `create(WatchProposalsRequestSchema)` to create a new message.
  */
 export const WatchProposalsRequestSchema: GenMessage<WatchProposalsRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 1);
+  messageDesc(file_anvil_v1_issue, 11);
 
 /**
  * @generated from message anvil.v1.WatchProposalsResponse
@@ -90,7 +354,7 @@ export type WatchProposalsResponse = Message<"anvil.v1.WatchProposalsResponse"> 
  * Use `create(WatchProposalsResponseSchema)` to create a new message.
  */
 export const WatchProposalsResponseSchema: GenMessage<WatchProposalsResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 2);
+  messageDesc(file_anvil_v1_issue, 12);
 
 /**
  * @generated from message anvil.v1.DecideProposalRequest
@@ -119,7 +383,7 @@ export type DecideProposalRequest = Message<"anvil.v1.DecideProposalRequest"> & 
  * Use `create(DecideProposalRequestSchema)` to create a new message.
  */
 export const DecideProposalRequestSchema: GenMessage<DecideProposalRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 3);
+  messageDesc(file_anvil_v1_issue, 13);
 
 /**
  * @generated from message anvil.v1.DecideProposalResponse
@@ -132,7 +396,7 @@ export type DecideProposalResponse = Message<"anvil.v1.DecideProposalResponse"> 
  * Use `create(DecideProposalResponseSchema)` to create a new message.
  */
 export const DecideProposalResponseSchema: GenMessage<DecideProposalResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 4);
+  messageDesc(file_anvil_v1_issue, 14);
 
 /**
  * @generated from enum anvil.v1.Decision
@@ -192,6 +456,47 @@ export const IssueService: GenService<{
     methodKind: "unary";
     input: typeof DecideProposalRequestSchema;
     output: typeof DecideProposalResponseSchema;
+  },
+  /**
+   * Issues past a proposal (approved, saved or filed), newest first.
+   *
+   * @generated from rpc anvil.v1.IssueService.ListIssues
+   */
+  listIssues: {
+    methodKind: "unary";
+    input: typeof ListIssuesRequestSchema;
+    output: typeof ListIssuesResponseSchema;
+  },
+  /**
+   * One issue with every stage and its markdown export.
+   *
+   * @generated from rpc anvil.v1.IssueService.GetIssue
+   */
+  getIssue: {
+    methodKind: "unary";
+    input: typeof GetIssueRequestSchema;
+    output: typeof GetIssueResponseSchema;
+  },
+  /**
+   * Keeps an approved issue in Anvil's work record, with the conversation read from the session's transcript.
+   *
+   * @generated from rpc anvil.v1.IssueService.SaveIssue
+   */
+  saveIssue: {
+    methodKind: "unary";
+    input: typeof SaveIssueRequestSchema;
+    output: typeof SaveIssueResponseSchema;
+  },
+  /**
+   * Saves it, then creates it on Forgejo with Anvil's token (only when the repository's origin is on the configured
+   * Forgejo). A refusal leaves it saved, to file again.
+   *
+   * @generated from rpc anvil.v1.IssueService.FileIssue
+   */
+  fileIssue: {
+    methodKind: "unary";
+    input: typeof FileIssueRequestSchema;
+    output: typeof FileIssueResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_anvil_v1_issue, 0);

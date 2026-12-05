@@ -1,6 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { basename, join } from 'node:path';
 import { scratch } from './scratch.ts';
 
@@ -10,7 +12,7 @@ import { scratch } from './scratch.ts';
 
 const fake = `node ${join(import.meta.dirname, '../tests/fake-cli/fake-cli.mjs')}`;
 
-function repo(): string {
+function repo(origin = ''): string {
 	const dir = scratch('issue-');
 	const git = (...args: string[]) =>
 		execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd: dir });
@@ -19,6 +21,7 @@ function repo(): string {
 	writeFileSync(join(dir, 'a.txt'), 'a\n');
 	git('add', '.');
 	git('commit', '-qm', 'base');
+	if (origin) git('remote', 'add', 'origin', origin);
 	return dir;
 }
 
@@ -80,6 +83,19 @@ async function select(page: Page, from: string, to = from) {
 const highlighted = (page: Page) => page.evaluate(() => CSS.highlights.get('anvil-annotation')?.size ?? 0);
 
 const api = (page: Page, method: string, data: object) => page.request.post(`/api/anvil.v1.${method}`, { data });
+
+/** The specs after this one share the server: no sessions or repository of ours stay behind. */
+async function cleanup(page: Page, dir: string) {
+	await api(page, 'TerminalService/StopAllTerminals', {});
+	await page.goto('/local');
+	const rows = page.getByTestId('terminal-session');
+	await expect(rows).toHaveCount(ids.length);
+	await expect(rows.filter({ hasText: 'running since' })).toHaveCount(0);
+	for (const id of ids) await api(page, 'TerminalService/DismissTerminal', { id });
+	ids.length = 0;
+	await expect(rows).toHaveCount(0);
+	await api(page, 'LocalService/RemoveRepo', { path: dir });
+}
 
 test('a New issue session proposes; the reader comments, denies, then approves with feedback', async ({ page }) => {
 	test.setTimeout(90_000);
@@ -167,13 +183,104 @@ test('a New issue session proposes; the reader comments, denies, then approves w
 		await expect(screen(page)).toContainText('answer: approved: the reader approved');
 		expect(errors).toEqual([]);
 	} finally {
-		// The specs after this one share the server: no sessions or repository of ours stay behind.
-		await api(page, 'TerminalService/StopAllTerminals', {});
-		await expect(page.getByTestId('terminal-count')).toBeHidden();
-		for (const id of ids) await api(page, 'TerminalService/DismissTerminal', { id });
+		await cleanup(page, dir);
+		await setCommands(page, '');
+	}
+});
+
+// Save and File (PR C) against a Forgejo that refuses the first issue, then creates it.
+const TOKEN = 'e2e-issues-token-3f1a';
+let forgejo: Server;
+let forge = '';
+const created: Record<string, unknown>[] = [];
+
+test.beforeAll(async () => {
+	forgejo = createServer((req, res) => {
+		const path = req.url?.split('?')[0] ?? '';
+		const json = (body: unknown, status = 200) => {
+			res.statusCode = status;
+			res.setHeader('content-type', 'application/json');
+			if (Array.isArray(body)) res.setHeader('x-total-count', String(body.length));
+			res.end(JSON.stringify(body));
+		};
+		if (path === '/api/v1/version') return json({ version: '15.0.11' });
+		if (req.headers.authorization !== `token ${TOKEN}`) return json({ message: 'user does not exist' }, 401);
+		if (path === '/api/v1/user') return json({ login: 'me' });
+		if (path === '/api/v1/repos/issues/search') return json([]);
+		if (req.method === 'POST' && path === '/api/v1/repos/rh/anvil/issues') {
+			let raw = '';
+			req.on('data', (c) => (raw += c));
+			req.on('end', () => {
+				created.push(JSON.parse(raw));
+				if (created.length === 1) return json({ message: 'You may not create issues here' }, 403);
+				json({ number: 7, html_url: `${forge}/rh/anvil/issues/7` }, 201);
+			});
+			return;
+		}
+		json({ message: 'not found' }, 404);
+	});
+	await new Promise<void>((resolve) => forgejo.listen(0, '127.0.0.1', resolve));
+	forge = `http://127.0.0.1:${(forgejo.address() as AddressInfo).port}`;
+});
+
+test.afterAll(() => forgejo.close());
+
+test('an approved issue is filed from beside the terminal, after a refusal; its page shows and exports the record', async ({ page }) => {
+	test.setTimeout(90_000);
+	await setCommands(page, fake);
+	await page.goto('/');
+	await page.getByLabel('Forgejo base URL').fill(forge);
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status')).toHaveText('Saved');
+	await page.getByLabel(/access token/).fill(TOKEN);
+	await page.getByRole('button', { name: 'Sign in' }).click();
+	await expect(page.getByTestId('auth')).toContainText('Signed in as me');
+	const dir = repo(`${forge}/rh/anvil.git`);
+	try {
 		await page.goto('/local');
-		await expect(page.getByTestId('terminal-session')).toHaveCount(0);
-		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await page.getByLabel('Repository folder').fill(dir);
+		await page.getByRole('button', { name: 'Add' }).click();
+		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
+
+		await newIssue(page, dir, 'Reviews of big PRs are slow', 'Start with Claude Code');
+		await say(page, 'propose Speed up reviews');
+		const review = page.getByRole('region', { name: 'Proposed issue' });
+		await review.getByLabel('Overall comment').fill('Mention big diffs.');
+		await review.getByRole('button', { name: 'Approve with feedback' }).click();
+
+		// Beside the terminal: Save or File. Forgejo refuses; the issue stays saved, and File works the second time.
+		const approved = page.getByRole('complementary', { name: 'Approved issue' });
+		await expect(approved).toContainText('Approved. Save it, or file it on Forgejo.');
+		await approved.getByRole('button', { name: 'File on Forgejo' }).click();
+		await expect(approved.getByRole('alert')).toContainText('You may not create issues here');
+		await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil, not filed.');
+		await approved.getByRole('button', { name: 'File on Forgejo' }).click();
+		await expect(approved).toContainText(`Filed on Forgejo: ${forge}/rh/anvil/issues/7`);
+		expect(created).toHaveLength(2);
+		expect(created[1]).toMatchObject({ title: 'Speed up reviews' });
+
+		// Its page: the issue, the proposal with the feedback, the conversation from the transcript, and the export.
+		await approved.getByRole('link', { name: 'Open the issue' }).click();
+		await expect(page.getByRole('heading', { name: 'Speed up reviews' })).toBeVisible();
+		await expect(page.getByTestId('conversation')).toContainText('Use the new-issue skill');
+		await expect(page.getByTestId('conversation')).toContainText('I propose: Speed up reviews');
+		await page.getByText('Proposal 1: approved with feedback').click();
+		await expect(page.getByTestId('feedback')).toContainText('Mention big diffs.');
+		const download = page.waitForEvent('download');
+		await page.getByRole('button', { name: 'Export as markdown' }).click();
+		const md = readFileSync((await (await download).path())!, 'utf8');
+		expect(md).toContain(`Filed: ${forge}/rh/anvil/issues/7`);
+		expect(md).toContain('## Conversation');
+
+		// Local lists it under its repository, filed.
+		await page.goto('/local');
+		const listed = page.getByRole('list', { name: `Issues in ${basename(dir)}` }).getByTestId('issue');
+		await expect(listed).toHaveCount(1);
+		await expect(listed).toContainText('Speed up reviews');
+		await expect(listed.getByRole('link', { name: 'filed' })).toHaveAttribute('href', `${forge}/rh/anvil/issues/7`);
+	} finally {
+		await cleanup(page, dir);
+		await api(page, 'AuthService/ClearToken', {});
 		await setCommands(page, '');
 	}
 });

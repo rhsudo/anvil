@@ -3,7 +3,18 @@
 // mode like a TUI. `bell` rings the bell, `alt` switches to the alternate screen, anything else is answered. It
 // reports each resize. `propose <title>` calls Anvil's `propose_issue` the way a New issue session's CLI does (its MCP
 // entry in Anvil's CLI directory, the token and session from its environment) and prints the answer.
-import { readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+
+// As Claude Code does in its config directory: the conversation in `projects/<cwd>/<session>.jsonl`.
+const args = process.argv.slice(2);
+function transcript(role, text) {
+	const at = args.indexOf('--session-id');
+	if (!process.env.CLAUDE_CONFIG_DIR || at < 0) return;
+	const dir = `${process.env.CLAUDE_CONFIG_DIR}/projects/fake`;
+	mkdirSync(dir, { recursive: true });
+	appendFileSync(`${dir}/${args[at + 1]}.jsonl`, JSON.stringify({ type: role, message: { role, content: [{ type: 'text', text }] } }) + '\n');
+}
+if (args.includes('--')) transcript('user', args[args.length - 1]);
 
 async function propose(title) {
 	const dir = process.env.CLAUDE_CONFIG_DIR ?? process.env.PI_CODING_AGENT_DIR;
@@ -51,13 +62,17 @@ process.stdin.on('data', (chunk) => {
 		if (line === 'bell') process.stdout.write('\x07rang\r\n');
 		else if (line === 'alt') process.stdout.write('\x1b[?1049h\x1b[HALT SCREEN\r\n');
 		else if (line.startsWith('propose ')) {
+			transcript('assistant', `I propose: ${line.slice(8)}`);
 			process.stdout.write('proposed, waiting\r\n');
 			void propose(line.slice(8)).then(
 				(a) => process.stdout.write(`answer: ${a.replaceAll('\n', '\r\n')}\r\n`),
 				(e) => process.stdout.write(`answer error: ${e}\r\n`)
 			);
 		}
-		else process.stdout.write(`you said: ${line}\r\n`);
+		else {
+			transcript('user', line);
+			process.stdout.write(`you said: ${line}\r\n`);
+		}
 		line = '';
 	}
 });
