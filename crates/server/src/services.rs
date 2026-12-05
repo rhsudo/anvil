@@ -68,10 +68,11 @@ impl HealthService for Health {
         _: RequestContext,
         _: ServiceRequest<'_, CheckRequest>,
     ) -> ServiceResult<CheckResponse> {
-        let failed = self.failed.borrow().is_some();
+        let failed = self.failed.borrow().clone();
         Response::ok(CheckResponse {
-            status: if failed { "failed" } else { "ok" }.into(),
+            status: if failed.is_some() { "failed" } else { "ok" }.into(),
             version: env!("CARGO_PKG_VERSION").into(),
+            failed: failed.unwrap_or_default(),
             ..Default::default()
         })
     }

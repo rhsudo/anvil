@@ -7,7 +7,7 @@
 	import ModelQueue from '#lib/ModelQueue.svelte';
 	import TerminalCount from '#lib/TerminalCount.svelte';
 	import { watchTerminals } from '#lib/terminals.svelte.ts';
-	import { server, watchHealth } from '#lib/health.svelte.ts';
+	import { pollHealth, server } from '#lib/health.svelte.ts';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -21,11 +21,12 @@
 		return () => dark.removeEventListener('change', apply);
 	});
 
-	// Terminal sessions (the header's count and every view of them) and the server's health (the failed banner).
+	// Terminal sessions (the header's count and every view of them) and the server's health (the failed banner,
+	// polled: a stream here would hold one of the browser's six connections on every page).
 	onMount(() => {
 		const abort = new AbortController();
 		void watchTerminals(abort.signal);
-		void watchHealth(abort.signal);
+		void pollHealth(abort.signal);
 		return () => abort.abort();
 	});
 

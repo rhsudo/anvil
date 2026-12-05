@@ -17,6 +17,31 @@ test('page talks to the service: unary call, event stream, saved setting', async
 	await expect(page.getByLabel('Forgejo base URL')).toHaveValue('https://forge.example');
 });
 
+// A browser allows six connections per host and each open stream holds one, so the app-wide failed banner polls Check
+// instead of holding the health stream; only the home page's tick reads it (Guide and review together choked the UI).
+test('the failed banner polls Check, and only the home page holds the health stream', async ({ page }) => {
+	let watches = 0;
+	page.on('request', (r) => {
+		if (r.url().includes('HealthService/Watch')) watches++;
+	});
+	await page.route('**/api/anvil.v1.HealthService/Check', (route) =>
+		route.fulfill({ json: { status: 'failed', version: '0', failed: 'reached max restart intensity' } })
+	);
+	await page.goto('/queue');
+	await expect(page.getByTestId('server-failed')).toContainText('reached max restart intensity');
+	// Longer than a poll: still no stream away from the home page.
+	await page.waitForTimeout(6000);
+	expect(watches).toBe(0);
+
+	// A restarted Anvil answers ok: the next poll clears the banner.
+	await page.unroute('**/api/anvil.v1.HealthService/Check');
+	await expect(page.getByTestId('server-failed')).toHaveCount(0, { timeout: 10_000 });
+
+	await page.goto('/');
+	await expect(page.getByTestId('tick')).not.toHaveText('0');
+	expect(watches).toBeGreaterThan(0);
+});
+
 // Screens behind deep URLs arrive in later groups; here the server must answer them with the app shell.
 test('deep URLs get the app shell', async ({ request }) => {
 	const res = await request.get('/pr/owner/repo/1');
