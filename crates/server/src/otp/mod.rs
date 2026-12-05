@@ -6,7 +6,73 @@ pub mod supervisor;
 
 use tokio::sync::{oneshot, watch};
 
-pub use gen_server::{CallError, CallResult, Ctx, Flow, GenServer, Handle, Reason, ReplyTo};
+pub use gen_server::{
+    CallError, Ctx, DEFAULT_TIMEOUT, Flow, GenServer, Handle, INFINITY, Reason, ReplyOf, ReplyTo,
+    Request,
+};
+
+/// A server's `Call` enum from its message structs: each variant carries the message and a `ReplyTo` of its own
+/// reply type, and each struct becomes a [`Request`] for the server (`handle.send(Count).await` is a `u32`). A
+/// timeout is optional (`Count => u32, timeout = INFINITY;`).
+///
+/// ```
+/// use anvil_server::otp::{Ctx, Flow, GenServer};
+/// struct Count;
+/// struct Server;
+/// anvil_server::requests!(Server, Call { Count => u32; });
+/// impl GenServer for Server {
+///     type Args = ();
+///     type Call = Call;
+///     type Cast = ();
+///     type Info = ();
+///     async fn init(_: (), _: &Ctx<Self>) -> Result<Self, String> {
+///         Ok(Server)
+///     }
+///     async fn handle_call(&mut self, msg: Call, _: &Ctx<Self>) -> Flow {
+///         let Call::Count(Count, from) = msg;
+///         from.reply(7);
+///         Flow::Continue
+///     }
+/// }
+/// ```
+///
+/// Answering with another type does not compile:
+///
+/// ```compile_fail
+/// use anvil_server::otp::{Ctx, Flow, GenServer};
+/// struct Count;
+/// struct Server;
+/// anvil_server::requests!(Server, Call { Count => u32; });
+/// impl GenServer for Server {
+///     type Args = ();
+///     type Call = Call;
+///     type Cast = ();
+///     type Info = ();
+///     async fn init(_: (), _: &Ctx<Self>) -> Result<Self, String> {
+///         Ok(Server)
+///     }
+///     async fn handle_call(&mut self, msg: Call, _: &Ctx<Self>) -> Flow {
+///         let Call::Count(Count, from) = msg;
+///         from.reply("seven");
+///         Flow::Continue
+///     }
+/// }
+/// ```
+#[macro_export]
+macro_rules! requests {
+    ($server:ty, $call:ident { $( $msg:ident => $out:ty $(, timeout = $t:expr)? );* $(;)? }) => {
+        pub enum $call { $( $msg($msg, $crate::otp::ReplyTo<$out>), )* }
+        $(
+            impl $crate::otp::Request<$server> for $msg {
+                type Out = $out;
+                $( const TIMEOUT: std::time::Duration = $t; )?
+                fn call(self, from: $crate::otp::ReplyTo<$out>) -> $call {
+                    $call::$msg(self, from)
+                }
+            }
+        )*
+    };
+}
 pub use supervisor::{ChildSpec, Flags, Restart, Shutdown, Strategy, Supervisor};
 
 /// The top supervisor. Never restarted: when it stops with a crash, [`Root::failed`] holds the reason.

@@ -60,7 +60,7 @@ fn writes(forge: &Shared) -> Vec<(String, Value)> {
     forge.lock().unwrap().writes.clone()
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn merging_sends_the_style_title_and_head_then_answers_merged() {
     let (a, forge, _d) = setup("ana").await;
     let got = a.call("PrService/GetPrActions", pr_ref()).await["actions"].clone();
@@ -96,7 +96,7 @@ async fn merging_sends_the_style_title_and_head_then_answers_merged() {
     settle(&a).await;
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_moved_head_or_a_disallowed_style_writes_nothing() {
     let (a, forge, _d) = setup("ana").await;
     let moved = a
@@ -116,7 +116,7 @@ async fn a_moved_head_or_a_disallowed_style_writes_nothing() {
     assert!(writes(&forge).is_empty());
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_refused_write_returns_forgejos_words_and_is_not_retried() {
     let (a, forge, _d) = setup("ana").await;
     let merge = "POST /api/v1/repos/o/r/pulls/1/merge";
@@ -140,7 +140,7 @@ async fn a_refused_write_returns_forgejos_words_and_is_not_retried() {
     settle(&a).await;
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn auto_merge_is_scheduled_while_checks_run_and_cancelled() {
     let (a, forge, _d) = setup("ana").await;
     forge.lock().unwrap().statuses.insert(
@@ -165,7 +165,7 @@ async fn auto_merge_is_scheduled_while_checks_run_and_cancelled() {
     settle(&a).await;
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn update_draft_close_reopen_and_delete_branch() {
     let (a, forge, _d) = setup(LOGIN).await;
     act(&a, json!({"kind": "update-rebase", "headSha": "h1"})).await;
@@ -215,7 +215,7 @@ async fn update_draft_close_reopen_and_delete_branch() {
     settle(&a).await;
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn people_labels_and_milestone_edits() {
     let (a, forge, _d) = setup("ana").await;
     let c = a.call("PrService/GetPrCandidates", pr_ref()).await;
@@ -300,7 +300,7 @@ async fn people_labels_and_milestone_edits() {
     settle(&a).await;
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_reader_without_write_access_is_told_why() {
     let (a, forge, _d) = setup("ana").await;
     forge.lock().unwrap().repos.insert(
@@ -325,7 +325,7 @@ async fn a_reader_without_write_access_is_told_why() {
 /// Forgejo can do a write and still answer with an error (a proxy's timeout, a late failure), and its work can land
 /// after its answer. A fresh read decides: an update that moved the branch and left it current happened, and so did a
 /// merge that merged; a moved head still behind its base is someone's push, not the update.
-#[actix_rt::test]
+#[tokio::test]
 async fn a_write_that_happened_is_done_whatever_forgejo_answered() {
     let (a, forge, _d) = setup(LOGIN).await;
     let update = "POST /api/v1/repos/o/r/pulls/1/update".to_string();

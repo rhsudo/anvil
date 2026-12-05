@@ -35,7 +35,7 @@ fn has(url: &str) -> impl Fn(&Value) -> bool + '_ {
     move |s| idle(s) && rows(s).iter().any(|u| u == url)
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn signed_out_the_queue_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let (now, _) = clock(NOW);
@@ -51,7 +51,7 @@ async fn signed_out_the_queue_says_so() {
     assert_eq!(status, 400, "Actions need a signed-in account");
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn star_mute_and_views_survive_a_restart() {
     let (forge_url, _forge) = forge_with_two().await;
     let dir = tempfile::tempdir().unwrap();
@@ -171,7 +171,7 @@ async fn star_mute_and_views_survive_a_restart() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_starred_pr_stays_listed_after_it_leaves_discovery() {
     let (forge_url, forge) = forge_with_two().await;
     let dir = tempfile::tempdir().unwrap();
@@ -197,7 +197,7 @@ async fn a_starred_pr_stays_listed_after_it_leaves_discovery() {
     assert!(rows(&s).contains(&u1), "{:?}", rows(&s));
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn snooze_hides_lists_undoes_once_and_wakes_on_a_push() {
     let (forge_url, forge) = forge_with_two().await;
     let dir = tempfile::tempdir().unwrap();
@@ -273,7 +273,7 @@ async fn snooze_hides_lists_undoes_once_and_wakes_on_a_push() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_timed_snooze_ends_on_the_clock() {
     let (forge_url, _forge) = forge_with_two().await;
     let dir = tempfile::tempdir().unwrap();
@@ -300,7 +300,7 @@ async fn a_timed_snooze_ends_on_the_clock() {
     assert_eq!(row["backLine"], "Back: snooze ended · snoozed 1 hour");
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn filters_narrow_the_rows_and_describe_themselves() {
     let (forge_url, _forge) = forge_with_two().await;
     let dir = tempfile::tempdir().unwrap();
@@ -337,7 +337,7 @@ async fn filters_narrow_the_rows_and_describe_themselves() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn starred_only_lists_the_starred_prs() {
     let (forge_url, _forge) = forge_with_two().await;
     let dir = tempfile::tempdir().unwrap();
@@ -360,7 +360,7 @@ async fn starred_only_lists_the_starred_prs() {
     assert_eq!(rows(&s), vec![u2]);
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn signing_out_clears_the_queue() {
     let (forge_url, _forge) = forge_with_two().await;
     let dir = tempfile::tempdir().unwrap();
@@ -383,7 +383,7 @@ async fn signing_out_clears_the_queue() {
     assert_eq!(status, 400, "Actions need a signed-in account");
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_snooze_past_the_calendar_fails_and_the_queue_lives() {
     let (forge_url, _forge) = forge_with_two().await;
     let dir = tempfile::tempdir().unwrap();

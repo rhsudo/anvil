@@ -31,7 +31,6 @@ pub mod proto {
 
 use std::{path::Path, sync::Arc, time::Duration};
 
-use actix::{Actor, Addr};
 use axum::{
     Router,
     extract::{Path as UrlPath, Request, ws::WebSocketUpgrade},
@@ -44,6 +43,7 @@ use rust_embed::RustEmbed;
 use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
 
 use actors::{AuthActor, EventBus, SettingsActor};
+use otp::{ChildSpec, Flags, Handle, Root, Strategy};
 use pr::PrActor;
 use proto::anvil::v1::{
     AgentServiceExt, AiReviewServiceExt, AuthServiceExt, GoalServiceExt, GuideServiceExt,
@@ -69,11 +69,13 @@ pub async fn open_db(path: &Path) -> Result<SqlitePool, sqlx::Error> {
 
 pub struct Actors {
     pub pool: SqlitePool,
-    pub settings: Addr<SettingsActor>,
-    pub auth: Addr<AuthActor>,
-    pub bus: Addr<EventBus>,
-    pub queue: Addr<QueueActor>,
-    pub pr: Addr<PrActor>,
+    /// The supervision tree (`otp`); kept here so it runs as long as Anvil does.
+    pub root: Arc<Root>,
+    pub settings: Handle<SettingsActor>,
+    pub auth: Handle<AuthActor>,
+    pub bus: Handle<EventBus>,
+    pub queue: Handle<QueueActor>,
+    pub pr: Handle<PrActor>,
     pub agent: agent::Agent,
     pub guides: guide::Guides,
     pub briefings: briefings::Briefings,
@@ -83,26 +85,55 @@ pub struct Actors {
     pub goals: goals::Goals,
 }
 
-/// Starts the domain actors. Must run inside an actix `System`.
-pub fn start_actors(pool: SqlitePool, tick_every: Duration) -> Actors {
+/// Starts the domain actors under the supervision tree. Fails with the reason when a server cannot start.
+pub async fn start_actors(pool: SqlitePool, tick_every: Duration) -> Result<Actors, String> {
     start_actors_with(
         pool,
         tick_every,
         queue::system_clock(),
         Duration::from_secs(60),
     )
+    .await
 }
 
+/// The root's restart intensity: Anvil runs for days, so a slow crash loop ends in "failed", not in restarting
+/// forever.
+pub const ROOT_FLAGS: Flags = Flags {
+    strategy: Strategy::RestForOne,
+    intensity: 3,
+    period: Duration::from_secs(60),
+};
+
 /// As `start_actors`, with the queue's clock and sync interval chosen by the caller (tests).
-pub fn start_actors_with(
+pub async fn start_actors_with(
     pool: SqlitePool,
     tick_every: Duration,
     now: queue::Clock,
     sync_every: Duration,
-) -> Actors {
-    let bus = EventBus::new(tick_every).start();
-    let queue = QueueActor::new(pool.clone(), bus.clone(), now, sync_every).start();
-    let pr = PrActor::new(pool.clone(), queue.clone()).start();
+) -> Result<Actors, String> {
+    let (bus, settings, auth, queue, pr) = (
+        Handle::<EventBus>::new(),
+        Handle::<SettingsActor>::new(),
+        Handle::<AuthActor>::new(),
+        Handle::<QueueActor>::new(),
+        Handle::<PrActor>::new(),
+    );
+    // rest_for_one, in dependency order: everything after the bus publishes on it, and the PR server asks the queue.
+    let root = Root::start(
+        ROOT_FLAGS,
+        vec![
+            ChildSpec::worker("event_bus", &bus, tick_every),
+            ChildSpec::worker("settings", &settings, pool.clone()),
+            ChildSpec::worker("auth", &auth, pool.clone()),
+            ChildSpec::worker(
+                "queue",
+                &queue,
+                (pool.clone(), bus.clone(), now, sync_every),
+            ),
+            ChildSpec::worker("pr", &pr, (pool.clone(), queue.clone())),
+        ],
+    )
+    .await?;
     let agent = agent::Agent::new(agent::PiConfig::new(
         &dirs::data_dir().unwrap_or_default().join("anvil"),
     ));
@@ -110,7 +141,7 @@ pub fn start_actors_with(
         briefings::Briefings::new(pool.clone(), agent.clone(), pr.clone(), queue.clone());
     // The model queue's limit, as Settings left it.
     let (limit, read) = (agent.clone(), pool.clone());
-    actix::spawn(async move {
+    tokio::spawn(async move {
         match actors::model_calls(&read).await {
             Ok(n) => limit.set_model_calls(n),
             Err(e) => eprintln!("anvil: reading the model-call limit failed: {e:?}"),
@@ -118,22 +149,17 @@ pub fn start_actors_with(
     });
     // Review folders a stopped Anvil left behind, with their worktrees (never a running review's).
     std::thread::spawn(|| ai_review::sweep(&std::env::temp_dir()));
-    let load = briefings.clone();
-    actix::spawn(async move {
-        if let Err(e) = load.load().await {
-            eprintln!("anvil: reading briefings failed: {e:?}");
-        }
-    });
     let board = proposals::Board::default();
     let terminals = terminals::Terminals::start(pool.clone());
     let issues = issues::Issues::new(pool.clone(), board.clone());
-    Actors {
+    Ok(Actors {
         pool: pool.clone(),
-        settings: SettingsActor { pool: pool.clone() }.start(),
+        root: Arc::new(root),
+        settings,
         goals: goals::Goals::new(pool.clone(), board, terminals.clone(), issues.clone()),
         terminals,
         issues,
-        auth: AuthActor { pool: pool.clone() }.start(),
+        auth,
         ai_reviews: ai_review::AiReviews::new(
             pool.clone(),
             agent.clone(),
@@ -146,7 +172,7 @@ pub fn start_actors_with(
         agent,
         queue,
         bus,
-    }
+    })
 }
 
 impl Actors {
@@ -163,6 +189,7 @@ pub fn app(actors: &Actors) -> Router {
     let connect = connectrpc::Router::new();
     let connect = Arc::new(services::Health {
         bus: actors.bus.clone(),
+        failed: actors.root.failed(),
     })
     .register(connect);
     let connect = Arc::new(services::SettingsSvc {

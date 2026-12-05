@@ -103,7 +103,7 @@ fn pr_file_viewed(r: &Value) -> bool {
     r["files"][0].get("viewed") == Some(&json!(true))
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn commits_list_newest_first_and_a_commit_reads_at_its_sha() {
     let (base, forge) = start().await;
     publish(&forge, &base);
@@ -164,7 +164,7 @@ async fn commits_list_newest_first_and_a_commit_reads_at_its_sha() {
     assert_eq!(first["files"][0]["status"], "added");
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_commits_viewed_marks_never_mark_the_pr() {
     let (base, forge) = start().await;
     publish(&forge, &base);
@@ -203,7 +203,7 @@ async fn a_commits_viewed_marks_never_mark_the_pr() {
     assert_eq!(listed(&list)[1], ("Bump b".to_string(), false));
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_sha_that_is_not_one_of_the_prs_commits_is_refused() {
     let (base, forge) = start().await;
     publish(&forge, &base);
@@ -225,7 +225,7 @@ async fn a_sha_that_is_not_one_of_the_prs_commits_is_refused() {
 
 /// Two PRs of one repo: PR 2 holds commit 2 too (a branch off PR 1's), but not commit 3. What PR 1 read and cached
 /// never answers for PR 2, and PR 2's ticks are PR 2's.
-#[actix_rt::test]
+#[tokio::test]
 async fn a_commit_cached_for_one_pr_never_answers_for_another() {
     let (base, forge) = start().await;
     publish(&forge, &base);

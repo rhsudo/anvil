@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use anvil_server::otp::{ChildSpec, Ctx, Flags, Flow, GenServer, Handle, Root};
 use anvil_server::{
     actors::{GetSettings, UpdateSettings},
     app, open_db,
@@ -14,7 +15,9 @@ async fn serve() -> (String, tempfile::TempDir) {
     let actors = start_actors(
         open_db(&dir.path().join("a.db")).await.unwrap(),
         Duration::from_millis(20),
-    );
+    )
+    .await
+    .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app(&actors)).await.unwrap() });
@@ -32,7 +35,7 @@ async fn call(base: &str, method: &str, body: Value) -> Value {
     res.json().await.unwrap()
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn settings_survive_reopening_the_database() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.db");
@@ -54,22 +57,26 @@ async fn settings_survive_reopening_the_database() {
         ..Default::default()
     };
 
-    let first = start_actors(open_db(&path).await.unwrap(), Duration::from_secs(60));
+    let first = start_actors(open_db(&path).await.unwrap(), Duration::from_secs(60))
+        .await
+        .unwrap();
     first
         .settings
-        .send(UpdateSettings(wanted.clone()))
+        .send(UpdateSettings(Box::new(wanted.clone())))
         .await
         .unwrap()
         .unwrap();
 
-    let second = start_actors(open_db(&path).await.unwrap(), Duration::from_secs(60));
+    let second = start_actors(open_db(&path).await.unwrap(), Duration::from_secs(60))
+        .await
+        .unwrap();
     assert_eq!(
         second.settings.send(GetSettings).await.unwrap().unwrap(),
         wanted
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn health_and_settings_over_http() {
     let (base, _dir) = serve().await;
     assert_eq!(
@@ -107,7 +114,7 @@ async fn health_and_settings_over_http() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn watch_streams_ordered_ticks() {
     let (base, _dir) = serve().await;
     // Connect streaming: each message is a 5-byte envelope (flags, big-endian length) then JSON.
@@ -144,7 +151,7 @@ async fn watch_streams_ordered_ticks() {
 }
 
 /// DNS rebinding: a page on evil.example resolving to 127.0.0.1 sends `Host: evil.example`. Only loopback names pass.
-#[actix_rt::test]
+#[tokio::test]
 async fn requests_for_other_host_names_are_refused() {
     let (base, _dir) = serve().await;
     let client = reqwest::Client::new();
@@ -170,4 +177,100 @@ async fn requests_for_other_host_names_are_refused() {
             res.status()
         );
     }
+}
+
+/// A server that crashes as soon as it starts. It takes no calls.
+struct Crash;
+
+enum Never {}
+
+impl GenServer for Crash {
+    type Args = ();
+    type Call = Never;
+    type Cast = ();
+    type Info = ();
+
+    async fn init(_: (), me: &Ctx<Self>) -> Result<Self, String> {
+        me.info(());
+        Ok(Crash)
+    }
+
+    async fn handle_call(&mut self, _: Never, _: &Ctx<Self>) -> Flow {
+        Flow::Continue
+    }
+
+    async fn handle_info(&mut self, _: (), _: &Ctx<Self>) -> Flow {
+        panic!("crashed on purpose")
+    }
+}
+
+/// The root's one deviation from OTP: when it gives up, the process keeps serving, health says failed and why,
+/// and calls to the stopped servers are Unavailable.
+#[tokio::test]
+async fn a_root_that_gives_up_turns_health_failed_and_calls_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut actors = start_actors(
+        open_db(&dir.path().join("a.db")).await.unwrap(),
+        Duration::from_secs(60),
+    )
+    .await
+    .unwrap();
+    // Anvil's tree stops (its servers are gone); a tree that crashes past its intensity stands in as the root.
+    std::sync::Arc::get_mut(&mut actors.root)
+        .unwrap()
+        .shutdown()
+        .await;
+    let flags = Flags {
+        intensity: 0,
+        ..Flags::default()
+    };
+    let crash = Handle::<Crash>::new();
+    actors.root = std::sync::Arc::new(
+        Root::start(flags, vec![ChildSpec::worker("crash", &crash, ())])
+            .await
+            .unwrap(),
+    );
+    actors
+        .root
+        .failed()
+        .wait_for(Option::is_some)
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app(&actors)).await.unwrap() });
+
+    assert_eq!(
+        call(&base, "HealthService/Check", json!({})).await["status"],
+        "failed"
+    );
+
+    let mut request = vec![0, 0, 0, 0, 2];
+    request.extend_from_slice(b"{}");
+    let res = reqwest::Client::new()
+        .post(format!("{base}/api/anvil.v1.HealthService/Watch"))
+        .header("content-type", "application/connect+json")
+        .body(request)
+        .send()
+        .await
+        .unwrap();
+    let mut buf = Vec::new();
+    let mut body = res.bytes_stream();
+    while buf.len() < 5
+        || buf.len() < 5 + u32::from_be_bytes(buf[1..5].try_into().unwrap()) as usize
+    {
+        buf.extend_from_slice(&body.next().await.unwrap().unwrap());
+    }
+    let len = u32::from_be_bytes(buf[1..5].try_into().unwrap()) as usize;
+    let first: Value = serde_json::from_slice(&buf[5..5 + len]).unwrap();
+    let failed = first["failed"].as_str().unwrap_or_default();
+    assert!(failed.contains("crash"), "{first}");
+
+    let res = reqwest::Client::new()
+        .post(format!("{base}/api/anvil.v1.SettingsService/GetSettings"))
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
 }

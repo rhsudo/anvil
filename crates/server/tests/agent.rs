@@ -397,7 +397,7 @@ async fn a_one_shot_returns_the_final_text_from_an_isolated_pi() {
     }
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn the_api_lists_models_opens_a_chat_and_streams_it() {
     let dir = tempfile::tempdir().unwrap();
     let config = config(dir.path(), &[]);

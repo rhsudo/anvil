@@ -69,7 +69,7 @@ fn timeline_reads(forge: &Shared) -> usize {
     f.calls.iter().filter(|c| c.ends_with("/timeline")).count()
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn the_summary_renders_the_description_and_the_timeline_in_order() {
     let (base, forge) = start().await;
     publish(&forge, &base, "2026-12-02T00:00:00Z");
@@ -128,7 +128,7 @@ async fn the_summary_renders_the_description_and_the_timeline_in_order() {
     assert_eq!(s["author"], "ana");
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_second_read_is_cached_until_the_pr_changes() {
     let (base, forge) = start().await;
     publish(&forge, &base, "2026-12-02T00:00:00Z");
@@ -146,7 +146,7 @@ async fn a_second_read_is_cached_until_the_pr_changes() {
     assert_eq!(timeline_reads(&forge), 2);
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_missing_pr_is_an_error() {
     let (base, forge) = start().await;
     publish(&forge, &base, "2026-12-02T00:00:00Z");

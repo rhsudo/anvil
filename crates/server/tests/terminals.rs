@@ -128,7 +128,7 @@ fn refused(r: Result<Socket, tungstenite::Error>) -> u16 {
     }
 }
 
-#[actix::test]
+#[tokio::test]
 async fn the_socket_refuses_a_foreign_origin_and_a_missing_or_wrong_token() {
     let (dir, base) = setup().await;
     let id = start(&base, dir.path(), "").await;
@@ -149,7 +149,7 @@ async fn the_socket_refuses_a_foreign_origin_and_a_missing_or_wrong_token() {
     read_until(&mut s, "ready").await;
 }
 
-#[actix::test]
+#[tokio::test]
 async fn an_agent_cli_gets_its_session_id_and_prompt_and_echoes_what_is_typed() {
     let (dir, base) = setup().await;
     let id = start(&base, dir.path(), "fix the bug").await;
@@ -163,7 +163,7 @@ async fn an_agent_cli_gets_its_session_id_and_prompt_and_echoes_what_is_typed() 
     read_until(&mut s, "hello there").await;
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_new_view_redraws_the_screen_and_two_views_both_see_output() {
     let (dir, base) = setup().await;
     let id = start(&base, dir.path(), "").await;
@@ -190,7 +190,7 @@ async fn a_new_view_redraws_the_screen_and_two_views_both_see_output() {
     assert!(redraw.contains("\x1b[?1049h"), "{redraw:?}");
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_bell_wants_the_reader_until_they_look() {
     let (dir, base) = setup().await;
     let id = start(&base, dir.path(), "").await;
@@ -208,7 +208,7 @@ async fn a_bell_wants_the_reader_until_they_look() {
     list_until(&base, |l| l[0].get("attention").is_none_or(|a| a == false)).await;
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_removed_folder_is_marked_and_the_session_keeps_running() {
     let (dir, base) = setup().await;
     let folder = dir.path().join("worktree");
@@ -223,7 +223,7 @@ async fn a_removed_folder_is_marked_and_the_session_keeps_running() {
     read_until(&mut s, "still here").await;
 }
 
-#[actix::test]
+#[tokio::test]
 async fn several_sessions_run_side_by_side_and_stop_all_ends_them() {
     let (dir, base) = setup().await;
     let a = start(&base, dir.path(), "").await;
@@ -251,7 +251,7 @@ async fn several_sessions_run_side_by_side_and_stop_all_ends_them() {
     list_until(&base, |l| l.len() == 1 && l[0]["id"] == b).await;
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_bad_start_is_refused() {
     let (dir, base) = setup().await;
     let (status, _) = call(
@@ -277,7 +277,7 @@ async fn a_bad_start_is_refused() {
     assert_eq!(status, 400);
 }
 
-#[actix::test]
+#[tokio::test]
 async fn an_ended_session_keeps_only_its_visible_screen() {
     let (dir, base) = setup().await;
     let id = start(&base, dir.path(), "").await;
@@ -338,7 +338,7 @@ async fn until(what: &str, ok: impl Fn() -> bool) {
     panic!("never: {what}");
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_session_outlives_an_anvil_restart_and_redraws_in_the_new_one() {
     let (dir, base) = setup().await;
     let id = start(&base, dir.path(), "").await;
@@ -365,7 +365,7 @@ async fn a_session_outlives_an_anvil_restart_and_redraws_in_the_new_one() {
     read_until(&mut s2, "after the restart").await;
 }
 
-#[actix::test]
+#[tokio::test]
 async fn the_helper_leaves_when_no_session_is_left() {
     let (dir, base) = setup().await;
     let id = start(&base, dir.path(), "").await;
@@ -383,7 +383,7 @@ async fn the_helper_leaves_when_no_session_is_left() {
     assert_ne!(helper_pid(dir.path()).await, pid);
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_crashed_helper_ends_its_sessions_and_resume_reopens_the_conversation() {
     let (dir, base) = setup().await;
     let agent = start(&base, dir.path(), "first").await;
@@ -447,7 +447,7 @@ async fn a_crashed_helper_ends_its_sessions_and_resume_reopens_the_conversation(
     assert!(out.contains(&format!("argv:--resume|{agent}|")), "{out:?}");
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_helper_from_another_version_waits_for_the_reader_to_restart_it() {
     anvil_server::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
     let dir = tempfile::tempdir().unwrap();
@@ -510,7 +510,7 @@ async fn a_helper_from_another_version_waits_for_the_reader_to_restart_it() {
     read_until(&mut s, "ready").await;
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_garbled_answer_from_the_helper_ends_nothing_and_an_unlisted_open_row_stays_running() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("pty.sock");
@@ -620,7 +620,7 @@ async fn exit(s: &mut Socket) {
     read_until_or_closed(s, "never printed").await;
 }
 
-#[actix::test]
+#[tokio::test]
 async fn an_issue_session_that_exits_is_restarted_in_the_same_conversation() {
     let (dir, base) = setup().await;
     let id = start_issue(&base, dir.path()).await;
@@ -634,7 +634,7 @@ async fn an_issue_session_that_exits_is_restarted_in_the_same_conversation() {
     assert_eq!(l["state"], "running");
 }
 
-#[actix::test]
+#[tokio::test]
 async fn an_ordinary_session_that_exits_is_not_restarted() {
     let (dir, base) = setup().await;
     let id = start(&base, dir.path(), "").await;
@@ -650,7 +650,7 @@ async fn an_ordinary_session_that_exits_is_not_restarted() {
     );
 }
 
-#[actix::test]
+#[tokio::test]
 async fn three_quick_exits_leave_the_session_crashing() {
     let (dir, base) = setup().await;
     let id = start_issue(&base, dir.path()).await;
@@ -673,7 +673,7 @@ async fn three_quick_exits_leave_the_session_crashing() {
     session_until(&base, &id, |s| s["state"] == "cancelled").await;
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_paused_session_stays_stopped_until_resumed() {
     let (dir, base) = setup().await;
     let id = start_issue(&base, dir.path()).await;
@@ -710,7 +710,7 @@ async fn a_paused_session_stays_stopped_until_resumed() {
     session_until(&base, &id, |s| s["state"] == "running").await;
 }
 
-#[actix::test]
+#[tokio::test]
 async fn stop_stop_all_and_an_early_close_leave_an_issue_session_running() {
     let (dir, base) = setup().await;
     let id = start_issue(&base, dir.path()).await;
@@ -735,7 +735,7 @@ async fn stop_stop_all_and_an_early_close_leave_an_issue_session_running() {
     read_until(&mut s, "still here").await;
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_new_anvil_resumes_a_running_issue_session_and_leaves_a_paused_one() {
     anvil_server::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
     let dir = tempfile::tempdir().unwrap();

@@ -9,8 +9,6 @@ name = "anvil"
 path = "src/main.rs"
 
 [dependencies]
-actix = "0.13"
-actix-rt = "2"
 anvil-core = { version = "0.1.0", path = "../core" }
 axum = { version = "0.8", features = ["ws"] }
 base64 = "0.23.1"
@@ -37,7 +35,7 @@ sha2 = "0.11.3"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
 time = { version = "0.3.55", features = ["formatting"] }
 tokio = { version = "1.54.1", features = ["full"] }
-tokio-stream = "0.1.19"
+tokio-stream = { version = "0.1.19", features = ["sync"] }
 url = "2.5.9"
 zstd = "0.14.5"
 
@@ -45,7 +43,6 @@ zstd = "0.14.5"
 connectrpc-build = "0.9"
 
 [dev-dependencies]
-actix-rt = { version = "2", features = ["macros"] }
 regex = "1.13.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream"] }
 similar = "3.2.1"

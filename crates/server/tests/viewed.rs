@@ -91,7 +91,7 @@ async fn file_viewed(a: &Anvil, path: &str) -> bool {
         .is_some_and(|v| v == true)
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_files_changed_symbols_come_with_its_structure() {
     let (base, forge) = start().await;
     publish(&forge, &base, "h1", &fixture::scope_after());
@@ -143,7 +143,7 @@ async fn a_files_changed_symbols_come_with_its_structure() {
     assert!(plain.get("symbols").is_none());
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn ticking_every_item_marks_the_file_and_marks_survive_a_restart() {
     let (base, forge) = start().await;
     publish(&forge, &base, "h1", &fixture::scope_after());
@@ -188,7 +188,7 @@ async fn ticking_every_item_marks_the_file_and_marks_survive_a_restart() {
     assert_eq!(r["viewed"]["done"].as_u64(), Some(ids.len() as u64 - 1));
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_push_keeps_the_marks_of_a_file_it_leaves_alone() {
     let (base, forge) = start().await;
     publish(&forge, &base, "h1", &fixture::scope_after());
@@ -215,7 +215,7 @@ async fn a_push_keeps_the_marks_of_a_file_it_leaves_alone() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_container_of_a_removed_symbol_goes_to_the_old_side() {
     let (base, forge) = start().await;
     let lines = |s: &str| s.lines().map(str::to_owned).collect::<Vec<_>>();
@@ -263,7 +263,7 @@ async fn a_container_of_a_removed_symbol_goes_to_the_old_side() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn an_edited_symbol_whose_first_change_is_a_deletion_goes_to_its_new_definition() {
     let (base, forge) = start().await;
     let lines = |s: &str| s.lines().map(str::to_owned).collect::<Vec<_>>();

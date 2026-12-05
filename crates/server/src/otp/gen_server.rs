@@ -13,6 +13,23 @@ use tokio::task::{JoinError, JoinHandle};
 /// OTP's default call timeout.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// OTP's `infinity`: for calls whose reply waits on the network, which its own client timeouts bound.
+pub const INFINITY: Duration = Duration::MAX;
+
+/// A typed request: one variant of a server's `Call`, carrying a `ReplyTo` of this request's own reply type, so a
+/// handler that answers with the wrong type does not compile. This is the Erlang client function
+/// (`get_pr(Pid, Key) -> gen_server:call(Pid, {get_pr, Key})`), written once per message by
+/// [`requests!`](crate::requests). Every call is a request: `handle_call` answers through the port inside the message,
+/// at once or later (OTP's `noreply` then `gen_server:reply`).
+pub trait Request<S: GenServer>: Sized {
+    type Out: Send + 'static;
+    const TIMEOUT: Duration = DEFAULT_TIMEOUT;
+    fn call(self, from: ReplyTo<Self::Out>) -> S::Call;
+}
+
+/// The reply port of request `M` to server `S`.
+pub type ReplyOf<S, M> = ReplyTo<<M as Request<S>>::Out>;
+
 /// Why a server stopped. `Error` is a crash: a panic, a failed `init`, or a handler's `Stop(Reason::Error(..))`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reason {
@@ -57,15 +74,8 @@ impl fmt::Display for CallError {
     }
 }
 
-/// `{reply, R, S}` | `{noreply, S}` | `{stop, Reason, R, S}`.
-pub enum CallResult<R> {
-    Reply(R),
-    /// Reply later through the kept [`ReplyTo`].
-    NoReply,
-    Stop(Reason, Option<R>),
-}
-
-/// What a cast or info handler returns.
+/// What a handler returns. OTP's `{reply, R, S}` and `{stop, Reason, R, S}` are a reply through the message's
+/// [`ReplyTo`] and then `Continue` or `Stop`.
 pub enum Flow {
     Continue,
     Stop(Reason),
@@ -77,18 +87,13 @@ pub trait GenServer: Sized + Send + 'static {
     /// What `init` needs; cloned for every (re)start.
     type Args: Clone + Send + Sync + 'static;
     type Call: Send + 'static;
-    type Reply: Send + 'static;
     type Cast: Send + 'static;
     type Info: Send + 'static;
 
     fn init(args: Self::Args, me: &Ctx<Self>) -> impl Future<Output = Result<Self, String>> + Send;
 
-    fn handle_call(
-        &mut self,
-        msg: Self::Call,
-        from: ReplyTo<Self::Reply>,
-        me: &Ctx<Self>,
-    ) -> impl Future<Output = CallResult<Self::Reply>> + Send;
+    fn handle_call(&mut self, msg: Self::Call, me: &Ctx<Self>)
+    -> impl Future<Output = Flow> + Send;
 
     fn handle_cast(
         &mut self,
@@ -112,7 +117,7 @@ pub trait GenServer: Sized + Send + 'static {
     }
 }
 
-/// OTP's `From`: where a call's reply goes. Clone it to reply later (`CallResult::NoReply`); the first reply wins.
+/// OTP's `From`: where a call's reply goes, typed by its request. Keep or clone it to reply later; the first reply wins.
 /// When every clone is dropped unreplied, the caller gets [`CallError::Stopped`].
 pub struct ReplyTo<R>(Arc<Mutex<Option<oneshot::Sender<R>>>>);
 
@@ -123,6 +128,11 @@ impl<R> Clone for ReplyTo<R> {
 }
 
 impl<R> ReplyTo<R> {
+    fn channel() -> (Self, oneshot::Receiver<R>) {
+        let (tx, rx) = oneshot::channel();
+        (Self(Arc::new(Mutex::new(Some(tx)))), rx)
+    }
+
     pub fn reply(&self, r: R) {
         if let Some(tx) = self.0.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = tx.send(r);
@@ -131,7 +141,7 @@ impl<R> ReplyTo<R> {
 }
 
 pub(crate) enum Envelope<S: GenServer> {
-    Call(S::Call, ReplyTo<S::Reply>),
+    Call(S::Call),
     Cast(S::Cast),
     Info(S::Info),
 }
@@ -181,21 +191,20 @@ impl<S: GenServer> Handle<S> {
         Self::default()
     }
 
-    /// `gen_server:call` with the default 5 s timeout.
-    pub async fn call(&self, msg: S::Call) -> Result<S::Reply, CallError> {
-        self.call_timeout(msg, DEFAULT_TIMEOUT).await
+    /// `gen_server:call` with the request's own timeout (5 s unless `requests!` says otherwise).
+    pub async fn send<M: Request<S>>(&self, msg: M) -> Result<M::Out, CallError> {
+        self.send_timeout(msg, M::TIMEOUT).await
     }
 
-    /// A late reply after a timeout is dropped; the server is not interrupted.
-    pub async fn call_timeout(
+    /// `gen_server:call/3`. A late reply after a timeout is dropped; the server is not interrupted.
+    pub async fn send_timeout<M: Request<S>>(
         &self,
-        msg: S::Call,
+        msg: M,
         timeout: Duration,
-    ) -> Result<S::Reply, CallError> {
-        let (tx, rx) = oneshot::channel();
-        let from = ReplyTo(Arc::new(Mutex::new(Some(tx))));
+    ) -> Result<M::Out, CallError> {
+        let (from, rx) = ReplyTo::channel();
         let attempt = async {
-            self.deliver(Envelope::Call(msg, from)).await?;
+            self.deliver(Envelope::Call(msg.call(from))).await?;
             rx.await.map_err(|_| CallError::Stopped)
         };
         tokio::time::timeout(timeout, attempt)
@@ -204,8 +213,8 @@ impl<S: GenServer> Handle<S> {
     }
 
     /// `gen_server:cast`: never waits. A server that is down loses it, as a message to a dead process is lost.
-    pub fn cast(&self, msg: S::Cast) -> Result<(), CallError> {
-        self.send_now(Envelope::Cast(msg))
+    pub fn cast(&self, msg: impl Into<S::Cast>) -> Result<(), CallError> {
+        self.send_now(Envelope::Cast(msg.into()))
     }
 
     /// `Pid ! Msg`: an info message from outside the server.
@@ -269,6 +278,16 @@ impl<S: GenServer> Ctx<S> {
             tokio::time::sleep(after).await;
             let _ = tx.send(Envelope::Info(msg));
         });
+    }
+
+    /// A worker answers the call (OTP's `gen_server:reply(From, R)` from another process), for work that changes no
+    /// state. A panic in it drops the reply: the caller gets `Stopped`.
+    pub fn reply_later<R: Send + 'static>(
+        &self,
+        from: ReplyTo<R>,
+        work: impl Future<Output = R> + Send + 'static,
+    ) {
+        tokio::spawn(async move { from.reply(work.await) });
     }
 
     /// `erlang:monitor` on a task: when it ends (returns, panics or is aborted), `down` makes the info message.
@@ -357,19 +376,7 @@ async fn run<S: GenServer>(
         // `me` holds a sender, so the mailbox never closes while this runs.
         let Some(env) = env else { break Reason::Normal };
         let flow = match env {
-            Envelope::Call(msg, from) => match server.handle_call(msg, from.clone(), &me).await {
-                CallResult::Reply(r) => {
-                    from.reply(r);
-                    Flow::Continue
-                }
-                CallResult::NoReply => Flow::Continue,
-                CallResult::Stop(reason, r) => {
-                    if let Some(r) = r {
-                        from.reply(r);
-                    }
-                    Flow::Stop(reason)
-                }
-            },
+            Envelope::Call(msg) => server.handle_call(msg, &me).await,
             Envelope::Cast(msg) => server.handle_cast(msg, &me).await,
             Envelope::Info(msg) => server.handle_info(msg, &me).await,
         };

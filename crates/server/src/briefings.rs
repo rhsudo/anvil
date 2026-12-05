@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use actix::prelude::*;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use tokio::sync::Mutex;
@@ -23,6 +22,7 @@ use anvil_core::workbench::{Briefing, BriefingStatus, ReviewMember};
 use crate::actors::{self, AppError};
 use crate::agent::Agent;
 use crate::guide::{message, nonce, now_ms};
+use crate::otp::{CallError, Handle};
 use crate::pr::{GetGuideSource, PrActor};
 use crate::proto::anvil::v1 as pb;
 use crate::queue::QueueActor;
@@ -177,60 +177,39 @@ impl BriefState {
     }
 }
 
-/// Changes the queue's briefing state, then publishes a snapshot.
-#[derive(Message)]
-#[rtype(result = "()")]
+/// Changes the queue's briefing state, then publishes a snapshot. A change to state, carried to its owner.
 pub struct UpdateBriefs(pub Box<dyn FnOnce(&mut BriefState) + Send>);
 
-impl Handler<UpdateBriefs> for QueueActor {
-    type Result = ();
-
-    fn handle(&mut self, UpdateBriefs(change): UpdateBriefs, _: &mut Context<Self>) {
-        change(&mut self.briefs);
-        self.publish();
-    }
-}
-
 /// The PRs in the current view, in order: all of them, or only those Brief all would brief.
-#[derive(Message)]
-#[rtype(result = "Vec<ReviewMember>")]
 pub struct ViewMembers {
     pub needing: bool,
 }
 
-impl Handler<ViewMembers> for QueueActor {
-    type Result = Vec<ReviewMember>;
+/// A PR the queue knows, by URL.
+pub struct MemberOf(pub String);
 
-    fn handle(&mut self, msg: ViewMembers, _: &mut Context<Self>) -> Self::Result {
+/// The view's briefed PRs, for the daily briefing.
+pub struct Briefed;
+
+/// The queue's handlers for these (`queue::Call`).
+impl QueueActor {
+    pub(crate) fn on_update_briefs(&mut self, UpdateBriefs(change): UpdateBriefs) {
+        change(&mut self.briefs);
+        self.publish();
+    }
+
+    pub(crate) fn on_view_members(&mut self, msg: ViewMembers) -> Vec<ReviewMember> {
         self.shown_members()
             .into_iter()
             .filter(|m| !msg.needing || self.briefs.needs(m))
             .collect()
     }
-}
 
-/// A PR the queue knows, by URL.
-#[derive(Message)]
-#[rtype(result = "Option<ReviewMember>")]
-pub struct MemberOf(pub String);
-
-impl Handler<MemberOf> for QueueActor {
-    type Result = Option<ReviewMember>;
-
-    fn handle(&mut self, MemberOf(url): MemberOf, _: &mut Context<Self>) -> Self::Result {
+    pub(crate) fn on_member_of(&mut self, MemberOf(url): MemberOf) -> Option<ReviewMember> {
         self.known(&url)
     }
-}
 
-/// The view's briefed PRs, for the daily briefing.
-#[derive(Message)]
-#[rtype(result = "Vec<(ReviewMember, Brief)>")]
-pub struct Briefed;
-
-impl Handler<Briefed> for QueueActor {
-    type Result = Vec<(ReviewMember, Brief)>;
-
-    fn handle(&mut self, _: Briefed, _: &mut Context<Self>) -> Self::Result {
+    pub(crate) fn on_briefed(&mut self, _: Briefed) -> Vec<(ReviewMember, Brief)> {
         self.shown_members()
             .into_iter()
             .filter_map(|m| {
@@ -241,17 +220,51 @@ impl Handler<Briefed> for QueueActor {
     }
 }
 
+/// The stored briefings and the latest daily briefing, as the queue holds them.
+pub(crate) async fn stored(
+    pool: &SqlitePool,
+) -> Result<(HashMap<String, Stored>, Option<DailyStored>), AppError> {
+    let rows: Vec<(String, String, String, String, String, String, i64)> =
+        sqlx::query_as("SELECT url, key, status, body, error, model, updated_ms FROM briefings")
+            .fetch_all(pool)
+            .await?;
+    let stored = rows
+        .into_iter()
+        .map(|(url, key, status, body, error, model, updated_ms)| {
+            let brief = serde_json::from_str(&body).unwrap_or_default();
+            let s = Stored {
+                key,
+                status,
+                brief,
+                error,
+                model,
+                updated_ms,
+            };
+            (url, s)
+        })
+        .collect();
+    let daily = actors::get(pool, DAILY)
+        .await?
+        .and_then(|d| serde_json::from_str::<DailyStored>(&d).ok());
+    Ok((stored, daily))
+}
+
 #[derive(Clone)]
 pub struct Briefings {
     pool: SqlitePool,
     agent: Agent,
-    pr: Addr<PrActor>,
-    queue: Addr<QueueActor>,
+    pr: Handle<PrActor>,
+    queue: Handle<QueueActor>,
     task: Arc<Mutex<Option<JoinHandle<()>>>>,
 }
 
 impl Briefings {
-    pub fn new(pool: SqlitePool, agent: Agent, pr: Addr<PrActor>, queue: Addr<QueueActor>) -> Self {
+    pub fn new(
+        pool: SqlitePool,
+        agent: Agent,
+        pr: Handle<PrActor>,
+        queue: Handle<QueueActor>,
+    ) -> Self {
         Self {
             pool,
             agent,
@@ -273,31 +286,9 @@ impl Briefings {
         let _ = self.queue.send(UpdateBriefs(Box::new(change))).await;
     }
 
-    /// Hands the stored briefings and the daily briefing to the queue.
+    /// Hands the stored briefings and the daily briefing to the queue (its `init` reads them too).
     pub async fn load(&self) -> Result<(), AppError> {
-        let rows: Vec<(String, String, String, String, String, String, i64)> = sqlx::query_as(
-            "SELECT url, key, status, body, error, model, updated_ms FROM briefings",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        let stored: HashMap<String, Stored> = rows
-            .into_iter()
-            .map(|(url, key, status, body, error, model, updated_ms)| {
-                let brief = serde_json::from_str(&body).unwrap_or_default();
-                let s = Stored {
-                    key,
-                    status,
-                    brief,
-                    error,
-                    model,
-                    updated_ms,
-                };
-                (url, s)
-            })
-            .collect();
-        let daily = actors::get(&self.pool, DAILY)
-            .await?
-            .and_then(|d| serde_json::from_str::<DailyStored>(&d).ok());
+        let (stored, daily) = stored(&self.pool).await?;
         self.update(move |s| {
             s.stored = stored;
             s.daily = daily;
@@ -551,7 +542,7 @@ fn failed(stored: Stored, error: String) -> Stored {
     }
 }
 
-fn mailbox(e: MailboxError) -> AppError {
+fn mailbox(e: CallError) -> AppError {
     AppError::Precondition(e.to_string())
 }
 

@@ -101,7 +101,7 @@ async fn parts(a: &Anvil, path: &str, extra: Value) -> Value {
 
 const DEFAULTS: fn() -> Value = || json!({"whitespace": true, "formatting": true});
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_respaced_file_is_one_quiet_bar_under_the_default_filter_and_code_without_it() {
     let (forge_url, _forge) = forge_with_pr().await;
     let dir = tempfile::tempdir().unwrap();
@@ -159,7 +159,7 @@ async fn a_respaced_file_is_one_quiet_bar_under_the_default_filter_and_code_with
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_comment_only_hunk_is_a_bar_only_when_comments_are_hidden() {
     let (forge_url, _forge) = forge_with_pr().await;
     let dir = tempfile::tempdir().unwrap();
@@ -184,7 +184,7 @@ async fn a_comment_only_hunk_is_a_bar_only_when_comments_are_hidden() {
     assert_eq!(hunks(&r)[0]["noiseLines"], 5, "{r}");
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_function_moved_to_another_file_has_a_note_at_each_end() {
     let (forge_url, _forge) = forge_with_pr().await;
     let dir = tempfile::tempdir().unwrap();
@@ -249,7 +249,7 @@ async fn a_function_moved_to_another_file_has_a_note_at_each_end() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_rename_with_unchanged_contents_is_flagged_and_shows_whole_on_request() {
     let (forge_url, _forge) = forge_with_pr().await;
     let dir = tempfile::tempdir().unwrap();

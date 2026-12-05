@@ -515,26 +515,36 @@ pub async fn run_jobs(
 ) -> Result<Vec<serde_json::Value>, HostFailure> {
     use futures::{StreamExt, TryStreamExt};
     let (owner, name) = split(repo);
-    let lists: Vec<Vec<_>> = futures::stream::iter(run_ids)
-        .map(|&run| async move {
-            forgejo
-                .list_action_run_jobs(owner, name, run)
-                .await
-                .map_err(classify)
-        })
-        .buffered(CONCURRENCY)
-        .try_collect()
-        .await?;
-    let jobs: Vec<_> = futures::stream::iter(lists.into_iter().flatten().filter_map(|j| j.id))
-        .map(|id| async move {
-            forgejo
-                .repo_get_action_job(owner, name, id)
-                .await
-                .map_err(classify)
-        })
-        .buffered(CONCURRENCY)
-        .try_collect()
-        .await?;
+    let lists: Vec<Vec<_>> = futures::stream::iter(
+        run_ids
+            .iter()
+            .map(|&run| async move {
+                forgejo
+                    .list_action_run_jobs(owner, name, run)
+                    .await
+                    .map_err(classify)
+            })
+            .collect::<Vec<_>>(),
+    )
+    .buffered(CONCURRENCY)
+    .try_collect()
+    .await?;
+    let jobs: Vec<_> = futures::stream::iter(
+        lists
+            .into_iter()
+            .flatten()
+            .filter_map(|j| j.id)
+            .map(|id| async move {
+                forgejo
+                    .repo_get_action_job(owner, name, id)
+                    .await
+                    .map_err(classify)
+            })
+            .collect::<Vec<_>>(),
+    )
+    .buffered(CONCURRENCY)
+    .try_collect()
+    .await?;
     Ok(json_list(jobs))
 }
 
@@ -666,17 +676,20 @@ pub async fn searched_merges(
     hits.sort();
     hits.dedup();
     use futures::{StreamExt, TryStreamExt};
-    let pulls: Vec<PullRequest> = futures::stream::iter(&hits)
-        .map(|(repo, n)| async move {
-            let (owner, name) = split(repo);
-            forgejo
-                .repo_get_pull_request(owner, name, *n)
-                .await
-                .map_err(classify)
-        })
-        .buffered(CONCURRENCY)
-        .try_collect()
-        .await?;
+    let pulls: Vec<PullRequest> = futures::stream::iter(
+        hits.iter()
+            .map(|(repo, n)| async move {
+                let (owner, name) = split(repo);
+                forgejo
+                    .repo_get_pull_request(owner, name, *n)
+                    .await
+                    .map_err(classify)
+            })
+            .collect::<Vec<_>>(),
+    )
+    .buffered(CONCURRENCY)
+    .try_collect()
+    .await?;
     Ok(pulls.into_iter().filter_map(merge_of).collect())
 }
 

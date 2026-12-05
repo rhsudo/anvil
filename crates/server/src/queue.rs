@@ -6,7 +6,6 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
-use actix::prelude::*;
 use anvil_core::base_ci::BaseCi;
 use anvil_core::focus_refresh::freshness_label;
 use anvil_core::host_access::{HostFailure, access_message};
@@ -49,9 +48,13 @@ use crate::briefings::BriefState;
 use sqlx::SqlitePool;
 
 use crate::actors::{self, AppError, Event, EventBus, Publish};
+use crate::briefings::{Briefed, MemberOf, UpdateBriefs, ViewMembers};
 use crate::host::{self, Secret};
+use crate::otp::{Ctx, Flow, GenServer, Handle, Reason};
 use crate::proto::anvil::v1 as pb;
+use crate::requests;
 use crate::sync::{self, Cached, Prefs};
+use anvil_core::briefing::Brief;
 
 /// Epoch milliseconds. Injected so tests control time.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -186,7 +189,7 @@ const UNDO_LIMIT: usize = 20;
 
 pub struct QueueActor {
     pool: SqlitePool,
-    bus: Addr<EventBus>,
+    bus: Handle<EventBus>,
     now: Clock,
     sync_every: Duration,
     /// Lowercased login of the account whose state is loaded; empty before the first sign-in.
@@ -212,7 +215,7 @@ pub struct QueueActor {
 }
 
 impl QueueActor {
-    pub fn new(pool: SqlitePool, bus: Addr<EventBus>, now: Clock, sync_every: Duration) -> Self {
+    pub fn new(pool: SqlitePool, bus: Handle<EventBus>, now: Clock, sync_every: Duration) -> Self {
         QueueActor {
             pool,
             bus,
@@ -237,8 +240,9 @@ impl QueueActor {
     }
 
     pub(crate) fn publish(&self) {
-        self.bus
-            .do_send(Publish(Event::Queue(Arc::new(self.snapshot((self.now)())))));
+        let _ = self
+            .bus
+            .cast(Publish(Event::Queue(Arc::new(self.snapshot((self.now)())))));
     }
 
     /// A member Anvil knows by URL: from the last sync, else a starred or muted copy.
@@ -707,21 +711,17 @@ impl QueueActor {
         }
     }
 
-    /// Persists and publishes after a user action. The actor waits for the write, so a reload never misses it.
-    fn commit(&mut self, ctx: &mut Context<Self>) {
-        let save = self.save();
-        ctx.wait(
-            async move {
-                if let Err(e) = save.await {
-                    eprintln!("anvil: saving the queue failed: {e}");
-                }
-            }
-            .into_actor(self)
-            .map(|_, act, _| act.publish()),
-        );
+    /// Persists and publishes after a user action. The handler waits for the write, so a reload never misses it.
+    async fn commit(&mut self) {
+        if let Err(e) = self.save().await {
+            eprintln!("anvil: saving the queue failed: {e}");
+        }
+        self.publish();
     }
 
-    fn start_sync(&mut self, ctx: &mut Context<Self>) {
+    /// One sync at a time: a request during a sync queues one more. The sync runs in a monitored task; its result
+    /// comes back as `Info::Synced`.
+    fn start_sync(&mut self, me: &Ctx<Self>) {
         if self.sync.running {
             self.sync.again = true;
             return;
@@ -792,10 +792,15 @@ impl QueueActor {
                 now,
             })
         };
-        ctx.spawn(job.into_actor(self).map(|result, act, ctx| {
-            act.sync.running = false;
-            match result {
-                Ok(done) => act.finish_sync(done, ctx),
+        me.monitor(tokio::spawn(job), |r| Info::Synced(Box::new(r)));
+    }
+
+    async fn synced(&mut self, result: Result<Result<Done, SyncError>, Reason>, me: &Ctx<Self>) {
+        let act = self;
+        act.sync.running = false;
+        {
+            match result.unwrap_or_else(|r| Err(SyncError::Db(format!("the sync stopped: {r}")))) {
+                Ok(done) => act.finish_sync(done).await,
                 Err(SyncError::SignedOut) => {
                     // Signed out: drop the account's rows and state so nothing of it stays on screen or takes actions.
                     // The next sign-in reloads it from the database.
@@ -828,12 +833,12 @@ impl QueueActor {
                 }
             }
             if std::mem::take(&mut act.sync.again) {
-                act.start_sync(ctx);
+                act.start_sync(me);
             }
-        }));
+        }
     }
 
-    fn finish_sync(&mut self, done: Done, ctx: &mut Context<Self>) {
+    async fn finish_sync(&mut self, done: Done) {
         if let Some(loaded) = done.loaded {
             self.account = done.login.to_lowercase();
             self.starred = loaded.starred;
@@ -898,17 +903,10 @@ impl QueueActor {
         };
         self.sync.message.clear();
         self.sync.checked_at = Some(done.now);
-        let save = self.save();
-        let cache = self.save_cache();
-        ctx.wait(
-            async move {
-                if let Err(e) = futures::try_join!(save, cache) {
-                    eprintln!("anvil: saving the queue failed: {e}");
-                }
-            }
-            .into_actor(self)
-            .map(|_, act, _| act.publish()),
-        );
+        if let Err(e) = futures::try_join!(self.save(), self.save_cache()) {
+            eprintln!("anvil: saving the queue failed: {e}");
+        }
+        self.publish();
     }
 }
 
@@ -916,13 +914,13 @@ fn json(v: &impl Serialize) -> String {
     serde_json::to_string(v).expect("core types serialize")
 }
 
-enum SyncError {
+pub enum SyncError {
     SignedOut,
     Host(HostFailure),
     Db(String),
 }
 
-struct Done {
+pub struct Done {
     login: String,
     loaded: Option<Loaded>,
     prs: Vec<Cached>,
@@ -931,7 +929,7 @@ struct Done {
     now: i64,
 }
 
-struct Loaded {
+pub struct Loaded {
     cache: HashMap<String, Cached>,
     starred: Vec<StarredPr>,
     muted: Vec<(ReviewMember, MutedPr)>,
@@ -1024,61 +1022,157 @@ async fn load_account(pool: &SqlitePool, account: &str) -> Result<Loaded, sqlx::
     })
 }
 
-impl Actor for QueueActor {
-    type Context = Context<Self>;
+// The queue's messages. Resync and MarkRead are casts: nobody waits for them.
+requests!(QueueActor, Call {
+    RefreshAll => ();
+    Account => Result<String, AppError>;
+    SetStarred => Result<(), AppError>;
+    SetMuted => Result<(), AppError>;
+    Snooze => Result<String, AppError>;
+    Unsnooze => Result<(), AppError>;
+    UndoSnooze => Result<(), AppError>;
+    Presets => Vec<pb::SnoozePreset>;
+    EditFilters => Result<(), AppError>;
+    ViewAction => Result<Option<String>, AppError>;
+    UpdateBriefs => ();
+    ViewMembers => Vec<ReviewMember>;
+    MemberOf => Option<ReviewMember>;
+    Briefed => Vec<(ReviewMember, Brief)>;
+});
 
-    fn started(&mut self, ctx: &mut Context<Self>) {
-        self.publish();
-        self.start_sync(ctx);
-        ctx.run_interval(self.sync_every, |act, ctx| act.start_sync(ctx));
-        // Timed snoozes end on the clock, between syncs too.
-        ctx.run_interval(Duration::from_secs(30), |act, ctx| {
-            let now = (act.now)();
-            if act.wake(due_wakes(&act.snoozes, now), now) {
-                act.commit(ctx);
+pub enum Cast {
+    Resync(Resync),
+    MarkRead(MarkRead),
+}
+
+impl From<Resync> for Cast {
+    fn from(m: Resync) -> Self {
+        Cast::Resync(m)
+    }
+}
+
+impl From<MarkRead> for Cast {
+    fn from(m: MarkRead) -> Self {
+        Cast::MarkRead(m)
+    }
+}
+pub enum Info {
+    /// Boxed: a sync's result is large, and a message is as large as its server's largest.
+    Synced(Box<Result<Result<Done, SyncError>, Reason>>),
+    /// Sync on the timer.
+    Every,
+    /// Timed snoozes end on the clock, between syncs too.
+    Wake,
+}
+
+/// The queue's database, the bus it publishes on, its clock and its sync interval.
+pub type QueueArgs = (SqlitePool, Handle<EventBus>, Clock, Duration);
+
+const WAKE_EVERY: Duration = Duration::from_secs(30);
+
+impl GenServer for QueueActor {
+    type Args = QueueArgs;
+    type Call = Call;
+    type Cast = Cast;
+    type Info = Info;
+
+    /// Starts empty, with the briefings from SQLite; the first sync loads the account. A restart does the same.
+    async fn init((pool, bus, now, sync_every): QueueArgs, me: &Ctx<Self>) -> Result<Self, String> {
+        let mut q = QueueActor::new(pool, bus, now, sync_every);
+        match crate::briefings::stored(&q.pool).await {
+            Ok((stored, daily)) => {
+                q.briefs.stored = stored;
+                q.briefs.daily = daily;
             }
-        });
+            Err(e) => eprintln!("anvil: reading briefings failed: {e:?}"),
+        }
+        q.publish();
+        q.start_sync(me);
+        me.send_after(sync_every, Info::Every);
+        me.send_after(WAKE_EVERY, Info::Wake);
+        Ok(q)
+    }
+
+    async fn handle_call(&mut self, msg: Call, me: &Ctx<Self>) -> Flow {
+        use Call as C;
+        match msg {
+            C::RefreshAll(m, from) => {
+                self.on_refresh_all(m, me).await;
+                from.reply(());
+            }
+            C::Account(m, from) => from.reply(self.on_account(m).await),
+            C::SetStarred(m, from) => from.reply(self.on_set_starred(m).await),
+            C::SetMuted(m, from) => from.reply(self.on_set_muted(m).await),
+            C::Snooze(m, from) => from.reply(self.on_snooze(m).await),
+            C::Unsnooze(m, from) => from.reply(self.on_unsnooze(m).await),
+            C::UndoSnooze(m, from) => from.reply(self.on_undo_snooze(m).await),
+            C::Presets(m, from) => from.reply(self.on_presets(m).await),
+            C::EditFilters(m, from) => from.reply(self.on_edit_filters(m, me).await),
+            C::ViewAction(m, from) => from.reply(self.on_view_action(m).await),
+            C::UpdateBriefs(m, from) => {
+                self.on_update_briefs(m);
+                from.reply(());
+            }
+            C::ViewMembers(m, from) => from.reply(self.on_view_members(m)),
+            C::MemberOf(m, from) => from.reply(self.on_member_of(m)),
+            C::Briefed(m, from) => from.reply(self.on_briefed(m)),
+        }
+        Flow::Continue
+    }
+
+    async fn handle_cast(&mut self, msg: Cast, me: &Ctx<Self>) -> Flow {
+        match msg {
+            Cast::Resync(m) => self.on_resync(m, me).await,
+            Cast::MarkRead(m) => self.on_mark_read(m).await,
+        }
+        Flow::Continue
+    }
+
+    async fn handle_info(&mut self, msg: Info, me: &Ctx<Self>) -> Flow {
+        match msg {
+            Info::Synced(result) => self.synced(*result, me).await,
+            Info::Every => {
+                self.start_sync(me);
+                me.send_after(self.sync_every, Info::Every);
+            }
+            Info::Wake => {
+                let now = (self.now)();
+                if self.wake(due_wakes(&self.snoozes, now), now) {
+                    self.commit().await;
+                }
+                me.send_after(WAKE_EVERY, Info::Wake);
+            }
+        }
+        Flow::Continue
     }
 }
 
 /// Sync now: after a write, and after the base URL, token or watched repositories change.
-#[derive(Message)]
-#[rtype(result = "()")]
 pub struct Resync;
 
-impl Handler<Resync> for QueueActor {
-    type Result = ();
-
-    fn handle(&mut self, _: Resync, ctx: &mut Context<Self>) {
-        self.start_sync(ctx);
+impl QueueActor {
+    async fn on_resync(&mut self, _: Resync, me: &Ctx<Self>) {
+        self.start_sync(me);
     }
 }
 
 /// Refresh: sync now, reading every PR's status (checks, branch rules, behind) rather than reusing a recent read.
-#[derive(Message)]
-#[rtype(result = "()")]
 pub struct RefreshAll;
 
-impl Handler<RefreshAll> for QueueActor {
-    type Result = ();
-
-    fn handle(&mut self, _: RefreshAll, ctx: &mut Context<Self>) {
+impl QueueActor {
+    async fn on_refresh_all(&mut self, _: RefreshAll, me: &Ctx<Self>) {
         self.sync.force = true;
-        self.start_sync(ctx);
+        self.start_sync(me);
     }
 }
 
 /// The user opened a PR: everything it showed is read. A PR the queue never saw has nothing to mark.
-#[derive(Message)]
-#[rtype(result = "()")]
 pub struct MarkRead {
     pub url: String,
 }
 
-impl Handler<MarkRead> for QueueActor {
-    type Result = ();
-
-    fn handle(&mut self, msg: MarkRead, ctx: &mut Context<Self>) {
+impl QueueActor {
+    async fn on_mark_read(&mut self, msg: MarkRead) {
         let Some(receipt) = self.reads.snapshot().remove(&msg.url) else {
             return;
         };
@@ -1088,20 +1182,16 @@ impl Handler<MarkRead> for QueueActor {
             receipts: vec![receipt],
         };
         if self.reads.mark(&self.login, &request) == Ok(true) {
-            self.commit(ctx);
+            self.commit().await;
         }
     }
 }
 
 /// The account whose state is loaded (lowercased login), for state other actors keep per account.
-#[derive(Message)]
-#[rtype(result = "Result<String, AppError>")]
 pub struct Account;
 
-impl Handler<Account> for QueueActor {
-    type Result = Result<String, AppError>;
-
-    fn handle(&mut self, _: Account, _: &mut Context<Self>) -> Self::Result {
+impl QueueActor {
+    async fn on_account(&mut self, _: Account) -> Result<String, AppError> {
         signed_in(self)?;
         Ok(self.account.clone())
     }
@@ -1116,17 +1206,13 @@ fn signed_in(act: &QueueActor) -> Result<(), AppError> {
     Ok(())
 }
 
-#[derive(Message)]
-#[rtype(result = "Result<(), AppError>")]
 pub struct SetStarred {
     pub urls: Vec<String>,
     pub starred: bool,
 }
 
-impl Handler<SetStarred> for QueueActor {
-    type Result = Result<(), AppError>;
-
-    fn handle(&mut self, msg: SetStarred, ctx: &mut Context<Self>) -> Self::Result {
+impl QueueActor {
+    async fn on_set_starred(&mut self, msg: SetStarred) -> Result<(), AppError> {
         signed_in(self)?;
         let at = ms_iso((self.now)());
         for url in &msg.urls {
@@ -1145,25 +1231,21 @@ impl Handler<SetStarred> for QueueActor {
                 _ => {}
             }
         }
-        self.commit(ctx);
+        self.commit().await;
         Ok(())
     }
 }
 
-#[derive(Message)]
-#[rtype(result = "Result<(), AppError>")]
 pub struct SetMuted {
     pub urls: Vec<String>,
     pub muted: bool,
 }
 
-impl Handler<SetMuted> for QueueActor {
-    type Result = Result<(), AppError>;
-
-    fn handle(&mut self, msg: SetMuted, ctx: &mut Context<Self>) -> Self::Result {
+impl QueueActor {
+    async fn on_set_muted(&mut self, msg: SetMuted) -> Result<(), AppError> {
         signed_in(self)?;
         self.set_muted(&msg.urls, msg.muted)?;
-        self.commit(ctx);
+        self.commit().await;
         Ok(())
     }
 }
@@ -1192,18 +1274,14 @@ impl QueueActor {
     }
 }
 
-#[derive(Message)]
-#[rtype(result = "Result<String, AppError>")]
 pub struct Snooze {
     pub urls: Vec<String>,
     pub until: Option<i64>,
     pub on: Vec<SnoozeOn>,
 }
 
-impl Handler<Snooze> for QueueActor {
-    type Result = Result<String, AppError>;
-
-    fn handle(&mut self, msg: Snooze, ctx: &mut Context<Self>) -> Self::Result {
+impl QueueActor {
+    async fn on_snooze(&mut self, msg: Snooze) -> Result<String, AppError> {
         signed_in(self)?;
         let now = (self.now)();
         if msg.urls.is_empty() || msg.urls.len() > SNOOZE_LIMIT {
@@ -1277,22 +1355,18 @@ impl Handler<Snooze> for QueueActor {
             self.backs.remove(&member.url);
             self.snoozes.insert(member.url.clone(), entry);
         }
-        self.commit(ctx);
+        self.commit().await;
         Ok(token)
     }
 }
 
-#[derive(Message)]
-#[rtype(result = "Result<(), AppError>")]
 pub struct Unsnooze {
     pub urls: Vec<String>,
     pub mute: bool,
 }
 
-impl Handler<Unsnooze> for QueueActor {
-    type Result = Result<(), AppError>;
-
-    fn handle(&mut self, msg: Unsnooze, ctx: &mut Context<Self>) -> Self::Result {
+impl QueueActor {
+    async fn on_unsnooze(&mut self, msg: Unsnooze) -> Result<(), AppError> {
         signed_in(self)?;
         for url in &msg.urls {
             self.snoozes.remove(url);
@@ -1300,19 +1374,15 @@ impl Handler<Unsnooze> for QueueActor {
         if msg.mute {
             self.set_muted(&msg.urls, true)?;
         }
-        self.commit(ctx);
+        self.commit().await;
         Ok(())
     }
 }
 
-#[derive(Message)]
-#[rtype(result = "Result<(), AppError>")]
 pub struct UndoSnooze(pub String);
 
-impl Handler<UndoSnooze> for QueueActor {
-    type Result = Result<(), AppError>;
-
-    fn handle(&mut self, UndoSnooze(token): UndoSnooze, ctx: &mut Context<Self>) -> Self::Result {
+impl QueueActor {
+    async fn on_undo_snooze(&mut self, UndoSnooze(token): UndoSnooze) -> Result<(), AppError> {
         let gone = || AppError::Invalid("This change can no longer be undone.".into());
         let at = self
             .undo
@@ -1326,21 +1396,17 @@ impl Handler<UndoSnooze> for QueueActor {
         }
         self.snoozes.extend(undo.entries);
         self.backs.extend(undo.backs);
-        self.commit(ctx);
+        self.commit().await;
         Ok(())
     }
 }
 
-#[derive(Message)]
-#[rtype(result = "Vec<pb::SnoozePreset>")]
 pub struct Presets {
     pub own: bool,
 }
 
-impl Handler<Presets> for QueueActor {
-    type Result = MessageResult<Presets>;
-
-    fn handle(&mut self, msg: Presets, _: &mut Context<Self>) -> Self::Result {
+impl QueueActor {
+    async fn on_presets(&mut self, msg: Presets) -> Vec<pb::SnoozePreset> {
         let now = (self.now)();
         let tz = chrono::Local;
         let mut presets: Vec<pb::SnoozePreset> = snooze_presets(now, &tz)
@@ -1367,45 +1433,40 @@ impl Handler<Presets> for QueueActor {
                 ..Default::default()
             });
         }
-        MessageResult(presets)
+        presets
     }
 }
 
-#[derive(Message)]
-#[rtype(result = "Result<(), AppError>")]
 pub struct EditFilters(pub QueueFilters);
 
-impl Handler<EditFilters> for QueueActor {
-    type Result = Result<(), AppError>;
-
-    fn handle(
+impl QueueActor {
+    async fn on_edit_filters(
         &mut self,
         EditFilters(filters): EditFilters,
-        ctx: &mut Context<Self>,
-    ) -> Self::Result {
+        me: &Ctx<Self>,
+    ) -> Result<(), AppError> {
         signed_in(self)?;
         let before = active_view_filters(&self.views).involvement;
         self.views = edit_view_filters(
             &self.views,
             &serde_json::to_value(&filters).unwrap_or_default(),
         );
-        self.commit(ctx);
+        self.commit().await;
         // Watched repositories are read only when the queue shows everyone's PRs.
         if active_view_filters(&self.views).involvement != before {
-            self.start_sync(ctx);
+            self.start_sync(me);
         }
         Ok(())
     }
 }
 
-#[derive(Message)]
-#[rtype(result = "Result<Option<String>, AppError>")]
 pub struct ViewAction(pub pb::view_action_request::Action);
 
-impl Handler<ViewAction> for QueueActor {
-    type Result = Result<Option<String>, AppError>;
-
-    fn handle(&mut self, ViewAction(action): ViewAction, ctx: &mut Context<Self>) -> Self::Result {
+impl QueueActor {
+    async fn on_view_action(
+        &mut self,
+        ViewAction(action): ViewAction,
+    ) -> Result<Option<String>, AppError> {
         signed_in(self)?;
         let action = view_action(&self.views, action);
         let mut created = None;
@@ -1419,7 +1480,7 @@ impl Handler<ViewAction> for QueueActor {
         };
         self.views =
             apply_view_action(&self.views, &action, &mut new_id).map_err(AppError::Invalid)?;
-        self.commit(ctx);
+        self.commit().await;
         Ok(created)
     }
 }

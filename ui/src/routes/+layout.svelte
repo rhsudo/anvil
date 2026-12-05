@@ -7,6 +7,7 @@
 	import ModelQueue from '#lib/ModelQueue.svelte';
 	import TerminalCount from '#lib/TerminalCount.svelte';
 	import { watchTerminals } from '#lib/terminals.svelte.ts';
+	import { server, watchHealth } from '#lib/health.svelte.ts';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -20,10 +21,11 @@
 		return () => dark.removeEventListener('change', apply);
 	});
 
-	// Terminal sessions, for the header's count and every view of them.
+	// Terminal sessions (the header's count and every view of them) and the server's health (the failed banner).
 	onMount(() => {
 		const abort = new AbortController();
 		void watchTerminals(abort.signal);
+		void watchHealth(abort.signal);
 		return () => abort.abort();
 	});
 
@@ -67,6 +69,11 @@
 			</span>
 		</nav>
 	</header>
+	{#if server.failed}
+		<p role="alert" data-testid="server-failed" class="border-b bg-destructive/10 px-6 py-2 text-center text-destructive">
+			Anvil's server stopped working: {server.failed}. Restart Anvil.
+		</p>
+	{/if}
 	<div class="mx-auto px-6 {wide ? 'flex min-h-0 w-full max-w-none flex-1 flex-col pt-4' : 'max-w-5xl py-6'}">
 		{@render children()}
 	</div>

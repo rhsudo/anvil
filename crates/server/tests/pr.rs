@@ -90,7 +90,7 @@ fn unread_of(s: &Value) -> String {
         .to_string()
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_pr_lists_the_files_of_its_diff() {
     let (forge_url, forge) = forge_with_pr().await;
     let dir = tempfile::tempdir().unwrap();
@@ -155,7 +155,7 @@ async fn a_pr_lists_the_files_of_its_diff() {
     assert_eq!(status, 404);
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn gaps_reveal_from_the_files_text_read_once_on_the_first_reveal() {
     let (forge_url, forge) = forge_with_pr().await;
     let dir = tempfile::tempdir().unwrap();
@@ -243,7 +243,7 @@ async fn gaps_reveal_from_the_files_text_read_once_on_the_first_reveal() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_file_that_disagrees_with_the_diff_reloads_once_then_shows_the_patch_as_it_is() {
     let (forge_url, forge) = forge_with_pr().await;
     forge
@@ -273,7 +273,7 @@ async fn a_file_that_disagrees_with_the_diff_reloads_once_then_shows_the_patch_a
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn opening_a_pr_marks_it_read_and_new_commits_make_it_unread_again_across_a_restart() {
     let (forge_url, forge) = forge_with_pr().await;
     let dir = tempfile::tempdir().unwrap();
@@ -324,7 +324,7 @@ async fn opening_a_pr_marks_it_read_and_new_commits_make_it_unread_again_across_
     assert_eq!(unread_of(&s), "", "Read progress survives a restart");
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_deleted_file_shows_its_hunk_with_no_gap_bars_and_reads_no_text() {
     let (forge_url, forge) = forge_with_pr().await;
     let dir = tempfile::tempdir().unwrap();
@@ -344,7 +344,7 @@ async fn a_deleted_file_shows_its_hunk_with_no_gap_bars_and_reads_no_text() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn an_added_file_shows_its_hunk_with_no_gap_bars_and_reads_no_text() {
     let (forge_url, forge) = forge_with_pr().await;
     let dir = tempfile::tempdir().unwrap();

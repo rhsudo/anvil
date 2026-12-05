@@ -57,7 +57,7 @@ fn len(v: &Value) -> usize {
     v.as_array().map_or(0, Vec::len)
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn drafts_survive_a_restart_and_a_review_sends_them_in_one_write() {
     let (base, forge) = forge_with("ana").await;
     let dir = tempfile::tempdir().unwrap();
@@ -104,7 +104,7 @@ async fn drafts_survive_a_restart_and_a_review_sends_them_in_one_write() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_draft_whose_line_is_not_in_the_diff_is_written_into_the_body() {
     let (base, forge) = forge_with("ana").await;
     let dir = tempfile::tempdir().unwrap();
@@ -126,7 +126,7 @@ async fn a_draft_whose_line_is_not_in_the_diff_is_written_into_the_body() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn refusals_post_nothing_and_keep_the_drafts() {
     // A moved head.
     let (base, forge) = forge_with("ana").await;
@@ -162,7 +162,7 @@ async fn refusals_post_nothing_and_keep_the_drafts() {
     assert!(posts(&forge).is_empty());
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_comment_posted_now_starts_a_thread_and_a_reply_joins_it() {
     let (base, forge) = forge_with("ana").await;
     let dir = tempfile::tempdir().unwrap();
@@ -207,7 +207,7 @@ async fn a_comment_posted_now_starts_a_thread_and_a_reply_joins_it() {
     assert_ne!(status, 200);
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_thread_resolved_in_anvil_stays_resolved_and_forgejo_never_hears_of_it() {
     let (base, forge) = forge_with("ana").await;
     {

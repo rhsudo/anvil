@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { agent, auth, health, settings } from '#lib/api.ts';
+	import { server } from '#lib/health.svelte.ts';
 	import type { Model } from '../client/anvil/v1/agent_pb.ts';
 	import { ConnectError } from '@connectrpc/connect';
 	import type { AuthStatus } from '../client/anvil/v1/auth_pb.ts';
@@ -9,8 +10,6 @@
 
 	let status = $state('connecting…');
 	let version = $state('');
-	let tick = $state(0);
-	let streamError = $state('');
 	let baseUrl = $state('');
 	let watched = $state('');
 	let inactivityDays = $state(30);
@@ -86,7 +85,6 @@
 	}
 
 	onMount(() => {
-		const abort = new AbortController();
 		void health.check({}).then(
 			(r) => ((status = r.status), (version = r.version)),
 			(e: Error) => (status = `error: ${e.message}`)
@@ -99,14 +97,6 @@
 			(r) => ((models = r.models), (piUnavailable = r.unavailable)),
 			(e: Error) => (piUnavailable = e.message)
 		);
-		void (async () => {
-			try {
-				for await (const event of health.watch({}, { signal: abort.signal })) tick = Number(event.tick);
-			} catch (e) {
-				if (!abort.signal.aborted) streamError = (e as Error).message;
-			}
-		})();
-		return () => abort.abort();
 	});
 
 	function show(s: Settings | undefined) {
@@ -323,7 +313,7 @@
 		<dt>Version</dt>
 		<dd data-testid="version">{version}</dd>
 		<dt>Events received</dt>
-		<dd data-testid="tick" class="tabular">{tick}</dd>
+		<dd data-testid="tick" class="tabular">{server.tick}</dd>
 	</dl>
-	{#if streamError}<p role="alert" class="text-destructive">Event stream stopped: {streamError}</p>{/if}
+	{#if server.streamError}<p role="alert" class="text-destructive">Event stream stopped: {server.streamError}</p>{/if}
 </main>

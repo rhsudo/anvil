@@ -875,7 +875,7 @@ async fn view(helper: PathBuf, id: String, mut socket: WebSocket) {
 mod tests {
     use super::*;
 
-    #[actix_rt::test]
+    #[tokio::test]
     async fn ending_a_session_waits_for_a_restart_in_flight() {
         let dir = tempfile::tempdir().unwrap();
         let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();

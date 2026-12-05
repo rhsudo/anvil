@@ -101,7 +101,7 @@ fn log_reads(forge: &Shared) -> usize {
         .count()
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn the_heads_checks_list_attention_first_with_superseded_runs_apart() {
     let (base, forge) = start().await;
     publish(&forge, &base);
@@ -129,7 +129,7 @@ async fn the_heads_checks_list_attention_first_with_superseded_runs_apart() {
     assert_eq!(c["checks"][1]["description"], "Deployed");
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_completed_jobs_log_is_fetched_once_then_read_from_sqlite() {
     let (base, forge) = start().await;
     publish(&forge, &base);
@@ -158,7 +158,7 @@ async fn a_completed_jobs_log_is_fetched_once_then_read_from_sqlite() {
     assert_eq!(log_reads(&forge), 2);
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_rerun_keeps_the_earlier_attempts_log() {
     let (base, forge) = start().await;
     publish(&forge, &base);
@@ -193,7 +193,7 @@ async fn a_rerun_keeps_the_earlier_attempts_log() {
     assert_eq!(earlier["steps"][1]["text"], "error: test failed\n");
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_log_over_the_cap_is_refused_and_not_stored() {
     let (base, forge) = start().await;
     publish(&forge, &base);
@@ -224,7 +224,7 @@ async fn a_log_over_the_cap_is_refused_and_not_stored() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_job_outside_the_prs_runs_is_refused() {
     let (base, forge) = start().await;
     publish(&forge, &base);
@@ -265,7 +265,7 @@ async fn a_job_outside_the_prs_runs_is_refused() {
     assert!(!body.to_string().contains("secret"));
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_queued_job_has_no_log_yet_and_is_not_an_error() {
     let (base, forge) = start().await;
     publish(&forge, &base);
@@ -290,7 +290,7 @@ async fn a_queued_job_has_no_log_yet_and_is_not_an_error() {
     assert_eq!(log_reads(&forge), 0, "Forgejo has no log to read");
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_running_jobs_log_streams_by_step_until_it_completes_and_is_stored() {
     let (base, forge) = start().await;
     publish(&forge, &base);
@@ -375,7 +375,7 @@ mod pruning {
         anvil_server::open_db(&dir.join("p.db")).await.unwrap()
     }
 
-    #[actix_rt::test]
+    #[tokio::test]
     async fn without_limits_every_log_is_kept() {
         let dir = tempfile::tempdir().unwrap();
         let p = pool(dir.path()).await;
@@ -392,7 +392,7 @@ mod pruning {
         assert!(read(&p, "o/r", 2, 1).await.unwrap().is_some());
     }
 
-    #[actix_rt::test]
+    #[tokio::test]
     async fn age_and_size_limits_drop_the_oldest() {
         let dir = tempfile::tempdir().unwrap();
         let p = pool(dir.path()).await;

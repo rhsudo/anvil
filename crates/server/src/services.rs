@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use actix::Addr;
+use crate::otp::Handle;
 use connectrpc::{
     ConnectError, RequestContext, Response, ServiceRequest, ServiceResult, ServiceStream,
 };
@@ -37,6 +37,11 @@ fn internal(e: impl std::fmt::Display) -> ConnectError {
     ConnectError::internal(e.to_string())
 }
 
+/// A server that is not running (restarting, or the tree gave up): the caller may try again.
+fn unavailable(e: crate::otp::CallError) -> ConnectError {
+    ConnectError::unavailable(e.to_string())
+}
+
 fn app_error(e: AppError) -> ConnectError {
     match e {
         AppError::Invalid(m) => ConnectError::invalid_argument(m),
@@ -52,7 +57,9 @@ fn app_error(e: AppError) -> ConnectError {
 }
 
 pub struct Health {
-    pub bus: Addr<EventBus>,
+    pub bus: Handle<EventBus>,
+    /// The root's reason once it gave up (`otp::Root::failed`).
+    pub failed: tokio::sync::watch::Receiver<Option<String>>,
 }
 
 impl HealthService for Health {
@@ -61,8 +68,9 @@ impl HealthService for Health {
         _: RequestContext,
         _: ServiceRequest<'_, CheckRequest>,
     ) -> ServiceResult<CheckResponse> {
+        let failed = self.failed.borrow().is_some();
         Response::ok(CheckResponse {
-            status: "ok".into(),
+            status: if failed { "failed" } else { "ok" }.into(),
             version: env!("CARGO_PKG_VERSION").into(),
             ..Default::default()
         })
@@ -73,24 +81,37 @@ impl HealthService for Health {
         _: RequestContext,
         _: ServiceRequest<'_, WatchRequest>,
     ) -> ServiceResult<ServiceStream<WatchResponse>> {
-        let rx = self.bus.send(Subscribe).await.map_err(internal)?;
-        Response::stream_ok(
-            UnboundedReceiverStream::new(rx).filter_map(|event| async move {
-                match event {
-                    Event::Tick(tick) => Some(Ok(WatchResponse {
-                        tick,
+        // A failed tree has no bus: the stream then carries only the reason.
+        let ticks = match self.bus.send(Subscribe).await {
+            Ok(rx) => UnboundedReceiverStream::new(rx).boxed(),
+            Err(_) => futures::stream::empty().boxed(),
+        };
+        let ticks = ticks.filter_map(|event| async move {
+            match event {
+                Event::Tick(tick) => Some(Ok(WatchResponse {
+                    tick,
+                    ..Default::default()
+                })),
+                _ => None,
+            }
+        });
+        let failed = tokio_stream::wrappers::WatchStream::new(self.failed.clone()).filter_map(
+            |reason| async move {
+                reason.map(|failed| {
+                    Ok(WatchResponse {
+                        failed,
                         ..Default::default()
-                    })),
-                    _ => None,
-                }
-            }),
-        )
+                    })
+                })
+            },
+        );
+        Response::stream_ok(futures::stream::select(ticks, failed))
     }
 }
 
 pub struct SettingsSvc {
-    pub actor: Addr<SettingsActor>,
-    pub queue: Addr<QueueActor>,
+    pub actor: Handle<SettingsActor>,
+    pub queue: Handle<QueueActor>,
     /// Takes the model-queue limit when Settings change it.
     pub agent: crate::agent::Agent,
 }
@@ -105,7 +126,7 @@ impl SettingsService for SettingsSvc {
             .actor
             .send(GetSettings)
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(internal)?;
         Response::ok(GetSettingsResponse {
             settings: s.into(),
@@ -126,11 +147,11 @@ impl SettingsService for SettingsSvc {
             .unwrap_or_default();
         let s = self
             .actor
-            .send(UpdateSettings(wanted))
+            .send(UpdateSettings(Box::new(wanted)))
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(app_error)?;
-        self.queue.do_send(Resync);
+        let _ = self.queue.cast(Resync);
         if let Some(m) = s.model_calls.as_option() {
             self.agent.set_model_calls(m.at_once);
         }
@@ -142,8 +163,8 @@ impl SettingsService for SettingsSvc {
 }
 
 pub struct AuthSvc {
-    pub actor: Addr<AuthActor>,
-    pub queue: Addr<QueueActor>,
+    pub actor: Handle<AuthActor>,
+    pub queue: Handle<QueueActor>,
 }
 
 impl AuthService for AuthSvc {
@@ -152,7 +173,7 @@ impl AuthService for AuthSvc {
         _: RequestContext,
         _: ServiceRequest<'_, GetAuthRequest>,
     ) -> ServiceResult<GetAuthResponse> {
-        let status = self.actor.send(GetAuth).await.map_err(internal)?;
+        let status = self.actor.send(GetAuth).await.map_err(unavailable)?;
         Response::ok(GetAuthResponse {
             status: status.map_err(app_error)?.into(),
             ..Default::default()
@@ -165,8 +186,12 @@ impl AuthService for AuthSvc {
         request: ServiceRequest<'_, SetTokenRequest>,
     ) -> ServiceResult<SetTokenResponse> {
         let token = Secret(request.to_owned_message().token);
-        let status = self.actor.send(SetToken(token)).await.map_err(internal)?;
-        self.queue.do_send(Resync);
+        let status = self
+            .actor
+            .send(SetToken(token))
+            .await
+            .map_err(unavailable)?;
+        let _ = self.queue.cast(Resync);
         Response::ok(SetTokenResponse {
             status: status.map_err(app_error)?.into(),
             ..Default::default()
@@ -178,8 +203,8 @@ impl AuthService for AuthSvc {
         _: RequestContext,
         _: ServiceRequest<'_, ClearTokenRequest>,
     ) -> ServiceResult<ClearTokenResponse> {
-        let status = self.actor.send(ClearToken).await.map_err(internal)?;
-        self.queue.do_send(Resync);
+        let status = self.actor.send(ClearToken).await.map_err(unavailable)?;
+        let _ = self.queue.cast(Resync);
         Response::ok(ClearTokenResponse {
             status: status.map_err(app_error)?.into(),
             ..Default::default()
@@ -188,8 +213,8 @@ impl AuthService for AuthSvc {
 }
 
 pub struct QueueSvc {
-    pub actor: Addr<QueueActor>,
-    pub bus: Addr<EventBus>,
+    pub actor: Handle<QueueActor>,
+    pub bus: Handle<EventBus>,
     pub briefings: crate::briefings::Briefings,
 }
 
@@ -199,7 +224,7 @@ impl QueueService for QueueSvc {
         _: RequestContext,
         _: ServiceRequest<'_, QueueServiceWatchRequest>,
     ) -> ServiceResult<ServiceStream<QueueServiceWatchResponse>> {
-        let rx = self.bus.send(Subscribe).await.map_err(internal)?;
+        let rx = self.bus.send(Subscribe).await.map_err(unavailable)?;
         Response::stream_ok(
             UnboundedReceiverStream::new(rx).filter_map(|event| async move {
                 match event {
@@ -221,7 +246,7 @@ impl QueueService for QueueSvc {
         self.actor
             .send(crate::queue::RefreshAll)
             .await
-            .map_err(internal)?;
+            .map_err(unavailable)?;
         Response::ok(RefreshResponse::default())
     }
 
@@ -265,7 +290,7 @@ impl QueueService for QueueSvc {
                 starred: r.starred,
             })
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(SetStarredResponse::default())
     }
@@ -282,7 +307,7 @@ impl QueueService for QueueSvc {
                 muted: r.muted,
             })
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(SetMutedResponse::default())
     }
@@ -308,7 +333,7 @@ impl QueueService for QueueSvc {
                 on,
             })
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(SnoozeResponse {
             undo_token: token,
@@ -328,7 +353,7 @@ impl QueueService for QueueSvc {
                 mute: r.mute,
             })
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(UnsnoozeResponse::default())
     }
@@ -341,7 +366,7 @@ impl QueueService for QueueSvc {
         self.actor
             .send(UndoSnooze(request.to_owned_message().token))
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(UndoSnoozeResponse::default())
     }
@@ -357,7 +382,7 @@ impl QueueService for QueueSvc {
                 own: request.to_owned_message().own,
             })
             .await
-            .map_err(internal)?;
+            .map_err(unavailable)?;
         Response::ok(SnoozePresetsResponse {
             presets,
             ..Default::default()
@@ -374,7 +399,7 @@ impl QueueService for QueueSvc {
         self.actor
             .send(EditFilters(filters))
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(EditViewFiltersResponse::default())
     }
@@ -392,7 +417,7 @@ impl QueueService for QueueSvc {
             .actor
             .send(ViewAction(action))
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(ViewActionResponse {
             id: id.unwrap_or_default(),
@@ -415,7 +440,7 @@ struct Following {
 }
 
 pub struct PrSvc {
-    pub actor: Addr<PrActor>,
+    pub actor: Handle<PrActor>,
 }
 
 /// `owner/name` and the index, refusing what cannot name a repository.
@@ -460,7 +485,7 @@ impl PrSvc {
         self.actor
             .send(Comments { repo, number, op })
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(app_error)
     }
 }
@@ -475,7 +500,7 @@ impl PrSvc {
         self.actor
             .send(PrActions { repo, number, op })
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(app_error)
     }
 }
@@ -518,7 +543,7 @@ impl PrService for PrSvc {
             self.actor
                 .send(PrCandidates { repo })
                 .await
-                .map_err(internal)?
+                .map_err(unavailable)?
                 .map_err(app_error)?,
         )
     }
@@ -644,7 +669,7 @@ impl PrService for PrSvc {
             .actor
             .send(GetChecks { repo, number })
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(response)
     }
@@ -667,7 +692,7 @@ impl PrService for PrSvc {
                 skip: vec![],
             })
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(response)
     }
@@ -685,7 +710,7 @@ impl PrService for PrSvc {
                 tokio::time::sleep(wait?).await;
                 let read = actor.send(GetChecks { repo, number }).await;
                 Some(
-                    match read.map_err(internal).and_then(|r| r.map_err(app_error)) {
+                    match read.map_err(unavailable).and_then(|r| r.map_err(app_error)) {
                         Ok(checks) => {
                             let next = if checks.running > 0 {
                                 LIVE_EVERY
@@ -733,7 +758,7 @@ impl PrService for PrSvc {
                         skip: state.done.clone(),
                     })
                     .await;
-                let log = match read.map_err(internal).and_then(|r| r.map_err(app_error)) {
+                let log = match read.map_err(unavailable).and_then(|r| r.map_err(app_error)) {
                     Ok(log) => log,
                     Err(e) => return Some((Some(Err(e)), None)),
                 };
@@ -783,7 +808,7 @@ impl PrService for PrSvc {
             .actor
             .send(GetCommits { repo, number })
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(response)
     }
@@ -803,7 +828,7 @@ impl PrService for PrSvc {
                 sha: r.sha,
             })
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(response)
     }
@@ -818,7 +843,7 @@ impl PrService for PrSvc {
             .actor
             .send(GetSummary { repo, number })
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(response)
     }
@@ -834,7 +859,7 @@ impl PrService for PrSvc {
             .actor
             .send(GetPr { repo, number })
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(response)
     }
@@ -871,7 +896,7 @@ impl PrService for PrSvc {
                 commit: Some(r.commit).filter(|c| !c.is_empty()),
             })
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(response)
     }
@@ -886,7 +911,7 @@ impl PrService for PrSvc {
             .actor
             .send(GetMoves { repo, number })
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(response)
     }
@@ -909,7 +934,7 @@ impl PrService for PrSvc {
                 commit: Some(r.commit).filter(|c| !c.is_empty()),
             })
             .await
-            .map_err(internal)?
+            .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(response)
     }

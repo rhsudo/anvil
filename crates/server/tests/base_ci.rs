@@ -62,7 +62,7 @@ fn fix_rows(s: &Value) -> Vec<Value> {
         .collect()
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_failing_base_branch_after_your_merge_is_a_fix_row() {
     let (base, forge) = start().await;
     publish(&forge, &base, NOW - 2 * HOUR, "failure");
@@ -77,7 +77,7 @@ async fn a_failing_base_branch_after_your_merge_is_a_fix_row() {
     assert_eq!(row["member"]["url"], format!("{base}/o/r/pulls/5"));
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn pending_is_read_again_and_passing_shows_nothing() {
     let (base, forge) = start().await;
     publish(&forge, &base, NOW - 2 * HOUR, "pending");
@@ -100,7 +100,7 @@ async fn pending_is_read_again_and_passing_shows_nothing() {
     a.snapshot(|s| idle(s) && fix_rows(s).is_empty()).await;
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_merge_older_than_a_week_is_left_alone() {
     let (base, forge) = start().await;
     publish(&forge, &base, NOW - 8 * 24 * HOUR, "failure");
@@ -114,7 +114,7 @@ async fn a_merge_older_than_a_week_is_left_alone() {
     assert!(fix_rows(&s).is_empty());
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn the_merged_prs_page_carries_the_base_branch_status() {
     let (base, forge) = start().await;
     // The page reads the real clock: merged an hour ago.
