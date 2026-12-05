@@ -171,6 +171,48 @@ fn setup_tools() -> Vec<Tool> {
     ]
 }
 
+/// The group session tools (goals/group-sessions), for group sessions only.
+fn group_tools() -> Vec<Tool> {
+    let none = json!({ "type": "object", "properties": {} });
+    vec![
+        tool(
+            "group_status",
+            "This group's steps (id, text, verify command, done, the last verify output) and the next open step.",
+            none,
+        ),
+        tool(
+            "complete_step",
+            "Complete the next open step: Anvil runs its verify command in this worktree (up to 10 minutes) and ticks \
+             the step only when it exits 0. A failing verify returns its output: fix the cause and call again. Only \
+             the next step is accepted; a manual step is ticked by the reader.",
+            json!({
+                "type": "object",
+                "properties": { "id": { "type": "string", "description": "The step id, N.M." } },
+                "required": ["id"]
+            }),
+        ),
+        tool(
+            "record_deviation",
+            "Record where the work departs from the plan, and why. Kept with the goal and shown to later groups.",
+            json!({
+                "type": "object",
+                "properties": { "text": { "type": "string" } },
+                "required": ["text"]
+            }),
+        ),
+        tool(
+            "finish_group",
+            "Once every step passes: leave short notes for the pull request (what changed, anything the reviewer \
+             should know), then stop. The reader closes the session.",
+            json!({
+                "type": "object",
+                "properties": { "notes": { "type": "string" } },
+                "required": ["notes"]
+            }),
+        ),
+    ]
+}
+
 fn text(s: impl Into<String>) -> Result<CallToolResponse, McpError> {
     Ok(CallToolResult::success(vec![ContentBlock::text(s.into())]).into())
 }
@@ -212,6 +254,7 @@ impl ServerHandler for Mcp {
     ) -> Result<ListToolsResult, McpError> {
         let mut tools = vec![propose_issue()];
         tools.extend(setup_tools());
+        tools.extend(group_tools());
         Ok(ListToolsResult::with_all_items(tools))
     }
 
@@ -226,6 +269,12 @@ impl ServerHandler for Mcp {
             .and_then(|p| session_of(&p.headers))
             .unwrap_or_default();
         let name = request.name.to_string();
+        if matches!(
+            name.as_str(),
+            "group_status" | "complete_step" | "record_deviation" | "finish_group"
+        ) {
+            return self.call_group_tool(&name, request, session).await;
+        }
         if name != "propose_issue" {
             return self.call_setup_tool(&name, request, context, session).await;
         }
@@ -345,6 +394,70 @@ impl Mcp {
             .wait(&session, self.goals.put(proposal), &context)
             .await;
         text(crate::goals::reply(kind, &answer))
+    }
+}
+
+impl Mcp {
+    /// The group tools answer at once (a verify waits for its command): nothing waits on the reader.
+    async fn call_group_tool(
+        &self,
+        name: &str,
+        request: CallToolRequestParams,
+        session: String,
+    ) -> Result<CallToolResponse, McpError> {
+        if self
+            .terminals
+            .purpose_session(&session, crate::terminals::GROUP)
+            .await
+            .is_none()
+        {
+            return Err(McpError::invalid_request(
+                format!("{name} works only in a running group session started by Anvil."),
+                None,
+            ));
+        }
+        let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
+        let field = |k: &str| args[k].as_str().unwrap_or_default().to_owned();
+        let done = match name {
+            "group_status" => self
+                .goals
+                .group_status(&session)
+                .await
+                .map(|v| v.to_string()),
+            "complete_step" => match self.goals.complete_step(&session, &field("id")).await {
+                Ok((true, output)) => Ok(format!(
+                    "passed: step {} is ticked.\n\n{output}",
+                    field("id")
+                )),
+                Ok((false, output)) => {
+                    let failed = format!(
+                        "failed: the verify command for step {} did not pass. Fix the cause and call \
+                         complete_step again.\n\n{output}",
+                        field("id")
+                    );
+                    return Ok(CallToolResult::error(vec![ContentBlock::text(failed)]).into());
+                }
+                Err(e) => Err(e),
+            },
+            "record_deviation" => self
+                .goals
+                .record_deviation(&session, &field("text"))
+                .await
+                .map(|()| "recorded.".to_owned()),
+            _ => self
+                .goals
+                .finish_group(&session, &field("notes"))
+                .await
+                .map(|()| "finished: stop here. The reader closes the session.".to_owned()),
+        };
+        match done {
+            Ok(t) => text(t),
+            // What the agent must fix (the wrong step, a missing field) is its tool result, not a protocol error.
+            Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
+                Ok(CallToolResult::error(vec![ContentBlock::text(m)]).into())
+            }
+            Err(e) => Err(McpError::internal_error(format!("{e:?}"), None)),
+        }
     }
 }
 

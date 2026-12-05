@@ -1703,6 +1703,12 @@ impl TerminalService for TerminalSvc {
         request: ServiceRequest<'_, StartTerminalRequest>,
     ) -> ServiceResult<StartTerminalResponse> {
         let r = request.to_owned_message();
+        // A group session needs its worktree and goal: only Start group (GoalService) makes one.
+        if r.purpose == crate::terminals::GROUP {
+            return Err(app_error(AppError::Invalid(
+                "Start a group from its goal's page.".into(),
+            )));
+        }
         let commands = crate::actors::terminals(&self.pool)
             .await
             .map_err(internal)?;
@@ -1836,6 +1842,7 @@ impl TerminalService for TerminalSvc {
         match purpose.as_str() {
             crate::terminals::ISSUE => self.issues.discard(&id).await.map_err(app_error)?,
             crate::terminals::SETUP => self.goals.cancel_setup(&id).await.map_err(app_error)?,
+            crate::terminals::GROUP => self.goals.cancel_group(&id).await.map_err(app_error)?,
             _ => {}
         }
         Response::ok(CancelSessionResponse::default())
@@ -1871,6 +1878,9 @@ impl TerminalService for TerminalSvc {
         }
         if purpose == crate::terminals::SETUP {
             self.goals.close_setup(&id).await.map_err(app_error)?;
+        }
+        if purpose == crate::terminals::GROUP {
+            self.goals.close_group(&id).await.map_err(app_error)?;
         }
         self.end(&id, "closed").await?;
         Response::ok(CloseSessionResponse::default())
@@ -1961,6 +1971,49 @@ impl GoalService for GoalSvc {
             goal: Some(goal).into(),
             ..Default::default()
         })
+    }
+
+    async fn start_group(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, StartGroupRequest>,
+    ) -> ServiceResult<StartGroupResponse> {
+        let r = request.to_owned_message();
+        let session_id = self
+            .goals
+            .start_group(&r.goal_id, i64::from(r.n), &r.kind)
+            .await
+            .map_err(app_error)?;
+        Response::ok(StartGroupResponse {
+            session_id,
+            ..Default::default()
+        })
+    }
+
+    async fn tick_step(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, TickStepRequest>,
+    ) -> ServiceResult<TickStepResponse> {
+        let r = request.to_owned_message();
+        self.goals
+            .tick_step(&r.goal_id, &r.step_id)
+            .await
+            .map_err(app_error)?;
+        Response::ok(TickStepResponse::default())
+    }
+
+    async fn group_done(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GroupDoneRequest>,
+    ) -> ServiceResult<GroupDoneResponse> {
+        let r = request.to_owned_message();
+        self.goals
+            .group_done(&r.goal_id, i64::from(r.n))
+            .await
+            .map_err(app_error)?;
+        Response::ok(GroupDoneResponse::default())
     }
 
     async fn continue_goal(

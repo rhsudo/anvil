@@ -1,7 +1,7 @@
 <!--
-	One goal (goals/group-sessions): its state and links, its groups and steps (read-only until group sessions), your
-	corrections, End goal here and Continue as new goal, and each setup stage (interview, facts, plan) as markdown.
-	Export as markdown downloads the whole goal.
+	One goal (goals/group-sessions): its state and links, its groups with their steps and one button each (Start group,
+	Open session, Group done, or why it is locked; Anvil decides), your corrections, End goal here and Continue as new
+	goal, and each setup stage (interview, facts, plan) as markdown. Export as markdown downloads the whole goal.
 -->
 <script lang="ts">
 	import { page } from '$app/state';
@@ -10,7 +10,8 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { fences } from '#lib/diagrams/fences.ts';
 	import { goal } from '#lib/api.ts';
-	import { field, label, primary, secondary } from '#lib/ui.ts';
+	import GroupSteps from '#lib/GroupSteps.svelte';
+	import { field, label, primary, secondary, tones } from '#lib/ui.ts';
 	import type { GetGoalResponse } from '../../../client/anvil/v1/goal_pb.ts';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
@@ -44,6 +45,14 @@
 	async function continueAs(kind: string) {
 		await act(async () => {
 			const r = await goal.continueGoal({ id, kind });
+			// eslint-disable-next-line svelte/no-navigation-without-resolve -- the route is resolved; only the query differs
+			await goto(`${resolve('/local/terminal')}?id=${encodeURIComponent(r.sessionId)}`);
+		});
+	}
+
+	async function startGroup(n: number, kind: string) {
+		await act(async () => {
+			const r = await goal.startGroup({ goalId: id, n, kind });
 			// eslint-disable-next-line svelte/no-navigation-without-resolve -- the route is resolved; only the query differs
 			await goto(`${resolve('/local/terminal')}?id=${encodeURIComponent(r.sessionId)}`);
 		});
@@ -88,20 +97,27 @@
 					<div class="flex flex-col gap-1 rounded-md border p-3" data-testid="group">
 						<h3 class="font-medium">Group {x.n}: {x.title} <span class="text-[length:var(--type-caption)] text-muted-foreground">· {x.state.replaceAll('_', ' ')}</span></h3>
 						{#if x.summary}<p class="text-[length:var(--type-control)] text-muted-foreground whitespace-pre-line">{x.summary}</p>{/if}
-						<ul class="flex flex-col gap-0.5 text-[length:var(--type-control)]">
-							{#each x.steps as st (st.id)}
-								<li>
-									<span aria-label={st.doneMs ? 'done' : 'open'}>{st.doneMs ? '✓' : '○'}</span>
-									{st.id} {st.text}
-									<span class="text-muted-foreground">— {st.manual ? 'manual' : st.verify}</span>
-								</li>
-							{/each}
-						</ul>
+						<GroupSteps goalId={id} steps={x.steps} running={x.state === 'running'} ontick={() => act(async () => {})} />
+						{#if x.notes}<p class="text-[length:var(--type-control)]">Notes: {x.notes}</p>{/if}
+						{#if x.patchPath}<p class="text-[length:var(--type-control)] text-muted-foreground">Cancelled work saved as {x.patchPath}</p>{/if}
 						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the group's PR on Forgejo -->
 						{#if x.prUrl}<a class="underline" href={x.prUrl} target="_blank" rel="noreferrer">PR</a>{/if}
 						{#each got.deviations.filter((d) => d.groupN === x.n) as d (d.createdMs)}
 							<p class="text-[length:var(--type-control)]">Deviation: {d.text}</p>
 						{/each}
+						<div class="flex flex-wrap items-center gap-2" data-testid="group-action">
+							{#if x.state === 'running' && x.sessionId}
+								<a class={primary} href="{resolve('/local/terminal')}?id={encodeURIComponent(x.sessionId)}">Open session</a>
+							{:else if x.state === 'closed'}
+								<button type="button" class={secondary} disabled={busy} onclick={() => act(() => goal.groupDone({ goalId: id, n: x.n }))}>Group done</button>
+								<span class="text-[length:var(--type-control)] {tones.warning}">Nothing is merged: the next group starts from this group's branch.</span>
+							{:else if x.state === 'not_started' && !x.locked}
+								<button type="button" class={primary} disabled={busy} onclick={() => startGroup(x.n, 'claude')}>Start group with Claude Code</button>
+								<button type="button" class={secondary} disabled={busy} onclick={() => startGroup(x.n, 'pi')}>Start with pi</button>
+							{:else if x.state === 'not_started'}
+								<span class="text-[length:var(--type-control)] text-muted-foreground">{x.locked}</span>
+							{/if}
+						</div>
 					</div>
 				{/each}
 			</section>

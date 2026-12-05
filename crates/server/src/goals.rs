@@ -2,6 +2,10 @@
 //! (optional), the facts and the plan through Anvil's MCP tools; each waits on the shared proposal board for the
 //! reader, and every proposal and decision is kept as a stage. Close stores the approved plan's groups and steps.
 
+mod group;
+
+use std::collections::HashSet;
+
 use crate::actors::AppError;
 use crate::issues::Issues;
 use crate::otp::{CallError, ChildSpec, Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
@@ -64,6 +68,8 @@ pub struct GoalsServer {
     board: Board,
     terminals: Terminals,
     issues: Issues,
+    /// Goals whose group is being started, closed or verified off the loop: one at a time per goal.
+    busy: HashSet<String>,
 }
 
 /// The goals and their setup proposals: a cheap handle to the `goals` server. Its handlers run in its loop, one at a
@@ -231,6 +237,83 @@ impl Goals {
             .map_err(down)?
     }
 
+    /// Start group: the next group's worktree and session; refused with the group's locked reason.
+    pub async fn start_group(&self, goal_id: &str, n: i64, kind: &str) -> Result<String, AppError> {
+        let msg = goal::StartGroup {
+            goal_id: goal_id.to_owned(),
+            n,
+            kind: kind.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// `group_status`, as JSON for the agent.
+    pub async fn group_status(&self, session: &str) -> Result<Value, AppError> {
+        let msg = goal::GroupStatus {
+            session: session.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// `complete_step`: runs the next step's verify; passed, and its output.
+    pub async fn complete_step(&self, session: &str, id: &str) -> Result<(bool, String), AppError> {
+        let msg = goal::CompleteStep {
+            session: session.to_owned(),
+            id: id.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    pub async fn record_deviation(&self, session: &str, text: &str) -> Result<(), AppError> {
+        let msg = goal::RecordDeviation {
+            session: session.to_owned(),
+            text: text.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    pub async fn finish_group(&self, session: &str, notes: &str) -> Result<(), AppError> {
+        let msg = goal::FinishGroup {
+            session: session.to_owned(),
+            notes: notes.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// The reader ticks a manual step.
+    pub async fn tick_step(&self, goal_id: &str, step_id: &str) -> Result<(), AppError> {
+        let msg = goal::TickStep {
+            goal_id: goal_id.to_owned(),
+            step_id: step_id.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Group done: a closed group counts as done without a merge.
+    pub async fn group_done(&self, goal_id: &str, n: i64) -> Result<(), AppError> {
+        let msg = goal::GroupDone {
+            goal_id: goal_id.to_owned(),
+            n,
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Close on a group session: every step passed, a clean tree and the reader's own commits; the worktree goes.
+    pub async fn close_group(&self, session: &str) -> Result<(), AppError> {
+        let msg = goal::CloseGroup {
+            session: session.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Cancel on a group session: its work is saved as a patch and the group is not started again.
+    pub async fn cancel_group(&self, session: &str) -> Result<(), AppError> {
+        let msg = goal::CancelGroup {
+            session: session.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
     /// Every goal, newest first.
     pub async fn list(&self) -> Result<Vec<Goal>, AppError> {
         self.server.send(goal::List).await.map_err(down)?
@@ -292,6 +375,40 @@ pub mod goal {
     pub struct Get {
         pub id: String,
     }
+    pub struct StartGroup {
+        pub goal_id: String,
+        pub n: i64,
+        pub kind: String,
+    }
+    pub struct GroupStatus {
+        pub session: String,
+    }
+    pub struct CompleteStep {
+        pub session: String,
+        pub id: String,
+    }
+    pub struct RecordDeviation {
+        pub session: String,
+        pub text: String,
+    }
+    pub struct FinishGroup {
+        pub session: String,
+        pub notes: String,
+    }
+    pub struct TickStep {
+        pub goal_id: String,
+        pub step_id: String,
+    }
+    pub struct GroupDone {
+        pub goal_id: String,
+        pub n: i64,
+    }
+    pub struct CloseGroup {
+        pub session: String,
+    }
+    pub struct CancelGroup {
+        pub session: String,
+    }
 
     // Infinity: Set up and Continue start a CLI through the terminals server, and every call may queue behind one.
     requests!(GoalsServer, Call {
@@ -307,6 +424,16 @@ pub mod goal {
         AddCorrection => Result<(), AppError>, timeout = INFINITY;
         List => Result<Vec<Goal>, AppError>, timeout = INFINITY;
         Get => Result<GetGoalResponse, AppError>, timeout = INFINITY;
+        // A verify runs up to 10 minutes; Start fetches and starts a CLI.
+        StartGroup => Result<String, AppError>, timeout = INFINITY;
+        GroupStatus => Result<Value, AppError>, timeout = INFINITY;
+        CompleteStep => Result<(bool, String), AppError>, timeout = INFINITY;
+        RecordDeviation => Result<(), AppError>, timeout = INFINITY;
+        FinishGroup => Result<(), AppError>, timeout = INFINITY;
+        TickStep => Result<(), AppError>, timeout = INFINITY;
+        GroupDone => Result<(), AppError>, timeout = INFINITY;
+        CloseGroup => Result<(), AppError>, timeout = INFINITY;
+        CancelGroup => Result<(), AppError>, timeout = INFINITY;
     });
     casts!(GoalsServer, Cast {});
 }
@@ -326,6 +453,7 @@ impl GenServer for GoalsServer {
             board,
             terminals,
             issues,
+            busy: HashSet::new(),
         })
     }
 }
@@ -1196,8 +1324,21 @@ impl GoalsServer {
                 ..Default::default()
             })
             .collect();
-        let groups: Vec<(i64, String, String, String, String)> = sqlx::query_as(
-            "SELECT n, title, summary, state, pr_url FROM goal_groups WHERE goal_id = ? ORDER BY n",
+        type GroupRow = (
+            i64,
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            String,
+            String,
+            String,
+            String,
+        );
+        let groups: Vec<GroupRow> = sqlx::query_as(
+            "SELECT n, title, summary, state, pr_url, session_id, branch, patch_path, notes, done_by \
+             FROM goal_groups WHERE goal_id = ? ORDER BY n",
         )
         .bind(id)
         .fetch_all(self.pool())
@@ -1209,29 +1350,40 @@ impl GoalsServer {
         .bind(id)
         .fetch_all(self.pool())
         .await?;
+        let states: Vec<(i64, String)> = groups.iter().map(|g| (g.0, g.3.clone())).collect();
         let groups = groups
             .into_iter()
-            .map(|(n, title, summary, state, pr_url)| GoalGroup {
-                n: n as i32,
-                title,
-                summary,
-                state,
-                pr_url,
-                steps: steps
-                    .iter()
-                    .filter(|s| s.0 == n)
-                    .map(|s| GoalStep {
-                        id: s.1.clone(),
-                        text: s.2.clone(),
-                        manual: s.3.is_none(),
-                        verify: s.3.clone().unwrap_or_default(),
-                        done_ms: s.4.unwrap_or_default(),
-                        output: s.5.clone(),
+            .map(
+                |(n, title, summary, state, pr_url, session, branch, patch, notes, done_by)| {
+                    GoalGroup {
+                        locked: group::locked(&goal.progress, &states, n),
+                        n: n as i32,
+                        title,
+                        summary,
+                        state,
+                        pr_url,
+                        session_id: session.unwrap_or_default(),
+                        branch,
+                        patch_path: patch,
+                        notes,
+                        done_by,
+                        steps: steps
+                            .iter()
+                            .filter(|s| s.0 == n)
+                            .map(|s| GoalStep {
+                                id: s.1.clone(),
+                                text: s.2.clone(),
+                                manual: s.3.is_none(),
+                                verify: s.3.clone().unwrap_or_default(),
+                                done_ms: s.4.unwrap_or_default(),
+                                output: s.5.clone(),
+                                ..Default::default()
+                            })
+                            .collect(),
                         ..Default::default()
-                    })
-                    .collect(),
-                ..Default::default()
-            })
+                    }
+                },
+            )
             .collect();
         let corrections: Vec<(i64, String, String)> = sqlx::query_as(
             "SELECT created_ms, replaces, text FROM goal_corrections WHERE goal_id = ? ORDER BY created_ms",
@@ -1299,6 +1451,9 @@ pub fn export(got: &GetGoalResponse) -> String {
             if !x.summary.is_empty() {
                 out += &format!("{}\n\n", x.summary);
             }
+            if !x.pr_url.is_empty() {
+                out += &format!("PR: {}\n\n", x.pr_url);
+            }
             for s in &x.steps {
                 let check = if s.manual {
                     "manual".to_owned()
@@ -1310,6 +1465,9 @@ pub fn export(got: &GetGoalResponse) -> String {
                     if s.done_ms > 0 { "x" } else { " " },
                     s.text
                 );
+            }
+            if !x.notes.is_empty() {
+                out += &format!("\nNotes: {}\n", x.notes);
             }
         }
     }
@@ -1453,6 +1611,7 @@ mod tests {
             terminals: Terminals::new(pool.clone()).unwrap(),
             issues: Issues::new(board.clone()),
             board,
+            busy: HashSet::new(),
         };
         let done =
             tokio::time::timeout(std::time::Duration::from_secs(5), server.cancel_setup("s")).await;

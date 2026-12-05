@@ -28,7 +28,7 @@ use crate::otp::{
     CallError, ChildSpec, Ctx, Flags, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY,
     Reason, Reply, Restart, Strategy, Supervisor,
 };
-use crate::proto::anvil::v1::{TerminalSession, WatchTerminalsResponse};
+use crate::proto::anvil::v1::{GoalStep, TerminalSession, WatchTerminalsResponse};
 use crate::pty::{self, In, Out, Request};
 use crate::{casts, requests};
 
@@ -92,6 +92,19 @@ type Row = (
 pub const ISSUE: &str = "issue";
 /// A goal setup session (goals/group-sessions): Anvil's CLI directory, the goal-setup skill and its MCP tools.
 pub const SETUP: &str = "setup";
+/// A goal's group session (goals/group-sessions): in the group's worktree, with the group-session skill and tools.
+pub const GROUP: &str = "group";
+
+/// A group session's step, for its aside: session, goal, id, text, verify, done, output.
+type GroupStepRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<i64>,
+    String,
+);
 
 /// A purpose session's supervisor gives up on its third exit within `CRASH_PERIOD` (two restarts are allowed), and
 /// the session is left `crashing`. This is that supervisor's restart intensity.
@@ -810,7 +823,11 @@ impl TerminalsServer {
                  SELECT 1 FROM goals g JOIN goal_stages s ON s.goal_id = g.id \
                  WHERE g.session_id = terminals.id AND g.progress = 'setup' AND s.stage = 'plan' \
                  AND s.n = (SELECT MAX(n) FROM goal_stages WHERE goal_id = g.id AND stage = 'plan') \
-                 AND json_extract(s.json, '$.decision') IN ('approved', 'approved_with_feedback'))) \
+                 AND json_extract(s.json, '$.decision') IN ('approved', 'approved_with_feedback')) \
+               OR purpose = 'group' AND EXISTS (\
+                 SELECT 1 FROM goal_groups gg WHERE gg.session_id = terminals.id AND gg.state = 'running' \
+                 AND NOT EXISTS (SELECT 1 FROM goal_steps st WHERE st.goal_id = gg.goal_id \
+                   AND st.group_n = gg.n AND st.done_ms IS NULL))) \
              FROM terminals ORDER BY started_ms DESC",
         )
         .fetch_all(&self.shared.pool)
@@ -822,6 +839,22 @@ impl TerminalsServer {
                 return;
             }
         };
+        // Each group session's goal and steps, for the aside beside its terminal.
+        let steps: Vec<GroupStepRow> = match sqlx::query_as(
+                "SELECT gg.session_id, gg.goal_id, st.id, st.text, st.verify, st.done_ms, st.output \
+                 FROM goal_groups gg JOIN goal_steps st ON st.goal_id = gg.goal_id AND st.group_n = gg.n \
+                 WHERE gg.session_id IS NOT NULL \
+                 ORDER BY CAST(substr(st.id, instr(st.id, '.') + 1) AS INTEGER)",
+            )
+            .fetch_all(&self.shared.pool)
+            .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("anvil: reading group steps failed: {e}");
+                    return;
+                }
+            };
         let now = now_ms();
         let problem = self.problem.clone().unwrap_or_default();
         let live = self.live.clone();
@@ -848,7 +881,22 @@ impl TerminalsServer {
                     let running = activity.is_some() || ended.is_none();
                     let parsed = Kind::parse(&kind).unwrap_or(Kind::Shell);
                     let folder_gone = !Path::new(&cwd).is_dir();
+                    let mine = || steps.iter().filter(|st| st.0 == id);
+                    let goal_id = mine().next().map(|st| st.1.clone()).unwrap_or_default();
+                    let group_steps = mine()
+                        .map(|st| GoalStep {
+                            id: st.2.clone(),
+                            text: st.3.clone(),
+                            manual: st.4.is_none(),
+                            verify: st.4.clone().unwrap_or_default(),
+                            done_ms: st.5.unwrap_or_default(),
+                            output: st.6.clone(),
+                            ..Default::default()
+                        })
+                        .collect();
                     TerminalSession {
+                        goal_id,
+                        steps: group_steps,
                         running,
                         folder_gone,
                         attention: activity.is_some_and(|a| attention(parsed, *a, now)),
@@ -910,13 +958,14 @@ impl TerminalsServer {
             .ok_or_else(|| AppError::Invalid(format!("Unknown terminal kind: {kind}")))?;
         let purpose = match purpose {
             "" => "",
-            ISSUE | SETUP if kind == Kind::Shell => {
+            ISSUE | SETUP | GROUP if kind == Kind::Shell => {
                 return Err(AppError::Invalid(
-                    "A shell cannot run a New issue or goal setup session.".into(),
+                    "A shell cannot run a New issue, goal setup or group session.".into(),
                 ));
             }
             ISSUE => ISSUE,
             SETUP => SETUP,
+            GROUP => GROUP,
             other => return Err(AppError::Invalid(format!("Unknown purpose: {other}"))),
         };
         if !Path::new(cwd).is_dir() {

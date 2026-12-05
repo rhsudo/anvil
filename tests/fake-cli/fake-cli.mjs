@@ -4,8 +4,11 @@
 // reports each resize. `propose <title>` calls Anvil's `propose_issue` the way a New issue session's CLI does (its MCP
 // entry in Anvil's CLI directory, the token and session from its environment) and prints the answer. In a goal setup
 // session, `interview`, `facts` and `plan <file>` call `propose_interview`, `propose_facts` and `propose_plan` (the
-// plan read from <file> in its folder). `exit` exits.
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+// plan read from <file> in its folder). In a group session, `status`, `step <id>`, `deviation <text>` and
+// `finish <notes>` call group_status, complete_step, record_deviation and finish_group; `make <file>` writes a file and
+// `commit <message>` commits everything, as the agent's work. `exit` exits.
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 // As Claude Code does in its config directory: the conversation in `projects/<cwd>/<session>.jsonl`.
 const args = process.argv.slice(2);
@@ -78,7 +81,27 @@ process.stdin.on('data', (chunk) => {
 		if (line === 'bell') process.stdout.write('\x07rang\r\n');
 		else if (line === 'exit') process.exit(0);
 		else if (line === 'alt') process.stdout.write('\x1b[?1049h\x1b[HALT SCREEN\r\n');
-		else if (line.startsWith('propose ') || line === 'interview' || line === 'facts' || line.startsWith('plan ')) {
+		else if (line.startsWith('make ')) {
+			writeFileSync(line.slice(5), 'made\n');
+			process.stdout.write('made\r\n');
+		} else if (line.startsWith('commit ')) {
+			execFileSync('git', ['add', '-A']);
+			execFileSync('git', ['commit', '-qm', line.slice(7)]);
+			process.stdout.write('committed\r\n');
+		} else if (line === 'status' || line.startsWith('step ') || line.startsWith('deviation ') || line.startsWith('finish ')) {
+			const [name, args] =
+				line === 'status'
+					? ['group_status', {}]
+					: line.startsWith('step ')
+						? ['complete_step', { id: line.slice(5) }]
+						: line.startsWith('deviation ')
+							? ['record_deviation', { text: line.slice(10) }]
+							: ['finish_group', { notes: line.slice(7) }];
+			void call(name, args).then(
+				(a) => process.stdout.write(`answer: ${a.replaceAll('\n', '\r\n')}\r\n`),
+				(e) => process.stdout.write(`answer error: ${e}\r\n`)
+			);
+		} else if (line.startsWith('propose ') || line === 'interview' || line === 'facts' || line.startsWith('plan ')) {
 			let asked;
 			if (line.startsWith('propose ')) {
 				transcript('assistant', `I propose: ${line.slice(8)}`);

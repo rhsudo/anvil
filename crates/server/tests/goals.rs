@@ -256,6 +256,10 @@ Facts: 2
 
 /// Facts accepted, then the plan proposed and decided: the setup session is ready to close.
 async fn through_plan(a: &Anvil, session: &str, decision: &str) -> String {
+    through_plan_with(a, session, decision, PLAN).await
+}
+
+async fn through_plan_with(a: &Anvil, session: &str, decision: &str, plan: &str) -> String {
     let f = a.tool(session, "propose_facts", json!({ "facts": facts() }));
     waiting(a, session, "facts").await;
     decide(a, session, "DECISION_APPROVE", "", accepted()).await;
@@ -265,7 +269,7 @@ async fn through_plan(a: &Anvil, session: &str, decision: &str) -> String {
         got.contains("- 2: The reader sees a progress bar. (manual check)"),
         "the edit reaches the agent: {got}"
     );
-    let p = a.tool(session, "propose_plan", json!({ "markdown": PLAN }));
+    let p = a.tool(session, "propose_plan", json!({ "markdown": plan }));
     let shown = waiting(a, session, "plan").await;
     let groups: Value = serde_json::from_str(shown["json"].as_str().unwrap()).unwrap();
     assert_eq!(groups["groups"].as_array().unwrap().len(), 2, "{shown}");
@@ -706,4 +710,405 @@ async fn a_correction_is_kept_with_its_date_and_the_wording_it_replaces() {
         md.contains("Use a spinner after all. (replaces: \"Show a progress bar\")"),
         "{md}"
     );
+}
+
+// Group sessions (goals/group-sessions PR 3a).
+
+const GROUPS: &str = "# Plan: two files
+
+## Group 1: First file
+
+Facts: 1
+
+- [ ] Write a.txt — verify: `test -f a.txt`
+- [ ] Look at it — verify: manual
+
+## Group 2: Second file
+
+Facts: 2
+
+- [ ] Write b.txt — verify: `test -f b.txt`
+";
+
+const ME: &str = "me@example.com";
+
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// `a.work` as a repository with one commit on main, pushed to a bare `origin` beside it.
+fn repository(a: &Anvil) -> String {
+    let work = a.work.path();
+    let origin = a.dir.path().join("origin.git");
+    git(
+        a.dir.path(),
+        &[
+            "init",
+            "-q",
+            "--bare",
+            "-b",
+            "main",
+            origin.to_str().unwrap(),
+        ],
+    );
+    git(work, &["init", "-q", "-b", "main"]);
+    git(work, &["config", "user.email", ME]);
+    git(work, &["config", "user.name", "Me"]);
+    std::fs::write(work.join("README"), "hello\n").unwrap();
+    git(work, &["add", "README"]);
+    git(work, &["commit", "-q", "-m", "First"]);
+    git(work, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    git(work, &["push", "-q", "-u", "origin", "main"]);
+    git(work, &["remote", "set-head", "origin", "main"]);
+    git(work, &["rev-parse", "HEAD"])
+}
+
+/// A goal with GROUPS, ready, in a repository: its id and slug.
+async fn ready_groups(a: &Anvil) -> (String, String) {
+    repository(a);
+    let issue = issue(a, true).await;
+    let (goal, session) = start_setup(a, &issue).await;
+    through_plan_with(a, &session, "DECISION_APPROVE", GROUPS).await;
+    session_until(&a.base, &session, |s| s["canClose"] == true).await;
+    a.ok("TerminalService/CloseSession", json!({ "id": session }))
+        .await;
+    let slug = get_goal(a, &goal).await["goal"]["slug"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (goal, slug)
+}
+
+async fn start_group(a: &Anvil, goal: &str, n: i32) -> String {
+    let r = a
+        .ok(
+            "GoalService/StartGroup",
+            json!({ "goalId": goal, "n": n, "kind": "claude" }),
+        )
+        .await;
+    r["sessionId"].as_str().unwrap().to_owned()
+}
+
+fn group(got: &Value, n: i64) -> Value {
+    got["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["n"] == n)
+        .unwrap()
+        .clone()
+}
+
+fn worktree(a: &Anvil, goal: &str, n: u32) -> std::path::PathBuf {
+    let name = a.work.path().file_name().unwrap().to_owned();
+    a.dir
+        .path()
+        .join("worktrees")
+        .join(goal)
+        .join(n.to_string())
+        .join(name)
+}
+
+#[tokio::test]
+async fn groups_start_in_order_in_their_own_worktree_and_each_step_needs_its_verify() {
+    let a = setup().await;
+    let (goal, slug) = ready_groups(&a).await;
+    let got = get_goal(&a, &goal).await;
+    assert!(group(&got, 1)["locked"].is_null(), "{got}");
+    let why = a
+        .refused(
+            "GoalService/StartGroup",
+            json!({ "goalId": goal, "n": 2, "kind": "claude" }),
+        )
+        .await;
+    assert!(why.contains("Waiting for group 1"), "{why}");
+
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    assert_eq!(git(&wt, &["branch", "--show-current"]), format!("{slug}-1"));
+    assert_eq!(
+        git(&wt, &["rev-parse", "HEAD"]),
+        git(a.work.path(), &["rev-parse", "origin/main"]),
+        "from the fetched default branch"
+    );
+    let brief = std::fs::read_to_string(wt.join(format!("goals/{slug}/brief.md"))).unwrap();
+    assert!(
+        brief.contains("1.1 Write a.txt — verify: `test -f a.txt`"),
+        "{brief}"
+    );
+    assert!(wt.join(format!("goals/{slug}/plan.md")).exists());
+    assert_eq!(
+        git(&wt, &["status", "--porcelain"]),
+        "",
+        "the goal's copy stays out of Git"
+    );
+    let s = session_until(&a.base, &session, |s| {
+        s["steps"].as_array().is_some_and(|st| st.len() == 2)
+    })
+    .await;
+    assert_eq!(
+        (s["purpose"].as_str(), s["goalId"].as_str()),
+        (Some("group"), Some(goal.as_str()))
+    );
+    let again = a
+        .refused(
+            "GoalService/StartGroup",
+            json!({ "goalId": goal, "n": 1, "kind": "claude" }),
+        )
+        .await;
+    assert!(again.contains("Running"), "{again}");
+
+    let token = a.token();
+    let tool = |name: &'static str, args: Value| {
+        let (base, token, session) = (a.base.clone(), token.clone(), session.clone());
+        async move { mcp(&base, &token, &session, name, args).await }
+    };
+    let status: Value = serde_json::from_str(&tool("group_status", json!({})).await).unwrap();
+    assert_eq!(status["next"], "1.1", "{status}");
+    let r = tool("complete_step", json!({ "id": "1.2" })).await;
+    assert!(r.contains("not next"), "{r}");
+    let r = a
+        .refused(
+            "GoalService/TickStep",
+            json!({ "goalId": goal, "stepId": "1.1" }),
+        )
+        .await;
+    assert!(
+        r.contains("verify command proves it"),
+        "the reader cannot tick a checked step: {r}"
+    );
+    let r = tool("complete_step", json!({ "id": "1.1" })).await;
+    assert!(r.starts_with("failed"), "a.txt is missing: {r}");
+    std::fs::write(wt.join("a.txt"), "a\n").unwrap();
+    let r = tool("complete_step", json!({ "id": "1.1" })).await;
+    assert!(r.starts_with("passed"), "{r}");
+    let r = tool("complete_step", json!({ "id": "1.2" })).await;
+    assert!(r.contains("manual"), "{r}");
+    a.ok(
+        "GoalService/TickStep",
+        json!({ "goalId": goal, "stepId": "1.2" }),
+    )
+    .await;
+    let r = tool(
+        "record_deviation",
+        json!({ "text": "a.txt holds one line" }),
+    )
+    .await;
+    assert_eq!(r, "recorded.");
+    let r = tool("finish_group", json!({ "notes": "Adds a.txt." })).await;
+    assert!(r.starts_with("finished"), "{r}");
+    session_until(&a.base, &session, |s| s["canClose"] == true).await;
+    let got = get_goal(&a, &goal).await;
+    let g1 = group(&got, 1);
+    assert_eq!(
+        (g1["state"].as_str(), g1["notes"].as_str()),
+        (Some("running"), Some("Adds a.txt."))
+    );
+    assert!(
+        got["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Notes: Adds a.txt.")
+    );
+
+    // The tools are a group session's only.
+    let other = start(&a, a.work.path(), "issue").await;
+    let r = mcp(
+        &a.base,
+        &token,
+        &other,
+        "complete_step",
+        json!({ "id": "1.1" }),
+    )
+    .await;
+    assert!(r.contains("only in a running group session"), "{r}");
+    a.refused(
+        "TerminalService/StartTerminal",
+        json!({ "kind": "claude", "cwd": a.work.path(), "purpose": "group" }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn close_checks_the_tree_and_the_commits_and_group_done_starts_the_next_from_its_branch() {
+    let a = setup().await;
+    let (goal, slug) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    std::fs::write(wt.join("a.txt"), "a\n").unwrap();
+    let token = a.token();
+    let r = mcp(
+        &a.base,
+        &token,
+        &session,
+        "complete_step",
+        json!({ "id": "1.1" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    a.ok(
+        "GoalService/TickStep",
+        json!({ "goalId": goal, "stepId": "1.2" }),
+    )
+    .await;
+
+    let close = || a.refused("TerminalService/CloseSession", json!({ "id": session }));
+    let r = close().await;
+    assert!(r.contains("commit or remove") && r.contains("a.txt"), "{r}");
+    git(&wt, &["add", "a.txt"]);
+    git(
+        &wt,
+        &[
+            "-c",
+            "user.email=other@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "Add a",
+            "--author",
+            "Other <other@example.com>",
+        ],
+    );
+    let r = close().await;
+    assert!(r.contains("authored by other@example.com"), "{r}");
+    git(
+        &wt,
+        &[
+            "commit",
+            "-q",
+            "--amend",
+            "--reset-author",
+            "-m",
+            "Add a\n\nCo-Authored-By: Bot <bot@example.com>",
+        ],
+    );
+    let r = close().await;
+    assert!(r.contains("Co-Authored-By"), "{r}");
+    git(&wt, &["commit", "-q", "--amend", "-m", "Add a"]);
+    a.ok("TerminalService/CloseSession", json!({ "id": session }))
+        .await;
+    assert!(!wt.exists(), "a closed group's worktree goes");
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(group(&got, 1)["state"], "closed");
+    assert!(
+        group(&got, 2)["locked"]
+            .as_str()
+            .unwrap()
+            .contains("Group 1 is closed"),
+        "{got}"
+    );
+
+    a.ok("GoalService/GroupDone", json!({ "goalId": goal, "n": 1 }))
+        .await;
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(
+        (
+            group(&got, 1)["state"].as_str(),
+            group(&got, 1)["doneBy"].as_str()
+        ),
+        (Some("done"), Some("reader"))
+    );
+    assert_eq!(get_goal(&a, &goal).await["goal"]["progress"], "ready");
+    let second = start_group(&a, &goal, 2).await;
+    let wt2 = worktree(&a, &goal, 2);
+    assert_eq!(
+        git(&wt2, &["rev-parse", "HEAD"]),
+        git(a.work.path(), &["rev-parse", &format!("{slug}-1")]),
+        "after Group done, the next group starts from its branch"
+    );
+
+    // The last group done: the goal is done.
+    std::fs::write(wt2.join("b.txt"), "b\n").unwrap();
+    git(&wt2, &["add", "b.txt"]);
+    git(&wt2, &["commit", "-q", "-m", "Add b"]);
+    let r = mcp(
+        &a.base,
+        &token,
+        &second,
+        "complete_step",
+        json!({ "id": "2.1" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    a.ok("TerminalService/CloseSession", json!({ "id": second }))
+        .await;
+    a.ok("GoalService/GroupDone", json!({ "goalId": goal, "n": 2 }))
+        .await;
+    assert_eq!(get_goal(&a, &goal).await["goal"]["progress"], "done");
+}
+
+#[tokio::test]
+async fn cancel_saves_committed_and_uncommitted_work_as_a_patch_and_resets_the_group() {
+    let a = setup().await;
+    let (goal, slug) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    std::fs::write(wt.join("a.txt"), "committed\n").unwrap();
+    git(&wt, &["add", "a.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add a"]);
+    std::fs::write(wt.join("c.txt"), "not committed\n").unwrap();
+    let r = mcp(
+        &a.base,
+        &a.token(),
+        &session,
+        "complete_step",
+        json!({ "id": "1.1" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    let got = get_goal(&a, &goal).await;
+    let g1 = group(&got, 1);
+    assert_eq!(g1["state"], "not_started", "{g1}");
+    assert!(
+        g1["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|s| s["doneMs"].is_null()),
+        "{g1}"
+    );
+    let patch = std::fs::read_to_string(g1["patchPath"].as_str().unwrap()).unwrap();
+    assert!(
+        patch.contains("+committed") && patch.contains("+not committed"),
+        "{patch}"
+    );
+    assert!(!wt.exists());
+    assert_eq!(
+        git(a.work.path(), &["branch", "--list", &format!("{slug}-1")]),
+        ""
+    );
+    let again = start_group(&a, &goal, 1).await;
+    assert!(
+        !worktree(&a, &goal, 1).join("a.txt").exists(),
+        "a restart starts clean"
+    );
+
+    // Two Cancels from the same base with no commit (the same HEAD) keep both patches.
+    std::fs::write(worktree(&a, &goal, 1).join("x.txt"), "x\n").unwrap();
+    a.ok("TerminalService/CancelSession", json!({ "id": again }))
+        .await;
+    let third = start_group(&a, &goal, 1).await;
+    std::fs::write(worktree(&a, &goal, 1).join("y.txt"), "y\n").unwrap();
+    a.ok("TerminalService/CancelSession", json!({ "id": third }))
+        .await;
+    let patches: Vec<String> = std::fs::read_dir(a.dir.path().join("patches"))
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect();
+    assert_eq!(patches.len(), 3, "{patches:?}");
+    assert!(patches.iter().any(|p| p.contains("+x")) && patches.iter().any(|p| p.contains("+y")));
 }

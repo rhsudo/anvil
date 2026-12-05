@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package anvil.v1;
 
+import "anvil/v1/goal.proto";
 import "anvil/v1/issue.proto";
 
 // Terminal sessions in the Local tab: an agent CLI or a shell in a real PTY, run as the reader in a worktree, owned by
@@ -56,13 +57,16 @@ message TerminalSession {
   bool resumable = 11;
   // An ended session's last visible screen, as plain text; empty while it runs.
   string last_screen = 12;
-  // "issue" for a New issue session, else empty.
+  // issue (New issue) | setup (goal setup) | group (a goal's group), else empty.
   string purpose = 13;
   // A purpose session's state: running | paused | crashing (it kept exiting) | cancelled | closed. Empty for an
   // ordinary session, which has Stop instead. A running one whose CLI exits is restarted in the same conversation.
   string state = 14;
   // Close is allowed now (New issue: the issue is approved). Decided by Anvil.
   bool can_close = 15;
+  // A group session's goal and its group's steps, live.
+  string goal_id = 16;
+  repeated GoalStep steps = 17;
 }
 
 message WatchTerminalsRequest {}

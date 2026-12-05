@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/goal.proto.
  */
 export const file_anvil_v1_goal: GenFile = /*@__PURE__*/
-  fileDesc("ChNhbnZpbC92MS9nb2FsLnByb3RvEghhbnZpbC52MSKEAgoER29hbBIKCgJpZBgBIAEoCRIQCghpc3N1ZV9pZBgCIAEoCRITCgtpc3N1ZV90aXRsZRgDIAEoCRIUCgxjb250aW51ZXNfaWQYBCABKAkSFwoPY29udGludWVkX2J5X2lkGAUgASgJEhIKCnNlc3Npb25faWQYBiABKAkSDAoEc2x1ZxgHIAEoCRINCgV0aXRsZRgIIAEoCRILCgNjd2QYCSABKAkSDAoEa2luZBgKIAEoCRIQCghwcm9ncmVzcxgLIAEoCRIUCgxlbmRlZF9yZWFzb24YDCABKAkSEgoKY3JlYXRlZF9tcxgNIAEoAxISCgp1cGRhdGVkX21zGA4gASgDImcKCUdvYWxTdGFnZRINCgVzdGFnZRgBIAEoCRIJCgFuGAIgASgFEhAKCG1hcmtkb3duGAMgASgJEgwKBGh0bWwYBCABKAkSDAoEanNvbhgFIAEoCRISCgpjcmVhdGVkX21zGAYgASgDImUKCEdvYWxTdGVwEgoKAmlkGAEgASgJEgwKBHRleHQYAiABKAkSDgoGdmVyaWZ5GAMgASgJEg4KBm1hbnVhbBgEIAEoCBIPCgdkb25lX21zGAUgASgDEg4KBm91dHB1dBgGIAEoCSJ4CglHb2FsR3JvdXASCQoBbhgBIAEoBRINCgV0aXRsZRgCIAEoCRIPCgdzdW1tYXJ5GAMgASgJEg0KBXN0YXRlGAQgASgJEg4KBnByX3VybBgFIAEoCRIhCgVzdGVwcxgGIAMoCzISLmFudmlsLnYxLkdvYWxTdGVwIkQKDkdvYWxDb3JyZWN0aW9uEhIKCmNyZWF0ZWRfbXMYASABKAMSEAoIcmVwbGFjZXMYAiABKAkSDAoEdGV4dBgDIAEoCSJCCg1Hb2FsRGV2aWF0aW9uEg8KB2dyb3VwX24YASABKAUSDAoEdGV4dBgCIAEoCRISCgpjcmVhdGVkX21zGAMgASgDIjMKEVN0YXJ0U2V0dXBSZXF1ZXN0EhAKCGlzc3VlX2lkGAEgASgJEgwKBGtpbmQYAiABKAkiRgoSU3RhcnRTZXR1cFJlc3BvbnNlEhwKBGdvYWwYASABKAsyDi5hbnZpbC52MS5Hb2FsEhIKCnNlc3Npb25faWQYAiABKAkidQoZRGVjaWRlR29hbFByb3Bvc2FsUmVxdWVzdBISCgpzZXNzaW9uX2lkGAEgASgJEiQKCGRlY2lzaW9uGAIgASgOMhIuYW52aWwudjEuRGVjaXNpb24SEAoIZmVlZGJhY2sYAyABKAkSDAoEanNvbhgEIAEoCSIcChpEZWNpZGVHb2FsUHJvcG9zYWxSZXNwb25zZSISChBMaXN0R29hbHNSZXF1ZXN0IjIKEUxpc3RHb2Fsc1Jlc3BvbnNlEh0KBWdvYWxzGAEgAygLMg4uYW52aWwudjEuR29hbCIcCg5HZXRHb2FsUmVxdWVzdBIKCgJpZBgBIAEoCSLnAQoPR2V0R29hbFJlc3BvbnNlEhwKBGdvYWwYASABKAsyDi5hbnZpbC52MS5Hb2FsEiMKBnN0YWdlcxgCIAMoCzITLmFudmlsLnYxLkdvYWxTdGFnZRIjCgZncm91cHMYAyADKAsyEy5hbnZpbC52MS5Hb2FsR3JvdXASLQoLY29ycmVjdGlvbnMYBCADKAsyGC5hbnZpbC52MS5Hb2FsQ29ycmVjdGlvbhIrCgpkZXZpYXRpb25zGAUgAygLMhcuYW52aWwudjEuR29hbERldmlhdGlvbhIQCghtYXJrZG93bhgGIAEoCSIsCg5FbmRHb2FsUmVxdWVzdBIKCgJpZBgBIAEoCRIOCgZyZWFzb24YAiABKAkiLwoPRW5kR29hbFJlc3BvbnNlEhwKBGdvYWwYASABKAsyDi5hbnZpbC52MS5Hb2FsIi8KE0NvbnRpbnVlR29hbFJlcXVlc3QSCgoCaWQYASABKAkSDAoEa2luZBgCIAEoCSJIChRDb250aW51ZUdvYWxSZXNwb25zZRIcCgRnb2FsGAEgASgLMg4uYW52aWwudjEuR29hbBISCgpzZXNzaW9uX2lkGAIgASgJIkIKFEFkZENvcnJlY3Rpb25SZXF1ZXN0EgoKAmlkGAEgASgJEgwKBHRleHQYAiABKAkSEAoIcmVwbGFjZXMYAyABKAkiFwoVQWRkQ29ycmVjdGlvblJlc3BvbnNlMp4ECgtHb2FsU2VydmljZRJHCgpTdGFydFNldHVwEhsuYW52aWwudjEuU3RhcnRTZXR1cFJlcXVlc3QaHC5hbnZpbC52MS5TdGFydFNldHVwUmVzcG9uc2USXwoSRGVjaWRlR29hbFByb3Bvc2FsEiMuYW52aWwudjEuRGVjaWRlR29hbFByb3Bvc2FsUmVxdWVzdBokLmFudmlsLnYxLkRlY2lkZUdvYWxQcm9wb3NhbFJlc3BvbnNlEkQKCUxpc3RHb2FscxIaLmFudmlsLnYxLkxpc3RHb2Fsc1JlcXVlc3QaGy5hbnZpbC52MS5MaXN0R29hbHNSZXNwb25zZRI+CgdHZXRHb2FsEhguYW52aWwudjEuR2V0R29hbFJlcXVlc3QaGS5hbnZpbC52MS5HZXRHb2FsUmVzcG9uc2USPgoHRW5kR29hbBIYLmFudmlsLnYxLkVuZEdvYWxSZXF1ZXN0GhkuYW52aWwudjEuRW5kR29hbFJlc3BvbnNlEk0KDENvbnRpbnVlR29hbBIdLmFudmlsLnYxLkNvbnRpbnVlR29hbFJlcXVlc3QaHi5hbnZpbC52MS5Db250aW51ZUdvYWxSZXNwb25zZRJQCg1BZGRDb3JyZWN0aW9uEh4uYW52aWwudjEuQWRkQ29ycmVjdGlvblJlcXVlc3QaHy5hbnZpbC52MS5BZGRDb3JyZWN0aW9uUmVzcG9uc2ViBnByb3RvMw", [file_anvil_v1_issue]);
+  fileDesc("ChNhbnZpbC92MS9nb2FsLnByb3RvEghhbnZpbC52MSKEAgoER29hbBIKCgJpZBgBIAEoCRIQCghpc3N1ZV9pZBgCIAEoCRITCgtpc3N1ZV90aXRsZRgDIAEoCRIUCgxjb250aW51ZXNfaWQYBCABKAkSFwoPY29udGludWVkX2J5X2lkGAUgASgJEhIKCnNlc3Npb25faWQYBiABKAkSDAoEc2x1ZxgHIAEoCRINCgV0aXRsZRgIIAEoCRILCgNjd2QYCSABKAkSDAoEa2luZBgKIAEoCRIQCghwcm9ncmVzcxgLIAEoCRIUCgxlbmRlZF9yZWFzb24YDCABKAkSEgoKY3JlYXRlZF9tcxgNIAEoAxISCgp1cGRhdGVkX21zGA4gASgDImcKCUdvYWxTdGFnZRINCgVzdGFnZRgBIAEoCRIJCgFuGAIgASgFEhAKCG1hcmtkb3duGAMgASgJEgwKBGh0bWwYBCABKAkSDAoEanNvbhgFIAEoCRISCgpjcmVhdGVkX21zGAYgASgDImUKCEdvYWxTdGVwEgoKAmlkGAEgASgJEgwKBHRleHQYAiABKAkSDgoGdmVyaWZ5GAMgASgJEg4KBm1hbnVhbBgEIAEoCBIPCgdkb25lX21zGAUgASgDEg4KBm91dHB1dBgGIAEoCSLgAQoJR29hbEdyb3VwEgkKAW4YASABKAUSDQoFdGl0bGUYAiABKAkSDwoHc3VtbWFyeRgDIAEoCRINCgVzdGF0ZRgEIAEoCRIOCgZwcl91cmwYBSABKAkSIQoFc3RlcHMYBiADKAsyEi5hbnZpbC52MS5Hb2FsU3RlcBIOCgZsb2NrZWQYByABKAkSEgoKc2Vzc2lvbl9pZBgIIAEoCRIOCgZicmFuY2gYCSABKAkSEgoKcGF0Y2hfcGF0aBgKIAEoCRINCgVub3RlcxgLIAEoCRIPCgdkb25lX2J5GAwgASgJIkQKDkdvYWxDb3JyZWN0aW9uEhIKCmNyZWF0ZWRfbXMYASABKAMSEAoIcmVwbGFjZXMYAiABKAkSDAoEdGV4dBgDIAEoCSJCCg1Hb2FsRGV2aWF0aW9uEg8KB2dyb3VwX24YASABKAUSDAoEdGV4dBgCIAEoCRISCgpjcmVhdGVkX21zGAMgASgDIjMKEVN0YXJ0U2V0dXBSZXF1ZXN0EhAKCGlzc3VlX2lkGAEgASgJEgwKBGtpbmQYAiABKAkiRgoSU3RhcnRTZXR1cFJlc3BvbnNlEhwKBGdvYWwYASABKAsyDi5hbnZpbC52MS5Hb2FsEhIKCnNlc3Npb25faWQYAiABKAkidQoZRGVjaWRlR29hbFByb3Bvc2FsUmVxdWVzdBISCgpzZXNzaW9uX2lkGAEgASgJEiQKCGRlY2lzaW9uGAIgASgOMhIuYW52aWwudjEuRGVjaXNpb24SEAoIZmVlZGJhY2sYAyABKAkSDAoEanNvbhgEIAEoCSIcChpEZWNpZGVHb2FsUHJvcG9zYWxSZXNwb25zZSISChBMaXN0R29hbHNSZXF1ZXN0IjIKEUxpc3RHb2Fsc1Jlc3BvbnNlEh0KBWdvYWxzGAEgAygLMg4uYW52aWwudjEuR29hbCIcCg5HZXRHb2FsUmVxdWVzdBIKCgJpZBgBIAEoCSLnAQoPR2V0R29hbFJlc3BvbnNlEhwKBGdvYWwYASABKAsyDi5hbnZpbC52MS5Hb2FsEiMKBnN0YWdlcxgCIAMoCzITLmFudmlsLnYxLkdvYWxTdGFnZRIjCgZncm91cHMYAyADKAsyEy5hbnZpbC52MS5Hb2FsR3JvdXASLQoLY29ycmVjdGlvbnMYBCADKAsyGC5hbnZpbC52MS5Hb2FsQ29ycmVjdGlvbhIrCgpkZXZpYXRpb25zGAUgAygLMhcuYW52aWwudjEuR29hbERldmlhdGlvbhIQCghtYXJrZG93bhgGIAEoCSIsCg5FbmRHb2FsUmVxdWVzdBIKCgJpZBgBIAEoCRIOCgZyZWFzb24YAiABKAkiLwoPRW5kR29hbFJlc3BvbnNlEhwKBGdvYWwYASABKAsyDi5hbnZpbC52MS5Hb2FsIi8KE0NvbnRpbnVlR29hbFJlcXVlc3QSCgoCaWQYASABKAkSDAoEa2luZBgCIAEoCSJIChRDb250aW51ZUdvYWxSZXNwb25zZRIcCgRnb2FsGAEgASgLMg4uYW52aWwudjEuR29hbBISCgpzZXNzaW9uX2lkGAIgASgJIkIKFEFkZENvcnJlY3Rpb25SZXF1ZXN0EgoKAmlkGAEgASgJEgwKBHRleHQYAiABKAkSEAoIcmVwbGFjZXMYAyABKAkiFwoVQWRkQ29ycmVjdGlvblJlc3BvbnNlIj0KEVN0YXJ0R3JvdXBSZXF1ZXN0Eg8KB2dvYWxfaWQYASABKAkSCQoBbhgCIAEoBRIMCgRraW5kGAMgASgJIigKElN0YXJ0R3JvdXBSZXNwb25zZRISCgpzZXNzaW9uX2lkGAEgASgJIjMKD1RpY2tTdGVwUmVxdWVzdBIPCgdnb2FsX2lkGAEgASgJEg8KB3N0ZXBfaWQYAiABKAkiEgoQVGlja1N0ZXBSZXNwb25zZSIuChBHcm91cERvbmVSZXF1ZXN0Eg8KB2dvYWxfaWQYASABKAkSCQoBbhgCIAEoBSITChFHcm91cERvbmVSZXNwb25zZTLwBQoLR29hbFNlcnZpY2USRwoKU3RhcnRTZXR1cBIbLmFudmlsLnYxLlN0YXJ0U2V0dXBSZXF1ZXN0GhwuYW52aWwudjEuU3RhcnRTZXR1cFJlc3BvbnNlEl8KEkRlY2lkZUdvYWxQcm9wb3NhbBIjLmFudmlsLnYxLkRlY2lkZUdvYWxQcm9wb3NhbFJlcXVlc3QaJC5hbnZpbC52MS5EZWNpZGVHb2FsUHJvcG9zYWxSZXNwb25zZRJECglMaXN0R29hbHMSGi5hbnZpbC52MS5MaXN0R29hbHNSZXF1ZXN0GhsuYW52aWwudjEuTGlzdEdvYWxzUmVzcG9uc2USPgoHR2V0R29hbBIYLmFudmlsLnYxLkdldEdvYWxSZXF1ZXN0GhkuYW52aWwudjEuR2V0R29hbFJlc3BvbnNlEj4KB0VuZEdvYWwSGC5hbnZpbC52MS5FbmRHb2FsUmVxdWVzdBoZLmFudmlsLnYxLkVuZEdvYWxSZXNwb25zZRJNCgxDb250aW51ZUdvYWwSHS5hbnZpbC52MS5Db250aW51ZUdvYWxSZXF1ZXN0Gh4uYW52aWwudjEuQ29udGludWVHb2FsUmVzcG9uc2USUAoNQWRkQ29ycmVjdGlvbhIeLmFudmlsLnYxLkFkZENvcnJlY3Rpb25SZXF1ZXN0Gh8uYW52aWwudjEuQWRkQ29ycmVjdGlvblJlc3BvbnNlEkcKClN0YXJ0R3JvdXASGy5hbnZpbC52MS5TdGFydEdyb3VwUmVxdWVzdBocLmFudmlsLnYxLlN0YXJ0R3JvdXBSZXNwb25zZRJBCghUaWNrU3RlcBIZLmFudmlsLnYxLlRpY2tTdGVwUmVxdWVzdBoaLmFudmlsLnYxLlRpY2tTdGVwUmVzcG9uc2USRAoJR3JvdXBEb25lEhouYW52aWwudjEuR3JvdXBEb25lUmVxdWVzdBobLmFudmlsLnYxLkdyb3VwRG9uZVJlc3BvbnNlYgZwcm90bzM", [file_anvil_v1_issue]);
 
 /**
  * @generated from message anvil.v1.Goal
@@ -235,6 +235,48 @@ export type GoalGroup = Message<"anvil.v1.GoalGroup"> & {
    * @generated from field: repeated anvil.v1.GoalStep steps = 6;
    */
   steps: GoalStep[];
+
+  /**
+   * Why Start group is refused now; empty when it can start. Decided by Anvil.
+   *
+   * @generated from field: string locked = 7;
+   */
+  locked: string;
+
+  /**
+   * The group session, while it runs.
+   *
+   * @generated from field: string session_id = 8;
+   */
+  sessionId: string;
+
+  /**
+   * <slug>-<n>
+   *
+   * @generated from field: string branch = 9;
+   */
+  branch: string;
+
+  /**
+   * The patch Cancel saved of the group's work, if any.
+   *
+   * @generated from field: string patch_path = 10;
+   */
+  patchPath: string;
+
+  /**
+   * The agent's notes from finish_group.
+   *
+   * @generated from field: string notes = 11;
+   */
+  notes: string;
+
+  /**
+   * merge | reader (Group done); empty until done.
+   *
+   * @generated from field: string done_by = 12;
+   */
+  doneBy: string;
 };
 
 /**
@@ -612,6 +654,124 @@ export const AddCorrectionResponseSchema: GenMessage<AddCorrectionResponse> = /*
   messageDesc(file_anvil_v1_goal, 19);
 
 /**
+ * @generated from message anvil.v1.StartGroupRequest
+ */
+export type StartGroupRequest = Message<"anvil.v1.StartGroupRequest"> & {
+  /**
+   * @generated from field: string goal_id = 1;
+   */
+  goalId: string;
+
+  /**
+   * @generated from field: int32 n = 2;
+   */
+  n: number;
+
+  /**
+   * claude | pi
+   *
+   * @generated from field: string kind = 3;
+   */
+  kind: string;
+};
+
+/**
+ * Describes the message anvil.v1.StartGroupRequest.
+ * Use `create(StartGroupRequestSchema)` to create a new message.
+ */
+export const StartGroupRequestSchema: GenMessage<StartGroupRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_goal, 20);
+
+/**
+ * @generated from message anvil.v1.StartGroupResponse
+ */
+export type StartGroupResponse = Message<"anvil.v1.StartGroupResponse"> & {
+  /**
+   * @generated from field: string session_id = 1;
+   */
+  sessionId: string;
+};
+
+/**
+ * Describes the message anvil.v1.StartGroupResponse.
+ * Use `create(StartGroupResponseSchema)` to create a new message.
+ */
+export const StartGroupResponseSchema: GenMessage<StartGroupResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_goal, 21);
+
+/**
+ * @generated from message anvil.v1.TickStepRequest
+ */
+export type TickStepRequest = Message<"anvil.v1.TickStepRequest"> & {
+  /**
+   * @generated from field: string goal_id = 1;
+   */
+  goalId: string;
+
+  /**
+   * N.M
+   *
+   * @generated from field: string step_id = 2;
+   */
+  stepId: string;
+};
+
+/**
+ * Describes the message anvil.v1.TickStepRequest.
+ * Use `create(TickStepRequestSchema)` to create a new message.
+ */
+export const TickStepRequestSchema: GenMessage<TickStepRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_goal, 22);
+
+/**
+ * @generated from message anvil.v1.TickStepResponse
+ */
+export type TickStepResponse = Message<"anvil.v1.TickStepResponse"> & {
+};
+
+/**
+ * Describes the message anvil.v1.TickStepResponse.
+ * Use `create(TickStepResponseSchema)` to create a new message.
+ */
+export const TickStepResponseSchema: GenMessage<TickStepResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_goal, 23);
+
+/**
+ * @generated from message anvil.v1.GroupDoneRequest
+ */
+export type GroupDoneRequest = Message<"anvil.v1.GroupDoneRequest"> & {
+  /**
+   * @generated from field: string goal_id = 1;
+   */
+  goalId: string;
+
+  /**
+   * @generated from field: int32 n = 2;
+   */
+  n: number;
+};
+
+/**
+ * Describes the message anvil.v1.GroupDoneRequest.
+ * Use `create(GroupDoneRequestSchema)` to create a new message.
+ */
+export const GroupDoneRequestSchema: GenMessage<GroupDoneRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_goal, 24);
+
+/**
+ * @generated from message anvil.v1.GroupDoneResponse
+ */
+export type GroupDoneResponse = Message<"anvil.v1.GroupDoneResponse"> & {
+};
+
+/**
+ * Describes the message anvil.v1.GroupDoneResponse.
+ * Use `create(GroupDoneResponseSchema)` to create a new message.
+ */
+export const GroupDoneResponseSchema: GenMessage<GroupDoneResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_goal, 25);
+
+/**
  * Goals (goals/group-sessions): a saved issue set up as a goal in a setup session (interview, facts and plan, each
  * proposed to the reader through Anvil's MCP tools and decided here), then worked group by group. The waiting
  * proposals ride TerminalService.WatchTerminals.
@@ -684,6 +844,36 @@ export const GoalService: GenService<{
     methodKind: "unary";
     input: typeof AddCorrectionRequestSchema;
     output: typeof AddCorrectionResponseSchema;
+  },
+  /**
+   * Starts a group session for the next group, in its own worktree; refused with the group's locked reason.
+   *
+   * @generated from rpc anvil.v1.GoalService.StartGroup
+   */
+  startGroup: {
+    methodKind: "unary";
+    input: typeof StartGroupRequestSchema;
+    output: typeof StartGroupResponseSchema;
+  },
+  /**
+   * Ticks a running group's next open step when it is manual (the reader checked it).
+   *
+   * @generated from rpc anvil.v1.GoalService.TickStep
+   */
+  tickStep: {
+    methodKind: "unary";
+    input: typeof TickStepRequestSchema;
+    output: typeof TickStepResponseSchema;
+  },
+  /**
+   * Marks a closed group done without a merge: the next group starts from its branch.
+   *
+   * @generated from rpc anvil.v1.GoalService.GroupDone
+   */
+  groupDone: {
+    methodKind: "unary";
+    input: typeof GroupDoneRequestSchema;
+    output: typeof GroupDoneResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_anvil_v1_goal, 0);
