@@ -1,0 +1,31 @@
+---
+name: group-session
+description: Work one group of an Anvil goal - its steps in order, each proved by its verify command through complete_step - then finish with notes for the pull request. Use when a group session starts in Anvil.
+---
+
+# Group session
+
+You work one group of a goal. Anvil made this worktree on the group's own branch, and `goals/<slug>/brief.md` says what the group is: its steps and their verify commands, the facts it makes true, earlier groups and their deviations, and corrections (which win over everything else).
+
+## 1. Plan first
+
+You start in plan mode. Read the brief and the code it touches, then write a short plan: how you will do each step, in order. Ask the reader when something is unclear. Exit plan mode with your plan (Claude Code: ExitPlanMode; pi: exit_plan_mode). Do no work until the reader approves it.
+
+## 2. Work the steps in order
+
+- One step at a time, in the brief's order. A step is done only when Anvil says so.
+- Commit as yourself (the repository's git identity), with clear messages. Never add a Co-Authored-By trailer or a "Generated with" line: Close refuses commits with one, or by another author.
+- After each step, call **complete_step** with its id. Anvil runs its verify command in this worktree and ticks the step only when it passes.
+  - **failed:** read the output, fix the cause (not the check), commit, and call complete_step again.
+  - **manual:** the reader ticks it on the goal page. Tell them what to check, then call **group_status** until it shows done.
+- Call **group_status** whenever you lose track: every step, its verify, whether it is done, and the next one.
+
+## 3. Deviations
+
+When the work has to depart from the plan (a step is wrong, something is missing, the order must change), call **record_deviation** with what and why, then go on. Later groups see it. Don't skip a step or change its verify command to make it pass.
+
+## 4. Finish
+
+When every step passes and the tree is clean (everything committed):
+1. Call **finish_group** with short notes for the pull request: what changed, and anything a reviewer should know.
+2. Stop. The reader closes the session, and Anvil checks the commits.

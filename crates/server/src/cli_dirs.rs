@@ -11,11 +11,16 @@ use serde_json::{Value, json};
 
 use crate::host::Secret;
 
-/// The skills Anvil installs: New issue's, and goal setup's (goals/group-sessions).
-const SKILLS: [(&str, &str); 2] = [
+/// The skills Anvil installs: New issue's, goal setup's and group sessions' (goals/group-sessions).
+const SKILLS: [(&str, &str); 3] = [
     ("new-issue", include_str!("../kit/new-issue.md")),
     ("goal-setup", include_str!("../kit/goal-setup.md")),
+    ("group-session", include_str!("../kit/group-session.md")),
 ];
+
+/// pi extensions Anvil installs in its pi directory (pi loads `extensions/*.ts`): plan mode for group sessions.
+const PI_EXTENSIONS: [(&str, &str); 1] =
+    [("anvil-plan.ts", include_str!("../kit/pi/anvil-plan.ts"))];
 
 /// The MCP server's name in each CLI's config; its tools appear as `mcp__anvil__<tool>`.
 const SERVER: &str = "anvil";
@@ -90,6 +95,13 @@ impl CliDirs {
                         .and_then(|()| std::fs::write(skill.join("SKILL.md"), text)),
                 );
             }
+        }
+        let extensions = self.dir(Kind::Pi).join("extensions");
+        for (name, text) in PI_EXTENSIONS {
+            step(
+                std::fs::create_dir_all(&extensions)
+                    .and_then(|()| std::fs::write(extensions.join(name), text)),
+            );
         }
         // Claude Code keeps its own state in `.claude.json` too: only `mcpServers.anvil` is ours.
         step(merge(

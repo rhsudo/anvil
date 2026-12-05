@@ -35,6 +35,12 @@ for f in $changed; do
     crates/server/src/agent/* | tests/fake-pi/*)
       add_server agent guide ai_review briefings; add_spec chat guide ai-review briefings ;;
     crates/server/src/*.rs) add_server "$stem"; add_spec "${stem//_/-}" ;;
+    # A module's folder names its tests: goals/group.rs → tests/goals.rs, goals.spec.ts.
+    crates/server/src/*/*.rs)
+      dir=${f#crates/server/src/}; dir=${dir%%/*}; add_server "$dir"; add_spec "${dir//_/-}" ;;
+    crates/server/kit/*)
+      add_server cli_dirs goals; add_spec goals
+      case "$f" in *.ts) ui_unit=1 ;; esac ;;
     crates/server/tests/*/*) all_server=1 ;;
     crates/server/tests/*.rs) add_server "$stem" ;;
     e2e/*.spec.ts) add_spec "${stem}" ;;

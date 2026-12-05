@@ -1,0 +1,917 @@
+//! Group sessions (goals/group-sessions PR 3): a ready goal's groups run one at a time, each in its own worktree and
+//! `group` terminal session. The agent ticks steps through Anvil's MCP tools (Anvil runs each verify command), the
+//! reader ticks manual ones, Close checks the commits, and Group done unlocks the next group without a merge.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+use super::*;
+use crate::terminals::GROUP;
+
+/// How long a verify command may run before it is stopped and counts as failed.
+const VERIFY_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// How much of a verify's output is kept: its last lines.
+const OUTPUT_LINES: usize = 200;
+
+/// Why group `n` cannot start now; empty when it can. `groups` are `(n, state)`.
+pub(super) fn locked(progress: &str, groups: &[(i64, String)], n: i64) -> String {
+    if progress != "ready" {
+        return format!(
+            "The goal is {}: no group starts.",
+            progress.replace('_', " ")
+        );
+    }
+    let Some((_, state)) = groups.iter().find(|(m, _)| *m == n) else {
+        return "No such group.".into();
+    };
+    match state.as_str() {
+        "not_started" => {}
+        "running" => return "Running.".into(),
+        "closed" => return "Closed: waiting for its PR to merge, or Group done.".into(),
+        "done" => return "Done.".into(),
+        other => return format!("{}.", other.replace('_', " ")),
+    }
+    if let Some((m, s)) = groups
+        .iter()
+        .find(|(m, s)| *m != n && matches!(s.as_str(), "running" | "closed"))
+    {
+        return format!("Group {m} is {s}: finish it first.");
+    }
+    if n > 1 && !groups.iter().any(|(m, s)| *m == n - 1 && s == "done") {
+        return format!("Waiting for group {}: its PR merged, or Group done.", n - 1);
+    }
+    String::new()
+}
+
+/// A step for `group_status`: id, text, verify, done, output.
+type StatusRow = (String, String, Option<String>, Option<i64>, String);
+
+/// The running group a session works on.
+struct Running {
+    goal: String,
+    n: i64,
+    worktree: String,
+    base: String,
+    cwd: String,
+}
+
+/// The last `OUTPUT_LINES` lines of a command's output.
+fn tail(s: &str) -> String {
+    let lines: Vec<&str> = s.lines().collect();
+    lines[lines.len().saturating_sub(OUTPUT_LINES)..].join("\n")
+}
+
+async fn git_text(cwd: &str, args: &[&str]) -> Result<String, AppError> {
+    Ok(
+        String::from_utf8_lossy(&crate::local::git(cwd, args).await?)
+            .trim()
+            .to_owned(),
+    )
+}
+
+/// Runs a step's verify command in the worktree with the reader's login shell: passed, and its output (stdout and
+/// stderr together, the last lines).
+async fn run_verify(cwd: &str, verify: &str) -> (bool, String) {
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/bin/sh".into());
+    let mut cmd = tokio::process::Command::new(shell);
+    cmd.args(["-l", "-c", &format!("exec 2>&1\n{verify}")])
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    match tokio::time::timeout(VERIFY_LIMIT, cmd.output()).await {
+        Err(_) => (
+            false,
+            "The verify command ran longer than 10 minutes and was stopped.".into(),
+        ),
+        Ok(Err(e)) => (false, format!("Could not run the verify command: {e}")),
+        Ok(Ok(out)) => (
+            out.status.success(),
+            tail(&String::from_utf8_lossy(&out.stdout)),
+        ),
+    }
+}
+
+/// What Start group needs, gathered in the server's loop; [`StartJob::run`] does the slow part off it.
+struct StartJob {
+    goal: String,
+    n: i64,
+    kind: Kind,
+    cwd: String,
+    slug: String,
+    data: PathBuf,
+    /// The previous group's branch after a Group done; `None`: the default branch, fetched.
+    base: Option<String>,
+    command: String,
+    brief: String,
+    /// The latest stage of each kind, as `<stage>.md`.
+    stages: Vec<(String, String)>,
+}
+
+impl StartJob {
+    /// Makes (or reuses) the worktree, writes the goal's copy into it, and starts the group session.
+    async fn run(self, pool: SqlitePool, terminals: Terminals) -> Result<String, AppError> {
+        let repo = Path::new(&self.cwd)
+            .file_name()
+            .map_or_else(|| "repo".into(), |n| n.to_string_lossy().into_owned());
+        let path = self
+            .data
+            .join("worktrees")
+            .join(&self.goal)
+            .join(self.n.to_string())
+            .join(repo);
+        let path_s = path.to_string_lossy().into_owned();
+        let branch = format!("{}-{}", self.slug, self.n);
+        let base = match self.base.clone() {
+            Some(b) => b,
+            None => {
+                let remotes = git_text(&self.cwd, &["remote"]).await?;
+                if remotes.lines().any(|r| r == "origin") {
+                    crate::local::git(&self.cwd, &["fetch", "--quiet", "origin"]).await?;
+                }
+                crate::local::default_branch(&self.cwd)
+                    .await
+                    .ok_or_else(|| {
+                        AppError::Precondition(
+                            "No default branch to start from (origin/HEAD, main, master…).".into(),
+                        )
+                    })?
+            }
+        };
+        // A worktree left by an earlier start (or a Cancel that kept it) is reused as it is.
+        if !path.is_dir() {
+            if let Some(parent) = path.parent() {
+                tokio::fs::create_dir_all(parent)
+                    .await
+                    .map_err(|e| AppError::Precondition(format!("Cannot make {path_s}: {e}")))?;
+            }
+            crate::local::git(
+                &self.cwd,
+                &["worktree", "add", "--quiet", "-b", &branch, &path_s, &base],
+            )
+            .await?;
+        }
+        self.write_copy(&path).await?;
+        let flag = match self.kind {
+            Kind::Pi => "--plan",
+            _ => "--permission-mode plan",
+        };
+        // Plan mode on the first start only: a restart resumes with the Settings command, after the plan.
+        let command = format!(
+            "{} {flag}",
+            match self.command.trim() {
+                "" => self.kind.default_command(),
+                c => c,
+            }
+        );
+        let prompt = format!(
+            "Use the group-session skill. You're on group {} of {}. Read goals/{}/brief.md first.",
+            self.n, self.slug, self.slug
+        );
+        let session = terminals
+            .start_session(
+                self.kind.as_str(),
+                &path_s,
+                &prompt,
+                &command,
+                (0, 0),
+                GROUP,
+            )
+            .await?;
+        let linked = sqlx::query(
+            "UPDATE goal_groups SET state = 'running', session_id = ?, branch = ?, worktree = ?, base = ?, \
+             patch_path = '' WHERE goal_id = ? AND n = ?",
+        )
+        .bind(&session.id)
+        .bind(&branch)
+        .bind(&path_s)
+        .bind(&base)
+        .bind(&self.goal)
+        .bind(self.n)
+        .execute(&pool)
+        .await;
+        if let Err(e) = linked {
+            // A session no group knows could never be closed: end it. The write's error is the one returned.
+            if let Err(u) = terminals.end(&session.id, "cancelled").await {
+                eprintln!("anvil: ending an unlinked group session failed: {u:?}");
+            }
+            return Err(e.into());
+        }
+        Ok(session.id)
+    }
+
+    /// `goals/<slug>/` in the worktree: the brief and the setup stages, kept out of Git by the repository's exclude.
+    async fn write_copy(&self, worktree: &Path) -> Result<(), AppError> {
+        let dir = worktree.join("goals").join(&self.slug);
+        let fail = |e: std::io::Error| {
+            AppError::Precondition(format!("Cannot write {}: {e}", dir.display()))
+        };
+        tokio::fs::create_dir_all(&dir).await.map_err(fail)?;
+        tokio::fs::write(dir.join("brief.md"), &self.brief)
+            .await
+            .map_err(fail)?;
+        for (stage, markdown) in &self.stages {
+            tokio::fs::write(dir.join(format!("{stage}.md")), markdown)
+                .await
+                .map_err(fail)?;
+        }
+        let wt = worktree.to_string_lossy();
+        let common = git_text(
+            &wt,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )
+        .await?;
+        let exclude = Path::new(&common).join("info").join("exclude");
+        let line = format!("goals/{}/", self.slug);
+        let old = tokio::fs::read_to_string(&exclude)
+            .await
+            .unwrap_or_default();
+        if !old.lines().any(|l| l == line) {
+            if let Some(parent) = exclude.parent() {
+                tokio::fs::create_dir_all(parent).await.map_err(fail)?;
+            }
+            let sep = if old.is_empty() || old.ends_with('\n') {
+                ""
+            } else {
+                "\n"
+            };
+            tokio::fs::write(&exclude, format!("{old}{sep}{line}\n"))
+                .await
+                .map_err(fail)?;
+        }
+        Ok(())
+    }
+}
+
+/// `brief.md`: what the group session reads first (grill decision 8).
+fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String {
+    let goal = got.goal.as_option().cloned().unwrap_or_default();
+    let mine = plan.groups.iter().find(|g| i64::from(g.n) == n);
+    let title = mine.map(|g| g.title.as_str()).unwrap_or_default();
+    let mut out = format!(
+        "# Group {n} of {}: {title}\n\n## The goal\n\n{}\n\nThe goal is done when every group's steps pass. This \
+         group is done when every step below passes and the reader closes your session.\n",
+        goal.slug, goal.title
+    );
+    if let Some(g) = mine {
+        if !g.summary.trim().is_empty() {
+            out += &format!("\n## This group\n\n{}\n", g.summary.trim());
+        }
+        out += "\n### Steps\n\n";
+        for s in &g.steps {
+            let check = match &s.verify {
+                Some(v) => format!("`{v}`"),
+                None => "manual (the reader ticks it)".into(),
+            };
+            out += &format!("- [ ] {} {} — verify: {check}\n", s.id, s.text);
+        }
+    }
+    let text = |id: &str| {
+        facts
+            .iter()
+            .find(|f| f["id"] == id)
+            .and_then(|f| f["text"].as_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let delivered: Vec<&String> = mine.map(|g| g.facts.iter().collect()).unwrap_or_default();
+    if !delivered.is_empty() {
+        out += "\n### Facts this group makes true\n\n";
+        for id in &delivered {
+            out += &format!("- {id}: {}\n", text(id));
+        }
+    }
+    let others: Vec<&Value> = facts
+        .iter()
+        .filter(|f| !delivered.iter().any(|d| f["id"] == d.as_str()))
+        .collect();
+    if !others.is_empty() {
+        out += "\n### The other groups' facts\n\n";
+        for f in others {
+            let t = f["text"].as_str().unwrap_or_default();
+            out += &format!(
+                "- {}: {}\n",
+                f["id"].as_str().unwrap_or_default(),
+                t.lines().next().unwrap_or_default()
+            );
+        }
+    }
+    let earlier: Vec<&GoalGroup> = got.groups.iter().filter(|g| i64::from(g.n) < n).collect();
+    if !earlier.is_empty() {
+        out += "\n## Earlier groups\n\n";
+        for g in earlier {
+            let outcome = match (g.pr_url.as_str(), g.done_by.as_str()) {
+                (url, _) if !url.is_empty() => url.to_owned(),
+                (_, "reader") => format!(
+                    "Group done, not merged{}",
+                    if i64::from(g.n) == n - 1 {
+                        ": you start from its branch"
+                    } else {
+                        ""
+                    }
+                ),
+                _ => g.state.replace('_', " "),
+            };
+            out += &format!("- Group {}: {} — {outcome}\n", g.n, g.title);
+            for d in got.deviations.iter().filter(|d| d.group_n == g.n) {
+                out += &format!("  - Deviation: {}\n", d.text);
+            }
+        }
+    }
+    if !got.corrections.is_empty() {
+        out += "\n## Corrections (they win over the facts and the plan)\n\n";
+        for c in &got.corrections {
+            out += &format!("- {}\n", c.text);
+        }
+    }
+    out += "\n## How to finish\n\n\
+            1. Work the steps in order. Commit as yourself, with no Co-Authored-By trailers.\n\
+            2. After each step, call complete_step with its id: Anvil runs its verify command here. A failing verify \
+            returns its output; fix the cause and call complete_step again.\n\
+            3. A manual step waits for the reader to tick it on the goal page; group_status shows when it is.\n\
+            4. Call record_deviation when the work departs from the plan.\n\
+            5. When every step passes, call finish_group with short notes for the pull request, then stop. The reader \
+            closes the session.\n";
+    out
+}
+
+/// Close's checks: a clean tree, and every commit since the base the reader's own, with no co-author.
+async fn check_commits(worktree: &str, base: &str) -> Result<(), AppError> {
+    let status = git_text(worktree, &["status", "--porcelain"]).await?;
+    if !status.is_empty() {
+        return Err(AppError::Precondition(format!(
+            "Close refused: commit or remove these first.\n{status}"
+        )));
+    }
+    let me = git_text(worktree, &["config", "user.email"])
+        .await
+        .unwrap_or_default();
+    if me.is_empty() {
+        return Err(AppError::Precondition(
+            "Close refused: set git config user.email, so the commits can be checked as yours."
+                .into(),
+        ));
+    }
+    let range = format!("{base}..HEAD");
+    let log = git_text(worktree, &["log", "--format=%H%x1f%ae%x1f%B%x1e", &range]).await?;
+    let mut problems = vec![];
+    for record in log.split('\x1e').map(str::trim).filter(|r| !r.is_empty()) {
+        let mut parts = record.splitn(3, '\x1f');
+        let (sha, email, body) = (
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default(),
+        );
+        let short = &sha[..sha.len().min(10)];
+        if !email.eq_ignore_ascii_case(&me) {
+            problems.push(format!("{short}: authored by {email}, not {me}"));
+        }
+        if body
+            .lines()
+            .any(|l| l.trim().to_ascii_lowercase().starts_with("co-authored-by:"))
+        {
+            problems.push(format!("{short}: has a Co-Authored-By trailer"));
+        }
+    }
+    if !problems.is_empty() {
+        return Err(AppError::Precondition(format!(
+            "Close refused: rewrite these commits and close again.\n- {}",
+            problems.join("\n- ")
+        )));
+    }
+    Ok(())
+}
+
+/// Cancel's patch: the group's work since its base, committed and not, untracked files included. Empty: nothing to
+/// save, and no file.
+async fn save_patch(r: &Running, data: &Path) -> Result<String, AppError> {
+    let wt = r.worktree.as_str();
+    crate::local::git(wt, &["add", "--all", "--intent-to-add"]).await?;
+    let from = match git_text(wt, &["merge-base", "HEAD", &r.base]).await {
+        Ok(sha) if !sha.is_empty() => sha,
+        _ => r.base.clone(),
+    };
+    let diff = crate::local::git(wt, &["diff", "--binary", &from]).await?;
+    if diff.is_empty() {
+        return Ok(String::new());
+    }
+    let head = git_text(wt, &["rev-parse", "--short", "HEAD"]).await?;
+    let dir = data.join("patches");
+    // The time too: a restart from the same base has the same HEAD, and a second Cancel must not overwrite the first.
+    let path = dir.join(format!("{}-{}-{head}-{}.patch", r.goal, r.n, now_ms()));
+    let fail =
+        |e: std::io::Error| AppError::Precondition(format!("Cannot write {}: {e}", path.display()));
+    tokio::fs::create_dir_all(&dir).await.map_err(fail)?;
+    tokio::fs::write(&path, diff).await.map_err(fail)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+impl GoalsServer {
+    /// Anvil's data directory: the database's folder.
+    fn data_dir(&self) -> PathBuf {
+        self.pool
+            .connect_options()
+            .get_filename()
+            .parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    }
+
+    /// The running group a session works on.
+    async fn running(&self, session: &str) -> Result<Running, AppError> {
+        let row: Option<(String, i64, String, String, String)> = sqlx::query_as(
+            "SELECT gg.goal_id, gg.n, gg.worktree, gg.base, g.cwd FROM goal_groups gg \
+             JOIN goals g ON g.id = gg.goal_id WHERE gg.session_id = ? AND gg.state = 'running'",
+        )
+        .bind(session)
+        .fetch_optional(self.pool())
+        .await?;
+        let (goal, n, worktree, base, cwd) = row.ok_or_else(|| {
+            AppError::Precondition("This session works on no running group.".into())
+        })?;
+        Ok(Running {
+            goal,
+            n,
+            worktree,
+            base,
+            cwd,
+        })
+    }
+
+    /// The group's next open step: its id and verify command (`None`: manual).
+    async fn next_step(
+        &self,
+        goal: &str,
+        n: i64,
+    ) -> Result<Option<(String, Option<String>)>, AppError> {
+        Ok(sqlx::query_as(
+            "SELECT id, verify FROM goal_steps WHERE goal_id = ? AND group_n = ? AND done_ms IS NULL \
+             ORDER BY CAST(substr(id, instr(id, '.') + 1) AS INTEGER) LIMIT 1",
+        )
+        .bind(goal)
+        .bind(n)
+        .fetch_optional(self.pool())
+        .await?)
+    }
+
+    async fn prepare_start(&self, m: &goal::StartGroup) -> Result<StartJob, AppError> {
+        let kind = Kind::parse(&m.kind)
+            .filter(|k| *k != Kind::Shell)
+            .ok_or_else(|| {
+                AppError::Invalid(format!("Start with claude or pi, not {:?}.", m.kind))
+            })?;
+        if self.busy.contains(&m.goal_id) {
+            return Err(AppError::Precondition(
+                "This goal's group is starting, closing or verifying a step: try again in a moment.".into(),
+            ));
+        }
+        let got = self.get(&m.goal_id).await?;
+        let goal = got.goal.as_option().cloned().unwrap_or_default();
+        let Some(group) = got.groups.iter().find(|g| i64::from(g.n) == m.n) else {
+            return Err(AppError::Invalid("No such group.".into()));
+        };
+        if !group.locked.is_empty() {
+            return Err(AppError::Precondition(group.locked.clone()));
+        }
+        let previous = got.groups.iter().find(|g| i64::from(g.n) == m.n - 1);
+        let base = previous
+            .filter(|p| p.done_by == "reader" && !p.branch.is_empty())
+            .map(|p| p.branch.clone());
+        let plan: Plan = self
+            .latest(&m.goal_id, "groups")
+            .await?
+            .and_then(|(_, j)| serde_json::from_value(j).ok())
+            .unwrap_or_default();
+        let facts = self.accepted_facts(&m.goal_id).await?;
+        let brief = brief(&got, &plan, &facts, m.n);
+        let mut stages: Vec<(String, String)> = vec![];
+        for s in &got.stages {
+            match stages.iter_mut().find(|(name, _)| *name == s.stage) {
+                Some(kept) => kept.1 = s.markdown.clone(),
+                None => stages.push((s.stage.clone(), s.markdown.clone())),
+            }
+        }
+        Ok(StartJob {
+            goal: m.goal_id.clone(),
+            n: m.n,
+            kind,
+            cwd: goal.cwd,
+            slug: goal.slug,
+            data: self.data_dir(),
+            base,
+            command: self.terminals.command(kind).await?,
+            brief,
+            stages,
+        })
+    }
+
+    /// `group_status`: the group's steps with what each verify printed, and the next one.
+    async fn group_status(&self, session: &str) -> Result<Value, AppError> {
+        let r = self.running(session).await?;
+        let steps: Vec<StatusRow> = sqlx::query_as(
+            "SELECT id, text, verify, done_ms, output FROM goal_steps WHERE goal_id = ? AND group_n = ? \
+             ORDER BY CAST(substr(id, instr(id, '.') + 1) AS INTEGER)",
+        )
+        .bind(&r.goal)
+        .bind(r.n)
+        .fetch_all(self.pool())
+        .await?;
+        let next = steps.iter().find(|s| s.3.is_none()).map(|s| s.0.clone());
+        Ok(json!({
+            "group": r.n,
+            "state": "running",
+            "steps": steps.iter().map(|(id, text, verify, done, output)| json!({
+                "id": id,
+                "text": text,
+                "verify": verify.clone().unwrap_or_else(|| "manual".into()),
+                "done": done.is_some(),
+                "output": output,
+            })).collect::<Vec<_>>(),
+            "next": next,
+        }))
+    }
+
+    async fn record_deviation(&self, session: &str, text: &str) -> Result<(), AppError> {
+        let r = self.running(session).await?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(AppError::Invalid(
+                "Say how the work departs from the plan.".into(),
+            ));
+        }
+        sqlx::query(
+            "INSERT INTO goal_deviations (goal_id, group_n, text, created_ms) VALUES (?, ?, ?, ?)",
+        )
+        .bind(&r.goal)
+        .bind(r.n)
+        .bind(text)
+        .bind(now_ms())
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    async fn finish_group(&self, session: &str, notes: &str) -> Result<(), AppError> {
+        let r = self.running(session).await?;
+        if let Some((id, _)) = self.next_step(&r.goal, r.n).await? {
+            return Err(AppError::Precondition(format!(
+                "Step {id} is still open: every step must pass before finish_group."
+            )));
+        }
+        sqlx::query("UPDATE goal_groups SET notes = ? WHERE goal_id = ? AND n = ?")
+            .bind(notes.trim())
+            .bind(&r.goal)
+            .bind(r.n)
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+
+    /// The reader ticks the running group's next step, when it is manual.
+    async fn tick_step(&self, goal: &str, step: &str) -> Result<(), AppError> {
+        let n: Option<i64> =
+            sqlx::query_scalar("SELECT n FROM goal_groups WHERE goal_id = ? AND state = 'running'")
+                .bind(goal)
+                .fetch_optional(self.pool())
+                .await?;
+        let Some(n) = n else {
+            return Err(AppError::Precondition(
+                "No group of this goal is running.".into(),
+            ));
+        };
+        match self.next_step(goal, n).await? {
+            Some((id, None)) if id == step => {}
+            Some((id, None)) => {
+                return Err(AppError::Precondition(format!(
+                    "Step {id} is next: tick that one first."
+                )));
+            }
+            Some((id, Some(_))) => {
+                return Err(AppError::Precondition(format!(
+                    "Step {id} is next, and its verify command proves it: the agent completes it."
+                )));
+            }
+            None => return Err(AppError::Precondition("Every step is done.".into())),
+        }
+        sqlx::query("UPDATE goal_steps SET done_ms = ? WHERE goal_id = ? AND id = ?")
+            .bind(now_ms())
+            .bind(goal)
+            .bind(step)
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+
+    /// Group done: a closed group counts as done without a merge, and the next group starts from its branch.
+    async fn group_done(&self, goal: &str, n: i64) -> Result<(), AppError> {
+        let done = sqlx::query(
+            "UPDATE goal_groups SET state = 'done', done_by = 'reader' WHERE goal_id = ? AND n = ? \
+             AND state = 'closed'",
+        )
+        .bind(goal)
+        .bind(n)
+        .execute(self.pool())
+        .await?;
+        if done.rows_affected() == 0 {
+            return Err(AppError::Precondition(
+                "Only a closed group can be marked done.".into(),
+            ));
+        }
+        // The last group done: the goal is done.
+        sqlx::query(
+            "UPDATE goals SET progress = 'done', updated_ms = ? WHERE id = ? AND progress = 'ready' \
+             AND NOT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND state != 'done')",
+        )
+        .bind(now_ms())
+        .bind(goal)
+        .bind(goal)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+}
+
+/// Close off the loop: the checks, then the worktree goes; the branch stays.
+async fn close(r: Running, pool: SqlitePool) -> Result<(), AppError> {
+    check_commits(&r.worktree, &r.base).await?;
+    crate::local::git(&r.cwd, &["worktree", "remove", &r.worktree]).await?;
+    sqlx::query(
+        "UPDATE goal_groups SET state = 'closed', worktree = '' WHERE goal_id = ? AND n = ?",
+    )
+    .bind(&r.goal)
+    .bind(r.n)
+    .execute(&pool)
+    .await?;
+    Ok(())
+}
+
+/// Cancel off the loop: the work is saved as a patch, the worktree and branch go, and the group is not started
+/// again. Work that cannot be saved keeps its worktree; the group is reset either way, and what went wrong returned.
+async fn cancel(r: Running, pool: SqlitePool, data: PathBuf) -> Result<(), AppError> {
+    let mut problems = vec![];
+    let mut patch = String::new();
+    let mut kept = String::new();
+    if Path::new(&r.worktree).is_dir() {
+        match save_patch(&r, &data).await {
+            Ok(p) => {
+                patch = p;
+                let branch = git_text(&r.worktree, &["branch", "--show-current"])
+                    .await
+                    .unwrap_or_default();
+                if let Err(e) =
+                    crate::local::git(&r.cwd, &["worktree", "remove", "--force", &r.worktree]).await
+                {
+                    problems.push(format!("removing the worktree failed: {e:?}"));
+                    kept = r.worktree.clone();
+                } else if !branch.is_empty()
+                    && let Err(e) = crate::local::git(&r.cwd, &["branch", "-D", &branch]).await
+                {
+                    problems.push(format!("deleting branch {branch} failed: {e:?}"));
+                }
+            }
+            Err(e) => {
+                problems.push(format!(
+                    "its work could not be saved as a patch, so the worktree is kept at {}: {e:?}",
+                    r.worktree
+                ));
+                kept = r.worktree.clone();
+            }
+        }
+    }
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "UPDATE goal_groups SET state = 'not_started', patch_path = ?, worktree = ?, notes = '' \
+         WHERE goal_id = ? AND n = ?",
+    )
+    .bind(&patch)
+    .bind(&kept)
+    .bind(&r.goal)
+    .bind(r.n)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE goal_steps SET done_ms = NULL, output = '' WHERE goal_id = ? AND group_n = ?",
+    )
+    .bind(&r.goal)
+    .bind(r.n)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    if !problems.is_empty() {
+        return Err(AppError::Precondition(format!(
+            "The group is cancelled, but {}.",
+            problems.join("; ")
+        )));
+    }
+    Ok(())
+}
+
+impl HandleCall<goal::StartGroup> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::StartGroup,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::StartGroup> {
+        let job = match self.prepare_start(&m).await {
+            Ok(j) => j,
+            Err(e) => return Reply::now(Err(e)),
+        };
+        // Marked busy in the loop, so a second Start (or a Close) is refused while the worktree is made.
+        self.busy.insert(m.goal_id.clone());
+        let (pool, terminals, goal) = (self.pool.clone(), self.terminals.clone(), m.goal_id);
+        Reply::then(async move {
+            let started = job.run(pool, terminals).await;
+            move |s: &mut GoalsServer| {
+                s.busy.remove(&goal);
+                started
+            }
+        })
+    }
+}
+
+impl HandleCall<goal::GroupStatus> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::GroupStatus,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::GroupStatus> {
+        Reply::now(self.group_status(&m.session).await)
+    }
+}
+
+impl HandleCall<goal::CompleteStep> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::CompleteStep,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::CompleteStep> {
+        let r = match self.running(&m.session).await {
+            Ok(r) => r,
+            Err(e) => return Reply::now(Err(e)),
+        };
+        let verify = match self.next_step(&r.goal, r.n).await {
+            Err(e) => return Reply::now(Err(e)),
+            Ok(None) => {
+                return Reply::now(Err(AppError::Invalid(
+                    "Every step is done: call finish_group.".into(),
+                )));
+            }
+            Ok(Some((id, _))) if id != m.id.trim() => {
+                return Reply::now(Err(AppError::Invalid(format!(
+                    "Step {} is not next: complete step {id} first.",
+                    m.id.trim()
+                ))));
+            }
+            Ok(Some((id, None))) => {
+                return Reply::now(Err(AppError::Invalid(format!(
+                    "Step {id} is manual: the reader ticks it on the goal page. Wait for it (group_status shows \
+                     when), then go on."
+                ))));
+            }
+            Ok(Some((_, Some(v)))) => v,
+        };
+        if !self.busy.insert(r.goal.clone()) {
+            return Reply::now(Err(AppError::Precondition(
+                "A verify is running already: wait for its result.".into(),
+            )));
+        }
+        let (pool, id) = (self.pool.clone(), m.id.trim().to_owned());
+        Reply::then(async move {
+            let (passed, output) = run_verify(&r.worktree, &verify).await;
+            let written = sqlx::query(
+                "UPDATE goal_steps SET output = ?, done_ms = ? WHERE goal_id = ? AND id = ? AND done_ms IS NULL",
+            )
+            .bind(&output)
+            .bind(passed.then(now_ms))
+            .bind(&r.goal)
+            .bind(&id)
+            .execute(&pool)
+            .await;
+            move |s: &mut GoalsServer| {
+                s.busy.remove(&r.goal);
+                written.map(|_| (passed, output)).map_err(AppError::from)
+            }
+        })
+    }
+}
+
+impl HandleCall<goal::RecordDeviation> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::RecordDeviation,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::RecordDeviation> {
+        Reply::now(self.record_deviation(&m.session, &m.text).await)
+    }
+}
+
+impl HandleCall<goal::FinishGroup> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::FinishGroup,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::FinishGroup> {
+        Reply::now(self.finish_group(&m.session, &m.notes).await)
+    }
+}
+
+impl HandleCall<goal::TickStep> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::TickStep,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::TickStep> {
+        Reply::now(self.tick_step(&m.goal_id, &m.step_id).await)
+    }
+}
+
+impl HandleCall<goal::GroupDone> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::GroupDone,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::GroupDone> {
+        Reply::now(self.group_done(&m.goal_id, m.n).await)
+    }
+}
+
+impl HandleCall<goal::CloseGroup> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::CloseGroup,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::CloseGroup> {
+        let r = match self.running(&m.session).await {
+            Ok(r) => r,
+            Err(e) => return Reply::now(Err(e)),
+        };
+        match self.next_step(&r.goal, r.n).await {
+            Err(e) => return Reply::now(Err(e)),
+            Ok(Some((id, _))) => {
+                return Reply::now(Err(AppError::Precondition(format!(
+                    "Step {id} is still open: every step must pass before Close."
+                ))));
+            }
+            Ok(None) => {}
+        }
+        if !self.busy.insert(r.goal.clone()) {
+            return Reply::now(Err(AppError::Precondition(
+                "This goal's group is busy (a verify or a start): try again in a moment.".into(),
+            )));
+        }
+        let (pool, goal) = (self.pool.clone(), r.goal.clone());
+        Reply::then(async move {
+            let closed = close(r, pool).await;
+            move |s: &mut GoalsServer| {
+                s.busy.remove(&goal);
+                closed
+            }
+        })
+    }
+}
+
+impl HandleCall<goal::CancelGroup> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::CancelGroup,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::CancelGroup> {
+        let r = match self.running(&m.session).await {
+            Ok(r) => r,
+            Err(e) => return Reply::now(Err(e)),
+        };
+        // Cancel always goes ahead: its session has ended already.
+        let (pool, data) = (self.pool.clone(), self.data_dir());
+        Reply::off(cancel(r, pool, data))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::locked;
+
+    fn groups(states: &[&str]) -> Vec<(i64, String)> {
+        states
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (i as i64 + 1, (*s).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn groups_start_one_at_a_time_in_order() {
+        let g = groups(&["not_started", "not_started"]);
+        assert_eq!(locked("ready", &g, 1), "");
+        assert!(locked("ready", &g, 2).starts_with("Waiting for group 1"));
+        assert!(locked("setup", &g, 1).contains("setup"));
+        let g = groups(&["running", "not_started"]);
+        assert!(locked("ready", &g, 2).starts_with("Group 1 is running"));
+        let g = groups(&["closed", "not_started"]);
+        assert!(locked("ready", &g, 2).starts_with("Group 1 is closed"));
+        let g = groups(&["done", "not_started", "not_started"]);
+        assert_eq!(locked("ready", &g, 2), "");
+        assert!(locked("ready", &g, 3).starts_with("Waiting for group 2"));
+    }
+}

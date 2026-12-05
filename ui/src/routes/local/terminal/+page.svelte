@@ -3,7 +3,8 @@
 	panel. Back to the review returns to that panel with the same session. An ended one shows its last screen, and an
 	agent's conversation can be resumed from here. A New issue session has Pause/Resume, Cancel and Close (once its
 	issue is approved; Close saves it) instead of Stop, and restarts by itself when its CLI exits. A goal setup session
-	shows its interview, facts or plan beside the terminal; Close (once the plan is approved) stores the goal.
+	shows its interview, facts or plan beside the terminal; Close (once the plan is approved) stores the goal. A group
+	session shows its group's steps beside the terminal, live; Close (once every step passed) checks the commits.
 -->
 <script lang="ts">
 	import { page } from '$app/state';
@@ -13,6 +14,7 @@
 	import ProposalReview from '#lib/ProposalReview.svelte';
 	import InterviewPanel from '#lib/InterviewPanel.svelte';
 	import FactsPanel from '#lib/FactsPanel.svelte';
+	import GroupSteps from '#lib/GroupSteps.svelte';
 	import { proposals } from '#lib/issues.svelte.ts';
 	import IssueActions from '#lib/IssueActions.svelte';
 	import type { Issue } from '../../../client/anvil/v1/issue_pb.ts';
@@ -33,13 +35,14 @@
 		if (proposal || approved?.sessionId !== id) approved = undefined;
 	});
 
-	// A setup session's goal, for the link to its page.
-	let goalId = $state('');
+	// A setup or group session's goal, for the link to its page. A group session carries its own.
+	let setupGoal = $state('');
+	const goalId = $derived(s?.goalId || setupGoal);
 	$effect(() => {
-		goalId = '';
+		setupGoal = '';
 		if (s?.purpose !== 'setup') return;
 		const session = s.id;
-		void goal.listGoals({}).then((r) => (goalId = r.goals.find((g) => g.sessionId === session)?.id ?? ''));
+		void goal.listGoals({}).then((r) => (setupGoal = r.goals.find((g) => g.sessionId === session)?.id ?? ''));
 	});
 
 	let error = $state('');
@@ -89,6 +92,11 @@
 					{#if proposal.kind === 'interview'}<InterviewPanel {proposal} />
 					{:else if proposal.kind === 'facts'}<FactsPanel {proposal} />
 					{:else}<ProposalReview {proposal} {onapproved} />{/if}
+				</aside>
+			{:else if s?.purpose === 'group'}
+				<aside class="flex w-[28rem] shrink-0 flex-col gap-2 overflow-auto rounded-md border bg-card p-3" aria-label="Steps">
+					<h2 class="text-lg font-semibold">Steps</h2>
+					<GroupSteps goalId={s.goalId} steps={s.steps} running={live} />
 				</aside>
 			{:else if approved}
 				<aside class="flex w-[28rem] shrink-0 flex-col gap-2 rounded-md border bg-card p-3" aria-label="Approved issue">

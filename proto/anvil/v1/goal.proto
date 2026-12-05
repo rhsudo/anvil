@@ -20,6 +20,12 @@ service GoalService {
   // Starts setup of a new goal seeded with an ended or done one.
   rpc ContinueGoal(ContinueGoalRequest) returns (ContinueGoalResponse);
   rpc AddCorrection(AddCorrectionRequest) returns (AddCorrectionResponse);
+  // Starts a group session for the next group, in its own worktree; refused with the group's locked reason.
+  rpc StartGroup(StartGroupRequest) returns (StartGroupResponse);
+  // Ticks a running group's next open step when it is manual (the reader checked it).
+  rpc TickStep(TickStepRequest) returns (TickStepResponse);
+  // Marks a closed group done without a merge: the next group starts from its branch.
+  rpc GroupDone(GroupDoneRequest) returns (GroupDoneResponse);
 }
 
 message Goal {
@@ -75,6 +81,18 @@ message GoalGroup {
   string state = 4;
   string pr_url = 5;
   repeated GoalStep steps = 6;
+  // Why Start group is refused now; empty when it can start. Decided by Anvil.
+  string locked = 7;
+  // The group session, while it runs.
+  string session_id = 8;
+  // <slug>-<n>
+  string branch = 9;
+  // The patch Cancel saved of the group's work, if any.
+  string patch_path = 10;
+  // The agent's notes from finish_group.
+  string notes = 11;
+  // merge | reader (Group done); empty until done.
+  string done_by = 12;
 }
 
 message GoalCorrection {
@@ -159,3 +177,29 @@ message AddCorrectionRequest {
 }
 
 message AddCorrectionResponse {}
+
+message StartGroupRequest {
+  string goal_id = 1;
+  int32 n = 2;
+  // claude | pi
+  string kind = 3;
+}
+
+message StartGroupResponse {
+  string session_id = 1;
+}
+
+message TickStepRequest {
+  string goal_id = 1;
+  // N.M
+  string step_id = 2;
+}
+
+message TickStepResponse {}
+
+message GroupDoneRequest {
+  string goal_id = 1;
+  int32 n = 2;
+}
+
+message GroupDoneResponse {}

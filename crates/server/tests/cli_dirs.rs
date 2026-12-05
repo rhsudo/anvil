@@ -52,7 +52,16 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
             setup.contains("name: goal-setup") && setup.contains("propose_plan"),
             "{kind}"
         );
+        let group =
+            std::fs::read_to_string(root.join(kind).join("skills/group-session/SKILL.md")).unwrap();
+        assert!(
+            group.contains("name: group-session") && group.contains("complete_step"),
+            "{kind}"
+        );
     }
+    // pi's plan mode for group sessions (`--plan`), which pi has only from an extension.
+    let plan = std::fs::read_to_string(root.join("pi/extensions/anvil-plan.ts")).unwrap();
+    assert!(plan.contains("registerFlag(\"plan\"") && plan.contains("exit_plan_mode"));
     let claude: Value =
         serde_json::from_str(&std::fs::read_to_string(root.join("claude/.claude.json")).unwrap())
             .unwrap();
