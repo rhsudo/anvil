@@ -543,22 +543,36 @@ async fn a_garbled_answer_from_the_helper_ends_nothing_and_an_unlisted_open_row_
     .execute(&pool)
     .await
     .unwrap();
+    // A supervised session open too: an unanswered list says nothing about its CLI, so it is adopted, not restarted.
+    sqlx::query(
+        "INSERT INTO terminals (id, kind, cwd, argv, agent_session_id, started_ms, purpose, state) \
+         VALUES ('i', 'claude', ?, '[]', 'i', 1, 'issue', 'running')",
+    )
+    .bind(dir.path().to_str().unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
 
-    // Several rounds of garbled answers: the row is open, so it shows running, neither resumable nor ended.
-    tokio::time::sleep(Duration::from_millis(4500)).await;
-    let l = list_until(&base, |l| l.len() == 1).await;
-    assert_eq!(l[0]["running"], true, "{l:?}");
-    assert!(
-        l[0].get("endedAt").is_none() && l[0].get("resumable").is_none(),
-        "{l:?}"
-    );
+    // More than three rounds of garbled answers (the supervisor's limit): the rows are open, so they show running,
+    // neither resumable nor ended.
+    tokio::time::sleep(Duration::from_millis(7500)).await;
+    let l = list_until(&base, |l| l.len() == 2).await;
+    for s in &l {
+        assert_eq!(s["running"], true, "{l:?}");
+        assert!(
+            s.get("endedAt").is_none() && s.get("resumable").is_none(),
+            "{l:?}"
+        );
+    }
+    let issue = session_until(&base, "i", |_| true).await;
+    assert_eq!(issue["state"], "running", "not crashing: {issue}");
 
     // The helper is really gone (nothing listens): now the row ends, and the conversation can be resumed.
     garbled.abort();
     let _ = std::fs::remove_file(&socket);
-    let l = list_until(&base, |l| l[0]["endedAt"].is_string()).await;
-    assert_eq!(l[0]["exitCode"], -1);
-    assert_eq!(l[0]["resumable"], true);
+    let x = session_until(&base, "x", |s| s["endedAt"].is_string()).await;
+    assert_eq!(x["exitCode"], -1);
+    assert_eq!(x["resumable"], true);
 }
 
 // ---- Supervised sessions (goals/group-sessions PR 1) ----
@@ -671,6 +685,24 @@ async fn three_quick_exits_leave_the_session_crashing() {
     let (status, r) = call(&base, "TerminalService/CancelSession", json!({ "id": id })).await;
     assert_eq!(status, 200, "{r}");
     session_until(&base, &id, |s| s["state"] == "cancelled").await;
+}
+
+#[tokio::test]
+async fn cancelling_while_a_restart_is_in_flight_leaves_the_session_ended() {
+    let (dir, base) = setup().await;
+    let id = start_issue(&base, dir.path()).await;
+    let mut s = view(&base, &id).await;
+    read_until(&mut s, "ready").await;
+    exit(&mut s).await;
+    // The list has seen the exit: its supervisor is restarting the CLI.
+    session_until(&base, &id, |s| s["endedAt"].is_string()).await;
+    let (status, r) = call(&base, "TerminalService/CancelSession", json!({ "id": id })).await;
+    assert_eq!(status, 200, "{r}");
+    // Long enough for a restart and two lists.
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    let l = session_until(&base, &id, |_| true).await;
+    assert!(l.get("running").is_none(), "not restarted: {l}");
+    assert_eq!(l["state"], "cancelled");
 }
 
 #[tokio::test]

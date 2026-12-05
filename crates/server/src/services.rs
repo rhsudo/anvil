@@ -1739,7 +1739,7 @@ impl TerminalService for TerminalSvc {
         _: RequestContext,
         _: ServiceRequest<'_, StopAllTerminalsRequest>,
     ) -> ServiceResult<StopAllTerminalsResponse> {
-        self.terminals.stop_all().await;
+        self.terminals.stop_all().await.map_err(app_error)?;
         Response::ok(StopAllTerminalsResponse::default())
     }
 
@@ -1764,7 +1764,7 @@ impl TerminalService for TerminalSvc {
         _: RequestContext,
         _: ServiceRequest<'_, RestartTerminalHelperRequest>,
     ) -> ServiceResult<RestartTerminalHelperResponse> {
-        self.terminals.restart_helper().await;
+        self.terminals.restart_helper().await.map_err(app_error)?;
         Response::ok(RestartTerminalHelperResponse::default())
     }
 
@@ -1787,7 +1787,7 @@ impl TerminalService for TerminalSvc {
     ) -> ServiceResult<MarkTerminalSeenResponse> {
         self.terminals
             .mark_seen(&request.to_owned_message().id)
-            .await;
+            .map_err(app_error)?;
         Response::ok(MarkTerminalSeenResponse::default())
     }
 
@@ -1811,14 +1811,10 @@ impl TerminalService for TerminalSvc {
         let id = request.to_owned_message().id;
         self.purpose_in(&id, &["paused"], "Only a paused session can be resumed.")
             .await?;
-        // Running first, so the supervisor keeps it up from here; it also retries if this start fails.
         self.terminals
-            .set_state(&id, "running")
+            .resume_purpose(&id)
             .await
-            .map_err(internal)?;
-        if !self.terminals.running(&id) {
-            self.terminals.resume(&id).await.map_err(app_error)?;
-        }
+            .map_err(app_error)?;
         Response::ok(ResumeSessionResponse::default())
     }
 

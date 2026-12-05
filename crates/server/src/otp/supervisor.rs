@@ -144,7 +144,7 @@ impl Supervisor {
         self.generation += 1;
         let generation = self.generation;
         let (done_tx, exited) = watch::channel(false);
-        let abort = running.join.abort_handle();
+        let abort = running.abort.clone();
         let (id, handle) = (spec.id.clone(), me.handle());
         tokio::spawn(async move {
             let reason = gen_server::reason_of(running.join.await);

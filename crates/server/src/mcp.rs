@@ -278,7 +278,7 @@ impl Mcp {
                     self.issues.cancel(session);
                     break Answer::Cancelled;
                 }
-                _ = every.tick() => if !self.terminals.running(session) {
+                _ = every.tick() => if !self.terminals.running(session).await {
                     self.issues.cancel(session);
                     break Answer::Cancelled;
                 }
