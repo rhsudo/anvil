@@ -72,6 +72,8 @@ pub struct Forge {
     pub moves_head: HashMap<String, (String, u64)>,
     /// `METHOD path` in `refuse` that is still carried out, as Forgejo would, before the refusal is answered.
     pub done_anyway: std::collections::HashSet<String>,
+    /// How long an issue create takes to answer, in milliseconds (New issue: two Files at once).
+    pub slow_issue_ms: u64,
 }
 
 pub type Shared = Arc<Mutex<Forge>>;
@@ -387,6 +389,25 @@ pub async fn start() -> (String, Shared) {
         .route("/api/v1/repos/{owner}/{name}/pulls/{n}/merge", post(write).delete(write))
         .route("/api/v1/repos/{owner}/{name}/pulls/{n}/update", post(write))
         .route("/api/v1/repos/{owner}/{name}/pulls/{n}/requested_reviewers", post(write).delete(write))
+        .route(
+            "/api/v1/repos/{owner}/{name}/issues",
+            post(|State(forge): State<Shared>, Path((owner, name)): Path<(String, String)>, Json(body): Json<Value>| async move {
+                // New issue (goals/new-issue): recorded in `writes`; refused as `refuse` says.
+                let call = format!("POST /api/v1/repos/{owner}/{name}/issues");
+                let (refusal, n, slow) = {
+                    let mut f = forge.lock().unwrap();
+                    f.writes.push((call.clone(), body));
+                    let n = f.writes.iter().filter(|(c, _)| *c == call).count();
+                    (f.refuse.get(&call).cloned(), n, f.slow_issue_ms)
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(slow)).await;
+                if let Some((status, message)) = refusal {
+                    return (StatusCode::from_u16(status).unwrap(), Json(json!({"message": message}))).into_response();
+                }
+                (StatusCode::CREATED, Json(json!({"number": n, "html_url": format!("http://forge.test/{owner}/{name}/issues/{n}")})))
+                    .into_response()
+            }),
+        )
         .route("/api/v1/repos/{owner}/{name}/issues/{n}/labels", post(write))
         .route("/api/v1/repos/{owner}/{name}/issues/{n}/labels/{id}", delete(write))
         .route(

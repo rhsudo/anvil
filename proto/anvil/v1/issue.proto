@@ -10,6 +10,78 @@ service IssueService {
   rpc WatchProposals(WatchProposalsRequest) returns (stream WatchProposalsResponse);
   // The reader's decision on a session's waiting proposal; it becomes the tool's answer to the agent.
   rpc DecideProposal(DecideProposalRequest) returns (DecideProposalResponse);
+  // Issues past a proposal (approved, saved or filed), newest first.
+  rpc ListIssues(ListIssuesRequest) returns (ListIssuesResponse);
+  // One issue with every stage and its markdown export.
+  rpc GetIssue(GetIssueRequest) returns (GetIssueResponse);
+  // Keeps an approved issue in Anvil's work record, with the conversation read from the session's transcript.
+  rpc SaveIssue(SaveIssueRequest) returns (SaveIssueResponse);
+  // Saves it, then creates it on Forgejo with Anvil's token (only when the repository's origin is on the configured
+  // Forgejo). A refusal leaves it saved, to file again.
+  rpc FileIssue(FileIssueRequest) returns (FileIssueResponse);
+}
+
+message Issue {
+  string id = 1;
+  // The repository folder the session ran in.
+  string cwd = 2;
+  string session_id = 3;
+  // claude | pi
+  string kind = 4;
+  string title = 5;
+  // Markdown.
+  string body = 6;
+  // drafted | approved | saved | filed
+  string progress = 7;
+  // The issue on Forgejo once filed.
+  string forgejo_url = 8;
+  int64 created_ms = 9;
+  int64 updated_ms = 10;
+  // `owner/name` on the configured Forgejo when the origin is there; empty when it can't be filed.
+  string forgejo_repo = 11;
+}
+
+// One stage of an issue, stored as markdown with its JSON beside it.
+message IssueStage {
+  // interview | proposal | issue
+  string stage = 1;
+  int32 n = 2;
+  string markdown = 3;
+  string json = 4;
+  int64 created_ms = 5;
+}
+
+message ListIssuesRequest {}
+
+message ListIssuesResponse {
+  repeated Issue issues = 1;
+}
+
+message GetIssueRequest {
+  string id = 1;
+}
+
+message GetIssueResponse {
+  Issue issue = 1;
+  repeated IssueStage stages = 2;
+  // The whole record as one markdown document (Export as markdown).
+  string markdown = 3;
+}
+
+message SaveIssueRequest {
+  string id = 1;
+}
+
+message SaveIssueResponse {
+  Issue issue = 1;
+}
+
+message FileIssueRequest {
+  string id = 1;
+}
+
+message FileIssueResponse {
+  Issue issue = 1;
 }
 
 message Proposal {

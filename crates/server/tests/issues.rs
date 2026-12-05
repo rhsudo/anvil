@@ -413,3 +413,299 @@ async fn a_new_issue_session_gets_anvils_cli_directory_and_token_but_its_row_and
         "the helper's log never holds the token"
     );
 }
+
+// ---- Save, File and the record (PR C) ----
+
+/// A checkout whose origin is `origin` (none when empty), for the session to run in.
+fn checkout(origin: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    if !origin.is_empty() {
+        git(&["remote", "add", "origin", origin]);
+    }
+    dir
+}
+
+/// A signed-in Anvil (against the Forgejo mock) with the fake CLI as both agent commands.
+async fn signed_in() -> (Anvil, String, support::Shared) {
+    let a = setup().await;
+    let (forge, shared) = support::start().await;
+    let (status, r) = call(
+        &a.base,
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": forge } }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    let (status, r) = call(
+        &a.base,
+        "AuthService/SetToken",
+        json!({ "token": support::TOKEN }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    (a, forge, shared)
+}
+
+/// Runs a session in `cwd` to an approved proposal (with feedback); the issue's id.
+async fn approved(a: &Anvil, kind: &str, cwd: &Path) -> (String, String) {
+    let session = start(&a.base, kind, cwd, "issue").await;
+    let (base, t, s) = (a.base.clone(), a.token(), session.clone());
+    let waiting =
+        tokio::spawn(
+            async move { mcp(&base, Some(&t), &s, None, propose("Speed up reviews")).await },
+        );
+    let p = proposals_until(&a.base, |p| {
+        p.iter().any(|p| p["sessionId"] == session.as_str())
+    })
+    .await;
+    let issue = p
+        .iter()
+        .find(|p| p["sessionId"] == session.as_str())
+        .unwrap()["issueId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call(
+        &a.base,
+        "IssueService/DecideProposal",
+        json!({ "sessionId": session, "decision": "DECISION_APPROVE_WITH_FEEDBACK", "feedback": "Mention big diffs." }),
+    )
+    .await;
+    waiting.await.unwrap();
+    (session, issue)
+}
+
+#[actix::test]
+async fn save_keeps_the_conversation_from_the_transcript_and_the_readers_feedback() {
+    let (a, forge, _) = signed_in().await;
+    let work = checkout(&format!("{forge}/rh/anvil.git"));
+    let session = start(&a.base, "claude", work.path(), "issue").await;
+    // Only an approved issue can be saved: a waiting one has no issue to save yet in the list.
+    let (base, t, s) = (a.base.clone(), a.token(), session.clone());
+    let waiting =
+        tokio::spawn(
+            async move { mcp(&base, Some(&t), &s, None, propose("Speed up reviews")).await },
+        );
+    let p = proposals_until(&a.base, |p| p.len() == 1).await;
+    let id = p[0]["issueId"].as_str().unwrap().to_owned();
+    let (status, r) = call(&a.base, "IssueService/SaveIssue", json!({ "id": id })).await;
+    assert_ne!(status, 200, "{r}");
+    assert!(
+        r["message"].as_str().unwrap().contains("Approve the issue"),
+        "{r}"
+    );
+    let (_, list) = call(&a.base, "IssueService/ListIssues", json!({})).await;
+    assert_eq!(list["issues"], json!(null), "a drafted issue is not listed");
+    call(
+        &a.base,
+        "IssueService/DecideProposal",
+        json!({ "sessionId": session, "decision": "DECISION_APPROVE_WITH_FEEDBACK", "feedback": "Mention big diffs." }),
+    )
+    .await;
+    waiting.await.unwrap();
+
+    // The CLI's transcript, where Claude Code writes it in Anvil's directory.
+    let project = a.cli().join("claude/projects/-some-cwd");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join(format!("{session}.jsonl")),
+        [
+            r#"{"type":"user","message":{"role":"user","content":"Use the new-issue skill. Reviews are slow"}}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Which tab?"}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"The Changes tab"}]}}"#,
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+
+    let (status, r) = call(&a.base, "IssueService/SaveIssue", json!({ "id": id })).await;
+    assert_eq!(status, 200, "{r}");
+    assert_eq!(r["issue"]["progress"], "saved");
+    assert_eq!(r["issue"]["forgejoRepo"], "rh/anvil");
+    let (_, got) = call(&a.base, "IssueService/GetIssue", json!({ "id": id })).await;
+    let stage = |name: &str| {
+        got["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["stage"] == name)
+            .cloned()
+            .unwrap()
+    };
+    assert!(
+        stage("interview")["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("**Claude Code:**\n\nWhich tab?"),
+        "{got}"
+    );
+    let final_issue: Value =
+        serde_json::from_str(stage("issue")["json"].as_str().unwrap()).unwrap();
+    assert_eq!(final_issue["feedback"], "Mention big diffs.");
+    let md = got["markdown"].as_str().unwrap();
+    for part in [
+        "# Speed up reviews",
+        "Progress: saved",
+        "### Proposal 1: approved with feedback",
+        "#### Feedback\n\nMention big diffs.",
+        "## Conversation",
+        "**You:**\n\nThe Changes tab",
+    ] {
+        assert!(md.contains(part), "{part} in {md}");
+    }
+    let (_, list) = call(&a.base, "IssueService/ListIssues", json!({})).await;
+    assert_eq!(list["issues"][0]["id"], id.as_str());
+}
+
+#[actix::test]
+async fn file_creates_the_issue_once_and_a_refusal_leaves_it_saved_to_retry() {
+    let (a, forge, shared) = signed_in().await;
+    let work = checkout(&format!("{forge}/rh/anvil.git"));
+    let (_, id) = approved(&a, "pi", work.path()).await;
+    let create = "POST /api/v1/repos/rh/anvil/issues".to_owned();
+    shared.lock().unwrap().refuse.insert(
+        create.clone(),
+        (403, "You may not create issues here".into()),
+    );
+
+    let (status, r) = call(&a.base, "IssueService/FileIssue", json!({ "id": id })).await;
+    assert_ne!(status, 200);
+    assert!(
+        r["message"]
+            .as_str()
+            .unwrap()
+            .contains("You may not create issues here"),
+        "{r}"
+    );
+    let (_, got) = call(&a.base, "IssueService/GetIssue", json!({ "id": id })).await;
+    assert_eq!(
+        got["issue"]["progress"], "saved",
+        "a refusal leaves it saved"
+    );
+
+    shared.lock().unwrap().refuse.clear();
+    let (status, r) = call(&a.base, "IssueService/FileIssue", json!({ "id": id })).await;
+    assert_eq!(status, 200, "{r}");
+    assert_eq!(r["issue"]["progress"], "filed");
+    assert_eq!(
+        r["issue"]["forgejoUrl"],
+        "http://forge.test/rh/anvil/issues/2"
+    );
+    let sent: Vec<Value> = shared
+        .lock()
+        .unwrap()
+        .writes
+        .iter()
+        .filter(|(c, _)| *c == create)
+        .map(|(_, b)| b.clone())
+        .collect();
+    assert_eq!(sent.len(), 2, "one refused, one created");
+    assert_eq!(sent[1]["title"], "Speed up reviews");
+    assert_eq!(sent[1]["body"], "Big PRs take long to review.");
+    // Filing again changes nothing.
+    call(&a.base, "IssueService/FileIssue", json!({ "id": id })).await;
+    assert_eq!(
+        shared
+            .lock()
+            .unwrap()
+            .writes
+            .iter()
+            .filter(|(c, _)| *c == create)
+            .count(),
+        2
+    );
+}
+
+#[actix::test]
+async fn an_origin_elsewhere_can_only_be_saved() {
+    let (a, _, shared) = signed_in().await;
+    let work = checkout("https://github.com/rh/anvil.git");
+    let (_, id) = approved(&a, "claude", work.path()).await;
+    let (status, r) = call(&a.base, "IssueService/FileIssue", json!({ "id": id })).await;
+    assert_ne!(status, 200);
+    assert!(
+        r["message"].as_str().unwrap().contains("can only be saved"),
+        "{r}"
+    );
+    let (_, got) = call(&a.base, "IssueService/GetIssue", json!({ "id": id })).await;
+    assert_eq!(got["issue"]["progress"], "saved");
+    assert_eq!(got["issue"]["forgejoRepo"], json!(null));
+    assert!(
+        shared.lock().unwrap().writes.is_empty(),
+        "nothing sent to Forgejo"
+    );
+}
+
+#[actix::test]
+async fn two_files_at_once_create_one_issue() {
+    let (a, forge, shared) = signed_in().await;
+    let work = checkout(&format!("{forge}/rh/anvil.git"));
+    let (_, id) = approved(&a, "claude", work.path()).await;
+    shared.lock().unwrap().slow_issue_ms = 500;
+    let file = || {
+        let (base, id) = (a.base.clone(), id.clone());
+        tokio::spawn(
+            async move { call(&base, "IssueService/FileIssue", json!({ "id": id })).await },
+        )
+    };
+    let (one, two) = (file(), file());
+    let (one, two) = (one.await.unwrap(), two.await.unwrap());
+    let mut statuses = [one.0, two.0];
+    statuses.sort();
+    assert_eq!(statuses[0], 200, "{one:?} {two:?}");
+    assert_ne!(statuses[1], 200, "{one:?} {two:?}");
+    let refused = if one.0 == 200 { two.1 } else { one.1 };
+    assert!(
+        refused["message"]
+            .as_str()
+            .unwrap()
+            .contains("already being filed"),
+        "{refused}"
+    );
+    let creates = shared
+        .lock()
+        .unwrap()
+        .writes
+        .iter()
+        .filter(|(c, _)| c == "POST /api/v1/repos/rh/anvil/issues")
+        .count();
+    assert_eq!(creates, 1);
+}
+
+#[actix::test]
+async fn an_unreadable_transcript_keeps_the_conversation_already_saved() {
+    let (a, _, _) = signed_in().await;
+    let work = checkout("");
+    let (session, id) = approved(&a, "claude", work.path()).await;
+    let project = a.cli().join("claude/projects/-cwd");
+    std::fs::create_dir_all(&project).unwrap();
+    let file = project.join(format!("{session}.jsonl"));
+    std::fs::write(
+        &file,
+        r#"{"type":"user","message":{"role":"user","content":"Reviews are slow"}}"#,
+    )
+    .unwrap();
+    call(&a.base, "IssueService/SaveIssue", json!({ "id": id })).await;
+    std::fs::write(&file, "{\"type\":\"something-new\"}\ngarbage").unwrap();
+    let (status, r) = call(&a.base, "IssueService/SaveIssue", json!({ "id": id })).await;
+    assert_eq!(status, 200, "{r}");
+    let (_, got) = call(&a.base, "IssueService/GetIssue", json!({ "id": id })).await;
+    assert!(
+        got["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Reviews are slow"),
+        "{got}"
+    );
+}

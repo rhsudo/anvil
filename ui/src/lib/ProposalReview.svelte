@@ -12,7 +12,7 @@
 	import { field, ghost, label, primary, secondary } from './ui.ts';
 	import { Decision, type Proposal } from '../client/anvil/v1/issue_pb.ts';
 
-	let { proposal }: { proposal: Proposal } = $props();
+	let { proposal, onapproved }: { proposal: Proposal; onapproved?: (issueId: string) => void } = $props();
 
 	let annotations = $state<Annotation[]>([]);
 	let overall = $state('');
@@ -118,7 +118,11 @@
 		error = '';
 		const feedback = decision === Decision.APPROVE ? '' : exportAnnotations(all);
 		startRequest(
-			() => issue.decideProposal({ sessionId: proposal.sessionId, decision, feedback }),
+			async () => {
+				const { issueId } = proposal;
+				await issue.decideProposal({ sessionId: proposal.sessionId, decision, feedback });
+				if (decision !== Decision.DENY) onapproved?.(issueId);
+			},
 			(state, e) => {
 				sending = state;
 				error = e;

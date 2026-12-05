@@ -7,12 +7,13 @@
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
 	import { goto } from '$app/navigation';
-	import { local } from '#lib/api.ts';
+	import { issue, local } from '#lib/api.ts';
 	import NewIssue from '#lib/NewIssue.svelte';
 	import NewTerminal from '#lib/NewTerminal.svelte';
 	import TerminalList from '#lib/TerminalList.svelte';
 	import { field, ghost, primary, secondary } from '#lib/ui.ts';
 	import type { LocalRepo, Worktree } from '../../client/anvil/v1/local_pb.ts';
+	import type { Issue } from '../../client/anvil/v1/issue_pb.ts';
 
 	let repos = $state<LocalRepo[]>([]);
 	let loading = $state(true);
@@ -40,6 +41,14 @@
 		}
 	}
 	onMount(() => void run(async () => {}));
+
+	// Issues from New issue sessions, under the repository they were made in.
+	let issues = $state<Issue[]>([]);
+	onMount(() => {
+		issue.listIssues({}).then((r) => (issues = r.issues), () => {});
+	});
+	const issuesIn = (path: string) => issues.filter((i) => i.cwd === path);
+	const issueLink = (i: Issue) => `${resolve('/local/issue')}?id=${encodeURIComponent(i.id)}`;
 
 	function add(e: SubmitEvent) {
 		e.preventDefault();
@@ -145,6 +154,22 @@
 						{#each r.more as w (w.path)}{@render row(w)}{/each}
 					</ul>
 				</details>
+			{/if}
+			{#if issuesIn(r.path).length}
+				<h3 class="mt-2 px-2 text-[length:var(--type-caption)] font-medium text-muted-foreground">Issues</h3>
+				<ul aria-label="Issues in {r.name}">
+					{#each issuesIn(r.path) as i (i.id)}
+						<li class="flex items-baseline gap-3 rounded-md px-2 py-1.5 hover:bg-accent" data-testid="issue">
+							<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- issueLink() resolves the route -->
+							<a class="font-medium hover:underline" href={issueLink(i)}>{i.title}</a>
+							<span class="text-[length:var(--type-caption)] text-muted-foreground">
+								<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Forgejo's page, outside Anvil -->
+								{#if i.forgejoUrl}<a class="underline" href={i.forgejoUrl} target="_blank" rel="noreferrer">filed</a>{:else}{i.progress === 'approved' ? 'approved, not saved' : 'not filed'}{/if}
+							</span>
+							<span class="ml-auto text-[length:var(--type-caption)] text-muted-foreground">{new Date(Number(i.createdMs)).toLocaleDateString()}</span>
+						</li>
+					{/each}
+				</ul>
 			{/if}
 		</section>
 	{/each}
