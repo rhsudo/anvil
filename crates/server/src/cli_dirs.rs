@@ -11,7 +11,11 @@ use serde_json::{Value, json};
 
 use crate::host::Secret;
 
-const SKILL: &str = include_str!("../kit/new-issue.md");
+/// The skills Anvil installs: New issue's, and goal setup's (goals/group-sessions).
+const SKILLS: [(&str, &str); 2] = [
+    ("new-issue", include_str!("../kit/new-issue.md")),
+    ("goal-setup", include_str!("../kit/goal-setup.md")),
+];
 
 /// The MCP server's name in each CLI's config; its tools appear as `mcp__anvil__<tool>`.
 const SERVER: &str = "anvil";
@@ -79,11 +83,13 @@ impl CliDirs {
             "X-Anvil-Session": "${ANVIL_SESSION}",
         });
         for kind in [Kind::Claude, Kind::Pi] {
-            let skill = self.dir(kind).join("skills/new-issue");
-            step(
-                std::fs::create_dir_all(&skill)
-                    .and_then(|()| std::fs::write(skill.join("SKILL.md"), SKILL)),
-            );
+            for (name, text) in SKILLS {
+                let skill = self.dir(kind).join("skills").join(name);
+                step(
+                    std::fs::create_dir_all(&skill)
+                        .and_then(|()| std::fs::write(skill.join("SKILL.md"), text)),
+                );
+            }
         }
         // Claude Code keeps its own state in `.claude.json` too: only `mcpServers.anvil` is ours.
         step(merge(
@@ -95,7 +101,7 @@ impl CliDirs {
             &self.dir(Kind::Pi).join("mcp.json"),
             &["mcpServers", SERVER],
             json!({ "url": url, "headers": headers, "timeout": WAIT_S,
-                    "description": "Anvil: propose the issue to the reader" }),
+                    "description": "Anvil: propose issues and goal setups to the reader" }),
         ));
         // Commits and PRs are the reader's: no Co-Authored-By trailer, no "Generated with" line.
         step(merge(

@@ -95,6 +95,13 @@ message Proposal {
   string body = 5;
   // The body as sanitized HTML, for the reader to annotate.
   string body_html = 6;
+  // issue | interview | facts | plan (goals/group-sessions: a goal's setup).
+  string kind = 7;
+  // The goal of an interview, facts or plan proposal.
+  string goal_id = 8;
+  // interview: {"questions": [...]}; facts: {"facts": [...], "previous": [...]} (the facts of the goal it continues);
+  // plan: the parsed plan, {"groups": [...]}. Empty for an issue.
+  string json = 9;
 }
 
 message WatchProposalsRequest {}

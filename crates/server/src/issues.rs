@@ -10,31 +10,16 @@ use sqlx::SqlitePool;
 use tokio::sync::{oneshot, watch};
 
 use crate::actors::AppError;
+pub use crate::proposals::Answer;
+use crate::proposals::Board;
 use crate::proto::anvil::v1::{Decision, Proposal, WatchProposalsResponse};
-
-/// What the agent learns from the reader.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Answer {
-    Decided {
-        decision: Decision,
-        feedback: String,
-    },
-    /// The session ended, the agent gave up waiting, or a newer proposal replaced this one.
-    Cancelled,
-}
-
-struct Waiting {
-    proposal: Proposal,
-    reply: oneshot::Sender<Answer>,
-}
 
 struct Inner {
     pool: SqlitePool,
-    /// One waiting proposal per session.
-    pending: Mutex<HashMap<String, Waiting>>,
+    /// The waiting proposals, shared with goals.
+    board: Board,
     /// Issues being filed now: a second File while one runs sends nothing.
     filing: Mutex<std::collections::HashSet<String>>,
-    list: watch::Sender<WatchProposalsResponse>,
 }
 
 /// The issue record and its waiting proposals: a cheap handle.
@@ -48,34 +33,17 @@ fn now_ms() -> i64 {
 }
 
 impl Issues {
-    pub fn new(pool: SqlitePool) -> Self {
+    pub fn new(pool: SqlitePool, board: Board) -> Self {
         Self(Arc::new(Inner {
             pool,
-            pending: Mutex::default(),
+            board,
             filing: Mutex::default(),
-            list: watch::channel(WatchProposalsResponse::default()).0,
         }))
     }
 
+    /// Every waiting proposal, goals' included.
     pub fn watch(&self) -> watch::Receiver<WatchProposalsResponse> {
-        self.0.list.subscribe()
-    }
-
-    fn publish(&self) {
-        let mut proposals: Vec<Proposal> = self
-            .0
-            .pending
-            .lock()
-            .unwrap()
-            .values()
-            .map(|w| w.proposal.clone())
-            .collect();
-        proposals.sort_by(|a, b| a.session_id.cmp(&b.session_id));
-        self.0.list.send_if_modified(|old| {
-            let changed = old.proposals != proposals;
-            old.proposals = proposals;
-            changed
-        });
+        self.0.board.watch()
     }
 
     /// Records a proposal from `session` (creating its issue at the first one) and waits for the reader through the
@@ -149,28 +117,16 @@ impl Issues {
         .bind(now)
         .execute(&self.0.pool)
         .await?;
-        let (tx, rx) = oneshot::channel();
-        let proposal = Proposal {
+        Ok(self.0.board.put(Proposal {
             session_id: session.to_owned(),
             issue_id: id,
             n: n as i32,
             title: title.to_owned(),
             body: body.to_owned(),
             body_html: anvil_core::markdown::render(body, &Default::default(), 2),
+            kind: "issue".into(),
             ..Default::default()
-        };
-        let old = self.0.pending.lock().unwrap().insert(
-            session.to_owned(),
-            Waiting {
-                proposal,
-                reply: tx,
-            },
-        );
-        if let Some(old) = old {
-            let _ = old.reply.send(Answer::Cancelled);
-        }
-        self.publish();
-        Ok(rx)
+        }))
     }
 
     /// The reader's decision on `session`'s waiting proposal: recorded with the proposal, and sent to the agent.
@@ -187,14 +143,7 @@ impl Issues {
             _ => return Err(AppError::Invalid("Choose a decision.".into())),
         };
         // Read, not taken: a failed write below must leave the proposal waiting for another try.
-        let Some(p) = self
-            .0
-            .pending
-            .lock()
-            .unwrap()
-            .get(session)
-            .map(|w| w.proposal.clone())
-        else {
+        let Some(p) = self.0.board.get(session).filter(|p| p.kind == "issue") else {
             return Err(AppError::Precondition(
                 "No proposal is waiting in that session.".into(),
             ));
@@ -217,24 +166,16 @@ impl Issues {
                 .execute(&self.0.pool)
                 .await?;
         }
-        let waiting = {
-            let mut pending = self.0.pending.lock().unwrap();
-            // Only if it is still the proposal just recorded (not withdrawn or replaced meanwhile).
-            match pending.get(session) {
-                Some(w) if w.proposal.n == p.n => pending.remove(session),
-                _ => None,
-            }
+        let answer = Answer::Decided {
+            decision,
+            feedback: feedback.trim().to_owned(),
+            json: String::new(),
         };
-        let Some(waiting) = waiting else {
+        if !self.0.board.answer(session, p.n, answer) {
             return Err(AppError::Precondition(
                 "No proposal is waiting in that session.".into(),
             ));
-        };
-        let _ = waiting.reply.send(Answer::Decided {
-            decision,
-            feedback: feedback.trim().to_owned(),
-        });
-        self.publish();
+        }
         Ok(())
     }
 
@@ -263,11 +204,7 @@ impl Issues {
 
     /// Withdraws `session`'s waiting proposal (the session ended, or the agent stopped waiting).
     pub fn cancel(&self, session: &str) {
-        let gone = self.0.pending.lock().unwrap().remove(session);
-        if let Some(w) = gone {
-            let _ = w.reply.send(Answer::Cancelled);
-            self.publish();
-        }
+        self.0.board.cancel(session);
     }
 }
 

@@ -46,6 +46,12 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
             skill.contains("name: new-issue") && skill.contains("propose_issue"),
             "{kind}"
         );
+        let setup =
+            std::fs::read_to_string(root.join(kind).join("skills/goal-setup/SKILL.md")).unwrap();
+        assert!(
+            setup.contains("name: goal-setup") && setup.contains("propose_plan"),
+            "{kind}"
+        );
     }
     let claude: Value =
         serde_json::from_str(&std::fs::read_to_string(root.join("claude/.claude.json")).unwrap())

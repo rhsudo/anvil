@@ -3,9 +3,10 @@
 	overall comment, then Approve, Approve with feedback or Deny with feedback. Your decision and the feedback are the
 	agent's `propose_issue` answer. A narrow port of Plannotator's annotate view (packages/ui: Viewer, CommentPopover,
 	AnnotationPanel; MIT License, Copyright (c) Plannotator contributors): see docs/parity.md for what was left out.
+	A goal's plan (goals/group-sessions, `kind` plan) is reviewed the same way, with its parsed groups and steps below.
 -->
 <script lang="ts">
-	import { issue } from './api.ts';
+	import { goal, issue } from './api.ts';
 	import { exportAnnotations, type Annotation } from './annotations.ts';
 	import { fences } from './diagrams/fences.ts';
 	import { startRequest } from './optimistic.ts';
@@ -35,6 +36,11 @@
 			pick = draft = null;
 		}
 	});
+
+	const plan = $derived(proposal.kind === 'plan');
+	const noun = $derived(plan ? 'plan' : 'issue');
+	type Groups = { groups: { n: number; title: string; facts: string[]; steps: { id: string; text: string; verify?: string | null }[] }[] };
+	const groups = $derived<Groups['groups']>(plan ? (JSON.parse(proposal.json || '{}') as Groups).groups ?? [] : []);
 
 	const all = $derived<Annotation[]>(
 		overall.trim() ? [{ id: 'overall', type: 'GLOBAL_COMMENT', originalText: '', text: overall, offset: 0 }, ...annotations] : annotations
@@ -116,11 +122,12 @@
 
 	function decide(decision: Decision) {
 		error = '';
-		const feedback = decision === Decision.APPROVE ? '' : exportAnnotations(all);
+		const feedback = decision === Decision.APPROVE ? '' : plan ? exportAnnotations(all, 'Plan Feedback', 'plan') : exportAnnotations(all);
 		startRequest(
 			async () => {
-				const { issueId } = proposal;
-				await issue.decideProposal({ sessionId: proposal.sessionId, decision, feedback });
+				const { issueId, sessionId } = proposal;
+				if (plan) return void (await goal.decideGoalProposal({ sessionId, decision, feedback }));
+				await issue.decideProposal({ sessionId, decision, feedback });
 				if (decision !== Decision.DENY) onapproved?.(issueId);
 			},
 			(state, e) => {
@@ -136,13 +143,28 @@
 <svelte:window onkeydowncapture={typed} />
 <svelte:document onselectionchange={() => draft || selected()} />
 
-<div bind:this={panel} class="relative flex h-full flex-col gap-3 overflow-auto rounded-md border bg-card p-3" role="region" aria-label="Proposed issue">
+<div bind:this={panel} class="relative flex h-full flex-col gap-3 overflow-auto rounded-md border bg-card p-3" role="region" aria-label="Proposed {noun}">
 	<p class="text-[length:var(--type-caption)] font-medium text-amber-600 dark:text-amber-400">Waiting for you · proposal {proposal.n}</p>
 	<h2 class="text-lg font-semibold" data-testid="proposal-title">{proposal.title}</h2>
 	<div bind:this={body} {@attach fences} class="anvil-markdown" data-testid="proposal-body">
 		<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
 		{@html proposal.bodyHtml}
 	</div>
+	{#if groups.length}
+		<section class="flex flex-col gap-2 rounded-md border p-2" aria-label="Parsed groups">
+			<h3 class="font-semibold">As Anvil reads it: {groups.length} {groups.length === 1 ? 'group' : 'groups'}</h3>
+			{#each groups as g (g.n)}
+				<div>
+					<p class="font-medium">Group {g.n}: {g.title} <span class="text-[length:var(--type-caption)] text-muted-foreground">· facts {g.facts.join(', ')}</span></p>
+					<ul class="ml-4 list-disc text-[length:var(--type-control)]">
+						{#each g.steps as st (st.id)}
+							<li>{st.id} {st.text} <span class="text-muted-foreground">— {st.verify ? st.verify : 'manual'}</span></li>
+						{/each}
+					</ul>
+				</div>
+			{/each}
+		</section>
+	{/if}
 
 	{#if pick}
 		<div class="absolute left-3 z-10 rounded-md border bg-popover p-1 shadow" style="top: {pick.top + 4}px">
@@ -189,7 +211,7 @@
 
 	<label class="flex flex-col gap-1">
 		<span class={label}>Overall comment</span>
-		<textarea class={field} rows="3" bind:value={overall} placeholder="Anything about the issue as a whole."></textarea>
+		<textarea class={field} rows="3" bind:value={overall} placeholder="Anything about the {noun} as a whole."></textarea>
 	</label>
 
 	{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}

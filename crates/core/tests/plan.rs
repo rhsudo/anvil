@@ -1,0 +1,146 @@
+//! The plan parser (goals/group-sessions): a valid plan, and each refusal with its line.
+
+use anvil_core::plan::{Issue, Step, parse};
+
+fn facts(ids: &[&str]) -> Vec<String> {
+    ids.iter().map(|s| (*s).to_owned()).collect()
+}
+
+const VALID: &str = "# Plan: faster reviews
+
+Approach in prose.
+
+## Group 1: Server
+
+Adds the endpoint.
+
+```md
+## Group 9: not a group, it is in a fence
+- [ ] not a step
+```
+
+Facts: 1, 2
+
+- [ ] Add the route — verify: `cargo test -p anvil-server --test api`
+- [ ] Check it by hand — verify: manual
+
+## Group 2: UI
+
+Facts: 3
+
+- [ ] Show it — verify: `npm run check`
+
+## Risks
+
+- [x] not parsed: risks are not a group
+";
+
+#[test]
+fn a_valid_plan_becomes_groups_and_steps() {
+    let plan = parse(VALID, &facts(&["1", "2", "3"])).unwrap();
+    assert_eq!(plan.groups.len(), 2);
+    let g = &plan.groups[0];
+    assert_eq!((g.n, g.title.as_str()), (1, "Server"));
+    assert_eq!(g.facts, ["1", "2"]);
+    assert!(g.summary.starts_with("Adds the endpoint."), "{}", g.summary);
+    assert!(
+        g.summary.contains("## Group 9"),
+        "a fence stays prose: {}",
+        g.summary
+    );
+    assert_eq!(
+        g.steps,
+        [
+            Step {
+                id: "1.1".into(),
+                text: "Add the route".into(),
+                verify: Some("cargo test -p anvil-server --test api".into())
+            },
+            Step {
+                id: "1.2".into(),
+                text: "Check it by hand".into(),
+                verify: None
+            },
+        ]
+    );
+    assert_eq!(plan.groups[1].steps[0].id, "2.1");
+}
+
+fn refused(md: &str, ids: &[&str]) -> Vec<Issue> {
+    parse(md, &facts(ids)).unwrap_err()
+}
+
+fn one(md: &str, ids: &[&str]) -> Issue {
+    let issues = refused(md, ids);
+    assert_eq!(issues.len(), 1, "{issues:#?}");
+    issues.into_iter().next().unwrap()
+}
+
+#[test]
+fn no_groups() {
+    let i = one("# Plan\n\nJust prose.\n", &[]);
+    assert_eq!(i.line, 0);
+    assert!(i.message.contains("## Group 1: <title>"), "{}", i.message);
+}
+
+#[test]
+fn a_numbering_gap() {
+    let md = "## Group 1: A\nFacts: 1\n- [ ] a — verify: `true`\n\n## Group 3: B\n- [ ] b — verify: `true`\n";
+    let i = one(md, &["1"]);
+    assert_eq!((i.line, i.path.as_str()), (5, "Group 3"));
+    assert!(i.message.contains("no gaps"), "{}", i.message);
+}
+
+#[test]
+fn a_group_without_steps() {
+    let md =
+        "## Group 1: A\nFacts: 1\n- [ ] a — verify: `true`\n## Group 2: Empty\nNothing here.\n";
+    let i = one(md, &["1"]);
+    assert_eq!((i.line, i.path.as_str()), (4, "Group 2"));
+    assert!(i.message.contains("no steps"), "{}", i.message);
+}
+
+#[test]
+fn an_unclear_step_line() {
+    let md = "## Group 1: A\nFacts: 1\n- [ ] a — verify: `true`\n- [ ] forgot the verify\n";
+    let i = one(md, &["1"]);
+    assert_eq!((i.line, i.path.as_str()), (4, "Group 1"));
+    assert!(i.message.contains("verify: `<command>`"), "{}", i.message);
+}
+
+#[test]
+fn an_unclear_group_heading_and_a_step_outside_a_group() {
+    let md = "- [ ] early — verify: `true`\n## Group one: A\n## Group 1: A\nFacts: 1\n- [ ] a — verify: `true`\n";
+    let issues = refused(md, &["1"]);
+    assert_eq!(
+        issues.iter().map(|i| i.line).collect::<Vec<_>>(),
+        [1, 2],
+        "{issues:#?}"
+    );
+    assert!(issues[0].message.contains("under a group heading"));
+    assert!(issues[1].message.contains("heading is unclear"));
+}
+
+#[test]
+fn an_unknown_fact() {
+    let md = "## Group 1: A\nFacts: 1, 7\n- [ ] a — verify: `true`\n";
+    let i = one(md, &["1"]);
+    assert_eq!((i.line, i.path.as_str()), (2, "Group 1"));
+    assert!(i.message.contains("Fact 7"), "{}", i.message);
+}
+
+#[test]
+fn a_fact_in_no_group() {
+    let md = "## Group 1: A\nFacts: 1\n- [ ] a — verify: `true`\n";
+    let i = one(md, &["1", "2"]);
+    assert_eq!((i.line, i.path.as_str()), (0, "facts"));
+    assert!(i.message.contains("Fact 2 is in no group"), "{}", i.message);
+}
+
+#[test]
+fn every_issue_comes_back_at_once_in_line_order() {
+    let md = "## Group 2: A\n- [ ] no verify\n";
+    let issues = refused(md, &["1"]);
+    assert!(issues.len() >= 3, "{issues:#?}");
+    assert!(issues.windows(2).all(|w| w[0].line <= w[1].line));
+}

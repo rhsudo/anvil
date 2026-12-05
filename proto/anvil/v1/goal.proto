@@ -1,0 +1,161 @@
+syntax = "proto3";
+
+package anvil.v1;
+
+import "anvil/v1/issue.proto";
+
+// Goals (goals/group-sessions): a saved issue set up as a goal in a setup session (interview, facts and plan, each
+// proposed to the reader through Anvil's MCP tools and decided here), then worked group by group. The waiting
+// proposals ride TerminalService.WatchTerminals.
+service GoalService {
+  // Starts a setup session for a saved issue, with the issue as its prompt.
+  rpc StartSetup(StartSetupRequest) returns (StartSetupResponse);
+  // The reader's decision on a setup session's waiting interview, facts or plan.
+  rpc DecideGoalProposal(DecideGoalProposalRequest) returns (DecideGoalProposalResponse);
+  // Every goal, newest first.
+  rpc ListGoals(ListGoalsRequest) returns (ListGoalsResponse);
+  rpc GetGoal(GetGoalRequest) returns (GetGoalResponse);
+  // Ends a ready goal between groups: the groups not done are carried forward.
+  rpc EndGoal(EndGoalRequest) returns (EndGoalResponse);
+  // Starts setup of a new goal seeded with an ended or done one.
+  rpc ContinueGoal(ContinueGoalRequest) returns (ContinueGoalResponse);
+  rpc AddCorrection(AddCorrectionRequest) returns (AddCorrectionResponse);
+}
+
+message Goal {
+  string id = 1;
+  string issue_id = 2;
+  string issue_title = 3;
+  // The goal this one continues, and the one that continues it; empty when none.
+  string continues_id = 4;
+  string continued_by_id = 5;
+  // The setup session.
+  string session_id = 6;
+  string slug = 7;
+  string title = 8;
+  // The repository.
+  string cwd = 9;
+  // claude | pi
+  string kind = 10;
+  // setup | setup_cancelled | ready | ended | done
+  string progress = 11;
+  string ended_reason = 12;
+  int64 created_ms = 13;
+  int64 updated_ms = 14;
+}
+
+message GoalStage {
+  // interview | facts | plan | groups
+  string stage = 1;
+  int32 n = 2;
+  string markdown = 3;
+  // The markdown as sanitized HTML.
+  string html = 4;
+  // What was proposed, with the reader's decision, feedback and result.
+  string json = 5;
+  int64 created_ms = 6;
+}
+
+message GoalStep {
+  // N.M
+  string id = 1;
+  string text = 2;
+  // The command that proves it; empty for a manual step.
+  string verify = 3;
+  bool manual = 4;
+  int64 done_ms = 5;
+  string output = 6;
+}
+
+message GoalGroup {
+  int32 n = 1;
+  string title = 2;
+  string summary = 3;
+  // not_started | running | closed | done | carried
+  string state = 4;
+  string pr_url = 5;
+  repeated GoalStep steps = 6;
+}
+
+message GoalCorrection {
+  int64 created_ms = 1;
+  // The plan's wording it replaces, if any.
+  string replaces = 2;
+  string text = 3;
+}
+
+message GoalDeviation {
+  int32 group_n = 1;
+  string text = 2;
+  int64 created_ms = 3;
+}
+
+message StartSetupRequest {
+  string issue_id = 1;
+  // claude | pi
+  string kind = 2;
+}
+
+message StartSetupResponse {
+  Goal goal = 1;
+  string session_id = 2;
+}
+
+message DecideGoalProposalRequest {
+  string session_id = 1;
+  Decision decision = 2;
+  // The reader's comments as markdown.
+  string feedback = 3;
+  // interview: {"answers": [...]}; facts: {"facts": [...]}; empty for a plan.
+  string json = 4;
+}
+
+message DecideGoalProposalResponse {}
+
+message ListGoalsRequest {}
+
+message ListGoalsResponse {
+  repeated Goal goals = 1;
+}
+
+message GetGoalRequest {
+  string id = 1;
+}
+
+message GetGoalResponse {
+  Goal goal = 1;
+  repeated GoalStage stages = 2;
+  repeated GoalGroup groups = 3;
+  repeated GoalCorrection corrections = 4;
+  repeated GoalDeviation deviations = 5;
+  // The whole goal as one markdown document (Export).
+  string markdown = 6;
+}
+
+message EndGoalRequest {
+  string id = 1;
+  string reason = 2;
+}
+
+message EndGoalResponse {
+  Goal goal = 1;
+}
+
+message ContinueGoalRequest {
+  string id = 1;
+  // claude | pi
+  string kind = 2;
+}
+
+message ContinueGoalResponse {
+  Goal goal = 1;
+  string session_id = 2;
+}
+
+message AddCorrectionRequest {
+  string id = 1;
+  string text = 2;
+  string replaces = 3;
+}
+
+message AddCorrectionResponse {}

@@ -1,0 +1,280 @@
+//! A goal's plan.md, parsed into groups and steps (goals/group-sessions). Line regexes outside code fences, as
+//! openspec's parser does; strict: any doubt is an issue, written as the fix, and the plan is refused whole.
+//!
+//! The template:
+//!
+//! ```text
+//! # Plan: <title>
+//!
+//! <approach>
+//!
+//! ## Group 1: <title>
+//!
+//! <what this group does and why>
+//!
+//! Facts: 1, 2
+//!
+//! - [ ] <what to do> — verify: `<command>`
+//! - [ ] <what to check by hand> — verify: manual
+//!
+//! ## Risks
+//! ```
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+pub const GROUP_LINE: &str = "## Group 1: <title>";
+pub const FACTS_LINE: &str = "Facts: 1, 2";
+pub const STEP_LINE: &str = "- [ ] <what to do> — verify: `<command>` (or `verify: manual`)";
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Plan {
+    pub groups: Vec<Group>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Group {
+    pub n: u32,
+    pub title: String,
+    /// The prose under the heading.
+    pub summary: String,
+    pub facts: Vec<String>,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Step {
+    /// `N.M`: group N, step M.
+    pub id: String,
+    pub text: String,
+    /// The command that proves it; `None` for `verify: manual`.
+    pub verify: Option<String>,
+}
+
+/// What is wrong, where, and how to fix it. `line` is 1-based; 0 means the plan as a whole.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Issue {
+    pub line: usize,
+    pub path: String,
+    pub message: String,
+}
+
+static GROUP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^## Group (\d+):\s*(\S.*?)\s*$").expect("valid"));
+static FACTS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^Facts:\s*(.*?)\s*$").expect("valid"));
+static STEP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^- \[ \] (\S.*?)\s+(?:—|–|--?)\s+verify:\s*(?:`([^`]+)`|(manual))\s*$")
+        .expect("valid")
+});
+
+/// One flag per line: inside a code fence (its opener and closer included). A fence closes on the same character,
+/// at least as long, with nothing after it.
+fn fenced(lines: &[&str]) -> Vec<bool> {
+    let mut out = Vec::with_capacity(lines.len());
+    let mut open: Option<(char, usize)> = None;
+    for line in lines {
+        let t = line.trim_start();
+        let marker = |c: char| t.chars().take_while(|&x| x == c).count();
+        match open {
+            Some((c, len)) => {
+                out.push(true);
+                let n = marker(c);
+                if n >= len && t[n * c.len_utf8()..].trim().is_empty() {
+                    open = None;
+                }
+            }
+            None => {
+                let (b, tl) = (marker('`'), marker('~'));
+                let (c, n) = if b >= 3 { ('`', b) } else { ('~', tl) };
+                // A backtick "fence" with a backtick in its info string is inline code.
+                if n >= 3 && !(c == '`' && t[n..].contains('`')) {
+                    open = Some((c, n));
+                    out.push(true);
+                } else {
+                    out.push(false);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Parses `md` against the accepted fact ids. Every issue comes back at once.
+pub fn parse(md: &str, fact_ids: &[String]) -> Result<Plan, Vec<Issue>> {
+    let lines: Vec<&str> = md.lines().map(|l| l.trim_end_matches('\r')).collect();
+    let mask = fenced(&lines);
+    let mut issues = vec![];
+    let mut groups: Vec<(usize, Group)> = vec![];
+    // Inside a group's section (until the next `##` heading); inside another `##` section (Risks…), whose lines are
+    // not the parser's.
+    let mut in_group = false;
+    let mut in_other = false;
+    let issue = |line: usize, path: String, message: String| Issue {
+        line,
+        path,
+        message,
+    };
+    for (i, raw) in lines.iter().enumerate() {
+        let line = i + 1;
+        if mask[i] {
+            if let Some((_, g)) = groups.last_mut().filter(|_| in_group) {
+                g.summary.push_str(raw);
+                g.summary.push('\n');
+            }
+            continue;
+        }
+        if raw.starts_with("## ") {
+            if let Some(c) = GROUP.captures(raw) {
+                let n = c[1].parse().unwrap_or(0);
+                groups.push((
+                    line,
+                    Group {
+                        n,
+                        title: c[2].to_owned(),
+                        ..Default::default()
+                    },
+                ));
+                (in_group, in_other) = (true, false);
+            } else if raw.to_ascii_lowercase().starts_with("## group") {
+                issues.push(issue(
+                    line,
+                    "plan".into(),
+                    format!("This group heading is unclear: {raw:?}. Write it as `{GROUP_LINE}`."),
+                ));
+                (in_group, in_other) = (false, true);
+            } else {
+                (in_group, in_other) = (false, true);
+            }
+            continue;
+        }
+        if in_other {
+            continue;
+        }
+        let path = match groups.last().filter(|_| in_group) {
+            Some((_, g)) => format!("Group {}", g.n),
+            None => "plan".to_owned(),
+        };
+        if let Some(c) = FACTS.captures(raw) {
+            let Some((_, g)) = groups.last_mut().filter(|_| in_group) else {
+                issues.push(issue(
+                    line,
+                    path,
+                    format!("A Facts line belongs under a group heading (`{GROUP_LINE}`), not outside one."),
+                ));
+                continue;
+            };
+            for id in c[1].split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                if fact_ids.iter().any(|f| f == id) {
+                    g.facts.push(id.to_owned());
+                } else {
+                    issues.push(issue(
+                        line,
+                        path.clone(),
+                        format!(
+                            "Fact {id} is not one of the accepted facts ({}). Use their ids: `{FACTS_LINE}`.",
+                            fact_ids.join(", ")
+                        ),
+                    ));
+                }
+            }
+            continue;
+        }
+        if raw.trim_start().starts_with("- [") {
+            let Some((_, g)) = groups.last_mut().filter(|_| in_group) else {
+                issues.push(issue(
+                    line,
+                    path,
+                    format!(
+                        "A step belongs under a group heading (`{GROUP_LINE}`), not outside one."
+                    ),
+                ));
+                continue;
+            };
+            let Some(c) = STEP.captures(raw) else {
+                issues.push(issue(
+                    line,
+                    format!("Group {}", g.n),
+                    format!("This step line is unclear: {raw:?}. Write it as `{STEP_LINE}`."),
+                ));
+                continue;
+            };
+            g.steps.push(Step {
+                id: format!("{}.{}", g.n, g.steps.len() + 1),
+                text: c[1].to_owned(),
+                verify: c.get(2).map(|m| m.as_str().to_owned()),
+            });
+            continue;
+        }
+        if let Some((_, g)) = groups.last_mut().filter(|_| in_group) {
+            g.summary.push_str(raw);
+            g.summary.push('\n');
+        }
+    }
+    if groups.is_empty() {
+        issues.push(issue(
+            0,
+            "plan".into(),
+            format!("The plan has no groups. Start each with `{GROUP_LINE}`, numbered 1, 2, 3…"),
+        ));
+    }
+    for (i, (line, g)) in groups.iter().enumerate() {
+        let want = i as u32 + 1;
+        if g.n != want {
+            issues.push(issue(
+                *line,
+                format!("Group {}", g.n),
+                format!("This is group {want} in order, but it is numbered {}. Number groups 1, 2, 3… with no gaps.", g.n),
+            ));
+        }
+        if g.steps.is_empty() {
+            issues.push(issue(
+                *line,
+                format!("Group {}", g.n),
+                format!(
+                    "Group {} has no steps. Add at least one: `{STEP_LINE}`.",
+                    g.n
+                ),
+            ));
+        }
+    }
+    for id in fact_ids {
+        if !groups.iter().any(|(_, g)| g.facts.contains(id)) {
+            issues.push(issue(
+                0,
+                "facts".into(),
+                format!("Fact {id} is in no group. Name it in the Facts line of the group that delivers it: `{FACTS_LINE}`."),
+            ));
+        }
+    }
+    if !issues.is_empty() {
+        issues.sort_by_key(|i| i.line);
+        return Err(issues);
+    }
+    Ok(Plan {
+        groups: groups
+            .into_iter()
+            .map(|(_, mut g)| {
+                g.summary = g.summary.trim().to_owned();
+                g
+            })
+            .collect(),
+    })
+}
+
+/// The issues as the agent reads them: one per line, with where it is.
+pub fn issues_text(issues: &[Issue]) -> String {
+    issues
+        .iter()
+        .map(|i| match i.line {
+            0 => format!("- {}: {}", i.path, i.message),
+            n => format!("- line {n} ({}): {}", i.path, i.message),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}

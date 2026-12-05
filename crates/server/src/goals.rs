@@ -1,0 +1,1103 @@
+//! Goals (goals/group-sessions): a saved issue set up as a goal in a setup session. The agent proposes an interview
+//! (optional), the facts and the plan through Anvil's MCP tools; each waits on the shared proposal board for the
+//! reader, and every proposal and decision is kept as a stage. Close stores the approved plan's groups and steps.
+
+use std::sync::Arc;
+
+use anvil_core::plan::{self, Plan};
+use anvil_core::terminal::{Kind, uuid_v4};
+use serde_json::{Value, json};
+use sqlx::SqlitePool;
+use tokio::sync::oneshot;
+
+use crate::actors::AppError;
+use crate::issues::Issues;
+use crate::proposals::{Answer, Board};
+use crate::proto::anvil::v1::{
+    Decision, GetGoalResponse, Goal, GoalCorrection, GoalDeviation, GoalGroup, GoalStage, GoalStep,
+    Proposal,
+};
+use crate::terminals::{SETUP, Terminals};
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+fn new_id() -> String {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the system's random source");
+    uuid_v4(bytes)
+}
+
+/// `Fix the slow Changes tab!` → `fix-the-slow-changes-tab`, at most 40 characters.
+pub fn slugify(title: &str) -> String {
+    let mut out = String::new();
+    for c in title.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.ends_with('-') && !out.is_empty() {
+            out.push('-');
+        }
+        if out.len() >= 40 {
+            break;
+        }
+    }
+    let out = out.trim_end_matches('-');
+    if out.is_empty() {
+        "goal".into()
+    } else {
+        out.into()
+    }
+}
+
+fn word(decision: Decision) -> Option<&'static str> {
+    match decision {
+        Decision::DECISION_APPROVE => Some("approved"),
+        Decision::DECISION_APPROVE_WITH_FEEDBACK => Some("approved_with_feedback"),
+        Decision::DECISION_DENY => Some("denied"),
+        _ => None,
+    }
+}
+
+struct Inner {
+    pool: SqlitePool,
+    board: Board,
+    terminals: Terminals,
+    issues: Issues,
+}
+
+/// The goals and their setup proposals: a cheap handle.
+#[derive(Clone)]
+pub struct Goals(Arc<Inner>);
+
+type Row = (
+    String,
+    String,
+    Option<String>,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+);
+/// A step: group, id, text, verify, done, output.
+type StepRow = (i64, String, String, Option<String>, Option<i64>, String);
+
+const COLUMNS: &str = "id, issue_id, continues_id, session_id, slug, title, cwd, kind, progress, ended_reason, \
+                       created_ms, updated_ms";
+
+impl Goals {
+    pub fn new(pool: SqlitePool, board: Board, terminals: Terminals, issues: Issues) -> Self {
+        Self(Arc::new(Inner {
+            pool,
+            board,
+            terminals,
+            issues,
+        }))
+    }
+
+    fn pool(&self) -> &SqlitePool {
+        &self.0.pool
+    }
+
+    async fn row(&self, id: &str) -> Result<Row, AppError> {
+        sqlx::query_as(&format!("SELECT {COLUMNS} FROM goals WHERE id = ?"))
+            .bind(id)
+            .fetch_optional(self.pool())
+            .await?
+            .ok_or_else(|| AppError::Invalid("No such goal.".into()))
+    }
+
+    async fn goal_of(&self, r: Row) -> Result<Goal, AppError> {
+        let issue_title: Option<String> =
+            sqlx::query_scalar("SELECT title FROM issues WHERE id = ?")
+                .bind(&r.1)
+                .fetch_optional(self.pool())
+                .await?;
+        let continued_by: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM goals WHERE continues_id = ? ORDER BY created_ms DESC LIMIT 1",
+        )
+        .bind(&r.0)
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(Goal {
+            id: r.0,
+            issue_id: r.1,
+            issue_title: issue_title.unwrap_or_default(),
+            continues_id: r.2.unwrap_or_default(),
+            continued_by_id: continued_by.unwrap_or_default(),
+            session_id: r.3,
+            slug: r.4,
+            title: r.5,
+            cwd: r.6,
+            kind: r.7,
+            progress: r.8,
+            ended_reason: r.9,
+            created_ms: r.10,
+            updated_ms: r.11,
+            ..Default::default()
+        })
+    }
+
+    async fn goal(&self, id: &str) -> Result<Goal, AppError> {
+        let r = self.row(id).await?;
+        self.goal_of(r).await
+    }
+
+    /// A slug no other goal in `cwd` has: `base`, then `base-2`, `base-3`…
+    async fn free_slug(&self, cwd: &str, base: &str) -> Result<String, AppError> {
+        let taken: Vec<String> = sqlx::query_scalar("SELECT slug FROM goals WHERE cwd = ?")
+            .bind(cwd)
+            .fetch_all(self.pool())
+            .await?;
+        let mut slug = base.to_owned();
+        let mut n = 2;
+        while taken.contains(&slug) {
+            slug = format!("{base}-{n}");
+            n += 1;
+        }
+        Ok(slug)
+    }
+
+    /// Creates the goal and starts its setup session with `prompt`. A failed start leaves no goal behind.
+    #[allow(clippy::too_many_arguments)]
+    async fn create(
+        &self,
+        issue_id: &str,
+        continues: Option<&str>,
+        slug: &str,
+        title: &str,
+        cwd: &str,
+        kind: &str,
+        prompt: &str,
+    ) -> Result<(Goal, String), AppError> {
+        let parsed = Kind::parse(kind)
+            .filter(|k| *k != Kind::Shell)
+            .ok_or_else(|| AppError::Invalid(format!("Set up with claude or pi, not {kind:?}.")))?;
+        // Everything that can fail before the session starts runs before the row exists.
+        let command = self.0.terminals.command(parsed).await?;
+        let id = new_id();
+        let slug = self.free_slug(cwd, &slugify(slug)).await?;
+        let now = now_ms();
+        sqlx::query(
+            "INSERT INTO goals (id, issue_id, continues_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'setup', ?, ?)",
+        )
+        .bind(&id)
+        .bind(issue_id)
+        .bind(continues)
+        .bind(&slug)
+        .bind(title)
+        .bind(cwd)
+        .bind(kind)
+        .bind(now)
+        .bind(now)
+        .execute(self.pool())
+        .await?;
+        let session = match self
+            .0
+            .terminals
+            .start_session(kind, cwd, prompt, &command, (0, 0), SETUP)
+            .await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                sqlx::query("DELETE FROM goals WHERE id = ?")
+                    .bind(&id)
+                    .execute(self.pool())
+                    .await?;
+                return Err(e);
+            }
+        };
+        let linked = sqlx::query("UPDATE goals SET session_id = ? WHERE id = ?")
+            .bind(&session.id)
+            .bind(&id)
+            .execute(self.pool())
+            .await;
+        if let Err(e) = linked {
+            // A goal without its session could never be cancelled or closed: undo both.
+            let _ = self.0.terminals.end(&session.id, "cancelled").await;
+            let _ = sqlx::query("DELETE FROM goals WHERE id = ?")
+                .bind(&id)
+                .execute(self.pool())
+                .await;
+            return Err(e.into());
+        }
+        Ok((self.goal(&id).await?, session.id))
+    }
+
+    /// Set up goal on a saved issue: a setup session with the issue as its prompt.
+    pub async fn start_setup(
+        &self,
+        issue_id: &str,
+        kind: &str,
+    ) -> Result<(Goal, String), AppError> {
+        let got = self.0.issues.get(issue_id).await?;
+        let issue = got.issue.as_option().cloned().unwrap_or_default();
+        if !matches!(issue.progress.as_str(), "saved" | "filed") {
+            return Err(AppError::Precondition(
+                "Save the issue before setting up a goal.".into(),
+            ));
+        }
+        let live: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM goals WHERE issue_id = ? AND progress IN ('setup', 'ready') LIMIT 1",
+        )
+        .bind(issue_id)
+        .fetch_optional(self.pool())
+        .await?;
+        if live.is_some() {
+            return Err(AppError::Precondition(
+                "This issue already has a goal being set up or worked on.".into(),
+            ));
+        }
+        let feedback = got
+            .stages
+            .iter()
+            .find(|s| s.stage == "issue")
+            .and_then(|s| serde_json::from_str::<Value>(&s.json).ok())
+            .and_then(|j| j["feedback"].as_str().map(str::to_owned))
+            .filter(|f| !f.trim().is_empty())
+            .map(|f| {
+                format!(
+                    "\n\nThe reader's feedback when they approved it:\n\n{}",
+                    f.trim()
+                )
+            })
+            .unwrap_or_default();
+        let prompt = format!(
+            "Use the goal-setup skill. Set up a goal for this issue.\n\n# {}\n\n{}{feedback}",
+            issue.title,
+            issue.body.trim()
+        );
+        self.create(
+            issue_id,
+            None,
+            &issue.title,
+            &issue.title,
+            &issue.cwd,
+            kind,
+            &prompt,
+        )
+        .await
+    }
+
+    /// The goal a running setup session sets up.
+    async fn setup_goal(&self, session: &str) -> Result<String, AppError> {
+        sqlx::query_scalar("SELECT id FROM goals WHERE session_id = ? AND progress = 'setup'")
+            .bind(session)
+            .fetch_optional(self.pool())
+            .await?
+            .ok_or_else(|| AppError::Precondition("This session sets up no goal.".into()))
+    }
+
+    async fn put_stage(
+        &self,
+        goal: &str,
+        stage: &str,
+        markdown: &str,
+        json: &Value,
+    ) -> Result<i64, AppError> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(n), 0) + 1 FROM goal_stages WHERE goal_id = ? AND stage = ?",
+        )
+        .bind(goal)
+        .bind(stage)
+        .fetch_one(self.pool())
+        .await?;
+        sqlx::query(
+            "INSERT INTO goal_stages (goal_id, stage, n, markdown, json, created_ms) VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(goal)
+        .bind(stage)
+        .bind(n)
+        .bind(markdown)
+        .bind(json.to_string())
+        .bind(now_ms())
+        .execute(self.pool())
+        .await?;
+        Ok(n)
+    }
+
+    /// The latest stage of a kind: its number and JSON.
+    async fn latest(&self, goal: &str, stage: &str) -> Result<Option<(i64, Value)>, AppError> {
+        let row: Option<(i64, String)> = sqlx::query_as(
+            "SELECT n, json FROM goal_stages WHERE goal_id = ? AND stage = ? ORDER BY n DESC LIMIT 1",
+        )
+        .bind(goal)
+        .bind(stage)
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(row.map(|(n, j)| (n, serde_json::from_str(&j).unwrap_or_default())))
+    }
+
+    /// The facts the reader last accepted for `goal`: `[{id, text, automated}]`.
+    async fn accepted_facts(&self, goal: &str) -> Result<Vec<Value>, AppError> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT json FROM goal_stages WHERE goal_id = ? AND stage = 'facts' \
+             AND json_extract(json, '$.decision') = 'approved' ORDER BY n DESC LIMIT 1",
+        )
+        .bind(goal)
+        .fetch_all(self.pool())
+        .await?;
+        let Some(j) = rows
+            .first()
+            .and_then(|j| serde_json::from_str::<Value>(j).ok())
+        else {
+            return Ok(vec![]);
+        };
+        Ok(j["result"]["facts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["accepted"] == true && f["removed"] != true)
+            .map(|f| json!({ "id": f["id"], "text": f["text"], "automated": f["automated"] == true }))
+            .collect())
+    }
+
+    fn put_up(
+        &self,
+        session: &str,
+        goal: &str,
+        kind: &str,
+        n: i64,
+        p: Proposal,
+    ) -> oneshot::Receiver<Answer> {
+        self.0.board.put(Proposal {
+            session_id: session.to_owned(),
+            goal_id: goal.to_owned(),
+            kind: kind.to_owned(),
+            n: n as i32,
+            ..p
+        })
+    }
+
+    /// `propose_interview`: questions `[{id, prompt, description?, options: [{id, label}], recommended: [id],
+    /// multiple?}]`.
+    pub async fn propose_interview(
+        &self,
+        session: &str,
+        questions: &Value,
+    ) -> Result<oneshot::Receiver<Answer>, AppError> {
+        let goal = self.setup_goal(session).await?;
+        let list = questions
+            .as_array()
+            .filter(|q| !q.is_empty())
+            .ok_or_else(|| {
+                AppError::Invalid(
+                    "Send at least one question: [{id, prompt, options, recommended}].".into(),
+                )
+            })?;
+        let mut md = String::from("# Interview\n");
+        let mut ids = std::collections::HashSet::new();
+        for q in list {
+            let prompt = q["prompt"].as_str().unwrap_or_default();
+            let id = q["id"].as_str().unwrap_or_default();
+            if id.is_empty() || prompt.is_empty() {
+                return Err(AppError::Invalid(
+                    "Each question needs an id and a prompt.".into(),
+                ));
+            }
+            // The reader's panel keys questions and their options by id.
+            if !ids.insert(id) {
+                return Err(AppError::Invalid(format!(
+                    "Question id {id:?} is used twice. Give each question its own id."
+                )));
+            }
+            let mut options = std::collections::HashSet::new();
+            for o in q["options"].as_array().into_iter().flatten() {
+                let o = o["id"].as_str().unwrap_or_default();
+                if o.is_empty() || !options.insert(o) {
+                    return Err(AppError::Invalid(format!(
+                        "Question {id:?}: each option needs its own id; {o:?} is missing or used twice."
+                    )));
+                }
+            }
+            md += &format!("\n## {prompt}\n");
+            if let Some(d) = q["description"].as_str() {
+                md += &format!("\n{d}\n");
+            }
+            for o in q["options"].as_array().into_iter().flatten() {
+                md += &format!("- {}\n", o["label"].as_str().unwrap_or_default());
+            }
+        }
+        let proposal = json!({ "questions": list });
+        let n = self
+            .put_stage(&goal, "interview", &md, &json!({ "proposal": proposal }))
+            .await?;
+        Ok(self.put_up(
+            session,
+            &goal,
+            "interview",
+            n,
+            Proposal {
+                title: "Interview".into(),
+                json: proposal.to_string(),
+                ..Default::default()
+            },
+        ))
+    }
+
+    /// `propose_facts`: `[{id, text, automated}]`. A goal that continues another shows that one's facts beside them.
+    pub async fn propose_facts(
+        &self,
+        session: &str,
+        facts: &Value,
+    ) -> Result<oneshot::Receiver<Answer>, AppError> {
+        let goal = self.setup_goal(session).await?;
+        let list = facts.as_array().filter(|f| !f.is_empty()).ok_or_else(|| {
+            AppError::Invalid("Send at least one fact: [{id, text, automated}].".into())
+        })?;
+        let mut ids = std::collections::HashSet::new();
+        let mut md = String::from("# Facts\n\n");
+        for f in list {
+            let (id, text) = (
+                f["id"].as_str().unwrap_or_default().trim(),
+                f["text"].as_str().unwrap_or_default().trim(),
+            );
+            if id.is_empty() || text.is_empty() || !ids.insert(id.to_owned()) {
+                return Err(AppError::Invalid(
+                    "Each fact needs its own id and a text: [{id, text, automated}].".into(),
+                ));
+            }
+            md += &format!(
+                "{id}. {text}{}\n",
+                if f["automated"] == true {
+                    ""
+                } else {
+                    " (manual)"
+                }
+            );
+        }
+        let continues: Option<String> =
+            sqlx::query_scalar("SELECT continues_id FROM goals WHERE id = ?")
+                .bind(&goal)
+                .fetch_one(self.pool())
+                .await?;
+        let previous = match continues {
+            Some(old) => self.accepted_facts(&old).await?,
+            None => vec![],
+        };
+        let proposal = json!({ "facts": list, "previous": previous });
+        let n = self
+            .put_stage(&goal, "facts", &md, &json!({ "proposal": proposal }))
+            .await?;
+        Ok(self.put_up(
+            session,
+            &goal,
+            "facts",
+            n,
+            Proposal {
+                title: "Facts".into(),
+                json: proposal.to_string(),
+                ..Default::default()
+            },
+        ))
+    }
+
+    /// `propose_plan`: checked against the accepted facts first. A plan with issues is refused with all of them
+    /// (`AppError::Invalid`) and never reaches the reader.
+    pub async fn propose_plan(
+        &self,
+        session: &str,
+        markdown: &str,
+    ) -> Result<oneshot::Receiver<Answer>, AppError> {
+        let goal = self.setup_goal(session).await?;
+        let facts = self.accepted_facts(&goal).await?;
+        if facts.is_empty() {
+            return Err(AppError::Invalid(
+                "No facts are accepted yet: call propose_facts first, and propose the plan once the reader \
+                 accepts them."
+                    .into(),
+            ));
+        }
+        let ids: Vec<String> = facts
+            .iter()
+            .filter_map(|f| f["id"].as_str().map(str::to_owned))
+            .collect();
+        let parsed = plan::parse(markdown, &ids).map_err(|issues| {
+            AppError::Invalid(format!(
+                "refused: the plan has {} issue(s). Fix every one and call propose_plan again.\n\n{}",
+                issues.len(),
+                plan::issues_text(&issues)
+            ))
+        })?;
+        let n = self
+            .put_stage(
+                &goal,
+                "plan",
+                markdown,
+                &json!({ "proposal": { "markdown": markdown, "plan": parsed } }),
+            )
+            .await?;
+        Ok(self.put_up(
+            session,
+            &goal,
+            "plan",
+            n,
+            Proposal {
+                title: "Plan".into(),
+                body: markdown.to_owned(),
+                body_html: anvil_core::markdown::render(markdown, &Default::default(), 1),
+                json: serde_json::to_string(&parsed).expect("serializes"),
+                ..Default::default()
+            },
+        ))
+    }
+
+    /// The reader's decision on a setup session's waiting proposal: recorded with its stage, and sent to the agent.
+    pub async fn decide(
+        &self,
+        session: &str,
+        decision: Decision,
+        feedback: &str,
+        result: &str,
+    ) -> Result<(), AppError> {
+        let w = word(decision).ok_or_else(|| AppError::Invalid("Choose a decision.".into()))?;
+        let Some(p) = self.0.board.get(session).filter(|p| p.kind != "issue") else {
+            return Err(AppError::Precondition(
+                "No goal proposal is waiting in that session.".into(),
+            ));
+        };
+        let result: Value = if result.trim().is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(result)
+                .map_err(|e| AppError::Invalid(format!("The answer is not JSON: {e}")))?
+        };
+        let old: Option<String> = sqlx::query_scalar(
+            "SELECT json FROM goal_stages WHERE goal_id = ? AND stage = ? AND n = ?",
+        )
+        .bind(&p.goal_id)
+        .bind(&p.kind)
+        .bind(p.n)
+        .fetch_optional(self.pool())
+        .await?;
+        let mut record: Value = old
+            .and_then(|j| serde_json::from_str(&j).ok())
+            .unwrap_or_else(|| json!({}));
+        record["decision"] = json!(w);
+        record["feedback"] = json!(feedback.trim());
+        record["result"] = result;
+        sqlx::query("UPDATE goal_stages SET json = ? WHERE goal_id = ? AND stage = ? AND n = ?")
+            .bind(record.to_string())
+            .bind(&p.goal_id)
+            .bind(&p.kind)
+            .bind(p.n)
+            .execute(self.pool())
+            .await?;
+        let answer = Answer::Decided {
+            decision,
+            feedback: feedback.trim().to_owned(),
+            json: record["result"].to_string(),
+        };
+        if !self.0.board.answer(session, p.n, answer) {
+            return Err(AppError::Precondition(
+                "No goal proposal is waiting in that session.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn cancel_proposal(&self, session: &str) {
+        self.0.board.cancel(session);
+    }
+
+    /// Close on a setup session: the approved plan's groups and steps are stored and the goal is ready.
+    pub async fn close_setup(&self, session: &str) -> Result<(), AppError> {
+        let goal = self.setup_goal(session).await?;
+        let approved = self.latest(&goal, "plan").await?.filter(|(_, j)| {
+            matches!(
+                j["decision"].as_str(),
+                Some("approved" | "approved_with_feedback")
+            )
+        });
+        let Some((_, record)) = approved else {
+            return Err(AppError::Precondition(
+                "Approve the plan before closing.".into(),
+            ));
+        };
+        let parsed: Plan =
+            serde_json::from_value(record["proposal"]["plan"].clone()).map_err(|e| {
+                AppError::Precondition(format!("The approved plan could not be read: {e}"))
+            })?;
+        let mut tx = self.pool().begin().await?;
+        for g in &parsed.groups {
+            sqlx::query("INSERT INTO goal_groups (goal_id, n, title, summary) VALUES (?, ?, ?, ?)")
+                .bind(&goal)
+                .bind(g.n)
+                .bind(&g.title)
+                .bind(&g.summary)
+                .execute(&mut *tx)
+                .await?;
+            for s in &g.steps {
+                sqlx::query(
+                    "INSERT INTO goal_steps (goal_id, group_n, id, text, verify) VALUES (?, ?, ?, ?, ?)",
+                )
+                .bind(&goal)
+                .bind(g.n)
+                .bind(&s.id)
+                .bind(&s.text)
+                .bind(&s.verify)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+        let md: String = parsed
+            .groups
+            .iter()
+            .map(|g| format!("{}. {} ({} steps)\n", g.n, g.title, g.steps.len()))
+            .collect();
+        sqlx::query(
+            "INSERT INTO goal_stages (goal_id, stage, n, markdown, json, created_ms) VALUES (?, 'groups', 1, ?, ?, ?)",
+        )
+        .bind(&goal)
+        .bind(format!("# Groups\n\n{md}"))
+        .bind(serde_json::to_string(&parsed).expect("serializes"))
+        .bind(now_ms())
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE goals SET progress = 'ready', updated_ms = ? WHERE id = ?")
+            .bind(now_ms())
+            .bind(&goal)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Cancel on a setup session: the goal stays, "setup cancelled"; its issue can be set up again.
+    pub async fn cancel_setup(&self, session: &str) -> Result<(), AppError> {
+        self.0.board.cancel(session);
+        sqlx::query(
+            "UPDATE goals SET progress = 'setup_cancelled', updated_ms = ? WHERE session_id = ? AND progress = 'setup'",
+        )
+        .bind(now_ms())
+        .bind(session)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    /// End goal here: between groups only. The groups not done are carried forward.
+    pub async fn end(&self, id: &str, reason: &str) -> Result<Goal, AppError> {
+        let r = self.row(id).await?;
+        if r.8 != "ready" {
+            return Err(AppError::Precondition(
+                "Only a goal that is set up and not finished can be ended.".into(),
+            ));
+        }
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return Err(AppError::Invalid("Say why the goal ends here.".into()));
+        }
+        let running: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM goal_groups WHERE goal_id = ? AND state = 'running'",
+        )
+        .bind(id)
+        .fetch_one(self.pool())
+        .await?;
+        if running > 0 {
+            return Err(AppError::Precondition(
+                "A group is running: close or cancel it first. A goal ends between groups.".into(),
+            ));
+        }
+        let mut tx = self.pool().begin().await?;
+        sqlx::query(
+            "UPDATE goal_groups SET state = 'carried' WHERE goal_id = ? AND state != 'done'",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE goals SET progress = 'ended', ended_reason = ?, updated_ms = ? WHERE id = ?",
+        )
+        .bind(reason)
+        .bind(now_ms())
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        self.goal(id).await
+    }
+
+    /// Continue as new goal: setup seeded with the issue, what the old goal finished and carried, its deviations,
+    /// corrections and reason, and its facts with their ids.
+    pub async fn continue_from(&self, id: &str, kind: &str) -> Result<(Goal, String), AppError> {
+        let old = self.get(id).await?;
+        let g = old.goal.as_option().cloned().unwrap_or_default();
+        if !matches!(g.progress.as_str(), "ended" | "done") {
+            return Err(AppError::Precondition(
+                "Only an ended or done goal can be continued.".into(),
+            ));
+        }
+        let issue = self.0.issues.get(&g.issue_id).await?;
+        let issue = issue.issue.as_option().cloned().unwrap_or_default();
+        let mut prompt = format!(
+            "Use the goal-setup skill. Set up a goal that continues the goal \"{}\" ({}{}).\n\n# The issue: {}\n\n{}\n",
+            g.title,
+            g.progress,
+            if g.ended_reason.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", g.ended_reason)
+            },
+            issue.title,
+            issue.body.trim()
+        );
+        let list = |state: &str| -> String {
+            old.groups
+                .iter()
+                .filter(|x| x.state == state)
+                .map(|x| {
+                    let pr = if x.pr_url.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({})", x.pr_url)
+                    };
+                    format!("- Group {}: {}{pr}\n", x.n, x.title)
+                })
+                .collect()
+        };
+        let (done, carried) = (list("done"), list("carried"));
+        if !done.is_empty() {
+            prompt += &format!("\n## Finished groups\n\n{done}");
+        }
+        if !carried.is_empty() {
+            prompt += &format!("\n## Groups carried forward\n\n{carried}");
+        }
+        if !old.deviations.is_empty() {
+            prompt += "\n## Deviations\n\n";
+            for d in &old.deviations {
+                prompt += &format!("- Group {}: {}\n", d.group_n, d.text);
+            }
+        }
+        if !old.corrections.is_empty() {
+            prompt += "\n## Corrections\n\n";
+            for c in &old.corrections {
+                prompt += &format!("- {}\n", c.text);
+            }
+        }
+        let facts = self.accepted_facts(id).await?;
+        if !facts.is_empty() {
+            prompt += "\n## The old goal's facts\n\nKeep the id of a fact you keep or change; give new facts new ids.\n\n";
+            for f in &facts {
+                prompt += &format!(
+                    "- {}: {}\n",
+                    f["id"].as_str().unwrap_or_default(),
+                    f["text"].as_str().unwrap_or_default()
+                );
+            }
+        }
+        self.create(
+            &g.issue_id,
+            Some(id),
+            &g.slug,
+            &g.title,
+            &g.cwd,
+            kind,
+            &prompt,
+        )
+        .await
+    }
+
+    pub async fn add_correction(
+        &self,
+        id: &str,
+        text: &str,
+        replaces: &str,
+    ) -> Result<(), AppError> {
+        self.row(id).await?;
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(AppError::Invalid("Write the correction.".into()));
+        }
+        sqlx::query("INSERT INTO goal_corrections (goal_id, created_ms, replaces, text) VALUES (?, ?, ?, ?)")
+            .bind(id)
+            .bind(now_ms())
+            .bind(replaces.trim())
+            .bind(text)
+            .execute(self.pool())
+            .await?;
+        Ok(())
+    }
+
+    /// Every goal, newest first.
+    pub async fn list(&self) -> Result<Vec<Goal>, AppError> {
+        let rows: Vec<Row> = sqlx::query_as(&format!(
+            "SELECT {COLUMNS} FROM goals ORDER BY created_ms DESC"
+        ))
+        .fetch_all(self.pool())
+        .await?;
+        let mut out = vec![];
+        for r in rows {
+            out.push(self.goal_of(r).await?);
+        }
+        Ok(out)
+    }
+
+    /// The goal, its stages (rendered), groups with steps, corrections, deviations, and the export.
+    pub async fn get(&self, id: &str) -> Result<GetGoalResponse, AppError> {
+        let goal = self.goal(id).await?;
+        let stages: Vec<(String, i64, String, String, i64)> = sqlx::query_as(
+            "SELECT stage, n, markdown, json, created_ms FROM goal_stages WHERE goal_id = ? ORDER BY created_ms, n",
+        )
+        .bind(id)
+        .fetch_all(self.pool())
+        .await?;
+        let stages: Vec<GoalStage> = stages
+            .into_iter()
+            .map(|(stage, n, markdown, json, created_ms)| GoalStage {
+                html: anvil_core::markdown::render(&markdown, &Default::default(), 2),
+                stage,
+                n: n as i32,
+                markdown,
+                json,
+                created_ms,
+                ..Default::default()
+            })
+            .collect();
+        let groups: Vec<(i64, String, String, String, String)> = sqlx::query_as(
+            "SELECT n, title, summary, state, pr_url FROM goal_groups WHERE goal_id = ? ORDER BY n",
+        )
+        .bind(id)
+        .fetch_all(self.pool())
+        .await?;
+        let steps: Vec<StepRow> = sqlx::query_as(
+            "SELECT group_n, id, text, verify, done_ms, output FROM goal_steps WHERE goal_id = ? \
+             ORDER BY group_n, CAST(substr(id, instr(id, '.') + 1) AS INTEGER)",
+        )
+        .bind(id)
+        .fetch_all(self.pool())
+        .await?;
+        let groups = groups
+            .into_iter()
+            .map(|(n, title, summary, state, pr_url)| GoalGroup {
+                n: n as i32,
+                title,
+                summary,
+                state,
+                pr_url,
+                steps: steps
+                    .iter()
+                    .filter(|s| s.0 == n)
+                    .map(|s| GoalStep {
+                        id: s.1.clone(),
+                        text: s.2.clone(),
+                        manual: s.3.is_none(),
+                        verify: s.3.clone().unwrap_or_default(),
+                        done_ms: s.4.unwrap_or_default(),
+                        output: s.5.clone(),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+            .collect();
+        let corrections: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT created_ms, replaces, text FROM goal_corrections WHERE goal_id = ? ORDER BY created_ms",
+        )
+        .bind(id)
+        .fetch_all(self.pool())
+        .await?;
+        let corrections = corrections
+            .into_iter()
+            .map(|(created_ms, replaces, text)| GoalCorrection {
+                created_ms,
+                replaces,
+                text,
+                ..Default::default()
+            })
+            .collect();
+        let deviations: Vec<(i64, String, i64)> = sqlx::query_as(
+            "SELECT group_n, text, created_ms FROM goal_deviations WHERE goal_id = ? ORDER BY created_ms",
+        )
+        .bind(id)
+        .fetch_all(self.pool())
+        .await?;
+        let deviations = deviations
+            .into_iter()
+            .map(|(group_n, text, created_ms)| GoalDeviation {
+                group_n: group_n as i32,
+                text,
+                created_ms,
+                ..Default::default()
+            })
+            .collect();
+        let mut got = GetGoalResponse {
+            goal: Some(goal).into(),
+            stages,
+            groups,
+            corrections,
+            deviations,
+            ..Default::default()
+        };
+        got.markdown = export(&got);
+        Ok(got)
+    }
+}
+
+/// The goal as one markdown document: its state, groups and steps, corrections, deviations, then each stage.
+pub fn export(got: &GetGoalResponse) -> String {
+    let g = got.goal.as_option().cloned().unwrap_or_default();
+    let mut out = format!(
+        "# Goal: {}\n\nProgress: {}\n",
+        g.title,
+        g.progress.replace('_', " ")
+    );
+    if !g.ended_reason.is_empty() {
+        out += &format!("Ended: {}\n", g.ended_reason);
+    }
+    if !got.groups.is_empty() {
+        out += "\n## Groups\n";
+        for x in &got.groups {
+            out += &format!(
+                "\n### Group {}: {} ({})\n\n",
+                x.n,
+                x.title,
+                x.state.replace('_', " ")
+            );
+            if !x.summary.is_empty() {
+                out += &format!("{}\n\n", x.summary);
+            }
+            for s in &x.steps {
+                let check = if s.manual {
+                    "manual".to_owned()
+                } else {
+                    format!("`{}`", s.verify)
+                };
+                out += &format!(
+                    "- [{}] {} — verify: {check}\n",
+                    if s.done_ms > 0 { "x" } else { " " },
+                    s.text
+                );
+            }
+        }
+    }
+    if !got.corrections.is_empty() {
+        out += "\n## Corrections\n\n";
+        for c in &got.corrections {
+            let date = chrono::DateTime::from_timestamp_millis(c.created_ms)
+                .map(|d| d.format("%Y-%m-%d").to_string())
+                .unwrap_or_default();
+            out += &format!("- {date}: {}", c.text);
+            if !c.replaces.is_empty() {
+                out += &format!(" (replaces: \"{}\")", c.replaces);
+            }
+            out += "\n";
+        }
+    }
+    if !got.deviations.is_empty() {
+        out += "\n## Deviations\n\n";
+        for d in &got.deviations {
+            out += &format!("- Group {}: {}\n", d.group_n, d.text);
+        }
+    }
+    for s in &got.stages {
+        let j: Value = serde_json::from_str(&s.json).unwrap_or_default();
+        let decision = j["decision"]
+            .as_str()
+            .unwrap_or("not decided")
+            .replace('_', " ");
+        out += &format!(
+            "\n## {} {}: {decision}\n\n{}\n",
+            s.stage,
+            s.n,
+            s.markdown.trim()
+        );
+        if let Some(f) = j["feedback"].as_str().filter(|f| !f.trim().is_empty()) {
+            out += &format!("\n### Feedback\n\n{}\n", f.trim());
+        }
+    }
+    out
+}
+
+/// The tool's answer to the agent for a goal proposal of `kind`, in the words the skill expects.
+pub fn reply(kind: &str, answer: &Answer) -> String {
+    let Answer::Decided {
+        decision,
+        feedback,
+        json,
+    } = answer
+    else {
+        return "cancelled: the proposal was withdrawn without a decision. Stop here.".into();
+    };
+    let result: Value = serde_json::from_str(json).unwrap_or_default();
+    let with_feedback = |head: String| {
+        if feedback.is_empty() {
+            head
+        } else {
+            format!("{head}\n\n# Feedback\n\n{feedback}")
+        }
+    };
+    match (kind, *decision) {
+        ("interview", _) => {
+            let mut out = String::from("answered: the reader's answers. Act on every one, notes included.\n");
+            for a in result["answers"].as_array().into_iter().flatten() {
+                out += &format!(
+                    "\n## {}\n\n{}\n",
+                    a["prompt"].as_str().unwrap_or_default(),
+                    a["answer"].as_str().filter(|s| !s.is_empty()).unwrap_or("(skipped)")
+                );
+                if let Some(n) = a["note"].as_str().filter(|n| !n.trim().is_empty()) {
+                    out += &format!("\nNote: {}\n", n.trim());
+                }
+            }
+            with_feedback(out)
+        }
+        ("facts", Decision::DECISION_APPROVE) => {
+            let mut out = String::from(
+                "accepted: the reader accepted these facts (edits included). Name them by id in the plan's \
+                 Facts lines; every fact must be in a group.\n\n",
+            );
+            for f in result["facts"].as_array().into_iter().flatten() {
+                if f["accepted"] == true && f["removed"] != true {
+                    out += &format!(
+                        "- {}: {}{}\n",
+                        f["id"].as_str().unwrap_or_default(),
+                        f["text"].as_str().unwrap_or_default(),
+                        if f["automated"] == true { " (automated check)" } else { " (manual check)" }
+                    );
+                }
+            }
+            with_feedback(out)
+        }
+        ("facts", _) => with_feedback(
+            "revise: the reader commented on the facts. Revise them with the feedback and call propose_facts \
+             again."
+                .into(),
+        ),
+        ("plan", Decision::DECISION_APPROVE) => {
+            "approved: the reader approved the plan. Stop here; the reader closes the session to store it.".into()
+        }
+        ("plan", Decision::DECISION_APPROVE_WITH_FEEDBACK) => with_feedback(
+            "approved with feedback: the reader approved the plan; their feedback is kept with it. Stop here; do \
+             not propose again."
+                .into(),
+        ),
+        _ => with_feedback(
+            "denied: the reader denied this plan. Revise it with their feedback, then call propose_plan again."
+                .into(),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slugify;
+
+    #[test]
+    fn slugs() {
+        assert_eq!(
+            slugify("Fix the slow Changes tab!"),
+            "fix-the-slow-changes-tab"
+        );
+        assert_eq!(slugify("  ...  "), "goal");
+        assert!(slugify(&"long ".repeat(30)).len() <= 40);
+    }
+}

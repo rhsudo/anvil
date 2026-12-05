@@ -2,14 +2,17 @@
 	One terminal session at full width (agent terminals): opened from the session list or expanded from a review's
 	panel. Back to the review returns to that panel with the same session. An ended one shows its last screen, and an
 	agent's conversation can be resumed from here. A New issue session has Pause/Resume, Cancel and Close (once its
-	issue is approved; Close saves it) instead of Stop, and restarts by itself when its CLI exits.
+	issue is approved; Close saves it) instead of Stop, and restarts by itself when its CLI exits. A goal setup session
+	shows its interview, facts or plan beside the terminal; Close (once the plan is approved) stores the goal.
 -->
 <script lang="ts">
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
-	import { issue, terminal } from '#lib/api.ts';
+	import { goal, issue, terminal } from '#lib/api.ts';
 	import Terminal from '#lib/Terminal.svelte';
 	import ProposalReview from '#lib/ProposalReview.svelte';
+	import InterviewPanel from '#lib/InterviewPanel.svelte';
+	import FactsPanel from '#lib/FactsPanel.svelte';
 	import { proposals } from '#lib/issues.svelte.ts';
 	import IssueActions from '#lib/IssueActions.svelte';
 	import type { Issue } from '../../../client/anvil/v1/issue_pb.ts';
@@ -28,6 +31,15 @@
 	}
 	$effect(() => {
 		if (proposal || approved?.sessionId !== id) approved = undefined;
+	});
+
+	// A setup session's goal, for the link to its page.
+	let goalId = $state('');
+	$effect(() => {
+		goalId = '';
+		if (s?.purpose !== 'setup') return;
+		const session = s.id;
+		void goal.listGoals({}).then((r) => (goalId = r.goals.find((g) => g.sessionId === session)?.id ?? ''));
 	});
 
 	let error = $state('');
@@ -63,12 +75,21 @@
 		{/if}
 	</header>
 	{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
-	{#if s}<p class="text-[length:var(--type-control)] text-muted-foreground">{s.cwd}</p>{/if}
+	{#if s}
+		<p class="text-[length:var(--type-control)] text-muted-foreground">
+			{s.cwd}
+			{#if goalId}· <a class="underline" href="{resolve('/local/goal')}?id={encodeURIComponent(goalId)}">Open the goal</a>{/if}
+		</p>
+	{/if}
 	{#if !s || s.running}
 		<div class="flex min-h-0 flex-1 gap-3">
 			{#key id}<Terminal {id} />{/key}
 			{#if proposal}
-				<aside class="w-[28rem] shrink-0 min-h-0"><ProposalReview {proposal} {onapproved} /></aside>
+				<aside class="w-[28rem] shrink-0 min-h-0">
+					{#if proposal.kind === 'interview'}<InterviewPanel {proposal} />
+					{:else if proposal.kind === 'facts'}<FactsPanel {proposal} />
+					{:else}<ProposalReview {proposal} {onapproved} />{/if}
+				</aside>
 			{:else if approved}
 				<aside class="flex w-[28rem] shrink-0 flex-col gap-2 rounded-md border bg-card p-3" aria-label="Approved issue">
 					<h2 class="text-lg font-semibold">{approved.title}</h2>
