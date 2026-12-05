@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anvil_server::otp::{
-    CallError, ChildSpec, Ctx, Flags, Flow, GenServer, Handle, HandleCall, HandleCast, Reason,
-    Reply, ReplyTo, Restart, Root, Shutdown, Strategy, Supervisor,
+    CallError, ChildSpec, Ctx, Flags, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY,
+    Reason, Reply, ReplyTo, Restart, Root, Shutdown, Strategy, Supervisor,
 };
 
 type Log = Arc<Mutex<Vec<String>>>;
@@ -28,6 +28,10 @@ struct Stop(Reason);
 struct Then(i64);
 /// Replies `n` from a worker; with `None`, the worker panics.
 struct Off(Option<i64>);
+/// Calls `Get` on its own handle, from the handler or from a worker.
+struct CallSelf {
+    from_worker: bool,
+}
 
 anvil_server::requests!(Probe, Call {
     Get => i64;
@@ -38,6 +42,7 @@ anvil_server::requests!(Probe, Call {
     Stop => i64;
     Then => i64;
     Off => i64;
+    CallSelf => Result<i64, CallError>, timeout = INFINITY;
 });
 
 struct Add(i64);
@@ -131,6 +136,21 @@ impl HandleCall<Then> for Probe {
 impl HandleCall<Off> for Probe {
     async fn handle_call(&mut self, Off(n): Off, _: &Ctx<Self>) -> Reply<Self, Off> {
         Reply::off(async move { n.unwrap_or_else(|| panic!("the worker was told to crash")) })
+    }
+}
+
+impl HandleCall<CallSelf> for Probe {
+    async fn handle_call(
+        &mut self,
+        CallSelf { from_worker }: CallSelf,
+        me: &Ctx<Self>,
+    ) -> Reply<Self, CallSelf> {
+        let me = me.handle();
+        if from_worker {
+            Reply::off(async move { me.send(Get).await })
+        } else {
+            Reply::now(me.send(Get).await)
+        }
     }
 }
 
@@ -610,4 +630,24 @@ async fn then_applies_its_step_in_the_loop_and_replies_off_replies_from_a_worker
     // A worker that panics drops the reply; the server is unharmed.
     assert_eq!(h.send(Off(None)).await, Err(CallError::Stopped));
     assert_eq!(h.send(Get).await, Ok(5));
+}
+
+#[tokio::test]
+async fn a_server_calling_itself_fails_at_once_and_a_worker_may_call_it() {
+    let (h, l) = (Handle::new(), log());
+    let _r = root(Flags::default(), vec![probe("a", &h, &l)]).await;
+    h.cast(Add(4)).unwrap();
+    // Even with no timeout: the server's own task would be the one to answer.
+    let Ok(own) = tokio::time::timeout(
+        Duration::from_secs(2),
+        h.send(CallSelf { from_worker: false }),
+    )
+    .await
+    else {
+        panic!("a self-call returns at once instead of hanging");
+    };
+    assert_eq!(own, Ok(Err(CallError::Deadlock)));
+    // A worker is another task: its call queues like anyone's.
+    assert_eq!(h.send(CallSelf { from_worker: true }).await, Ok(Ok(4)));
+    assert_eq!(h.send(Get).await, Ok(4));
 }

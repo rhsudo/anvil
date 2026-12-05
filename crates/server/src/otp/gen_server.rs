@@ -11,6 +11,11 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
 
+tokio::task_local! {
+    /// The server whose task this is, by [`Handle::id`].
+    static SERVING: usize;
+}
+
 /// OTP's default call timeout.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -63,6 +68,8 @@ pub enum CallError {
     Timeout,
     /// The server stopped (or dropped the request) before replying.
     Stopped,
+    /// The server called itself: its own task is the one that would answer, so the call could never return.
+    Deadlock,
 }
 
 impl fmt::Display for CallError {
@@ -71,6 +78,7 @@ impl fmt::Display for CallError {
             CallError::NoProc => "the server is not running",
             CallError::Timeout => "the server did not reply in time",
             CallError::Stopped => "the server stopped before replying",
+            CallError::Deadlock => "the server called itself",
         })
     }
 }
@@ -309,6 +317,9 @@ impl<S: GenServer> Handle<S> {
         msg: M,
         timeout: Duration,
     ) -> Result<M::Out, CallError> {
+        if SERVING.try_with(|id| *id == self.id()).unwrap_or(false) {
+            return Err(CallError::Deadlock);
+        }
         let (from, rx) = ReplyTo::channel();
         let attempt = async {
             self.deliver(Envelope::Call(msg.call(from))).await?;
@@ -327,6 +338,11 @@ impl<S: GenServer> Handle<S> {
     /// `Pid ! Msg`: an info message from outside the server.
     pub fn info(&self, msg: S::Info) -> Result<(), CallError> {
         self.send_now(Envelope::Info(msg))
+    }
+
+    /// Which server this handle names: the same for every clone, across restarts.
+    fn id(&self) -> usize {
+        Arc::as_ptr(&self.slot) as usize
     }
 
     fn send_now(&self, env: Envelope<S>) -> Result<(), CallError> {
@@ -447,7 +463,10 @@ pub(crate) async fn spawn<S: GenServer>(
     let (ready_tx, ready_rx) = oneshot::channel();
     let (stop_tx, stop_rx) = oneshot::channel();
     let exits = handle.exits.clone();
-    let server = tokio::spawn(run::<S>(handle, args, ready_tx, stop_rx));
+    // Everything the server's own task runs (`init`, handlers, `terminate`) is marked as that server's, so a call
+    // to itself fails at once. Work it hands off (`Reply::off`, `then`, spawned tasks) runs in other tasks.
+    let id = handle.id();
+    let server = tokio::spawn(SERVING.scope(id, run::<S>(handle, args, ready_tx, stop_rx)));
     let abort = server.abort_handle();
     // The reason is known only out here, where a panic or a kill is seen too.
     let join = tokio::spawn(async move {
