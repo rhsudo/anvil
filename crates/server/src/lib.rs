@@ -120,6 +120,9 @@ pub async fn start_actors_with(
     );
     // rest_for_one, in dependency order: everything after the bus publishes on it, and the PR server asks the queue.
     let terminals = terminals::Terminals::new(pool.clone())?;
+    let board = proposals::Board::default();
+    let issues = issues::Issues::new(board.clone());
+    let goals = goals::Goals::new(board.clone());
     let root = Root::start(
         ROOT_FLAGS,
         vec![
@@ -132,7 +135,10 @@ pub async fn start_actors_with(
                 (pool.clone(), bus.clone(), now, sync_every),
             ),
             ChildSpec::worker("pr", &pr, (pool.clone(), queue.clone())),
+            board.child_spec(),
             terminals.child_spec(),
+            issues.child_spec(pool.clone()),
+            goals.child_spec(pool.clone(), terminals.clone(), issues.clone()),
         ],
     )
     .await?;
@@ -151,13 +157,11 @@ pub async fn start_actors_with(
     });
     // Review folders a stopped Anvil left behind, with their worktrees (never a running review's).
     std::thread::spawn(|| ai_review::sweep(&std::env::temp_dir()));
-    let board = proposals::Board::default();
-    let issues = issues::Issues::new(pool.clone(), board.clone());
     Ok(Actors {
         pool: pool.clone(),
         root: Arc::new(root),
         settings,
-        goals: goals::Goals::new(pool.clone(), board, terminals.clone(), issues.clone()),
+        goals,
         terminals,
         issues,
         auth,

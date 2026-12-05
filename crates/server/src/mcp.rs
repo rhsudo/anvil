@@ -246,7 +246,7 @@ impl ServerHandler for Mcp {
                 .unwrap_or_default()
                 .to_owned()
         };
-        let mut answer = self
+        let proposal = self
             .issues
             .propose(
                 &session,
@@ -257,7 +257,9 @@ impl ServerHandler for Mcp {
             )
             .await
             .map_err(|e| McpError::invalid_params(format!("{e:?}"), None))?;
-        let answer = self.wait(&session, &mut answer, &context).await;
+        let answer = self
+            .wait(&session, self.issues.put(proposal), &context)
+            .await;
         text(reply(&answer))
     }
 }
@@ -267,23 +269,26 @@ impl Mcp {
     async fn wait(
         &self,
         session: &str,
-        answer: &mut tokio::sync::oneshot::Receiver<Answer>,
+        answer: impl Future<Output = Answer>,
         context: &RequestContext<RoleServer>,
     ) -> Answer {
         let mut every = tokio::time::interval(Duration::from_secs(2));
+        tokio::pin!(answer);
         loop {
             tokio::select! {
-                a = &mut *answer => break a.unwrap_or(Answer::Cancelled),
-                () = context.ct.cancelled() => {
-                    self.issues.cancel(session);
-                    break Answer::Cancelled;
-                }
+                a = &mut answer => break a,
+                () = context.ct.cancelled() => break self.withdraw(session).await,
                 _ = every.tick() => if !self.terminals.running(session).await {
-                    self.issues.cancel(session);
-                    break Answer::Cancelled;
+                    break self.withdraw(session).await;
                 }
             }
         }
+    }
+
+    /// Withdraws the session's proposal: the agent hears `Cancelled`.
+    async fn withdraw(&self, session: &str) -> Answer {
+        self.issues.withdraw(session).await;
+        Answer::Cancelled
     }
 
     async fn call_setup_tool(
@@ -328,15 +333,17 @@ impl Mcp {
                 self.goals.propose_plan(&session, md).await
             }
         };
-        let mut answer = match proposed {
-            Ok(rx) => rx,
+        let proposal = match proposed {
+            Ok(p) => p,
             // What the agent must fix (a refused plan, a missing field) is its tool result, not a protocol error.
             Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
                 return Ok(CallToolResult::error(vec![ContentBlock::text(m)]).into());
             }
             Err(e) => return Err(McpError::internal_error(format!("{e:?}"), None)),
         };
-        let answer = self.wait(&session, &mut answer, &context).await;
+        let answer = self
+            .wait(&session, self.goals.put(proposal), &context)
+            .await;
         text(crate::goals::reply(kind, &answer))
     }
 }

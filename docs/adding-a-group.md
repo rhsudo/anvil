@@ -138,8 +138,8 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    the helper (`terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"))`); its socket sits beside each test's database.
    **MCP tools** live in `mcp.rs` (`/mcp`, behind `mcp::guard`): add the tool to `list_tools` and `call_tool`, read
    the caller from `X-Anvil-Session` and check it (`Terminals::purpose_session`), and keep fixed steps in code. A tool
-   that waits on the reader returns through a oneshot and also ends on `context.ct` and when the session stops (see
-   `propose_issue`). CLIs reach it through the entry `cli_dirs` writes into Anvil's own CLI directories. Server tests
+   that waits on the reader records its proposal, then waits on the board (`Board::put`, a held call), and also ends
+   on `context.ct` and when the session stops (see `propose_issue`). CLIs reach it through the entry `cli_dirs` writes into Anvil's own CLI directories. Server tests
    post JSON-RPC with the 2026-07-28 headers (`Mcp-Method`, `Mcp-Name`) and `_meta` (`tests/issues.rs`).
 16. **pi profiles** (G14b): `agent::Profile` says how pi starts. `Isolated` (the default: chats, the Guide, `quick`)
    runs pi under Anvil's own `--agent-dir` with no tools, skills or extensions, in that dir. `Review { cwd }` (the AI
