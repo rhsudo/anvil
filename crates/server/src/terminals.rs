@@ -25,12 +25,12 @@ use tokio::sync::watch;
 
 use crate::actors::AppError;
 use crate::otp::{
-    CallError, ChildSpec, Ctx, Flags, Flow, GenServer, Handle, INFINITY, Reason, Restart, Strategy,
-    Supervisor,
+    CallError, ChildSpec, Ctx, Flags, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY,
+    Reason, Reply, Restart, Strategy, Supervisor,
 };
 use crate::proto::anvil::v1::{TerminalSession, WatchTerminalsResponse};
-use crate::pty::{self, In, Out, Reply, Request};
-use crate::requests;
+use crate::pty::{self, In, Out, Request};
+use crate::{casts, requests};
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -367,22 +367,7 @@ requests!(TerminalsServer, Call {
 pub struct Ensure(pub String);
 pub struct MarkSeen(pub String);
 
-pub enum Cast {
-    Ensure(Ensure),
-    MarkSeen(MarkSeen),
-}
-
-impl From<Ensure> for Cast {
-    fn from(m: Ensure) -> Self {
-        Cast::Ensure(m)
-    }
-}
-
-impl From<MarkSeen> for Cast {
-    fn from(m: MarkSeen) -> Self {
-        Cast::MarkSeen(m)
-    }
-}
+casts!(TerminalsServer, Cast { Ensure, MarkSeen });
 
 pub enum Info {
     /// Ask the helper what runs.
@@ -438,48 +423,6 @@ impl GenServer for TerminalsServer {
         Ok(s)
     }
 
-    async fn handle_call(&mut self, msg: Call, me: &Ctx<Self>) -> Flow {
-        match msg {
-            Call::StartSession(m, from) => from.reply(self.start_session(m, me).await),
-            Call::Resume(Resume(id), from) => {
-                let r = self.respawn(&id).await;
-                self.publish().await;
-                from.reply(r)
-            }
-            Call::ResumePurpose(ResumePurpose(id), from) => {
-                from.reply(self.resume_purpose(&id, me).await)
-            }
-            Call::End(End { id, state }, from) => from.reply(self.end(&id, &state).await),
-            Call::Stop(Stop(id), from) => from.reply(self.stop(&id).await),
-            Call::StopAll(StopAll, from) => {
-                self.stop_all().await;
-                from.reply(())
-            }
-            Call::Dismiss(Dismiss(id), from) => from.reply(self.dismiss(&id).await),
-            Call::Running(Running(id), from) => from.reply(self.live.contains_key(&id)),
-            Call::SyncNow(SyncNow, from) => {
-                self.sync(me).await;
-                from.reply(())
-            }
-            Call::RestartHelper(RestartHelper, from) => {
-                self.restart_helper(me).await;
-                from.reply(())
-            }
-        }
-        Flow::Continue
-    }
-
-    async fn handle_cast(&mut self, msg: Cast, _: &Ctx<Self>) -> Flow {
-        match msg {
-            Cast::Ensure(Ensure(id)) => {
-                self.ensure_or_exit(&id).await;
-                self.publish().await;
-            }
-            Cast::MarkSeen(MarkSeen(id)) => self.mark_seen(&id).await,
-        }
-        Flow::Continue
-    }
-
     async fn handle_info(&mut self, msg: Info, me: &Ctx<Self>) -> Flow {
         match msg {
             Info::Tick => {
@@ -492,8 +435,96 @@ impl GenServer for TerminalsServer {
     }
 }
 
+impl HandleCall<StartSession> for TerminalsServer {
+    async fn handle_call(&mut self, m: StartSession, me: &Ctx<Self>) -> Reply<Self, StartSession> {
+        Reply::now(self.start_session(m, me).await)
+    }
+}
+
+impl HandleCall<Resume> for TerminalsServer {
+    async fn handle_call(&mut self, Resume(id): Resume, _: &Ctx<Self>) -> Reply<Self, Resume> {
+        let r = self.respawn(&id).await;
+        self.publish().await;
+        Reply::now(r)
+    }
+}
+
+impl HandleCall<ResumePurpose> for TerminalsServer {
+    async fn handle_call(
+        &mut self,
+        ResumePurpose(id): ResumePurpose,
+        me: &Ctx<Self>,
+    ) -> Reply<Self, ResumePurpose> {
+        Reply::now(self.resume_purpose(&id, me).await)
+    }
+}
+
+impl HandleCall<End> for TerminalsServer {
+    async fn handle_call(&mut self, End { id, state }: End, _: &Ctx<Self>) -> Reply<Self, End> {
+        Reply::now(self.end(&id, &state).await)
+    }
+}
+
+impl HandleCall<Stop> for TerminalsServer {
+    async fn handle_call(&mut self, Stop(id): Stop, _: &Ctx<Self>) -> Reply<Self, Stop> {
+        Reply::now(self.stop(&id).await)
+    }
+}
+
+impl HandleCall<StopAll> for TerminalsServer {
+    async fn handle_call(&mut self, _: StopAll, _: &Ctx<Self>) -> Reply<Self, StopAll> {
+        self.stop_all().await;
+        Reply::now(())
+    }
+}
+
+impl HandleCall<Dismiss> for TerminalsServer {
+    async fn handle_call(&mut self, Dismiss(id): Dismiss, _: &Ctx<Self>) -> Reply<Self, Dismiss> {
+        Reply::now(self.dismiss(&id).await)
+    }
+}
+
+impl HandleCall<Running> for TerminalsServer {
+    async fn handle_call(&mut self, Running(id): Running, _: &Ctx<Self>) -> Reply<Self, Running> {
+        Reply::now(self.live.contains_key(&id))
+    }
+}
+
+impl HandleCall<SyncNow> for TerminalsServer {
+    async fn handle_call(&mut self, _: SyncNow, me: &Ctx<Self>) -> Reply<Self, SyncNow> {
+        self.sync(me).await;
+        Reply::now(())
+    }
+}
+
+impl HandleCall<RestartHelper> for TerminalsServer {
+    async fn handle_call(
+        &mut self,
+        _: RestartHelper,
+        me: &Ctx<Self>,
+    ) -> Reply<Self, RestartHelper> {
+        self.restart_helper(me).await;
+        Reply::now(())
+    }
+}
+
+impl HandleCast<Ensure> for TerminalsServer {
+    async fn handle_cast(&mut self, Ensure(id): Ensure, _: &Ctx<Self>) -> Flow {
+        self.ensure_or_exit(&id).await;
+        self.publish().await;
+        Flow::Continue
+    }
+}
+
+impl HandleCast<MarkSeen> for TerminalsServer {
+    async fn handle_cast(&mut self, MarkSeen(id): MarkSeen, _: &Ctx<Self>) -> Flow {
+        self.mark_seen(&id).await;
+        Flow::Continue
+    }
+}
+
 impl TerminalsServer {
-    async fn request(&self, request: &Request) -> std::io::Result<Reply> {
+    async fn request(&self, request: &Request) -> std::io::Result<pty::Reply> {
         request_at(&self.shared.socket, request).await
     }
 
@@ -713,7 +744,7 @@ impl TerminalsServer {
             Default::default()
         } else {
             match self.request(&Request::List).await {
-                Ok(Reply { list: Some(l), .. }) => l,
+                Ok(pty::Reply { list: Some(l), .. }) => l,
                 Err(e)
                     if matches!(
                         e.kind(),
@@ -1130,7 +1161,8 @@ async fn purpose_state(
 /// The CLI is gone, or did not start: the session worker stops with a crash, so its supervisor restarts it.
 pub struct Exited(pub String);
 
-pub enum NoCalls {}
+requests!(SessionCli, SessionCall {});
+casts!(SessionCli, SessionCast { Exited });
 
 /// A purpose session's worker under `session:<id>`. The CLI lives in the helper, so it outlives this worker: a
 /// restart adopts it, and Anvil's shutdown leaves it running (it is resumed on the next start).
@@ -1140,8 +1172,8 @@ pub struct SessionCli {
 
 impl GenServer for SessionCli {
     type Args = (String, Handle<TerminalsServer>);
-    type Call = NoCalls;
-    type Cast = Exited;
+    type Call = SessionCall;
+    type Cast = SessionCast;
     type Info = ();
 
     async fn init((id, server): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
@@ -1150,18 +1182,16 @@ impl GenServer for SessionCli {
             .map_err(|e| format!("session {id}: the terminals server is gone: {e}"))?;
         Ok(Self { id })
     }
+}
 
-    async fn handle_call(&mut self, msg: NoCalls, _: &Ctx<Self>) -> Flow {
-        match msg {}
-    }
-
+impl HandleCast<Exited> for SessionCli {
     async fn handle_cast(&mut self, Exited(why): Exited, _: &Ctx<Self>) -> Flow {
         Flow::Stop(Reason::Error(format!("session {}: {why}", self.id)))
     }
 }
 
 /// One request on its own connection, answered by one line.
-pub async fn request_at(socket: &Path, request: &Request) -> std::io::Result<Reply> {
+pub async fn request_at(socket: &Path, request: &Request) -> std::io::Result<pty::Reply> {
     let stream = tokio::time::timeout(Duration::from_secs(5), UnixStream::connect(socket))
         .await
         .map_err(std::io::Error::other)??;
@@ -1271,7 +1301,7 @@ async fn view(helper: PathBuf, id: String, mut socket: WebSocket) {
         Err(_) => None,
     };
     if accepted
-        .and_then(|l| serde_json::from_str::<Reply>(&l).ok())
+        .and_then(|l| serde_json::from_str::<pty::Reply>(&l).ok())
         .is_none_or(|r| r.error.is_some())
     {
         let _ = socket.send(Message::Close(None)).await;

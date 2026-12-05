@@ -50,10 +50,10 @@ use sqlx::SqlitePool;
 use crate::actors::{self, AppError, Event, EventBus, Publish};
 use crate::briefings::{Briefed, MemberOf, UpdateBriefs, ViewMembers};
 use crate::host::{self, Secret};
-use crate::otp::{Ctx, Flow, GenServer, Handle, Reason};
+use crate::otp::{Ctx, Flow, GenServer, Handle, HandleCall, HandleCast, Reason, Reply};
 use crate::proto::anvil::v1 as pb;
-use crate::requests;
 use crate::sync::{self, Cached, Prefs};
+use crate::{casts, requests};
 use anvil_core::briefing::Brief;
 
 /// Epoch milliseconds. Injected so tests control time.
@@ -1040,22 +1040,7 @@ requests!(QueueActor, Call {
     Briefed => Vec<(ReviewMember, Brief)>;
 });
 
-pub enum Cast {
-    Resync(Resync),
-    MarkRead(MarkRead),
-}
-
-impl From<Resync> for Cast {
-    fn from(m: Resync) -> Self {
-        Cast::Resync(m)
-    }
-}
-
-impl From<MarkRead> for Cast {
-    fn from(m: MarkRead) -> Self {
-        Cast::MarkRead(m)
-    }
-}
+casts!(QueueActor, Cast { Resync, MarkRead });
 pub enum Info {
     /// Boxed: a sync's result is large, and a message is as large as its server's largest.
     Synced(Box<Result<Result<Done, SyncError>, Reason>>),
@@ -1093,41 +1078,6 @@ impl GenServer for QueueActor {
         Ok(q)
     }
 
-    async fn handle_call(&mut self, msg: Call, me: &Ctx<Self>) -> Flow {
-        use Call as C;
-        match msg {
-            C::RefreshAll(m, from) => {
-                self.on_refresh_all(m, me).await;
-                from.reply(());
-            }
-            C::Account(m, from) => from.reply(self.on_account(m).await),
-            C::SetStarred(m, from) => from.reply(self.on_set_starred(m).await),
-            C::SetMuted(m, from) => from.reply(self.on_set_muted(m).await),
-            C::Snooze(m, from) => from.reply(self.on_snooze(m).await),
-            C::Unsnooze(m, from) => from.reply(self.on_unsnooze(m).await),
-            C::UndoSnooze(m, from) => from.reply(self.on_undo_snooze(m).await),
-            C::Presets(m, from) => from.reply(self.on_presets(m).await),
-            C::EditFilters(m, from) => from.reply(self.on_edit_filters(m, me).await),
-            C::ViewAction(m, from) => from.reply(self.on_view_action(m).await),
-            C::UpdateBriefs(m, from) => {
-                self.on_update_briefs(m);
-                from.reply(());
-            }
-            C::ViewMembers(m, from) => from.reply(self.on_view_members(m)),
-            C::MemberOf(m, from) => from.reply(self.on_member_of(m)),
-            C::Briefed(m, from) => from.reply(self.on_briefed(m)),
-        }
-        Flow::Continue
-    }
-
-    async fn handle_cast(&mut self, msg: Cast, me: &Ctx<Self>) -> Flow {
-        match msg {
-            Cast::Resync(m) => self.on_resync(m, me).await,
-            Cast::MarkRead(m) => self.on_mark_read(m).await,
-        }
-        Flow::Continue
-    }
-
     async fn handle_info(&mut self, msg: Info, me: &Ctx<Self>) -> Flow {
         match msg {
             Info::Synced(result) => self.synced(*result, me).await,
@@ -1147,11 +1097,86 @@ impl GenServer for QueueActor {
     }
 }
 
+impl HandleCall<RefreshAll> for QueueActor {
+    async fn handle_call(&mut self, m: RefreshAll, me: &Ctx<Self>) -> Reply<Self, RefreshAll> {
+        self.refresh_all(m, me).await;
+        Reply::now(())
+    }
+}
+
+impl HandleCall<Account> for QueueActor {
+    async fn handle_call(&mut self, m: Account, _: &Ctx<Self>) -> Reply<Self, Account> {
+        Reply::now(self.account(m).await)
+    }
+}
+
+impl HandleCall<SetStarred> for QueueActor {
+    async fn handle_call(&mut self, m: SetStarred, _: &Ctx<Self>) -> Reply<Self, SetStarred> {
+        Reply::now(self.set_starred(m).await)
+    }
+}
+
+impl HandleCall<SetMuted> for QueueActor {
+    async fn handle_call(&mut self, m: SetMuted, _: &Ctx<Self>) -> Reply<Self, SetMuted> {
+        Reply::now(self.mute(m).await)
+    }
+}
+
+impl HandleCall<Snooze> for QueueActor {
+    async fn handle_call(&mut self, m: Snooze, _: &Ctx<Self>) -> Reply<Self, Snooze> {
+        Reply::now(self.snooze(m).await)
+    }
+}
+
+impl HandleCall<Unsnooze> for QueueActor {
+    async fn handle_call(&mut self, m: Unsnooze, _: &Ctx<Self>) -> Reply<Self, Unsnooze> {
+        Reply::now(self.unsnooze(m).await)
+    }
+}
+
+impl HandleCall<UndoSnooze> for QueueActor {
+    async fn handle_call(&mut self, m: UndoSnooze, _: &Ctx<Self>) -> Reply<Self, UndoSnooze> {
+        Reply::now(self.undo_snooze(m).await)
+    }
+}
+
+impl HandleCall<Presets> for QueueActor {
+    async fn handle_call(&mut self, m: Presets, _: &Ctx<Self>) -> Reply<Self, Presets> {
+        Reply::now(self.presets(m).await)
+    }
+}
+
+impl HandleCall<EditFilters> for QueueActor {
+    async fn handle_call(&mut self, m: EditFilters, me: &Ctx<Self>) -> Reply<Self, EditFilters> {
+        Reply::now(self.edit_filters(m, me).await)
+    }
+}
+
+impl HandleCall<ViewAction> for QueueActor {
+    async fn handle_call(&mut self, m: ViewAction, _: &Ctx<Self>) -> Reply<Self, ViewAction> {
+        Reply::now(self.view_action(m).await)
+    }
+}
+
+impl HandleCast<Resync> for QueueActor {
+    async fn handle_cast(&mut self, m: Resync, me: &Ctx<Self>) -> Flow {
+        self.resync(m, me).await;
+        Flow::Continue
+    }
+}
+
+impl HandleCast<MarkRead> for QueueActor {
+    async fn handle_cast(&mut self, m: MarkRead, _: &Ctx<Self>) -> Flow {
+        self.mark_read(m).await;
+        Flow::Continue
+    }
+}
+
 /// Sync now: after a write, and after the base URL, token or watched repositories change.
 pub struct Resync;
 
 impl QueueActor {
-    async fn on_resync(&mut self, _: Resync, me: &Ctx<Self>) {
+    async fn resync(&mut self, _: Resync, me: &Ctx<Self>) {
         self.start_sync(me);
     }
 }
@@ -1160,7 +1185,7 @@ impl QueueActor {
 pub struct RefreshAll;
 
 impl QueueActor {
-    async fn on_refresh_all(&mut self, _: RefreshAll, me: &Ctx<Self>) {
+    async fn refresh_all(&mut self, _: RefreshAll, me: &Ctx<Self>) {
         self.sync.force = true;
         self.start_sync(me);
     }
@@ -1172,7 +1197,7 @@ pub struct MarkRead {
 }
 
 impl QueueActor {
-    async fn on_mark_read(&mut self, msg: MarkRead) {
+    async fn mark_read(&mut self, msg: MarkRead) {
         let Some(receipt) = self.reads.snapshot().remove(&msg.url) else {
             return;
         };
@@ -1191,7 +1216,7 @@ impl QueueActor {
 pub struct Account;
 
 impl QueueActor {
-    async fn on_account(&mut self, _: Account) -> Result<String, AppError> {
+    async fn account(&mut self, _: Account) -> Result<String, AppError> {
         signed_in(self)?;
         Ok(self.account.clone())
     }
@@ -1212,7 +1237,7 @@ pub struct SetStarred {
 }
 
 impl QueueActor {
-    async fn on_set_starred(&mut self, msg: SetStarred) -> Result<(), AppError> {
+    async fn set_starred(&mut self, msg: SetStarred) -> Result<(), AppError> {
         signed_in(self)?;
         let at = ms_iso((self.now)());
         for url in &msg.urls {
@@ -1242,7 +1267,7 @@ pub struct SetMuted {
 }
 
 impl QueueActor {
-    async fn on_set_muted(&mut self, msg: SetMuted) -> Result<(), AppError> {
+    async fn mute(&mut self, msg: SetMuted) -> Result<(), AppError> {
         signed_in(self)?;
         self.set_muted(&msg.urls, msg.muted)?;
         self.commit().await;
@@ -1281,7 +1306,7 @@ pub struct Snooze {
 }
 
 impl QueueActor {
-    async fn on_snooze(&mut self, msg: Snooze) -> Result<String, AppError> {
+    async fn snooze(&mut self, msg: Snooze) -> Result<String, AppError> {
         signed_in(self)?;
         let now = (self.now)();
         if msg.urls.is_empty() || msg.urls.len() > SNOOZE_LIMIT {
@@ -1366,7 +1391,7 @@ pub struct Unsnooze {
 }
 
 impl QueueActor {
-    async fn on_unsnooze(&mut self, msg: Unsnooze) -> Result<(), AppError> {
+    async fn unsnooze(&mut self, msg: Unsnooze) -> Result<(), AppError> {
         signed_in(self)?;
         for url in &msg.urls {
             self.snoozes.remove(url);
@@ -1382,7 +1407,7 @@ impl QueueActor {
 pub struct UndoSnooze(pub String);
 
 impl QueueActor {
-    async fn on_undo_snooze(&mut self, UndoSnooze(token): UndoSnooze) -> Result<(), AppError> {
+    async fn undo_snooze(&mut self, UndoSnooze(token): UndoSnooze) -> Result<(), AppError> {
         let gone = || AppError::Invalid("This change can no longer be undone.".into());
         let at = self
             .undo
@@ -1406,7 +1431,7 @@ pub struct Presets {
 }
 
 impl QueueActor {
-    async fn on_presets(&mut self, msg: Presets) -> Vec<pb::SnoozePreset> {
+    async fn presets(&mut self, msg: Presets) -> Vec<pb::SnoozePreset> {
         let now = (self.now)();
         let tz = chrono::Local;
         let mut presets: Vec<pb::SnoozePreset> = snooze_presets(now, &tz)
@@ -1440,7 +1465,7 @@ impl QueueActor {
 pub struct EditFilters(pub QueueFilters);
 
 impl QueueActor {
-    async fn on_edit_filters(
+    async fn edit_filters(
         &mut self,
         EditFilters(filters): EditFilters,
         me: &Ctx<Self>,
@@ -1463,7 +1488,7 @@ impl QueueActor {
 pub struct ViewAction(pub pb::view_action_request::Action);
 
 impl QueueActor {
-    async fn on_view_action(
+    async fn view_action(
         &mut self,
         ViewAction(action): ViewAction,
     ) -> Result<Option<String>, AppError> {

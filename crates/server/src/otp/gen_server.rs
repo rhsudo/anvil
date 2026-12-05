@@ -4,6 +4,7 @@
 use std::any::Any;
 use std::fmt;
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,16 +20,13 @@ pub const INFINITY: Duration = Duration::MAX;
 /// A typed request: one variant of a server's `Call`, carrying a `ReplyTo` of this request's own reply type, so a
 /// handler that answers with the wrong type does not compile. This is the Erlang client function
 /// (`get_pr(Pid, Key) -> gen_server:call(Pid, {get_pr, Key})`), written once per message by
-/// [`requests!`](crate::requests). Every call is a request: `handle_call` answers through the port inside the message,
-/// at once or later (OTP's `noreply` then `gen_server:reply`).
+/// [`requests!`](crate::requests). Every call is a request, answered by the server's [`HandleCall`] impl for it with a
+/// [`Reply`]: at once, or later (OTP's `noreply` then `gen_server:reply`).
 pub trait Request<S: GenServer>: Sized {
     type Out: Send + 'static;
     const TIMEOUT: Duration = DEFAULT_TIMEOUT;
     fn call(self, from: ReplyTo<Self::Out>) -> S::Call;
 }
-
-/// The reply port of request `M` to server `S`.
-pub type ReplyOf<S, M> = ReplyTo<<M as Request<S>>::Out>;
 
 /// Why a server stopped. `Error` is a crash: a panic, a failed `init`, or a handler's `Stop(Reason::Error(..))`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,22 +87,13 @@ pub enum Flow {
 pub trait GenServer: Sized + Send + 'static {
     /// What `init` needs; cloned for every (re)start.
     type Args: Clone + Send + Sync + 'static;
-    type Call: Send + 'static;
-    type Cast: Send + 'static;
+    /// Built by [`requests!`](crate::requests): each request goes to its [`HandleCall`] impl.
+    type Call: Calls<Self>;
+    /// Built by [`casts!`](crate::casts): each message goes to its [`HandleCast`] impl.
+    type Cast: Casts<Self>;
     type Info: Send + 'static;
 
     fn init(args: Self::Args, me: &Ctx<Self>) -> impl Future<Output = Result<Self, String>> + Send;
-
-    fn handle_call(&mut self, msg: Self::Call, me: &Ctx<Self>)
-    -> impl Future<Output = Flow> + Send;
-
-    fn handle_cast(
-        &mut self,
-        _msg: Self::Cast,
-        _me: &Ctx<Self>,
-    ) -> impl Future<Output = Flow> + Send {
-        async { Flow::Continue }
-    }
 
     fn handle_info(
         &mut self,
@@ -119,6 +108,115 @@ pub trait GenServer: Sized + Send + 'static {
         async {}
     }
 }
+
+/// `handle_call` for request `M`: one impl per request, so a request without a handler does not compile, and the
+/// reply is `M`'s own type.
+pub trait HandleCall<M: Request<Self>>: GenServer {
+    fn handle_call(
+        &mut self,
+        msg: M,
+        me: &Ctx<Self>,
+    ) -> impl Future<Output = Reply<Self, M>> + Send;
+}
+
+/// `handle_cast` for message `M`: one impl per cast.
+pub trait HandleCast<M>: GenServer {
+    fn handle_cast(&mut self, msg: M, me: &Ctx<Self>) -> impl Future<Output = Flow> + Send;
+}
+
+/// A server's `Call` enum, sending each variant to its handler. Written by [`requests!`](crate::requests), never by
+/// hand.
+pub trait Calls<S: GenServer>: Send + 'static {
+    fn dispatch(self, server: &mut S, me: &Ctx<S>) -> impl Future<Output = Flow> + Send;
+}
+
+/// A server's `Cast` enum, sending each variant to its handler. Written by [`casts!`](crate::casts), never by hand.
+pub trait Casts<S: GenServer>: Send + 'static {
+    fn dispatch(self, server: &mut S, me: &Ctx<S>) -> impl Future<Output = Flow> + Send;
+}
+
+type Work<R> = Pin<Box<dyn Future<Output = R> + Send>>;
+type Then<S, R> = Box<dyn FnOnce(&mut S) -> R + Send>;
+type Keep<S, R> = Box<dyn FnOnce(&mut S, ReplyTo<R>) + Send>;
+
+/// How a handler answers request `M`: OTP's `{reply, R, State}`, `{stop, Reason, R, State}` and `{noreply, State}`
+/// (with the reply sent later by a worker, by the server after a worker, or by another message). Every way ends in
+/// an `M::Out`, or the caller gets `Stopped` (a panic, a kept port dropped).
+pub struct Reply<S: GenServer, M: Request<S>>(Answer<S, M::Out>);
+
+enum Answer<S, R> {
+    Now(R, Option<Reason>),
+    Off(Work<R>),
+    Then(Work<Then<S, R>>),
+    Hold(Keep<S, R>),
+}
+
+impl<S: GenServer, M: Request<S>> Reply<S, M> {
+    /// `{reply, R, State}`.
+    pub fn now(r: M::Out) -> Self {
+        Self(Answer::Now(r, None))
+    }
+
+    /// `{stop, Reason, R, State}`: replies, then the server stops.
+    pub fn stop(r: M::Out, reason: Reason) -> Self {
+        Self(Answer::Now(r, Some(reason)))
+    }
+
+    /// Work that changes no state, answered from a worker (`gen_server:reply` from another process).
+    pub fn off(work: impl Future<Output = M::Out> + Send + 'static) -> Self {
+        Self(Answer::Off(Box::pin(work)))
+    }
+
+    /// Work off the loop whose result the server applies in its loop: the step it returns runs with the state, one
+    /// message like any other, and its value is the reply.
+    pub fn then<F>(work: impl Future<Output = F> + Send + 'static) -> Self
+    where
+        F: FnOnce(&mut S) -> M::Out + Send + 'static,
+    {
+        Self(Answer::Then(Box::pin(async move {
+            Box::new(work.await) as Then<S, M::Out>
+        })))
+    }
+
+    /// `{noreply, State}`: `keep` stores the port, and another message answers through it.
+    pub fn hold(keep: impl FnOnce(&mut S, ReplyTo<M::Out>) + Send + 'static) -> Self {
+        Self(Answer::Hold(Box::new(keep)))
+    }
+
+    /// Sends the answer through the request's port; used by [`requests!`](crate::requests) only.
+    #[doc(hidden)]
+    pub fn answer(self, from: ReplyTo<M::Out>, server: &mut S, me: &Ctx<S>) -> Flow {
+        match self.0 {
+            Answer::Now(r, stop) => {
+                from.reply(r);
+                stop.map_or(Flow::Continue, Flow::Stop)
+            }
+            Answer::Off(work) => {
+                tokio::spawn(async move { from.reply(work.await) });
+                Flow::Continue
+            }
+            Answer::Then(work) => {
+                let (job, tx) = (tokio::spawn(work), me.tx.clone());
+                tokio::spawn(async move {
+                    // A panic in the work drops `from`: the caller gets `Stopped`.
+                    if let Ok(then) = job.await {
+                        let step: Step<S> = Box::new(move |s: &mut S| from.reply(then(s)));
+                        // Fails only when this run has ended: `from` drops with the step, and the caller gets
+                        // `Stopped`.
+                        let _ = tx.send(Envelope::Step(step));
+                    }
+                });
+                Flow::Continue
+            }
+            Answer::Hold(keep) => {
+                keep(server, from);
+                Flow::Continue
+            }
+        }
+    }
+}
+
+type Step<S> = Box<dyn FnOnce(&mut S) + Send>;
 
 /// OTP's `From`: where a call's reply goes, typed by its request. Keep or clone it to reply later; the first reply wins.
 /// When every clone is dropped unreplied, the caller gets [`CallError::Stopped`].
@@ -147,6 +245,8 @@ pub(crate) enum Envelope<S: GenServer> {
     Call(S::Call),
     Cast(S::Cast),
     Info(S::Info),
+    /// The in-loop step of a [`Reply::then`].
+    Step(Step<S>),
 }
 
 /// Where a handle's messages go now.
@@ -287,16 +387,6 @@ impl<S: GenServer> Ctx<S> {
         });
     }
 
-    /// A worker answers the call (OTP's `gen_server:reply(From, R)` from another process), for work that changes no
-    /// state. A panic in it drops the reply: the caller gets `Stopped`.
-    pub fn reply_later<R: Send + 'static>(
-        &self,
-        from: ReplyTo<R>,
-        work: impl Future<Output = R> + Send + 'static,
-    ) {
-        tokio::spawn(async move { from.reply(work.await) });
-    }
-
     /// `erlang:monitor` on a task: when it ends (returns, panics or is aborted), `down` makes the info message.
     pub fn monitor<T: Send + 'static>(
         &self,
@@ -427,9 +517,13 @@ async fn run<S: GenServer>(
         // `me` holds a sender, so the mailbox never closes while this runs.
         let Some(env) = env else { break Reason::Normal };
         let flow = match env {
-            Envelope::Call(msg) => server.handle_call(msg, &me).await,
-            Envelope::Cast(msg) => server.handle_cast(msg, &me).await,
+            Envelope::Call(msg) => msg.dispatch(&mut server, &me).await,
+            Envelope::Cast(msg) => msg.dispatch(&mut server, &me).await,
             Envelope::Info(msg) => server.handle_info(msg, &me).await,
+            Envelope::Step(step) => {
+                step(&mut server);
+                Flow::Continue
+            }
         };
         if let Flow::Stop(reason) = flow {
             break reason;

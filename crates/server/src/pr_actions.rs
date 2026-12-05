@@ -16,7 +16,7 @@ use anvil_core::workbench::{PrState, ReviewMember, Role};
 
 use crate::actors::AppError;
 use crate::host::{self, PrWrite};
-use crate::otp::{Ctx, Handle, ReplyOf};
+use crate::otp::{Ctx, Handle, HandleCall, Reply};
 use crate::pr::{PrActor, client, host_error};
 use crate::proto::anvil::v1 as pb;
 use crate::queue::{Account, QueueActor, Resync};
@@ -398,15 +398,22 @@ async fn plan_edit(
     })
 }
 
-impl PrActor {
-    pub(crate) fn on_pr_actions(
-        &mut self,
-        msg: PrActions,
-        from: ReplyOf<PrActor, PrActions>,
-        me: &Ctx<Self>,
-    ) {
+async fn account(queue: &Handle<QueueActor>) -> Result<String, AppError> {
+    queue
+        .send(Account)
+        .await
+        .map_err(|_| AppError::Precondition("Sign in to Forgejo first.".into()))?
+}
+
+/// What the pickers offer for a repository.
+pub struct PrCandidates {
+    pub repo: String,
+}
+
+impl HandleCall<PrActions> for PrActor {
+    async fn handle_call(&mut self, msg: PrActions, _: &Ctx<Self>) -> Reply<Self, PrActions> {
         let (pool, queue) = (self.pool.clone(), self.queue.clone());
-        me.reply_later(from, async move {
+        Reply::off(async move {
             let PrActions { repo, number, op } = msg;
             let account = account(&queue).await?;
             let f = client(&pool).await?;
@@ -455,31 +462,14 @@ impl PrActor {
                 ))
             })?;
             Ok(answer(&after, &repo))
-        });
+        })
     }
 }
 
-async fn account(queue: &Handle<QueueActor>) -> Result<String, AppError> {
-    queue
-        .send(Account)
-        .await
-        .map_err(|_| AppError::Precondition("Sign in to Forgejo first.".into()))?
-}
-
-/// What the pickers offer for a repository.
-pub struct PrCandidates {
-    pub repo: String,
-}
-
-impl PrActor {
-    pub(crate) fn on_pr_candidates(
-        &mut self,
-        msg: PrCandidates,
-        from: ReplyOf<PrActor, PrCandidates>,
-        me: &Ctx<Self>,
-    ) {
+impl HandleCall<PrCandidates> for PrActor {
+    async fn handle_call(&mut self, msg: PrCandidates, _: &Ctx<Self>) -> Reply<Self, PrCandidates> {
         let pool = self.pool.clone();
-        me.reply_later(from, async move {
+        Reply::off(async move {
             let f = client(&pool).await?;
             let c = host::candidates(&f, &msg.repo)
                 .await
@@ -499,6 +489,6 @@ impl PrActor {
                     .collect(),
                 ..Default::default()
             })
-        });
+        })
     }
 }

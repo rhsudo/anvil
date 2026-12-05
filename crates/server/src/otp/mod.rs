@@ -7,31 +7,33 @@ pub mod supervisor;
 use tokio::sync::{oneshot, watch};
 
 pub use gen_server::{
-    CallError, Ctx, DEFAULT_TIMEOUT, Flow, GenServer, Handle, INFINITY, Reason, ReplyOf, ReplyTo,
-    Request,
+    CallError, Calls, Casts, Ctx, DEFAULT_TIMEOUT, Flow, GenServer, Handle, HandleCall, HandleCast,
+    INFINITY, Reason, Reply, ReplyTo, Request,
 };
 
-/// A server's `Call` enum from its message structs: each variant carries the message and a `ReplyTo` of its own
-/// reply type, and each struct becomes a [`Request`] for the server (`handle.send(Count).await` is a `u32`). A
-/// timeout is optional (`Count => u32, timeout = INFINITY;`).
+/// A server's `Call` enum from its message structs, and its dispatch: each variant carries the message and a `ReplyTo`
+/// of its own reply type, each struct becomes a [`Request`] for the server (`handle.send(Count).await` is a `u32`),
+/// and each goes to the server's [`HandleCall`] impl for it. A timeout is optional (`Count => u32, timeout =
+/// INFINITY;`).
 ///
 /// ```
-/// use anvil_server::otp::{Ctx, Flow, GenServer};
+/// use anvil_server::otp::{Ctx, GenServer, HandleCall, Reply};
 /// struct Count;
 /// struct Server;
 /// anvil_server::requests!(Server, Call { Count => u32; });
+/// anvil_server::casts!(Server, Cast {});
 /// impl GenServer for Server {
 ///     type Args = ();
 ///     type Call = Call;
-///     type Cast = ();
+///     type Cast = Cast;
 ///     type Info = ();
 ///     async fn init(_: (), _: &Ctx<Self>) -> Result<Self, String> {
 ///         Ok(Server)
 ///     }
-///     async fn handle_call(&mut self, msg: Call, _: &Ctx<Self>) -> Flow {
-///         let Call::Count(Count, from) = msg;
-///         from.reply(7);
-///         Flow::Continue
+/// }
+/// impl HandleCall<Count> for Server {
+///     async fn handle_call(&mut self, _: Count, _: &Ctx<Self>) -> Reply<Self, Count> {
+///         Reply::now(7)
 ///     }
 /// }
 /// ```
@@ -39,29 +41,57 @@ pub use gen_server::{
 /// Answering with another type does not compile:
 ///
 /// ```compile_fail
-/// use anvil_server::otp::{Ctx, Flow, GenServer};
+/// use anvil_server::otp::{Ctx, GenServer, HandleCall, Reply};
 /// struct Count;
 /// struct Server;
 /// anvil_server::requests!(Server, Call { Count => u32; });
+/// anvil_server::casts!(Server, Cast {});
 /// impl GenServer for Server {
 ///     type Args = ();
 ///     type Call = Call;
-///     type Cast = ();
+///     type Cast = Cast;
 ///     type Info = ();
 ///     async fn init(_: (), _: &Ctx<Self>) -> Result<Self, String> {
 ///         Ok(Server)
 ///     }
-///     async fn handle_call(&mut self, msg: Call, _: &Ctx<Self>) -> Flow {
-///         let Call::Count(Count, from) = msg;
-///         from.reply("seven");
-///         Flow::Continue
+/// }
+/// impl HandleCall<Count> for Server {
+///     async fn handle_call(&mut self, _: Count, _: &Ctx<Self>) -> Reply<Self, Count> {
+///         Reply::now("seven")
+///     }
+/// }
+/// ```
+///
+/// Nor does a request without its handler:
+///
+/// ```compile_fail
+/// use anvil_server::otp::{Ctx, GenServer, HandleCall, Reply};
+/// struct Count;
+/// struct Server;
+/// anvil_server::requests!(Server, Call { Count => u32; });
+/// anvil_server::casts!(Server, Cast {});
+/// impl GenServer for Server {
+///     type Args = ();
+///     type Call = Call;
+///     type Cast = Cast;
+///     type Info = ();
+///     async fn init(_: (), _: &Ctx<Self>) -> Result<Self, String> {
+///         Ok(Server)
 ///     }
 /// }
 /// ```
 #[macro_export]
 macro_rules! requests {
-    ($server:ty, $call:ident { $( $msg:ident => $out:ty $(, timeout = $t:expr)? );* $(;)? }) => {
-        pub enum $call { $( $msg($msg, $crate::otp::ReplyTo<$out>), )* }
+    ($server:ty, $call:ident {}) => {
+        pub enum $call {}
+        impl $crate::otp::Calls<$server> for $call {
+            async fn dispatch(self, _: &mut $server, _: &$crate::otp::Ctx<$server>) -> $crate::otp::Flow {
+                match self {}
+            }
+        }
+    };
+    ($server:ty, $call:ident { $( $msg:ident => $out:ty $(, timeout = $t:expr)? );+ $(;)? }) => {
+        pub enum $call { $( $msg($msg, $crate::otp::ReplyTo<$out>), )+ }
         $(
             impl $crate::otp::Request<$server> for $msg {
                 type Out = $out;
@@ -70,7 +100,49 @@ macro_rules! requests {
                     $call::$msg(self, from)
                 }
             }
-        )*
+        )+
+        impl $crate::otp::Calls<$server> for $call {
+            async fn dispatch(self, server: &mut $server, me: &$crate::otp::Ctx<$server>) -> $crate::otp::Flow {
+                match self {
+                    $( $call::$msg(m, from) =>
+                        <$server as $crate::otp::HandleCall<$msg>>::handle_call(server, m, me)
+                            .await
+                            .answer(from, server, me), )+
+                }
+            }
+        }
+    };
+}
+
+/// A server's `Cast` enum from its message structs, and its dispatch: `handle.cast(Add(2))` reaches the server's
+/// [`HandleCast`] impl for `Add`. `Cast {}` is a server with no casts.
+#[macro_export]
+macro_rules! casts {
+    ($server:ty, $cast:ident {}) => {
+        pub enum $cast {}
+        impl $crate::otp::Casts<$server> for $cast {
+            async fn dispatch(self, _: &mut $server, _: &$crate::otp::Ctx<$server>) -> $crate::otp::Flow {
+                match self {}
+            }
+        }
+    };
+    ($server:ty, $cast:ident { $( $msg:ident ),+ $(,)? }) => {
+        pub enum $cast { $( $msg($msg), )+ }
+        $(
+            impl From<$msg> for $cast {
+                fn from(m: $msg) -> Self {
+                    $cast::$msg(m)
+                }
+            }
+        )+
+        impl $crate::otp::Casts<$server> for $cast {
+            async fn dispatch(self, server: &mut $server, me: &$crate::otp::Ctx<$server>) -> $crate::otp::Flow {
+                match self {
+                    $( $cast::$msg(m) =>
+                        <$server as $crate::otp::HandleCast<$msg>>::handle_cast(server, m, me).await, )+
+                }
+            }
+        }
     };
 }
 pub use supervisor::{ChildSpec, Flags, Restart, Shutdown, Strategy, Supervisor};
