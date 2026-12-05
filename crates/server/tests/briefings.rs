@@ -127,7 +127,7 @@ fn row(s: &Value, n: u64) -> &Value {
         .unwrap()
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn brief_all_briefs_every_row_then_writes_the_daily_briefing() {
     let s = setup(None, &[]).await;
     let before = s.a.snapshot(|_| true).await;
@@ -170,7 +170,7 @@ async fn brief_all_briefs_every_row_then_writes_the_daily_briefing() {
     }
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_second_brief_all_briefs_nothing_and_only_writes_the_daily_briefing() {
     let s = setup(None, &[]).await;
     s.briefings.brief_all().await.unwrap();
@@ -184,7 +184,7 @@ async fn a_second_brief_all_briefs_nothing_and_only_writes_the_daily_briefing() 
     assert_eq!(read_lines(&s.prompts).len(), 4);
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_new_commit_marks_the_briefing_out_of_date_and_only_that_pr_is_briefed_again() {
     let s = setup(None, &[]).await;
     s.briefings.brief_all().await.unwrap();
@@ -231,7 +231,7 @@ async fn a_new_commit_marks_the_briefing_out_of_date_and_only_that_pr_is_briefed
     assert!(prompts[3]["prompt"].as_str().unwrap().contains("pulls/2"));
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn an_unreadable_answer_fails_that_pr_and_the_run_goes_on() {
     let s = setup(
         Some(&[
@@ -259,7 +259,7 @@ async fn an_unreadable_answer_fails_that_pr_and_the_run_goes_on() {
     assert_eq!(v["briefings"]["toBrief"], 1);
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn brief_on_one_row_writes_no_daily_briefing_and_survives_a_restart() {
     let s = setup(None, &[]).await;
     let url = row(&s.a.snapshot(|_| true).await, 2)["member"]["url"]
@@ -284,7 +284,7 @@ async fn brief_on_one_row_writes_no_daily_briefing_and_survives_a_restart() {
     assert_eq!(row(&v, 2)["briefing"]["status"], "ready");
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn cancel_stops_the_run_and_keeps_what_was_written() {
     let s = setup(None, &[("FAKE_PI_DELAY_MS", "400")]).await;
     s.briefings.brief_all().await.unwrap();
@@ -300,7 +300,7 @@ async fn cancel_stops_the_run_and_keeps_what_was_written() {
     assert!(v["daily"].is_null());
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn with_no_model_saved_anywhere_briefings_use_pis_first_model() {
     let s = setup_with(None, &[], false).await;
     s.briefings.brief_all().await.unwrap();

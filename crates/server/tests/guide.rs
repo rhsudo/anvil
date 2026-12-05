@@ -180,7 +180,7 @@ fn read_lines(path: &Path) -> Vec<Value> {
         .collect()
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_guide_is_written_stored_and_reread_with_everything_placed() {
     let s = setup(&[good()], &[]).await;
     s.guides.generate("o/r", 1, options()).await.unwrap();
@@ -263,7 +263,7 @@ async fn a_guide_is_written_stored_and_reread_with_everything_placed() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn an_unreadable_answer_is_retried_once_then_fails_with_what_pi_said() {
     let s = setup(&["no block at all".into(), good()], &[]).await;
     s.guides.generate("o/r", 1, options()).await.unwrap();
@@ -301,7 +301,7 @@ async fn an_unreadable_answer_is_retried_once_then_fails_with_what_pi_said() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_guide_naming_only_outside_files_fails_and_says_so() {
     let outside = answer(json!({"title": "t", "intent": "", "sections": [
         {"title": "S", "overview": "o", "diffs": [{"file": "elsewhere.rs"}]}
@@ -318,7 +318,7 @@ async fn a_guide_naming_only_outside_files_fails_and_says_so() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn cancel_ends_pi_and_keeps_no_writing_state() {
     let s = setup(&[good()], &[("FAKE_PI_DELAY_MS", "2000")]).await;
     s.guides.generate("o/r", 1, options()).await.unwrap();
@@ -351,7 +351,7 @@ async fn cancel_ends_pi_and_keeps_no_writing_state() {
     panic!("pi {pid} still runs after Cancel");
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_pr_too_large_for_the_model_is_refused_before_pi_starts() {
     let s = setup(&[good()], &[]).await;
     // local/plain states a 1,000-token window with 900 for its answer.
@@ -383,7 +383,7 @@ async fn a_pr_too_large_for_the_model_is_refused_before_pi_starts() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_guide_is_stale_once_the_head_moves() {
     let s = setup(&[good()], &[]).await;
     s.guides.generate("o/r", 1, options()).await.unwrap();
@@ -462,7 +462,7 @@ async fn picture_of(guides: &Guides, section: usize) -> anvil_server::proto::anv
     .expect("the picture settles")
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_planned_picture_is_drawn_checked_critiqued_with_its_frames_and_kept_until_the_guide_is_rewritten()
  {
     use anvil_server::proto::anvil::v1::picture::State as P;
@@ -512,7 +512,7 @@ async fn a_planned_picture_is_drawn_checked_critiqued_with_its_frames_and_kept_u
     assert_eq!(stored, 0);
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn with_pictures_off_the_guide_plans_none_and_no_picture_is_drawn() {
     let s = setup(&[planned()], &[]).await;
     let mut options = options();
@@ -535,7 +535,7 @@ async fn with_pictures_off_the_guide_plans_none_and_no_picture_is_drawn() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn pictures_are_drawn_one_after_another_in_section_order() {
     let two = answer(json!({
         "title": "Retry three times",
@@ -572,7 +572,7 @@ async fn pictures_are_drawn_one_after_another_in_section_order() {
     assert_eq!(order, ["writer 1", "critic", "writer 2", "critic"]);
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_failed_regenerate_leaves_no_picture_drawing_forever() {
     use anvil_server::proto::anvil::v1::picture::State as P;
     // Slow replies keep the first picture's writer running while the guide is generated again; its answers are
@@ -624,7 +624,7 @@ async fn a_failed_regenerate_leaves_no_picture_drawing_forever() {
 
 /// A picture whose drawing never finished (Anvil stopped mid-drawing: nothing stored) shows as stopped after a restart,
 /// and Draw again draws it, only it, through the same pipeline. With nothing left, Draw again is refused.
-#[actix_rt::test]
+#[tokio::test]
 async fn a_picture_stopped_by_a_restart_is_drawn_again_on_request() {
     use anvil_server::proto::anvil::v1::picture::State as P;
     let pic = marked(json!({"svgIllustration": sample_picture()}));

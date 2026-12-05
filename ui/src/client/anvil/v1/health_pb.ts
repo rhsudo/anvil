@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/health.proto.
  */
 export const file_anvil_v1_health: GenFile = /*@__PURE__*/
-  fileDesc("ChVhbnZpbC92MS9oZWFsdGgucHJvdG8SCGFudmlsLnYxIg4KDENoZWNrUmVxdWVzdCIwCg1DaGVja1Jlc3BvbnNlEg4KBnN0YXR1cxgBIAEoCRIPCgd2ZXJzaW9uGAIgASgJIg4KDFdhdGNoUmVxdWVzdCIdCg1XYXRjaFJlc3BvbnNlEgwKBHRpY2sYASABKAQyhQEKDUhlYWx0aFNlcnZpY2USOAoFQ2hlY2sSFi5hbnZpbC52MS5DaGVja1JlcXVlc3QaFy5hbnZpbC52MS5DaGVja1Jlc3BvbnNlEjoKBVdhdGNoEhYuYW52aWwudjEuV2F0Y2hSZXF1ZXN0GhcuYW52aWwudjEuV2F0Y2hSZXNwb25zZTABYgZwcm90bzM");
+  fileDesc("ChVhbnZpbC92MS9oZWFsdGgucHJvdG8SCGFudmlsLnYxIg4KDENoZWNrUmVxdWVzdCIwCg1DaGVja1Jlc3BvbnNlEg4KBnN0YXR1cxgBIAEoCRIPCgd2ZXJzaW9uGAIgASgJIg4KDFdhdGNoUmVxdWVzdCItCg1XYXRjaFJlc3BvbnNlEgwKBHRpY2sYASABKAQSDgoGZmFpbGVkGAIgASgJMoUBCg1IZWFsdGhTZXJ2aWNlEjgKBUNoZWNrEhYuYW52aWwudjEuQ2hlY2tSZXF1ZXN0GhcuYW52aWwudjEuQ2hlY2tSZXNwb25zZRI6CgVXYXRjaBIWLmFudmlsLnYxLldhdGNoUmVxdWVzdBoXLmFudmlsLnYxLldhdGNoUmVzcG9uc2UwAWIGcHJvdG8z");
 
 /**
  * @generated from message anvil.v1.CheckRequest
@@ -30,6 +30,8 @@ export const CheckRequestSchema: GenMessage<CheckRequest> = /*@__PURE__*/
  */
 export type CheckResponse = Message<"anvil.v1.CheckResponse"> & {
   /**
+   * "ok", or "failed" once the supervision tree gave up (Watch carries why).
+   *
    * @generated from field: string status = 1;
    */
   status: string;
@@ -68,6 +70,13 @@ export type WatchResponse = Message<"anvil.v1.WatchResponse"> & {
    * @generated from field: uint64 tick = 1;
    */
   tick: bigint;
+
+  /**
+   * Why the supervision tree gave up; empty while it runs. The process stays up, its domain calls Unavailable.
+   *
+   * @generated from field: string failed = 2;
+   */
+  failed: string;
 };
 
 /**
@@ -90,7 +99,8 @@ export const HealthService: GenService<{
     output: typeof CheckResponseSchema;
   },
   /**
-   * Server-stream of events from the service's event bus. G0 sends a tick each second.
+   * Server-stream of events from the service's event bus: a tick each second, and `failed` once the supervision
+   * tree gave up.
    *
    * @generated from rpc anvil.v1.HealthService.Watch
    */

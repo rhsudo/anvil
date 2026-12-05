@@ -21,7 +21,7 @@ fn version_numbers_ignore_build_metadata() {
     assert!(numbers("12.0.0") > numbers("11.0.1+gitea-1.22.0"));
 }
 
-#[actix_rt::test]
+#[tokio::test]
 #[ignore = "needs a live Forgejo: ANVIL_LIVE_URL and ANVIL_LIVE_TOKEN"]
 async fn live_instance_accepts_the_token_and_is_at_or_above_the_floor() {
     let (Ok(url), Ok(token)) = (

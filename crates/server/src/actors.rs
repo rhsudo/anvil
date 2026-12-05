@@ -1,9 +1,8 @@
-//! Domain state lives in actors. Handlers only send messages.
+//! Domain state lives in OTP-style servers (`crate::otp`). Handlers only send messages.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use actix::prelude::*;
 use sqlx::SqlitePool;
 use tokio::sync::mpsc;
 
@@ -13,9 +12,11 @@ use anvil_core::pr_inactivity;
 use anvil_core::syntax_scope::SyntaxLanguage;
 
 use crate::host::{self, Secret};
+use crate::otp::{Ctx, Flow, GenServer, INFINITY};
 use crate::proto::anvil::v1::{
     Ai, AuthStatus, CodeIntelligence, JobLogs, ModelCalls, QueueSnapshot, Settings, Terminals,
 };
+use crate::requests;
 
 const FORGEJO_BASE_URL: &str = "forgejo_base_url";
 const FORGEJO_TOKEN: &str = "forgejo_token";
@@ -63,22 +64,45 @@ pub(crate) async fn put(pool: &SqlitePool, key: &str, value: &str) -> Result<(),
     .map(drop)
 }
 
-/// Owns settings persistence.
+/// Owns settings persistence: one writer, so updates never interleave.
 pub struct SettingsActor {
     pub pool: SqlitePool,
 }
 
-impl Actor for SettingsActor {
-    type Context = Context<Self>;
-}
-
-#[derive(Message)]
-#[rtype(result = "Result<Settings, sqlx::Error>")]
 pub struct GetSettings;
 
-#[derive(Message)]
-#[rtype(result = "Result<Settings, AppError>")]
-pub struct UpdateSettings(pub Settings);
+/// Boxed: `Settings` is large, and a message is as large as its server's largest.
+pub struct UpdateSettings(pub Box<Settings>);
+
+pub mod settings {
+    use super::*;
+    requests!(SettingsActor, Call {
+        GetSettings => Result<Settings, sqlx::Error>;
+        UpdateSettings => Result<Settings, AppError>;
+    });
+}
+
+impl GenServer for SettingsActor {
+    type Args = SqlitePool;
+    type Call = settings::Call;
+    type Cast = ();
+    type Info = ();
+
+    async fn init(pool: SqlitePool, _: &Ctx<Self>) -> Result<Self, String> {
+        Ok(Self { pool })
+    }
+
+    async fn handle_call(&mut self, msg: settings::Call, _: &Ctx<Self>) -> Flow {
+        use settings::Call;
+        match msg {
+            Call::GetSettings(_, from) => from.reply(load(&self.pool).await),
+            Call::UpdateSettings(UpdateSettings(s), from) => {
+                from.reply(update(&self.pool, *s).await)
+            }
+        }
+        Flow::Continue
+    }
+}
 
 /// Reads only the settings the UI may see; the token row is never loaded here.
 pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
@@ -244,106 +268,91 @@ fn watched_repos(raw: &[String]) -> Result<Vec<String>, AppError> {
     Ok(out)
 }
 
-impl Handler<GetSettings> for SettingsActor {
-    type Result = ResponseFuture<Result<Settings, sqlx::Error>>;
-
-    fn handle(&mut self, _: GetSettings, _: &mut Context<Self>) -> Self::Result {
-        let pool = self.pool.clone();
-        Box::pin(async move { load(&pool).await })
+async fn update(pool: &SqlitePool, s: Settings) -> Result<Settings, AppError> {
+    // Empty clears the setting; anything else must be an http(s) URL.
+    let url = match s.forgejo_base_url.trim() {
+        "" => String::new(),
+        raw => host::base_url(raw).map_err(AppError::Invalid)?,
+    };
+    let watched =
+        serde_json::to_string(&watched_repos(&s.watched_repos)?).expect("strings serialize");
+    if s.pr_inactivity_days > pr_inactivity::MAX_PR_INACTIVITY_DAYS {
+        return Err(AppError::Invalid(format!(
+            "Inactivity days must be at most {}.",
+            pr_inactivity::MAX_PR_INACTIVITY_DAYS
+        )));
     }
-}
-
-impl Handler<UpdateSettings> for SettingsActor {
-    type Result = ResponseFuture<Result<Settings, AppError>>;
-
-    fn handle(&mut self, UpdateSettings(s): UpdateSettings, _: &mut Context<Self>) -> Self::Result {
-        let pool = self.pool.clone();
-        Box::pin(async move {
-            // Empty clears the setting; anything else must be an http(s) URL.
-            let url = match s.forgejo_base_url.trim() {
-                "" => String::new(),
-                raw => host::base_url(raw).map_err(AppError::Invalid)?,
-            };
-            let watched = serde_json::to_string(&watched_repos(&s.watched_repos)?)
-                .expect("strings serialize");
-            if s.pr_inactivity_days > pr_inactivity::MAX_PR_INACTIVITY_DAYS {
-                return Err(AppError::Invalid(format!(
-                    "Inactivity days must be at most {}.",
-                    pr_inactivity::MAX_PR_INACTIVITY_DAYS
-                )));
+    let mut tx = pool.begin().await?;
+    let mut rows = vec![
+        (WATCHED_REPOS, watched),
+        (PR_INACTIVITY_DAYS, s.pr_inactivity_days.to_string()),
+    ];
+    // Unset: left as it is, so a form without these switches cannot reset them.
+    if let Some(c) = s.code_intelligence.as_option() {
+        rows.push((CODE_INTELLIGENCE, code_intelligence_json(c)));
+    }
+    if let Some(j) = s.job_logs.as_option() {
+        let value =
+            serde_json::json!({ "maxAgeDays": j.max_age_days, "maxTotalMb": j.max_total_mb });
+        rows.push((JOB_LOGS, value.to_string()));
+    }
+    if let Some(m) = s.model_calls.as_option() {
+        if m.at_once > MAX_MODEL_CALLS {
+            return Err(AppError::Invalid(format!(
+                "Calls at once per model must be at most {MAX_MODEL_CALLS}."
+            )));
+        }
+        rows.push((MODEL_CALLS, m.at_once.max(1).to_string()));
+    }
+    if let Some(t) = s.terminals.as_option() {
+        for c in [&t.claude_command, &t.pi_command] {
+            if shlex::split(c).is_none() {
+                return Err(AppError::Invalid(format!("Cannot read the command: {c}")));
             }
-            let mut tx = pool.begin().await?;
-            let mut rows = vec![
-                (WATCHED_REPOS, watched),
-                (PR_INACTIVITY_DAYS, s.pr_inactivity_days.to_string()),
-            ];
-            // Unset: left as it is, so a form without these switches cannot reset them.
-            if let Some(c) = s.code_intelligence.as_option() {
-                rows.push((CODE_INTELLIGENCE, code_intelligence_json(c)));
-            }
-            if let Some(j) = s.job_logs.as_option() {
-                let value = serde_json::json!({ "maxAgeDays": j.max_age_days, "maxTotalMb": j.max_total_mb });
-                rows.push((JOB_LOGS, value.to_string()));
-            }
-            if let Some(m) = s.model_calls.as_option() {
-                if m.at_once > MAX_MODEL_CALLS {
-                    return Err(AppError::Invalid(format!(
-                        "Calls at once per model must be at most {MAX_MODEL_CALLS}."
-                    )));
-                }
-                rows.push((MODEL_CALLS, m.at_once.max(1).to_string()));
-            }
-            if let Some(t) = s.terminals.as_option() {
-                for c in [&t.claude_command, &t.pi_command] {
-                    if shlex::split(c).is_none() {
-                        return Err(AppError::Invalid(format!("Cannot read the command: {c}")));
-                    }
-                }
-                let value = serde_json::json!({ "claude": t.claude_command.trim(), "pi": t.pi_command.trim() });
-                rows.push((TERMINALS, value.to_string()));
-            }
-            for (key, a) in [(AI, s.ai.as_option()), (BRIEFINGS, s.briefings.as_option())] {
-                if let Some(a) = a {
-                    rows.push((
-                        key,
-                        serde_json::json!({ "model": a.model, "thinking": a.thinking }).to_string(),
-                    ));
-                }
-            }
-            for (key, value) in rows {
-                sqlx::query(
-                    "INSERT INTO settings (key, value) VALUES (?, ?) \
+        }
+        let value =
+            serde_json::json!({ "claude": t.claude_command.trim(), "pi": t.pi_command.trim() });
+        rows.push((TERMINALS, value.to_string()));
+    }
+    for (key, a) in [(AI, s.ai.as_option()), (BRIEFINGS, s.briefings.as_option())] {
+        if let Some(a) = a {
+            rows.push((
+                key,
+                serde_json::json!({ "model": a.model, "thinking": a.thinking }).to_string(),
+            ));
+        }
+    }
+    for (key, value) in rows {
+        sqlx::query(
+            "INSERT INTO settings (key, value) VALUES (?, ?) \
                      ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                )
-                .bind(key)
-                .bind(value)
-                .execute(&mut *tx)
-                .await?;
-            }
-            let old: Option<String> =
-                sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
-                    .bind(FORGEJO_BASE_URL)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-            sqlx::query(
-                "INSERT INTO settings (key, value) VALUES (?, ?) \
+        )
+        .bind(key)
+        .bind(value)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let old: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        .bind(FORGEJO_BASE_URL)
+        .fetch_optional(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES (?, ?) \
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            )
-            .bind(FORGEJO_BASE_URL)
-            .bind(&url)
+    )
+    .bind(FORGEJO_BASE_URL)
+    .bind(&url)
+    .execute(&mut *tx)
+    .await?;
+    // A token belongs to the host that issued it: never send it to a different one.
+    if old.as_deref().unwrap_or_default() != url {
+        sqlx::query("DELETE FROM settings WHERE key = ?")
+            .bind(FORGEJO_TOKEN)
             .execute(&mut *tx)
             .await?;
-            // A token belongs to the host that issued it: never send it to a different one.
-            if old.as_deref().unwrap_or_default() != url {
-                sqlx::query("DELETE FROM settings WHERE key = ?")
-                    .bind(FORGEJO_TOKEN)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            tx.commit().await?;
-            Ok(load(&pool).await?)
-        })
     }
+    tx.commit().await?;
+    Ok(load(pool).await?)
 }
 
 /// Owns the Forgejo token: stores it only after Forgejo accepts it, and never hands it out.
@@ -351,21 +360,46 @@ pub struct AuthActor {
     pub pool: SqlitePool,
 }
 
-impl Actor for AuthActor {
-    type Context = Context<Self>;
-}
-
-#[derive(Message)]
-#[rtype(result = "Result<AuthStatus, AppError>")]
 pub struct GetAuth;
 
-#[derive(Message)]
-#[rtype(result = "Result<AuthStatus, AppError>")]
 pub struct SetToken(pub Secret);
 
-#[derive(Message)]
-#[rtype(result = "Result<AuthStatus, AppError>")]
 pub struct ClearToken;
+
+pub mod auth {
+    use super::*;
+    // Each asks Forgejo, whose client bounds the wait.
+    requests!(AuthActor, Call {
+        GetAuth => Result<AuthStatus, AppError>, timeout = INFINITY;
+        SetToken => Result<AuthStatus, AppError>, timeout = INFINITY;
+        ClearToken => Result<AuthStatus, AppError>;
+    });
+}
+
+impl GenServer for AuthActor {
+    type Args = SqlitePool;
+    type Call = auth::Call;
+    type Cast = ();
+    type Info = ();
+
+    async fn init(pool: SqlitePool, _: &Ctx<Self>) -> Result<Self, String> {
+        Ok(Self { pool })
+    }
+
+    /// Nothing here is state: a worker asks Forgejo and answers, so a slow Forgejo never holds the mailbox.
+    async fn handle_call(&mut self, msg: auth::Call, me: &Ctx<Self>) -> Flow {
+        use auth::Call;
+        let pool = self.pool.clone();
+        match msg {
+            Call::GetAuth(_, from) => me.reply_later(from, async move { get_auth(&pool).await }),
+            Call::SetToken(SetToken(token), from) => {
+                me.reply_later(from, async move { set_token(&pool, token).await })
+            }
+            Call::ClearToken(_, from) => from.reply(clear_token(&self.pool).await),
+        }
+        Flow::Continue
+    }
+}
 
 pub(crate) async fn base(pool: &SqlitePool) -> Result<Option<String>, sqlx::Error> {
     Ok(get(pool, FORGEJO_BASE_URL).await?.filter(|u| !u.is_empty()))
@@ -389,68 +423,47 @@ async fn probe(base: &str, token: &Secret) -> Result<AuthStatus, HostFailure> {
     })
 }
 
-impl Handler<GetAuth> for AuthActor {
-    type Result = ResponseFuture<Result<AuthStatus, AppError>>;
-
-    fn handle(&mut self, _: GetAuth, _: &mut Context<Self>) -> Self::Result {
-        let pool = self.pool.clone();
-        Box::pin(async move {
-            let Some(token) = get(&pool, FORGEJO_TOKEN).await?.map(Secret) else {
-                return Ok(AuthStatus::default());
-            };
-            let problem = match base(&pool).await? {
-                None => "Set the Forgejo base URL to use the stored token.".to_owned(),
-                Some(url) => match probe(&url, &token).await {
-                    Ok(status) => return Ok(status),
-                    Err(f) => auth_message(&f),
-                },
-            };
-            Ok(AuthStatus {
-                has_token: true,
-                problem,
-                ..Default::default()
-            })
-        })
-    }
+async fn get_auth(pool: &SqlitePool) -> Result<AuthStatus, AppError> {
+    let Some(token) = get(pool, FORGEJO_TOKEN).await?.map(Secret) else {
+        return Ok(AuthStatus::default());
+    };
+    let problem = match base(pool).await? {
+        None => "Set the Forgejo base URL to use the stored token.".to_owned(),
+        Some(url) => match probe(&url, &token).await {
+            Ok(status) => return Ok(status),
+            Err(f) => auth_message(&f),
+        },
+    };
+    Ok(AuthStatus {
+        has_token: true,
+        problem,
+        ..Default::default()
+    })
 }
 
-impl Handler<SetToken> for AuthActor {
-    type Result = ResponseFuture<Result<AuthStatus, AppError>>;
-
-    fn handle(&mut self, SetToken(token): SetToken, _: &mut Context<Self>) -> Self::Result {
-        let pool = self.pool.clone();
-        Box::pin(async move {
-            let token = Secret(token.0.trim().to_owned());
-            if token.0.is_empty() {
-                return Err(AppError::Invalid("Enter an access token.".into()));
-            }
-            let Some(url) = base(&pool).await? else {
-                return Err(AppError::Precondition(
-                    "Set the Forgejo base URL before entering a token.".into(),
-                ));
-            };
-            let status = probe(&url, &token)
-                .await
-                .map_err(|f| AppError::Host(auth_message(&f), f))?;
-            put(&pool, FORGEJO_TOKEN, &token.0).await?;
-            Ok(status)
-        })
+async fn set_token(pool: &SqlitePool, token: Secret) -> Result<AuthStatus, AppError> {
+    let token = Secret(token.0.trim().to_owned());
+    if token.0.is_empty() {
+        return Err(AppError::Invalid("Enter an access token.".into()));
     }
+    let Some(url) = base(pool).await? else {
+        return Err(AppError::Precondition(
+            "Set the Forgejo base URL before entering a token.".into(),
+        ));
+    };
+    let status = probe(&url, &token)
+        .await
+        .map_err(|f| AppError::Host(auth_message(&f), f))?;
+    put(pool, FORGEJO_TOKEN, &token.0).await?;
+    Ok(status)
 }
 
-impl Handler<ClearToken> for AuthActor {
-    type Result = ResponseFuture<Result<AuthStatus, AppError>>;
-
-    fn handle(&mut self, _: ClearToken, _: &mut Context<Self>) -> Self::Result {
-        let pool = self.pool.clone();
-        Box::pin(async move {
-            sqlx::query("DELETE FROM settings WHERE key = ?")
-                .bind(FORGEJO_TOKEN)
-                .execute(&pool)
-                .await?;
-            Ok(AuthStatus::default())
-        })
-    }
+async fn clear_token(pool: &SqlitePool) -> Result<AuthStatus, AppError> {
+    sqlx::query("DELETE FROM settings WHERE key = ?")
+        .bind(FORGEJO_TOKEN)
+        .execute(pool)
+        .await?;
+    Ok(AuthStatus::default())
 }
 
 /// Events pushed to the UI.
@@ -485,46 +498,66 @@ impl EventBus {
     }
 }
 
-impl Actor for EventBus {
-    type Context = Context<Self>;
-
-    fn started(&mut self, ctx: &mut Context<Self>) {
-        ctx.run_interval(self.tick_every, |bus, _| {
-            bus.tick += 1;
-            bus.broadcast(Event::Tick(bus.tick));
-        });
-    }
-}
-
-#[derive(Message)]
-#[rtype(result = "mpsc::UnboundedReceiver<Event>")]
 pub struct Subscribe;
 
-impl Handler<Subscribe> for EventBus {
-    type Result = MessageResult<Subscribe>;
+/// Sends a domain event to every open stream.
+pub struct Publish(pub Event);
 
-    fn handle(&mut self, _: Subscribe, _: &mut Context<Self>) -> Self::Result {
+pub mod bus {
+    use super::*;
+    requests!(EventBus, Call {
+        Subscribe => mpsc::UnboundedReceiver<Event>;
+    });
+
+    pub enum Cast {
+        Publish(Publish),
+    }
+
+    impl From<Publish> for Cast {
+        fn from(p: Publish) -> Self {
+            Cast::Publish(p)
+        }
+    }
+
+    pub struct Tick;
+}
+
+/// A restart drops the subscribers: their streams end and the pages reconnect, getting the latest queue again.
+impl GenServer for EventBus {
+    type Args = Duration;
+    type Call = bus::Call;
+    type Cast = bus::Cast;
+    type Info = bus::Tick;
+
+    async fn init(tick_every: Duration, me: &Ctx<Self>) -> Result<Self, String> {
+        me.send_after(tick_every, bus::Tick);
+        Ok(Self::new(tick_every))
+    }
+
+    async fn handle_call(&mut self, msg: bus::Call, _: &Ctx<Self>) -> Flow {
+        let bus::Call::Subscribe(_, from) = msg;
         let (tx, rx) = mpsc::unbounded_channel();
         if let Some(q) = &self.queue {
             let _ = tx.send(Event::Queue(q.clone()));
         }
         self.subscribers.push(tx);
-        MessageResult(rx)
+        from.reply(rx);
+        Flow::Continue
     }
-}
 
-/// Sends a domain event to every open stream.
-#[derive(Message)]
-#[rtype(result = "()")]
-pub struct Publish(pub Event);
-
-impl Handler<Publish> for EventBus {
-    type Result = ();
-
-    fn handle(&mut self, Publish(event): Publish, _: &mut Context<Self>) {
+    async fn handle_cast(&mut self, msg: bus::Cast, _: &Ctx<Self>) -> Flow {
+        let bus::Cast::Publish(Publish(event)) = msg;
         if let Event::Queue(q) = &event {
             self.queue = Some(q.clone());
         }
         self.broadcast(event);
+        Flow::Continue
+    }
+
+    async fn handle_info(&mut self, _: bus::Tick, me: &Ctx<Self>) -> Flow {
+        self.tick += 1;
+        self.broadcast(Event::Tick(self.tick));
+        me.send_after(self.tick_every, bus::Tick);
+        Flow::Continue
     }
 }

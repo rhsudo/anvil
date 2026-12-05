@@ -52,7 +52,9 @@ async fn not_forgejo() -> String {
 }
 
 async fn serve(db: &std::path::Path) -> String {
-    let actors = start_actors(open_db(db).await.unwrap(), Duration::from_secs(60));
+    let actors = start_actors(open_db(db).await.unwrap(), Duration::from_secs(60))
+        .await
+        .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app(&actors)).await.unwrap() });
@@ -83,7 +85,7 @@ async fn set_base(base: &str, forgejo: &str) {
     assert_eq!(status, 200);
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_good_token_is_stored_and_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("a.db");
@@ -115,7 +117,7 @@ async fn a_good_token_is_stored_and_survives_a_restart() {
     assert_eq!(got["status"]["hasToken"], Value::Null);
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn refused_tokens_are_explained_and_not_stored() {
     let dir = tempfile::tempdir().unwrap();
     let (forgejo, _) = mock_forgejo().await;
@@ -141,7 +143,7 @@ async fn refused_tokens_are_explained_and_not_stored() {
     assert_eq!(got["status"]["hasToken"], Value::Null, "nothing stored");
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn an_unreachable_forgejo_is_unavailable() {
     let dir = tempfile::tempdir().unwrap();
     let base = serve(&dir.path().join("a.db")).await;
@@ -162,7 +164,7 @@ async fn an_unreachable_forgejo_is_unavailable() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_token_needs_a_base_url_and_the_base_url_must_be_http() {
     let dir = tempfile::tempdir().unwrap();
     let base = serve(&dir.path().join("a.db")).await;
@@ -180,7 +182,7 @@ async fn a_token_needs_a_base_url_and_the_base_url_must_be_http() {
     }
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_revoked_token_is_reported_not_dropped() {
     let dir = tempfile::tempdir().unwrap();
     let (forgejo, revoked) = mock_forgejo().await;
@@ -199,7 +201,7 @@ async fn a_revoked_token_is_reported_not_dropped() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn changing_the_base_url_forgets_the_token() {
     let dir = tempfile::tempdir().unwrap();
     let (forgejo, _) = mock_forgejo().await;
@@ -219,7 +221,7 @@ async fn changing_the_base_url_forgets_the_token() {
     assert_eq!(got["status"]["hasToken"], Value::Null);
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_server_without_the_forgejo_api_is_a_base_url_problem() {
     let dir = tempfile::tempdir().unwrap();
     let base = serve(&dir.path().join("a.db")).await;

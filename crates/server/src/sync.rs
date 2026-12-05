@@ -76,11 +76,16 @@ pub async fn discover(
     let mut watched = vec![];
     let mut warnings = vec![];
     if prefs.include_watched {
-        let lists = futures::stream::iter(prefs.watched.iter())
-            .map(|repo| async move { (repo, host::list_open_pulls(forgejo, repo).await) })
-            .buffered(CONCURRENCY)
-            .collect::<Vec<_>>()
-            .await;
+        let lists = futures::stream::iter(
+            prefs
+                .watched
+                .iter()
+                .map(|repo| async move { (repo, host::list_open_pulls(forgejo, repo).await) })
+                .collect::<Vec<_>>(),
+        )
+        .buffered(CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
         for (repo, list) in lists {
             match list {
                 Ok(list) => watched.extend(list),
@@ -285,11 +290,15 @@ pub async fn base_ci(
     let mut merges = host::searched_merges(forgejo, since)
         .await
         .unwrap_or_default();
-    let lists = futures::stream::iter(watched)
-        .map(|repo| host::recent_merges(forgejo, repo))
-        .buffered(CONCURRENCY)
-        .collect::<Vec<_>>()
-        .await;
+    let lists = futures::stream::iter(
+        watched
+            .iter()
+            .map(|repo| host::recent_merges(forgejo, repo))
+            .collect::<Vec<_>>(),
+    )
+    .buffered(CONCURRENCY)
+    .collect::<Vec<_>>()
+    .await;
     merges.extend(lists.into_iter().flatten().flatten());
     futures::stream::iter(latest_merges(merges, login, watched, now))
         .map(|m| async move {

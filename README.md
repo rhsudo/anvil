@@ -44,7 +44,7 @@ Needs Rust (pinned in `rust-toolchain.toml`), Node, `protoc`, and Zig **0.15.2**
 ```
 proto/anvil/v1/   ConnectRPC schema (source of truth); `cd ui && npm run gen` regenerates ui/src/client
 crates/core/      domain logic, no I/O; tests/support has the golden-file helpers
-crates/server/    axum routes, ConnectRPC controllers, actix actors, SQLite migrations
+crates/server/    axum routes, ConnectRPC controllers, OTP-style actors, SQLite migrations
 ui/               SvelteKit, static build embedded in the binary
 tests/fixtures/   frozen fixtures from the donor app (MANIFEST.sha256 guards them)
 e2e/              Playwright

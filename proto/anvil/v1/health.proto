@@ -4,13 +4,15 @@ package anvil.v1;
 
 service HealthService {
   rpc Check(CheckRequest) returns (CheckResponse);
-  // Server-stream of events from the service's event bus. G0 sends a tick each second.
+  // Server-stream of events from the service's event bus: a tick each second, and `failed` once the supervision
+  // tree gave up.
   rpc Watch(WatchRequest) returns (stream WatchResponse);
 }
 
 message CheckRequest {}
 
 message CheckResponse {
+  // "ok", or "failed" once the supervision tree gave up (Watch carries why).
   string status = 1;
   string version = 2;
 }
@@ -19,4 +21,6 @@ message WatchRequest {}
 
 message WatchResponse {
   uint64 tick = 1;
+  // Why the supervision tree gave up; empty while it runs. The process stays up, its domain calls Unavailable.
+  string failed = 2;
 }

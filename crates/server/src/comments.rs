@@ -4,7 +4,6 @@
 
 use std::collections::HashSet;
 
-use actix::prelude::*;
 use sqlx::SqlitePool;
 
 use anvil_core::diff_gaps::Side;
@@ -19,6 +18,7 @@ use anvil_core::workbench::PrState;
 
 use crate::actors::{self, AppError};
 use crate::host;
+use crate::otp::{Ctx, Handle, ReplyOf};
 use crate::pr::{Loaded, PrActor, Src, client, host_error, load, load_forgejo, source};
 use crate::proto::anvil::v1 as pb;
 use crate::queue::{Account, QueueActor};
@@ -54,8 +54,6 @@ pub struct Written {
     pub url: String,
 }
 
-#[derive(Message)]
-#[rtype(result = "Result<Written, AppError>")]
 pub struct Comments {
     pub repo: String,
     pub number: u64,
@@ -81,7 +79,7 @@ fn now_ms() -> i64 {
     crate::guide::now_ms()
 }
 
-async fn account(queue: &Addr<QueueActor>) -> Result<String, AppError> {
+async fn account(queue: &Handle<QueueActor>) -> Result<String, AppError> {
     queue
         .send(Account)
         .await
@@ -273,10 +271,13 @@ async fn answer(
     Ok(out)
 }
 
-impl Handler<Comments> for PrActor {
-    type Result = ResponseActFuture<Self, Result<Written, AppError>>;
-
-    fn handle(&mut self, msg: Comments, _: &mut Context<Self>) -> Self::Result {
+impl PrActor {
+    pub(crate) fn on_comments(
+        &mut self,
+        msg: Comments,
+        from: ReplyOf<PrActor, Comments>,
+        me: &Ctx<Self>,
+    ) {
         let key = format!("{}#{}", msg.repo, msg.number);
         let cached = self.diffs.get(&key).cloned();
         let (pool, queue) = (self.pool.clone(), self.queue.clone());
@@ -461,10 +462,17 @@ impl Handler<Comments> for PrActor {
             written.threads = answer(&pool, &account, &repo, &loaded, threads, &lines).await?;
             Ok::<_, AppError>((loaded, written))
         };
-        Box::pin(job.into_actor(self).map(move |result, act, _| {
-            let (loaded, written) = result?;
-            act.diffs.insert(key, loaded);
-            Ok(written)
-        }))
+
+        self.run(me, async move {
+            let result = job.await;
+            move |act: &mut PrActor| {
+                let reply = (|| -> Result<_, AppError> {
+                    let (loaded, written) = result?;
+                    act.diffs.insert(key, loaded);
+                    Ok(written)
+                })();
+                from.reply(reply)
+            }
+        });
     }
 }

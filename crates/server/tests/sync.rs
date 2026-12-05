@@ -39,7 +39,7 @@ async fn pass(base: &str, prefs: &Prefs, cache: &HashMap<String, Cached>) -> Vec
     prs
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn roles_come_from_the_searches_and_review_requested_wins() {
     let (base, forge) = start().await;
     {
@@ -71,7 +71,7 @@ async fn roles_come_from_the_searches_and_review_requested_wins() {
     assert_eq!(prs[0].member.head_sha, "h1");
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn inactive_prs_leave_the_queue() {
     let (base, forge) = start().await;
     {
@@ -95,7 +95,7 @@ async fn inactive_prs_leave_the_queue() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn reviews_map_onto_opinions_and_the_review_decision() {
     let (base, forge) = start().await;
     {
@@ -156,7 +156,7 @@ async fn reviews_map_onto_opinions_and_the_review_decision() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn an_unchanged_pr_is_not_read_again_until_its_status_is_stale() {
     let (base, forge) = start().await;
     {
@@ -215,7 +215,7 @@ async fn an_unchanged_pr_is_not_read_again_until_its_status_is_stale() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn an_unreadable_watched_repository_is_a_warning_not_a_failure() {
     let (base, forge) = start().await;
     forge.lock().unwrap().prs = vec![pr(&base, "o/r", 1, "ana", "2026-11-16T10:00:00Z", "h1")];
@@ -233,7 +233,7 @@ async fn an_unreadable_watched_repository_is_a_warning_not_a_failure() {
 
 /// Forgejo's `mergeable` is false while its conflict check runs, on a conflict, on a check error, and always for a
 /// draft (a WIP title); finishing the check does not change `updated_at`.
-#[actix_rt::test]
+#[tokio::test]
 async fn not_mergeable_is_read_again_until_it_settles_and_a_draft_is_not_a_conflict() {
     let (base, forge) = start().await;
     let mut checking = pr(&base, "o/r", 1, "ana", "2026-11-16T10:00:00Z", "h1");
@@ -268,7 +268,7 @@ async fn not_mergeable_is_read_again_until_it_settles_and_a_draft_is_not_a_confl
 
 /// Forgejo's PR page offers "Update branch" once the base moved on; the queue says how far behind (the donor's
 /// `behindBy`), and a base branch whose protection blocks outdated branches makes it a merge blocker (`BEHIND`).
-#[actix_rt::test]
+#[tokio::test]
 async fn a_pr_behind_its_base_says_by_how_much_and_needs_an_update_when_the_branch_rules_say_so() {
     let (base, forge) = start().await;
     {
@@ -327,7 +327,7 @@ async fn a_pr_behind_its_base_says_by_how_much_and_needs_an_update_when_the_bran
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn no_checks_are_neutral_and_skipped_ones_are_not_passed() {
     let (base, forge) = start().await;
     {

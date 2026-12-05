@@ -116,7 +116,9 @@ fn fake_agent(dir: &Path) -> Agent {
 /// Anvil on `db` with the fake pi, never signed in.
 async fn serve(dir: &Path, db: &Path) -> String {
     let pool = anvil_server::open_db(db).await.unwrap();
-    let mut actors = anvil_server::start_actors(pool, Duration::from_secs(60));
+    let mut actors = anvil_server::start_actors(pool, Duration::from_secs(60))
+        .await
+        .unwrap();
     actors.set_agent(fake_agent(dir));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -163,7 +165,7 @@ impl Local {
     }
 }
 
-#[actix::test]
+#[tokio::test]
 async fn each_mode_lists_its_files_without_a_forgejo_sign_in() {
     let l = setup().await;
     assert_eq!(
@@ -254,7 +256,7 @@ async fn each_mode_lists_its_files_without_a_forgejo_sign_in() {
     );
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_base_branch_or_commit_and_the_base_menu() {
     let l = setup().await;
     let head = git(&l.repo, &["rev-parse", "HEAD"]);
@@ -313,7 +315,7 @@ async fn a_base_branch_or_commit_and_the_base_menu() {
     );
 }
 
-#[actix::test]
+#[tokio::test]
 async fn the_fingerprint_moves_on_an_edit_of_an_already_modified_file() {
     let l = setup().await;
     let fp = || async {
@@ -341,7 +343,7 @@ async fn the_fingerprint_moves_on_an_edit_of_an_already_modified_file() {
     assert!(v.to_string().contains("a4 longer"));
 }
 
-#[actix::test]
+#[tokio::test]
 async fn repositories_list_their_worktrees_with_counts() {
     let l = setup().await;
     let wt = l.repo.parent().unwrap().join("repo-wt");
@@ -392,7 +394,7 @@ async fn repositories_list_their_worktrees_with_counts() {
     assert!(v["repos"].as_array().is_none_or(|r| r.is_empty()));
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_repositorys_config_never_runs_a_command() {
     let l = setup().await;
     let marker = l.repo.parent().unwrap().join("ran");
@@ -426,7 +428,7 @@ async fn a_repositorys_config_never_runs_a_command() {
     assert!(!marker.exists(), "a repository setting ran a command");
 }
 
-#[actix::test]
+#[tokio::test]
 async fn forgejo_only_reads_refuse_a_local_review() {
     let l = setup().await;
     // GetThreads answers since G14b (local drafts); sending them still is not.
@@ -450,7 +452,7 @@ fn lines(p: &Path) -> Vec<Value> {
         .collect()
 }
 
-#[actix::test]
+#[tokio::test]
 async fn the_worktrees_chat_knows_the_review_but_never_a_secret() {
     let l = setup().await;
     let ws = l.pr("all", "")["local"].clone();
@@ -536,7 +538,7 @@ async fn the_worktrees_chat_knows_the_review_but_never_a_secret() {
     assert_eq!(k["chatKey"], k["context"]["key"]);
 }
 
-#[actix::test]
+#[tokio::test]
 async fn the_worktrees_chat_reopens_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let repo = repo(dir.path());
@@ -560,7 +562,7 @@ async fn the_worktrees_chat_reopens_after_a_restart() {
     assert!(a["chatId"].as_str().is_some_and(|s| !s.is_empty()));
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_local_guide_sends_the_code_but_never_a_secret() {
     let l = setup().await;
     l.ok(

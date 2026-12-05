@@ -288,7 +288,7 @@ async fn get_goal(a: &Anvil, id: &str) -> Value {
     a.ok("GoalService/GetGoal", json!({ "id": id })).await
 }
 
-#[actix::test]
+#[tokio::test]
 async fn setup_needs_a_saved_issue_and_one_live_goal_at_a_time() {
     let a = setup().await;
     let unsaved = issue(&a, false).await;
@@ -344,7 +344,7 @@ async fn setup_needs_a_saved_issue_and_one_live_goal_at_a_time() {
     start_setup(&a, &unsaved).await;
 }
 
-#[actix::test]
+#[tokio::test]
 async fn an_interview_with_a_repeated_question_or_option_id_is_refused() {
     let a = setup().await;
     let issue_id = issue(&a, true).await;
@@ -379,7 +379,7 @@ async fn goal_progress(a: &Anvil, id: &str) -> String {
         .to_owned()
 }
 
-#[actix::test]
+#[tokio::test]
 async fn each_tool_works_only_in_a_session_of_its_purpose() {
     let a = setup().await;
     let issue_id = issue(&a, true).await;
@@ -409,7 +409,7 @@ async fn each_tool_works_only_in_a_session_of_its_purpose() {
     assert!(got.contains("only in a running New issue session"), "{got}");
 }
 
-#[actix::test]
+#[tokio::test]
 async fn interview_facts_and_plan_wait_for_the_reader_and_close_stores_the_groups() {
     let a = setup().await;
     let issue = issue(&a, true).await;
@@ -550,7 +550,7 @@ async fn interview_facts_and_plan_wait_for_the_reader_and_close_stores_the_group
     assert_eq!(list["goals"][0]["issueTitle"], "Speed up reviews");
 }
 
-#[actix::test]
+#[tokio::test]
 async fn end_waits_for_groups_to_stop_and_continue_links_the_goals_and_seeds_the_facts() {
     let a = setup().await;
     let (old, issue) = ready_goal(&a).await;
@@ -650,7 +650,7 @@ async fn end_waits_for_groups_to_stop_and_continue_links_the_goals_and_seeds_the
     assert_eq!(r["goal"]["continuesId"], new.as_str());
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_correction_is_kept_with_its_date_and_the_wording_it_replaces() {
     let a = setup().await;
     let (goal_id, _) = ready_goal(&a).await;

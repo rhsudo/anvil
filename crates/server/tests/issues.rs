@@ -141,7 +141,7 @@ async fn until(what: &str, ok: impl Fn() -> bool) {
     panic!("never: {what}");
 }
 
-#[actix::test]
+#[tokio::test]
 async fn mcp_refuses_calls_without_the_token_from_a_web_page_or_from_another_session() {
     let a = setup().await;
     let work = tempfile::tempdir().unwrap();
@@ -177,7 +177,7 @@ async fn mcp_refuses_calls_without_the_token_from_a_web_page_or_from_another_ses
     assert_eq!(n, 0, "a refused call records nothing");
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_proposal_waits_for_the_readers_decision_and_the_agent_gets_it() {
     let a = setup().await;
     let work = tempfile::tempdir().unwrap();
@@ -299,7 +299,7 @@ async fn a_proposal_waits_for_the_readers_decision_and_the_agent_gets_it() {
     assert!(answer(&third.await.unwrap().1).starts_with("approved:"));
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_decision_that_fails_to_save_leaves_the_proposal_waiting() {
     let a = setup().await;
     let work = tempfile::tempdir().unwrap();
@@ -328,7 +328,7 @@ async fn a_decision_that_fails_to_save_leaves_the_proposal_waiting() {
     assert!(answer(&waiting.await.unwrap().1).starts_with("approved:"));
 }
 
-#[actix::test]
+#[tokio::test]
 async fn after_an_anvil_restart_a_running_issue_session_can_propose_at_once() {
     let a = setup().await;
     let work = tempfile::tempdir().unwrap();
@@ -338,7 +338,7 @@ async fn after_an_anvil_restart_a_running_issue_session_can_propose_at_once() {
     assert!(restarted.purpose_session(&session, "issue").await.is_some());
 }
 
-#[actix::test]
+#[tokio::test]
 async fn pausing_the_session_withdraws_its_waiting_proposal() {
     let a = setup().await;
     let work = tempfile::tempdir().unwrap();
@@ -364,7 +364,7 @@ async fn pausing_the_session_withdraws_its_waiting_proposal() {
     proposals_until(&a.base, <[Value]>::is_empty).await;
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_new_issue_session_gets_anvils_cli_directory_and_token_but_its_row_and_log_do_not() {
     let a = setup().await;
     for kind in ["claude", "pi"] {
@@ -486,7 +486,7 @@ async fn approved(a: &Anvil, kind: &str, cwd: &Path) -> (String, String) {
     (session, issue)
 }
 
-#[actix::test]
+#[tokio::test]
 async fn save_keeps_the_conversation_from_the_transcript_and_the_readers_feedback() {
     let (a, forge, _) = signed_in().await;
     let work = checkout(&format!("{forge}/rh/anvil.git"));
@@ -568,7 +568,7 @@ async fn save_keeps_the_conversation_from_the_transcript_and_the_readers_feedbac
     assert_eq!(list["issues"][0]["id"], id.as_str());
 }
 
-#[actix::test]
+#[tokio::test]
 async fn file_creates_the_issue_once_and_a_refusal_leaves_it_saved_to_retry() {
     let (a, forge, shared) = signed_in().await;
     let work = checkout(&format!("{forge}/rh/anvil.git"));
@@ -627,7 +627,7 @@ async fn file_creates_the_issue_once_and_a_refusal_leaves_it_saved_to_retry() {
     );
 }
 
-#[actix::test]
+#[tokio::test]
 async fn an_origin_elsewhere_can_only_be_saved() {
     let (a, _, shared) = signed_in().await;
     let work = checkout("https://github.com/rh/anvil.git");
@@ -647,7 +647,7 @@ async fn an_origin_elsewhere_can_only_be_saved() {
     );
 }
 
-#[actix::test]
+#[tokio::test]
 async fn two_files_at_once_create_one_issue() {
     let (a, forge, shared) = signed_in().await;
     let work = checkout(&format!("{forge}/rh/anvil.git"));
@@ -683,7 +683,7 @@ async fn two_files_at_once_create_one_issue() {
     assert_eq!(creates, 1);
 }
 
-#[actix::test]
+#[tokio::test]
 async fn an_unreadable_transcript_keeps_the_conversation_already_saved() {
     let (a, _, _) = signed_in().await;
     let work = checkout("");

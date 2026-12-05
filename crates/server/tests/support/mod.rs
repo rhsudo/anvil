@@ -625,7 +625,9 @@ pub async fn serve(db: &std::path::Path) -> String {
     let actors = anvil_server::start_actors(
         anvil_server::open_db(db).await.unwrap(),
         Duration::from_secs(60),
-    );
+    )
+    .await
+    .unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();
     actors.terminals.cli().write(&addr).unwrap();
@@ -731,7 +733,9 @@ pub async fn anvil_with(
         Duration::from_secs(60),
         now,
         Duration::from_secs(3600),
-    );
+    )
+    .await
+    .unwrap();
     if let Some(agent) = agent {
         actors.set_agent(agent);
     }

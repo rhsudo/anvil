@@ -10,7 +10,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
-use super::gen_server::{self, CallResult, Ctx, Flow, GenServer, Handle, Reason, ReplyTo};
+use super::gen_server::{self, Ctx, Flow, GenServer, Handle, Reason};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Restart {
@@ -120,17 +120,15 @@ pub struct Supervisor {
     generation: u64,
 }
 
-pub enum Call {
-    StartChild(ChildSpec),
-    TerminateChild(String),
-    WhichChildren,
-}
+pub struct StartChild(pub ChildSpec);
+pub struct TerminateChild(pub String);
+pub struct WhichChildren;
 
-pub enum Reply {
-    Started(Result<(), String>),
-    Terminated(Result<(), String>),
-    Children(Vec<String>),
-}
+crate::requests!(Supervisor, Call {
+    StartChild => Result<(), String>;
+    TerminateChild => Result<(), String>;
+    WhichChildren => Vec<String>;
+});
 
 pub enum Info {
     Exit {
@@ -257,7 +255,6 @@ async fn stop(c: &mut Child) {
 impl GenServer for Supervisor {
     type Args = (Flags, Vec<ChildSpec>);
     type Call = Call;
-    type Reply = Reply;
     type Cast = ();
     type Info = Info;
 
@@ -282,15 +279,10 @@ impl GenServer for Supervisor {
         Ok(sup)
     }
 
-    async fn handle_call(
-        &mut self,
-        msg: Call,
-        _from: ReplyTo<Reply>,
-        me: &Ctx<Self>,
-    ) -> CallResult<Reply> {
-        CallResult::Reply(match msg {
-            Call::StartChild(spec) => {
-                Reply::Started(if self.children.iter().any(|c| c.spec.id == spec.id) {
+    async fn handle_call(&mut self, msg: Call, me: &Ctx<Self>) -> Flow {
+        match msg {
+            Call::StartChild(StartChild(spec), from) => {
+                from.reply(if self.children.iter().any(|c| c.spec.id == spec.id) {
                     Err(format!("{} is already a child", spec.id))
                 } else {
                     self.start_child(spec, me)
@@ -298,8 +290,8 @@ impl GenServer for Supervisor {
                         .map(|c| self.children.push(c))
                 })
             }
-            Call::TerminateChild(id) => {
-                Reply::Terminated(match self.children.iter().position(|c| c.spec.id == id) {
+            Call::TerminateChild(TerminateChild(id), from) => {
+                from.reply(match self.children.iter().position(|c| c.spec.id == id) {
                     Some(i) => {
                         let mut c = self.children.remove(i);
                         stop(&mut c).await;
@@ -309,10 +301,11 @@ impl GenServer for Supervisor {
                     None => Err(format!("{id} is not a child")),
                 })
             }
-            Call::WhichChildren => {
-                Reply::Children(self.children.iter().map(|c| c.spec.id.clone()).collect())
+            Call::WhichChildren(WhichChildren, from) => {
+                from.reply(self.children.iter().map(|c| c.spec.id.clone()).collect())
             }
-        })
+        }
+        Flow::Continue
     }
 
     async fn handle_info(&mut self, msg: Info, me: &Ctx<Self>) -> Flow {
@@ -354,26 +347,18 @@ impl GenServer for Supervisor {
 
 impl Handle<Supervisor> {
     pub async fn start_child(&self, spec: ChildSpec) -> Result<(), String> {
-        match self.call(Call::StartChild(spec)).await {
-            Ok(Reply::Started(r)) => r,
-            Ok(_) => unreachable!("StartChild replies Started"),
-            Err(e) => Err(e.to_string()),
-        }
+        self.send(StartChild(spec))
+            .await
+            .map_err(|e| e.to_string())?
     }
 
     pub async fn terminate_child(&self, id: &str) -> Result<(), String> {
-        match self.call(Call::TerminateChild(id.to_owned())).await {
-            Ok(Reply::Terminated(r)) => r,
-            Ok(_) => unreachable!("TerminateChild replies Terminated"),
-            Err(e) => Err(e.to_string()),
-        }
+        self.send(TerminateChild(id.to_owned()))
+            .await
+            .map_err(|e| e.to_string())?
     }
 
     pub async fn which_children(&self) -> Result<Vec<String>, String> {
-        match self.call(Call::WhichChildren).await {
-            Ok(Reply::Children(c)) => Ok(c),
-            Ok(_) => unreachable!("WhichChildren replies Children"),
-            Err(e) => Err(e.to_string()),
-        }
+        self.send(WhichChildren).await.map_err(|e| e.to_string())
     }
 }

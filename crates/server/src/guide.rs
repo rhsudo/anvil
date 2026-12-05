@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use actix::Addr;
+use crate::otp::Handle;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use tokio::sync::{Mutex, watch};
@@ -396,7 +396,7 @@ async fn pictures(pool: &SqlitePool, key: &str) -> HashMap<usize, pb::Picture> {
 pub struct Guides {
     pool: SqlitePool,
     agent: Agent,
-    pr: Addr<PrActor>,
+    pr: Handle<PrActor>,
     runs: Arc<Mutex<HashMap<String, Run>>>,
 }
 
@@ -409,7 +409,7 @@ fn failed(message: impl Into<String>, answer: &str) -> pb::watch_guide_response:
 }
 
 impl Guides {
-    pub fn new(pool: SqlitePool, agent: Agent, pr: Addr<PrActor>) -> Self {
+    pub fn new(pool: SqlitePool, agent: Agent, pr: Handle<PrActor>) -> Self {
         Self {
             pool,
             agent,

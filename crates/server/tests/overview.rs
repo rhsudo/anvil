@@ -57,7 +57,7 @@ fn lane_urls(s: &Value, lane: &str) -> Vec<String> {
         .collect()
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn each_pr_lands_in_its_lane_and_leaves_when_snoozed_or_muted() {
     let (forge_url, _forge) = forge_with_lanes().await;
     let dir = tempfile::tempdir().unwrap();
@@ -105,7 +105,7 @@ async fn each_pr_lands_in_its_lane_and_leaves_when_snoozed_or_muted() {
     assert_eq!(lane_urls(&s, "merge"), vec![u(3)]);
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn the_queue_groups_by_action_and_filters_by_lane() {
     let (forge_url, _forge) = forge_with_lanes().await;
     let dir = tempfile::tempdir().unwrap();
@@ -158,7 +158,7 @@ async fn the_queue_groups_by_action_and_filters_by_lane() {
 
 /// Forgejo's `mergeable` is git-level only; the base branch's protection decides whether approvals or merge rights
 /// are missing, so a mergeable PR with passing checks is not ready until those are met.
-#[actix_rt::test]
+#[tokio::test]
 async fn branch_protection_keeps_unready_prs_out_of_merge() {
     let (forge_url, forge) = forge_with_lanes().await;
     {
@@ -197,7 +197,7 @@ async fn branch_protection_keeps_unready_prs_out_of_merge() {
     );
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn your_pr_with_a_reply_waiting_lands_in_answer() {
     let (forge_url, forge) = forge_with_lanes().await;
     {
@@ -232,7 +232,7 @@ async fn your_pr_with_a_reply_waiting_lands_in_answer() {
 /// Not in the donor: when the base branch's rules require an up-to-date branch and your PR falls behind, it needs an
 /// update (Fix lane). Refresh reads every PR's status again, so it shows at once rather than when the status TTL ends
 /// (the clock here never moves).
-#[actix_rt::test]
+#[tokio::test]
 async fn refresh_shows_at_once_that_your_pr_needs_an_update() {
     let (forge_url, forge) = forge_with_lanes().await;
     let dir = tempfile::tempdir().unwrap();

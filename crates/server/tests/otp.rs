@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anvil_server::otp::{
-    CallError, CallResult, ChildSpec, Ctx, Flags, Flow, GenServer, Handle, Reason, ReplyTo,
-    Restart, Root, Shutdown, Strategy, Supervisor,
+    CallError, ChildSpec, Ctx, Flags, Flow, GenServer, Handle, Reason, ReplyTo, Restart, Root,
+    Shutdown, Strategy, Supervisor,
 };
 
 type Log = Arc<Mutex<Vec<String>>>;
@@ -18,14 +18,21 @@ struct Probe {
     kept: Option<ReplyTo<i64>>,
 }
 
-enum Call {
-    Get,
-    Sleep(Duration),
-    Defer,
-    DropDeferred,
-    Panic,
-    Stop(Reason),
-}
+struct Get;
+struct Sleep(Duration);
+struct Defer;
+struct DropDeferred;
+struct Panic;
+struct Stop(Reason);
+
+anvil_server::requests!(Probe, Call {
+    Get => i64;
+    Sleep => i64;
+    Defer => i64;
+    DropDeferred => i64;
+    Panic => i64;
+    Stop => i64;
+});
 
 enum Cast {
     Add(i64),
@@ -35,7 +42,6 @@ enum Cast {
 impl GenServer for Probe {
     type Args = (String, Log);
     type Call = Call;
-    type Reply = i64;
     type Cast = Cast;
     type Info = i64;
 
@@ -52,29 +58,25 @@ impl GenServer for Probe {
         })
     }
 
-    async fn handle_call(
-        &mut self,
-        msg: Call,
-        from: ReplyTo<i64>,
-        _me: &Ctx<Self>,
-    ) -> CallResult<i64> {
+    async fn handle_call(&mut self, msg: Call, _me: &Ctx<Self>) -> Flow {
         match msg {
-            Call::Get => CallResult::Reply(self.total),
-            Call::Sleep(d) => {
+            Call::Get(Get, from) => from.reply(self.total),
+            Call::Sleep(Sleep(d), from) => {
                 tokio::time::sleep(d).await;
-                CallResult::Reply(self.total)
+                from.reply(self.total)
             }
-            Call::Defer => {
-                self.kept = Some(from);
-                CallResult::NoReply
-            }
-            Call::DropDeferred => {
+            Call::Defer(Defer, from) => self.kept = Some(from),
+            Call::DropDeferred(DropDeferred, from) => {
                 self.kept = None;
-                CallResult::Reply(0)
+                from.reply(0)
             }
-            Call::Panic => panic!("{} was told to crash", self.name),
-            Call::Stop(r) => CallResult::Stop(r, Some(self.total)),
+            Call::Panic(Panic, _) => panic!("{} was told to crash", self.name),
+            Call::Stop(Stop(r), from) => {
+                from.reply(self.total);
+                return Flow::Stop(r);
+            }
         }
+        Flow::Continue
     }
 
     async fn handle_cast(&mut self, msg: Cast, _me: &Ctx<Self>) -> Flow {
@@ -147,23 +149,20 @@ async fn messages_are_handled_one_at_a_time_in_arrival_order() {
     h.info(2).unwrap();
     h.cast(Cast::Add(1)).unwrap();
     // (5050 × 2) + 1: the info came between the casts, as sent.
-    assert_eq!(h.call(Call::Get).await, Ok(10101));
+    assert_eq!(h.send(Get).await, Ok(10101));
 }
 
 #[tokio::test]
 async fn a_call_times_out_without_harming_the_server_and_a_missing_server_is_noproc() {
     let (h, l) = (Handle::new(), log());
     let _r = root(Flags::default(), vec![probe("a", &h, &l)]).await;
-    let slow = h.call_timeout(
-        Call::Sleep(Duration::from_millis(300)),
-        Duration::from_millis(50),
-    );
+    let slow = h.send_timeout(Sleep(Duration::from_millis(300)), Duration::from_millis(50));
     assert_eq!(slow.await, Err(CallError::Timeout));
-    assert_eq!(h.call(Call::Get).await, Ok(0));
+    assert_eq!(h.send(Get).await, Ok(0));
     assert_eq!(lines(&l), ["init a"]);
 
     let never: Handle<Probe> = Handle::new();
-    assert_eq!(never.call(Call::Get).await, Err(CallError::NoProc));
+    assert_eq!(never.send(Get).await, Err(CallError::NoProc));
     assert_eq!(never.cast(Cast::Add(1)), Err(CallError::NoProc));
 }
 
@@ -173,20 +172,20 @@ async fn a_deferred_reply_reaches_the_caller_and_a_dropped_one_is_stopped() {
     let _r = root(Flags::default(), vec![probe("a", &h, &l)]).await;
     let waiting = tokio::spawn({
         let h = h.clone();
-        async move { h.call(Call::Defer).await }
+        async move { h.send(Defer).await }
     });
     // The server keeps working while the caller waits.
     h.cast(Cast::Add(3)).unwrap();
-    assert_eq!(h.call(Call::Get).await, Ok(3));
+    assert_eq!(h.send(Get).await, Ok(3));
     h.cast(Cast::ReplyDeferred(42)).unwrap();
     assert_eq!(waiting.await.unwrap(), Ok(42));
 
     let waiting = tokio::spawn({
         let h = h.clone();
-        async move { h.call(Call::Defer).await }
+        async move { h.send(Defer).await }
     });
     tokio::time::sleep(Duration::from_millis(50)).await;
-    h.call(Call::DropDeferred).await.unwrap();
+    h.send(DropDeferred).await.unwrap();
     assert_eq!(waiting.await.unwrap(), Err(CallError::Stopped));
 }
 
@@ -199,10 +198,10 @@ async fn a_panic_is_a_crash_the_supervisor_restarts_and_an_old_handle_still_work
     )
     .await;
     h.cast(Cast::Add(7)).unwrap();
-    assert_eq!(h.call(Call::Get).await, Ok(7));
-    assert_eq!(h.call(Call::Panic).await, Err(CallError::Stopped));
+    assert_eq!(h.send(Get).await, Ok(7));
+    assert_eq!(h.send(Panic).await, Err(CallError::Stopped));
     // Restarted from init: the state is new, and the handle made before the crash reaches it.
-    assert_eq!(h.call(Call::Get).await, Ok(0));
+    assert_eq!(h.send(Get).await, Ok(0));
     assert_eq!(
         lines(&l),
         ["init a", "init a"],
@@ -223,15 +222,15 @@ async fn permanent_restarts_after_any_exit_transient_after_a_crash_temporary_nev
     )
     .await;
     for h in [&p, &t, &x] {
-        assert_eq!(h.call(Call::Stop(Reason::Normal)).await, Ok(0));
+        assert_eq!(h.send(Stop(Reason::Normal)).await, Ok(0));
     }
     assert_eq!(
-        p.call(Call::Get).await,
+        p.send(Get).await,
         Ok(0),
         "permanent: back after a normal exit"
     );
-    assert_eq!(t.call(Call::Get).await, Err(CallError::NoProc));
-    assert_eq!(x.call(Call::Get).await, Err(CallError::NoProc));
+    assert_eq!(t.send(Get).await, Err(CallError::NoProc));
+    assert_eq!(x.send(Get).await, Err(CallError::NoProc));
 
     let (t2, l2) = (Handle::new(), log());
     let _r2 = root(
@@ -239,12 +238,8 @@ async fn permanent_restarts_after_any_exit_transient_after_a_crash_temporary_nev
         vec![probe("t", &t2, &l2).restart(Restart::Transient)],
     )
     .await;
-    assert_eq!(t2.call(Call::Panic).await, Err(CallError::Stopped));
-    assert_eq!(
-        t2.call(Call::Get).await,
-        Ok(0),
-        "transient: back after a crash"
-    );
+    assert_eq!(t2.send(Panic).await, Err(CallError::Stopped));
+    assert_eq!(t2.send(Get).await, Ok(0), "transient: back after a crash");
 }
 
 /// Starts a, b and c under `strategy`, crashes b, and returns the log once `n` lines are in.
@@ -255,7 +250,7 @@ async fn crash_b(strategy: Strategy, n: usize) -> Vec<String> {
         vec![probe("a", &a, &l), probe("b", &b, &l), probe("c", &c, &l)],
     )
     .await;
-    assert_eq!(b.call(Call::Panic).await, Err(CallError::Stopped));
+    assert_eq!(b.send(Panic).await, Err(CallError::Stopped));
     let got = logged(&l, n).await;
     // Nothing more comes.
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -307,15 +302,11 @@ async fn too_many_restarts_escalate_to_the_parent_and_spaced_ones_do_not() {
         ],
     )
     .await;
-    assert_eq!(w.call(Call::Panic).await, Err(CallError::Stopped));
+    assert_eq!(w.send(Panic).await, Err(CallError::Stopped));
+    assert_eq!(w.send(Get).await, Ok(0), "first crash: restarted by inner");
+    assert_eq!(w.send(Panic).await, Err(CallError::Stopped));
     assert_eq!(
-        w.call(Call::Get).await,
-        Ok(0),
-        "first crash: restarted by inner"
-    );
-    assert_eq!(w.call(Call::Panic).await, Err(CallError::Stopped));
-    assert_eq!(
-        w.call(Call::Get).await,
+        w.send(Get).await,
         Ok(0),
         "second crash: inner gave up, root restarted inner"
     );
@@ -338,8 +329,8 @@ async fn too_many_restarts_escalate_to_the_parent_and_spaced_ones_do_not() {
     let (w, l) = (Handle::new(), log());
     let r = root(flags(Strategy::OneForOne, 1, 200), vec![probe("w", &w, &l)]).await;
     for _ in 0..2 {
-        assert_eq!(w.call(Call::Panic).await, Err(CallError::Stopped));
-        assert_eq!(w.call(Call::Get).await, Ok(0));
+        assert_eq!(w.send(Panic).await, Err(CallError::Stopped));
+        assert_eq!(w.send(Get).await, Ok(0));
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
     assert_eq!(*r.failed().borrow(), None);
@@ -361,11 +352,8 @@ async fn shutdown_stops_children_in_reverse_and_aborts_one_that_does_not_stop() 
     let busy = tokio::spawn({
         let b = b.clone();
         async move {
-            b.call_timeout(
-                Call::Sleep(Duration::from_secs(60)),
-                Duration::from_secs(60),
-            )
-            .await
+            b.send_timeout(Sleep(Duration::from_secs(60)), Duration::from_secs(60))
+                .await
         }
     });
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -381,7 +369,7 @@ async fn shutdown_stops_children_in_reverse_and_aborts_one_that_does_not_stop() 
     );
     assert_eq!(busy.await.unwrap(), Err(CallError::Stopped));
     for h in [&a, &b, &c] {
-        assert_eq!(h.call(Call::Get).await, Err(CallError::NoProc));
+        assert_eq!(h.send(Get).await, Err(CallError::NoProc));
     }
 }
 
@@ -407,13 +395,13 @@ async fn children_start_and_stop_at_runtime_and_a_finished_transient_one_is_remo
         sup.start_child(probe("one", &one, &l)).await.is_err(),
         "ids are unique"
     );
-    assert_eq!(one.call(Call::Get).await, Ok(0));
+    assert_eq!(one.send(Get).await, Ok(0));
     assert_eq!(sup.which_children().await.unwrap(), ["one", "two"]);
 
     sup.terminate_child("one").await.unwrap();
-    assert_eq!(one.call(Call::Get).await, Err(CallError::NoProc));
-    assert_eq!(two.call(Call::Stop(Reason::Normal)).await, Ok(0));
-    assert_eq!(two.call(Call::Get).await, Err(CallError::NoProc));
+    assert_eq!(one.send(Get).await, Err(CallError::NoProc));
+    assert_eq!(two.send(Stop(Reason::Normal)).await, Ok(0));
+    assert_eq!(two.send(Get).await, Err(CallError::NoProc));
     assert_eq!(sup.which_children().await.unwrap(), Vec::<String>::new());
     assert_eq!(
         lines(&l),
@@ -425,9 +413,9 @@ async fn children_start_and_stop_at_runtime_and_a_finished_transient_one_is_remo
 async fn a_root_that_gives_up_reports_failed_and_its_servers_are_gone() {
     let (w, l) = (Handle::new(), log());
     let r = root(Flags::default(), vec![probe("w", &w, &l)]).await;
-    assert_eq!(w.call(Call::Panic).await, Err(CallError::Stopped));
-    assert_eq!(w.call(Call::Get).await, Ok(0));
-    assert_eq!(w.call(Call::Panic).await, Err(CallError::Stopped));
+    assert_eq!(w.send(Panic).await, Err(CallError::Stopped));
+    assert_eq!(w.send(Get).await, Ok(0));
+    assert_eq!(w.send(Panic).await, Err(CallError::Stopped));
     let mut failed = r.failed();
     let reason = tokio::time::timeout(Duration::from_secs(5), failed.wait_for(Option::is_some))
         .await
@@ -439,7 +427,7 @@ async fn a_root_that_gives_up_reports_failed_and_its_servers_are_gone() {
         reason.contains("max restart intensity") && reason.contains("after w"),
         "{reason}"
     );
-    assert_eq!(w.call(Call::Get).await, Err(CallError::NoProc));
+    assert_eq!(w.send(Get).await, Err(CallError::NoProc));
     assert_eq!(
         r.sup.which_children().await,
         Err(CallError::NoProc.to_string())
@@ -467,10 +455,7 @@ async fn a_child_that_fails_its_first_start_is_noproc_at_once() {
         .await
         .unwrap_err();
     assert!(e.contains("fail-a cannot start"), "{e}");
-    assert_eq!(
-        bad.call_timeout(Call::Get, fast).await,
-        Err(CallError::NoProc)
-    );
+    assert_eq!(bad.send_timeout(Get, fast).await, Err(CallError::NoProc));
     assert_eq!(sup.which_children().await.unwrap(), Vec::<String>::new());
 
     // In a supervisor's init: the tree does not start, the one started before it is stopped, and both handles say so.
@@ -484,12 +469,6 @@ async fn a_child_that_fails_its_first_start_is_noproc_at_once() {
     .unwrap();
     assert!(e.contains("fail-b failed to start"), "{e}");
     assert_eq!(lines(&l), ["init a", "terminate a"]);
-    assert_eq!(
-        ok.call_timeout(Call::Get, fast).await,
-        Err(CallError::NoProc)
-    );
-    assert_eq!(
-        bad.call_timeout(Call::Get, fast).await,
-        Err(CallError::NoProc)
-    );
+    assert_eq!(ok.send_timeout(Get, fast).await, Err(CallError::NoProc));
+    assert_eq!(bad.send_timeout(Get, fast).await, Err(CallError::NoProc));
 }

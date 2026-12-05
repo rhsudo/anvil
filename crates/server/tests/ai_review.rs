@@ -176,7 +176,7 @@ fn place(d: &Value) -> String {
     )
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_local_review_runs_pi_in_the_worktree_and_places_every_finding_as_a_draft() {
     let t = setup(&[]).await;
     let pr = t.local();
@@ -237,7 +237,7 @@ async fn a_local_review_runs_pi_in_the_worktree_and_places_every_finding_as_a_dr
     assert!(t.last_prompt().contains("Pass 1"));
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_rerun_replaces_untouched_findings_and_keeps_an_edited_one() {
     let t = setup(&[]).await;
     let pr = t.local();
@@ -265,7 +265,7 @@ async fn a_rerun_replaces_untouched_findings_and_keeps_an_edited_one() {
     assert_eq!(after.iter().filter(|d| d["ai"] == true).count(), 5);
 }
 
-#[actix::test]
+#[tokio::test]
 async fn an_unreadable_answer_fails_closed() {
     let dir = tempfile::tempdir().unwrap();
     let replies = dir.path().join("replies.txt");
@@ -328,7 +328,7 @@ async fn an_unreadable_answer_fails_closed() {
     );
 }
 
-#[actix::test]
+#[tokio::test]
 async fn local_drafts_are_kept_never_sent_and_copied_as_markdown() {
     let t = setup(&[]).await;
     let pr = t.local();
@@ -419,7 +419,7 @@ fn forgejo() -> Value {
     json!({"owner": "o", "repo": "r", "index": 1})
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_pr_with_an_added_checkout_is_reviewed_in_a_worktree_at_its_head_removed_after() {
     let t = setup(&[]).await;
     let head = as_forgejo_checkout(&t);
@@ -464,7 +464,7 @@ async fn a_pr_with_an_added_checkout_is_reviewed_in_a_worktree_at_its_head_remov
     );
 }
 
-#[actix::test]
+#[tokio::test]
 async fn a_pr_without_a_checkout_sends_its_diff() {
     let t = setup(&[]).await;
     let head = git(&t.repo, &["rev-parse", "feature"]);
@@ -487,7 +487,7 @@ async fn a_pr_without_a_checkout_sends_its_diff() {
     );
 }
 
-#[actix::test]
+#[tokio::test]
 async fn cancel_ends_the_run_and_removes_its_worktree() {
     let t = setup(&[("FAKE_PI_DELAY_MS", "3000".into())]).await;
     let head = as_forgejo_checkout(&t);
@@ -530,7 +530,7 @@ async fn cancel_ends_the_run_and_removes_its_worktree() {
     assert!(t.drafts(&forgejo()).await.is_empty());
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_local_review_belongs_to_its_branch() {
     let t = setup(&[]).await;
     let pr = t.local();

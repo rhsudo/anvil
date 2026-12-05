@@ -3,7 +3,6 @@
 //! showed, sent once (never retried), and answered with the PR as Forgejo has it after. The queue then syncs so rows
 //! and lanes follow.
 
-use actix::prelude::*;
 use serde_json::{Value, json};
 
 use anvil_core::host_actors::same_login;
@@ -17,6 +16,7 @@ use anvil_core::workbench::{PrState, ReviewMember, Role};
 
 use crate::actors::AppError;
 use crate::host::{self, PrWrite};
+use crate::otp::{Ctx, Handle, ReplyOf};
 use crate::pr::{PrActor, client, host_error};
 use crate::proto::anvil::v1 as pb;
 use crate::queue::{Account, QueueActor, Resync};
@@ -27,8 +27,6 @@ pub enum Op {
     Edit(pb::EditPrPeopleRequest),
 }
 
-#[derive(Message)]
-#[rtype(result = "Result<pb::PrActions, AppError>")]
 pub struct PrActions {
     pub repo: String,
     pub number: u64,
@@ -400,12 +398,15 @@ async fn plan_edit(
     })
 }
 
-impl Handler<PrActions> for PrActor {
-    type Result = ResponseFuture<Result<pb::PrActions, AppError>>;
-
-    fn handle(&mut self, msg: PrActions, _: &mut Context<Self>) -> Self::Result {
+impl PrActor {
+    pub(crate) fn on_pr_actions(
+        &mut self,
+        msg: PrActions,
+        from: ReplyOf<PrActor, PrActions>,
+        me: &Ctx<Self>,
+    ) {
         let (pool, queue) = (self.pool.clone(), self.queue.clone());
-        Box::pin(async move {
+        me.reply_later(from, async move {
             let PrActions { repo, number, op } = msg;
             let account = account(&queue).await?;
             let f = client(&pool).await?;
@@ -426,7 +427,7 @@ impl Handler<PrActions> for PrActor {
                 }
             }
             if wrote {
-                queue.do_send(Resync);
+                let _ = queue.cast(Resync);
             }
             // The PR as it is now. Forgejo may still be finishing a write (its answer can come before its work, as
             // with a proxy's timeout), so a read that fails, or that doesn't yet show a failed write's effect, is
@@ -454,11 +455,11 @@ impl Handler<PrActions> for PrActor {
                 ))
             })?;
             Ok(answer(&after, &repo))
-        })
+        });
     }
 }
 
-async fn account(queue: &Addr<QueueActor>) -> Result<String, AppError> {
+async fn account(queue: &Handle<QueueActor>) -> Result<String, AppError> {
     queue
         .send(Account)
         .await
@@ -466,18 +467,19 @@ async fn account(queue: &Addr<QueueActor>) -> Result<String, AppError> {
 }
 
 /// What the pickers offer for a repository.
-#[derive(Message)]
-#[rtype(result = "Result<pb::GetPrCandidatesResponse, AppError>")]
 pub struct PrCandidates {
     pub repo: String,
 }
 
-impl Handler<PrCandidates> for PrActor {
-    type Result = ResponseFuture<Result<pb::GetPrCandidatesResponse, AppError>>;
-
-    fn handle(&mut self, msg: PrCandidates, _: &mut Context<Self>) -> Self::Result {
+impl PrActor {
+    pub(crate) fn on_pr_candidates(
+        &mut self,
+        msg: PrCandidates,
+        from: ReplyOf<PrActor, PrCandidates>,
+        me: &Ctx<Self>,
+    ) {
         let pool = self.pool.clone();
-        Box::pin(async move {
+        me.reply_later(from, async move {
             let f = client(&pool).await?;
             let c = host::candidates(&f, &msg.repo)
                 .await
@@ -497,6 +499,6 @@ impl Handler<PrCandidates> for PrActor {
                     .collect(),
                 ..Default::default()
             })
-        })
+        });
     }
 }

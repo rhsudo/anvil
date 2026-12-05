@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use actix::Addr;
+use crate::otp::Handle;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use tokio::sync::{Mutex, watch};
@@ -67,8 +67,8 @@ struct Run {
 pub struct AiReviews {
     pool: SqlitePool,
     agent: Agent,
-    pr: Addr<PrActor>,
-    queue: Addr<QueueActor>,
+    pr: Handle<PrActor>,
+    queue: Handle<QueueActor>,
     runs: Arc<Mutex<HashMap<String, Run>>>,
 }
 
@@ -329,7 +329,12 @@ fn result_proto(
 }
 
 impl AiReviews {
-    pub fn new(pool: SqlitePool, agent: Agent, pr: Addr<PrActor>, queue: Addr<QueueActor>) -> Self {
+    pub fn new(
+        pool: SqlitePool,
+        agent: Agent,
+        pr: Handle<PrActor>,
+        queue: Handle<QueueActor>,
+    ) -> Self {
         Self {
             pool,
             agent,

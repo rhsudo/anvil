@@ -9,13 +9,11 @@ fn main() -> std::io::Result<()> {
             .ok_or_else(|| std::io::Error::other("usage: anvil pty <socket>"))?;
         return anvil_server::pty::run(socket.into());
     }
-    let rt = || {
-        tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .expect("tokio runtime")
-    };
-    actix_rt::System::with_tokio_rt(rt).block_on(async {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime");
+    rt.block_on(async {
         let db = std::env::var_os("ANVIL_DB")
             .map(PathBuf::from)
             .unwrap_or_else(|| {
@@ -29,7 +27,9 @@ fn main() -> std::io::Result<()> {
         let pool = anvil_server::open_db(&db)
             .await
             .map_err(std::io::Error::other)?;
-        let mut actors = anvil_server::start_actors(pool, Duration::from_secs(1));
+        let mut actors = anvil_server::start_actors(pool, Duration::from_secs(1))
+            .await
+            .map_err(|e| std::io::Error::other(format!("starting Anvil's servers failed: {e}")))?;
         // pi's config directory sits beside the database, so a copy of the database gets its own.
         if let Some(dir) = db.parent() {
             actors.set_agent(anvil_server::agent::Agent::new(

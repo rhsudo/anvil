@@ -100,7 +100,7 @@ fn crumbs(r: &Value) -> Vec<Vec<String>> {
         .collect()
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn without_structure_hunks_name_their_header_and_nothing_is_read() {
     let (forge_url, forge) = forge_with_pr().await;
     let dir = tempfile::tempdir().unwrap();
@@ -122,7 +122,7 @@ async fn without_structure_hunks_name_their_header_and_nothing_is_read() {
     assert_eq!(reads(&forge, "h1") + reads(&forge, "mb"), 0);
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn breadcrumbs_come_from_the_parsed_file_and_a_deleted_line_from_the_old_side_at_the_merge_base()
  {
     let (forge_url, forge) = forge_with_pr().await;
@@ -158,7 +158,7 @@ async fn breadcrumbs_come_from_the_parsed_file_and_a_deleted_line_from_the_old_s
     assert_eq!((reads(&forge, "h1"), reads(&forge, "mb")), (1, 1));
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn show_scope_shows_a_short_function_whole_until_collapsed_and_a_long_ones_signature_pins_above_its_hunk()
  {
     let (forge_url, forge) = forge_with_pr().await;
@@ -226,7 +226,7 @@ async fn show_scope_shows_a_short_function_whole_until_collapsed_and_a_long_ones
     assert!(migrate.get("reveal").is_none(), "Nothing left to show");
 }
 
-#[actix_rt::test]
+#[tokio::test]
 async fn a_language_turned_off_in_settings_has_no_crumbs_and_reads_nothing() {
     let (forge_url, forge) = forge_with_pr().await;
     let dir = tempfile::tempdir().unwrap();
