@@ -1,53 +1,52 @@
 //! The issue work record (goals/new-issue): issues an agent proposed in a New issue session, each stage stored as
 //! markdown with its JSON beside it, and the proposals waiting for the reader's decision.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::collections::{HashMap, HashSet};
 
 use anvil_core::terminal::uuid_v4;
 use serde_json::json;
 use sqlx::SqlitePool;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 
 use crate::actors::AppError;
+use crate::otp::{CallError, ChildSpec, Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
 pub use crate::proposals::Answer;
 use crate::proposals::Board;
 use crate::proto::anvil::v1::{Decision, Proposal, WatchProposalsResponse};
+use crate::{casts, requests};
 
-struct Inner {
-    pool: SqlitePool,
+/// The issue record and its waiting proposals: a cheap handle to the `issues` server.
+#[derive(Clone)]
+pub struct Issues {
+    server: Handle<IssuesServer>,
     /// The waiting proposals, shared with goals.
     board: Board,
-    /// Issues being filed now: a second File while one runs sends nothing.
-    filing: Mutex<std::collections::HashSet<String>>,
 }
 
-/// The issue record and its waiting proposals: a cheap handle.
-#[derive(Clone)]
-pub struct Issues(Arc<Inner>);
-
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
+/// The server is restarting (or gone): the call is refused, not lost.
+fn down(e: CallError) -> AppError {
+    AppError::Precondition(format!("The issue record is unavailable: {e}"))
 }
 
 impl Issues {
-    pub fn new(pool: SqlitePool, board: Board) -> Self {
-        Self(Arc::new(Inner {
-            pool,
+    /// The handle; nothing runs until `child_spec` is started under the root, after the board.
+    pub fn new(board: Board) -> Self {
+        Self {
+            server: Handle::new(),
             board,
-            filing: Mutex::default(),
-        }))
+        }
+    }
+
+    pub fn child_spec(&self, pool: SqlitePool) -> ChildSpec {
+        ChildSpec::worker("issues", &self.server, (pool, self.board.clone()))
     }
 
     /// Every waiting proposal, goals' included.
     pub fn watch(&self) -> watch::Receiver<WatchProposalsResponse> {
-        self.0.board.watch()
+        self.board.watch()
     }
 
-    /// Records a proposal from `session` (creating its issue at the first one) and waits for the reader through the
-    /// returned receiver. A proposal still waiting from the same session is cancelled.
+    /// Records a proposal from `session` (creating its issue at the first one); [`Issues::put`] waits for the reader.
     pub async fn propose(
         &self,
         session: &str,
@@ -55,7 +54,245 @@ impl Issues {
         cwd: &str,
         title: &str,
         body: &str,
-    ) -> Result<oneshot::Receiver<Answer>, AppError> {
+    ) -> Result<Proposal, AppError> {
+        let msg = issue::Propose {
+            session: session.to_owned(),
+            kind: kind.to_owned(),
+            cwd: cwd.to_owned(),
+            title: title.to_owned(),
+            body: body.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Puts up a proposal on the shared board and waits for the reader. A proposal still waiting from the same
+    /// session is cancelled.
+    pub async fn put(&self, proposal: Proposal) -> Answer {
+        self.board.put(proposal).await
+    }
+
+    /// The reader's decision on `session`'s waiting proposal: recorded with the proposal, and sent to the agent.
+    pub async fn decide(
+        &self,
+        session: &str,
+        decision: Decision,
+        feedback: &str,
+    ) -> Result<(), AppError> {
+        let msg = issue::Decide(session.to_owned(), decision, feedback.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// The latest issue `session` proposed, and its progress.
+    pub async fn of_session(&self, session: &str) -> Result<Option<(String, String)>, AppError> {
+        let msg = issue::OfSession(session.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Cancel on a New issue session: its waiting proposal is withdrawn and its unsaved issues are deleted.
+    pub async fn discard(&self, session: &str) -> Result<(), AppError> {
+        let msg = issue::Discard(session.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Withdraws `session`'s waiting proposal (the session ended, or the agent stopped waiting).
+    pub async fn withdraw(&self, session: &str) {
+        self.board.withdraw(session).await
+    }
+
+    /// Issues past a proposal, newest first.
+    pub async fn list(&self) -> Result<Vec<Issue>, AppError> {
+        self.server.send(issue::List).await.map_err(down)?
+    }
+
+    /// The issue, its stages, and the whole record as one markdown document.
+    pub async fn get(&self, id: &str) -> Result<GetIssueResponse, AppError> {
+        let msg = issue::Get(id.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Keeps an approved issue (see `Db::save`).
+    pub async fn save(&self, id: &str) -> Result<Issue, AppError> {
+        let msg = issue::Save(id.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Saves the issue, then creates it on Forgejo once. A refusal is Forgejo's words, and the issue stays saved.
+    pub async fn file(&self, id: &str) -> Result<Issue, AppError> {
+        let msg = issue::File(id.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+}
+
+pub mod issue {
+    use super::*;
+
+    pub struct Propose {
+        pub session: String,
+        pub kind: String,
+        pub cwd: String,
+        pub title: String,
+        pub body: String,
+    }
+    pub struct Decide(pub String, pub Decision, pub String);
+    pub struct OfSession(pub String);
+    pub struct Discard(pub String);
+    pub struct List;
+    pub struct Get(pub String);
+    pub struct Save(pub String);
+    pub struct File(pub String);
+
+    requests!(IssuesServer, Call {
+        // Infinity: git and Forgejo bound them, and a call may queue behind a Save reading origins with git.
+        Propose => Result<Proposal, AppError>, timeout = INFINITY;
+        Decide => Result<(), AppError>, timeout = INFINITY;
+        OfSession => Result<Option<(String, String)>, AppError>, timeout = INFINITY;
+        Discard => Result<(), AppError>, timeout = INFINITY;
+        List => Result<Vec<Issue>, AppError>, timeout = INFINITY;
+        Get => Result<GetIssueResponse, AppError>, timeout = INFINITY;
+        Save => Result<Issue, AppError>, timeout = INFINITY;
+        File => Result<Issue, AppError>, timeout = INFINITY;
+    });
+    casts!(IssuesServer, Cast {});
+}
+
+impl GenServer for IssuesServer {
+    type Args = (SqlitePool, Board);
+    type Call = issue::Call;
+    type Cast = issue::Cast;
+    type Info = ();
+
+    async fn init((pool, board): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
+        Ok(Self {
+            db: Db { pool },
+            board,
+            filing: HashSet::new(),
+        })
+    }
+}
+
+impl HandleCall<issue::Propose> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        m: issue::Propose,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::Propose> {
+        Reply::now(
+            self.db
+                .propose(&m.session, &m.kind, &m.cwd, &m.title, &m.body)
+                .await,
+        )
+    }
+}
+
+impl HandleCall<issue::Decide> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::Decide(session, decision, feedback): issue::Decide,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::Decide> {
+        Reply::now(self.decide(&session, decision, &feedback).await)
+    }
+}
+
+impl HandleCall<issue::OfSession> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::OfSession(session): issue::OfSession,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::OfSession> {
+        Reply::now(self.db.of_session(&session).await)
+    }
+}
+
+impl HandleCall<issue::Discard> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::Discard(session): issue::Discard,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::Discard> {
+        Reply::now(self.discard(&session).await)
+    }
+}
+
+impl HandleCall<issue::List> for IssuesServer {
+    async fn handle_call(&mut self, _: issue::List, _: &Ctx<Self>) -> Reply<Self, issue::List> {
+        let db = self.db.clone();
+        Reply::off(async move { db.list().await })
+    }
+}
+
+impl HandleCall<issue::Get> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::Get(id): issue::Get,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::Get> {
+        let db = self.db.clone();
+        Reply::off(async move { db.get(&id).await })
+    }
+}
+
+impl HandleCall<issue::Save> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::Save(id): issue::Save,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::Save> {
+        Reply::now(self.db.save(&id).await)
+    }
+}
+
+impl HandleCall<issue::File> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::File(id): issue::File,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::File> {
+        if !self.filing.insert(id.clone()) {
+            return Reply::now(Err(AppError::Precondition(
+                "This issue is already being filed.".into(),
+            )));
+        }
+        let db = self.db.clone();
+        Reply::then(async move {
+            let filed = db.file_once(&id).await;
+            move |s: &mut IssuesServer| {
+                s.filing.remove(&id);
+                filed
+            }
+        })
+    }
+}
+
+/// What every handler reads and writes: the database. Cloned into the work a call runs off the loop.
+#[derive(Clone)]
+struct Db {
+    pool: SqlitePool,
+}
+
+pub struct IssuesServer {
+    db: Db,
+    board: Board,
+    /// Issues being filed now: a second File while one runs sends nothing.
+    filing: HashSet<String>,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+impl Db {
+    /// Records a proposal from `session` (creating its issue at the first one): the proposal to put up.
+    async fn propose(
+        &self,
+        session: &str,
+        kind: &str,
+        cwd: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<Proposal, AppError> {
         let (title, body) = (title.trim(), body.trim());
         if title.is_empty() {
             return Err(AppError::Invalid("The issue needs a title.".into()));
@@ -65,7 +302,7 @@ impl Issues {
             "SELECT id FROM issues WHERE session_id = ? ORDER BY created_ms DESC LIMIT 1",
         )
         .bind(session)
-        .fetch_optional(&self.0.pool)
+        .fetch_optional(&self.pool)
         .await?;
         let id = match existing {
             Some((id,)) => {
@@ -76,7 +313,7 @@ impl Issues {
                 .bind(body)
                 .bind(now)
                 .bind(&id)
-                .execute(&self.0.pool)
+                .execute(&self.pool)
                 .await?;
                 id
             }
@@ -96,7 +333,7 @@ impl Issues {
                 .bind(body)
                 .bind(now)
                 .bind(now)
-                .execute(&self.0.pool)
+                .execute(&self.pool)
                 .await?;
                 id
             }
@@ -105,7 +342,7 @@ impl Issues {
             "SELECT COALESCE(MAX(n), 0) + 1 FROM issue_stages WHERE issue_id = ? AND stage = 'proposal'",
         )
         .bind(&id)
-        .fetch_one(&self.0.pool)
+        .fetch_one(&self.pool)
         .await?;
         sqlx::query(
             "INSERT INTO issue_stages (issue_id, stage, n, markdown, json, created_ms) VALUES (?, 'proposal', ?, ?, ?, ?)",
@@ -115,9 +352,9 @@ impl Issues {
         .bind(format!("# {title}\n\n{body}\n"))
         .bind(json!({ "title": title, "body": body }).to_string())
         .bind(now)
-        .execute(&self.0.pool)
+        .execute(&self.pool)
         .await?;
-        Ok(self.0.board.put(Proposal {
+        Ok(Proposal {
             session_id: session.to_owned(),
             issue_id: id,
             n: n as i32,
@@ -126,11 +363,23 @@ impl Issues {
             body_html: anvil_core::markdown::render(body, &Default::default(), 2),
             kind: "issue".into(),
             ..Default::default()
-        }))
+        })
     }
 
+    /// The latest issue `session` proposed, and its progress.
+    async fn of_session(&self, session: &str) -> Result<Option<(String, String)>, AppError> {
+        Ok(sqlx::query_as(
+            "SELECT id, progress FROM issues WHERE session_id = ? ORDER BY created_ms DESC LIMIT 1",
+        )
+        .bind(session)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+}
+
+impl IssuesServer {
     /// The reader's decision on `session`'s waiting proposal: recorded with the proposal, and sent to the agent.
-    pub async fn decide(
+    async fn decide(
         &self,
         session: &str,
         decision: Decision,
@@ -143,7 +392,7 @@ impl Issues {
             _ => return Err(AppError::Invalid("Choose a decision.".into())),
         };
         // Read, not taken: a failed write below must leave the proposal waiting for another try.
-        let Some(p) = self.0.board.get(session).filter(|p| p.kind == "issue") else {
+        let Some(p) = self.board.get(session).await?.filter(|p| p.kind == "issue") else {
             return Err(AppError::Precondition(
                 "No proposal is waiting in that session.".into(),
             ));
@@ -157,13 +406,13 @@ impl Issues {
         .bind(record.to_string())
         .bind(&p.issue_id)
         .bind(p.n)
-        .execute(&self.0.pool)
+        .execute(&self.db.pool)
         .await?;
         if decision != Decision::DECISION_DENY {
             sqlx::query("UPDATE issues SET progress = 'approved', updated_ms = ? WHERE id = ?")
                 .bind(now_ms())
                 .bind(&p.issue_id)
-                .execute(&self.0.pool)
+                .execute(&self.db.pool)
                 .await?;
         }
         let answer = Answer::Decided {
@@ -171,7 +420,7 @@ impl Issues {
             feedback: feedback.trim().to_owned(),
             json: String::new(),
         };
-        if !self.0.board.answer(session, p.n, answer) {
+        if !self.board.answer(session, p.n, answer).await? {
             return Err(AppError::Precondition(
                 "No proposal is waiting in that session.".into(),
             ));
@@ -179,32 +428,18 @@ impl Issues {
         Ok(())
     }
 
-    /// The latest issue `session` proposed, and its progress.
-    pub async fn of_session(&self, session: &str) -> Result<Option<(String, String)>, AppError> {
-        Ok(sqlx::query_as(
-            "SELECT id, progress FROM issues WHERE session_id = ? ORDER BY created_ms DESC LIMIT 1",
-        )
-        .bind(session)
-        .fetch_optional(&self.0.pool)
-        .await?)
-    }
-
     /// Cancel on a New issue session: its waiting proposal is withdrawn and its unsaved issues are deleted (a saved
     /// or filed one stays).
-    pub async fn discard(&self, session: &str) -> Result<(), AppError> {
-        self.cancel(session);
+    async fn discard(&self, session: &str) -> Result<(), AppError> {
+        // The row first: the session has ended, so a Cancel that failed after it could not be tried again.
         sqlx::query(
             "DELETE FROM issues WHERE session_id = ? AND progress IN ('drafted', 'approved')",
         )
         .bind(session)
-        .execute(&self.0.pool)
+        .execute(&self.db.pool)
         .await?;
+        self.board.withdraw(session).await;
         Ok(())
-    }
-
-    /// Withdraws `session`'s waiting proposal (the session ended, or the agent stopped waiting).
-    pub fn cancel(&self, session: &str) {
-        self.0.board.cancel(session);
     }
 }
 
@@ -273,14 +508,14 @@ pub fn forgejo_repo(origin: &str, base: &str) -> Option<String> {
         .then(|| format!("{owner}/{name}"))
 }
 
-impl Issues {
+impl Db {
     fn cli_root(&self) -> std::path::PathBuf {
-        let db = self.0.pool.connect_options().get_filename().to_owned();
+        let db = self.pool.connect_options().get_filename().to_owned();
         db.parent().unwrap_or(std::path::Path::new(".")).join("cli")
     }
 
     async fn repo_of(&self, cwd: &str) -> String {
-        let Ok(Some(base)) = crate::actors::base(&self.0.pool).await else {
+        let Ok(Some(base)) = crate::actors::base(&self.pool).await else {
             return String::new();
         };
         let origin = crate::local::git(cwd, &["remote", "get-url", "origin"])
@@ -292,7 +527,7 @@ impl Issues {
     async fn row(&self, id: &str) -> Result<Row, AppError> {
         sqlx::query_as(&format!("SELECT {COLUMNS} FROM issues WHERE id = ?"))
             .bind(id)
-            .fetch_optional(&self.0.pool)
+            .fetch_optional(&self.pool)
             .await?
             .ok_or_else(|| AppError::Invalid("No such issue.".into()))
     }
@@ -304,11 +539,11 @@ impl Issues {
     }
 
     /// Issues past a proposal, newest first.
-    pub async fn list(&self) -> Result<Vec<Issue>, AppError> {
+    async fn list(&self) -> Result<Vec<Issue>, AppError> {
         let rows: Vec<Row> = sqlx::query_as(&format!(
             "SELECT {COLUMNS} FROM issues WHERE progress != 'drafted' ORDER BY created_ms DESC"
         ))
-        .fetch_all(&self.0.pool)
+        .fetch_all(&self.pool)
         .await?;
         let mut repos: HashMap<String, String> = HashMap::new();
         let mut out = vec![];
@@ -328,7 +563,7 @@ impl Issues {
             "SELECT stage, n, markdown, json, created_ms FROM issue_stages WHERE issue_id = ? ORDER BY created_ms, n",
         )
         .bind(id)
-        .fetch_all(&self.0.pool)
+        .fetch_all(&self.pool)
         .await?;
         Ok(rows
             .into_iter()
@@ -344,7 +579,7 @@ impl Issues {
     }
 
     /// The issue, its stages, and the whole record as one markdown document.
-    pub async fn get(&self, id: &str) -> Result<GetIssueResponse, AppError> {
+    async fn get(&self, id: &str) -> Result<GetIssueResponse, AppError> {
         let issue = self.issue(id).await?;
         let stages = self.stages(id).await?;
         let markdown = export(&issue, &stages);
@@ -397,14 +632,14 @@ impl Issues {
         .bind(markdown)
         .bind(json.to_string())
         .bind(now_ms())
-        .execute(&self.0.pool)
+        .execute(&self.pool)
         .await?;
         Ok(())
     }
 
     /// Keeps an approved issue: the conversation (read again, so later turns are in), the final issue with the
     /// reader's feedback, and progress `saved` (a filed issue stays filed).
-    pub async fn save(&self, id: &str) -> Result<Issue, AppError> {
+    async fn save(&self, id: &str) -> Result<Issue, AppError> {
         let r = self.row(id).await?;
         let (title, body, progress) = (r.4.clone(), r.5.clone(), r.6.clone());
         if !matches!(progress.as_str(), "approved" | "saved" | "filed") {
@@ -433,7 +668,7 @@ impl Issues {
             "SELECT json FROM issue_stages WHERE issue_id = ? AND stage = 'proposal' ORDER BY n DESC LIMIT 1",
         )
         .bind(id)
-        .fetch_optional(&self.0.pool)
+        .fetch_optional(&self.pool)
         .await?;
         let feedback = feedback
             .and_then(|(j,)| serde_json::from_str::<serde_json::Value>(&j).ok())
@@ -449,21 +684,9 @@ impl Issues {
         sqlx::query("UPDATE issues SET progress = 'saved', updated_ms = ? WHERE id = ? AND progress = 'approved'")
             .bind(now_ms())
             .bind(id)
-            .execute(&self.0.pool)
+            .execute(&self.pool)
             .await?;
         self.issue(id).await
-    }
-
-    /// Saves the issue, then creates it on Forgejo once. A refusal is Forgejo's words, and the issue stays saved.
-    pub async fn file(&self, id: &str) -> Result<Issue, AppError> {
-        if !self.0.filing.lock().unwrap().insert(id.to_owned()) {
-            return Err(AppError::Precondition(
-                "This issue is already being filed.".into(),
-            ));
-        }
-        let result = self.file_once(id).await;
-        self.0.filing.lock().unwrap().remove(id);
-        result
     }
 
     async fn file_once(&self, id: &str) -> Result<Issue, AppError> {
@@ -476,7 +699,7 @@ impl Issues {
                 "This repository's origin is not on the configured Forgejo, so it can only be saved.".into(),
             ));
         }
-        let forgejo = crate::pr::client(&self.0.pool).await?;
+        let forgejo = crate::pr::client(&self.pool).await?;
         let url =
             crate::host::create_issue(&forgejo, &saved.forgejo_repo, &saved.title, &saved.body)
                 .await
@@ -487,7 +710,7 @@ impl Issues {
         .bind(&url)
         .bind(now_ms())
         .bind(id)
-        .execute(&self.0.pool)
+        .execute(&self.pool)
         .await?;
         self.issue(id).await
     }
@@ -529,7 +752,43 @@ pub fn export(issue: &Issue, stages: &[IssueStage]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::forgejo_repo;
+    use super::*;
+
+    /// A board that ran and stopped: every call to it fails.
+    async fn stopped_board() -> crate::proposals::Board {
+        let board = crate::proposals::Board::default();
+        let mut root = crate::otp::Root::start(crate::ROOT_FLAGS, vec![board.child_spec()])
+            .await
+            .unwrap();
+        root.shutdown().await;
+        board
+    }
+
+    #[tokio::test]
+    async fn cancel_deletes_the_unsaved_issues_while_the_board_is_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        sqlx::query(
+            "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms) \
+             VALUES ('i', '/w', 's', 'claude', 'T', 'B', 'approved', 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let server = IssuesServer {
+            db: Db { pool: pool.clone() },
+            board: stopped_board().await,
+            filing: HashSet::new(),
+        };
+        let done =
+            tokio::time::timeout(std::time::Duration::from_secs(5), server.discard("s")).await;
+        assert!(matches!(done, Ok(Ok(()))), "{done:?}");
+        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM issues")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+    }
 
     #[test]
     fn an_origin_on_the_configured_forgejo() {

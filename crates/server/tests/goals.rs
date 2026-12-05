@@ -345,6 +345,35 @@ async fn setup_needs_a_saved_issue_and_one_live_goal_at_a_time() {
 }
 
 #[tokio::test]
+async fn two_set_ups_of_one_issue_at_once_make_one_goal() {
+    let a = setup().await;
+    let saved = issue(&a, true).await;
+    let start = || {
+        let (base, issue) = (a.base.clone(), saved.clone());
+        tokio::spawn(async move {
+            call(
+                &base,
+                "GoalService/StartSetup",
+                json!({ "issueId": issue, "kind": "claude" }),
+            )
+            .await
+        })
+    };
+    let (one, two) = (start(), start());
+    let (one, two) = (one.await.unwrap(), two.await.unwrap());
+    let mut statuses = [one.0, two.0];
+    statuses.sort();
+    assert_eq!(statuses[0], 200, "{one:?} {two:?}");
+    assert_ne!(statuses[1], 200, "{one:?} {two:?}");
+    let goals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM goals WHERE issue_id = ?")
+        .bind(&saved)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(goals, 1);
+}
+
+#[tokio::test]
 async fn an_interview_with_a_repeated_question_or_option_id_is_refused() {
     let a = setup().await;
     let issue_id = issue(&a, true).await;

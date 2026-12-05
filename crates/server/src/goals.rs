@@ -2,22 +2,20 @@
 //! (optional), the facts and the plan through Anvil's MCP tools; each waits on the shared proposal board for the
 //! reader, and every proposal and decision is kept as a stage. Close stores the approved plan's groups and steps.
 
-use std::sync::Arc;
-
-use anvil_core::plan::{self, Plan};
-use anvil_core::terminal::{Kind, uuid_v4};
-use serde_json::{Value, json};
-use sqlx::SqlitePool;
-use tokio::sync::oneshot;
-
 use crate::actors::AppError;
 use crate::issues::Issues;
+use crate::otp::{CallError, ChildSpec, Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proposals::{Answer, Board};
 use crate::proto::anvil::v1::{
     Decision, GetGoalResponse, Goal, GoalCorrection, GoalDeviation, GoalGroup, GoalStage, GoalStep,
     Proposal,
 };
 use crate::terminals::{SETUP, Terminals};
+use crate::{casts, requests};
+use anvil_core::plan::{self, Plan};
+use anvil_core::terminal::{Kind, uuid_v4};
+use serde_json::{Value, json};
+use sqlx::SqlitePool;
 
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
@@ -61,16 +59,383 @@ fn word(decision: Decision) -> Option<&'static str> {
     }
 }
 
-struct Inner {
+pub struct GoalsServer {
     pool: SqlitePool,
     board: Board,
     terminals: Terminals,
     issues: Issues,
 }
 
-/// The goals and their setup proposals: a cheap handle.
+/// The goals and their setup proposals: a cheap handle to the `goals` server. Its handlers run in its loop, one at a
+/// time, so two calls never both pass a check before either writes (two Set ups of one issue, say).
 #[derive(Clone)]
-pub struct Goals(Arc<Inner>);
+pub struct Goals {
+    server: Handle<GoalsServer>,
+    board: Board,
+}
+
+/// The server is restarting (or gone): the call is refused, not lost.
+fn down(e: CallError) -> AppError {
+    AppError::Precondition(format!("The goals are unavailable: {e}"))
+}
+
+impl Goals {
+    /// The handle; nothing runs until `child_spec` is started under the root, after the board, terminals and issues.
+    pub fn new(board: Board) -> Self {
+        Self {
+            server: Handle::new(),
+            board,
+        }
+    }
+
+    pub fn child_spec(&self, pool: SqlitePool, terminals: Terminals, issues: Issues) -> ChildSpec {
+        ChildSpec::worker(
+            "goals",
+            &self.server,
+            (pool, self.board.clone(), terminals, issues),
+        )
+    }
+
+    /// Puts up a proposal on the shared board and waits for the reader.
+    pub async fn put(&self, proposal: Proposal) -> Answer {
+        self.board.put(proposal).await
+    }
+
+    /// Set up goal on a saved issue: a setup session with the issue as its prompt.
+    pub async fn start_setup(
+        &self,
+        issue_id: &str,
+        kind: &str,
+    ) -> Result<(Goal, String), AppError> {
+        self.server
+            .send(goal::StartSetup {
+                issue_id: issue_id.to_owned(),
+                kind: kind.to_owned(),
+            })
+            .await
+            .map_err(down)?
+    }
+
+    /// `propose_interview`: records the questions; [`Goals::put`] waits for the reader.
+    pub async fn propose_interview(
+        &self,
+        session: &str,
+        questions: &Value,
+    ) -> Result<Proposal, AppError> {
+        self.server
+            .send(goal::ProposeInterview {
+                session: session.to_owned(),
+                questions: questions.clone(),
+            })
+            .await
+            .map_err(down)?
+    }
+
+    /// `propose_facts`: records the facts; [`Goals::put`] waits for the reader.
+    pub async fn propose_facts(&self, session: &str, facts: &Value) -> Result<Proposal, AppError> {
+        self.server
+            .send(goal::ProposeFacts {
+                session: session.to_owned(),
+                facts: facts.clone(),
+            })
+            .await
+            .map_err(down)?
+    }
+
+    /// `propose_plan`: a plan with issues is refused with all of them and never reaches the reader.
+    pub async fn propose_plan(&self, session: &str, markdown: &str) -> Result<Proposal, AppError> {
+        self.server
+            .send(goal::ProposePlan {
+                session: session.to_owned(),
+                markdown: markdown.to_owned(),
+            })
+            .await
+            .map_err(down)?
+    }
+
+    /// The reader's decision on a setup session's waiting proposal: recorded with its stage, and sent to the agent.
+    pub async fn decide(
+        &self,
+        session: &str,
+        decision: Decision,
+        feedback: &str,
+        result: &str,
+    ) -> Result<(), AppError> {
+        self.server
+            .send(goal::Decide {
+                session: session.to_owned(),
+                decision,
+                feedback: feedback.to_owned(),
+                result: result.to_owned(),
+            })
+            .await
+            .map_err(down)?
+    }
+
+    /// Close on a setup session: the approved plan's groups and steps are stored and the goal is ready.
+    pub async fn close_setup(&self, session: &str) -> Result<(), AppError> {
+        self.server
+            .send(goal::CloseSetup {
+                session: session.to_owned(),
+            })
+            .await
+            .map_err(down)?
+    }
+
+    /// Cancel on a setup session: the goal stays, "setup cancelled".
+    pub async fn cancel_setup(&self, session: &str) -> Result<(), AppError> {
+        self.server
+            .send(goal::CancelSetup {
+                session: session.to_owned(),
+            })
+            .await
+            .map_err(down)?
+    }
+
+    /// End goal here: between groups only. The groups not done are carried forward.
+    pub async fn end(&self, id: &str, reason: &str) -> Result<Goal, AppError> {
+        self.server
+            .send(goal::End {
+                id: id.to_owned(),
+                reason: reason.to_owned(),
+            })
+            .await
+            .map_err(down)?
+    }
+
+    /// Continue as new goal, from an ended or done one.
+    pub async fn continue_from(&self, id: &str, kind: &str) -> Result<(Goal, String), AppError> {
+        self.server
+            .send(goal::ContinueFrom {
+                id: id.to_owned(),
+                kind: kind.to_owned(),
+            })
+            .await
+            .map_err(down)?
+    }
+
+    /// Adds a correction to the goal's facts.
+    pub async fn add_correction(
+        &self,
+        id: &str,
+        text: &str,
+        replaces: &str,
+    ) -> Result<(), AppError> {
+        self.server
+            .send(goal::AddCorrection {
+                id: id.to_owned(),
+                text: text.to_owned(),
+                replaces: replaces.to_owned(),
+            })
+            .await
+            .map_err(down)?
+    }
+
+    /// Every goal, newest first.
+    pub async fn list(&self) -> Result<Vec<Goal>, AppError> {
+        self.server.send(goal::List).await.map_err(down)?
+    }
+
+    /// The goal, its stages, groups, corrections, links and export.
+    pub async fn get(&self, id: &str) -> Result<GetGoalResponse, AppError> {
+        self.server
+            .send(goal::Get { id: id.to_owned() })
+            .await
+            .map_err(down)?
+    }
+}
+
+pub mod goal {
+    use super::*;
+    pub struct StartSetup {
+        pub issue_id: String,
+        pub kind: String,
+    }
+    pub struct ProposeInterview {
+        pub session: String,
+        pub questions: Value,
+    }
+    pub struct ProposeFacts {
+        pub session: String,
+        pub facts: Value,
+    }
+    pub struct ProposePlan {
+        pub session: String,
+        pub markdown: String,
+    }
+    pub struct Decide {
+        pub session: String,
+        pub decision: Decision,
+        pub feedback: String,
+        pub result: String,
+    }
+    pub struct CloseSetup {
+        pub session: String,
+    }
+    pub struct CancelSetup {
+        pub session: String,
+    }
+    pub struct End {
+        pub id: String,
+        pub reason: String,
+    }
+    pub struct ContinueFrom {
+        pub id: String,
+        pub kind: String,
+    }
+    pub struct AddCorrection {
+        pub id: String,
+        pub text: String,
+        pub replaces: String,
+    }
+    pub struct List;
+    pub struct Get {
+        pub id: String,
+    }
+
+    // Infinity: Set up and Continue start a CLI through the terminals server, and every call may queue behind one.
+    requests!(GoalsServer, Call {
+        StartSetup => Result<(Goal, String), AppError>, timeout = INFINITY;
+        ProposeInterview => Result<Proposal, AppError>, timeout = INFINITY;
+        ProposeFacts => Result<Proposal, AppError>, timeout = INFINITY;
+        ProposePlan => Result<Proposal, AppError>, timeout = INFINITY;
+        Decide => Result<(), AppError>, timeout = INFINITY;
+        CloseSetup => Result<(), AppError>, timeout = INFINITY;
+        CancelSetup => Result<(), AppError>, timeout = INFINITY;
+        End => Result<Goal, AppError>, timeout = INFINITY;
+        ContinueFrom => Result<(Goal, String), AppError>, timeout = INFINITY;
+        AddCorrection => Result<(), AppError>, timeout = INFINITY;
+        List => Result<Vec<Goal>, AppError>, timeout = INFINITY;
+        Get => Result<GetGoalResponse, AppError>, timeout = INFINITY;
+    });
+    casts!(GoalsServer, Cast {});
+}
+
+impl GenServer for GoalsServer {
+    type Args = (SqlitePool, Board, Terminals, Issues);
+    type Call = goal::Call;
+    type Cast = goal::Cast;
+    type Info = ();
+
+    async fn init(
+        (pool, board, terminals, issues): Self::Args,
+        _: &Ctx<Self>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            pool,
+            board,
+            terminals,
+            issues,
+        })
+    }
+}
+
+impl HandleCall<goal::StartSetup> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::StartSetup,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::StartSetup> {
+        Reply::now(self.start_setup(&m.issue_id, &m.kind).await)
+    }
+}
+
+impl HandleCall<goal::ProposeInterview> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::ProposeInterview,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::ProposeInterview> {
+        Reply::now(self.propose_interview(&m.session, &m.questions).await)
+    }
+}
+
+impl HandleCall<goal::ProposeFacts> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::ProposeFacts,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::ProposeFacts> {
+        Reply::now(self.propose_facts(&m.session, &m.facts).await)
+    }
+}
+
+impl HandleCall<goal::ProposePlan> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::ProposePlan,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::ProposePlan> {
+        Reply::now(self.propose_plan(&m.session, &m.markdown).await)
+    }
+}
+
+impl HandleCall<goal::Decide> for GoalsServer {
+    async fn handle_call(&mut self, m: goal::Decide, _: &Ctx<Self>) -> Reply<Self, goal::Decide> {
+        Reply::now(
+            self.decide(&m.session, m.decision, &m.feedback, &m.result)
+                .await,
+        )
+    }
+}
+
+impl HandleCall<goal::CloseSetup> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::CloseSetup,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::CloseSetup> {
+        Reply::now(self.close_setup(&m.session).await)
+    }
+}
+
+impl HandleCall<goal::CancelSetup> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::CancelSetup,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::CancelSetup> {
+        Reply::now(self.cancel_setup(&m.session).await)
+    }
+}
+
+impl HandleCall<goal::End> for GoalsServer {
+    async fn handle_call(&mut self, m: goal::End, _: &Ctx<Self>) -> Reply<Self, goal::End> {
+        Reply::now(self.end(&m.id, &m.reason).await)
+    }
+}
+
+impl HandleCall<goal::ContinueFrom> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::ContinueFrom,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::ContinueFrom> {
+        Reply::now(self.continue_from(&m.id, &m.kind).await)
+    }
+}
+
+impl HandleCall<goal::AddCorrection> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::AddCorrection,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::AddCorrection> {
+        Reply::now(self.add_correction(&m.id, &m.text, &m.replaces).await)
+    }
+}
+
+impl HandleCall<goal::List> for GoalsServer {
+    async fn handle_call(&mut self, _: goal::List, _: &Ctx<Self>) -> Reply<Self, goal::List> {
+        Reply::now(self.list().await)
+    }
+}
+
+impl HandleCall<goal::Get> for GoalsServer {
+    async fn handle_call(&mut self, m: goal::Get, _: &Ctx<Self>) -> Reply<Self, goal::Get> {
+        Reply::now(self.get(&m.id).await)
+    }
+}
 
 type Row = (
     String,
@@ -92,18 +457,9 @@ type StepRow = (i64, String, String, Option<String>, Option<i64>, String);
 const COLUMNS: &str = "id, issue_id, continues_id, session_id, slug, title, cwd, kind, progress, ended_reason, \
                        created_ms, updated_ms";
 
-impl Goals {
-    pub fn new(pool: SqlitePool, board: Board, terminals: Terminals, issues: Issues) -> Self {
-        Self(Arc::new(Inner {
-            pool,
-            board,
-            terminals,
-            issues,
-        }))
-    }
-
+impl GoalsServer {
     fn pool(&self) -> &SqlitePool {
-        &self.0.pool
+        &self.pool
     }
 
     async fn row(&self, id: &str) -> Result<Row, AppError> {
@@ -181,7 +537,7 @@ impl Goals {
             .filter(|k| *k != Kind::Shell)
             .ok_or_else(|| AppError::Invalid(format!("Set up with claude or pi, not {kind:?}.")))?;
         // Everything that can fail before the session starts runs before the row exists.
-        let command = self.0.terminals.command(parsed).await?;
+        let command = self.terminals.command(parsed).await?;
         let id = new_id();
         let slug = self.free_slug(cwd, &slugify(slug)).await?;
         let now = now_ms();
@@ -201,7 +557,6 @@ impl Goals {
         .execute(self.pool())
         .await?;
         let session = match self
-            .0
             .terminals
             .start_session(kind, cwd, prompt, &command, (0, 0), SETUP)
             .await
@@ -222,23 +577,25 @@ impl Goals {
             .await;
         if let Err(e) = linked {
             // A goal without its session could never be cancelled or closed: undo both.
-            let _ = self.0.terminals.end(&session.id, "cancelled").await;
-            let _ = sqlx::query("DELETE FROM goals WHERE id = ?")
+            // The link's error is the one returned; an undo that fails too is only reported.
+            if let Err(u) = self.terminals.end(&session.id, "cancelled").await {
+                eprintln!("anvil: ending an unlinked setup session failed: {u:?}");
+            }
+            let undo = sqlx::query("DELETE FROM goals WHERE id = ?")
                 .bind(&id)
                 .execute(self.pool())
                 .await;
+            if let Err(u) = undo {
+                eprintln!("anvil: deleting an unlinked goal failed: {u:?}");
+            }
             return Err(e.into());
         }
         Ok((self.goal(&id).await?, session.id))
     }
 
     /// Set up goal on a saved issue: a setup session with the issue as its prompt.
-    pub async fn start_setup(
-        &self,
-        issue_id: &str,
-        kind: &str,
-    ) -> Result<(Goal, String), AppError> {
-        let got = self.0.issues.get(issue_id).await?;
+    async fn start_setup(&self, issue_id: &str, kind: &str) -> Result<(Goal, String), AppError> {
+        let got = self.issues.get(issue_id).await?;
         let issue = got.issue.as_option().cloned().unwrap_or_default();
         if !matches!(issue.progress.as_str(), "saved" | "filed") {
             return Err(AppError::Precondition(
@@ -360,30 +717,23 @@ impl Goals {
             .collect())
     }
 
-    fn put_up(
-        &self,
-        session: &str,
-        goal: &str,
-        kind: &str,
-        n: i64,
-        p: Proposal,
-    ) -> oneshot::Receiver<Answer> {
-        self.0.board.put(Proposal {
+    fn put_up(&self, session: &str, goal: &str, kind: &str, n: i64, p: Proposal) -> Proposal {
+        Proposal {
             session_id: session.to_owned(),
             goal_id: goal.to_owned(),
             kind: kind.to_owned(),
             n: n as i32,
             ..p
-        })
+        }
     }
 
     /// `propose_interview`: questions `[{id, prompt, description?, options: [{id, label}], recommended: [id],
     /// multiple?}]`.
-    pub async fn propose_interview(
+    async fn propose_interview(
         &self,
         session: &str,
         questions: &Value,
-    ) -> Result<oneshot::Receiver<Answer>, AppError> {
+    ) -> Result<Proposal, AppError> {
         let goal = self.setup_goal(session).await?;
         let list = questions
             .as_array()
@@ -444,11 +794,7 @@ impl Goals {
     }
 
     /// `propose_facts`: `[{id, text, automated}]`. A goal that continues another shows that one's facts beside them.
-    pub async fn propose_facts(
-        &self,
-        session: &str,
-        facts: &Value,
-    ) -> Result<oneshot::Receiver<Answer>, AppError> {
+    async fn propose_facts(&self, session: &str, facts: &Value) -> Result<Proposal, AppError> {
         let goal = self.setup_goal(session).await?;
         let list = facts.as_array().filter(|f| !f.is_empty()).ok_or_else(|| {
             AppError::Invalid("Send at least one fact: [{id, text, automated}].".into())
@@ -502,11 +848,7 @@ impl Goals {
 
     /// `propose_plan`: checked against the accepted facts first. A plan with issues is refused with all of them
     /// (`AppError::Invalid`) and never reaches the reader.
-    pub async fn propose_plan(
-        &self,
-        session: &str,
-        markdown: &str,
-    ) -> Result<oneshot::Receiver<Answer>, AppError> {
+    async fn propose_plan(&self, session: &str, markdown: &str) -> Result<Proposal, AppError> {
         let goal = self.setup_goal(session).await?;
         let facts = self.accepted_facts(&goal).await?;
         if facts.is_empty() {
@@ -551,7 +893,7 @@ impl Goals {
     }
 
     /// The reader's decision on a setup session's waiting proposal: recorded with its stage, and sent to the agent.
-    pub async fn decide(
+    async fn decide(
         &self,
         session: &str,
         decision: Decision,
@@ -559,7 +901,7 @@ impl Goals {
         result: &str,
     ) -> Result<(), AppError> {
         let w = word(decision).ok_or_else(|| AppError::Invalid("Choose a decision.".into()))?;
-        let Some(p) = self.0.board.get(session).filter(|p| p.kind != "issue") else {
+        let Some(p) = self.board.get(session).await?.filter(|p| p.kind != "issue") else {
             return Err(AppError::Precondition(
                 "No goal proposal is waiting in that session.".into(),
             ));
@@ -596,7 +938,7 @@ impl Goals {
             feedback: feedback.trim().to_owned(),
             json: record["result"].to_string(),
         };
-        if !self.0.board.answer(session, p.n, answer) {
+        if !self.board.answer(session, p.n, answer).await? {
             return Err(AppError::Precondition(
                 "No goal proposal is waiting in that session.".into(),
             ));
@@ -604,12 +946,8 @@ impl Goals {
         Ok(())
     }
 
-    pub fn cancel_proposal(&self, session: &str) {
-        self.0.board.cancel(session);
-    }
-
     /// Close on a setup session: the approved plan's groups and steps are stored and the goal is ready.
-    pub async fn close_setup(&self, session: &str) -> Result<(), AppError> {
+    async fn close_setup(&self, session: &str) -> Result<(), AppError> {
         let goal = self.setup_goal(session).await?;
         let approved = self.latest(&goal, "plan").await?.filter(|(_, j)| {
             matches!(
@@ -672,8 +1010,8 @@ impl Goals {
     }
 
     /// Cancel on a setup session: the goal stays, "setup cancelled"; its issue can be set up again.
-    pub async fn cancel_setup(&self, session: &str) -> Result<(), AppError> {
-        self.0.board.cancel(session);
+    async fn cancel_setup(&self, session: &str) -> Result<(), AppError> {
+        // The row first: the session has ended, so a Cancel that failed after it could not be tried again.
         sqlx::query(
             "UPDATE goals SET progress = 'setup_cancelled', updated_ms = ? WHERE session_id = ? AND progress = 'setup'",
         )
@@ -681,11 +1019,12 @@ impl Goals {
         .bind(session)
         .execute(self.pool())
         .await?;
+        self.board.withdraw(session).await;
         Ok(())
     }
 
     /// End goal here: between groups only. The groups not done are carried forward.
-    pub async fn end(&self, id: &str, reason: &str) -> Result<Goal, AppError> {
+    async fn end(&self, id: &str, reason: &str) -> Result<Goal, AppError> {
         let r = self.row(id).await?;
         if r.8 != "ready" {
             return Err(AppError::Precondition(
@@ -728,7 +1067,7 @@ impl Goals {
 
     /// Continue as new goal: setup seeded with the issue, what the old goal finished and carried, its deviations,
     /// corrections and reason, and its facts with their ids.
-    pub async fn continue_from(&self, id: &str, kind: &str) -> Result<(Goal, String), AppError> {
+    async fn continue_from(&self, id: &str, kind: &str) -> Result<(Goal, String), AppError> {
         let old = self.get(id).await?;
         let g = old.goal.as_option().cloned().unwrap_or_default();
         if !matches!(g.progress.as_str(), "ended" | "done") {
@@ -736,7 +1075,7 @@ impl Goals {
                 "Only an ended or done goal can be continued.".into(),
             ));
         }
-        let issue = self.0.issues.get(&g.issue_id).await?;
+        let issue = self.issues.get(&g.issue_id).await?;
         let issue = issue.issue.as_option().cloned().unwrap_or_default();
         let mut prompt = format!(
             "Use the goal-setup skill. Set up a goal that continues the goal \"{}\" ({}{}).\n\n# The issue: {}\n\n{}\n",
@@ -806,12 +1145,7 @@ impl Goals {
         .await
     }
 
-    pub async fn add_correction(
-        &self,
-        id: &str,
-        text: &str,
-        replaces: &str,
-    ) -> Result<(), AppError> {
+    async fn add_correction(&self, id: &str, text: &str, replaces: &str) -> Result<(), AppError> {
         self.row(id).await?;
         let text = text.trim();
         if text.is_empty() {
@@ -828,7 +1162,7 @@ impl Goals {
     }
 
     /// Every goal, newest first.
-    pub async fn list(&self) -> Result<Vec<Goal>, AppError> {
+    async fn list(&self) -> Result<Vec<Goal>, AppError> {
         let rows: Vec<Row> = sqlx::query_as(&format!(
             "SELECT {COLUMNS} FROM goals ORDER BY created_ms DESC"
         ))
@@ -842,7 +1176,7 @@ impl Goals {
     }
 
     /// The goal, its stages (rendered), groups with steps, corrections, deviations, and the export.
-    pub async fn get(&self, id: &str) -> Result<GetGoalResponse, AppError> {
+    async fn get(&self, id: &str) -> Result<GetGoalResponse, AppError> {
         let goal = self.goal(id).await?;
         let stages: Vec<(String, i64, String, String, i64)> = sqlx::query_as(
             "SELECT stage, n, markdown, json, created_ms FROM goal_stages WHERE goal_id = ? ORDER BY created_ms, n",
@@ -1089,7 +1423,46 @@ pub fn reply(kind: &str, answer: &Answer) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::slugify;
+    use super::*;
+
+    /// A board that ran and stopped: every call to it fails.
+    async fn stopped_board() -> crate::proposals::Board {
+        let board = crate::proposals::Board::default();
+        let mut root = crate::otp::Root::start(crate::ROOT_FLAGS, vec![board.child_spec()])
+            .await
+            .unwrap();
+        root.shutdown().await;
+        board
+    }
+
+    #[tokio::test]
+    async fn cancel_leaves_the_goal_setup_cancelled_while_the_board_is_down() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        for q in [
+            "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms) \
+             VALUES ('i', '/w', 'n', 'claude', 'T', 'B', 'saved', 0, 0)",
+            "INSERT INTO goals (id, issue_id, session_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+             VALUES ('g', 'i', 's', 't', 'T', '/w', 'claude', 'setup', 0, 0)",
+        ] {
+            sqlx::query(q).execute(&pool).await.unwrap();
+        }
+        let board = stopped_board().await;
+        let server = GoalsServer {
+            pool: pool.clone(),
+            terminals: Terminals::new(pool.clone()).unwrap(),
+            issues: Issues::new(board.clone()),
+            board,
+        };
+        let done =
+            tokio::time::timeout(std::time::Duration::from_secs(5), server.cancel_setup("s")).await;
+        assert!(matches!(done, Ok(Ok(()))), "{done:?}");
+        let progress: String = sqlx::query_scalar("SELECT progress FROM goals WHERE id = 'g'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(progress, "setup_cancelled");
+    }
 
     #[test]
     fn slugs() {
