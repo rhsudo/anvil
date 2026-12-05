@@ -472,3 +472,79 @@ async fn a_child_that_fails_its_first_start_is_noproc_at_once() {
     assert_eq!(ok.send_timeout(Get, fast).await, Err(CallError::NoProc));
     assert_eq!(bad.send_timeout(Get, fast).await, Err(CallError::NoProc));
 }
+
+/// Monitors one server and logs each `Down` it gets.
+struct Watcher {
+    log: Log,
+}
+
+enum NoCalls {}
+
+impl GenServer for Watcher {
+    type Args = (Handle<Probe>, Log);
+    type Call = NoCalls;
+    type Cast = ();
+    type Info = Reason;
+
+    async fn init((watched, log): Self::Args, me: &Ctx<Self>) -> Result<Self, String> {
+        me.monitor_server(&watched, |reason| reason);
+        Ok(Watcher { log })
+    }
+
+    async fn handle_call(&mut self, msg: NoCalls, _: &Ctx<Self>) -> Flow {
+        match msg {}
+    }
+
+    async fn handle_info(&mut self, reason: Reason, _: &Ctx<Self>) -> Flow {
+        self.log.lock().unwrap().push(format!("down {reason}"));
+        Flow::Continue
+    }
+}
+
+#[tokio::test]
+async fn a_monitor_tells_why_its_server_ended_once_and_noproc_when_none_runs() {
+    let (h, l, seen) = (Handle::new(), log(), log());
+    let w = Handle::<Watcher>::new();
+    let r = root(
+        flags(Strategy::OneForOne, 5, 5_000),
+        vec![
+            probe("a", &h, &l),
+            ChildSpec::worker("w", &w, (h.clone(), seen.clone())),
+        ],
+    )
+    .await;
+    assert_eq!(h.send(Panic).await, Err(CallError::Stopped));
+    assert_eq!(
+        logged(&seen, 1).await,
+        ["down panicked: a was told to crash"]
+    );
+    // The monitor was for the run that crashed: the restarted one's end is not reported.
+    assert_eq!(h.send(Get).await, Ok(0));
+    assert_eq!(h.send(Panic).await, Err(CallError::Stopped));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(lines(&seen).len(), 1);
+
+    let (never, quiet) = (Handle::<Probe>::new(), log());
+    let w2 = Handle::<Watcher>::new();
+    r.sup
+        .start_child(ChildSpec::worker("w2", &w2, (never, quiet.clone())))
+        .await
+        .unwrap();
+    assert_eq!(logged(&quiet, 1).await, ["down noproc"]);
+}
+
+#[tokio::test]
+async fn a_monitor_sees_a_shutdown_as_a_shutdown() {
+    let (h, l, seen) = (Handle::new(), log(), log());
+    let w = Handle::<Watcher>::new();
+    let r = root(
+        Flags::default(),
+        vec![
+            probe("a", &h, &l),
+            ChildSpec::worker("w", &w, (h.clone(), seen.clone())),
+        ],
+    )
+    .await;
+    r.sup.terminate_child("a").await.unwrap();
+    assert_eq!(logged(&seen, 1).await, ["down shutdown"]);
+}

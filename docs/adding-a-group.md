@@ -38,7 +38,11 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    plain structs listed in `requests!` with their reply types; each `Call` variant carries a typed `ReplyTo`, and
    callers write `handle.send(GetSettings).await`. A read that goes to Forgejo or Git runs in a monitored task that
    ends in a closure applied in the server's loop (`PrActor::run`, `pr.rs`), so the mailbox never waits on the
-   network. Older components are still `Arc<Inner>` handles until the migration
+   network. One supervisor per running thing (a session, later a group) is started with `start_child` under a
+   dynamic supervisor and watched with `Ctx::monitor_server` (`TerminalsServer::supervise_one`, `terminals.rs`); a
+   worker under it never calls the server that starts it (it casts), or `start_child` would wait on itself. The
+   exception to short handlers: the terminals server holds its mailbox while the helper spawns a CLI (up to 5 s),
+   since one at a time is what keeps an id from being spawned twice. Older components are still `Arc<Inner>` handles until the migration
    converts them; write new ones as gen_servers. Settings helpers `get`, `load`, `base` are `pub(crate)` in
    `actors.rs:48,112,418`.
 3. **Persistence**: add `crates/server/migrations/NNNN_<area>.sql`; JSON columns hold core serde types. Write through

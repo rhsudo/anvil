@@ -36,6 +36,8 @@ pub enum Reason {
     Normal,
     Shutdown,
     Error(String),
+    /// OTP's `noproc`, in a `Down` only: the monitored server was not running when the monitor was set.
+    NoProc,
 }
 
 impl Reason {
@@ -50,6 +52,7 @@ impl fmt::Display for Reason {
             Reason::Normal => f.write_str("normal"),
             Reason::Shutdown => f.write_str("shutdown"),
             Reason::Error(e) => f.write_str(e),
+            Reason::NoProc => f.write_str("noproc"),
         }
     }
 }
@@ -168,12 +171,15 @@ impl<S: GenServer> Clone for State<S> {
 /// The way to a server, valid across its restarts. Make it before the tree starts and give it to the child spec.
 pub struct Handle<S: GenServer> {
     slot: Arc<watch::Sender<State<S>>>,
+    /// How many runs have ended, and why the last one did: what monitors wait on.
+    exits: Arc<watch::Sender<(u64, Option<Reason>)>>,
 }
 
 impl<S: GenServer> Clone for Handle<S> {
     fn clone(&self) -> Self {
         Self {
             slot: self.slot.clone(),
+            exits: self.exits.clone(),
         }
     }
 }
@@ -182,6 +188,7 @@ impl<S: GenServer> Default for Handle<S> {
     fn default() -> Self {
         Self {
             slot: Arc::new(watch::Sender::new(State::Stopped)),
+            exits: Arc::new(watch::Sender::new((0, None))),
         }
     }
 }
@@ -304,9 +311,40 @@ impl<S: GenServer> Ctx<S> {
     }
 }
 
-/// A started server, as its supervisor holds it.
+impl<S: GenServer> Ctx<S> {
+    /// `erlang:monitor(process, Name)`: when the server now running under `server` ends, `down` makes the info
+    /// message from why it ended (a panic, a kill, a `Stop`, a shutdown). A server that is not running gets
+    /// `Reason::NoProc` at once. One message per monitor, for the run it was set on: a restart does not fire it again.
+    pub fn monitor_server<T: GenServer>(
+        &self,
+        server: &Handle<T>,
+        down: impl FnOnce(Reason) -> S::Info + Send + 'static,
+    ) {
+        let mut exits = server.exits.subscribe();
+        let seen = exits.borrow_and_update().0;
+        let up = matches!(&*server.slot.borrow(), State::Up(_));
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let reason = if !up {
+                Reason::NoProc
+            } else {
+                match exits.wait_for(|(n, _)| *n > seen).await {
+                    Ok(e) => e.1.clone().unwrap_or(Reason::Normal),
+                    // Every handle is gone: nobody can be told.
+                    Err(_) => return,
+                }
+            };
+            // Fails only when the monitoring server has ended: nobody is left to tell.
+            let _ = tx.send(Envelope::Info(down(reason)));
+        });
+    }
+}
+
+/// A started server, as its supervisor holds it. `abort` kills the server itself; `join` ends after its monitors
+/// have been told why it ended.
 pub(crate) struct Running {
     pub(crate) join: JoinHandle<Reason>,
+    pub(crate) abort: tokio::task::AbortHandle,
     pub(crate) stop: oneshot::Sender<()>,
 }
 
@@ -318,10 +356,22 @@ pub(crate) async fn spawn<S: GenServer>(
 ) -> Result<Running, String> {
     let (ready_tx, ready_rx) = oneshot::channel();
     let (stop_tx, stop_rx) = oneshot::channel();
-    let join = tokio::spawn(run::<S>(handle.slot.clone(), args, ready_tx, stop_rx));
+    let exits = handle.exits.clone();
+    let server = tokio::spawn(run::<S>(handle, args, ready_tx, stop_rx));
+    let abort = server.abort_handle();
+    // The reason is known only out here, where a panic or a kill is seen too.
+    let join = tokio::spawn(async move {
+        let reason = reason_of(server.await);
+        exits.send_modify(|(n, last)| {
+            *n += 1;
+            *last = Some(reason.clone());
+        });
+        reason
+    });
     match ready_rx.await {
         Ok(Ok(())) => Ok(Running {
             join,
+            abort,
             stop: stop_tx,
         }),
         Ok(Err(e)) => {
@@ -346,16 +396,17 @@ impl<S: GenServer> Drop for DownOnExit<S> {
 }
 
 async fn run<S: GenServer>(
-    slot: Arc<watch::Sender<State<S>>>,
+    handle: Handle<S>,
     args: S::Args,
     ready: oneshot::Sender<Result<(), String>>,
     mut stop: oneshot::Receiver<()>,
 ) -> Reason {
+    let slot = handle.slot.clone();
     let _down = DownOnExit(slot.clone());
     let (tx, mut rx) = mpsc::unbounded_channel();
     let me = Ctx {
         tx: tx.clone(),
-        handle: Handle { slot: slot.clone() },
+        handle,
     };
     let mut server = match S::init(args, &me).await {
         Ok(s) => s,
