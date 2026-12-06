@@ -28,6 +28,9 @@ cargo run -p anvil-server          # http://127.0.0.1:7878
 
 UI development: `cargo run -p anvil-server` in one terminal, `cd ui && npm run dev` in another (Vite proxies `/api`).
 
+The design system (`packages/design-system`, Tailwind v4) is a package the app imports; its storybook runs on its own
+server: `just design` serves it at http://127.0.0.1:5174, apart from Anvil.
+
 ### The desktop app (macOS)
 
 `just app` builds `Anvil.app` and opens it (after pulling a change to a `package.json`, run `just setup` first). It runs the same server in-process on the same database, so stop `just run`/`just serve` first: a second Anvil on one database is refused. `npx tauri dev` (from the repo root, where the Tauri CLI is installed) runs it with hot reload; set `ANVIL_DB` to keep it off your everyday database. In the app the page reaches the API over IPC and the agent sessions reach Anvil on a Unix socket beside the database, so the app opens no port and ignores `ANVIL_ADDR`.
@@ -50,6 +53,7 @@ proto/anvil/v1/   ConnectRPC schema (source of truth); `cd ui && npm run gen` re
 crates/core/      domain logic, no I/O; tests/support has the golden-file helpers
 crates/server/    axum routes, ConnectRPC controllers, OTP-style actors, SQLite migrations
 ui/               SvelteKit, static build embedded in the binary
+packages/design-system/  the desktop design system: Tailwind v4 components, its storybook, theme.css
 app/src-tauri/    the Tauri app: the server in-process, the window loads ui/ (IPC instead of HTTP)
 tests/fixtures/   frozen fixtures from the donor app (MANIFEST.sha256 guards them)
 e2e/              Playwright

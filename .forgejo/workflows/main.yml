@@ -38,7 +38,7 @@ jobs:
           path: |
             ~/.npm
             ~/.cache/ms-playwright
-          key: node-${{ hashFiles('package-lock.json', 'ui/package-lock.json') }}
+          key: node-${{ hashFiles('package-lock.json', 'ui/package-lock.json', 'packages/design-system/package-lock.json') }}
           restore-keys: node-
       - run: |
           apt-get update && apt-get install -y --no-install-recommends protobuf-compiler fonts-dejavu-core libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev

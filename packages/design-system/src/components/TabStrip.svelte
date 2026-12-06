@@ -1,0 +1,75 @@
+<script lang="ts">
+	// Open pull requests as tabs above the screen, with the window tools at the right. Middle-click closes.
+	import { chipBtn, stripTools, tab, tabButton, tabClose, tabNew, tabNum, tabSelected, tabStrip, tabTitle } from '../classes.ts';
+	import Icon from './Icon.svelte';
+	import type { TabData } from '../types.ts';
+
+	let {
+		tabs,
+		active,
+		onSelect,
+		onClose,
+		onNew,
+		railCollapsed = false,
+		onToggleRail,
+		onPalette
+	}: {
+		tabs: TabData[];
+		active?: string;
+		onSelect?: (id: string) => void;
+		onClose?: (id: string) => void;
+		onNew?: () => void;
+		railCollapsed?: boolean;
+		onToggleRail?: () => void;
+		onPalette?: () => void;
+	} = $props();
+
+	const dotTone: Record<TabData['status'], string> = {
+		open: 'bg-[var(--ds-success)]',
+		draft: 'bg-[var(--ds-meta)]',
+		merged: 'bg-[var(--ds-info)]',
+		closed: 'bg-[var(--ds-danger)]',
+		checks: 'bg-[var(--ds-warning)]'
+	};
+</script>
+
+<div class={tabStrip} data-tauri-drag-region>
+	<div class="flex min-w-0 overflow-x-auto" role="tablist" aria-label="Open pull requests">
+		{#each tabs as item (item.id)}
+			{@const selected = active === item.id}
+			<!-- The tab and its close control are siblings: a button can't hold another button. -->
+			<div class="{tab} {selected ? tabSelected : ''}" role="presentation">
+				<button
+					type="button"
+					class={tabButton}
+					role="tab"
+					aria-selected={selected}
+					title="{item.title} · #{item.number}"
+					onclick={() => onSelect?.(item.id)}
+					onauxclick={(event) => {
+						if (event.button === 1) onClose?.(item.id);
+					}}
+				>
+					<i class="block size-[7px] flex-none rounded-full {dotTone[item.status]}" title={item.status}></i>
+					<span class={tabTitle}>{item.title}</span>
+					<span class="{tabNum} text-[12px]">#{item.number}</span>
+				</button>
+				<button type="button" class={tabClose} aria-label="Close #{item.number}" onclick={() => onClose?.(item.id)}>
+					<Icon name="close" size={10} />
+				</button>
+			</div>
+		{/each}
+	</div>
+	<button type="button" class={tabNew} title="Open a pull request — ⌘K" aria-label="Open a pull request" onclick={onNew}>
+		<Icon name="plus" size={14} />
+	</button>
+	<div class={stripTools}>
+		<button type="button" class={chipBtn} title="Collapse sidebar — ⌘B" aria-pressed={railCollapsed} onclick={onToggleRail}>
+			<Icon name="panel" size={13} />
+			<span>⌘B</span>
+		</button>
+		<button type="button" class={chipBtn} title="Command palette — ⌘K" onclick={onPalette}>
+			<span>⌘K</span>
+		</button>
+	</div>
+</div>

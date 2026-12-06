@@ -41,6 +41,22 @@ The donor styles everything with Tailwind v4 and shadcn-style tokens. Anvil does
 
 Not ported yet: the donor's web fonts (`fonts.css`: Plus Jakarta Sans, JetBrains Mono). The tokens name them first, so the UI falls back to the system font until the font files are added.
 
+## The design system (`packages/design-system`)
+
+The desktop redesign (`.ai/Anvil-desktop-UI-redesign`, local) is built as a package before any screen moves to it: Svelte 5 components on Tailwind v4, one class layer (`src/classes.ts`), and `theme.css`, which adds only the desktop scale and aliases onto `ui/src/tokens.css`, so colour still comes from the app's tokens. Its storybook is its own Vite server (`just design`, :5174) and never a route in Anvil.
+
+- **Scope:** the package owns the chrome and the controls: the shell, sidebar, tab strip, status bar, toolbars, fields, the grid, the inspector's sections, the sheet, the menu and the palette. Views `ui/` already does well stay in `ui/` and only take the theme: the diff, the file tree, chat, the terminal, the checks and their logs, the briefing bar. Its Screens tab shows a labelled placeholder where they go.
+- **Data:** components take plain data and callbacks. The words and flags that are domain decisions (a lane's reason, "stale", "can merge") arrive in the data, and the components never derive them (invariant 2).
+- **Sample data:** the storybook uses this repository's real PR titles in hand-made states, never a copy of a database. Real data arrives when a screen is ported.
+- **Dark only:** Anvil has one theme. `ui/src/app.html` and the storybook set `class="dark"`, and `theme.css` overrides the tokens' dark pair (darker neutrals, lighter text, stronger hairlines). The light tokens stay in `tokens.css` as the donor's, unused.
+- **Fonts:** Geist for reading text and Geist Mono for chrome and data (captions, column headers, badges, the status bar, paths, numbers): one family, drawn to sit on one line together. Both are bundled from `@fontsource`, so the app needs no network.
+- **Forms:** one 32px control surface with an orange focus edge; settings are rows (label and help left, control right) in captioned panels. A select is a combobox and a themed listbox, not the OS list, with a native select's keys. An on/off setting is a switch on a real checkbox (`role="switch"`).
+- **Status bar:** an item with streams behind it (model runs, terminal sessions, a session that wants you) is a dropdown: its menu opens upward and jumps to one.
+- **Sidebar:** Settings is pinned to the bottom. No address is shown anywhere: the app opens no port, and in a browser the address is the tab's own.
+- **Class layers:** `classes.ts` is the class layer going forward; `ui/src/lib/ui.ts` is retired as each screen is ported.
+- **CI:** both CI modes install the package's own dependencies (the UI's `svelte-check` reads its sources) and run its check, lint, tests and storybook build. The Svelte Vite plugin already resolves `svelte` once, so the app bundles one runtime.
+- **Tests:** the package's tests are source guards. They check that there are no `<style>` blocks and no hex colours, that every component is exported, that every field label is linked to its control, and that no interactive element is nested inside a button.
+
 ## The queue (G2a)
 
 **Discovery.** Three `GET /repos/issues/search?type=pulls&state=open` calls (`created`, `assigned`, `review_requested` for the signed-in user) plus `GET /repos/{o}/{r}/pulls?state=open` for each watched repository (Settings), read only when the queue shows all PRs. A PR found several ways keeps the strongest role: review-requested > assigned > author > watched. Search hits are thin, so each is read with `GET /pulls/{n}` unless the cache has it at the same `updated_at`. PRs not updated within the inactivity window (default 30 days, 0 = keep all) are dropped before that read, unless starred.

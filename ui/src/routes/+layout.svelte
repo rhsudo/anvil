@@ -13,15 +13,6 @@
 
 	let { children }: LayoutProps = $props();
 
-	// The tokens' dark palette follows the system setting.
-	onMount(() => {
-		const dark = matchMedia('(prefers-color-scheme: dark)');
-		const apply = () => document.documentElement.classList.toggle('dark', dark.matches);
-		apply();
-		dark.addEventListener('change', apply);
-		return () => dark.removeEventListener('change', apply);
-	});
-
 	// Terminal sessions (the header's count and every view of them) and the server's health (the failed banner,
 	// polled: a stream here would hold one of the browser's six connections on every page).
 	onMount(() => {

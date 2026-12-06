@@ -15,7 +15,7 @@ if [ "${1:-}" = -n ]; then dry=1; shift; fi
 base=$(git merge-base HEAD "${1:-main}")
 changed=$({ git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sort -u)
 
-core="" server="" specs="" all_core="" all_server="" all_e2e="" ui_unit=""
+core="" server="" specs="" all_core="" all_server="" all_e2e="" ui_unit="" design=""
 add_core() { for t; do [ -f "crates/core/tests/$t.rs" ] && core="$core $t"; done; return 0; }
 add_server() { for t; do [ -f "crates/server/tests/$t.rs" ] && server="$server $t"; done; return 0; }
 add_spec() { for t; do [ -f "e2e/$t.spec.ts" ] && specs="$specs e2e/$t.spec.ts"; done; return 0; }
@@ -60,6 +60,10 @@ for f in $changed; do
     e2e/*.spec.ts) add_spec "${stem}" ;;
     e2e/*) all_e2e=1 ;;
     ui/src/client/*) all_e2e=1 ;;
+    packages/*)
+      # The design system: its source guards run with the UI unit tests, and its own checks. No e2e: a screen that
+      # adopts a component changes ui/ too, and that brings its specs in.
+      ui_unit=1; design=1 ;;
     ui/src/*)
       case "$f" in *.test.ts | ui/src/lib/diagrams/* | ui/src/lib/illustration/*) ui_unit=1 ;; esac
       case "$f" in
@@ -97,6 +101,7 @@ elif [ -n "$core" ]; then run+=("cargo test -q -p anvil-core $(args "$core")"); 
 if [ -n "$all_server" ]; then run+=("cargo test -q -p anvil-server")
 elif [ -n "$server" ]; then run+=("cargo test -q -p anvil-server $(args "$server")"); fi
 [ -n "$ui_unit" ] && run+=("(cd ui && npm run -s test)")
+[ -n "$design" ] && run+=("(cd packages/design-system && npm run -s check && npm run -s lint)")
 if [ -n "$all_e2e" ]; then run+=("npx playwright test")
 elif [ -n "$specs" ]; then
   # The perf spec is skipped unless ANVIL_PERF is set (playwright.config.ts); a change to it means run it.

@@ -18,6 +18,10 @@ serve:
 ui-build:
     cd ui && npm run build
 
+# Build the design system's storybook (a static bundle in packages/design-system/dist)
+design-build:
+    cd packages/design-system && npm run build
+
 # Build the desktop app and open the fresh build. Stop the :7878 server first: two Anvils can't share the database.
 app:
     npx tauri build --bundles app
@@ -57,9 +61,14 @@ ci:
 ci-full:
     scripts/ci.sh full
 
-# Install UI and Playwright dependencies
+# Run the design system's storybook on its own server, apart from Anvil: http://127.0.0.1:5174
+design:
+    cd packages/design-system && npm run dev
+
+# Install UI, design system and Playwright dependencies
 setup:
     cd ui && npm ci
+    cd packages/design-system && npm ci
     npm ci
     npx playwright install chromium
 
