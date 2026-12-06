@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-pub use anvil_core::ai::model_queue::{Priority, Snapshot};
+pub use anvil_core::ai::model_queue::{Place, Priority, QueueCall, Snapshot};
 use anvil_core::ai::pi_events::{ChatEvent, Turn, map, transcript};
 use anvil_core::ai::provider_limits::THINKING_LEVELS;
 use anvil_core::markdown::{Links, render};
@@ -68,7 +68,7 @@ struct Replay {
 }
 
 /// One isolated run (`Agent::quick`): the prompt, images pi sees with it (`{type: "image", data, mimeType}`), and
-/// how the model queue names it.
+/// how the model queue names it and where its work shows.
 pub struct Quick<'a> {
     pub prompt: &'a str,
     pub images: Vec<Value>,
@@ -76,7 +76,7 @@ pub struct Quick<'a> {
     pub model: &'a str,
     pub thinking: &'a str,
     pub limit: Duration,
-    pub label: &'a str,
+    pub call: QueueCall,
     pub priority: Priority,
 }
 
@@ -203,7 +203,7 @@ impl Agent {
     }
 
     /// The model queue: what runs and what waits, now and on each change.
-    pub fn model_queue(&self) -> watch::Receiver<Snapshot> {
+    pub fn model_queue(&self) -> watch::Receiver<Snapshot<QueueCall>> {
         self.gate.watch()
     }
 
@@ -215,10 +215,10 @@ impl Agent {
             .ok_or_else(|| format!("no chat {id}"))
     }
 
-    /// How the model queue names a chat's turns ("Guide · team/app#12").
-    pub async fn set_label(&self, id: &str, label: &str) {
+    /// How the model queue names a chat's turns ("Guide · team/app#12") and where they show.
+    pub async fn set_call(&self, id: &str, call: QueueCall) {
         if let Ok(chat) = self.chat(id).await
-            && let Err(e) = chat.send(chat::SetLabel(label.to_owned())).await
+            && let Err(e) = chat.send(chat::SetCall(call)).await
         {
             eprintln!("anvil: naming chat {id} failed: {e}");
         }
@@ -348,14 +348,14 @@ impl Agent {
             text: text.to_owned(),
             follow_up,
         };
-        let (model, label) = match chat.send(begin).await.map_err(down)?? {
+        let (model, call) = match chat.send(begin).await.map_err(down)?? {
             chat::Begun::Sent => return Ok(()),
-            chat::Begun::NeedsSlot { model, label } => (model, label),
+            chat::Begun::NeedsSlot { model, call } => (model, call),
         };
         let waiting = chat.clone();
         let permit = self
             .gate
-            .acquire(Priority::Interactive, &model, &label, move |ahead| {
+            .acquire(Priority::Interactive, &model, call, move |ahead| {
                 // Fails only when the chat has stopped; the `Prompt` below then reports it.
                 let _ = waiting.cast(chat::Waiting(ahead));
             })
@@ -388,7 +388,7 @@ impl Agent {
 
     /// One isolated run: no saved session, the user's resources off; returns the final text. Bounded by `limit`
     /// (`provider_limits::briefing_model_timeout_ms` for a briefing); dropping the future ends pi. A background call
-    /// in the model queue (a briefing).
+    /// in the model queue (a briefing), named by `call`.
     pub async fn quick(
         &self,
         prompt: &str,
@@ -396,6 +396,7 @@ impl Agent {
         model: &str,
         thinking: &str,
         limit: Duration,
+        call: QueueCall,
     ) -> Result<String, String> {
         self.quick_run(Quick {
             prompt,
@@ -404,7 +405,7 @@ impl Agent {
             model,
             thinking,
             limit,
-            label: "Briefing",
+            call,
             priority: Priority::Background,
         })
         .await
@@ -419,11 +420,11 @@ impl Agent {
             model,
             thinking,
             limit,
-            label,
+            call,
             priority,
         } = q;
         let (model, thinking) = self.checked(model, thinking).await?;
-        let _slot = self.gate.acquire(priority, &model, label, |_| {}).await;
+        let _slot = self.gate.acquire(priority, &model, call, |_| {}).await;
         let args: Vec<String> = vec![
             "--no-session".into(),
             "--model".into(),
@@ -581,8 +582,8 @@ pub struct ChatServer {
     /// The model-queue slot of the turn in progress: held from the message that starts a turn until pi settles,
     /// errs or exits. While held, steering and follow-ups take no second slot.
     permit: Option<Permit>,
-    /// How the model queue names this chat's turns.
-    label: String,
+    /// How the model queue names this chat's turns, and where they show.
+    call: QueueCall,
 }
 
 pub mod chat {
@@ -596,7 +597,7 @@ pub mod chat {
     }
     pub enum Begun {
         Sent,
-        NeedsSlot { model: String, label: String },
+        NeedsSlot { model: String, call: QueueCall },
     }
     /// The message, with the slot its caller took.
     pub struct Prompt {
@@ -605,7 +606,7 @@ pub mod chat {
         pub permit: Permit,
     }
     pub struct Stop;
-    pub struct SetLabel(pub String);
+    pub struct SetCall(pub QueueCall);
     pub struct Pid;
 
     pub type Watched = Result<(Vec<Shown>, bool, Vec<Out>, broadcast::Receiver<Out>), String>;
@@ -617,7 +618,7 @@ pub mod chat {
         Begin => Result<Begun, String>, timeout = INFINITY;
         Prompt => Result<(), String>, timeout = INFINITY;
         Stop => (), timeout = INFINITY;
-        SetLabel => (), timeout = INFINITY;
+        SetCall => (), timeout = INFINITY;
         Pid => Option<u32>, timeout = INFINITY;
     });
 
@@ -640,7 +641,10 @@ impl GenServer for ChatServer {
 
     async fn init(args: Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
         Ok(Self {
-            label: format!("Chat · {}", args.id),
+            call: QueueCall {
+                label: format!("Chat · {}", args.id),
+                place: Place::Chat(args.id.clone()),
+            },
             args,
             pi: None,
             start: 0,
@@ -765,7 +769,7 @@ impl HandleCall<chat::Begin> for ChatServer {
         if self.permit.is_none() {
             return Reply::now(Ok(chat::Begun::NeedsSlot {
                 model: self.args.model.clone(),
-                label: self.label.clone(),
+                call: self.call.clone(),
             }));
         }
         let sent = self.prompt(&m.text, m.follow_up, me).await;
@@ -795,13 +799,13 @@ impl HandleCall<chat::Stop> for ChatServer {
     }
 }
 
-impl HandleCall<chat::SetLabel> for ChatServer {
+impl HandleCall<chat::SetCall> for ChatServer {
     async fn handle_call(
         &mut self,
-        chat::SetLabel(label): chat::SetLabel,
+        chat::SetCall(call): chat::SetCall,
         _: &Ctx<Self>,
-    ) -> Reply<Self, chat::SetLabel> {
-        self.label = label;
+    ) -> Reply<Self, chat::SetCall> {
+        self.call = call;
         Reply::now(())
     }
 }

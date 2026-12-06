@@ -3,6 +3,7 @@
 	// exactly as it does in Anvil: toolbar, then the pane.
 	import {
 		AppShell,
+		Brand,
 		Button,
 		EmptyState,
 		FilterChips,
@@ -161,6 +162,9 @@
 </script>
 
 <AppShell>
+	{#snippet corner()}
+		<Brand compact={railCollapsed} />
+	{/snippet}
 	{#snippet sidebar()}
 		<Sidebar groups={navGroups} {pinned} current={screen} collapsed={railCollapsed} onNavigate={(id: string) => (screen = id)} />
 	{/snippet}

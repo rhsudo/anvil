@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anvil_core::ai::pi_events::ChatEvent;
-use anvil_server::ai::agent::{Agent, Out, PiConfig};
+use anvil_server::ai::agent::{Agent, Out, PiConfig, Place, QueueCall, Snapshot};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::Receiver;
 
@@ -381,6 +381,7 @@ async fn a_one_shot_returns_the_final_text_from_an_isolated_pi() {
             "local/fast",
             "low",
             Duration::from_secs(30),
+            briefing(),
         )
         .await
         .unwrap();
@@ -505,10 +506,17 @@ async fn a_page_that_starts_watching_mid_reply_gets_the_reply_so_far_then_the_re
 // G8: the model queue. One call at a time by default; chats go ahead of background work; waiting is visible.
 
 /// Waits up to 10 s for the model queue to match.
+fn briefing() -> QueueCall {
+    QueueCall {
+        label: "Briefing".into(),
+        place: Place::Briefing,
+    }
+}
+
 async fn queue_until(
-    q: &mut tokio::sync::watch::Receiver<anvil_server::ai::agent::Snapshot>,
-    f: impl FnMut(&anvil_server::ai::agent::Snapshot) -> bool,
-) -> anvil_server::ai::agent::Snapshot {
+    q: &mut tokio::sync::watch::Receiver<Snapshot<QueueCall>>,
+    f: impl FnMut(&Snapshot<QueueCall>) -> bool,
+) -> Snapshot<QueueCall> {
     tokio::time::timeout(Duration::from_secs(10), q.wait_for(f))
         .await
         .expect("the queue never got there")
@@ -558,6 +566,10 @@ async fn a_chat_whose_message_waits_for_a_slot_still_answers_its_other_calls() {
     let (agent, chat) = (f.agent.clone(), b.clone());
     let waiting = tokio::spawn(async move { agent.send(&chat, "second", false).await });
     queue_until(&mut f.agent.model_queue(), |s| s.waiting.len() == 1).await;
+    // Each call in the queue says where its work shows: these chats, by their ids.
+    let q = f.agent.model_queue().borrow().clone();
+    assert_eq!(q.running[0].place, Place::Chat(a.clone()));
+    assert_eq!(q.waiting[0].place, Place::Chat(b.clone()));
     // The wait is off the chat's loop: a page opening the chat, and Stop, are answered meanwhile.
     let answered = tokio::time::timeout(Duration::from_secs(1), async {
         f.agent.watch(&b).await.unwrap();
@@ -623,14 +635,29 @@ async fn a_chat_waits_ahead_of_a_briefing_and_a_raised_limit_lets_both_run() {
     let f = fake(&[("FAKE_PI_DELAY_MS", "30")]).await;
     let a = f.agent.open_chat("", "local/fast", "low").await.unwrap();
     let b = f.agent.open_chat("", "local/fast", "low").await.unwrap();
-    f.agent.set_label(&b, "Chat · b").await;
+    f.agent
+        .set_call(
+            &b,
+            QueueCall {
+                label: "Chat · b".into(),
+                place: Place::Chat(b.clone()),
+            },
+        )
+        .await;
     let (_, _, _, mut ra) = f.agent.watch(&a).await.unwrap();
     f.agent.send(&a, "slowly", false).await.unwrap();
     let agent = f.agent.clone();
     // The briefing's own limit is short: its time in the line must not count.
     let briefing = tokio::spawn(async move {
         agent
-            .quick("hi", "sys", "local/fast", "", Duration::from_secs(5))
+            .quick(
+                "hi",
+                "sys",
+                "local/fast",
+                "",
+                Duration::from_secs(5),
+                briefing(),
+            )
             .await
     });
     let mut q = f.agent.model_queue();
@@ -638,7 +665,18 @@ async fn a_chat_waits_ahead_of_a_briefing_and_a_raised_limit_lets_both_run() {
     let (agent, chat) = (f.agent.clone(), b.clone());
     let chat_b = tokio::spawn(async move { agent.send(&chat, "second", false).await });
     let s = queue_until(&mut q, |s| s.waiting.len() == 2).await;
-    assert_eq!(s.waiting, ["Chat · b", "Briefing"]);
+    let waiting: Vec<_> = s
+        .waiting
+        .iter()
+        .map(|c| (c.label.as_str(), &c.place))
+        .collect();
+    assert_eq!(
+        waiting,
+        [
+            ("Chat · b", &Place::Chat(b.clone())),
+            ("Briefing", &Place::Briefing)
+        ]
+    );
     f.agent.set_model_calls(3);
     let s = queue_until(&mut q, |s| s.waiting.is_empty()).await;
     assert_eq!(s.running.len(), 3, "{s:?}");
@@ -656,7 +694,14 @@ async fn a_waiter_that_gives_up_leaves_the_line() {
     let agent = f.agent.clone();
     let gone = tokio::spawn(async move {
         agent
-            .quick("hi", "sys", "local/fast", "", Duration::from_secs(5))
+            .quick(
+                "hi",
+                "sys",
+                "local/fast",
+                "",
+                Duration::from_secs(5),
+                briefing(),
+            )
             .await
     });
     let mut q = f.agent.model_queue();

@@ -41,6 +41,11 @@ test('a chat streams, steers, survives a reload, stops, and shows a failure', as
 	// Stop during a slow reply: the reply says so and Send comes back; the chat continues after it.
 	await message.fill('Answer slowly again.');
 	await message.press('Enter');
+	// Meanwhile the status bar's model menu links the running call back to this chat.
+	const id = new URL(page.url()).searchParams.get('chat') ?? '';
+	await page.getByTestId('model-queue').click();
+	await expect(page.getByRole('menuitem', { name: /^Chat · / })).toHaveAttribute('href', `/chat?chat=${encodeURIComponent(id)}`);
+	await page.keyboard.press('Escape');
 	await page.getByRole('button', { name: 'Stop' }).click();
 	await expect(turns.last()).toHaveAttribute('data-state', 'stopped');
 	await expect(turns.last().getByText('Answer stopped.')).toBeVisible();

@@ -18,7 +18,7 @@ use anvil_core::queue::filters::BriefingCounts;
 use anvil_core::workbench::{Briefing, BriefingStatus, ReviewMember};
 
 use crate::actors::{self, AppError};
-use crate::ai::agent::Agent;
+use crate::ai::agent::{Agent, Place, QueueCall};
 use crate::ai::guide::{message, nonce, now_ms};
 use crate::otp::{
     CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, INFINITY, Reason, Reply,
@@ -547,6 +547,10 @@ impl Work {
                 &ai.model,
                 &ai.thinking,
                 limit(&ai.thinking),
+                QueueCall {
+                    label: "Briefing".into(),
+                    place: Place::Briefing,
+                },
             )
             .await;
         match answer.and_then(|a| parse(&a, &nonce)) {
@@ -622,6 +626,10 @@ impl Work {
                 &ai.model,
                 &ai.thinking,
                 limit(&ai.thinking),
+                QueueCall {
+                    label: "Briefing".into(),
+                    place: Place::Briefing,
+                },
             )
             .await?;
         let d = parse_daily(&answer, &nonce, &known)?;

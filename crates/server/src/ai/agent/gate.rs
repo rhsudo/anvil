@@ -6,16 +6,16 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use anvil_core::ai::model_queue::{Line, Priority, Snapshot};
+use anvil_core::ai::model_queue::{Line, Priority, QueueCall, Snapshot};
 use tokio::sync::{oneshot, watch};
 
 pub struct Gate {
     inner: Mutex<Inner>,
-    snapshot: watch::Sender<Snapshot>,
+    snapshot: watch::Sender<Snapshot<QueueCall>>,
 }
 
 struct Inner {
-    line: Line,
+    line: Line<QueueCall>,
     next: u64,
     waiters: HashMap<u64, oneshot::Sender<()>>,
 }
@@ -57,14 +57,14 @@ impl Gate {
         self: &Arc<Self>,
         priority: Priority,
         model: &str,
-        label: &str,
+        call: QueueCall,
         on_wait: impl FnOnce(usize),
     ) -> Permit {
         let (rx, ahead) = {
             let mut i = self.inner.lock().expect("gate");
             let id = i.next;
             i.next += 1;
-            let now = i.line.join(id, priority, model, label);
+            let now = i.line.join(id, priority, model, call);
             let permit = Permit {
                 gate: self.clone(),
                 id,
@@ -97,7 +97,7 @@ impl Gate {
     }
 
     /// What runs and what waits, now and on each change.
-    pub fn watch(&self) -> watch::Receiver<Snapshot> {
+    pub fn watch(&self) -> watch::Receiver<Snapshot<QueueCall>> {
         self.snapshot.subscribe()
     }
 

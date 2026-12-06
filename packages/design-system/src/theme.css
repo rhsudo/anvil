@@ -20,7 +20,7 @@
 	--ds-tool-h: 36px;
 	--ds-status-h: 24px;
 	--ds-sidebar-w: 208px;
-	--ds-rail-w: 52px;
+	--ds-rail-w: 78px; /* the traffic lights need ~78px (they start at x 14) */
 	--ds-inspector-w: 292px;
 	--ds-tree-w: 232px;
 

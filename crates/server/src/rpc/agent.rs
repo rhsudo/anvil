@@ -345,12 +345,115 @@ impl AgentService for AgentSvc {
             let s = rx.borrow_and_update().clone();
             let r = WatchModelQueueResponse {
                 limit: s.limit,
-                running: s.running,
-                waiting: s.waiting,
+                running: s.running.iter().map(|c| c.label.clone()).collect(),
+                waiting: s.waiting.iter().map(|c| c.label.clone()).collect(),
+                running_calls: s.running.iter().map(queue_call).collect(),
+                waiting_calls: s.waiting.iter().map(queue_call).collect(),
                 ..Default::default()
             };
             Some((Ok(r), (rx, false)))
         });
         Response::stream_ok(states)
+    }
+}
+
+/// A queued call as the status bar links it: the kind of work, and its PR (or local review) or chat.
+pub(super) fn queue_call(c: &crate::ai::agent::QueueCall) -> QueueCall {
+    use crate::ai::agent::Place;
+    let (kind, pr, chat_id) = match &c.place {
+        Place::Chat(id) => ("chat", None, id.clone()),
+        Place::Guide { repo, number } => ("guide", Some(review_ref(repo, *number)), String::new()),
+        Place::Review { repo, number } => {
+            ("review", Some(review_ref(repo, *number)), String::new())
+        }
+        Place::Briefing => ("briefing", None, String::new()),
+    };
+    QueueCall {
+        label: c.label.clone(),
+        kind: kind.into(),
+        pr: pr.into(),
+        chat_id,
+        ..Default::default()
+    }
+}
+
+/// A review key (`owner/name`, or a local review's key) and number as the client's `PrRef`.
+fn review_ref(repo: &str, number: u64) -> PrRef {
+    match local::parse_key(repo) {
+        Some(l) => PrRef {
+            local: LocalRef {
+                path: l.path,
+                mode: l.mode,
+                base: l.base,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        },
+        None => {
+            let (owner, name) = repo.split_once('/').unwrap_or(("", repo));
+            PrRef {
+                owner: owner.into(),
+                repo: name.into(),
+                // A PR number past u32 does not occur on Forgejo; such a link would go to the last PR, not crash.
+                index: u32::try_from(number).unwrap_or(u32::MAX),
+                ..Default::default()
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::agent::{Place, QueueCall as Call};
+
+    fn call(place: Place) -> QueueCall {
+        queue_call(&Call {
+            label: "x".into(),
+            place,
+        })
+    }
+
+    #[test]
+    fn a_queued_call_names_where_its_work_shows() {
+        let chat = call(Place::Chat("c1".into()));
+        assert_eq!((chat.kind.as_str(), chat.chat_id.as_str()), ("chat", "c1"));
+        assert!(chat.pr.as_option().is_none());
+
+        let guide = call(Place::Guide {
+            repo: "team/app".into(),
+            number: 12,
+        });
+        let pr = guide.pr.as_option().unwrap();
+        assert_eq!(guide.kind, "guide");
+        assert_eq!(
+            (pr.owner.as_str(), pr.repo.as_str(), pr.index),
+            ("team", "app", 12)
+        );
+        assert!(pr.local.as_option().is_none());
+
+        let key = local::LocalRef {
+            path: "/work/app".into(),
+            mode: "staged".into(),
+            base: "main".into(),
+        }
+        .key();
+        let review = call(Place::Review {
+            repo: key,
+            number: 0,
+        });
+        let local = review.pr.as_option().unwrap().local.as_option().unwrap();
+        assert_eq!(review.kind, "review");
+        assert_eq!(
+            (
+                local.path.as_str(),
+                local.mode.as_str(),
+                local.base.as_str()
+            ),
+            ("/work/app", "staged", "main")
+        );
+
+        assert_eq!(call(Place::Briefing).kind, "briefing");
     }
 }

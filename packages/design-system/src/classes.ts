@@ -107,8 +107,10 @@ export const toolbarSpacer = 'min-w-2 flex-1';
 export const paneTitle = 'flex h-[26px] flex-none items-center gap-1.5 border-b border-[var(--ds-line)] bg-background px-2.5 font-mono text-[10px] font-medium uppercase leading-none tracking-[.07em] text-muted-foreground';
 export const paneCount = 'text-[var(--ds-meta)]';
 
-export const sidebar = 'flex min-h-0 flex-col border-r border-border bg-sidebar pb-2';
-export const sidebarBrand = 'flex flex-none items-center gap-2 px-3 pb-2.5';
+export const sidebar = 'flex min-h-0 flex-col border-r border-border bg-sidebar pt-2 pb-2';
+/** The title bar's corner, above the sidebar: the traffic lights in the app, the brand in a browser. */
+export const corner = 'flex min-w-[var(--ds-rail-w)] items-center border-r border-b border-border bg-[var(--ds-titlebar)]';
+export const brand = 'flex h-full w-full items-center gap-2 px-3';
 export const nav = 'min-h-0 flex-1 overflow-y-auto px-1.5';
 export const navCaption = 'px-2 pb-1.5 pt-3.5 font-mono text-[10px] font-medium uppercase leading-none tracking-[.09em] text-muted-foreground';
 export const navItem = `relative flex h-[30px] w-full items-center gap-2.5 rounded-[var(--ds-radius)] px-2 text-left font-sans text-[13px] leading-none text-foreground/85 ${motion} ${focusRing} before:absolute before:-left-1.5 before:bottom-[5px] before:top-[5px] before:w-0.5 before:bg-primary before:opacity-0 hover:bg-muted hover:text-foreground aria-[current=page]:bg-accent aria-[current=page]:font-medium aria-[current=page]:text-accent-foreground aria-[current=page]:before:opacity-100`;
