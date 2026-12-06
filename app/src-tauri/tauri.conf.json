@@ -1,20 +1,20 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "anvil",
+  "productName": "Anvil",
   "version": "0.1.0",
   "identifier": "com.rhsudo.anvil",
   "build": {
-    "beforeDevCommand": "npm run dev",
-    "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
-    "frontendDist": "../build"
+    "beforeDevCommand": "npm --prefix \"$(git rev-parse --show-toplevel)/ui\" run dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm --prefix \"$(git rev-parse --show-toplevel)/ui\" run build",
+    "frontendDist": "../../ui/build"
   },
   "app": {
     "windows": [
       {
-        "title": "anvil",
-        "width": 800,
-        "height": 600
+        "title": "Anvil",
+        "width": 1400,
+        "height": 900
       }
     ],
     "security": {
@@ -31,5 +31,16 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "cli": {
+      "description": "Anvil reviews pull requests on Forgejo.",
+      "subcommands": {
+        "pty": {
+          "description": "The terminal helper Anvil starts for agent sessions; not for direct use.",
+          "args": [{ "name": "socket", "index": 1, "takesValue": true, "required": true }]
+        }
+      }
+    }
   }
 }

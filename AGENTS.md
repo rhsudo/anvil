@@ -1,12 +1,12 @@
 # Agent instructions — Anvil
 
-Anvil reviews pull requests on Forgejo. One Rust binary serves a Svelte UI over ConnectRPC and opens in a browser tab. AI work runs through `pi`. It began as a port of an Electron app (the donor, below); that port is finished.
+Anvil reviews pull requests on Forgejo. One Rust binary serves a Svelte UI over ConnectRPC to a browser tab; the Tauri app (`app/`) runs the same server in-process and its window talks to it over IPC. AI work runs through `pi`. It began as a port of an Electron app (the donor, below); that port is finished.
 
 Plans and progress notes for each goal are local and not in this repository (`goals/`, `.ai/`). A pull request's description is its public record: what now works, the tests, deviations from the plan, known limits. A reviewer gets the context from it and from this file.
 
 ## Invariants
 
-1. No Electron. A browser tab talks to the local service.
+1. No Electron. A Tauri window or a browser tab talks to the local service.
 2. Domain state lives in Rust and is pushed to the UI as events. The UI keeps a projection plus one XState machine per optimistic action; it never decides a domain transition.
 3. Proto-first: `proto/anvil/v1/*.proto` is the single source of truth. Never hand-edit `ui/src/client/`.
 4. Fixtures in `tests/fixtures/` are frozen copies from the donor; never regenerate them, so a mismatch is a bug.
@@ -18,7 +18,7 @@ Plans and progress notes for each goal are local and not in this repository (`go
 
 ```sh
 cargo fmt                                    # CI checks it
-cargo clippy --all-targets -- -D warnings
+cargo clippy --all-targets -- -D warnings     # CI: --workspace --exclude anvil-app; the app's clippy runs in full CI
 cargo test -p anvil-core -p anvil-server
 buf lint && buf breaking --against '.git#branch=main'   # when protos change
 cd ui && npm run check && npm run lint       # when the UI changes
@@ -69,6 +69,7 @@ proto/anvil/v1/     ConnectRPC schema
 crates/core/         domain logic, no I/O: queue/, pr/, diff/, code/, ai/, local/
 crates/server/       axum + SQLite: rpc/ (a ConnectRPC controller per service), forgejo/, review/, ai/ (pi), local/, otp/
 ui/                  SvelteKit (static adapter), XState
+app/src-tauri/       the Tauri app (`anvil-app`): the server in-process, the window loads ui/
 ui/src/client/       generated ConnectRPC client, never edited
 tests/fixtures/      frozen fixtures copied from the donor
 e2e/                 Playwright

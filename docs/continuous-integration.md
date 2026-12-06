@@ -6,11 +6,16 @@ Forgejo Actions runs `scripts/ci.sh`. The workflows in `.forgejo/workflows/` onl
 | -------------------------------------------------- | ------------------------------ | --------------------------------------- |
 | Generated TS client matches the proto, `buf lint`  | Yes                            | Yes                                     |
 | `cargo fmt`, `clippy -D warnings`, `cargo test`    | Yes                            | Yes                                     |
+| `clippy` on the Tauri app (`anvil-app`)            | No                             | Yes                                     |
 | `svelte-check`, eslint, UI build                   | Yes                            | Yes                                     |
 | `buf breaking` against the previous commit         | No                             | Yes                                     |
 | Playwright                                         | Yes                            | Yes                                     |
 
 A pull request can merge green and still break `main` only through `buf breaking`, which compares against the previous commit and so runs on `main`. Fix a red `main`, or revert the change that broke it, before merging anything else.
+
+## The Tauri app
+
+`app/src-tauri` (`anvil-app`) is a workspace member, but it needs WebKit's development packages to compile on Linux. Light CI leaves it out (`cargo clippy --workspace --exclude anvil-app`), so pull requests don't pay for WebKit; full CI installs `libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev` (`main.yml`) and runs `cargo clippy -p anvil-app`. A change that breaks only the app therefore passes a PR and fails on `main`; run `cargo clippy -p anvil-app --all-targets -- -D warnings` locally (macOS has WebKit) when touching it. The `.app` bundle is built locally with `just app`, never in CI.
 
 ## Runner
 

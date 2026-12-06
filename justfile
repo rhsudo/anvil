@@ -18,6 +18,11 @@ serve:
 ui-build:
     cd ui && npm run build
 
+# Build the desktop app and open the fresh build. Stop the :7878 server first: two Anvils can't share the database.
+app:
+    npx tauri build --bundles app
+    open "${CARGO_TARGET_DIR:-target}/release/bundle/macos/Anvil.app"
+
 # Regenerate the TS client from proto/
 gen:
     cd ui && npm run gen

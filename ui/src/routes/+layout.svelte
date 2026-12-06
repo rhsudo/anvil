@@ -8,6 +8,7 @@
 	import TerminalCount from '#lib/TerminalCount.svelte';
 	import { watchTerminals } from '#lib/terminals.svelte.ts';
 	import { pollHealth, server } from '#lib/health.svelte.ts';
+	import { openExternal } from '#lib/ipc.ts';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -42,6 +43,9 @@
 		{ href: resolve('/'), label: 'Settings' }
 	];
 </script>
+
+<!-- In the app, links to other sites open in the default browser (a no-op in a browser tab). -->
+<svelte:window onclick={openExternal} />
 
 <svelte:head>
 	<link rel="icon" href={favicon} />

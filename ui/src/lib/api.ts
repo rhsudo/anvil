@@ -12,8 +12,10 @@ import { PrService } from '../client/anvil/v1/pr_pb.ts';
 import { QueueService } from '../client/anvil/v1/queue_pb.ts';
 import { SettingsService } from '../client/anvil/v1/settings_pb.ts';
 import { TerminalService } from '../client/anvil/v1/terminal_pb.ts';
+import { inTauri, ipcFetch } from './ipc.ts';
 
-const transport = createConnectTransport({ baseUrl: '/api' });
+// In the Tauri app over IPC, in a browser tab over HTTP: nobody chooses (goals/tauri, fact 2).
+const transport = createConnectTransport({ baseUrl: '/api', fetch: inTauri() ? ipcFetch : undefined });
 
 export const health = createClient(HealthService, transport);
 export const settings = createClient(SettingsService, transport);

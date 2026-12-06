@@ -64,7 +64,7 @@ pub fn lock(db: &Path, who: &str) -> io::Result<Lock> {
 pub struct Started {
     pub actors: Actors,
     pub listener: TcpListener,
-    _lock: Lock,
+    pub lock: Lock,
 }
 
 /// Locks the database (before anything writes to it), opens it, starts the servers and binds `addr`. Anvil's CLI
@@ -91,7 +91,7 @@ pub async fn start(db: &Path, addr: &str, who: &str) -> io::Result<Started> {
     Ok(Started {
         actors,
         listener,
-        _lock: lock,
+        lock,
     })
 }
 
