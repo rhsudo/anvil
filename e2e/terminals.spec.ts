@@ -65,7 +65,7 @@ test('an agent terminal runs beside a review, survives a reload and a second tab
 		await expect(screen(page)).toContainText(/size:\d+x\d+/);
 
 		// The header counts it; a reload redraws the screen as it was.
-		await expect(page.getByTestId('terminal-count')).toHaveText('Terminals: 1');
+		await expect(page.getByTestId('terminal-count')).toHaveText('terminals 1');
 		await page.reload();
 		await expect(screen(page)).toContainText('you said: hello');
 
@@ -77,16 +77,16 @@ test('an agent terminal runs beside a review, survives a reload and a second tab
 		await expect(screen(page)).toContainText('you said: from two');
 		await second.close();
 
-		// A bell wants the reader: a dot in the header and the list, cleared by opening the session.
+		// A bell wants the reader: the status bar and the list say so, cleared by opening the session.
 		await say(page, 'bell');
 		await expect(screen(page)).toContainText('rang');
 		await page.getByRole('link', { name: 'Local' }).click();
 		const row = page.getByTestId('terminal-session');
 		await expect(row.getByLabel('Wants you')).toBeVisible();
-		await expect(page.getByLabel('A session wants you')).toBeVisible();
+		await expect(page.getByTestId('attention')).toHaveText('● A session wants you');
 		await row.getByRole('link').click();
 		await expect(screen(page)).toContainText('rang');
-		await expect(page.getByLabel('A session wants you')).toHaveCount(0);
+		await expect(page.getByTestId('attention')).toHaveCount(0);
 
 		// Collapse returns to the review with the session in its panel; a shell joins it there.
 		await page.getByRole('link', { name: 'Back to the review panel' }).click();
@@ -98,16 +98,23 @@ test('an agent terminal runs beside a review, survives a reload and a second tab
 		await expect(panel.getByLabel('First prompt (optional)')).toHaveCount(0);
 		await panel.getByRole('button', { name: 'Start' }).click();
 		await expect(panel.getByRole('tab', { name: 'Shell' })).toBeVisible();
-		await expect(page.getByTestId('terminal-count')).toHaveText('Terminals: 2');
+		await expect(page.getByTestId('terminal-count')).toHaveText('terminals 2');
 
 		// A second Claude Code after the shell is numbered among its kind: 1 and 2, not by its place in the row.
 		await panel.getByRole('button', { name: '+ New session' }).click();
 		await panel.getByRole('button', { name: 'Start' }).click();
 		await expect(panel.getByRole('tab', { name: 'Claude Code 2' })).toBeVisible();
 		await expect(panel.getByRole('tab', { name: 'Claude Code 1' })).toBeVisible();
-		await expect(page.getByTestId('terminal-count')).toHaveText('Terminals: 3');
+		await expect(page.getByTestId('terminal-count')).toHaveText('terminals 3');
 		await panel.getByRole('link', { name: 'Expand' }).click();
 		await expect(page).toHaveURL(/\/local\/terminal\?id=/);
+		// The status bar's terminals menu opens any running session.
+		const expanded = new URL(page.url()).searchParams.get('id') ?? '';
+		await page.getByTestId('terminal-count').click();
+		const other = page.locator(`a[role=menuitem][href*="?id="]:not([href$="${expanded}"])`).first();
+		const id = new URL((await other.getAttribute('href')) ?? '', page.url()).searchParams.get('id');
+		await other.click();
+		await expect(page).toHaveURL(new RegExp(`/local/terminal\\?id=${id}$`));
 
 		// Stop all ends both; ended sessions stay listed until dismissed.
 		await page.getByRole('link', { name: 'Local' }).click();

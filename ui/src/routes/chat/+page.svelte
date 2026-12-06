@@ -66,7 +66,7 @@
 	});
 </script>
 
-<div class="flex h-[calc(100dvh-7rem)] flex-col gap-4">
+<div class="flex h-full flex-col gap-4">
 	<div class="flex flex-wrap items-end gap-4">
 		<h1 class="mr-auto text-xl font-semibold">Chat</h1>
 		<label class="flex flex-col gap-1">

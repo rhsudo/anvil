@@ -54,8 +54,8 @@
 		};
 	});
 
-	function enabledItems(): HTMLButtonElement[] {
-		return element ? [...element.querySelectorAll<HTMLButtonElement>('[role=menuitem]:not(:disabled)')] : [];
+	function enabledItems(): HTMLElement[] {
+		return element ? [...element.querySelectorAll<HTMLElement>('[role=menuitem]:not(:disabled)')] : [];
 	}
 
 	function focusItem(index: number) {
@@ -67,7 +67,7 @@
 
 	function keydown(event: KeyboardEvent) {
 		const all = enabledItems();
-		const at = all.indexOf(document.activeElement as HTMLButtonElement);
+		const at = all.indexOf(document.activeElement as HTMLElement);
 		const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: all.length - 1 }[event.key];
 		if (next === undefined) return;
 		event.preventDefault();
@@ -90,6 +90,11 @@
 				<hr class="my-1 border-0 border-t border-[var(--ds-line)]" />
 			{:else if item.caption}
 				<div class={menuCaption}>{item.caption}</div>
+			{:else if item.href && !item.disabled}
+				<a href={item.href} class={menuItem} role="menuitem" title={item.why ?? ''} onclick={() => choose(item)}>
+					<span>{item.label}</span>
+					{#if item.hint || item.why}<span class={menuWhy}>{item.why ?? item.hint}</span>{/if}
+				</a>
 			{:else}
 				<button type="button" class={menuItem} role="menuitem" disabled={item.disabled} title={item.why ?? ''} onclick={() => choose(item)}>
 					<span>{item.label}</span>

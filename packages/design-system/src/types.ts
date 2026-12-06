@@ -54,6 +54,8 @@ export type IconName =
 export interface NavItemData {
 	id: string;
 	label: string;
+	/** A link to its screen: the item renders <a href>, so the router, middle-click and links' roles work. */
+	href?: string;
 	icon: IconName;
 	badge?: string;
 	/** A badge that needs attention fills with the primary ink. */
@@ -87,6 +89,8 @@ export interface StatusItemData {
 	separator?: boolean;
 	/** The streams behind this item (runs, sessions): it opens a menu to jump to one. */
 	menu?: MenuItemData[];
+	/** A test id for the item's element. */
+	testid?: string;
 }
 
 export interface ReviewState {
@@ -169,6 +173,8 @@ export interface MenuItemData {
 	disabled?: boolean;
 	separator?: boolean;
 	caption?: string;
+	/** A destination: the item is a link, so the router and middle-click work. */
+	href?: string;
 	onselect?: () => void;
 }
 

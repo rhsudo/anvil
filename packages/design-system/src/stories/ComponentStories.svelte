@@ -90,7 +90,7 @@
 		{
 			caption: 'Review',
 			items: [
-				{ id: 'overview', label: 'Overview', icon: 'overview' as const, badge: '1', hot: true },
+				{ id: 'overview', label: 'Overview', icon: 'overview' as const, badge: '1', hot: true, href: '#overview' },
 				{ id: 'queue', label: 'Queue', icon: 'queue', badge: '1' }
 			]
 		},

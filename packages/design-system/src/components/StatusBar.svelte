@@ -30,6 +30,7 @@
 			<button
 				type="button"
 				class="{statusItem} {openId === item.id ? 'bg-muted text-foreground' : ''}"
+				data-testid={item.testid}
 				title={item.title ?? item.label}
 				aria-haspopup="menu"
 				aria-expanded={openId === item.id}
@@ -43,12 +44,12 @@
 				<Icon name="chevron-down" size={11} class="rotate-180 opacity-70" />
 			</button>
 		{:else if item.onclick}
-			<button type="button" class={statusItem} title={item.title ?? item.label} onclick={item.onclick}>
+			<button type="button" class={statusItem} data-testid={item.testid} title={item.title ?? item.label} onclick={item.onclick}>
 				{#if item.beacon}<i class="{beacon} {beaconTone[item.beacon]}"></i>{/if}
 				<span>{item.label}</span>
 			</button>
 		{:else}
-			<span class={statusItem} title={item.title ?? item.label}>
+			<span class={statusItem} data-testid={item.testid} title={item.title ?? item.label}>
 				{#if item.beacon}<i class="{beacon} {beaconTone[item.beacon]}"></i>{/if}
 				<span>{item.label}</span>
 			</span>

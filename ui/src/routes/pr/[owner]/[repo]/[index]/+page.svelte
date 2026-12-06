@@ -19,6 +19,7 @@
 	import type { ReviewThread } from '../../../../../client/anvil/v1/pr_pb.ts';
 	import { resetReview, type Place } from '#lib/review.svelte.ts';
 	import { untrack } from 'svelte';
+	import { openTab } from '#lib/tabs.svelte.ts';
 	import type { GetPrResponse } from '../../../../../client/anvil/v1/pr_pb.ts';
 
 	// Keyed by a string, so a tab switch (same PR, new query) keeps the same object and nothing reloads.
@@ -57,6 +58,13 @@
 			})
 			.catch((e) => current && (error = ConnectError.from(e).rawMessage));
 		return () => (current = false);
+	});
+
+	// The tab strip holds this PR: at once by its number, then by its title once loaded.
+	$effect(() => {
+		const repo = `${prRef.owner}/${prRef.repo}`;
+		const title = detail?.pr?.title ?? '';
+		untrack(() => openTab({ repo, number: prRef.index, title }));
 	});
 
 	/** After an action: the PR again (state, title, update time), keeping what the page shows. */
