@@ -8,6 +8,7 @@
   --color-foreground: var(--foreground);
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
+  --font-code: var(--font-code);
   --font-serif: var(--font-serif);
   --font-display: var(--font-display);
   --color-sidebar-ring: var(--sidebar-ring);

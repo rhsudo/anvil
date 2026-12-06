@@ -43,7 +43,7 @@
 			{#if st.output}
 				<details>
 					<summary class="cursor-pointer text-muted-foreground">Output</summary>
-					<pre class="max-h-60 overflow-auto rounded-md bg-muted p-2 font-mono text-[12px] whitespace-pre-wrap">{st.output}</pre>
+					<pre class="max-h-60 overflow-auto rounded-md bg-muted p-2 font-code text-[12px] whitespace-pre-wrap">{st.output}</pre>
 				</details>
 			{/if}
 		</li>

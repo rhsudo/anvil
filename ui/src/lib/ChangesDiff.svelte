@@ -286,7 +286,7 @@
 					{@const spots = commit ? undefined : spotsIn(file.path)}
 					{@const ranged = commit ? undefined : rangesIn(file.path)}
 					<div
-						class="[content-visibility:auto] data-pending:animate-pulse data-pending:bg-white/5 [--diffs-font-family:var(--font-mono)] [--diffs-font-size:var(--type-code)] [--diffs-line-height:var(--leading-code)]"
+						class="[content-visibility:auto] data-pending:animate-pulse data-pending:bg-white/5 [--diffs-font-family:var(--font-code)] [--diffs-font-size:var(--type-code)] [--diffs-line-height:var(--leading-code)]"
 						style:--slice-top={i > 0 ? '0px' : undefined}
 						style:--slice-bottom={i < hunk.slices.length - 1 ? '0px' : undefined}
 						style:--slice-scrollbar={i < hunk.slices.length - 1 ? 'none' : undefined}

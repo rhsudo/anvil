@@ -124,7 +124,7 @@
 					<details class="{caption} max-w-full" data-testid="tool">
 						<summary class="cursor-pointer font-mono">{tool.name} {tool.args}{tool.result === undefined ? ' …' : ''}</summary>
 						{#if tool.result !== undefined}
-							<pre class="mt-1 max-h-60 overflow-auto rounded-md bg-muted p-2 {tool.isError ? 'text-destructive' : ''}">{tool.result}</pre>
+							<pre class="mt-1 max-h-60 overflow-auto rounded-md bg-muted p-2 font-code {tool.isError ? 'text-destructive' : ''}">{tool.result}</pre>
 						{/if}
 					</details>
 				{/each}

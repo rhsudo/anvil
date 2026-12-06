@@ -210,7 +210,7 @@
 			{:else if gs.state.value.answer}
 				<details class="mt-2 {caption}">
 					<summary class="cursor-pointer">What pi answered</summary>
-					<pre class="mt-1 h-64 overflow-x-hidden overflow-y-auto font-mono text-[11.5px] whitespace-pre-wrap [overflow-wrap:anywhere]">{gs.state.value.answer}</pre>
+					<pre class="mt-1 h-64 overflow-x-hidden overflow-y-auto font-code text-[11.5px] whitespace-pre-wrap [overflow-wrap:anywhere]">{gs.state.value.answer}</pre>
 				</details>
 			{/if}
 		</div>
