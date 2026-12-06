@@ -23,7 +23,7 @@ use anvil_core::ai::json_repair::{json_error_excerpt, parse_model_json};
 use anvil_core::markdown::render;
 
 use crate::actors::{self, AppError};
-use crate::ai::agent::{Agent, Model, Out};
+use crate::ai::agent::{Agent, Model, Out, Place, QueueCall};
 use crate::proto::anvil::v1 as pb;
 use crate::review::pr::{GetGuideSource, GuideSource, PrActor};
 use anvil_core::ai::pi_events::ChatEvent;
@@ -510,6 +510,10 @@ impl Guides {
         let msg = guides::Draw {
             key,
             label: crate::local::label(repo, number),
+            place: Place::Guide {
+                repo: repo.to_string(),
+                number,
+            },
             prepared,
             work: self.work.clone(),
         };
@@ -835,6 +839,7 @@ impl Run {
         work: &Work,
         key: &str,
         label: &str,
+        place: Place,
         options: &GuideOptions,
         jobs: Vec<PictureJob>,
     ) {
@@ -857,7 +862,10 @@ impl Run {
                     agent: agent.clone(),
                     model: options.model.clone(),
                     thinking: options.thinking.clone(),
-                    label: format!("Picture {} of {count} · {label}", i + 1),
+                    call: QueueCall {
+                        label: format!("Picture {} of {count} · {label}", i + 1),
+                        place: place.clone(),
+                    },
                 };
                 let picture =
                     match crate::ai::illustrations::draw(&model, &job.source, &job.brief).await {
@@ -911,6 +919,8 @@ pub struct Written {
     outcome: Result<Result<(pb::Guide, Vec<PictureJob>), pb::watch_guide_response::State>, Reason>,
     chat: String,
     label: String,
+    /// Where the guide shows: the queue links its pictures there.
+    place: Place,
     options: GuideOptions,
     work: Work,
 }
@@ -936,6 +946,7 @@ pub mod guides {
     pub struct Draw {
         pub key: String,
         pub label: String,
+        pub place: Place,
         pub prepared: Result<(i64, GuideOptions, Vec<PictureJob>), AppError>,
         pub(super) work: Work,
     }
@@ -978,6 +989,7 @@ impl GenServer for GuidesServer {
             outcome,
             chat,
             label,
+            place,
             options,
             work,
         } = *w;
@@ -1009,7 +1021,7 @@ impl GenServer for GuidesServer {
                 s.state = Some(failed(format!("The guide stopped: {reason}"), ""));
             }
         });
-        run.start_pictures(&work, &key, &label, &options, jobs);
+        run.start_pictures(&work, &key, &label, place, &options, jobs);
         Flow::Continue
     }
 }
@@ -1093,8 +1105,18 @@ impl HandleCall<guides::Begin> for GuidesServer {
             return Reply::now(Err(AppError::Precondition(e)));
         }
         let label = crate::local::label(&repo, number);
+        let place = Place::Guide {
+            repo: repo.clone(),
+            number,
+        };
         work.agent
-            .set_label(&chat, &format!("Guide · {label}"))
+            .set_call(
+                &chat,
+                QueueCall {
+                    label: format!("Guide · {label}"),
+                    place: place.clone(),
+                },
+            )
             .await;
         // Borrowed again after the awaits; nothing else ran meanwhile (one message at a time).
         let run = self.attach(&attach);
@@ -1128,6 +1150,7 @@ impl HandleCall<guides::Begin> for GuidesServer {
                 outcome,
                 chat,
                 label,
+                place,
                 options,
                 work,
             })
@@ -1185,7 +1208,7 @@ impl HandleCall<guides::Draw> for GuidesServer {
                 }
             }
         });
-        run.start_pictures(&d.work, &d.key, &d.label, &options, jobs);
+        run.start_pictures(&d.work, &d.key, &d.label, d.place, &options, jobs);
         Reply::now(Ok(()))
     }
 }

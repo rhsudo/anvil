@@ -218,7 +218,23 @@ message WatchModelQueueRequest {}
 message WatchModelQueueResponse {
   // How many model calls may run at once.
   uint32 limit = 1;
-  // What runs, oldest first, and what waits, in the order it will run ("Guide · team/app#12", "Briefing").
+  // What runs, oldest first, and what waits, in the order it will run ("Guide · team/app#12", "Briefing"). The labels
+  // of running_calls and waiting_calls, kept for older readers.
   repeated string running = 2;
   repeated string waiting = 3;
+  // The same calls, each with where its work shows.
+  repeated QueueCall running_calls = 4;
+  repeated QueueCall waiting_calls = 5;
+}
+
+// A model call in the queue and where its work shows, so the reader can go there.
+message QueueCall {
+  // How the queue names it ("Guide · team/app#12").
+  string label = 1;
+  // chat, guide (its text or pictures), review or briefing (a PR's or the daily one; both show on the queue).
+  string kind = 2;
+  // A guide's or a review's PR, or local review (`PrRef.local`); unset otherwise.
+  PrRef pr = 3;
+  // A chat's id; empty otherwise.
+  string chat_id = 4;
 }

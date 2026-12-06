@@ -11,28 +11,50 @@ pub enum Priority {
     Background,
 }
 
+/// A model call as the queue shows it: its name, and where its work shows (so the reader can go there).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueueCall {
+    /// "Guide · team/app#12", "Briefing".
+    pub label: String,
+    pub place: Place,
+}
+
+/// Where a call's work shows. `repo` is a review key: `owner/name`, or a local review's key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// A chat, by its id.
+    Chat(String),
+    /// A guide (its text or its pictures) on a PR or a local review.
+    Guide { repo: String, number: u64 },
+    /// An AI review on a PR or a local review.
+    Review { repo: String, number: u64 },
+    /// A briefing: a PR's (in its queue row) or the daily one (the queue's briefing bar); both show on the queue.
+    Briefing,
+}
+
+/// What runs and what waits; `T` is how a call is named (`QueueCall` in the server).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Snapshot {
+pub struct Snapshot<T> {
     pub limit: u32,
     /// What runs, oldest first.
-    pub running: Vec<String>,
+    pub running: Vec<T>,
     /// What waits, in the order it will run.
-    pub waiting: Vec<String>,
+    pub waiting: Vec<T>,
 }
 
 /// A call in the line: its id, the model it calls, and how the queue names it.
-type Entry = (u64, String, String);
+type Entry<T> = (u64, String, T);
 
 #[derive(Debug)]
-pub struct Line {
+pub struct Line<T> {
     limit: u32,
-    running: Vec<Entry>,
-    interactive: VecDeque<Entry>,
-    background: VecDeque<Entry>,
+    running: Vec<Entry<T>>,
+    interactive: VecDeque<Entry<T>>,
+    background: VecDeque<Entry<T>>,
 }
 
-impl Line {
-    pub fn new(limit: u32) -> Line {
+impl<T: Clone> Line<T> {
+    pub fn new(limit: u32) -> Line<T> {
         Line {
             limit: limit.max(1),
             running: vec![],
@@ -46,8 +68,8 @@ impl Line {
     }
 
     /// Joins the line for `model`; true when the call may start now.
-    pub fn join(&mut self, id: u64, priority: Priority, model: &str, label: &str) -> bool {
-        let entry = (id, model.to_string(), label.to_string());
+    pub fn join(&mut self, id: u64, priority: Priority, model: &str, label: T) -> bool {
+        let entry = (id, model.to_string(), label);
         if !self.order().any(|e| e.1 == model) && self.free(model) {
             self.running.push(entry);
             return true;
@@ -84,7 +106,7 @@ impl Line {
             .count()
     }
 
-    pub fn snapshot(&self) -> Snapshot {
+    pub fn snapshot(&self) -> Snapshot<T> {
         Snapshot {
             limit: self.limit,
             running: self.running.iter().map(|e| e.2.clone()).collect(),
@@ -96,7 +118,7 @@ impl Line {
         (self.running.iter().filter(|e| e.1 == model).count() as u32) < self.limit
     }
 
-    fn order(&self) -> impl Iterator<Item = &Entry> {
+    fn order(&self) -> impl Iterator<Item = &Entry<T>> {
         self.interactive.iter().chain(self.background.iter())
     }
 

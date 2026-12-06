@@ -155,7 +155,7 @@ pub struct PiAsk {
     pub model: String,
     pub thinking: String,
     /// How the model queue names these calls ("Pictures · owner/repo#12").
-    pub label: String,
+    pub call: crate::ai::agent::QueueCall,
 }
 
 impl Ask for PiAsk {
@@ -188,7 +188,7 @@ impl Ask for PiAsk {
                 model: &self.model,
                 thinking: &self.thinking,
                 limit,
-                label: &self.label,
+                call: self.call.clone(),
                 priority: Priority::Background,
             })
             .await?;

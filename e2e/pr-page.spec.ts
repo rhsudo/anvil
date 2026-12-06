@@ -205,6 +205,26 @@ test('the shell: ⌘B and its chip narrow the sidebar to icons; no palette chip 
 	await expect.poll(async () => (await nav.boundingBox())!.width).toBe(wide);
 });
 
+test('the shell: the title bar spans the window, its tabs start where the screen does, and the rail leaves room for the traffic lights', async ({ page }) => {
+	await signIn(page);
+	await page.goto('/pr/team/page/1');
+	const nav = page.getByRole('navigation', { name: 'Anvil' });
+	const strip = page.getByRole('tablist', { name: 'Open pull requests' });
+	const box = async () => ({ nav: (await nav.boundingBox())!, strip: (await strip.boundingBox())! });
+	for (const collapsed of [false, true]) {
+		if (collapsed) await page.keyboard.press('ControlOrMeta+b');
+		await expect.poll(async () => (await nav.boundingBox())!.width < 150).toBe(collapsed);
+		const b = await box();
+		// The bar is above the sidebar, and the tabs line up with the sidebar's edge (its 1px border aside).
+		expect(b.strip.y + b.strip.height).toBeLessThanOrEqual(b.nav.y + 1);
+		expect(Math.abs(b.strip.x - (b.nav.x + b.nav.width))).toBeLessThanOrEqual(6);
+		// The traffic lights sit at x 14 and need ~78px: no tab starts before that.
+		expect(b.strip.x).toBeGreaterThanOrEqual(78);
+	}
+	// In a browser tab the corner holds the brand.
+	await expect(page.locator('[data-tauri-drag-region]').filter({ hasText: 'Anvil' })).toHaveCount(1);
+});
+
 test('the shell: a page taller than the window keeps its bottom space when scrolled to the end', async ({ page }) => {
 	await signIn(page);
 	await page.setViewportSize({ width: 1280, height: 360 });

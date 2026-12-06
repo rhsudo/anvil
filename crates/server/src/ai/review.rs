@@ -29,7 +29,7 @@ use anvil_core::diff::gaps::Side;
 use anvil_core::local::work::remote_repo;
 
 use crate::actors::{self, AppError};
-use crate::ai::agent::{Agent, Profile};
+use crate::ai::agent::{Agent, Place, Profile, QueueCall};
 use crate::ai::guide::{ask, message, nonce, now_ms};
 use crate::local::{self, parse_key};
 use crate::proto::anvil::v1 as pb;
@@ -491,7 +491,16 @@ impl Work {
             }
         });
         self.agent
-            .set_label(chat, &format!("Review · {}", local::label(repo, number)))
+            .set_call(
+                chat,
+                QueueCall {
+                    label: format!("Review · {}", local::label(repo, number)),
+                    place: Place::Review {
+                        repo: repo.to_string(),
+                        number,
+                    },
+                },
+            )
             .await;
         *answer = ask(&self.agent, chat, &prompt, LIMIT, || {
             // The clock starts when the model is free, not while the review waits its turn.

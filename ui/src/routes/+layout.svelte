@@ -4,7 +4,7 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { AppShell, Banner, Sidebar, StatusBar, TabStrip, type NavGroupData, type NavItemData, type StatusItemData } from '@anvil/design-system';
+	import { AppShell, Banner, Brand, Sidebar, StatusBar, TabStrip, type NavGroupData, type NavItemData, type StatusItemData } from '@anvil/design-system';
 	import favicon from '#lib/assets/favicon.svg';
 	import { folderName, kindLabel, sessions, watchTerminals } from '#lib/terminals.svelte.ts';
 	import { proposals } from '#lib/issues.svelte.ts';
@@ -13,7 +13,9 @@
 	import { closeTab, tabs as openPrs } from '#lib/tabs.svelte.ts';
 	import { tabKey, type OpenPr } from '#lib/tabs.ts';
 	import { prParams } from '#lib/links.ts';
-	import { openExternal } from '#lib/ipc.ts';
+	import { queueTarget } from '#lib/queueLinks.ts';
+	import type { QueueCall } from '../client/anvil/v1/agent_pb.ts';
+	import { inTauri, openExternal } from '#lib/ipc.ts';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -80,6 +82,21 @@
 	}
 
 	// The status bar: what runs, and a way to each of it.
+	// A model call links to where its work shows (a PR's Guide or Review tab, a local review, a chat, a briefing).
+	function callItem(call: QueueCall) {
+		const t = queueTarget(call);
+		const href =
+			t.to === 'pr'
+				? `${resolve('/pr/[owner]/[repo]/[index]', { owner: t.owner, repo: t.repo, index: t.index })}?tab=${t.tab}`
+				: t.to === 'local'
+					? `${resolve('/local/review')}?${t.query}`
+					: t.to === 'chat'
+						? `${resolve('/chat')}?chat=${encodeURIComponent(t.id)}`
+						: t.to === 'queue'
+							? resolve('/queue')
+							: undefined;
+		return { label: call.label, href, disabled: !href };
+	}
 	const sessionItem = (s: (typeof sessions.list)[number]) => ({
 		label: `${kindLabel(s.kind)} · ${folderName(s.cwd)}`,
 		href: `${resolve('/local/terminal')}?id=${encodeURIComponent(s.id)}`
@@ -95,12 +112,8 @@
 			items.push({
 				id: 'model',
 				testid: 'model-queue',
-				label: `model: ${now.join(', ')}${waiting.length ? ` · ${waiting.length} waiting` : ''}`,
-				menu: [
-					{ caption: 'Running' },
-					...now.map((label) => ({ label, disabled: true })),
-					...(waiting.length ? [{ caption: 'Waiting' }, ...waiting.map((label) => ({ label, disabled: true }))] : [])
-				]
+				label: `model: ${now.map((c) => c.label).join(', ')}${waiting.length ? ` · ${waiting.length} waiting` : ''}`,
+				menu: [{ caption: 'Running' }, ...now.map(callItem), ...(waiting.length ? [{ caption: 'Waiting' }, ...waiting.map(callItem)] : [])]
 			});
 		}
 		if (running.length)
@@ -135,6 +148,10 @@
 
 <div class="h-dvh">
 	<AppShell>
+		{#snippet corner()}
+			<!-- In the app the corner stays empty: the traffic lights sit there. -->
+			{#if !inTauri()}<Brand compact={collapsed} />{/if}
+		{/snippet}
 		{#snippet sidebar()}
 			<Sidebar {groups} {pinned} current={page.url.pathname} {collapsed} />
 		{/snippet}
