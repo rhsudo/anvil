@@ -1,0 +1,129 @@
+//! Starting Anvil: the database, the lock that keeps a second Anvil off it, the servers and the listener. Server mode
+//! (`main.rs`) and the app share this, so both use the same database the same way (goals/tauri, facts 10 and 11).
+
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{self, Read, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use tokio::net::TcpListener;
+
+use crate::Actors;
+
+/// The database: `ANVIL_DB` when set (pass `std::env::var_os("ANVIL_DB")`), else `<data dir>/anvil/anvil.db`.
+pub fn db_path(env: Option<OsString>) -> PathBuf {
+    env.map(PathBuf::from).unwrap_or_else(|| {
+        dirs::data_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("anvil")
+            .join("anvil.db")
+    })
+}
+
+/// Held while this Anvil uses its database; dropping it lets another start. The file is opened close-on-exec (Rust's
+/// default), so the terminal helper, which outlives Anvil, never inherits it.
+pub struct Lock {
+    _file: File,
+}
+
+/// Takes `<db>.lock` for `who` ("the server at 127.0.0.1:7878"), or refuses, naming the Anvil that holds it.
+pub fn lock(db: &Path, who: &str) -> io::Result<Lock> {
+    if let Some(dir) = db.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut path = db.as_os_str().to_owned();
+    path.push(".lock");
+    let mut file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(PathBuf::from(path))?;
+    match file.try_lock() {
+        Ok(()) => {
+            file.set_len(0)?;
+            file.rewind()?;
+            write!(file, "{who}, pid {}", std::process::id())?;
+            Ok(Lock { _file: file })
+        }
+        Err(TryLockError::WouldBlock) => {
+            let mut holder = String::new();
+            file.read_to_string(&mut holder)?;
+            Err(io::Error::other(format!(
+                "Anvil is already running on this database: {}. Stop it first, or set ANVIL_DB to use another \
+                 database.",
+                holder.trim()
+            )))
+        }
+        Err(TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// A started Anvil: its servers, its listener (not yet serving) and the database lock, held as long as this is.
+pub struct Started {
+    pub actors: Actors,
+    pub listener: TcpListener,
+    _lock: Lock,
+}
+
+/// Locks the database (before anything writes to it), opens it, starts the servers and binds `addr`. Anvil's CLI
+/// directories then point their MCP entry at `addr`.
+pub async fn start(db: &Path, addr: &str, who: &str) -> io::Result<Started> {
+    let lock = lock(db, who)?;
+    let pool = crate::open_db(db).await.map_err(io::Error::other)?;
+    let mut actors = crate::start_actors(pool, Duration::from_secs(1))
+        .await
+        .map_err(|e| io::Error::other(format!("starting Anvil's servers failed: {e}")))?;
+    // pi's config directory sits beside the database, so a copy of the database gets its own.
+    if let Some(dir) = db.parent() {
+        actors.set_agent(
+            actors
+                .agent
+                .with_config(crate::ai::agent::PiConfig::new(dir)),
+        );
+    }
+    let listener = TcpListener::bind(addr).await?;
+    // Best effort: a file there that Anvil does not own (Claude Code's `.claude.json`, say) must never stop Anvil.
+    if let Err(e) = actors.terminals.cli().write(addr) {
+        eprintln!("anvil: setting up the CLI directories failed: {e}");
+    }
+    Ok(Started {
+        actors,
+        listener,
+        _lock: lock,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_database_is_anvil_db_unless_set() {
+        assert_eq!(
+            db_path(Some("/tmp/x.db".into())),
+            PathBuf::from("/tmp/x.db")
+        );
+        assert!(db_path(None).ends_with("anvil/anvil.db"));
+    }
+
+    #[test]
+    fn a_second_anvil_on_one_database_is_refused_naming_the_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("anvil.db");
+        let first = lock(&db, "the server at A").unwrap();
+        let refused = lock(&db, "the app").err().unwrap().to_string();
+        assert!(
+            refused.contains(&format!(
+                "already running on this database: the server at A, pid {}",
+                std::process::id()
+            )),
+            "{refused}"
+        );
+        // Another database is its own.
+        lock(&dir.path().join("other.db"), "the app").unwrap();
+        drop(first);
+        lock(&db, "the app").unwrap();
+    }
+}

@@ -50,7 +50,7 @@ The repo is on Forgejo (`origin` = `git.example.com/rh/anvil`). You may commit, 
 
 ## Running Anvil locally
 
-- The user's own Anvil runs on `127.0.0.1:7878`: never touch it. Demos use `ANVIL_ADDR=127.0.0.1:7879` and are stopped by PID or port, never by process name.
+- The user's own Anvil runs on `127.0.0.1:7878`: never touch it. Demos use `ANVIL_ADDR=127.0.0.1:7879 ANVIL_DB=<temp dir>/anvil.db` (the user's database is locked by their Anvil, and a demo must never write to it) and are stopped by PID or port, never by process name.
 - Never share `CARGO_TARGET_DIR` between a git worktree and the main checkout: debug builds read `ui/build` from the path they were built at.
 
 ## Docs (read when)
