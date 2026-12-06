@@ -108,6 +108,6 @@
 		</div>
 	{:else}
 		<p class="text-[length:var(--type-control)] text-muted-foreground" role="status">{s.state === 'closed' ? 'Closed' : s.state === 'cancelled' ? 'Cancelled' : s.state === 'paused' ? 'Paused' : 'Ended'} {new Date(s.endedAt).toLocaleString()}{s.exitCode ? ` (exit ${s.exitCode})` : ''}. Its last screen:</p>
-		<pre class="min-h-0 flex-1 overflow-auto rounded-md bg-black p-2 font-mono text-[13px] text-white" data-testid="last-screen">{s.lastScreen}</pre>
+		<pre class="min-h-0 flex-1 overflow-auto rounded-md bg-black p-2 font-code text-[13px] text-white" data-testid="last-screen">{s.lastScreen}</pre>
 	{/if}
 </div>

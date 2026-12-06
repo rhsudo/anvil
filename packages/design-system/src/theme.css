@@ -113,4 +113,6 @@
 
 	--font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
 	--font-mono: 'Geist Mono Variable', ui-monospace, monospace;
+	/* Code you read (diffs, code blocks, logs, the terminal): the editor's stack, apart from the chrome's mono. */
+	--font-code: Menlo, Monaco, 'Courier New', monospace;
 }

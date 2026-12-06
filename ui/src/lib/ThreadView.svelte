@@ -31,7 +31,7 @@
 			<button type="button" class="{ghost} ml-auto" onclick={onopen}>Open in Changes</button>
 		</div>
 		{#if hunk.length && !(resolved && !expanded)}
-			<pre class="overflow-x-auto border-b bg-muted px-3 py-1 font-mono text-[length:var(--type-code)]">{hunk.join('\n')}</pre>
+			<pre class="overflow-x-auto border-b bg-muted px-3 py-1 font-code text-[length:var(--type-code)]">{hunk.join('\n')}</pre>
 		{/if}
 	{/if}
 	{#if resolved && !expanded}

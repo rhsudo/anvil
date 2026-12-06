@@ -91,7 +91,7 @@
 <div
 	bind:this={box}
 	onscroll={() => box && (following = box.scrollHeight - box.scrollTop - box.clientHeight < 24)}
-	class="h-64 overflow-x-hidden overflow-y-auto rounded-md border bg-muted/30 px-3 py-2 font-mono text-[11.5px] leading-relaxed"
+	class="h-64 overflow-x-hidden overflow-y-auto rounded-md border bg-muted/30 px-3 py-2 font-code text-[11.5px] leading-relaxed"
 	data-testid="pi-log"
 >
 	{#if watchError}<p role="alert" class="text-destructive">{watchError}</p>{/if}

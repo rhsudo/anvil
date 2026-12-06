@@ -28,6 +28,12 @@
 		{ name: 'type-code', css: '--type-code', use: 'diff and logs' }
 	];
 
+	const families: { name: string; css: string; use: string; sample: string }[] = [
+		{ name: 'font-sans', css: '--font-sans', use: 'reading text: titles, descriptions, chat, settings', sample: 'The quick brown fox reviews a pull request.' },
+		{ name: 'font-mono', css: '--font-mono', use: 'chrome and data: captions, headers, badges, paths, numbers', sample: 'QUEUE · rh/anvil#70 · 27 m' },
+		{ name: 'font-code', css: '--font-code', use: 'code you read: diffs, code blocks, logs, the terminal', sample: 'export const a = 2; // 0O 1lI {}' }
+	];
+
 	const scale: { name: string; css: string; use: string }[] = [
 		{ name: 'radius', css: '--ds-radius', use: 'every control and surface' },
 		{ name: 'row-h', css: '--ds-row-h', use: 'a data row' },
@@ -87,9 +93,19 @@
 	<section class="flex flex-col gap-3 border-b border-border pb-8">
 		<h2 class="m-0 font-sans text-[15px] font-semibold">Type</h2>
 		<p class="m-0 max-w-[70ch] font-sans text-[12px] leading-[1.5] text-muted-foreground">
-			Two rules keep 12px chrome legible: chrome and data are mono (nav captions, column headers, badges, status bar,
-			paths, numbers); reading text is sans. Nothing else gets mono.
+			Three families, one job each: reading text is sans; chrome and data are mono (nav captions, column headers, badges,
+			status bar, paths, numbers), which keeps 12px chrome legible; code you read is the editor's font. Nothing else gets
+			mono.
 		</p>
+		<div class="flex flex-col gap-2">
+			{#each families as entry (entry.name)}
+				<div class="flex items-baseline gap-4">
+					<span class="w-32 flex-none font-mono text-[11px] text-muted-foreground">{entry.name}</span>
+					<span style:font-family={`var(${entry.css})`} class="text-[13px]">{entry.sample}</span>
+					<span class="ml-auto font-sans text-[12px] text-muted-foreground">{entry.use}</span>
+				</div>
+			{/each}
+		</div>
 		<div class="flex flex-col gap-2">
 			{#each type as entry (entry.name)}
 				<div class="flex items-baseline gap-4">

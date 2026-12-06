@@ -119,7 +119,7 @@
 	 * It watches the text itself: Svelte runs an action's `update` before the new text is in place. */
 	const done = (c: PrCheck) => c.steps.filter((s) => s.group !== 'running').length;
 	const filterButton = 'rounded-md px-2 py-1 text-[length:var(--type-control)] aria-pressed:bg-accent aria-pressed:font-medium hover:bg-accent';
-	const pre = 'max-h-[840px] overflow-auto bg-muted p-4 font-mono text-xs leading-relaxed';
+	const pre = 'max-h-[840px] overflow-auto bg-muted p-4 font-code text-xs leading-relaxed';
 </script>
 
 {#snippet row(c: PrCheck)}

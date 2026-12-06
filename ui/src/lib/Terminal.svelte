@@ -21,7 +21,8 @@
 	onMount(() => {
 		const term = new Terminal({
 			cursorBlink: true,
-			fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+			// The theme's code font (xterm draws on a canvas, so it takes the family, not the CSS variable).
+			fontFamily: getComputedStyle(box).getPropertyValue('--font-code').trim(),
 			fontSize: 13,
 			scrollback: 10_000,
 			allowProposedApi: true
