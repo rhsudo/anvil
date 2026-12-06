@@ -33,7 +33,8 @@ if [ "$(zig version 2>/dev/null)" != 0.15.2 ]; then
 fi
 
 cargo fmt --all --check
-cargo clippy --all-targets -- -D warnings
+# The app needs WebKit's dev packages, which only full CI installs; its clippy runs below.
+cargo clippy --workspace --exclude anvil-app --all-targets -- -D warnings
 cargo test -p anvil-core -p anvil-server
 
 (cd ui && npm run check && npm run lint && npm run test && npm run build)
@@ -45,6 +46,7 @@ npx playwright install --with-deps chromium
 ANVIL_E2E_PORT="${ANVIL_E2E_PORT:-$((20000 + RANDOM % 20000))}" npx playwright test
 
 if [ "$mode" = full ]; then
+  cargo clippy -p anvil-app --all-targets -- -D warnings
   if git rev-parse -q --verify HEAD~1 >/dev/null; then
     "$buf" breaking --against '.git#ref=HEAD~1'
   else
