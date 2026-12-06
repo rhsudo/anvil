@@ -15,6 +15,7 @@
 
 use anvil_core::pr::merge_conflicts::MergeStates;
 use anvil_core::queue::filters::*;
+use anvil_core::queue::groups::GroupBy;
 use anvil_core::queue::pr_label_filter::{LabelMatch, PrLabelFilter, normalize_label_filter};
 use anvil_core::queue::response_needed::ResponseNeeded;
 use anvil_core::workbench::*;
@@ -1027,4 +1028,61 @@ fn merge_filter_is_kept_by_a_saved_view() {
         MergeFilter::All,
         "Views saved before the filter existed keep showing every PR"
     );
+}
+
+/// Every filter set, with a sort and grouping that are not filters.
+fn every_filter() -> QueueFilters {
+    use anvil_core::ai::overview::OverviewLane;
+    QueueFilters {
+        group_by: GroupBy::Repository,
+        starred_only: true,
+        read_status: ReadStatus::Unread,
+        involvement: Involvement::Review,
+        query: "retry".into(),
+        repo: "owner/repo".into(),
+        repos: Some(vec!["owner/repo".into()]),
+        author: "ana".into(),
+        target_branch: "main".into(),
+        status: PrStatusFilter::Draft,
+        created_within: 7,
+        updated_within: 14,
+        labels: PrLabelFilter {
+            names: vec!["bug".into()],
+            ..Default::default()
+        },
+        kind: KindFilter::Pr,
+        explanation: ExplanationFilter::Ready,
+        attention: AttentionFilter::Requested,
+        briefing: BriefingFilter::Ready,
+        merge: MergeFilter::Conflicts,
+        lane: Some(OverviewLane::Fix),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn clearing_a_chip_clears_only_its_filter() {
+    let f = every_filter();
+    let chips = describe_queue_filters(&f);
+    assert_eq!(chips.len(), active_queue_filter_count(&f));
+    for chip in &chips {
+        let left: Vec<_> = describe_queue_filters(&clear_queue_filter(&f, chip.key))
+            .into_iter()
+            .map(|c| c.key)
+            .collect();
+        let expected: Vec<_> = chips
+            .iter()
+            .map(|c| c.key)
+            .filter(|k| k != &chip.key)
+            .collect();
+        assert_eq!(left, expected, "clearing {}", chip.key);
+    }
+}
+
+#[test]
+fn clearing_every_filter_keeps_the_sort_and_grouping() {
+    let cleared = clear_queue_filter(&every_filter(), "");
+    assert_eq!(active_queue_filter_count(&cleared), 0);
+    assert_eq!(cleared.group_by, GroupBy::Repository);
+    assert_eq!(clear_queue_filter(&every_filter(), "nope"), every_filter());
 }

@@ -33,7 +33,7 @@
 	// A PR's diff (or a local review's, or a terminal) fills the pane; screens not yet ported keep their column.
 	// shortcut: the split goes as each screen moves to the design system (goals/ui-redesign, groups 2-4).
 	// Screens on the design system fill the pane with their own toolbar; the redesign adds each as it ports it.
-	const ported = $derived(page.route.id === '/overview');
+	const ported = $derived(page.route.id === '/overview' || page.route.id === '/queue');
 	const wide = $derived((page.route.id?.startsWith('/pr/') || page.route.id === '/local/review' || page.route.id === '/local/terminal') ?? false);
 
 	const groups: NavGroupData[] = [

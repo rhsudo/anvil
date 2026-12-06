@@ -178,7 +178,7 @@ async function queue(page: Page) {
 	await page.getByRole('link', { name: 'Queue', exact: true }).click();
 	// After the queue has shown (and with it the saved search), or the saved search comes back over the cleared one.
 	await expect(rows(page).first()).toBeVisible({ timeout: 120_000 });
-	await page.getByLabel('Search').fill('');
+	await page.getByLabel('Search', { exact: true }).fill('');
 	await expect(rows(page)).toHaveCount(QUEUE + 2, { timeout: 120_000 });
 }
 
@@ -199,7 +199,7 @@ test('queue of 500: first render, filter keystrokes', async ({ page }) => {
 		await expect(rows(page)).toHaveCount(QUEUE + 2);
 	}));
 
-	const search = page.getByLabel('Search');
+	const search = page.getByLabel('Search', { exact: true });
 	const keys: number[] = [];
 	for (const key of 'Change 42') {
 		const r = await during(page, () => search.press(key === ' ' ? 'Space' : key));
@@ -211,7 +211,7 @@ test('queue of 500: first render, filter keystrokes', async ({ page }) => {
 
 test('a large PR: open, tab switches, the large file, crumb jumps, comment typing', async ({ page }) => {
 	const title = page.getByRole('heading', { level: 1, name: 'A very large change' });
-	await page.getByLabel('Search').fill('A very large change');
+	await page.getByLabel('Search', { exact: true }).fill('A very large change');
 	await expect(rows(page)).toHaveCount(1);
 	const open = await during(page, async () => {
 		await rows(page).getByRole('link', { name: 'A very large change' }).click();
@@ -340,7 +340,7 @@ test('the heap after five more visits to the large PR, and a resize sweep on its
 	};
 	// In-app navigation, so the page and its heap stay the same: Queue, then the large PR's Changes, and back.
 	const visit = async () => {
-		await page.getByLabel('Search').fill('A very large change');
+		await page.getByLabel('Search', { exact: true }).fill('A very large change');
 		await rows(page).getByRole('link', { name: 'A very large change' }).click();
 		await page.getByRole('navigation', { name: 'Pull request' }).getByRole('link', { name: /^Changes/ }).click();
 		await expect(page.getByTestId('tree-file')).toHaveCount(SMALL + 2, { timeout: 60_000 });
@@ -353,7 +353,7 @@ test('the heap after five more visits to the large PR, and a resize sweep on its
 	logPerf('heap kept by five more visits to the large PR', (await heap()) - first, 8, 'MB');
 
 	// Resize: 32 steps from 1600 to 960 px on the large diff. The donor's guard is layouts and style recalcs per step.
-	await page.getByLabel('Search').fill('A very large change');
+	await page.getByLabel('Search', { exact: true }).fill('A very large change');
 	await rows(page).getByRole('link', { name: 'A very large change' }).click();
 	await page.getByRole('navigation', { name: 'Pull request' }).getByRole('link', { name: /^Changes/ }).click();
 	await expect(page.getByTestId('tree-file')).toHaveCount(SMALL + 2, { timeout: 60_000 });

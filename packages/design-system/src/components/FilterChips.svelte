@@ -26,7 +26,7 @@
 	{#each chips as chipData (chipData.key)}
 		<span class={chip}>
 			<b class="font-normal text-muted-foreground">{chipData.label}</b>
-			{chipData.value}
+			{chipData.value ?? ''}
 			<button
 				type="button"
 				class="grid h-full place-items-center px-0.5 text-[var(--ds-meta)] hover:text-[var(--ds-danger)]"

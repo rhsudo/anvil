@@ -322,6 +322,24 @@ async fn filters_narrow_the_rows_and_describe_themselves() {
     );
     assert_eq!(s["total"], 2);
     assert_eq!(s["options"]["authors"], json!(["ana", "ben"]));
+    // Each active filter is a chip with the key that clears it; a row says how long since its last update.
+    assert_eq!(
+        s["chips"],
+        json!([{"key": "author", "label": "Author: ben"}])
+    );
+    assert!(
+        !s["rows"][0]["age"].as_str().unwrap_or_default().is_empty(),
+        "{}",
+        s["rows"][0]
+    );
+    a.call("QueueService/ClearQueueFilter", json!({"key": "author"}))
+        .await;
+    let s = a.snapshot(|s| rows(s).len() == 2).await;
+    assert!(
+        s["chips"].as_array().is_none_or(|c| c.is_empty()),
+        "{}",
+        s["chips"]
+    );
     let presets = a
         .call("QueueService/SnoozePresets", json!({"own": true}))
         .await;

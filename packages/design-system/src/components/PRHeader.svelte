@@ -15,8 +15,8 @@
 			`${pr.repo} #${pr.number}`,
 			`by ${pr.author}`,
 			`+${pr.add} −${pr.del}`,
-			`${pr.files} files`
-		]
+			pr.files === undefined ? '' : `${pr.files} files`
+		].filter(Boolean)
 	);
 </script>
 

@@ -28,8 +28,8 @@ use crate::review::pr::{
 };
 use crate::review::pr_actions::{self as actions, PrActions, PrCandidates};
 use crate::review::queue::{
-    EditFilters, Presets, QueueActor, Resync, SetMuted, SetStarred, Snooze, UndoSnooze, Unsnooze,
-    ViewAction, filters_from_proto,
+    ClearFilter, EditFilters, Presets, QueueActor, Resync, SetMuted, SetStarred, Snooze,
+    UndoSnooze, Unsnooze, ViewAction, filters_from_proto,
 };
 use anvil_core::code::semantic_noise::{NO_NOISE_FILTER, NoiseFilter};
 

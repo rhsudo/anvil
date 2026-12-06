@@ -10,6 +10,40 @@
 	let presets = $state<SnoozePreset[]>([]);
 	let customAt = $state('');
 	let menu = $state<HTMLDetailsElement>();
+	let place = $state('');
+	// Where the button was when the menu opened: the menu is placed from it.
+	let anchor = { top: 0, left: 0 };
+
+	// The menu floats in the viewport on the side of its button with more room, scrolling if it must, so a scrolling
+	// grid never clips it.
+	function opened() {
+		const button = menu?.querySelector('summary');
+		if (!menu?.open || !button) return;
+		const r = button.getBoundingClientRect();
+		anchor = { top: r.top, left: r.left };
+		const right = `right:${window.innerWidth - r.right}px`;
+		const below = window.innerHeight - r.bottom - 8;
+		const above = r.top - 8;
+		place =
+			below >= 280 || below >= above
+				? `top:${r.bottom + 4}px;${right};max-height:${below}px`
+				: `bottom:${window.innerHeight - r.top + 4}px;${right};max-height:${above}px`;
+		void loadPresets();
+	}
+
+	// A scroll or resize that moves the button would leave the menu behind: close it then.
+	$effect(() => {
+		const moved = () => {
+			const r = menu?.open ? menu.querySelector('summary')?.getBoundingClientRect() : undefined;
+			if (menu && r && (r.top !== anchor.top || r.left !== anchor.left)) menu.open = false;
+		};
+		window.addEventListener('scroll', moved, true);
+		window.addEventListener('resize', moved);
+		return () => {
+			window.removeEventListener('scroll', moved, true);
+			window.removeEventListener('resize', moved);
+		};
+	});
 
 	async function loadPresets() {
 		if (presets.length) return;
@@ -29,9 +63,9 @@
 	}
 </script>
 
-<details bind:this={menu} class="relative" ontoggle={() => void loadPresets()}>
+<details bind:this={menu} ontoggle={opened}>
 	<summary class="{ghost} cursor-pointer list-none">Snooze…</summary>
-	<div class="absolute right-0 z-10 mt-1 flex w-64 flex-col gap-1 rounded-lg border bg-popover p-2 text-popover-foreground shadow-md" role="group" aria-label={`Snooze #${m.number}`}>
+	<div style={place} class="fixed z-30 flex w-64 overflow-y-auto flex-col gap-1 rounded-lg border bg-popover p-2 text-popover-foreground shadow-md" role="group" aria-label={`Snooze #${m.number}`}>
 		{#each presets as p (p.id)}
 			<button type="button" class="{ghost} text-left text-foreground" onclick={() => snooze(p.until, p.on)}>{p.label}{p.detail ? ` · ${p.detail}` : ''}</button>
 		{/each}

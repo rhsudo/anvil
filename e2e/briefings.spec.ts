@@ -93,9 +93,9 @@ test('Brief all briefs the queue and writes a daily briefing; a second click onl
 	await expect(page.getByTestId('daily-briefing').getByRole('button', { name: 'team/brief#' })).toHaveCount(1);
 	await expect(briefings.getByRole('button', { name: 'Daily briefing only' })).toBeVisible();
 
-	// The summary line opens the briefing in place.
+	// The summary line opens the briefing as the row under its PR, where the grid's scroll cannot clip it.
 	await rows.first().getByTestId('briefing').getByRole('button').first().click();
-	const detail = rows.first().getByTestId('briefing-detail');
+	const detail = rows.first().locator('xpath=following-sibling::tr[1]').getByTestId('briefing-detail');
 	await expect(detail).toContainText('retry policy');
 	await expect(detail).toContainText('Check that a retry cannot duplicate an upload.');
 	await expect(detail).toContainText('Briefing model: local/fast');

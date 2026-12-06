@@ -12,7 +12,8 @@
 		disabled = false,
 		name,
 		id,
-		layout = 'stacked'
+		layout = 'stacked',
+		onchange
 	}: {
 		value?: string;
 		label?: string;
@@ -24,6 +25,8 @@
 		name?: string;
 		id?: string;
 		layout?: 'stacked' | 'row';
+		/** The value once committed (Enter, or leaving the field), as a native change event. */
+		onchange?: (value: string) => void;
 	} = $props();
 
 	// Every label needs a target: a caller's id, or one unique to this field (a name is not unique on a page).
@@ -32,5 +35,5 @@
 </script>
 
 <Field id={inputId} {label} {help} {error} {layout}>
-	<input id={inputId} {name} {type} class={input} bind:value {placeholder} {disabled} aria-invalid={error ? 'true' : undefined} />
+	<input id={inputId} {name} {type} class={input} bind:value {placeholder} {disabled} onchange={() => onchange?.(value)} aria-invalid={error ? 'true' : undefined} />
 </Field>
