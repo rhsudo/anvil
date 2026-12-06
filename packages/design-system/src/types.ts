@@ -136,13 +136,8 @@ export interface PullRequestData {
 	labels?: string[];
 	conflict?: boolean;
 	lane?: string;
-	/** Why the PR is in its lane, as the server words it ("Ready to merge", "CI failing"), and its tone. */
-	laneLabel?: string;
-	laneTone?: Tone;
 	/** Past its lane's threshold: the server decides, the row only shows it. */
 	stale?: boolean;
-	/** Mergeable now: the overview offers Merge on the row. */
-	canMerge?: boolean;
 	muted?: boolean;
 	snoozed?: boolean;
 	briefing?: BriefingState;
@@ -151,13 +146,46 @@ export interface PullRequestData {
 	commits?: number;
 }
 
-export interface LaneData {
+/** One Overview row, in the server's words: the components only render them. */
+export interface OverviewRowData {
+	/** Stable while the row stays in its lane. */
+	key: string;
+	/** The PR on Forgejo; rows carry it as `data-url`. */
+	url: string;
+	/** Where the title opens: the PR in the app. */
+	href: string;
+	/** The PR's title, or the row's own ("main is failing after #2 merged"). */
+	title: string;
+	number: number;
+	repo: string;
+	/** Who the row is about (the author to review, the reviewer to answer); never the reader. */
+	person?: string;
+	/** Why it is in the lane, minus what the lane already says. */
+	reasons: { label: string; tone: Tone }[];
+	/** Merge rows: approved, behind and the like. */
+	notes?: string[];
+	/** Where the fix starts when it is not the PR (the failing job). */
+	link?: string;
+	/** The row in words, for screen readers. */
+	description?: string;
+	/** How long it has waited ("2 d"), and what that measures. */
+	waiting: string;
+	waitingTitle?: string;
+	/** Past the lane's threshold. */
+	stale?: { label: string; title: string };
+}
+
+export interface LaneData<Row extends OverviewRowData = OverviewRowData> {
 	id: string;
 	label: string;
+	/** The lane's word in the count strip. */
 	short: string;
 	empty: string;
-	stale?: string;
-	prs: PullRequestData[];
+	/** What the rows share ("16 checks failed"). */
+	summary?: string;
+	rows: Row[];
+	/** Merge only: mergeable rows set aside (not approved, or idle); not counted as work. */
+	parked?: Row[];
 }
 
 export interface FilterChipData {

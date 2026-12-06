@@ -60,7 +60,7 @@ components, `classes.ts`, `theme.css` and the Components and Tokens tabs.
   them and adds only what is specific to it.
 - One component per file, named exports from `src/index.ts`.
 - A component takes data and callbacks; it never owns a domain transition (invariant 2). The words and flags that are
-  domain decisions (`laneLabel`, `stale`, `canMerge`) arrive in the data; the gallery's `stories/data.ts` plays the
+  domain decisions (a row's `reasons`, `stale`, `canMerge`) arrive in the data; the gallery's `stories/data.ts` plays the
   server.
 - Colour carries a word or a glyph, never colour alone. Status tones come from `--ds-*` aliases of the host's
   `--color-success/danger/warning/info`.

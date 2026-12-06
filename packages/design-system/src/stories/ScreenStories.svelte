@@ -38,8 +38,10 @@
 		lanes,
 		prs,
 		visiblePrs,
-		waiting
+		waiting,
+		type StoryRow
 	} from './data.ts';
+	import { link } from '../classes.ts';
 
 	let {
 		screen = $bindable('overview')
@@ -213,11 +215,13 @@
 				{waitingOpen}
 				onToggleWaiting={() => (waitingOpen = !waitingOpen)}
 				footnote="Status not checked yet for 0 of your PRs."
-				onOpen={() => (screen = 'pr')}
 				onQueue={() => (screen = 'queue')}
-				onSnooze={() => {}}
-				onMerge={() => {}}
-			/>
+			>
+				{#snippet actions(row: StoryRow)}
+					{#if row.canMerge}<Button variant="primary">Merge</Button>{/if}
+					<button type="button" class={link} aria-haspopup="menu">Snooze…</button>
+				{/snippet}
+			</OverviewLanes>
 		</div>
 	{:else if screen === 'queue'}
 		<div class="grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)_auto]">

@@ -105,6 +105,9 @@ test('the Overview puts each PR in its lane, opens a lane in the queue, and snoo
 	await expect(laneRow(page, 'merge', 3)).toBeVisible();
 	await expect(lane(page, 'answer')).toContainText('Nothing');
 	await expect(page.getByTestId('briefing')).not.toBeEmpty();
+	// Merge is offered where the server says the row can merge: the ready Merge row, not a Review row.
+	await expect(laneRow(page, 'merge', 3).getByRole('button', { name: 'Merge', exact: true })).toHaveCount(1);
+	await expect(laneRow(page, 'review', 1).getByRole('button', { name: 'Merge', exact: true })).toHaveCount(0);
 
 	// Waiting starts open, so your own PRs show; a collapse is kept across a reload.
 	await expect(laneRow(page, 'waiting', 4)).toBeVisible();

@@ -49,8 +49,10 @@
 		paletteResults,
 		prs,
 		visiblePrs,
-		waiting
+		waiting,
+		type StoryRow
 	} from './data.ts';
+	import { link } from '../classes.ts';
 
 	let {
 		onOpenPr,
@@ -340,12 +342,19 @@
 	<StorySection title="Overview lanes" note="The lanes, each a band and its rows; an empty lane says so. The waiting lane folds under the actionable ones.">
 		<div class="h-[480px] overflow-hidden rounded-[var(--ds-radius)] border border-border">
 			<OverviewLanes
-				lanes={lanes.map((lane) => (lane.id === 'answer' ? { ...lane, prs: [] } : lane))}
+				lanes={lanes.map((lane) => (lane.id === 'answer' ? { ...lane, rows: [] } : lane))}
 				{waiting}
 				{waitingOpen}
 				onToggleWaiting={() => (waitingOpen = !waitingOpen)}
 				footnote="Status not checked yet for 2 of your PRs."
-				onOpen={(row: PullRequestData) => onOpenPr?.(row.number)} onQueue={() => onNavigate?.('queue')} summary="4 PRs need you." />
+				onQueue={() => onNavigate?.('queue')}
+				summary="4 PRs need you."
+			>
+				{#snippet actions(row: StoryRow)}
+					{#if row.canMerge}<Button variant="primary">Merge</Button>{/if}
+					<button type="button" class={link} aria-haspopup="menu">Snooze…</button>
+				{/snippet}
+			</OverviewLanes>
 		</div>
 	</StorySection>
 
