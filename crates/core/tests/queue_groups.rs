@@ -6,11 +6,11 @@
 //! 191 "Action groups follow the Overview lanes…" is in tests/overview.rs, beside the lanes it needs. Dropped: 178 deep
 //! links (G15), 233 "a stack goes to the first group…" (stacks), 260 collapsed-group storage (UI state).
 
-use anvil_core::queue_filters::{
+use anvil_core::queue::filters::{
     QueueFilters, active_queue_filter_count, describe_queue_filters, normalize_queue_filters,
 };
-use anvil_core::queue_groups::*;
-use anvil_core::saved_views::*;
+use anvil_core::queue::groups::*;
+use anvil_core::queue::saved_views::*;
 use anvil_core::workbench::*;
 use serde_json::json;
 

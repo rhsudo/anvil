@@ -3,8 +3,8 @@
 //! (description 4000, 60 files, patch 2000, 45000 in all) are checked here; its workbench-service tests drive the
 //! automatic queue and budget, which Anvil does not have.
 
-use anvil_core::briefing::*;
-use anvil_core::diff_files::ChangedFile;
+use anvil_core::ai::briefing::*;
+use anvil_core::diff::files::ChangedFile;
 use anvil_core::workbench::ReviewMember;
 use serde_json::Value;
 

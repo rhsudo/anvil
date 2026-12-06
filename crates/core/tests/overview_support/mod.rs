@@ -4,8 +4,8 @@
 
 use std::collections::HashMap;
 
-use anvil_core::queue_signals::{Checks, ChecksState, QueueSignals, Readiness, SignalReview};
-use anvil_core::response_needed::ResponseNeeded;
+use anvil_core::queue::response_needed::ResponseNeeded;
+use anvil_core::queue::signals::{Checks, ChecksState, QueueSignals, Readiness, SignalReview};
 use anvil_core::workbench::{QueueItem, ReviewMember, ReviewSubject, Role, iso_ms, ms_iso};
 
 pub const LOGIN: &str = "oddur";

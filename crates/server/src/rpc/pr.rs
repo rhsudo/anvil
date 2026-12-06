@@ -1,0 +1,515 @@
+use super::*;
+
+/// How often a stream reads again: while something runs, and otherwise.
+const LIVE_EVERY: Duration = Duration::from_secs(2);
+const IDLE_EVERY: Duration = Duration::from_secs(15);
+
+/// What a log stream has sent: each step's text length, the steps that finished, the whole log's length.
+#[derive(Default)]
+struct Following {
+    checked: bool,
+    sent: std::collections::HashMap<u32, usize>,
+    done: Vec<u32>,
+    whole: usize,
+}
+
+pub struct PrSvc {
+    pub actor: Handle<PrActor>,
+}
+
+/// `owner/name` and the index, refusing what cannot name a repository.
+/// A Forgejo PR named by the request; a local review is refused (Forgejo-only reads and writes).
+fn forgejo_ref(pr: Option<&PrRef>) -> Result<(String, u64), ConnectError> {
+    if pr.is_some_and(|p| p.local.as_option().is_some()) {
+        return Err(ConnectError::failed_precondition(
+            "Not available for local reviews.",
+        ));
+    }
+    match pr {
+        Some(p)
+            if !p.owner.is_empty()
+                && !p.repo.is_empty()
+                && !p.owner.contains('/')
+                && !p.repo.contains('/')
+                && p.index > 0 =>
+        {
+            Ok((format!("{}/{}", p.owner, p.repo), p.index as u64))
+        }
+        _ => Err(ConnectError::invalid_argument(
+            "Name a pull request: owner, repository and number.",
+        )),
+    }
+}
+
+/// A PR, or a local review (its key stands for the repository, number 0): the reads both sources answer.
+pub(super) fn pr_ref(pr: Option<&PrRef>) -> Result<(String, u64), ConnectError> {
+    match pr.and_then(|p| p.local.as_option()) {
+        Some(l) => Ok((local::local_ref(l).map_err(app_error)?.key(), 0)),
+        None => forgejo_ref(pr),
+    }
+}
+
+impl PrSvc {
+    async fn comments(&self, pr: Option<&PrRef>, op: Op) -> Result<Written, ConnectError> {
+        // A local review keeps drafts (G14b), never sent: only reading, saving and deleting them.
+        let (repo, number) = match op {
+            Op::Get | Op::Save(_) | Op::Delete(_) => pr_ref(pr)?,
+            _ => forgejo_ref(pr)?,
+        };
+        self.actor
+            .send(Comments { repo, number, op })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)
+    }
+}
+
+impl PrSvc {
+    async fn actions(
+        &self,
+        pr: Option<&PrRef>,
+        op: actions::Op,
+    ) -> Result<crate::proto::anvil::v1::PrActions, ConnectError> {
+        let (repo, number) = forgejo_ref(pr)?;
+        self.actor
+            .send(PrActions { repo, number, op })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)
+    }
+}
+
+impl PrService for PrSvc {
+    async fn get_pr_actions(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetPrActionsRequest>,
+    ) -> ServiceResult<GetPrActionsResponse> {
+        let r = request.to_owned_message();
+        let actions = self.actions(r.pr.as_option(), actions::Op::Get).await?;
+        Response::ok(GetPrActionsResponse {
+            actions: actions.into(),
+            ..Default::default()
+        })
+    }
+
+    async fn run_pr_action(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, RunPrActionRequest>,
+    ) -> ServiceResult<RunPrActionResponse> {
+        let r = request.to_owned_message();
+        let pr = r.pr.as_option().cloned();
+        let actions = self.actions(pr.as_ref(), actions::Op::Run(r)).await?;
+        Response::ok(RunPrActionResponse {
+            actions: actions.into(),
+            ..Default::default()
+        })
+    }
+
+    async fn get_pr_candidates(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetPrCandidatesRequest>,
+    ) -> ServiceResult<GetPrCandidatesResponse> {
+        let (repo, _) = forgejo_ref(request.to_owned_message().pr.as_option())?;
+        Response::ok(
+            self.actor
+                .send(PrCandidates { repo })
+                .await
+                .map_err(unavailable)?
+                .map_err(app_error)?,
+        )
+    }
+
+    async fn edit_pr_people(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, EditPrPeopleRequest>,
+    ) -> ServiceResult<EditPrPeopleResponse> {
+        let r = request.to_owned_message();
+        let pr = r.pr.as_option().cloned();
+        let actions = self.actions(pr.as_ref(), actions::Op::Edit(r)).await?;
+        Response::ok(EditPrPeopleResponse {
+            actions: actions.into(),
+            ..Default::default()
+        })
+    }
+
+    async fn get_threads(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetThreadsRequest>,
+    ) -> ServiceResult<GetThreadsResponse> {
+        let r = request.to_owned_message();
+        let w = self.comments(r.pr.as_option(), Op::Get).await?;
+        Response::ok(GetThreadsResponse {
+            threads: w.threads.into(),
+            ..Default::default()
+        })
+    }
+
+    async fn save_draft(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SaveDraftRequest>,
+    ) -> ServiceResult<SaveDraftResponse> {
+        let r = request.to_owned_message();
+        let draft = r.draft.as_option().cloned().unwrap_or_default();
+        let w = self.comments(r.pr.as_option(), Op::Save(draft)).await?;
+        Response::ok(SaveDraftResponse {
+            threads: w.threads.into(),
+            ..Default::default()
+        })
+    }
+
+    async fn delete_draft(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, DeleteDraftRequest>,
+    ) -> ServiceResult<DeleteDraftResponse> {
+        let r = request.to_owned_message();
+        let w = self.comments(r.pr.as_option(), Op::Delete(r.id)).await?;
+        Response::ok(DeleteDraftResponse {
+            threads: w.threads.into(),
+            ..Default::default()
+        })
+    }
+
+    async fn post_comment(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, PostCommentRequest>,
+    ) -> ServiceResult<PostCommentResponse> {
+        let r = request.to_owned_message();
+        let op = Op::Post {
+            path: r.path,
+            side: r.side,
+            line: r.line,
+            body: r.body,
+            head_sha: r.head_sha,
+            reply_to: r.reply_to,
+        };
+        let w = self.comments(r.pr.as_option(), op).await?;
+        Response::ok(PostCommentResponse {
+            threads: w.threads.into(),
+            ..Default::default()
+        })
+    }
+
+    async fn submit_review(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SubmitReviewRequest>,
+    ) -> ServiceResult<SubmitReviewResponse> {
+        let r = request.to_owned_message();
+        let op = Op::Submit {
+            event: r.event,
+            body: r.body,
+            head_sha: r.head_sha,
+        };
+        let w = self.comments(r.pr.as_option(), op).await?;
+        Response::ok(SubmitReviewResponse {
+            threads: w.threads.into(),
+            folded: w.folded,
+            url: w.url,
+            ..Default::default()
+        })
+    }
+
+    async fn set_thread_resolved(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetThreadResolvedRequest>,
+    ) -> ServiceResult<SetThreadResolvedResponse> {
+        let r = request.to_owned_message();
+        let op = Op::Resolve {
+            thread: r.thread_id,
+            resolved: r.resolved,
+        };
+        let w = self.comments(r.pr.as_option(), op).await?;
+        Response::ok(SetThreadResolvedResponse {
+            threads: w.threads.into(),
+            ..Default::default()
+        })
+    }
+    async fn get_checks(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetChecksRequest>,
+    ) -> ServiceResult<GetChecksResponse> {
+        let (repo, number) = forgejo_ref(request.to_owned_message().pr.as_option())?;
+        let response = self
+            .actor
+            .send(GetChecks { repo, number })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(response)
+    }
+
+    async fn get_job_log(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetJobLogRequest>,
+    ) -> ServiceResult<GetJobLogResponse> {
+        let r = request.to_owned_message();
+        let (repo, number) = forgejo_ref(r.pr.as_option())?;
+        let response = self
+            .actor
+            .send(GetJobLog {
+                repo,
+                number,
+                job_id: r.job_id,
+                attempt: r.attempt,
+                checked: false,
+                skip: vec![],
+            })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(response)
+    }
+
+    async fn watch_checks(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, WatchChecksRequest>,
+    ) -> ServiceResult<ServiceStream<WatchChecksResponse>> {
+        let (repo, number) = forgejo_ref(request.to_owned_message().pr.as_option())?;
+        let actor = self.actor.clone();
+        let stream = futures::stream::unfold(Some(Duration::ZERO), move |wait| {
+            let (actor, repo) = (actor.clone(), repo.clone());
+            async move {
+                tokio::time::sleep(wait?).await;
+                let read = actor.send(GetChecks { repo, number }).await;
+                Some(
+                    match read.map_err(unavailable).and_then(|r| r.map_err(app_error)) {
+                        Ok(checks) => {
+                            let next = if checks.running > 0 {
+                                LIVE_EVERY
+                            } else {
+                                IDLE_EVERY
+                            };
+                            let item = WatchChecksResponse {
+                                checks: checks.into(),
+                                ..Default::default()
+                            };
+                            (Ok(item), Some(next))
+                        }
+                        Err(e) => (Err(e), None),
+                    },
+                )
+            }
+        });
+        Response::stream_ok(stream)
+    }
+
+    async fn watch_job_log(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, WatchJobLogRequest>,
+    ) -> ServiceResult<ServiceStream<WatchJobLogResponse>> {
+        let r = request.to_owned_message();
+        let (repo, number) = forgejo_ref(r.pr.as_option())?;
+        let (job_id, attempt) = (r.job_id, r.attempt);
+        let actor = self.actor.clone();
+        // Sends only the steps whose log changed; a finished step is not read again.
+        let stream = futures::stream::unfold(Some(Following::default()), move |state| {
+            let (actor, repo) = (actor.clone(), repo.clone());
+            async move {
+                let mut state = state?;
+                if state.checked {
+                    tokio::time::sleep(LIVE_EVERY).await;
+                }
+                let read = actor
+                    .send(GetJobLog {
+                        repo,
+                        number,
+                        job_id,
+                        attempt,
+                        checked: state.checked,
+                        skip: state.done.clone(),
+                    })
+                    .await;
+                let log = match read.map_err(unavailable).and_then(|r| r.map_err(app_error)) {
+                    Ok(log) => log,
+                    Err(e) => return Some((Some(Err(e)), None)),
+                };
+                let first = !state.checked;
+                state.checked = true;
+                if !log.live {
+                    let item = WatchJobLogResponse {
+                        log: log.into(),
+                        ..Default::default()
+                    };
+                    return Some((Some(Ok(item)), None));
+                }
+                let whole_changed = log.text.len() != state.whole;
+                state.whole = log.text.len();
+                let steps: Vec<StepLog> = log
+                    .steps
+                    .into_iter()
+                    .filter(|s| {
+                        let changed =
+                            state.sent.insert(s.number, s.text.len()) != Some(s.text.len());
+                        if s.done {
+                            state.done.push(s.number);
+                        }
+                        changed || s.done
+                    })
+                    .collect();
+                let item = (first || whole_changed || !steps.is_empty()).then(|| {
+                    Ok(WatchJobLogResponse {
+                        log: GetJobLogResponse { steps, ..log }.into(),
+                        ..Default::default()
+                    })
+                });
+                Some((item, Some(state)))
+            }
+        })
+        .filter_map(|item| async move { item });
+        Response::stream_ok(stream)
+    }
+
+    async fn get_commits(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetCommitsRequest>,
+    ) -> ServiceResult<GetCommitsResponse> {
+        let (repo, number) = pr_ref(request.to_owned_message().pr.as_option())?;
+        let response = self
+            .actor
+            .send(GetCommits { repo, number })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(response)
+    }
+
+    async fn get_commit(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetCommitRequest>,
+    ) -> ServiceResult<GetCommitResponse> {
+        let r = request.to_owned_message();
+        let (repo, number) = pr_ref(r.pr.as_option())?;
+        let response = self
+            .actor
+            .send(GetCommit {
+                repo,
+                number,
+                sha: r.sha,
+            })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(response)
+    }
+
+    async fn get_summary(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetSummaryRequest>,
+    ) -> ServiceResult<GetSummaryResponse> {
+        let (repo, number) = forgejo_ref(request.to_owned_message().pr.as_option())?;
+        let response = self
+            .actor
+            .send(GetSummary { repo, number })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(response)
+    }
+
+    async fn get_pr(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetPrRequest>,
+    ) -> ServiceResult<GetPrResponse> {
+        let r = request.to_owned_message();
+        let (repo, number) = pr_ref(r.pr.as_option())?;
+        let response = self
+            .actor
+            .send(GetPr { repo, number })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(response)
+    }
+
+    async fn get_file_parts(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetFilePartsRequest>,
+    ) -> ServiceResult<GetFilePartsResponse> {
+        let r = request.to_owned_message();
+        let (repo, number) = pr_ref(r.pr.as_option())?;
+        let response = self
+            .actor
+            .send(GetFileParts {
+                repo,
+                number,
+                path: r.path,
+                reveals: r.reveals,
+                shows: r.shows,
+                collapsed: r.collapsed,
+                structure: r.structure,
+                moves: r.moves,
+                quiet: r
+                    .quiet
+                    .as_option()
+                    .map_or(NO_NOISE_FILTER, |q| NoiseFilter {
+                        whitespace: q.whitespace,
+                        formatting: q.formatting,
+                        comments: q.comments,
+                        imports: q.imports,
+                    }),
+                shown_noise: r.shown_noise,
+                whole: r.whole,
+                commit: Some(r.commit).filter(|c| !c.is_empty()),
+            })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(response)
+    }
+
+    async fn get_moves(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetMovesRequest>,
+    ) -> ServiceResult<GetMovesResponse> {
+        let (repo, number) = pr_ref(request.to_owned_message().pr.as_option())?;
+        let response = self
+            .actor
+            .send(GetMoves { repo, number })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(response)
+    }
+
+    async fn set_viewed(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetViewedRequest>,
+    ) -> ServiceResult<SetViewedResponse> {
+        let r = request.to_owned_message();
+        let (repo, number) = pr_ref(r.pr.as_option())?;
+        let response = self
+            .actor
+            .send(SetViewed {
+                repo,
+                number,
+                paths: r.paths,
+                ids: r.ids,
+                viewed: r.viewed,
+                commit: Some(r.commit).filter(|c| !c.is_empty()),
+            })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(response)
+    }
+}

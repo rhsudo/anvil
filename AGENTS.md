@@ -66,8 +66,8 @@ The repo is on Forgejo (`origin` = `git.example.com/rh/anvil`). You may commit, 
 
 ```
 proto/anvil/v1/     ConnectRPC schema
-crates/core/         domain logic, no I/O
-crates/server/       axum + ConnectRPC services, SQLite, Forgejo adapter, pi driver
+crates/core/         domain logic, no I/O: queue/, pr/, diff/, code/, ai/, local/
+crates/server/       axum + SQLite: rpc/ (a ConnectRPC controller per service), forgejo/, review/, ai/ (pi), local/, otp/
 ui/                  SvelteKit (static adapter), XState
 ui/src/client/       generated ConnectRPC client, never edited
 tests/fixtures/      frozen fixtures copied from the donor

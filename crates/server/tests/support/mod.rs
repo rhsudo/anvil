@@ -722,7 +722,7 @@ pub struct Anvil {
 pub fn clock(
     start: i64,
 ) -> (
-    anvil_server::queue::Clock,
+    anvil_server::review::queue::Clock,
     Arc<std::sync::atomic::AtomicI64>,
 ) {
     let at = Arc::new(std::sync::atomic::AtomicI64::new(start));
@@ -734,7 +734,7 @@ pub fn clock(
 }
 
 /// Anvil on `db`, with a long sync interval so only the start, settings changes and Refresh sync.
-pub async fn anvil(db: &std::path::Path, now: anvil_server::queue::Clock) -> Anvil {
+pub async fn anvil(db: &std::path::Path, now: anvil_server::review::queue::Clock) -> Anvil {
     anvil_with(db, now, None).await
 }
 
@@ -742,8 +742,8 @@ pub async fn anvil(db: &std::path::Path, now: anvil_server::queue::Clock) -> Anv
 #[allow(dead_code)]
 pub async fn anvil_with(
     db: &std::path::Path,
-    now: anvil_server::queue::Clock,
-    config: Option<anvil_server::agent::PiConfig>,
+    now: anvil_server::review::queue::Clock,
+    config: Option<anvil_server::ai::agent::PiConfig>,
 ) -> Anvil {
     let pool = anvil_server::open_db(db).await.unwrap();
     let mut actors = anvil_server::start_actors_with(

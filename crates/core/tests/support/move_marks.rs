@@ -1,10 +1,10 @@
 //! Move marks for tests of what shows a move (`moved_marks::MoveMark`), as the donor's tests spell them inline.
 #![allow(dead_code)]
 
-use anvil_core::diff_gaps::Side;
-use anvil_core::moved_marks::{MarkEdits, MoveMark};
-use anvil_core::moved_symbols::MoveEnd;
-use anvil_core::syntax_scope::DefinitionKind;
+use anvil_core::code::moved_marks::{MarkEdits, MoveMark};
+use anvil_core::code::moved_symbols::MoveEnd;
+use anvil_core::code::syntax_scope::DefinitionKind;
+use anvil_core::diff::gaps::Side;
 
 /// One end of a move: a function `name` at `start` (ten lines) in `file`, shown under `path`.
 pub fn end(file: &str, path: &str, side: Side, name: &str, start: i64) -> MoveEnd {

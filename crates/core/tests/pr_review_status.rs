@@ -3,8 +3,8 @@
 //! Dropped (stacks are not in the port): "stack breakdown orders changes requested first…" (131), "stacks never
 //! hide missing, stale, draft or completed members…" (147), "a fully approved stack collapses…" (170).
 
-use anvil_core::pr_review_status::{ReviewStatusKind, Tone, pr_review_status};
-use anvil_core::queue_signals::{QUEUE_SIGNALS_TTL, QueueSignals, Readiness, SignalReview};
+use anvil_core::pr::review_status::{ReviewStatusKind, Tone, pr_review_status};
+use anvil_core::queue::signals::{QUEUE_SIGNALS_TTL, QueueSignals, Readiness, SignalReview};
 use anvil_core::workbench::{PrState, ReviewMember};
 
 const NOW: i64 = 1_000_000;

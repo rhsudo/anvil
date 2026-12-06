@@ -22,10 +22,10 @@
 //! - "lists commits first, then confirms once" (401) and "restarts from fresh metadata when the head moved" (415):
 //!   the dropped host's metadata reads; Anvil reads the PR then its commits.
 
-use anvil_core::pr_commits::{
+use anvil_core::diff::viewed::file_mark;
+use anvil_core::pr::commits::{
     commit_mark, commit_viewed_mark, commits_cache_key, commits_from_forgejo, selected_commit,
 };
-use anvil_core::viewed::file_mark;
 use serde_json::json;
 
 fn sha(n: u32) -> String {

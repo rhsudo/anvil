@@ -1,8 +1,8 @@
 //! CI on the base branch after a merge (plan.md G5 "Adds", a user request; not in the donor): which merges count,
 //! and the Overview's Fix row when the branch's head then fails.
 
-use anvil_core::base_ci::{BASE_CI_WINDOW_MS, BaseCi, Merge, base_ci_rows, latest_merges};
-use anvil_core::overview::{OverviewLane, OverviewReason};
+use anvil_core::ai::overview::{OverviewLane, OverviewReason};
+use anvil_core::pr::base_ci::{BASE_CI_WINDOW_MS, BaseCi, Merge, base_ci_rows, latest_merges};
 use anvil_core::workbench::ReviewMember;
 
 const NOW: i64 = 1_795_000_000_000;
@@ -119,7 +119,7 @@ fn a_closed_unmerged_pr_is_not_a_merge() {
 
 #[test]
 fn the_combined_status_decides_the_state_and_the_failing_link() {
-    use anvil_core::base_ci::base_ci_of;
+    use anvil_core::pr::base_ci::base_ci_of;
     use serde_json::json;
     let m = merge("me/tool", 12, "main", "me", 2);
     let of = |statuses: serde_json::Value| {

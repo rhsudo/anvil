@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::response_needed::ResponseNeeded;
-use crate::snooze::SnoozeBack;
+use crate::queue::response_needed::ResponseNeeded;
+use crate::queue::snooze::SnoozeBack;
 
 /// Milliseconds since the epoch of an ISO-8601 timestamp, like `Date.parse`. `None` when it does not parse.
 pub fn iso_ms(value: &str) -> Option<i64> {

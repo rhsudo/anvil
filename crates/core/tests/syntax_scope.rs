@@ -13,10 +13,10 @@
 #[path = "support/syntax_scope_fixture.rs"]
 mod fixture;
 
-use anvil_core::diff_gaps::*;
-use anvil_core::hunk_scopes::*;
-use anvil_core::show_scope::{SCOPE_CONTEXT_BUDGET, SCOPE_JOIN_LINES, show_scope_plan};
-use anvil_core::syntax_scope::*;
+use anvil_core::code::syntax_scope::*;
+use anvil_core::diff::gaps::*;
+use anvil_core::diff::hunk_scopes::*;
+use anvil_core::diff::show_scope::{SCOPE_CONTEXT_BUDGET, SCOPE_JOIN_LINES, show_scope_plan};
 use fixture::*;
 use sha2::{Digest, Sha256};
 

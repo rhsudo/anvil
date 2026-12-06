@@ -1,8 +1,8 @@
 //! The Summary tab's response, built from the captured Forgejo timeline and commits of PR #9 of this repo. No donor
 //! counterpart: it glues the ported timeline and Markdown to the proto `GetSummaryResponse` JSON shape.
 
+use anvil_core::ai::summary::{EntryKind, SummaryInput, summarize};
 use anvil_core::markdown::Links;
-use anvil_core::summary::{EntryKind, SummaryInput, summarize};
 use serde_json::{Value, json};
 
 const URL: &str = "https://git.example/rh/anvil/pulls/9";

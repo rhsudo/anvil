@@ -2,7 +2,7 @@
 //! dropped CLI providers; their product names are replaced with neutral ones (the shapes are kept), and the
 //! provider is always pi. The timeout table is keyed by pi's thinking levels instead of the donor's efforts.
 
-use anvil_core::provider_limits::{
+use anvil_core::ai::provider_limits::{
     PROVIDER_PAUSE_BACKOFF_MS, PauseKind, THINKING_LEVELS, briefing_model_timeout_ms,
     expired_provider_failure, parse_reset_time, provider_pause, provider_pause_notice,
 };

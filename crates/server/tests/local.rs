@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use anvil_server::agent::{Agent, PiConfig};
+use anvil_server::ai::agent::{Agent, PiConfig};
 use serde_json::{Value, json};
 use support::call;
 

@@ -8,8 +8,8 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anvil_server::agent::PiConfig;
-use anvil_server::briefings::Briefings;
+use anvil_server::ai::agent::PiConfig;
+use anvil_server::ai::briefings::Briefings;
 use serde_json::{Value, json};
 use support::*;
 

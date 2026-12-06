@@ -248,11 +248,11 @@ async fn a_job_outside_the_prs_runs_is_refused() {
     let pool = anvil_server::open_db(&dir.path().join("a.db"))
         .await
         .unwrap();
-    let log = anvil_server::job_logs::Log {
+    let log = anvil_server::forgejo::job_logs::Log {
         text: b"secret\n".to_vec(),
         steps: vec![],
     };
-    anvil_server::job_logs::store(&pool, "o/r", 99, 1, &log, Default::default(), NOW)
+    anvil_server::forgejo::job_logs::store(&pool, "o/r", 99, 1, &log, Default::default(), NOW)
         .await
         .unwrap();
     let (status, body) = call(
@@ -359,7 +359,7 @@ async fn a_running_jobs_log_streams_by_step_until_it_completes_and_is_stored() {
 }
 
 mod pruning {
-    use anvil_server::job_logs::{Limits, Log, Stored, prune, read, store};
+    use anvil_server::forgejo::job_logs::{Limits, Log, Stored, prune, read, store};
 
     fn log(text: &[u8]) -> Log {
         Log {

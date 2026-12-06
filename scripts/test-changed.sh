@@ -25,19 +25,33 @@ for f in $changed; do
   name=$(basename "$f"); stem=${name%%.*}
   case "$f" in
     proto/* | crates/server/migrations/* | Cargo.* | crates/*/Cargo.toml | package*.json | ui/package*.json \
-      | playwright.config.ts | crates/server/src/lib.rs | crates/server/src/services.rs | crates/server/src/actors.rs \
+      | playwright.config.ts | crates/server/src/lib.rs | crates/server/src/rpc/* | crates/server/src/actors.rs \
       | crates/server/src/main.rs | crates/core/src/lib.rs)
       everything ;;
+    # A module's tests are named after it, or after its folder and it (core/src/diff/gaps.rs → tests/diff_gaps.rs).
+    crates/core/src/*/*.rs)
+      dir=${f#crates/core/src/}; dir=${dir%%/*}
+      for t in "$stem" "${dir}_$stem"; do add_core "$t"; add_server "$t"; add_spec "${t//_/-}"; done ;;
     crates/core/src/*.rs) add_core "$stem"; add_server "$stem"; add_spec "${stem//_/-}" ;;
     crates/core/tests/*/* | crates/core/tests/fixtures.rs | tests/fixtures/*) all_core=1 ;;
     crates/core/tests/*.rs) add_core "$stem" ;;
     tests/fake-cli/*) add_server terminals; add_spec terminals ;;
-    crates/server/src/agent/* | tests/fake-pi/*)
+    crates/server/src/ai/agent/* | tests/fake-pi/*)
       add_server agent guide ai_review briefings; add_spec chat guide ai-review briefings ;;
+    # Before the flat arms: a case `*` matches `/` too. A module's tests are named after it or after its folder and it
+    # (local/terminals.rs → terminals, ai/review.rs → ai_review), else after the nearest folder that has some
+    # (local/goals/group.rs → goals).
+    crates/server/src/*/*)
+      rel=${f#crates/server/src/}; rel=${rel%.rs}; found=
+      while [ -n "$rel" ] && [ -z "$found" ]; do
+        up=${rel%/*}; [ "$up" = "$rel" ] && up=
+        for t in "${rel##*/}" "${up##*/}_${rel##*/}"; do
+          [ -z "$found" ] && { [ -f "crates/server/tests/$t.rs" ] || [ -f "e2e/${t//_/-}.spec.ts" ]; } && found=$t
+        done
+        rel=$up
+      done
+      [ -n "$found" ] && { add_server "$found"; add_spec "${found//_/-}"; } ;;
     crates/server/src/*.rs) add_server "$stem"; add_spec "${stem//_/-}" ;;
-    # A module's folder names its tests: goals/group.rs → tests/goals.rs, goals.spec.ts.
-    crates/server/src/*/*.rs)
-      dir=${f#crates/server/src/}; dir=${dir%%/*}; add_server "$dir"; add_spec "${dir//_/-}" ;;
     crates/server/kit/*)
       add_server cli_dirs goals; add_spec goals
       case "$f" in *.ts) ui_unit=1 ;; esac ;;

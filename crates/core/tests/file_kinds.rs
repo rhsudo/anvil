@@ -5,7 +5,7 @@
 //! case (67), header evidence (80, 171), `.gitattributes` (87, 364), saved preferences and overrides (103, 194, 342),
 //! the classification service (128, 226, 296), and extension filters (311, 325).
 
-use anvil_core::file_kinds::path_file_kinds;
+use anvil_core::diff::file_kinds::path_file_kinds;
 
 #[test]
 fn recognizes_conventional_tests_fixtures_helpers_and_generated_artifacts_conservatively() {

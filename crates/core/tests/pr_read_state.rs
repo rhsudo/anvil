@@ -12,11 +12,11 @@
 //! - From "unread filter combines all member conditions…" (343): the stack row; the filter cases are kept for one PR.
 //! - From "your own pushes…" (278): the old host's website committer ("Update branch" on the website).
 
-use anvil_core::pr_read_state::*;
-use anvil_core::queue_filters::{
+use anvil_core::pr::read_state::*;
+use anvil_core::queue::filters::{
     QueueFilters, ReadStatus, matches_queue_filters, normalize_queue_filters,
 };
-use anvil_core::queue_signals::{
+use anvil_core::queue::signals::{
     Activity, ActivityKind, ActivityRef, Checks, ChecksState, HeadActors, QueueSignals,
     RecentActivity,
 };

@@ -22,9 +22,11 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use anvil_core::muted_prs::summary_of;
-use anvil_core::queue_signals::{Activity, ActivityKind, HeadActors, QueueSignals, RecentActivity};
-use anvil_core::snooze::*;
+use anvil_core::queue::muted_prs::summary_of;
+use anvil_core::queue::signals::{
+    Activity, ActivityKind, HeadActors, QueueSignals, RecentActivity,
+};
+use anvil_core::queue::snooze::*;
 use anvil_core::workbench::{Attention, QueueItem, ReviewMember, ReviewSubject, ms_iso};
 use chrono::{Datelike, TimeZone, Timelike};
 use chrono_tz::America::New_York;
@@ -76,7 +78,7 @@ fn recent(events: Vec<RecentActivity>) -> impl FnOnce(&mut QueueSignals) {
     }
 }
 
-fn checks(json: serde_json::Value) -> anvil_core::queue_signals::Checks {
+fn checks(json: serde_json::Value) -> anvil_core::queue::signals::Checks {
     serde_json::from_value(json).unwrap()
 }
 

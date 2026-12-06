@@ -5,10 +5,10 @@
 //! status uses matching cached revisions…" (51); the `prioritizeBriefings` half of "unread sorts and briefing
 //! eligibility…" (58, briefings group).
 
-use anvil_core::pr_list_sort::*;
-use anvil_core::queue_filters::{active_queue_filter_count, normalize_queue_filters};
-use anvil_core::queue_signals::{QueueSignals, Readiness};
-use anvil_core::saved_views::*;
+use anvil_core::queue::filters::{active_queue_filter_count, normalize_queue_filters};
+use anvil_core::queue::pr_list_sort::*;
+use anvil_core::queue::saved_views::*;
+use anvil_core::queue::signals::{QueueSignals, Readiness};
 use anvil_core::workbench::*;
 use serde_json::json;
 

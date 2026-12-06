@@ -1,29 +1,10 @@
 pub mod actors;
-pub mod agent;
-pub mod ai_review;
-pub mod briefings;
-pub mod cli_dirs;
-pub mod comments;
-pub mod goals;
-pub mod guide;
-pub mod host;
-pub mod illustration_check;
-pub mod illustrations;
-pub mod issues;
-pub mod job_logs;
+pub mod ai;
+pub mod forgejo;
 pub mod local;
-pub mod mcp;
-pub mod moves;
 pub mod otp;
-pub mod pr;
-pub mod pr_actions;
-pub mod proposals;
-pub mod pty;
-pub mod queue;
-pub mod services;
-pub mod sync;
-pub mod terminals;
-pub mod viewed;
+pub mod review;
+pub mod rpc;
 
 pub mod proto {
     connectrpc::include_generated!();
@@ -44,13 +25,13 @@ use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
 
 use actors::{AuthActor, EventBus, SettingsActor};
 use otp::{ChildSpec, Flags, Handle, Root, Strategy, Supervisor};
-use pr::PrActor;
 use proto::anvil::v1::{
     AgentServiceExt, AiReviewServiceExt, AuthServiceExt, GoalServiceExt, GuideServiceExt,
     HealthServiceExt, IssueServiceExt, LocalServiceExt, PrServiceExt, QueueServiceExt,
     SettingsServiceExt, TerminalServiceExt,
 };
-use queue::QueueActor;
+use review::pr::PrActor;
+use review::queue::QueueActor;
 
 /// Opens (creating if needed) the SQLite file and applies migrations.
 pub async fn open_db(path: &Path) -> Result<SqlitePool, sqlx::Error> {
@@ -76,13 +57,13 @@ pub struct Actors {
     pub bus: Handle<EventBus>,
     pub queue: Handle<QueueActor>,
     pub pr: Handle<PrActor>,
-    pub agent: agent::Agent,
-    pub guides: guide::Guides,
-    pub briefings: briefings::Briefings,
-    pub ai_reviews: ai_review::AiReviews,
-    pub terminals: terminals::Terminals,
-    pub issues: issues::Issues,
-    pub goals: goals::Goals,
+    pub agent: ai::agent::Agent,
+    pub guides: ai::guide::Guides,
+    pub briefings: ai::briefings::Briefings,
+    pub ai_reviews: ai::review::AiReviews,
+    pub terminals: local::terminals::Terminals,
+    pub issues: local::issues::Issues,
+    pub goals: local::goals::Goals,
 }
 
 /// Starts the domain actors under the supervision tree. Fails with the reason when a server cannot start.
@@ -90,7 +71,7 @@ pub async fn start_actors(pool: SqlitePool, tick_every: Duration) -> Result<Acto
     start_actors_with(
         pool,
         tick_every,
-        queue::system_clock(),
+        review::queue::system_clock(),
         Duration::from_secs(60),
     )
     .await
@@ -108,7 +89,7 @@ pub const ROOT_FLAGS: Flags = Flags {
 pub async fn start_actors_with(
     pool: SqlitePool,
     tick_every: Duration,
-    now: queue::Clock,
+    now: review::queue::Clock,
     sync_every: Duration,
 ) -> Result<Actors, String> {
     let (bus, settings, auth, queue, pr) = (
@@ -119,18 +100,18 @@ pub async fn start_actors_with(
         Handle::<PrActor>::new(),
     );
     // rest_for_one, in dependency order: everything after the bus publishes on it, and the PR server asks the queue.
-    let terminals = terminals::Terminals::new(pool.clone())?;
-    let board = proposals::Board::default();
-    let issues = issues::Issues::new(board.clone());
-    let goals = goals::Goals::new(board.clone());
-    let agent = agent::Agent::new(agent::PiConfig::new(
+    let terminals = local::terminals::Terminals::new(pool.clone())?;
+    let board = local::proposals::Board::default();
+    let issues = local::issues::Issues::new(board.clone());
+    let goals = local::goals::Goals::new(board.clone());
+    let agent = ai::agent::Agent::new(ai::agent::PiConfig::new(
         &dirs::data_dir().unwrap_or_default().join("anvil"),
     ));
     let briefings =
-        briefings::Briefings::new(pool.clone(), agent.clone(), pr.clone(), queue.clone());
+        ai::briefings::Briefings::new(pool.clone(), agent.clone(), pr.clone(), queue.clone());
     let ai_reviews =
-        ai_review::AiReviews::new(pool.clone(), agent.clone(), pr.clone(), queue.clone());
-    let guides = guide::Guides::new(pool.clone(), agent.clone(), pr.clone());
+        ai::review::AiReviews::new(pool.clone(), agent.clone(), pr.clone(), queue.clone());
+    let guides = ai::guide::Guides::new(pool.clone(), agent.clone(), pr.clone());
     let runs_sup = Handle::<Supervisor>::new();
     let root = Root::start(
         ROOT_FLAGS,
@@ -176,7 +157,7 @@ pub async fn start_actors_with(
         }
     });
     // Review folders a stopped Anvil left behind, with their worktrees (never a running review's).
-    std::thread::spawn(|| ai_review::sweep(&std::env::temp_dir()));
+    std::thread::spawn(|| ai::review::sweep(&std::env::temp_dir()));
     Ok(Actors {
         pool: pool.clone(),
         root: Arc::new(root),
@@ -198,7 +179,7 @@ pub async fn start_actors_with(
 impl Actors {
     /// Runs pi through `agent` (the running agent with another config, `Agent::with_config`), for chats and guides
     /// alike.
-    pub fn set_agent(&mut self, agent: agent::Agent) {
+    pub fn set_agent(&mut self, agent: ai::agent::Agent) {
         self.guides = self.guides.with_agent(agent.clone());
         self.briefings = self.briefings.with_agent(agent.clone());
         self.ai_reviews = self.ai_reviews.with_agent(agent.clone());
@@ -208,67 +189,67 @@ impl Actors {
 
 pub fn app(actors: &Actors) -> Router {
     let connect = connectrpc::Router::new();
-    let connect = Arc::new(services::Health {
+    let connect = Arc::new(rpc::Health {
         bus: actors.bus.clone(),
         failed: actors.root.failed(),
     })
     .register(connect);
-    let connect = Arc::new(services::SettingsSvc {
+    let connect = Arc::new(rpc::SettingsSvc {
         actor: actors.settings.clone(),
         queue: actors.queue.clone(),
         agent: actors.agent.clone(),
     })
     .register(connect);
-    let connect = Arc::new(services::AuthSvc {
+    let connect = Arc::new(rpc::AuthSvc {
         actor: actors.auth.clone(),
         queue: actors.queue.clone(),
     })
     .register(connect);
-    let connect = Arc::new(services::QueueSvc {
+    let connect = Arc::new(rpc::QueueSvc {
         actor: actors.queue.clone(),
         bus: actors.bus.clone(),
         briefings: actors.briefings.clone(),
     })
     .register(connect);
-    let connect = Arc::new(services::AgentSvc {
+    let connect = Arc::new(rpc::AgentSvc {
         agent: actors.agent.clone(),
         pool: actors.pool.clone(),
     })
     .register(connect);
-    let connect = Arc::new(services::LocalSvc {
+    let connect = Arc::new(rpc::LocalSvc {
         pool: actors.pool.clone(),
     })
     .register(connect);
-    let connect = Arc::new(services::GuideSvc {
+    let connect = Arc::new(rpc::GuideSvc {
         guides: actors.guides.clone(),
     })
     .register(connect);
-    let connect = Arc::new(services::AiReviewSvc {
+    let connect = Arc::new(rpc::AiReviewSvc {
         reviews: actors.ai_reviews.clone(),
     })
     .register(connect);
-    let connect = Arc::new(services::PrSvc {
+    let connect = Arc::new(rpc::PrSvc {
         actor: actors.pr.clone(),
     })
     .register(connect);
-    let connect = Arc::new(services::TerminalSvc {
+    let connect = Arc::new(rpc::TerminalSvc {
         terminals: actors.terminals.clone(),
         issues: actors.issues.clone(),
         goals: actors.goals.clone(),
         pool: actors.pool.clone(),
     })
     .register(connect);
-    let connect = Arc::new(services::GoalSvc {
+    let connect = Arc::new(rpc::GoalSvc {
         goals: actors.goals.clone(),
     })
     .register(connect);
-    let connect = Arc::new(services::IssueSvc {
+    let connect = Arc::new(rpc::IssueSvc {
         issues: actors.issues.clone(),
     })
     .register(connect);
     let sessions = actors.terminals.clone();
     let goals = actors.goals.clone();
-    let mcp = mcp::service(
+    let mcp = local::mcp::service(
         actors.issues.clone(),
         actors.goals.clone(),
         actors.terminals.clone(),
@@ -281,7 +262,7 @@ pub fn app(actors: &Actors) -> Router {
             "/terminal/{id}",
             get(
                 move |UrlPath(id): UrlPath<String>, headers: HeaderMap, ws: WebSocketUpgrade| {
-                    terminals::socket(sessions.clone(), id, headers, ws)
+                    local::terminals::socket(sessions.clone(), id, headers, ws)
                 },
             ),
         )
@@ -291,10 +272,10 @@ pub fn app(actors: &Actors) -> Router {
                 .route(
                     "/hook/stop",
                     axum::routing::post(move |headers: HeaderMap, body: axum::body::Bytes| {
-                        mcp::stop_hook(goals.clone(), headers, body)
+                        local::mcp::stop_hook(goals.clone(), headers, body)
                     }),
                 )
-                .route_layer(middleware::from_fn_with_state(token, mcp::guard)),
+                .route_layer(middleware::from_fn_with_state(token, local::mcp::guard)),
         )
         .fallback(ui)
         .layer(middleware::from_fn(loopback_only))

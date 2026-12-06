@@ -20,7 +20,7 @@ type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn setup() -> (tempfile::TempDir, String) {
-    anvil_server::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
+    anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
     let dir = tempfile::tempdir().unwrap();
     let base = serve(&dir.path().join("anvil.db")).await;
     let (status, _) = call(
@@ -319,9 +319,9 @@ fn alive(pid: u32) -> bool {
 }
 
 async fn helper_pid(dir: &std::path::Path) -> u32 {
-    let r = anvil_server::terminals::request_at(
+    let r = anvil_server::local::terminals::request_at(
         &dir.join("pty.sock"),
-        &anvil_server::pty::Request::Hello,
+        &anvil_server::local::pty::Request::Hello,
     )
     .await
     .unwrap();
@@ -449,7 +449,7 @@ async fn a_crashed_helper_ends_its_sessions_and_resume_reopens_the_conversation(
 
 #[tokio::test]
 async fn a_helper_from_another_version_waits_for_the_reader_to_restart_it() {
-    anvil_server::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
+    anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("pty.sock");
     let mut old = std::process::Command::new(env!("CARGO_BIN_EXE_anvil"))
@@ -460,9 +460,9 @@ async fn a_helper_from_another_version_waits_for_the_reader_to_restart_it() {
         .unwrap();
     until("the old helper listens", || socket.exists()).await;
     // An old helper that matters still runs a session (an idle one leaves on its own after 5 s).
-    let r = anvil_server::terminals::request_at(
+    let r = anvil_server::local::terminals::request_at(
         &socket,
-        &anvil_server::pty::Request::Spawn {
+        &anvil_server::local::pty::Request::Spawn {
             id: "old".into(),
             argv: vec!["sleep".into(), "60".into()],
             cwd: dir.path().to_str().unwrap().into(),
@@ -769,7 +769,7 @@ async fn stop_stop_all_and_an_early_close_leave_an_issue_session_running() {
 
 #[tokio::test]
 async fn a_new_anvil_resumes_a_running_issue_session_and_leaves_a_paused_one() {
-    anvil_server::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
+    anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("anvil.db");
     // What the last Anvil left: the reader's commands, a running session and a paused one, and no helper.

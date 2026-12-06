@@ -1,0 +1,2254 @@
+//! One pull request: its metadata, its diff split into files, and each file's hunks and context gaps.
+//!
+//! The diff is read whole from Forgejo (`.diff`) and kept per PR until its head moves. A file's text at the head is
+//! read when the user first reveals a gap in it, or when the view asks for the file's code structure, and kept per
+//! commit. Structure (breadcrumbs, Show whole function, show scope) parses the head text, and the old side at the
+//! merge base when a hunk only deletes, with tree-sitter off the actor's thread.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use forgejo_api::Forgejo;
+use sqlx::SqlitePool;
+
+use anvil_core::ai::summary::{SummaryInput, summarize};
+use anvil_core::code::import_noise::{ImportsRequest, file_noise_blocks};
+use anvil_core::code::intelligence::{CodeIntelligenceSettings, path_enabled};
+use anvil_core::code::semantic_noise::NO_NOISE_FILTER;
+use anvil_core::code::semantic_noise::{
+    NoiseBlock, NoiseFilter, block_key, file_noise, hidden, hunk_noise, noise_filter_on,
+    noise_label,
+};
+use anvil_core::code::syntax_contents::{
+    SYNTAX_CONTENTS_MAX_CHARACTERS, patch_whole_side, syntax_contents_plan, whole_file_text,
+};
+use anvil_core::code::syntax_scope::{
+    DefinitionReveal, RevealKind, SyntaxDefinition, definitions, syntax_language,
+};
+use anvil_core::diff::file_kinds::path_file_kinds;
+use anvil_core::diff::files::{ChangedFile, FileStatus, files_of_unified_diff};
+use anvil_core::diff::gaps::{
+    DiffGap, GAP_STEP, GapDirection, GapHunk, GapPart, GapReveals, HUNK_SLICE_LIMIT,
+    HUNK_SLICE_SIZE, RowKind, SMALL_GAP, Side, after_lines, diff_gaps, hunk_counts, hunk_range,
+    hunk_slices, matches_after, parse_patch, pin_lines, reveal_gap, reveal_span, revealed_parts,
+    shown_lines, with_pins,
+};
+use anvil_core::diff::hunk_scopes::{
+    HunkScope, ScopeCrumb, SideDefinitions, definition_noun, hunk_scopes, jump_label,
+    provisional_scopes, reveal_label, spoken_chain,
+};
+use anvil_core::diff::quiet_changes::quiet_header;
+use anvil_core::diff::show_scope::{
+    SCOPE_CONTEXT_BUDGET, SCOPE_JOIN_LINES, ShownScope, show_scope_plan,
+};
+use anvil_core::host_access::access_message;
+use anvil_core::markdown::Links;
+use anvil_core::pr::commits::{
+    PrCommit, commit_mark, commit_viewed_mark, commits_from_forgejo, selected_commit,
+};
+use anvil_core::workbench::{ReviewMember, Role};
+
+use crate::actors::{self, AppError};
+use crate::forgejo::host::{self, Secret};
+use crate::forgejo::job_logs;
+use crate::local::{self, LocalRef};
+use crate::otp::{Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
+use crate::proto::anvil::v1 as pb;
+use crate::review::moves::{self, PrMoves};
+use crate::review::queue::{Account, MarkRead, QueueActor, convert};
+use crate::review::viewed::{self, FileOutline, file_outline, symbol_rows, viewed_state};
+use crate::{casts, requests};
+use anvil_core::code::moved_marks::{MoveMark, move_marks};
+use anvil_core::code::moved_symbols_view::moved_line_keys;
+use anvil_core::code::tree_symbol_review::{FileMark, file_after_tick, review_stops};
+use anvil_core::diff::files::is_unchanged_move;
+use anvil_core::diff::viewed::{content_key, file_mark, symbol_mark};
+use anvil_core::pr::checks::strip_ansi;
+
+/// A PR with its diff, at one head commit.
+pub(crate) struct Loaded {
+    pub(crate) member: ReviewMember,
+    /// The commit the diff is taken from: the old side of a file is read here.
+    pub(crate) merge_base: String,
+    pub(crate) files: Vec<ChangedFile>,
+}
+
+/// (repo, commit sha, path)
+type AtCommit = (String, String, String);
+type Definitions = Arc<Vec<SyntaxDefinition>>;
+
+pub struct PrActor {
+    pub(crate) pool: SqlitePool,
+    pub(crate) queue: Handle<QueueActor>,
+    /// By `owner/name#index`.
+    pub(crate) diffs: HashMap<String, Arc<Loaded>>,
+    /// After-side lines by (repo, head sha, path).
+    afters: HashMap<AtCommit, Arc<Vec<String>>>,
+    /// Parsed definitions of a file's text at a commit; none when it would not parse.
+    structures: HashMap<AtCommit, Option<Definitions>>,
+    /// A file's quiet-change blocks at a commit; none when it was not classified (too large).
+    noise: HashMap<AtCommit, Option<Arc<Vec<NoiseBlock>>>>,
+    /// The PR's moves by (repo, head sha, merge base).
+    moves: HashMap<AtCommit, Arc<PrMoves>>,
+    /// The Summary tab by (PR url, updated at, head sha): a comment moves `updated_at`, a push the head.
+    summaries: HashMap<AtCommit, Arc<pb::GetSummaryResponse>>,
+    /// Commits by (repo, PR number, sha), each diffed against its first parent; apart from `diffs`, which holds PRs.
+    /// Keyed by PR: an entry was checked against that PR's commits and carries its url (its Viewed marks).
+    commits: HashMap<(String, u64, String), Arc<Loaded>>,
+    /// The PR's commit list by PR url, with the head it was read at.
+    commit_lists: HashMap<String, (String, Arc<Vec<PrCommit>>)>,
+}
+
+impl PrActor {
+    pub fn new(pool: SqlitePool, queue: Handle<QueueActor>) -> Self {
+        Self {
+            pool,
+            queue,
+            diffs: HashMap::new(),
+            afters: HashMap::new(),
+            structures: HashMap::new(),
+            moves: HashMap::new(),
+            noise: HashMap::new(),
+            summaries: HashMap::new(),
+            commits: HashMap::new(),
+            commit_lists: HashMap::new(),
+        }
+    }
+}
+
+// The PR server's messages. Every call reads Forgejo or Git, so none has a timeout of its own (`INFINITY`): the
+// clients bound the wait. A handler returns `Reply::then`: the read runs off the loop and ends in a step that caches
+// the result and makes the reply, run in the server's loop.
+pub use crate::review::comments::{Comments, Written};
+pub use crate::review::pr_actions::{PrActions, PrCandidates};
+
+casts!(PrActor, Cast {});
+
+requests!(PrActor, Call {
+    GetPr => Result<pb::GetPrResponse, AppError>, timeout = INFINITY;
+    GetFileParts => Result<pb::GetFilePartsResponse, AppError>, timeout = INFINITY;
+    SetViewed => Result<pb::SetViewedResponse, AppError>, timeout = INFINITY;
+    GetMoves => Result<pb::GetMovesResponse, AppError>, timeout = INFINITY;
+    GetSummary => Result<pb::GetSummaryResponse, AppError>, timeout = INFINITY;
+    GetCommits => Result<pb::GetCommitsResponse, AppError>, timeout = INFINITY;
+    GetCommit => Result<pb::GetCommitResponse, AppError>, timeout = INFINITY;
+    GetChecks => Result<pb::GetChecksResponse, AppError>, timeout = INFINITY;
+    GetJobLog => Result<pb::GetJobLogResponse, AppError>, timeout = INFINITY;
+    GetGuideSource => Result<GuideSource, AppError>, timeout = INFINITY;
+    Comments => Result<Written, AppError>, timeout = INFINITY;
+    PrActions => Result<pb::PrActions, AppError>, timeout = INFINITY;
+    PrCandidates => Result<pb::GetPrCandidatesResponse, AppError>, timeout = INFINITY;
+});
+
+impl GenServer for PrActor {
+    type Args = (SqlitePool, Handle<QueueActor>);
+    type Call = Call;
+    type Cast = Cast;
+    type Info = ();
+
+    /// Starts with nothing cached: a restart reads again what it needs.
+    async fn init((pool, queue): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
+        Ok(Self::new(pool, queue))
+    }
+}
+
+pub(crate) fn host_error(
+    repo: &str,
+) -> impl Fn(anvil_core::host_access::HostFailure) -> AppError + '_ {
+    move |f| AppError::Host(access_message(&f, Some(repo).filter(|r| !r.is_empty())), f)
+}
+
+pub(crate) async fn client(pool: &SqlitePool) -> Result<Forgejo, AppError> {
+    let (Some(base), Some(token)) = (
+        actors::base(pool).await?,
+        actors::get(pool, "forgejo_token").await?,
+    ) else {
+        return Err(AppError::Precondition(
+            "Sign in to Forgejo to open pull requests.".into(),
+        ));
+    };
+    host::client(&base, &Secret(token)).map_err(host_error(""))
+}
+
+/// Where a review's reads come from: a Forgejo PR, or a local checkout (G14), whose key stands in for `owner/name`.
+pub(crate) enum Src {
+    Forgejo(Forgejo),
+    Local(LocalRef),
+}
+
+/// The source for `repo`: a local review's key reads from Git and needs no sign-in.
+pub(crate) async fn source(pool: &SqlitePool, repo: &str) -> Result<Src, AppError> {
+    match local::parse_key(repo) {
+        Some(r) => Ok(Src::Local(r)),
+        None => Ok(Src::Forgejo(client(pool).await?)),
+    }
+}
+
+/// A file's text at `sha` (for a local review, a commit or a working-tree or index token).
+async fn read_text(f: &Src, repo: &str, path: &str, sha: &str) -> Result<String, AppError> {
+    match f {
+        Src::Forgejo(f) => host::raw_file(f, repo, path, sha)
+            .await
+            .map_err(host_error(repo)),
+        Src::Local(r) => local::read_text(r, path, sha).await,
+    }
+}
+
+async fn read_after(
+    f: &Src,
+    repo: &str,
+    path: &str,
+    sha: &str,
+) -> Result<Arc<Vec<String>>, AppError> {
+    Ok(Arc::new(after_lines(&read_text(f, repo, path, sha).await?)))
+}
+
+/// The review now: a PR as Forgejo has it, or a local checkout as Git has it.
+pub(crate) async fn load(
+    f: &Src,
+    repo: &str,
+    number: u64,
+    cached: Option<Arc<Loaded>>,
+) -> Result<Arc<Loaded>, AppError> {
+    match f {
+        Src::Forgejo(f) => load_forgejo(f, repo, number, cached).await,
+        Src::Local(r) => Ok(Arc::new(local::load(r).await?)),
+    }
+}
+
+/// The PR as Forgejo has it now. Its diff is read again only when the head moved since `cached`.
+pub(crate) async fn load_forgejo(
+    f: &Forgejo,
+    repo: &str,
+    number: u64,
+    cached: Option<Arc<Loaded>>,
+) -> Result<Arc<Loaded>, AppError> {
+    let (member, merge_base) = host::pull_with_base(f, repo, number, Role::Watched)
+        .await
+        .map_err(host_error(repo))?;
+    if let Some(c) = cached.filter(|c| c.member.head_sha == member.head_sha) {
+        return Ok(Arc::new(Loaded {
+            member,
+            merge_base,
+            files: c.files.clone(),
+        }));
+    }
+    let diff = host::pull_diff(f, repo, number)
+        .await
+        .map_err(host_error(repo))?;
+    Ok(Arc::new(Loaded {
+        member,
+        merge_base,
+        files: files_of_unified_diff(&diff),
+    }))
+}
+
+/// The PR's commits at its head, newest first.
+async fn commit_list(f: &Src, repo: &str, number: u64) -> Result<Arc<Vec<PrCommit>>, AppError> {
+    let f = match f {
+        Src::Forgejo(f) => f,
+        Src::Local(r) => return Ok(Arc::new(local::commit_list(r).await?)),
+    };
+    let raw = host::pull_commits(f, repo, number)
+        .await
+        .map_err(host_error(repo))?;
+    Ok(Arc::new(commits_from_forgejo(&raw)))
+}
+
+/// One of the PR's commits as a `Loaded`: its diff against its first parent, read at the commit (`head_sha`) and
+/// the parent (`merge_base`; empty for an initial commit). A sha that is not one of the PR's commits is refused.
+async fn load_commit(
+    f: &Src,
+    repo: &str,
+    sha: &str,
+    member: &ReviewMember,
+    list: &[PrCommit],
+) -> Result<Arc<Loaded>, AppError> {
+    let commit = selected_commit(list, sha).map_err(AppError::Invalid)?;
+    let diff = match f {
+        Src::Forgejo(f) => host::commit_diff(f, repo, sha)
+            .await
+            .map_err(host_error(repo))?,
+        Src::Local(r) => {
+            local::commit_diff(r, sha, commit.parents.first().map(String::as_str)).await?
+        }
+    };
+    Ok(Arc::new(Loaded {
+        member: ReviewMember {
+            head_sha: sha.to_string(),
+            ..member.clone()
+        },
+        merge_base: commit.parents.first().cloned().unwrap_or_default(),
+        files: files_of_unified_diff(&diff),
+    }))
+}
+
+/// A commit's marks as file marks (`file:<key>`), so `viewed_state` reads them as it reads the PR's.
+fn commit_file_marks(
+    marks: &std::collections::HashSet<String>,
+    sha: &str,
+) -> std::collections::HashSet<String> {
+    marks
+        .iter()
+        .filter_map(|m| {
+            let [at, key]: [String; 2] = serde_json::from_str(m.strip_prefix("commit:")?).ok()?;
+            (at == sha).then(|| file_mark(&key))
+        })
+        .collect()
+}
+
+/// The PR's Viewed marks for the signed-in account; none before sign-in.
+async fn marks_of(
+    queue: &Handle<QueueActor>,
+    pool: &SqlitePool,
+    pr_url: &str,
+) -> Result<(String, std::collections::HashSet<String>), AppError> {
+    let account = match pr_url.starts_with("local:") {
+        true => local::LOCAL_ACCOUNT.to_string(),
+        false => match queue.send(Account).await {
+            Ok(Ok(a)) => a,
+            _ => return Ok((String::new(), Default::default())),
+        },
+    };
+    let marks = viewed::marks(pool, &account, pr_url).await?;
+    Ok((account, marks))
+}
+
+/// A file's outline from its parsed sides, if its new side parsed.
+fn outline_of(
+    file: &ChangedFile,
+    structure: &Structure,
+    marks: &[MoveMark],
+    hidden: &[NoiseBlock],
+) -> Option<FileOutline> {
+    let after = structure.after.as_deref()?;
+    let hunks = parse_patch(file.patch.as_deref().unwrap_or_default());
+    file_outline(
+        &hunks,
+        SideDefinitions {
+            after: Some(after.as_slice()),
+            before: structure.before.as_deref().map(Vec::as_slice),
+        },
+        marks,
+        hidden,
+    )
+}
+
+fn file_proto(f: &ChangedFile) -> pb::PrFile {
+    pb::PrFile {
+        path: f.filename.clone(),
+        previous_path: f.previous_filename.clone().unwrap_or_default(),
+        status: f.status.as_str().into(),
+        additions: f.additions,
+        deletions: f.deletions,
+        binary: f.binary,
+        has_patch: f.patch.is_some(),
+        unchanged_move: is_unchanged_move(f),
+        ..Default::default()
+    }
+}
+
+/// A diff that lost changes (cut off by the host) has fewer files, or a different net change, than the PR's counts.
+/// The line counts themselves may differ with nothing missing: Forgejo counts with `git diff --numstat`, and its
+/// `.diff` can line up a moved line differently, which adds one line and deletes one more. Not caught: a cut inside a
+/// file that drops as many added lines as deleted ones.
+fn diff_warning(l: &Loaded) -> String {
+    let (adds, dels) = l.files.iter().fold((0u64, 0u64), |(a, d), f| {
+        (a + f.additions as u64, d + f.deletions as u64)
+    });
+    let files = l.files.len() as u64;
+    if let Some(n) = l.member.changed_file_count
+        && n != files
+    {
+        return format!(
+            "Forgejo reports {n} changed files for this PR, but its diff shows {files}. Some changes may be missing."
+        );
+    }
+    match (l.member.additions, l.member.deletions) {
+        (Some(a), Some(d)) if a as i64 - d as i64 != adds as i64 - dels as i64 => format!(
+            "Forgejo reports +{a} −{d} for this PR, but its diff shows +{adds} −{dels}. Some changes may be missing."
+        ),
+        _ => String::new(),
+    }
+}
+
+fn direction(d: &str) -> GapDirection {
+    match d {
+        "up" => GapDirection::Up,
+        "down" => GapDirection::Down,
+        _ => GapDirection::All,
+    }
+}
+
+/// Both sides' definitions of one file, as far as they parsed.
+#[derive(Clone, Default)]
+pub struct Structure {
+    pub after: Option<Definitions>,
+    pub before: Option<Definitions>,
+}
+
+/// What the reader did to one file's diff, replayed on every request: gap clicks, definitions shown (in order among
+/// the clicks), and show-scope definitions collapsed back.
+#[derive(Clone, Copy, Default)]
+pub struct View<'a> {
+    pub clicks: &'a [pb::GapReveal],
+    pub shows: &'a [pb::ShowDefinition],
+    pub collapsed: &'a [String],
+    /// Settings: a short definition around a change shows whole.
+    pub show_scope: bool,
+    /// The file can show structure: until it is parsed, hunks name their patch header's text.
+    pub provisional: bool,
+    /// The file's quiet blocks, the reader's filter, and the hunks (keys, or "file") the reader opened anyway.
+    pub noise: &'a [NoiseBlock],
+    pub filter: NoiseFilter,
+    pub shown_noise: &'a [String],
+}
+
+fn reveal_of(r: &pb::DefinitionReveal) -> DefinitionReveal {
+    DefinitionReveal {
+        kind: if r.kind == "signature" {
+            RevealKind::Signature
+        } else {
+            RevealKind::Whole
+        },
+        start: i64::from(r.start),
+        end: i64::from(r.end),
+    }
+}
+
+fn reveal_proto(r: DefinitionReveal) -> pb::DefinitionReveal {
+    pb::DefinitionReveal {
+        kind: match r.kind {
+            RevealKind::Whole => "whole",
+            RevealKind::Signature => "signature",
+        }
+        .into(),
+        start: u32::try_from(r.start).unwrap_or(0),
+        end: u32::try_from(r.end).unwrap_or(0),
+        ..Default::default()
+    }
+}
+
+fn crumb_proto(c: &ScopeCrumb) -> pb::Crumb {
+    pb::Crumb {
+        crumb: c.definition.crumb.clone(),
+        keyword: c.definition.crumb_keyword.clone().unwrap_or_default(),
+        jump_label: if c.provisional {
+            c.definition.crumb.clone()
+        } else {
+            jump_label(&c.definition)
+        },
+        reveal: c.reveal.map(reveal_proto).into(),
+        start: u32::try_from(c.definition.start).unwrap_or(0),
+        end: u32::try_from(c.definition.end).unwrap_or(0),
+        provisional: c.provisional,
+        ..Default::default()
+    }
+}
+
+/// The hunks with the reader's pins, the gaps between them, and the reveals of the clicks and shows, replayed in
+/// order. A signature past the cap pins its lines, which splits a gap: later clicks name gaps after that split.
+fn replay(
+    base: &[GapHunk],
+    lines: Option<&[String]>,
+    view: View,
+) -> (Vec<GapHunk>, Option<Vec<DiffGap>>, GapReveals) {
+    let count = lines.map(|l| l.len() as i64);
+    let mut hunks = base.to_vec();
+    let mut gaps = diff_gaps(&hunks, count);
+    let mut reveals = GapReveals::new();
+    let mut pins: Vec<(i64, i64)> = Vec::new();
+    for i in 0..=view.clicks.len() {
+        for show in view
+            .shows
+            .iter()
+            .filter(|s| (s.after_reveals as usize).min(view.clicks.len()) == i)
+        {
+            let (Some(g), Some(lines), Some(r)) = (&gaps, lines, show.reveal.as_option()) else {
+                continue;
+            };
+            let r = reveal_of(r);
+            if r.kind == RevealKind::Whole {
+                reveals = reveal_span(&reveals, g, r.start, r.end);
+                continue;
+            }
+            let (pin, next) = pin_lines(&hunks, g, &reveals, r.start, r.end);
+            if let Some(pin) = pin {
+                pins.push(pin);
+                hunks = with_pins(base, &pins, lines);
+                gaps = diff_gaps(&hunks, count);
+            }
+            reveals = next;
+        }
+        if let (Some(click), Some(g)) = (view.clicks.get(i), &gaps)
+            && let Some(gap) = g.get(click.gap as usize)
+        {
+            reveals = reveal_gap(
+                &reveals,
+                gap,
+                hunks.len(),
+                direction(&click.direction),
+                GAP_STEP,
+            );
+        }
+    }
+    (hunks, gaps, reveals)
+}
+
+/// A whole file as one hunk of context: an unchanged rename the reader asked to see.
+fn context_patch(lines: &[String]) -> String {
+    let n = lines.len();
+    let mut patch = format!("@@ -1,{n} +1,{n} @@\n");
+    for line in lines {
+        patch.push(' ');
+        patch.push_str(line);
+        patch.push('\n');
+    }
+    patch
+}
+
+/// A file's quiet changes under the reader's filter, for its header, bar, tree row and the Quiet chip; none when
+/// nothing is hidden.
+fn noise_proto(
+    file: &ChangedFile,
+    blocks: &[NoiseBlock],
+    filter: &NoiseFilter,
+) -> Option<pb::FileNoise> {
+    let noise = file_noise(blocks, filter);
+    if noise.kinds.is_empty() {
+        return None;
+    }
+    let header = quiet_header(&noise, i64::from(file.additions), i64::from(file.deletions));
+    let n = |v: i64| u32::try_from(v).unwrap_or(0);
+    let (code_added, code_deleted) = header.code.unwrap_or((0, 0));
+    // The donor's TREE_WORDS.
+    let word = match header.text.as_str() {
+        "Whitespace only" => "Spaces",
+        "Formatting only" | "Reformatted" => "Format",
+        "Comments only" => "Comments",
+        "Imports only" => "Imports",
+        _ => "Quiet",
+    };
+    Some(pb::FileNoise {
+        all_hidden: noise.all,
+        label: if noise.all {
+            header.text.clone()
+        } else {
+            noise_label(noise.kinds.iter().copied())
+        },
+        stat: if noise.all {
+            String::new()
+        } else {
+            header.text
+        },
+        code_added: n(code_added),
+        code_deleted: n(code_deleted),
+        changes: u32::try_from(noise.kinds.len()).unwrap_or(0),
+        lines: n(noise.added + noise.deleted),
+        word: word.into(),
+        hidden_lines: n(noise.added + noise.deleted),
+        ..Default::default()
+    })
+}
+
+/// One file's hunks and gaps, after the reader's clicks and shows, with each hunk's breadcrumb when `structure` has
+/// the file's definitions. Without `lines`, reveals wait and the patch shows as it is.
+pub fn file_parts(
+    file: &ChangedFile,
+    lines: Option<&[String]>,
+    structure: Option<&Structure>,
+    view: View,
+    marks: &[MoveMark],
+) -> Vec<pb::DiffPart> {
+    let patch = file.patch.as_deref().unwrap_or_default();
+    let base = parse_patch(patch);
+    let defs = structure.and_then(|s| {
+        s.after.as_deref().map(|after| SideDefinitions {
+            after: Some(after.as_slice()),
+            before: s.before.as_deref().map(Vec::as_slice),
+        })
+    });
+    // Show scope: planned once per revision from the diff before any reveal, so revealing never changes it.
+    let plan: Vec<ShownScope> = match (defs, lines, diff_gaps(&base, lines.map(|l| l.len() as i64)))
+    {
+        (Some(defs), Some(lines), Some(gaps)) if view.show_scope => {
+            let parts = revealed_parts(&base, &gaps, &GapReveals::new(), Some(lines), SMALL_GAP);
+            show_scope_plan(
+                &parts,
+                Some(&gaps),
+                defs,
+                SCOPE_CONTEXT_BUDGET,
+                SCOPE_JOIN_LINES,
+            )
+            .into_iter()
+            .filter(|s| !view.collapsed.contains(&s.key))
+            .collect()
+        }
+        _ => Vec::new(),
+    };
+    let (hunks, gaps, mut reveals) = replay(&base, lines, view);
+    let parts = match &gaps {
+        Some(gaps) => {
+            for scope in &plan {
+                for &(start, end) in &scope.spans {
+                    reveals = reveal_span(&reveals, gaps, start, end);
+                }
+            }
+            revealed_parts(&hunks, gaps, &reveals, lines, SMALL_GAP)
+        }
+        // A patch whose gaps disagree on their sides' lengths reveals nothing: its hunks show as they are.
+        None => hunks
+            .into_iter()
+            .enumerate()
+            .map(|(i, hunk)| GapPart::Hunk {
+                key: format!("h{i}"),
+                hunk,
+            })
+            .collect(),
+    };
+    let scopes: Vec<(String, HunkScope)> = match defs {
+        Some(defs) => hunk_scopes(
+            &parts,
+            Some(gaps.as_deref().unwrap_or_default()),
+            defs,
+            &shown_lines(&parts).after,
+        ),
+        None if view.provisional => provisional_scopes(&parts, Some(patch)),
+        None => Vec::new(),
+    };
+    let mut notes = moves::hunk_notes(&parts, marks);
+    let kinds: HashMap<String, _> = view
+        .noise
+        .iter()
+        .map(|b| (block_key(b.old_start, b.new_start), b.kind))
+        .collect();
+    let moved = moved_line_keys(marks);
+    let name = file.filename.rsplit('/').next().unwrap_or(&file.filename);
+    let line = |n: i64| u32::try_from(n).unwrap_or(0);
+    parts
+        .into_iter()
+        .map(|part| {
+            let part = match part {
+                GapPart::Hunk { key, hunk } => {
+                    let range = hunk_range(hunk.old_start, hunk.new_start, &hunk.rows);
+                    let counts = hunk_counts(&hunk.rows);
+                    let slices =
+                        hunk_slices(&key, &hunk, file.status, HUNK_SLICE_LIMIT, HUNK_SLICE_SIZE)
+                            .into_iter()
+                            .map(|s| pb::DiffSlice {
+                                key: s.key,
+                                patch: s.patch,
+                                unified_rows: s.unified_rows,
+                                split_rows: s.split_rows,
+                                ..Default::default()
+                            })
+                            .collect();
+                    let scope = scopes.iter().find(|(k, _)| *k == key).map(|(_, s)| s);
+                    let move_notes = notes.remove(&key).unwrap_or_default();
+                    // Quiet: a hunk of only hidden changes is a bar until opened; else its hidden lines dim.
+                    let quiet = hunk_noise(&hunk, &kinds, &view.filter);
+                    let opened = |k: &str| view.shown_noise.iter().any(|s| s == k);
+                    let bar = quiet.hidden && !opened(&key) && !opened("file");
+                    let quiet_lines = quiet
+                        .lines
+                        .iter()
+                        .map(|&(side, n)| {
+                            format!("{}{n}", if side == Side::After { 'a' } else { 'b' })
+                        })
+                        .collect();
+                    // The innermost definition of the chain that show scope shows whole, so the hunk can collapse it.
+                    let shown = scope.and_then(|s| {
+                        s.chain.iter().rev().find_map(|c| {
+                            plan.iter().find(|p| {
+                                p.definition.start == c.definition.start
+                                    && p.definition.end == c.definition.end
+                            })
+                        })
+                    });
+                    pb::diff_part::Part::Hunk(Box::new(pb::DiffHunk {
+                        key,
+                        range_label: range.label,
+                        range_spoken: range.spoken,
+                        added: counts.added,
+                        deleted: counts.deleted,
+                        slices,
+                        crumbs: scope
+                            .map_or(Vec::new(), |s| s.chain.iter().map(crumb_proto).collect()),
+                        crumbs_spoken: scope
+                            .filter(|s| !s.chain.is_empty())
+                            .map(|s| spoken_chain(name, &s.chain))
+                            .unwrap_or_default(),
+                        reveal: scope.and_then(|s| s.reveal).map(reveal_proto).into(),
+                        reveal_label: scope
+                            .filter(|s| s.reveal.is_some())
+                            .map(|s| reveal_label(&s.definition, s.reveal))
+                            .unwrap_or_default(),
+                        scope_key: shown.map(|p| p.key.clone()).unwrap_or_default(),
+                        collapse_label: shown
+                            .map(|p| format!("Collapse {}", definition_noun(p.definition.kind)))
+                            .unwrap_or_default(),
+                        moved_lines: moved.clone(),
+                        move_notes,
+                        noise_label: if bar {
+                            noise_label(quiet.kinds)
+                        } else {
+                            String::new()
+                        },
+                        noise_lines: if bar {
+                            // Opening the bar shows the whole hunk, context too (the donor's `rows`).
+                            line(hunk.rows.len() as i64)
+                        } else {
+                            0
+                        },
+                        quiet_lines,
+                        ..Default::default()
+                    }))
+                }
+                GapPart::Gap {
+                    gap,
+                    start,
+                    end,
+                    hidden,
+                    above,
+                    below,
+                    ..
+                } => pb::diff_part::Part::Gap(Box::new(pb::DiffGapBar {
+                    gap: gap.index as u32,
+                    start: line(start),
+                    end: end.map(line),
+                    hidden: hidden.map(line),
+                    above,
+                    below,
+                    ..Default::default()
+                })),
+            };
+            pb::DiffPart {
+                part: Some(part),
+                ..Default::default()
+            }
+        })
+        .collect()
+}
+
+/// Whether a file can show structure, and which sides need reading: the after side, plus the old side when `both`.
+/// None for a file without a grammar, with its language off, an image, a generated file, or one too large. A side
+/// the patch holds whole needs no read.
+fn structure_wanted(file: &ChangedFile, settings: &CodeIntelligenceSettings) -> Option<bool> {
+    let allowed = |p: &str| path_enabled(settings, p);
+    if let Some(plan) = syntax_contents_plan(file, allowed) {
+        return Some(plan.both);
+    }
+    let side = patch_whole_side(file)?;
+    let path = match side {
+        Side::Before => file.previous_filename.as_deref().unwrap_or(&file.filename),
+        Side::After => file.filename.as_str(),
+    };
+    (allowed(path) && !path_file_kinds(&file.filename).generated.value).then_some(false)
+}
+
+fn text_of(lines: &[String]) -> String {
+    let mut text = lines.join("\n");
+    text.push('\n');
+    text
+}
+
+/// A file's definitions, parsed on a blocking thread. None when it has no grammar or is too large.
+async fn parse(path: &str, text: String) -> Option<Definitions> {
+    let language = syntax_language(path)?;
+    if text.len() > SYNTAX_CONTENTS_MAX_CHARACTERS {
+        return None;
+    }
+    tokio::task::spawn_blocking(move || {
+        definitions(language, &text).map(|r| Arc::new(r.definitions))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+pub struct GetPr {
+    /// `owner/name`
+    pub repo: String,
+    pub number: u64,
+}
+
+/// A PR merged in the last 7 days: CI on the branch it merged into, when that is failing or still running.
+// shortcut: a failed read shows no line rather than an error; the Overview's sync reads the same branch.
+async fn merged_base_ci(
+    f: &Forgejo,
+    pool: &SqlitePool,
+    repo: &str,
+    number: u64,
+) -> Option<pb::BaseCi> {
+    use anvil_core::pr::base_ci::{BASE_CI_WINDOW_MS, base_ci_of};
+    let (owner, name) = repo.split_once('/')?;
+    let pr = f
+        .repo_get_pull_request(owner, name, number as i64)
+        .await
+        .ok()?;
+    let merge = host::merge_of(pr)?;
+    if now_ms() - merge.merged_at > BASE_CI_WINDOW_MS {
+        return None;
+    }
+    let head = host::branch_head(f, repo, &merge.member.base_branch)
+        .await
+        .ok()?;
+    let combined = host::combined_status_json(f, repo, &head).await.ok()?;
+    let base = actors::base(pool).await.ok().flatten().unwrap_or_default();
+    let ci = base_ci_of(&merge, &head, &combined, &base);
+    (ci.state != "success").then(|| pb::BaseCi {
+        branch: ci.branch,
+        head_sha: ci.head_sha,
+        state: ci.state,
+        failing_url: ci.failing_url,
+        head_is_merge: ci.head_is_merge,
+        ..Default::default()
+    })
+}
+
+pub struct GetFileParts {
+    pub repo: String,
+    pub number: u64,
+    pub path: String,
+    pub reveals: Vec<pb::GapReveal>,
+    pub shows: Vec<pb::ShowDefinition>,
+    pub collapsed: Vec<String>,
+    pub structure: bool,
+    /// Include the file's moves (the PR's are matched by `GetMoves`).
+    pub moves: bool,
+    /// The quiet changes the reader hides, and the hunks (or "file") opened anyway.
+    pub quiet: NoiseFilter,
+    pub shown_noise: Vec<String>,
+    /// A renamed file with its contents unchanged: show it whole.
+    pub whole: bool,
+    /// One of the PR's commits (full sha): the file in that commit's diff. Quiet and moves are off.
+    pub commit: Option<String>,
+}
+
+/// What a request worked out off the actor: the PR, the file, its after lines, its structure, and what to cache.
+struct Read {
+    loaded: Arc<Loaded>,
+    file: ChangedFile,
+    lines: Option<Arc<Vec<String>>>,
+    status: &'static str,
+    settings: CodeIntelligenceSettings,
+    wanted: bool,
+    structure: Option<Structure>,
+    parsed: Vec<(AtCommit, Option<Definitions>)>,
+    outline: Option<FileOutline>,
+    viewed: Option<pb::ViewedState>,
+    marks: Vec<MoveMark>,
+    noise: Option<Arc<Vec<NoiseBlock>>>,
+    /// Blocks classified by this request, to cache.
+    classified: Option<Option<Arc<Vec<NoiseBlock>>>>,
+}
+
+pub struct SetViewed {
+    pub repo: String,
+    pub number: u64,
+    pub paths: Vec<String>,
+    /// Symbols of the one file in `paths`; empty: the files themselves.
+    pub ids: Vec<String>,
+    pub viewed: bool,
+    /// Files of this commit (full sha): commit marks, apart from the PR's.
+    pub commit: Option<String>,
+}
+
+pub struct GetMoves {
+    pub repo: String,
+    pub number: u64,
+}
+
+pub struct GetSummary {
+    pub repo: String,
+    pub number: u64,
+}
+
+impl PrActor {
+    /// The commit's `Loaded` (cached, or read and validated against the PR's commits) and the PR's current list.
+    fn commit_job(
+        &self,
+        repo: &str,
+        number: u64,
+        sha: &str,
+    ) -> impl std::future::Future<Output = Result<Arc<Loaded>, AppError>> + 'static {
+        let cached = self
+            .commits
+            .get(&(repo.to_string(), number, sha.to_string()))
+            .cloned();
+        let pr = self.diffs.get(&format!("{repo}#{number}")).cloned();
+        let (pool, repo, sha) = (self.pool.clone(), repo.to_string(), sha.to_string());
+        async move {
+            if let Some(c) = cached {
+                return Ok(c);
+            }
+            let f = source(&pool, &repo).await?;
+            let pr = match pr {
+                Some(p) => p,
+                None => load(&f, &repo, number, None).await?,
+            };
+            let list = commit_list(&f, &repo, number).await?;
+            load_commit(&f, &repo, &sha, &pr.member, &list).await
+        }
+    }
+}
+
+pub struct GetCommits {
+    pub repo: String,
+    pub number: u64,
+}
+
+pub struct GetCommit {
+    pub repo: String,
+    pub number: u64,
+    pub sha: String,
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+fn check_proto(c: &anvil_core::pr::checks::PrCheck, now: i64) -> pb::PrCheck {
+    use anvil_core::pr::checks::{check_duration, check_group, check_label};
+    let run = c.run.clone().unwrap_or_default();
+    pb::PrCheck {
+        id: c.id.clone(),
+        kind: c.kind.clone(),
+        name: c.name.clone(),
+        workflow: c.workflow.clone(),
+        group: check_group(&c.status, c.conclusion.as_deref())
+            .as_str()
+            .into(),
+        label: check_label(&c.status, c.conclusion.as_deref()).into(),
+        description: c.description.clone(),
+        url: c.url.clone(),
+        job_id: c.job_id,
+        attempt: c.attempt,
+        run_title: run.title,
+        run_number: run.number,
+        event: run.event,
+        duration: check_duration(
+            &c.status,
+            c.started_at.as_deref(),
+            c.completed_at.as_deref(),
+            now,
+        ),
+        started_at: c.started_at.clone().unwrap_or_default(),
+        steps: c
+            .steps
+            .iter()
+            .map(|s| pb::CheckStep {
+                name: s.name.clone(),
+                number: s.number,
+                group: check_group(&s.status, s.conclusion.as_deref())
+                    .as_str()
+                    .into(),
+                label: check_label(&s.status, s.conclusion.as_deref()).into(),
+                duration: check_duration(
+                    &s.status,
+                    s.started_at.as_deref(),
+                    s.completed_at.as_deref(),
+                    now,
+                ),
+                started_at: s.started_at.clone().unwrap_or_default(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+pub struct GetChecks {
+    pub repo: String,
+    pub number: u64,
+}
+
+pub struct GetJobLog {
+    pub repo: String,
+    pub number: u64,
+    pub job_id: i64,
+    /// 0: the job's latest attempt.
+    pub attempt: u32,
+    /// The job is known to be one of the PR's (a stream checked it on its first read).
+    pub checked: bool,
+    /// Steps not to read again while the job runs: the stream has their whole log.
+    pub skip: Vec<u32>,
+}
+
+/// A log as the page shows it: by step when it is split, else whole; ANSI codes stripped.
+fn log_response(log: &job_logs::Log, stored: bool) -> pb::GetJobLogResponse {
+    let steps: Vec<pb::StepLog> = log
+        .parts()
+        .iter()
+        .enumerate()
+        .map(|(i, part)| pb::StepLog {
+            number: i as u32,
+            text: strip_ansi(part),
+            done: true,
+            ..Default::default()
+        })
+        .collect();
+    pb::GetJobLogResponse {
+        bytes: log.text.len() as u64,
+        text: if steps.is_empty() {
+            strip_ansi(&String::from_utf8_lossy(&log.text))
+        } else {
+            String::new()
+        },
+        steps,
+        stored,
+        ..Default::default()
+    }
+}
+
+fn finished(status: &str) -> bool {
+    matches!(status, "success" | "failure" | "cancelled" | "skipped")
+}
+
+/// What a guide is written from: the PR at its head, its files, and each file's noise blocks (classified as Changes
+/// classifies them; none for a file that cannot be).
+pub struct GuideSource {
+    pub url: String,
+    pub title: String,
+    pub description: String,
+    pub head_branch: String,
+    /// The branch the PR merges into; for a local review, the base in words ("origin/main").
+    pub base_branch: String,
+    pub head_sha: String,
+    pub links: Links,
+    pub files: Vec<ChangedFile>,
+    pub noise: HashMap<String, Arc<Vec<NoiseBlock>>>,
+}
+
+pub struct GetGuideSource {
+    pub repo: String,
+    pub number: u64,
+    /// Classify noise (a guide with noise reduction off skips reading the files).
+    pub noise: bool,
+}
+
+/// Files read at once while classifying a PR's noise.
+const GUIDE_READS: usize = 8;
+
+impl PrActor {
+    /// Ticks files of one commit. Its last file marked marks the commit; any untick unmarks it. The PR's own marks
+    /// are never touched (the donor's "Viewed progress is for this comparison").
+    fn set_commit_viewed(&mut self, msg: SetViewed, sha: String) -> Reply<Self, SetViewed> {
+        let load = self.commit_job(&msg.repo, msg.number, &sha);
+        let (pool, queue) = (self.pool.clone(), self.queue.clone());
+        let (repo, number, cache_sha) = (msg.repo.clone(), msg.number, sha.clone());
+        let job = async move {
+            if !msg.ids.is_empty() {
+                return Err(AppError::Invalid(
+                    "A commit's files are ticked whole, not by symbol.".into(),
+                ));
+            }
+            let loaded = load.await?;
+            let (account, mut marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
+            if account.is_empty() {
+                return Err(AppError::Precondition(
+                    "Sign in to mark files viewed.".into(),
+                ));
+            }
+            let (mut add, mut remove) = (Vec::new(), Vec::new());
+            for path in &msg.paths {
+                let file = loaded
+                    .files
+                    .iter()
+                    .find(|f| &f.filename == path)
+                    .ok_or_else(|| {
+                        AppError::Invalid(format!("This commit does not change {path}."))
+                    })?;
+                let mark = commit_mark(&sha, &content_key(file));
+                if msg.viewed {
+                    add.push(mark)
+                } else {
+                    remove.push(mark)
+                }
+            }
+            for m in &remove {
+                marks.remove(m);
+            }
+            marks.extend(add.iter().cloned());
+            let all = !loaded.files.is_empty()
+                && loaded
+                    .files
+                    .iter()
+                    .all(|f| marks.contains(&commit_mark(&sha, &content_key(f))));
+            if all {
+                add.push(commit_viewed_mark(&sha))
+            } else {
+                remove.push(commit_viewed_mark(&sha))
+            }
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64);
+            viewed::write(&pool, &account, &loaded.member.url, &add, &remove, at).await?;
+            let marks = commit_file_marks(&marks, &sha);
+            let files = msg
+                .paths
+                .iter()
+                .filter_map(|p| loaded.files.iter().find(|f| &f.filename == p))
+                .map(|f| viewed_state(&f.filename, &content_key(f), None, &marks))
+                .collect();
+            Ok((
+                loaded,
+                pb::SetViewedResponse {
+                    files,
+                    ..Default::default()
+                },
+            ))
+        };
+
+        Reply::then(async move {
+            let result = job.await;
+            move |act: &mut PrActor| -> Result<_, AppError> {
+                let (loaded, response) = result?;
+                act.commits.insert((repo, number, cache_sha), loaded);
+                Ok(response)
+            }
+        })
+    }
+}
+
+impl HandleCall<GetPr> for PrActor {
+    async fn handle_call(&mut self, msg: GetPr, _: &Ctx<Self>) -> Reply<Self, GetPr> {
+        let key = format!("{}#{}", msg.repo, msg.number);
+        let cached = self.diffs.get(&key).cloned();
+        let pool = self.pool.clone();
+        let queue = self.queue.clone();
+        let job = async move {
+            let f = source(&pool, &msg.repo).await?;
+            let loaded = load(&f, &msg.repo, msg.number, cached).await?;
+            let (_, marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
+            let base_ci = match (&f, loaded.member.merged) {
+                (Src::Forgejo(f), true) => merged_base_ci(f, &pool, &msg.repo, msg.number).await,
+                _ => None,
+            };
+            Ok::<_, AppError>((loaded, marks, base_ci))
+        };
+
+        Reply::then(async move {
+            let result = job.await;
+            move |act: &mut PrActor| -> Result<_, AppError> {
+                let (loaded, marks, base_ci) = result?;
+                act.diffs.insert(key, loaded.clone());
+                // The queue is restarting: the PR stays unread until the next open.
+                if let Err(e) = act.queue.cast(MarkRead {
+                    url: loaded.member.url.clone(),
+                }) {
+                    eprintln!("anvil: marking {} read failed: {e}", loaded.member.url);
+                }
+                Ok(pb::GetPrResponse {
+                    pr: convert::<pb::PullRequest>(&loaded.member).into(),
+                    description: loaded.member.description.clone(),
+                    files: loaded
+                        .files
+                        .iter()
+                        .map(|f| pb::PrFile {
+                            viewed: marks.contains(&file_mark(&content_key(f))),
+                            ..file_proto(f)
+                        })
+                        .collect(),
+                    diff_warning: diff_warning(&loaded),
+                    base_ci: base_ci.into(),
+                    ..Default::default()
+                })
+            }
+        })
+    }
+}
+
+impl HandleCall<GetFileParts> for PrActor {
+    async fn handle_call(&mut self, msg: GetFileParts, _: &Ctx<Self>) -> Reply<Self, GetFileParts> {
+        let key = format!("{}#{}", msg.repo, msg.number);
+        let pr_cached = self.diffs.get(&key).cloned();
+        let cached = match &msg.commit {
+            Some(sha) => self
+                .commits
+                .get(&(msg.repo.clone(), msg.number, sha.clone()))
+                .cloned(),
+            None => pr_cached.clone(),
+        };
+        let at = |sha: &str, path: &str| (msg.repo.clone(), sha.to_owned(), path.to_owned());
+        let after = cached
+            .as_ref()
+            .and_then(|c| self.afters.get(&at(&c.member.head_sha, &msg.path)).cloned());
+        // Parsed sides at the PR's current commits, if any; a moved head misses and parses again.
+        let known: HashMap<AtCommit, Option<Definitions>> = cached
+            .as_ref()
+            .map(|c| {
+                self.structures
+                    .iter()
+                    .filter(|((r, sha, _), _)| {
+                        *r == msg.repo && (*sha == c.member.head_sha || *sha == c.merge_base)
+                    })
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        // The file's quiet blocks and the PR's moves at every commit known, picked in the job by the commit it reads:
+        // a reload there (the PR moved) must not use the old head's.
+        let noise_at: HashMap<String, Option<Arc<Vec<NoiseBlock>>>> = self
+            .noise
+            .iter()
+            .filter(|((r, _, p), _)| *r == msg.repo && *p == msg.path)
+            .map(|((_, sha, _), v)| (sha.clone(), v.clone()))
+            .collect();
+        let moves_at: HashMap<(String, String), Arc<PrMoves>> = self
+            .moves
+            .iter()
+            .filter(|((r, _, _), _)| *r == msg.repo)
+            .map(|((_, head, base), v)| ((head.clone(), base.clone()), v.clone()))
+            .collect();
+        let pool = self.pool.clone();
+        let queue = self.queue.clone();
+        let GetFileParts {
+            repo,
+            number,
+            path,
+            reveals,
+            shows,
+            collapsed,
+            structure,
+            moves: with_moves,
+            quiet,
+            shown_noise,
+            whole,
+            commit,
+        } = msg;
+        // A commit is read as the donor's commit mode: no Quiet, no moves (they are matched across the whole PR).
+        let (with_moves, quiet) = match commit {
+            Some(_) => (false, NO_NOISE_FILTER),
+            None => (with_moves, quiet),
+        };
+        let wants_reveal = !reveals.is_empty() || !shows.is_empty();
+        let caching = commit.clone();
+        let job = async move {
+            let find = |l: &Loaded| {
+                l.files
+                    .iter()
+                    .find(|f| f.filename == path)
+                    .cloned()
+                    .ok_or_else(|| {
+                        AppError::Invalid(match &commit {
+                            Some(_) => format!("This commit does not change {path}."),
+                            None => format!("This pull request does not change {path}."),
+                        })
+                    })
+            };
+            let mut loaded = match (cached, &commit) {
+                (Some(c), _) => c,
+                (None, None) => load(&source(&pool, &repo).await?, &repo, number, None).await?,
+                (None, Some(sha)) => {
+                    let f = source(&pool, &repo).await?;
+                    let pr = match pr_cached {
+                        Some(c) => c,
+                        None => load(&f, &repo, number, None).await?,
+                    };
+                    let list = commit_list(&f, &repo, number).await?;
+                    load_commit(&f, &repo, sha, &pr.member, &list).await?
+                }
+            };
+            let mut file = find(&loaded)?;
+            if whole && is_unchanged_move(&file) {
+                let f = source(&pool, &repo).await?;
+                let lines = read_after(&f, &repo, &path, &loaded.member.head_sha).await?;
+                file.patch = Some(context_patch(&lines));
+            }
+            let settings = actors::code_intelligence(&pool).await?;
+            let both = structure_wanted(&file, &settings);
+            let wanted = both.is_some();
+            let parse_now = structure && wanted;
+            // A deleted file has no text at the head (the donor reads none), and an added file's patch is its whole
+            // text: both are known without a read, and neither has unchanged lines to reveal.
+            let (lines, status): (Option<Arc<Vec<String>>>, &'static str) = match file.status {
+                FileStatus::Deleted => (Some(Arc::new(Vec::new())), ""),
+                FileStatus::Added => {
+                    let rows = parse_patch(file.patch.as_deref().unwrap_or_default());
+                    let lines = rows
+                        .iter()
+                        .flat_map(|h| &h.rows)
+                        .filter(|r| r.kind != RowKind::Del)
+                        .map(|r| r.text.clone())
+                        .collect();
+                    (Some(Arc::new(lines)), "")
+                }
+                // Until the first reveal or structure request, the patch is all there is.
+                _ if !(wants_reveal || parse_now) || file.patch.is_none() => (None, ""),
+                _ => {
+                    let f = source(&pool, &repo).await?;
+                    let read =
+                        async |loaded: &Loaded,
+                               file: &ChangedFile,
+                               cached: Option<Arc<Vec<String>>>| {
+                            let lines = match cached {
+                                Some(l) => l,
+                                None => {
+                                    read_after(&f, &repo, &path, &loaded.member.head_sha).await?
+                                }
+                            };
+                            let agrees = matches_after(
+                                &parse_patch(file.patch.as_deref().unwrap_or_default()),
+                                &lines,
+                            );
+                            Ok::<_, AppError>((lines, agrees))
+                        };
+                    match read(&loaded, &file, after).await {
+                        Ok((lines, true)) => (Some(lines), ""),
+                        // A commit never moves: its diff and its text disagree for good.
+                        Ok((_, false)) if commit.is_some() => (None, "mismatch"),
+                        Ok((_, false)) => {
+                            // The PR moved since its diff was read: read both again, once.
+                            loaded = load(&f, &repo, number, None).await?;
+                            file = find(&loaded)?;
+                            match read(&loaded, &file, None).await? {
+                                (lines, true) => (Some(lines), ""),
+                                (_, false) => (None, "mismatch"),
+                            }
+                        }
+                        // Structure alone is not worth an error: the hunks keep their provisional crumbs.
+                        Err(_) if !wants_reveal => (None, ""),
+                        Err(e) => return Err(e),
+                    }
+                }
+            };
+            let mut parsed = Vec::new();
+            let structure = match (parse_now, &lines) {
+                (true, Some(after)) => {
+                    let mut side = async |sha: &str,
+                                          path: &str,
+                                          text: Option<String>|
+                           -> Option<Definitions> {
+                        let k: AtCommit = (repo.clone(), sha.to_owned(), path.to_owned());
+                        if let Some(d) = known.get(&k) {
+                            return d.clone();
+                        }
+                        let text = match text {
+                            Some(t) => t,
+                            None => {
+                                let f = source(&pool, &repo).await.ok()?;
+                                read_text(&f, &repo, path, sha).await.ok()?
+                            }
+                        };
+                        let d = parse(path, text).await;
+                        parsed.push((k, d.clone()));
+                        d
+                    };
+                    let old_path = file
+                        .previous_filename
+                        .clone()
+                        .unwrap_or_else(|| file.filename.clone());
+                    let patch = file.patch.clone().unwrap_or_default();
+                    let head = loaded.member.head_sha.clone();
+                    let merge_base = loaded.merge_base.clone();
+                    let after_defs = if file.status == FileStatus::Deleted {
+                        Some(Arc::new(Vec::new()))
+                    } else {
+                        side(&head, &file.filename, Some(text_of(after))).await
+                    };
+                    let before_defs = if file.status == FileStatus::Deleted {
+                        side(
+                            &merge_base,
+                            &old_path,
+                            whole_file_text(&patch, Side::Before),
+                        )
+                        .await
+                    } else if both == Some(true) {
+                        side(&merge_base, &old_path, None).await
+                    } else {
+                        None
+                    };
+                    Some(Structure {
+                        after: after_defs,
+                        before: before_defs,
+                    })
+                }
+                _ => None,
+            };
+            // With structure: the file's changed symbols and what the reader has marked in it.
+            let pr_moves =
+                moves_at.get(&(loaded.member.head_sha.clone(), loaded.merge_base.clone()));
+            let known_noise = noise_at.get(&loaded.member.head_sha).cloned();
+            let marks = match (with_moves, pr_moves) {
+                (true, Some(m)) => move_marks(&m.moves, &file.filename),
+                _ => Vec::new(),
+            };
+            // Quiet: the file's blocks classified once per head, from its new side.
+            let mut classified = None;
+            let noise = match (known_noise, &lines, syntax_language(&file.filename)) {
+                (Some(known), _, _) => known,
+                (None, Some(after), Some(language))
+                    if noise_filter_on(&quiet)
+                        && matches!(file.status, FileStatus::Modified | FileStatus::Renamed)
+                        && file.patch.is_some() =>
+                {
+                    let (text, hunks) = (
+                        text_of(after),
+                        parse_patch(file.patch.as_deref().unwrap_or_default()),
+                    );
+                    let name = file.filename.clone();
+                    let blocks = tokio::task::spawn_blocking(move || {
+                        let imports = ImportsRequest {
+                            path: &name,
+                            patch: &hunks,
+                            before: None,
+                        };
+                        file_noise_blocks(language, &text, &hunks, Some(imports)).map(Arc::new)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    classified = Some(blocks.clone());
+                    blocks
+                }
+                _ => None,
+            };
+            let hidden_blocks: Vec<NoiseBlock> = noise
+                .iter()
+                .flat_map(|b| b.iter())
+                .filter(|b| hidden(Some(b.kind), &quiet))
+                .cloned()
+                .collect();
+            let outline = structure
+                .as_ref()
+                .and_then(|s| outline_of(&file, s, &marks, &hidden_blocks));
+            let viewed = match &structure {
+                Some(_) => {
+                    let (_, marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
+                    let marks = match &commit {
+                        Some(sha) => commit_file_marks(&marks, sha),
+                        None => marks,
+                    };
+                    Some(viewed_state(
+                        &file.filename,
+                        &content_key(&file),
+                        outline.as_ref(),
+                        &marks,
+                    ))
+                }
+                None => None,
+            };
+            Ok::<_, AppError>(Read {
+                loaded,
+                file,
+                lines,
+                status,
+                settings,
+                wanted,
+                structure,
+                parsed,
+                outline,
+                viewed,
+                marks,
+                noise,
+                classified,
+            })
+        };
+
+        Reply::then(async move {
+            let result = job.await;
+            move |act: &mut PrActor| -> Result<_, AppError> {
+                let r = result?;
+                let repo = key.split('#').next().unwrap_or_default().to_owned();
+                if let Some(lines) = &r.lines
+                    && matches!(r.file.status, FileStatus::Modified | FileStatus::Renamed)
+                {
+                    act.afters.insert(
+                        (
+                            repo,
+                            r.loaded.member.head_sha.clone(),
+                            r.file.filename.clone(),
+                        ),
+                        lines.clone(),
+                    );
+                }
+                act.structures.extend(r.parsed);
+                if let Some(blocks) = r.classified {
+                    act.noise.insert(
+                        (
+                            key.split('#').next().unwrap_or_default().to_owned(),
+                            r.loaded.member.head_sha.clone(),
+                            r.file.filename.clone(),
+                        ),
+                        blocks,
+                    );
+                }
+                match &caching {
+                    Some(sha) => {
+                        let repo = key.split('#').next().unwrap_or_default().to_owned();
+                        act.commits.insert((repo, number, sha.clone()), r.loaded);
+                    }
+                    None => {
+                        act.diffs.insert(key, r.loaded);
+                    }
+                }
+                let view = View {
+                    clicks: &reveals,
+                    shows: &shows,
+                    collapsed: &collapsed,
+                    show_scope: r.settings.show_scope,
+                    provisional: r.wanted,
+                    noise: r.noise.as_deref().map_or(&[], Vec::as_slice),
+                    filter: quiet,
+                    shown_noise: &shown_noise,
+                };
+                let parts = file_parts(
+                    &r.file,
+                    r.lines.as_deref().map(Vec::as_slice),
+                    r.structure.as_ref(),
+                    view,
+                    &r.marks,
+                );
+                Ok(pb::GetFilePartsResponse {
+                    parts,
+                    gap_status: r.status.into(),
+                    symbols: r.outline.as_ref().map(symbol_rows).unwrap_or_default(),
+                    outline_summary: r.outline.map(|o| o.summary).unwrap_or_default(),
+                    viewed: r.viewed.into(),
+                    noise: r
+                        .noise
+                        .as_deref()
+                        .and_then(|blocks| noise_proto(&r.file, blocks, &quiet))
+                        .into(),
+                    ..Default::default()
+                })
+            }
+        })
+    }
+}
+
+impl HandleCall<SetViewed> for PrActor {
+    async fn handle_call(&mut self, msg: SetViewed, _: &Ctx<Self>) -> Reply<Self, SetViewed> {
+        if let Some(sha) = msg.commit.clone() {
+            return self.set_commit_viewed(msg, sha);
+        }
+        let key = format!("{}#{}", msg.repo, msg.number);
+        let cached = self.diffs.get(&key).cloned();
+        // The files' parsed sides, as `GetFileParts` left them: a symbol tick needs the file's review items.
+        let structures: HashMap<String, Structure> = cached
+            .as_ref()
+            .map(|c| {
+                c.files
+                    .iter()
+                    .filter(|f| msg.paths.contains(&f.filename))
+                    .filter_map(|f| {
+                        let at = |sha: &str, path: &str| {
+                            self.structures
+                                .get(&(msg.repo.clone(), sha.to_owned(), path.to_owned()))
+                                .cloned()
+                                .flatten()
+                        };
+                        let old = f.previous_filename.as_deref().unwrap_or(&f.filename);
+                        let after = match f.status {
+                            FileStatus::Deleted => Some(Arc::new(Vec::new())),
+                            _ => at(&c.member.head_sha, &f.filename),
+                        }?;
+                        Some((
+                            f.filename.clone(),
+                            Structure {
+                                after: Some(after),
+                                before: at(&c.merge_base, old),
+                            },
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let pool = self.pool.clone();
+        let queue = self.queue.clone();
+        let SetViewed {
+            repo,
+            number,
+            paths,
+            ids,
+            viewed,
+            ..
+        } = msg;
+        let job = async move {
+            if !ids.is_empty() && paths.len() != 1 {
+                return Err(AppError::Invalid(
+                    "Symbols are ticked one file at a time.".into(),
+                ));
+            }
+            let loaded = match cached {
+                Some(c) => c,
+                None => load(&source(&pool, &repo).await?, &repo, number, None).await?,
+            };
+            let (account, mut marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
+            if account.is_empty() {
+                return Err(AppError::Precondition(
+                    "Sign in to mark files viewed.".into(),
+                ));
+            }
+            let (mut add, mut remove) = (Vec::new(), Vec::new());
+            let mut files = Vec::new();
+            for path in &paths {
+                let file = loaded
+                    .files
+                    .iter()
+                    .find(|f| &f.filename == path)
+                    .ok_or_else(|| {
+                        AppError::Invalid(format!("This pull request does not change {path}."))
+                    })?;
+                let key = content_key(file);
+                // Ticks are per file (G4b); a symbol tick's items are counted without moves.
+                let outline = structures
+                    .get(path)
+                    .and_then(|s| outline_of(file, s, &[], &[]));
+                let set =
+                    |on: bool, mark: String, add: &mut Vec<String>, remove: &mut Vec<String>| {
+                        if on {
+                            add.push(mark)
+                        } else {
+                            remove.push(mark)
+                        }
+                    };
+                if ids.is_empty() {
+                    set(viewed, file_mark(&key), &mut add, &mut remove);
+                } else {
+                    // The last item ticked marks the file; any untick of a Viewed file unmarks it, keeping the rest
+                    // ticked as the file showed them (the donor's `fileAfterTick`).
+                    let counted: Option<Vec<String>> = outline.as_ref().map(|o| {
+                        review_stops(&o.nodes, o.top.as_ref())
+                            .into_iter()
+                            .filter(|s| s.counted)
+                            .map(|s| s.id)
+                            .collect()
+                    });
+                    let after = file_after_tick(
+                        counted.as_deref(),
+                        &ids,
+                        viewed,
+                        marks.contains(&file_mark(&key)),
+                        &|id| marks.contains(&symbol_mark(&key, id)),
+                    );
+                    for id in &ids {
+                        set(viewed, symbol_mark(&key, id), &mut add, &mut remove);
+                    }
+                    for id in &after.others {
+                        add.push(symbol_mark(&key, id));
+                    }
+                    match after.file {
+                        Some(FileMark::Mark) => add.push(file_mark(&key)),
+                        Some(FileMark::Unmark) => remove.push(file_mark(&key)),
+                        None => {}
+                    }
+                }
+                files.push((path.clone(), key, outline));
+            }
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64);
+            viewed::write(&pool, &account, &loaded.member.url, &add, &remove, at).await?;
+            for m in remove {
+                marks.remove(&m);
+            }
+            marks.extend(add);
+            Ok(pb::SetViewedResponse {
+                files: files
+                    .iter()
+                    .map(|(path, key, outline)| viewed_state(path, key, outline.as_ref(), &marks))
+                    .collect(),
+                ..Default::default()
+            })
+        };
+        Reply::off(job)
+    }
+}
+
+/// Matches the PR's moves once per revision: reads the new sides it needs, `READS_AT_ONCE` at a time, and
+/// fingerprints and matches them on a blocking thread.
+impl HandleCall<GetMoves> for PrActor {
+    async fn handle_call(&mut self, msg: GetMoves, _: &Ctx<Self>) -> Reply<Self, GetMoves> {
+        use futures::StreamExt;
+        let key = format!("{}#{}", msg.repo, msg.number);
+        let cached = self.diffs.get(&key).cloned();
+        let known = cached.as_ref().and_then(|c| {
+            self.moves
+                .get(&(
+                    msg.repo.clone(),
+                    c.member.head_sha.clone(),
+                    c.merge_base.clone(),
+                ))
+                .cloned()
+        });
+        let afters: HashMap<String, Arc<Vec<String>>> = cached
+            .as_ref()
+            .map(|c| {
+                self.afters
+                    .iter()
+                    .filter(|((r, sha, _), _)| *r == msg.repo && *sha == c.member.head_sha)
+                    .map(|((_, _, path), lines)| (path.clone(), lines.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let pool = self.pool.clone();
+        let GetMoves { repo, number } = msg;
+        let job = async move {
+            let loaded = match cached {
+                Some(c) => c,
+                None => load(&source(&pool, &repo).await?, &repo, number, None).await?,
+            };
+            if let Some(m) = known {
+                return Ok((loaded, m, false));
+            }
+            let settings = actors::code_intelligence(&pool).await?;
+            let allowed = |p: &str| path_enabled(&settings, p);
+            let planned = moves::planned(&loaded.files, &allowed);
+            let mut texts: HashMap<String, String> = HashMap::new();
+            if planned.len() <= moves::MOVES_MAX_FILES {
+                let f = source(&pool, &repo).await?;
+                let head = loaded.member.head_sha.clone();
+                let reads = planned
+                    .iter()
+                    .filter(|(file, plan)| moves::needs_read(file, plan))
+                    .map(|(file, _)| {
+                        let (f, repo, head, path) = (&f, &repo, &head, file.filename.clone());
+                        let cached = afters.get(&path).cloned();
+                        async move {
+                            let lines = match cached {
+                                Some(l) => Some(l),
+                                None => read_after(f, repo, &path, head).await.ok(),
+                            };
+                            (path, lines)
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let read: Vec<_> = futures::stream::iter(reads)
+                    .buffer_unordered(moves::READS_AT_ONCE)
+                    .collect()
+                    .await;
+                // An unread side leaves its file out: `match_pr` then leaves its family out.
+                texts.extend(
+                    read.into_iter()
+                        .filter_map(|(p, l)| Some((p, text_of(&l?)))),
+                );
+            }
+            let files = loaded.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let allowed = |p: &str| path_enabled(&settings, p);
+                moves::match_pr(&moves::planned(&files.files, &allowed), &texts)
+            })
+            .await
+            // A matcher that panicked finds no moves.
+            .unwrap_or(PrMoves {
+                moves: Vec::new(),
+                status: "incomplete",
+            });
+            Ok::<_, AppError>((loaded, Arc::new(result), true))
+        };
+
+        Reply::then(async move {
+            let result = job.await;
+            move |act: &mut PrActor| -> Result<_, AppError> {
+                let (loaded, found, fresh) = result?;
+                let repo = key.split('#').next().unwrap_or_default().to_owned();
+                if fresh {
+                    act.moves.insert(
+                        (
+                            repo,
+                            loaded.member.head_sha.clone(),
+                            loaded.merge_base.clone(),
+                        ),
+                        found.clone(),
+                    );
+                }
+                act.diffs.insert(key, loaded);
+                let mut paths: Vec<String> = found
+                    .moves
+                    .iter()
+                    .flat_map(|m| [m.from.diff_path.clone(), m.to.diff_path.clone()])
+                    .collect();
+                paths.sort();
+                paths.dedup();
+                Ok(pb::GetMovesResponse {
+                    paths,
+                    status: found.status.into(),
+                    ..Default::default()
+                })
+            }
+        })
+    }
+}
+
+/// Reads the PR (cheap) to learn whether the cached summary is current; reads the timeline, reviews and commits
+/// only when it is not.
+impl HandleCall<GetSummary> for PrActor {
+    async fn handle_call(&mut self, msg: GetSummary, _: &Ctx<Self>) -> Reply<Self, GetSummary> {
+        let pool = self.pool.clone();
+        let known = self.summaries.clone();
+        let GetSummary { repo, number } = msg;
+        let job = async move {
+            let f = client(&pool).await?;
+            let (member, _) = host::pull_with_base(&f, &repo, number, Role::Watched)
+                .await
+                .map_err(host_error(&repo))?;
+            let key = (
+                member.url.clone(),
+                member.updated_at.clone(),
+                member.head_sha.clone(),
+            );
+            if let Some(s) = known.get(&key) {
+                return Ok::<_, AppError>((key, s.clone(), false));
+            }
+            let sources = host::summary_sources(&f, &repo, number)
+                .await
+                .map_err(host_error(&repo))?;
+            let base = actors::base(&pool).await?.unwrap_or_default();
+            let summary = summarize(SummaryInput {
+                description: member.description.clone(),
+                author: member.author.clone(),
+                opened_at: member.created_at.clone(),
+                url: member.url.clone(),
+                files: member.changed_file_count.unwrap_or(0) as u32,
+                additions: member.additions.unwrap_or(0) as u32,
+                deletions: member.deletions.unwrap_or(0) as u32,
+                links: Links {
+                    base,
+                    repo: repo.clone(),
+                    head: member.head_sha.clone(),
+                },
+                timeline: sources.timeline,
+                reviews: sources.reviews,
+                commits: sources.commits,
+            });
+            Ok::<_, AppError>((
+                key,
+                Arc::new(convert::<pb::GetSummaryResponse>(&summary)),
+                true,
+            ))
+        };
+
+        Reply::then(async move {
+            let result = job.await;
+            move |act: &mut PrActor| -> Result<_, AppError> {
+                let (key, summary, fresh) = result?;
+                if fresh {
+                    // One summary per PR: an older revision's is dropped.
+                    act.summaries.retain(|(url, _, _), _| *url != key.0);
+                    act.summaries.insert(key, summary.clone());
+                }
+                Ok((*summary).clone())
+            }
+        })
+    }
+}
+
+/// Reads the PR (cheap) for its head; the list is read again only when the head moved.
+impl HandleCall<GetCommits> for PrActor {
+    async fn handle_call(&mut self, msg: GetCommits, _: &Ctx<Self>) -> Reply<Self, GetCommits> {
+        let lists = self.commit_lists.clone();
+        let (pool, queue) = (self.pool.clone(), self.queue.clone());
+        let GetCommits { repo, number } = msg;
+        let job = async move {
+            let f = source(&pool, &repo).await?;
+            let member = match &f {
+                Src::Forgejo(f) => {
+                    host::pull_with_base(f, &repo, number, Role::Watched)
+                        .await
+                        .map_err(host_error(&repo))?
+                        .0
+                }
+                Src::Local(r) => local::load(r).await?.member,
+            };
+            let list = match lists.get(&member.url) {
+                Some((head, list)) if *head == member.head_sha => list.clone(),
+                _ => commit_list(&f, &repo, number).await?,
+            };
+            let (_, marks) = marks_of(&queue, &pool, &member.url).await?;
+            Ok::<_, AppError>((member, list, marks))
+        };
+
+        Reply::then(async move {
+            let result = job.await;
+            move |act: &mut PrActor| -> Result<_, AppError> {
+                let (member, list, marks) = result?;
+                act.commit_lists
+                    .insert(member.url.clone(), (member.head_sha.clone(), list.clone()));
+                Ok(pb::GetCommitsResponse {
+                    commits: list
+                        .iter()
+                        .map(|c| {
+                            convert::<pb::PrCommit>(&PrCommit {
+                                viewed: marks.contains(&commit_viewed_mark(&c.sha)),
+                                ..c.clone()
+                            })
+                        })
+                        .collect(),
+                    ..Default::default()
+                })
+            }
+        })
+    }
+}
+
+impl HandleCall<GetCommit> for PrActor {
+    async fn handle_call(&mut self, msg: GetCommit, _: &Ctx<Self>) -> Reply<Self, GetCommit> {
+        let load = self.commit_job(&msg.repo, msg.number, &msg.sha);
+        let lists = self.commit_lists.clone();
+        let (pool, queue) = (self.pool.clone(), self.queue.clone());
+        let GetCommit { repo, number, sha } = msg;
+        let job = async move {
+            let loaded = load.await?;
+            let commit = match lists.get(&loaded.member.url) {
+                Some((_, list)) if list.iter().any(|c| c.sha == sha) => list.clone(),
+                _ => commit_list(&source(&pool, &repo).await?, &repo, number).await?,
+            };
+            let commit = selected_commit(&commit, &sha)
+                .map_err(AppError::Invalid)?
+                .clone();
+            let (_, marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
+            Ok::<_, AppError>((repo, sha, loaded, commit, marks))
+        };
+
+        Reply::then(async move {
+            let result = job.await;
+            move |act: &mut PrActor| -> Result<_, AppError> {
+                let (repo, sha, loaded, commit, marks) = result?;
+                act.commits
+                    .insert((repo, number, sha.clone()), loaded.clone());
+                let viewed = marks.contains(&commit_viewed_mark(&sha));
+                Ok(pb::GetCommitResponse {
+                    commit: convert::<pb::PrCommit>(&PrCommit { viewed, ..commit }).into(),
+                    files: loaded
+                        .files
+                        .iter()
+                        .map(|f| pb::PrFile {
+                            viewed: marks.contains(&commit_mark(&sha, &content_key(f))),
+                            ..file_proto(f)
+                        })
+                        .collect(),
+                    parent: loaded.merge_base.clone(),
+                    ..Default::default()
+                })
+            }
+        })
+    }
+}
+
+/// The PR's head checks, read fresh each time: the tab re-reads while jobs run, as the donor's list does.
+impl HandleCall<GetChecks> for PrActor {
+    async fn handle_call(&mut self, msg: GetChecks, _: &Ctx<Self>) -> Reply<Self, GetChecks> {
+        use anvil_core::pr::checks::{
+            CheckFilter, check_counts, check_summary, current_checks, from_forgejo_job,
+            from_forgejo_status, ordered_checks,
+        };
+        let pool = self.pool.clone();
+        let GetChecks { repo, number } = msg;
+        let job = async move {
+            let f = client(&pool).await?;
+            let base = actors::base(&pool).await?.unwrap_or_default();
+            let (member, _) = host::pull_with_base(&f, &repo, number, Role::Watched)
+                .await
+                .map_err(host_error(&repo))?;
+            let sha = member.head_sha.clone();
+            let (runs, statuses) = futures::try_join!(
+                host::action_runs(&f, &repo, &sha),
+                host::commit_statuses(&f, &repo, &sha),
+            )
+            .map_err(host_error(&repo))?;
+            let id = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_i64);
+            let run_ids: Vec<i64> = runs.iter().filter_map(|r| id(r, "id")).collect();
+            let jobs = host::run_jobs(&f, &repo, &run_ids)
+                .await
+                .map_err(host_error(&repo))?;
+            let mut all: Vec<_> = jobs
+                .iter()
+                .filter_map(|j| {
+                    let run = runs.iter().find(|r| id(r, "id") == id(j, "run_id"))?;
+                    Some(from_forgejo_job(j, run))
+                })
+                .collect();
+            // Statuses come newest first: the first of each context is its state now.
+            let mut seen = std::collections::HashSet::new();
+            all.extend(
+                statuses
+                    .iter()
+                    .filter(|s| {
+                        let key = s
+                            .get("context")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default();
+                        seen.insert(key.to_string())
+                    })
+                    .filter_map(|s| from_forgejo_status(s, &base, &repo)),
+            );
+            let (current, superseded) = current_checks(all);
+            let now = now_ms();
+            let counts = check_counts(&current);
+            Ok(pb::GetChecksResponse {
+                head_sha: sha,
+                summary: check_summary(&current),
+                attention: counts.attention as u32,
+                running: counts.running as u32,
+                checks: ordered_checks(&current, CheckFilter::All)
+                    .iter()
+                    .map(|c| check_proto(c, now))
+                    .collect(),
+                superseded: ordered_checks(&superseded, CheckFilter::All)
+                    .iter()
+                    .map(|c| check_proto(c, now))
+                    .collect(),
+                ..Default::default()
+            })
+        };
+        Reply::off(job)
+    }
+}
+
+/// The job must be one of a run of the PR's head. A stored log is then read from SQLite. While it runs, each
+/// started step's log is read from Forgejo (never stored); once it has completed, every step's log is read and
+/// stored as one log with the steps' lengths.
+impl HandleCall<GetJobLog> for PrActor {
+    async fn handle_call(&mut self, msg: GetJobLog, _: &Ctx<Self>) -> Reply<Self, GetJobLog> {
+        let pool = self.pool.clone();
+        let GetJobLog {
+            repo,
+            number,
+            job_id,
+            attempt,
+            checked,
+            skip,
+        } = msg;
+        let job = async move {
+            // Ownership first, even for a stored log: the store is shared by every account signed in here.
+            let f = client(&pool).await?;
+            let job = host::action_job(&f, &repo, job_id)
+                .await
+                .map_err(host_error(&repo))?;
+            if !checked {
+                let (member, _) = host::pull_with_base(&f, &repo, number, Role::Watched)
+                    .await
+                    .map_err(host_error(&repo))?;
+                let runs = host::action_runs(&f, &repo, &member.head_sha)
+                    .await
+                    .map_err(host_error(&repo))?;
+                let run_id = job.get("run_id").and_then(serde_json::Value::as_i64);
+                if !runs
+                    .iter()
+                    .any(|r| r.get("id").and_then(serde_json::Value::as_i64) == run_id)
+                {
+                    return Err(AppError::Invalid(
+                        "This job is not one of this pull request's checks.".into(),
+                    ));
+                }
+            }
+            let latest = job
+                .get("attempt")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(1) as u32;
+            let attempt = if attempt == 0 { latest } else { attempt };
+            if let Some(log) = job_logs::read(&pool, &repo, job_id, attempt).await? {
+                return Ok(log_response(&log, true));
+            }
+            let text = |v: &serde_json::Value, k: &str| {
+                v.get(k)
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            // The job's steps describe its latest attempt only.
+            let steps: Vec<(u32, String)> = match attempt == latest {
+                true => job
+                    .get("steps")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|s| {
+                        let n = s.get("number").and_then(serde_json::Value::as_u64);
+                        (n.unwrap_or_default() as u32, text(s, "status"))
+                    })
+                    .collect(),
+                false => vec![],
+            };
+            let read = |step: Option<u32>| {
+                let (f, repo) = (&f, &repo);
+                async move {
+                    host::job_log(f, repo, job_id, attempt, step)
+                        .await
+                        .map_err(host_error(repo))
+                }
+            };
+            let status = text(&job, "status");
+            if attempt == latest && !finished(&status) {
+                // No runner has picked it up: Forgejo has no log yet (404), so there is nothing to read.
+                if matches!(status.as_str(), "waiting" | "blocked") && steps.is_empty() {
+                    return Ok(pb::GetJobLogResponse {
+                        live: true,
+                        ..Default::default()
+                    });
+                }
+                if steps.is_empty() {
+                    let bytes = read(None).await?;
+                    return Ok(pb::GetJobLogResponse {
+                        text: strip_ansi(&String::from_utf8_lossy(&bytes)),
+                        live: true,
+                        bytes: bytes.len() as u64,
+                        ..Default::default()
+                    });
+                }
+                let started: Vec<&(u32, String)> = steps
+                    .iter()
+                    .filter(|(n, status)| {
+                        !skip.contains(n) && !matches!(status.as_str(), "" | "waiting" | "blocked")
+                    })
+                    .collect();
+                let logs =
+                    futures::future::try_join_all(started.iter().map(|(n, _)| read(Some(*n))))
+                        .await?;
+                return Ok(pb::GetJobLogResponse {
+                    live: true,
+                    steps: started
+                        .iter()
+                        .zip(logs)
+                        .map(|((n, status), bytes)| pb::StepLog {
+                            number: *n,
+                            text: strip_ansi(&String::from_utf8_lossy(&bytes)),
+                            done: finished(status),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    ..Default::default()
+                });
+            }
+            let log = if steps.is_empty() {
+                job_logs::Log {
+                    text: read(None).await?,
+                    steps: vec![],
+                }
+            } else {
+                let parts =
+                    futures::future::try_join_all(steps.iter().map(|(n, _)| read(Some(*n))))
+                        .await?;
+                job_logs::Log {
+                    steps: parts.iter().map(Vec::len).collect(),
+                    text: parts.concat(),
+                }
+            };
+            let settings = actors::job_logs(&pool).await?;
+            let limits = job_logs::Limits {
+                max_age_days: settings.max_age_days,
+                max_total_mb: settings.max_total_mb,
+            };
+            match job_logs::store(&pool, &repo, job_id, attempt, &log, limits, now_ms()).await? {
+                job_logs::Stored::Refused(why) => Ok(pb::GetJobLogResponse {
+                    refused: why,
+                    bytes: log.text.len() as u64,
+                    ..Default::default()
+                }),
+                job_logs::Stored::Kept => Ok(log_response(&log, false)),
+            }
+        };
+        Reply::off(job)
+    }
+}
+
+impl HandleCall<GetGuideSource> for PrActor {
+    async fn handle_call(
+        &mut self,
+        msg: GetGuideSource,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, GetGuideSource> {
+        use futures::StreamExt;
+        let key = format!("{}#{}", msg.repo, msg.number);
+        let cached = self.diffs.get(&key).cloned();
+        let known = self.noise.clone();
+        let pool = self.pool.clone();
+        let repo = msg.repo.clone();
+        let msg_repo = msg.repo.clone();
+        let job = async move {
+            let f = source(&pool, &repo).await?;
+            let loaded = load(&f, &repo, msg.number, cached).await?;
+            let head = loaded.member.head_sha.clone();
+            let classifiable: Vec<&ChangedFile> = loaded
+                .files
+                .iter()
+                .filter(|file| {
+                    msg.noise
+                        && matches!(file.status, FileStatus::Modified | FileStatus::Renamed)
+                        && file.patch.is_some()
+                        && syntax_language(&file.filename).is_some()
+                })
+                .collect();
+            let classified: Vec<(String, Option<Arc<Vec<NoiseBlock>>>)> = futures::stream::iter(
+                (classifiable)
+                    .into_iter()
+                    .map(|file| {
+                        let (f, repo, head) = (&f, &repo, &head);
+                        let at = (repo.clone(), head.clone(), file.filename.clone());
+                        let known = known.get(&at).cloned();
+                        async move {
+                            if let Some(blocks) = known {
+                                return (file.filename.clone(), blocks);
+                            }
+                            let Ok(after) = read_after(f, repo, &file.filename, head).await else {
+                                return (file.filename.clone(), None);
+                            };
+                            let language = syntax_language(&file.filename).expect("filtered");
+                            let (text, hunks, name) = (
+                                text_of(&after),
+                                parse_patch(file.patch.as_deref().unwrap_or_default()),
+                                file.filename.clone(),
+                            );
+                            let blocks = tokio::task::spawn_blocking(move || {
+                                let imports = ImportsRequest {
+                                    path: &name,
+                                    patch: &hunks,
+                                    before: None,
+                                };
+                                file_noise_blocks(language, &text, &hunks, Some(imports))
+                                    .map(Arc::new)
+                            })
+                            .await
+                            .ok()
+                            .flatten();
+                            (file.filename.clone(), blocks)
+                        }
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .buffer_unordered(GUIDE_READS)
+            .collect()
+            .await;
+            let base = actors::base(&pool).await?.unwrap_or_default();
+            Ok::<_, AppError>((loaded, classified, base))
+        };
+
+        Reply::then(async move {
+            let result = job.await;
+            move |act: &mut PrActor| -> Result<_, AppError> {
+                let (loaded, classified, base) = result?;
+                act.diffs.insert(key, loaded.clone());
+                let head = loaded.member.head_sha.clone();
+                let mut noise = HashMap::new();
+                for (path, blocks) in classified {
+                    act.noise.insert(
+                        (msg_repo.clone(), head.clone(), path.clone()),
+                        blocks.clone(),
+                    );
+                    if let Some(blocks) = blocks {
+                        noise.insert(path, blocks);
+                    }
+                }
+                Ok(GuideSource {
+                    url: loaded.member.url.clone(),
+                    title: loaded.member.title.clone(),
+                    description: loaded.member.description.clone(),
+                    head_branch: loaded.member.head_branch.clone(),
+                    base_branch: loaded.member.base_branch.clone(),
+                    head_sha: head.clone(),
+                    links: Links {
+                        base,
+                        repo: msg_repo.clone(),
+                        head,
+                    },
+                    files: loaded.files.clone(),
+                    noise,
+                })
+            }
+        })
+    }
+}

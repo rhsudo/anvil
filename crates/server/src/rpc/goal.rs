@@ -1,0 +1,151 @@
+use super::*;
+
+pub struct GoalSvc {
+    pub goals: crate::local::goals::Goals,
+}
+
+impl GoalService for GoalSvc {
+    async fn start_setup(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, StartSetupRequest>,
+    ) -> ServiceResult<StartSetupResponse> {
+        let r = request.to_owned_message();
+        let (goal, session_id) = self
+            .goals
+            .start_setup(&r.issue_id, &r.kind)
+            .await
+            .map_err(app_error)?;
+        Response::ok(StartSetupResponse {
+            goal: Some(goal).into(),
+            session_id,
+            ..Default::default()
+        })
+    }
+
+    async fn decide_goal_proposal(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, DecideGoalProposalRequest>,
+    ) -> ServiceResult<DecideGoalProposalResponse> {
+        let r = request.to_owned_message();
+        let decision = r.decision.as_known().unwrap_or_default();
+        self.goals
+            .decide(&r.session_id, decision, &r.feedback, &r.json)
+            .await
+            .map_err(app_error)?;
+        Response::ok(DecideGoalProposalResponse::default())
+    }
+
+    async fn list_goals(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, ListGoalsRequest>,
+    ) -> ServiceResult<ListGoalsResponse> {
+        let goals = self.goals.list().await.map_err(app_error)?;
+        Response::ok(ListGoalsResponse {
+            goals,
+            ..Default::default()
+        })
+    }
+
+    async fn get_goal(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetGoalRequest>,
+    ) -> ServiceResult<GetGoalResponse> {
+        let got = self
+            .goals
+            .get(&request.to_owned_message().id)
+            .await
+            .map_err(app_error)?;
+        Response::ok(got)
+    }
+
+    async fn end_goal(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, EndGoalRequest>,
+    ) -> ServiceResult<EndGoalResponse> {
+        let r = request.to_owned_message();
+        let goal = self.goals.end(&r.id, &r.reason).await.map_err(app_error)?;
+        Response::ok(EndGoalResponse {
+            goal: Some(goal).into(),
+            ..Default::default()
+        })
+    }
+
+    async fn start_group(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, StartGroupRequest>,
+    ) -> ServiceResult<StartGroupResponse> {
+        let r = request.to_owned_message();
+        let session_id = self
+            .goals
+            .start_group(&r.goal_id, i64::from(r.n), &r.kind)
+            .await
+            .map_err(app_error)?;
+        Response::ok(StartGroupResponse {
+            session_id,
+            ..Default::default()
+        })
+    }
+
+    async fn tick_step(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, TickStepRequest>,
+    ) -> ServiceResult<TickStepResponse> {
+        let r = request.to_owned_message();
+        self.goals
+            .tick_step(&r.goal_id, &r.step_id)
+            .await
+            .map_err(app_error)?;
+        Response::ok(TickStepResponse::default())
+    }
+
+    async fn group_done(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GroupDoneRequest>,
+    ) -> ServiceResult<GroupDoneResponse> {
+        let r = request.to_owned_message();
+        self.goals
+            .group_done(&r.goal_id, i64::from(r.n))
+            .await
+            .map_err(app_error)?;
+        Response::ok(GroupDoneResponse::default())
+    }
+
+    async fn continue_goal(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, ContinueGoalRequest>,
+    ) -> ServiceResult<ContinueGoalResponse> {
+        let r = request.to_owned_message();
+        let (goal, session_id) = self
+            .goals
+            .continue_from(&r.id, &r.kind)
+            .await
+            .map_err(app_error)?;
+        Response::ok(ContinueGoalResponse {
+            goal: Some(goal).into(),
+            session_id,
+            ..Default::default()
+        })
+    }
+
+    async fn add_correction(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, AddCorrectionRequest>,
+    ) -> ServiceResult<AddCorrectionResponse> {
+        let r = request.to_owned_message();
+        self.goals
+            .add_correction(&r.id, &r.text, &r.replaces)
+            .await
+            .map_err(app_error)?;
+        Response::ok(AddCorrectionResponse::default())
+    }
+}

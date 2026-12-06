@@ -39,7 +39,7 @@ impl Anvil {
 }
 
 async fn setup() -> Anvil {
-    anvil_server::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
+    anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
     let dir = tempfile::tempdir().unwrap();
     let base = serve(&dir.path().join("anvil.db")).await;
     let (status, _) = call(
@@ -334,7 +334,7 @@ async fn after_an_anvil_restart_a_running_issue_session_can_propose_at_once() {
     let work = tempfile::tempdir().unwrap();
     let session = start(&a.base, "claude", work.path(), "issue").await;
     // A second Anvil on the same database and helper, asked before its first list of what runs.
-    let restarted = anvil_server::terminals::Terminals::new(a.pool().await).unwrap();
+    let restarted = anvil_server::local::terminals::Terminals::new(a.pool().await).unwrap();
     let _root = anvil_server::otp::Root::start(Default::default(), vec![restarted.child_spec()])
         .await
         .unwrap();

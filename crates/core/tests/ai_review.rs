@@ -5,11 +5,11 @@
 //! suggestions, images, call-flow targets, conventional labels, scopes and multi-PR grouping, which Anvil has none of.
 //! Plannotator is MIT-licensed: see THIRD_PARTY_NOTICES.md.
 
-use anvil_core::ai_review::{
+use anvil_core::ai::review::{
     Finding, Header, Note, Placement, Prompt, handoff, local_message, markdown, output_contract,
     parse, placement, pr_message, prompt, relative, verdict,
 };
-use anvil_core::local_changes::Mode;
+use anvil_core::local::changes::Mode;
 use serde_json::{Value, json};
 
 const NONCE: &str = "pn0123456789ab";

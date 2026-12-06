@@ -2,7 +2,7 @@
 //! retry with the parse error) move to the server's guide tests, where the model call lives. Added from plannotator's
 //! guide repair cases: trailing commas outside strings only, and a reply cut off inside nested brackets.
 
-use anvil_core::json_repair::{
+use anvil_core::ai::json_repair::{
     extract_json_object, json_error_excerpt, parse_model_json, repair_json,
 };
 use serde_json::{Value, json};

@@ -4,8 +4,8 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use anvil_core::terminal::Kind;
-use anvil_server::cli_dirs::CliDirs;
+use anvil_core::local::terminal::Kind;
+use anvil_server::local::cli_dirs::CliDirs;
 use serde_json::{Value, json};
 
 fn files_under(dir: &Path) -> Vec<String> {

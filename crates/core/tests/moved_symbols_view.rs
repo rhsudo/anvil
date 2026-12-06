@@ -25,15 +25,15 @@
 #[path = "support/move_marks.rs"]
 mod move_marks;
 
-use anvil_core::diff_files::{ChangedFile, FileStatus};
-use anvil_core::diff_gaps::{DiffRow, GapHunk, GapPart, RowKind, Side};
-use anvil_core::moved_marks::{MarkEdits, MoveMark, move_input, move_marks};
-use anvil_core::moved_symbols::{
+use anvil_core::code::moved_marks::{MarkEdits, MoveMark, move_input, move_marks};
+use anvil_core::code::moved_symbols::{
     MoveEnd, MoveLines, SymbolMove, SymbolsInput, move_edits, patch_may_move,
 };
-use anvil_core::moved_symbols_plan::{MovesFilePlan, MovesUnread, moves_file_plan};
-use anvil_core::moved_symbols_view::*;
-use anvil_core::syntax_scope::SyntaxLanguage;
+use anvil_core::code::moved_symbols_plan::{MovesFilePlan, MovesUnread, moves_file_plan};
+use anvil_core::code::moved_symbols_view::*;
+use anvil_core::code::syntax_scope::SyntaxLanguage;
+use anvil_core::diff::files::{ChangedFile, FileStatus};
+use anvil_core::diff::gaps::{DiffRow, GapHunk, GapPart, RowKind, Side};
 
 fn run(sign: char, n: usize, at: usize) -> String {
     let header = match sign {

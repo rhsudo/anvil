@@ -7,9 +7,9 @@
 //! - "target branch views persist across restart and keep independent drafts" (104): a view saved with
 //!   `release/*` and a draft of `release/2.*` restores both after a restart; Reset brings back `release/*`.
 
-use anvil_core::pr_label_filter::{LabelMatch, PrLabelFilter};
-use anvil_core::queue_filters::ReadStatus;
-use anvil_core::saved_views::*;
+use anvil_core::queue::filters::ReadStatus;
+use anvil_core::queue::pr_label_filter::{LabelMatch, PrLabelFilter};
+use anvil_core::queue::saved_views::*;
 use serde_json::{Value, json};
 
 fn act(

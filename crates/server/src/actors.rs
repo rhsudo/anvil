@@ -6,12 +6,12 @@ use std::time::Duration;
 use sqlx::SqlitePool;
 use tokio::sync::mpsc;
 
-use anvil_core::code_intelligence::{CodeIntelligenceSettings, code_intelligence_settings};
+use anvil_core::code::intelligence::{CodeIntelligenceSettings, code_intelligence_settings};
+use anvil_core::code::syntax_scope::SyntaxLanguage;
 use anvil_core::host_access::{HostFailure, access_message};
-use anvil_core::pr_inactivity;
-use anvil_core::syntax_scope::SyntaxLanguage;
+use anvil_core::queue::pr_inactivity;
 
-use crate::host::{self, Secret};
+use crate::forgejo::host::{self, Secret};
 use crate::otp::{Ctx, Flow, GenServer, HandleCall, HandleCast, INFINITY, Reply};
 use crate::proto::anvil::v1::{
     Ai, AuthStatus, CodeIntelligence, JobLogs, ModelCalls, QueueSnapshot, Settings, Terminals,

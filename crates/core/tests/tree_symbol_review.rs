@@ -18,11 +18,13 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 
-use anvil_core::diff_gaps::Side;
-use anvil_core::symbol_outline::{ChangedSymbol, LinePlace, SymbolChange, TOP_LEVEL_ID, body_id};
-use anvil_core::syntax_scope::{DefinitionKind, SyntaxDefinition};
-use anvil_core::tree_symbol_review::*;
-use anvil_core::tree_symbols::{TopLevelChanges, TreeChange, TreeSymbolNode, symbol_tree};
+use anvil_core::code::symbol_outline::{
+    ChangedSymbol, LinePlace, SymbolChange, TOP_LEVEL_ID, body_id,
+};
+use anvil_core::code::syntax_scope::{DefinitionKind, SyntaxDefinition};
+use anvil_core::code::tree_symbol_review::*;
+use anvil_core::code::tree_symbols::{TopLevelChanges, TreeChange, TreeSymbolNode, symbol_tree};
+use anvil_core::diff::gaps::Side;
 
 fn definition(name: &str) -> SyntaxDefinition {
     SyntaxDefinition {

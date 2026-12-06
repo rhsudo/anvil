@@ -1,7 +1,7 @@
 //! The model queue (G8, new: no donor module). At most `limit` calls to each model run at once; a free slot goes to the
 //! oldest interactive waiter for that model, then the oldest background one.
 
-use anvil_core::model_queue::{Line, Priority::*};
+use anvil_core::ai::model_queue::{Line, Priority::*};
 
 #[test]
 fn one_call_at_a_time_by_default_and_a_release_admits_the_next() {

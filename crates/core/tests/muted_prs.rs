@@ -21,7 +21,7 @@
 
 use std::collections::HashSet;
 
-use anvil_core::muted_prs::{summary_of, without_muted_members};
+use anvil_core::queue::muted_prs::{summary_of, without_muted_members};
 use anvil_core::workbench::{ReviewMember, ReviewSubject};
 
 fn member(number: u64) -> ReviewMember {

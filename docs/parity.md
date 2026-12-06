@@ -100,9 +100,9 @@ donor test names it in its header, with the cases it leaves out and why; `git gr
 
 **Ported in G16** (the rest of the ported tests landed with their groups):
 - **Unit tests:**
-  - queue-signals (no checks are neutral, skipped apart from passed) → server `sync.rs`;
-  - merge-filter → core `queue_filters.rs`;
-  - worktree-explanation (a local Guide never sends a secret) → server `local.rs`;
+  - queue-signals (no checks are neutral, skipped apart from passed) → server `forgejo/sync.rs`;
+  - merge-filter → core `queue/filters.rs`;
+  - worktree-explanation (a local Guide never sends a secret) → server `local/mod.rs`;
   - github-markdown (image URLs) and markdown-tasks → core `markdown.rs`. It found image sources with `mailto:` or
     `irc:` passing the sanitizer; fixed.
   - tailwind-has and banned-icons → `ui/src/lib/source-guards.test.ts`;
@@ -146,4 +146,4 @@ donor test names it in its header, with the cases it leaves out and why; `git gr
 | Parked in `ideas.md` (G16 survey, user) | review-images, markdown-review, markdown-review-service, review-evidence, review-peek, git-lfs (UI), feedback extras, sync-health diagnostics, activity-capsule, ai-job-activity, workbench, file-filters, pr-badge-previews, queue-status, list-scroll-anchor, polish, loading-states, onboarding |
 | Dropped (G16 survey, user) | agent-brief, diagram-exploration canvas, local-clones, multi-selection, sidebar-layout, tooltip, jump-retry, status-clock, settle-wait, site-docs, docs-screenshots |
 | Browser parts with no flow in Anvil (each spec's header says which) | label Any/All, group collapse, snooze Undo, queue-row state icons, the sync line's ageing text; reduced motion (the player runs in the sandbox; ui illustration tests); a close made on Forgejo turning the badge without a reload |
-| Covered by an Anvil test under another name | planner-json-retry (server `guide.rs` retry), stale-diff-refresh (server `pr.rs` reload once) |
+| Covered by an Anvil test under another name | planner-json-retry (server `ai/guide.rs` retry), stale-diff-refresh (server `review/pr.rs` reload once) |

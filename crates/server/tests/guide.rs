@@ -7,9 +7,9 @@ mod support;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use anvil_core::guide_options::GuideOptions;
-use anvil_server::agent::{Agent, PiConfig};
-use anvil_server::guide::Guides;
+use anvil_core::ai::guide_options::GuideOptions;
+use anvil_server::ai::agent::{Agent, PiConfig};
+use anvil_server::ai::guide::Guides;
 use anvil_server::proto::anvil::v1::{WatchGuideResponse, watch_guide_response::State};
 use serde_json::{Value, json};
 use support::*;

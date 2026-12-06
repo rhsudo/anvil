@@ -23,8 +23,8 @@ mod overview_support;
 
 use std::collections::BTreeSet;
 
-use anvil_core::attention::*;
-use anvil_core::queue_signals::{ChecksState, QueueSignals};
+use anvil_core::local::attention::*;
+use anvil_core::queue::signals::{ChecksState, QueueSignals};
 use anvil_core::workbench::{Attention, PrState, QueueItem, ReviewMember, Since};
 use overview_support::*;
 

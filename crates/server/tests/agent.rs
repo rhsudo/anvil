@@ -6,8 +6,8 @@ mod support;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anvil_core::pi_events::ChatEvent;
-use anvil_server::agent::{Agent, Out, PiConfig};
+use anvil_core::ai::pi_events::ChatEvent;
+use anvil_server::ai::agent::{Agent, Out, PiConfig};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::Receiver;
 
@@ -506,9 +506,9 @@ async fn a_page_that_starts_watching_mid_reply_gets_the_reply_so_far_then_the_re
 
 /// Waits up to 10 s for the model queue to match.
 async fn queue_until(
-    q: &mut tokio::sync::watch::Receiver<anvil_server::agent::Snapshot>,
-    f: impl FnMut(&anvil_server::agent::Snapshot) -> bool,
-) -> anvil_server::agent::Snapshot {
+    q: &mut tokio::sync::watch::Receiver<anvil_server::ai::agent::Snapshot>,
+    f: impl FnMut(&anvil_server::ai::agent::Snapshot) -> bool,
+) -> anvil_server::ai::agent::Snapshot {
     tokio::time::timeout(Duration::from_secs(10), q.wait_for(f))
         .await
         .expect("the queue never got there")

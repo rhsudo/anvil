@@ -2,7 +2,7 @@
 //! `feedbackEvents` half of the donor's "the Feedback timeline reads oldest first…" (feedback.test.ts 469), whose
 //! assertions are kept in `forgejo_events_map_as_the_donor_events_did`. The capture is PR #9 of this repo.
 
-use anvil_core::forgejo_timeline::feedback;
+use anvil_core::pr::forgejo_timeline::feedback;
 use serde_json::{Value, json};
 
 fn captured() -> (Vec<Value>, Vec<Value>) {

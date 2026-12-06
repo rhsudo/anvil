@@ -11,7 +11,7 @@
 //!   Forgejo request; `starredOnly` matches the row and a saved view counts it; a starred PR that merged and left
 //!   discovery is still listed, merged, after a restart, and matches a title query.
 
-use anvil_core::starred_prs::order_queue_items;
+use anvil_core::queue::starred_prs::order_queue_items;
 use anvil_core::workbench::{Attention, QueueItem, ReviewMember, ReviewSubject};
 
 fn member(number: u64) -> ReviewMember {

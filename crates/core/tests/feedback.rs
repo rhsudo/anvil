@@ -28,7 +28,7 @@
 //! From 545 only `plainCommentText` and `chronologicalThread` are ported; `mentionsAccount`, `diffHunkAnchor` and
 //! `sortFeedback` are not.
 
-use anvil_core::feedback::{
+use anvil_core::pr::feedback::{
     FeedbackItem, chronological_thread, feedback_items, feedback_key, plain_comment_text,
 };
 
