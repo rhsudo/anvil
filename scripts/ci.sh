@@ -6,6 +6,7 @@ cd "$(dirname "$0")/.."
 buf=ui/node_modules/.bin/buf
 
 (cd ui && npm ci)
+(cd packages/design-system && npm ci)
 
 # Proto-first: the committed TS client must match the proto.
 (cd ui && npm run -s gen)
@@ -38,6 +39,8 @@ cargo clippy --workspace --exclude anvil-app --all-targets -- -D warnings
 cargo test -p anvil-core -p anvil-server
 
 (cd ui && npm run check && npm run lint && npm run test && npm run build)
+# The design system: its own dependencies (the UI's check reads its sources), checks and storybook build.
+(cd packages/design-system && npm run check && npm run lint && npm test && npm run build)
 
 # Browser flows run on PRs too, so a PR cannot merge green and break main.
 npm ci

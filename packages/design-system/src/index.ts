@@ -1,0 +1,45 @@
+// Anvil's desktop design system. Import a component, or the shared class strings, from one place:
+//
+//   import { Button, QueueTable, badge } from '@anvil/design-system';
+//
+// The host must load the theme once (`@anvil/design-system/theme.css`) after its own Anvil tokens, so the desktop
+// measurements and status aliases exist. Components use Tailwind v4 utilities only; no component <style> blocks.
+
+export { default as AppShell } from './components/AppShell.svelte';
+export { default as Banner } from './components/Banner.svelte';
+export { default as Badge } from './components/Badge.svelte';
+export { default as Button } from './components/Button.svelte';
+export { default as CheckboxField } from './components/CheckboxField.svelte';
+export { default as CommandPalette } from './components/CommandPalette.svelte';
+export { default as EmptyState } from './components/EmptyState.svelte';
+export { default as Field } from './components/Field.svelte';
+export { default as FilterChips } from './components/FilterChips.svelte';
+export { default as Icon } from './components/Icon.svelte';
+export { default as IconButton } from './components/IconButton.svelte';
+export { default as Inspector } from './components/Inspector.svelte';
+export { default as Kbd } from './components/Kbd.svelte';
+export { default as KeyValue } from './components/KeyValue.svelte';
+export { default as Menu } from './components/Menu.svelte';
+export { default as OverviewLanes } from './components/OverviewLanes.svelte';
+export { default as PaneTitle } from './components/PaneTitle.svelte';
+export { default as PRHeader } from './components/PRHeader.svelte';
+export { default as ProgressBar } from './components/ProgressBar.svelte';
+export { default as PRTabs } from './components/PRTabs.svelte';
+export { default as QueueTable } from './components/QueueTable.svelte';
+export { default as SearchField } from './components/SearchField.svelte';
+export { default as SegmentedControl } from './components/SegmentedControl.svelte';
+export { default as SelectField } from './components/SelectField.svelte';
+export { default as SettingsForm } from './components/SettingsForm.svelte';
+export { default as Sheet } from './components/Sheet.svelte';
+export { default as Sidebar } from './components/Sidebar.svelte';
+export { default as StatusBar } from './components/StatusBar.svelte';
+export { default as TabStrip } from './components/TabStrip.svelte';
+export { default as Tag } from './components/Tag.svelte';
+export { default as TextArea } from './components/TextArea.svelte';
+export { default as TextField } from './components/TextField.svelte';
+export { default as Toast } from './components/Toast.svelte';
+export { default as Toolbar } from './components/Toolbar.svelte';
+
+export * from './classes.ts';
+export * from './pr.ts';
+export type * from './types.ts';

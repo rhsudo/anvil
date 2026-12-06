@@ -2,13 +2,19 @@
 	"extends": "$app/tsconfig",
 	"compilerOptions": {
 		"strict": true,
+		"allowImportingTsExtensions": true,
 		"types": [
 			"$app/types",
 			"node"
-		]
+		],
+		"paths": {
+			"@anvil/design-system": ["../packages/design-system/src/index.ts"],
+			"@anvil/design-system/classes": ["../packages/design-system/src/classes.ts"]
+		}
 	},
 	"include": [
 		"src",
+		"../packages/design-system/src",
 		"vite.config.ts",
 		"eslint.config.js"
 	]

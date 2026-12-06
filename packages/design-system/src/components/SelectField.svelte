@@ -1,0 +1,158 @@
+<script lang="ts">
+	// A select drawn in the theme, not the OS list: a combobox button and a listbox popover. The keys a native select
+	// has: arrows open and move, Enter or Space chooses, Escape closes, Home/End, and a letter jumps to an option.
+	import { menu, select, selectOption } from '../classes.ts';
+	import Field from './Field.svelte';
+	import Icon from './Icon.svelte';
+
+	let {
+		value = $bindable(''),
+		label,
+		options,
+		help,
+		disabled = false,
+		id,
+		ariaLabel,
+		layout = 'stacked',
+		onchange
+	}: {
+		value?: string;
+		label?: string;
+		options: { value: string; label: string }[];
+		help?: string;
+		disabled?: boolean;
+		id?: string;
+		ariaLabel?: string;
+		layout?: 'stacked' | 'row';
+		onchange?: (value: string) => void;
+	} = $props();
+
+	// Every label needs a target: a caller's id, or one unique to this field (a name is not unique on a page).
+	const fallbackId = $props.id();
+	const inputId = $derived(id ?? fallbackId);
+	const listId = $derived(`${inputId}-list`);
+
+	let open = $state(false);
+	let active = $state(0);
+	let button = $state<HTMLButtonElement>();
+	let list = $state<HTMLDivElement>();
+	let position = $state({ top: 0, left: 0, width: 0 });
+
+	const current = $derived(options.find((option) => option.value === value));
+
+	function show() {
+		if (disabled || !button) return;
+		const rect = button.getBoundingClientRect();
+		const below = window.innerHeight - rect.bottom;
+		const height = Math.min(options.length * 30 + 8, 280);
+		position = { top: below < height + 8 ? Math.max(8, rect.top - height - 2) : rect.bottom + 2, left: rect.left, width: rect.width };
+		active = Math.max(0, options.findIndex((option) => option.value === value));
+		open = true;
+	}
+
+	function choose(index: number) {
+		const option = options[index];
+		open = false;
+		button?.focus();
+		if (!option || option.value === value) return;
+		value = option.value;
+		onchange?.(option.value);
+	}
+
+	function keydown(event: KeyboardEvent) {
+		const last = options.length - 1;
+		if (!open) {
+			if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)) {
+				event.preventDefault();
+				show();
+			}
+			return;
+		}
+		const moves: Record<string, number> = { ArrowDown: Math.min(active + 1, last), ArrowUp: Math.max(active - 1, 0), Home: 0, End: last };
+		if (event.key in moves) {
+			event.preventDefault();
+			active = moves[event.key];
+		} else if (event.key === 'Enter' || event.key === ' ') {
+			event.preventDefault();
+			choose(active);
+		} else if (event.key === 'Escape' || event.key === 'Tab') {
+			if (event.key === 'Escape') event.preventDefault();
+			open = false;
+		} else if (event.key.length === 1) {
+			const next = options.findIndex((option) => option.label.toLowerCase().startsWith(event.key.toLowerCase()));
+			if (next >= 0) active = next;
+		}
+	}
+
+	$effect(() => {
+		if (!open) return;
+		list?.querySelector(`#${CSS.escape(`${listId}-${active}`)}`)?.scrollIntoView({ block: 'nearest' });
+	});
+
+	$effect(() => {
+		if (!open) return;
+		const away = (event: Event) => {
+			if (!button?.contains(event.target as Node) && !list?.contains(event.target as Node)) open = false;
+		};
+		const close = () => (open = false);
+		document.addEventListener('pointerdown', away);
+		window.addEventListener('resize', close);
+		window.addEventListener('scroll', close, true);
+		return () => {
+			document.removeEventListener('pointerdown', away);
+			window.removeEventListener('resize', close);
+			window.removeEventListener('scroll', close, true);
+		};
+	});
+</script>
+
+<Field id={inputId} {label} {help} {layout}>
+	<button
+		bind:this={button}
+		id={inputId}
+		type="button"
+		class={select}
+		role="combobox"
+		aria-haspopup="listbox"
+		aria-expanded={open}
+		aria-controls={listId}
+		aria-activedescendant={open ? `${listId}-${active}` : undefined}
+		aria-label={ariaLabel}
+		{disabled}
+		onclick={() => (open ? (open = false) : show())}
+		onkeydown={keydown}
+	>
+		<span class="min-w-0 flex-1 truncate text-left">{current?.label ?? ''}</span>
+		<Icon name="chevron-down" size={13} class="text-muted-foreground transition-transform duration-[var(--ds-motion)] {open ? 'rotate-180' : ''}" />
+	</button>
+</Field>
+
+{#if open}
+	<div
+		bind:this={list}
+		id={listId}
+		class="{menu} max-h-[280px] overflow-y-auto"
+		role="listbox"
+		aria-label={label ?? ariaLabel}
+		style:top="{position.top}px"
+		style:left="{position.left}px"
+		style:min-width="{position.width}px"
+	>
+		{#each options as option, index (option.value)}
+			<div
+				id="{listId}-{index}"
+				class={selectOption}
+				role="option"
+				aria-selected={option.value === value}
+				data-active={index === active || undefined}
+				tabindex="-1"
+				onpointerenter={() => (active = index)}
+				onclick={() => choose(index)}
+				onkeydown={keydown}
+			>
+				<span class="min-w-0 flex-1 truncate">{option.label}</span>
+				{#if option.value === value}<Icon name="check" size={13} class="text-primary" />{/if}
+			</div>
+		{/each}
+	</div>
+{/if}

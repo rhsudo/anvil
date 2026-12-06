@@ -1,6 +1,7 @@
 /target/
 /ui/build/
 /ui/.svelte-kit/
+/packages/design-system/dist/
 node_modules/
 *.db
 *.db-*

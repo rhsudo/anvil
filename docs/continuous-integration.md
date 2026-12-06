@@ -26,7 +26,7 @@ The workflows need a Forgejo repository with Actions enabled and a `forgejo-runn
 `actions/cache` keeps two entries, served by the runner's cache server (`cache:` in the runner's `config.yaml`):
 
 - `rust-v2-<hash of rust-toolchain.toml and Cargo.lock>` (bump `v2` when build settings change, or the old entry keeps matching): `~/.rustup`, `~/.cargo/{bin,registry/index,registry/cache,git}` (not `registry/src`: cargo re-extracts it), `target/`
-- `node-<hash of both package-lock.json files>`: `~/.npm`, `~/.cache/ms-playwright`
+- `node-<hash of the three package-lock.json files>` (the root's, `ui/`'s and `packages/design-system/`'s): `~/.npm`, `~/.cache/ms-playwright`
 
 Entries are zstd-compressed: the first step installs `zstd`, without which `actions/cache` falls back to single-core gzip (saving the 4.8 GB Rust entry took over 8 minutes). The compression is part of an entry's version, so gzip entries from before never match.
 

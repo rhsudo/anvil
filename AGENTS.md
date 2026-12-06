@@ -10,7 +10,7 @@ Plans and progress notes for each goal are local and not in this repository (`go
 2. Domain state lives in Rust and is pushed to the UI as events. The UI keeps a projection plus one XState machine per optimistic action; it never decides a domain transition.
 3. Proto-first: `proto/anvil/v1/*.proto` is the single source of truth. Never hand-edit `ui/src/client/`.
 4. Fixtures in `tests/fixtures/` are frozen copies from the donor; never regenerate them, so a mismatch is a bug.
-5. The UI is styled with Tailwind v4 on the donor's design tokens (`ui/src/tokens.css`). Use utility classes and the shared control classes in `ui/src/lib/ui.ts`; no component `<style>` blocks.
+5. The UI is styled with Tailwind v4 on the donor's design tokens (`ui/src/tokens.css`). Use utility classes; no component `<style>` blocks. The desktop design system lives in `packages/design-system` (Tailwind v4 only): its `src/classes.ts` is the class layer, and `ui/src/lib/ui.ts` is retired as each screen is ported. The app imports its components; `just design` serves its storybook on its own port (5174), apart from Anvil.
 6. AI runs only when the user asks, and every run can be seen and stopped: no hidden background model work.
 7. Never log, print or return the Forgejo token or the MCP token. The terminal WebSocket's token is the one returned, by `GetTerminalToken` only, and is never logged or printed (`docs/decisions.md`, Agent terminals). The MCP token reaches only New issue sessions, through their environment (`docs/decisions.md`, New issue).
 
@@ -57,6 +57,7 @@ The repo is on Forgejo (`origin` = `git.example.com/rh/anvil`). You may commit, 
 
 | File | Read when |
 |---|---|
+| `packages/design-system/README.md` | adding or changing a design-system component, or the storybook |
 | `docs/adding-a-group.md` | adding a feature: the proto → actor → service → UI wiring, mocks, tests |
 | `docs/decisions.md` | changing a library or a design choice recorded there |
 | `docs/continuous-integration.md` | CI, its cache, or the perf spec |
@@ -69,6 +70,7 @@ proto/anvil/v1/     ConnectRPC schema
 crates/core/         domain logic, no I/O: queue/, pr/, diff/, code/, ai/, local/
 crates/server/       axum + SQLite: rpc/ (a ConnectRPC controller per service), forgejo/, review/, ai/ (pi), local/, otp/
 ui/                  SvelteKit (static adapter), XState
+packages/design-system/  the desktop design system: Tailwind v4 components, theme.css, its own storybook (just design)
 app/src-tauri/       the Tauri app (`anvil-app`): the server in-process, the window loads ui/
 ui/src/client/       generated ConnectRPC client, never edited
 tests/fixtures/      frozen fixtures copied from the donor

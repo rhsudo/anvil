@@ -1,0 +1,116 @@
+/* Geist and Geist Mono: one family for copy and for chrome and data, bundled so the app works offline. */
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+
+/*
+  Anvil desktop design system — layout scale and semantic aliases.
+
+  Colour values stay in the host's Anvil tokens (`ui/src/tokens.css`); this file only adds the desktop
+  measurements the redesign introduced (40px rows, 38px bars, 3px controls) and aliases the prototype's
+  surface names onto the app's semantic tokens, so components read the same in light and dark mode.
+
+  Import it once in the host: `@import "@anvil/design-system/theme.css";` (or in Anvil, from `ui/src/app.css`).
+*/
+:root {
+	/* Desktop scale: compact tiers, not a fluid marketing page. */
+	--ds-radius: 3px;
+	/* A row: compact, but with room for a title over its number. Anvil shows a handful of things at once, not hundreds. */
+	--ds-row-h: 40px;
+	--ds-bar-h: 38px;
+	--ds-tool-h: 36px;
+	--ds-status-h: 24px;
+	--ds-sidebar-w: 208px;
+	--ds-rail-w: 52px;
+	--ds-inspector-w: 292px;
+	--ds-tree-w: 232px;
+
+	/* The anvil mark is the primary colour: one orange for the brand and the one filled control, never a status. */
+	--ds-brand: var(--primary);
+
+	/* The one motion curve: chrome settles quickly, never bounces. */
+	--ds-motion: 140ms;
+	--ds-motion-slow: 220ms;
+	--ds-ease: cubic-bezier(0.2, 0, 0, 1);
+
+	/* Focus: a two-ring halo that reads on every surface (the prototype's --focus). */
+	--ds-focus: 0 0 0 2px var(--background), 0 0 0 4px var(--ring);
+
+	/* Surface aliases, mapped onto the host's semantic tokens. */
+	--ds-panel: var(--card);
+	--ds-titlebar: var(--sidebar);
+	--ds-line: color-mix(in oklab, var(--border) 80%, transparent);
+	--ds-hover: var(--muted);
+	--ds-active: var(--accent);
+	--ds-selection: color-mix(in oklab, var(--ring) 12%, transparent);
+	--ds-fg-2: var(--foreground);
+	--ds-meta: var(--muted-foreground);
+	--ds-review: var(--color-info);
+
+	/* Status inks and their opaque surfaces (the host's semantic status tokens). */
+	--ds-success: var(--color-success);
+	--ds-danger: var(--color-danger);
+	--ds-warning: var(--color-warning);
+	--ds-info: var(--color-info);
+	--ds-success-bg: var(--status-success-bg);
+	--ds-danger-bg: var(--status-danger-bg);
+	--ds-warning-bg: var(--status-warning-bg);
+	--ds-info-bg: var(--status-info-bg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	:root {
+		--ds-motion: 1ms;
+		--ds-motion-slow: 1ms;
+	}
+}
+
+/* Status borders for badges: a 45% tint of the ink, never a solid block. */
+:root {
+	--ds-success-border: color-mix(in oklab, var(--color-success) 45%, transparent);
+	--ds-danger-border: color-mix(in oklab, var(--color-danger) 45%, transparent);
+	--ds-warning-border: color-mix(in oklab, var(--color-warning) 45%, transparent);
+	--ds-info-border: color-mix(in oklab, var(--color-info) 45%, transparent);
+	/* The diff's three inks and washes. */
+	--ds-code-added: var(--code-added);
+	--ds-code-deleted: var(--code-deleted);
+	--ds-code-hunk: var(--color-info);
+	--ds-code-added-bg: color-mix(in oklab, var(--code-added) 9%, transparent);
+	--ds-code-deleted-bg: color-mix(in oklab, var(--code-deleted) 9%, transparent);
+}
+
+/*
+  Anvil is dark only: the app and the storybook always set `dark` on <html>. This palette overrides the host's dark
+  workbench pair (ui/src/tokens.css, kept as the donor's): near-black neutrals instead of blue-grey, lighter text, and
+  hairlines with more contrast. The status inks and the blue primary stay the host's.
+*/
+.dark {
+	color-scheme: dark;
+	--background: #0c0d0f;
+	--card: #131418;
+	--sidebar: #101114;
+	--popover: #1a1c20;
+	--secondary: #1e2025;
+	--muted: #1e2025;
+	--foreground: #eef0f3;
+	--card-foreground: #eef0f3;
+	--popover-foreground: #eef0f3;
+	--secondary-foreground: #eef0f3;
+	--sidebar-foreground: #eef0f3;
+	--muted-foreground: #b3b8c1;
+	--border: #363a42;
+	--input: #464b55;
+	/* The one accent: a muted, bright orange for the primary control, focus, links and the selected item. */
+	--primary: #ff6400;
+	--primary-foreground: #1c0f06;
+	--accent: #2e1c10;
+	--accent-foreground: #ffc39b;
+	--ring: #ff6400;
+	--chart-1: #ff6400;
+	--status-success-bg: #16251b;
+	--status-danger-bg: #2d1a1f;
+	--status-warning-bg: #29230f;
+	--status-info-bg: #231d31;
+
+	--font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
+	--font-mono: 'Geist Mono Variable', ui-monospace, monospace;
+}

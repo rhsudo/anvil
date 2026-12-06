@@ -1,0 +1,37 @@
+/* Tailwind v4, the Anvil tokens it is built on, and the package's desktop scale. This is the only stylesheet the
+   storybook loads; components carry utilities, never their own <style> blocks. */
+@import "tailwindcss";
+@import "../../../ui/src/tokens.css";
+@import "./theme.css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* The storybook scans its own sources; a host scans the package through its import graph. */
+@source "../src";
+
+@layer base {
+	* {
+		@apply border-border outline-ring/50;
+	}
+
+	html,
+	body,
+	#app {
+		height: 100%;
+		margin: 0;
+	}
+
+	body {
+		@apply bg-background text-foreground antialiased;
+		font-family: var(--font-sans);
+		font-size: var(--type-body);
+		line-height: 1.55;
+		overflow: hidden;
+	}
+
+	.tabular,
+	time,
+	[data-tabular] {
+		font-variant-numeric: tabular-nums;
+	}
+}

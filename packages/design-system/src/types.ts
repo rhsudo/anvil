@@ -1,0 +1,191 @@
+/** The tones a status word or badge can carry. Each carries a word or a glyph, never colour alone. */
+export type Tone =
+	| 'open'
+	| 'draft'
+	| 'merged'
+	| 'closed'
+	| 'warn'
+	| 'danger'
+	| 'info'
+	| 'ok'
+	| 'review'
+	| 'muted';
+
+export type ButtonVariant = 'default' | 'primary' | 'secondary' | 'ghost' | 'danger';
+export type ControlSize = 'sm' | 'md';
+
+export type IconName =
+	| 'overview'
+	| 'queue'
+	| 'folder'
+	| 'target'
+	| 'chat'
+	| 'settings'
+	| 'plus'
+	| 'search'
+	| 'filter'
+	| 'refresh'
+	| 'close'
+	| 'chevron-down'
+	| 'chevron-right'
+	| 'external'
+	| 'star'
+	| 'check'
+	| 'x'
+	| 'comment'
+	| 'file'
+	| 'terminal'
+	| 'branch'
+	| 'alert'
+	| 'info'
+	| 'panel'
+	| 'command'
+	| 'sun'
+	| 'moon'
+	| 'monitor'
+	| 'copy'
+	| 'trash'
+	| 'play'
+	| 'stop'
+	| 'arrow-up'
+	| 'arrow-down'
+	| 'clock';
+
+export interface NavItemData {
+	id: string;
+	label: string;
+	icon: IconName;
+	badge?: string;
+	/** A badge that needs attention fills with the primary ink. */
+	hot?: boolean;
+	title?: string;
+}
+
+export interface NavGroupData {
+	caption: string;
+	items: NavItemData[];
+}
+
+export interface TabData {
+	id: string;
+	title: string;
+	number: number;
+	/** What the tab's dot says: the PR's state, or running checks. */
+	status: 'open' | 'draft' | 'merged' | 'closed' | 'checks';
+	selected?: boolean;
+}
+
+export interface StatusItemData {
+	id: string;
+	label: string;
+	/** A leading beacon for server health. */
+	beacon?: 'ok' | 'down' | 'busy';
+	title?: string;
+	onclick?: () => void;
+	hidden?: boolean;
+	/** A hairline before this item, to group what follows. */
+	separator?: boolean;
+	/** The streams behind this item (runs, sessions): it opens a menu to jump to one. */
+	menu?: MenuItemData[];
+}
+
+export interface ReviewState {
+	label: string;
+	tone: Tone;
+	details?: string[];
+}
+
+export interface ChecksState {
+	passed: number;
+	total: number;
+	failed?: number;
+	running?: boolean;
+}
+
+export interface BriefingState {
+	status: 'none' | 'queued' | 'generating' | 'ready' | 'stale' | 'failed';
+	summary?: string;
+	error?: string;
+	stale?: boolean;
+	systems?: string[];
+	priorities?: string[];
+}
+
+/** A pull request as the queue and overview render it. */
+export interface PullRequestData {
+	number: number;
+	title: string;
+	repo: string;
+	author: string;
+	role: string;
+	state: 'open' | 'draft' | 'merged' | 'closed';
+	draft?: boolean;
+	checks?: ChecksState;
+	review: ReviewState;
+	add: number;
+	del: number;
+	files: number;
+	age: string;
+	ageMinutes?: number;
+	unread?: string;
+	starred?: boolean;
+	labels?: string[];
+	conflict?: boolean;
+	lane?: string;
+	/** Why the PR is in its lane, as the server words it ("Ready to merge", "CI failing"), and its tone. */
+	laneLabel?: string;
+	laneTone?: Tone;
+	/** Past its lane's threshold: the server decides, the row only shows it. */
+	stale?: boolean;
+	/** Mergeable now: the overview offers Merge on the row. */
+	canMerge?: boolean;
+	muted?: boolean;
+	snoozed?: boolean;
+	briefing?: BriefingState;
+	head?: string;
+	base?: string;
+	commits?: number;
+}
+
+export interface LaneData {
+	id: string;
+	label: string;
+	short: string;
+	empty: string;
+	stale?: string;
+	prs: PullRequestData[];
+}
+
+export interface FilterChipData {
+	key: string;
+	label: string;
+	value: string;
+}
+
+export interface MenuItemData {
+	label?: string;
+	hint?: string;
+	why?: string;
+	disabled?: boolean;
+	separator?: boolean;
+	caption?: string;
+	onselect?: () => void;
+}
+
+export interface PaletteResultData {
+	id: string;
+	label: string;
+	group: string;
+	icon?: IconName;
+}
+
+export interface ShortcutData {
+	keys: string;
+	label: string;
+}
+
+/** A section of the settings form: a caption and an optional sentence under it. */
+export interface SettingsSection {
+	title: string;
+	description?: string;
+}
