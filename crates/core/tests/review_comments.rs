@@ -7,12 +7,12 @@
 
 use std::collections::HashSet;
 
-use anvil_core::diff_gaps::Side::{After, Before};
-use anvil_core::diff_lines::patch_lines;
-use anvil_core::queue_signals::SignalReview;
-use anvil_core::response_needed::{response_needed, thread_signals};
-use anvil_core::review_threads::*;
-use anvil_core::review_write::*;
+use anvil_core::diff::gaps::Side::{After, Before};
+use anvil_core::diff::lines::patch_lines;
+use anvil_core::pr::review_threads::*;
+use anvil_core::pr::review_write::*;
+use anvil_core::queue::response_needed::{response_needed, thread_signals};
+use anvil_core::queue::signals::SignalReview;
 
 const PATCH: &str = "@@ -1,3 +1,4 @@\n a\n-b\n+B\n+C\n d\n@@ -19,2 +20,3 @@\n x\n+y\n z";
 

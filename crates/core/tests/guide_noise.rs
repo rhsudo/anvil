@@ -5,9 +5,9 @@
 //! planner cases are not ported (the planner's list is in `ideas.md`); "Off cuts nothing" is the server not calling
 //! `cut_noise` when noise reduction is off.
 
-use anvil_core::diff_gaps::parse_patch;
-use anvil_core::guide_noise::{LeftOut, NoiseFile, changed_range, cut_noise};
-use anvil_core::semantic_noise::{NoiseBlock, NoiseKind, change_blocks};
+use anvil_core::ai::guide_noise::{LeftOut, NoiseFile, changed_range, cut_noise};
+use anvil_core::code::semantic_noise::{NoiseBlock, NoiseKind, change_blocks};
+use anvil_core::diff::gaps::parse_patch;
 
 /// Classifies every change block of `patch` with `kinds`, in order.
 fn blocks(patch: &str, kinds: &[NoiseKind]) -> Vec<NoiseBlock> {

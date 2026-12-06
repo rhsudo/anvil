@@ -14,8 +14,8 @@
 #[path = "support/diff_gaps_fixture.rs"]
 mod fixture;
 
-use anvil_core::diff_files::FileStatus;
-use anvil_core::diff_gaps::*;
+use anvil_core::diff::files::FileStatus;
+use anvil_core::diff::gaps::*;
 
 fn hunks() -> Vec<GapHunk> {
     parse_patch(&fixture::gaps_patch())

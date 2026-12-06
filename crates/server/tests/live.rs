@@ -2,7 +2,7 @@
 //! ANVIL_LIVE_URL=https://forge.example ANVIL_LIVE_TOKEN=… cargo test -p anvil-server --test live -- --ignored
 //! The first run records the instance version as the floor in tests/data/forgejo-version.json; commit that file.
 
-use anvil_server::host::{Secret, base_url, client, whoami};
+use anvil_server::forgejo::host::{Secret, base_url, client, whoami};
 
 /// "11.0.1+gitea-1.22.0" → [11, 0, 1]
 fn numbers(version: &str) -> Vec<u64> {

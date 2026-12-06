@@ -1,6 +1,6 @@
 //! Terminal sessions (new: no donor module): the argv a session starts with, and when it wants the reader.
 
-use anvil_core::terminal::{Activity, IDLE_MS, Kind, argv, attention, resume_argv, uuid_v4};
+use anvil_core::local::terminal::{Activity, IDLE_MS, Kind, argv, attention, resume_argv, uuid_v4};
 
 #[test]
 fn an_agent_cli_gets_its_session_id_and_the_prompt_after_a_double_dash() {

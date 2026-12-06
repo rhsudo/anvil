@@ -7,7 +7,7 @@
 //! the model tests (pi's models replace the donor's provider tables; the server checks the chosen model), and
 //! `filterDiff` (the server drops excluded files before building the prompt).
 
-use anvil_core::guide_options::{GuideOptions, STYLES, exclusion, instructions};
+use anvil_core::ai::guide_options::{GuideOptions, STYLES, exclusion, instructions};
 use serde_json::json;
 
 #[test]

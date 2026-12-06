@@ -18,8 +18,8 @@
 #[path = "support/syntax_scope_fixture.rs"]
 mod fixture;
 
-use anvil_core::moved_symbols::*;
-use anvil_core::syntax_scope::syntax_language;
+use anvil_core::code::moved_symbols::*;
+use anvil_core::code::syntax_scope::syntax_language;
 
 fn text(lines: &[String]) -> String {
     if lines.is_empty() {

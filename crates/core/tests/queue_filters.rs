@@ -13,10 +13,10 @@
 //! - The `prioritizeBriefings` assertions inside 108, 125, 199 and 220; the stack-only assertions of 48, 125, 140,
 //!   199 and 220 (a matching member keeps its whole stack).
 
-use anvil_core::merge_conflicts::MergeStates;
-use anvil_core::pr_label_filter::{LabelMatch, PrLabelFilter, normalize_label_filter};
-use anvil_core::queue_filters::*;
-use anvil_core::response_needed::ResponseNeeded;
+use anvil_core::pr::merge_conflicts::MergeStates;
+use anvil_core::queue::filters::*;
+use anvil_core::queue::pr_label_filter::{LabelMatch, PrLabelFilter, normalize_label_filter};
+use anvil_core::queue::response_needed::ResponseNeeded;
 use anvil_core::workbench::*;
 use serde_json::json;
 
@@ -652,7 +652,7 @@ fn merge_filter_needs_a_known_conflict_and_lists_only_candidates_matching_the_ot
     );
     let states: MergeStates = [(
         format!("{}@head-1", member(1).url),
-        anvil_core::merge_conflicts::MergeConflictState::Conflicts,
+        anvil_core::pr::merge_conflicts::MergeConflictState::Conflicts,
     )]
     .into();
     assert!(
@@ -671,7 +671,7 @@ fn merge_filter_needs_a_known_conflict_and_lists_only_candidates_matching_the_ot
 /// overview.test.ts 322: the lane filter is saved as a word and resolved to PRs by the server.
 #[test]
 fn the_lane_filter_is_saved_as_a_word_resolved_to_prs_and_ignored_where_unresolved() {
-    use anvil_core::overview::OverviewLane;
+    use anvil_core::ai::overview::OverviewLane;
     use std::collections::BTreeMap;
     let (a, b) = (item(member(1)), item(member(2)));
     let a_url = a.subject.members[0].url.clone();
@@ -817,12 +817,12 @@ fn readiness_signals(
     m: &ReviewMember,
     mergeable: &str,
     merge_state: &str,
-) -> anvil_core::queue_signals::QueueSignals {
-    anvil_core::queue_signals::QueueSignals {
+) -> anvil_core::queue::signals::QueueSignals {
+    anvil_core::queue::signals::QueueSignals {
         url: m.url.clone(),
         head_sha: m.head_sha.clone(),
         checked_at: now(),
-        readiness: Some(anvil_core::queue_signals::Readiness {
+        readiness: Some(anvil_core::queue::signals::Readiness {
             state: "OPEN".into(),
             mergeable: mergeable.into(),
             merge_state: merge_state.into(),
@@ -836,7 +836,7 @@ fn readiness_signals(
 fn states(
     entries: &[(
         &ReviewMember,
-        anvil_core::merge_conflicts::MergeConflictState,
+        anvil_core::pr::merge_conflicts::MergeConflictState,
     )],
 ) -> MergeStates {
     entries
@@ -845,8 +845,8 @@ fn states(
         .collect()
 }
 
-fn request(m: &ReviewMember) -> anvil_core::queue_signals::QueueSignalRequest {
-    anvil_core::queue_signals::QueueSignalRequest {
+fn request(m: &ReviewMember) -> anvil_core::queue::signals::QueueSignalRequest {
+    anvil_core::queue::signals::QueueSignalRequest {
         url: m.url.clone(),
         head_sha: m.head_sha.clone(),
     }
@@ -888,7 +888,7 @@ fn merge_filter_parses_defaults_to_all_counts_as_active_and_has_a_chip() {
 /// merge-filter.test.ts: "merge fields map to conflict states, including DIRTY while mergeable is UNKNOWN".
 #[test]
 fn merge_filter_states_come_from_readiness_and_only_for_the_current_head() {
-    use anvil_core::merge_conflicts::{
+    use anvil_core::pr::merge_conflicts::{
         MergeConflictState as S, merge_conflict_state, merge_states,
     };
     let m = member(1);
@@ -902,7 +902,7 @@ fn merge_filter_states_come_from_readiness_and_only_for_the_current_head() {
     assert_eq!(state("MERGEABLE", "BLOCKED"), S::Clear);
     assert_eq!(state("MERGEABLE", "BEHIND"), S::Clear);
     assert_eq!(merge_conflict_state(None), S::Unchecked);
-    let older = anvil_core::queue_signals::QueueSignals {
+    let older = anvil_core::queue::signals::QueueSignals {
         readiness: None,
         ..readiness_signals(&m, "MERGEABLE", "CLEAN")
     };
@@ -932,7 +932,7 @@ fn merge_filter_states_come_from_readiness_and_only_for_the_current_head() {
 /// merge-filter.test.ts: "a PR matches only when it reports conflicts for its current revision".
 #[test]
 fn merge_filter_matches_only_a_known_conflict_on_an_open_pr() {
-    use anvil_core::merge_conflicts::MergeConflictState as S;
+    use anvil_core::pr::merge_conflicts::MergeConflictState as S;
     let m = member(1);
     let pr = item(m.clone());
     let at =
@@ -972,7 +972,7 @@ fn merge_filter_matches_only_a_known_conflict_on_an_open_pr() {
 /// merge-filter.test.ts: "unknown PRs are counted, not listed, and briefing counts use the same states as the list".
 #[test]
 fn merge_filter_counts_unknown_prs_without_listing_them() {
-    use anvil_core::merge_conflicts::{MergeConflictState as S, count_unsettled};
+    use anvil_core::pr::merge_conflicts::{MergeConflictState as S, count_unsettled};
     let (a, b, c, e) = (member(1), member(2), member(3), member(4));
     let items: Vec<QueueItem> = [&a, &b, &c, &e]
         .iter()
@@ -996,7 +996,7 @@ fn merge_filter_counts_unknown_prs_without_listing_them() {
 /// merge-filter.test.ts: "saved views keep the merge filter through storage".
 #[test]
 fn merge_filter_is_kept_by_a_saved_view() {
-    use anvil_core::saved_views::*;
+    use anvil_core::queue::saved_views::*;
     let mut id = 0;
     let mut next = || {
         id += 1;

@@ -10,10 +10,10 @@ mod support;
 
 use std::collections::{HashMap, HashSet};
 
-use anvil_core::queue_signals::ChecksState;
+use anvil_core::queue::signals::ChecksState;
 use anvil_core::workbench::Role;
-use anvil_server::host::{self, Secret};
-use anvil_server::sync::{self, Cached, Prefs};
+use anvil_server::forgejo::host::{self, Secret};
+use anvil_server::forgejo::sync::{self, Cached, Prefs};
 use serde_json::json;
 use support::*;
 

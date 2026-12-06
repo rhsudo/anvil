@@ -16,13 +16,13 @@ mod support;
 
 use std::collections::HashMap;
 
-use anvil_core::diff_gaps::{DiffRow, GapHunk, RowKind, Side, parse_patch};
-use anvil_core::import_noise::{WithImports, noise};
-use anvil_core::quiet_changes::{
+use anvil_core::code::import_noise::{WithImports, noise};
+use anvil_core::code::semantic_noise::*;
+use anvil_core::code::syntax_scope::SyntaxLanguage;
+use anvil_core::diff::gaps::{DiffRow, GapHunk, RowKind, Side, parse_patch};
+use anvil_core::diff::quiet_changes::{
     DEFAULT_QUIET_TOGGLES, QuietToggles, noise_filter_of, quiet_header, toggled_quiet_changes,
 };
-use anvil_core::semantic_noise::*;
-use anvil_core::syntax_scope::SyntaxLanguage;
 use regex::Regex;
 use serde::Deserialize;
 

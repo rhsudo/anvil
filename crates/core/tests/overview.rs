@@ -22,9 +22,9 @@ mod overview_support;
 
 use std::collections::{BTreeMap, HashSet};
 
-use anvil_core::overview::*;
-use anvil_core::queue_groups::{GroupBy, group_queue_items_with};
-use anvil_core::queue_signals::{
+use anvil_core::ai::overview::*;
+use anvil_core::queue::groups::{GroupBy, group_queue_items_with};
+use anvil_core::queue::signals::{
     Activity, ActivityKind, ChecksState, QueueSignals, RecentActivity,
 };
 use anvil_core::workbench::{PrState, QueueItem, ReviewMember, Role, iso_ms};
@@ -365,7 +365,7 @@ fn ready_to_merge_waits_since_the_approval_and_a_ready_merge_is_flagged_after_a_
     let hour_ago = anvil_core::workbench::ms_iso(t0() - 3_600_000);
     let with_opinion = |pr: &ReviewMember, author: &str, at: &str| {
         let mut s = ready_signals(pr);
-        s.opinions = Some(vec![anvil_core::queue_signals::SignalReview {
+        s.opinions = Some(vec![anvil_core::queue::signals::SignalReview {
             url: "x".into(),
             author: author.into(),
             state: "APPROVED".into(),

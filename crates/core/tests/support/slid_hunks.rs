@@ -5,7 +5,7 @@
 //! run (or the part of it from the equal line) down as far as it goes, which is jsdiff's cut in the cases ported. Nothing else about the hunks changes.
 #![allow(dead_code)]
 
-use anvil_core::diff_gaps::{GapHunk, RowKind};
+use anvil_core::diff::gaps::{GapHunk, RowKind};
 
 pub fn slid(mut hunks: Vec<GapHunk>) -> Vec<GapHunk> {
     for hunk in &mut hunks {

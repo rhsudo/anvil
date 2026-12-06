@@ -58,7 +58,7 @@ impl Anvil {
 }
 
 async fn setup() -> Anvil {
-    anvil_server::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
+    anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
     let dir = tempfile::tempdir().unwrap();
     let base = serve(&dir.path().join("anvil.db")).await;
     let (status, _) = call(

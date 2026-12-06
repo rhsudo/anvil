@@ -8,11 +8,11 @@
 //! - In "What a file's scopes need" (271): the "Classified as generated" assertion, which reads saved file
 //!   classifications → with the file filters.
 
-use anvil_core::code_intelligence::*;
-use anvil_core::diff_files::{ChangedFile, FileStatus};
-use anvil_core::diff_gaps::Side;
-use anvil_core::syntax_contents::*;
-use anvil_core::syntax_scope::{SyntaxLanguage, syntax_language};
+use anvil_core::code::intelligence::*;
+use anvil_core::code::syntax_contents::*;
+use anvil_core::code::syntax_scope::{SyntaxLanguage, syntax_language};
+use anvil_core::diff::files::{ChangedFile, FileStatus};
+use anvil_core::diff::gaps::Side;
 use serde_json::json;
 
 fn file(path: &str, patch: Option<&str>) -> ChangedFile {

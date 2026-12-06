@@ -1,0 +1,264 @@
+use super::*;
+
+pub struct TerminalSvc {
+    pub terminals: crate::local::terminals::Terminals,
+    pub issues: crate::local::issues::Issues,
+    pub goals: crate::local::goals::Goals,
+    pub pool: sqlx::SqlitePool,
+}
+
+impl TerminalSvc {
+    /// The session's purpose and state; refused when there is no such session.
+    async fn purpose_state(&self, id: &str) -> Result<(String, String), ConnectError> {
+        self.terminals
+            .purpose_state(id)
+            .await
+            .map_err(internal)?
+            .ok_or_else(|| app_error(AppError::Invalid("No such session.".into())))
+    }
+
+    /// A purpose session in one of `states`, else refused with `why`.
+    async fn purpose_in(
+        &self,
+        id: &str,
+        states: &[&str],
+        why: &str,
+    ) -> Result<String, ConnectError> {
+        let (purpose, state) = self.purpose_state(id).await?;
+        if purpose.is_empty() || !states.contains(&state.as_str()) {
+            return Err(app_error(AppError::Precondition(why.into())));
+        }
+        Ok(purpose)
+    }
+
+    /// Records the session's end state, then stops its CLI if it runs (the supervisor leaves it stopped).
+    async fn end(&self, id: &str, state: &str) -> Result<(), ConnectError> {
+        self.terminals.end(id, state).await.map_err(app_error)
+    }
+}
+
+impl TerminalService for TerminalSvc {
+    async fn watch_terminals(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, WatchTerminalsRequest>,
+    ) -> ServiceResult<ServiceStream<WatchTerminalsResponse>> {
+        let state = (self.terminals.watch(), self.issues.watch(), true);
+        let lists = futures::stream::unfold(state, |(mut rx, mut px, first)| async move {
+            if !first {
+                tokio::select! {
+                    r = rx.changed() => r.ok()?,
+                    r = px.changed() => r.ok()?,
+                }
+            }
+            let mut r = rx.borrow_and_update().clone();
+            r.proposals = px.borrow_and_update().proposals.clone();
+            Some((Ok(r), (rx, px, false)))
+        });
+        Response::stream_ok(lists)
+    }
+
+    async fn start_terminal(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, StartTerminalRequest>,
+    ) -> ServiceResult<StartTerminalResponse> {
+        let r = request.to_owned_message();
+        // A group session needs its worktree and goal: only Start group (GoalService) makes one.
+        if r.purpose == crate::local::terminals::GROUP {
+            return Err(app_error(AppError::Invalid(
+                "Start a group from its goal's page.".into(),
+            )));
+        }
+        let commands = crate::actors::terminals(&self.pool)
+            .await
+            .map_err(internal)?;
+        let command = match r.kind.as_str() {
+            "claude" => commands.claude_command,
+            "pi" => commands.pi_command,
+            _ => String::new(),
+        };
+        let size = (r.cols.min(1000) as u16, r.rows.min(1000) as u16);
+        let session = self
+            .terminals
+            .start_session(&r.kind, &r.cwd, &r.prompt, &command, size, &r.purpose)
+            .await
+            .map_err(app_error)?;
+        Response::ok(StartTerminalResponse {
+            session: session.into(),
+            ..Default::default()
+        })
+    }
+
+    async fn stop_terminal(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, StopTerminalRequest>,
+    ) -> ServiceResult<StopTerminalResponse> {
+        self.terminals
+            .stop(&request.to_owned_message().id)
+            .await
+            .map_err(app_error)?;
+        Response::ok(StopTerminalResponse::default())
+    }
+
+    async fn stop_all_terminals(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, StopAllTerminalsRequest>,
+    ) -> ServiceResult<StopAllTerminalsResponse> {
+        self.terminals.stop_all().await.map_err(app_error)?;
+        Response::ok(StopAllTerminalsResponse::default())
+    }
+
+    async fn resume_terminal(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, ResumeTerminalRequest>,
+    ) -> ServiceResult<ResumeTerminalResponse> {
+        let id = request.to_owned_message().id;
+        // A purpose session is resumed with ResumeSession; this would revive a closed or cancelled one.
+        if !self.purpose_state(&id).await?.0.is_empty() {
+            return Err(app_error(AppError::Precondition(
+                "Use Resume on the session's page.".into(),
+            )));
+        }
+        self.terminals.resume(&id).await.map_err(app_error)?;
+        Response::ok(ResumeTerminalResponse::default())
+    }
+
+    async fn restart_terminal_helper(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, RestartTerminalHelperRequest>,
+    ) -> ServiceResult<RestartTerminalHelperResponse> {
+        self.terminals.restart_helper().await.map_err(app_error)?;
+        Response::ok(RestartTerminalHelperResponse::default())
+    }
+
+    async fn dismiss_terminal(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, DismissTerminalRequest>,
+    ) -> ServiceResult<DismissTerminalResponse> {
+        self.terminals
+            .dismiss(&request.to_owned_message().id)
+            .await
+            .map_err(app_error)?;
+        Response::ok(DismissTerminalResponse::default())
+    }
+
+    async fn mark_terminal_seen(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, MarkTerminalSeenRequest>,
+    ) -> ServiceResult<MarkTerminalSeenResponse> {
+        self.terminals
+            .mark_seen(&request.to_owned_message().id)
+            .map_err(app_error)?;
+        Response::ok(MarkTerminalSeenResponse::default())
+    }
+
+    async fn pause_session(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, PauseSessionRequest>,
+    ) -> ServiceResult<PauseSessionResponse> {
+        let id = request.to_owned_message().id;
+        self.purpose_in(&id, &["running"], "Only a running session can be paused.")
+            .await?;
+        self.end(&id, "paused").await?;
+        Response::ok(PauseSessionResponse::default())
+    }
+
+    async fn resume_session(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, ResumeSessionRequest>,
+    ) -> ServiceResult<ResumeSessionResponse> {
+        let id = request.to_owned_message().id;
+        self.purpose_in(&id, &["paused"], "Only a paused session can be resumed.")
+            .await?;
+        self.terminals
+            .resume_purpose(&id)
+            .await
+            .map_err(app_error)?;
+        Response::ok(ResumeSessionResponse::default())
+    }
+
+    async fn cancel_session(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, CancelSessionRequest>,
+    ) -> ServiceResult<CancelSessionResponse> {
+        let id = request.to_owned_message().id;
+        let purpose = self
+            .purpose_in(
+                &id,
+                &["running", "paused", "crashing"],
+                "That session has already ended.",
+            )
+            .await?;
+        self.end(&id, "cancelled").await?;
+        match purpose.as_str() {
+            crate::local::terminals::ISSUE => self.issues.discard(&id).await.map_err(app_error)?,
+            crate::local::terminals::SETUP => {
+                self.goals.cancel_setup(&id).await.map_err(app_error)?
+            }
+            crate::local::terminals::GROUP => {
+                self.goals.cancel_group(&id).await.map_err(app_error)?
+            }
+            _ => {}
+        }
+        Response::ok(CancelSessionResponse::default())
+    }
+
+    async fn close_session(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, CloseSessionRequest>,
+    ) -> ServiceResult<CloseSessionResponse> {
+        let id = request.to_owned_message().id;
+        let purpose = self
+            .purpose_in(
+                &id,
+                &["running", "paused", "crashing"],
+                "That session has already ended.",
+            )
+            .await?;
+        if purpose == crate::local::terminals::ISSUE {
+            let issue = self.issues.of_session(&id).await.map_err(app_error)?;
+            let Some((issue, progress)) = issue else {
+                return Err(app_error(AppError::Precondition(
+                    "Approve the issue before closing.".into(),
+                )));
+            };
+            if !matches!(progress.as_str(), "approved" | "saved" | "filed") {
+                return Err(app_error(AppError::Precondition(
+                    "Approve the issue before closing.".into(),
+                )));
+            }
+            // Saved before the session ends, so a failure leaves everything as it was.
+            self.issues.save(&issue).await.map_err(app_error)?;
+        }
+        if purpose == crate::local::terminals::SETUP {
+            self.goals.close_setup(&id).await.map_err(app_error)?;
+        }
+        if purpose == crate::local::terminals::GROUP {
+            self.goals.close_group(&id).await.map_err(app_error)?;
+        }
+        self.end(&id, "closed").await?;
+        Response::ok(CloseSessionResponse::default())
+    }
+
+    async fn get_terminal_token(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, GetTerminalTokenRequest>,
+    ) -> ServiceResult<GetTerminalTokenResponse> {
+        Response::ok(GetTerminalTokenResponse {
+            token: self.terminals.token().to_owned(),
+            ..Default::default()
+        })
+    }
+}

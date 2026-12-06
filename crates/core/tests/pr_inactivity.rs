@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 
-use anvil_core::pr_inactivity::*;
+use anvil_core::queue::pr_inactivity::*;
 use anvil_core::workbench::*;
 use serde_json::json;
 

@@ -27,10 +27,10 @@ mod slid_hunks;
 
 use std::collections::HashMap;
 
-use anvil_core::diff_gaps::{GapHunk, parse_patch};
-use anvil_core::import_noise::*;
-use anvil_core::semantic_noise::{NoiseKind, block_key, change_blocks, comparison_texts};
-use anvil_core::syntax_scope::syntax_language;
+use anvil_core::code::import_noise::*;
+use anvil_core::code::semantic_noise::{NoiseKind, block_key, change_blocks, comparison_texts};
+use anvil_core::code::syntax_scope::syntax_language;
+use anvil_core::diff::gaps::{GapHunk, parse_patch};
 
 fn hunks_of(before: &str, after: &str, context: usize) -> Vec<GapHunk> {
     let diff = similar::TextDiff::from_lines(before, after);
@@ -830,19 +830,19 @@ fn a_large_file_with_many_import_only_hunks_is_quiet_throughout() {
     assert_eq!(hunks.len(), 300);
     // Both sides' import nodes come from the comparison's own trees: only the rule is added after it.
     let plain = noise(
-        anvil_core::syntax_scope::SyntaxLanguage::Typescript,
+        anvil_core::code::syntax_scope::SyntaxLanguage::Typescript,
         &after,
         &hunks,
         WithImports::None,
     );
     let result = noise(
-        anvil_core::syntax_scope::SyntaxLanguage::Typescript,
+        anvil_core::code::syntax_scope::SyntaxLanguage::Typescript,
         &after,
         &hunks,
         WithImports::Both,
     );
     let blocks = with_import_blocks(
-        anvil_core::syntax_scope::SyntaxLanguage::Typescript,
+        anvil_core::code::syntax_scope::SyntaxLanguage::Typescript,
         "src/many.ts",
         &hunks,
         None,
@@ -868,7 +868,7 @@ fn file_noise_blocks_answers_a_noise_job_with_imports() {
         before: None,
     };
     let blocks = file_noise_blocks(
-        anvil_core::syntax_scope::SyntaxLanguage::Typescript,
+        anvil_core::code::syntax_scope::SyntaxLanguage::Typescript,
         &after,
         &hunks,
         Some(request),
@@ -879,7 +879,7 @@ fn file_noise_blocks_answers_a_noise_job_with_imports() {
         [NoiseKind::Imports]
     );
     let plain = file_noise_blocks(
-        anvil_core::syntax_scope::SyntaxLanguage::Typescript,
+        anvil_core::code::syntax_scope::SyntaxLanguage::Typescript,
         &after,
         &hunks,
         None,

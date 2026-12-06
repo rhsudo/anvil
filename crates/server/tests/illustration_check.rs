@@ -1,8 +1,8 @@
 //! G8: the illustration render check (the donor's browser validation, in Rust) on the frozen fixtures and on frames
 //! broken one way each.
 
-use anvil_core::illustration::normalize;
-use anvil_server::illustration_check::check;
+use anvil_core::ai::illustration::normalize;
+use anvil_server::ai::illustration_check::check;
 use serde_json::{Value, json};
 
 fn fixture(name: &str) -> Value {

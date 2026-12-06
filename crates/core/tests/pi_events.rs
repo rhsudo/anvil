@@ -2,7 +2,7 @@
 //! follows the user's reference implementation of a pi client. The transcripts in `data/pi/` were recorded once
 //! from pi 1.7.0 against a local model (`--mode rpc`), paths and hosts scrubbed, and are frozen.
 
-use anvil_core::pi_events::{ChatEvent, map};
+use anvil_core::ai::pi_events::{ChatEvent, map};
 use serde_json::{Value, json};
 
 fn replay(name: &str) -> Vec<ChatEvent> {
@@ -143,7 +143,7 @@ fn a_run_starts_takes_in_the_users_messages_and_reports_its_queue() {
 
 #[test]
 fn a_saved_conversation_reads_as_turns_with_tool_results_inside_the_reply() {
-    use anvil_core::pi_events::transcript;
+    use anvil_core::ai::pi_events::transcript;
     // pi's get_messages for the recorded tool run: the final agent_end carries the same messages.
     let text = std::fs::read_to_string(format!(
         "{}/tests/data/pi/tool.jsonl",

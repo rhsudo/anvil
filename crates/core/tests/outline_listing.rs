@@ -11,10 +11,10 @@ mod move_marks;
 
 use std::collections::HashSet;
 
-use anvil_core::diff_gaps::{GapHunk, Side, parse_patch};
-use anvil_core::hunk_scopes::SideDefinitions;
-use anvil_core::outline_listing::*;
-use anvil_core::syntax_scope::{DefinitionKind, SyntaxDefinition};
+use anvil_core::code::outline_listing::*;
+use anvil_core::code::syntax_scope::{DefinitionKind, SyntaxDefinition};
+use anvil_core::diff::gaps::{GapHunk, Side, parse_patch};
+use anvil_core::diff::hunk_scopes::SideDefinitions;
 
 fn def(kind: DefinitionKind, name: &str, start: i64, end: i64) -> SyntaxDefinition {
     SyntaxDefinition {
@@ -179,7 +179,7 @@ fn quiet_lines_and_moves_are_left_out_as_the_outline_leaves_them() {
         ])
     );
     // legacy moved to another file: its old copy is no item here.
-    let moved = anvil_core::moved_marks::MoveMark {
+    let moved = anvil_core::code::moved_marks::MoveMark {
         end: 8,
         signature_end: 6,
         ..move_marks::mark(

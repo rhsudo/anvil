@@ -7,7 +7,7 @@
 #[path = "support/diagram_exploration_fixture.rs"]
 mod exploration_fixture;
 
-use anvil_core::illustration::{
+use anvil_core::ai::illustration::{
     Verdict, normalize, normalize_brief, normalize_exploration, parse_critique,
 };
 use serde_json::{Value, json};

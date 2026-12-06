@@ -4,8 +4,8 @@
 //! which the port does not have (the server publishes whole snapshots). Accounts are separate caches, so "another
 //! account reads nothing" holds by construction.
 
-use anvil_core::queue_signal_store::SignalCache;
-use anvil_core::queue_signals::{QueueSignalRequest, QueueSignals};
+use anvil_core::queue::signal_store::SignalCache;
+use anvil_core::queue::signals::{QueueSignalRequest, QueueSignals};
 
 fn pr(n: u32, head: Option<&str>) -> QueueSignalRequest {
     QueueSignalRequest {

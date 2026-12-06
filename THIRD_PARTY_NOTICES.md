@@ -34,8 +34,8 @@ SOFTWARE.
 
 ## Plannotator
 
-The AI code review (`crates/core/src/ai_review.rs` and its tests: review prompts, output contract, findings
-validation and placement, the Markdown export) and the Guide's fence-diagram rule (`crates/core/src/guide.rs`
+The AI code review (`crates/core/src/ai/review.rs` and its tests: review prompts, output contract, findings
+validation and placement, the Markdown export) and the Guide's fence-diagram rule (`crates/core/src/ai/guide.rs`
 `FENCE_DIAGRAMS`) are ported from Plannotator, dual-licensed under Apache 2.0 or MIT at
 the user's option; Anvil uses it under MIT.
 

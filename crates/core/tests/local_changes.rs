@@ -4,9 +4,9 @@
 //! Not ported: PR bases and forks, viewed versions, explanation options and section keeping (no local explanation
 //! update), LFS downloads; the server tests run real repositories for the rest of local-work-changes.
 
-use anvil_core::git_lfs::{lfs_size, parse_lfs_pointer};
-use anvil_core::local_changes::*;
-use anvil_core::local_secrets::*;
+use anvil_core::diff::git_lfs::{lfs_size, parse_lfs_pointer};
+use anvil_core::local::changes::*;
+use anvil_core::local::secrets::*;
 
 #[test]
 fn new_file_patch_writes_the_patch_git_writes_for_a_new_file() {

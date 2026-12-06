@@ -10,7 +10,7 @@
 //! same three lines of context. Each test that reads them asserts the hunk count or headers it expects.
 #![allow(dead_code)]
 
-use anvil_core::diff_gaps::{GapHunk, parse_patch};
+use anvil_core::diff::gaps::{GapHunk, parse_patch};
 use regex::Regex;
 
 fn filler(prefix: &str, from: usize, count: usize) -> Vec<String> {
@@ -241,12 +241,12 @@ pub fn patch_of(before: &[String], after: &[String], headers: bool) -> String {
         let olds = hunk
             .rows
             .iter()
-            .filter(|r| r.kind != anvil_core::diff_gaps::RowKind::Add)
+            .filter(|r| r.kind != anvil_core::diff::gaps::RowKind::Add)
             .count();
         let news = hunk
             .rows
             .iter()
-            .filter(|r| r.kind != anvil_core::diff_gaps::RowKind::Del)
+            .filter(|r| r.kind != anvil_core::diff::gaps::RowKind::Del)
             .count();
         let context = if headers {
             header_context(before, hunk.old_start)
@@ -259,9 +259,9 @@ pub fn patch_of(before: &[String], after: &[String], headers: bool) -> String {
         ));
         for r in &hunk.rows {
             let sign = match r.kind {
-                anvil_core::diff_gaps::RowKind::Add => '+',
-                anvil_core::diff_gaps::RowKind::Del => '-',
-                anvil_core::diff_gaps::RowKind::Context => ' ',
+                anvil_core::diff::gaps::RowKind::Add => '+',
+                anvil_core::diff::gaps::RowKind::Del => '-',
+                anvil_core::diff::gaps::RowKind::Context => ' ',
             };
             out.push(format!("{sign}{}", r.text));
         }

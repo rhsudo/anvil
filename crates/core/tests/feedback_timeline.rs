@@ -5,8 +5,8 @@
 //! its `conversationOnly` assertion (filtered views are not ported). Every other case in that file is listed as dropped
 //! in `feedback.rs`.
 
-use anvil_core::feedback::FeedbackItem;
-use anvil_core::feedback_timeline::{
+use anvil_core::pr::feedback::FeedbackItem;
+use anvil_core::pr::feedback_timeline::{
     BIG_GROUP, CommitLine, FeedbackEvent, TimelineEntry, bot_summary, build_timeline, commit_kind,
     commit_lines, entry_items, merge_source, summarize_commits,
 };

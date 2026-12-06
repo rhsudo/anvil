@@ -15,7 +15,7 @@ rows that changed.
 1. Add `proto/anvil/v1/<area>.proto` (`package anvil.v1;`, one `<Area>Service`). Request/response names must be unique
    in the package: `buf lint` (STANDARD) rejects a second `WatchRequest`, so name streams `<Area>ServiceWatchRequest`.
 2. Enum-like fields are `string`s holding the donor's values, documented beside the field (`queue.proto`). Core serde
-   types then convert to and from proto messages through proto3 JSON: `convert` in `crates/server/src/queue.rs:52`.
+   types then convert to and from proto messages through proto3 JSON: `convert` in `crates/server/src/review/queue.rs:52`.
    Use `uint32` for counts the core holds as numbers; 64-bit proto ints are JSON strings and `bigint` in the browser.
 3. List the file in `crates/server/build.rs:3` (`.files(&[…])`).
 4. `cd ui && npm run gen` regenerates `ui/src/client/` (checked in; never edit it). Then
@@ -30,7 +30,7 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 
 ## 3. Server
 
-1. **Forgejo calls** go in `crates/server/src/host.rs` only, returning core types, errors through `classify`.
+1. **Forgejo calls** go in `crates/server/src/forgejo/host.rs` only, returning core types, errors through `classify`.
    `forgejo-api`'s `.all()` needs an `x-total-count` header on every page or it fails.
 2. **State** lives in a `gen_server` (`crates/server/src/otp`, `docs/decisions.md` "OTP actors"): `init` loads it
    from SQLite (a restart reloads it), handlers stay short, and a long wait is a deferred reply or a monitored task.
@@ -38,8 +38,8 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    plain structs listed in `requests!` (with their reply types) and `casts!`; each gets its own
    `impl HandleCall<M>` / `impl HandleCast<M>`, and callers write `handle.send(GetSettings).await`. A read that goes
    to Forgejo or Git returns `Reply::then(work)`: the work runs off the loop and ends in a step that updates the state
-   and returns the reply, run in the server's loop (`pr.rs`), so the mailbox never waits on the network. One supervisor per running thing (a session, later a group) is started with `start_child` under a
-   dynamic supervisor and watched with `Ctx::monitor_server` (`TerminalsServer::supervise_one`, `terminals.rs`); a
+   and returns the reply, run in the server's loop (`review/pr.rs`), so the mailbox never waits on the network. One supervisor per running thing (a session, later a group) is started with `start_child` under a
+   dynamic supervisor and watched with `Ctx::monitor_server` (`TerminalsServer::supervise_one`, `local/terminals.rs`); a
    worker under it never calls the server that starts it (it casts), or `start_child` would wait on itself (a
    server calling itself is refused with `CallError::Deadlock`; a cycle through another server is not caught). The
    exception to short handlers: the terminals server holds its mailbox while the helper spawns a CLI (up to 5 s),
@@ -47,52 +47,52 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    converts them; write new ones as gen_servers. Settings helpers `get`, `load`, `base` are `pub(crate)` in
    `actors.rs:48,112,418`.
 3. **Persistence**: add `crates/server/migrations/NNNN_<area>.sql`; JSON columns hold core serde types. Write through
-   an awaited call inside the handler (`QueueActor::commit`, `queue.rs:715`) so the write lands before the next
+   an awaited call inside the handler (`QueueActor::commit`, `review/queue.rs:715`) so the write lands before the next
    message and a reload never misses it.
 4. **Events**: add a variant to `Event` (`actors.rs:485`) and cast it with `Publish` (`actors.rs:518`). The bus replays
    the latest queue snapshot to new subscribers; do the same for any state a fresh page needs at once.
 5. **Register** the server: a `Handle` field in `Actors` and a `ChildSpec` under the root in `start_actors_with`
-   (`lib.rs:70,108`), after the servers it calls (the root is `rest_for_one`). Inject the clock (`queue::Clock`) and
+   (`lib.rs:70,108`), after the servers it calls (the root is `rest_for_one`). Inject the clock (`review::queue::Clock`) and
    intervals there so tests control time.
-6. **Controller**: a struct in `services.rs` implementing the generated trait (`QueueSvc`, `services.rs:215`); it only
-   sends messages and maps errors with `app_error` (`services.rs:30`). Register it in `app()` (`lib.rs:93`) and import
+6. **Controller**: a struct in `rpc/` implementing the generated trait (`QueueSvc`, `rpc/queue.rs`); it only
+   sends messages and maps errors with `app_error` (`rpc/mod.rs`). Register it in `app()` (`lib.rs:93`) and import
    `<Area>ServiceExt` (`lib.rs:26`).
 7. **Job logs** (G5c) are the one large blob store: table `job_logs` (`migrations/0005_job_logs.sql`), zstd through
-   `crates/server/src/job_logs.rs` (`read`, `store`, `prune`). Store only a completed job's log, keyed
+   `crates/server/src/forgejo/job_logs.rs` (`read`, `store`, `prune`). Store only a completed job's log, keyed
    (repo, job, attempt): Forgejo reruns a job in place under the same id, so the attempt keeps the earlier log. Limits
    come from Settings (`actors::job_logs`); with none set, nothing is pruned. The mock (`tests/support/mod.rs`) serves
    runs by `head_sha`, a run's jobs as a bare array without steps (as Forgejo does), single jobs with steps, and logs by
    `job:attempt`; `Forge.calls` counts log reads.
-8. **Agent sessions** (G6): `crates/server/src/agent/` owns pi. `Agent` (in `Actors`) runs chats and `quick` one-shots
+8. **Agent sessions** (G6): `crates/server/src/ai/agent/` owns pi. `Agent` (in `Actors`) runs chats and `quick` one-shots
    (isolated, `--no-session`). A chat is pi's saved session (`--session-id <chat>` under `pi/sessions/`), reopened by id
    after a reload or restart; Anvil keeps no session table and never deletes one. Each chat has one pi and one event
    stream (`WatchChat`: pi's `get_messages` as history, then events); `Send` is a command (`streamingBehavior` steer or
    followUp while pi answers); Stop kills pi, and the next command restarts it on the session. Models come from the
    `models.json` linked into Anvil's pi dir, no process. Code outside `agent/` talks to a session, never to pi; a future
    interactive terminal kind belongs in `SessionKind`. pi's events and saved messages are mapped in
-   `anvil_core::pi_events` (pure). `$ANVIL_PI` picks the binary, `$ANVIL_PI_DIR` the config dir (default: `pi/` beside the
+   `anvil_core::ai::pi_events` (pure). `$ANVIL_PI` picks the binary, `$ANVIL_PI_DIR` the config dir (default: `pi/` beside the
    database). Tests never run the real pi: `tests/fake-pi/fake-pi.mjs` replays `crates/core/tests/data/pi/*.jsonl`
    (recorded from pi 1.7.0, frozen), keeps a session file and queues steering; `tests/fake-pi/models.json` is the sample
    model list (Playwright copies it into its temporary pi dir). pi gets no tools (`--no-tools`): PR text
    reaches it, and even a read tool would let that text put a local file into a reply the browser renders.
-9. **Guides** (G7): the prompt, output contract, marker extraction and validation are pure (`anvil_core::guide`,
-   `guide_options`, `guide_noise`, `json_repair`); `crates/server/src/guide.rs` reads the PR through `PrActor`
+9. **Guides** (G7): the prompt, output contract, marker extraction and validation are pure (`anvil_core::ai::guide`,
+   `guide_options`, `guide_noise`, `json_repair`); `crates/server/src/ai/guide.rs` reads the PR through `PrActor`
    (`GetGuideSource`), writes in a pi chat session per guide (`guide-<repo>-<n>-<time>`, kept on disk) in a task per PR, keeps the last guide per PR in SQLite (`guides`) and
    pushes its state on a watch channel (`WatchGuide`); the page shows pi's work live with `PiLog` (a monospace log of fixed height) on the
    writing state's `chat_id`, and later under "What pi did". The JSON retry is a reply in the same session. A model's answer is read from a nonce-tagged marker block, so text
    in a diff cannot pose as the answer. The fake pi answers any prompt with an `<anvil-guide:id>` marker from
    `tests/fake-pi/guide-reply.txt` (or `FAKE_PI_REPLIES`, with `FAKE_PI_REPLIES_N` to answer in order), echoing the id.
 10. **Briefings** (G7b): AI runs only when the user asks. Prompt, evidence caps, key and parsing are pure
-   (`anvil_core::briefing`); `crates/server/src/briefings.rs` runs one `Agent::quick` per PR in a single task (Brief
+   (`anvil_core::ai::briefing`); `crates/server/src/ai/briefings.rs` runs one `Agent::quick` per PR in a single task (Brief
    all, or one row's Brief) and keeps the latest per PR in SQLite (`briefings`). The queue owns the state the page
    sees: `BriefState` lives in `QueueActor`, the runner changes it with `UpdateBriefs` (then a snapshot goes out), and
    the snapshot computes "out of date" by comparing the stored key (head, title, description) with the row's. Model
    output is shown as plain text, never Markdown. The fake pi answers `<anvil-briefing:id>` from
    `briefing-reply.txt` and `<anvil-daily:id>` from `daily-reply.txt` (`{PR}` is the first PR the prompt lists).
 
-11. **Writes to Forgejo** (G10): a write is a `host.rs` function that returns Forgejo's own refusal text
+11. **Writes to Forgejo** (G10): a write is a `forgejo/host.rs` function that returns Forgejo's own refusal text
    (`create_review`), since a 403 or 422 from a write means something to the user. A write never retries. The page
-   never guesses the result: every comment request (`comments.rs`, one `Comments` message on `PrActor` with an `Op`)
+   never guesses the result: every comment request (`review/comments.rs`, one `Comments` message on `PrActor` with an `Op`)
    reads the PR's diff and code comments again after writing and answers with them. Forgejo's API has no line
    ranges, no reply-to and no resolve: a comment is one line (`new_position` or `old_position`), a reply is a
    comment on its thread's line quoting the comment it answers (`quoted_reply`: Forgejo's page groups a conversation
@@ -102,8 +102,8 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    (`diff.svelte.ts` `slice`, `spots`) as Svelte components (`LineComments`) that read `comments.svelte.ts`; the
    gutter "+" is Pierre's `enableGutterUtility`.
 
-12. **PR actions** (G11) follow the same pattern (`pr_actions.rs`, one `PrActions` message with an `Op`): read the
-   PR, its repository, reviews and timeline fresh; refuse a write the rules in `anvil_core::pr_actions` block, or one
+12. **PR actions** (G11) follow the same pattern (`review/pr_actions.rs`, one `PrActions` message with an `Op`): read the
+   PR, its repository, reviews and timeline fresh; refuse a write the rules in `anvil_core::pr::actions` block, or one
    pinned to a head the PR has left; send it once; read again and answer; then `Resync` the queue. Every write is a
    `host::PrWrite` through `host::write_pull`. Forgejo reports `draft` but has no field to set it: a PR
    becomes a draft when its title starts `WIP:` or `[WIP]` (`wip_title`) and does have auto-merge (`merge_when_checks_succeed`, cancelled with `DELETE …/merge`, seen
@@ -111,10 +111,10 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    label add 200, deletes 204) and drops the body of merge's 405, so `refused` words that one itself. Mocks must
    answer those statuses or the client reports "unexpected error".
 
-13. **Sources** (G14): every PR read in `pr.rs` goes through a `Src`, `Forgejo` or `Local`. `pr::source(pool, repo)`
+13. **Sources** (G14): every PR read in `review/pr.rs` goes through a `Src`, `Forgejo` or `Local`. `pr::source(pool, repo)`
    picks it from the key the RPC carries: `PrRef.local` set becomes `local:<json>` in place of `owner/name` (number
    0), so caches, messages and handlers stay as they are. A read both sources answer (`load`, `read_text`,
-   `commit_list`, `load_commit`) matches on `Src`; a Forgejo-only RPC takes `forgejo_ref` in `services.rs`, which
+   `commit_list`, `load_commit`) matches on `Src`; a Forgejo-only RPC takes `forgejo_ref` in `rpc/`, which
    refuses a local ref ("Not available for local reviews."). Local reviews keep Viewed marks under the account
    `local`, keyed by the worktree (`local:<top level>`), so marks follow content across compare modes. The working
    tree and the index have no sha: a review's head is `worktree@<fingerprint>` or `index@<fingerprint>`, which moves
@@ -133,10 +133,10 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    there and in `local::secret_reason` (the Guide's local source uses it), never in a prompt builder, so every client
    gets it. The worktree's chat (`local_chats`) formats the context into pi's system prompt; Update sends it as a
    message. **Terminals** (agent terminals) are not a pi session: Claude Code, pi or a shell run interactively in a
-   PTY owned by the `anvil pty` helper (`pty.rs`); `terminals.rs` is Anvil's side (rows, list, WebSocket proxy),
+   PTY owned by the `anvil pty` helper (`local/pty.rs`); `local/terminals.rs` is Anvil's side (rows, list, WebSocket proxy),
    outside `agent/` and its model queue (`docs/decisions.md`, Agent terminals). Server tests start the built binary as
    the helper (`terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"))`); its socket sits beside each test's database.
-   **MCP tools** live in `mcp.rs` (`/mcp`, behind `mcp::guard`): add the tool to `list_tools` and `call_tool`, read
+   **MCP tools** live in `local/mcp.rs` (`/mcp`, behind `mcp::guard`): add the tool to `list_tools` and `call_tool`, read
    the caller from `X-Anvil-Session` and check it (`Terminals::purpose_session`), and keep fixed steps in code. A tool
    that waits on the reader records its proposal, then waits on the board (`Board::put`, a held call), and also ends
    on `context.ct` and when the session stops (see `propose_issue`). CLIs reach it through the entry `cli_dirs` writes into Anvil's own CLI directories. Server tests
@@ -157,7 +157,7 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    (`review_write::ranged`). A whole-file draft has line 0 and a general one path "": both fold into the review text.
    Local reviews keep drafts too (account `local`), never sent.
 17. **The model queue** (G8): every model call goes through `Agent`, which takes a permit from one `agent::Gate`
-   (policy in `anvil_core::model_queue`). The limit is per model: different models run side by side. Default 1 call
+   (policy in `anvil_core::ai::model_queue`). The limit is per model: different models run side by side. Default 1 call
    at a time per model; Settings → "Calls at once per model" (1–8, key `model_calls`) resizes it at once. Interactive work (chats, Generate guide, Run review) goes before background work
    (pictures, briefings). Pick the priority and a label ("Pictures · repo#12"; the header's `ModelQueue.svelte` shows it)
    when you add a call: `quick_run(Quick { priority, label, images, … })`, or `set_label` before a chat's `send`. Wait

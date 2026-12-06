@@ -4,10 +4,10 @@
 //! - "A definition holding a change the view leaves out is not shown" (line 112): opaque gaps belong to Explanation
 //!   topics → G7.
 
-use anvil_core::diff_gaps::*;
-use anvil_core::hunk_scopes::SideDefinitions;
-use anvil_core::show_scope::*;
-use anvil_core::syntax_scope::{DefinitionKind, SyntaxDefinition};
+use anvil_core::code::syntax_scope::{DefinitionKind, SyntaxDefinition};
+use anvil_core::diff::gaps::*;
+use anvil_core::diff::hunk_scopes::SideDefinitions;
+use anvil_core::diff::show_scope::*;
 
 /// A 200-line file whose line n reads `line n`; each change rewrites one line, with three lines of context.
 fn lines() -> Vec<String> {

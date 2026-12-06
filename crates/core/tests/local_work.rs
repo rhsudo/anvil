@@ -3,7 +3,7 @@
 //! refresh coalescing, limiter and dispose (the server reads on request), fork/upstream remotes and fetch details
 //! (the server tests cover what G14 keeps of the service).
 
-use anvil_core::local_work::*;
+use anvil_core::local::work::*;
 
 #[test]
 fn parses_git_worktree_list_porcelain_with_and_without_z() {
@@ -320,7 +320,7 @@ fn rows_go_by_folder_relative_to_the_checkouts_parent_folder() {
 #[test]
 fn a_remote_url_names_its_host_and_repository() {
     // G14b: a Forgejo PR is reviewed in a checkout whose remote points at its repository.
-    use anvil_core::local_work::remote_repo;
+    use anvil_core::local::work::remote_repo;
     let r = |u: &str| remote_repo(u).map(|(h, p)| format!("{h} {p}"));
     assert_eq!(
         r("git@git.example.ts.net:rh/anvil.git").as_deref(),

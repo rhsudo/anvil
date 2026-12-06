@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use anvil_core::tree_viewed_files::*;
+use anvil_core::diff::tree_viewed_files::*;
 
 struct Entry {
     key: String,

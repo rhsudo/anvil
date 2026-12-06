@@ -1,6 +1,6 @@
 //! The plan parser (goals/group-sessions): a valid plan, and each refusal with its line.
 
-use anvil_core::plan::{Issue, Step, parse};
+use anvil_core::local::plan::{Issue, Step, parse};
 
 fn facts(ids: &[&str]) -> Vec<String> {
     ids.iter().map(|s| (*s).to_owned()).collect()

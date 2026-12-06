@@ -20,11 +20,13 @@ mod slid_hunks;
 
 use std::collections::HashSet;
 
-use anvil_core::diff_gaps::{GapHunk, RowKind, Side};
-use anvil_core::hunk_scopes::SideDefinitions;
-use anvil_core::symbol_outline::*;
-use anvil_core::syntax_scope::{DefinitionKind, SyntaxDefinition, SyntaxLanguage, definitions};
-use anvil_core::tree_symbols::*;
+use anvil_core::code::symbol_outline::*;
+use anvil_core::code::syntax_scope::{
+    DefinitionKind, SyntaxDefinition, SyntaxLanguage, definitions,
+};
+use anvil_core::code::tree_symbols::*;
+use anvil_core::diff::gaps::{GapHunk, RowKind, Side};
+use anvil_core::diff::hunk_scopes::SideDefinitions;
 
 fn hunks_of(before: &[String], after: &[String]) -> Vec<GapHunk> {
     slid_hunks::slid(fixture::hunks_of(before, after))
@@ -329,7 +331,7 @@ fn an_added_class_folds_its_methods_quiet_and_moved_symbols_say_so() {
     )
     .unwrap_or_default();
     let fresh = &all[0].definition;
-    let moved = anvil_core::moved_marks::MoveMark {
+    let moved = anvil_core::code::moved_marks::MoveMark {
         kind: DefinitionKind::Class,
         label: "Fresh".into(),
         end: fresh.end,
@@ -354,7 +356,7 @@ fn an_added_class_folds_its_methods_quiet_and_moved_symbols_say_so() {
         nodes[0].moved.as_deref(),
         Some("Moved from lib/old.ts, line 12")
     );
-    let renamed = anvil_core::moved_marks::MoveMark {
+    let renamed = anvil_core::code::moved_marks::MoveMark {
         same_file: true,
         renamed: true,
         ..move_marks::mark(

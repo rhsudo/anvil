@@ -16,10 +16,10 @@ mod slid_hunks;
 
 use std::collections::HashSet;
 
-use anvil_core::diff_gaps::{GapHunk, Side};
-use anvil_core::hunk_scopes::SideDefinitions;
-use anvil_core::symbol_outline::*;
-use anvil_core::syntax_scope::{SyntaxDefinition, SyntaxLanguage, definitions};
+use anvil_core::code::symbol_outline::*;
+use anvil_core::code::syntax_scope::{SyntaxDefinition, SyntaxLanguage, definitions};
+use anvil_core::diff::gaps::{GapHunk, Side};
+use anvil_core::diff::hunk_scopes::SideDefinitions;
 
 /// The hunks between two versions, cut as jsdiff cuts them (`support/slid_hunks.rs`).
 fn hunks_of(before: &[String], after: &[String]) -> Vec<GapHunk> {
@@ -594,8 +594,8 @@ fn a_nested_function_in_a_method_of_an_added_class_folds_into_the_class() {
 
 #[test]
 fn the_tree_and_the_outline_list_the_same_items_when_a_hidden_comment_sits_in_an_added_class() {
-    use anvil_core::tree_symbol_review::{FileSymbols, counted_ids};
-    use anvil_core::tree_symbols::symbol_tree;
+    use anvil_core::code::tree_symbol_review::{FileSymbols, counted_ids};
+    use anvil_core::code::tree_symbols::symbol_tree;
     let before = before_lines();
     let after = with(
         &before,

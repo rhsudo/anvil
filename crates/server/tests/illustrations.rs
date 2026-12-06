@@ -9,11 +9,11 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
-use anvil_core::illustration::{
+use anvil_core::ai::illustration::{
     ILLUSTRATION_CRITIC_PROMPT, REPAIR_SYSTEM, WRITER_SYSTEM, normalize,
 };
-use anvil_server::illustration_check::{Sheet, check};
-use anvil_server::illustrations::{Ask, draw, review};
+use anvil_server::ai::illustration_check::{Sheet, check};
+use anvil_server::ai::illustrations::{Ask, draw, review};
 use serde_json::{Value, json};
 
 fn sample() -> Value {

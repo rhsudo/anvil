@@ -16,12 +16,12 @@ mod move_marks;
 
 use std::collections::HashSet;
 
-use anvil_core::diff_gaps::Side;
-use anvil_core::moved_marks::MoveMark;
-use anvil_core::symbol_outline::{ChangedSymbol, LinePlace, SymbolChange, review_items};
-use anvil_core::syntax_scope::{DefinitionKind, SyntaxDefinition};
-use anvil_core::tree_symbol_review::{FileSymbols, counted_ids};
-use anvil_core::tree_symbols::{TreeSymbolNode, moved_away_ids, symbol_tree};
+use anvil_core::code::moved_marks::MoveMark;
+use anvil_core::code::symbol_outline::{ChangedSymbol, LinePlace, SymbolChange, review_items};
+use anvil_core::code::syntax_scope::{DefinitionKind, SyntaxDefinition};
+use anvil_core::code::tree_symbol_review::{FileSymbols, counted_ids};
+use anvil_core::code::tree_symbols::{TreeSymbolNode, moved_away_ids, symbol_tree};
+use anvil_core::diff::gaps::Side;
 
 const OLD: &str = "src/old.ts";
 const NEW: &str = "src/new.ts";

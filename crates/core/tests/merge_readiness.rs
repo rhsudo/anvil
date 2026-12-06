@@ -10,9 +10,9 @@
 //!   blocker assertions at its end, kept in 47 below) and 296 "BLOCKED for a PR that changes workflow files…":
 //!   the donor host's token scopes (`read:org`, `workflow`). Forgejo tokens have no such scopes and Forgejo reports no BLOCKED.
 
-use anvil_core::merge_readiness::*;
-use anvil_core::pr_review_status::Tone;
-use anvil_core::queue_signals::{Checks, ChecksState, QUEUE_SIGNALS_TTL, QueueSignals, Readiness};
+use anvil_core::pr::merge_readiness::*;
+use anvil_core::pr::review_status::Tone;
+use anvil_core::queue::signals::{Checks, ChecksState, QUEUE_SIGNALS_TTL, QueueSignals, Readiness};
 use anvil_core::workbench::{PrState, ReviewMember};
 
 const NOW: i64 = 1_000_000;

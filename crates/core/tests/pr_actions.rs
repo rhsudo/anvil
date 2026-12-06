@@ -4,7 +4,7 @@
 //! the merge queue, workflow-scope and token notes, request coalescing and caches, the renderer's optimistic patches
 //! and palette commands; the server tests cover the head pin and never replaying a write.
 
-use anvil_core::pr_actions::*;
+use anvil_core::pr::actions::*;
 use serde_json::json;
 
 fn open() -> ActionState {

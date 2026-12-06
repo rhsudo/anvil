@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use anvil_server::agent::PiConfig;
+use anvil_server::ai::agent::PiConfig;
 use serde_json::{Value, json};
 use support::*;
 
@@ -583,7 +583,7 @@ fn a_review_folder_left_behind_is_swept_with_its_worktree_and_a_running_one_is_n
     folder("anvil-review-Q7QPEl", None);
     folder("elsewhere", Some(".lock"));
 
-    assert_eq!(anvil_server::ai_review::sweep(&temp), 2);
+    assert_eq!(anvil_server::ai::review::sweep(&temp), 2);
     let mut kept: Vec<_> = std::fs::read_dir(&temp)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())

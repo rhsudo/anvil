@@ -2,11 +2,11 @@
 //! extraction from `server/marker-review.ts` (`extractLastMarkerBlock`) and the prompt pieces Anvil adds (the request,
 //! the size estimate). The "outside the changeset" message drops plannotator's Commits-panel pointer.
 
-use anvil_core::guide::{
+use anvil_core::ai::guide::{
     FileRef, NO_SECTIONS, extract_marked, output_contract, prompt, prompt_limit, prompt_tokens,
     user_message, validate,
 };
-use anvil_core::guide_noise::LeftOut;
+use anvil_core::ai::guide_noise::LeftOut;
 use serde_json::{Value, json};
 
 fn files() -> Vec<String> {

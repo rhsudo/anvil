@@ -10,7 +10,7 @@
 //! Anvil reads git's `similarity index 100%` from the diff instead, which holds for every kind of file, so the case's
 //! content comparisons become similarity values: equal contents are 100%, changed ones less.
 
-use anvil_core::diff_files::{ChangedFile, FileStatus, files_of_unified_diff, is_unchanged_move};
+use anvil_core::diff::files::{ChangedFile, FileStatus, files_of_unified_diff, is_unchanged_move};
 
 // `git diff` output from a real repository (git 2.x, default core.quotePath). Covers CRLF content, octal-escaped
 // non-ASCII paths, a quoted path with an escaped quote, paths with spaces (git ends their ---/+++ lines with a tab),

@@ -25,7 +25,7 @@
 //! - check-run-details (all but 766): run queries, push access, preloads, REST fallback.
 //! - merge-readiness.test.ts: ported in G2b.
 
-use anvil_core::pr_checks::{
+use anvil_core::pr::checks::{
     CheckFilter, PrCheck, check_counts, check_duration, check_summary, current_checks,
     from_forgejo_job, from_forgejo_status, has_superseded_runs, ordered_checks, strip_ansi,
 };
