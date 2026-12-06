@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { inTauri, makeIpcFetch, type Message } from './ipc.ts';
+import { inTauri, IpcSocket, makeIpcFetch, type Message } from './ipc.ts';
 
 /** A stand-in for Tauri: records each invoke, and keeps the last Channel so a test can send frames on it. */
 function fake() {
@@ -84,4 +84,64 @@ void test('only the app has Tauri: a browser tab keeps its own fetch', () => {
 	g.window = { __TAURI_INTERNALS__: {} };
 	assert.equal(inTauri(), true);
 	delete g.window;
+});
+
+/** A stand-in for Tauri for a terminal view: the calls it got, and the view's Channel. */
+function fakeView() {
+	const calls: { cmd: string; args: Record<string, unknown> }[] = [];
+	const channels: { onmessage: (m: Message) => void }[] = [];
+	class FakeChannel {
+		onmessage: (m: Message) => void = () => {};
+		constructor() {
+			channels.push(this);
+		}
+	}
+	const socket = new IpcSocket(
+		'session-1',
+		(cmd, args) => {
+			calls.push({ cmd, args });
+			return Promise.resolve();
+		},
+		FakeChannel
+	);
+	const events: string[] = [];
+	socket.onopen = () => events.push('open');
+	socket.onmessage = (e) => events.push(`message:${new TextDecoder().decode(e.data)}`);
+	socket.onclose = () => events.push('close');
+	return { calls, socket, events, send: (m: Message) => channels[0].onmessage(m) };
+}
+
+void test('a terminal view opens on the head, passes output on, and closes when the session ends', () => {
+	const { calls, socket, events, send } = fakeView();
+	assert.equal(calls[0].cmd, 'terminal_open');
+	assert.equal(calls[0].args.session, 'session-1');
+	assert.equal(socket.readyState, WebSocket.CONNECTING);
+	send(head);
+	assert.equal(socket.readyState, WebSocket.OPEN);
+	send(new TextEncoder().encode('ready').buffer);
+	send({ end: true });
+	assert.equal(socket.readyState, WebSocket.CLOSED);
+	send(new TextEncoder().encode('late').buffer);
+	assert.deepEqual(events, ['open', 'message:ready', 'close']);
+});
+
+void test('a session that is not running closes the view without opening it', () => {
+	const { events, send } = fakeView();
+	send({ error: 'That session is not running' });
+	assert.deepEqual(events, ['close']);
+});
+
+void test('keys go as bytes, the size as text, and closing ends the view, all with its id', () => {
+	const { calls, socket, send } = fakeView();
+	send(head);
+	const view = calls[0].args.view;
+	socket.send(new TextEncoder().encode('hi'));
+	socket.send('{"resize":[120,40]}');
+	socket.close();
+	assert.deepEqual(calls.slice(1), [
+		{ cmd: 'terminal_send', args: { view, bytes: [104, 105] } },
+		{ cmd: 'terminal_send', args: { view, text: '{"resize":[120,40]}' } },
+		{ cmd: 'terminal_close', args: { view } }
+	]);
+	assert.equal(socket.readyState, WebSocket.CLOSED);
 });

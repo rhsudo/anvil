@@ -1311,40 +1311,113 @@ pub async fn socket(
     if !offered.split(',').any(|p| p.trim() == token) {
         return (StatusCode::FORBIDDEN, "Missing or wrong token").into_response();
     }
-    // Just after a restart the list may not have asked the helper yet: ask once before refusing.
-    if !terminals.running(&id).await {
-        terminals.sync().await;
-    }
-    if !terminals.running(&id).await {
+    let (input, typed) = tokio::sync::mpsc::unbounded_channel();
+    let Some(output) = terminals.attach(&id, typed).await else {
         return (StatusCode::NOT_FOUND, "That session is not running").into_response();
-    }
-    let helper = terminals.shared.socket.clone();
+    };
+    let view = View { output, input };
     // The protocol must be echoed back or the browser drops the socket.
     ws.protocols([token.to_owned()])
-        .on_upgrade(move |socket| view(helper, id, socket))
+        .on_upgrade(move |socket| over_socket(view, socket))
 }
 
-/// Control frames a view sends as text; input travels as binary.
-#[derive(serde::Deserialize)]
-struct Control {
-    resize: Option<(u16, u16)>,
+/// What a view sends a session: keys and paste, or its new size.
+pub enum Input {
+    Bytes(Vec<u8>),
+    Resize(u16, u16),
 }
 
-/// Joins a browser view to the helper's view of the session until either side closes.
-async fn view(helper: PathBuf, id: String, mut socket: WebSocket) {
+/// A view's control message, sent as text (`{"resize":[cols,rows]}`); anything else is ignored.
+pub fn control(text: &str) -> Option<Input> {
+    #[derive(serde::Deserialize)]
+    struct Control {
+        resize: Option<(u16, u16)>,
+    }
+    let (cols, rows) = serde_json::from_str::<Control>(text).ok()?.resize?;
+    Some(Input::Resize(cols, rows))
+}
+
+/// The WebSocket's view of a session: its output, and the way to type.
+struct View {
+    output: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    input: tokio::sync::mpsc::UnboundedSender<Input>,
+}
+
+impl Terminals {
+    /// A view of a running session, for the browser's WebSocket or the app's IPC alike: its output as it comes (the
+    /// screen first), with `typed` as its keys and size; `None` when it isn't running. The view ends when the session
+    /// does (the output closes), when `typed`'s sender is dropped, or when nobody reads the output; the session goes on.
+    pub async fn attach(
+        &self,
+        id: &str,
+        typed: tokio::sync::mpsc::UnboundedReceiver<Input>,
+    ) -> Option<tokio::sync::mpsc::Receiver<Vec<u8>>> {
+        // Just after a restart the list may not have asked the helper yet: ask once before refusing.
+        if !self.running(id).await {
+            self.sync().await;
+        }
+        if !self.running(id).await {
+            return None;
+        }
+        let (out, output) = tokio::sync::mpsc::channel(64);
+        tokio::spawn(view(self.shared.socket.clone(), id.to_owned(), out, typed));
+        Some(output)
+    }
+}
+
+/// The browser's side of a view: output as binary frames, keys as binary, the size as text.
+async fn over_socket(mut view: View, mut socket: WebSocket) {
+    loop {
+        tokio::select! {
+            bytes = view.output.recv() => match bytes {
+                Some(bytes) => {
+                    if socket.send(Message::Binary(bytes.into())).await.is_err() {
+                        return;
+                    }
+                }
+                // The session ended, or the helper went away.
+                // The page learns it ended from the close; a socket already gone has nobody to tell.
+                None => return socket.send(Message::Close(None)).await.unwrap_or_default(),
+            },
+            msg = socket.recv() => {
+                let input = match msg {
+                    Some(Ok(Message::Binary(bytes))) => Some(Input::Bytes(bytes.to_vec())),
+                    Some(Ok(Message::Text(t))) => control(&t),
+                    Some(Ok(_)) => None,
+                    Some(Err(_)) | None => return,
+                };
+                if let Some(input) = input
+                    && view.input.send(input).is_err()
+                {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// One line of the helper's protocol.
+fn line(w: &impl serde::Serialize) -> Option<Vec<u8>> {
+    let mut line = serde_json::to_vec(w).ok()?;
+    line.push(b'\n');
+    Some(line)
+}
+
+/// Joins a view to the helper's view of the session until either side ends.
+async fn view(
+    helper: PathBuf,
+    id: String,
+    out: tokio::sync::mpsc::Sender<Vec<u8>>,
+    mut typed: tokio::sync::mpsc::UnboundedReceiver<Input>,
+) {
     let Ok(stream) = UnixStream::connect(&helper).await else {
-        let _ = socket.send(Message::Close(None)).await;
         return;
     };
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
-    let send = |w: In| {
-        let mut line = serde_json::to_vec(&w).expect("serializable");
-        line.push(b'\n');
-        line
+    let Some(attach) = line(&Request::Attach { id }) else {
+        return;
     };
-    let mut attach = serde_json::to_vec(&Request::Attach { id }).expect("serializable");
-    attach.push(b'\n');
     let accepted = match write.write_all(&attach).await {
         Ok(()) => lines.next_line().await.ok().flatten(),
         Err(_) => None,
@@ -1353,44 +1426,33 @@ async fn view(helper: PathBuf, id: String, mut socket: WebSocket) {
         .and_then(|l| serde_json::from_str::<pty::Reply>(&l).ok())
         .is_none_or(|r| r.error.is_some())
     {
-        let _ = socket.send(Message::Close(None)).await;
         return;
     }
     loop {
         tokio::select! {
-            line = lines.next_line() => match line {
-                Ok(Some(line)) => {
-                    let Some(bytes) = serde_json::from_str::<Out>(&line).ok().and_then(|o| B64.decode(o.out).ok()) else {
+            l = lines.next_line() => match l {
+                Ok(Some(l)) => {
+                    let Some(bytes) = serde_json::from_str::<Out>(&l).ok().and_then(|o| B64.decode(o.out).ok()) else {
                         continue;
                     };
-                    if socket.send(Message::Binary(bytes.into())).await.is_err() {
+                    if out.send(bytes).await.is_err() {
                         return;
                     }
                 }
                 // The session ended, or the helper went away.
-                _ => {
-                    let _ = socket.send(Message::Close(None)).await;
+                _ => return,
+            },
+            input = typed.recv() => {
+                let w = match input {
+                    Some(Input::Bytes(bytes)) => In { input: Some(B64.encode(&bytes)), ..Default::default() },
+                    Some(Input::Resize(cols, rows)) => In { resize: Some((cols, rows)), ..Default::default() },
+                    None => return,
+                };
+                let Some(l) = line(&w) else { return };
+                if write.write_all(&l).await.is_err() {
                     return;
                 }
-            },
-            msg = socket.recv() => match msg {
-                Some(Ok(Message::Binary(bytes))) => {
-                    let line = send(In { input: Some(B64.encode(&bytes)), ..Default::default() });
-                    if write.write_all(&line).await.is_err() {
-                        return;
-                    }
-                }
-                Some(Ok(Message::Text(t))) => {
-                    if let Ok(Control { resize: Some(size) }) = serde_json::from_str(&t) {
-                        let line = send(In { resize: Some(size), ..Default::default() });
-                        if write.write_all(&line).await.is_err() {
-                            return;
-                        }
-                    }
-                }
-                Some(Ok(_)) => {}
-                Some(Err(_)) | None => return,
-            },
+            }
         }
     }
 }

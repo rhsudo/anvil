@@ -30,7 +30,7 @@ UI development: `cargo run -p anvil-server` in one terminal, `cd ui && npm run d
 
 ### The desktop app (macOS)
 
-`just app` builds `Anvil.app` and opens it. It runs the same server in-process on the same database, so stop `just run`/`just serve` first: a second Anvil on one database is refused. `npx tauri dev` (from the repo root, where the Tauri CLI is installed) runs it with hot reload; set `ANVIL_DB` and `ANVIL_ADDR` to keep it off your everyday database. In the app the page reaches the API over IPC; the server still listens on `ANVIL_ADDR` for the agent sessions' `/mcp` and Stop hook.
+`just app` builds `Anvil.app` and opens it (after pulling a change to a `package.json`, run `just setup` first). It runs the same server in-process on the same database, so stop `just run`/`just serve` first: a second Anvil on one database is refused. `npx tauri dev` (from the repo root, where the Tauri CLI is installed) runs it with hot reload; set `ANVIL_DB` and `ANVIL_ADDR` to keep it off your everyday database. In the app the page reaches the API over IPC; the server still listens on `ANVIL_ADDR` for the agent sessions' `/mcp` and Stop hook.
 
 ## Check
 
