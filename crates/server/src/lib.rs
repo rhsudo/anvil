@@ -267,6 +267,7 @@ pub fn app(actors: &Actors) -> Router {
     })
     .register(connect);
     let sessions = actors.terminals.clone();
+    let goals = actors.goals.clone();
     let mcp = mcp::service(
         actors.issues.clone(),
         actors.goals.clone(),
@@ -287,6 +288,12 @@ pub fn app(actors: &Actors) -> Router {
         .merge(
             Router::new()
                 .route_service("/mcp", mcp)
+                .route(
+                    "/hook/stop",
+                    axum::routing::post(move |headers: HeaderMap, body: axum::body::Bytes| {
+                        mcp::stop_hook(goals.clone(), headers, body)
+                    }),
+                )
                 .route_layer(middleware::from_fn_with_state(token, mcp::guard)),
         )
         .fallback(ui)

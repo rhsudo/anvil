@@ -1,6 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { basename, join } from 'node:path';
 import { scratch } from './scratch.ts';
 
@@ -11,6 +13,9 @@ import { scratch } from './scratch.ts';
 // Group sessions (PR 3a): the goal page starts group 1 in its own worktree; the fake CLI completes its steps through
 // /mcp (a verify fails, then passes), the reader ticks the manual one beside the terminal, Close checks the commits,
 // and Group done unlocks group 2.
+//
+// PR 3b: with origin on Forgejo, Close pushes the branch and opens the PR; once it merges, the goal page shows the
+// group done and group 2 can start.
 
 const fake = `node ${join(import.meta.dirname, '../tests/fake-cli/fake-cli.mjs')}`;
 
@@ -278,6 +283,122 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, Close
 		await expect(page.getByTestId('terminal-session').filter({ hasText: 'running since' })).toHaveCount(0);
 		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await setCommands(page, '');
+	}
+});
+
+// A stand-in Forgejo that takes PRs; `merged` flips PR 1.
+const TOKEN = 'e2e-goals-token-7c2d';
+let forgejo: Server;
+let forge = '';
+let merged = false;
+const pulls: Record<string, unknown>[] = [];
+
+test.beforeAll(async () => {
+	forgejo = createServer((req, res) => {
+		const path = req.url?.split('?')[0] ?? '';
+		const json = (body: unknown, status = 200) => {
+			res.statusCode = status;
+			res.setHeader('content-type', 'application/json');
+			if (Array.isArray(body)) res.setHeader('x-total-count', String(body.length));
+			res.end(JSON.stringify(body));
+		};
+		const pr = () => {
+			const repository = { full_name: 'rh/anvil', name: 'anvil', owner: { login: 'rh' }, archived: false };
+			const asked = pulls[0] ?? {};
+			return {
+				number: 1, html_url: `${forge}/rh/anvil/pulls/1`, title: asked.title, body: asked.body, user: { login: 'me' },
+				state: merged ? 'closed' : 'open', merged, draft: false, mergeable: true,
+				created_at: '2026-12-05T09:00:00Z', updated_at: '2026-12-05T09:00:00Z', labels: [], requested_reviewers: [], assignees: [],
+				comments: 0, review_comments: 0, additions: 1, deletions: 0, changed_files: 1,
+				base: { ref: asked.base, sha: 'base-sha', repo: repository }, head: { ref: asked.head, sha: 'head-sha', repo: repository }
+			};
+		};
+		if (path === '/api/v1/version') return json({ version: '15.0.11' });
+		if (req.headers.authorization !== `token ${TOKEN}`) return json({ message: 'user does not exist' }, 401);
+		if (path === '/api/v1/user') return json({ login: 'me' });
+		if (path === '/api/v1/repos/issues/search') return json([]);
+		if (req.method === 'POST' && path === '/api/v1/repos/rh/anvil/pulls') {
+			let raw = '';
+			req.on('data', (c) => (raw += c));
+			req.on('end', () => {
+				pulls.push(JSON.parse(raw));
+				json(pr(), 201);
+			});
+			return;
+		}
+		if (path === '/api/v1/repos/rh/anvil/pulls/1') return json(pr());
+		json({ message: 'not found' }, 404);
+	});
+	await new Promise<void>((resolve) => forgejo.listen(0, '127.0.0.1', resolve));
+	forge = `http://127.0.0.1:${(forgejo.address() as AddressInfo).port}`;
+});
+
+test.afterAll(() => forgejo.close());
+
+test('with origin on Forgejo, Close pushes and opens the PR; its merge finishes the group and unlocks the next', async ({ page }) => {
+	test.setTimeout(150_000);
+	await setCommands(page, fake);
+	await page.goto('/');
+	await page.getByLabel('Forgejo base URL').fill(forge);
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await page.getByLabel(/access token/).fill(TOKEN);
+	await page.getByRole('button', { name: 'Sign in' }).click();
+	await expect(page.getByTestId('auth')).toContainText('Signed in as me');
+	const dir = repo(GROUPS);
+	// origin names the Forgejo repository; fetches and pushes go to a bare repository.
+	const bare = scratch('origin-');
+	const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd }).toString().trim();
+	git(bare, 'init', '-q', '--bare', '-b', 'main');
+	const url = `${forge}/rh/anvil.git`;
+	git(dir, 'remote', 'add', 'origin', url);
+	git(dir, 'config', `url.${bare}.insteadOf`, url);
+	git(dir, 'push', '-q', '-u', 'origin', 'main');
+	git(dir, 'remote', 'set-head', 'origin', 'main');
+	const sessions: string[] = [];
+	try {
+		await setUpGoal(page, dir, sessions);
+		const groups = page.getByTestId('group');
+		await groups.first().getByRole('button', { name: 'Start group with Claude Code' }).click();
+		await expect(page).toHaveURL(/\/local\/terminal\?id=/);
+		sessions.push(sessionId(page));
+		await expect(screen(page)).toContainText('ready');
+		await say(page, 'make made.txt');
+		await say(page, 'commit Add made.txt');
+		await expect(screen(page)).toContainText('committed');
+		await say(page, 'step 1.1');
+		await expect(screen(page)).toContainText('answer: passed');
+		const steps = page.getByRole('complementary', { name: 'Steps' });
+		await steps.getByRole('checkbox', { name: /1\.2 Look at it/ }).check();
+		await say(page, 'finish Adds made.txt.');
+		await expect(screen(page)).toContainText('answer: finished');
+		await page.getByRole('button', { name: 'Close', exact: true }).click();
+		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
+
+		// The branch is on origin and the PR is open on Forgejo.
+		expect(pulls).toHaveLength(1);
+		const branch = String(pulls[0].head);
+		expect(pulls[0].base).toBe('main');
+		expect(String(pulls[0].body)).toContain('Adds made.txt.');
+		expect(git(bare, 'rev-parse', branch)).toBe(git(dir, 'rev-parse', branch));
+		await page.getByRole('link', { name: 'Open the goal' }).click();
+		await expect(groups.first()).toContainText('closed');
+		await expect(groups.first().getByRole('link', { name: 'PR' })).toHaveAttribute('href', `${forge}/rh/anvil/pulls/1`);
+		await expect(groups.first().getByTestId('group-action')).toContainText('Waiting for its PR to merge');
+
+		// Merged: the next read shows the group done and group 2 ready to start.
+		merged = true;
+		await page.reload();
+		await expect(groups.first()).toContainText('done');
+		await expect(groups.nth(1).getByRole('button', { name: 'Start group with Claude Code' })).toBeVisible();
+	} finally {
+		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
+		await page.goto('/local');
+		await expect(page.getByTestId('terminal-session').filter({ hasText: 'running since' })).toHaveCount(0);
+		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await api(page, 'AuthService/ClearToken', {});
 		await setCommands(page, '');
 	}
 });

@@ -354,6 +354,24 @@ pub async fn start() -> (String, Shared) {
                 let repo = format!("{o}/{n}");
                 let state = q.get("state").cloned().unwrap_or_else(|| "open".into());
                 list(f.prs.iter().filter(|p| p["base"]["repo"]["full_name"] == repo.as_str() && p["state"] == state.as_str()).cloned().collect())
+            })
+            // Group sessions' Close: recorded in `writes`, added to `prs` as Forgejo would.
+            .post(|State(forge): State<Shared>, Path((o, n)): Path<(String, String)>, Json(body): Json<Value>| async move {
+                let mut f = forge.lock().unwrap();
+                let repo = format!("{o}/{n}");
+                let call = format!("POST /api/v1/repos/{repo}/pulls");
+                f.writes.push((call.clone(), body.clone()));
+                if let Some((status, message)) = f.refuse.get(&call).cloned() {
+                    return (StatusCode::from_u16(status).unwrap(), Json(json!({"message": message})));
+                }
+                let number = f.prs.len() as u64 + 1;
+                let mut p = pr("http://forge.test", &repo, number, LOGIN, "2026-12-05T09:00:00Z", "head-sha");
+                p["title"] = body["title"].clone();
+                p["body"] = body["body"].clone();
+                p["head"]["ref"] = body["head"].clone();
+                p["base"]["ref"] = body["base"].clone();
+                f.prs.push(p.clone());
+                (StatusCode::CREATED, Json(p))
             }),
         )
         .route(

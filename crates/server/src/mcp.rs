@@ -84,6 +84,52 @@ pub async fn guard(State(token): State<Secret>, request: Request<Body>, next: Ne
     next.run(request).await
 }
 
+/// `POST /hook/stop` (behind `guard`): the Stop hook of Claude Code (an `http` hook) and of pi (Anvil's
+/// `anvil-stop.ts`). The body is Claude Code's hook input; the session is `X-Anvil-Session`. A running group
+/// session with open steps is sent back to work once; a second stop in a row, or any other session, passes.
+pub async fn stop_hook(
+    goals: Goals,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::Json<serde_json::Value> {
+    let session = headers
+        .get("x-anvil-session")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let again = serde_json::from_slice::<serde_json::Value>(&body)
+        .ok()
+        .and_then(|v| v["stop_hook_active"].as_bool())
+        .unwrap_or(false);
+    // Not a running group session: nothing to keep it at.
+    let open: Vec<String> = match goals.group_status(session).await {
+        Ok(status) => status["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|s| s["done"] != true)
+            .filter_map(|s| s["id"].as_str().map(str::to_owned))
+            .collect(),
+        Err(_) => vec![],
+    };
+    axum::Json(stop_decision(again, &open))
+}
+
+/// The Stop hook's answer: block (with what to do) while steps are open, unless this stop follows a block.
+fn stop_decision(again: bool, open: &[String]) -> serde_json::Value {
+    if again || open.is_empty() {
+        return json!({});
+    }
+    json!({
+        "decision": "block",
+        "reason": format!(
+            "Steps {} are still open. Work the next one and call complete_step with its id. If it is a manual \
+             step, call group_status: the reader ticks it. If you are waiting for the reader, say what you need \
+             and stop.",
+            open.join(", ")
+        ),
+    })
+}
+
 /// Compares in time that does not depend on where the inputs differ.
 fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
@@ -467,4 +513,23 @@ fn session_of(headers: &HeaderMap) -> Option<String> {
         .to_str()
         .ok()
         .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::stop_decision;
+
+    #[test]
+    fn blocks_once_while_steps_are_open() {
+        let open = vec!["1.2".to_owned()];
+        assert_eq!(stop_decision(false, &open)["decision"], "block");
+        assert!(
+            stop_decision(false, &open)["reason"]
+                .as_str()
+                .unwrap()
+                .contains("1.2")
+        );
+        assert_eq!(stop_decision(true, &open), serde_json::json!({}));
+        assert_eq!(stop_decision(false, &[]), serde_json::json!({}));
+    }
 }

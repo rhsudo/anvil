@@ -319,8 +319,13 @@ impl Goals {
         self.server.send(goal::List).await.map_err(down)?
     }
 
-    /// The goal, its stages, groups, corrections, links and export.
+    /// The goal, its stages, groups, corrections, links and export. A closed group whose PR merged is done first.
     pub async fn get(&self, id: &str) -> Result<GetGoalResponse, AppError> {
+        let check = goal::CheckMerged { id: id.to_owned() };
+        // Forgejo unreachable leaves the groups as they are: the page still shows.
+        if let Err(e) = self.server.send(check).await.map_err(down)? {
+            eprintln!("anvil: checking goal {id}'s PRs failed: {e:?}");
+        }
         self.server
             .send(goal::Get { id: id.to_owned() })
             .await
@@ -375,6 +380,9 @@ pub mod goal {
     pub struct Get {
         pub id: String,
     }
+    pub struct CheckMerged {
+        pub id: String,
+    }
     pub struct StartGroup {
         pub goal_id: String,
         pub n: i64,
@@ -424,6 +432,7 @@ pub mod goal {
         AddCorrection => Result<(), AppError>, timeout = INFINITY;
         List => Result<Vec<Goal>, AppError>, timeout = INFINITY;
         Get => Result<GetGoalResponse, AppError>, timeout = INFINITY;
+        CheckMerged => Result<(), AppError>, timeout = INFINITY;
         // A verify runs up to 10 minutes; Start fetches and starts a CLI.
         StartGroup => Result<String, AppError>, timeout = INFINITY;
         GroupStatus => Result<Value, AppError>, timeout = INFINITY;

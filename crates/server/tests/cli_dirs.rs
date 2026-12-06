@@ -90,6 +90,26 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
             .unwrap()
     };
     assert_eq!(settings()["attribution"], json!({ "commit": "", "pr": "" }));
+    // The Stop hooks: Claude Code's `http` hook and pi's extension, both at Anvil's `/hook/stop`.
+    let stop = &settings()["hooks"]["Stop"][0]["hooks"][0];
+    assert_eq!(
+        (stop["type"].as_str(), stop["url"].as_str()),
+        (Some("http"), Some("http://127.0.0.1:4321/hook/stop"))
+    );
+    assert_eq!(
+        stop["headers"]["Authorization"],
+        "Bearer ${ANVIL_MCP_TOKEN}"
+    );
+    assert_eq!(
+        stop["allowedEnvVars"],
+        json!(["ANVIL_MCP_TOKEN", "ANVIL_SESSION"])
+    );
+    let pi_stop = std::fs::read_to_string(root.join("pi/extensions/anvil-stop.ts")).unwrap();
+    assert!(
+        pi_stop.contains("\"http://127.0.0.1:4321/hook/stop\"")
+            && pi_stop.contains("agent_before_settle"),
+        "{pi_stop}"
+    );
     for name in ["models.json", "auth.json"] {
         let link = std::fs::read_link(root.join("pi").join(name)).unwrap();
         assert_eq!(

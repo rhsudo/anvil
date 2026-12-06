@@ -37,6 +37,13 @@
 	$effect(() => {
 		if (id) void act(async () => {});
 	});
+	// A group waiting on its PR: GetGoal checks Forgejo, so read again every minute until it merges.
+	const waiting = $derived(got?.groups.some((x) => x.state === 'closed' && x.prUrl) ?? false);
+	$effect(() => {
+		if (!waiting) return;
+		const timer = setInterval(() => void act(async () => {}), 60_000);
+		return () => clearInterval(timer);
+	});
 
 	const g = $derived(got?.goal);
 	const goalLink = (other: string) => `${resolve('/local/goal')}?id=${encodeURIComponent(other)}`;
@@ -110,7 +117,11 @@
 								<a class={primary} href="{resolve('/local/terminal')}?id={encodeURIComponent(x.sessionId)}">Open session</a>
 							{:else if x.state === 'closed'}
 								<button type="button" class={secondary} disabled={busy} onclick={() => act(() => goal.groupDone({ goalId: id, n: x.n }))}>Group done</button>
-								<span class="text-[length:var(--type-control)] {tones.warning}">Nothing is merged: the next group starts from this group's branch.</span>
+								{#if x.prUrl}
+									<span class="text-[length:var(--type-control)] text-muted-foreground">Waiting for its PR to merge (checked every minute). Group done without the merge: the next group starts from this group's branch.</span>
+								{:else}
+									<span class="text-[length:var(--type-control)] {tones.warning}">Nothing is merged: the next group starts from this group's branch.</span>
+								{/if}
 							{:else if x.state === 'not_started' && !x.locked}
 								<button type="button" class={primary} disabled={busy} onclick={() => startGroup(x.n, 'claude')}>Start group with Claude Code</button>
 								<button type="button" class={secondary} disabled={busy} onclick={() => startGroup(x.n, 'pi')}>Start with pi</button>

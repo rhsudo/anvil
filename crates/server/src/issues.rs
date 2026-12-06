@@ -508,6 +508,18 @@ pub fn forgejo_repo(origin: &str, base: &str) -> Option<String> {
         .then(|| format!("{owner}/{name}"))
 }
 
+/// The `owner/name` on the configured Forgejo that `cwd`'s origin names; empty when none. The URL as configured,
+/// before `url.<x>.insteadOf` rewrites (a mirror or a local copy for fetching still names its Forgejo repository).
+pub async fn repo_of(pool: &SqlitePool, cwd: &str) -> String {
+    let Ok(Some(base)) = crate::actors::base(pool).await else {
+        return String::new();
+    };
+    let origin = crate::local::git(cwd, &["config", "--get", "remote.origin.url"])
+        .await
+        .unwrap_or_default();
+    forgejo_repo(&String::from_utf8_lossy(&origin), &base).unwrap_or_default()
+}
+
 impl Db {
     fn cli_root(&self) -> std::path::PathBuf {
         let db = self.pool.connect_options().get_filename().to_owned();
@@ -515,13 +527,7 @@ impl Db {
     }
 
     async fn repo_of(&self, cwd: &str) -> String {
-        let Ok(Some(base)) = crate::actors::base(&self.pool).await else {
-            return String::new();
-        };
-        let origin = crate::local::git(cwd, &["remote", "get-url", "origin"])
-            .await
-            .unwrap_or_default();
-        forgejo_repo(&String::from_utf8_lossy(&origin), &base).unwrap_or_default()
+        repo_of(&self.pool, cwd).await
     }
 
     async fn row(&self, id: &str) -> Result<Row, AppError> {
