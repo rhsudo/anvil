@@ -40,6 +40,8 @@ Agent terminals link Ghostty's VT library, which builds from source with exactly
 
 Job containers share the runner's network, so two runs at once (a push to `main` and a PR, say) see each other's ports. `scripts/ci.sh` gives Playwright a random port per run (`ANVIL_E2E_PORT`, 20000–39999); locally it stays 7880. Found when `main`'s run and a PR's overlapped and the second failed with "127.0.0.1:7880 is already used".
 
+They also share its memory: two Rust builds at once ran it out, and the kernel killed `rustc` (`SIGKILL` while compiling `anvil-server`, runs 485 and 489 on 2026-12-06; each passed when rerun alone). The runner now runs one job at a time (`capacity: 1` under `runner:` in its `config.yaml`), so a second run waits instead. A `SIGKILL` from `rustc` in a log means memory, not the change: rerun it.
+
 ## Performance
 
 `e2e/perf.spec.ts` measures the donor's perf checks against large synthetic data it makes itself: a queue of 502 PRs, a PR of 600 files with a 3,000-line file and 50 hunks with crumbs, a timeline of 500 comments. It runs only on request, never in CI: a run takes about a minute, and timing on a shared runner is noise.
