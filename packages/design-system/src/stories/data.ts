@@ -3,9 +3,11 @@
 import type {
 	FilterChipData,
 	LaneData,
+	OverviewRowData,
 	PaletteResultData,
 	PullRequestData,
-	ShortcutData
+	ShortcutData,
+	Tone
 } from '../types.ts';
 
 const checks = (passed: number, total: number, failed = 0, running = false) => ({ passed, total, failed, running });
@@ -280,36 +282,48 @@ export const prs: PullRequestData[] = [
 	}
 ];
 
-// The words, tones and flags the server sends with each row; the components only render them.
-const laneWords: Record<string, { label: string; tone: PullRequestData['laneTone'] }> = {
+// The words the server sends with each Overview row (`OverviewRow`); the components only render them.
+const laneWords: Record<string, { label: string; tone: Tone }> = {
 	merge: { label: 'Ready to merge', tone: 'ok' },
-	answer: { label: 'Needs your reply', tone: 'warn' },
-	review: { label: 'Waiting on your review', tone: 'review' },
-	fix: { label: 'CI failing', tone: 'danger' },
-	waiting: { label: 'Waiting on others', tone: 'draft' }
+	answer: { label: 'Changes requested', tone: 'warn' },
+	review: { label: 'Review requested', tone: 'review' },
+	fix: { label: 'Checks failed', tone: 'danger' },
+	waiting: { label: 'Review pending', tone: 'info' }
 };
-for (const pr of prs) {
-	const words = laneWords[pr.lane ?? 'waiting'];
-	pr.laneLabel = pr.conflict ? 'Conflicts' : words.label;
-	pr.laneTone = words.tone;
-	pr.stale = pr.lane !== 'waiting' && (pr.ageMinutes ?? 0) > 2880;
-	pr.canMerge = pr.lane === 'merge';
-}
+const overviewRow = (pr: PullRequestData): OverviewRowData => {
+	const lane = pr.lane ?? 'waiting';
+	return {
+		key: `${lane}|${pr.repo}#${pr.number}`,
+		url: `https://forgejo.example/${pr.repo}/pulls/${pr.number}`,
+		href: `#pr-${pr.number}`,
+		title: pr.title,
+		number: pr.number,
+		repo: pr.repo,
+		person: lane === 'waiting' ? undefined : pr.author,
+		reasons: [pr.conflict ? { label: 'Conflicts', tone: 'danger' } : laneWords[lane]],
+		notes: lane === 'merge' ? ['approved'] : undefined,
+		waiting: pr.age,
+		waitingTitle: `Waiting since ${pr.age} ago`,
+		stale: lane !== 'waiting' && (pr.ageMinutes ?? 0) > 2880 ? { label: 'Stale', title: 'Waiting longer than the lane allows' } : undefined
+	};
+};
+const laneRows = (id: string) => prs.filter((p) => (p.lane ?? 'waiting') === id).map(overviewRow);
 
-export const lanes: LaneData[] = [
-	{ id: 'merge', label: 'Merge', short: 'Merge', empty: 'Nothing to merge', stale: 'Ready to merge for over a day', prs: prs.filter((p) => p.lane === 'merge') },
-	{ id: 'answer', label: 'Answer', short: 'Answer', empty: 'Nothing to answer', stale: 'Waiting on your reply for over 2 working days', prs: prs.filter((p) => p.lane === 'answer') },
-	{ id: 'review', label: 'Review', short: 'Review', empty: 'Nothing to review', stale: 'Waiting on your review for over 2 working days', prs: prs.filter((p) => p.lane === 'review') },
-	{ id: 'fix', label: 'Fix', short: 'Fix', empty: 'Nothing to fix', stale: 'Unchanged for over 2 days', prs: prs.filter((p) => p.lane === 'fix') }
+/** A ready Merge row offers Merge (the server's `canMerge`). */
+export type StoryRow = OverviewRowData & { canMerge?: boolean };
+export const lanes: LaneData<StoryRow>[] = [
+	{ id: 'merge', label: 'Merge', short: 'Merge', empty: 'Nothing to merge', rows: laneRows('merge').map((r) => ({ ...r, canMerge: true })) },
+	{ id: 'answer', label: 'Answer', short: 'Answer', empty: 'Nothing to answer', rows: laneRows('answer') },
+	{ id: 'review', label: 'Review', short: 'Review', empty: 'Nothing to review', rows: laneRows('review') },
+	{ id: 'fix', label: 'Fix', short: 'Fix', empty: 'Nothing to fix', summary: '2 checks failed', rows: laneRows('fix') }
 ];
 
-export const waiting: LaneData = {
+export const waiting: LaneData<StoryRow> = {
 	id: 'waiting',
 	label: 'Waiting on others',
 	short: 'Waiting',
 	empty: 'Nothing waiting on others',
-	stale: 'Waiting on others for over 3 days. Consider a reminder.',
-	prs: prs.filter((p) => p.lane === 'waiting')
+	rows: laneRows('waiting')
 };
 
 export const visiblePrs = prs.filter((p) => !p.muted && !p.snoozed);

@@ -112,6 +112,8 @@ fn overview_proto(model: &OverviewModel) -> pb::Overview {
             r.title.clone()
         },
         link: r.link.clone().unwrap_or_default(),
+        // A base-branch row (its own title) is about the branch, not a PR to merge; a parked one is not ready.
+        can_merge: r.merge.as_ref().is_some_and(|m| m.ready) && r.title == r.focus.title,
         ..Default::default()
     };
     pb::Overview {
@@ -1538,5 +1540,48 @@ fn view_action(views: &QueueViewsState, a: pb::view_action_request::Action) -> Q
                 before_id: views.views.get(target).map(|v| v.id.clone()),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anvil_core::ai::overview::{OverviewLaneState, OverviewMerge};
+
+    #[test]
+    fn only_a_ready_merge_row_about_its_pr_offers_merge() {
+        let merge = |ready| {
+            Some(OverviewMerge {
+                member: Default::default(),
+                notes: vec![],
+                ready,
+            })
+        };
+        let row = |id: &str, title: &str, merge| OverviewRow {
+            id: id.into(),
+            title: title.into(),
+            merge,
+            ..Default::default()
+        };
+        let model = OverviewModel {
+            lanes: vec![OverviewLaneState {
+                rows: vec![
+                    row("ready", "", merge(true)),
+                    row("branch", "main is failing after #2 merged", merge(true)),
+                    row("review", "", None),
+                ],
+                parked: vec![row("parked", "", merge(false))],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let lane = &overview_proto(&model).lanes[0];
+        let can: Vec<bool> = lane
+            .rows
+            .iter()
+            .chain(&lane.parked)
+            .map(|r| r.can_merge)
+            .collect();
+        assert_eq!(can, [true, false, false, false]);
     }
 }

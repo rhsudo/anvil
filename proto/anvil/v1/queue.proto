@@ -262,6 +262,7 @@ message OverviewRow {
   string description = 12; // the row in words, for screen readers
   string title = 13; // a row about more than the PR ("main is failing after #12 merged"); empty: the PR's title
   string link = 14; // where the row's fix starts (the failing job); empty: the PR
+  bool can_merge = 15; // a ready Merge row about the PR itself: the row offers Merge
 }
 
 message OverviewReason {
