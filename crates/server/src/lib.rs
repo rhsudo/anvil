@@ -5,6 +5,7 @@ pub mod local;
 pub mod otp;
 pub mod review;
 pub mod rpc;
+pub mod startup;
 
 pub mod proto {
     connectrpc::include_generated!();
