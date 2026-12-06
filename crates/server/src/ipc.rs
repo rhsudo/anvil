@@ -9,8 +9,11 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{self, HeaderValue, header};
 use futures::StreamExt;
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::AbortHandle;
 use tower::ServiceExt;
+
+use crate::local::terminals::{Input, Terminals};
 
 /// One piece of a response.
 #[derive(Debug)]
@@ -148,4 +151,128 @@ async fn respond(router: Router, request: Request, sink: &mut impl FnMut(Frame) 
         }
     }
     sink(Frame::End);
+}
+
+/// The app's terminal views (goals/tauri, group 4): the same views the browser opens over its WebSocket, without the
+/// Origin and token checks, since only the app's own commands reach them.
+#[derive(Clone)]
+pub struct TerminalViews {
+    terminals: Terminals,
+    views: Arc<Mutex<HashMap<u64, OpenView>>>,
+}
+
+/// A view the page has open: where its keys go, and its task.
+struct OpenView {
+    input: UnboundedSender<Input>,
+    task: AbortHandle,
+}
+
+impl TerminalViews {
+    pub fn new(terminals: Terminals) -> Self {
+        Self {
+            terminals,
+            views: Arc::default(),
+        }
+    }
+
+    /// Opens view `view` of `session`: `Head` once it's open, the screen and then output as `Chunk`s, `End` when the
+    /// session ends; `Error` when it isn't running. A `sink` that returns false ends the view.
+    pub fn open(
+        &self,
+        view: u64,
+        session: String,
+        mut sink: impl FnMut(Frame) -> bool + Send + 'static,
+    ) {
+        let (input, typed) = tokio::sync::mpsc::unbounded_channel();
+        let terminals = self.terminals.clone();
+        let views = self.views.clone();
+        // Held across the spawn, so a `close` that comes while the view is still attaching finds it.
+        let mut map = views.lock().unwrap_or_else(PoisonError::into_inner);
+        let task = tokio::spawn({
+            let views = views.clone();
+            async move {
+                watch(terminals, session, typed, &mut sink).await;
+                let mut map = views.lock().unwrap_or_else(PoisonError::into_inner);
+                // Only its own entry: a reloaded page may have reused the id.
+                if map.get(&view).map(|open| open.task.id()) == Some(tokio::task::id()) {
+                    map.remove(&view);
+                }
+            }
+        });
+        // A reused id means the page that opened the old view is gone: end it.
+        let open = OpenView {
+            input,
+            task: task.abort_handle(),
+        };
+        if let Some(old) = map.insert(view, open) {
+            old.task.abort();
+        }
+    }
+
+    /// Keys or a resize for view `view`, in the order they're sent; false when the view has ended (the page hears so
+    /// from its `End`).
+    pub fn send(&self, view: u64, input: Input) -> bool {
+        let views = self.views.lock().unwrap_or_else(PoisonError::into_inner);
+        views
+            .get(&view)
+            .is_some_and(|open| open.input.send(input).is_ok())
+    }
+
+    /// Ends view `view`, even while it is still attaching; the session goes on.
+    pub fn close(&self, view: u64) {
+        let gone = self
+            .views
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&view);
+        if let Some(open) = gone {
+            open.task.abort();
+        }
+    }
+}
+
+async fn watch(
+    terminals: Terminals,
+    session: String,
+    typed: tokio::sync::mpsc::UnboundedReceiver<Input>,
+    sink: &mut impl FnMut(Frame) -> bool,
+) {
+    let Some(mut output) = terminals.attach(&session, typed).await else {
+        sink(Frame::Error("That session is not running".into()));
+        return;
+    };
+    if !sink(Frame::Head {
+        status: 200,
+        headers: vec![],
+    }) {
+        return;
+    }
+    while let Some(bytes) = output.recv().await {
+        if !sink(Frame::Chunk(bytes.into())) {
+            return;
+        }
+    }
+    sink(Frame::End);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_view_that_ends_leaves_no_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_db(&dir.path().join("a.db")).await.unwrap();
+        let actors = crate::start_actors(pool, std::time::Duration::from_secs(60))
+            .await
+            .unwrap();
+        let views = TerminalViews::new(actors.terminals.clone());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        views.open(1, "no-such-session".into(), move |frame| {
+            tx.send(frame).is_ok()
+        });
+        assert!(matches!(rx.recv().await, Some(Frame::Error(_))));
+        assert!(rx.recv().await.is_none(), "the view's task is done");
+        assert!(views.views.lock().unwrap().is_empty());
+    }
 }

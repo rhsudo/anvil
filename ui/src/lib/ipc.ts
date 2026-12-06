@@ -70,6 +70,56 @@ export function makeIpcFetch(call: Invoke, ChannelOf: NewChannel): typeof fetch 
 
 export const ipcFetch = makeIpcFetch(invoke, Channel);
 
+let nextView = 0;
+
+/**
+ * A terminal view in the app (goals/tauri, group 4): the part of `WebSocket` that `Terminal.svelte` uses, over the
+ * app's terminal commands instead of `/terminal/{id}`, so its reconnect logic stays the same. No token: only the app's
+ * own page reaches these commands.
+ */
+export class IpcSocket {
+	readyState: number = WebSocket.CONNECTING;
+	binaryType = 'arraybuffer';
+	onopen: (() => void) | null = null;
+	onmessage: ((e: { data: ArrayBuffer }) => void) | null = null;
+	onclose: (() => void) | null = null;
+	readonly #view = nextView++;
+	readonly #call: Invoke;
+
+	constructor(session: string, call: Invoke = invoke, ChannelOf: NewChannel = Channel) {
+		this.#call = call;
+		const channel = new ChannelOf();
+		channel.onmessage = (message) => {
+			if (this.readyState === WebSocket.CLOSED) return;
+			if (message instanceof ArrayBuffer) {
+				this.onmessage?.({ data: message });
+			} else if ('head' in message) {
+				this.readyState = WebSocket.OPEN;
+				this.onopen?.();
+			} else {
+				// The session ended, or it isn't running.
+				this.readyState = WebSocket.CLOSED;
+				this.onclose?.();
+			}
+		};
+		call('terminal_open', { view: this.#view, session, channel }).catch(() => {
+			this.readyState = WebSocket.CLOSED;
+			this.onclose?.();
+		});
+	}
+
+	/** Keys as bytes; the view's size as its JSON text, as over the WebSocket. */
+	send(data: string | Uint8Array): void {
+		const input = typeof data === 'string' ? { text: data } : { bytes: [...data] };
+		this.#call('terminal_send', { view: this.#view, ...input }).catch(() => undefined);
+	}
+
+	close(): void {
+		this.readyState = WebSocket.CLOSED;
+		this.#call('terminal_close', { view: this.#view }).catch(() => undefined);
+	}
+}
+
 /** In the app, a link to another site (Forgejo, a CI job) opens in the default browser, not in Anvil's window. */
 export function openExternal(event: MouseEvent): void {
 	if (!inTauri() || event.defaultPrevented) return;

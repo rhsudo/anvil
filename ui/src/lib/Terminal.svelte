@@ -10,6 +10,7 @@
 	import { FitAddon } from '@xterm/addon-fit';
 	import { terminal } from './api.ts';
 	import { socketToken } from './terminals.svelte.ts';
+	import { inTauri, IpcSocket } from './ipc.ts';
 
 	let { id }: { id: string } = $props();
 
@@ -33,7 +34,7 @@
 		seen();
 		box.addEventListener('focusin', seen);
 
-		let ws: WebSocket | undefined;
+		let ws: WebSocket | IpcSocket | undefined;
 		let stopped = false;
 		/** Connections in a row that opened and closed without a byte: the helper cannot attach the session. */
 		let empty = 0;
@@ -56,7 +57,8 @@
 			if (stopped) return;
 			let opened = false;
 			const scheme = location.protocol === 'https:' ? 'wss' : 'ws';
-			ws = new WebSocket(`${scheme}://${location.host}/terminal/${encodeURIComponent(id)}`, [token]);
+			// In the app, the view goes over IPC (the page's origin is the app's own, not Anvil's address).
+			ws = inTauri() ? new IpcSocket(id) : new WebSocket(`${scheme}://${location.host}/terminal/${encodeURIComponent(id)}`, [token]);
 			ws.binaryType = 'arraybuffer';
 			ws.onopen = () => {
 				opened = true;
@@ -65,7 +67,7 @@
 				resize();
 			};
 			let received = false;
-			ws.onmessage = (e) => {
+			ws.onmessage = (e: { data: unknown }) => {
 				received = true;
 				empty = 0;
 				term.write(new Uint8Array(e.data as ArrayBuffer));

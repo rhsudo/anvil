@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use anvil_server::ipc::{Frame, Ipc, Request};
+use anvil_server::ipc::{Frame, Ipc, Request, TerminalViews};
+use anvil_server::local::terminals::Input;
 use axum::body::{Body, Bytes};
 use serde_json::{Value, json};
 use support::*;
@@ -250,4 +251,148 @@ async fn refuses_everything_but_the_api_and_logs_nothing() {
     for writer in ["println!", "eprintln!", "log::", "tracing::", "dbg!"] {
         assert!(!source.contains(writer), "ipc.rs uses {writer}");
     }
+}
+
+/// An agent CLI stand-in that answers what is typed and reports each resize (tests/fake-cli).
+const FAKE_CLI: &str = concat!(
+    "node ",
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fake-cli/fake-cli.mjs"
+);
+
+fn view(views: &TerminalViews, view: u64, session: &str) -> UnboundedReceiver<Frame> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    views.open(view, session.into(), move |frame| tx.send(frame).is_ok());
+    rx
+}
+
+/// Reads output until it holds `want`, and returns all of it.
+async fn screen_until(rx: &mut UnboundedReceiver<Frame>, want: &str) -> String {
+    let mut seen = String::new();
+    let read = async {
+        while let Some(frame) = rx.recv().await {
+            if let Frame::Chunk(bytes) = frame {
+                seen.push_str(&String::from_utf8_lossy(&bytes));
+                if seen.contains(want) {
+                    return;
+                }
+            }
+        }
+    };
+    if timeout(Duration::from_secs(10), read).await.is_err() {
+        panic!("never saw {want:?} in {seen:?}");
+    }
+    seen
+}
+
+#[tokio::test]
+async fn terminal_views_type_resize_close_and_redraw_without_a_token() {
+    anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
+    let dir = tempfile::tempdir().unwrap();
+    let (a, _) = anvil_at(&dir).await;
+    a.call(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "terminals": { "claudeCommand": FAKE_CLI, "piCommand": FAKE_CLI } } }),
+    )
+    .await;
+    let r = a
+        .call(
+            "TerminalService/StartTerminal",
+            json!({ "kind": "claude", "cwd": dir.path(), "prompt": "", "cols": 100, "rows": 30 }),
+        )
+        .await;
+    let session = r["session"]["id"].as_str().unwrap().to_owned();
+    let views = TerminalViews::new(a.actors.terminals.clone());
+
+    let mut first = view(&views, 1, &session);
+    assert_eq!(head(&mut first).await, 200);
+    screen_until(&mut first, "ready").await;
+    assert!(views.send(1, Input::Bytes(b"typed over ipc".to_vec())));
+    screen_until(&mut first, "typed over ipc").await;
+    assert!(views.send(1, Input::Resize(120, 40)));
+    screen_until(&mut first, "size:120x40").await;
+
+    // Closing the view ends it, and only it: the session runs on, and a new view redraws the screen.
+    views.close(1);
+    closes(&mut first).await;
+    assert!(
+        !views.send(1, Input::Bytes(b"x".to_vec())),
+        "nothing reaches a closed view"
+    );
+    assert!(a.actors.terminals.running(&session).await);
+    let mut second = view(&views, 2, &session);
+    assert_eq!(head(&mut second).await, 200);
+    screen_until(&mut second, "typed over ipc").await;
+
+    // A reloaded page opens its view under the same id: the one it replaces ends.
+    let mut third = view(&views, 2, &session);
+    assert_eq!(head(&mut third).await, 200);
+    closes(&mut second).await;
+    assert!(views.send(2, Input::Bytes(b"to the new view".to_vec())));
+    screen_until(&mut third, "to the new view").await;
+
+    // The session ends: its view gets End.
+    assert!(views.send(2, Input::Bytes(b"\rexit\r".to_vec())));
+    ends(&mut third).await;
+}
+
+/// Waits for the view's frames to stop: closed by the app, with no `End`.
+async fn closes(rx: &mut UnboundedReceiver<Frame>) {
+    let closed = timeout(Duration::from_secs(5), async {
+        while let Some(frame) = rx.recv().await {
+            if let Frame::End = frame {
+                return false;
+            }
+        }
+        true
+    })
+    .await;
+    assert_eq!(closed.ok(), Some(true), "the view is closed, without End");
+}
+
+#[tokio::test]
+async fn terminal_a_view_closed_while_still_attaching_never_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, _) = anvil_at(&dir).await;
+    let views = TerminalViews::new(a.actors.terminals.clone());
+    // Attaching asks the server whether the session runs; the page leaves before it answers.
+    let mut rx = view(&views, 1, "no-such-session");
+    views.close(1);
+    let frames = timeout(Duration::from_secs(5), async {
+        let mut frames = vec![];
+        while let Some(frame) = rx.recv().await {
+            frames.push(format!("{frame:?}"));
+        }
+        frames
+    })
+    .await
+    .expect("the closed view's frames stop");
+    assert!(frames.is_empty(), "{frames:?}");
+}
+
+/// Waits for the view's `End`: the page's "the view closed".
+async fn ends(rx: &mut UnboundedReceiver<Frame>) {
+    let ended = timeout(Duration::from_secs(5), async {
+        while let Some(frame) = rx.recv().await {
+            if let Frame::End = frame {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    assert_eq!(ended.ok(), Some(true), "the view ends with End");
+}
+
+#[tokio::test]
+async fn terminal_a_session_that_is_not_running_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (a, _) = anvil_at(&dir).await;
+    let views = TerminalViews::new(a.actors.terminals.clone());
+    let mut rx = view(&views, 1, "no-such-session");
+    match next(&mut rx).await {
+        Frame::Error(message) => assert!(message.contains("not running"), "{message}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert!(rx.recv().await.is_none());
 }
