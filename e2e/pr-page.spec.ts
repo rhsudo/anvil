@@ -148,8 +148,9 @@ test('a pure rename says the contents are unchanged and shows no diff', async ({
 	await expect(page.getByRole('region', { name: 'src/edit.ts' })).toContainText('export const a = 2;');
 	// Code reads in the editor's font; the chrome around it (the file's header) stays the app's mono.
 	const font = (l: import('@playwright/test').Locator) => l.evaluate((e) => getComputedStyle(e).fontFamily);
-	expect(await font(page.getByRole('region', { name: 'src/edit.ts' }).getByText('export const a = 2;').first())).toMatch(/^Menlo/);
-	expect(await font(page.getByRole('heading', { name: 'src/edit.ts' }).or(page.getByText('src/edit.ts', { exact: true })).first())).toMatch(/Geist Mono/);
+	// Polled: highlighting replaces the lines after they first show, and a replaced line reads as no font (CI runs 494, 495).
+	await expect.poll(() => font(page.getByRole('region', { name: 'src/edit.ts' }).getByText('export const a = 2;').first())).toMatch(/^Menlo/);
+	await expect.poll(() => font(page.getByRole('heading', { name: 'src/edit.ts' }).or(page.getByText('src/edit.ts', { exact: true })).first())).toMatch(/Geist Mono/);
 });
 
 test('the app nav holds still across Overview, Queue, Local and Chat', async ({ page }) => {
