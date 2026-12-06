@@ -150,7 +150,7 @@ test('a pure rename says the contents are unchanged and shows no diff', async ({
 
 test('the app nav holds still across Overview, Queue, Local and Chat', async ({ page }) => {
 	await signIn(page);
-	const nav = page.locator('header nav');
+	const nav = page.getByRole('navigation', { name: 'Anvil' });
 	const at = async () => Promise.all(['Overview', 'Queue', 'Local', 'Chat'].map((n) => nav.getByRole('link', { name: n, exact: true }).boundingBox()));
 	await page.goto('/overview');
 	const first = await at();
@@ -159,4 +159,58 @@ test('the app nav holds still across Overview, Queue, Local and Chat', async ({ 
 		await expect(nav.getByRole('link', { name: 'Overview', exact: true })).toBeVisible();
 		expect(await at(), path).toEqual(first);
 	}
+});
+
+test('the shell: Settings sits at the sidebar foot, and each PR visited stays open as a tab until closed', async ({ page }) => {
+	await signIn(page);
+	const nav = page.getByRole('navigation', { name: 'Anvil' });
+	const chat = await nav.getByRole('link', { name: 'Chat', exact: true }).boundingBox();
+	const settings = await nav.getByRole('link', { name: 'Settings', exact: true }).boundingBox();
+	const viewport = page.viewportSize();
+	expect(settings && chat && viewport && settings.y > chat.y + 100 && settings.y + settings.height > viewport.height - 80).toBe(true);
+
+	const tabs = page.getByRole('tablist', { name: 'Open pull requests' });
+	await page.goto('/pr/team/page/1');
+	await expect(tabs.getByRole('tab', { name: /State 1/ })).toHaveAttribute('aria-selected', 'true');
+	await page.goto('/pr/team/page/3');
+	await expect(tabs.getByRole('tab')).toHaveText([/State 1/, /State 3/]);
+	await expect(tabs.getByRole('tab', { name: /State 3/ })).toHaveAttribute('aria-selected', 'true');
+
+	// A tab goes to its PR; closing the one showing goes to its neighbour, closing the last to the queue.
+	await tabs.getByRole('tab', { name: /State 1/ }).click();
+	await expect(page).toHaveURL(/\/pr\/team\/page\/1$/);
+	await tabs.getByRole('button', { name: 'Close #1' }).click();
+	await expect(page).toHaveURL(/\/pr\/team\/page\/3$/);
+	await expect(tabs.getByRole('tab')).toHaveText([/State 3/]);
+	await tabs.getByRole('button', { name: 'Close #3' }).click();
+	await expect(page).toHaveURL(/\/queue$/);
+	await expect(tabs.getByRole('tab')).toHaveCount(0);
+});
+
+test('the shell: ⌘B and its chip narrow the sidebar to icons; no palette chip until the palette exists', async ({ page }) => {
+	await signIn(page);
+	const nav = page.getByRole('navigation', { name: 'Anvil' });
+	await expect(page.getByRole('button', { name: '⌘K' })).toHaveCount(0);
+	const wide = (await nav.boundingBox())!.width;
+	await page.keyboard.press('ControlOrMeta+b');
+	await expect.poll(async () => (await nav.boundingBox())!.width).toBeLessThan(wide / 2);
+	await expect(nav.getByRole('link', { name: 'Queue', exact: true })).toHaveAttribute('title', 'Queue');
+	const chip = page.getByRole('button', { name: '⌘B' });
+	await expect(chip).toHaveAttribute('aria-pressed', 'true');
+	await chip.click();
+	await expect.poll(async () => (await nav.boundingBox())!.width).toBe(wide);
+});
+
+test('the shell: a page taller than the window keeps its bottom space when scrolled to the end', async ({ page }) => {
+	await signIn(page);
+	await page.setViewportSize({ width: 1280, height: 360 });
+	await page.goto('/');
+	const gap = await page.locator('main').first().evaluate((main) => {
+		const scroller = [...main.querySelectorAll<HTMLElement>('*')].find((e) => getComputedStyle(e).overflowY === 'auto' && e.scrollHeight > e.clientHeight);
+		if (!scroller) return -1;
+		scroller.scrollTop = scroller.scrollHeight;
+		const last = [...scroller.querySelectorAll('*')].reduce((max, e) => Math.max(max, e.getBoundingClientRect().bottom), 0);
+		return scroller.getBoundingClientRect().bottom - last;
+	});
+	expect(gap).toBeGreaterThanOrEqual(20);
 });

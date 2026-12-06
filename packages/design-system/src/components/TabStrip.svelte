@@ -60,16 +60,21 @@
 			</div>
 		{/each}
 	</div>
-	<button type="button" class={tabNew} title="Open a pull request — ⌘K" aria-label="Open a pull request" onclick={onNew}>
+	<button type="button" class={tabNew} title={onPalette ? 'Open a pull request — ⌘K' : 'Open a pull request'} aria-label="Open a pull request" onclick={onNew}>
 		<Icon name="plus" size={14} />
 	</button>
 	<div class={stripTools}>
-		<button type="button" class={chipBtn} title="Collapse sidebar — ⌘B" aria-pressed={railCollapsed} onclick={onToggleRail}>
-			<Icon name="panel" size={13} />
-			<span>⌘B</span>
-		</button>
-		<button type="button" class={chipBtn} title="Command palette — ⌘K" onclick={onPalette}>
-			<span>⌘K</span>
-		</button>
+		<!-- A chip only for what its host wires: an unwired one would look like it works. -->
+		{#if onToggleRail}
+			<button type="button" class={chipBtn} title="Collapse sidebar — ⌘B" aria-pressed={railCollapsed} onclick={onToggleRail}>
+				<Icon name="panel" size={13} />
+				<span>⌘B</span>
+			</button>
+		{/if}
+		{#if onPalette}
+			<button type="button" class={chipBtn} title="Command palette — ⌘K" onclick={onPalette}>
+				<span>⌘K</span>
+			</button>
+		{/if}
 	</div>
 </div>

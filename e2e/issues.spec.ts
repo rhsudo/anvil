@@ -116,11 +116,11 @@ test('a New issue session proposes; the reader comments, denies, then approves w
 		const review = page.getByRole('region', { name: 'Proposed issue' });
 		await expect(review).toBeHidden();
 
-		// The proposal waits beside the terminal; the header and the session's row say so.
+		// The proposal waits beside the terminal; the status bar and the session's row say so.
 		await say(page, 'propose Speed up reviews');
 		await expect(review.getByTestId('proposal-title')).toHaveText('Speed up reviews');
 		await expect(review.getByTestId('proposal-body')).toContainText('Done when a 2,000 line diff scrolls smoothly.');
-		await expect(page.getByLabel('A proposal waits for you')).toBeVisible();
+		await expect(page.getByTestId('attention')).toHaveText('● A proposal waits for you');
 		await expect(review.getByRole('button', { name: 'Deny with feedback' })).toBeDisabled();
 		// The panel fits beside the terminal, inside the window.
 		const box = (await review.boundingBox())!;
@@ -162,7 +162,7 @@ test('a New issue session proposes; the reader comments, denies, then approves w
 		await expect(screen(page)).toContainText('Feedback on: "Changes tab"');
 		await expect(screen(page)).toContainText('> Only the diff view');
 		await expect(review).toBeHidden();
-		await expect(page.getByLabel('A proposal waits for you')).toBeHidden();
+		await expect(page.getByTestId('attention')).toBeHidden();
 
 		// Proposal 2 starts clean; an overall comment, then Approve with feedback.
 		await say(page, 'propose Speed up the Changes tab');

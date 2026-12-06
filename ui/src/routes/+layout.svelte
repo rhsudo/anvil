@@ -2,75 +2,172 @@
 	import '../app.css';
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
+	import { AppShell, Banner, Sidebar, StatusBar, TabStrip, type NavGroupData, type NavItemData, type StatusItemData } from '@anvil/design-system';
 	import favicon from '#lib/assets/favicon.svg';
-	import ModelQueue from '#lib/ModelQueue.svelte';
-	import TerminalCount from '#lib/TerminalCount.svelte';
-	import { watchTerminals } from '#lib/terminals.svelte.ts';
+	import { folderName, kindLabel, sessions, watchTerminals } from '#lib/terminals.svelte.ts';
+	import { proposals } from '#lib/issues.svelte.ts';
+	import { modelQueue, watchModelQueue } from '#lib/modelQueue.svelte.ts';
 	import { pollHealth, server } from '#lib/health.svelte.ts';
+	import { closeTab, tabs as openPrs } from '#lib/tabs.svelte.ts';
+	import { tabKey, type OpenPr } from '#lib/tabs.ts';
+	import { prParams } from '#lib/links.ts';
 	import { openExternal } from '#lib/ipc.ts';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
 
-	// Terminal sessions (the header's count and every view of them) and the server's health (the failed banner,
+	// Terminal sessions, the model queue (the status bar's streams) and the server's health (the failed banner,
 	// polled: a stream here would hold one of the browser's six connections on every page).
 	onMount(() => {
 		const abort = new AbortController();
 		void watchTerminals(abort.signal);
+		void watchModelQueue(abort.signal);
 		void pollHealth(abort.signal);
 		return () => abort.abort();
 	});
 
-	// A PR's diff (or a local review's) needs the whole window, split layout most of all.
+	// A PR's diff (or a local review's, or a terminal) fills the pane; screens not yet ported keep their column.
+	// shortcut: the split goes as each screen moves to the design system (goals/ui-redesign, groups 2-4).
 	const wide = $derived((page.route.id?.startsWith('/pr/') || page.route.id === '/local/review' || page.route.id === '/local/terminal') ?? false);
 
-	const links = [
-		{ href: resolve('/overview'), label: 'Overview' },
-		{ href: resolve('/queue'), label: 'Queue' },
-		{ href: resolve('/local'), label: 'Local' },
-		{ href: resolve('/goals'), label: 'Goals' },
-		{ href: resolve('/chat'), label: 'Chat' },
-		{ href: resolve('/'), label: 'Settings' }
+	const groups: NavGroupData[] = [
+		{
+			caption: 'Review',
+			items: [
+				{ id: resolve('/overview'), label: 'Overview', icon: 'overview', href: resolve('/overview') },
+				{ id: resolve('/queue'), label: 'Queue', icon: 'queue', href: resolve('/queue') }
+			]
+		},
+		{
+			caption: 'Work',
+			items: [
+				{ id: resolve('/local'), label: 'Local', icon: 'folder', href: resolve('/local') },
+				{ id: resolve('/goals'), label: 'Goals', icon: 'target', href: resolve('/goals') },
+				{ id: resolve('/chat'), label: 'Chat', icon: 'chat', href: resolve('/chat') }
+			]
+		}
 	];
+	const pinned: NavItemData[] = [{ id: resolve('/'), label: 'Settings', icon: 'settings', href: resolve('/') }];
+
+	// The sidebar narrows to its icon rail (⌘B, or the tab strip's chip).
+	let collapsed = $state(false);
+	function toggleRail(event: KeyboardEvent) {
+		if (event.key !== 'b' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+		event.preventDefault();
+		collapsed = !collapsed;
+	}
+
+	// The open PRs; the one showing is the PR route's.
+	const showing = $derived(
+		page.route.id === '/pr/[owner]/[repo]/[index]' ? tabKey({ repo: `${page.params.owner}/${page.params.repo}`, number: Number(page.params.index) }) : null
+	);
+	const showPr = (pr: OpenPr) => goto(resolve('/pr/[owner]/[repo]/[index]', prParams(pr.repo, pr.number)));
+	const strip = $derived(
+		openPrs.list.map((pr) => ({ id: tabKey(pr), title: pr.title || `${pr.repo} #${pr.number}`, number: pr.number, status: 'open' as const }))
+	);
+
+	function select(key: string) {
+		const pr = openPrs.list.find((t) => tabKey(t) === key);
+		if (pr) void showPr(pr);
+	}
+
+	function close(key: string) {
+		const next = closeTab(key, showing);
+		if (next === null) void goto(resolve('/queue'));
+		else if (next) void showPr(next);
+	}
+
+	// The status bar: what runs, and a way to each of it.
+	const sessionItem = (s: (typeof sessions.list)[number]) => ({
+		label: `${kindLabel(s.kind)} · ${folderName(s.cwd)}`,
+		href: `${resolve('/local/terminal')}?id=${encodeURIComponent(s.id)}`
+	});
+	const statusItems = $derived.by(() => {
+		const running = sessions.list.filter((s) => s.running);
+		const wanting = sessions.list.filter((s) => s.attention);
+		const items: StatusItemData[] = [
+			{ id: 'health', label: server.failed ? 'server down' : 'server ok', beacon: server.failed ? 'down' : 'ok' }
+		];
+		if (modelQueue.running.length) {
+			const { running: now, waiting } = modelQueue;
+			items.push({
+				id: 'model',
+				testid: 'model-queue',
+				label: `model: ${now.join(', ')}${waiting.length ? ` · ${waiting.length} waiting` : ''}`,
+				menu: [
+					{ caption: 'Running' },
+					...now.map((label) => ({ label, disabled: true })),
+					...(waiting.length ? [{ caption: 'Waiting' }, ...waiting.map((label) => ({ label, disabled: true }))] : [])
+				]
+			});
+		}
+		if (running.length)
+			items.push({
+				id: 'terminals',
+				testid: 'terminal-count',
+				label: `terminals ${running.length}`,
+				title: 'Terminal sessions running',
+				menu: [...running.map(sessionItem), { separator: true }, { label: 'All sessions', href: `${resolve('/local')}#terminals` }]
+			});
+		if (proposals.list.length || wanting.length)
+			items.push({
+				id: 'attention',
+				testid: 'attention',
+				separator: true,
+				label: proposals.list.length ? '● A proposal waits for you' : '● A session wants you',
+				menu: [
+					...(proposals.list.length ? [{ label: 'Proposals in Local', href: `${resolve('/local')}#terminals` }] : []),
+					...wanting.map(sessionItem)
+				]
+			});
+		return items;
+	});
 </script>
 
 <!-- In the app, links to other sites open in the default browser (a no-op in a browser tab). -->
-<svelte:window onclick={openExternal} />
+<svelte:window onclick={openExternal} onkeydown={toggleRail} />
 
 <svelte:head>
 	<link rel="icon" href={favicon} />
 </svelte:head>
 
-<!-- A PR page fills the window and scrolls inside its columns, under its pinned header. -->
-<div class={wide ? 'flex h-dvh flex-col' : 'min-h-screen'}>
-	<header class="border-b bg-card">
-		<nav class="mx-auto flex items-center gap-6 px-6 py-3 {wide ? 'max-w-none' : 'max-w-5xl'}">
-			<span class="flex items-center gap-2 font-semibold tracking-tight">
-				<svg viewBox="0 0 64 64" class="size-6 text-[#e8590c]" aria-hidden="true"><path fill="currentColor" d="M5 23C9 17 16 14 25 14H59V27H43V31H37V41C37 45 45 45 47 49V56H17V49C19 45 27 45 27 41V31L12 29C8 28 5 26 5 23Z" /></svg>
-				Anvil
-			</span>
-			{#each links as link (link.href)}
-				<!-- The bold copy below, invisible, holds each link at its bold width: the current page moves nothing. -->
-				<a
-					href={link.href}
-					data-label={link.label}
-					class="inline-flex flex-col text-[length:var(--type-control)] text-muted-foreground after:invisible after:h-0 after:overflow-hidden after:font-medium after:content-[attr(data-label)] hover:text-foreground aria-[current=page]:font-medium aria-[current=page]:text-foreground"
-					aria-current={page.url.pathname === link.href ? 'page' : undefined}>{link.label}</a
-				>
-			{/each}
-			<span class="ml-auto flex items-center gap-4">
-				<ModelQueue />
-				<TerminalCount />
-			</span>
-		</nav>
-	</header>
-	{#if server.failed}
-		<p role="alert" data-testid="server-failed" class="border-b bg-destructive/10 px-6 py-2 text-center text-destructive">
-			Anvil's server stopped working: {server.failed}. Restart Anvil.
-		</p>
-	{/if}
-	<div class="mx-auto px-6 {wide ? 'flex min-h-0 w-full max-w-none flex-1 flex-col pt-4' : 'max-w-5xl py-6'}">
-		{@render children()}
-	</div>
+<div class="h-dvh">
+	<AppShell>
+		{#snippet sidebar()}
+			<Sidebar {groups} {pinned} current={page.url.pathname} {collapsed} />
+		{/snippet}
+		{#snippet tabs()}
+			<TabStrip
+				tabs={strip}
+				active={showing ?? undefined}
+				onSelect={select}
+				onClose={close}
+				onNew={() => void goto(resolve('/queue'))}
+				railCollapsed={collapsed}
+				onToggleRail={() => (collapsed = !collapsed)}
+			/>
+		{/snippet}
+		{#snippet status()}
+			<StatusBar items={statusItems} />
+		{/snippet}
+
+		<div class="grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
+			<div data-testid={server.failed ? 'server-failed' : undefined}>
+				{#if server.failed}
+					<Banner tone="danger" icon="alert">Anvil's server stopped working: {server.failed}. Restart Anvil.</Banner>
+				{/if}
+			</div>
+			{#if wide}
+				<div class="flex min-h-0 flex-col px-6 pt-4">{@render children()}</div>
+			{:else}
+				<div class="min-h-0 overflow-y-auto">
+					<!-- The bottom space is a spacer after the content: padding inside this full-height box would sit under
+					     the fold when a page overflows it, and Chat needs the full height. -->
+					<div class="mx-auto h-full max-w-5xl px-6 pt-6 after:block after:h-6 after:content-['']">{@render children()}</div>
+				</div>
+			{/if}
+		</div>
+	</AppShell>
 </div>

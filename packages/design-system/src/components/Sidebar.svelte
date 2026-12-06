@@ -58,17 +58,33 @@
 
 {#snippet navButton(item: NavItemData)}
 	{@const active = current === item.id}
-	<button
-		type="button"
-		class={itemClass()}
-		aria-current={active ? 'page' : undefined}
-		title={collapsed ? item.label : (item.title ?? item.label)}
-		onclick={() => onNavigate?.(item.id)}
-	>
-		<Icon name={item.icon} size={15} class="opacity-85" />
-		{#if !collapsed}
-			<span>{item.label}</span>
-			{#if item.badge}<span class="{navBadge} {item.hot ? navBadgeHot : ''}">{item.badge}</span>{/if}
-		{/if}
-	</button>
+	{#if item.href}
+		<a
+			href={item.href}
+			class={itemClass()}
+			aria-current={active ? 'page' : undefined}
+			title={collapsed ? item.label : (item.title ?? item.label)}
+			onclick={() => onNavigate?.(item.id)}
+		>
+			{@render navInner(item)}
+		</a>
+	{:else}
+		<button
+			type="button"
+			class={itemClass()}
+			aria-current={active ? 'page' : undefined}
+			title={collapsed ? item.label : (item.title ?? item.label)}
+			onclick={() => onNavigate?.(item.id)}
+		>
+			{@render navInner(item)}
+		</button>
+	{/if}
+{/snippet}
+
+{#snippet navInner(item: NavItemData)}
+	<Icon name={item.icon} size={15} class="opacity-85" />
+	{#if !collapsed}
+		<span>{item.label}</span>
+		{#if item.badge}<span class="{navBadge} {item.hot ? navBadgeHot : ''}">{item.badge}</span>{/if}
+	{/if}
 {/snippet}

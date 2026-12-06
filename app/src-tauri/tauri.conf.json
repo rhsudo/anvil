@@ -14,7 +14,12 @@
       {
         "title": "Anvil",
         "width": 1400,
-        "height": 900
+        "height": 900,
+        "minWidth": 980,
+        "minHeight": 620,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 14, "y": 19 }
       }
     ],
     "security": {
