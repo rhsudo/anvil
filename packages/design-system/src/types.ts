@@ -113,10 +113,16 @@ export interface BriefingState {
 	stale?: boolean;
 	systems?: string[];
 	priorities?: string[];
+	/** The model that wrote it. */
+	model?: string;
 }
 
 /** A pull request as the queue and overview render it. */
 export interface PullRequestData {
+	/** Where the title opens: the PR in the app. */
+	href?: string;
+	/** The PR on Forgejo; queue rows carry it as `data-url`. */
+	url?: string;
 	number: number;
 	title: string;
 	repo: string;
@@ -128,13 +134,16 @@ export interface PullRequestData {
 	review: ReviewState;
 	add: number;
 	del: number;
-	files: number;
+	/** Changed files; the queue does not know it. */
+	files?: number;
 	age: string;
 	ageMinutes?: number;
 	unread?: string;
 	starred?: boolean;
 	labels?: string[];
 	conflict?: boolean;
+	/** Why a snoozed PR came back ("Back: new commits"), until read. */
+	backLine?: string;
 	lane?: string;
 	/** Past its lane's threshold: the server decides, the row only shows it. */
 	stale?: boolean;
@@ -175,6 +184,23 @@ export interface OverviewRowData {
 	stale?: { label: string; title: string };
 }
 
+/** A queue column: `id` picks how its cells render. */
+export interface QueueColumn {
+	id: string;
+	label: string;
+	/** A column that sorts by this key shows its arrow when it is the active one. */
+	sortKey?: string;
+	width?: string;
+	align?: 'left' | 'right';
+}
+
+export interface QueueGroup<Row> {
+	label: string;
+	/** The group's size as the server counts it; the rows shown when absent. */
+	count?: number;
+	rows: Row[];
+}
+
 export interface LaneData<Row extends OverviewRowData = OverviewRowData> {
 	id: string;
 	label: string;
@@ -191,7 +217,8 @@ export interface LaneData<Row extends OverviewRowData = OverviewRowData> {
 export interface FilterChipData {
 	key: string;
 	label: string;
-	value: string;
+	/** Shown after the label; a chip whose label says it all has none. */
+	value?: string;
 }
 
 export interface MenuItemData {

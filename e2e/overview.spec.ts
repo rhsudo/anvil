@@ -119,12 +119,12 @@ test('the Overview puts each PR in its lane, opens a lane in the queue, and snoo
 	await lane(page, 'waiting').locator('button[aria-expanded]').click();
 	await expect(laneRow(page, 'waiting', 4)).toBeVisible();
 
-	// A lane's count opens the queue filtered to that lane; Clear lane lifts the filter.
+	// A lane's count opens the queue filtered to that lane; clearing its chip lifts the filter.
 	await lane(page, 'fix').getByRole('button', { name: /open all 1 in the queue/ }).click();
 	await expect(page).toHaveURL(/\/queue$/);
 	await expect(page.getByTestId('queue-row')).toHaveCount(1);
 	await expect(page.locator('[data-testid="queue-row"][data-url$="/pulls/2"]')).toBeVisible();
-	await page.getByRole('button', { name: 'Clear lane' }).click();
+	await page.getByRole('button', { name: 'Clear Overview: Fix' }).click();
 	await expect(page.getByTestId('queue-row')).toHaveCount(4);
 
 	// Snooze #1 from its Overview row: it leaves Review; unsnooze it from the queue to leave the account clean.

@@ -19,8 +19,11 @@ export interface ServerRow {
 	link: string;
 }
 
-// The server's reason tones (queue.proto, OverviewReason) as the design system names them.
-const TONES: Record<string, Tone> = { review: 'review', danger: 'danger', warning: 'warn', success: 'ok', info: 'info' };
+// The server's tone words (queue.proto: OverviewReason, ReviewStatus) as the design system names them.
+const TONES: Record<string, Tone> = { review: 'review', danger: 'danger', warning: 'warn', success: 'ok', info: 'info', muted: 'muted' };
+
+/** A server tone word as a design-system tone; an unknown one is muted. */
+export const tone = (word: string): Tone => TONES[word] ?? 'muted';
 
 /** A server row for `OverviewLanes`; `source` keeps the server row for the row's actions. */
 export function overviewRow<T extends ServerRow>(r: T, href: string): OverviewRowData & { source: T } {
@@ -33,7 +36,7 @@ export function overviewRow<T extends ServerRow>(r: T, href: string): OverviewRo
 		number: m.number,
 		repo: m.repo,
 		person: r.person || undefined,
-		reasons: r.reasons.map((reason) => ({ label: reason.label, tone: TONES[reason.tone] ?? 'muted' })),
+		reasons: r.reasons.map((reason) => ({ label: reason.label, tone: tone(reason.tone) })),
 		notes: r.mergeNotes.map((n) => n.text),
 		link: r.link || undefined,
 		description: r.description || undefined,

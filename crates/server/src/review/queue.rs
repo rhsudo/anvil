@@ -9,7 +9,7 @@ use std::time::Duration;
 use anvil_core::ai::overview::{
     OverviewInput, OverviewModel, OverviewReason, OverviewRow, overview_action_groups,
     overview_briefing, overview_count_line, overview_lane_summary, overview_model,
-    overview_row_description, overview_stale_label,
+    overview_row_description, overview_stale_label, waiting_label,
 };
 use anvil_core::host_access::{HostFailure, access_message};
 use anvil_core::host_actors::same_login;
@@ -19,8 +19,8 @@ use anvil_core::pr::merge_conflicts::{MergeConflictState, merge_conflict_state, 
 use anvil_core::pr::read_state::{MarkPrReadRequest, ReadStore, unread_description};
 use anvil_core::pr::review_status::pr_review_status;
 use anvil_core::queue::filters::{
-    QueueFilters, count_briefings, describe_queue_filters, matches_queue_filters,
-    normalize_queue_filters, with_lane_urls,
+    QueueFilters, clear_queue_filter, count_briefings, describe_queue_filters,
+    matches_queue_filters, normalize_queue_filters, with_lane_urls,
 };
 use anvil_core::queue::focus_refresh::freshness_label;
 use anvil_core::queue::groups::group_queue_items_with;
@@ -38,7 +38,7 @@ use anvil_core::queue::snooze::{
 };
 use anvil_core::queue::starred_prs::StarredPr;
 use anvil_core::workbench::{
-    OwnReview, PrState, QueueItem, ReviewMember, ReviewSubject, attention_for, ms_iso,
+    OwnReview, PrState, QueueItem, ReviewMember, ReviewSubject, attention_for, iso_ms, ms_iso,
     updated_since_review,
 };
 use serde::Serialize;
@@ -425,6 +425,9 @@ impl QueueActor {
                         .map(|r| unread_description(&r.unread))
                         .unwrap_or_default(),
                     briefing: self.briefs.row(member).into(),
+                    age: iso_ms(&member.updated_at)
+                        .map(|updated| waiting_label(updated, now))
+                        .unwrap_or_default(),
                     ..Default::default()
                 }
             })
@@ -541,6 +544,14 @@ impl QueueActor {
                 .map(|c| c.label)
                 .collect::<Vec<_>>()
                 .join(" · "),
+            chips: describe_queue_filters(&filters)
+                .into_iter()
+                .map(|c| pb::FilterChip {
+                    key: c.key.into(),
+                    label: c.label,
+                    ..Default::default()
+                })
+                .collect(),
             snoozed: self
                 .snoozes
                 .values()
@@ -1035,6 +1046,7 @@ requests!(QueueActor, Call {
     UndoSnooze => Result<(), AppError>;
     Presets => Vec<pb::SnoozePreset>;
     EditFilters => Result<(), AppError>;
+    ClearFilter => Result<(), AppError>;
     ViewAction => Result<Option<String>, AppError>;
     // A timed-out change is still applied later: wait, so a caller never acts as if it was not.
     UpdateBriefs => (), timeout = INFINITY;
@@ -1152,6 +1164,17 @@ impl HandleCall<Presets> for QueueActor {
 impl HandleCall<EditFilters> for QueueActor {
     async fn handle_call(&mut self, m: EditFilters, me: &Ctx<Self>) -> Reply<Self, EditFilters> {
         Reply::now(self.edit_filters(m, me).await)
+    }
+}
+
+impl HandleCall<ClearFilter> for QueueActor {
+    async fn handle_call(
+        &mut self,
+        ClearFilter(key): ClearFilter,
+        me: &Ctx<Self>,
+    ) -> Reply<Self, ClearFilter> {
+        let filters = clear_queue_filter(active_view_filters(&self.views), &key);
+        Reply::now(self.edit_filters(EditFilters(filters), me).await)
     }
 }
 
@@ -1466,6 +1489,9 @@ impl QueueActor {
 }
 
 pub struct EditFilters(pub QueueFilters);
+
+/// A chip's key, or empty for every filter (`clear_queue_filter`).
+pub struct ClearFilter(pub String);
 
 impl QueueActor {
     async fn edit_filters(

@@ -501,6 +501,43 @@ pub fn active_queue_filter_count(filters: &QueueFilters) -> usize {
     .count()
 }
 
+/// The filters with one chip's field (`FilterChip::key`) back at its default, or every chip's when `key` is empty. Sort,
+/// grouping and briefing scope are not filters and stay. An unknown key changes nothing.
+pub fn clear_queue_filter(f: &QueueFilters, key: &str) -> QueueFilters {
+    if key.is_empty() {
+        return describe_queue_filters(f)
+            .iter()
+            .fold(f.clone(), |f, chip| clear_queue_filter(&f, chip.key));
+    }
+    let d = QueueFilters::default();
+    let mut f = f.clone();
+    match key {
+        "starredOnly" => f.starred_only = d.starred_only,
+        "readStatus" => f.read_status = d.read_status,
+        "involvement" => f.involvement = d.involvement,
+        "repos" => f.repos = d.repos,
+        "lane" => {
+            f.lane = d.lane;
+            f.lane_urls = d.lane_urls;
+        }
+        "query" => f.query = d.query,
+        "repo" => f.repo = d.repo,
+        "author" => f.author = d.author,
+        "targetBranch" => f.target_branch = d.target_branch,
+        "status" => f.status = d.status,
+        "createdWithin" => f.created_within = d.created_within,
+        "updatedWithin" => f.updated_within = d.updated_within,
+        "labels" => f.labels = d.labels,
+        "kind" => f.kind = d.kind,
+        "explanation" => f.explanation = d.explanation,
+        "merge" => f.merge = d.merge,
+        "briefing" => f.briefing = d.briefing,
+        "attention" => f.attention = d.attention,
+        _ => {}
+    }
+    f
+}
+
 /// One removable chip per active filter: the `QueueFilters` field it clears (camelCase) and its text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FilterChip {

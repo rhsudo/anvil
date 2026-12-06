@@ -259,9 +259,13 @@
 				onSelect={(row: PullRequestData) => (selectedRow = prKey(row))}
 				onExpand={(row: PullRequestData) => (expandedRow = expandedRow === prKey(row) ? null : prKey(row))}
 				onStar={(row: PullRequestData) => (row.starred = !row.starred)}
-				onSnooze={() => {}}
-				onMute={(row: PullRequestData) => (row.muted = true)}
-			/>
+				onSort={() => {}}
+			>
+				{#snippet actions(row: PullRequestData)}
+					<button type="button" class={link} aria-haspopup="menu">Snooze…</button>
+					<button type="button" class={link} onclick={() => (row.muted = true)}>Mute</button>
+				{/snippet}
+			</QueueTable>
 			{@render fromUi('The briefing bar', 'ui/src/lib/BriefingBar.svelte')}
 		</div>
 	{:else if screen === 'pr'}

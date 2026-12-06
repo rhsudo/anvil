@@ -192,6 +192,20 @@ impl QueueService for QueueSvc {
         Response::ok(EditViewFiltersResponse::default())
     }
 
+    async fn clear_queue_filter(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, ClearQueueFilterRequest>,
+    ) -> ServiceResult<ClearQueueFilterResponse> {
+        let key = request.to_owned_message().key;
+        self.actor
+            .send(ClearFilter(key))
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(ClearQueueFilterResponse::default())
+    }
+
     async fn view_action(
         &self,
         _: RequestContext,

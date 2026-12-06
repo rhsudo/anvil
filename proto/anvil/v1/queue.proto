@@ -20,6 +20,8 @@ service QueueService {
   rpc SnoozePresets(SnoozePresetsRequest) returns (SnoozePresetsResponse);
   // Replaces the active filters (the active view's draft, or the queue draft when no view is active).
   rpc EditViewFilters(EditViewFiltersRequest) returns (EditViewFiltersResponse);
+  // Sets one active filter (a chip's key) back to its default, or every filter when the key is empty.
+  rpc ClearQueueFilter(ClearQueueFilterRequest) returns (ClearQueueFilterResponse);
   rpc ViewAction(ViewActionRequest) returns (ViewActionResponse);
   // Briefs every PR in the current view whose briefing is missing or out of date, then writes the daily briefing.
   // Returns at once; progress arrives on Watch. Only when the user asks: nothing is briefed on its own.
@@ -115,6 +117,7 @@ message QueueRow {
   string group_key = 8;
   string unread = 9; // why the PR is unread, in words ("New commits since your last visit"); empty when read
   QueueBriefing briefing = 10; // absent until briefed or queued
+  string age = 11; // since the last update: "2 d"
 }
 
 // An AI briefing of one PR. Plain text: it is shown as written, never as Markdown.
@@ -223,6 +226,12 @@ message QueueSnapshot {
   Overview overview = 12; // the Overview lanes, from the same PRs before the queue's filters
   BriefingStatus briefings = 13;
   DailyBriefing daily = 14; // absent until written
+  repeated FilterChip chips = 15; // the active filters, one removable chip each, in words
+}
+
+message FilterChip {
+  string key = 1; // the QueueFilters field it clears (camelCase), for ClearQueueFilter
+  string label = 2; // "Author: ana"
 }
 
 // The Overview: what needs the user now, in lanes. Built on the server from the unsnoozed, unmuted PRs; every
@@ -359,6 +368,12 @@ message EditViewFiltersRequest {
 }
 
 message EditViewFiltersResponse {}
+
+message ClearQueueFilterRequest {
+  string key = 1; // a chip's key; empty: every filter
+}
+
+message ClearQueueFilterResponse {}
 
 message ViewActionRequest {
   oneof action {

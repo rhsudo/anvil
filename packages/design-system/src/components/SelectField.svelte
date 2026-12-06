@@ -37,12 +37,15 @@
 	let button = $state<HTMLButtonElement>();
 	let list = $state<HTMLDivElement>();
 	let position = $state({ top: 0, left: 0, width: 0 });
+	// Where the field was when the list opened: the list is placed from it.
+	let anchor = { top: 0, left: 0 };
 
 	const current = $derived(options.find((option) => option.value === value));
 
 	function show() {
 		if (disabled || !button) return;
 		const rect = button.getBoundingClientRect();
+		anchor = { top: rect.top, left: rect.left };
 		const below = window.innerHeight - rect.bottom;
 		const height = Math.min(options.length * 30 + 8, 280);
 		position = { top: below < height + 8 ? Math.max(8, rect.top - height - 2) : rect.bottom + 2, left: rect.left, width: rect.width };
@@ -95,13 +98,20 @@
 			if (!button?.contains(event.target as Node) && !list?.contains(event.target as Node)) open = false;
 		};
 		const close = () => (open = false);
+		// A scroll that moved the field leaves the list floating away from it. The list scrolling its own options does not,
+		// nor a scroll that ended before the list opened (its event can arrive a frame later).
+		const scrolled = (event: Event) => {
+			if (list?.contains(event.target as Node)) return;
+			const rect = button?.getBoundingClientRect();
+			if (!rect || rect.top !== anchor.top || rect.left !== anchor.left) open = false;
+		};
 		document.addEventListener('pointerdown', away);
 		window.addEventListener('resize', close);
-		window.addEventListener('scroll', close, true);
+		window.addEventListener('scroll', scrolled, true);
 		return () => {
 			document.removeEventListener('pointerdown', away);
 			window.removeEventListener('resize', close);
-			window.removeEventListener('scroll', close, true);
+			window.removeEventListener('scroll', scrolled, true);
 		};
 	});
 </script>

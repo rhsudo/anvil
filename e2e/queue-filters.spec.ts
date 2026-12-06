@@ -4,6 +4,7 @@
 // Left out: label Any/All (Anvil's queue picks one label or none), the sync line ageing (its text comes from the server),
 // group collapse (Anvil has none), snooze Undo (Anvil has no Undo; the UndoSnooze call is unused).
 import { expect, test, type Page } from '@playwright/test';
+import { pick } from './filters.ts';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -121,35 +122,35 @@ test('sort, group, label and conflict filters order and narrow the queue, and a 
 
 	// pr-list-sort: by creation, both ways; kept across a reload. Each control sends the whole sort from the last
 	// snapshot, so the next change waits for the previous one to show.
-	await page.getByLabel('Sort').selectOption('created');
+	await pick(page, 'Sort', 'Created');
 	await expect.poll(() => order(page)).toEqual([1, 3, 2]);
-	await page.getByLabel('Direction').selectOption('desc');
+	await pick(page, 'Direction', 'Descending');
 	await expect.poll(() => order(page)).toEqual([2, 3, 1]);
 	await page.reload();
 	await expect.poll(() => order(page)).toEqual([2, 3, 1]);
-	await page.getByLabel('Sort').selectOption('author');
+	await pick(page, 'Sort', 'Author');
 	await expect.poll(() => order(page)).toEqual([3, 2, 1]);
 
 	// queue-grouping: by repository, each PR under one heading; None restores the flat list.
-	await page.getByLabel('Group').selectOption('repository');
+	await pick(page, 'Group', 'Repository');
 	await expect(page.getByRole('heading', { name: 'team/app (2)' })).toBeVisible();
 	await expect(page.getByRole('heading', { name: 'team/lib (1)' })).toBeVisible();
-	await page.getByLabel('Group').selectOption('none');
+	await pick(page, 'Group', 'None');
 	await expect(page.getByRole('heading', { name: /team\// })).toHaveCount(0);
 	await expect(rows(page)).toHaveCount(3);
 
 	// label-filter: one label, then only the unlabelled.
-	await page.getByLabel('Label').selectOption('bug');
+	await pick(page, 'Label', 'bug');
 	await expect.poll(() => order(page)).toEqual([1]);
-	await page.getByLabel('Label').selectOption('-');
+	await pick(page, 'Label', 'No labels');
 	await expect.poll(() => order(page)).toEqual([2]);
-	await page.getByLabel('Label').selectOption('');
+	await pick(page, 'Label', 'Any');
 	await expect(rows(page)).toHaveCount(3);
 
 	// queue-metadata: Conflicts lists only the PR Forgejo cannot merge.
-	await page.getByLabel('Conflicts').selectOption('conflicts');
+	await pick(page, 'Conflicts', 'Has conflicts');
 	await expect.poll(() => order(page)).toEqual([2]);
-	await page.getByLabel('Conflicts').selectOption('all');
+	await pick(page, 'Conflicts', 'Any');
 	await expect(rows(page)).toHaveCount(3);
 });
 
@@ -202,9 +203,9 @@ test('Needs my response lists my own PR with changes requested', async ({ page }
 		await page.getByRole('link', { name: 'Queue' }).click();
 		await page.getByTestId('sync').getByRole('button', { name: 'Refresh' }).click();
 		await expect(rows(page)).toHaveCount(4, { timeout: 15_000 });
-		await page.getByLabel('Show').selectOption('response');
+		await pick(page, 'Show', 'Needs my response');
 		await expect.poll(() => order(page)).toEqual([6]);
-		await page.getByLabel('Show').selectOption('all');
+		await pick(page, 'Show', 'All');
 		await expect(rows(page)).toHaveCount(4);
 	} finally {
 		mine = false;

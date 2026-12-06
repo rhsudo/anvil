@@ -1,21 +1,36 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { onMount } from 'svelte';
-	import { queue } from '#lib/api.ts';
-	import { act, failures, store, visibleRows, watchQueue } from '#lib/queue.svelte.ts';
-	import QueueRowView from '#lib/QueueRow.svelte';
 	import { ConnectError } from '@connectrpc/connect';
 	import { create } from '@bufbuild/protobuf';
+	import {
+		Banner,
+		Button,
+		CheckboxField,
+		FilterChips,
+		Icon,
+		QueueTable,
+		SearchField,
+		SelectField,
+		Sheet,
+		TextField,
+		Toolbar,
+		link,
+		prKey,
+		tabItem,
+		tabs,
+		type FilterChipData,
+		type QueueColumn,
+		type QueueGroup
+	} from '@anvil/design-system';
+	import { queue } from '#lib/api.ts';
+	import { act, failures, store, visibleRows, watchQueue } from '#lib/queue.svelte.ts';
 	import { LabelFilterSchema, type QueueFilters } from '../../client/anvil/v1/queue_pb.ts';
-	import { field, ghost, primary } from '#lib/ui.ts';
 	import SyncLine from '#lib/SyncLine.svelte';
+	import SnoozeMenu from '#lib/SnoozeMenu.svelte';
 	import BriefingBar from '#lib/BriefingBar.svelte';
 	import { prParams } from '#lib/links.ts';
-
-	const tab =
-		'rounded-md px-2.5 py-1 text-[length:var(--type-control)] text-muted-foreground hover:bg-accent aria-[current=page]:bg-accent aria-[current=page]:font-medium aria-[current=page]:text-foreground';
-	const filterLabel = 'flex items-center gap-1.5 text-[length:var(--type-caption)] text-muted-foreground';
-	const alert = 'rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive';
+	import { queueRow } from '#lib/queueRows.ts';
 
 	onMount(() => {
 		const abort = new AbortController();
@@ -25,20 +40,40 @@
 
 	const s = $derived(store.snapshot);
 	const f = $derived(s?.filters);
-	const rows = $derived(visibleRows(s));
+	const prHref = (repo: string, number: number) => resolve('/pr/[owner]/[repo]/[index]', prParams(repo, number));
+	const rows = $derived(visibleRows(s).map(({ row, starred }) => queueRow(row, starred, prHref(row.member?.repo ?? '', row.member?.number ?? 0))));
+	type Row = (typeof rows)[number];
+	// The server sorts and groups; consecutive rows with one group key make a band, labelled and counted by the server.
+	const groups = $derived.by(() => {
+		const bands: QueueGroup<Row>[] = [];
+		rows.forEach((row, i) => {
+			const key = row.source.groupKey;
+			const last = bands.at(-1);
+			if (last && rows[i - 1]?.source.groupKey === key) last.rows.push(row);
+			else {
+				const g = s?.groups.find((x) => x.key === key);
+				bands.push({ label: g?.label ?? key, count: g?.count, rows: [row] });
+			}
+		});
+		return bands;
+	});
+	const grouped = $derived((f?.groupBy ?? 'none') !== 'none' && rows.some((r) => r.source.groupKey));
 	const activeId = $derived(s?.views?.activeId ?? '');
 	const active = $derived(s?.views?.views.find((v) => v.id === activeId));
 	let actionError = $state('');
 	let newView = $state('');
-	let query = $state('');
-	let typing: ReturnType<typeof setTimeout> | undefined;
-	let searchBox: HTMLInputElement | undefined = $state();
+	let filtersOpen = $state(false);
+	let expanded = $state<string | null>(null);
+	let briefErrors = $state<Record<string, string>>({});
 
 	// The search box follows the server's filters except while the user is in it, so a snapshot that predates the
 	// last keystroke never rewrites what they typed.
+	let query = $state('');
+	let searching = $state(false);
+	let typing: ReturnType<typeof setTimeout> | undefined;
 	$effect(() => {
 		const server = f?.query ?? '';
-		if (typing === undefined && document.activeElement !== searchBox) query = server;
+		if (typing === undefined && !searching) query = server;
 	});
 
 	async function run(call: () => Promise<unknown>) {
@@ -53,13 +88,24 @@
 	function edit(change: Partial<QueueFilters>) {
 		if (f) void run(() => queue.editViewFilters({ filters: { ...f, ...change } }));
 	}
+	const sortBy = (change: Partial<NonNullable<QueueFilters['sort']>>) => f?.sort && edit({ sort: { ...f.sort, ...change } });
 
-	function search() {
+	function search(value: string) {
+		query = value;
 		clearTimeout(typing);
 		typing = setTimeout(() => {
 			typing = undefined;
 			edit({ query });
 		}, 150);
+	}
+
+	async function brief(url: string) {
+		try {
+			await queue.brief({ url });
+			briefErrors[url] = '';
+		} catch (e) {
+			briefErrors[url] = ConnectError.from(e).rawMessage;
+		}
 	}
 
 	const view = (action: Parameters<typeof queue.viewAction>[0]['action']) => run(() => queue.viewAction({ action }));
@@ -76,213 +122,198 @@
 		if (active && name) void view({ case: 'rename', value: { id: active.id, name } });
 	}
 
-	const within = [0, 7, 14, 30, 90, 180, 365];
-	const target = (e: Event) => (e.currentTarget as HTMLInputElement | HTMLSelectElement).value;
+	const columns: QueueColumn[] = [
+		{ id: 'star', label: '', width: '30px' },
+		{ id: 'title', label: 'Pull request', sortKey: 'title' },
+		{ id: 'repo', label: 'Repository', sortKey: 'repo', width: '110px' },
+		{ id: 'author', label: 'Author', sortKey: 'author', width: '80px' },
+		{ id: 'review', label: 'Review', sortKey: 'status', width: '130px' },
+		{ id: 'checks', label: 'Checks', width: '64px' },
+		{ id: 'size', label: 'Size', sortKey: 'size', width: '76px' },
+		{ id: 'age', label: 'Updated', sortKey: 'updated', width: '68px' },
+		{ id: 'briefing', label: 'Briefing', width: '160px' },
+		{ id: 'actions', label: '', width: '130px' }
+	];
+	const options = (pairs: [string, string][]) => pairs.map(([value, label]) => ({ value, label }));
+	const within = options([0, 7, 14, 30, 90, 180, 365].map((d) => [String(d), d ? `${d} days` : 'Any time']));
+	const viewTab = `${tabItem} aria-[current=page]:border-primary aria-[current=page]:font-medium aria-[current=page]:text-foreground`;
 </script>
 
-<main class="flex flex-col gap-4">
-	<div class="flex items-baseline justify-between gap-4">
-	<h1 class="text-[length:var(--type-page-title)] font-semibold">Queue</h1>
-	<SyncLine snapshot={s} onrefresh={() => run(() => queue.refresh({}))} />
-	</div>
-	{#if store.streamError}<p role="alert" class={alert}>Queue updates stopped: {store.streamError}. Retrying…</p>{/if}
-	{#if actionError}<p role="alert" class={alert}>{actionError}</p>{/if}
-	{#each failures() as p (p.id)}<p role="alert" class={alert}>{p.error}</p>{/each}
+<div class="grid h-full min-h-0 grid-rows-[auto_auto_auto_auto_minmax(0,1fr)_auto]">
+	<Toolbar title="Queue" sub={s ? `${rows.length} of ${s.total}` : undefined}>
+		<div class="contents" onfocusin={() => (searching = true)} onfocusout={() => (searching = false)}>
+			<SearchField label="Search" placeholder="Search title, number, author…" value={query} oninput={search} />
+		</div>
+		<Button onclick={() => (filtersOpen = true)}><Icon name="filter" size={12} />Filters{#if s?.chips.length}<span class="font-mono">{s.chips.length}</span>{/if}</Button>
+		<SyncLine snapshot={s} onrefresh={() => run(() => queue.refresh({}))} />
+	</Toolbar>
 
 	{#if s?.views}
-		<nav aria-label="Saved views" class="flex flex-wrap items-center gap-1 border-b pb-3">
-			<button type="button" class={tab} aria-current={activeId === '' ? 'page' : undefined} onclick={() => view({ case: 'activate', value: '' })}
-				>Queue</button
-			>
+		<nav aria-label="Saved views" class="{tabs} items-center">
+			<button type="button" class={viewTab} aria-current={activeId === '' ? 'page' : undefined} onclick={() => view({ case: 'activate', value: '' })}>Queue</button>
 			{#each s.views.views as v (v.id)}
-				<button type="button" class={tab} aria-current={v.id === activeId ? 'page' : undefined} onclick={() => view({ case: 'activate', value: v.id })}>
+				<button type="button" class={viewTab} aria-current={v.id === activeId ? 'page' : undefined} onclick={() => view({ case: 'activate', value: v.id })}>
 					{v.name} ({s.views.counts[v.id] ?? 0}){s.views.modified.includes(v.id) ? ' •' : ''}
 				</button>
 			{/each}
-			<form onsubmit={saveView} class="ml-auto flex items-center gap-2">
-				<input class={field} aria-label="New view name" placeholder="Save as view…" maxlength="60" bind:value={newView} />
-				<button type="submit" class={primary}>Save view</button>
+			{#if active}
+				<span class="mx-1 h-4 w-px bg-border" aria-hidden="true"></span>
+				<span class="flex items-center" role="group" aria-label={`View ${active.name}`}>
+					{#if s.views.modified.includes(active.id)}
+						<button type="button" class={link} onclick={() => view({ case: 'update', value: active.id })}>Update view</button>
+						<button type="button" class={link} onclick={() => view({ case: 'reset', value: active.id })}>Reset</button>
+					{/if}
+					<button type="button" class={link} onclick={rename}>Rename</button>
+					<button type="button" class={link} onclick={() => view({ case: 'duplicate', value: active.id })}>Duplicate</button>
+					<button type="button" class={link} onclick={() => view({ case: 'move', value: { id: active.id, offset: -1 } })}>Move up</button>
+					<button type="button" class={link} onclick={() => view({ case: 'move', value: { id: active.id, offset: 1 } })}>Move down</button>
+					<button type="button" class={link} onclick={() => view({ case: 'delete', value: active.id })}>Delete view</button>
+				</span>
+			{/if}
+			<form onsubmit={saveView} class="ml-auto flex items-center gap-1.5">
+				<input class="h-6 w-40 rounded-[var(--ds-radius)] border border-border bg-background px-2 font-sans text-[12px] text-foreground placeholder:text-muted-foreground" aria-label="New view name" placeholder="Save as view…" maxlength="60" bind:value={newView} />
+				<Button type="submit">Save view</Button>
 			</form>
 		</nav>
-		{#if active}
-			<div class="flex flex-wrap gap-1" role="group" aria-label={`View ${active.name}`}>
-				{#if s.views.modified.includes(active.id)}
-					<button type="button" class={ghost} onclick={() => view({ case: 'update', value: active.id })}>Update view</button>
-					<button type="button" class={ghost} onclick={() => view({ case: 'reset', value: active.id })}>Reset</button>
-				{/if}
-				<button type="button" class={ghost} onclick={rename}>Rename</button>
-				<button type="button" class={ghost} onclick={() => view({ case: 'duplicate', value: active.id })}>Duplicate</button>
-				<button type="button" class={ghost} onclick={() => view({ case: 'move', value: { id: active.id, offset: -1 } })}>Move up</button>
-				<button type="button" class={ghost} onclick={() => view({ case: 'move', value: { id: active.id, offset: 1 } })}>Move down</button>
-				<button type="button" class={ghost} onclick={() => view({ case: 'delete', value: active.id })}>Delete view</button>
-			</div>
-		{/if}
+	{:else}
+		<span></span>
 	{/if}
+
+	<div data-testid="description">
+		{#if s?.chips.length}
+			<FilterChips
+				chips={s.chips.map((c) => ({ key: c.key, label: c.label }))}
+				shown={rows.length}
+				total={s.total}
+				onRemove={(chip: FilterChipData) => run(() => queue.clearQueueFilter({ key: chip.key }))}
+				onClear={() => run(() => queue.clearQueueFilter({ key: '' }))}
+			/>
+		{:else if s}
+			<p class="flex h-[30px] items-center border-b border-[var(--ds-line)] px-3 font-sans text-[12px] text-muted-foreground">All PRs · {rows.length} of {s.total}</p>
+		{/if}
+	</div>
+
+	<div>
+		{#if store.streamError}<Banner tone="danger" icon="alert">Queue updates stopped: {store.streamError}. Retrying…</Banner>{/if}
+		{#if actionError}<Banner tone="danger" icon="alert">{actionError}</Banner>{/if}
+		{#each failures() as p (p.id)}<Banner tone="danger" icon="alert">{p.error}</Banner>{/each}
+		{#if f && s}<div class="px-3 py-2"><BriefingBar {s} {edit} /></div>{/if}
+	</div>
 
 	{#if f && s}
-		<form class="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border bg-card p-3" aria-label="Filters" onsubmit={(e) => e.preventDefault()}>
-			<input type="search" class="{field} w-64" aria-label="Search" placeholder="Search title, number, author…" bind:this={searchBox} bind:value={query} oninput={search} />
-			<label class={filterLabel}
-				>Show
-				<select class={field} aria-label="Show" value={f.involvement} onchange={(e) => edit({ involvement: target(e) })}>
-					<option value="all">All</option>
-					<option value="mine">Mine</option>
-					<option value="review">Review requested</option>
-					<option value="authored">Authored</option>
-					<option value="response">Needs my response</option>
-				</select>
-			</label>
-			<label class={filterLabel}
-				>Author
-				<select class={field} aria-label="Author" value={f.author} onchange={(e) => edit({ author: target(e) })}>
-					<option value="all">Anyone</option>
-					{#each s.options?.authors ?? [] as a (a)}<option value={a}>{a}</option>{/each}
-				</select>
-			</label>
-			<label class={filterLabel}
-				>Repository
-				<select class={field} aria-label="Repository" value={f.repo} onchange={(e) => edit({ repo: target(e), repos: [] })}>
-					<option value="all">All</option>
-					{#each s.options?.repos ?? [] as r (r)}<option value={r}>{r}</option>{/each}
-				</select>
-			</label>
-			<label class={filterLabel}
-				>Label
-				<select
-					class={field}
-					aria-label="Label"
-					value={f.labels?.unlabelled ? '-' : (f.labels?.names[0] ?? '')}
-					onchange={(e) => {
-						const v = target(e);
-						// A message, not a plain object: the filters it joins are one, and protobuf-es refuses a plain nested value.
-						edit({ labels: create(LabelFilterSchema, { names: v && v !== '-' ? [v] : [], match: 'any', unlabelled: v === '-' }) });
-					}}
-				>
-					<option value="">Any</option>
-					<option value="-">No labels</option>
-					{#each s.options?.labels ?? [] as l (l)}<option value={l}>{l}</option>{/each}
-				</select>
-			</label>
-			<label class={filterLabel}
-				>Status
-				<select class={field} aria-label="Status" value={f.status} onchange={(e) => edit({ status: target(e) })}>
-					<option value="all">All</option>
-					<option value="ready">Ready</option>
-					<option value="draft">Draft</option>
-				</select>
-			</label>
-			<label class={filterLabel}
-				>Read
-				<select class={field} aria-label="Read" value={f.readStatus} onchange={(e) => edit({ readStatus: target(e) })}>
-					<option value="all">All</option>
-					<option value="unread">Unread</option>
-					<option value="read">Read</option>
-				</select>
-			</label>
-			<label class={filterLabel}
-				>Conflicts
-				<select class={field} aria-label="Conflicts" value={f.merge} onchange={(e) => edit({ merge: target(e) })}>
-					<option value="all">Any</option>
-					<option value="conflicts">Has conflicts</option>
-				</select>
-			</label>
-			<label class={filterLabel}
-				>Target branch
-				<input class="{field} w-28" aria-label="Target branch" value={f.targetBranch} placeholder="release/*" onchange={(e) => edit({ targetBranch: target(e) })} />
-			</label>
-			<label class={filterLabel}
-				>Updated within
-				<select class={field} aria-label="Updated within" value={String(f.updatedWithin)} onchange={(e) => edit({ updatedWithin: Number(target(e)) })}>
-					{#each within as d (d)}<option value={String(d)}>{d ? `${d} days` : 'Any time'}</option>{/each}
-				</select>
-			</label>
-			<label class={filterLabel}
-				>Created within
-				<select class={field} aria-label="Created within" value={String(f.createdWithin)} onchange={(e) => edit({ createdWithin: Number(target(e)) })}>
-					{#each within as d (d)}<option value={String(d)}>{d ? `${d} days` : 'Any time'}</option>{/each}
-				</select>
-			</label>
-			<label class={filterLabel}><input type="checkbox" checked={f.starredOnly} onchange={(e) => edit({ starredOnly: e.currentTarget.checked })} /> Starred only</label>
-			<label class={filterLabel}
-				>Sort
-				<select class={field} aria-label="Sort" value={f.sort?.key} onchange={(e) => edit({ sort: { ...f.sort!, key: target(e) } })}>
-					<option value="priority">Priority</option>
-					<option value="updated">Updated</option>
-					<option value="created">Created</option>
-					<option value="size">Size</option>
-					<option value="status">Review status</option>
-					<option value="author">Author</option>
-					<option value="repo">Repository</option>
-					<option value="title">Title</option>
-				</select>
-				<select class={field} aria-label="Direction" value={f.sort?.direction} onchange={(e) => edit({ sort: { ...f.sort!, direction: target(e) } })}>
-					<option value="asc">Ascending</option>
-					<option value="desc">Descending</option>
-				</select>
-			</label>
-			<label class={filterLabel}
-				><input type="checkbox" checked={f.sort?.starredFirst} onchange={(e) => edit({ sort: { ...f.sort!, starredFirst: e.currentTarget.checked } })} />
-				Starred first</label
-			>
-			<label class={filterLabel}
-				>Group
-				<select class={field} aria-label="Group" value={f.groupBy || 'none'} onchange={(e) => edit({ groupBy: target(e) })}>
-					<option value="none">None</option>
-					<option value="action">Action</option>
-					<option value="repository">Repository</option>
-				</select>
-			</label>
-		</form>
-		<p data-testid="description" class="text-[length:var(--type-caption)] text-muted-foreground">{s.description || 'All PRs'} · {rows.length} of {s.total}
-			{#if f.lane}<button type="button" class="ml-2 underline" onclick={() => edit({ lane: '' })}>Clear lane</button>{/if}</p>
-
-		<BriefingBar {s} {edit} />
-
-		<ul class="rounded-lg border bg-card px-4">
-			{#each rows as { row, starred }, i (row.member?.url)}
-				{#if row.groupKey && row.groupKey !== rows[i - 1]?.row.groupKey}
-					{@const g = s.groups.find((x) => x.key === row.groupKey)}
-					<li class="border-b pt-4 pb-1"><h2 class="text-[length:var(--type-control)] font-semibold text-muted-foreground">{g?.label} ({g?.count})</h2></li>
+		<QueueTable
+			{columns}
+			{rows}
+			{groups}
+			{grouped}
+			sort={{ key: f.sort?.key ?? 'priority', dir: f.sort?.direction === 'desc' ? 'desc' : 'asc' }}
+			onSort={(next: { key: string; dir: 'asc' | 'desc' }) => sortBy({ key: next.key, direction: next.dir })}
+			{expanded}
+			onExpand={(row: Row) => (expanded = expanded === prKey(row) ? null : prKey(row))}
+			onStar={(row: Row) => act({ url: row.source.member?.url ?? '', field: 'starred', value: !row.starred }, () => queue.setStarred({ urls: [row.source.member?.url ?? ''], starred: !row.starred }))}
+			emptyTitle={s.sync?.status === 'checking' ? 'Loading…' : 'No PRs match.'}
+		>
+			{#snippet actions(row: Row)}
+				{#if row.source.member}
+					{@const m = row.source.member}
+					<SnoozeMenu member={m} login={s.login} />
+					<button type="button" class={link} onclick={() => act({ url: m.url, field: 'muted', value: true }, () => queue.setMuted({ urls: [m.url], muted: true }))}>Mute</button>
 				{/if}
-				<QueueRowView {row} {starred} login={s.login} />
-			{:else}
-				<li class="py-6 text-center text-muted-foreground">{s.sync?.status === 'checking' ? 'Loading…' : 'No PRs match.'}</li>
-			{/each}
-		</ul>
+			{/snippet}
+			{#snippet briefingDetail(row: Row)}
+				{@const b = row.briefing}
+				{@const url = row.source.member?.url ?? ''}
+				<div class="flex items-center gap-2 font-sans text-[12px] text-muted-foreground">
+					{#if b?.model}<span>Briefing model: {b.model}</span>{/if}
+					<Button disabled={b?.status === 'generating' || b?.status === 'queued'} onclick={() => brief(url)}>{b?.summary || b?.error ? 'Brief again' : 'Brief'}</Button>
+					{#if briefErrors[url]}<span role="alert" class="text-[var(--ds-danger)]">{briefErrors[url]}</span>{/if}
+				</div>
+			{/snippet}
+		</QueueTable>
 
-		<details class="rounded-lg border bg-card px-4 py-2">
-			<summary class="cursor-pointer text-[length:var(--type-control)] font-medium">Snoozed ({s.snoozed.length})</summary>
-			<ul data-testid="snoozed" class="mt-2 flex flex-col gap-2 text-[length:var(--type-control)]">
-				{#each s.snoozed as p (p.member?.url)}
-					<li class="flex items-center gap-2">
-						<a href={resolve('/pr/[owner]/[repo]/[index]', prParams(p.member?.repo ?? '', p.member?.number ?? 0))}>{p.member?.title}</a> #{p.member?.number} · {p.wakes}
-						<button
-							type="button"
-							class="{ghost} ml-auto"
-							onclick={() =>
-								act({ url: p.member!.url, field: 'snoozed', value: false }, () => queue.unsnooze({ urls: [p.member!.url] }))}
-							>Unsnooze</button
-						>
-					</li>
-				{/each}
-			</ul>
-		</details>
-		<details class="rounded-lg border bg-card px-4 py-2">
-			<summary class="cursor-pointer text-[length:var(--type-control)] font-medium">Muted ({s.muted.length})</summary>
-			<ul data-testid="muted" class="mt-2 flex flex-col gap-2 text-[length:var(--type-control)]">
-				{#each s.muted as p (p.member?.url)}
-					<li class="flex items-center gap-2">
-						<a href={resolve('/pr/[owner]/[repo]/[index]', prParams(p.member?.repo ?? '', p.member?.number ?? 0))}>{p.member?.title}</a> #{p.member?.number}
-						<button
-							type="button"
-							class="{ghost} ml-auto"
-							onclick={() =>
-								act({ url: p.member!.url, field: 'muted', value: false }, () => queue.setMuted({ urls: [p.member!.url], muted: false }))}
-							>Unmute</button
-						>
-					</li>
-				{/each}
-			</ul>
-		</details>
+		<div class="flex flex-col border-t border-border font-sans text-[12px]">
+			{#each [{ name: 'Snoozed', list: s.snoozed, testid: 'snoozed' }, { name: 'Muted', list: s.muted, testid: 'muted' }] as group (group.testid)}
+				<details class="border-b border-[var(--ds-line)] px-3 py-1.5">
+					<summary class="cursor-pointer text-muted-foreground hover:text-foreground">{group.name} ({group.list.length})</summary>
+					<ul data-testid={group.testid} class="mt-1 flex max-h-40 flex-col overflow-y-auto">
+						{#each group.list as p (p.member?.url)}
+							{@const m = p.member}
+							{#if m}
+								<li class="flex h-7 items-center gap-2">
+									<a class="truncate hover:underline" href={prHref(m.repo, m.number)}>{m.title}</a>
+									<span class="font-mono text-[11px] text-muted-foreground">#{m.number}{'wakes' in p && p.wakes ? ` · ${p.wakes}` : ''}</span>
+									<span class="flex-1"></span>
+									{#if group.testid === 'snoozed'}
+										<button type="button" class={link} onclick={() => act({ url: m.url, field: 'snoozed', value: false }, () => queue.unsnooze({ urls: [m.url] }))}>Unsnooze</button>
+									{:else}
+										<button type="button" class={link} onclick={() => act({ url: m.url, field: 'muted', value: false }, () => queue.setMuted({ urls: [m.url], muted: false }))}>Unmute</button>
+									{/if}
+								</li>
+							{/if}
+						{/each}
+					</ul>
+				</details>
+			{/each}
+		</div>
+
+		<Sheet bind:open={filtersOpen} title="Filters">
+			<div class="grid grid-cols-2 gap-3">
+				<SelectField
+					label="Show"
+					value={f.involvement}
+					onchange={(v: string) => edit({ involvement: v })}
+					options={options([
+						['all', 'All'],
+						['mine', 'Mine'],
+						['review', 'Review requested'],
+						['authored', 'Authored'],
+						['response', 'Needs my response']
+					])}
+				/>
+				<SelectField label="Author" value={f.author} onchange={(v: string) => edit({ author: v })} options={options([['all', 'Anyone'], ...(s.options?.authors ?? []).map((a): [string, string] => [a, a])])} />
+				<SelectField label="Repository" value={f.repo} onchange={(v: string) => edit({ repo: v, repos: [] })} options={options([['all', 'All'], ...(s.options?.repos ?? []).map((r): [string, string] => [r, r])])} />
+				<SelectField
+					label="Label"
+					value={f.labels?.unlabelled ? '-' : (f.labels?.names[0] ?? '')}
+					onchange={(v: string) =>
+						// A message, not a plain object: the filters it joins are one, and protobuf-es refuses a plain nested value.
+						edit({ labels: create(LabelFilterSchema, { names: v && v !== '-' ? [v] : [], match: 'any', unlabelled: v === '-' }) })}
+					options={options([['', 'Any'], ['-', 'No labels'], ...(s.options?.labels ?? []).map((l): [string, string] => [l, l])])}
+				/>
+				<SelectField label="Status" value={f.status} onchange={(v: string) => edit({ status: v })} options={options([['all', 'All'], ['ready', 'Ready'], ['draft', 'Draft']])} />
+				<SelectField label="Read" value={f.readStatus} onchange={(v: string) => edit({ readStatus: v })} options={options([['all', 'All'], ['unread', 'Unread'], ['read', 'Read']])} />
+				<SelectField label="Conflicts" value={f.merge} onchange={(v: string) => edit({ merge: v })} options={options([['all', 'Any'], ['conflicts', 'Has conflicts']])} />
+				<TextField label="Target branch" value={f.targetBranch} placeholder="release/*" onchange={(v: string) => edit({ targetBranch: v })} />
+				<SelectField label="Updated within" value={String(f.updatedWithin)} onchange={(v: string) => edit({ updatedWithin: Number(v) })} options={within} />
+				<SelectField label="Created within" value={String(f.createdWithin)} onchange={(v: string) => edit({ createdWithin: Number(v) })} options={within} />
+				<CheckboxField label="Starred only" checked={f.starredOnly} onchange={(v: boolean) => edit({ starredOnly: v })} />
+			</div>
+			<h3 class="mt-4 mb-2 font-mono text-[10px] uppercase tracking-[.07em] text-muted-foreground">Arrange</h3>
+			<div class="grid grid-cols-2 gap-3">
+				<SelectField
+					label="Sort"
+					value={f.sort?.key ?? 'priority'}
+					onchange={(v: string) => sortBy({ key: v })}
+					options={options([
+						['priority', 'Priority'],
+						['updated', 'Updated'],
+						['created', 'Created'],
+						['size', 'Size'],
+						['status', 'Review status'],
+						['author', 'Author'],
+						['repo', 'Repository'],
+						['title', 'Title']
+					])}
+				/>
+				<SelectField label="Direction" value={f.sort?.direction ?? 'asc'} onchange={(v: string) => sortBy({ direction: v })} options={options([['asc', 'Ascending'], ['desc', 'Descending']])} />
+				<CheckboxField label="Starred first" checked={f.sort?.starredFirst ?? false} onchange={(v: boolean) => sortBy({ starredFirst: v })} />
+				<SelectField label="Group" value={f.groupBy || 'none'} onchange={(v: string) => edit({ groupBy: v })} options={options([['none', 'None'], ['action', 'Action'], ['repository', 'Repository']])} />
+			</div>
+			{#snippet footer()}
+				<Button onclick={() => run(() => queue.clearQueueFilter({ key: '' }))}>Clear all</Button>
+				<span class="flex-1"></span>
+				<Button variant="primary" onclick={() => (filtersOpen = false)}>Done</Button>
+			{/snippet}
+		</Sheet>
 	{/if}
-</main>
+</div>

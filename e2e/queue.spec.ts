@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { inFilters, pick } from './filters.ts';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -87,11 +88,11 @@ test('the queue lists, filters, saves a view, stars, snoozes and mutes, and keep
 	await expect(row(page, 1)).toContainText('review-requested');
 
 	// Filters narrow the list on the server; clearing restores it.
-	await page.getByLabel('Search').fill('ben');
+	await page.getByLabel('Search', { exact: true }).fill('ben');
 	await expect(rows(page)).toHaveCount(1);
-	await page.getByLabel('Search').fill('');
+	await page.getByLabel('Search', { exact: true }).fill('');
 	await expect(rows(page)).toHaveCount(2);
-	await page.getByLabel('Author').selectOption('ana');
+	await pick(page, 'Author', 'ana');
 	await expect(rows(page)).toHaveCount(1);
 	await expect(page.getByTestId('description')).toContainText('ana');
 
@@ -103,14 +104,16 @@ test('the queue lists, filters, saves a view, stars, snoozes and mutes, and keep
 	await page.reload();
 	await expect(tab).toHaveAttribute('aria-current', 'page');
 	await expect(rows(page)).toHaveCount(1);
-	await page.getByLabel('Target branch').fill('release/*');
-	await page.getByLabel('Target branch').press('Tab');
+	await inFilters(page, async (sheet) => {
+		await sheet.getByLabel('Target branch').fill('release/*');
+		await sheet.getByLabel('Target branch').press('Tab');
+	});
 	await expect(rows(page)).toHaveCount(0);
 	await page.getByRole('button', { name: 'Reset' }).click();
 	await expect(rows(page)).toHaveCount(1);
 	await page.getByRole('button', { name: 'Delete view' }).click();
 	await expect(tab).toHaveCount(0);
-	await page.getByLabel('Author').selectOption('all');
+	await pick(page, 'Author', 'Anyone');
 	await expect(rows(page)).toHaveCount(2);
 
 	// Star #2: it moves first and stays starred after a reload.
@@ -122,8 +125,12 @@ test('the queue lists, filters, saves a view, stars, snoozes and mutes, and keep
 	await expect(row(page, 2).getByRole('button', { name: 'Star #2' })).toBeVisible();
 
 	// Snooze #1 until tomorrow: it leaves the list for Snoozed, survives a reload, and Unsnooze brings it back.
+	// In a short window the menu opens above its button, whole, rather than clipped by the grid's scroll.
+	await page.setViewportSize({ width: 1280, height: 420 });
 	await row(page, 1).getByText('Snooze…').click();
+	await expect(row(page, 1).getByRole('group', { name: 'Snooze #1' })).toBeInViewport({ ratio: 1 });
 	await row(page, 1).getByRole('button', { name: /^Tomorrow morning/ }).click();
+	await page.setViewportSize({ width: 1280, height: 720 });
 	await expect(row(page, 1)).toHaveCount(0);
 	// The row leaves at once (optimistic); the count is the server's. A reload before it could cancel the request.
 	await expect(page.getByText(/^Snoozed \(1\)/)).toBeVisible();
