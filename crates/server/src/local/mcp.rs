@@ -1,26 +1,24 @@
-//! Anvil's MCP server at `/mcp` (goals/new-issue), for the agent CLIs Anvil starts. Streamable HTTP, stateless. A
-//! call needs Anvil's MCP token (`cli_dirs`), and names its terminal session in `X-Anvil-Session`; both reach the CLI
-//! through the session's environment, expanded in the MCP entry Anvil wrote into its own CLI directory.
+//! Anvil's MCP server and Stop hook (goals/new-issue, goals/tauri group 5), for the agent CLIs Anvil starts. Both
+//! answer on a Unix socket beside the database (`socket_path`, mode 0600), which the CLIs reach through `anvil mcp`
+//! and `anvil hook stop` (`relay`). Each connection opens with one line, a `Hello` naming its kind, Anvil's MCP token
+//! (`cli_dirs`) and its terminal session; both reach the CLI through the session's environment.
 
-use std::sync::Arc;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use axum::body::Body;
-use axum::extract::{Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
-use axum::middleware::Next;
-use axum::response::{IntoResponse, Response};
 use rmcp::ErrorData as McpError;
 use rmcp::ServerHandler;
+use rmcp::ServiceExt;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
     PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::{RequestContext, RoleServer};
-use rmcp::transport::streamable_http_server::{
-    StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
-};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
 
 use crate::actors::AppError;
 use crate::forgejo::host::Secret;
@@ -29,77 +27,143 @@ use crate::local::issues::{Answer, Issues};
 use crate::local::terminals::Terminals;
 use crate::proto::anvil::v1::Decision;
 
-pub const SESSION_HEADER: &str = "x-anvil-session";
-
 #[derive(Clone)]
 pub struct Mcp {
     issues: Issues,
     goals: Goals,
     terminals: Terminals,
+    /// The terminal session this connection named in its hello.
+    session: String,
 }
 
-/// The `/mcp` service, to mount behind `guard`.
-pub fn service(
+/// The hello's limits: it comes before the token is checked.
+const HELLO_MAX: u64 = 64 * 1024;
+const HELLO_WAIT: Duration = Duration::from_secs(10);
+
+/// The first line of every connection (`relay` writes it).
+#[derive(Serialize, Deserialize)]
+pub struct Hello {
+    /// `mcp`: the rest of the connection is an MCP session. `stop`: `input` is the Stop hook's input.
+    pub kind: String,
+    pub token: String,
+    pub session: String,
+    #[serde(default)]
+    pub input: serde_json::Value,
+}
+
+/// The socket: beside the database, so a test or demo database gets its own, and a session that outlives an Anvil
+/// restart finds the new one at the same path.
+pub fn socket_path(db: &Path) -> PathBuf {
+    db.parent().unwrap_or(Path::new(".")).join("anvil.sock")
+}
+
+/// Serves the MCP server and the Stop hook on `path` for as long as Anvil runs. A file left there by an Anvil that
+/// stopped is replaced; the lock on the database means no other Anvil is using it.
+pub fn serve(
+    path: &Path,
     issues: Issues,
     goals: Goals,
     terminals: Terminals,
-) -> StreamableHttpService<Mcp, LocalSessionManager> {
+) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let listener = UnixListener::bind(path)?;
+    // Only the reader's own processes: the token is the second lock.
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    let token = terminals.cli().token().clone();
     let mcp = Mcp {
         issues,
         goals,
         terminals,
+        session: String::new(),
     };
-    StreamableHttpService::new(
-        move || Ok(mcp.clone()),
-        Arc::new(LocalSessionManager::default()),
-        StreamableHttpServerConfig::default()
-            .with_legacy_session_mode(false)
-            .with_json_response(true)
-            // `loopback_only` already limits Host for the whole app.
-            .disable_allowed_hosts(),
-    )
+    tokio::spawn(async move {
+        loop {
+            match listener.accept().await {
+                Ok((stream, _)) => {
+                    tokio::spawn(connection(stream, mcp.clone(), token.clone()));
+                }
+                // Out of file descriptors, say: keep serving once some are free, as axum's `serve` does.
+                Err(e) => {
+                    eprintln!("anvil: the agents' socket could not accept a connection: {e}");
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }
+        }
+    });
+    Ok(())
 }
 
-/// Refuses a call without Anvil's MCP token (401) or from a web page on another origin (403). A CLI sends no Origin.
-pub async fn guard(State(token): State<Secret>, request: Request<Body>, next: Next) -> Response {
-    let headers = request.headers();
-    let text = |name| {
-        headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-    };
-    let bearer = text(header::AUTHORIZATION)
-        .strip_prefix("Bearer ")
-        .unwrap_or_default();
-    if !same(bearer.as_bytes(), token.0.as_bytes()) {
-        return StatusCode::UNAUTHORIZED.into_response();
+/// One connection: the hello, then an MCP session or one Stop hook answer. A connection that fails just ends: its
+/// relay tells the CLI.
+async fn connection(stream: UnixStream, mut mcp: Mcp, token: Secret) {
+    let (read, mut write) = stream.into_split();
+    let mut read = BufReader::new(read);
+    let mut line = String::new();
+    // Before the token is checked: a bounded line, soon.
+    let mut bounded = (&mut read).take(HELLO_MAX);
+    let hello = bounded.read_line(&mut line);
+    if !matches!(tokio::time::timeout(HELLO_WAIT, hello).await, Ok(Ok(n)) if n > 0) {
+        return;
     }
-    if let Some(origin) = headers.get(header::ORIGIN) {
-        let host = text(header::HOST);
-        if origin.to_str().ok() != Some(&format!("http://{host}")) {
-            return (StatusCode::FORBIDDEN, "Wrong origin").into_response();
+    let reply = |v: serde_json::Value| format!("{v}\n");
+    let hello = match serde_json::from_str::<Hello>(&line) {
+        Ok(h) if same(h.token.as_bytes(), token.0.as_bytes()) => h,
+        Ok(_) => {
+            let refused = json!({ "error": "Anvil refused the call: wrong or missing MCP token" });
+            return write
+                .write_all(reply(refused).as_bytes())
+                .await
+                .unwrap_or_default();
+        }
+        Err(_) => {
+            let refused = json!({ "error": "Anvil refused the call: not a hello" });
+            return write
+                .write_all(reply(refused).as_bytes())
+                .await
+                .unwrap_or_default();
+        }
+    };
+    match hello.kind.as_str() {
+        "stop" => {
+            let answer = stop(&mcp.goals, &hello.session, &hello.input).await;
+            write
+                .write_all(reply(answer).as_bytes())
+                .await
+                .unwrap_or_default();
+        }
+        "mcp" => {
+            if write.write_all(reply(json!({})).as_bytes()).await.is_err() {
+                return;
+            }
+            mcp.session = hello.session;
+            // Serves until the relay closes.
+            match mcp.serve((read, write)).await {
+                Ok(running) => {
+                    if let Err(e) = running.waiting().await {
+                        eprintln!("anvil: an MCP session failed: {e}");
+                    }
+                }
+                Err(e) => eprintln!("anvil: an MCP session did not start: {e}"),
+            }
+        }
+        _ => {
+            let refused = json!({ "error": "Anvil refused the call: unknown kind" });
+            write
+                .write_all(reply(refused).as_bytes())
+                .await
+                .unwrap_or_default();
         }
     }
-    next.run(request).await
 }
 
-/// `POST /hook/stop` (behind `guard`): the Stop hook of Claude Code (an `http` hook) and of pi (Anvil's
-/// `anvil-stop.ts`). The body is Claude Code's hook input; the session is `X-Anvil-Session`. A running group
-/// session with open steps is sent back to work once; a second stop in a row, or any other session, passes.
-pub async fn stop_hook(
-    goals: Goals,
-    headers: HeaderMap,
-    body: axum::body::Bytes,
-) -> axum::Json<serde_json::Value> {
-    let session = headers
-        .get("x-anvil-session")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    let again = serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|v| v["stop_hook_active"].as_bool())
-        .unwrap_or(false);
+/// The Stop hook of Claude Code (`anvil hook stop`) and of pi (Anvil's `anvil-stop.ts`). `input` is Claude Code's
+/// hook input. A running group session with open steps is sent back to work once; a second stop in a row, or any
+/// other session, passes.
+pub async fn stop(goals: &Goals, session: &str, input: &serde_json::Value) -> serde_json::Value {
+    let again = input["stop_hook_active"].as_bool().unwrap_or(false);
     // Not a running group session: nothing to keep it at.
     let open: Vec<String> = match goals.group_status(session).await {
         Ok(status) => status["steps"]
@@ -111,7 +175,7 @@ pub async fn stop_hook(
             .collect(),
         Err(_) => vec![],
     };
-    axum::Json(stop_decision(again, &open))
+    stop_decision(again, &open)
 }
 
 /// The Stop hook's answer: block (with what to do) while steps are open, unless this stop follows a block.
@@ -309,11 +373,7 @@ impl ServerHandler for Mcp {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        let session = context
-            .extensions
-            .get::<axum::http::request::Parts>()
-            .and_then(|p| session_of(&p.headers))
-            .unwrap_or_default();
+        let session = self.session.clone();
         let name = request.name.to_string();
         if matches!(
             name.as_str(),
@@ -505,14 +565,6 @@ impl Mcp {
             Err(e) => Err(McpError::internal_error(format!("{e:?}"), None)),
         }
     }
-}
-
-fn session_of(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get(SESSION_HEADER)?
-        .to_str()
-        .ok()
-        .map(str::to_owned)
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! Goal setup (goals/group-sessions PR 2, new: no donor test): a saved issue starts a setup session, whose agent
-//! proposes an interview, the facts and the plan through `/mcp`, each waiting for the reader. Close stores the plan's
-//! groups; End, Continue and corrections work on the stored goal. Raw JSON-RPC, as a CLI sends it.
+//! proposes an interview, the facts and the plan through Anvil's MCP server, each waiting for the reader. Close stores the
+//! plan's groups; End, Continue and corrections work on the stored goal. JSON-RPC through `anvil mcp`, as a CLI sends it.
 
 mod support;
 
@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use support::{call, serve, stream};
 
-/// An agent CLI stand-in that only waits: the test calls `/mcp` itself, as the CLI would.
+/// An agent CLI stand-in that only waits: the test calls the MCP server itself (`anvil mcp`), as the CLI would.
 const FAKE: &str = "sh -c 'exec cat' fake";
 
 struct Anvil {
@@ -20,6 +20,10 @@ struct Anvil {
 }
 
 impl Anvil {
+    fn socket(&self) -> std::path::PathBuf {
+        self.dir.path().join("anvil.sock")
+    }
+
     fn token(&self) -> String {
         std::fs::read_to_string(self.dir.path().join("cli/mcp-token")).unwrap()
     }
@@ -47,13 +51,13 @@ impl Anvil {
 
     /// Calls a tool from `session` in the background; the CLI's call waits for the reader.
     fn tool(&self, session: &str, name: &str, args: Value) -> tokio::task::JoinHandle<String> {
-        let (base, token, session, name) = (
-            self.base.clone(),
+        let (socket, token, session, name) = (
+            self.socket(),
             self.token(),
             session.to_owned(),
             name.to_owned(),
         );
-        tokio::spawn(async move { mcp(&base, &token, &session, &name, args).await })
+        tokio::spawn(async move { mcp(&socket, &token, &session, &name, args).await })
     }
 }
 
@@ -75,27 +79,13 @@ async fn setup() -> Anvil {
     }
 }
 
-/// One tool call to `/mcp`: its text answer, or the JSON-RPC error message.
-async fn mcp(base: &str, token: &str, session: &str, name: &str, args: Value) -> String {
+/// One tool call through the relay a CLI runs (`anvil mcp`): its text answer, or the JSON-RPC error message.
+async fn mcp(socket: &Path, token: &str, session: &str, name: &str, args: Value) -> String {
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": { "name": name, "arguments": args,
                     "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",
                                "io.modelcontextprotocol/clientCapabilities": {} } } });
-    let r: Value = reqwest::Client::new()
-        .post(format!("{base}/mcp"))
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/event-stream")
-        .header("MCP-Protocol-Version", "2026-07-28")
-        .header("Mcp-Method", "tools/call")
-        .header("Mcp-Name", name)
-        .header("X-Anvil-Session", session)
-        .header("Authorization", format!("Bearer {token}"))
-        .timeout(Duration::from_secs(60))
-        .json(&body)
-        .send()
-        .await
-        .unwrap()
-        .json()
+    let r = support::mcp_relay(socket, Some(token), session, &body)
         .await
         .unwrap();
     r["result"]["content"][0]["text"]
@@ -420,7 +410,7 @@ async fn each_tool_works_only_in_a_session_of_its_purpose() {
     let issue_session = start(&a, a.work.path(), "issue").await;
     let token = a.token();
     let got = mcp(
-        &a.base,
+        &a.socket(),
         &token,
         &issue_session,
         "propose_facts",
@@ -432,7 +422,7 @@ async fn each_tool_works_only_in_a_session_of_its_purpose() {
         "{got}"
     );
     let got = mcp(
-        &a.base,
+        &a.socket(),
         &token,
         &setup_session,
         "propose_issue",
@@ -473,7 +463,7 @@ async fn interview_facts_and_plan_wait_for_the_reader_and_close_stores_the_group
 
     // No plan before the facts are accepted.
     let got = mcp(
-        &a.base,
+        &a.socket(),
         &a.token(),
         &session,
         "propose_plan",
@@ -506,7 +496,7 @@ async fn interview_facts_and_plan_wait_for_the_reader_and_close_stores_the_group
     f.await.unwrap();
     let bad = "## Group 1: A\nFacts: 1, 9\n- [ ] no check here\n";
     let got = mcp(
-        &a.base,
+        &a.socket(),
         &a.token(),
         &session,
         "propose_plan",
@@ -871,8 +861,8 @@ async fn groups_start_in_order_in_their_own_worktree_and_each_step_needs_its_ver
 
     let token = a.token();
     let tool = |name: &'static str, args: Value| {
-        let (base, token, session) = (a.base.clone(), token.clone(), session.clone());
-        async move { mcp(&base, &token, &session, name, args).await }
+        let (socket, token, session) = (a.socket(), token.clone(), session.clone());
+        async move { mcp(&socket, &token, &session, name, args).await }
     };
     let status: Value = serde_json::from_str(&tool("group_status", json!({})).await).unwrap();
     assert_eq!(status["next"], "1.1", "{status}");
@@ -925,7 +915,7 @@ async fn groups_start_in_order_in_their_own_worktree_and_each_step_needs_its_ver
     // The tools are a group session's only.
     let other = start(&a, a.work.path(), "issue").await;
     let r = mcp(
-        &a.base,
+        &a.socket(),
         &token,
         &other,
         "complete_step",
@@ -949,7 +939,7 @@ async fn close_checks_the_tree_and_the_commits_and_group_done_starts_the_next_fr
     std::fs::write(wt.join("a.txt"), "a\n").unwrap();
     let token = a.token();
     let r = mcp(
-        &a.base,
+        &a.socket(),
         &token,
         &session,
         "complete_step",
@@ -1033,7 +1023,7 @@ async fn close_checks_the_tree_and_the_commits_and_group_done_starts_the_next_fr
     git(&wt2, &["add", "b.txt"]);
     git(&wt2, &["commit", "-q", "-m", "Add b"]);
     let r = mcp(
-        &a.base,
+        &a.socket(),
         &token,
         &second,
         "complete_step",
@@ -1059,7 +1049,7 @@ async fn cancel_saves_committed_and_uncommitted_work_as_a_patch_and_resets_the_g
     git(&wt, &["commit", "-q", "-m", "Add a"]);
     std::fs::write(wt.join("c.txt"), "not committed\n").unwrap();
     let r = mcp(
-        &a.base,
+        &a.socket(),
         &a.token(),
         &session,
         "complete_step",
@@ -1142,7 +1132,7 @@ async fn group_one_done(a: &Anvil, goal: &str, session: &str, file: &str) {
     git(&wt, &["add", "a.txt"]);
     git(&wt, &["commit", "-q", "-m", "Add a"]);
     let r = mcp(
-        &a.base,
+        &a.socket(),
         &a.token(),
         session,
         "complete_step",
@@ -1171,7 +1161,7 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
     git(&wt, &["commit", "-q", "-m", "Add a"]);
     let token = a.token();
     let r = mcp(
-        &a.base,
+        &a.socket(),
         &token,
         &session,
         "complete_step",
@@ -1185,7 +1175,7 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
     )
     .await;
     let r = mcp(
-        &a.base,
+        &a.socket(),
         &token,
         &session,
         "finish_group",
@@ -1250,7 +1240,7 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
     let kept = std::fs::read_to_string(&exclude).unwrap_or_default();
     std::fs::write(&exclude, format!("{kept}b.txt\n")).unwrap();
     let r = mcp(
-        &a.base,
+        &a.socket(),
         &token,
         &second,
         "complete_step",
@@ -1365,20 +1355,13 @@ async fn the_stop_hook_sends_a_group_session_with_open_steps_back_once() {
     let a = setup().await;
     let (goal, _) = ready_groups(&a).await;
     let session = start_group(&a, &goal, 1).await;
+    let socket = a.socket();
+    let token = a.token();
     let hook = |session: String, again: bool| {
-        let (base, token) = (a.base.clone(), a.token());
+        let (socket, token) = (socket.clone(), token.clone());
         async move {
-            reqwest::Client::new()
-                .post(format!("{base}/hook/stop"))
-                .bearer_auth(token)
-                .header("X-Anvil-Session", session)
-                .json(&json!({ "hook_event_name": "Stop", "stop_hook_active": again }))
-                .send()
-                .await
-                .unwrap()
-                .json::<Value>()
-                .await
-                .unwrap()
+            let input = json!({ "hook_event_name": "Stop", "stop_hook_active": again });
+            support::stop_hook(&socket, Some(&token), &session, &input).await
         }
     };
     let r = hook(session.clone(), false).await;
@@ -1394,12 +1377,41 @@ async fn the_stop_hook_sends_a_group_session_with_open_steps_back_once() {
         json!({}),
         "another session passes"
     );
-    let refused = reqwest::Client::new()
-        .post(format!("{}/hook/stop", a.base))
-        .header("X-Anvil-Session", &session)
-        .send()
-        .await
-        .unwrap()
-        .status();
-    assert_eq!(refused, 401, "no token, no answer");
+    // pi's Stop hook asks the same socket, from the extension Anvil installed.
+    let pi = |hello: Value| {
+        let extension = a.dir.path().join("cli/pi/extensions/anvil-stop.ts");
+        let socket = socket.clone();
+        async move {
+            let out = tokio::process::Command::new("node")
+                .args(["--input-type=module", "-e"])
+                .arg("const { ask } = await import(process.argv[1]); \
+                      console.log(JSON.stringify(await ask(process.argv[2], JSON.parse(process.argv[3]))));")
+                .arg(extension)
+                .arg(socket)
+                .arg(hello.to_string())
+                .output()
+                .await
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            serde_json::from_slice::<Value>(&out.stdout).unwrap()
+        }
+    };
+    let r = pi(json!({ "kind": "stop", "token": token, "session": session,
+                       "input": { "stop_hook_active": false } }))
+    .await;
+    assert_eq!(r["decision"], "block", "{r}");
+    let r = pi(json!({ "kind": "stop", "token": "wrong", "session": session })).await;
+    assert!(r["error"].is_string(), "a wrong token is refused: {r}");
+
+    // No token: the hook lets the session stop rather than wait.
+    let input = json!({ "hook_event_name": "Stop", "stop_hook_active": false });
+    assert_eq!(
+        support::stop_hook(&socket, None, &session, &input).await,
+        json!({}),
+        "no token, no block"
+    );
 }

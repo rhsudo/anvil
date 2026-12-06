@@ -38,7 +38,41 @@
       "subcommands": {
         "pty": {
           "description": "The terminal helper Anvil starts for agent sessions; not for direct use.",
-          "args": [{ "name": "socket", "index": 1, "takesValue": true, "required": true }]
+          "args": [
+            {
+              "name": "socket",
+              "index": 1,
+              "takesValue": true,
+              "required": true
+            }
+          ]
+        },
+        "mcp": {
+          "description": "Anvil's MCP server over stdio, for the agent sessions Anvil starts; not for direct use.",
+          "args": [
+            {
+              "name": "socket",
+              "index": 1,
+              "takesValue": true,
+              "required": true
+            }
+          ]
+        },
+        "hook": {
+          "description": "Agent session hooks Anvil installs; not for direct use.",
+          "subcommands": {
+            "stop": {
+              "description": "Claude Code's Stop hook.",
+              "args": [
+                {
+                  "name": "socket",
+                  "index": 1,
+                  "takesValue": true,
+                  "required": true
+                }
+              ]
+            }
+          }
         }
       }
     }

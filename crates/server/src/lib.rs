@@ -250,13 +250,6 @@ pub fn app(actors: &Actors) -> Router {
     })
     .register(connect);
     let sessions = actors.terminals.clone();
-    let goals = actors.goals.clone();
-    let mcp = local::mcp::service(
-        actors.issues.clone(),
-        actors.goals.clone(),
-        actors.terminals.clone(),
-    );
-    let token = actors.terminals.cli().token().clone();
     Router::new()
         .route("/api/health", get(|| async { "ok" }))
         .nest_service("/api", connect.into_axum_service())
@@ -267,17 +260,6 @@ pub fn app(actors: &Actors) -> Router {
                     local::terminals::socket(sessions.clone(), id, headers, ws)
                 },
             ),
-        )
-        .merge(
-            Router::new()
-                .route_service("/mcp", mcp)
-                .route(
-                    "/hook/stop",
-                    axum::routing::post(move |headers: HeaderMap, body: axum::body::Bytes| {
-                        local::mcp::stop_hook(goals.clone(), headers, body)
-                    }),
-                )
-                .route_layer(middleware::from_fn_with_state(token, local::mcp::guard)),
         )
         .fallback(ui)
         .layer(middleware::from_fn(loopback_only))

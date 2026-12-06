@@ -39,7 +39,7 @@ pub struct CliDirs {
 
 impl CliDirs {
     /// Opens `<data>/cli`, creating the MCP token on first use (mode 0600). The token stays across restarts, so a
-    /// session that outlived an Anvil restart in the terminal helper can still reach `/mcp`.
+    /// session that outlived an Anvil restart in the terminal helper can still reach Anvil's socket.
     pub fn open(data: &Path) -> std::io::Result<Self> {
         let root = data.join("cli");
         std::fs::create_dir_all(&root)?;
@@ -65,7 +65,7 @@ impl CliDirs {
         })
     }
 
-    /// The bearer token `/mcp` requires. Never log it.
+    /// The token every connection to Anvil's socket must name. Never log it.
     pub fn token(&self) -> &Secret {
         &self.token
     }
@@ -74,22 +74,24 @@ impl CliDirs {
         self.root.join(kind.as_str())
     }
 
-    /// Installs the issue skill and the MCP entry for Anvil at `addr` in both directories, and links pi's models
-    /// and sign-ins. Anything else in them (what the reader installed) is kept. Every step is tried; the errors of
-    /// those that failed come back together.
-    pub fn write(&self, addr: &str) -> std::io::Result<()> {
+    /// Installs the skills, the MCP entry and the Stop hook for Anvil's `socket` in both directories, and links pi's
+    /// models and sign-ins. The MCP entry and the hook run this binary (`relay`). Anything else in them (what the
+    /// reader installed) is kept. Every step is tried; the errors of those that failed come back together.
+    pub fn write(&self, socket: &Path) -> std::io::Result<()> {
         let mut failed: Vec<String> = vec![];
         let mut step = |r: std::io::Result<()>| {
             if let Err(e) = r {
                 failed.push(e.to_string());
             }
         };
-        let url = format!("http://{addr}/mcp");
-        let hook = format!("http://{addr}/hook/stop");
-        let headers = json!({
-            "Authorization": "Bearer ${ANVIL_MCP_TOKEN}",
-            "X-Anvil-Session": "${ANVIL_SESSION}",
+        let bin = crate::local::terminals::helper_bin();
+        let (bin, socket) = (bin.to_string_lossy(), socket.to_string_lossy());
+        // Each CLI expands these from the session's environment when it starts the relay.
+        let env = json!({
+            "ANVIL_MCP_TOKEN": "${ANVIL_MCP_TOKEN}",
+            "ANVIL_SESSION": "${ANVIL_SESSION}",
         });
+        let args = json!(["mcp", socket]);
         for kind in [Kind::Claude, Kind::Pi] {
             for (name, text) in SKILLS {
                 let skill = self.dir(kind).join("skills").join(name);
@@ -104,7 +106,7 @@ impl CliDirs {
             step(std::fs::create_dir_all(&extensions).and_then(|()| {
                 std::fs::write(
                     extensions.join(name),
-                    text.replace("__ANVIL_HOOK_URL__", &hook),
+                    text.replace("\"__ANVIL_SOCKET__\"", &json!(socket).to_string()),
                 )
             }));
         }
@@ -112,12 +114,12 @@ impl CliDirs {
         step(merge(
             &self.dir(Kind::Claude).join(".claude.json"),
             &["mcpServers", SERVER],
-            json!({ "type": "http", "url": url, "headers": headers }),
+            json!({ "type": "stdio", "command": bin, "args": args, "env": env }),
         ));
         step(merge(
             &self.dir(Kind::Pi).join("mcp.json"),
             &["mcpServers", SERVER],
-            json!({ "url": url, "headers": headers, "timeout": WAIT_S,
+            json!({ "command": bin, "args": args, "env": env, "timeout": WAIT_S,
                     "description": "Anvil: propose issues and goal setups to the reader" }),
         ));
         // Commits and PRs are the reader's: no Co-Authored-By trailer, no "Generated with" line.
@@ -126,16 +128,14 @@ impl CliDirs {
             &["attribution"],
             json!({ "commit": "", "pr": "" }),
         ));
-        // A group session with open steps is sent back to work once when it stops (`mcp::stop_hook`). The headers
-        // are expanded by Claude Code from the session's environment, as the MCP entry's are.
+        // A group session with open steps is sent back to work once when it stops (`mcp::stop`). The command runs
+        // with the session's environment, so the relay finds the token and session there.
         step(merge(
             &self.dir(Kind::Claude).join("settings.json"),
             &["hooks", "Stop"],
             json!([{ "hooks": [{
-                "type": "http",
-                "url": hook,
-                "headers": { "Authorization": "Bearer ${ANVIL_MCP_TOKEN}", "X-Anvil-Session": "${ANVIL_SESSION}" },
-                "allowedEnvVars": ["ANVIL_MCP_TOKEN", "ANVIL_SESSION"],
+                "type": "command",
+                "command": format!("{} hook stop {}", quoted(&bin), quoted(&socket)),
             }] }]),
         ));
         // pi's model servers and keys stay the reader's: linked, never copied (as `PiConfig::prepare` does).
@@ -173,6 +173,10 @@ impl CliDirs {
     }
 }
 
+/// `text` as one shell word.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
 /// Sets the key at `keys` (e.g. `mcpServers.anvil`) in the JSON file at `path`, keeping every other key. An
 /// unreadable file is left alone (it is the CLI's or the reader's) and reported.
 fn merge(path: &Path, keys: &[&str], entry: Value) -> std::io::Result<()> {

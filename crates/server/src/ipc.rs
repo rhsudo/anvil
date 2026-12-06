@@ -92,7 +92,7 @@ impl Ipc {
     }
 }
 
-/// Only the API: `/mcp`, `/hook/stop` and the terminal socket stay HTTP with their own tokens.
+/// Only the API: the terminal WebSocket stays HTTP with its own token (the agent CLIs use Anvil's socket, `local::mcp`).
 fn allowed(path: &str) -> bool {
     path.starts_with("/api/") && !path.split(['/', '?']).any(|segment| segment == "..")
 }

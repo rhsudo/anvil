@@ -7,7 +7,7 @@
 // plan read from <file> in its folder). In a group session, `status`, `step <id>`, `deviation <text>` and
 // `finish <notes>` call group_status, complete_step, record_deviation and finish_group; `make <file>` writes a file and
 // `commit <message>` commits everything, as the agent's work. `exit` exits.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 // As Claude Code does in its config directory: the conversation in `projects/<cwd>/<session>.jsonl`.
@@ -21,23 +21,19 @@ function transcript(role, text) {
 }
 if (args.includes('--')) transcript('user', args[args.length - 1]);
 
+// As Claude Code and pi do: start the MCP server Anvil configured (its relay to Anvil's socket) and speak MCP on its
+// stdio, with `${VAR}` in its `env` expanded from this process's environment.
 async function call(name, args) {
 	const dir = process.env.CLAUDE_CONFIG_DIR ?? process.env.PI_CODING_AGENT_DIR;
 	if (!dir || !process.env.ANVIL_MCP_TOKEN) return 'no anvil mcp';
 	const file = process.env.CLAUDE_CONFIG_DIR ? `${dir}/.claude.json` : `${dir}/mcp.json`;
-	const { url } = JSON.parse(readFileSync(file, 'utf8')).mcpServers.anvil;
-	const res = await fetch(url, {
-		method: 'POST',
-		headers: {
-			'Content-Type': 'application/json',
-			Accept: 'application/json, text/event-stream',
-			'MCP-Protocol-Version': '2026-07-28',
-			'Mcp-Method': 'tools/call',
-			'Mcp-Name': name,
-			Authorization: `Bearer ${process.env.ANVIL_MCP_TOKEN}`,
-			'X-Anvil-Session': process.env.ANVIL_SESSION ?? ''
-		},
-		body: JSON.stringify({
+	const { command, args: argv = [], env = {} } = JSON.parse(readFileSync(file, 'utf8')).mcpServers.anvil;
+	const expanded = Object.fromEntries(
+		Object.entries(env).map(([k, v]) => [k, v.replace(/\$\{(\w+)\}/g, (_, n) => process.env[n] ?? '')])
+	);
+	const relay = spawn(command, argv, { env: { ...process.env, ...expanded } });
+	relay.stdin.write(
+		JSON.stringify({
 			jsonrpc: '2.0',
 			id: 1,
 			method: 'tools/call',
@@ -46,10 +42,22 @@ async function call(name, args) {
 				arguments: args,
 				_meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {} }
 			}
-		})
+		}) + '\n'
+	);
+	let out = '';
+	let err = '';
+	relay.stderr.on('data', (d) => (err += d));
+	return await new Promise((resolve) => {
+		relay.stdout.on('data', (d) => {
+			out += d;
+			const end = out.indexOf('\n');
+			if (end < 0) return;
+			relay.stdin.end();
+			const r = JSON.parse(out.slice(0, end));
+			resolve(r.result?.content?.[0]?.text ?? r.error?.message ?? '');
+		});
+		relay.on('close', (code) => resolve(err.trim() || `relay exited ${code}`));
 	});
-	const r = await res.json();
-	return r.result?.content?.[0]?.text ?? r.error?.message ?? `HTTP ${res.status}`;
 }
 
 const propose = (title) =>
