@@ -601,3 +601,43 @@ fn a_review_folder_left_behind_is_swept_with_its_worktree_and_a_running_one_is_n
     assert!(!git(&repo, &["worktree", "list"]).contains("anvil-32"));
     drop(running);
 }
+
+#[tokio::test]
+async fn a_run_outlives_its_ipc_watcher() {
+    use anvil_server::ipc::{Frame, Ipc, Request};
+    let t = setup(&[("FAKE_PI_DELAY_MS", "200".into())]).await;
+    let pr = t.local();
+    t.start(&pr, "standard").await;
+    // The app's page watches the run over IPC, as a Connect stream.
+    let ipc = Ipc::new(anvil_server::app(&t.a.actors));
+    let json = json!({"pr": pr}).to_string().into_bytes();
+    let mut envelope = vec![0u8];
+    envelope.extend((json.len() as u32).to_be_bytes());
+    envelope.extend(json);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    ipc.fetch(
+        1,
+        Request {
+            method: "POST".into(),
+            path: "/api/anvil.v1.AiReviewService/WatchAiReview".into(),
+            headers: vec![("content-type".into(), "application/connect+json".into())],
+            body: envelope,
+        },
+        move |frame| tx.send(frame).is_ok(),
+    );
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(frame) = rx.recv().await {
+            if let Frame::Chunk(bytes) = frame
+                && String::from_utf8_lossy(&bytes).contains("\"running\"")
+            {
+                return;
+            }
+        }
+        panic!("the watch ended before the run was seen running");
+    })
+    .await
+    .expect("the run is seen running");
+    // Leaving the page ends the watch, never the run.
+    ipc.cancel(1);
+    assert!(t.settled(&pr).await["result"].is_object());
+}

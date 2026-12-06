@@ -1,6 +1,7 @@
 pub mod actors;
 pub mod ai;
 pub mod forgejo;
+pub mod ipc;
 pub mod local;
 pub mod otp;
 pub mod review;
