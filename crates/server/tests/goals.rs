@@ -1112,3 +1112,294 @@ async fn cancel_saves_committed_and_uncommitted_work_as_a_patch_and_resets_the_g
     assert_eq!(patches.len(), 3, "{patches:?}");
     assert!(patches.iter().any(|p| p.contains("+x")) && patches.iter().any(|p| p.contains("+y")));
 }
+
+/// Signed in against the Forgejo mock, a goal ready to run whose origin names `rh/anvil` there; fetches and pushes
+/// go to the bare repository beside it.
+async fn ready_groups_on_forgejo(a: &Anvil) -> (String, String, support::Shared) {
+    let (forge, shared) = support::start().await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": forge } }),
+    )
+    .await;
+    a.ok("AuthService/SetToken", json!({ "token": support::TOKEN }))
+        .await;
+    let (goal, slug) = ready_groups(a).await;
+    let bare = a.dir.path().join("origin.git");
+    let url = format!("{forge}/rh/anvil.git");
+    git(a.work.path(), &["remote", "set-url", "origin", &url]);
+    git(
+        a.work.path(),
+        &["config", &format!("url.{}.insteadOf", bare.display()), &url],
+    );
+    (goal, slug, shared)
+}
+
+/// Group 1's work committed and its steps done, from `session`.
+async fn group_one_done(a: &Anvil, goal: &str, session: &str, file: &str) {
+    let wt = worktree(a, goal, 1);
+    std::fs::write(wt.join("a.txt"), file).unwrap();
+    git(&wt, &["add", "a.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add a"]);
+    let r = mcp(
+        &a.base,
+        &a.token(),
+        session,
+        "complete_step",
+        json!({ "id": "1.1" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    a.ok(
+        "GoalService/TickStep",
+        json!({ "goalId": goal, "stepId": "1.2" }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_group() {
+    let a = setup().await;
+    let (goal, slug, shared) = ready_groups_on_forgejo(&a).await;
+    let work = a.work.path();
+    let bare = a.dir.path().join("origin.git");
+
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    std::fs::write(wt.join("a.txt"), "a\n").unwrap();
+    git(&wt, &["add", "a.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add a"]);
+    let token = a.token();
+    let r = mcp(
+        &a.base,
+        &token,
+        &session,
+        "complete_step",
+        json!({ "id": "1.1" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    a.ok(
+        "GoalService/TickStep",
+        json!({ "goalId": goal, "stepId": "1.2" }),
+    )
+    .await;
+    let r = mcp(
+        &a.base,
+        &token,
+        &session,
+        "finish_group",
+        json!({ "notes": "Adds a.txt." }),
+    )
+    .await;
+    assert!(r.starts_with("finished"), "{r}");
+    a.ok("TerminalService/CloseSession", json!({ "id": session }))
+        .await;
+
+    let branch = format!("{slug}-1");
+    assert_eq!(
+        git(&bare, &["rev-parse", &branch]),
+        git(work, &["rev-parse", &branch]),
+        "the branch is pushed"
+    );
+    let (call, body) = shared
+        .lock()
+        .unwrap()
+        .writes
+        .iter()
+        .find(|(c, _)| c.ends_with("/pulls"))
+        .cloned()
+        .unwrap();
+    assert_eq!(call, "POST /api/v1/repos/rh/anvil/pulls");
+    assert_eq!(
+        (body["head"].as_str(), body["base"].as_str()),
+        (Some(branch.as_str()), Some("main"))
+    );
+    let text = body["body"].as_str().unwrap();
+    assert!(
+        text.starts_with("Adds a.txt.") && text.contains("1.1") && text.contains("`test -f a.txt`"),
+        "{text}"
+    );
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(group(&got, 1)["state"], "closed");
+    assert_eq!(
+        group(&got, 1)["prUrl"],
+        "http://forge.test/rh/anvil/pulls/1"
+    );
+    assert!(!group(&got, 2)["locked"].is_null(), "{got}");
+
+    // Merged on Forgejo: the next read finishes the group, deletes its branch and unlocks the next.
+    shared.lock().unwrap().prs[0]["merged"] = json!(true);
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(
+        (
+            group(&got, 1)["state"].as_str(),
+            group(&got, 1)["doneBy"].as_str()
+        ),
+        (Some("done"), Some("merge"))
+    );
+    assert!(group(&got, 2)["locked"].is_null(), "{got}");
+    assert_eq!(git(work, &["branch", "--list", &branch]), "");
+
+    // A group with no commits (its file kept out of Git) closes with no push and no PR.
+    let second = start_group(&a, &goal, 2).await;
+    let wt2 = worktree(&a, &goal, 2);
+    std::fs::write(wt2.join("b.txt"), "b\n").unwrap();
+    let exclude = git(work, &["rev-parse", "--git-path", "info/exclude"]);
+    let exclude = work.join(exclude);
+    let kept = std::fs::read_to_string(&exclude).unwrap_or_default();
+    std::fs::write(&exclude, format!("{kept}b.txt\n")).unwrap();
+    let r = mcp(
+        &a.base,
+        &token,
+        &second,
+        "complete_step",
+        json!({ "id": "2.1" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    a.ok("TerminalService/CloseSession", json!({ "id": second }))
+        .await;
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(group(&got, 2)["state"], "closed", "{got}");
+    assert!(group(&got, 2)["prUrl"].is_null(), "{got}");
+    assert_eq!(
+        git(&bare, &["branch", "--list", &format!("{slug}-2")]),
+        "",
+        "nothing pushed"
+    );
+    let pulls = shared
+        .lock()
+        .unwrap()
+        .writes
+        .iter()
+        .filter(|(c, _)| c.ends_with("/pulls"))
+        .count();
+    assert_eq!(pulls, 1, "no second PR");
+
+    // One unreadable PR doesn't hold up the merged check of another.
+    let pool = a.pool().await;
+    for (n, pr) in [(1, 99), (2, 1)] {
+        sqlx::query(
+            "UPDATE goal_groups SET state = 'closed', pr_number = ? WHERE goal_id = ? AND n = ?",
+        )
+        .bind(pr)
+        .bind(&goal)
+        .bind(n)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(group(&got, 1)["state"], "closed");
+    assert_eq!(
+        (
+            group(&got, 2)["state"].as_str(),
+            group(&got, 2)["doneBy"].as_str()
+        ),
+        (Some("done"), Some("merge"))
+    );
+}
+
+#[tokio::test]
+async fn cancel_after_a_refused_close_clears_its_branch_on_origin_and_its_pr_so_a_restart_can_close()
+ {
+    let a = setup().await;
+    let (goal, slug, shared) = ready_groups_on_forgejo(&a).await;
+    let bare = a.dir.path().join("origin.git");
+    let branch = format!("{slug}-1");
+    let call = "POST /api/v1/repos/rh/anvil/pulls".to_owned();
+    shared
+        .lock()
+        .unwrap()
+        .refuse
+        .insert(call.clone(), (422, "no".into()));
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let r = a
+        .refused("TerminalService/CloseSession", json!({ "id": session }))
+        .await;
+    assert!(r.contains("Forgejo refused the PR"), "{r}");
+    assert!(
+        !git(&bare, &["branch", "--list", &branch]).is_empty(),
+        "pushed"
+    );
+    // As if an earlier Close had opened a PR before failing.
+    sqlx::query("UPDATE goal_groups SET pr_number = 5, pr_url = 'http://forge.test/rh/anvil/pulls/5' WHERE goal_id = ? AND n = 1")
+        .bind(&goal)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    let r = a
+        .refused("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    assert!(r.contains("PR #5 is still open on Forgejo"), "{r}");
+    assert_eq!(
+        git(&bare, &["branch", "--list", &branch]),
+        "",
+        "gone from origin"
+    );
+    let got = get_goal(&a, &goal).await;
+    assert!(group(&got, 1)["prUrl"].is_null(), "{got}");
+
+    // A restart starts from the base with new commits; Close pushes and opens its own PR.
+    shared.lock().unwrap().refuse.remove(&call);
+    let again = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &again, "a again\n").await;
+    a.ok("TerminalService/CloseSession", json!({ "id": again }))
+        .await;
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(group(&got, 1)["state"], "closed");
+    assert_eq!(
+        group(&got, 1)["prUrl"],
+        "http://forge.test/rh/anvil/pulls/1"
+    );
+    assert_eq!(
+        git(&bare, &["rev-parse", &branch]),
+        git(a.work.path(), &["rev-parse", &branch])
+    );
+}
+
+#[tokio::test]
+async fn the_stop_hook_sends_a_group_session_with_open_steps_back_once() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let hook = |session: String, again: bool| {
+        let (base, token) = (a.base.clone(), a.token());
+        async move {
+            reqwest::Client::new()
+                .post(format!("{base}/hook/stop"))
+                .bearer_auth(token)
+                .header("X-Anvil-Session", session)
+                .json(&json!({ "hook_event_name": "Stop", "stop_hook_active": again }))
+                .send()
+                .await
+                .unwrap()
+                .json::<Value>()
+                .await
+                .unwrap()
+        }
+    };
+    let r = hook(session.clone(), false).await;
+    assert_eq!(r["decision"], "block", "{r}");
+    assert!(r["reason"].as_str().unwrap().contains("1.1, 1.2"), "{r}");
+    assert_eq!(
+        hook(session.clone(), true).await,
+        json!({}),
+        "a second stop in a row passes"
+    );
+    assert_eq!(
+        hook("other".into(), false).await,
+        json!({}),
+        "another session passes"
+    );
+    let refused = reqwest::Client::new()
+        .post(format!("{}/hook/stop", a.base))
+        .header("X-Anvil-Session", &session)
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(refused, 401, "no token, no answer");
+}

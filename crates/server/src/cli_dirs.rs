@@ -19,8 +19,10 @@ const SKILLS: [(&str, &str); 3] = [
 ];
 
 /// pi extensions Anvil installs in its pi directory (pi loads `extensions/*.ts`): plan mode for group sessions.
-const PI_EXTENSIONS: [(&str, &str); 1] =
-    [("anvil-plan.ts", include_str!("../kit/pi/anvil-plan.ts"))];
+const PI_EXTENSIONS: [(&str, &str); 2] = [
+    ("anvil-plan.ts", include_str!("../kit/pi/anvil-plan.ts")),
+    ("anvil-stop.ts", include_str!("../kit/pi/anvil-stop.ts")),
+];
 
 /// The MCP server's name in each CLI's config; its tools appear as `mcp__anvil__<tool>`.
 const SERVER: &str = "anvil";
@@ -83,6 +85,7 @@ impl CliDirs {
             }
         };
         let url = format!("http://{addr}/mcp");
+        let hook = format!("http://{addr}/hook/stop");
         let headers = json!({
             "Authorization": "Bearer ${ANVIL_MCP_TOKEN}",
             "X-Anvil-Session": "${ANVIL_SESSION}",
@@ -98,10 +101,12 @@ impl CliDirs {
         }
         let extensions = self.dir(Kind::Pi).join("extensions");
         for (name, text) in PI_EXTENSIONS {
-            step(
-                std::fs::create_dir_all(&extensions)
-                    .and_then(|()| std::fs::write(extensions.join(name), text)),
-            );
+            step(std::fs::create_dir_all(&extensions).and_then(|()| {
+                std::fs::write(
+                    extensions.join(name),
+                    text.replace("__ANVIL_HOOK_URL__", &hook),
+                )
+            }));
         }
         // Claude Code keeps its own state in `.claude.json` too: only `mcpServers.anvil` is ours.
         step(merge(
@@ -120,6 +125,18 @@ impl CliDirs {
             &self.dir(Kind::Claude).join("settings.json"),
             &["attribution"],
             json!({ "commit": "", "pr": "" }),
+        ));
+        // A group session with open steps is sent back to work once when it stops (`mcp::stop_hook`). The headers
+        // are expanded by Claude Code from the session's environment, as the MCP entry's are.
+        step(merge(
+            &self.dir(Kind::Claude).join("settings.json"),
+            &["hooks", "Stop"],
+            json!([{ "hooks": [{
+                "type": "http",
+                "url": hook,
+                "headers": { "Authorization": "Bearer ${ANVIL_MCP_TOKEN}", "X-Anvil-Session": "${ANVIL_SESSION}" },
+                "allowedEnvVars": ["ANVIL_MCP_TOKEN", "ANVIL_SESSION"],
+            }] }]),
         ));
         // pi's model servers and keys stay the reader's: linked, never copied (as `PiConfig::prepare` does).
         if let Some(theirs) = dirs::home_dir().map(|h| h.join(".pi/agent")) {

@@ -53,6 +53,7 @@ struct Running {
     n: i64,
     worktree: String,
     base: String,
+    branch: String,
     cwd: String,
 }
 
@@ -338,6 +339,77 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
     out
 }
 
+/// The PR Close opens: its title and body.
+struct Pr {
+    title: String,
+    body: String,
+}
+
+/// The PR's text: the reader's notes, the goal, the group's steps with their verifies, the facts it makes true,
+/// its deviations and the goal's corrections.
+fn pr_text(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> Pr {
+    let goal = got.goal.as_option().cloned().unwrap_or_default();
+    let group = got.groups.iter().find(|g| i64::from(g.n) == n);
+    let title = group.map(|g| g.title.as_str()).unwrap_or_default();
+    let mut body = String::new();
+    if let Some(g) = group
+        && !g.notes.trim().is_empty()
+    {
+        body += &format!("{}\n\n", g.notes.trim());
+    }
+    body += &format!(
+        "Group {n} of {} for the goal **{}** (`{}`).\n",
+        got.groups.len(),
+        goal.title,
+        goal.slug
+    );
+    if let Some(g) = group {
+        body += "\n## Steps\n\n";
+        for s in &g.steps {
+            let check = if s.verify.is_empty() {
+                "ticked by the reader".to_owned()
+            } else {
+                format!("verify passed: `{}`", s.verify)
+            };
+            body += &format!("- [x] {} {} — {check}\n", s.id, s.text);
+        }
+    }
+    if let Some(p) = plan.groups.iter().find(|g| i64::from(g.n) == n)
+        && !p.facts.is_empty()
+    {
+        body += "\n## Facts\n\n";
+        for id in &p.facts {
+            let text = facts
+                .iter()
+                .find(|f| f["id"] == id.as_str())
+                .and_then(|f| f["text"].as_str())
+                .unwrap_or_default();
+            body += &format!("- {id}: {text}\n");
+        }
+    }
+    let deviations: Vec<_> = got
+        .deviations
+        .iter()
+        .filter(|d| i64::from(d.group_n) == n)
+        .collect();
+    if !deviations.is_empty() {
+        body += "\n## Deviations\n\n";
+        for d in deviations {
+            body += &format!("- {}\n", d.text);
+        }
+    }
+    if !got.corrections.is_empty() {
+        body += "\n## Corrections\n\n";
+        for c in &got.corrections {
+            body += &format!("- {}\n", c.text);
+        }
+    }
+    Pr {
+        title: format!("{} {n}: {title}", goal.slug),
+        body,
+    }
+}
+
 /// Close's checks: a clean tree, and every commit since the base the reader's own, with no co-author.
 async fn check_commits(worktree: &str, base: &str) -> Result<(), AppError> {
     let status = git_text(worktree, &["status", "--porcelain"]).await?;
@@ -421,14 +493,14 @@ impl GoalsServer {
 
     /// The running group a session works on.
     async fn running(&self, session: &str) -> Result<Running, AppError> {
-        let row: Option<(String, i64, String, String, String)> = sqlx::query_as(
-            "SELECT gg.goal_id, gg.n, gg.worktree, gg.base, g.cwd FROM goal_groups gg \
+        let row: Option<(String, i64, String, String, String, String)> = sqlx::query_as(
+            "SELECT gg.goal_id, gg.n, gg.worktree, gg.base, gg.branch, g.cwd FROM goal_groups gg \
              JOIN goals g ON g.id = gg.goal_id WHERE gg.session_id = ? AND gg.state = 'running'",
         )
         .bind(session)
         .fetch_optional(self.pool())
         .await?;
-        let (goal, n, worktree, base, cwd) = row.ok_or_else(|| {
+        let (goal, n, worktree, base, branch, cwd) = row.ok_or_else(|| {
             AppError::Precondition("This session works on no running group.".into())
         })?;
         Ok(Running {
@@ -436,8 +508,20 @@ impl GoalsServer {
             n,
             worktree,
             base,
+            branch,
             cwd,
         })
+    }
+
+    async fn pr_text(&self, goal: &str, n: i64) -> Result<Pr, AppError> {
+        let got = self.get(goal).await?;
+        let plan: Plan = self
+            .latest(goal, "groups")
+            .await?
+            .and_then(|(_, j)| serde_json::from_value(j).ok())
+            .unwrap_or_default();
+        let facts = self.accepted_facts(goal).await?;
+        Ok(pr_text(&got, &plan, &facts, n))
     }
 
     /// The group's next open step: its id and verify command (`None`: manual).
@@ -619,23 +703,114 @@ impl GoalsServer {
                 "Only a closed group can be marked done.".into(),
             ));
         }
-        // The last group done: the goal is done.
-        sqlx::query(
-            "UPDATE goals SET progress = 'done', updated_ms = ? WHERE id = ? AND progress = 'ready' \
-             AND NOT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND state != 'done')",
-        )
-        .bind(now_ms())
-        .bind(goal)
-        .bind(goal)
-        .execute(self.pool())
-        .await?;
-        Ok(())
+        goal_done(self.pool(), goal).await
     }
 }
 
-/// Close off the loop: the checks, then the worktree goes; the branch stays.
-async fn close(r: Running, pool: SqlitePool) -> Result<(), AppError> {
+/// The last group done: the goal is done.
+async fn goal_done(pool: &SqlitePool, goal: &str) -> Result<(), AppError> {
+    sqlx::query(
+        "UPDATE goals SET progress = 'done', updated_ms = ? WHERE id = ? AND progress = 'ready' \
+         AND NOT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND state != 'done')",
+    )
+    .bind(now_ms())
+    .bind(goal)
+    .bind(goal)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// The merged check off the loop: each closed group whose PR merged is done (`done_by = merge`) and its branch
+/// deleted in the main checkout.
+async fn check_merged(
+    pool: SqlitePool,
+    goal: String,
+    cwd: String,
+    waiting: Vec<(i64, i64, String)>,
+) -> Result<(), AppError> {
+    let repo = crate::issues::repo_of(&pool, &cwd).await;
+    if repo.is_empty() {
+        return Ok(());
+    }
+    let forgejo = crate::pr::client(&pool).await?;
+    for (n, number, branch) in waiting {
+        let pr = crate::host::pull(
+            &forgejo,
+            &repo,
+            number as u64,
+            anvil_core::workbench::Role::Author,
+        )
+        .await;
+        // One unreadable PR (deleted, a renamed repository) doesn't hold up the others.
+        let pr = match pr {
+            Ok(pr) => pr,
+            Err(e) => {
+                eprintln!("anvil: reading {repo}#{number} failed: {e:?}");
+                continue;
+            }
+        };
+        if !pr.merged {
+            continue;
+        }
+        sqlx::query(
+            "UPDATE goal_groups SET state = 'done', done_by = 'merge' WHERE goal_id = ? AND n = ? \
+             AND state = 'closed'",
+        )
+        .bind(&goal)
+        .bind(n)
+        .execute(&pool)
+        .await?;
+        // Merged on Forgejo (often squashed), so `-D`: git can't see the merge locally.
+        if !branch.is_empty()
+            && let Err(e) = crate::local::git(&cwd, &["branch", "-D", &branch]).await
+        {
+            eprintln!("anvil: deleting merged branch {branch} failed: {e:?}");
+        }
+    }
+    goal_done(&pool, &goal).await
+}
+
+/// Close off the loop: the checks; when origin is on the configured Forgejo, the push and the PR; then the worktree
+/// goes and the branch stays.
+async fn close(r: Running, pool: SqlitePool, pr: Pr) -> Result<(), AppError> {
     check_commits(&r.worktree, &r.base).await?;
+    let repo = crate::issues::repo_of(&pool, &r.cwd).await;
+    let opened: Option<i64> =
+        sqlx::query_scalar("SELECT pr_number FROM goal_groups WHERE goal_id = ? AND n = ?")
+            .bind(&r.goal)
+            .bind(r.n)
+            .fetch_one(&pool)
+            .await?;
+    // No commits since the base (a group of manual steps): nothing to push or review; it closes as without Forgejo.
+    let ahead = !git_text(&r.worktree, &["rev-list", &format!("{}..HEAD", r.base)])
+        .await?
+        .is_empty();
+    let publish = !repo.is_empty() && ahead;
+    if publish {
+        // Anvil's git: the reader's pre-push hooks don't run.
+        crate::local::git(&r.worktree, &["push", "--quiet", "-u", "origin", &r.branch]).await?;
+    }
+    // A Close whose PR was opened but whose worktree removal failed opens no second PR.
+    if publish && opened.is_none() {
+        let forgejo = crate::pr::client(&pool).await?;
+        let base = r.base.strip_prefix("origin/").unwrap_or(&r.base);
+        let (number, url) =
+            crate::host::create_pull(&forgejo, &repo, &r.branch, base, &pr.title, &pr.body)
+                .await
+                .map_err(|e| {
+                    AppError::Precondition(format!(
+                        "The branch is pushed, but Forgejo refused the PR: {e}"
+                    ))
+                })?;
+        sqlx::query("UPDATE goal_groups SET pr_number = ?, pr_url = ? WHERE goal_id = ? AND n = ?")
+            .bind(number)
+            .bind(url)
+            .bind(&r.goal)
+            .bind(r.n)
+            .execute(&pool)
+            .await?;
+    }
     crate::local::git(&r.cwd, &["worktree", "remove", &r.worktree]).await?;
     sqlx::query(
         "UPDATE goal_groups SET state = 'closed', worktree = '' WHERE goal_id = ? AND n = ?",
@@ -651,6 +826,39 @@ async fn close(r: Running, pool: SqlitePool) -> Result<(), AppError> {
 /// again. Work that cannot be saved keeps its worktree; the group is reset either way, and what went wrong returned.
 async fn cancel(r: Running, pool: SqlitePool, data: PathBuf) -> Result<(), AppError> {
     let mut problems = vec![];
+    // A Close that failed after its push left the branch on origin (and maybe a PR): a restart starts from the base
+    // again, so the old branch would refuse its push.
+    if !r.branch.is_empty() && !crate::issues::repo_of(&pool, &r.cwd).await.is_empty() {
+        match git_text(&r.cwd, &["ls-remote", "--heads", "origin", &r.branch]).await {
+            Ok(found) if found.is_empty() => {}
+            Ok(_) => {
+                if let Err(e) = crate::local::git(
+                    &r.cwd,
+                    &["push", "--quiet", "origin", "--delete", &r.branch],
+                )
+                .await
+                {
+                    problems.push(format!(
+                        "deleting branch {} on origin failed: {e:?}",
+                        r.branch
+                    ));
+                }
+            }
+            Err(e) => problems.push(format!("reading origin's branches failed: {e:?}")),
+        }
+    }
+    let opened: Option<(i64, String)> = sqlx::query_as(
+        "SELECT pr_number, pr_url FROM goal_groups WHERE goal_id = ? AND n = ? AND pr_number IS NOT NULL",
+    )
+    .bind(&r.goal)
+    .bind(r.n)
+    .fetch_optional(&pool)
+    .await?;
+    if let Some((number, url)) = opened {
+        problems.push(format!(
+            "PR #{number} is still open on Forgejo: close it there ({url})"
+        ));
+    }
     let mut patch = String::new();
     let mut kept = String::new();
     if Path::new(&r.worktree).is_dir() {
@@ -682,8 +890,8 @@ async fn cancel(r: Running, pool: SqlitePool, data: PathBuf) -> Result<(), AppEr
     }
     let mut tx = pool.begin().await?;
     sqlx::query(
-        "UPDATE goal_groups SET state = 'not_started', patch_path = ?, worktree = ?, notes = '' \
-         WHERE goal_id = ? AND n = ?",
+        "UPDATE goal_groups SET state = 'not_started', patch_path = ?, worktree = ?, notes = '', \
+         pr_number = NULL, pr_url = '' WHERE goal_id = ? AND n = ?",
     )
     .bind(&patch)
     .bind(&kept)
@@ -837,6 +1045,30 @@ impl HandleCall<goal::GroupDone> for GoalsServer {
     }
 }
 
+impl HandleCall<goal::CheckMerged> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::CheckMerged,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::CheckMerged> {
+        let rows: Result<Vec<(i64, i64, String, String)>, sqlx::Error> = sqlx::query_as(
+            "SELECT gg.n, gg.pr_number, gg.branch, g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+             WHERE gg.goal_id = ? AND gg.state = 'closed' AND gg.pr_number IS NOT NULL",
+        )
+        .bind(&m.id)
+        .fetch_all(self.pool())
+        .await;
+        let rows = match rows {
+            Ok(r) if r.is_empty() => return Reply::now(Ok(())),
+            Ok(r) => r,
+            Err(e) => return Reply::now(Err(e.into())),
+        };
+        let cwd = rows[0].3.clone();
+        let waiting = rows.into_iter().map(|(n, pr, b, _)| (n, pr, b)).collect();
+        Reply::off(check_merged(self.pool.clone(), m.id, cwd, waiting))
+    }
+}
+
 impl HandleCall<goal::CloseGroup> for GoalsServer {
     async fn handle_call(
         &mut self,
@@ -856,6 +1088,10 @@ impl HandleCall<goal::CloseGroup> for GoalsServer {
             }
             Ok(None) => {}
         }
+        let pr = match self.pr_text(&r.goal, r.n).await {
+            Ok(pr) => pr,
+            Err(e) => return Reply::now(Err(e)),
+        };
         if !self.busy.insert(r.goal.clone()) {
             return Reply::now(Err(AppError::Precondition(
                 "This goal's group is busy (a verify or a start): try again in a moment.".into(),
@@ -863,7 +1099,7 @@ impl HandleCall<goal::CloseGroup> for GoalsServer {
         }
         let (pool, goal) = (self.pool.clone(), r.goal.clone());
         Reply::then(async move {
-            let closed = close(r, pool).await;
+            let closed = close(r, pool, pr).await;
             move |s: &mut GoalsServer| {
                 s.busy.remove(&goal);
                 closed

@@ -1166,6 +1166,37 @@ pub async fn create_issue(
     Ok(issue.html_url.map(|u| u.to_string()).unwrap_or_default())
 }
 
+/// Opens a PR from `head` into `base` (group sessions' Close): its number and page.
+pub async fn create_pull(
+    forgejo: &Forgejo,
+    repo: &str,
+    head: &str,
+    base: &str,
+    title: &str,
+    body: &str,
+) -> Result<(i64, String), String> {
+    let (owner, name) = split(repo);
+    let option = forgejo_api::structs::CreatePullRequestOption {
+        assignee: None,
+        assignees: None,
+        base: Some(base.to_owned()),
+        body: Some(body.to_owned()),
+        due_date: None,
+        head: Some(head.to_owned()),
+        labels: None,
+        milestone: None,
+        title: Some(title.to_owned()),
+    };
+    let pr = forgejo
+        .repo_create_pull_request(owner, name, option)
+        .await
+        .map_err(|e| refused(e, repo))?;
+    Ok((
+        pr.number.unwrap_or_default(),
+        pr.html_url.map(|u| u.to_string()).unwrap_or_default(),
+    ))
+}
+
 /// One PR write (G11). Each is sent once; a failure is Forgejo's words.
 pub enum PrWrite {
     Merge {
