@@ -2,8 +2,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 //! Anvil's desktop app: the server runs in this process and the window loads `ui/`. The page reaches the API over IPC
-//! (`rpc_fetch`, `rpc_cancel` → `anvil_server::ipc`); the server also listens on `ANVIL_ADDR` for the CLI sessions'
-//! `/mcp` and `/hook/stop` until group 5 of goals/tauri moves them to a Unix socket.
+//! (`rpc_fetch`, `rpc_cancel` → `anvil_server::ipc`) and the agent sessions reach Anvil on its Unix socket
+//! (`anvil_server::local::mcp`): the app opens no TCP port.
 
 use anvil_server::Actors;
 use anvil_server::ipc::{Frame, Ipc, Request, TerminalViews};
@@ -23,14 +23,11 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
-    // `anvil-app pty <socket>`: the terminal helper, started from this binary (`current_exe`). It runs before any Tauri
-    // code, so it never gets a window, WebKit or a Dock icon.
+    // `anvil-app pty|mcp|hook stop …`: the terminal helper and the agent CLIs' way in, started from this binary
+    // (`current_exe`). They run before any Tauri code, so they never get a window, WebKit or a Dock icon.
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("pty") {
-        let socket = args
-            .get(2)
-            .ok_or_else(|| std::io::Error::other("usage: anvil-app pty <socket>"))?;
-        return Ok(anvil_server::local::pty::run(socket.into())?);
+    if let Some(done) = anvil_server::local::relay::subcommand(&args) {
+        return Ok(done?);
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_cli::init())
@@ -38,19 +35,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let db = startup::db_path(std::env::var_os("ANVIL_DB"));
-            let addr = std::env::var("ANVIL_ADDR").unwrap_or_else(|_| "127.0.0.1:7878".into());
-            match tauri::async_runtime::block_on(startup::start(&db, &addr, "the app")) {
-                Ok(Started {
-                    actors,
-                    listener,
-                    lock,
-                }) => {
-                    let router = anvil_server::app(&actors);
-                    tauri::async_runtime::spawn(async move {
-                        if let Err(e) = axum::serve(listener, router).await {
-                            eprintln!("anvil: serving {addr} stopped: {e}");
-                        }
-                    });
+            match tauri::async_runtime::block_on(startup::start(&db, "the app")) {
+                Ok(Started { actors, lock }) => {
                     app.manage(Backend {
                         ipc: Ipc::new(anvil_server::app(&actors)),
                         terminals: TerminalViews::new(actors.terminals.clone()),
@@ -58,7 +44,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         _lock: lock,
                     });
                 }
-                // Another Anvil on this database, or the address in use: say so, then quit.
+                // Another Anvil on this database, or its socket can't be served: say so, then quit.
                 Err(e) => {
                     let handle = app.handle().clone();
                     app.dialog()

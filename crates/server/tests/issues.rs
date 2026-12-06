@@ -1,6 +1,6 @@
 //! New issue (goals/new-issue, new: no donor test): a New issue terminal session gets Anvil's CLI directory and MCP
-//! token in its environment, and its agent proposes the issue through `propose_issue` at `/mcp`, which waits for the
-//! reader's decision. Raw JSON-RPC over HTTP, as a CLI sends it.
+//! token in its environment, and its agent proposes the issue through `propose_issue`, which waits for the reader's
+//! decision. JSON-RPC through `anvil mcp` to Anvil's socket, as a CLI sends it.
 
 mod support;
 
@@ -22,6 +22,10 @@ struct Anvil {
 impl Anvil {
     fn cli(&self) -> std::path::PathBuf {
         self.dir.path().join("cli")
+    }
+
+    fn socket(&self) -> std::path::PathBuf {
+        self.dir.path().join("anvil.sock")
     }
 
     fn token(&self) -> String {
@@ -63,40 +67,11 @@ async fn start(base: &str, kind: &str, cwd: &Path, purpose: &str) -> String {
     r["session"]["id"].as_str().unwrap().to_owned()
 }
 
-/// One JSON-RPC request to `/mcp`: the HTTP status and the body.
-async fn mcp(
-    base: &str,
-    token: Option<&str>,
-    session: &str,
-    origin: Option<&str>,
-    body: Value,
-) -> (u16, Value) {
-    let mut req = reqwest::Client::new()
-        .post(format!("{base}/mcp"))
-        .header("Content-Type", "application/json")
-        .header("Accept", "application/json, text/event-stream")
-        .header("MCP-Protocol-Version", "2026-07-28")
-        .header("Mcp-Method", body["method"].as_str().unwrap_or_default())
-        .header(
-            "Mcp-Name",
-            body["params"]["name"].as_str().unwrap_or_default(),
-        )
-        .header("X-Anvil-Session", session)
-        .timeout(Duration::from_secs(60))
-        .json(&body);
-    if let Some(t) = token {
-        req = req.header("Authorization", format!("Bearer {t}"));
-    }
-    if let Some(o) = origin {
-        req = req.header("Origin", o);
-    }
-    let res = req.send().await.unwrap();
-    let status = res.status().as_u16();
-    let text = res.text().await.unwrap();
-    (
-        status,
-        serde_json::from_str(&text).unwrap_or(Value::String(text)),
-    )
+/// One JSON-RPC request through the relay a CLI runs (`anvil mcp`): its response. A refusal fails the test.
+async fn mcp(socket: &Path, token: Option<&str>, session: &str, body: Value) -> Value {
+    support::mcp_relay(socket, token, session, &body)
+        .await
+        .unwrap()
 }
 
 fn propose(title: &str) -> Value {
@@ -142,29 +117,24 @@ async fn until(what: &str, ok: impl Fn() -> bool) {
 }
 
 #[tokio::test]
-async fn mcp_refuses_calls_without_the_token_from_a_web_page_or_from_another_session() {
+async fn mcp_refuses_calls_without_the_token_or_from_another_session() {
     let a = setup().await;
     let work = tempfile::tempdir().unwrap();
     let issue = start(&a.base, "claude", work.path(), "issue").await;
     let ordinary = start(&a.base, "claude", work.path(), "").await;
     let token = a.token();
 
-    let (status, _) = mcp(&a.base, None, &issue, None, propose("x")).await;
-    assert_eq!(status, 401);
-    let (status, _) = mcp(&a.base, Some("not-the-token"), &issue, None, propose("x")).await;
-    assert_eq!(status, 401);
-    let (status, _) = mcp(
-        &a.base,
-        Some(&token),
-        &issue,
-        Some("http://evil.example"),
-        propose("x"),
-    )
-    .await;
-    assert_eq!(status, 403);
+    // No token, or the wrong one: the relay exits with Anvil's reason, and never prints a token.
+    for wrong in [None, Some("not-the-token")] {
+        let refused = support::mcp_relay(&a.socket(), wrong, &issue, &propose("x"))
+            .await
+            .unwrap_err();
+        assert!(refused.contains("wrong or missing MCP token"), "{refused}");
+        assert!(!refused.contains(&token) && !refused.contains("not-the-token"));
+    }
 
     for session in ["no-such-session", ordinary.as_str()] {
-        let (_, r) = mcp(&a.base, Some(&token), session, None, propose("x")).await;
+        let r = mcp(&a.socket(), Some(&token), session, propose("x")).await;
         assert!(
             answer(&r).contains("only in a running New issue session"),
             "{session}: {r}"
@@ -198,11 +168,9 @@ async fn a_proposal_waits_for_the_readers_decision_and_the_agent_gets_it() {
     );
 
     // Deny with feedback: the agent hears it and proposes again.
-    let (base, t, s) = (a.base.clone(), token.clone(), session.clone());
+    let (socket, t, s) = (a.socket(), token.clone(), session.clone());
     let first =
-        tokio::spawn(
-            async move { mcp(&base, Some(&t), &s, None, propose("Speed up reviews")).await },
-        );
+        tokio::spawn(async move { mcp(&socket, Some(&t), &s, propose("Speed up reviews")).await });
     let p = proposals_until(&a.base, |p| p.len() == 1).await;
     assert_eq!(p[0]["title"], "Speed up reviews");
     assert!(
@@ -222,7 +190,7 @@ async fn a_proposal_waits_for_the_readers_decision_and_the_agent_gets_it() {
     )
     .await;
     assert_eq!(status, 200);
-    let text = answer(&first.await.unwrap().1);
+    let text = answer(&first.await.unwrap());
     assert!(
         text.starts_with("denied") && text.contains("Only the Changes tab."),
         "{text}"
@@ -236,16 +204,9 @@ async fn a_proposal_waits_for_the_readers_decision_and_the_agent_gets_it() {
     assert_eq!(progress, "drafted", "a denied proposal is not approved");
 
     // Approve with feedback.
-    let (base, t, s) = (a.base.clone(), token.clone(), session.clone());
+    let (socket, t, s) = (a.socket(), token.clone(), session.clone());
     let second = tokio::spawn(async move {
-        mcp(
-            &base,
-            Some(&t),
-            &s,
-            None,
-            propose("Speed up the Changes tab"),
-        )
-        .await
+        mcp(&socket, Some(&t), &s, propose("Speed up the Changes tab")).await
     });
     let p = proposals_until(&a.base, |p| p.len() == 1).await;
     assert_eq!(p[0]["n"], 2);
@@ -255,7 +216,7 @@ async fn a_proposal_waits_for_the_readers_decision_and_the_agent_gets_it() {
         json!({ "sessionId": session, "decision": "DECISION_APPROVE_WITH_FEEDBACK", "feedback": "Mention big diffs." }),
     )
     .await;
-    let text = answer(&second.await.unwrap().1);
+    let text = answer(&second.await.unwrap());
     assert!(
         text.starts_with("approved with feedback") && text.contains("Mention big diffs."),
         "{text}"
@@ -286,9 +247,8 @@ async fn a_proposal_waits_for_the_readers_decision_and_the_agent_gets_it() {
 
     // A plain approve, from pi.
     let pi = start(&a.base, "pi", work.path(), "issue").await;
-    let (base, t, s) = (a.base.clone(), token.clone(), pi.clone());
-    let third =
-        tokio::spawn(async move { mcp(&base, Some(&t), &s, None, propose("Another")).await });
+    let (socket, t, s) = (a.socket(), token.clone(), pi.clone());
+    let third = tokio::spawn(async move { mcp(&socket, Some(&t), &s, propose("Another")).await });
     proposals_until(&a.base, |p| p.len() == 1).await;
     call(
         &a.base,
@@ -296,7 +256,7 @@ async fn a_proposal_waits_for_the_readers_decision_and_the_agent_gets_it() {
         json!({ "sessionId": pi, "decision": "DECISION_APPROVE" }),
     )
     .await;
-    assert!(answer(&third.await.unwrap().1).starts_with("approved:"));
+    assert!(answer(&third.await.unwrap()).starts_with("approved:"));
 }
 
 #[tokio::test]
@@ -304,8 +264,8 @@ async fn a_decision_that_fails_to_save_leaves_the_proposal_waiting() {
     let a = setup().await;
     let work = tempfile::tempdir().unwrap();
     let session = start(&a.base, "claude", work.path(), "issue").await;
-    let (base, t, s) = (a.base.clone(), a.token(), session.clone());
-    let waiting = tokio::spawn(async move { mcp(&base, Some(&t), &s, None, propose("x")).await });
+    let (socket, t, s) = (a.socket(), a.token(), session.clone());
+    let waiting = tokio::spawn(async move { mcp(&socket, Some(&t), &s, propose("x")).await });
     proposals_until(&a.base, |p| p.len() == 1).await;
     let pool = a.pool().await;
     sqlx::query("CREATE TRIGGER broken BEFORE UPDATE ON issue_stages BEGIN SELECT RAISE(ABORT, 'disk'); END")
@@ -325,7 +285,7 @@ async fn a_decision_that_fails_to_save_leaves_the_proposal_waiting() {
         .unwrap();
     let (status, _) = call(&a.base, "IssueService/DecideProposal", decide).await;
     assert_eq!(status, 200);
-    assert!(answer(&waiting.await.unwrap().1).starts_with("approved:"));
+    assert!(answer(&waiting.await.unwrap()).starts_with("approved:"));
 }
 
 #[tokio::test]
@@ -342,12 +302,25 @@ async fn after_an_anvil_restart_a_running_issue_session_can_propose_at_once() {
 }
 
 #[tokio::test]
+async fn a_cli_that_goes_away_withdraws_its_waiting_proposal() {
+    let a = setup().await;
+    let work = tempfile::tempdir().unwrap();
+    let session = start(&a.base, "claude", work.path(), "issue").await;
+    let (socket, t, s) = (a.socket(), a.token(), session.clone());
+    let waiting = tokio::spawn(async move { mcp(&socket, Some(&t), &s, propose("x")).await });
+    proposals_until(&a.base, |p| p.len() == 1).await;
+    // The CLI quits mid-call: its relay dies and the socket closes.
+    waiting.abort();
+    proposals_until(&a.base, <[Value]>::is_empty).await;
+}
+
+#[tokio::test]
 async fn pausing_the_session_withdraws_its_waiting_proposal() {
     let a = setup().await;
     let work = tempfile::tempdir().unwrap();
     let session = start(&a.base, "claude", work.path(), "issue").await;
-    let (base, t, s) = (a.base.clone(), a.token(), session.clone());
-    let waiting = tokio::spawn(async move { mcp(&base, Some(&t), &s, None, propose("x")).await });
+    let (socket, t, s) = (a.socket(), a.token(), session.clone());
+    let waiting = tokio::spawn(async move { mcp(&socket, Some(&t), &s, propose("x")).await });
     proposals_until(&a.base, |p| p.len() == 1).await;
     let (status, _) = call(
         &a.base,
@@ -360,8 +333,7 @@ async fn pausing_the_session_withdraws_its_waiting_proposal() {
         &tokio::time::timeout(Duration::from_secs(10), waiting)
             .await
             .unwrap()
-            .unwrap()
-            .1,
+            .unwrap(),
     );
     assert!(text.starts_with("cancelled"), "{text}");
     proposals_until(&a.base, <[Value]>::is_empty).await;
@@ -463,11 +435,9 @@ async fn signed_in() -> (Anvil, String, support::Shared) {
 /// Runs a session in `cwd` to an approved proposal (with feedback); the issue's id.
 async fn approved(a: &Anvil, kind: &str, cwd: &Path) -> (String, String) {
     let session = start(&a.base, kind, cwd, "issue").await;
-    let (base, t, s) = (a.base.clone(), a.token(), session.clone());
+    let (socket, t, s) = (a.socket(), a.token(), session.clone());
     let waiting =
-        tokio::spawn(
-            async move { mcp(&base, Some(&t), &s, None, propose("Speed up reviews")).await },
-        );
+        tokio::spawn(async move { mcp(&socket, Some(&t), &s, propose("Speed up reviews")).await });
     let p = proposals_until(&a.base, |p| {
         p.iter().any(|p| p["sessionId"] == session.as_str())
     })
@@ -495,11 +465,9 @@ async fn save_keeps_the_conversation_from_the_transcript_and_the_readers_feedbac
     let work = checkout(&format!("{forge}/rh/anvil.git"));
     let session = start(&a.base, "claude", work.path(), "issue").await;
     // Only an approved issue can be saved: a waiting one has no issue to save yet in the list.
-    let (base, t, s) = (a.base.clone(), a.token(), session.clone());
+    let (socket, t, s) = (a.socket(), a.token(), session.clone());
     let waiting =
-        tokio::spawn(
-            async move { mcp(&base, Some(&t), &s, None, propose("Speed up reviews")).await },
-        );
+        tokio::spawn(async move { mcp(&socket, Some(&t), &s, propose("Speed up reviews")).await });
     let p = proposals_until(&a.base, |p| p.len() == 1).await;
     let id = p[0]["issueId"].as_str().unwrap().to_owned();
     let (status, r) = call(&a.base, "IssueService/SaveIssue", json!({ "id": id })).await;

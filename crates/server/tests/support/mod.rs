@@ -646,10 +646,18 @@ pub async fn serve(db: &std::path::Path) -> String {
     )
     .await
     .unwrap();
+    // The agent CLIs' socket, as `startup::start` serves it.
+    let socket = anvil_server::local::mcp::socket_path(db);
+    anvil_server::local::mcp::serve(
+        &socket,
+        actors.issues.clone(),
+        actors.goals.clone(),
+        actors.terminals.clone(),
+    )
+    .unwrap();
+    actors.terminals.cli().write(&socket).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap().to_string();
-    actors.terminals.cli().write(&addr).unwrap();
-    let base = format!("http://{addr}");
+    let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move {
         axum::serve(listener, anvil_server::app(&actors))
             .await
@@ -830,4 +838,92 @@ pub fn rows(s: &Value) -> Vec<String> {
 
 pub fn idle(s: &Value) -> bool {
     s["sync"]["status"] == "idle"
+}
+
+/// Starts `anvil <args>` as an agent CLI does: the MCP token (when given) and the session in its environment.
+fn relay(args: &[&str], token: Option<&str>, session: &str) -> tokio::process::Child {
+    let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_anvil"));
+    cmd.args(args)
+        .env_remove("ANVIL_MCP_TOKEN")
+        .env("ANVIL_SESSION", session)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(t) = token {
+        cmd.env("ANVIL_MCP_TOKEN", t);
+    }
+    cmd.spawn().unwrap()
+}
+
+/// One JSON-RPC request through `anvil mcp <socket>`, as Claude Code or pi sends it: its response, or what the relay
+/// wrote to stderr when it ended without one. Stdin stays open until the response, as a CLI's does.
+pub async fn mcp_relay(
+    socket: &std::path::Path,
+    token: Option<&str>,
+    session: &str,
+    body: &Value,
+) -> Result<Value, String> {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+    let mut child = relay(&["mcp", &socket.to_string_lossy()], token, session);
+    let mut stdin = child.stdin.take().unwrap();
+    stdin
+        .write_all(format!("{body}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    // Longer than any call a test holds open for the reader's decision; a stuck relay fails with what it said.
+    let answer = tokio::time::timeout(Duration::from_secs(60), async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            let r: Value = serde_json::from_str(&line).unwrap();
+            if r["id"] == body["id"] {
+                return Some(r);
+            }
+        }
+        None
+    })
+    .await;
+    match answer {
+        Ok(Some(r)) => return Ok(r),
+        Ok(None) => {}
+        Err(_) => {
+            child.start_kill().unwrap();
+            let mut stderr = String::new();
+            child
+                .stderr
+                .take()
+                .unwrap()
+                .read_to_string(&mut stderr)
+                .await
+                .unwrap();
+            panic!("no answer from the relay in 60s to {body}; its stderr: {stderr}");
+        }
+    }
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .await
+        .unwrap();
+    assert!(!child.wait().await.unwrap().success(), "{stderr}");
+    Err(stderr)
+}
+
+/// Claude Code's Stop hook: `anvil hook stop <socket>` with `input` on stdin; what it prints.
+pub async fn stop_hook(
+    socket: &std::path::Path,
+    token: Option<&str>,
+    session: &str,
+    input: &Value,
+) -> Value {
+    use tokio::io::AsyncWriteExt;
+    let mut child = relay(&["hook", "stop", &socket.to_string_lossy()], token, session);
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.to_string().as_bytes()).await.unwrap();
+    drop(stdin);
+    let out = child.wait_with_output().await.unwrap();
+    assert!(out.status.success());
+    serde_json::from_slice(&out.stdout).unwrap()
 }

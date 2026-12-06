@@ -7,8 +7,6 @@ use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use tokio::net::TcpListener;
-
 use crate::Actors;
 
 /// The database: `ANVIL_DB` when set (pass `std::env::var_os("ANVIL_DB")`), else `<data dir>/anvil/anvil.db`.
@@ -63,13 +61,13 @@ pub fn lock(db: &Path, who: &str) -> io::Result<Lock> {
 /// A started Anvil: its servers, its listener (not yet serving) and the database lock, held as long as this is.
 pub struct Started {
     pub actors: Actors,
-    pub listener: TcpListener,
     pub lock: Lock,
 }
 
-/// Locks the database (before anything writes to it), opens it, starts the servers and binds `addr`. Anvil's CLI
-/// directories then point their MCP entry at `addr`.
-pub async fn start(db: &Path, addr: &str, who: &str) -> io::Result<Started> {
+/// Locks the database (before anything writes to it), opens it, starts the servers and the socket the agent CLIs
+/// reach Anvil on (`local::mcp`), and points Anvil's CLI directories at that socket. No TCP port: server mode binds
+/// its own for the browser.
+pub async fn start(db: &Path, who: &str) -> io::Result<Started> {
     let lock = lock(db, who)?;
     let pool = crate::open_db(db).await.map_err(io::Error::other)?;
     let mut actors = crate::start_actors(pool, Duration::from_secs(1))
@@ -83,16 +81,18 @@ pub async fn start(db: &Path, addr: &str, who: &str) -> io::Result<Started> {
                 .with_config(crate::ai::agent::PiConfig::new(dir)),
         );
     }
-    let listener = TcpListener::bind(addr).await?;
+    let socket = crate::local::mcp::socket_path(db);
+    crate::local::mcp::serve(
+        &socket,
+        actors.issues.clone(),
+        actors.goals.clone(),
+        actors.terminals.clone(),
+    )?;
     // Best effort: a file there that Anvil does not own (Claude Code's `.claude.json`, say) must never stop Anvil.
-    if let Err(e) = actors.terminals.cli().write(addr) {
+    if let Err(e) = actors.terminals.cli().write(&socket) {
         eprintln!("anvil: setting up the CLI directories failed: {e}");
     }
-    Ok(Started {
-        actors,
-        listener,
-        lock,
-    })
+    Ok(Started { actors, lock })
 }
 
 #[cfg(test)]

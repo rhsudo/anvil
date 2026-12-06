@@ -58,7 +58,7 @@ pub fn use_helper_bin(path: impl Into<PathBuf>) {
     let _ = HELPER_BIN.set(path.into());
 }
 
-fn helper_bin() -> PathBuf {
+pub fn helper_bin() -> PathBuf {
     HELPER_BIN
         .get()
         .cloned()

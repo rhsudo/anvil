@@ -36,7 +36,11 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
 
     let data = tempfile::tempdir().unwrap();
     let cli = CliDirs::open(data.path()).unwrap();
-    cli.write("127.0.0.1:4321").unwrap();
+    // A space and a quote in both paths: the Stop hook is a shell command.
+    let bin = "/Apps/Anvil's app/anvil-app";
+    anvil_server::local::terminals::use_helper_bin(bin);
+    cli.write(Path::new("/data/Application Support/a.sock"))
+        .unwrap();
     let root = data.path().join("cli");
 
     for kind in ["claude", "pi"] {
@@ -65,24 +69,15 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
     let claude: Value =
         serde_json::from_str(&std::fs::read_to_string(root.join("claude/.claude.json")).unwrap())
             .unwrap();
-    assert_eq!(
-        claude["mcpServers"]["anvil"]["url"],
-        "http://127.0.0.1:4321/mcp"
-    );
-    assert_eq!(
-        claude["mcpServers"]["anvil"]["headers"]["Authorization"],
-        "Bearer ${ANVIL_MCP_TOKEN}"
-    );
-    assert_eq!(
-        claude["mcpServers"]["anvil"]["headers"]["X-Anvil-Session"],
-        "${ANVIL_SESSION}"
-    );
+    // The MCP server is this binary's relay to the socket, with the token and session from the session's environment.
+    let relay = json!({ "command": bin, "args": ["mcp", "/data/Application Support/a.sock"],
+                        "env": { "ANVIL_MCP_TOKEN": "${ANVIL_MCP_TOKEN}", "ANVIL_SESSION": "${ANVIL_SESSION}" } });
+    let entry = |v: &Value| json!({ "command": v["command"], "args": v["args"], "env": v["env"] });
+    assert_eq!(entry(&claude["mcpServers"]["anvil"]), relay);
+    assert_eq!(claude["mcpServers"]["anvil"]["type"], "stdio");
     let pi: Value =
         serde_json::from_str(&std::fs::read_to_string(root.join("pi/mcp.json")).unwrap()).unwrap();
-    assert_eq!(
-        pi["mcpServers"]["anvil"]["url"],
-        "http://127.0.0.1:4321/mcp"
-    );
+    assert_eq!(entry(&pi["mcpServers"]["anvil"]), relay);
     assert_eq!(pi["mcpServers"]["anvil"]["timeout"], 86400);
     // Attribution off: no Co-Authored-By trailer, no "Generated with" line.
     let settings = || -> Value {
@@ -90,23 +85,18 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
             .unwrap()
     };
     assert_eq!(settings()["attribution"], json!({ "commit": "", "pr": "" }));
-    // The Stop hooks: Claude Code's `http` hook and pi's extension, both at Anvil's `/hook/stop`.
+    // The Stop hooks: Claude Code's runs the relay (one shell word per path), pi's extension talks to the socket.
     let stop = &settings()["hooks"]["Stop"][0]["hooks"][0];
     assert_eq!(
-        (stop["type"].as_str(), stop["url"].as_str()),
-        (Some("http"), Some("http://127.0.0.1:4321/hook/stop"))
-    );
-    assert_eq!(
-        stop["headers"]["Authorization"],
-        "Bearer ${ANVIL_MCP_TOKEN}"
-    );
-    assert_eq!(
-        stop["allowedEnvVars"],
-        json!(["ANVIL_MCP_TOKEN", "ANVIL_SESSION"])
+        (stop["type"].as_str(), stop["command"].as_str()),
+        (
+            Some("command"),
+            Some(r"'/Apps/Anvil'\''s app/anvil-app' hook stop '/data/Application Support/a.sock'")
+        )
     );
     let pi_stop = std::fs::read_to_string(root.join("pi/extensions/anvil-stop.ts")).unwrap();
     assert!(
-        pi_stop.contains("\"http://127.0.0.1:4321/hook/stop\"")
+        pi_stop.contains("const SOCKET = \"/data/Application Support/a.sock\";")
             && pi_stop.contains("agent_before_settle"),
         "{pi_stop}"
     );
@@ -133,7 +123,7 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
     let token = cli.token().0.clone();
 
     let again = CliDirs::open(data.path()).unwrap();
-    again.write("127.0.0.1:9999").unwrap();
+    again.write(Path::new("/data/b.sock")).unwrap();
     assert_eq!(again.token().0, token, "the token outlives a restart");
     assert_eq!(
         std::fs::read_to_string(root.join("pi/settings.json")).unwrap(),
@@ -147,8 +137,8 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
     assert_eq!(settings()["attribution"], json!({ "commit": "", "pr": "" }));
     assert_eq!(claude["mcpServers"]["theirs"]["url"], "http://example/mcp");
     assert_eq!(
-        claude["mcpServers"]["anvil"]["url"],
-        "http://127.0.0.1:9999/mcp"
+        claude["mcpServers"]["anvil"]["args"],
+        json!(["mcp", "/data/b.sock"])
     );
 
     let mode = std::fs::metadata(root.join("mcp-token"))
@@ -168,7 +158,7 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
     // An unchanged entry is not rewritten: a running Claude Code may be writing its file.
     let compact = claude.to_string();
     std::fs::write(root.join("claude/.claude.json"), &compact).unwrap();
-    again.write("127.0.0.1:9999").unwrap();
+    again.write(Path::new("/data/b.sock")).unwrap();
     assert_eq!(
         std::fs::read_to_string(root.join("claude/.claude.json")).unwrap(),
         compact
@@ -177,7 +167,7 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
     // A file Anvil cannot read is left alone and reported, and the rest is still written.
     std::fs::write(root.join("claude/.claude.json"), "{ half").unwrap();
     std::fs::remove_file(root.join("pi/skills/new-issue/SKILL.md")).unwrap();
-    let e = again.write("127.0.0.1:5555").unwrap_err();
+    let e = again.write(Path::new("/data/c.sock")).unwrap_err();
     assert!(e.to_string().contains("is not JSON"), "{e}");
     assert_eq!(
         std::fs::read_to_string(root.join("claude/.claude.json")).unwrap(),
@@ -187,7 +177,7 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
     let pi: Value =
         serde_json::from_str(&std::fs::read_to_string(root.join("pi/mcp.json")).unwrap()).unwrap();
     assert_eq!(
-        pi["mcpServers"]["anvil"]["url"],
-        "http://127.0.0.1:5555/mcp"
+        pi["mcpServers"]["anvil"]["args"],
+        json!(["mcp", "/data/c.sock"])
     );
 }
