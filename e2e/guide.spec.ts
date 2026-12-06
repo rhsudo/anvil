@@ -122,7 +122,8 @@ test('a guide is generated, its sections show their diffs, pi\'s work reads as a
 	await expect(guide.getByRole('heading', { name: 'Retry uploads three times' })).toBeVisible({ timeout: 15_000 });
 	await expect(guide.getByTestId('guide-section').locator('h3')).toHaveText(['Retry count', 'Housekeeping']);
 	const first = guide.getByTestId('guide-section').first();
-	await expect(first.locator('strong')).toHaveText('three');
+	// The section's own prose: its picture, drawn meanwhile, has strong frame titles too.
+	await expect(first.locator('.anvil-markdown strong')).toHaveText('three');
 	await expect(first.getByLabel('src/retry.ts', { exact: true })).toBeVisible();
 	// The respaced file was left out of the prompt as noise, and still has its section and diff.
 	await expect(guide.getByText('1 hunk left out of the prompt as noise')).toBeVisible();
