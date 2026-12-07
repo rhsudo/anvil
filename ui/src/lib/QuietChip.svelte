@@ -3,7 +3,7 @@
 	// how many lines that hides in the files read so far. The server classifies; this only chooses the filter.
 	import { appearance, saveAppearance, type Quiet } from '#lib/diff.svelte.ts';
 	import { review } from '#lib/review.svelte.ts';
-	import { ghost } from '#lib/ui.ts';
+	import { btn } from '@anvil/design-system';
 
 	const kinds: { key: keyof Quiet; label: string }[] = [
 		{ key: 'whitespace', label: 'Hide whitespace-only changes' },
@@ -22,7 +22,7 @@
 </script>
 
 <details class="relative" data-testid="quiet-chip">
-	<summary class="{ghost} cursor-pointer list-none tabular-nums" title="Quiet changes (w)">
+	<summary class="{btn('ghost')} cursor-pointer list-none tabular-nums" title="Quiet changes (w)">
 		Quiet · {on ? `${hidden.toLocaleString()} ${hidden === 1 ? 'line' : 'lines'}` : 'off'}
 	</summary>
 	<div

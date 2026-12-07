@@ -174,6 +174,17 @@ test('a PR opens from the queue, shows its diff with gaps to reveal, and is read
 	await expect(page).toHaveURL(/\/pr\/team\/app\/1\?tab=changes$/);
 	// A tab switch keeps the focus on the tab, rather than resetting it to the page.
 	await expect(page.getByRole('link', { name: /^Changes/ })).toBeFocused();
+	// Find a file narrows the tree and the diffs; nothing matching says so.
+	const find = page.getByLabel('Find a file', { exact: true });
+	const filesTitle = page.getByRole('complementary', { name: 'Files' }).getByText('Files', { exact: true }).locator('..');
+	await expect(filesTitle).toHaveText(/^Files\s*4\s*$/);
+	await find.fill('last');
+	await expect(filesTitle).toHaveText(/^Files\s*1\/4\s*$/);
+	await expect(page.getByTestId('diff-scroller').locator('section')).toHaveCount(1);
+	await expect(page.getByRole('tree', { name: 'Changed files' })).not.toContainText('gaps.ts');
+	await find.fill('no-such-file');
+	await expect(page.getByText('No files match.')).toBeVisible();
+	await find.fill('');
 	// The files as a tree: folders, then the files in each.
 	const treeFiles = page.getByTestId('tree-file');
 	await expect(treeFiles).toHaveCount(4);

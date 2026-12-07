@@ -165,26 +165,27 @@
 			/>
 		</div>
 
-		<div class="flex min-h-0 flex-1 flex-col px-6 pt-4">
-			<div class={tab === 'summary' ? 'flex min-h-0 flex-1 gap-6' : 'hidden'}>
+		<!-- Changes fills the pane with its own panes; the other tabs keep their margin. -->
+		<div class="flex min-h-0 flex-1 flex-col">
+			<div class={tab === 'summary' ? 'flex min-h-0 flex-1 gap-6 px-6 pt-4' : 'hidden'}>
 				<div class="flex min-w-0 flex-1 flex-col">
 					<SummaryTab {prRef} updatedAt={p.updatedAt} onchanges={() => show('changes')} onthread={openThread} />
 				</div>
 				<PrSidebar {prRef} headSha={p.headSha} updatedAt={p.updatedAt} onchanged={reload} />
 			</div>
 
-			<div class={tab === 'commits' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+			<div class={tab === 'commits' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
 				<CommitsTab {prRef} bind:count={commitCount} updatedAt={p.updatedAt} selected={commit} open={tab === 'commits'} onselect={(sha: string) => show('commits', sha)} />
 			</div>
 
-			<div class={tab === 'checks' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+			<div class={tab === 'checks' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
 				<ChecksTab {prRef} bind:tally={checksTally} updatedAt={p.updatedAt} selected={job} open={tab === 'checks'} onselect={(id: string) => show('checks', id)} />
 			</div>
 
-			<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+			<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
 				<GuideTab {prRef} {files} open={tab === 'guide'} />
 			</div>
-			<div class={tab === 'review' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+			<div class={tab === 'review' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
 				<ReviewTab {prRef} open={tab === 'review'} onjump={findingAt} />
 			</div>
 

@@ -3,7 +3,8 @@
 	// Approve, Request changes or Comment. Forgejo takes only comments on your own PR. Beside it, the switch for the
 	// threads whose line left the diff, which have nowhere to sit in it (listed by the page).
 	import { comments, outdatedThreads, submitReview } from '#lib/comments.svelte.ts';
-	import { ghost, primary, secondary } from '#lib/ui.ts';
+	import { btn } from '@anvil/design-system';
+	import { ghost, primary } from '#lib/ui.ts';
 
 	let panel = $state(false);
 	let event = $state('comment');
@@ -32,11 +33,11 @@
 <div class="relative flex items-center gap-2">
 	{#if notice}<span class="text-[length:var(--type-caption)] text-muted-foreground" role="status">{notice}</span>{/if}
 	{#if outdated.length}
-		<button type="button" class={ghost} aria-expanded={comments.showOutdated} onclick={() => (comments.showOutdated = !comments.showOutdated)}
+		<button type="button" class={btn('ghost')} aria-expanded={comments.showOutdated} onclick={() => (comments.showOutdated = !comments.showOutdated)}
 			>Comments not on this diff ({outdated.length})</button
 		>
 	{/if}
-	<button type="button" class={secondary} aria-expanded={panel} disabled={!data?.open} onclick={() => ((panel = !panel), (notice = ''))} data-testid="review-button"
+	<button type="button" class={btn()} aria-expanded={panel} disabled={!data?.open} onclick={() => ((panel = !panel), (notice = ''))} data-testid="review-button"
 		>Review{drafts ? ` · ${drafts} ${drafts === 1 ? 'draft' : 'drafts'}` : ''}</button
 	>
 	{#if panel}
