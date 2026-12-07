@@ -309,3 +309,19 @@ added by launch flags: it brought Plannotator into every session, and the reader
   (proposal annotation, goal setup's interview and facts, and the plan gate are already there).
 - **Web search** (the reader's sift MCP) becomes a built-in Anvil tool in a later goal.
 - **A sandbox (later)** is a second launch mode: the same directories, mounted or copied into it.
+- **Claude Code: no cloud features and nothing that burns tokens unasked.** Anvil writes these into its
+  `cli/claude/settings.json` (settings keys where they exist, its `env` block otherwise; Claude Code 2.1.337, from
+  the env-vars page):
+  - network and cloud: `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (auto-updates, telemetry, error reporting,
+    feedback, surveys), `ENABLE_CLAUDEAI_MCP_SERVERS=false` (claude.ai connectors), `remoteControlAtStartup: false`,
+    `CLAUDE_CODE_DISABLE_AGENT_VIEW=1` (background agents), `CLAUDE_CODE_DISABLE_SHIP=1` (`/ship`, `/steward`),
+    `enableArtifact: false` with `CLAUDE_CODE_DISABLE_ARTIFACT=1`, `enableWorkflows: false` with
+    `CLAUDE_CODE_DISABLE_WORKFLOWS=1`, and `CLAUDE_CODE_DISABLE_CRON=1` (`/loop` and scheduled tasks: hidden
+    background model work, invariant 6);
+  - tokens: `CLAUDE_CODE_DISABLE_1M_CONTEXT=1`, `CLAUDE_CODE_DISABLE_FAST_MODE=1`, `CLAUDE_CODE_DISABLE_ULTRATHINK=1`,
+    `CLAUDE_CODE_FORK_SUBAGENT=0`, `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (Anvil
+    is the record), `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1`, `awaySummaryEnabled: false`,
+    `promptSuggestionEnabled: false`, `spinnerTipsEnabled: false`, `feedbackDrafts: "off"`;
+  - left as Claude Code has them: the model and effort, WebSearch and WebFetch, feature flags (turning them off
+    removes features the docs don't list), prompt caching and auto-compaction (turning those off costs more).
+  - pi has no web search in Anvil's sessions until Anvil's own search tool exists.
