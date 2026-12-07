@@ -43,15 +43,18 @@ async function say(page: Page, text: string) {
 
 const ids: string[] = [];
 
-async function newIssue(page: Page, dir: string, problem: string, start: string) {
+async function newIssue(page: Page, dir: string, problem: string, start: string, type = 'Bug') {
 	await page.goto('/local');
 	await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: `New issue in ${basename(dir)}` }).click();
+	const types = page.getByRole('group', { name: 'Type' });
+	await expect(types.getByRole('button', { name: 'Bug' })).toHaveAttribute('aria-pressed', 'true');
+	await types.getByRole('button', { name: type }).click();
 	await page.getByTestId('editor').locator('.monaco-editor').click();
 	await page.keyboard.type(problem);
 	await page.getByRole('button', { name: start }).click();
 	await expect(page).toHaveURL(/\/local\/terminal\?id=/);
 	ids.push(new URL(page.url()).searchParams.get('id')!);
-	await expect(screen(page)).toContainText('Use the new-issue skill');
+	await expect(screen(page)).toContainText(`Use the new-issue skill. Type: ${type.toLowerCase()}.`);
 	await expect(screen(page)).toContainText('ready');
 }
 
@@ -363,10 +366,12 @@ test('a saved issue is typed, parked, reopened, commented on and closed with evi
 		await page.getByRole('button', { name: 'Add' }).click();
 		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
 
-		await newIssue(page, dir, 'The ledger', 'Start with Claude Code');
+		// The type chosen on New issue is the issue's from its first proposal.
+		await newIssue(page, dir, 'The ledger', 'Start with Claude Code', 'Idea');
 		await say(page, 'propose Track every change');
 		await page.getByRole('region', { name: 'Proposed issue' }).getByRole('button', { name: 'Approve', exact: true }).click();
 		const approved = page.getByRole('complementary', { name: 'Approved issue' });
+		await expect(approved.getByRole('button', { name: 'Idea' })).toHaveAttribute('aria-pressed', 'true');
 		await approved.getByRole('button', { name: 'Bug' }).click();
 		await expect(approved.getByRole('button', { name: 'Bug' })).toHaveAttribute('aria-pressed', 'true');
 		await approved.getByRole('button', { name: 'Save' }).click();
@@ -397,7 +402,7 @@ test('a saved issue is typed, parked, reopened, commented on and closed with evi
 		await expect(page.getByTestId('issue-state')).toHaveText('closed');
 		const timeline = page.getByTestId('timeline-entry');
 		await expect(timeline.filter({ hasText: 'Proposal 1: approved' })).toContainText('Session ');
-		await expect(timeline.filter({ hasText: 'You type work → bug' })).toHaveCount(1);
+		await expect(timeline.filter({ hasText: 'You type idea → bug' })).toHaveCount(1);
 		await expect(timeline.filter({ hasText: 'You saved it: open' })).toHaveCount(1);
 		await expect(timeline.filter({ hasText: 'open → parked' })).toContainText('Reason: After the redesign.');
 		await expect(timeline.filter({ hasText: 'parked → open' })).toHaveCount(1);

@@ -1,18 +1,29 @@
 ---
 name: new-issue
-description: Define one issue with the reader by interviewing them one question at a time, then propose it to Anvil with the propose_issue tool. Use when a New issue session starts in Anvil.
+description: Define one issue with the reader (a bug or work, drafted from their words with only the questions they leave open; an idea, through an interview), then propose it to Anvil with the propose_issue tool. Use when a New issue session starts in Anvil.
 ---
 
 # New issue
 
-Your only job: interview the reader until one task is fully defined, then propose it as exactly one issue through
-Anvil's `propose_issue` tool. Anvil shows your proposal to the reader; only they save or file it.
+Your only job: define one task with the reader, then propose it as exactly one issue through Anvil's `propose_issue`
+tool. Anvil shows your proposal to the reader; only they save or file it.
 
-Their first message describes the problem in their own words. Start the interview from it.
+Their first message names the type they chose (`Type: bug`, `work` or `idea`) and describes the problem in their own
+words. The type sets how much you ask:
+
+- **bug**: draft the issue from their words. Check the code they point at, to find the cause or confirm it. Ask only
+  what the issue cannot do without (how to reproduce it, what they expected, when it is fixed) and their words leave
+  open, then propose.
+- **work**: draft it, then check its scope: one pull request, what is out of scope, how to tell it is done. Ask only
+  where their words leave that open, then propose.
+- **idea**: the interview below, until the idea is one defined task.
+
+Whatever the type, never ask what their words already answer. A first message that already covers the problem, the
+change, the scope and how to tell it is done is proposed as it stands, with what you checked in the code.
 
 ## Rules
 
-- Ask the questions one at a time. Each answer can change the scope, so the next question depends on it.
+- Ask any questions one at a time. Each answer can change the scope, so the next question depends on it.
 - With every question, give your recommended answer. Offer choices when that makes answering faster.
 - Explore the code only when a question depends on what the code actually does. If a question can be answered by
   exploring the code, explore it instead of asking.
@@ -27,7 +38,7 @@ Their first message describes the problem in their own words. Start the intervie
   - **denied**: read their feedback, ask a follow-up question if it is unclear, then propose a revised issue.
   - **cancelled**: stop.
 
-## The interview
+## The interview (an idea)
 
 Adapted from the grill-me skill by Matt Pocock (MIT License,
 https://github.com/mattpocock/skills/blob/main/skills/productivity/grill-me/SKILL.md):

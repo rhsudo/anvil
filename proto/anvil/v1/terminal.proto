@@ -94,6 +94,9 @@ message StartTerminalRequest {
   // "issue" starts a New issue session: Anvil's own CLI directory, its issue skill and its MCP tools (goals/new-issue).
   // Empty for an ordinary session. Rejected for a shell.
   string purpose = 6;
+  // A New issue session's type, chosen on the form: bug | work | idea (empty is work). It sets how much the session
+  // asks, and the issue is saved with it. Rejected for any other purpose. (A correction comes from its goal's page.)
+  string issue_type = 7;
 }
 
 message StartTerminalResponse {

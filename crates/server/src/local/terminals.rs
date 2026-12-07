@@ -272,28 +272,11 @@ impl Terminals {
         command(&self.shared.pool, kind).await
     }
 
-    /// Starts a session in `cwd`. `command` is the Settings field for an agent CLI; `purpose` is `ISSUE`, `SETUP` or
-    /// empty. A purpose session is supervised from here on.
-    pub async fn start_session(
-        &self,
-        kind: &str,
-        cwd: &str,
-        prompt: &str,
-        command: &str,
-        size: (u16, u16),
-        purpose: &str,
-    ) -> Result<TerminalSession, AppError> {
-        self.server
-            .send(StartSession {
-                kind: kind.to_owned(),
-                cwd: cwd.to_owned(),
-                prompt: prompt.to_owned(),
-                command: command.to_owned(),
-                size,
-                purpose: purpose.to_owned(),
-            })
-            .await
-            .map_err(down)?
+    /// Starts a session as `start` says: in its `cwd`, with `command` the Settings field for an agent CLI and `purpose`
+    /// `ISSUE`, `SETUP`, `GROUP` or empty (a purpose session is supervised from here on). `issue_type` is a New
+    /// issue's bug, work or idea (empty is work), and is refused for any other purpose.
+    pub async fn start_session(&self, start: StartSession) -> Result<TerminalSession, AppError> {
+        self.server.send(start).await.map_err(down)?
     }
 
     /// Reopens an ended Claude Code or pi session's conversation in a new process, in the same row.
@@ -368,6 +351,7 @@ pub struct StartSession {
     pub command: String,
     pub size: (u16, u16),
     pub purpose: String,
+    pub issue_type: String,
 }
 pub struct Resume(pub String);
 pub struct ResumePurpose(pub String);
@@ -965,6 +949,7 @@ impl TerminalsServer {
             command,
             size,
             purpose,
+            issue_type,
         }: StartSession,
         me: &Ctx<Self>,
     ) -> Result<TerminalSession, AppError> {
@@ -989,6 +974,23 @@ impl TerminalsServer {
             GROUP => GROUP,
             other => return Err(AppError::Invalid(format!("Unknown purpose: {other}"))),
         };
+        // New issue's type sets how much its session asks; a correction comes from its goal's page, not here.
+        let issue_type = match (purpose, issue_type.as_str()) {
+            (ISSUE, "" | "work") => "work",
+            (ISSUE, "bug") => "bug",
+            (ISSUE, "idea") => "idea",
+            (ISSUE, other) => {
+                return Err(AppError::Invalid(format!(
+                    "A New issue is a bug, work or idea, not {other:?}."
+                )));
+            }
+            (_, "") => "",
+            _ => {
+                return Err(AppError::Invalid(
+                    "Only a New issue session has a type.".into(),
+                ));
+            }
+        };
         if !Path::new(cwd).is_dir() {
             return Err(AppError::Invalid(format!("Not a folder: {cwd}")));
         }
@@ -1004,7 +1006,9 @@ impl TerminalsServer {
         // A New issue session opens on the skill, with the reader's problem as their first words. The row keeps
         // what the reader wrote.
         let first = if purpose == ISSUE {
-            format!("Use the new-issue skill. The problem, in my words:\n\n{prompt}")
+            format!(
+                "Use the new-issue skill. Type: {issue_type}. The problem, in my words:\n\n{prompt}"
+            )
         } else {
             prompt.to_owned()
         };
@@ -1014,8 +1018,8 @@ impl TerminalsServer {
             self.spawn(&id, &argv, cwd, size, env).await?;
             let agent_session = if kind == Kind::Shell { "" } else { id.as_str() };
             sqlx::query(
-                "INSERT INTO terminals (id, kind, cwd, argv, prompt, agent_session_id, started_ms, purpose, state) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO terminals (id, kind, cwd, argv, prompt, agent_session_id, started_ms, purpose, state, \
+                 issue_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(kind.as_str())
@@ -1026,6 +1030,7 @@ impl TerminalsServer {
             .bind(now_ms())
             .bind(purpose)
             .bind((!purpose.is_empty()).then_some("running"))
+            .bind(issue_type)
             .execute(&self.shared.pool)
             .await?;
         }
