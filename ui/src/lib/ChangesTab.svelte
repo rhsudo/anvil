@@ -14,7 +14,7 @@
 	import { markSection } from '#lib/here.ts';
 	import { comments, outdatedThreads } from '#lib/comments.svelte.ts';
 	import { failedTicks, fileViewed, folded, tick, unfold, type Place, type PrRef } from '#lib/review.svelte.ts';
-	import { field } from '#lib/ui.ts';
+	import { PaneTitle, SearchField } from '@anvil/design-system';
 	import type { PrFile, ReviewThread } from '../client/anvil/v1/pr_pb.ts';
 
 	let {
@@ -120,40 +120,50 @@
 
 <svelte:window {onkeydown} />
 
-<div class="mb-3 flex shrink-0 items-center gap-2">
-	<span class="text-[length:var(--type-caption)] text-muted-foreground"
-		>{files.length} {files.length === 1 ? 'file' : 'files'} · <span class="text-[color:var(--code-added)]">+{additions}</span>
-		<span class="text-[color:var(--code-deleted)]">−{deletions}</span></span
-	>
-	<div class="ml-auto flex items-center gap-2">{#if !prRef.local}<ReviewBar />{/if}<DiffLayoutBar /></div>
-</div>
-{#if comments.showOutdated && outdatedThreads().length}
-	<div class="mb-3 flex max-h-[40vh] shrink-0 flex-col gap-2 overflow-y-auto" data-testid="outdated-threads">
-		{#each outdatedThreads() as t (t.id)}<ThreadView thread={t} onopen={() => onthread?.({ ...t, outdated: false })} />{/each}
-	</div>
-{/if}
-
-<!-- Below the pinned header, the tree and the diffs scroll apart. -->
-<div class="grid min-h-0 flex-1 grid-cols-[16rem_minmax(0,1fr)] gap-4">
-	<aside class="flex min-h-0 flex-col gap-2 pb-4" aria-label="Files">
-		<input class={field} type="search" placeholder="Find a file" aria-label="Find a file" bind:value={filter} />
-		{#if shown.length}
-			<FileTree {prRef} files={shown} onjump={jump} />
-		{:else}
-			<p class="px-2 py-1 text-[length:var(--type-caption)] text-muted-foreground">No files match.</p>
-		{/if}
-		{#each failedTicks() as t (t.id + t.path)}
-			<p role="alert" class="text-[length:var(--type-caption)] text-destructive">Viewed not saved: {t.error}</p>
-		{/each}
+<!-- Two panes, as the design system's PR screen: the tree with its search, and the diffs under a title that holds the
+     review and the layout. Below the titles, the tree and the diffs scroll apart. -->
+<div class="grid min-h-0 flex-1 grid-cols-[var(--ds-tree-w)_1px_minmax(0,1fr)]">
+	<aside class="flex min-h-0 flex-col" aria-label="Files">
+		<!-- While a filter is set, how many of the files show ("1/4"). -->
+		<PaneTitle title="Files" count={filter.trim() ? `${shown.length}/${files.length}` : files.length} />
+		<div class="flex min-h-0 flex-1 flex-col gap-2 p-2">
+			<SearchField label="Find a file" placeholder="Find a file" width="100%" bind:value={filter} />
+			{#if shown.length}
+				<FileTree {prRef} files={shown} onjump={jump} />
+			{:else}
+				<p class="px-2 py-1 text-[length:var(--type-caption)] text-muted-foreground">No files match.</p>
+			{/if}
+			{#each failedTicks() as t (t.id + t.path)}
+				<p role="alert" class="text-[length:var(--type-caption)] text-destructive">Viewed not saved: {t.error}</p>
+			{/each}
+		</div>
 	</aside>
-	<div class="flex min-w-0 flex-col gap-4 overflow-y-auto pb-4" bind:this={scroller} data-testid="diff-scroller">
-		{#each shown as f (f.path)}
-			<section id={anchor(f.path)} class="scroll-mt-4 overflow-clip rounded-md border border-black/40" aria-label={f.path}>
-				<DiffFileHeader {prRef} file={f} />
-				{#if !folded(f.path, f.viewed)}
-					<ChangesDiff {prRef} file={f} moves={moved} onjump={jump} />
-				{/if}
-			</section>
-		{/each}
+	<div class="bg-border"></div>
+	<div class="flex min-h-0 min-w-0 flex-col">
+		<PaneTitle title="Diff">
+			<!-- The title's caps stop here: the review form and the menus read as text. -->
+			<div class="flex items-center gap-1.5 font-sans text-[length:var(--type-control)] font-normal normal-case tracking-normal text-foreground">
+				<span class="mr-1 font-mono text-[11px] text-muted-foreground" data-testid="diff-totals"
+					>{files.length} {files.length === 1 ? 'file' : 'files'} · <span class="text-[color:var(--code-added)]">+{additions}</span>
+					<span class="text-[color:var(--code-deleted)]">−{deletions}</span></span
+				>
+				{#if !prRef.local}<ReviewBar />{/if}<DiffLayoutBar />
+			</div>
+		</PaneTitle>
+		{#if comments.showOutdated && outdatedThreads().length}
+			<div class="flex max-h-[40vh] shrink-0 flex-col gap-2 overflow-y-auto border-b border-border p-3" data-testid="outdated-threads">
+				{#each outdatedThreads() as t (t.id)}<ThreadView thread={t} onopen={() => onthread?.({ ...t, outdated: false })} />{/each}
+			</div>
+		{/if}
+		<div class="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto p-3" bind:this={scroller} data-testid="diff-scroller">
+			{#each shown as f (f.path)}
+				<section id={anchor(f.path)} class="scroll-mt-3 overflow-clip rounded-md border border-black/40" aria-label={f.path}>
+					<DiffFileHeader {prRef} file={f} />
+					{#if !folded(f.path, f.viewed)}
+						<ChangesDiff {prRef} file={f} moves={moved} onjump={jump} />
+					{/if}
+				</section>
+			{/each}
+		</div>
 	</div>
 </div>
