@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/settings.proto.
  */
 export const file_anvil_v1_settings: GenFile = /*@__PURE__*/
-  fileDesc("ChdhbnZpbC92MS9zZXR0aW5ncy5wcm90bxIIYW52aWwudjEiwQIKCFNldHRpbmdzEhgKEGZvcmdlam9fYmFzZV91cmwYASABKAkSFQoNd2F0Y2hlZF9yZXBvcxgCIAMoCRIaChJwcl9pbmFjdGl2aXR5X2RheXMYAyABKA0SNQoRY29kZV9pbnRlbGxpZ2VuY2UYBCABKAsyGi5hbnZpbC52MS5Db2RlSW50ZWxsaWdlbmNlEiMKCGpvYl9sb2dzGAUgASgLMhEuYW52aWwudjEuSm9iTG9ncxIYCgJhaRgGIAEoCzIMLmFudmlsLnYxLkFpEh8KCWJyaWVmaW5ncxgHIAEoCzIMLmFudmlsLnYxLkFpEikKC21vZGVsX2NhbGxzGAggASgLMhQuYW52aWwudjEuTW9kZWxDYWxscxImCgl0ZXJtaW5hbHMYCSABKAsyEy5hbnZpbC52MS5UZXJtaW5hbHMiNwoJVGVybWluYWxzEhYKDmNsYXVkZV9jb21tYW5kGAEgASgJEhIKCnBpX2NvbW1hbmQYAiABKAkiHQoKTW9kZWxDYWxscxIPCgdhdF9vbmNlGAEgASgNIiUKAkFpEg0KBW1vZGVsGAEgASgJEhAKCHRoaW5raW5nGAIgASgJIjUKB0pvYkxvZ3MSFAoMbWF4X2FnZV9kYXlzGAEgASgNEhQKDG1heF90b3RhbF9tYhgCIAEoDSJTChBDb2RlSW50ZWxsaWdlbmNlEg8KB2VuYWJsZWQYASABKAgSEgoKc2hvd19zY29wZRgCIAEoCBIaChJkaXNhYmxlZF9sYW5ndWFnZXMYAyADKAkiFAoSR2V0U2V0dGluZ3NSZXF1ZXN0IjsKE0dldFNldHRpbmdzUmVzcG9uc2USJAoIc2V0dGluZ3MYASABKAsyEi5hbnZpbC52MS5TZXR0aW5ncyI9ChVVcGRhdGVTZXR0aW5nc1JlcXVlc3QSJAoIc2V0dGluZ3MYASABKAsyEi5hbnZpbC52MS5TZXR0aW5ncyI+ChZVcGRhdGVTZXR0aW5nc1Jlc3BvbnNlEiQKCHNldHRpbmdzGAEgASgLMhIuYW52aWwudjEuU2V0dGluZ3MysgEKD1NldHRpbmdzU2VydmljZRJKCgtHZXRTZXR0aW5ncxIcLmFudmlsLnYxLkdldFNldHRpbmdzUmVxdWVzdBodLmFudmlsLnYxLkdldFNldHRpbmdzUmVzcG9uc2USUwoOVXBkYXRlU2V0dGluZ3MSHy5hbnZpbC52MS5VcGRhdGVTZXR0aW5nc1JlcXVlc3QaIC5hbnZpbC52MS5VcGRhdGVTZXR0aW5nc1Jlc3BvbnNlYgZwcm90bzM");
+  fileDesc("ChdhbnZpbC92MS9zZXR0aW5ncy5wcm90bxIIYW52aWwudjEiwQIKCFNldHRpbmdzEhgKEGZvcmdlam9fYmFzZV91cmwYASABKAkSFQoNd2F0Y2hlZF9yZXBvcxgCIAMoCRIaChJwcl9pbmFjdGl2aXR5X2RheXMYAyABKA0SNQoRY29kZV9pbnRlbGxpZ2VuY2UYBCABKAsyGi5hbnZpbC52MS5Db2RlSW50ZWxsaWdlbmNlEiMKCGpvYl9sb2dzGAUgASgLMhEuYW52aWwudjEuSm9iTG9ncxIYCgJhaRgGIAEoCzIMLmFudmlsLnYxLkFpEh8KCWJyaWVmaW5ncxgHIAEoCzIMLmFudmlsLnYxLkFpEikKC21vZGVsX2NhbGxzGAggASgLMhQuYW52aWwudjEuTW9kZWxDYWxscxImCgl0ZXJtaW5hbHMYCSABKAsyEy5hbnZpbC52MS5UZXJtaW5hbHMiNwoJVGVybWluYWxzEhYKDmNsYXVkZV9jb21tYW5kGAEgASgJEhIKCnBpX2NvbW1hbmQYAiABKAkiHQoKTW9kZWxDYWxscxIPCgdhdF9vbmNlGAEgASgNIiUKAkFpEg0KBW1vZGVsGAEgASgJEhAKCHRoaW5raW5nGAIgASgJIjUKB0pvYkxvZ3MSFAoMbWF4X2FnZV9kYXlzGAEgASgNEhQKDG1heF90b3RhbF9tYhgCIAEoDSJTChBDb2RlSW50ZWxsaWdlbmNlEg8KB2VuYWJsZWQYASABKAgSEgoKc2hvd19zY29wZRgCIAEoCBIaChJkaXNhYmxlZF9sYW5ndWFnZXMYAyADKAkiFAoSR2V0U2V0dGluZ3NSZXF1ZXN0IjsKE0dldFNldHRpbmdzUmVzcG9uc2USJAoIc2V0dGluZ3MYASABKAsyEi5hbnZpbC52MS5TZXR0aW5ncyI9ChVVcGRhdGVTZXR0aW5nc1JlcXVlc3QSJAoIc2V0dGluZ3MYASABKAsyEi5hbnZpbC52MS5TZXR0aW5ncyI+ChZVcGRhdGVTZXR0aW5nc1Jlc3BvbnNlEiQKCHNldHRpbmdzGAEgASgLMhIuYW52aWwudjEuU2V0dGluZ3MiGgoYV2F0Y2hTZXNzaW9uVG9vbHNSZXF1ZXN0IkcKC1Nlc3Npb25Ub29sEgwKBHRvb2wYASABKAkSCwoDY2xpGAIgASgJEg0KBXN0YXRlGAMgASgJEg4KBm91dHB1dBgEIAEoCSJSChlXYXRjaFNlc3Npb25Ub29sc1Jlc3BvbnNlEiQKBXRvb2xzGAEgAygLMhUuYW52aWwudjEuU2Vzc2lvblRvb2wSDwoHcnVubmluZxgCIAEoCCIoChZSdW5TZXNzaW9uVG9vbHNSZXF1ZXN0Eg4KBnVwZGF0ZRgBIAEoCCIZChdSdW5TZXNzaW9uVG9vbHNSZXNwb25zZTLqAgoPU2V0dGluZ3NTZXJ2aWNlEkoKC0dldFNldHRpbmdzEhwuYW52aWwudjEuR2V0U2V0dGluZ3NSZXF1ZXN0Gh0uYW52aWwudjEuR2V0U2V0dGluZ3NSZXNwb25zZRJTCg5VcGRhdGVTZXR0aW5ncxIfLmFudmlsLnYxLlVwZGF0ZVNldHRpbmdzUmVxdWVzdBogLmFudmlsLnYxLlVwZGF0ZVNldHRpbmdzUmVzcG9uc2USXgoRV2F0Y2hTZXNzaW9uVG9vbHMSIi5hbnZpbC52MS5XYXRjaFNlc3Npb25Ub29sc1JlcXVlc3QaIy5hbnZpbC52MS5XYXRjaFNlc3Npb25Ub29sc1Jlc3BvbnNlMAESVgoPUnVuU2Vzc2lvblRvb2xzEiAuYW52aWwudjEuUnVuU2Vzc2lvblRvb2xzUmVxdWVzdBohLmFudmlsLnYxLlJ1blNlc3Npb25Ub29sc1Jlc3BvbnNlYgZwcm90bzM");
 
 /**
  * @generated from message anvil.v1.Settings
@@ -276,6 +276,115 @@ export const UpdateSettingsResponseSchema: GenMessage<UpdateSettingsResponse> = 
   messageDesc(file_anvil_v1_settings, 9);
 
 /**
+ * @generated from message anvil.v1.WatchSessionToolsRequest
+ */
+export type WatchSessionToolsRequest = Message<"anvil.v1.WatchSessionToolsRequest"> & {
+};
+
+/**
+ * Describes the message anvil.v1.WatchSessionToolsRequest.
+ * Use `create(WatchSessionToolsRequestSchema)` to create a new message.
+ */
+export const WatchSessionToolsRequestSchema: GenMessage<WatchSessionToolsRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_settings, 10);
+
+/**
+ * One tool in one CLI's directory.
+ *
+ * @generated from message anvil.v1.SessionTool
+ */
+export type SessionTool = Message<"anvil.v1.SessionTool"> & {
+  /**
+   * i-have-adhd | ponytail | pi-subagents
+   *
+   * @generated from field: string tool = 1;
+   */
+  tool: string;
+
+  /**
+   * claude | pi
+   *
+   * @generated from field: string cli = 2;
+   */
+  cli: string;
+
+  /**
+   * unknown (not checked yet) | installed | missing | installing | updating | failed
+   *
+   * @generated from field: string state = 3;
+   */
+  state: string;
+
+  /**
+   * The last commands' output when one failed; empty otherwise.
+   *
+   * @generated from field: string output = 4;
+   */
+  output: string;
+};
+
+/**
+ * Describes the message anvil.v1.SessionTool.
+ * Use `create(SessionToolSchema)` to create a new message.
+ */
+export const SessionToolSchema: GenMessage<SessionTool> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_settings, 11);
+
+/**
+ * @generated from message anvil.v1.WatchSessionToolsResponse
+ */
+export type WatchSessionToolsResponse = Message<"anvil.v1.WatchSessionToolsResponse"> & {
+  /**
+   * @generated from field: repeated anvil.v1.SessionTool tools = 1;
+   */
+  tools: SessionTool[];
+
+  /**
+   * A run (install or update) is going.
+   *
+   * @generated from field: bool running = 2;
+   */
+  running: boolean;
+};
+
+/**
+ * Describes the message anvil.v1.WatchSessionToolsResponse.
+ * Use `create(WatchSessionToolsResponseSchema)` to create a new message.
+ */
+export const WatchSessionToolsResponseSchema: GenMessage<WatchSessionToolsResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_settings, 12);
+
+/**
+ * @generated from message anvil.v1.RunSessionToolsRequest
+ */
+export type RunSessionToolsRequest = Message<"anvil.v1.RunSessionToolsRequest"> & {
+  /**
+   * @generated from field: bool update = 1;
+   */
+  update: boolean;
+};
+
+/**
+ * Describes the message anvil.v1.RunSessionToolsRequest.
+ * Use `create(RunSessionToolsRequestSchema)` to create a new message.
+ */
+export const RunSessionToolsRequestSchema: GenMessage<RunSessionToolsRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_settings, 13);
+
+/**
+ * @generated from message anvil.v1.RunSessionToolsResponse
+ */
+export type RunSessionToolsResponse = Message<"anvil.v1.RunSessionToolsResponse"> & {
+};
+
+/**
+ * Describes the message anvil.v1.RunSessionToolsResponse.
+ * Use `create(RunSessionToolsResponseSchema)` to create a new message.
+ */
+export const RunSessionToolsResponseSchema: GenMessage<RunSessionToolsResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_settings, 14);
+
+/**
  * @generated from service anvil.v1.SettingsService
  */
 export const SettingsService: GenService<{
@@ -294,6 +403,28 @@ export const SettingsService: GenService<{
     methodKind: "unary";
     input: typeof UpdateSettingsRequestSchema;
     output: typeof UpdateSettingsResponseSchema;
+  },
+  /**
+   * The tools Anvil installs into its own Claude Code and pi directories for its sessions (i-have-adhd, ponytail,
+   * pi-subagents): each one's state, then again on every change.
+   *
+   * @generated from rpc anvil.v1.SettingsService.WatchSessionTools
+   */
+  watchSessionTools: {
+    methodKind: "server_streaming";
+    input: typeof WatchSessionToolsRequestSchema;
+    output: typeof WatchSessionToolsResponseSchema;
+  },
+  /**
+   * Installs the missing ones, or with `update` updates every one, each with its project's documented commands.
+   * Refused while a run is going; answers when the run is done.
+   *
+   * @generated from rpc anvil.v1.SettingsService.RunSessionTools
+   */
+  runSessionTools: {
+    methodKind: "unary";
+    input: typeof RunSessionToolsRequestSchema;
+    output: typeof RunSessionToolsResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_anvil_v1_settings, 0);

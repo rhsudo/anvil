@@ -85,6 +85,42 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
             .unwrap()
     };
     assert_eq!(settings()["attribution"], json!({ "commit": "", "pr": "" }));
+    // No cloud features, nothing that spends tokens unasked; the 1M window stays (the reader's call).
+    let s = settings();
+    for key in [
+        "remoteControlAtStartup",
+        "enableArtifact",
+        "enableWorkflows",
+        "awaySummaryEnabled",
+    ] {
+        assert_eq!(s[key], false, "{key}");
+    }
+    assert_eq!(s["feedbackDrafts"], "off");
+    for (key, value) in [
+        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+        ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
+        ("CLAUDE_CODE_DISABLE_CRON", "1"),
+        ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+        ("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH", "1"),
+        ("PONYTAIL_DEFAULT_MODE", "ultra"),
+    ] {
+        assert_eq!(s["env"][key], value, "{key}");
+    }
+    assert!(s["env"]["CLAUDE_CODE_DISABLE_1M_CONTEXT"].is_null());
+    // pi reads the reader's `~/.agents/skills` whatever its directory: excluded by absolute path.
+    let pi_settings = || -> Value {
+        serde_json::from_str(&std::fs::read_to_string(root.join("pi/settings.json")).unwrap())
+            .unwrap()
+    };
+    let agents_skills = format!("!{}/**", home.path().join(".agents/skills").display());
+    assert_eq!(pi_settings()["skills"], json!([agents_skills]));
+    // i-have-adhd always on, in each CLI's documented way.
+    assert!(root.join("claude/.i-have-adhd-always").exists());
+    let adhd = || -> Value {
+        serde_json::from_str(&std::fs::read_to_string(root.join("pi/i-have-adhd.json")).unwrap())
+            .unwrap()
+    };
+    assert_eq!(adhd()["alwaysOn"], true);
     // The Stop hooks: Claude Code's runs the relay (one shell word per path), pi's extension talks to the socket.
     let stop = &settings()["hooks"]["Stop"][0]["hooks"][0];
     assert_eq!(
@@ -110,14 +146,23 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
     }
 
     // What the reader (or the CLI) put there stays across a restart.
-    std::fs::write(root.join("pi/settings.json"), r#"{"theme":"mine"}"#).unwrap();
+    std::fs::write(
+        root.join("pi/settings.json"),
+        r#"{"theme":"mine","skills":["!old/**"]}"#,
+    )
+    .unwrap();
     let mut claude = claude;
     claude["numStartups"] = json!(7);
     claude["mcpServers"]["theirs"] = json!({ "url": "http://example/mcp" });
     std::fs::write(root.join("claude/.claude.json"), claude.to_string()).unwrap();
     std::fs::write(
         root.join("claude/settings.json"),
-        r#"{"theme":"dark","attribution":{"commit":"mine"}}"#,
+        r#"{"theme":"dark","attribution":{"commit":"mine"},"env":{"MINE":"1","CLAUDE_CODE_DISABLE_CRON":"0"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("pi/i-have-adhd.json"),
+        r#"{"alwaysOn":false,"hideStatus":true}"#,
     )
     .unwrap();
     let token = cli.token().0.clone();
@@ -126,8 +171,9 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
     again.write(Path::new("/data/b.sock")).unwrap();
     assert_eq!(again.token().0, token, "the token outlives a restart");
     assert_eq!(
-        std::fs::read_to_string(root.join("pi/settings.json")).unwrap(),
-        r#"{"theme":"mine"}"#
+        pi_settings(),
+        json!({ "theme": "mine", "skills": ["!old/**", agents_skills] }),
+        "the reader's keys and skill entries stay"
     );
     let claude: Value =
         serde_json::from_str(&std::fs::read_to_string(root.join("claude/.claude.json")).unwrap())
@@ -135,6 +181,16 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
     assert_eq!(claude["numStartups"], 7);
     assert_eq!(settings()["theme"], "dark");
     assert_eq!(settings()["attribution"], json!({ "commit": "", "pr": "" }));
+    assert_eq!(
+        settings()["env"]["MINE"],
+        "1",
+        "the reader's own env key stays"
+    );
+    assert_eq!(settings()["env"]["CLAUDE_CODE_DISABLE_CRON"], "1");
+    assert_eq!(
+        (adhd()["alwaysOn"].clone(), adhd()["hideStatus"].clone()),
+        (json!(true), json!(true))
+    );
     assert_eq!(claude["mcpServers"]["theirs"]["url"], "http://example/mcp");
     assert_eq!(
         claude["mcpServers"]["anvil"]["args"],

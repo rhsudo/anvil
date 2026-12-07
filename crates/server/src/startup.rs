@@ -93,6 +93,16 @@ pub async fn start(db: &Path, who: &str) -> io::Result<Started> {
     if let Err(e) = actors.terminals.cli().write(&socket) {
         eprintln!("anvil: setting up the CLI directories failed: {e}");
     }
+    // The reader's essentials in those directories: installed if missing, in the background (Settings shows how it
+    // went). `ANVIL_SESSION_TOOLS=off` skips it, for the e2e server, whose sessions run a fake CLI.
+    if std::env::var("ANVIL_SESSION_TOOLS").as_deref() != Ok("off") {
+        let tools = actors.session_tools.clone();
+        tokio::spawn(async move {
+            if let Err(e) = tools.run(false).await {
+                eprintln!("anvil: installing the session tools failed: {e:?}");
+            }
+        });
+    }
     Ok(Started { actors, lock })
 }
 

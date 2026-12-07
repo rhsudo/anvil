@@ -12,7 +12,7 @@ use support::{call, serve, stream};
 
 /// Stands in for an agent CLI: writes what reached its environment (never the token itself, only whether it
 /// matches Anvil's token file), then waits.
-const FAKE: &str = r#"sh -c 'd="$CLAUDE_CONFIG_DIR$PI_CODING_AGENT_DIR"; tok=$(cat "$(dirname "${d:-/nonexistent/x}")/mcp-token" 2>/dev/null); if [ -n "$ANVIL_MCP_TOKEN" ] && [ "$ANVIL_MCP_TOKEN" = "$tok" ]; then m=match; else m=no; fi; printf "dir=%s\ntoken=%s\nsession=%s\ntimeout=%s\n" "$CLAUDE_CONFIG_DIR$PI_CODING_AGENT_DIR" "$m" "$ANVIL_SESSION" "$MCP_TOOL_TIMEOUT" > env.txt; exec cat' fake"#;
+const FAKE: &str = r#"sh -c 'd="$CLAUDE_CONFIG_DIR$PI_CODING_AGENT_DIR"; tok=$(cat "$(dirname "${d:-/nonexistent/x}")/mcp-token" 2>/dev/null); if [ -n "$ANVIL_MCP_TOKEN" ] && [ "$ANVIL_MCP_TOKEN" = "$tok" ]; then m=match; else m=no; fi; printf "dir=%s\ntoken=%s\nsession=%s\ntimeout=%s\nponytail=%s\n" "$CLAUDE_CONFIG_DIR$PI_CODING_AGENT_DIR" "$m" "$ANVIL_SESSION" "$MCP_TOOL_TIMEOUT" "$PONYTAIL_DEFAULT_MODE" > env.txt; exec cat' fake"#;
 
 struct Anvil {
     dir: tempfile::TempDir,
@@ -361,6 +361,7 @@ async fn a_new_issue_session_gets_anvils_cli_directory_and_token_but_its_row_and
             "timeout=\n"
         };
         assert!(got.contains(timeout), "{got}");
+        assert!(got.contains("ponytail=ultra\n"), "{got}");
 
         let (argv,): (String,) = sqlx::query_as("SELECT argv FROM terminals WHERE id = ?")
             .bind(&session)
