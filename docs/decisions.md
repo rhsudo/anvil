@@ -162,6 +162,8 @@ The desktop redesign (`.ai/Anvil-desktop-UI-redesign`, local) is built as a pack
 
 ## New issue: `/mcp` and Anvil's CLI directories (goals/new-issue)
 
+*Superseded 2026-12-07 by "Agent sessions run on the reader's own CLI setup" (below): Anvil's own CLI directories go. Until that change lands, the text here describes the code.*
+
 *Since goals/tauri group 5 the MCP server and the Stop hook answer on Anvil's Unix socket, not HTTP (above, "No TCP port in the app"); the guard below is now the socket's 0600 mode plus the token in the hello, and the session comes from the hello instead of `X-Anvil-Session`. The rest stands.*
 
 **Anvil's MCP server is `/mcp` on Anvil's own address** (`local/mcp.rs`, `rmcp` 3.12, streamable HTTP, stateless: `with_legacy_session_mode(false)`, JSON responses). HTTP rather than a stdio bridge or a Unix socket, so it keeps working when Anvil later runs behind an HTTPS proxy. Any local process or web page can reach 127.0.0.1, so it is guarded like the terminal socket:
@@ -272,4 +274,30 @@ the reader's approval of their plan in Anvil. Context comes from Anvil, so any a
     falls back to the terminal's confirm.
   - Anvil's own guard: `complete_step` is refused until the group's latest draft is approved. `group_status` carries
     that decision and its feedback. The goal page shows each group's approved plan.
+
+## Agent sessions run on the reader's own CLI setup (decided 2026-12-07)
+
+Issue, setup and group sessions run Claude Code and pi on the reader's own configuration, and Anvil adds its pieces to
+each launch. This replaces Anvil's own CLI directories (`cli/claude`, `cli/pi`, "New issue: `/mcp`" above): an agent
+without the reader's skills, plugins, extensions, MCP servers and memory is no use in Anvil. Guide, AI review and Chat
+keep their isolated pi for now.
+
+- **The reader owns the setup:** installing both CLIs, signing in, models, and every skill, plugin, extension, MCP
+  server, hook, memory and setting. Anvil never writes to `~/.claude` or `~/.pi`, and sets neither
+  `CLAUDE_CONFIG_DIR` nor `PI_CODING_AGENT_DIR`.
+- **Anvil adds only its own pieces, on every launch, from its binary,** never installed and nothing left behind:
+  - Claude Code (2.1.337): `--mcp-config` (the `anvil` server), `--settings` (the Stop and `ExitPlanMode` hooks,
+    attribution off), `--plugin-dir` (Anvil's skills);
+  - pi (1.8.0): `-e` (the plan and stop extensions, and one extension carrying Anvil's tools to its socket, as pi has
+    no per-session MCP flag), `--skill` (Anvil's skills).
+- **The token and session id reach the session through its environment only**, as before (invariant 7).
+- **Anvil's gates hold on its side** (`complete_step` refuses before the draft is approved), so the reader's own hooks
+  and permissions running alongside can't open them.
+- **To settle in the change:** the reader's Plannotator plugin also gates `ExitPlanMode`, so a group session's plan
+  would be asked twice; transcripts are read from `~/.claude/projects` and `~/.pi/agent/sessions` instead of Anvil's
+  directories.
+- **A sandbox (later) is a second launch mode, not a replacement:** the same flags, plus what the sandbox sees of the
+  reader's setup (a writable overlay: both CLIs write their state there), how it reaches Anvil's socket, and how
+  strong it is (Claude Code's own `sandbox` settings, or a container for pi). Anvil-managed configuration would have
+  had to be rebuilt in every sandbox image.
 
