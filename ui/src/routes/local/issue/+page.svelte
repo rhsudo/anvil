@@ -264,7 +264,7 @@
 							</li>
 						{/each}
 					</ol>
-					{#if !got.stages.some((s) => s.stage === 'interview')}
+					{#if got.issue.sessionId && !got.stages.some((s) => s.stage === 'interview')}
 						<p class="text-muted-foreground">The conversation is read from the session's transcript when the issue is saved.</p>
 					{/if}
 				</section>

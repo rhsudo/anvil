@@ -1030,18 +1030,23 @@ impl Db {
         let mut tx = self.pool.begin().await?;
         // The session's goal: the group it runs, or the goal it sets up.
         // A group session runs in a worktree that Close removes: its issues keep the goal's folder instead.
-        let group: Option<(String, i64, String)> = sqlx::query_as(
-            "SELECT gg.goal_id, gg.n, g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
-             WHERE gg.session_id = ? AND gg.state = 'running'",
-        )
-        .bind(&n.session)
-        .fetch_optional(&mut *tx)
-        .await?;
-        let setup: Option<String> =
-            sqlx::query_scalar("SELECT id FROM goals WHERE session_id = ? AND progress = 'setup'")
-                .bind(&n.session)
-                .fetch_optional(&mut *tx)
-                .await?;
+        // No session (the reader's own issue): nothing to look up, and a goal still starting has `session_id = ''`.
+        let (mut group, mut setup): (Option<(String, i64, String)>, Option<String>) = (None, None);
+        if !n.session.is_empty() {
+            group = sqlx::query_as(
+                "SELECT gg.goal_id, gg.n, g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+                 WHERE gg.session_id = ? AND gg.state = 'running'",
+            )
+            .bind(&n.session)
+            .fetch_optional(&mut *tx)
+            .await?;
+            setup = sqlx::query_scalar(
+                "SELECT id FROM goals WHERE session_id = ? AND progress = 'setup'",
+            )
+            .bind(&n.session)
+            .fetch_optional(&mut *tx)
+            .await?;
+        }
         let (mut goal, mut group_n, cwd) = match (group, setup) {
             (Some((g, n, cwd)), _) => (Some(g), Some(n), cwd),
             (None, Some(g)) => (Some(g), None, n.cwd.clone()),
@@ -1300,7 +1305,7 @@ impl Db {
                 from: json!({ "progress": "approved" }),
                 to: json!({ "progress": "saved", "state": "open" }),
             })
-        } else if conversation || kept {
+        } else if conversation || (kept && !r.2.is_empty()) {
             // Saved again: the conversation or the kept issue read anew.
             Some(Change {
                 subject: Subject::Issue,

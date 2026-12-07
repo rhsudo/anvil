@@ -26,6 +26,8 @@ service IssueService {
   rpc AddIssueComment(AddIssueCommentRequest) returns (AddIssueCommentResponse);
   // What the issue is about.
   rpc SetIssueType(SetIssueTypeRequest) returns (SetIssueTypeResponse);
+  // An issue the reader writes themselves, with no session (New issue's Save as written): saved and open at once.
+  rpc CreateIssue(CreateIssueRequest) returns (CreateIssueResponse);
   // Hides it from the lists; it is kept, with its history.
   rpc ArchiveIssue(ArchiveIssueRequest) returns (ArchiveIssueResponse);
   // One issue as GetIssue reads it, then again after each recorded change. Opening it checks its linked PRs: one
@@ -176,6 +178,20 @@ message SetIssueTypeRequest {
 }
 
 message SetIssueTypeResponse {
+  Issue issue = 1;
+}
+
+message CreateIssueRequest {
+  // The repository it is about, as Local lists it.
+  string cwd = 1;
+  // bug | work | idea. A correction comes from its goal's page.
+  string type = 2;
+  string title = 3;
+  // Markdown.
+  string body = 4;
+}
+
+message CreateIssueResponse {
   Issue issue = 1;
 }
 

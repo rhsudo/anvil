@@ -167,7 +167,9 @@ asking only what they leave open), **work** (drafted, then a short scope check) 
 before). The first interview of every problem, however complete, was the reader's first finding. The type reaches the
 session in its first words (`Type: bug.`) and the skill branches on it; the session's row keeps it (`terminals.
 issue_type`), and its issue is created with it at the first proposal. A correction is not offered: it needs the goal it
-changes (the goal page's form). A research type is a future goal of its own.*
+changes (the goal page's form). A research type is a future goal of its own. Beside the agents, **Save as written**
+keeps the reader's own title and body as the issue (`IssueService.CreateIssue`, the ledger's `create` with the reader
+as author): saved and open at once, no session, no model.*
 
 *Kept 2026-12-07: Anvil's own CLI directories stay, and Anvil installs a fixed set of the reader's tools into them ("Agent sessions: Anvil's CLI directories with the reader's essentials", below).*
 
