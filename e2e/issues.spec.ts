@@ -336,3 +336,72 @@ test('a New issue session comes back after exit; Close saves its issue, Cancel d
 		await setCommands(page, '');
 	}
 });
+
+// The issue ledger (goals/workflow-in-app, group 1): a saved issue has a type and a state, Close needs evidence and
+// Park a reason, comments and every change show in one timeline with who made them, and the page follows changes made
+// elsewhere live. (Elsewhere is the API, not a second tab: two tabs' streams use up the browser's six connections to
+// one host, the stream limit accepted until the Tauri app.)
+test('a saved issue is typed, parked, reopened, commented on and closed with evidence; its page follows live', async ({ page }) => {
+	test.setTimeout(90_000);
+	await setCommands(page, fake);
+	const dir = repo();
+	try {
+		await page.goto('/local');
+		await page.getByLabel('Repository folder').fill(dir);
+		await page.getByRole('button', { name: 'Add' }).click();
+		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
+
+		await newIssue(page, dir, 'The ledger', 'Start with Claude Code');
+		await say(page, 'propose Track every change');
+		await page.getByRole('region', { name: 'Proposed issue' }).getByRole('button', { name: 'Approve', exact: true }).click();
+		const approved = page.getByRole('complementary', { name: 'Approved issue' });
+		await approved.getByRole('button', { name: 'Bug' }).click();
+		await expect(approved.getByRole('button', { name: 'Bug' })).toHaveAttribute('aria-pressed', 'true');
+		await approved.getByRole('button', { name: 'Save' }).click();
+		await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil, not filed.');
+		await approved.getByRole('link', { name: 'Open the issue' }).click();
+		await expect(page.getByTestId('issue-state')).toHaveText('open');
+		const id = new URL(page.url()).searchParams.get('id')!;
+
+		const state = page.getByRole('group', { name: 'Issue state' });
+		await expect(state.getByRole('button', { name: 'Close' })).toBeDisabled();
+		await expect(state.getByRole('button', { name: 'Park' })).toBeDisabled();
+		await state.getByLabel('Evidence or reason').fill('After the redesign.');
+		await state.getByRole('button', { name: 'Park' }).click();
+		await expect(page.getByTestId('issue-state')).toHaveText('parked');
+		await state.getByRole('button', { name: 'Reopen' }).click();
+		await expect(page.getByTestId('issue-state')).toHaveText('open');
+
+		await page.getByLabel('Comment on the issue').fill('Seen on the Changes tab.');
+		await page.getByRole('button', { name: 'Comment', exact: true }).click();
+		await expect(page.getByLabel('Comment on the issue')).toHaveValue('');
+		await expect(page.getByTestId('timeline-entry').filter({ hasText: 'Seen on the Changes tab.' })).toContainText('You commented');
+		// A change made elsewhere shows without a reload.
+		expect((await api(page, 'IssueService/AddIssueComment', { id, body: 'From elsewhere.' })).ok()).toBe(true);
+		await expect(page.getByTestId('timeline-entry').filter({ hasText: 'From elsewhere.' })).toBeVisible();
+
+		await state.getByLabel('Evidence or reason').fill('Fixed by hand.');
+		await state.getByRole('button', { name: 'Close' }).click();
+		await expect(page.getByTestId('issue-state')).toHaveText('closed');
+		const timeline = page.getByTestId('timeline-entry');
+		await expect(timeline.filter({ hasText: 'Proposal 1: approved' })).toContainText('Session ');
+		await expect(timeline.filter({ hasText: 'You type work → bug' })).toHaveCount(1);
+		await expect(timeline.filter({ hasText: 'You saved it: open' })).toHaveCount(1);
+		await expect(timeline.filter({ hasText: 'open → parked' })).toContainText('Reason: After the redesign.');
+		await expect(timeline.filter({ hasText: 'parked → open' })).toHaveCount(1);
+		await expect(timeline.filter({ hasText: 'open → closed' })).toContainText('Evidence (note): Fixed by hand.');
+
+		// Local lists it as a closed bug; archived, it leaves the list.
+		await page.goto('/local');
+		const listed = page.getByRole('list', { name: `Issues in ${basename(dir)}` }).getByTestId('issue');
+		await expect(listed.getByTestId('issue-type-state')).toHaveText('bug · closed');
+		await listed.getByRole('link', { name: 'Track every change' }).click();
+		await page.getByRole('button', { name: 'Archive' }).click();
+		await expect(page.getByText(/archived/).first()).toBeVisible();
+		await page.goto('/local');
+		await expect(page.getByRole('list', { name: `Issues in ${basename(dir)}` })).toBeHidden();
+	} finally {
+		await cleanup(page, dir);
+		await setCommands(page, '');
+	}
+});

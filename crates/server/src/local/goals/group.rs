@@ -9,6 +9,19 @@ use std::time::Duration;
 use super::*;
 use crate::local::terminals::GROUP;
 
+/// A change to a goal's group `n`, for the ledger.
+fn group_change<'a>(goal: &'a str, n: i64, action: &'a str, from: Value, to: Value) -> Change<'a> {
+    let mut to = to;
+    to["group"] = json!(n);
+    Change {
+        subject: Subject::Goal,
+        id: goal,
+        action,
+        from,
+        to,
+    }
+}
+
 /// How long a verify command may run before it is stopped and counts as failed.
 const VERIFY_LIMIT: Duration = Duration::from_secs(10 * 60);
 /// How much of a verify's output is kept: its last lines.
@@ -114,7 +127,12 @@ struct StartJob {
 
 impl StartJob {
     /// Makes (or reuses) the worktree, writes the goal's copy into it, and starts the group session.
-    async fn run(self, pool: SqlitePool, terminals: Terminals) -> Result<String, AppError> {
+    async fn run(
+        self,
+        pool: SqlitePool,
+        ledger: Ledger,
+        terminals: Terminals,
+    ) -> Result<String, AppError> {
         let repo = Path::new(&self.cwd)
             .file_name()
             .map_or_else(|| "repo".into(), |n| n.to_string_lossy().into_owned());
@@ -182,24 +200,37 @@ impl StartJob {
                 GROUP,
             )
             .await?;
-        let linked = sqlx::query(
-            "UPDATE goal_groups SET state = 'running', session_id = ?, branch = ?, worktree = ?, base = ?, \
-             patch_path = '' WHERE goal_id = ? AND n = ?",
-        )
-        .bind(&session.id)
-        .bind(&branch)
-        .bind(&path_s)
-        .bind(&base)
-        .bind(&self.goal)
-        .bind(self.n)
-        .execute(&pool)
+        let linked = async {
+            let mut tx = pool.begin().await?;
+            sqlx::query(
+                "UPDATE goal_groups SET state = 'running', session_id = ?, branch = ?, worktree = ?, base = ?, \
+                 patch_path = '' WHERE goal_id = ? AND n = ?",
+            )
+            .bind(&session.id)
+            .bind(&branch)
+            .bind(&path_s)
+            .bind(&base)
+            .bind(&self.goal)
+            .bind(self.n)
+            .execute(&mut *tx)
+            .await?;
+            let change = group_change(
+                &self.goal,
+                self.n,
+                "group",
+                json!({ "state": "not_started" }),
+                json!({ "state": "running", "session": session.id, "branch": branch }),
+            );
+            ledger::record(&mut tx, &Actor::Reader, change).await?;
+            ledger.commit(tx).await
+        }
         .await;
         if let Err(e) = linked {
             // A session no group knows could never be closed: end it. The write's error is the one returned.
             if let Err(u) = terminals.end(&session.id, "cancelled").await {
                 eprintln!("anvil: ending an unlinked group session failed: {u:?}");
             }
-            return Err(e.into());
+            return Err(e);
         }
         Ok(session.id)
     }
@@ -625,6 +656,7 @@ impl GoalsServer {
                 "Say how the work departs from the plan.".into(),
             ));
         }
+        let mut tx = self.pool().begin().await?;
         sqlx::query(
             "INSERT INTO goal_deviations (goal_id, group_n, text, created_ms) VALUES (?, ?, ?, ?)",
         )
@@ -632,9 +664,17 @@ impl GoalsServer {
         .bind(r.n)
         .bind(text)
         .bind(now_ms())
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
-        Ok(())
+        let change = group_change(
+            &r.goal,
+            r.n,
+            "deviation",
+            Value::Null,
+            json!({ "text": text }),
+        );
+        ledger::record(&mut tx, &Actor::Session(session.to_owned()), change).await?;
+        self.ledger.commit(tx).await
     }
 
     async fn finish_group(&self, session: &str, notes: &str) -> Result<(), AppError> {
@@ -644,13 +684,22 @@ impl GoalsServer {
                 "Step {id} is still open: every step must pass before finish_group."
             )));
         }
+        let mut tx = self.pool().begin().await?;
         sqlx::query("UPDATE goal_groups SET notes = ? WHERE goal_id = ? AND n = ?")
             .bind(notes.trim())
             .bind(&r.goal)
             .bind(r.n)
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await?;
-        Ok(())
+        let change = group_change(
+            &r.goal,
+            r.n,
+            "finished",
+            Value::Null,
+            json!({ "notes": notes.trim() }),
+        );
+        ledger::record(&mut tx, &Actor::Session(session.to_owned()), change).await?;
+        self.ledger.commit(tx).await
     }
 
     /// The reader ticks the running group's next step, when it is manual.
@@ -679,45 +728,78 @@ impl GoalsServer {
             }
             None => return Err(AppError::Precondition("Every step is done.".into())),
         }
+        let mut tx = self.pool().begin().await?;
         sqlx::query("UPDATE goal_steps SET done_ms = ? WHERE goal_id = ? AND id = ?")
             .bind(now_ms())
             .bind(goal)
             .bind(step)
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await?;
-        Ok(())
+        let change = group_change(
+            goal,
+            n,
+            "step",
+            Value::Null,
+            json!({ "step": step, "done": true }),
+        );
+        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        self.ledger.commit(tx).await
     }
 
     /// Group done: a closed group counts as done without a merge, and the next group starts from its branch.
     async fn group_done(&self, goal: &str, n: i64) -> Result<(), AppError> {
+        let mut tx = self.pool().begin().await?;
         let done = sqlx::query(
             "UPDATE goal_groups SET state = 'done', done_by = 'reader' WHERE goal_id = ? AND n = ? \
              AND state = 'closed'",
         )
         .bind(goal)
         .bind(n)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
         if done.rows_affected() == 0 {
             return Err(AppError::Precondition(
                 "Only a closed group can be marked done.".into(),
             ));
         }
-        goal_done(self.pool(), goal).await
+        let change = group_change(
+            goal,
+            n,
+            "group",
+            json!({ "state": "closed" }),
+            json!({ "state": "done", "by": "reader" }),
+        );
+        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        goal_done(&mut tx, &Actor::Reader, goal).await?;
+        self.ledger.commit(tx).await
     }
 }
 
-/// The last group done: the goal is done.
-async fn goal_done(pool: &SqlitePool, goal: &str) -> Result<(), AppError> {
-    sqlx::query(
+/// The last group done: the goal is done, in the same transaction as the group.
+async fn goal_done(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    actor: &Actor,
+    goal: &str,
+) -> Result<(), AppError> {
+    let done = sqlx::query(
         "UPDATE goals SET progress = 'done', updated_ms = ? WHERE id = ? AND progress = 'ready' \
          AND NOT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND state != 'done')",
     )
     .bind(now_ms())
     .bind(goal)
     .bind(goal)
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
+    if done.rows_affected() > 0 {
+        let change = Change {
+            subject: Subject::Goal,
+            id: goal,
+            action: "progress",
+            from: json!({ "progress": "ready" }),
+            to: json!({ "progress": "done" }),
+        };
+        ledger::record(tx, actor, change).await?;
+    }
     Ok(())
 }
 
@@ -725,6 +807,7 @@ async fn goal_done(pool: &SqlitePool, goal: &str) -> Result<(), AppError> {
 /// deleted in the main checkout.
 async fn check_merged(
     pool: SqlitePool,
+    ledger: Ledger,
     goal: String,
     cwd: String,
     waiting: Vec<(i64, i64, String)>,
@@ -753,14 +836,28 @@ async fn check_merged(
         if !pr.merged {
             continue;
         }
-        sqlx::query(
+        let forgejo = Actor::System("forgejo");
+        let mut tx = pool.begin().await?;
+        let done = sqlx::query(
             "UPDATE goal_groups SET state = 'done', done_by = 'merge' WHERE goal_id = ? AND n = ? \
              AND state = 'closed'",
         )
         .bind(&goal)
         .bind(n)
-        .execute(&pool)
+        .execute(&mut *tx)
         .await?;
+        if done.rows_affected() > 0 {
+            let change = group_change(
+                &goal,
+                n,
+                "group",
+                json!({ "state": "closed" }),
+                json!({ "state": "done", "by": "merge", "pr": number }),
+            );
+            ledger::record(&mut tx, &forgejo, change).await?;
+            goal_done(&mut tx, &forgejo, &goal).await?;
+        }
+        ledger.commit(tx).await?;
         // Merged on Forgejo (often squashed), so `-D`: git can't see the merge locally.
         if !branch.is_empty()
             && let Err(e) = crate::local::git(&cwd, &["branch", "-D", &branch]).await
@@ -768,12 +865,12 @@ async fn check_merged(
             eprintln!("anvil: deleting merged branch {branch} failed: {e:?}");
         }
     }
-    goal_done(&pool, &goal).await
+    Ok(())
 }
 
 /// Close off the loop: the checks; when origin is on the configured Forgejo, the push and the PR; then the worktree
 /// goes and the branch stays.
-async fn close(r: Running, pool: SqlitePool, pr: Pr) -> Result<(), AppError> {
+async fn close(r: Running, pool: SqlitePool, ledger: Ledger, pr: Pr) -> Result<(), AppError> {
     check_commits(&r.worktree, &r.base).await?;
     let repo = crate::local::issues::repo_of(&pool, &r.cwd).await;
     let opened: Option<i64> =
@@ -804,28 +901,52 @@ async fn close(r: Running, pool: SqlitePool, pr: Pr) -> Result<(), AppError> {
                 "The branch is pushed, but Forgejo refused the PR: {e}"
             ))
         })?;
+        let mut tx = pool.begin().await?;
         sqlx::query("UPDATE goal_groups SET pr_number = ?, pr_url = ? WHERE goal_id = ? AND n = ?")
             .bind(number)
-            .bind(url)
+            .bind(&url)
             .bind(&r.goal)
             .bind(r.n)
-            .execute(&pool)
+            .execute(&mut *tx)
             .await?;
+        let change = group_change(
+            &r.goal,
+            r.n,
+            "pr",
+            Value::Null,
+            json!({ "pr": number, "url": url }),
+        );
+        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        ledger.commit(tx).await?;
     }
     crate::local::git(&r.cwd, &["worktree", "remove", &r.worktree]).await?;
+    let mut tx = pool.begin().await?;
     sqlx::query(
         "UPDATE goal_groups SET state = 'closed', worktree = '' WHERE goal_id = ? AND n = ?",
     )
     .bind(&r.goal)
     .bind(r.n)
-    .execute(&pool)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    let change = group_change(
+        &r.goal,
+        r.n,
+        "group",
+        json!({ "state": "running" }),
+        json!({ "state": "closed", "pushed": publish }),
+    );
+    ledger::record(&mut tx, &Actor::Reader, change).await?;
+    ledger.commit(tx).await
 }
 
 /// Cancel off the loop: the work is saved as a patch, the worktree and branch go, and the group is not started
 /// again. Work that cannot be saved keeps its worktree; the group is reset either way, and what went wrong returned.
-async fn cancel(r: Running, pool: SqlitePool, data: PathBuf) -> Result<(), AppError> {
+async fn cancel(
+    r: Running,
+    pool: SqlitePool,
+    ledger: Ledger,
+    data: PathBuf,
+) -> Result<(), AppError> {
     let mut problems = vec![];
     // A Close that failed after its push left the branch on origin (and maybe a PR): a restart starts from the base
     // again, so the old branch would refuse its push.
@@ -911,7 +1032,15 @@ async fn cancel(r: Running, pool: SqlitePool, data: PathBuf) -> Result<(), AppEr
     .bind(r.n)
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
+    let change = group_change(
+        &r.goal,
+        r.n,
+        "group",
+        json!({ "state": "running" }),
+        json!({ "state": "not_started", "cancelled": true, "patch": patch, "kept": kept }),
+    );
+    ledger::record(&mut tx, &Actor::Reader, change).await?;
+    ledger.commit(tx).await?;
     if !problems.is_empty() {
         return Err(AppError::Precondition(format!(
             "The group is cancelled, but {}.",
@@ -933,9 +1062,14 @@ impl HandleCall<goal::StartGroup> for GoalsServer {
         };
         // Marked busy in the loop, so a second Start (or a Close) is refused while the worktree is made.
         self.busy.insert(m.goal_id.clone());
-        let (pool, terminals, goal) = (self.pool.clone(), self.terminals.clone(), m.goal_id);
+        let (pool, ledger, terminals, goal) = (
+            self.pool.clone(),
+            self.ledger.clone(),
+            self.terminals.clone(),
+            m.goal_id,
+        );
         Reply::then(async move {
-            let started = job.run(pool, terminals).await;
+            let started = job.run(pool, ledger, terminals).await;
             move |s: &mut GoalsServer| {
                 s.busy.remove(&goal);
                 started
@@ -990,21 +1124,39 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
                 "A verify is running already: wait for its result.".into(),
             )));
         }
-        let (pool, id) = (self.pool.clone(), m.id.trim().to_owned());
+        let (pool, ledger, id) = (
+            self.pool.clone(),
+            self.ledger.clone(),
+            m.id.trim().to_owned(),
+        );
+        let actor = Actor::Session(m.session.clone());
         Reply::then(async move {
             let (passed, output) = run_verify(&r.worktree, &verify).await;
-            let written = sqlx::query(
-                "UPDATE goal_steps SET output = ?, done_ms = ? WHERE goal_id = ? AND id = ? AND done_ms IS NULL",
-            )
-            .bind(&output)
-            .bind(passed.then(now_ms))
-            .bind(&r.goal)
-            .bind(&id)
-            .execute(&pool)
+            let written = async {
+                let mut tx = pool.begin().await?;
+                sqlx::query(
+                    "UPDATE goal_steps SET output = ?, done_ms = ? WHERE goal_id = ? AND id = ? AND done_ms IS NULL",
+                )
+                .bind(&output)
+                .bind(passed.then(now_ms))
+                .bind(&r.goal)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+                let change = group_change(
+                    &r.goal,
+                    r.n,
+                    "step",
+                    Value::Null,
+                    json!({ "step": id, "done": passed, "verified": true }),
+                );
+                ledger::record(&mut tx, &actor, change).await?;
+                ledger.commit(tx).await
+            }
             .await;
             move |s: &mut GoalsServer| {
                 s.busy.remove(&r.goal);
-                written.map(|_| (passed, output)).map_err(AppError::from)
+                written.map(|_| (passed, output))
             }
         })
     }
@@ -1070,7 +1222,13 @@ impl HandleCall<goal::CheckMerged> for GoalsServer {
         };
         let cwd = rows[0].3.clone();
         let waiting = rows.into_iter().map(|(n, pr, b, _)| (n, pr, b)).collect();
-        Reply::off(check_merged(self.pool.clone(), m.id, cwd, waiting))
+        Reply::off(check_merged(
+            self.pool.clone(),
+            self.ledger.clone(),
+            m.id,
+            cwd,
+            waiting,
+        ))
     }
 }
 
@@ -1102,9 +1260,9 @@ impl HandleCall<goal::CloseGroup> for GoalsServer {
                 "This goal's group is busy (a verify or a start): try again in a moment.".into(),
             )));
         }
-        let (pool, goal) = (self.pool.clone(), r.goal.clone());
+        let (pool, ledger, goal) = (self.pool.clone(), self.ledger.clone(), r.goal.clone());
         Reply::then(async move {
-            let closed = close(r, pool, pr).await;
+            let closed = close(r, pool, ledger, pr).await;
             move |s: &mut GoalsServer| {
                 s.busy.remove(&goal);
                 closed
@@ -1124,8 +1282,8 @@ impl HandleCall<goal::CancelGroup> for GoalsServer {
             Err(e) => return Reply::now(Err(e)),
         };
         // Cancel always goes ahead: its session has ended already.
-        let (pool, data) = (self.pool.clone(), self.data_dir());
-        Reply::off(cancel(r, pool, data))
+        let (pool, ledger, data) = (self.pool.clone(), self.ledger.clone(), self.data_dir());
+        Reply::off(cancel(r, pool, ledger, data))
     }
 }
 

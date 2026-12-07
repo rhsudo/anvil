@@ -8,6 +8,7 @@
 pub mod cli_dirs;
 pub mod goals;
 pub mod issues;
+pub mod ledger;
 pub mod mcp;
 pub mod proposals;
 pub mod pty;

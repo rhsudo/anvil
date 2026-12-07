@@ -49,6 +49,11 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 3. **Persistence**: add `crates/server/migrations/NNNN_<area>.sql`; JSON columns hold core serde types. Write through
    an awaited call inside the handler (`QueueActor::commit`, `review/queue.rs:715`) so the write lands before the next
    message and a reload never misses it.
+   **Issues and goals are a ledger** (`docs/decisions.md`, The issue ledger): every write to `issues`, `issue_*`,
+   `goals` or `goal_*` opens a transaction, makes the change, calls `ledger::record` with the actor and a
+   `{from, to}` snapshot, and commits with `Ledger::commit` (which moves the revision `WatchIssue` follows). A helper
+   that takes the caller's `Transaction` may write without recording; its caller records. Nothing is deleted from
+   them: archive, or give the row a state the lists skip. `ledger.rs`'s scan test fails on a write without its event.
 4. **Events**: add a variant to `Event` (`actors.rs:485`) and cast it with `Publish` (`actors.rs:518`). The bus replays
    the latest queue snapshot to new subscribers; do the same for any state a fresh page needs at once.
 5. **Register** the server: a `Handle` field in `Actors` and a `ChildSpec` under the root in `start_actors_with`

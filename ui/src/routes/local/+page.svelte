@@ -168,6 +168,7 @@
 									<li class="flex items-baseline gap-3 py-1.5 pl-6 pr-3 hover:bg-muted" data-testid="issue">
 										<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- issueLink() resolves the route -->
 										<a class="font-sans text-[13px] text-foreground hover:underline" href={issueLink(i)}>{i.title}</a>
+										<span class="font-mono text-[11px] text-muted-foreground" data-testid="issue-type-state">{i.type}{#if i.state}&nbsp;· {i.state.replaceAll('_', ' ')}{/if}</span>
 										<span class="font-sans text-[12px] text-muted-foreground">
 											<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Forgejo's page, outside Anvil -->
 											{#if i.forgejoUrl}<a class="underline" href={i.forgejoUrl} target="_blank" rel="noreferrer">filed</a>{:else}{i.progress === 'approved' ? 'approved, not saved' : 'not filed'}{/if}
