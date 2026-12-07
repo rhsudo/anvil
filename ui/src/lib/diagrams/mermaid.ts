@@ -20,6 +20,8 @@ export function renderMermaid(chart: string, dark: boolean): Promise<string> {
 		return DOMPurify.sanitize(svg, {
 			USE_PROFILES: { svg: true, svgFilters: true, html: true },
 			ADD_TAGS: ['style', 'foreignObject'],
+			// Without this, DOMPurify drops every HTML element under an SVG parent, so each label's box comes out empty.
+			HTML_INTEGRATION_POINTS: { foreignobject: true },
 			FORBID_TAGS: ['script', 'a', 'animate', 'set']
 		});
 	});
