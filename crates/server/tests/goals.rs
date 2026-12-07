@@ -295,6 +295,24 @@ async fn setup_needs_a_saved_issue_and_one_live_goal_at_a_time() {
     assert!(r.contains("Save the issue"), "{r}");
     a.ok("IssueService/SaveIssue", json!({ "id": unsaved }))
         .await;
+    // A parked (or closed) issue is reopened first: its goal's close would otherwise never reach it.
+    a.ok(
+        "IssueService/SetIssueState",
+        json!({ "id": unsaved, "state": "parked", "reason": "later" }),
+    )
+    .await;
+    let r = a
+        .refused(
+            "GoalService/StartSetup",
+            json!({ "issueId": unsaved, "kind": "claude" }),
+        )
+        .await;
+    assert!(r.contains("reopen it"), "{r}");
+    a.ok(
+        "IssueService/SetIssueState",
+        json!({ "id": unsaved, "state": "open" }),
+    )
+    .await;
 
     // A start that fails before its session leaves no goal behind: the issue can be set up afterwards.
     let pool = a.pool().await;
@@ -752,6 +770,19 @@ async fn a_correction_is_kept_with_its_date_and_the_wording_it_replaces() {
         md.contains("Use a spinner after all. (replaces: \"Show a progress bar\")"),
         "{md}"
     );
+    // Written as a correction issue of the goal, by the reader (goals/workflow-in-app, fact 14).
+    let (ty, replaces, actor): (String, String, String) = sqlx::query_as(
+        "SELECT i.type, i.replaces, e.actor FROM issues i JOIN events e ON e.subject = 'issue' AND e.subject_id = i.id \
+         AND e.action = 'created' WHERE i.goal_id = ?",
+    )
+    .bind(&goal_id)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap();
+    assert_eq!(
+        (ty.as_str(), replaces.as_str(), actor.as_str()),
+        ("correction", "Show a progress bar", "reader")
+    );
 }
 
 // Group sessions (goals/group-sessions PR 3a).
@@ -832,7 +863,22 @@ async fn ready_groups(a: &Anvil) -> (String, String) {
     (goal, slug)
 }
 
+/// Starts group `n` and approves its plan through the draft gate, as Claude Code leaving plan mode would.
 async fn start_group(a: &Anvil, goal: &str, n: i32) -> String {
+    let session = start_group_planning(a, goal, n).await;
+    let leaving = plan_hook(a, &session, "Do the steps in order.");
+    waiting(a, &session, "draft").await;
+    decide(a, &session, "DECISION_APPROVE", "", Value::Null).await;
+    let out = leaving.await.unwrap();
+    assert_eq!(
+        out["hookSpecificOutput"]["permissionDecision"], "allow",
+        "{out}"
+    );
+    session
+}
+
+/// Starts group `n`, still in plan mode.
+async fn start_group_planning(a: &Anvil, goal: &str, n: i32) -> String {
     let r = a
         .ok(
             "GoalService/StartGroup",
@@ -840,6 +886,15 @@ async fn start_group(a: &Anvil, goal: &str, n: i32) -> String {
         )
         .await;
     r["sessionId"].as_str().unwrap().to_owned()
+}
+
+/// Claude Code's `ExitPlanMode` hook with `plan`, in the background: what the hook prints once the reader decides.
+fn plan_hook(a: &Anvil, session: &str, plan: &str) -> tokio::task::JoinHandle<Value> {
+    let (socket, token, session) = (a.socket(), a.token(), session.to_owned());
+    let input = json!({ "tool_name": "ExitPlanMode", "tool_input": { "plan": plan } });
+    tokio::spawn(
+        async move { support::hook("plan", &socket, Some(&token), &session, &input).await },
+    )
 }
 
 fn group(got: &Value, n: i64) -> Value {
@@ -1341,6 +1396,34 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
         ),
         (Some("done"), Some("merge"))
     );
+
+    // The goal's issue kept group 1's PR; when the last group merges, the goal is done and the issue closes with it.
+    let issue = got["goal"]["issueId"].as_str().unwrap().to_owned();
+    let i = a.ok("IssueService/GetIssue", json!({ "id": issue })).await;
+    assert_eq!(
+        i["links"][0]["url"], "http://forge.test/rh/anvil/pulls/1",
+        "{i}"
+    );
+    assert_eq!(i["issue"]["state"], "in_progress");
+    sqlx::query("UPDATE goal_groups SET pr_number = 1 WHERE goal_id = ? AND n = 1")
+        .bind(&goal)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(got["goal"]["progress"], "done", "{got}");
+    let i = a.ok("IssueService/GetIssue", json!({ "id": issue })).await;
+    assert_eq!(i["issue"]["state"], "closed", "{i}");
+    assert_eq!(
+        (&i["evidence"][0]["kind"], &i["evidence"][0]["reference"]),
+        (&json!("pr"), &json!("http://forge.test/rh/anvil/pulls/1"))
+    );
+    let last = i["events"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(
+        (&last["action"], &last["actor"], &last["actorRef"]),
+        (&json!("state"), &json!("system"), &json!("forgejo")),
+        "{i}"
+    );
 }
 
 #[tokio::test]
@@ -1466,4 +1549,279 @@ async fn the_stop_hook_sends_a_group_session_with_open_steps_back_once() {
         json!({}),
         "no token, no block"
     );
+}
+
+/// The draft gate and the session tools (goals/workflow-in-app, groups 2 and 3): a group's plan waits for the reader in
+/// Anvil before any step counts, from Claude Code's hook or pi's extension; the agent records issues through Anvil,
+/// each attributed to its session.
+#[tokio::test]
+async fn a_group_waits_for_its_plan_in_anvil_and_records_issues_through_its_tools() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group_planning(&a, &goal, 1).await;
+    let (socket, token) = (a.socket(), a.token());
+    let tool = |name: &'static str, args: Value| mcp(&socket, &token, &session, name, args);
+
+    let r = tool("complete_step", json!({ "id": "1.1" })).await;
+    assert!(r.contains("not approved in Anvil"), "{r}");
+
+    // Denied with feedback: Claude Code stays in plan mode and reads why.
+    let leaving = plan_hook(&a, &session, "First plan.");
+    let p = waiting(&a, &session, "draft").await;
+    assert_eq!(p["title"], "Draft: group 1");
+    decide(
+        &a,
+        &session,
+        "DECISION_DENY",
+        "Name the files.",
+        Value::Null,
+    )
+    .await;
+    let out = leaving.await.unwrap();
+    assert_eq!(
+        out["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{out}"
+    );
+    let why = out["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(why.contains("Name the files."), "{why}");
+    let r = tool("complete_step", json!({ "id": "1.1" })).await;
+    assert!(r.contains("not approved in Anvil"), "a denied draft: {r}");
+
+    // pi's extension asks the same socket; approved with feedback, the feedback is in group_status.
+    let extension = a.dir.path().join("cli/pi/extensions/anvil-plan.ts");
+    let (sock, tok, ses) = (socket.clone(), token.clone(), session.clone());
+    let pi = tokio::spawn(async move {
+        let out = tokio::process::Command::new("node")
+            .args(["--input-type=module", "-e"])
+            .arg(
+                "const { fromAnvil } = await import(process.argv[1]); \
+                 const env = { ANVIL_MCP_TOKEN: process.argv[3], ANVIL_SESSION: process.argv[4] }; \
+                 console.log(JSON.stringify(await fromAnvil(process.argv[2], env, 'Second plan.')));",
+            )
+            .arg(extension)
+            .arg(sock)
+            .arg(tok)
+            .arg(ses)
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    });
+    waiting(&a, &session, "draft").await;
+    decide(
+        &a,
+        &session,
+        "DECISION_APPROVE_WITH_FEEDBACK",
+        "Keep it small.",
+        Value::Null,
+    )
+    .await;
+    let out = pi.await.unwrap();
+    assert_eq!(out["approved"], true, "{out}");
+    assert!(
+        out["text"].as_str().unwrap().contains("Keep it small."),
+        "{out}"
+    );
+    let status = tool("group_status", json!({})).await;
+    assert!(status.contains("Keep it small."), "{status}");
+    let r = tool("complete_step", json!({ "id": "1.1" })).await;
+    assert!(!r.contains("not approved"), "{r}");
+    let got = get_goal(&a, &goal).await;
+    let drafts: Vec<&Value> = got["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["stage"] == "draft")
+        .collect();
+    assert_eq!(drafts.len(), 2, "both drafts kept: {got}");
+
+    // An idea recorded through Anvil, with its goal and group, by this session.
+    let r = tool(
+        "issue_create",
+        json!({ "type": "bug", "title": "Flaky test", "body": "It fails one run in ten." }),
+    )
+    .await;
+    assert!(r.starts_with("created: issue "), "{r}");
+    let id = r["created: issue ".len()..]
+        .split(' ')
+        .next()
+        .unwrap()
+        .to_owned();
+    let i = a.ok("IssueService/GetIssue", json!({ "id": id })).await;
+    assert_eq!(
+        (
+            &i["issue"]["goalId"],
+            &i["issue"]["groupN"],
+            &i["issue"]["state"]
+        ),
+        (&json!(goal), &json!(1), &json!("open")),
+        "{i}"
+    );
+    // The goal's folder, not the worktree Close removes.
+    assert_eq!(i["issue"]["cwd"], json!(a.work.path()), "{i}");
+    assert_eq!(
+        (&i["events"][0]["actor"], &i["events"][0]["actorRef"]),
+        (&json!("session"), &json!(session))
+    );
+    let r = tool(
+        "issue_create",
+        json!({ "type": "correction", "title": "c", "body": "Use b.txt." }),
+    )
+    .await;
+    assert!(r.contains("replaces"), "{r}");
+    let r = tool(
+        "issue_create",
+        json!({ "type": "correction", "title": "Step 1.1", "body": "Use b.txt.", "replaces": "Add a.txt" }),
+    )
+    .await;
+    assert!(r.starts_with("created"), "{r}");
+    let got = get_goal(&a, &goal).await;
+    assert!(
+        got["corrections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["text"] == "Use b.txt." && c["replaces"] == "Add a.txt"),
+        "{got}"
+    );
+    assert!(
+        tool("issue_comment", json!({ "id": id, "body": "Seen twice." }))
+            .await
+            .starts_with("commented")
+    );
+    let r = tool("issue_set_state", json!({ "id": id, "state": "closed" })).await;
+    assert!(r.contains("evidence"), "{r}");
+    let r = tool(
+        "issue_set_state",
+        json!({ "id": id, "state": "closed", "evidence": "A retry in the test." }),
+    )
+    .await;
+    assert!(r.starts_with("closed"), "{r}");
+    let md = tool("issue_history", json!({ "id": id })).await;
+    for part in [
+        "# Flaky test",
+        "State: closed",
+        "Closed with (note): A retry in the test.",
+        "## History",
+    ] {
+        assert!(md.contains(part), "{part} in {md}");
+    }
+
+    // A New issue session proposes instead, and has no gate; Anvil down means plan mode holds.
+    let other = start(&a, a.work.path(), "issue").await;
+    let r = mcp(
+        &socket,
+        &token,
+        &other,
+        "issue_create",
+        json!({ "type": "idea", "title": "t", "body": "b" }),
+    )
+    .await;
+    assert!(r.contains("propose_issue"), "{r}");
+    let input = json!({ "tool_input": { "plan": "p" } });
+    let out = support::hook("plan", &socket, Some(&token), &other, &input).await;
+    assert_eq!(out, json!({}), "no gate outside a group");
+    let gone = a.dir.path().join("no-anvil.sock");
+    let out = support::hook("plan", &gone, Some(&token), &session, &input).await;
+    assert_eq!(
+        out["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{out}"
+    );
+    // Anvil failing to read the session's group (here, its table gone) denies too: no error opens the gate.
+    let pool = a.pool().await;
+    sqlx::query("ALTER TABLE goal_groups RENAME TO goal_groups_away")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let out = support::hook("plan", &socket, Some(&token), &session, &input).await;
+    sqlx::query("ALTER TABLE goal_groups_away RENAME TO goal_groups")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        out["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{out}"
+    );
+}
+
+/// `ci_status` and `job_log` (goals/workflow-in-app, group 2): the checks on the session's branch head, or a PR's,
+/// and a job's log whole or by step, read through Anvil with the reader's token, which no answer carries.
+#[tokio::test]
+async fn a_session_reads_ci_for_its_branch_head_or_a_pr_without_the_token() {
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let head = git(&worktree(&a, &goal, 1), &["rev-parse", "HEAD"]);
+    let job = |id: i64, run: i64, status: &str| {
+        json!({"id": id, "run_id": run, "name": format!("test {id}"), "status": status, "attempt": 1,
+               "html_url": format!("http://forge.test/rh/anvil/actions/runs/{run}/jobs/0/attempt/1"),
+               "steps": [{"number": 0, "name": "Set up job", "status": "success"},
+                         {"number": 1, "name": "cargo test", "status": status}]})
+    };
+    let run = |id: i64, sha: &str| {
+        json!({"id": id, "index_in_repo": id, "workflow_id": "pr.yml", "event": "push", "title": "t",
+               "commit_sha": sha, "html_url": format!("http://forge.test/rh/anvil/actions/runs/{id}")})
+    };
+    {
+        let mut f = shared.lock().unwrap();
+        f.prs.push(support::pr(
+            "http://forge.test",
+            "rh/anvil",
+            7,
+            "rh",
+            "2026-12-07T10:00:00Z",
+            "prhead",
+        ));
+        f.runs.insert(head.clone(), vec![run(5, &head)]);
+        f.jobs.insert(5, vec![job(21, 5, "failure")]);
+        f.runs.insert("prhead".into(), vec![run(6, "prhead")]);
+        f.jobs.insert(6, vec![job(31, 6, "success")]);
+        f.job_logs.insert("21:1:0".into(), "set up\n".into());
+        f.job_logs
+            .insert("21:1:1".into(), "error: test failed\n".into());
+    }
+    let (socket, token) = (a.socket(), a.token());
+    let tool = |name: &'static str, args: Value| mcp(&socket, &token, &session, name, args);
+    let mut said = vec![];
+
+    let r = tool("ci_status", json!({})).await;
+    assert!(
+        r.starts_with(&format!("head {head}"))
+            && r.contains("(job 21)")
+            && r.contains("step 1 cargo test"),
+        "{r}"
+    );
+    said.push(r);
+    let r = tool("ci_status", json!({ "pr": 7 })).await;
+    assert!(
+        r.starts_with("head prhead") && r.contains("(job 31)") && !r.contains("job 21"),
+        "{r}"
+    );
+    said.push(r);
+    let r = tool("job_log", json!({ "job": 21 })).await;
+    assert!(
+        r.contains("set up") && r.contains("error: test failed"),
+        "{r}"
+    );
+    said.push(r);
+    let r = tool("job_log", json!({ "job": 21, "step": 1 })).await;
+    assert!(
+        r.contains("error: test failed") && !r.contains("set up"),
+        "{r}"
+    );
+    said.push(r);
+    // A job that isn't on the head read is refused.
+    let r = tool("job_log", json!({ "job": 31 })).await;
+    assert_eq!(r, "This job is not one of this pull request's checks.");
+    said.push(r);
+    for r in &said {
+        assert!(!r.contains(support::TOKEN), "{r}");
+    }
 }

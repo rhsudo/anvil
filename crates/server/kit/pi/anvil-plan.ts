@@ -1,10 +1,15 @@
 // Anvil's plan mode for pi (goals/group-sessions): `--plan` starts pi read-only. No edit or write, and bash only for
-// reading, until the agent calls exit_plan_mode with its plan and the reader approves it in this terminal. A restart
-// resumes without `--plan`, so an approved plan is not asked again. Installed by Anvil; edits are overwritten.
+// reading, until the agent calls exit_plan_mode with its plan and the reader approves it. In a group session the plan
+// waits for the reader in Anvil, as the group's draft (goals/workflow-in-app, the draft gate); Anvil unreachable keeps
+// plan mode. Elsewhere the reader approves it in this terminal. A restart resumes without `--plan`, so an approved
+// plan is not asked again. Installed by Anvil, which fills in its socket; edits are overwritten.
 //
 // The bash filter is best-effort (an allowlist cannot know every command's side effects, nor a repository's git
 // config): the reader's approval is the real gate.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { ask } from "./anvil-stop.ts";
+
+const SOCKET = "__ANVIL_SOCKET__";
 
 const WRITES = new Set(["edit", "write"]);
 // One command, never chained, redirected, substituted or spread over lines.
@@ -29,6 +34,27 @@ export function readOnly(command: string): boolean {
 	if (GIT_READS.has(sub)) return !rest.some((a) => a.startsWith("--output") || a === "--ext-diff");
 	if (sub === "branch") return rest.every((a) => BRANCH_READS.has(a));
 	return false;
+}
+
+/** The reader's decision on `plan` in Anvil, as the tool's answer; `null` when Anvil has no gate for this session. */
+export async function fromAnvil(socket: string, env: Record<string, string | undefined>, plan: string): Promise<{ approved: boolean; text: string } | null> {
+	const token = env.ANVIL_MCP_TOKEN;
+	const session = env.ANVIL_SESSION;
+	if (!token || !session) return null;
+	let answer: { decision?: string; feedback?: string; error?: string };
+	try {
+		answer = await ask(socket, { kind: "plan", token, session, input: { tool_input: { plan } } });
+	} catch {
+		answer = { error: "unreachable" };
+	}
+	if (answer.error !== undefined) {
+		return { approved: false, text: "not approved: Anvil could not be reached, so plan mode holds. Try exit_plan_mode again when Anvil runs." };
+	}
+	if (answer.decision === undefined) return null;
+	const feedback = answer.feedback?.trim() ? `\n\n# Feedback\n\n${answer.feedback.trim()}` : "";
+	return answer.decision === "approved"
+		? { approved: true, text: `approved: the reader approved the plan in Anvil. Plan mode is off; start the work.${feedback}` }
+		: { approved: false, text: `not approved: revise the plan with the reader's feedback and call exit_plan_mode again.${feedback}` };
 }
 
 export default function (pi: ExtensionAPI) {
@@ -74,6 +100,11 @@ export default function (pi: ExtensionAPI) {
 		async execute(_id: string, params: { plan?: unknown }, _signal: unknown, _onUpdate: unknown, ctx: { ui: { confirm(title: string, body: string): Promise<boolean> } }) {
 			if (!planning) {
 				return { content: [{ type: "text", text: "Plan mode is off already: go on." }], details: {} };
+			}
+			const gate = await fromAnvil(SOCKET, process.env, String(params.plan));
+			if (gate) {
+				if (gate.approved) planning = false;
+				return { content: [{ type: "text", text: gate.text }], details: { approved: gate.approved } };
 			}
 			const approved = await ctx.ui.confirm("Start with this plan?", String(params.plan));
 			if (approved) planning = false;

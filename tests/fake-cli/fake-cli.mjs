@@ -6,7 +6,8 @@
 // session, `interview`, `facts` and `plan <file>` call `propose_interview`, `propose_facts` and `propose_plan` (the
 // plan read from <file> in its folder). In a group session, `status`, `step <id>`, `deviation <text>` and
 // `finish <notes>` call group_status, complete_step, record_deviation and finish_group; `make <file>` writes a file and
-// `commit <message>` commits everything, as the agent's work. `exit` exits.
+// `commit <message>` commits everything, as the agent's work. `exitplan <plan>` leaves plan mode as Claude Code does:
+// it runs the PreToolUse hook Anvil installed for ExitPlanMode and prints its decision. `exit` exits.
 import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
@@ -89,7 +90,20 @@ process.stdin.on('data', (chunk) => {
 		if (line === 'bell') process.stdout.write('\x07rang\r\n');
 		else if (line === 'exit') process.exit(0);
 		else if (line === 'alt') process.stdout.write('\x1b[?1049h\x1b[HALT SCREEN\r\n');
-		else if (line.startsWith('make ')) {
+		else if (line.startsWith('exitplan ')) {
+			// Claude Code's hook: the command from its settings, the tool call on stdin, the decision on stdout.
+			const pre = JSON.parse(readFileSync(`${process.env.CLAUDE_CONFIG_DIR}/settings.json`, 'utf8')).hooks.PreToolUse;
+			const { command } = pre.find((h) => h.matcher === 'ExitPlanMode').hooks[0];
+			const hook = spawn('sh', ['-c', command]);
+			hook.stdin.end(JSON.stringify({ tool_name: 'ExitPlanMode', tool_input: { plan: line.slice(9) } }));
+			let out = '';
+			hook.stdout.on('data', (d) => (out += d));
+			hook.on('close', () => {
+				const h = JSON.parse(out || '{}').hookSpecificOutput ?? {};
+				process.stdout.write(`plan: ${h.permissionDecision ?? 'no gate'} ${(h.permissionDecisionReason ?? '').replaceAll('\n', ' ')}\r\n`);
+			});
+			process.stdout.write('plan waiting\r\n');
+		} else if (line.startsWith('make ')) {
 			writeFileSync(line.slice(5), 'made\n');
 			process.stdout.write('made\r\n');
 		} else if (line.startsWith('commit ')) {

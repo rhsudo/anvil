@@ -241,7 +241,11 @@ impl PrService for PrSvc {
         let (repo, number) = forgejo_ref(request.to_owned_message().pr.as_option())?;
         let response = self
             .actor
-            .send(GetChecks { repo, number })
+            .send(GetChecks {
+                repo,
+                number,
+                sha: String::new(),
+            })
             .await
             .map_err(unavailable)?
             .map_err(app_error)?;
@@ -264,6 +268,7 @@ impl PrService for PrSvc {
                 attempt: r.attempt,
                 checked: false,
                 skip: vec![],
+                sha: String::new(),
             })
             .await
             .map_err(unavailable)?
@@ -282,7 +287,13 @@ impl PrService for PrSvc {
             let (actor, repo) = (actor.clone(), repo.clone());
             async move {
                 tokio::time::sleep(wait?).await;
-                let read = actor.send(GetChecks { repo, number }).await;
+                let read = actor
+                    .send(GetChecks {
+                        repo,
+                        number,
+                        sha: String::new(),
+                    })
+                    .await;
                 Some(
                     match read.map_err(unavailable).and_then(|r| r.map_err(app_error)) {
                         Ok(checks) => {
@@ -330,6 +341,7 @@ impl PrService for PrSvc {
                         attempt,
                         checked: state.checked,
                         skip: state.done.clone(),
+                        sha: String::new(),
                     })
                     .await;
                 let log = match read.map_err(unavailable).and_then(|r| r.map_err(app_error)) {

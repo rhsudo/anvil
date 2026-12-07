@@ -247,6 +247,22 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, Close
 		const steps = page.getByRole('complementary', { name: 'Steps' });
 		await expect(steps.getByTestId('step')).toHaveCount(2);
 
+		// The draft gate: no step counts before the plan is approved in Anvil. Leaving plan mode puts it beside the
+		// terminal; a denial goes back with the feedback, an approval lets the session out of plan mode.
+		await say(page, 'step 1.1');
+		await expect(screen(page)).toContainText('not approved in Anvil');
+		await say(page, 'exitplan Make the file first.');
+		const draft = page.getByRole('region', { name: 'Proposed draft' });
+		await expect(draft.getByTestId('proposal-title')).toHaveText('Draft: group 1');
+		await draft.getByLabel('Overall comment').fill('Say which file.');
+		await draft.getByRole('button', { name: 'Deny with feedback' }).click();
+		await expect(screen(page)).toContainText('plan: deny');
+		await expect(screen(page)).toContainText('Say which file.');
+		await say(page, 'exitplan Make made.txt, then look at it.');
+		await draft.getByRole('button', { name: 'Approve', exact: true }).click();
+		await expect(screen(page)).toContainText('plan: allow');
+		await expect(draft).toBeHidden();
+
 		// A verify that fails returns its output; the work makes it pass.
 		await say(page, 'step 1.1');
 		await expect(screen(page)).toContainText('answer: failed');
@@ -273,6 +289,8 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, Close
 		await expect(groups.first()).toContainText('closed');
 		await expect(groups.first()).toContainText('Deviation: The file holds one word');
 		await expect(groups.first()).toContainText('Notes: Adds made.txt.');
+		await groups.first().getByTestId('approved-draft').getByText('Approved plan').click();
+		await expect(groups.first().getByTestId('approved-draft')).toContainText('Make made.txt, then look at it.');
 		await groups.first().getByRole('button', { name: 'Group done' }).click();
 		await expect(groups.first()).toContainText('done');
 		await expect(groups.nth(1).getByRole('button', { name: 'Start group with Claude Code' })).toBeVisible();
@@ -364,6 +382,9 @@ test('with origin on Forgejo, Close pushes and opens the PR; its merge finishes 
 		await expect(page).toHaveURL(/\/local\/terminal\?id=/);
 		sessions.push(sessionId(page));
 		await expect(screen(page)).toContainText('ready');
+		await say(page, 'exitplan Make made.txt.');
+		await page.getByRole('region', { name: 'Proposed draft' }).getByRole('button', { name: 'Approve', exact: true }).click();
+		await expect(screen(page)).toContainText('plan: allow');
 		await say(page, 'make made.txt');
 		await say(page, 'commit Add made.txt');
 		await expect(screen(page)).toContainText('committed');

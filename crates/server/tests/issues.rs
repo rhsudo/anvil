@@ -869,3 +869,73 @@ async fn a_saved_issue_proposed_again_has_no_state_until_saved_again() {
     let (_, r) = call(&a.base, "IssueService/SaveIssue", json!({ "id": id })).await;
     assert_eq!(r["issue"]["state"], "open", "{r}");
 }
+
+/// A PR linked by hand (goals/workflow-in-app, group 2): its merge, noticed when the issue's page opens, closes the
+/// issue as Forgejo with the PR as evidence, once.
+#[tokio::test]
+async fn a_linked_pr_merging_closes_the_issue_once_as_forgejo() {
+    let (a, forge, shared) = signed_in().await;
+    let work = checkout("");
+    let (_, id) = approved(&a, "claude", work.path()).await;
+    call(&a.base, "IssueService/SaveIssue", json!({ "id": id })).await;
+    shared.lock().unwrap().prs.push(support::pr(
+        &forge,
+        "rh/anvil",
+        3,
+        "rh",
+        "2026-12-07T10:00:00Z",
+        "h3",
+    ));
+    let url = format!("{forge}/rh/anvil/pulls/3");
+    let (status, r) = call(
+        &a.base,
+        "IssueService/LinkIssuePr",
+        json!({ "id": id, "url": "https://elsewhere.test/rh/anvil/pulls/3" }),
+    )
+    .await;
+    assert_ne!(status, 200, "a PR on another host: {r}");
+    let (status, r) = call(
+        &a.base,
+        "IssueService/LinkIssuePr",
+        json!({ "id": id, "url": url }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+
+    let open = |what: &'static str| {
+        let (base, id) = (a.base.clone(), id.clone());
+        async move {
+            let mut watch = stream(&base, "IssueService/WatchIssue", json!({ "id": id })).await;
+            let first = watch.recv().await.unwrap();
+            // The check runs after the first read: give it the time a read of the mock takes.
+            tokio::time::timeout(Duration::from_secs(2), watch.recv())
+                .await
+                .map_or(first, |next| next.expect(what))
+        }
+    };
+    let got = open("an open PR").await;
+    assert_eq!(got["issue"]["links"][0]["number"], "3", "{got}");
+    assert_eq!(got["issue"]["issue"]["state"], "open", "unmerged: {got}");
+
+    shared.lock().unwrap().prs[0]["merged"] = json!(true);
+    let got = open("the merge").await;
+    let i = &got["issue"];
+    assert_eq!(i["issue"]["state"], "closed", "{got}");
+    assert_eq!(
+        (&i["evidence"][0]["kind"], &i["evidence"][0]["reference"]),
+        (&json!("pr"), &json!(url))
+    );
+    let closes = |i: &Value| {
+        i["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| {
+                e["action"] == "state" && e["actor"] == "system" && e["actorRef"] == "forgejo"
+            })
+            .count()
+    };
+    assert_eq!(closes(i), 1);
+    let again = open("nothing more").await;
+    assert_eq!(closes(&again["issue"]), 1, "closed once: {again}");
+}

@@ -37,10 +37,12 @@
 		}
 	});
 
-	const plan = $derived(proposal.kind === 'plan');
-	const noun = $derived(plan ? 'plan' : 'issue');
+	// A group's plan-mode plan (`kind` draft, goals/workflow-in-app) is decided like a goal's plan, without groups.
+	const groupPlan = $derived(proposal.kind === 'draft');
+	const plan = $derived(proposal.kind === 'plan' || groupPlan);
+	const noun = $derived(groupPlan ? 'draft' : plan ? 'plan' : 'issue');
 	type Groups = { groups: { n: number; title: string; facts: string[]; steps: { id: string; text: string; verify?: string | null }[] }[] };
-	const groups = $derived<Groups['groups']>(plan ? (JSON.parse(proposal.json || '{}') as Groups).groups ?? [] : []);
+	const groups = $derived<Groups['groups']>(proposal.kind === 'plan' ? (JSON.parse(proposal.json || '{}') as Groups).groups ?? [] : []);
 
 	const all = $derived<Annotation[]>(
 		overall.trim() ? [{ id: 'overall', type: 'GLOBAL_COMMENT', originalText: '', text: overall, offset: 0 }, ...annotations] : annotations

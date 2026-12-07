@@ -164,6 +164,13 @@ impl IssueService for IssueSvc {
         let rx = self.issues.changes();
         // The first read fails here, as a plain error, for an issue that doesn't exist.
         let first = self.issues.get(&id).await.map_err(app_error)?;
+        // Opening an issue checks its linked PRs; a close it makes reaches this stream.
+        let (check, at) = (self.issues.clone(), id.clone());
+        tokio::spawn(async move {
+            if let Err(e) = check.check_links(&at).await {
+                eprintln!("anvil: checking an issue's linked PRs failed: {e:?}");
+            }
+        });
         let issues = self.issues.clone();
         let reads = futures::stream::unfold(
             (issues, rx, id, Some(first)),
@@ -184,5 +191,18 @@ impl IssueService for IssueSvc {
             },
         );
         Response::stream_ok(reads)
+    }
+
+    async fn link_issue_pr(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, LinkIssuePrRequest>,
+    ) -> ServiceResult<LinkIssuePrResponse> {
+        let r = request.to_owned_message();
+        self.issues
+            .link_url(&r.id, &r.url)
+            .await
+            .map_err(app_error)?;
+        Response::ok(LinkIssuePrResponse::default())
     }
 }

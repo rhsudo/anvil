@@ -14,7 +14,7 @@
 	import type { Goal } from '../../../client/anvil/v1/goal_pb.ts';
 	import IssueActions from '#lib/IssueActions.svelte';
 	import IssueState from '#lib/IssueState.svelte';
-	import { btn, textarea, Toolbar } from '@anvil/design-system';
+	import { btn, input, textarea, Toolbar } from '@anvil/design-system';
 	import type { GetIssueResponse, IssueEvent } from '../../../client/anvil/v1/issue_pb.ts';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
@@ -81,6 +81,10 @@
 				return { text: 'read the conversation again', body: '' };
 			case 'archived':
 				return { text: 'archived it', body: text(to.why) };
+			case 'created':
+				return { text: `recorded it: ${words(to.type)}, open`, body: text(to.replaces) ? `Was: ${text(to.replaces)}` : '' };
+			case 'linked':
+				return { text: `linked PR #${text(to.pr)}`, body: text(to.url) };
 			default:
 				return { text: e.action, body: '' };
 		}
@@ -145,6 +149,17 @@
 		}
 	}
 
+	let prUrl = $state('');
+	async function linkPr() {
+		error = '';
+		try {
+			await issues.linkIssuePr({ id, url: prUrl });
+			prUrl = '';
+		} catch (e) {
+			error = ConnectError.from(e).rawMessage;
+		}
+	}
+
 	async function archive() {
 		error = '';
 		try {
@@ -185,7 +200,7 @@
 				</p>
 				<IssueActions issue={i} />
 				{#if i.state}<IssueState issue={i} />{/if}
-				{#if (i.progress === 'saved' || i.progress === 'filed') && !live}
+				{#if (i.progress === 'saved' || i.progress === 'filed') && (i.state === 'open' || i.state === 'in_progress') && !live}
 					<div class="flex flex-wrap gap-2">
 						<button type="button" class={btn('primary')} disabled={starting} onclick={() => setUp('claude')}>Set up goal with Claude Code</button>
 						<button type="button" class={btn()} disabled={starting} onclick={() => setUp('pi')}>Set up goal with pi</button>
@@ -199,6 +214,28 @@
 					</ul>
 				{/if}
 				<pre class="whitespace-pre-wrap rounded-md border bg-card p-3 font-sans text-[length:var(--type-prose)]" data-testid="issue-body">{i.body}</pre>
+				{#if i.replaces}<p class="text-[length:var(--type-control)] text-muted-foreground" data-testid="issue-replaces">Was: {i.replaces}</p>{/if}
+
+				<section aria-label="Pull requests" class="flex flex-col gap-2">
+					{#if got.links.length}
+						<ul class="flex flex-col gap-1 text-[length:var(--type-control)]">
+							{#each got.links as l (l.url)}
+								<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the PR on Forgejo -->
+								<li data-testid="issue-link"><a class="underline" href={l.url} target="_blank" rel="noreferrer">{l.repo}#{l.number}</a></li>
+							{/each}
+						</ul>
+					{/if}
+					<form
+						class="flex flex-wrap gap-2"
+						onsubmit={(e) => {
+							e.preventDefault();
+							void linkPr();
+						}}
+					>
+						<input class="{input} min-w-80 flex-1" aria-label="Pull request url" placeholder="Link a PR: its page on Forgejo. Its merge closes the issue." bind:value={prUrl} />
+						<button type="submit" class={btn()} disabled={!prUrl.trim()}>Link PR</button>
+					</form>
+				</section>
 
 				<section aria-label="Timeline" class="flex flex-col gap-2">
 					<h2 class="font-semibold">Timeline</h2>

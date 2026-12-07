@@ -48,6 +48,15 @@
 	const g = $derived(got?.goal);
 	const goalLink = (other: string) => `${resolve('/local/goal')}?id=${encodeURIComponent(other)}`;
 	const decision = (json: string) => ((JSON.parse(json || '{}') as { decision?: string }).decision ?? 'not decided').replaceAll('_', ' ');
+	/** Group `n`'s plan-mode plan, once approved in Anvil (the draft gate): its latest draft if approved, else none. */
+	function approvedDraft(n: number) {
+		const latest = (got?.stages ?? [])
+			.filter((s) => s.stage === 'draft')
+			.map((s) => ({ s, j: JSON.parse(s.json || '{}') as { decision?: string; proposal?: { group?: number } } }))
+			.filter(({ j }) => j.proposal?.group === n)
+			.sort((a, b) => b.s.n - a.s.n)[0];
+		return latest?.j.decision?.startsWith('approved') ? [latest.s] : [];
+	}
 
 	async function continueAs(kind: string) {
 		await act(async () => {
@@ -106,6 +115,15 @@
 								<h3 class="font-medium">Group {x.n}: {x.title} <span class="text-[length:var(--type-caption)] text-muted-foreground">· {x.state.replaceAll('_', ' ')}</span></h3>
 								{#if x.summary}<p class="text-[length:var(--type-control)] text-muted-foreground whitespace-pre-line">{x.summary}</p>{/if}
 								<GroupSteps goalId={id} steps={x.steps} running={x.state === 'running'} ontick={() => act(async () => {})} />
+								{#each approvedDraft(x.n) as approved (approved.n)}
+									<details class="rounded-md border p-2" data-testid="approved-draft">
+										<summary class="cursor-pointer text-[length:var(--type-control)]">Approved plan</summary>
+										<div {@attach fences} class="anvil-markdown mt-2">
+											<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
+											{@html approved.html}
+										</div>
+									</details>
+								{/each}
 								{#if x.notes}<p class="text-[length:var(--type-control)]">Notes: {x.notes}</p>{/if}
 								{#if x.patchPath}<p class="text-[length:var(--type-control)] text-muted-foreground">Cancelled work saved as {x.patchPath}</p>{/if}
 								<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the group's PR on Forgejo -->

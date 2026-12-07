@@ -198,7 +198,7 @@ The token lives in `cli/mcp-token` beside the database (0600) and stays across r
 **Group sessions (goals/group-sessions PR 3a).** A ready goal's groups run one at a time, each in a `group` terminal session in its own worktree. Group calls are messages on the `goals` server; the slow ones (git, a verify) run off its loop (`Reply::then`), and a goal busy with one refuses a second Start, Close or verify.
 - *The gate* (`goals::group::locked`), decided in Rust and pushed with each group as `locked` (empty: it can start). Group 1 waits for the goal to be ready. Group n waits for group n-1 to be done (in 3a by Group done; in 3b also by its PR merging). No group starts while another runs or is closed.
 - *The worktree* is `<data>/worktrees/<goal>/<n>/<repo>` on branch `<slug>-<n>`. It starts from `origin`'s default branch after a fetch, or from the previous group's branch after a Group done without a merge. An existing worktree is reused. `goals/<slug>/` in it holds `brief.md` (the group's steps and facts, the other facts as titles, earlier groups' outcomes and deviations, corrections, how to finish) and the latest stage of each kind. It stays out of Git through the repository's `info/exclude`.
-- *Plan mode first.* Claude Code starts with `--permission-mode plan`, pi with `--plan`, on the first start only, so a restart resumes without it. pi has no plan mode of its own: `--plan` is a flag from an extension (Plannotator's, which the reader's own pi has). Anvil installs its own small one (`kit/pi/anvil-plan.ts` → `cli/pi/extensions/`): no edit or write, read-only bash, until the agent calls `exit_plan_mode` and the reader approves in the terminal (pi 1.8's `registerFlag`, `tool_call` block, `ctx.ui.confirm`).
+- *Plan mode first.* Claude Code starts with `--permission-mode plan`, pi with `--plan`, on the first start only, so a restart resumes without it. pi has no plan mode of its own: `--plan` is a flag from an extension (Plannotator's, which the reader's own pi has). Anvil installs its own small one (`kit/pi/anvil-plan.ts` → `cli/pi/extensions/`): no edit or write, read-only bash, until the agent calls `exit_plan_mode` and the reader approves in the terminal (pi 1.8's `registerFlag`, `tool_call` block, `ctx.ui.confirm`). *Since goals/workflow-in-app group 3, both CLIs' plans wait for the reader in Anvil (below, "the draft gate").*
 - *Steps are proved by Anvil, not claimed.* `complete_step(id)` accepts only the next open step. It runs the step's verify command with the reader's login shell in the worktree, up to 10 minutes, keeps the last 200 lines of output, and ticks the step only on exit 0. A failing verify is the agent's tool result, with the output. A `verify: manual` step is ticked by the reader (`TickStep`, on the goal page or beside the terminal), and only when it is next. `group_status`, `record_deviation` and `finish_group(notes)` complete the tools, for group sessions only.
 - *The steps ride `WatchTerminals`* (`TerminalSession.steps`, `goal_id`), so the aside beside the terminal is live with no new stream. `can_close` is true once every step of the session's group is done.
 - *Close* refuses a dirty tree, listing the files, and any commit since the base by another author than `git config user.email` or with a Co-Authored-By trailer, listing each. It then removes the worktree and keeps the branch; the group is `closed`. *Group done* takes a closed group to `done` (`done_by = reader`), with a warning that nothing is merged.
@@ -235,4 +235,41 @@ mentions it outside Anvil unless the reader files it.
   recorded a change; `WatchIssue` reads the issue again on each move. The revision is in memory: a page that reconnects
   after a restart reads the whole issue again, so nothing is missed.
 - Goal events are recorded, not yet shown on the goal page.
+
+## Session tools, PR links and the draft gate (goals/workflow-in-app, groups 2 and 3)
+
+Agents in Anvil's sessions record their work through Anvil instead of files, read CI without the token, and wait for
+the reader's approval of their plan in Anvil. Context comes from Anvil, so any agent (Claude Code or pi) gets the same.
+
+- **The issue tools** (`mcp::call_ledger_tool`): `issue_create`, `issue_comment`, `issue_set_state` and
+  `issue_history`, listed to every session like the others and allowed from any running issue, setup or group
+  session (`Terminals::agent_session`). Each change is recorded as `session` with its id. A created issue is saved at
+  once (`progress` saved, `state` open) with the session's goal and group, set by Anvil (`issues.goal_id`, `group_n`);
+  a New issue session is refused `issue_create`, since its issue waits for the reader (`propose_issue`).
+  `issue_history` is the issue's export markdown: its conversation, proposals, evidence and history.
+- **Corrections are issues** of type `correction`, never edits of the plan. An agent's names the wording it replaces
+  (`issues.replaces`) and needs a goal (its session's, or `goal`); the goal page's Add correction writes one as the
+  reader. The goal page, the brief and the PR body read these and the older `goal_corrections` rows, which stay.
+- **CI through the PR page's code.** `ci_status` and `job_log` send `PrActor`'s `GetChecks` and `GetJobLog` with a
+  `sha`: the session's branch head (`git rev-parse HEAD` in its folder) or, with `pr`, that PR's head. The repository
+  is origin's on the configured Forgejo (`Issues::repo`); a job not on that head is refused, as on the Checks tab.
+  Answers are text built from the checks' fields and the stored log, so the token can't be in them (invariant 7).
+- **PR links** (`issue_links`). A group's Close links its PR to the goal's issue; the reader links any PR on the
+  issue's page (`LinkIssuePr`, a PR page on the configured Forgejo only, rebuilt from its repository and number).
+  Merges are noticed when a page opens, as before: the goal page's `CheckMerged` (the last group done makes the goal
+  done, which closes its issue with the last PR as evidence), and the issue page's first `WatchIssue` read, which
+  asks Forgejo about each linked PR off the loop and closes an open or in-progress issue once all are merged. Both
+  close as `system`/`forgejo` with the PR as evidence. No background polling: it would be hidden work.
+- **The draft gate.** A group session leaving plan mode sends its plan on Anvil's socket (hello kind `plan`,
+  `mcp::plan`). Anvil keeps it as goal stage `draft` with its group and puts it on the board as kind `draft`; the
+  reader decides beside the terminal, as with a goal's plan (`DecideGoalProposal`). The answer is
+  `{decision: approved | denied, feedback}`; `{}` for any other session (no gate). The relay going away or the
+  session ending withdraws it.
+  - Claude Code: a `PreToolUse` hook on `ExitPlanMode` in Anvil's `settings.json`, `anvil hook plan <socket>`, with a
+    day's `timeout`. Approved is `permissionDecision: allow`; denied is `deny` with the feedback as its reason. Anvil
+    unreachable is `deny`: plan mode holds (fail closed).
+  - pi: `anvil-plan.ts`'s `exit_plan_mode` asks the socket first (`fromAnvil`); unreachable keeps plan mode, and `{}`
+    falls back to the terminal's confirm.
+  - Anvil's own guard: `complete_step` is refused until the group's latest draft is approved. `group_status` carries
+    that decision and its feedback. The goal page shows each group's approved plan.
 

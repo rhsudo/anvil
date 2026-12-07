@@ -195,6 +195,8 @@ const TOKEN = 'e2e-issues-token-3f1a';
 let forgejo: Server;
 let forge = '';
 const created: Record<string, unknown>[] = [];
+// PR 5, linked by hand in the last test; `prMerged` merges it.
+let prMerged = false;
 
 test.beforeAll(async () => {
 	forgejo = createServer((req, res) => {
@@ -218,6 +220,16 @@ test.beforeAll(async () => {
 				json({ number: 7, html_url: `${forge}/rh/anvil/issues/7` }, 201);
 			});
 			return;
+		}
+		if (path === '/api/v1/repos/rh/anvil/pulls/5') {
+			const repository = { full_name: 'rh/anvil', name: 'anvil', owner: { login: 'rh' }, archived: false };
+			return json({
+				number: 5, html_url: `${forge}/rh/anvil/pulls/5`, title: 'The fix', body: '', user: { login: 'me' },
+				state: prMerged ? 'closed' : 'open', merged: prMerged, draft: false, mergeable: true,
+				created_at: '2026-12-07T09:00:00Z', updated_at: '2026-12-07T09:00:00Z', labels: [], requested_reviewers: [], assignees: [],
+				comments: 0, review_comments: 0, additions: 1, deletions: 0, changed_files: 1,
+				base: { ref: 'main', sha: 'base-sha', repo: repository }, head: { ref: 'fix', sha: 'head-sha', repo: repository }
+			});
 		}
 		json({ message: 'not found' }, 404);
 	});
@@ -400,6 +412,51 @@ test('a saved issue is typed, parked, reopened, commented on and closed with evi
 		await expect(page.getByText(/archived/).first()).toBeVisible();
 		await page.goto('/local');
 		await expect(page.getByRole('list', { name: `Issues in ${basename(dir)}` })).toBeHidden();
+	} finally {
+		await cleanup(page, dir);
+		await setCommands(page, '');
+	}
+});
+
+// PR links (goals/workflow-in-app, group 2): a PR linked on the issue's page; its merge, noticed when the page opens,
+// closes the issue as Forgejo with the PR as evidence.
+test('a PR linked on the issue page closes the issue when it merges', async ({ page }) => {
+	test.setTimeout(90_000);
+	await setCommands(page, fake);
+	await page.goto('/');
+	await page.getByLabel('Forgejo base URL').fill(forge);
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await page.getByLabel(/access token/).fill(TOKEN);
+	await page.getByRole('button', { name: 'Sign in' }).click();
+	await expect(page.getByTestId('auth')).toContainText('Signed in as me');
+	const dir = repo(`${forge}/rh/anvil.git`);
+	try {
+		await page.goto('/local');
+		await page.getByLabel('Repository folder').fill(dir);
+		await page.getByRole('button', { name: 'Add' }).click();
+		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
+		await newIssue(page, dir, 'Linked', 'Start with Claude Code');
+		await say(page, 'propose Fix the scroll');
+		await page.getByRole('region', { name: 'Proposed issue' }).getByRole('button', { name: 'Approve', exact: true }).click();
+		const approved = page.getByRole('complementary', { name: 'Approved issue' });
+		await approved.getByRole('button', { name: 'Save' }).click();
+		await approved.getByRole('link', { name: 'Open the issue' }).click();
+		await expect(page.getByTestId('issue-state')).toHaveText('open');
+
+		await page.getByLabel('Pull request url').fill('https://elsewhere.test/rh/anvil/pulls/5');
+		await page.getByRole('button', { name: 'Link PR' }).click();
+		await expect(page.getByRole('alert').filter({ hasText: 'Not a pull request on' })).toBeVisible();
+		await page.getByLabel('Pull request url').fill(`${forge}/rh/anvil/pulls/5`);
+		await page.getByRole('button', { name: 'Link PR' }).click();
+		await expect(page.getByTestId('issue-link')).toHaveText('rh/anvil#5');
+		await expect(page.getByTestId('timeline-entry').filter({ hasText: 'linked PR #5' })).toContainText('You');
+
+		prMerged = true;
+		await page.reload();
+		await expect(page.getByTestId('issue-state')).toHaveText('closed');
+		await expect(page.getByTestId('timeline-entry').filter({ hasText: 'open → closed' })).toContainText(`Evidence (pr): ${forge}/rh/anvil/pulls/5`);
+		await expect(page.getByTestId('timeline-entry').filter({ hasText: 'open → closed' })).toContainText('forgejo');
 	} finally {
 		await cleanup(page, dir);
 		await setCommands(page, '');

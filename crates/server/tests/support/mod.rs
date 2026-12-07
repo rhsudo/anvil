@@ -653,6 +653,7 @@ pub async fn serve(db: &std::path::Path) -> String {
         actors.issues.clone(),
         actors.goals.clone(),
         actors.terminals.clone(),
+        actors.pr.clone(),
     )
     .unwrap();
     actors.terminals.cli().write(&socket).unwrap();
@@ -918,8 +919,19 @@ pub async fn stop_hook(
     session: &str,
     input: &Value,
 ) -> Value {
+    hook("stop", socket, token, session, input).await
+}
+
+/// One of Claude Code's hooks: `anvil hook <event> <socket>` with `input` on stdin; what it prints.
+pub async fn hook(
+    event: &str,
+    socket: &std::path::Path,
+    token: Option<&str>,
+    session: &str,
+    input: &Value,
+) -> Value {
     use tokio::io::AsyncWriteExt;
-    let mut child = relay(&["hook", "stop", &socket.to_string_lossy()], token, session);
+    let mut child = relay(&["hook", event, &socket.to_string_lossy()], token, session);
     let mut stdin = child.stdin.take().unwrap();
     stdin.write_all(input.to_string().as_bytes()).await.unwrap();
     drop(stdin);
