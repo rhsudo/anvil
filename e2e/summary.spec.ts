@@ -162,6 +162,8 @@ test('d2 and mermaid fences in a description are drawn; a broken one shows its e
 	const [drawn, broken] = [text.locator('[data-lang="mermaid"]').first(), text.locator('[data-lang="mermaid"]').nth(1)];
 	await expect(drawn.locator('svg').first()).toBeVisible({ timeout: 20000 });
 	await expect(drawn).toContainText('Queue');
+	// The label is drawn inside its box, not only present somewhere in the SVG's text.
+	await expect(drawn.locator('foreignObject').getByText('Queue', { exact: true })).toBeVisible();
 	await expect(broken.getByRole('alert')).toContainText('Could not draw this diagram');
 	await expect(broken.locator('pre')).toContainText('A -->');
 	// The expanded view opens in a dialog and closes.
