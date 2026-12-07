@@ -24,6 +24,45 @@ const PI_EXTENSIONS: [(&str, &str); 2] = [
     ("anvil-stop.ts", include_str!("../../kit/pi/anvil-stop.ts")),
 ];
 
+/// Claude Code with no cloud features and nothing that spends tokens unasked (docs/decisions.md, "Agent sessions:
+/// Anvil's CLI directories with the reader's essentials"): settings keys where Claude Code has them, its `env` block
+/// otherwise. Each is set on its own, so Claude's and the reader's other keys stay.
+fn claude_settings() -> [(&'static str, Value); 7] {
+    [
+        ("remoteControlAtStartup", json!(false)),
+        ("enableArtifact", json!(false)),
+        ("enableWorkflows", json!(false)),
+        ("awaySummaryEnabled", json!(false)),
+        ("promptSuggestionEnabled", json!(false)),
+        ("spinnerTipsEnabled", json!(false)),
+        ("feedbackDrafts", json!("off")),
+    ]
+}
+const CLAUDE_ENV: [(&str, &str); 14] = [
+    // Network and cloud: auto-updates, telemetry, error reporting, feedback and surveys in one.
+    ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
+    ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
+    ("CLAUDE_CODE_DISABLE_AGENT_VIEW", "1"),
+    ("CLAUDE_CODE_DISABLE_SHIP", "1"),
+    ("CLAUDE_CODE_DISABLE_ARTIFACT", "1"),
+    ("CLAUDE_CODE_DISABLE_WORKFLOWS", "1"),
+    // `/loop` and scheduled tasks: hidden background model work (invariant 6).
+    ("CLAUDE_CODE_DISABLE_CRON", "1"),
+    // Tokens.
+    ("CLAUDE_CODE_DISABLE_FAST_MODE", "1"),
+    ("CLAUDE_CODE_DISABLE_ULTRATHINK", "1"),
+    ("CLAUDE_CODE_FORK_SUBAGENT", "0"),
+    ("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH", "1"),
+    // Anvil is the record: no memory of its own beside it.
+    ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+    ("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1"),
+    // ponytail's documented level setting, in the config too (sessions also get it in their environment).
+    ("PONYTAIL_DEFAULT_MODE", PONYTAIL_MODE),
+];
+
+/// ponytail's level in Anvil's sessions.
+const PONYTAIL_MODE: &str = "ultra";
+
 /// The MCP server's name in each CLI's config; its tools appear as `mcp__anvil__<tool>`.
 const SERVER: &str = "anvil";
 
@@ -149,6 +188,41 @@ impl CliDirs {
                 "timeout": 86400,
             }] }]),
         ));
+        let settings = self.dir(Kind::Claude).join("settings.json");
+        for (key, value) in claude_settings() {
+            step(merge(&settings, &[key], value));
+        }
+        for (key, value) in CLAUDE_ENV {
+            step(merge(&settings, &["env", key], json!(value)));
+        }
+        // i-have-adhd always on: its documented flag file in Claude's directory, its `alwaysOn` in pi's.
+        step(
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.dir(Kind::Claude).join(".i-have-adhd-always"))
+                .map(drop),
+        );
+        step(merge(
+            &self.dir(Kind::Pi).join("i-have-adhd.json"),
+            &["alwaysOn"],
+            json!(true),
+        ));
+        // pi loads `~/.agents/skills` whatever its directory: excluded by absolute path (a relative pattern would match
+        // Anvil's own `skills/` too), keeping any entry the reader added.
+        if let Some(home) = dirs::home_dir() {
+            let pi = self.dir(Kind::Pi).join("settings.json");
+            let theirs = json!(format!("!{}/**", home.join(".agents/skills").display()));
+            let mut skills = std::fs::read_to_string(&pi)
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                .and_then(|doc| doc.get("skills")?.as_array().cloned())
+                .unwrap_or_default();
+            if !skills.contains(&theirs) {
+                skills.push(theirs);
+            }
+            step(merge(&pi, &["skills"], Value::Array(skills)));
+        }
         // pi's model servers and keys stay the reader's: linked, never copied (as `PiConfig::prepare` does).
         if let Some(theirs) = dirs::home_dir().map(|h| h.join(".pi/agent")) {
             for name in ["models.json", "auth.json"] {
@@ -172,6 +246,9 @@ impl CliDirs {
             ("ANVIL_SESSION".to_owned(), session.to_owned()),
         ];
         let dir = self.dir(kind).to_string_lossy().into_owned();
+        if kind != Kind::Shell {
+            env.push(("PONYTAIL_DEFAULT_MODE".to_owned(), PONYTAIL_MODE.to_owned()));
+        }
         match kind {
             Kind::Claude => {
                 env.push(("CLAUDE_CONFIG_DIR".to_owned(), dir));

@@ -31,6 +31,7 @@ export default defineConfig({
 		timeout: 300_000,
 		reuseExistingServer: false,
 		// pi is the fake (tests/fake-pi), never the real one, with the sample models.json in a temporary config dir.
-		env: { ANVIL_ADDR: addr, ANVIL_DB: join(data, 'anvil.db'), ANVIL_PI: join(import.meta.dirname, 'tests/fake-pi/fake-pi.mjs'), ANVIL_PI_DIR: piDir }
+		// No session tool installs: they fetch from the network, and the sessions here run a fake CLI.
+		env: { ANVIL_SESSION_TOOLS: 'off', ANVIL_ADDR: addr, ANVIL_DB: join(data, 'anvil.db'), ANVIL_PI: join(import.meta.dirname, 'tests/fake-pi/fake-pi.mjs'), ANVIL_PI_DIR: piDir }
 	}
 });

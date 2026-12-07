@@ -5,9 +5,36 @@ pub struct SettingsSvc {
     pub queue: Handle<QueueActor>,
     /// Takes the model-queue limit when Settings change it.
     pub agent: crate::ai::agent::Agent,
+    pub session_tools: local::session_tools::SessionTools,
 }
 
 impl SettingsService for SettingsSvc {
+    async fn watch_session_tools(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, WatchSessionToolsRequest>,
+    ) -> ServiceResult<ServiceStream<WatchSessionToolsResponse>> {
+        let rx = self.session_tools.watch();
+        let states = futures::stream::unfold((rx, true), |(mut rx, first)| async move {
+            if !first && rx.changed().await.is_err() {
+                return None;
+            }
+            let r = rx.borrow_and_update().clone();
+            Some((Ok(r), (rx, false)))
+        });
+        Response::stream_ok(states)
+    }
+
+    async fn run_session_tools(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, RunSessionToolsRequest>,
+    ) -> ServiceResult<RunSessionToolsResponse> {
+        let update = request.to_owned_message().update;
+        self.session_tools.run(update).await.map_err(app_error)?;
+        Response::ok(RunSessionToolsResponse::default())
+    }
+
     async fn get_settings(
         &self,
         _: RequestContext,

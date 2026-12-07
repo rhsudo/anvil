@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { chmodSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { basename, join } from 'node:path';
 import { scratch } from './scratch.ts';
@@ -208,3 +208,41 @@ test('after the terminal helper crashes, an agent session shows its last screen 
 		await setCommands(page, '');
 	}
 });
+
+// Session tools (docs/decisions.md, "Agent sessions: Anvil's CLI directories with the reader's essentials"): Settings
+// shows each tool Anvil installs into its own CLI directories; Install missing runs each project's commands through the
+// agent command (a fake that lists what it installed). The e2e server never installs at start (ANVIL_SESSION_TOOLS).
+test('Settings lists the session tools and Install missing installs them', async ({ page }) => {
+	const dir = scratch('tools-');
+	const bin = join(dir, 'fake-cli');
+	writeFileSync(
+		bin,
+		`#!/bin/sh
+who=$1; shift
+case "$*" in
+  "plugin list"|list) cat "${dir}/state-$who" 2>/dev/null; exit 0 ;;
+esac
+case "$1 $2" in
+  "plugin install") echo "$3" >> "${dir}/state-$who" ;;
+  "install "*) echo "$2" >> "${dir}/state-$who" ;;
+esac
+`
+	);
+	chmodSync(bin, 0o755);
+	await page.goto('/');
+	await page.getByLabel('Claude Code command').fill(`'${bin}' claude`);
+	await page.getByLabel('pi command').fill(`'${bin}' pi`);
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	try {
+		const rows = page.getByRole('list', { name: 'Session tools' }).getByTestId('session-tool');
+		await expect(rows).toHaveCount(5);
+		await expect(rows.getByTestId('session-tool-state').first()).toHaveText('not checked yet');
+		await page.getByRole('button', { name: 'Install missing' }).click();
+		for (const row of await rows.all()) await expect(row.getByTestId('session-tool-state')).toHaveText('installed');
+		await expect(rows.filter({ hasText: 'pi-subagents' })).toContainText('pi');
+	} finally {
+		await setCommands(page, '');
+	}
+});
+

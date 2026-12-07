@@ -5,6 +5,12 @@ package anvil.v1;
 service SettingsService {
   rpc GetSettings(GetSettingsRequest) returns (GetSettingsResponse);
   rpc UpdateSettings(UpdateSettingsRequest) returns (UpdateSettingsResponse);
+  // The tools Anvil installs into its own Claude Code and pi directories for its sessions (i-have-adhd, ponytail,
+  // pi-subagents): each one's state, then again on every change.
+  rpc WatchSessionTools(WatchSessionToolsRequest) returns (stream WatchSessionToolsResponse);
+  // Installs the missing ones, or with `update` updates every one, each with its project's documented commands.
+  // Refused while a run is going; answers when the run is done.
+  rpc RunSessionTools(RunSessionToolsRequest) returns (RunSessionToolsResponse);
 }
 
 message Settings {
@@ -75,3 +81,30 @@ message UpdateSettingsRequest {
 message UpdateSettingsResponse {
   Settings settings = 1;
 }
+
+message WatchSessionToolsRequest {}
+
+// One tool in one CLI's directory.
+message SessionTool {
+  // i-have-adhd | ponytail | pi-subagents
+  string tool = 1;
+  // claude | pi
+  string cli = 2;
+  // unknown (not checked yet) | installed | missing | installing | updating | failed
+  string state = 3;
+  // The last commands' output when one failed; empty otherwise.
+  string output = 4;
+}
+
+message WatchSessionToolsResponse {
+  repeated SessionTool tools = 1;
+  // A run (install or update) is going.
+  bool running = 2;
+}
+
+message RunSessionToolsRequest {
+  bool update = 1;
+}
+
+message RunSessionToolsResponse {}
+

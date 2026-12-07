@@ -5,7 +5,7 @@
 	import type { Model } from '../client/anvil/v1/agent_pb.ts';
 	import { ConnectError } from '@connectrpc/connect';
 	import type { AuthStatus } from '../client/anvil/v1/auth_pb.ts';
-	import type { CodeIntelligence, Settings } from '../client/anvil/v1/settings_pb.ts';
+	import type { CodeIntelligence, Settings, WatchSessionToolsResponse } from '../client/anvil/v1/settings_pb.ts';
 	import { btn, CheckboxField, SelectField, SettingsForm, TextArea, TextField, Toolbar, toolbarSub } from '@anvil/design-system';
 	import type { SettingsSection } from '@anvil/design-system';
 
@@ -69,6 +69,33 @@
 	}
 	const levelOptions = (levels: string[]) => [{ value: '', label: 'Lowest' }, ...levels.map((l) => ({ value: l, label: l }))];
 
+	// The session tools' states, live while this page is open (the stream is opened here only).
+	let tools = $state<WatchSessionToolsResponse>();
+	let toolsError = $state('');
+	$effect(() => {
+		const stop = new AbortController();
+		void (async () => {
+			while (!stop.signal.aborted) {
+				try {
+					for await (const r of settings.watchSessionTools({}, { signal: stop.signal })) tools = r;
+				} catch (e) {
+					if (stop.signal.aborted) return;
+					toolsError = ConnectError.from(e).rawMessage;
+				}
+				await new Promise((r) => setTimeout(r, 2000));
+			}
+		})();
+		return () => stop.abort();
+	});
+	async function runTools(update: boolean) {
+		toolsError = '';
+		try {
+			await settings.runSessionTools({ update });
+		} catch (e) {
+			toolsError = ConnectError.from(e).rawMessage;
+		}
+	}
+
 	const sections: SettingsSection[] = [
 		{ title: 'Connection' },
 		{
@@ -82,6 +109,11 @@
 			title: 'Terminals',
 			description:
 				'What a Claude Code or pi session in the Local tab runs, as a command line. Empty runs claude or pi from your PATH. A Shell session runs your login shell.'
+		},
+		{
+			title: 'Session tools',
+			description:
+				"What Anvil installs for its New issue, goal setup and group sessions, into its own Claude Code and pi directories (never yours): i-have-adhd, always on, and ponytail, ultra, in both; pi-subagents in pi. Missing ones are installed when Anvil starts; updates run only when you ask."
 		},
 		{ title: 'Code intelligence', description: 'Saved as you switch.' },
 		{ title: 'Diagnostics' }
@@ -277,6 +309,25 @@
 			{:else if section.title === 'Terminals'}
 				<TextField layout="row" form="settings-form" id="claude-command" label="Claude Code command" bind:value={claudeCommand} placeholder="claude" disabled={!loaded} />
 				<TextField layout="row" form="settings-form" id="pi-command" label="pi command" bind:value={piCommand} placeholder="pi" disabled={!loaded} />
+			{:else if section.title === 'Session tools'}
+				<ul class="m-0 grid list-none gap-1 p-0 py-3.5 font-sans text-[13px]" aria-label="Session tools">
+					{#each tools?.tools ?? [] as t (`${t.cli}/${t.tool}`)}
+						<li data-testid="session-tool">
+							<span class="font-medium text-foreground">{t.tool}</span>
+							<span class="text-muted-foreground">· {t.cli === 'claude' ? 'Claude Code' : 'pi'} ·</span>
+							<span data-testid="session-tool-state" class={t.state === 'failed' ? 'text-[var(--ds-danger)]' : t.state === 'installed' ? '' : 'text-muted-foreground'}
+								>{t.state === 'unknown' ? 'not checked yet' : t.state}</span
+							>
+							{#if t.output}<pre class="mt-1 max-h-48 overflow-auto whitespace-pre-wrap rounded border border-[var(--ds-line)] p-2 text-[12px]">{t.output}</pre>{/if}
+						</li>
+					{/each}
+				</ul>
+				{#if toolsError}<p role="alert" class="m-0 text-[13px] text-[var(--ds-danger)]">{toolsError}</p>{/if}
+				<span class="flex gap-2 pb-3.5">
+					<button type="button" class={btn()} disabled={!tools || tools.running} onclick={() => runTools(false)}>Install missing</button>
+					<button type="button" class={btn()} disabled={!tools || tools.running} onclick={() => runTools(true)}>Update</button>
+					{#if tools?.running}<span class="self-center text-[13px] text-muted-foreground">Running…</span>{/if}
+				</span>
 			{:else if section.title === 'Code intelligence'}
 				<CheckboxField
 					layout="row"

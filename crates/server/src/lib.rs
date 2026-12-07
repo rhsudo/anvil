@@ -66,6 +66,7 @@ pub struct Actors {
     pub terminals: local::terminals::Terminals,
     pub issues: local::issues::Issues,
     pub goals: local::goals::Goals,
+    pub session_tools: local::session_tools::SessionTools,
 }
 
 /// Starts the domain actors under the supervision tree. Fails with the reason when a server cannot start.
@@ -104,6 +105,7 @@ pub async fn start_actors_with(
     // rest_for_one, in dependency order: everything after the bus publishes on it, and the PR server asks the queue.
     let terminals = local::terminals::Terminals::new(pool.clone())?;
     let board = local::proposals::Board::default();
+    let session_tools = local::session_tools::SessionTools::default();
     let ledger = local::ledger::Ledger::default();
     let issues = local::issues::Issues::new(board.clone(), ledger.clone());
     let goals = local::goals::Goals::new(board.clone(), ledger);
@@ -148,6 +150,7 @@ pub async fn start_actors_with(
             terminals.child_spec(),
             issues.child_spec(pool.clone()),
             goals.child_spec(pool.clone(), terminals.clone(), issues.clone()),
+            session_tools.child_spec(pool.clone(), terminals.cli().clone()),
         ],
     )
     .await?;
@@ -168,6 +171,7 @@ pub async fn start_actors_with(
         goals,
         terminals,
         issues,
+        session_tools,
         auth,
         ai_reviews,
         guides,
@@ -201,6 +205,7 @@ pub fn app(actors: &Actors) -> Router {
         actor: actors.settings.clone(),
         queue: actors.queue.clone(),
         agent: actors.agent.clone(),
+        session_tools: actors.session_tools.clone(),
     })
     .register(connect);
     let connect = Arc::new(rpc::AuthSvc {

@@ -289,7 +289,9 @@ added by launch flags: it brought Plannotator into every session, and the reader
 - **The set:** i-have-adhd, always on, in both CLIs; ponytail, ultra by default, in both; pi-subagents in pi (Claude
   Code has subagents built in). Nothing else of the reader's: not Plannotator, not their MCP servers, skills,
   plugins, memory or global `CLAUDE.md`. The repository's own `CLAUDE.md`, `AGENTS.md` and project settings still
-  load from the session's folder.
+  load from the session's folder. pi reads `~/.agents/skills` whatever its directory, so Anvil's pi `settings.json`
+  excludes it by absolute path (`"skills": ["!<home>/.agents/skills/**"]`; a relative pattern would also match
+  Anvil's own `skills/`).
 - **Installed, not ported.** Both are plugins with behaviour past their rules (re-injection after compaction, mode
   switching, subagent propagation, ponytail's codebase map and commands); a port would rewrite them and freeze them.
 - **Detected and installed at setup, from each project's documented commands,** run with the CLI's directory set to
@@ -303,6 +305,14 @@ added by launch flags: it brought Plannotator into every session, and the reader
   - ponytail's level: `PONYTAIL_DEFAULT_MODE=ultra` in the session's environment (its documented setting).
   - Present already (each CLI's own `plugin list` / `list`): nothing runs. A failed install is shown, and the session
     still starts without it.
+  - *How it runs* (`local/session_tools.rs`, the `session_tools` server): commands run as the agent command from
+    Settings → Terminals (empty: `claude` or `pi`) with the subcommand after it, through the reader's login shell (so
+    the app, started outside one, finds them on PATH), 5 minutes each, off the server's loop. One run at a time; a
+    second is refused. After a tool's commands, its CLI's list decides: listed is `installed` (with the output if a
+    step failed, such as a marketplace already added), not listed is `failed` with the output. A CLI that can't be
+    listed fails its own tools only. The states stream to Settings → Session tools (`WatchSessionTools`), which offers
+    Install missing and Update (`RunSessionTools`). The run at start is skipped with `ANVIL_SESSION_TOOLS=off` (the
+    e2e server, whose sessions run a fake CLI).
 - **Updates only when the reader chooses**, from Settings, with each project's documented update commands; nothing
   changes under a running session.
 - **Plannotator stays out.** A Plannotator feature the reader finds themselves reaching for is ported into Anvil
@@ -318,10 +328,10 @@ added by launch flags: it brought Plannotator into every session, and the reader
     `enableArtifact: false` with `CLAUDE_CODE_DISABLE_ARTIFACT=1`, `enableWorkflows: false` with
     `CLAUDE_CODE_DISABLE_WORKFLOWS=1`, and `CLAUDE_CODE_DISABLE_CRON=1` (`/loop` and scheduled tasks: hidden
     background model work, invariant 6);
-  - tokens: `CLAUDE_CODE_DISABLE_1M_CONTEXT=1`, `CLAUDE_CODE_DISABLE_FAST_MODE=1`, `CLAUDE_CODE_DISABLE_ULTRATHINK=1`,
+  - tokens: `CLAUDE_CODE_DISABLE_FAST_MODE=1`, `CLAUDE_CODE_DISABLE_ULTRATHINK=1`,
     `CLAUDE_CODE_FORK_SUBAGENT=0`, `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` (Anvil
     is the record), `CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1`, `awaySummaryEnabled: false`,
     `promptSuggestionEnabled: false`, `spinnerTipsEnabled: false`, `feedbackDrafts: "off"`;
-  - left as Claude Code has them: the model and effort, WebSearch and WebFetch, feature flags (turning them off
+  - left as Claude Code has them: the 1M context window (the reader's call, 2026-12-07), the model and effort, WebSearch and WebFetch, feature flags (turning them off
     removes features the docs don't list), prompt caching and auto-compaction (turning those off costs more).
   - pi has no web search in Anvil's sessions until Anvil's own search tool exists.
