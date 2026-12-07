@@ -1,44 +1,66 @@
 <script lang="ts">
-	// A PR's right-hand inspector: readiness, the actions with why not, people, labels, and the commit metadata.
-	import { inspHeading, inspSection, kv, kvKey, kvValue, menuWhy, pill, stackList, stackRow, toneText } from '../classes.ts';
+	// A PR's right-hand inspector: readiness, the actions with why not, people, labels and milestone, and the commit
+	// metadata. It draws; the caller holds the state: which action runs, which picker is open, what it shows.
+	import { btn, inspHeading, inspLabel, inspSection, kv, kvKey, kvValue, pill, stackList, stackRow, toneText } from '../classes.ts';
 	import ProgressBar from './ProgressBar.svelte';
 	import Tag from './Tag.svelte';
-	import type { PullRequestData, ReviewState, Tone } from '../types.ts';
+	import type { InspectorAction, InspectorField, InspectorLabel, InspectorPerson, ReviewState, Tone } from '../types.ts';
 	import type { Snippet } from 'svelte';
 
-	export interface InspectorAction {
-		label: string;
-		why?: string;
-		onselect?: () => void;
-	}
-
-	export interface InspectorPerson {
-		login: string;
-		verdict: 'approved' | 'changes-requested' | 'commented' | 'dismissed' | 'pending';
-	}
-
 	let {
-		pr,
+		status = '',
 		readiness,
-		actions,
+		checks,
+		actions = [],
+		busy = '',
 		reviewers = [],
 		assignees = [],
 		labels = [],
 		milestone = '',
+		editing = '',
+		editBlocked = {},
+		head = '',
+		base = '',
+		updated = '',
+		unread = '',
 		onEdit,
 		onAction,
+		confirming = false,
+		notice,
+		confirm,
+		picker,
 		meta
 	}: {
-		pr: PullRequestData;
-		readiness: ReviewState;
-		actions: InspectorAction[];
+		/** Shown alone while there is nothing else to show: loading, or why it could not load. */
+		status?: string;
+		readiness?: ReviewState;
+		/** The checks bar under readiness; left out when unknown. */
+		checks?: { passed: number; total: number };
+		actions?: InspectorAction[];
+		/** The action running now: it reads "Working…", and every action waits. */
+		busy?: string;
 		reviewers?: InspectorPerson[];
 		assignees?: string[];
-		labels?: string[];
+		labels?: InspectorLabel[];
 		milestone?: string;
-		/** Opens the picker for a field: reviewers, assignees, labels or milestone. */
-		onEdit?: (field: 'reviewers' | 'assignees' | 'labels' | 'milestone') => void;
+		/** The field whose picker is open. */
+		editing?: InspectorField | '';
+		/** Why a field cannot be edited now; its Edit is disabled with that reason. */
+		editBlocked?: Partial<Record<InspectorField, string>>;
+		head?: string;
+		base?: string;
+		updated?: string;
+		unread?: string;
+		onEdit?: (field: InspectorField) => void;
 		onAction?: (action: InspectorAction) => void;
+		/** Under readiness: a note, an error. */
+		notice?: Snippet;
+		/** An action asks for confirmation: `confirm` shows in place of the actions. */
+		confirming?: boolean;
+		/** The confirmation (a comment and a button, say). */
+		confirm?: Snippet;
+		/** The open field's picker, under its section. */
+		picker?: Snippet<[InspectorField]>;
 		/** Extra rows under Meta. */
 		meta?: Snippet;
 	} = $props();
@@ -51,90 +73,120 @@
 		pending: { mark: '○', tone: 'warn', label: 'Review pending' }
 	};
 
-	const checksPct = $derived(pr.checks?.total ? Math.round((pr.checks.passed / pr.checks.total) * 100) : 100);
-	const checkText = $derived(pr.checks?.total ? `${pr.checks.passed}/${pr.checks.total} checks` : 'no checks');
+	const checksPct = $derived(checks?.total ? Math.round((checks.passed / checks.total) * 100) : 100);
+	const small = 'font-sans text-[12px]';
 </script>
 
-<aside class="min-h-0 overflow-y-auto border-l border-border bg-[var(--ds-panel)]" aria-label="Pull request details">
-	<div class={inspSection}>
-		<h3 class={inspHeading}>Ready to merge?</h3>
-		<p class="m-0 mb-1.5 font-sans text-[13px] font-semibold {toneText(readiness.tone)}">{readiness.label}</p>
-		{#if readiness.details?.length}
-			<ul class="m-0 list-disc pl-4 font-sans text-[12px] leading-[1.5] text-muted-foreground">
-				{#each readiness.details as detail (detail)}<li>{detail}</li>{/each}
-			</ul>
-		{/if}
-		<div class="mt-2 flex items-center gap-2">
-			<span class="whitespace-nowrap font-mono text-[12px] text-muted-foreground">{checkText}</span>
-			<ProgressBar value={checksPct} label="Checks passed" />
-		</div>
-	</div>
-
-	<div class={inspSection}>
-		<h3 class={inspHeading}>Actions</h3>
-		<div class={stackList}>
-			{#each actions as action (action.label)}
-				<!-- An action that can't run now says why, in text: disabled, so it is announced as unavailable. -->
-				<button
-					type="button"
-					class="inline-flex h-6 items-center justify-start gap-1 rounded-[var(--ds-radius)] px-1 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:text-[var(--ds-meta)] disabled:hover:bg-transparent"
-					disabled={!!action.why}
-					onclick={() => onAction?.(action)}
-					>{action.label}{#if action.why}<span class={menuWhy}>{action.why}</span>{/if}</button
-				>
-			{/each}
-		</div>
-	</div>
-
-	{#snippet editButton(field: 'reviewers' | 'assignees' | 'labels' | 'milestone')}
+{#snippet heading(field: InspectorField, title: string)}
+	{@const why = editBlocked[field]}
+	<div class="mb-2 flex items-center">
+		<h3 class="{inspLabel} m-0">{title}</h3>
 		<button
 			type="button"
-			class="ml-auto font-sans text-[12px] text-muted-foreground hover:text-foreground"
-			aria-haspopup="dialog"
+			class="ml-auto {small} text-muted-foreground hover:text-foreground disabled:text-[var(--ds-meta)]"
+			disabled={!!why}
+			title={why}
+			aria-expanded={editing === field}
 			onclick={() => onEdit?.(field)}>Edit</button
 		>
-	{/snippet}
+	</div>
+{/snippet}
 
-	<div class={inspSection}>
-		<h3 class={inspHeading}>Reviewers {@render editButton('reviewers')}</h3>
-		<div class={stackList}>
-			{#if !reviewers.length}
-				<div class="font-sans text-[12px] text-muted-foreground">None yet</div>
+{#snippet pick(field: InspectorField)}
+	{#if editing === field && picker}<div class="mt-2">{@render picker(field)}</div>{/if}
+{/snippet}
+
+<aside class="min-h-0 overflow-y-auto border-l border-border bg-[var(--ds-panel)]" aria-label="Pull request details" data-testid="pr-sidebar">
+	{#if status || !readiness}
+		<p class="{inspSection} m-0 {small} text-muted-foreground">{status}</p>
+	{:else}
+		<div class={inspSection}>
+			<h3 class={inspHeading}>Ready to merge?</h3>
+			<p class="m-0 mb-1.5 font-sans text-[13px] font-semibold {toneText(readiness.tone)}" data-testid="readiness">{readiness.label}</p>
+			{#if readiness.details?.length}
+				<ul class="m-0 list-disc pl-4 {small} leading-[1.5] text-muted-foreground">
+					{#each readiness.details as detail (detail)}<li>{detail}</li>{/each}
+				</ul>
 			{/if}
-			{#each reviewers as person (person.login)}
-				{@const v = verdict[person.verdict]}
-				<div class={stackRow}>
-					<span class={pill(v.tone)} title={v.label} aria-label={v.label}>{v.mark}</span>
-					<span class="font-mono">{person.login}</span>
+			{#if checks}
+				<div class="mt-2 flex items-center gap-2">
+					<span class="whitespace-nowrap font-mono text-[12px] text-muted-foreground">{checks.total ? `${checks.passed}/${checks.total} checks` : 'no checks'}</span>
+					<ProgressBar value={checksPct} label="Checks passed" />
 				</div>
-			{/each}
+			{/if}
+			{#if notice}<div class="mt-2 flex flex-col gap-1 {small}">{@render notice()}</div>{/if}
 		</div>
-	</div>
 
-	<div class={inspSection}>
-		<h3 class={inspHeading}>Assignees {@render editButton('assignees')}</h3>
-		<div class="font-sans text-[12px] text-muted-foreground">{assignees.length ? assignees.join(', ') : 'No one'}</div>
-	</div>
-
-	<div class={inspSection}>
-		<h3 class={inspHeading}>Labels {@render editButton('labels')}</h3>
-		<div class="flex flex-wrap gap-1">
-			{#if !labels.length}<span class="font-sans text-[12px] text-muted-foreground">None</span>{/if}
-			{#each labels as name (name)}<Tag dot="var(--color-info)">{name}</Tag>{/each}
+		<div class={inspSection}>
+			<h3 class={inspHeading}>Actions</h3>
+			{#if confirming && confirm}
+				{@render confirm()}
+			{:else}
+				<div class="flex flex-col gap-1.5">
+					{#each actions as action (action.id)}
+						<!-- An action that can't run now says why, in text after it: its name stays its label. -->
+						<button
+							type="button"
+							class="{btn(action.primary ? 'primary' : 'default')} w-full justify-center"
+							disabled={!!action.why || !!busy}
+							title={action.why}
+							onclick={() => onAction?.(action)}>{busy === action.id ? 'Working…' : action.label}</button
+						>
+						{#if action.why}<p class="m-0 -mt-0.5 {small} text-muted-foreground">{action.why}</p>{/if}
+					{/each}
+				</div>
+			{/if}
 		</div>
-	</div>
 
-	<div class={inspSection}>
-		<h3 class={inspHeading}>Milestone {@render editButton('milestone')}</h3>
-		<div class="font-sans text-[12px] text-muted-foreground">{milestone || 'None'}</div>
-	</div>
+		<div class={inspSection} data-testid="reviewers">
+			{@render heading('reviewers', 'Reviewers')}
+			<div class={stackList}>
+				{#each reviewers as person (person.login)}
+					{@const v = verdict[person.verdict]}
+					<div class={stackRow}>
+						<span class={pill(v.tone)} title={v.label} aria-label={v.label}>{v.mark}</span>
+						<span class="font-mono">{person.login}</span>
+					</div>
+				{:else}
+					<div class="{small} text-muted-foreground">None yet</div>
+				{/each}
+			</div>
+			{@render pick('reviewers')}
+		</div>
 
-	<div class={inspSection}>
-		<h3 class={inspHeading}>Meta</h3>
-		{#if pr.head}<div class={kv}><span class={kvKey}>head</span><span class={kvValue}>{pr.head}</span></div>{/if}
-		{#if pr.base}<div class={kv}><span class={kvKey}>base</span><span class={kvValue}>{pr.base}</span></div>{/if}
-		<div class={kv}><span class={kvKey}>updated</span><span class={kvValue}>{pr.age} ago</span></div>
-		<div class={kv}><span class={kvKey}>unread</span><span class={kvValue}>{pr.unread || 'no'}</span></div>
-		{#if meta}{@render meta()}{/if}
-	</div>
+		<div class={inspSection} data-testid="assignees">
+			{@render heading('assignees', 'Assignees')}
+			<div class={stackList}>
+				{#each assignees as login (login)}<div class="{stackRow} font-mono">{login}</div>{:else}<div class="{small} text-muted-foreground">No one</div>{/each}
+			</div>
+			{@render pick('assignees')}
+		</div>
+
+		<div class={inspSection} data-testid="labels">
+			{@render heading('labels', 'Labels')}
+			<div class="flex flex-wrap gap-1">
+				{#each labels as label (label.name)}<Tag dot={label.color ? `#${label.color}` : 'var(--color-info)'}>{label.name}</Tag>{:else}<span
+						class="{small} text-muted-foreground">None</span
+					>{/each}
+			</div>
+			{@render pick('labels')}
+		</div>
+
+		<div class={inspSection} data-testid="milestone">
+			{@render heading('milestone', 'Milestone')}
+			<div class="{small} {milestone ? 'text-foreground/85' : 'text-muted-foreground'}">{milestone || 'None'}</div>
+			{@render pick('milestone')}
+		</div>
+
+		{#if head || base || updated || unread || meta}
+			<div class={inspSection}>
+				<h3 class={inspHeading}>Meta</h3>
+				{#if head}<div class={kv}><span class={kvKey}>head</span><span class={kvValue}>{head}</span></div>{/if}
+				{#if base}<div class={kv}><span class={kvKey}>base</span><span class={kvValue}>{base}</span></div>{/if}
+				{#if updated}<div class={kv}><span class={kvKey}>updated</span><span class={kvValue}>{updated}</span></div>{/if}
+				{#if unread}<div class={kv}><span class={kvKey}>unread</span><span class={kvValue}>{unread}</span></div>{/if}
+				{#if meta}{@render meta()}{/if}
+			</div>
+		{/if}
+	{/if}
 </aside>

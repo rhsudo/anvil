@@ -4,8 +4,8 @@
 	// says what each action may do now and why not; every action waits for Forgejo, then shows the PR as it is after.
 	import { ConnectError } from '@connectrpc/connect';
 	import { pr } from '#lib/api.ts';
-	import { field, ghost, primary, secondary, tones } from '#lib/ui.ts';
-	import MergePanel from '#lib/MergePanel.svelte';
+	import { Button, Inspector, SelectField, TextArea, btn, input, type InspectorAction, type InspectorField, type Tone } from '@anvil/design-system';
+	import MergeSheet from '#lib/MergeSheet.svelte';
 	import type { GetPrCandidatesResponse, PrActions } from '../client/anvil/v1/pr_pb.ts';
 
 	let {
@@ -26,8 +26,9 @@
 	let actions = $state<PrActions>();
 	let error = $state('');
 	let busy = $state('');
-	/** The open confirmation: merge, auto-merge or close. */
-	let confirm = $state<'merge' | 'auto-merge' | 'close' | ''>('');
+	/** The open confirmation: merge or auto-merge (a sheet), or close (in place of the actions). */
+	let asking = $state<'merge' | 'auto-merge' | 'close' | ''>('');
+	let merging = $state(false);
 	let comment = $state('');
 
 	$effect(() => {
@@ -79,7 +80,7 @@
 
 	function done(a: PrActions | undefined) {
 		if (a) actions = a;
-		confirm = '';
+		asking = '';
 		comment = '';
 		error = '';
 		onchanged();
@@ -124,19 +125,38 @@
 		];
 	});
 
+	/** The inspector's actions: the server's reason when one cannot run now; Merge is the primary one. */
+	const listed = $derived<InspectorAction[]>(kinds.map((k) => ({ id: k, label: words[k], why: actions?.blocked[k], primary: k === 'merge' })));
+	function act(action: InspectorAction) {
+		if (action.id === 'merge' || action.id === 'auto-merge') {
+			asking = action.id;
+			merging = true;
+		} else if (action.id === 'close') asking = 'close';
+		else void run(action.id);
+	}
+	$effect(() => {
+		if (!merging && (asking === 'merge' || asking === 'auto-merge')) asking = '';
+	});
+
+	/** The server's readiness words to the design system's tones. */
+	const tone: Record<string, Tone> = { success: 'ok', danger: 'danger', warning: 'warn', info: 'info', muted: 'draft' };
+
 	// Pickers: one open at a time; the candidates are read when the first opens.
-	let picking = $state<'reviewers' | 'assignees' | 'labels' | 'milestone' | ''>('');
+	let picking = $state<InspectorField | ''>('');
 	let candidates = $state<GetPrCandidatesResponse>();
+	/** Why the candidates could not be read; the open picker says it. */
+	let candidatesError = $state('');
 	let filter = $state('');
 
 	async function pick(f: typeof picking) {
 		picking = picking === f ? '' : f;
 		filter = '';
 		if (picking && !candidates) {
+			candidatesError = '';
 			try {
 				candidates = await pr.getPrCandidates({ pr: prRef });
 			} catch (e) {
-				error = ConnectError.from(e).rawMessage;
+				candidatesError = ConnectError.from(e).rawMessage;
 			}
 		}
 	}
@@ -155,30 +175,16 @@
 		}
 	}
 
-	const verdictMark: Record<string, { mark: string; tone: string; label: string }> = {
-		approved: { mark: '✓', tone: 'success', label: 'Approved' },
-		'changes-requested': { mark: '✕', tone: 'danger', label: 'Changes requested' },
-		commented: { mark: '💬', tone: 'muted', label: 'Commented' },
-		dismissed: { mark: '–', tone: 'muted', label: 'Dismissed' },
-		pending: { mark: '●', tone: 'warning', label: 'Review pending' }
-	};
-	const heading = 'text-[length:var(--type-caption)] font-semibold uppercase tracking-wide text-muted-foreground';
-	const small = 'text-[length:var(--type-caption)]';
+	const small = 'font-sans text-[12px]';
 	const matches = (s: string) => s.toLowerCase().includes(filter.trim().toLowerCase());
+	const verdicts = ['approved', 'changes-requested', 'commented', 'dismissed', 'pending'] as const;
+	const verdictOf = (v: string) => verdicts.find((x) => x === v) ?? 'pending';
 </script>
 
-{#snippet section(name: 'reviewers' | 'assignees' | 'labels' | 'milestone', title: string)}
-	{@const why = actions?.editBlocked[name]}
-	<div class="flex items-center justify-between">
-		<h3 class={heading}>{title}</h3>
-		<button type="button" class={ghost} disabled={!!why} title={why} aria-expanded={picking === name} onclick={() => pick(name)}>Edit</button>
-	</div>
-{/snippet}
-
 {#snippet checklist(name: string, items: { id: string; text: string; on: boolean; color?: string }[])}
-	<div class="flex flex-col gap-1 rounded-md border bg-card p-2" data-testid="picker-{name}">
-		<input class={field} placeholder="Filter" aria-label="Filter {name}" bind:value={filter} />
-		<ul class="max-h-48 overflow-auto">
+	<div class="flex flex-col gap-1 rounded-[var(--ds-radius)] border border-border bg-card p-2" data-testid="picker-{name}">
+		<input class="{input} h-7" placeholder="Filter" aria-label="Filter {name}" bind:value={filter} />
+		<ul class="m-0 max-h-48 list-none overflow-auto p-0">
 			{#each items.filter((i) => matches(i.text)) as i (i.id)}
 				<li>
 					<label class="flex items-center gap-2 py-0.5 {small}">
@@ -194,102 +200,64 @@
 	</div>
 {/snippet}
 
-<aside class="flex w-72 shrink-0 flex-col gap-4 overflow-y-auto" aria-label="Pull request actions" data-testid="pr-sidebar">
-	{#if !actions}
-		<p class="{small} text-muted-foreground">{error || 'Loading actions…'}</p>
-	{:else}
-		{@const a = actions}
-		<section class="flex flex-col gap-2">
-			<p class="font-medium {tones[a.readinessTone] ?? ''}" data-testid="readiness">{a.readinessLabel}</p>
-			{#if a.readinessDetails.length}
-				<ul class="list-disc pl-4 {small} text-muted-foreground">
-					{#each a.readinessDetails as d (d)}<li>{d}</li>{/each}
-				</ul>
-			{/if}
-			{#if a.autoMergeScheduled}<p class="{small} {tones.info}">Merges when its checks succeed.</p>{/if}
-			{#if error}<p role="alert" class="{small} {tones.danger}">{error}</p>{/if}
-			{#if confirm === 'merge' || confirm === 'auto-merge'}
-				<MergePanel {prRef} actions={a} {headSha} auto={confirm === 'auto-merge'} ondone={done} oncancel={() => (confirm = '')} />
-			{:else if confirm === 'close'}
-				<div class="flex flex-col gap-2 rounded-md border bg-card p-3">
-					<textarea class={field} rows="2" placeholder="Why close it? (optional)" aria-label="Closing comment" bind:value={comment}></textarea>
-					<div class="flex gap-2">
-						<button type="button" class={primary} disabled={!!busy} onclick={() => run('close', { comment })}>Close PR</button>
-						<button type="button" class={ghost} onclick={() => (confirm = '')}>Cancel</button>
-					</div>
-				</div>
-			{:else}
-				<div class="flex flex-col gap-1.5">
-					{#each kinds as k (k)}
-						{@const why = a.blocked[k]}
-						<button
-							type="button"
-							class={k === 'merge' ? primary : secondary}
-							disabled={!!why || !!busy}
-							title={why}
-							onclick={() => (k === 'merge' || k === 'auto-merge' || k === 'close' ? (confirm = k) : run(k))}
-							>{busy === k ? 'Working…' : words[k]}</button
-						>
-						{#if why}<p class="{small} -mt-1 text-muted-foreground">{why}</p>{/if}
-					{/each}
-				</div>
-			{/if}
-		</section>
+{#if actions}
+	<MergeSheet bind:open={merging} {prRef} actions={actions} {headSha} auto={asking === 'auto-merge'} ondone={done} />
+{/if}
 
-		<section class="flex flex-col gap-1" data-testid="reviewers">
-			{@render section('reviewers', 'Reviewers')}
-			{#each a.reviewers as r (r.login)}
-				{@const v = verdictMark[r.verdict] ?? verdictMark.pending}
-				<p class="flex items-center gap-2 {small}"><span class={tones[v.tone]} title={v.label} aria-label={v.label}>{v.mark}</span>{r.login}</p>
-			{:else}
-				<p class="{small} text-muted-foreground">None yet</p>
-			{/each}
-			{#if picking === 'reviewers' && candidates}
+<Inspector
+	status={actions ? '' : error || 'Loading actions…'}
+	readiness={actions && { label: actions.readinessLabel, tone: tone[actions.readinessTone] ?? 'draft', details: actions.readinessDetails }}
+	actions={listed}
+	{busy}
+	reviewers={actions?.reviewers.map((r) => ({ login: r.login, verdict: verdictOf(r.verdict) }))}
+	assignees={actions?.assignees}
+	labels={actions?.labels.map((l) => ({ name: l.name, color: l.color }))}
+	milestone={actions?.milestone?.title}
+	editing={picking}
+	editBlocked={actions?.editBlocked}
+	onEdit={pick}
+	onAction={act}
+	confirming={asking === 'close'}
+>
+	{#snippet confirm()}
+		<div class="flex flex-col gap-2">
+			<TextArea label="Closing comment" rows={2} placeholder="Why close it? (optional)" bind:value={comment} />
+			<div class="flex gap-2">
+				<button type="button" class={btn('primary')} disabled={!!busy} onclick={() => run('close', { comment })}>Close PR</button>
+				<Button variant="ghost" onclick={() => (asking = '')}>Cancel</Button>
+			</div>
+		</div>
+	{/snippet}
+	{#snippet notice()}
+		{#if actions?.autoMergeScheduled}<p class="m-0 text-[var(--color-info)]">Merges when its checks succeed.</p>{/if}
+		{#if error}<p role="alert" class="m-0 text-destructive">{error}</p>{/if}
+	{/snippet}
+	{#snippet picker(field: InspectorField)}
+		{@const a = actions}
+		{#if !candidates}
+			<p class="m-0 {small} {candidatesError ? 'text-destructive' : 'text-muted-foreground'}" role={candidatesError ? 'alert' : 'status'}>
+				{candidatesError || 'Loading…'}
+			</p>
+		{:else if a}
+			{#if field === 'reviewers'}
 				{@const on = new Set(a.reviewers.filter((r) => r.verdict === 'pending').map((r) => r.login))}
 				{@render checklist('reviewers', candidates.reviewers.map((l) => ({ id: l, text: l, on: on.has(l) })))}
-			{/if}
-		</section>
-
-		<section class="flex flex-col gap-1" data-testid="assignees">
-			{@render section('assignees', 'Assignees')}
-			{#each a.assignees as l (l)}<p class={small}>{l}</p>{:else}<p class="{small} text-muted-foreground">No one</p>{/each}
-			{#if picking === 'assignees' && candidates}
+			{:else if field === 'assignees'}
 				{@render checklist('assignees', candidates.assignees.map((l) => ({ id: l, text: l, on: a.assignees.includes(l) })))}
-			{/if}
-		</section>
-
-		<section class="flex flex-col gap-1" data-testid="labels">
-			{@render section('labels', 'Labels')}
-			<div class="flex flex-wrap gap-1">
-				{#each a.labels as l (l.id)}
-					<span class="inline-flex items-center gap-1 rounded-full border px-2 {small}"><span class="size-2 rounded-full" style="background:#{l.color}"></span>{l.name}</span>
-				{:else}
-					<p class="{small} text-muted-foreground">None</p>
-				{/each}
-			</div>
-			{#if picking === 'labels' && candidates}
+			{:else if field === 'labels'}
 				{@render checklist(
 					'labels',
 					candidates.labels.map((l) => ({ id: String(l.id), text: l.name, color: l.color, on: a.labels.some((x) => x.id === l.id) }))
 				)}
-			{/if}
-		</section>
-
-		<section class="flex flex-col gap-1" data-testid="milestone">
-			{@render section('milestone', 'Milestone')}
-			<p class="{small} {a.milestone ? '' : 'text-muted-foreground'}">{a.milestone?.title ?? 'None'}</p>
-			{#if picking === 'milestone' && candidates}
-				<select
-					class={field}
-					aria-label="Milestone"
+			{:else}
+				<SelectField
+					label="Milestone"
 					value={String(a.milestone?.id ?? 0n)}
 					disabled={busy === 'milestone'}
-					onchange={(e) => edit('milestone', [], [], BigInt(e.currentTarget.value))}
-				>
-					<option value="0">None</option>
-					{#each candidates.milestones as m (m.id)}<option value={String(m.id)}>{m.title}</option>{/each}
-				</select>
+					options={[{ value: '0', label: 'None' }, ...candidates.milestones.map((m) => ({ value: String(m.id), label: m.title }))]}
+					onchange={(v: string) => edit('milestone', [], [], BigInt(v))}
+				/>
 			{/if}
-		</section>
-	{/if}
-</aside>
+		{/if}
+	{/snippet}
+</Inspector>

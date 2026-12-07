@@ -129,6 +129,8 @@ test('the header and tab bar hold still across tabs, and a long branch name neve
 		await tabs.getByRole('link', { name: new RegExp(`^${tab}`) }).click();
 		await expect(tabs.getByRole('link', { name: new RegExp(`^${tab}`) })).toHaveAttribute('aria-current', 'page');
 		expect(await at(), tab).toEqual(first);
+		// The inspector sits beside Summary and Changes only.
+		await expect(page.getByTestId('pr-sidebar')).toBeVisible({ visible: tab === 'Summary' || tab === 'Changes' });
 	}
 	// The merge panel names the head branch ("Delete … after merging").
 	await page.getByRole('button', { name: 'Merge', exact: true }).click();

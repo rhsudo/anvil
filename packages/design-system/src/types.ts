@@ -117,6 +117,29 @@ export interface BriefingState {
 	model?: string;
 }
 
+/** A field the inspector edits through a picker. */
+export type InspectorField = 'reviewers' | 'assignees' | 'labels' | 'milestone';
+
+/** One of a PR's actions; `why` says why it cannot run now. */
+export interface InspectorAction {
+	id: string;
+	label: string;
+	why?: string;
+	/** The one action that matters most (Merge): drawn as the primary button. */
+	primary?: boolean;
+}
+
+export interface InspectorPerson {
+	login: string;
+	verdict: 'approved' | 'changes-requested' | 'commented' | 'dismissed' | 'pending';
+}
+
+/** A label with its colour, as Forgejo sends it (hex, no #). */
+export interface InspectorLabel {
+	name: string;
+	color?: string;
+}
+
 /** What a pull request's header shows; a queue row (`PullRequestData`) carries all of it. */
 export interface PrHeadData {
 	number: number;

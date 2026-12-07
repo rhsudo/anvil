@@ -164,7 +164,9 @@ export const progress = 'h-0.5 min-w-[60px] flex-1 overflow-hidden bg-[var(--ds-
 export const progressFill = 'block h-full bg-primary transition-[width] duration-[var(--ds-motion-slow)] ease-[var(--ds-ease)]';
 
 export const inspSection = 'border-b border-[var(--ds-line)] px-3 py-2.5';
-export const inspHeading = 'mb-2 flex items-center gap-1.5 font-mono text-[10px] font-medium uppercase leading-none tracking-[.07em] text-muted-foreground';
+/** An inspector section's mono caption, without its bottom margin: for a row that holds it beside a button. */
+export const inspLabel = 'flex items-center gap-1.5 font-mono text-[10px] font-medium uppercase leading-none tracking-[.07em] text-muted-foreground';
+export const inspHeading = `mb-2 ${inspLabel}`;
 export const kv = 'flex items-baseline gap-2 py-0.5 text-[12px]';
 export const kvKey = 'min-w-[68px] text-muted-foreground';
 export const kvValue = 'min-w-0 truncate text-foreground';
