@@ -9,7 +9,7 @@
 	import { agent, settings } from './api.ts';
 	import ChatView from './ChatView.svelte';
 	import SidePanel from './SidePanel.svelte';
-	import { secondary } from './ui.ts';
+	import { btn } from '@anvil/design-system';
 	import type { LocalRef } from './review.svelte.ts';
 	import type { ReviewContext } from '../client/anvil/v1/agent_pb.ts';
 
@@ -86,11 +86,11 @@
 		{/if}
 		{#if stale}
 			<div class="flex items-center gap-2 text-[length:var(--type-caption)]" role="status">
-				<span class="text-amber-600 dark:text-amber-400">The review changed since pi was told.</span>
-				<button type="button" class={secondary} disabled={updating} onclick={update}>Update chat context</button>
+				<span class="text-[var(--ds-warning)]">The review changed since pi was told.</span>
+				<button type="button" class={btn()} disabled={updating} onclick={update}>Update chat context</button>
 			</div>
 		{/if}
-		{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
+		{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}
 	{/snippet}
 	{#if chatId}
 		{#key chatId}<ChatView {chatId} />{/key}

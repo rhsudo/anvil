@@ -7,7 +7,7 @@
 <script lang="ts">
 	import { goal } from './api.ts';
 	import { startRequest } from './optimistic.ts';
-	import { field, ghost, primary } from './ui.ts';
+	import { btn, input, textarea } from '@anvil/design-system';
 	import { Decision, type Proposal } from '../client/anvil/v1/issue_pb.ts';
 
 	let { proposal }: { proposal: Proposal } = $props();
@@ -58,14 +58,14 @@
 </script>
 
 <div class="flex h-full flex-col gap-3 overflow-auto rounded-md border bg-card p-3" role="region" aria-label="Facts">
-	<p class="text-[length:var(--type-caption)] font-medium text-amber-600 dark:text-amber-400">Waiting for you · facts {proposal.n}</p>
+	<p class="text-[length:var(--type-caption)] font-medium text-[var(--ds-warning)]">Waiting for you · facts {proposal.n}</p>
 	<ul class="flex flex-col gap-2">
 		{#each items as f (f.id)}
 			<li class="flex flex-col gap-1 rounded-md border p-2 text-[length:var(--type-control)] {f.removed ? 'opacity-50' : ''}" data-testid="fact">
 				<div class="flex items-baseline gap-2">
 					<span class="font-medium">{f.id}.</span>
 					{#if f.editing}
-						<textarea class="{field} flex-1" rows="2" aria-label="Fact {f.id}" bind:value={f.text}></textarea>
+						<textarea class="{textarea} flex-1" rows="2" aria-label="Fact {f.id}" bind:value={f.text}></textarea>
 					{:else}
 						<span class="flex-1 {f.removed ? 'line-through' : ''}">{f.text}</span>
 					{/if}
@@ -74,19 +74,19 @@
 				<div class="flex flex-wrap items-center gap-3">
 					<label class="flex items-center gap-1"><input type="checkbox" bind:checked={f.accepted} disabled={f.removed} /> Accept</label>
 					<label class="flex items-center gap-1"><input type="checkbox" bind:checked={f.automated} /> Automated check</label>
-					<button type="button" class={ghost} onclick={() => (f.editing = !f.editing)}>{f.editing ? 'Done' : 'Edit'}</button>
-					<button type="button" class={ghost} onclick={() => ((f.removed = !f.removed), (f.accepted = false))}>{f.removed ? 'Restore' : 'Remove'}</button>
+					<button type="button" class={btn('ghost')} onclick={() => (f.editing = !f.editing)}>{f.editing ? 'Done' : 'Edit'}</button>
+					<button type="button" class={btn('ghost')} onclick={() => ((f.removed = !f.removed), (f.accepted = false))}>{f.removed ? 'Restore' : 'Remove'}</button>
 				</div>
-				<input class={field} aria-label="Comment on fact {f.id}" placeholder="Comment" bind:value={f.comment} />
+				<input class={input} aria-label="Comment on fact {f.id}" placeholder="Comment" bind:value={f.comment} />
 			</li>
 		{/each}
 	</ul>
 	<p class="text-[length:var(--type-caption)] text-muted-foreground">
 		{open || commented ? `${open} not decided, ${commented} commented: sending asks the agent to revise.` : 'All decided: sending accepts them.'}
 	</p>
-	{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
+	{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}
 	<div class="flex gap-2">
-		<button type="button" class={primary} disabled={sending === 'pending'} onclick={submit}>{open || commented ? 'Send for revision' : 'Accept facts'}</button>
+		<button type="button" class={btn('primary')} disabled={sending === 'pending'} onclick={submit}>{open || commented ? 'Send for revision' : 'Accept facts'}</button>
 		{#if sending === 'pending'}<span class="self-center text-[length:var(--type-caption)] text-muted-foreground" role="status">Sending…</span>{/if}
 	</div>
 </div>

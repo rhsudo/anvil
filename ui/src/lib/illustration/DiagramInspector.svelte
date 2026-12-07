@@ -1,7 +1,7 @@
 <script lang="ts">
 	// Details for the selected part of an explorable picture (ported from the donor's components/DiagramInspector.tsx).
 	import type { Evidence, Exploration } from '../../client/anvil/v1/guide_pb.ts';
-	import { ghost, secondary } from '../ui.ts';
+	import { btn } from '@anvil/design-system';
 
 	let {
 		exploration,
@@ -33,7 +33,7 @@
 		{#if item}
 			<div class="flex items-center justify-between gap-2">
 				<h3 class="font-semibold">{item.label}</h3>
-				<button type="button" class={ghost} aria-label="Clear diagram selection" onclick={() => onselect(null)}>×</button>
+				<button type="button" class={btn('ghost')} aria-label="Clear diagram selection" onclick={() => onselect(null)}>×</button>
 			</div>
 			{#if entity}<span class={caption}>{entity.change === 'changed' ? 'Changed in this review' : 'Existing context'}</span>{/if}
 			{#if relationship}<p class={caption}>{name(relationship.from)} → {name(relationship.to)}</p>{/if}
@@ -42,7 +42,7 @@
 				{@const evidence = item.evidence}
 				<div class="flex items-center gap-2">
 					{#if onshowcode}
-						<button type="button" class={secondary} onclick={() => onshowcode(evidence)}>Show code</button>
+						<button type="button" class={btn()} onclick={() => onshowcode(evidence)}>Show code</button>
 					{:else}
 						<span class={caption}>Source reference</span>
 					{/if}

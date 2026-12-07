@@ -7,7 +7,7 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { terminal } from './api.ts';
 	import Editor from './Editor.svelte';
-	import { ghost, primary, secondary } from './ui.ts';
+	import { btn } from '@anvil/design-system';
 
 	let { cwd, onstarted, oncancel }: { cwd: string; onstarted: (id: string) => void; oncancel?: () => void } = $props();
 
@@ -34,10 +34,10 @@
 	<p class="text-[length:var(--type-caption)] text-muted-foreground">
 		Runs in {cwd} with Anvil's own setup for the CLI (its issue skill and MCP tools). Nothing is saved or filed until you decide.
 	</p>
-	{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
+	{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}
 	<div class="flex gap-2">
-		<button type="button" class={primary} disabled={busy || !problem.trim()} onclick={() => start('claude')}>Start with Claude Code</button>
-		<button type="button" class={secondary} disabled={busy || !problem.trim()} onclick={() => start('pi')}>Start with pi</button>
-		{#if oncancel}<button type="button" class={ghost} onclick={oncancel}>Cancel</button>{/if}
+		<button type="button" class={btn('primary')} disabled={busy || !problem.trim()} onclick={() => start('claude')}>Start with Claude Code</button>
+		<button type="button" class={btn()} disabled={busy || !problem.trim()} onclick={() => start('pi')}>Start with pi</button>
+		{#if oncancel}<button type="button" class={btn('ghost')} onclick={oncancel}>Cancel</button>{/if}
 	</div>
 </div>

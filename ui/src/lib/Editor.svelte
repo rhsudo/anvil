@@ -62,4 +62,4 @@
 </script>
 
 <div bind:this={host} class="h-56 overflow-hidden rounded-md border" data-testid="editor" role="group" aria-label={label}></div>
-{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
+{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}

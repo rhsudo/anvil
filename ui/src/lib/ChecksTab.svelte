@@ -5,7 +5,7 @@
 	// the job completes. The Graph view, reruns, annotations and stacks are not ported (docs/parity.md).
 	import { ConnectError } from '@connectrpc/connect';
 	import { pr } from '#lib/api.ts';
-	import { tones } from '#lib/ui.ts';
+	import { toneText } from '@anvil/design-system';
 	import type { CheckStep, GetChecksResponse, GetJobLogResponse, PrCheck } from '../client/anvil/v1/pr_pb.ts';
 	import type { PrRef } from '#lib/review.svelte.ts';
 
@@ -29,7 +29,7 @@
 		tally?: string;
 	} = $props();
 
-	const groupTone: Record<string, string> = { attention: tones.danger, running: tones.warning, passed: tones.success, skipped: tones.muted };
+	const groupTone: Record<string, string> = { attention: toneText('danger'), running: toneText('warn'), passed: toneText('ok'), skipped: toneText('muted') };
 	const groupIcon: Record<string, string> = { attention: '✕', running: '◷', passed: '✓', skipped: '–' };
 
 	/** Reads a server stream into `onmessage` until the effect is torn down; an error lands in `onerror`. */
@@ -163,7 +163,7 @@
 	</div>
 
 	{#if error}
-		<p class="m-5 text-[13px] text-destructive" role="alert">
+		<p class="m-5 text-[13px] text-[var(--ds-danger)]" role="alert">
 			{error} <button type="button" class="underline underline-offset-3" onclick={() => retry++}>Retry</button>
 		</p>
 	{:else if !checks}
@@ -216,7 +216,7 @@
 								{#if check.steps.length}<span class="text-xs font-normal text-muted-foreground">{done(check)} of {check.steps.length} complete</span>{/if}
 							</h3>
 							{#if logError}
-								<p class="my-2 text-[13px] text-destructive" role="alert">
+								<p class="my-2 text-[13px] text-[var(--ds-danger)]" role="alert">
 									{logError} <button type="button" class="underline underline-offset-3" onclick={() => retry++}>Retry</button>
 								</p>
 							{:else if log?.refused}
@@ -242,7 +242,7 @@
 											>
 												<span class="text-center {groupTone[s.group] ?? ''}" aria-hidden="true">{groupIcon[s.group] ?? '?'}</span>
 												<span class="[overflow-wrap:anywhere] {s.group === 'running' ? 'font-semibold' : ''}">{s.name}</span>
-												<span class="text-xs {s.group === 'attention' ? tones.danger : 'text-muted-foreground'}">{s.label}</span>
+												<span class="text-xs {s.group === 'attention' ? toneText('danger') : 'text-muted-foreground'}">{s.label}</span>
 												<span class="text-right text-xs whitespace-nowrap text-muted-foreground tabular-nums"
 													>{(s.group === 'running' ? elapsed(s.startedAt, s.duration) : s.duration) || '—'}</span
 												>

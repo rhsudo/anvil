@@ -3,7 +3,7 @@
 	// (G14b) shows its severity, its lines when it spans several, and how pi confirmed it.
 	import CommentComposer from '#lib/CommentComposer.svelte';
 	import { comments, deleteDraft, isLocal, open } from '#lib/comments.svelte.ts';
-	import { ghost } from '#lib/ui.ts';
+	import { btn } from '@anvil/design-system';
 	import type { ReviewDraft } from '../client/anvil/v1/pr_pb.ts';
 
 	let { draft }: { draft: ReviewDraft } = $props();
@@ -11,8 +11,8 @@
 	const earlier = $derived(!!comments.data && !isLocal() && draft.headSha !== comments.data.headSha);
 	const range = $derived(draft.startLine && draft.startLine < draft.line ? `Lines ${draft.startLine}–${draft.line}` : '');
 	const tone: Record<string, string> = {
-		important: 'border-destructive/50 text-destructive',
-		nit: 'border-amber-500/50 text-amber-700 dark:text-amber-400',
+		important: 'border-[var(--ds-danger-border)] text-[var(--ds-danger)]',
+		nit: 'border-[var(--ds-warning-border)] text-[var(--ds-warning)]',
 		pre_existing: 'border-border text-muted-foreground'
 	};
 </script>
@@ -29,11 +29,11 @@
 			{#if earlier}<span>Written on an earlier commit: the review adds it to its text.</span>{/if}
 			<button
 				type="button"
-				class="{ghost} ml-auto"
+				class="{btn('ghost')} ml-auto"
 				onclick={() => open({ path: draft.path, side: draft.side, line: draft.line, replyTo: draft.replyTo || undefined, draft: draft.id, body: draft.body })}
 				>Edit</button
 			>
-			<button type="button" class={ghost} disabled={comments.busy} onclick={() => deleteDraft(draft.id)}>Delete</button>
+			<button type="button" class={btn('ghost')} disabled={comments.busy} onclick={() => deleteDraft(draft.id)}>Delete</button>
 		</div>
 		<p class="mt-1 whitespace-pre-wrap text-[length:var(--type-control)]">{draft.body}</p>
 		{#if draft.reasoning}

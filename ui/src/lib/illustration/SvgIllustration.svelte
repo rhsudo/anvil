@@ -4,7 +4,7 @@
 	// scenario; an explorable picture selects its parts, and Expand shows it large beside its details. Left out: the
 	// donor's xyflow explorer canvas (pan and zoom over the drawing); the drawing selects its own parts.
 	import type { Evidence, Illustration } from '../../client/anvil/v1/guide_pb.ts';
-	import { ghost, secondary } from '../ui.ts';
+	import { btn } from '@anvil/design-system';
 	import { buildSvgIllustrationDocument } from './document.ts';
 	import { diagramFocus } from './exploration.ts';
 	import DiagramInspector from './DiagramInspector.svelte';
@@ -154,10 +154,10 @@
 {#snippet controls()}
 	{#if last > 0}
 		<div class="flex items-center gap-1" role="group" aria-label="Illustration playback">
-			<button type="button" class={ghost} aria-label="Previous illustration step" disabled={!ready || index === 0} onclick={() => go(index - 1)}>‹</button>
+			<button type="button" class={btn('ghost')} aria-label="Previous illustration step" disabled={!ready || index === 0} onclick={() => go(index - 1)}>‹</button>
 			<button
 				type="button"
-				class={secondary}
+				class={btn()}
 				disabled={!ready}
 				aria-label={playing ? 'Pause illustration' : 'Play illustration'}
 				aria-pressed={playing}
@@ -167,7 +167,7 @@
 					playing = !playing;
 				}}>{playing ? 'Pause' : 'Play'}</button
 			>
-			<button type="button" class={ghost} aria-label="Next illustration step" disabled={!ready || index === last} onclick={() => go(index + 1)}>›</button>
+			<button type="button" class={btn('ghost')} aria-label="Next illustration step" disabled={!ready || index === last} onclick={() => go(index + 1)}>›</button>
 			<input
 				class="min-w-0 flex-1"
 				type="range"
@@ -188,7 +188,7 @@
 					<option value={2}>2×</option>
 				</select>
 			</label>
-			<button type="button" class={ghost} aria-label="Restart illustration" disabled={!ready} onclick={() => go(0, false)}>↺</button>
+			<button type="button" class={btn('ghost')} aria-label="Restart illustration" disabled={!ready} onclick={() => go(0, false)}>↺</button>
 		</div>
 	{/if}
 {/snippet}
@@ -199,7 +199,7 @@
 			<div role="alert" class="flex flex-col gap-2 p-3 text-[13px]">
 				<p>Illustration unavailable. You can still read the explanation and code.</p>
 				<details><summary class="cursor-pointer">Details</summary><p class={caption}>{error}</p></details>
-				<button type="button" class="{secondary} self-start" onclick={() => reload++}>Reload illustration</button>
+				<button type="button" class="{btn()} self-start" onclick={() => reload++}>Reload illustration</button>
 			</div>
 		{:else}
 			<iframe
@@ -234,7 +234,7 @@
 		<p class="text-[13.5px]">{illustration.takeaway}</p>
 		<button
 			type="button"
-			class="{ghost} shrink-0"
+			class="{btn('ghost')} shrink-0"
 			aria-label={illustration.exploration ? 'Explore diagram' : 'Expand illustration'}
 			aria-haspopup="dialog"
 			onclick={() => {
@@ -272,7 +272,7 @@
 			<div class="flex flex-col gap-2">
 				<div class="flex items-center justify-between gap-2">
 					<h2 class="font-semibold">{illustration.title}</h2>
-					<button type="button" class={ghost} onclick={() => dialog?.close()}>Close</button>
+					<button type="button" class={btn('ghost')} onclick={() => dialog?.close()}>Close</button>
 				</div>
 				<p class="text-[13.5px]">{illustration.takeaway}</p>
 				{@render scenarios()}

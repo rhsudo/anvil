@@ -1,17 +1,13 @@
 <script lang="ts">
-	// The storybook shell: a header with the three sections and a theme switch, then the chosen section. It is its own
-	// window, so a screen story can fill the frame exactly as it does in Anvil.
+	// The storybook shell: a header with its two sections, then the chosen one. The screens live in Anvil itself.
 	import ComponentStories from './stories/ComponentStories.svelte';
-	import ScreenStories from './stories/ScreenStories.svelte';
 	import TokenStories from './stories/TokenStories.svelte';
 
-	let tab = $state<'components' | 'screens' | 'tokens'>('components');
-	let screen = $state('overview');
+	let tab = $state<'components' | 'tokens'>('components');
 	// Anvil is dark only: index.html sets the class.
 
 	const tabs = [
 		{ id: 'components' as const, label: 'Components' },
-		{ id: 'screens' as const, label: 'Screens' },
 		{ id: 'tokens' as const, label: 'Tokens' }
 	];
 </script>
@@ -37,12 +33,8 @@
 	{#if tab === 'components'}
 		<div class="min-h-0 flex-1 overflow-y-auto px-6 py-6">
 			<div class="mx-auto flex max-w-[1100px] flex-col gap-8">
-				<ComponentStories onOpenPr={() => (tab = 'screens')} onNavigate={(id: string) => ((screen = id), (tab = 'screens'))} />
+				<ComponentStories />
 			</div>
-		</div>
-	{:else if tab === 'screens'}
-		<div class="min-h-0 flex-1">
-			<ScreenStories bind:screen />
 		</div>
 	{:else}
 		<div class="min-h-0 flex-1 overflow-y-auto px-6 py-6">

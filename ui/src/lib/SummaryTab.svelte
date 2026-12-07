@@ -6,7 +6,7 @@
 	// are not ported.
 	import { ConnectError } from '@connectrpc/connect';
 	import { pr } from '#lib/api.ts';
-	import { ghost } from '#lib/ui.ts';
+	import { btn } from '@anvil/design-system';
 	import ThreadView from '#lib/ThreadView.svelte';
 	import { comments } from '#lib/comments.svelte.ts';
 	import type { ReviewThread } from '../client/anvil/v1/pr_pb.ts';
@@ -166,7 +166,7 @@
 		<div class="flex min-h-8 flex-wrap items-center gap-x-2.5">
 			<p class="{title} text-muted-foreground"><b class="font-semibold text-foreground">{b.login}</b> commented {b.items.length} times</p>
 			{@render when(e.at)}
-			<button type="button" class={ghost} aria-expanded={!!open[e.key]} onclick={() => (open[e.key] = !open[e.key])}
+			<button type="button" class={btn('ghost')} aria-expanded={!!open[e.key]} onclick={() => (open[e.key] = !open[e.key])}
 				>{open[e.key] ? 'Hide' : 'Show'}</button
 			>
 		</div>
@@ -189,7 +189,7 @@
 		{#if big && !open[e.key]}
 			<p class="mt-1 text-[length:var(--type-control)] text-muted-foreground">{c.summary}</p>
 			{@render commitList(c.preview)}
-			<button type="button" class="{ghost} mt-1" onclick={() => (open[e.key] = true)}>Show all {c.commits.length}</button>
+			<button type="button" class="{btn('ghost')} mt-1" onclick={() => (open[e.key] = true)}>Show all {c.commits.length}</button>
 		{:else}
 			<ul class="mt-1 flex max-w-[960px] flex-col">
 				{#each c.lines as line, i (i)}
@@ -240,7 +240,7 @@
 {/snippet}
 
 {#if error}
-	<p class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive" role="alert">{error}</p>
+	<p class="rounded-md border border-[var(--ds-danger-border)] bg-[var(--ds-danger-bg)] px-3 py-2 text-[var(--ds-danger)]" role="alert">{error}</p>
 {:else if !summary}
 	<p class="text-muted-foreground" role="status">Loading summary…</p>
 {:else}
@@ -249,7 +249,7 @@
 			<div class="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-[length:var(--type-control)] text-muted-foreground">
 				<span><b class="font-semibold text-foreground">{summary.author}</b> opened this pull request</span>
 				{@render when(summary.openedAt)}
-				<button type="button" class={ghost} onclick={onchanges}>
+				<button type="button" class={btn('ghost')} onclick={onchanges}>
 					{summary.files}
 					{summary.files === 1 ? 'file' : 'files'}
 					<span class="text-[color:var(--code-added)]">+{summary.additions}</span>

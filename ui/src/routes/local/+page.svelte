@@ -104,7 +104,7 @@
 			{#if w.detached}<span class="font-sans text-[12px] text-muted-foreground">detached</span>{/if}
 			{#if w.locked}<span class="font-sans text-[12px] text-muted-foreground">locked</span>{/if}
 			<span class="ml-auto flex-none font-mono text-[12px] text-muted-foreground">
-				{#if w.error}<span class="text-destructive">{w.error}</span>{:else}{w.summary}{w.summary && w.activityMs ? ' · ' : ''}{age(w.activityMs)}{/if}
+				{#if w.error}<span class="text-[var(--ds-danger)]">{w.error}</span>{:else}{w.summary}{w.summary && w.activityMs ? ' · ' : ''}{age(w.activityMs)}{/if}
 			</span>
 		</a>
 		<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-45 mr-3" onclick={() => (starting = `worktree:${w.path}`)} aria-label="New session in {w.branch || w.label}">New session</button>
@@ -126,7 +126,7 @@
 		<div class="grid min-h-0 grid-rows-[auto_minmax(0,1fr)]">
 			<PaneTitle title="Repositories" count={repos.length} />
 			<div class="min-h-0 overflow-y-auto pb-6">
-				{#if error}<p role="alert" class="m-0 px-3 py-2 font-sans text-[12px] text-destructive">{error}</p>{/if}
+				{#if error}<p role="alert" class="m-0 px-3 py-2 font-sans text-[12px] text-[var(--ds-danger)]">{error}</p>{/if}
 				{#if loading}
 					<p class="m-0 px-3 py-3 font-sans text-[12px] text-muted-foreground" role="status">Reading repositories…</p>
 				{:else if !repos.length}
@@ -148,7 +148,7 @@
 						{#if starting === `issue:${r.path}`}
 							<div class="border-b border-[var(--ds-line)] bg-card p-3"><NewIssue cwd={r.path} onstarted={opened} oncancel={() => (starting = '')} /></div>
 						{/if}
-						{#if r.error}<p role="alert" class="m-0 px-6 py-2 font-sans text-[12px] text-destructive">{r.error}</p>{/if}
+						{#if r.error}<p role="alert" class="m-0 px-6 py-2 font-sans text-[12px] text-[var(--ds-danger)]">{r.error}</p>{/if}
 						{#if r.fetchError}<p class="m-0 px-6 py-2 font-sans text-[12px] text-[var(--ds-warning)]">Fetch failed: {r.fetchError}</p>{/if}
 						<ul class="m-0 list-none border-b border-[var(--ds-line)] p-0">
 							{#each r.worktrees as w (w.path)}{@render row(w)}{/each}

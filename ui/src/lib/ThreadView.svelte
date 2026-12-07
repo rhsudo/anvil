@@ -6,7 +6,7 @@
 	import CommentComposer from '#lib/CommentComposer.svelte';
 	import DraftView from '#lib/DraftView.svelte';
 	import { comments, open, repliesTo, setResolved } from '#lib/comments.svelte.ts';
-	import { ghost } from '#lib/ui.ts';
+	import { btn } from '@anvil/design-system';
 	import type { ReviewThread } from '../client/anvil/v1/pr_pb.ts';
 
 	let { thread, onopen }: { thread: ReviewThread; /** Away from the diff: where it is, with a link to it. */ onopen?: () => void } = $props();
@@ -28,7 +28,7 @@
 		<div class="flex items-center gap-2 border-b px-3 py-1.5 text-[length:var(--type-caption)] text-muted-foreground">
 			<code class="font-mono">{place}</code>
 			{#if thread.outdated}<span class="rounded-full border px-2">Not on this diff</span>{/if}
-			<button type="button" class="{ghost} ml-auto" onclick={onopen}>Open in Changes</button>
+			<button type="button" class="{btn('ghost')} ml-auto" onclick={onopen}>Open in Changes</button>
 		</div>
 		{#if hunk.length && !(resolved && !expanded)}
 			<pre class="overflow-x-auto border-b bg-muted px-3 py-1 font-code text-[length:var(--type-code)]">{hunk.join('\n')}</pre>
@@ -38,7 +38,7 @@
 		<div class="flex items-center gap-2 px-3 py-1.5 text-[length:var(--type-caption)] text-muted-foreground">
 			<span data-testid="thread-status">{status}</span>
 			<span>· {thread.comments.length} {thread.comments.length === 1 ? 'comment' : 'comments'}</span>
-			<button type="button" class="{ghost} ml-auto" onclick={() => (expanded = true)}>Show</button>
+			<button type="button" class="{btn('ghost')} ml-auto" onclick={() => (expanded = true)}>Show</button>
 		</div>
 	{:else}
 		<ol class="flex flex-col divide-y">
@@ -58,19 +58,19 @@
 		</div>
 		<div class="flex items-center gap-2 border-t px-3 py-1.5 text-[length:var(--type-caption)] text-muted-foreground">
 			{#if !replying}
-				<button type="button" class={ghost} onclick={() => open({ path: thread.path, side: thread.side, line: thread.line, replyTo: thread.id, body: '' })}
+				<button type="button" class={btn('ghost')} onclick={() => open({ path: thread.path, side: thread.side, line: thread.line, replyTo: thread.id, body: '' })}
 					>Reply</button
 				>
 			{/if}
 			{#if status}<span data-testid="thread-status">{status}</span>{/if}
 			<button
 				type="button"
-				class="{ghost} ml-auto"
+				class="{btn('ghost')} ml-auto"
 				disabled={comments.busy}
 				title="Only you see this: Forgejo's API cannot resolve conversations."
 				onclick={() => setResolved(thread.id, !thread.localResolved)}>{thread.localResolved ? 'Unresolve (local)' : 'Resolve (local)'}</button
 			>
-			{#if resolved}<button type="button" class={ghost} onclick={() => (expanded = false)}>Fold</button>{/if}
+			{#if resolved}<button type="button" class={btn('ghost')} onclick={() => (expanded = false)}>Fold</button>{/if}
 		</div>
 	{/if}
 </div>

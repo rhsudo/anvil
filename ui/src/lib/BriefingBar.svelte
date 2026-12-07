@@ -7,7 +7,7 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { queue } from './api.ts';
 	import type { QueueFilters, QueueSnapshot } from '../client/anvil/v1/queue_pb.ts';
-	import { ghost, primary } from './ui.ts';
+	import { btn } from '@anvil/design-system';
 
 	let { s, edit }: { s: QueueSnapshot; edit: (change: Partial<QueueFilters>) => void } = $props();
 
@@ -46,9 +46,9 @@
 			<span role="status" class="text-[length:var(--type-control)] text-muted-foreground"
 				>Briefing {Math.min(b.done + 1, b.total)}/{b.total}{current ? ` · #${current.number}` : ''}…</span
 			>
-			<button type="button" class={ghost} onclick={() => call(() => queue.cancelBriefing({}))}>Cancel</button>
+			<button type="button" class={btn('ghost')} onclick={() => call(() => queue.cancelBriefing({}))}>Cancel</button>
 		{:else}
-			<button type="button" class={primary} disabled={!s.rows.length} onclick={() => call(() => queue.briefAll({}))}>{label}</button>
+			<button type="button" class={btn('primary')} disabled={!s.rows.length} onclick={() => call(() => queue.briefAll({}))}>{label}</button>
 		{/if}
 		<div role="group" aria-label="Briefing" class="flex flex-wrap gap-1">
 			{#each chips as c (c.value)}
@@ -58,7 +58,7 @@
 			{/each}
 		</div>
 	</div>
-	{#if error || b?.error}<p role="alert" class="text-[length:var(--type-caption)] text-destructive">{error || b?.error}</p>{/if}
+	{#if error || b?.error}<p role="alert" class="text-[length:var(--type-caption)] text-[var(--ds-danger)]">{error || b?.error}</p>{/if}
 	{#if daily}
 		<article class="rounded-lg border bg-card p-3" data-testid="daily-briefing">
 			<h2 class="text-[length:var(--type-control)] font-semibold">Daily briefing</h2>

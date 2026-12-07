@@ -12,7 +12,8 @@ use anvil_server::startup::{self, Lock, Started};
 use serde::Deserialize;
 use serde_json::json;
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::{AppHandle, Manager};
+use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 fn main() {
@@ -33,6 +34,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_cli::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .menu(menu)
+        .on_menu_event(|app, event| {
+            // The page acts on its own items (`ui/src/routes/+layout.svelte`, `menu()`); the predefined ones act natively.
+            if let Err(e) = app.emit("menu", event.id().as_ref()) {
+                eprintln!("anvil: the menu's {:?}: {e}", event.id());
+            }
+        })
         .setup(|app| {
             let db = startup::db_path(std::env::var_os("ANVIL_DB"));
             match tauri::async_runtime::block_on(startup::start(&db, "the app")) {
@@ -65,6 +73,47 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ])
         .run(tauri::generate_context!())?;
     Ok(())
+}
+
+/// The menu bar. ⌘W closes the open tab, not the window, and ⌘, opens Settings; both reach the page even when no
+/// field has focus. Edit keeps copy and paste working in the window.
+fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
+    let settings = MenuItemBuilder::with_id("settings", "Settings…")
+        .accelerator("CmdOrCtrl+,")
+        .build(app)?;
+    let close_tab = MenuItemBuilder::with_id("close-tab", "Close Tab")
+        .accelerator("CmdOrCtrl+W")
+        .build(app)?;
+    let anvil = SubmenuBuilder::new(app, "Anvil")
+        .about(None)
+        .separator()
+        .item(&settings)
+        .separator()
+        .services()
+        .separator()
+        .hide()
+        .hide_others()
+        .show_all()
+        .separator()
+        .quit()
+        .build()?;
+    let file = SubmenuBuilder::new(app, "File").item(&close_tab).build()?;
+    let edit = SubmenuBuilder::new(app, "Edit")
+        .undo()
+        .redo()
+        .separator()
+        .cut()
+        .copy()
+        .paste()
+        .select_all()
+        .build()?;
+    let window = SubmenuBuilder::new(app, "Window")
+        .minimize()
+        .fullscreen()
+        .build()?;
+    MenuBuilder::new(app)
+        .items(&[&anvil, &file, &edit, &window])
+        .build()
 }
 
 /// The running server, held for the app's lifetime: the IPC dispatch, the terminal views, its servers and the

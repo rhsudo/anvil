@@ -134,7 +134,7 @@
 				<p class="px-2 py-1 text-[length:var(--type-caption)] text-muted-foreground">No files match.</p>
 			{/if}
 			{#each failedTicks() as t (t.id + t.path)}
-				<p role="alert" class="text-[length:var(--type-caption)] text-destructive">Viewed not saved: {t.error}</p>
+				<p role="alert" class="text-[length:var(--type-caption)] text-[var(--ds-danger)]">Viewed not saved: {t.error}</p>
 			{/each}
 		</div>
 	</aside>

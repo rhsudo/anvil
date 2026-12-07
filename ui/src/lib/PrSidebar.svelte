@@ -230,12 +230,12 @@
 	{/snippet}
 	{#snippet notice()}
 		{#if actions?.autoMergeScheduled}<p class="m-0 text-[var(--color-info)]">Merges when its checks succeed.</p>{/if}
-		{#if error}<p role="alert" class="m-0 text-destructive">{error}</p>{/if}
+		{#if error}<p role="alert" class="m-0 text-[var(--ds-danger)]">{error}</p>{/if}
 	{/snippet}
 	{#snippet picker(field: InspectorField)}
 		{@const a = actions}
 		{#if !candidates}
-			<p class="m-0 {small} {candidatesError ? 'text-destructive' : 'text-muted-foreground'}" role={candidatesError ? 'alert' : 'status'}>
+			<p class="m-0 {small} {candidatesError ? 'text-[var(--ds-danger)]' : 'text-muted-foreground'}" role={candidatesError ? 'alert' : 'status'}>
 				{candidatesError || 'Loading…'}
 			</p>
 		{:else if a}

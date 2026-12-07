@@ -4,7 +4,7 @@
 	import DiagramCanvas from './DiagramCanvas.svelte';
 	import { renderD2, type D2Frame } from './d2.ts';
 	import { renderMermaid } from './mermaid.ts';
-	import { ghost } from '../ui.ts';
+	import { btn } from '@anvil/design-system';
 
 	let { lang, source }: { lang: 'd2' | 'mermaid'; source: string } = $props();
 
@@ -48,11 +48,11 @@
 		<DiagramCanvas svg={frame.svg} {source} mode="preview" onExpand={() => (dialog?.showModal(), (open = true))} />
 		{#if frames && frames.length > 1}
 			<div class="flex flex-wrap items-center gap-1 text-[length:var(--type-caption)]" role="group" aria-label="Diagram frames">
-				<button type="button" class={ghost} disabled={step === 0} onclick={() => step--}>‹ Previous</button>
+				<button type="button" class={btn('ghost')} disabled={step === 0} onclick={() => step--}>‹ Previous</button>
 				{#each frames as f, i (f.id)}
-					<button type="button" class="{ghost} {i === step ? 'font-medium text-foreground' : ''}" aria-pressed={i === step} onclick={() => (step = i)}>{f.name}</button>
+					<button type="button" class="{btn('ghost')} {i === step ? 'font-medium text-foreground' : ''}" aria-pressed={i === step} onclick={() => (step = i)}>{f.name}</button>
 				{/each}
-				<button type="button" class={ghost} disabled={step === frames.length - 1} onclick={() => step++}>Next ›</button>
+				<button type="button" class={btn('ghost')} disabled={step === frames.length - 1} onclick={() => step++}>Next ›</button>
 			</div>
 		{/if}
 		<details class="text-[length:var(--type-caption)] text-muted-foreground">
@@ -60,7 +60,7 @@
 			<pre><code>{source}</code></pre>
 		</details>
 	{:else if error}
-		<p role="alert" class="text-[length:var(--type-caption)] text-destructive">Could not draw this diagram: {error}</p>
+		<p role="alert" class="text-[length:var(--type-caption)] text-[var(--ds-danger)]">Could not draw this diagram: {error}</p>
 		<pre><code>{source}</code></pre>
 	{:else}
 		<p role="status" class="text-[length:var(--type-caption)] text-muted-foreground">Drawing the diagram…</p>
@@ -74,7 +74,7 @@
 		<div class="flex h-full flex-col gap-2">
 			<div class="flex items-center justify-between">
 				<span class="font-medium">{frame?.name ?? 'Diagram'}</span>
-				<button type="button" class={ghost} onclick={() => dialog?.close()}>Close</button>
+				<button type="button" class={btn('ghost')} onclick={() => dialog?.close()}>Close</button>
 			</div>
 			<div class="min-h-0 flex-1">
 				{#if open && frame}<DiagramCanvas svg={frame.svg} {source} mode="expanded" />{/if}

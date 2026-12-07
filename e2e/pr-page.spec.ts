@@ -176,7 +176,7 @@ test('the shell: Settings sits at the sidebar foot, and each PR visited stays op
 	const viewport = page.viewportSize();
 	expect(settings && chat && viewport && settings.y > chat.y + 100 && settings.y + settings.height > viewport.height - 80).toBe(true);
 
-	const tabs = page.getByRole('tablist', { name: 'Open pull requests' });
+	const tabs = page.getByRole('tablist', { name: 'Open tabs' });
 	await page.goto('/pr/team/page/1');
 	await expect(tabs.getByRole('tab', { name: /State 1/ })).toHaveAttribute('aria-selected', 'true');
 	await page.goto('/pr/team/page/3');
@@ -212,7 +212,7 @@ test('the shell: the title bar spans the window, its tabs start where the screen
 	await signIn(page);
 	await page.goto('/pr/team/page/1');
 	const nav = page.getByRole('navigation', { name: 'Anvil' });
-	const strip = page.getByRole('tablist', { name: 'Open pull requests' });
+	const strip = page.getByRole('tablist', { name: 'Open tabs' });
 	const box = async () => ({ nav: (await nav.boundingBox())!, strip: (await strip.boundingBox())! });
 	for (const collapsed of [false, true]) {
 		if (collapsed) await page.keyboard.press('ControlOrMeta+b');

@@ -229,9 +229,9 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    Keyboard shortcuts: a `<svelte:window onkeydown>` on the page that owns them (the PR page's `v` / `n`); skip keys
    typed into inputs and keys with Ctrl / Meta / Alt.
 4. Styling: Tailwind v4 utilities on the donor's tokens (`ui/src/app.css`, `ui/src/tokens.css`), shared control classes
-   in `ui/src/lib/ui.ts`. No component `<style>` blocks. Look at how the donor styles the screen first.
-5. Shared pieces: `SyncLine.svelte` (sync state + Refresh), `SnoozeMenu.svelte` (snooze presets for one PR), `tones` in
-   `ui/src/lib/ui.ts`. A screen that reads the queue stream calls `watchQueue` in `onMount`, as `/queue` and
+   and components from `@anvil/design-system` (`classes.ts`: `btn`, `input`, `textarea`, `toneText`). No component `<style>` blocks. Look at how the donor styles the screen first.
+5. Shared pieces: `SyncLine.svelte` (sync state + Refresh), `SnoozeMenu.svelte` (snooze presets for one PR), `toneText` in
+   `@anvil/design-system`. A screen that reads the queue stream calls `watchQueue` in `onMount`, as `/queue` and
    `/overview` do; `hidden(url)` hides PRs with a mute or snooze in flight.
 6. Diffs: `ui/src/lib/diff.svelte.ts` `slice()` is a Svelte attachment that renders one patch string with Pierre's
    `FileDiff` and cleans up when its inputs change. The server does the parsing, gaps and slicing (`PrService.GetFileParts`);

@@ -83,7 +83,7 @@
 			</details>
 		{/if}
 		<CheckboxField label="Delete {actions.headBranch} after merging" bind:checked={deleteBranch} />
-		{#if error}<p role="alert" class="m-0 font-sans text-[12px] text-destructive">{error}</p>{/if}
+		{#if error}<p role="alert" class="m-0 font-sans text-[12px] text-[var(--ds-danger)]">{error}</p>{/if}
 	</form>
 	{#snippet footer()}
 		<Button onclick={() => (open = false)}>Cancel</Button>

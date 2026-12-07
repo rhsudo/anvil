@@ -84,7 +84,7 @@
 		thinking: 'text-muted-foreground/70 italic',
 		tool: 'text-muted-foreground before:content-["⏵_"]',
 		text: 'text-foreground',
-		error: 'text-destructive'
+		error: 'text-[var(--ds-danger)]'
 	};
 </script>
 
@@ -94,7 +94,7 @@
 	class="h-64 overflow-x-hidden overflow-y-auto rounded-md border bg-muted/30 px-3 py-2 font-code text-[11.5px] leading-relaxed"
 	data-testid="pi-log"
 >
-	{#if watchError}<p role="alert" class="text-destructive">{watchError}</p>{/if}
+	{#if watchError}<p role="alert" class="text-[var(--ds-danger)]">{watchError}</p>{/if}
 	{#if read && !entries.length}<p class="text-muted-foreground">pi's record of this guide is empty.</p>{/if}
 	{#each entries as e, i (i)}
 		<p class="whitespace-pre-wrap [overflow-wrap:anywhere] {style[e.kind]}">{e.text.trim()}</p>

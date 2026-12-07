@@ -10,7 +10,7 @@ Plans and progress notes for each goal are local and not in this repository (`go
 2. Domain state lives in Rust and is pushed to the UI as events. The UI keeps a projection plus one XState machine per optimistic action; it never decides a domain transition.
 3. Proto-first: `proto/anvil/v1/*.proto` is the single source of truth. Never hand-edit `ui/src/client/`.
 4. Fixtures in `tests/fixtures/` are frozen copies from the donor; never regenerate them, so a mismatch is a bug.
-5. The UI is styled with Tailwind v4 on the donor's design tokens (`ui/src/tokens.css`). Use utility classes; no component `<style>` blocks. The desktop design system lives in `packages/design-system` (Tailwind v4 only): its `src/classes.ts` is the class layer, and `ui/src/lib/ui.ts` is retired as each screen is ported. The app imports its components; `just design` serves its storybook on its own port (5174), apart from Anvil.
+5. The UI is styled with Tailwind v4 on the donor's design tokens (`ui/src/tokens.css`). Use utility classes; no component `<style>` blocks. The desktop design system lives in `packages/design-system` (Tailwind v4 only): its `src/classes.ts` is the class layer (`btn`, `input`, `toneText`, …). The app imports its components; `just design` serves its storybook on its own port (5174), apart from Anvil.
 6. AI runs only when the user asks, and every run can be seen and stopped: no hidden background model work.
 7. Never log, print or return the Forgejo token or the MCP token. The terminal WebSocket's token is the one returned, by `GetTerminalToken` only, and is never logged or printed (`docs/decisions.md`, Agent terminals). The MCP token reaches only New issue sessions, through their environment (`docs/decisions.md`, New issue).
 

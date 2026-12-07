@@ -13,7 +13,7 @@
 	import { startRequest } from '#lib/optimistic.ts';
 	import { folded as fileFolded, unfold, type Place } from '#lib/review.svelte.ts';
 	import { tick as rendered } from 'svelte';
-	import { field, ghost, label, primary, secondary } from '#lib/ui.ts';
+	import { btn, fieldLabel, input, textarea } from '@anvil/design-system';
 	import ChangesDiff from '#lib/ChangesDiff.svelte';
 	import SvgIllustration from '#lib/illustration/SvgIllustration.svelte';
 	import DiffFileHeader from '#lib/DiffFileHeader.svelte';
@@ -186,7 +186,7 @@
 
 <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pb-6" data-testid="guide">
 	{#if watchError}
-		<p role="alert" class="text-destructive">{watchError}</p>
+		<p role="alert" class="text-[var(--ds-danger)]">{watchError}</p>
 	{:else if !gs}
 		<p class={caption} role="status">Reading the guide…</p>
 	{/if}
@@ -195,13 +195,13 @@
 		<div class="flex flex-col gap-3 rounded-lg border border-border/50 bg-card px-4 py-3">
 			<div class="flex items-center gap-3" role="status">
 				{#if writing.waiting}<span>Waiting for the model ({writing.model})…</span>{:else}<span>Writing the guide with {writing.model}… <span class="font-mono tabular-nums">{elapsed}</span></span>{/if}
-				<button type="button" class="{secondary} ml-auto" onclick={cancel}>Cancel</button>
+				<button type="button" class="{btn()} ml-auto" onclick={cancel}>Cancel</button>
 			</div>
 			{#if writing.chatId}{#key writing.chatId}<PiLog chatId={writing.chatId} />{/key}{/if}
 		</div>
 	{:else if gs?.state.case === 'failed'}
-		<div class="rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3" role="alert">
-			<p class="text-destructive">The guide was not written. {gs.state.value.message}</p>
+		<div class="rounded-md border border-[var(--ds-danger-border)] bg-[var(--ds-danger-bg)] px-4 py-3" role="alert">
+			<p class="text-[var(--ds-danger)]">The guide was not written. {gs.state.value.message}</p>
 			{#if gs.state.value.chatId}
 				<details class="mt-2 {caption}">
 					<summary class="cursor-pointer">What pi did</summary>
@@ -215,12 +215,12 @@
 			{/if}
 		</div>
 	{:else if gs?.state.case === 'tooLarge'}
-		<p class="rounded-md border border-amber-500/40 bg-amber-500/10 px-4 py-3" role="alert">
+		<p class="rounded-md border border-[var(--ds-warning-border)] bg-[var(--ds-warning-bg)] px-4 py-3" role="alert">
 			This PR is about {tokens(gs.state.value.promptTokens)} tokens; {gs.state.value.model} takes {tokens(gs.state.value.limit)}. Pick a larger model,
 			or leave more files out.
 		</p>
 	{/if}
-	{#if actionError}<p role="alert" class="text-destructive">{actionError}</p>{/if}
+	{#if actionError}<p role="alert" class="text-[var(--ds-danger)]">{actionError}</p>{/if}
 
 	{#if showSetup}
 		<form
@@ -233,18 +233,18 @@
 		>
 			<h2 class="font-medium">{current ? 'Write a new guide' : 'Write a guide for this PR'}</h2>
 			<p class={caption}>pi reads the changes and orders them into sections: the heart of the change first, glue last.</p>
-			{#if setupError}<p role="alert" class="text-destructive">{setupError}</p>{/if}
-			{#if setup?.unavailable}<p role="alert" class="text-destructive">{setup.unavailable}</p>{/if}
+			{#if setupError}<p role="alert" class="text-[var(--ds-danger)]">{setupError}</p>{/if}
+			{#if setup?.unavailable}<p role="alert" class="text-[var(--ds-danger)]">{setup.unavailable}</p>{/if}
 			{#if !setup && !setupError}<p class={caption} role="status">Reading the PR…</p>{/if}
 			{#if options && setup && !setup.unavailable}
 				<fieldset class="flex flex-wrap gap-2">
-					<legend class="{label} mb-1">Style</legend>
+					<legend class="{fieldLabel} mb-1">Style</legend>
 					{#each STYLES as [value, name] (value)}
 						<label class="flex items-center gap-1"><input type="radio" bind:group={options.style} {value} /> {name}</label>
 					{/each}
 				</fieldset>
 				{#if options.style === 'custom'}
-					<textarea class="{field} min-h-20" aria-label="Custom instructions" bind:value={options.customInstructions}></textarea>
+					<textarea class="{textarea} min-h-20" aria-label="Custom instructions" bind:value={options.customInstructions}></textarea>
 				{/if}
 				<label class="flex items-center gap-2"><input type="checkbox" bind:checked={options.reduceNoise} /> Leave out noise (whitespace, formatting, comments, widened imports)</label>
 				<label class="flex items-center gap-2"><input type="checkbox" bind:checked={options.excludeGenerated} /> Leave out generated files</label>
@@ -257,13 +257,13 @@
 					progress.
 				</p>
 				<label class="flex flex-col gap-1">
-					<span class={label}>Leave out extensions</span>
-					<input class={field} placeholder=".md .snap" bind:value={extensions} />
+					<span class={fieldLabel}>Leave out extensions</span>
+					<input class={input} placeholder=".md .snap" bind:value={extensions} />
 				</label>
 				<div class="flex flex-wrap gap-3">
 					<label class="flex flex-col gap-1">
-						<span class={label}>Model</span>
-						<select class={field} bind:value={options.model} aria-label="Model">
+						<span class={fieldLabel}>Model</span>
+						<select class={input} bind:value={options.model} aria-label="Model">
 							{#each setup.models as m (m.model?.id)}
 								<option value={m.model?.id} disabled={!!m.tooLarge}
 									>{m.model?.name}{m.model?.contextWindow ? ` · ${tokens(m.model.contextWindow)}` : ''}{m.tooLarge ? ' · too small' : ''}</option
@@ -272,16 +272,16 @@
 						</select>
 					</label>
 					<label class="flex flex-col gap-1">
-						<span class={label}>Thinking</span>
-						<select class="{field} w-32" bind:value={options.thinking} disabled={!levels.length} aria-label="Thinking">
+						<span class={fieldLabel}>Thinking</span>
+						<select class="{input} w-32" bind:value={options.thinking} disabled={!levels.length} aria-label="Thinking">
 							{#each levels as l (l)}<option value={l}>{l}</option>{/each}
 						</select>
 					</label>
 				</div>
-				{#if chosen?.tooLarge}<p class="text-amber-700 dark:text-amber-400">{chosen.tooLarge}</p>{/if}
+				{#if chosen?.tooLarge}<p class="text-[var(--ds-warning)]">{chosen.tooLarge}</p>{/if}
 				<div class="flex gap-2">
-					<button type="submit" class={primary} disabled={!chosen || !!chosen.tooLarge}>Generate</button>
-					{#if current}<button type="button" class={ghost} onclick={() => (editing = false)}>Back to the guide</button>{/if}
+					<button type="submit" class={btn('primary')} disabled={!chosen || !!chosen.tooLarge}>Generate</button>
+					{#if current}<button type="button" class={btn('ghost')} onclick={() => (editing = false)}>Back to the guide</button>{/if}
 				</div>
 			{/if}
 		</form>
@@ -313,7 +313,7 @@
 						<button type="button" class="underline hover:text-foreground disabled:opacity-50" disabled={redrawing} onclick={drawAgain}>Draw again</button>
 					{/if}
 					{#if current.stale}
-						<span class="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 text-amber-700 dark:text-amber-400" role="status"
+						<span class="rounded border border-[var(--ds-warning-border)] bg-[var(--ds-warning-bg)] px-1.5 text-[var(--ds-warning)]" role="status"
 							>older head: new commits are not in it</span
 						>
 					{/if}
@@ -321,7 +321,7 @@
 			</div>
 			<div class="ml-auto flex shrink-0 items-center gap-2">
 				<DiffLayoutBar />
-				<button type="button" class={secondary} onclick={() => ((setup = undefined), (editing = true))}>Regenerate</button>
+				<button type="button" class={btn()} onclick={() => ((setup = undefined), (editing = true))}>Regenerate</button>
 			</div>
 		</header>
 
@@ -358,7 +358,7 @@
 								</button>
 							{/if}
 						</div>
-						{#if ticks[i]?.error}<p role="alert" class="px-6 pt-2 text-[11.5px] text-destructive">Not saved: {ticks[i].error}</p>{/if}
+						{#if ticks[i]?.error}<p role="alert" class="px-6 pt-2 text-[11.5px] text-[var(--ds-danger)]">Not saved: {ticks[i].error}</p>{/if}
 						<div class="md:grid md:grid-cols-[minmax(260px,36%)_minmax(0,1fr)] lg:grid-cols-[440px_minmax(0,1fr)]">
 							<div class="border-b border-border/40 md:border-r md:border-b-0">
 								<div

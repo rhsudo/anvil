@@ -8,7 +8,7 @@
 	import DiffFileHeader from '#lib/DiffFileHeader.svelte';
 	import { markSection } from '#lib/here.ts';
 	import { startRequest } from '#lib/optimistic.ts';
-	import { ghost } from '#lib/ui.ts';
+	import { btn } from '@anvil/design-system';
 	import type { GetCommitResponse, PrCommit } from '../client/anvil/v1/pr_pb.ts';
 	import type { Place, PrRef } from '#lib/review.svelte.ts';
 
@@ -135,7 +135,7 @@
 <div class="grid min-h-0 flex-1 grid-cols-[16rem_minmax(0,1fr)] gap-4">
 	<aside class="min-h-0 overflow-y-auto border-r [scrollbar-gutter:stable]" aria-label="Commits">
 		{#if listError}
-			<p role="alert" class="p-3 text-[length:var(--type-caption)] text-destructive">{listError}</p>
+			<p role="alert" class="p-3 text-[length:var(--type-caption)] text-[var(--ds-danger)]">{listError}</p>
 		{:else if !commits}
 			<p role="status" class="p-3 {caption}">Loading commits…</p>
 		{:else if !commits.length}
@@ -172,9 +172,9 @@
 
 	<div class="flex min-w-0 flex-col gap-4 overflow-y-auto pb-4" data-testid="commit-scroller">
 		{#if error}
-			<div role="alert" class="flex items-center gap-3 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive">
+			<div role="alert" class="flex items-center gap-3 rounded-md border border-[var(--ds-danger-border)] bg-[var(--ds-danger-bg)] px-3 py-2 text-[var(--ds-danger)]">
 				<span class="flex-1">{error}</span>
-				<button type="button" class={ghost} onclick={() => attempt++}>Retry</button>
+				<button type="button" class={btn('ghost')} onclick={() => attempt++}>Retry</button>
 			</div>
 		{:else if !detail?.commit}
 			{#if sha}<p role="status" class={caption}>Loading this commit…</p>{/if}
@@ -212,7 +212,7 @@
 			{:else}
 				{#if allViewed}<p role="status" class={caption} data-testid="commit-all-viewed">All files viewed</p>{/if}
 				{#each Object.entries(ticks).filter(([, t]) => t.error) as [path, t] (path)}
-					<p role="alert" class="text-[length:var(--type-caption)] text-destructive">Viewed not saved: {t.error}</p>
+					<p role="alert" class="text-[length:var(--type-caption)] text-[var(--ds-danger)]">Viewed not saved: {t.error}</p>
 				{/each}
 				{#each detail.files as f (f.path)}
 					<section id={anchor(f.path)} class="scroll-mt-4 overflow-clip rounded-md border border-black/40" aria-label={f.path}>
