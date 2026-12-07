@@ -2,6 +2,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { ConnectError } from '@connectrpc/connect';
+	import { Banner, EmptyState, Toolbar } from '@anvil/design-system';
 	import { goal } from '#lib/api.ts';
 	import GoalList from '#lib/GoalList.svelte';
 	import type { Goal } from '../../client/anvil/v1/goal_pb.ts';
@@ -19,11 +20,14 @@
 
 <svelte:head><title>Goals · Anvil</title></svelte:head>
 
-<div class="flex flex-col gap-3 pb-8">
-	<h1 class="text-xl font-semibold tracking-tight">Goals</h1>
-	{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
-	{#if loaded && !goals.length}
-		<p class="text-[length:var(--type-control)] text-muted-foreground">None yet. Set one up from a saved issue's page (Local › Issues).</p>
-	{/if}
-	<GoalList {goals} label="Goals" repo />
+<div class="grid h-full min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]">
+	<Toolbar title="Goals" sub="issue → goal → groups → pull requests" />
+	<div>{#if error}<Banner tone="danger" icon="alert">{error}</Banner>{/if}</div>
+	<div class="min-h-0 overflow-y-auto">
+		{#if loaded && !goals.length}
+			<EmptyState title="None yet" text="Set one up from a saved issue's page (Local › Issues)." />
+		{:else}
+			<div class="px-4 py-3"><GoalList {goals} label="Goals" repo /></div>
+		{/if}
+	</div>
 </div>

@@ -33,7 +33,7 @@
 	// A PR's diff (or a local review's, or a terminal) fills the pane; screens not yet ported keep their column.
 	// shortcut: the split goes as each screen moves to the design system (goals/ui-redesign, groups 2-4).
 	// Screens on the design system fill the pane with their own toolbar; the redesign adds each as it ports it.
-	const ported = $derived(page.route.id === '/overview' || page.route.id === '/queue' || page.route.id === '/pr/[owner]/[repo]/[index]');
+	const ported = $derived(['/overview', '/queue', '/pr/[owner]/[repo]/[index]', '/goals', '/chat'].includes(page.route.id ?? ''));
 	const wide = $derived((page.route.id?.startsWith('/pr/') || page.route.id === '/local/review' || page.route.id === '/local/terminal') ?? false);
 
 	const groups: NavGroupData[] = [
@@ -185,7 +185,7 @@
 			{:else}
 				<div class="min-h-0 overflow-y-auto">
 					<!-- The bottom space is a spacer after the content: padding inside this full-height box would sit under
-					     the fold when a page overflows it, and Chat needs the full height. -->
+					     the fold when a page overflows it. -->
 					<div class="mx-auto h-full max-w-5xl px-6 pt-6 after:block after:h-6 after:content-['']">{@render children()}</div>
 				</div>
 			{/if}

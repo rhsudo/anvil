@@ -8,10 +8,10 @@
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { ConnectError } from '@connectrpc/connect';
+	import { Banner, SelectField, Toolbar } from '@anvil/design-system';
 	import { agent, settings } from '#lib/api.ts';
 	import ChatView from '#lib/ChatView.svelte';
 	import type { Model } from '../../client/anvil/v1/agent_pb.ts';
-	import { field, label } from '#lib/ui.ts';
 
 	let models = $state<Model[]>([]);
 	let model = $state('');
@@ -66,28 +66,28 @@
 	});
 </script>
 
-<div class="flex h-full flex-col gap-4">
-	<div class="flex flex-wrap items-end gap-4">
-		<h1 class="mr-auto text-xl font-semibold">Chat</h1>
-		<label class="flex flex-col gap-1">
-			<span class={label}>Model</span>
-			<select class={field} bind:value={model} onchange={change} disabled={!models.length}>
-				{#each models as m (m.id)}<option value={m.id}>{m.name} · {m.id}</option>{/each}
-			</select>
-		</label>
-		<label class="flex flex-col gap-1">
-			<span class={label}>Thinking</span>
-			<select class={field} bind:value={thinking} onchange={change} disabled={levels.length < 2}>
-				{#each levels as l (l)}<option value={l}>{l}</option>{/each}
-			</select>
-		</label>
+<div class="grid h-full min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]">
+	<Toolbar title="Chat">
+		<SelectField
+			ariaLabel="Model"
+			bind:value={model}
+			onchange={change}
+			disabled={!models.length}
+			options={models.map((m) => ({ value: m.id, label: `${m.name} · ${m.id}` }))}
+		/>
+		<SelectField ariaLabel="Thinking" bind:value={thinking} onchange={change} disabled={levels.length < 2} options={levels.map((l) => ({ value: l, label: l }))} />
+	</Toolbar>
+	<div>
+		{#if loading}
+			<p class="px-4 py-3 text-muted-foreground" role="status">Starting pi…</p>
+		{:else if error}
+			<Banner tone="danger" icon="alert">{error}</Banner>
+		{/if}
 	</div>
-	{#if loading}
-		<p class="text-muted-foreground" role="status">Starting pi…</p>
-	{:else if error}
-		<p role="alert" class="text-destructive">{error}</p>
-	{/if}
-	{#key chatId}
-		{#if chatId}<ChatView {chatId} />{/if}
-	{/key}
+	<!-- The conversation scrolls; its composer stays docked at the bottom. -->
+	<div class="mx-auto flex min-h-0 w-full max-w-5xl flex-col px-6 pt-4 pb-4">
+		{#key chatId}
+			{#if chatId}<ChatView {chatId} />{/if}
+		{/key}
+	</div>
 </div>
