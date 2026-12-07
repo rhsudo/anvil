@@ -4,7 +4,7 @@ import { expect, test } from '@playwright/test';
 // steers the reply, a reload keeps the chat, Stop ends a slow reply, and a failing pi shows why.
 test('a chat streams, steers, survives a reload, stops, and shows a failure', async ({ page }) => {
 	await page.goto('/chat');
-	await expect(page.getByLabel('Model')).toHaveValue('local/fast');
+	await expect(page.getByRole('combobox', { name: 'Model' })).toContainText('local/fast');
 	await expect(page).toHaveURL(/[?&]chat=chat-/);
 	const message = page.getByLabel('Message');
 	const turns = page.getByTestId('turn');
