@@ -5,7 +5,7 @@
 -->
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { ghost } from './ui.ts';
+	import { btn } from '@anvil/design-system';
 
 	let { title, header, children, onclose }: { title: string; header?: Snippet; children: Snippet; onclose: () => void } = $props();
 
@@ -32,7 +32,7 @@
 	<div class="absolute inset-y-0 -left-1 w-2 cursor-col-resize" onpointerdown={resize} title="Drag to resize"></div>
 	<div class="flex items-center gap-2">
 		<h2 class="font-semibold">{title}</h2>
-		<button type="button" class="{ghost} ml-auto" onclick={onclose} aria-label="Close {title}">✕</button>
+		<button type="button" class="{btn('ghost')} ml-auto" onclick={onclose} aria-label="Close {title}">✕</button>
 	</div>
 	{@render header?.()}
 	<div class="flex min-h-0 flex-1 flex-col">{@render children()}</div>

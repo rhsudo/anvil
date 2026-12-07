@@ -34,11 +34,9 @@ The storybook is its own server, not a route in Anvil:
 just design     # http://127.0.0.1:5174
 ```
 
-(Or `cd packages/design-system && npm run dev`; `npm run build` writes a static bundle to `dist/`.) It has three tabs:
+(Or `cd packages/design-system && npm run dev`; `npm run build` writes a static bundle to `dist/`.) It has two tabs:
 
 - **Components** — every component with its states (default, hover, focus, disabled, loading, empty, error, success).
-- **Screens** — the prototype's screens rebuilt from the components with sample data (Overview, Queue, Pull request,
-  Local, Goals, Chat, Settings).
 - **Tokens** — the palette, type scale, spacing and the status inks.
 
 The storybook imports `ui/src/tokens.css` directly, so the two cannot drift.
@@ -47,12 +45,10 @@ The storybook imports `ui/src/tokens.css` directly, so the two cannot drift.
 
 The chrome and the controls: the shell, sidebar, tab strip, status bar, toolbars, fields, the grid, the inspector's
 sections, the sheet, the menu and the palette. The views `ui/` already does well stay there and only take the theme:
-the diff, the file tree, chat, the terminal, the checks and their logs, the briefing bar. The Screens tab marks where
-they go with a labelled placeholder rather than a second copy.
+the diff, the file tree, chat, the terminal, the checks and their logs, the briefing bar.
 
-The Screens tab is the target layout for the redesign: a screen is ported to look like its story, and the story is
-removed once its route ships, so the app is the reference. When the last screen is ported, the package holds only the
-components, `classes.ts`, `theme.css` and the Components and Tokens tabs.
+Every screen is ported (the UI redesign), so the app is the reference for layouts: the storybook holds the components
+and the tokens, not screens.
 
 ## Conventions
 

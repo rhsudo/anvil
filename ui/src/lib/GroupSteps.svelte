@@ -49,4 +49,4 @@
 		</li>
 	{/each}
 </ul>
-{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
+{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}

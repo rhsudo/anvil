@@ -59,7 +59,7 @@ test('a local checkout is reviewed without Forgejo, mode by mode, with its chat 
 	await expect(files).toHaveCount(3);
 
 	// The review has its own tab, named branch · folder, and the tab returns to it as it was last left (this mode).
-	const tabs = page.getByRole('tablist', { name: 'Open pull requests' });
+	const tabs = page.getByRole('tablist', { name: 'Open tabs' });
 	await expect(tabs.getByRole('tab', { name: `feature · ${basename(dir)}` })).toHaveCount(1);
 	await page.getByRole('link', { name: 'Local', exact: true }).click();
 	await tabs.getByRole('tab', { name: `feature · ${basename(dir)}` }).click();
@@ -94,4 +94,26 @@ test('a local checkout is reviewed without Forgejo, mode by mode, with its chat 
 	await panel.getByRole('button', { name: 'Update chat context' }).click();
 	await expect(panel.getByTestId('chat-knows')).toHaveText('Knows: All changes vs main · 4 files · .env left out');
 	await expect(panel.getByRole('button', { name: 'Update chat context' })).toHaveCount(0);
+});
+
+test("a local review's tab keeps no one-off terminal and needs a folder", async ({ page }) => {
+	const dir = repo();
+	await page.goto('/local');
+	await page.getByLabel('Repository folder').fill(dir);
+	await page.getByRole('button', { name: 'Add' }).click();
+	await expect(page.getByRole('region', { name: basename(dir), exact: true })).toBeVisible();
+	const tabs = page.getByRole('tablist', { name: 'Open tabs' });
+
+	// The terminal page's Collapse arrives with `terminal`; the tab returns without it.
+	await page.goto(`/local/review?path=${encodeURIComponent(dir)}&terminal=gone`);
+	await expect(page.getByTestId('local-title')).toHaveText('feature vs main');
+	await page.getByRole('link', { name: 'Local', exact: true }).click();
+	await tabs.getByRole('tab', { name: `feature · ${basename(dir)}` }).click();
+	await expect(page.getByTestId('local-title')).toHaveText('feature vs main');
+	expect(new URL(page.url()).searchParams.has('terminal')).toBe(false);
+
+	// No folder, no tab.
+	await page.goto('/local/review');
+	await expect(page.getByRole('alert')).toBeVisible();
+	await expect(tabs.getByRole('tab')).toHaveCount(1);
 });

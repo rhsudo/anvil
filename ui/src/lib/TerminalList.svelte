@@ -33,7 +33,7 @@
 		{#if running > 1}<button type="button" class={btn('ghost')} onclick={() => act(() => terminal.stopAllTerminals({}))}>Stop all</button>{/if}
 	</PaneTitle>
 	<div>
-		{#if error}<p role="alert" class="m-0 px-3 py-2 font-sans text-[12px] text-destructive">{error}</p>{/if}
+		{#if error}<p role="alert" class="m-0 px-3 py-2 font-sans text-[12px] text-[var(--ds-danger)]">{error}</p>{/if}
 		{#if sessions.problem}
 			<div role="alert" class="flex items-center gap-2 border-b border-[var(--ds-line)] px-3 py-2 font-sans text-[12px] text-[var(--ds-warning)]">
 				<span class="mr-auto">{sessions.problem}</span>

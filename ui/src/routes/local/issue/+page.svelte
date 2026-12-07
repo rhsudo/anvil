@@ -78,7 +78,7 @@
 	</Toolbar>
 	<div class="min-h-0 overflow-y-auto">
 		<div class="mx-auto flex max-w-5xl flex-col gap-4 px-6 pt-4 pb-8">
-			{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
+			{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}
 			{#if got?.issue}
 				{@const i = got.issue}
 				<p class="text-[length:var(--type-caption)] text-muted-foreground">{i.cwd} · {new Date(Number(i.createdMs)).toLocaleString()}</p>

@@ -46,7 +46,7 @@
 	import { fileIcon } from '#lib/file-icons.ts';
 	import { fileViewed, review, tick } from '#lib/review.svelte.ts';
 	import { treeIconMask, type TreeIcon } from '#lib/tree-icons.ts';
-	import { ghost } from '#lib/ui.ts';
+	import { btn } from '@anvil/design-system';
 	import type { SymbolRow } from '../client/anvil/v1/pr_pb.ts';
 	import type { Place, PrRef } from '#lib/review.svelte.ts';
 
@@ -217,7 +217,7 @@
 {/snippet}
 
 <div class="flex justify-end">
-	<button type="button" class="{ghost} text-[length:var(--type-caption)]" onclick={toggleSymbols} data-testid="toggle-symbols"
+	<button type="button" class="{btn('ghost')} text-[length:var(--type-caption)]" onclick={toggleSymbols} data-testid="toggle-symbols"
 		>{symbolsClosed ? 'Expand all symbols' : 'Collapse all symbols'}</button
 	>
 </div>

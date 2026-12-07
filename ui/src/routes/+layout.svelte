@@ -16,6 +16,7 @@
 	import { queueTarget } from '#lib/queueLinks.ts';
 	import type { QueueCall } from '../client/anvil/v1/agent_pb.ts';
 	import { inTauri, openExternal } from '#lib/ipc.ts';
+	import { listen } from '@tauri-apps/api/event';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -27,12 +28,18 @@
 		void watchTerminals(abort.signal);
 		void watchModelQueue(abort.signal);
 		void pollHealth(abort.signal);
-		return () => abort.abort();
+		// The app's menu bar (app/src-tauri/src/main.rs): ⌘W and ⌘, arrive here even when nothing has focus.
+		const unlisten = inTauri() ? listen<string>('menu', (event) => menu(event.payload)) : undefined;
+		return () => {
+			abort.abort();
+			void unlisten?.then((off) => off());
+		};
 	});
+	function menu(id: string) {
+		if (id === 'close-tab' && showing) close(showing);
+		else if (id === 'settings') void goto(resolve('/'));
+	}
 
-	// Every screen is on the design system and fills the pane with its own toolbar; the local review keeps its padding
-	// until it is ported.
-	const wide = $derived(page.route.id === '/local/review');
 
 	const groups: NavGroupData[] = [
 		{
@@ -187,11 +194,7 @@
 					<Banner tone="danger" icon="alert">Anvil's server stopped working: {server.failed}. Restart Anvil.</Banner>
 				{/if}
 			</div>
-			{#if wide}
-				<div class="flex min-h-0 flex-col px-6 pt-4">{@render children()}</div>
-			{:else}
-				<div class="min-h-0">{@render children()}</div>
-			{/if}
+			<div class="min-h-0">{@render children()}</div>
 		</div>
 	</AppShell>
 </div>

@@ -1,5 +1,5 @@
 <script lang="ts">
-	// Open pull requests as tabs above the screen, with the window tools at the right. Middle-click closes.
+	// The open pull requests and local reviews as tabs above the screen, with the window tools at the right. Middle-click closes.
 	import { chipBtn, stripTools, tab, tabButton, tabClose, tabNew, tabNum, tabSelected, tabStrip, tabTitle } from '../classes.ts';
 	import Icon from './Icon.svelte';
 	import type { TabData } from '../types.ts';
@@ -34,7 +34,7 @@
 </script>
 
 <div class={tabStrip} data-tauri-drag-region>
-	<div class="flex min-w-0 overflow-x-auto" role="tablist" aria-label="Open pull requests">
+	<div class="flex min-w-0 overflow-x-auto" role="tablist" aria-label="Open tabs">
 		{#each tabs as item (item.id)}
 			{@const selected = active === item.id}
 			<!-- The tab and its close control are siblings: a button can't hold another button. -->

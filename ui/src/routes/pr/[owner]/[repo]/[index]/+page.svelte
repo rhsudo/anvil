@@ -125,7 +125,7 @@
 
 {#if error}
 	<div class="px-6 pt-4">
-		<p class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive" role="alert">{error}</p>
+		<p class="rounded-md border border-[var(--ds-danger-border)] bg-[var(--ds-danger-bg)] px-3 py-2 text-[var(--ds-danger)]" role="alert">{error}</p>
 	</div>
 {:else if !p}
 	<p class="px-6 pt-4 text-muted-foreground" role="status">Loading pull request…</p>

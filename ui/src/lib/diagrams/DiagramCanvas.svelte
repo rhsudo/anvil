@@ -3,7 +3,7 @@
 	// (`preview`) it renders at a readable scale in a box as tall as the diagram; a wide one pans sideways and a vertical
 	// wheel scrolls the page. `expanded` fills its container and a plain wheel pans. Drag pans, ⌘/Ctrl-wheel zooms at the
 	// pointer, and the focused canvas takes arrows, + / − and 0. Panning moves the art with a transform only.
-	import { ghost } from '../ui.ts';
+	import { btn } from '@anvil/design-system';
 	import {
 		MAX_SCALE,
 		ZOOM_STEP,
@@ -108,7 +108,7 @@
 		}
 	}
 
-	const button = `${ghost} border bg-card px-2 py-0.5 disabled:opacity-40`;
+	const button = `${btn('ghost')} border bg-card px-2 py-0.5 disabled:opacity-40`;
 </script>
 
 <div

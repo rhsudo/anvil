@@ -6,7 +6,7 @@
 <script lang="ts">
 	import { ConnectError } from '@connectrpc/connect';
 	import { issue as issues } from './api.ts';
-	import { primary, secondary } from './ui.ts';
+	import { btn } from '@anvil/design-system';
 	import type { Issue } from '../client/anvil/v1/issue_pb.ts';
 
 	let { issue, onchange }: { issue: Issue; onchange: (issue: Issue) => void } = $props();
@@ -44,10 +44,10 @@
 		</p>
 		<div class="flex flex-wrap gap-2">
 			{#if issue.progress === 'approved'}
-				<button type="button" class={secondary} disabled={!!busy} onclick={() => act('Saving', () => issues.saveIssue({ id: issue.id }))}>Save</button>
+				<button type="button" class={btn()} disabled={!!busy} onclick={() => act('Saving', () => issues.saveIssue({ id: issue.id }))}>Save</button>
 			{/if}
 			{#if issue.forgejoRepo}
-				<button type="button" class={primary} disabled={!!busy} onclick={() => act('Filing', () => issues.fileIssue({ id: issue.id }))}
+				<button type="button" class={btn('primary')} disabled={!!busy} onclick={() => act('Filing', () => issues.fileIssue({ id: issue.id }))}
 					>File on Forgejo</button
 				>
 			{:else}
@@ -56,5 +56,5 @@
 			{#if busy}<span class="self-center text-[length:var(--type-caption)] text-muted-foreground" role="status">{busy}…</span>{/if}
 		</div>
 	{/if}
-	{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
+	{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}
 </div>

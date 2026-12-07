@@ -6,7 +6,7 @@
 <script lang="ts">
 	import { goal } from './api.ts';
 	import { startRequest } from './optimistic.ts';
-	import { field, label, primary } from './ui.ts';
+	import { btn, fieldLabel, input, textarea } from '@anvil/design-system';
 	import { Decision, type Proposal } from '../client/anvil/v1/issue_pb.ts';
 
 	let { proposal }: { proposal: Proposal } = $props();
@@ -54,7 +54,7 @@
 </script>
 
 <div class="flex h-full flex-col gap-3 overflow-auto rounded-md border bg-card p-3" role="region" aria-label="Interview">
-	<p class="text-[length:var(--type-caption)] font-medium text-amber-600 dark:text-amber-400">Waiting for you · interview {proposal.n}</p>
+	<p class="text-[length:var(--type-caption)] font-medium text-[var(--ds-warning)]">Waiting for you · interview {proposal.n}</p>
 	{#each questions as q (q.id)}
 		{@const a = answers[q.id]}
 		{#if a}
@@ -69,19 +69,19 @@
 					</label>
 				{/each}
 				<label class="flex flex-col gap-1">
-					<span class={label}>Your own answer</span>
-					<input class={field} bind:value={a.custom} />
+					<span class={fieldLabel}>Your own answer</span>
+					<input class={input} bind:value={a.custom} />
 				</label>
 				<label class="flex flex-col gap-1">
-					<span class={label}>Note</span>
-					<textarea class={field} rows="2" bind:value={a.note}></textarea>
+					<span class={fieldLabel}>Note</span>
+					<textarea class={textarea} rows="2" bind:value={a.note}></textarea>
 				</label>
 			</fieldset>
 		{/if}
 	{/each}
-	{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
+	{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}
 	<div class="flex gap-2">
-		<button type="button" class={primary} disabled={sending === 'pending'} onclick={submit}>Send answers</button>
+		<button type="button" class={btn('primary')} disabled={sending === 'pending'} onclick={submit}>Send answers</button>
 		{#if sending === 'pending'}<span class="self-center text-[length:var(--type-caption)] text-muted-foreground" role="status">Sending…</span>{/if}
 	</div>
 </div>

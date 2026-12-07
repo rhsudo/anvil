@@ -11,7 +11,7 @@
 	import { apply, fromHistory, type Chat } from './chat.svelte.ts';
 	import { startRequest } from './optimistic.ts';
 	import { tail } from './tail.ts';
-	import { field, primary, secondary } from './ui.ts';
+	import { btn, textarea } from '@anvil/design-system';
 
 	/** `model`: reopen the saved session (pi has ended) with it before reading. `readonly`: no message box (a finished
 	 * AI review's run, shown as it went). */
@@ -124,14 +124,14 @@
 					<details class="{caption} max-w-full" data-testid="tool">
 						<summary class="cursor-pointer font-mono">{tool.name} {tool.args}{tool.result === undefined ? ' …' : ''}</summary>
 						{#if tool.result !== undefined}
-							<pre class="mt-1 max-h-60 overflow-auto rounded-md bg-muted p-2 font-code {tool.isError ? 'text-destructive' : ''}">{tool.result}</pre>
+							<pre class="mt-1 max-h-60 overflow-auto rounded-md bg-muted p-2 font-code {tool.isError ? 'text-[var(--ds-danger)]' : ''}">{tool.result}</pre>
 						{/if}
 					</details>
 				{/each}
 				{#if turn.state === 'streaming'}
 					<span class={caption} role="status">{turn.html || turn.text ? 'Answering…' : 'Thinking…'}</span>
 				{:else if turn.state === 'failed'}
-					<p role="alert" class="text-[length:var(--type-caption)] text-destructive">Answer interrupted. {turn.error}</p>
+					<p role="alert" class="text-[length:var(--type-caption)] text-[var(--ds-danger)]">Answer interrupted. {turn.error}</p>
 				{:else if turn.state === 'stopped'}
 					<span class={caption}>Answer stopped.</span>
 				{/if}
@@ -146,7 +146,7 @@
 	{#if chat?.queue.steering.length || chat?.queue.followUp.length || sending.length}
 		<ul class="flex flex-col gap-1 {caption}" aria-label="Waiting for pi" data-testid="queue">
 			{#each sending as m (m.id)}
-				<li class={m.state === 'failed' ? 'text-destructive' : ''} role={m.state === 'failed' ? 'alert' : undefined}>
+				<li class={m.state === 'failed' ? 'text-[var(--ds-danger)]' : ''} role={m.state === 'failed' ? 'alert' : undefined}>
 					{m.state === 'failed' ? `Not sent: ${m.error}` : 'Sending'} · {m.text}
 				</li>
 			{/each}
@@ -155,12 +155,12 @@
 		</ul>
 	{/if}
 	{#if watchError}
-		<p role="alert" class="text-[length:var(--type-caption)] text-destructive">
+		<p role="alert" class="text-[length:var(--type-caption)] text-[var(--ds-danger)]">
 			{watchError}
 			<button type="button" class="underline" onclick={watch}>Retry</button>
 		</p>
 	{/if}
-	{#if stopError}<p role="alert" class="text-[length:var(--type-caption)] text-destructive">{stopError}</p>{/if}
+	{#if stopError}<p role="alert" class="text-[length:var(--type-caption)] text-[var(--ds-danger)]">{stopError}</p>{/if}
 	{#if readonly}{:else}<form
 		class="flex items-end gap-2"
 		onsubmit={(e) => {
@@ -169,7 +169,7 @@
 		}}
 	>
 		<textarea
-			class="{field} min-h-16 flex-1 resize-y"
+			class="{textarea} min-h-16 flex-1 resize-y"
 			aria-label="Message"
 			placeholder={running ? 'Steer pi (Enter), or follow up after it finishes' : 'Message pi (Enter sends, Shift+Enter for a new line)'}
 			bind:value={draft}
@@ -177,11 +177,11 @@
 			disabled={!chat}
 		></textarea>
 		{#if running}
-			<button type="submit" class={primary} disabled={!draft.trim()} title="pi takes it in before its next step">Steer</button>
-			<button type="button" class={secondary} disabled={!draft.trim()} onclick={() => send(true)} title="pi takes it in once it finishes">Follow up</button>
-			<button type="button" class={secondary} onclick={stop}>Stop</button>
+			<button type="submit" class={btn('primary')} disabled={!draft.trim()} title="pi takes it in before its next step">Steer</button>
+			<button type="button" class={btn()} disabled={!draft.trim()} onclick={() => send(true)} title="pi takes it in once it finishes">Follow up</button>
+			<button type="button" class={btn()} onclick={stop}>Stop</button>
 		{:else}
-			<button type="submit" class={primary} disabled={!draft.trim() || !chat}>Send</button>
+			<button type="submit" class={btn('primary')} disabled={!draft.trim() || !chat}>Send</button>
 		{/if}
 	</form>{/if}
 </div>

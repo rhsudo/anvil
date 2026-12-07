@@ -312,7 +312,7 @@
 						{/each}
 					</div>
 				</div>
-				{#if codeMessage}<p role="alert" class="m-0 pb-3.5 font-sans text-[12px] text-destructive">{codeMessage}</p>{/if}
+				{#if codeMessage}<p role="alert" class="m-0 pb-3.5 font-sans text-[12px] text-[var(--ds-danger)]">{codeMessage}</p>{/if}
 			{:else}
 				<dl class="m-0 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 py-3.5 font-mono text-[12px] text-muted-foreground">
 					<dt>Service</dt>
@@ -322,7 +322,7 @@
 					<dt>Events received</dt>
 					<dd class="m-0 tabular" data-testid="tick">{server.tick}</dd>
 				</dl>
-				{#if server.streamError}<p role="alert" class="m-0 pb-3.5 font-sans text-[12px] text-destructive">Event stream stopped: {server.streamError}</p>{/if}
+				{#if server.streamError}<p role="alert" class="m-0 pb-3.5 font-sans text-[12px] text-[var(--ds-danger)]">Event stream stopped: {server.streamError}</p>{/if}
 			{/if}
 		{/snippet}
 	</SettingsForm>

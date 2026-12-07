@@ -77,7 +77,7 @@
 		{/if}
 	</Toolbar>
 	<div class="flex min-h-0 min-w-0 flex-col gap-2 px-4 pt-3 pb-4">
-		{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
+		{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}
 		{#if s}
 			<p class="text-[length:var(--type-control)] text-muted-foreground">
 				{s.cwd}

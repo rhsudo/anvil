@@ -6,7 +6,6 @@ import type {
 	OverviewRowData,
 	PaletteResultData,
 	PullRequestData,
-	ShortcutData,
 	Tone
 } from '../types.ts';
 
@@ -346,14 +345,4 @@ export const paletteResults: PaletteResultData[] = [
 	{ id: 'settings', label: 'Settings', group: 'Screen', icon: 'settings' },
 	{ id: 'refresh', label: 'Refresh the queue', group: 'Action', icon: 'refresh' },
 	{ id: 'palette', label: 'Keyboard shortcuts', group: 'Action', icon: 'command' }
-];
-
-export const shortcuts: ShortcutData[] = [
-	{ keys: '⌘1…9', label: 'Switch to an open PR' },
-	{ keys: '⌘K', label: 'Command palette' },
-	{ keys: '⌘W', label: 'Close the active tab' },
-	{ keys: '⌘B', label: 'Collapse or expand the sidebar' },
-	{ keys: '⌘,', label: 'Settings' },
-	{ keys: '⌘R', label: 'Refresh the current screen' },
-	{ keys: '?', label: 'Keyboard shortcuts' }
 ];

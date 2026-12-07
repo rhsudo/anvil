@@ -4,7 +4,6 @@
 	// threads whose line left the diff, which have nowhere to sit in it (listed by the page).
 	import { comments, outdatedThreads, submitReview } from '#lib/comments.svelte.ts';
 	import { btn } from '@anvil/design-system';
-	import { ghost, primary } from '#lib/ui.ts';
 
 	let panel = $state(false);
 	let event = $state('comment');
@@ -66,13 +65,13 @@
 					</label>
 				{/each}
 			</fieldset>
-			{#if comments.error}<p class="text-[length:var(--type-caption)] text-destructive" role="alert">{comments.error}</p>{/if}
+			{#if comments.error}<p class="text-[length:var(--type-caption)] text-[var(--ds-danger)]" role="alert">{comments.error}</p>{/if}
 			<div class="flex items-center gap-2">
 				<span class="text-[length:var(--type-caption)] text-muted-foreground"
 					>{drafts ? `Sends ${drafts} ${drafts === 1 ? 'draft' : 'drafts'}.` : 'No drafts.'}</span
 				>
-				<button type="button" class="{ghost} ml-auto" onclick={() => (panel = false)}>Cancel</button>
-				<button type="submit" class={primary} disabled={!ready}>Submit review</button>
+				<button type="button" class="{btn('ghost')} ml-auto" onclick={() => (panel = false)}>Cancel</button>
+				<button type="submit" class={btn('primary')} disabled={!ready}>Submit review</button>
 			</div>
 		</form>
 	{/if}

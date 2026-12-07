@@ -54,11 +54,6 @@
 	} from './data.ts';
 	import { link } from '../classes.ts';
 
-	let {
-		onOpenPr,
-		onNavigate
-	}: { onOpenPr?: (number: number) => void; onNavigate?: (id: string) => void } = $props();
-
 	const tones: Tone[] = ['open', 'draft', 'merged', 'closed', 'warn', 'danger', 'info', 'ok', 'review', 'muted'];
 	const icons: IconName[] = ['overview', 'queue', 'folder', 'target', 'chat', 'settings', 'plus', 'search', 'filter', 'refresh', 'close', 'chevron-down', 'external', 'star', 'check', 'x', 'comment', 'file', 'terminal', 'branch', 'alert', 'info', 'panel', 'sun', 'moon', 'monitor', 'copy', 'trash', 'play', 'stop', 'arrow-up', 'arrow-down', 'clock'];
 
@@ -329,7 +324,6 @@
 				bind:sort={queueSort}
 				selected={selectedRow}
 				expanded={expandedRow}
-				onOpen={(row: PullRequestData) => onOpenPr?.(row.number)}
 				onSelect={(row: PullRequestData) => (selectedRow = prKey(row))}
 				onExpand={(row: PullRequestData) => (expandedRow = expandedRow === prKey(row) ? null : prKey(row))}
 				onStar={(row: PullRequestData) => (row.starred = !row.starred)}
@@ -351,7 +345,6 @@
 				{waitingOpen}
 				onToggleWaiting={() => (waitingOpen = !waitingOpen)}
 				footnote="Status not checked yet for 2 of your PRs."
-				onQueue={() => onNavigate?.('queue')}
 				summary="4 PRs need you."
 			>
 				{#snippet actions(row: StoryRow)}

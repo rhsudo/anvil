@@ -5,7 +5,7 @@
 <script lang="ts">
 	import { ConnectError } from '@connectrpc/connect';
 	import { terminal } from './api.ts';
-	import { field, ghost, label, primary } from './ui.ts';
+	import { btn, fieldLabel, textarea } from '@anvil/design-system';
 
 	let { cwd, onstarted, oncancel }: { cwd: string; onstarted: (id: string) => void; oncancel?: () => void } = $props();
 
@@ -39,14 +39,14 @@
 	</fieldset>
 	{#if kind !== 'shell'}
 		<label class="flex flex-col gap-1">
-			<span class={label}>First prompt (optional)</span>
-			<textarea rows="3" class={field} bind:value={prompt} placeholder="What should it do? You can keep talking to it afterwards."></textarea>
+			<span class={fieldLabel}>First prompt (optional)</span>
+			<textarea rows="3" class={textarea} bind:value={prompt} placeholder="What should it do? You can keep talking to it afterwards."></textarea>
 		</label>
 	{/if}
 	<p class="text-[length:var(--type-caption)] text-muted-foreground">Runs in {cwd} as you, with your own skills, plugins and MCP servers. Model calls it makes are not in Anvil's model queue.</p>
-	{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
+	{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}
 	<div class="flex gap-2">
-		<button class={primary} disabled={busy}>Start</button>
-		{#if oncancel}<button type="button" class={ghost} onclick={oncancel}>Cancel</button>{/if}
+		<button class={btn('primary')} disabled={busy}>Start</button>
+		{#if oncancel}<button type="button" class={btn('ghost')} onclick={oncancel}>Cancel</button>{/if}
 	</div>
 </form>

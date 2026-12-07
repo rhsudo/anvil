@@ -10,7 +10,7 @@
 	import { exportAnnotations, type Annotation } from './annotations.ts';
 	import { fences } from './diagrams/fences.ts';
 	import { startRequest } from './optimistic.ts';
-	import { field, ghost, label, primary, secondary } from './ui.ts';
+	import { btn, fieldLabel, textarea } from '@anvil/design-system';
 	import { Decision, type Proposal } from '../client/anvil/v1/issue_pb.ts';
 
 	let { proposal, onapproved }: { proposal: Proposal; onapproved?: (issueId: string) => void } = $props();
@@ -144,7 +144,7 @@
 <svelte:document onselectionchange={() => draft || selected()} />
 
 <div bind:this={panel} class="relative flex h-full flex-col gap-3 overflow-auto rounded-md border bg-card p-3" role="region" aria-label="Proposed {noun}">
-	<p class="text-[length:var(--type-caption)] font-medium text-amber-600 dark:text-amber-400">Waiting for you · proposal {proposal.n}</p>
+	<p class="text-[length:var(--type-caption)] font-medium text-[var(--ds-warning)]">Waiting for you · proposal {proposal.n}</p>
 	<h2 class="text-lg font-semibold" data-testid="proposal-title">{proposal.title}</h2>
 	<div bind:this={body} {@attach fences} class="anvil-markdown" data-testid="proposal-body">
 		<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
@@ -169,14 +169,14 @@
 	{#if pick}
 		<div class="absolute left-3 z-10 rounded-md border bg-popover p-1 shadow" style="top: {pick.top + 4}px">
 			<!-- mousedown would clear the selection before the click -->
-			<button type="button" class={ghost} onmousedown={(e) => e.preventDefault()} onclick={() => compose()}>Comment</button>
+			<button type="button" class={btn('ghost')} onmousedown={(e) => e.preventDefault()} onclick={() => compose()}>Comment</button>
 		</div>
 	{/if}
 	{#if draft}
 		<div class="flex flex-col gap-1 rounded-md border p-2" role="group" aria-label="New comment">
 			<p class="truncate text-[length:var(--type-caption)] text-muted-foreground">On “{draft.text}”</p>
 			<textarea
-				class={field}
+				class={textarea}
 				rows="3"
 				aria-label="Comment"
 				{@attach (el: HTMLTextAreaElement) => el.focus()}
@@ -184,8 +184,8 @@
 				onkeydown={(e) => keys(e, save, () => (draft = null))}
 			></textarea>
 			<div class="flex gap-2">
-				<button type="button" class={secondary} onclick={save}>Add comment</button>
-				<button type="button" class={ghost} onclick={() => (draft = null)}>Cancel</button>
+				<button type="button" class={btn()} onclick={save}>Add comment</button>
+				<button type="button" class={btn('ghost')} onclick={() => (draft = null)}>Cancel</button>
 			</div>
 		</div>
 	{/if}
@@ -196,13 +196,13 @@
 				<li class="rounded-md border p-2 text-[length:var(--type-control)]">
 					<p class="truncate text-muted-foreground">“{a.originalText}”</p>
 					{#if editing === a.id}
-						<textarea class={field} rows="2" aria-label="Edit comment" bind:value={a.text} onkeydown={(e) => keys(e, () => (editing = ''), () => (editing = ''))}></textarea>
+						<textarea class={textarea} rows="2" aria-label="Edit comment" bind:value={a.text} onkeydown={(e) => keys(e, () => (editing = ''), () => (editing = ''))}></textarea>
 					{:else if a.text}
 						<p>{a.text}</p>
 					{/if}
 					<div class="flex gap-1">
-						<button type="button" class={ghost} onclick={() => (editing = editing === a.id ? '' : a.id)}>{editing === a.id ? 'Done' : 'Edit'}</button>
-						<button type="button" class={ghost} onclick={() => (annotations = annotations.filter((x) => x.id !== a.id))}>Delete</button>
+						<button type="button" class={btn('ghost')} onclick={() => (editing = editing === a.id ? '' : a.id)}>{editing === a.id ? 'Done' : 'Edit'}</button>
+						<button type="button" class={btn('ghost')} onclick={() => (annotations = annotations.filter((x) => x.id !== a.id))}>Delete</button>
 					</div>
 				</li>
 			{/each}
@@ -210,15 +210,15 @@
 	{/if}
 
 	<label class="flex flex-col gap-1">
-		<span class={label}>Overall comment</span>
-		<textarea class={field} rows="3" bind:value={overall} placeholder="Anything about the {noun} as a whole."></textarea>
+		<span class={fieldLabel}>Overall comment</span>
+		<textarea class={textarea} rows="3" bind:value={overall} placeholder="Anything about the {noun} as a whole."></textarea>
 	</label>
 
-	{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
+	{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}
 	<div class="flex flex-wrap gap-2">
-		<button type="button" class={primary} disabled={sending === 'pending'} onclick={() => decide(Decision.APPROVE)}>Approve</button>
-		<button type="button" class={secondary} disabled={sending === 'pending' || !all.length} onclick={() => decide(Decision.APPROVE_WITH_FEEDBACK)}>Approve with feedback</button>
-		<button type="button" class={secondary} disabled={sending === 'pending' || !all.length} onclick={() => decide(Decision.DENY)}>Deny with feedback</button>
+		<button type="button" class={btn('primary')} disabled={sending === 'pending'} onclick={() => decide(Decision.APPROVE)}>Approve</button>
+		<button type="button" class={btn()} disabled={sending === 'pending' || !all.length} onclick={() => decide(Decision.APPROVE_WITH_FEEDBACK)}>Approve with feedback</button>
+		<button type="button" class={btn()} disabled={sending === 'pending' || !all.length} onclick={() => decide(Decision.DENY)}>Deny with feedback</button>
 		{#if sending === 'pending'}<span class="self-center text-[length:var(--type-caption)] text-muted-foreground" role="status">Sending…</span>{/if}
 	</div>
 </div>

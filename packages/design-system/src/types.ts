@@ -285,11 +285,6 @@ export interface PaletteResultData {
 	icon?: IconName;
 }
 
-export interface ShortcutData {
-	keys: string;
-	label: string;
-}
-
 /** A section of the settings form: a caption and an optional sentence under it. */
 export interface SettingsSection {
 	title: string;

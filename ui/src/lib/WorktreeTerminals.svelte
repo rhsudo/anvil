@@ -8,7 +8,7 @@
 	import SidePanel from './SidePanel.svelte';
 	import Terminal from './Terminal.svelte';
 	import { kindLabel, sessions } from './terminals.svelte.ts';
-	import { ghost } from './ui.ts';
+	import { btn } from '@anvil/design-system';
 
 	let { cwd, selected = $bindable(''), onclose }: { cwd: string; selected?: string; onclose: () => void } = $props();
 
@@ -31,13 +31,13 @@
 					type="button"
 					role="tab"
 					aria-selected={s.id === shown}
-					class="{ghost} {s.id === shown ? 'bg-accent text-foreground' : ''}"
+					class="{btn('ghost')} {s.id === shown ? 'bg-accent text-foreground' : ''}"
 					onclick={() => ((selected = s.id), (adding = false))}
-					>{kindLabel(s.kind)}{numbered(s)}{#if s.attention}<span class="ml-1 inline-block size-2 rounded-full bg-amber-500" aria-label="wants you"></span>{/if}</button
+					>{kindLabel(s.kind)}{numbered(s)}{#if s.attention}<span class="ml-1 inline-block size-2 rounded-full bg-[var(--ds-warning)]" aria-label="wants you"></span>{/if}</button
 				>
 			{/each}
-			<button type="button" class={ghost} aria-pressed={adding || !shown} onclick={() => (adding = true)}>+ New session</button>
-			{#if shown}<a class="{ghost} ml-auto" href="{resolve('/local/terminal')}?id={encodeURIComponent(shown)}">Expand</a>{/if}
+			<button type="button" class={btn('ghost')} aria-pressed={adding || !shown} onclick={() => (adding = true)}>+ New session</button>
+			{#if shown}<a class="{btn('ghost')} ml-auto" href="{resolve('/local/terminal')}?id={encodeURIComponent(shown)}">Expand</a>{/if}
 		</div>
 	{/snippet}
 	{#if shown}

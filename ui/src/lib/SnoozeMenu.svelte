@@ -2,7 +2,7 @@
 	import { queue } from '#lib/api.ts';
 	import { act } from '#lib/queue.svelte.ts';
 	import type { PullRequest, SnoozePreset } from '../client/anvil/v1/queue_pb.ts';
-	import { field, ghost, secondary } from '#lib/ui.ts';
+	import { btn, input } from '@anvil/design-system';
 
 	// The snooze presets for one PR, shared by queue and Overview rows.
 	let { member: m, login }: { member: PullRequest; login: string } = $props();
@@ -64,14 +64,14 @@
 </script>
 
 <details bind:this={menu} ontoggle={opened}>
-	<summary class="{ghost} cursor-pointer list-none">Snooze…</summary>
+	<summary class="{btn('ghost')} cursor-pointer list-none">Snooze…</summary>
 	<div style={place} class="fixed z-30 flex w-64 overflow-y-auto flex-col gap-1 rounded-lg border bg-popover p-2 text-popover-foreground shadow-md" role="group" aria-label={`Snooze #${m.number}`}>
 		{#each presets as p (p.id)}
-			<button type="button" class="{ghost} text-left text-foreground" onclick={() => snooze(p.until, p.on)}>{p.label}{p.detail ? ` · ${p.detail}` : ''}</button>
+			<button type="button" class="{btn('ghost')} text-left text-foreground" onclick={() => snooze(p.until, p.on)}>{p.label}{p.detail ? ` · ${p.detail}` : ''}</button>
 		{/each}
 		<form onsubmit={snoozeCustom} class="flex flex-col gap-1 border-t pt-2">
-			<label class="text-[length:var(--type-caption)] text-muted-foreground">Until <input type="datetime-local" class={field} bind:value={customAt} /></label>
-			<button type="submit" class={secondary} disabled={!customAt}>Snooze</button>
+			<label class="text-[length:var(--type-caption)] text-muted-foreground">Until <input type="datetime-local" class={input} bind:value={customAt} /></label>
+			<button type="submit" class={btn()} disabled={!customAt}>Snooze</button>
 		</form>
 		<p class="text-[length:var(--type-caption)] text-muted-foreground">Timed snoozes also end on a new review or review request.</p>
 	</div>
