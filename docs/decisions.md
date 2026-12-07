@@ -162,7 +162,7 @@ The desktop redesign (`.ai/Anvil-desktop-UI-redesign`, local) is built as a pack
 
 ## New issue: `/mcp` and Anvil's CLI directories (goals/new-issue)
 
-*Superseded 2026-12-07 by "Agent sessions run on the reader's own CLI setup" (below): Anvil's own CLI directories go. Until that change lands, the text here describes the code.*
+*Kept 2026-12-07: Anvil's own CLI directories stay, and Anvil installs a fixed set of the reader's tools into them ("Agent sessions: Anvil's CLI directories with the reader's essentials", below).*
 
 *Since goals/tauri group 5 the MCP server and the Stop hook answer on Anvil's Unix socket, not HTTP (above, "No TCP port in the app"); the guard below is now the socket's 0600 mode plus the token in the hello, and the session comes from the hello instead of `X-Anvil-Session`. The rest stands.*
 
@@ -275,29 +275,37 @@ the reader's approval of their plan in Anvil. Context comes from Anvil, so any a
   - Anvil's own guard: `complete_step` is refused until the group's latest draft is approved. `group_status` carries
     that decision and its feedback. The goal page shows each group's approved plan.
 
-## Agent sessions run on the reader's own CLI setup (decided 2026-12-07)
+## Agent sessions: Anvil's CLI directories with the reader's essentials (decided 2026-12-07)
 
-Issue, setup and group sessions run Claude Code and pi on the reader's own configuration, and Anvil adds its pieces to
-each launch. This replaces Anvil's own CLI directories (`cli/claude`, `cli/pi`, "New issue: `/mcp`" above): an agent
-without the reader's skills, plugins, extensions, MCP servers and memory is no use in Anvil. Guide, AI review and Chat
-keep their isolated pi for now.
+Issue, setup and group sessions keep Anvil's own CLI directories (`cli/claude`, `cli/pi`, "New issue: `/mcp`" above),
+and Anvil installs into them the few tools the reader can't work without. An agent with none of them is no use in
+Anvil; one with all of the reader's setup brings in tools that collide with Anvil's own (Plannotator's
+`ExitPlanMode` hook and pi `--plan` flag against Anvil's draft gate, its setup-goal skill against Anvil's). Guide, AI
+review and Chat keep their isolated pi.
 
-- **The reader owns the setup:** installing both CLIs, signing in, models, and every skill, plugin, extension, MCP
-  server, hook, memory and setting. Anvil never writes to `~/.claude` or `~/.pi`, and sets neither
-  `CLAUDE_CONFIG_DIR` nor `PI_CODING_AGENT_DIR`.
-- **Anvil adds only its own pieces, on every launch, from its binary,** never installed and nothing left behind:
-  - Claude Code (2.1.337): `--mcp-config` (the `anvil` server), `--settings` (the Stop and `ExitPlanMode` hooks,
-    attribution off), `--plugin-dir` (Anvil's skills);
-  - pi (1.8.0): `-e` (the plan and stop extensions, and one extension carrying Anvil's tools to its socket, as pi has
-    no per-session MCP flag), `--skill` (Anvil's skills).
-- **The token and session id reach the session through its environment only**, as before (invariant 7).
-- **Anvil's gates hold on its side** (`complete_step` refuses before the draft is approved), so the reader's own hooks
-  and permissions running alongside can't open them.
-- **To settle in the change:** the reader's Plannotator plugin also gates `ExitPlanMode`, so a group session's plan
-  would be asked twice; transcripts are read from `~/.claude/projects` and `~/.pi/agent/sessions` instead of Anvil's
-  directories.
-- **A sandbox (later) is a second launch mode, not a replacement:** the same flags, plus what the sandbox sees of the
-  reader's setup (a writable overlay: both CLIs write their state there), how it reaches Anvil's socket, and how
-  strong it is (Claude Code's own `sandbox` settings, or a container for pi). Anvil-managed configuration would have
-  had to be rebuilt in every sandbox image.
+*This replaces a same-day decision to run sessions on the reader's own `~/.claude` and `~/.pi` with Anvil's pieces
+added by launch flags: it brought Plannotator into every session, and the reader wants a fixed, known set.*
 
+- **The set:** i-have-adhd, always on, in both CLIs; ponytail, ultra by default, in both; pi-subagents in pi (Claude
+  Code has subagents built in). Nothing else of the reader's: not Plannotator, not their MCP servers, skills,
+  plugins, memory or global `CLAUDE.md`. The repository's own `CLAUDE.md`, `AGENTS.md` and project settings still
+  load from the session's folder.
+- **Installed, not ported.** Both are plugins with behaviour past their rules (re-injection after compaction, mode
+  switching, subagent propagation, ponytail's codebase map and commands); a port would rewrite them and freeze them.
+- **Detected and installed at setup, from each project's documented commands,** run with the CLI's directory set to
+  Anvil's (`CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`):
+  - Claude Code: `claude plugin marketplace add ayghri/i-have-adhd`, `claude plugin install i-have-adhd@i-have-adhd`;
+    `claude plugin marketplace add DietrichGebert/ponytail`, `claude plugin install ponytail@ponytail`. Always on:
+    the `.i-have-adhd-always` file in Anvil's Claude directory.
+  - pi: `pi install https://github.com/ayghri/i-have-adhd`, `pi install git:github.com/DietrichGebert/ponytail`,
+    `pi install npm:@tintinweb/pi-subagents`. Always on: `i-have-adhd.json` `{"alwaysOn": true}` in Anvil's pi
+    directory.
+  - ponytail's level: `PONYTAIL_DEFAULT_MODE=ultra` in the session's environment (its documented setting).
+  - Present already (each CLI's own `plugin list` / `list`): nothing runs. A failed install is shown, and the session
+    still starts without it.
+- **Updates only when the reader chooses**, from Settings, with each project's documented update commands; nothing
+  changes under a running session.
+- **Plannotator stays out.** A Plannotator feature the reader finds themselves reaching for is ported into Anvil
+  (proposal annotation, goal setup's interview and facts, and the plan gate are already there).
+- **Web search** (the reader's sift MCP) becomes a built-in Anvil tool in a later goal.
+- **A sandbox (later)** is a second launch mode: the same directories, mounted or copied into it.
