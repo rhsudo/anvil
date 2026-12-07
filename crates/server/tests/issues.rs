@@ -204,6 +204,94 @@ async fn the_type_chosen_on_new_issue_reaches_the_session_and_its_issue() {
 }
 
 #[tokio::test]
+async fn save_as_written_keeps_the_readers_own_issue_with_no_session() {
+    let a = setup().await;
+    let work = tempfile::tempdir().unwrap();
+    let cwd = work.path().to_string_lossy().into_owned();
+    // A goal whose setup session is still starting has no session yet: the reader's issue is not its.
+    sqlx::query(
+        "INSERT INTO goals (id, issue_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+         VALUES ('g-starting', 'i-other', 'other', 'Other', ?, 'claude', 'setup', 1, 1)",
+    )
+    .bind(&cwd)
+    .execute(&a.pool().await)
+    .await
+    .unwrap();
+    let (status, r) = call(
+        &a.base,
+        "IssueService/CreateIssue",
+        json!({ "cwd": cwd, "type": "bug", "title": "Flaky Queue click", "body": "Hangs after a huge file." }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    let issue = &r["issue"];
+    let id = issue["id"].as_str().unwrap();
+    assert_eq!(
+        (
+            &issue["type"],
+            &issue["state"],
+            &issue["title"],
+            &issue["body"],
+            &issue["cwd"]
+        ),
+        (
+            &json!("bug"),
+            &json!("open"),
+            &json!("Flaky Queue click"),
+            &json!("Hangs after a huge file."),
+            &json!(cwd)
+        )
+    );
+    let (status, list) = call(&a.base, "IssueService/ListIssues", json!({})).await;
+    assert_eq!(status, 200, "{list}");
+    assert_eq!(list["issues"][0]["id"], id, "listed under its repository");
+    let (status, got) = call(&a.base, "IssueService/GetIssue", json!({ "id": id })).await;
+    assert_eq!(status, 200, "{got}");
+    let created = &got["events"][0];
+    assert_eq!(
+        (&created["action"], &created["actor"]),
+        (&json!("created"), &json!("reader"))
+    );
+    assert_eq!(
+        issue["goalId"].as_str().unwrap_or_default(),
+        "",
+        "no goal of its own"
+    );
+    // Saved again (as File does first): no conversation to read, so no event for one.
+    let (status, r) = call(&a.base, "IssueService/SaveIssue", json!({ "id": id })).await;
+    assert_eq!(status, 200, "{r}");
+    let (_, got) = call(&a.base, "IssueService/GetIssue", json!({ "id": id })).await;
+    let actions: Vec<&str> = got["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(actions, ["created"], "{got}");
+    let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM terminals")
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(sessions, 0, "no session, no model");
+
+    // A correction comes from its goal's page; a title, a body and a real folder are needed.
+    for (ty, title, body, folder) in [
+        ("correction", "x", "y", cwd.as_str()),
+        ("bug", "", "y", cwd.as_str()),
+        ("bug", "x", " ", cwd.as_str()),
+        ("bug", "x", "y", "/nonexistent/anvil"),
+    ] {
+        let (status, r) = call(
+            &a.base,
+            "IssueService/CreateIssue",
+            json!({ "cwd": folder, "type": ty, "title": title, "body": body }),
+        )
+        .await;
+        assert_ne!(status, 200, "{ty} {title:?} {body:?} {folder}: {r}");
+    }
+}
+
+#[tokio::test]
 async fn a_proposal_waits_for_the_readers_decision_and_the_agent_gets_it() {
     let a = setup().await;
     let work = tempfile::tempdir().unwrap();

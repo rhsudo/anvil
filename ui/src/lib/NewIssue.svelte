@@ -2,13 +2,15 @@
 	New issue (goals/new-issue): you choose its type and write the problem, then start Claude Code or pi on it. A bug or
 	work is drafted from your words, asking only what they leave open; an idea is an interview. The agent works in its
 	terminal, using Anvil's own CLI directory with the new-issue skill and Anvil's MCP tools, and proposes the
-	issue for your decision.
+	issue for your decision. Or Save as written keeps your own title and body as the issue, with no session.
 -->
 <script lang="ts">
 	import { ConnectError } from '@connectrpc/connect';
-	import { terminal } from './api.ts';
+	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
+	import { issue, terminal } from './api.ts';
 	import Editor from './Editor.svelte';
-	import { btn, SegmentedControl } from '@anvil/design-system';
+	import { btn, SegmentedControl, TextField } from '@anvil/design-system';
 
 	let { cwd, onstarted, oncancel }: { cwd: string; onstarted: (id: string) => void; oncancel?: () => void } = $props();
 
@@ -25,6 +27,8 @@
 	};
 	let issueType = $state('bug');
 	let problem = $state('');
+	// Save as written only: an agent writes its own title.
+	let title = $state('');
 	let busy = $state(false);
 	let error = $state('');
 
@@ -40,10 +44,24 @@
 			busy = false;
 		}
 	}
+	// Your own title and body, saved as they are: no session, no model.
+	async function save() {
+		busy = true;
+		error = '';
+		try {
+			const r = await issue.createIssue({ cwd, type: issueType, title, body: problem });
+			await goto(resolve(`/local/issue?id=${encodeURIComponent(r.issue?.id ?? '')}`));
+		} catch (err) {
+			error = ConnectError.from(err).rawMessage;
+		} finally {
+			busy = false;
+		}
+	}
 </script>
 
 <div class="flex flex-col gap-2" role="form" aria-label="New issue">
 	<SegmentedControl items={types} bind:value={issueType} label="Type" />
+	<TextField bind:value={title} label="Title" placeholder="Only for Save as written: an agent writes its own." />
 	<Editor bind:value={problem} label="The problem" placeholder={placeholders[issueType]} />
 	<p class="text-[length:var(--type-caption)] text-muted-foreground">
 		Runs in {cwd} with Anvil's own setup for the CLI (its issue skill and MCP tools). Nothing is saved or filed until you decide.
@@ -52,6 +70,7 @@
 	<div class="flex gap-2">
 		<button type="button" class={btn('primary')} disabled={busy || !problem.trim()} onclick={() => start('claude')}>Start with Claude Code</button>
 		<button type="button" class={btn()} disabled={busy || !problem.trim()} onclick={() => start('pi')}>Start with pi</button>
+		<button type="button" class={btn()} disabled={busy || !title.trim() || !problem.trim()} onclick={save}>Save as written</button>
 		{#if oncancel}<button type="button" class={btn('ghost')} onclick={oncancel}>Cancel</button>{/if}
 	</div>
 </div>

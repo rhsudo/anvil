@@ -467,3 +467,33 @@ test('a PR linked on the issue page closes the issue when it merges', async ({ p
 		await setCommands(page, '');
 	}
 });
+
+// Save as written: the reader's own title and body become the issue, with no session and no model.
+test('Save as written keeps the reader’s own issue and opens it', async ({ page }) => {
+	const dir = repo();
+	try {
+		await page.goto('/local');
+		await page.getByLabel('Repository folder').fill(dir);
+		await page.getByRole('button', { name: 'Add' }).click();
+		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
+		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: `New issue in ${basename(dir)}` }).click();
+		const save = page.getByRole('button', { name: 'Save as written' });
+		await page.getByRole('group', { name: 'Type' }).getByRole('button', { name: 'Work' }).click();
+		await page.getByTestId('editor').locator('.monaco-editor').click();
+		await page.keyboard.type('Link node_modules into the review checkout.');
+		await expect(save).toBeDisabled();
+		await page.getByLabel('Title').fill('The review reads its own dependencies');
+		await save.click();
+		await expect(page).toHaveURL(/\/local\/issue\?id=/);
+		await expect(page.getByRole('heading', { name: 'The review reads its own dependencies' })).toBeVisible();
+		await expect(page.getByTestId('issue-body')).toHaveText('Link node_modules into the review checkout.');
+		await expect(page.getByTestId('issue-state')).toHaveText('open');
+		// No session, so no transcript to read.
+		await expect(page.getByText("The conversation is read from the session's transcript")).toHaveCount(0);
+		await expect(page.getByRole('group', { name: 'Issue actions' }).getByRole('button', { name: 'Work' })).toHaveAttribute('aria-pressed', 'true');
+		await page.getByRole('link', { name: '← Local' }).click();
+		await expect(page.getByRole('list', { name: `Issues in ${basename(dir)}` })).toContainText('The review reads its own dependencies');
+	} finally {
+		await cleanup(page, dir);
+	}
+});

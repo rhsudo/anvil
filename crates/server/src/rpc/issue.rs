@@ -141,6 +141,44 @@ impl IssueService for IssueSvc {
         })
     }
 
+    async fn create_issue(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, CreateIssueRequest>,
+    ) -> ServiceResult<CreateIssueResponse> {
+        let r = request.to_owned_message();
+        if r.body.trim().is_empty() {
+            return Err(app_error(AppError::Invalid(
+                "The issue needs a body.".into(),
+            )));
+        }
+        if !std::path::Path::new(&r.cwd).is_dir() {
+            return Err(app_error(AppError::Invalid(format!(
+                "Not a folder: {}",
+                r.cwd
+            ))));
+        }
+        let issue = self
+            .issues
+            .create(crate::local::issues::NewIssue {
+                actor: Actor::Reader,
+                session: String::new(),
+                kind: String::new(),
+                cwd: r.cwd,
+                r#type: r.r#type,
+                title: r.title,
+                body: r.body,
+                goal: String::new(),
+                replaces: String::new(),
+            })
+            .await
+            .map_err(app_error)?;
+        Response::ok(CreateIssueResponse {
+            issue: Some(issue).into(),
+            ..Default::default()
+        })
+    }
+
     async fn archive_issue(
         &self,
         _: RequestContext,
