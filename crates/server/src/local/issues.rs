@@ -614,9 +614,11 @@ impl Db {
                 let mut bytes = [0u8; 16];
                 getrandom::fill(&mut bytes).expect("the system's random source");
                 let id = uuid_v4(bytes);
+                // The type chosen on the New issue form (the session's row); 'work' for a session without one.
                 sqlx::query(
-                    "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms) \
-                     VALUES (?, ?, ?, ?, ?, ?, 'drafted', ?, ?)",
+                    "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms, \
+                     type) VALUES (?, ?, ?, ?, ?, ?, 'drafted', ?, ?, \
+                     COALESCE(NULLIF((SELECT issue_type FROM terminals WHERE id = ?), ''), 'work'))",
                 )
                 .bind(&id)
                 .bind(cwd)
@@ -626,6 +628,7 @@ impl Db {
                 .bind(body)
                 .bind(now)
                 .bind(now)
+                .bind(session)
                 .execute(&mut *tx)
                 .await?;
                 id

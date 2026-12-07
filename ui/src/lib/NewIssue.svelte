@@ -1,16 +1,29 @@
 <!--
-	New issue (goals/new-issue): you write the problem, then start Claude Code or pi on it. The agent interviews you
-	in its terminal, using Anvil's own CLI directory with the new-issue skill and Anvil's MCP tools, and proposes the
+	New issue (goals/new-issue): you choose its type and write the problem, then start Claude Code or pi on it. A bug or
+	work is drafted from your words, asking only what they leave open; an idea is an interview. The agent works in its
+	terminal, using Anvil's own CLI directory with the new-issue skill and Anvil's MCP tools, and proposes the
 	issue for your decision.
 -->
 <script lang="ts">
 	import { ConnectError } from '@connectrpc/connect';
 	import { terminal } from './api.ts';
 	import Editor from './Editor.svelte';
-	import { btn } from '@anvil/design-system';
+	import { btn, SegmentedControl } from '@anvil/design-system';
 
 	let { cwd, onstarted, oncancel }: { cwd: string; onstarted: (id: string) => void; oncancel?: () => void } = $props();
 
+	// A correction comes from its goal's page: it needs the goal it changes.
+	const types = [
+		{ id: 'bug', label: 'Bug', title: 'Drafted from your words; asks only what they leave open' },
+		{ id: 'work', label: 'Work', title: 'Drafted, then a short scope check' },
+		{ id: 'idea', label: 'Idea', title: 'An interview, one question at a time' }
+	];
+	const placeholders: Record<string, string> = {
+		bug: "What's broken: what you did, what happened, what you expected, any evidence.",
+		work: 'The change you want, and how to tell it is done.',
+		idea: 'The idea, in your words. The agent asks the rest, one question at a time.'
+	};
+	let issueType = $state('bug');
 	let problem = $state('');
 	let busy = $state(false);
 	let error = $state('');
@@ -19,7 +32,7 @@
 		busy = true;
 		error = '';
 		try {
-			const r = await terminal.startTerminal({ kind, cwd, prompt: problem, purpose: 'issue' });
+			const r = await terminal.startTerminal({ kind, cwd, prompt: problem, purpose: 'issue', issueType });
 			onstarted(r.session?.id ?? '');
 		} catch (err) {
 			error = ConnectError.from(err).rawMessage;
@@ -30,7 +43,8 @@
 </script>
 
 <div class="flex flex-col gap-2" role="form" aria-label="New issue">
-	<Editor bind:value={problem} label="The problem" placeholder="What's wrong or missing, in your words. The agent asks the rest, one question at a time." />
+	<SegmentedControl items={types} bind:value={issueType} label="Type" />
+	<Editor bind:value={problem} label="The problem" placeholder={placeholders[issueType]} />
 	<p class="text-[length:var(--type-caption)] text-muted-foreground">
 		Runs in {cwd} with Anvil's own setup for the CLI (its issue skill and MCP tools). Nothing is saved or filed until you decide.
 	</p>

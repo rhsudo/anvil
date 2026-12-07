@@ -162,6 +162,13 @@ The desktop redesign (`.ai/Anvil-desktop-UI-redesign`, local) is built as a pack
 
 ## New issue: `/mcp` and Anvil's CLI directories (goals/new-issue)
 
+*Since 2026-12-07 New issue has a type, chosen on its form: **bug** (drafted from the reader's words, the code checked,
+asking only what they leave open), **work** (drafted, then a short scope check) or **idea** (the grill-me interview, as
+before). The first interview of every problem, however complete, was the reader's first finding. The type reaches the
+session in its first words (`Type: bug.`) and the skill branches on it; the session's row keeps it (`terminals.
+issue_type`), and its issue is created with it at the first proposal. A correction is not offered: it needs the goal it
+changes (the goal page's form). A research type is a future goal of its own.*
+
 *Kept 2026-12-07: Anvil's own CLI directories stay, and Anvil installs a fixed set of the reader's tools into them ("Agent sessions: Anvil's CLI directories with the reader's essentials", below).*
 
 *Since goals/tauri group 5 the MCP server and the Stop hook answer on Anvil's Unix socket, not HTTP (above, "No TCP port in the app"); the guard below is now the socket's 0600 mode plus the token in the hello, and the session comes from the hello instead of `X-Anvil-Session`. The rest stands.*

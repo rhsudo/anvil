@@ -1,4 +1,5 @@
 use super::*;
+use crate::local::terminals::StartSession;
 
 pub struct TerminalSvc {
     pub terminals: crate::local::terminals::Terminals,
@@ -81,7 +82,15 @@ impl TerminalService for TerminalSvc {
         let size = (r.cols.min(1000) as u16, r.rows.min(1000) as u16);
         let session = self
             .terminals
-            .start_session(&r.kind, &r.cwd, &r.prompt, &command, size, &r.purpose)
+            .start_session(StartSession {
+                kind: r.kind,
+                cwd: r.cwd,
+                prompt: r.prompt,
+                command,
+                size,
+                purpose: r.purpose,
+                issue_type: r.issue_type,
+            })
             .await
             .map_err(app_error)?;
         Response::ok(StartTerminalResponse {

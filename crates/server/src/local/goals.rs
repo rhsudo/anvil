@@ -10,7 +10,7 @@ use crate::actors::AppError;
 use crate::local::issues::Issues;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 use crate::local::proposals::{Answer, Board};
-use crate::local::terminals::{SETUP, Terminals};
+use crate::local::terminals::{SETUP, StartSession, Terminals};
 use crate::otp::{CallError, ChildSpec, Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1::{
     Decision, GetGoalResponse, Goal, GoalCorrection, GoalDeviation, GoalGroup, GoalStage, GoalStep,
@@ -781,7 +781,15 @@ impl GoalsServer {
         self.ledger.commit(tx).await?;
         let session = match self
             .terminals
-            .start_session(kind, cwd, prompt, &command, (0, 0), SETUP)
+            .start_session(StartSession {
+                kind: kind.to_owned(),
+                cwd: cwd.to_owned(),
+                prompt: prompt.to_owned(),
+                command,
+                size: (0, 0),
+                purpose: SETUP.to_owned(),
+                issue_type: String::new(),
+            })
             .await
         {
             Ok(s) => s,

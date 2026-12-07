@@ -30,9 +30,14 @@
 
 	let host: HTMLDivElement;
 	let error = $state('');
+	let editor: import('monaco-editor/editor/editor.api').editor.IStandaloneCodeEditor | undefined;
+	// The placeholder can change after the editor exists (New issue's type).
+	$effect(() => {
+		const text = placeholder;
+		editor?.updateOptions({ placeholder: text });
+	});
 
 	onMount(() => {
-		let editor: import('monaco-editor/editor/editor.api').editor.IStandaloneCodeEditor | undefined;
 		let gone = false;
 		load()
 			.then((m) => {

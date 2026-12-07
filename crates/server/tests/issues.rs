@@ -148,6 +148,62 @@ async fn mcp_refuses_calls_without_the_token_or_from_another_session() {
 }
 
 #[tokio::test]
+async fn the_type_chosen_on_new_issue_reaches_the_session_and_its_issue() {
+    let a = setup().await;
+    let pool = a.pool().await;
+    for (chosen, ty) in [("bug", "bug"), ("idea", "idea"), ("", "work")] {
+        let work = tempfile::tempdir().unwrap();
+        let (status, r) = call(
+            &a.base,
+            "TerminalService/StartTerminal",
+            json!({ "kind": "claude", "cwd": work.path(), "prompt": "It breaks", "purpose": "issue",
+                    "issueType": chosen }),
+        )
+        .await;
+        assert_eq!(status, 200, "{r}");
+        let session = r["session"]["id"].as_str().unwrap().to_owned();
+        let (argv,): (String,) = sqlx::query_as("SELECT argv FROM terminals WHERE id = ?")
+            .bind(&session)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(
+            argv.contains(&format!("Use the new-issue skill. Type: {ty}.")),
+            "{argv}"
+        );
+        // The proposal creates the issue with that type; the tool then waits for the reader (not needed here).
+        let (socket, t, s) = (a.socket(), a.token(), session.clone());
+        let waiting = tokio::spawn(async move { mcp(&socket, Some(&t), &s, propose("x")).await });
+        let mut got = None;
+        for _ in 0..100 {
+            got = sqlx::query_scalar::<_, String>("SELECT type FROM issues WHERE session_id = ?")
+                .bind(&session)
+                .fetch_optional(&pool)
+                .await
+                .unwrap();
+            if got.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(got.as_deref(), Some(ty), "{chosen:?}");
+        waiting.abort();
+    }
+    // A correction needs its goal (its page's form); a type means nothing to an ordinary session.
+    let work = tempfile::tempdir().unwrap();
+    for (purpose, chosen) in [("issue", "correction"), ("", "bug")] {
+        let (status, r) = call(
+            &a.base,
+            "TerminalService/StartTerminal",
+            json!({ "kind": "claude", "cwd": work.path(), "prompt": "x", "purpose": purpose,
+                    "issueType": chosen }),
+        )
+        .await;
+        assert_ne!(status, 200, "{purpose:?} {chosen:?}: {r}");
+    }
+}
+
+#[tokio::test]
 async fn a_proposal_waits_for_the_readers_decision_and_the_agent_gets_it() {
     let a = setup().await;
     let work = tempfile::tempdir().unwrap();

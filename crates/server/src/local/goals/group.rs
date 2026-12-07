@@ -7,7 +7,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use super::*;
-use crate::local::terminals::GROUP;
+use crate::local::terminals::{GROUP, StartSession};
 
 /// A change to a goal's group `n`, for the ledger.
 fn group_change<'a>(goal: &'a str, n: i64, action: &'a str, from: Value, to: Value) -> Change<'a> {
@@ -191,14 +191,15 @@ impl StartJob {
             self.n, self.slug, self.slug
         );
         let session = terminals
-            .start_session(
-                self.kind.as_str(),
-                &path_s,
-                &prompt,
-                &command,
-                (0, 0),
-                GROUP,
-            )
+            .start_session(StartSession {
+                kind: self.kind.as_str().to_owned(),
+                cwd: path_s.clone(),
+                prompt,
+                command,
+                size: (0, 0),
+                purpose: GROUP.to_owned(),
+                issue_type: String::new(),
+            })
             .await?;
         let linked = async {
             let mut tx = pool.begin().await?;
