@@ -139,12 +139,12 @@
 	const pr = $derived(prs.find((p) => p.number === 60)!);
 	const readiness = { label: 'Ready to merge', tone: 'ok' as Tone, details: ['Approved by rh.'] };
 	const inspectorActions = [
-		{ label: 'Merge' },
-		{ label: 'Merge when successful' },
-		{ label: 'Update branch by merge' },
-		{ label: 'Update branch by rebase' },
-		{ label: 'Convert to draft' },
-		{ label: 'Close' }
+		{ id: 'merge', label: 'Merge', primary: true },
+		{ id: 'auto-merge', label: 'Merge when checks succeed' },
+		{ id: 'update-merge', label: 'Update branch by merge', why: 'The branch is up to date.' },
+		{ id: 'update-rebase', label: 'Update branch by rebase', why: 'The branch is up to date.' },
+		{ id: 'convert-draft', label: 'Convert to draft' },
+		{ id: 'close', label: 'Close' }
 	];
 
 	const settingsSections = [
@@ -295,7 +295,21 @@
 						{@render fromUi('The file tree and the diff', 'ui/src/lib/FileTree.svelte, ChangesDiff.svelte')}
 					</div>
 					<div class="bg-border"></div>
-					<Inspector {pr} {readiness} actions={inspectorActions} reviewers={[{ login: 'rh', verdict: 'approved' }]} assignees={['rh']} labels={['area:goals']} milestone="Tauri" onEdit={() => {}} onAction={() => {}} />
+					<Inspector
+						{readiness}
+						checks={pr.checks}
+						actions={inspectorActions}
+						reviewers={[{ login: 'rh', verdict: 'approved' }]}
+						assignees={['rh']}
+						labels={[{ name: 'area:goals', color: '1f6feb' }]}
+						milestone="Tauri"
+						head={pr.head}
+						base={pr.base}
+						updated="{pr.age} ago"
+						unread={pr.unread || 'no'}
+						onEdit={() => {}}
+						onAction={() => {}}
+					/>
 				</div>
 			{:else if prTab === 'checks'}
 				{@render fromUi('The checks and their logs', 'ui/src/lib/ChecksTab.svelte')}

@@ -108,6 +108,11 @@ test('the Overview puts each PR in its lane, opens a lane in the queue, and snoo
 	// Merge is offered where the server says the row can merge: the ready Merge row, not a Review row.
 	await expect(laneRow(page, 'merge', 3).getByRole('button', { name: 'Merge', exact: true })).toHaveCount(1);
 	await expect(laneRow(page, 'review', 1).getByRole('button', { name: 'Merge', exact: true })).toHaveCount(0);
+	// It opens the merge sheet (or, when Forgejo says no, why), over the page; Escape closes it.
+	await laneRow(page, 'merge', 3).getByRole('button', { name: 'Merge', exact: true }).click();
+	await expect(page.getByRole('dialog', { name: 'Merge #3' })).toBeVisible();
+	await page.keyboard.press('Escape');
+	await expect(page.getByRole('dialog', { name: 'Merge #3' })).toBeHidden();
 
 	// Waiting starts open, so your own PRs show; a collapse is kept across a reload.
 	await expect(laneRow(page, 'waiting', 4)).toBeVisible();

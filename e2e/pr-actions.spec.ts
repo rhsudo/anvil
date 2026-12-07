@@ -20,6 +20,8 @@ let scheduled = false;
 let refuseMerge: { status: number; message: string } | undefined;
 /** The head branch is still on Forgejo (Reopen needs it). */
 let branch = true;
+/** Forgejo answers the reviewer and assignee lists this many ms late. */
+let candidatesLate = 0;
 const MILESTONES = [{ id: 3, title: 'v1.0' }];
 const LABELS = [
 	{ id: 1, name: 'bug', color: 'ee0701' },
@@ -31,6 +33,7 @@ function reset() {
 	ci = 'success';
 	refuseMerge = undefined;
 	branch = true;
+	candidatesLate = 0;
 	state = { title: 'Ship the button', draft: false, state: 'open', merged: false, labels: [], requested_reviewers: [] };
 }
 
@@ -124,7 +127,8 @@ test.beforeAll(async () => {
 		// Not paged: Forgejo sends no X-Total-Count here.
 		if (/\/(reviewers|assignees)$/.test(path)) {
 			res.setHeader('content-type', 'application/json');
-			return res.end(JSON.stringify([{ login: 'ben' }, { login: 'cy' }]));
+			const answer = () => res.end(JSON.stringify([{ login: 'ben' }, { login: 'cy' }]));
+			return candidatesLate ? void setTimeout(answer, candidatesLate) : answer();
 		}
 		if (path.includes(`/${HEAD}/status`) && pendingReads >= 0 && pendingReads-- === 0) ci = 'success';
 		const statuses = [{ id: 1, context: 'ci/test', status: ci, created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:00:00Z' }];
@@ -167,14 +171,24 @@ test('draft, a label and a reviewer, then a merge from Summary', async ({ page }
 	await side.getByTestId('labels').getByRole('button', { name: 'Edit' }).click();
 	await side.getByTestId('picker-labels').getByLabel('docs').check();
 	await expect(side.getByTestId('labels')).toContainText('docs');
+	// The label keeps its Forgejo colour.
+	await expect(side.getByTestId('labels').locator('i').first()).toHaveCSS('background-color', 'rgb(0, 117, 202)');
 	await side.getByTestId('reviewers').getByRole('button', { name: 'Edit' }).click();
 	await side.getByTestId('picker-reviewers').getByLabel('ben').check();
 	await expect(side.getByTestId('reviewers')).toContainText('ben');
 
 	await side.getByRole('button', { name: 'Merge', exact: true }).click();
-	const panel = side.getByTestId('merge-panel');
-	await expect(panel.getByLabel('Merge style')).toHaveValue('squash');
-	await panel.getByRole('button', { name: 'Confirm merge' }).click();
+	// The merge form is a sheet over the page, opening on the repository's default style.
+	const panel = page.getByTestId('merge-panel');
+	await expect(panel.getByRole('combobox', { name: 'Merge style' })).toHaveText(/Squash and merge/);
+	// Edit commit message starts closed on each opening, whatever was left open before.
+	const message = panel.locator('details');
+	await panel.getByText('Edit commit message').click();
+	await expect(message).toHaveAttribute('open');
+	await page.getByRole('dialog', { name: 'Merge #1' }).getByRole('button', { name: 'Cancel' }).click();
+	await side.getByRole('button', { name: 'Merge', exact: true }).click();
+	await expect(message).not.toHaveAttribute('open');
+	await page.getByRole('dialog', { name: 'Merge #1' }).getByRole('button', { name: 'Confirm merge' }).click();
 	await expect(page.getByTestId('pr-state')).toHaveText('merged');
 	const merge = writes.find((w) => w.call.endsWith('/merge'));
 	expect(merge?.body).toMatchObject({ Do: 'squash', head_commit_id: HEAD });
@@ -218,7 +232,7 @@ test('a scheduled merge shows as merged when Forgejo runs it, without a reload',
 	await page.goto('/pr/team/act/1');
 	const side = page.getByTestId('pr-sidebar');
 	await side.getByRole('button', { name: 'Merge when checks succeed' }).click();
-	await side.getByTestId('merge-panel').getByRole('button', { name: 'Merge when checks succeed' }).click();
+	await page.getByRole('dialog', { name: 'Merge #1' }).getByRole('button', { name: 'Merge when checks succeed' }).click();
 	await expect(side).toContainText('Merges when its checks succeed.');
 	// The checks pass and the side column reads the PR still open; Forgejo merges a moment later.
 	ci = 'success';
@@ -236,8 +250,9 @@ test('a merge Forgejo refuses says why and leaves the PR open', async ({ page })
 	await page.goto('/pr/team/act/1');
 	const side = page.getByTestId('pr-sidebar');
 	await side.getByRole('button', { name: 'Merge', exact: true }).click();
-	await side.getByTestId('merge-panel').getByRole('button', { name: 'Confirm merge' }).click();
-	await expect(side.getByRole('alert')).toContainText('Forgejo would not merge it now');
+	const sheet = page.getByRole('dialog', { name: 'Merge #1' });
+	await sheet.getByRole('button', { name: 'Confirm merge' }).click();
+	await expect(sheet.getByRole('alert')).toContainText('Forgejo would not merge it now');
 	await expect(page.getByTestId('pr-state')).toHaveText('open');
 	expect(state.merged).toBe(false);
 });
@@ -271,14 +286,24 @@ test('an assignee and a milestone from the pickers apply and show', async ({ pag
 	reset();
 	scheduled = false;
 	await signIn(page);
+	candidatesLate = 1500;
 	await page.goto('/pr/team/act/1');
 	const side = page.getByTestId('pr-sidebar');
+	// While the candidates load, Edit reads as open and its picker says so.
 	await side.getByTestId('assignees').getByRole('button', { name: 'Edit' }).click();
+	await expect(side.getByTestId('assignees').getByRole('button', { name: 'Edit' })).toHaveAttribute('aria-expanded', 'true');
+	await expect(side.getByTestId('assignees').getByText('Loading…')).toBeVisible();
 	await side.getByTestId('picker-assignees').getByLabel('ben').check();
-	await expect(side.getByTestId('assignees').locator('p').first()).toHaveText('ben');
+	await expect(side.getByTestId('picker-assignees').getByLabel('ben')).toBeChecked();
+	// Closing the picker leaves the section, which shows the assignee.
+	await side.getByTestId('assignees').getByRole('button', { name: 'Edit' }).click();
+	await expect(side.getByTestId('assignees')).toHaveText(/Assignees\s*Edit\s*ben/);
 	await side.getByTestId('milestone').getByRole('button', { name: 'Edit' }).click();
-	await side.getByLabel('Milestone').selectOption({ label: 'v1.0' });
-	await expect(side.getByTestId('milestone').locator('p').first()).toHaveText('v1.0');
+	await side.getByRole('combobox', { name: 'Milestone' }).click();
+	await page.getByRole('option', { name: 'v1.0', exact: true }).click();
+	await expect.poll(() => writes.length).toBe(2);
+	await side.getByTestId('milestone').getByRole('button', { name: 'Edit' }).click();
+	await expect(side.getByTestId('milestone')).toHaveText(/Milestone\s*Edit\s*v1\.0/);
 	expect(writes).toHaveLength(2);
 	expect(writes[0].body).toMatchObject({ assignees: ['ben'] });
 	expect(writes[1].body).toMatchObject({ milestone: 3 });

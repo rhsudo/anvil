@@ -99,6 +99,7 @@
 	const show = (t: string, at = '') => goto(tabHref(t, at), { reset: false });
 
 	const p = $derived(detail?.pr);
+	const inspector = $derived(tab === 'summary' || tab === 'changes');
 	const files = $derived(detail?.files ?? []);
 	const prState = $derived(p?.merged ? 'merged' : p?.state === 'closed' ? 'closed' : p?.isDraft ? 'draft' : 'open');
 	/** A finding from the Review tab: Changes, at its lines. */
@@ -165,32 +166,36 @@
 			/>
 		</div>
 
-		<!-- Changes fills the pane with its own panes; the other tabs keep their margin. -->
-		<div class="flex min-h-0 flex-1 flex-col">
-			<div class={tab === 'summary' ? 'flex min-h-0 flex-1 gap-6 px-6 pt-4' : 'hidden'}>
-				<div class="flex min-w-0 flex-1 flex-col">
+		<!-- The inspector sits beside Summary and Changes, where readiness and the review meet; on the other tabs it
+		     stays mounted, hidden, so it keeps following the checks. Changes fills its column with its own panes; the
+		     other tabs keep their margin. -->
+		<div class="grid min-h-0 flex-1 {inspector ? 'grid-cols-[minmax(0,1fr)_var(--ds-inspector-w)]' : 'grid-cols-1'}">
+			<div class="flex min-h-0 min-w-0 flex-col">
+				<div class={tab === 'summary' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
 					<SummaryTab {prRef} updatedAt={p.updatedAt} onchanges={() => show('changes')} onthread={openThread} />
 				</div>
+
+				<div class={tab === 'commits' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
+					<CommitsTab {prRef} bind:count={commitCount} updatedAt={p.updatedAt} selected={commit} open={tab === 'commits'} onselect={(sha: string) => show('commits', sha)} />
+				</div>
+
+				<div class={tab === 'checks' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
+					<ChecksTab {prRef} bind:tally={checksTally} updatedAt={p.updatedAt} selected={job} open={tab === 'checks'} onselect={(id: string) => show('checks', id)} />
+				</div>
+
+				<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
+					<GuideTab {prRef} {files} open={tab === 'guide'} />
+				</div>
+				<div class={tab === 'review' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
+					<ReviewTab {prRef} open={tab === 'review'} onjump={findingAt} />
+				</div>
+
+				<div class={tab === 'changes' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+					<ChangesTab bind:this={changes} {prRef} {files} additions={p.additions} deletions={p.deletions} {moved} active={tab === 'changes'} onthread={openThread} />
+				</div>
+			</div>
+			<div class={inspector ? 'grid min-h-0' : 'hidden'}>
 				<PrSidebar {prRef} headSha={p.headSha} updatedAt={p.updatedAt} onchanged={reload} />
-			</div>
-
-			<div class={tab === 'commits' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
-				<CommitsTab {prRef} bind:count={commitCount} updatedAt={p.updatedAt} selected={commit} open={tab === 'commits'} onselect={(sha: string) => show('commits', sha)} />
-			</div>
-
-			<div class={tab === 'checks' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
-				<ChecksTab {prRef} bind:tally={checksTally} updatedAt={p.updatedAt} selected={job} open={tab === 'checks'} onselect={(id: string) => show('checks', id)} />
-			</div>
-
-			<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
-				<GuideTab {prRef} {files} open={tab === 'guide'} />
-			</div>
-			<div class={tab === 'review' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
-				<ReviewTab {prRef} open={tab === 'review'} onjump={findingAt} />
-			</div>
-
-			<div class={tab === 'changes' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-				<ChangesTab bind:this={changes} {prRef} {files} additions={p.additions} deletions={p.deletions} {moved} active={tab === 'changes'} onthread={openThread} />
 			</div>
 		</div>
 	</div>

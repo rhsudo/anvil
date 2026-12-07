@@ -116,12 +116,12 @@
 
 	const readiness = { label: 'Ready to merge', tone: 'ok' as Tone, details: ['Approved by rh.'] };
 	const inspectorActions = [
-		{ label: 'Merge' },
-		{ label: 'Merge when checks succeed', why: 'checks passed' },
-		{ label: 'Update branch by merge', why: 'up to date' },
-		{ label: 'Update branch by rebase', why: 'up to date' },
-		{ label: 'Convert to draft' },
-		{ label: 'Close' }
+		{ id: 'merge', label: 'Merge', primary: true },
+		{ id: 'auto-merge', label: 'Merge when checks succeed', why: 'Its checks have passed.' },
+		{ id: 'update-merge', label: 'Update branch by merge', why: 'The branch is up to date.' },
+		{ id: 'update-rebase', label: 'Update branch by rebase', why: 'The branch is up to date.' },
+		{ id: 'convert-draft', label: 'Convert to draft' },
+		{ id: 'close', label: 'Close' }
 	];
 
 	const menuItems = [
@@ -396,13 +396,20 @@
 	<StorySection title="Inspector" note="Readiness, the actions with why not, people, labels, and the commit metadata.">
 		<div class="h-[520px] overflow-hidden rounded-[var(--ds-radius)] border border-border">
 			<Inspector
-				pr={prs[1]}
 				{readiness}
+				checks={prs[1].checks}
 				actions={inspectorActions}
-				reviewers={[{ login: 'rh', verdict: 'approved' }]}
+				reviewers={[
+					{ login: 'rh', verdict: 'approved' },
+					{ login: 'ben', verdict: 'pending' }
+				]}
 				assignees={['rh']}
-				labels={['area:goals']}
+				labels={[{ name: 'area:goals', color: '1f6feb' }, { name: 'docs' }]}
 				milestone="Tauri"
+				head={prs[1].head}
+				base={prs[1].base}
+				updated="{prs[1].age} ago"
+				unread={prs[1].unread || 'no'}
 				onEdit={() => {}}
 				onAction={() => {}}
 			/>
