@@ -11,7 +11,7 @@
 	import { modelQueue, watchModelQueue } from '#lib/modelQueue.svelte.ts';
 	import { pollHealth, server } from '#lib/health.svelte.ts';
 	import { closeTab, tabs as openPrs } from '#lib/tabs.svelte.ts';
-	import { tabKey, type OpenPr } from '#lib/tabs.ts';
+	import { tabKey, type OpenTab } from '#lib/tabs.ts';
 	import { prParams } from '#lib/links.ts';
 	import { queueTarget } from '#lib/queueLinks.ts';
 	import type { QueueCall } from '../client/anvil/v1/agent_pb.ts';
@@ -30,11 +30,9 @@
 		return () => abort.abort();
 	});
 
-	// A PR's diff (or a local review's, or a terminal) fills the pane; screens not yet ported keep their column.
-	// shortcut: the split goes as each screen moves to the design system (goals/ui-redesign, groups 2-4).
-	// Screens on the design system fill the pane with their own toolbar; the redesign adds each as it ports it.
-	const ported = $derived(['/overview', '/queue', '/pr/[owner]/[repo]/[index]', '/goals', '/chat'].includes(page.route.id ?? ''));
-	const wide = $derived((page.route.id?.startsWith('/pr/') || page.route.id === '/local/review' || page.route.id === '/local/terminal') ?? false);
+	// Every screen is on the design system and fills the pane with its own toolbar; the local review keeps its padding
+	// until it is ported.
+	const wide = $derived(page.route.id === '/local/review');
 
 	const groups: NavGroupData[] = [
 		{
@@ -63,24 +61,35 @@
 		collapsed = !collapsed;
 	}
 
-	// The open PRs; the one showing is the PR route's.
+	// The open tabs; the one showing is the PR route's, or the local review's folder.
 	const showing = $derived(
-		page.route.id === '/pr/[owner]/[repo]/[index]' ? tabKey({ repo: `${page.params.owner}/${page.params.repo}`, number: Number(page.params.index) }) : null
+		page.route.id === '/pr/[owner]/[repo]/[index]'
+			? tabKey({ repo: `${page.params.owner}/${page.params.repo}`, number: Number(page.params.index) })
+			: page.route.id === '/local/review'
+				? tabKey({ path: page.url.searchParams.get('path') ?? '' })
+				: null
 	);
-	const showPr = (pr: OpenPr) => goto(resolve('/pr/[owner]/[repo]/[index]', prParams(pr.repo, pr.number)));
+	function show(t: OpenTab) {
+		if ('path' in t) void goto(resolve(`/local/review?${t.query}`));
+		else void goto(resolve('/pr/[owner]/[repo]/[index]', prParams(t.repo, t.number)));
+	}
 	const strip = $derived(
-		openPrs.list.map((pr) => ({ id: tabKey(pr), title: pr.title || `${pr.repo} #${pr.number}`, number: pr.number, status: 'open' as const }))
+		openPrs.list.map((t) =>
+			'path' in t
+				? { id: tabKey(t), title: t.title || folderName(t.path), status: 'open' as const }
+				: { id: tabKey(t), title: t.title || `${t.repo} #${t.number}`, number: t.number, status: 'open' as const }
+		)
 	);
 
 	function select(key: string) {
-		const pr = openPrs.list.find((t) => tabKey(t) === key);
-		if (pr) void showPr(pr);
+		const t = openPrs.list.find((x) => tabKey(x) === key);
+		if (t) show(t);
 	}
 
 	function close(key: string) {
 		const next = closeTab(key, showing);
 		if (next === null) void goto(resolve('/queue'));
-		else if (next) void showPr(next);
+		else if (next) show(next);
 	}
 
 	// The status bar: what runs, and a way to each of it.
@@ -178,16 +187,10 @@
 					<Banner tone="danger" icon="alert">Anvil's server stopped working: {server.failed}. Restart Anvil.</Banner>
 				{/if}
 			</div>
-			{#if ported}
-				<div class="min-h-0">{@render children()}</div>
-			{:else if wide}
+			{#if wide}
 				<div class="flex min-h-0 flex-col px-6 pt-4">{@render children()}</div>
 			{:else}
-				<div class="min-h-0 overflow-y-auto">
-					<!-- The bottom space is a spacer after the content: padding inside this full-height box would sit under
-					     the fold when a page overflows it. -->
-					<div class="mx-auto h-full max-w-5xl px-6 pt-6 after:block after:h-6 after:content-['']">{@render children()}</div>
-				</div>
+				<div class="min-h-0">{@render children()}</div>
 			{/if}
 		</div>
 	</AppShell>

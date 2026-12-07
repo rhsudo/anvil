@@ -13,6 +13,10 @@
 		name,
 		id,
 		layout = 'stacked',
+		form,
+		min,
+		max,
+		autocomplete,
 		onchange
 	}: {
 		value?: string;
@@ -25,6 +29,11 @@
 		name?: string;
 		id?: string;
 		layout?: 'stacked' | 'row';
+		/** The id of a form elsewhere on the page that this field submits with (Enter), when it can't sit inside it. */
+		form?: string;
+		min?: number;
+		max?: number;
+		autocomplete?: 'off' | 'on';
 		/** The value once committed (Enter, or leaving the field), as a native change event. */
 		onchange?: (value: string) => void;
 	} = $props();
@@ -35,5 +44,5 @@
 </script>
 
 <Field id={inputId} {label} {help} {error} {layout}>
-	<input id={inputId} {name} {type} class={input} bind:value {placeholder} {disabled} onchange={() => onchange?.(value)} aria-invalid={error ? 'true' : undefined} />
+	<input id={inputId} {name} {type} {form} {min} {max} {autocomplete} class={input} bind:value {placeholder} {disabled} onchange={() => onchange?.(value)} aria-invalid={error ? 'true' : undefined} />
 </Field>

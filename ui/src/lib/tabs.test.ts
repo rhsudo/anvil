@@ -33,3 +33,13 @@ void test('a title names an open tab but never reopens a closed one', () => {
 	const list = [b];
 	assert.equal(retitled(list, a), list);
 });
+
+void test('a local review is one tab per folder: it keeps its place, follows the last address, and keeps its name', () => {
+	const r = { path: '/work/anvil', query: 'path=%2Fwork%2Fanvil', title: '' };
+	const list = opened([a], r);
+	assert.deepEqual(list.map(tabKey), ['rh/anvil#60', 'local:/work/anvil']);
+	const named = retitled(list, { ...r, title: 'main · anvil' });
+	const moved = opened(named, { ...r, query: 'path=%2Fwork%2Fanvil&tab=guide' });
+	assert.deepEqual(moved[1], { path: '/work/anvil', query: 'path=%2Fwork%2Fanvil&tab=guide', title: 'main · anvil' });
+	assert.equal(moved.length, 2);
+});

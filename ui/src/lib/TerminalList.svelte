@@ -10,7 +10,7 @@
 	import { terminal } from './api.ts';
 	import { folderName, kindLabel, sessions } from './terminals.svelte.ts';
 	import { waiting } from './issues.svelte.ts';
-	import { ghost, secondary } from './ui.ts';
+	import { btn, PaneTitle } from '@anvil/design-system';
 
 	let error = $state('');
 	const running = $derived(sessions.list.filter((s) => s.running).length);
@@ -27,41 +27,49 @@
 	const settled = (state: string) => !state || state === 'closed' || state === 'cancelled';
 </script>
 
-<section id="terminals" class="flex flex-col gap-2" aria-labelledby="terminals-title">
-	<div class="flex items-center gap-3">
-		<h2 id="terminals-title" class="mr-auto font-semibold">Terminal sessions</h2>
-		{#if running > 1}<button type="button" class={secondary} onclick={() => act(() => terminal.stopAllTerminals({}))}>Stop all</button>{/if}
+<!-- A pane: its title row, then the sessions scroll. `#terminals` is where the status bar's "All sessions" lands. -->
+<section id="terminals" class="grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]" aria-label="Terminal sessions">
+	<PaneTitle title="Terminal sessions" count={sessions.list.length}>
+		{#if running > 1}<button type="button" class={btn('ghost')} onclick={() => act(() => terminal.stopAllTerminals({}))}>Stop all</button>{/if}
+	</PaneTitle>
+	<div>
+		{#if error}<p role="alert" class="m-0 px-3 py-2 font-sans text-[12px] text-destructive">{error}</p>{/if}
+		{#if sessions.problem}
+			<div role="alert" class="flex items-center gap-2 border-b border-[var(--ds-line)] px-3 py-2 font-sans text-[12px] text-[var(--ds-warning)]">
+				<span class="mr-auto">{sessions.problem}</span>
+				<button type="button" class={btn()} onclick={() => act(() => terminal.restartTerminalHelper({}))}>Restart helper</button>
+			</div>
+		{/if}
 	</div>
-	{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
-	{#if sessions.problem}
-		<div role="alert" class="flex items-center gap-3 rounded-md border border-amber-500/50 p-2 text-[length:var(--type-control)]">
-			<span class="mr-auto">{sessions.problem}</span>
-			<button type="button" class={secondary} onclick={() => act(() => terminal.restartTerminalHelper({}))}>Restart helper</button>
-		</div>
-	{/if}
-	{#if !sessions.list.length}
-		<p class="text-[length:var(--type-control)] text-muted-foreground">None. Start one with New session on a repository or worktree below.</p>
-	{/if}
-	<ul class="flex flex-col">
-		{#each sessions.list as s (s.id)}
-			<li class="flex items-baseline gap-3 rounded-md px-2 py-1.5 hover:bg-accent" data-testid="terminal-session">
-				{#if s.attention}<span class="size-2 self-center rounded-full bg-amber-500" title="Wants you" aria-label="Wants you"></span>{/if}
-				<a class="font-medium hover:underline" href="{resolve('/local/terminal')}?id={encodeURIComponent(s.id)}">{kindLabel(s.kind)} · {folderName(s.cwd)}</a>
-				{#if waiting(s.id)}<span class="text-[length:var(--type-caption)] font-medium text-amber-600 dark:text-amber-400">waiting for you</span>{/if}
-				{#if s.prompt}<span class="max-w-64 truncate text-[length:var(--type-caption)] text-muted-foreground" title={s.prompt}>{s.prompt}</span>{/if}
-				<span class="ml-auto text-[length:var(--type-caption)] text-muted-foreground">
-					{#if s.folderGone}<span class="text-amber-600 dark:text-amber-400">folder gone · </span>{/if}
-					{#if s.state === 'crashing'}<span class="text-amber-600 dark:text-amber-400">keeps exiting · </span>
-					{:else if s.state && s.state !== 'running'}{s.state} · {/if}
-					{s.running ? `running since ${when(s.startedAt)}` : `ended ${when(s.endedAt)}${s.exitCode ? ` (exit ${s.exitCode})` : ''}`}
-				</span>
-				{#if s.running}
-					{#if !s.state}<button type="button" class={ghost} onclick={() => act(() => terminal.stopTerminal({ id: s.id }))}>Stop</button>{/if}
-				{:else}
-					{#if s.resumable}<button type="button" class={ghost} onclick={() => act(() => terminal.resumeTerminal({ id: s.id }))}>Resume</button>{/if}
-					{#if settled(s.state)}<button type="button" class={ghost} onclick={() => act(() => terminal.dismissTerminal({ id: s.id }))}>Dismiss</button>{/if}
-				{/if}
-			</li>
-		{/each}
-	</ul>
+	<div class="min-h-0 overflow-y-auto">
+		{#if !sessions.list.length}
+			<p class="m-0 px-3 py-3 font-sans text-[12px] text-muted-foreground">None. Start one with New session on a repository or worktree.</p>
+		{/if}
+		<ul class="m-0 list-none p-0">
+			{#each sessions.list as s (s.id)}
+				<li class="grid gap-0.5 border-b border-[var(--ds-line)] px-3 py-1.5" data-testid="terminal-session">
+					<div class="flex min-w-0 items-center gap-2">
+						{#if s.attention}<span class="size-[7px] flex-none rounded-full bg-[var(--ds-warning)]" title="Wants you" aria-label="Wants you"></span>{/if}
+						<a class="min-w-0 flex-1 truncate font-mono text-[12px] text-foreground hover:underline" href="{resolve('/local/terminal')}?id={encodeURIComponent(s.id)}"
+							>{kindLabel(s.kind)} · {folderName(s.cwd)}</a
+						>
+						{#if s.running}
+							{#if !s.state}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => act(() => terminal.stopTerminal({ id: s.id }))}>Stop</button>{/if}
+						{:else}
+							{#if s.resumable}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => act(() => terminal.resumeTerminal({ id: s.id }))}>Resume</button>{/if}
+							{#if settled(s.state)}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => act(() => terminal.dismissTerminal({ id: s.id }))}>Dismiss</button>{/if}
+						{/if}
+					</div>
+					{#if waiting(s.id)}<span class="font-sans text-[12px] font-medium text-[var(--ds-warning)]">waiting for you</span>{/if}
+					{#if s.prompt}<span class="truncate font-sans text-[12px] text-muted-foreground" title={s.prompt}>{s.prompt}</span>{/if}
+					<span class="font-sans text-[12px] text-muted-foreground">
+						{#if s.folderGone}<span class="text-[var(--ds-warning)]">folder gone · </span>{/if}
+						{#if s.state === 'crashing'}<span class="text-[var(--ds-warning)]">keeps exiting · </span>
+						{:else if s.state && s.state !== 'running'}{s.state} · {/if}
+						{s.running ? `running since ${when(s.startedAt)}` : `ended ${when(s.endedAt)}${s.exitCode ? ` (exit ${s.exitCode})` : ''}`}
+					</span>
+				</li>
+			{/each}
+		</ul>
+	</div>
 </section>

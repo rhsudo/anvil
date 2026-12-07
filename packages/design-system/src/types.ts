@@ -71,7 +71,8 @@ export interface NavGroupData {
 export interface TabData {
 	id: string;
 	title: string;
-	number: number;
+	/** A PR's number; a tab without one (a local review) shows its title only. */
+	number?: number;
 	/** What the tab's dot says: the PR's state, or running checks. */
 	status: 'open' | 'draft' | 'merged' | 'closed' | 'checks';
 	selected?: boolean;

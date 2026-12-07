@@ -12,7 +12,7 @@
 	import { goal, issue as issues } from '#lib/api.ts';
 	import type { Goal } from '../../../client/anvil/v1/goal_pb.ts';
 	import IssueActions from '#lib/IssueActions.svelte';
-	import { primary, secondary } from '#lib/ui.ts';
+	import { btn, Toolbar } from '@anvil/design-system';
 	import type { GetIssueResponse } from '../../../client/anvil/v1/issue_pb.ts';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
@@ -71,53 +71,56 @@
 
 <svelte:head><title>{got?.issue?.title ?? 'Issue'} · Anvil</title></svelte:head>
 
-<div class="flex flex-col gap-4 pb-8">
-	<a class="text-[length:var(--type-control)] text-muted-foreground hover:underline" href={resolve('/local')}>← Local</a>
-	{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
-	{#if got?.issue}
-		{@const i = got.issue}
-		<header class="flex items-baseline gap-3">
-			<h1 class="mr-auto text-xl font-semibold">{i.title}</h1>
-			<button type="button" class={secondary} onclick={exportMarkdown}>Export as markdown</button>
-		</header>
-		<p class="text-[length:var(--type-caption)] text-muted-foreground">{i.cwd} · {new Date(Number(i.createdMs)).toLocaleString()}</p>
-		<IssueActions issue={i} onchange={() => void load()} />
-		{#if (i.progress === 'saved' || i.progress === 'filed') && !live}
-			<div class="flex flex-wrap gap-2">
-				<button type="button" class={primary} disabled={starting} onclick={() => setUp('claude')}>Set up goal with Claude Code</button>
-				<button type="button" class={secondary} disabled={starting} onclick={() => setUp('pi')}>Set up goal with pi</button>
-			</div>
-		{/if}
-		{#if goals.length}
-			<ul class="flex flex-col gap-1 text-[length:var(--type-control)]" aria-label="Goals of this issue">
-				{#each goals as g (g.id)}
-					<li><a class="underline" href="{resolve('/local/goal')}?id={encodeURIComponent(g.id)}">Goal: {g.title}</a> <span class="text-muted-foreground">· {g.progress.replaceAll('_', ' ')}</span></li>
-				{/each}
-			</ul>
-		{/if}
-		<pre class="whitespace-pre-wrap rounded-md border bg-card p-3 font-sans text-[length:var(--type-prose)]" data-testid="issue-body">{i.body}</pre>
+<div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
+	<Toolbar title={got?.issue?.title ?? 'Issue'}>
+		{#snippet lead()}<a class="font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground hover:text-foreground" href={resolve('/local')}>← Local</a>{/snippet}
+		{#if got?.issue}<button type="button" class={btn()} onclick={exportMarkdown}>Export as markdown</button>{/if}
+	</Toolbar>
+	<div class="min-h-0 overflow-y-auto">
+		<div class="mx-auto flex max-w-5xl flex-col gap-4 px-6 pt-4 pb-8">
+			{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
+			{#if got?.issue}
+				{@const i = got.issue}
+				<p class="text-[length:var(--type-caption)] text-muted-foreground">{i.cwd} · {new Date(Number(i.createdMs)).toLocaleString()}</p>
+				<IssueActions issue={i} onchange={() => void load()} />
+				{#if (i.progress === 'saved' || i.progress === 'filed') && !live}
+					<div class="flex flex-wrap gap-2">
+						<button type="button" class={btn('primary')} disabled={starting} onclick={() => setUp('claude')}>Set up goal with Claude Code</button>
+						<button type="button" class={btn()} disabled={starting} onclick={() => setUp('pi')}>Set up goal with pi</button>
+					</div>
+				{/if}
+				{#if goals.length}
+					<ul class="flex flex-col gap-1 text-[length:var(--type-control)]" aria-label="Goals of this issue">
+						{#each goals as g (g.id)}
+							<li><a class="underline" href="{resolve('/local/goal')}?id={encodeURIComponent(g.id)}">Goal: {g.title}</a> <span class="text-muted-foreground">· {g.progress.replaceAll('_', ' ')}</span></li>
+						{/each}
+					</ul>
+				{/if}
+				<pre class="whitespace-pre-wrap rounded-md border bg-card p-3 font-sans text-[length:var(--type-prose)]" data-testid="issue-body">{i.body}</pre>
 
-		{#if proposals.length}
-			<section aria-label="Proposals" class="flex flex-col gap-2">
-				<h2 class="font-semibold">Proposals</h2>
-				{#each proposals as p (p.n)}
-					{@const d = decided(p.json)}
-					<details class="rounded-md border p-2">
-						<summary class="cursor-pointer">Proposal {p.n}: {d.decision}</summary>
-						<pre class="mt-2 whitespace-pre-wrap font-sans">{p.markdown}</pre>
-						{#if d.feedback}<pre class="mt-2 whitespace-pre-wrap rounded bg-muted p-2 font-sans" data-testid="feedback">{d.feedback}</pre>{/if}
-					</details>
-				{/each}
-			</section>
-		{/if}
+				{#if proposals.length}
+					<section aria-label="Proposals" class="flex flex-col gap-2">
+						<h2 class="font-semibold">Proposals</h2>
+						{#each proposals as p (p.n)}
+							{@const d = decided(p.json)}
+							<details class="rounded-md border p-2">
+								<summary class="cursor-pointer">Proposal {p.n}: {d.decision}</summary>
+								<pre class="mt-2 whitespace-pre-wrap font-sans">{p.markdown}</pre>
+								{#if d.feedback}<pre class="mt-2 whitespace-pre-wrap rounded bg-muted p-2 font-sans" data-testid="feedback">{d.feedback}</pre>{/if}
+							</details>
+						{/each}
+					</section>
+				{/if}
 
-		<section aria-label="Conversation" class="flex flex-col gap-2">
-			<h2 class="font-semibold">Conversation</h2>
-			{#if conversation}
-				<pre class="whitespace-pre-wrap font-sans" data-testid="conversation">{conversation.markdown}</pre>
-			{:else}
-				<p class="text-muted-foreground">Read from the session's transcript when the issue is saved.</p>
+				<section aria-label="Conversation" class="flex flex-col gap-2">
+					<h2 class="font-semibold">Conversation</h2>
+					{#if conversation}
+						<pre class="whitespace-pre-wrap font-sans" data-testid="conversation">{conversation.markdown}</pre>
+					{:else}
+						<p class="text-muted-foreground">Read from the session's transcript when the issue is saved.</p>
+					{/if}
+				</section>
 			{/if}
-		</section>
-	{/if}
+		</div>
+	</div>
 </div>

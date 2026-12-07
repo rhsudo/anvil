@@ -6,16 +6,17 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import type { AuthStatus } from '../client/anvil/v1/auth_pb.ts';
 	import type { CodeIntelligence, Settings } from '../client/anvil/v1/settings_pb.ts';
-	import { field, label, primary, secondary } from '#lib/ui.ts';
+	import { btn, CheckboxField, SelectField, SettingsForm, TextArea, TextField, Toolbar, toolbarSub } from '@anvil/design-system';
+	import type { SettingsSection } from '@anvil/design-system';
 
 	let status = $state('connecting…');
 	let version = $state('');
 	let baseUrl = $state('');
 	let watched = $state('');
-	let inactivityDays = $state(30);
+	let inactivityDays = $state('30');
 	/** Job log limits; empty (or 0) keeps every log. */
-	let logDays = $state<number | null>(null);
-	let logMb = $state<number | null>(null);
+	let logDays = $state('');
+	let logMb = $state('');
 	/** Defaults for a new chat, from the models pi lists; why pi is unavailable, if it is. */
 	let models = $state<Model[]>([]);
 	let piUnavailable = $state('');
@@ -27,7 +28,7 @@
 	let briefThinking = $state('');
 	const briefLevels = $derived(models.find((m) => m.id === briefModel)?.thinking ?? []);
 	/** How many model calls run at once (G8). */
-	let modelCalls = $state(1);
+	let modelCalls = $state('1');
 	/** The commands agent terminals start; empty runs `claude` or `pi` from PATH. */
 	let claudeCommand = $state('');
 	let piCommand = $state('');
@@ -54,6 +55,36 @@
 		['csharp', 'C#'],
 		['json', 'JSON'],
 		['yaml', 'YAML']
+	];
+
+	/** A model select's options: the empty default, a stored model pi no longer lists (kept as it is rather than turning
+	 * into the default on the next save), then pi's models. */
+	function modelOptions(empty: string, current: string) {
+		const gone = current && models.length && !models.some((m) => m.id === current);
+		return [
+			{ value: '', label: empty },
+			...(gone ? [{ value: current, label: `${current} · not in models.json` }] : []),
+			...models.map((m) => ({ value: m.id, label: `${m.name} · ${m.id}` }))
+		];
+	}
+	const levelOptions = (levels: string[]) => [{ value: '', label: 'Lowest' }, ...levels.map((l) => ({ value: l, label: l }))];
+
+	const sections: SettingsSection[] = [
+		{ title: 'Connection' },
+		{
+			title: 'Job logs',
+			description:
+				"Anvil keeps each completed job's log so it is not read from Forgejo again. Leave both empty to keep every log; set either to remove the oldest first."
+		},
+		{ title: 'AI' },
+		{ title: 'Briefings', description: 'Briefings are written only when you ask: Brief all on the queue, or Brief on a row.' },
+		{
+			title: 'Terminals',
+			description:
+				'What a Claude Code or pi session in the Local tab runs, as a command line. Empty runs claude or pi from your PATH. A Shell session runs your login shell.'
+		},
+		{ title: 'Code intelligence', description: 'Saved as you switch.' },
+		{ title: 'Diagnostics' }
 	];
 
 	const authLine = $derived(
@@ -112,14 +143,14 @@
 		code = { enabled: c.enabled ?? true, showScope: c.showScope ?? true, disabledLanguages: [...(c.disabledLanguages ?? [])] };
 		baseUrl = s?.forgejoBaseUrl ?? '';
 		watched = (s?.watchedRepos ?? []).join('\n');
-		inactivityDays = s?.prInactivityDays ?? 30;
-		logDays = s?.jobLogs?.maxAgeDays || null;
-		logMb = s?.jobLogs?.maxTotalMb || null;
+		inactivityDays = String(s?.prInactivityDays ?? 30);
+		logDays = s?.jobLogs?.maxAgeDays ? String(s.jobLogs.maxAgeDays) : '';
+		logMb = s?.jobLogs?.maxTotalMb ? String(s.jobLogs.maxTotalMb) : '';
 		aiModel = s?.ai?.model ?? '';
 		aiThinking = s?.ai?.thinking ?? '';
 		briefModel = s?.briefings?.model ?? '';
 		briefThinking = s?.briefings?.thinking ?? '';
-		modelCalls = s?.modelCalls?.atOnce || 1;
+		modelCalls = String(s?.modelCalls?.atOnce || 1);
 		claudeCommand = s?.terminals?.claudeCommand ?? '';
 		piCommand = s?.terminals?.piCommand ?? '';
 	}
@@ -153,12 +184,12 @@
 				settings: {
 					forgejoBaseUrl: baseUrl,
 					watchedRepos: watched.split('\n'),
-					prInactivityDays: inactivityDays,
-					jobLogs: { maxAgeDays: logDays || 0, maxTotalMb: logMb || 0 },
+					prInactivityDays: Number(inactivityDays),
+					jobLogs: { maxAgeDays: Number(logDays), maxTotalMb: Number(logMb) },
 					// With no levels known (pi unavailable, or the model gone), the stored level is kept.
 					ai: { model: aiModel, thinking: !aiLevels.length || aiLevels.includes(aiThinking) ? aiThinking : '' },
 					briefings: { model: briefModel, thinking: !briefLevels.length || briefLevels.includes(briefThinking) ? briefThinking : '' },
-					modelCalls: { atOnce: modelCalls || 1 },
+					modelCalls: { atOnce: Number(modelCalls) || 1 },
 					terminals: { claudeCommand, piCommand }
 				}
 			});
@@ -172,155 +203,127 @@
 	}
 </script>
 
-<main class="flex max-w-xl flex-col gap-8">
-	<h1 class="text-[length:var(--type-page-title)] font-semibold">Settings</h1>
+<!-- The fields sit in the design system's panels, so they can't share one <form> element: each points at its form by id,
+     so Enter still submits it and Save in the toolbar submits the settings. Code intelligence saves on each switch. -->
+<form id="settings-form" onsubmit={save} hidden></form>
+<form id="token-form" onsubmit={saveToken} hidden></form>
 
-	<form onsubmit={save} class="flex flex-col gap-3">
-		<fieldset disabled={!loaded} class="contents">
-			<label for="base-url" class={label}>Forgejo base URL</label>
-			<input id="base-url" type="url" class={field} bind:value={baseUrl} placeholder="https://forgejo.example" />
-			<label for="watched" class={label}>Watched repositories (owner/name, one per line)</label>
-			<textarea id="watched" rows="3" class={field} bind:value={watched}></textarea>
-			<label for="inactivity" class={label}>Hide PRs not updated for (days, 0 = never)</label>
-			<input id="inactivity" type="number" min="0" max="36500" class="{field} w-32" bind:value={inactivityDays} />
-			<h2 class="mt-2 text-[length:var(--type-section-title)] font-semibold">Job logs</h2>
-			<p class="text-[length:var(--type-caption)] text-muted-foreground">
-				Anvil keeps each completed job's log so it is not read from Forgejo again. Leave both empty to keep every log; set either to remove the oldest first.
-			</p>
-			<label for="log-days" class={label}>Keep for (days)</label>
-			<input id="log-days" type="number" min="0" max="36500" class="{field} w-32" bind:value={logDays} />
-			<label for="log-mb" class={label}>Keep at most (MB)</label>
-			<input id="log-mb" type="number" min="0" max="1000000" class="{field} w-32" bind:value={logMb} />
-			<h2 class="mt-2 text-[length:var(--type-section-title)] font-semibold">AI</h2>
-			<p class="text-[length:var(--type-caption)] text-muted-foreground" data-testid="pi-status">
-				{piUnavailable || 'pi runs with its own settings and your models from ~/.pi/agent/models.json. These are the defaults for a new chat.'}
-			</p>
-			<label for="ai-model" class={label}>Model</label>
-			<select id="ai-model" class={field} bind:value={aiModel} disabled={!models.length}>
-				<option value="">pi's first model</option>
-				<!-- A stored model pi no longer lists stays as it is, rather than turning into the default on the next save. -->
-				{#if aiModel && models.length && !models.some((m) => m.id === aiModel)}<option value={aiModel}>{aiModel} · not in models.json</option>{/if}
-				{#each models as m (m.id)}<option value={m.id}>{m.name} · {m.id}</option>{/each}
-			</select>
-			<label for="ai-thinking" class={label}>Thinking</label>
-			<select id="ai-thinking" class="{field} w-40" bind:value={aiThinking} disabled={!aiLevels.length}>
-				<option value="">Lowest</option>
-				{#each aiLevels as l (l)}<option value={l}>{l}</option>{/each}
-			</select>
-			<label for="model-calls" class={label}>Calls at once per model</label>
-			<input id="model-calls" type="number" min="1" max="8" class="{field} w-32" bind:value={modelCalls} />
-			<p class="text-[length:var(--type-caption)] text-muted-foreground">
-				Different models run side by side. Calls to the same model beyond this wait their turn: chats, reviews and guides
-				go ahead of pictures and briefings.
-			</p>
-			<h2 class="mt-2 text-[length:var(--type-section-title)] font-semibold">Briefings</h2>
-			<p class="text-[length:var(--type-caption)] text-muted-foreground">
-				Briefings are written only when you ask: Brief all on the queue, or Brief on a row.
-			</p>
-			<label for="brief-model" class={label}>Briefing model</label>
-			<select id="brief-model" class={field} bind:value={briefModel} disabled={!models.length}>
-				<option value="">The AI model, thinking off</option>
-				<!-- A stored model pi no longer lists stays as it is, rather than turning into the default on the next save. -->
-				{#if briefModel && models.length && !models.some((m) => m.id === briefModel)}<option value={briefModel}>{briefModel} · not in models.json</option>{/if}
-				{#each models as m (m.id)}<option value={m.id}>{m.name} · {m.id}</option>{/each}
-			</select>
-			<label for="brief-thinking" class={label}>Briefing thinking</label>
-			<select id="brief-thinking" class="{field} w-40" bind:value={briefThinking} disabled={!briefLevels.length}>
-				<option value="">Lowest</option>
-				{#each briefLevels as l (l)}<option value={l}>{l}</option>{/each}
-			</select>
-			<h2 class="mt-2 text-[length:var(--type-section-title)] font-semibold">Terminals</h2>
-			<p class="text-[length:var(--type-caption)] text-muted-foreground">
-				What a Claude Code or pi session in the Local tab runs, as a command line. Empty runs <code>claude</code> or <code>pi</code> from your PATH. A Shell session runs your login shell.
-			</p>
-			<label for="claude-command" class={label}>Claude Code command</label>
-			<input id="claude-command" class={field} bind:value={claudeCommand} placeholder="claude" />
-			<label for="pi-command" class={label}>pi command</label>
-			<input id="pi-command" class={field} bind:value={piCommand} placeholder="pi" />
-			<div class="flex items-center gap-3">
-				<button type="submit" class={primary}>Save</button>
-				<span role="status" class="text-[length:var(--type-control)] text-muted-foreground">{saveMessage}</span>
-			</div>
-		</fieldset>
-	</form>
-
-	<section class="flex flex-col gap-3" aria-labelledby="code-intelligence-title">
-		<h2 id="code-intelligence-title" class="text-[length:var(--type-section-title)] font-semibold">Code intelligence</h2>
-		<fieldset disabled={!stored} class="contents">
-			<label class="flex items-start gap-2">
-				<input type="checkbox" class="mt-1" checked={code.enabled} onchange={() => saveCode({ ...code, enabled: !code.enabled })} />
-				<span class="flex flex-col">
-					<span class={label}>Show code structure in diffs</span>
-					<span class="text-[length:var(--type-caption)] text-muted-foreground"
-						>Name the function or class around each change, and offer Show whole function.</span
-					>
-				</span>
-			</label>
-			<label class="flex items-start gap-2">
-				<input
-					type="checkbox"
-					class="mt-1"
+<div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
+	<Toolbar title="Settings">
+		<span role="status" class={toolbarSub}>{saveMessage}</span>
+		<button type="submit" form="settings-form" class={btn('primary')} disabled={!loaded}>Save</button>
+	</Toolbar>
+	<SettingsForm {sections}>
+		{#snippet children(section: SettingsSection)}
+			{#if section.title === 'Connection'}
+				<TextField layout="row" form="settings-form" id="base-url" type="url" label="Forgejo base URL" bind:value={baseUrl} placeholder="https://forgejo.example" disabled={!loaded} />
+				<TextArea layout="row" form="settings-form" id="watched" label="Watched repositories" help="owner/name, one per line." bind:value={watched} disabled={!loaded} />
+				<TextField
+					layout="row"
+					form="settings-form"
+					id="inactivity"
+					type="number"
+					min={0}
+					max={36500}
+					label="Hide PRs not updated for"
+					help="Days; 0 = never."
+					bind:value={inactivityDays}
+					disabled={!loaded}
+				/>
+				<TextField
+					layout="row"
+					form="token-form"
+					id="token"
+					type="password"
+					autocomplete="off"
+					label="Forgejo access token (scope all)"
+					help="Never logged, printed or returned."
+					bind:value={token}
+					disabled={!loaded}
+				/>
+				<div class="grid grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] items-center gap-x-8 py-3.5">
+					<p data-testid="auth" aria-live="polite" class="m-0 font-sans text-[13px] text-muted-foreground">{authLine}</p>
+					<span class="flex gap-2 justify-self-end">
+						{#if authStatus?.hasToken}
+							<button type="button" class={btn()} disabled={!loaded || authBusy} onclick={() => authCall(() => auth.clearToken({}))}>Sign out</button>
+						{/if}
+						<button type="submit" form="token-form" class={btn('primary')} disabled={!loaded || authBusy}>Sign in</button>
+					</span>
+				</div>
+			{:else if section.title === 'Job logs'}
+				<TextField layout="row" form="settings-form" id="log-days" type="number" min={0} max={36500} label="Keep for (days)" bind:value={logDays} disabled={!loaded} />
+				<TextField layout="row" form="settings-form" id="log-mb" type="number" min={0} max={1000000} label="Keep at most (MB)" bind:value={logMb} disabled={!loaded} />
+			{:else if section.title === 'AI'}
+				<p class="m-0 border-b border-[var(--ds-line)] py-3.5 font-sans text-[12px] leading-[1.45] text-muted-foreground" data-testid="pi-status">
+					{piUnavailable || 'pi runs with its own settings and your models from ~/.pi/agent/models.json. These are the defaults for a new chat.'}
+				</p>
+				<SelectField layout="row" id="ai-model" label="Model" bind:value={aiModel} options={modelOptions("pi's first model", aiModel)} disabled={!loaded || !models.length} />
+				<SelectField layout="row" id="ai-thinking" label="Thinking" bind:value={aiThinking} options={levelOptions(aiLevels)} disabled={!loaded || !aiLevels.length} />
+				<TextField
+					layout="row"
+					form="settings-form"
+					id="model-calls"
+					type="number"
+					min={1}
+					max={8}
+					label="Calls at once per model"
+					help="Different models run side by side. Calls to the same model beyond this wait their turn: chats, reviews and guides go ahead of pictures and briefings."
+					bind:value={modelCalls}
+					disabled={!loaded}
+				/>
+			{:else if section.title === 'Briefings'}
+				<SelectField layout="row" id="brief-model" label="Briefing model" bind:value={briefModel} options={modelOptions('The AI model, thinking off', briefModel)} disabled={!loaded || !models.length} />
+				<SelectField layout="row" id="brief-thinking" label="Briefing thinking" bind:value={briefThinking} options={levelOptions(briefLevels)} disabled={!loaded || !briefLevels.length} />
+			{:else if section.title === 'Terminals'}
+				<TextField layout="row" form="settings-form" id="claude-command" label="Claude Code command" bind:value={claudeCommand} placeholder="claude" disabled={!loaded} />
+				<TextField layout="row" form="settings-form" id="pi-command" label="pi command" bind:value={piCommand} placeholder="pi" disabled={!loaded} />
+			{:else if section.title === 'Code intelligence'}
+				<CheckboxField
+					layout="row"
+					label="Show code structure in diffs"
+					help="Name the function or class around each change, and offer Show whole function."
+					checked={code.enabled}
+					disabled={!stored}
+					onchange={() => saveCode({ ...code, enabled: !code.enabled })}
+				/>
+				<CheckboxField
+					layout="row"
+					label="Show the whole function or class when it’s short"
+					help="When at most 10 more lines above and below a change complete the function, method or class around it, show all of it. Collapse it on any hunk."
 					checked={code.enabled && code.showScope}
-					disabled={!code.enabled}
+					disabled={!stored || !code.enabled}
 					onchange={() => saveCode({ ...code, showScope: !code.showScope })}
 				/>
-				<span class="flex flex-col">
-					<span class={label}>Show the whole function or class when it’s short</span>
-					<span class="text-[length:var(--type-caption)] text-muted-foreground"
-						>When at most 10 more lines above and below a change complete the function, method or class around it, show
-						all of it. Collapse it on any hunk.</span
-					>
-				</span>
-			</label>
-			<div role="group" aria-label="Languages" class="flex flex-col gap-1 {code.enabled ? '' : 'opacity-50'}">
-				<p class="text-[length:var(--type-caption)] text-muted-foreground">Languages</p>
-				<ul class="grid grid-cols-2 gap-x-6 gap-y-1">
-					{#each LANGUAGES as [id, name] (id)}
-						{@const on = !code.disabledLanguages.includes(id)}
-						<li>
-							<label class="flex items-center gap-2 text-[length:var(--type-control)]">
-								<input
-									type="checkbox"
-									checked={on}
-									disabled={!code.enabled}
-									aria-label="Code structure for {name}"
-									onchange={() =>
-										saveCode({
-											...code,
-											disabledLanguages: on ? [...code.disabledLanguages, id] : code.disabledLanguages.filter((l) => l !== id)
-										})}
-								/>
-								{name}
-							</label>
-						</li>
-					{/each}
-				</ul>
-			</div>
-			{#if codeMessage}<p role="alert" class="text-[length:var(--type-control)] text-destructive">{codeMessage}</p>{/if}
-		</fieldset>
-	</section>
-
-	<form onsubmit={saveToken} class="flex flex-col gap-3">
-		<fieldset disabled={!loaded} class="contents">
-			<label for="token" class={label}>Forgejo access token (scope all)</label>
-			<input id="token" type="password" autocomplete="off" class={field} bind:value={token} />
-			<div class="flex items-center gap-3">
-				<button type="submit" class={primary} disabled={authBusy}>Sign in</button>
-				{#if authStatus?.hasToken}
-					<button type="button" class={secondary} disabled={authBusy} onclick={() => authCall(() => auth.clearToken({}))}>Sign out</button>
-				{/if}
-			</div>
-			<p data-testid="auth" aria-live="polite" class="text-[length:var(--type-control)] text-muted-foreground">{authLine}</p>
-		</fieldset>
-	</form>
-
-	<dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[length:var(--type-caption)] text-muted-foreground">
-		<dt>Service</dt>
-		<dd data-testid="status">{status}</dd>
-		<dt>Version</dt>
-		<dd data-testid="version">{version}</dd>
-		<dt>Events received</dt>
-		<dd data-testid="tick" class="tabular">{server.tick}</dd>
-	</dl>
-	{#if server.streamError}<p role="alert" class="text-destructive">Event stream stopped: {server.streamError}</p>{/if}
-</main>
+				<div role="group" aria-label="Languages" class="grid gap-2 py-3.5 {code.enabled ? '' : 'opacity-50'}">
+					<p class="m-0 font-sans text-[13px] font-medium text-foreground">Languages</p>
+					<div class="grid grid-cols-2 gap-x-6">
+						{#each LANGUAGES as [id, name] (id)}
+							{@const on = !code.disabledLanguages.includes(id)}
+							<CheckboxField
+								label={name}
+								checked={on}
+								disabled={!stored || !code.enabled}
+								onchange={() =>
+									saveCode({
+										...code,
+										disabledLanguages: on ? [...code.disabledLanguages, id] : code.disabledLanguages.filter((l) => l !== id)
+									})}
+							/>
+						{/each}
+					</div>
+				</div>
+				{#if codeMessage}<p role="alert" class="m-0 pb-3.5 font-sans text-[12px] text-destructive">{codeMessage}</p>{/if}
+			{:else}
+				<dl class="m-0 grid grid-cols-[auto_1fr] gap-x-6 gap-y-1.5 py-3.5 font-mono text-[12px] text-muted-foreground">
+					<dt>Service</dt>
+					<dd class="m-0" data-testid="status">{status}</dd>
+					<dt>Version</dt>
+					<dd class="m-0" data-testid="version">{version}</dd>
+					<dt>Events received</dt>
+					<dd class="m-0 tabular" data-testid="tick">{server.tick}</dd>
+				</dl>
+				{#if server.streamError}<p role="alert" class="m-0 pb-3.5 font-sans text-[12px] text-destructive">Event stream stopped: {server.streamError}</p>{/if}
+			{/if}
+		{/snippet}
+	</SettingsForm>
+</div>

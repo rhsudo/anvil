@@ -100,7 +100,7 @@ export const seg = 'inline-flex flex-none items-center gap-px rounded-[var(--ds-
 export const segItem = `h-[22px] flex-none rounded-[var(--ds-radius)] px-2 font-sans text-[12px] leading-none text-muted-foreground ${motion} ${focusRing} hover:bg-muted hover:text-foreground aria-pressed:bg-card aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-[0_0_0_1px_var(--border)] disabled:pointer-events-none disabled:opacity-45`;
 
 export const toolbar = 'flex h-[var(--ds-tool-h)] min-w-0 flex-none items-center gap-2 border-b border-border bg-[var(--ds-panel)] px-3';
-export const toolbarTitle = 'whitespace-nowrap font-sans text-[17px] font-semibold leading-none tracking-[-.01em]';
+export const toolbarTitle = 'min-w-0 truncate whitespace-nowrap font-sans text-[17px] font-semibold leading-none tracking-[-.01em]';
 export const toolbarSub = 'whitespace-nowrap font-mono text-[12px] leading-none text-muted-foreground';
 export const toolbarSpacer = 'min-w-2 flex-1';
 
