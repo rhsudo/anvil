@@ -1,14 +1,23 @@
 <script lang="ts">
-	// One 36px line for a pull request: state, title, meta, then the two actions that matter and a menu.
+	// One 36px line for a pull request: state, title, meta, then its actions.
 	import { prHead, prMeta, prTitle } from '../classes.ts';
 	import Badge from './Badge.svelte';
-	import type { PullRequestData } from '../types.ts';
+	import type { PrHeadData } from '../types.ts';
 	import type { Snippet } from 'svelte';
 
 	let {
 		pr,
+		url,
+		meta: more,
 		actions
-	}: { pr: PullRequestData; actions?: Snippet } = $props();
+	}: {
+		pr: PrHeadData;
+		/** The PR on Forgejo: an "Open in Forgejo ↗" link before the actions. */
+		url?: string;
+		/** After the meta words: the update time, say. */
+		meta?: Snippet;
+		actions?: Snippet;
+	} = $props();
 
 	const meta = $derived(
 		[
@@ -21,13 +30,15 @@
 </script>
 
 <div class={prHead}>
-	<Badge tone={pr.draft ? 'draft' : pr.state}>{pr.draft ? 'draft' : pr.state}</Badge>
+	<span class="flex-none" data-testid="pr-state"><Badge tone={pr.draft ? 'draft' : pr.state}>{pr.draft ? 'draft' : pr.state}</Badge></span>
 	<h1 class={prTitle} title={pr.title}>{pr.title}</h1>
 	<span class={prMeta}>
 		{#each meta as bit, index (bit)}
 			<span class="whitespace-nowrap {index > 2 ? 'hidden min-[1180px]:inline' : ''}">{bit}</span>
 		{/each}
+		{#if more}{@render more()}{/if}
 	</span>
 	<span class="flex-1"></span>
+	{#if url}<a href={url} target="_blank" rel="noreferrer" class="{prMeta} hover:text-foreground hover:underline">Open in Forgejo ↗</a>{/if}
 	{#if actions}{@render actions()}{/if}
 </div>

@@ -11,6 +11,7 @@ use std::sync::Arc;
 use forgejo_api::Forgejo;
 use sqlx::SqlitePool;
 
+use anvil_core::ai::overview::updated_label;
 use anvil_core::ai::summary::{SummaryInput, summarize};
 use anvil_core::code::import_noise::{ImportsRequest, file_noise_blocks};
 use anvil_core::code::intelligence::{CodeIntelligenceSettings, path_enabled};
@@ -46,6 +47,7 @@ use anvil_core::markdown::Links;
 use anvil_core::pr::commits::{
     PrCommit, commit_mark, commit_viewed_mark, commits_from_forgejo, selected_commit,
 };
+use anvil_core::workbench::iso_ms;
 use anvil_core::workbench::{ReviewMember, Role};
 
 use crate::actors::{self, AppError};
@@ -1154,6 +1156,9 @@ impl HandleCall<GetPr> for PrActor {
                         .collect(),
                     diff_warning: diff_warning(&loaded),
                     base_ci: base_ci.into(),
+                    updated: iso_ms(&loaded.member.updated_at)
+                        .map(|u| updated_label(u, now_ms()))
+                        .unwrap_or_default(),
                     ..Default::default()
                 })
             }
@@ -1933,8 +1938,8 @@ impl HandleCall<GetCommit> for PrActor {
 impl HandleCall<GetChecks> for PrActor {
     async fn handle_call(&mut self, msg: GetChecks, _: &Ctx<Self>) -> Reply<Self, GetChecks> {
         use anvil_core::pr::checks::{
-            CheckFilter, check_counts, check_summary, current_checks, from_forgejo_job,
-            from_forgejo_status, ordered_checks,
+            CheckFilter, check_counts, check_summary, check_tally, current_checks,
+            from_forgejo_job, from_forgejo_status, ordered_checks,
         };
         let pool = self.pool.clone();
         let GetChecks { repo, number } = msg;
@@ -1982,6 +1987,7 @@ impl HandleCall<GetChecks> for PrActor {
             Ok(pb::GetChecksResponse {
                 head_sha: sha,
                 summary: check_summary(&current),
+                tally: check_tally(&current),
                 attention: counts.attention as u32,
                 running: counts.running as u32,
                 checks: ordered_checks(&current, CheckFilter::All)

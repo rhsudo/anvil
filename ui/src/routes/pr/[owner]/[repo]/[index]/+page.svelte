@@ -13,7 +13,7 @@
 	import ReviewTab from '#lib/ReviewTab.svelte';
 	import { ConnectError } from '@connectrpc/connect';
 	import { pr } from '#lib/api.ts';
-	import { tones } from '#lib/ui.ts';
+	import { PRHeader, PRTabs, banner, bannerTone } from '@anvil/design-system';
 	import ChangesTab from '#lib/ChangesTab.svelte';
 	import { comments, loadThreads } from '#lib/comments.svelte.ts';
 	import type { ReviewThread } from '../../../../../client/anvil/v1/pr_pb.ts';
@@ -34,6 +34,8 @@
 	let moved = $state(false);
 	/** The Commits tab's count, once it has listed them. */
 	let commitCount = $state(0);
+	/** The Checks tab's count ("5/6"): read with the PR, then live while the tab is open. */
+	let checksTally = $state('');
 	/** The Changes tab, for jumps from Summary's threads. */
 	let changes = $state<{ jump: (path: string, row?: Place) => Promise<void>; reset: () => void }>();
 
@@ -43,6 +45,7 @@
 		detail = undefined;
 		error = '';
 		moved = false;
+		checksTally = '';
 		resetReview();
 		// Untracked: it reads and writes the comments store, which would run this effect again.
 		untrack(() => void loadThreads(ref));
@@ -57,6 +60,10 @@
 					.catch(() => {});
 			})
 			.catch((e) => current && (error = ConnectError.from(e).rawMessage));
+		// The tab's count only: a PR whose checks cannot be read shows none, and the tab says why.
+		pr.getChecks({ pr: ref })
+			.then((c) => current && (checksTally = c.tally))
+			.catch(() => {});
 		return () => (current = false);
 	});
 
@@ -93,13 +100,7 @@
 
 	const p = $derived(detail?.pr);
 	const files = $derived(detail?.files ?? []);
-	const prState = $derived(p ? (p.merged ? 'merged' : p.isDraft && p.state === 'open' ? 'draft' : p.state) : '');
-	const stateTone: Record<string, string> = {
-		open: 'bg-emerald-600 text-white',
-		draft: 'bg-muted text-muted-foreground',
-		merged: 'bg-violet-600 text-white',
-		closed: 'bg-destructive text-white'
-	};
+	const prState = $derived(p?.merged ? 'merged' : p?.state === 'closed' ? 'closed' : p?.isDraft ? 'draft' : 'open');
 	/** A finding from the Review tab: Changes, at its lines. */
 	async function findingAt(path: string, start: number, end: number) {
 		await show('changes');
@@ -117,25 +118,24 @@
 <svelte:head><title>{p ? `${p.title} · #${p.number}` : 'Pull request'} · Anvil</title></svelte:head>
 
 {#if error}
-	<p class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive" role="alert">{error}</p>
+	<div class="px-6 pt-4">
+		<p class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive" role="alert">{error}</p>
+	</div>
 {:else if !p}
-	<p class="text-muted-foreground" role="status">Loading pull request…</p>
+	<p class="px-6 pt-4 text-muted-foreground" role="status">Loading pull request…</p>
 {:else}
-	<header class="mb-4 shrink-0">
-		<h1 class="text-xl font-semibold tracking-tight">{p.title}</h1>
-		<div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[length:var(--type-control)] text-muted-foreground">
-			<span class="rounded-full px-2 py-0.5 text-[length:var(--type-caption)] font-medium {stateTone[prState] ?? ''}" data-testid="pr-state"
-				>{prState}</span
-			>
-			<span>{p.repo} #{p.number}</span>
-			<span>by {p.author}</span>
-			<span>updated {new Date(p.updatedAt).toLocaleString()}</span>
-			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the PR on Forgejo, not an app route -->
-			<a href={p.url} target="_blank" rel="noreferrer" class="ml-auto hover:text-foreground hover:underline">Open in Forgejo ↗</a>
-		</div>
+	<div class="flex h-full min-h-0 flex-col">
+		<PRHeader
+			pr={{ number: p.number, title: p.title, repo: p.repo, author: p.author, state: prState, add: p.additions, del: p.deletions, files: files.length }}
+			url={p.url}
+		>
+			{#snippet meta()}
+				{#if detail?.updated}<span class="whitespace-nowrap" title={new Date(p.updatedAt).toLocaleString()}>{detail.updated}</span>{/if}
+			{/snippet}
+		</PRHeader>
 		{#if detail?.baseCi}
 			{@const ci = detail.baseCi}
-			<p class="mt-2 text-[length:var(--type-control)] {ci.state === 'failure' ? tones.danger : tones.warning}" data-testid="base-ci" role="status">
+			<p class="{banner} {bannerTone[ci.state === 'failure' ? 'danger' : 'warn']}" data-testid="base-ci" role="status">
 				{#if ci.state === 'failure'}
 					{ci.branch}'s CI is failing {ci.headIsMerge ? 'since this merged' : 'after later commits'}{#if ci.failingUrl}
 						·
@@ -146,53 +146,51 @@
 				{/if}
 			</p>
 		{/if}
-	</header>
-
-	{#if detail?.diffWarning}
-		<p class="mb-3 shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-700 dark:text-amber-400" role="status">
-			{detail.diffWarning}
-		</p>
-	{/if}
-
-	<nav class="mb-3 flex shrink-0 items-center gap-4 border-b" aria-label="Pull request">
-		{#each [{ id: 'summary', label: 'Summary', count: '' }, { id: 'changes', label: 'Changes', count: String(files.length) }, { id: 'commits', label: 'Commits', count: commitCount ? String(commitCount) : '' }, { id: 'checks', label: 'Checks', count: '' }, { id: 'guide', label: 'Guide', count: '' }, { id: 'review', label: 'Review', count: '' }] as t (t.id)}
-			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- tabHref resolves the route; only the query differs -->
-			<a href={tabHref(t.id, t.id === 'commits' ? commit : t.id === 'checks' ? job : '')}
-				data-sveltekit-noscroll
-				data-sveltekit-keepfocus
-				class="-mb-px border-b-2 pb-2 text-[length:var(--type-control)] {tab === t.id
-					? 'border-primary font-medium'
-					: 'border-transparent text-muted-foreground hover:text-foreground'}"
-				aria-current={tab === t.id ? 'page' : undefined}
-				>{t.label}
-				{#if t.count}<span class="text-muted-foreground">{t.count}</span>{/if}</a
-			>
-		{/each}
-	</nav>
-
-	<div class={tab === 'summary' ? 'flex min-h-0 flex-1 gap-6' : 'hidden'}>
-		<div class="flex min-w-0 flex-1 flex-col">
-			<SummaryTab {prRef} updatedAt={p.updatedAt} onchanges={() => show('changes')} onthread={openThread} />
+		{#if detail?.diffWarning}
+			<p class="{banner} {bannerTone.warn}" role="status">{detail.diffWarning}</p>
+		{/if}
+		<!-- A tab switch keeps the scroll and the focus (SvelteKit's `reset`, read from ancestors). -->
+		<div data-sveltekit-reset="false">
+			<PRTabs
+				label="Pull request"
+				value={tab}
+				items={[
+					{ id: 'summary', label: 'Summary', href: tabHref('summary') },
+					{ id: 'changes', label: 'Changes', count: files.length, href: tabHref('changes') },
+					{ id: 'commits', label: 'Commits', count: commitCount || '', href: tabHref('commits', commit) },
+					{ id: 'checks', label: 'Checks', count: checksTally, href: tabHref('checks', job) },
+					{ id: 'guide', label: 'Guide', href: tabHref('guide') },
+					{ id: 'review', label: 'Review', href: tabHref('review') }
+				]}
+			/>
 		</div>
-		<PrSidebar {prRef} headSha={p.headSha} updatedAt={p.updatedAt} onchanged={reload} />
-	</div>
 
-	<div class={tab === 'commits' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-		<CommitsTab {prRef} bind:count={commitCount} updatedAt={p.updatedAt} selected={commit} open={tab === 'commits'} onselect={(sha: string) => show('commits', sha)} />
-	</div>
+		<div class="flex min-h-0 flex-1 flex-col px-6 pt-4">
+			<div class={tab === 'summary' ? 'flex min-h-0 flex-1 gap-6' : 'hidden'}>
+				<div class="flex min-w-0 flex-1 flex-col">
+					<SummaryTab {prRef} updatedAt={p.updatedAt} onchanges={() => show('changes')} onthread={openThread} />
+				</div>
+				<PrSidebar {prRef} headSha={p.headSha} updatedAt={p.updatedAt} onchanged={reload} />
+			</div>
 
-	<div class={tab === 'checks' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-		<ChecksTab {prRef} updatedAt={p.updatedAt} selected={job} open={tab === 'checks'} onselect={(id: string) => show('checks', id)} />
-	</div>
+			<div class={tab === 'commits' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+				<CommitsTab {prRef} bind:count={commitCount} updatedAt={p.updatedAt} selected={commit} open={tab === 'commits'} onselect={(sha: string) => show('commits', sha)} />
+			</div>
 
-	<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-		<GuideTab {prRef} {files} open={tab === 'guide'} />
-	</div>
-	<div class={tab === 'review' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-		<ReviewTab {prRef} open={tab === 'review'} onjump={findingAt} />
-	</div>
+			<div class={tab === 'checks' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+				<ChecksTab {prRef} bind:tally={checksTally} updatedAt={p.updatedAt} selected={job} open={tab === 'checks'} onselect={(id: string) => show('checks', id)} />
+			</div>
 
-	<div class={tab === 'changes' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-		<ChangesTab bind:this={changes} {prRef} {files} additions={p.additions} deletions={p.deletions} {moved} active={tab === 'changes'} onthread={openThread} />
+			<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+				<GuideTab {prRef} {files} open={tab === 'guide'} />
+			</div>
+			<div class={tab === 'review' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+				<ReviewTab {prRef} open={tab === 'review'} onjump={findingAt} />
+			</div>
+
+			<div class={tab === 'changes' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+				<ChangesTab bind:this={changes} {prRef} {files} additions={p.additions} deletions={p.deletions} {moved} active={tab === 'changes'} onthread={openThread} />
+			</div>
+		</div>
 	</div>
 {/if}

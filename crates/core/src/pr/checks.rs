@@ -264,6 +264,17 @@ pub fn check_counts(checks: &[PrCheck]) -> CheckCounts {
     n
 }
 
+/// The Checks tab's count, "5/6": passed of the checks that decide, skipped and neutral ones left out; empty when
+/// none decide.
+pub fn check_tally(checks: &[PrCheck]) -> String {
+    let n = check_counts(checks);
+    let deciding = n.attention + n.running + n.passed;
+    if deciding == 0 {
+        return String::new();
+    }
+    format!("{}/{deciding}", n.passed)
+}
+
 /// Compact outcomes, without making skipped or neutral checks look like failures.
 pub fn check_summary(checks: &[PrCheck]) -> String {
     if checks.is_empty() {

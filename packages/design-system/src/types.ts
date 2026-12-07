@@ -117,6 +117,27 @@ export interface BriefingState {
 	model?: string;
 }
 
+/** What a pull request's header shows; a queue row (`PullRequestData`) carries all of it. */
+export interface PrHeadData {
+	number: number;
+	title: string;
+	repo: string;
+	author: string;
+	state: 'open' | 'draft' | 'merged' | 'closed';
+	draft?: boolean;
+	add: number;
+	del: number;
+	files?: number;
+}
+
+/** One of a pull request's sections. With `href`, the sections are links (the router, a middle-click, a reload). */
+export interface PrTab {
+	id: string;
+	label: string;
+	count?: string | number;
+	href?: string;
+}
+
 /** A pull request as the queue and overview render it. */
 export interface PullRequestData {
 	/** Where the title opens: the PR in the app. */

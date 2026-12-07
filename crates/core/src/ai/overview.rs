@@ -975,6 +975,14 @@ pub fn waiting_label(since: i64, now: i64) -> String {
     }
 }
 
+/// When a pull request last changed, for its page's header: "updated 27 m ago", "updated just now".
+pub fn updated_label(since: i64, now: i64) -> String {
+    match waiting_label(since, now).as_str() {
+        "now" => "updated just now".into(),
+        word => format!("updated {word} ago"),
+    }
+}
+
 /// The words on a row, leaving out what the lane or its heading already says.
 pub fn row_reasons(
     lane: OverviewLane,

@@ -4,6 +4,7 @@
 	in a panel beside it. Files that change on disk are announced, never re-rendered under the reader.
 -->
 <script lang="ts">
+	import { PRTabs } from '@anvil/design-system';
 	import { onMount, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
@@ -185,19 +186,19 @@
 			{#if detail?.diffWarning}
 				<p class="mb-3 shrink-0 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-amber-700 dark:text-amber-400" role="status">{detail.diffWarning}</p>
 			{/if}
-			<nav class="mb-3 flex shrink-0 items-center gap-4 border-b" aria-label="Local review">
-				{#each [{ id: 'changes', label: 'Changes', count: String(files.length) }, { id: 'commits', label: 'Commits', count: commitCount ? String(commitCount) : '' }, { id: 'guide', label: 'Guide', count: '' }, { id: 'review', label: 'Review', count: '' }] as t (t.id)}
-					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- href() resolves the route; only the query differs -->
-					<a href={href({ tab: t.id === 'changes' ? '' : t.id })}
-						data-sveltekit-noscroll
-						data-sveltekit-keepfocus
-						class="-mb-px border-b-2 pb-2 text-[length:var(--type-control)] {tab === t.id ? 'border-primary font-medium' : 'border-transparent text-muted-foreground hover:text-foreground'}"
-						aria-current={tab === t.id ? 'page' : undefined}
-						>{t.label}
-						{#if t.count}<span class="text-muted-foreground">{t.count}</span>{/if}</a
-					>
-				{/each}
-			</nav>
+			<!-- A tab switch keeps the scroll and the focus (SvelteKit's `reset`, read from ancestors). -->
+			<div class="mb-3" data-sveltekit-reset="false">
+				<PRTabs
+					label="Local review"
+					value={tab}
+					items={[
+						{ id: 'changes', label: 'Changes', count: files.length, href: href({ tab: '' }) },
+						{ id: 'commits', label: 'Commits', count: commitCount || '', href: href({ tab: 'commits' }) },
+						{ id: 'guide', label: 'Guide', href: href({ tab: 'guide' }) },
+						{ id: 'review', label: 'Review', href: href({ tab: 'review' }) }
+					]}
+				/>
+			</div>
 
 			<div class={tab === 'changes' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
 				{#if files.length}

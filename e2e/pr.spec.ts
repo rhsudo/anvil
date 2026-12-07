@@ -165,10 +165,15 @@ test('a PR opens from the queue, shows its diff with gaps to reveal, and is read
 	await expect(page).toHaveURL(/\/pr\/team\/app\/1$/);
 	await expect(page.getByRole('heading', { name: 'Gaps and a huge file' })).toBeVisible();
 	await expect(page.getByTestId('pr-state')).toHaveText('open');
+	// The header says when it last changed, in the server's words, with the exact time on hover.
+	await expect(page.getByText(/^updated (just now|\d+ [mhdw] ago)$/)).toHaveAttribute('title', /\d/);
+	await expect(page.getByRole('link', { name: 'Open in Forgejo ↗' })).toHaveAttribute('href', /\/team\/app\/pulls\/1$/);
 	// A PR opens on Summary, as the donor's; the diff is on Changes.
 	await expect(page.getByRole('link', { name: 'Summary' })).toHaveAttribute('aria-current', 'page');
 	await page.getByRole('link', { name: /^Changes/ }).click();
 	await expect(page).toHaveURL(/\/pr\/team\/app\/1\?tab=changes$/);
+	// A tab switch keeps the focus on the tab, rather than resetting it to the page.
+	await expect(page.getByRole('link', { name: /^Changes/ })).toBeFocused();
 	// The files as a tree: folders, then the files in each.
 	const treeFiles = page.getByTestId('tree-file');
 	await expect(treeFiles).toHaveCount(4);

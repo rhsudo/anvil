@@ -434,6 +434,8 @@ fn waiting_labels() {
     assert_eq!(waiting_label(t - 5 * 3_600_000, t), "5 h");
     assert_eq!(waiting_label(t - 2 * 86_400_000, t), "2 d");
     assert_eq!(waiting_label(t - 70 * 86_400_000, t), "10 w");
+    assert_eq!(updated_label(t, t), "updated just now");
+    assert_eq!(updated_label(t - 27 * 60_000, t), "updated 27 m ago");
 }
 
 fn notes(m: &OverviewModel, n: u64) -> Vec<String> {

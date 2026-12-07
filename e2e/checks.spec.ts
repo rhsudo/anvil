@@ -141,6 +141,9 @@ async function signIn(page: Page) {
 
 test('the Checks tab lists attention first, opens a job with its steps and stored log, and keeps superseded runs apart', async ({ page }) => {
 	await signIn(page);
+	// The tab carries the server's count before it is opened: passed of the checks that decide.
+	await page.goto('/pr/team/app/1');
+	await expect(page.getByRole('navigation', { name: 'Pull request' }).getByRole('link', { name: /^Checks/ })).toHaveText('Checks 1/2');
 	await page.goto('/pr/team/app/1?tab=checks');
 	const rows = page.getByTestId('checks-list').getByTestId('check-row');
 	await expect(rows.first()).toHaveAttribute('data-check', 'job:21');

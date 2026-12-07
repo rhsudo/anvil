@@ -26,7 +26,7 @@
 //! - merge-readiness.test.ts: ported in G2b.
 
 use anvil_core::pr::checks::{
-    CheckFilter, PrCheck, check_counts, check_duration, check_summary, current_checks,
+    CheckFilter, PrCheck, check_counts, check_duration, check_summary, check_tally, current_checks,
     from_forgejo_job, from_forgejo_status, has_superseded_runs, ordered_checks, strip_ansi,
 };
 use serde_json::{Value, json};
@@ -152,6 +152,11 @@ fn compact_outcomes_never_make_skipped_look_failed() {
         "1 running · 1 passed"
     );
     assert_eq!(check_summary(&[]), "No checks reported");
+    // The tab's count: passed of the checks that decide, skipped ones left out.
+    assert_eq!(check_tally(&of(&["success", "success", "skipped"])), "2/2");
+    assert_eq!(check_tally(&of(&["running", "success", "failure"])), "1/3");
+    assert_eq!(check_tally(&of(&["skipped"])), "");
+    assert_eq!(check_tally(&[]), "");
 }
 
 #[test]
