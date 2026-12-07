@@ -9,6 +9,7 @@ use sqlx::SqlitePool;
 use tokio::sync::watch;
 
 use crate::actors::AppError;
+use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 pub use crate::local::proposals::Answer;
 use crate::local::proposals::Board;
 use crate::otp::{CallError, ChildSpec, Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
@@ -21,6 +22,8 @@ pub struct Issues {
     server: Handle<IssuesServer>,
     /// The waiting proposals, shared with goals.
     board: Board,
+    /// Every recorded change moves its revision.
+    ledger: Ledger,
 }
 
 /// The server is restarting (or gone): the call is refused, not lost.
@@ -30,15 +33,25 @@ fn down(e: CallError) -> AppError {
 
 impl Issues {
     /// The handle; nothing runs until `child_spec` is started under the root, after the board.
-    pub fn new(board: Board) -> Self {
+    pub fn new(board: Board, ledger: Ledger) -> Self {
         Self {
             server: Handle::new(),
             board,
+            ledger,
         }
     }
 
     pub fn child_spec(&self, pool: SqlitePool) -> ChildSpec {
-        ChildSpec::worker("issues", &self.server, (pool, self.board.clone()))
+        ChildSpec::worker(
+            "issues",
+            &self.server,
+            (pool, self.board.clone(), self.ledger.clone()),
+        )
+    }
+
+    /// Moves after every recorded change to an issue or a goal: a watcher reads what it shows again.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.ledger.watch()
     }
 
     /// Every waiting proposal, goals' included.
@@ -88,7 +101,7 @@ impl Issues {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// Cancel on a New issue session: its waiting proposal is withdrawn and its unsaved issues are deleted.
+    /// Cancel on a New issue session: its waiting proposal is withdrawn and its unsaved issues are archived.
     pub async fn discard(&self, session: &str) -> Result<(), AppError> {
         let msg = issue::Discard(session.to_owned());
         self.server.send(msg).await.map_err(down)?
@@ -121,6 +134,47 @@ impl Issues {
         let msg = issue::File(id.to_owned());
         self.server.send(msg).await.map_err(down)?
     }
+
+    /// Moves a saved issue to `to`: a close needs `evidence`, a park a `reason` (`anvil_core::local::issue`).
+    pub async fn set_state(
+        &self,
+        actor: Actor,
+        id: &str,
+        to: &str,
+        reason: &str,
+        evidence: Option<Evidence>,
+    ) -> Result<Issue, AppError> {
+        let msg = issue::SetState {
+            actor,
+            id: id.to_owned(),
+            to: to.to_owned(),
+            reason: reason.to_owned(),
+            evidence,
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// A comment on the issue, kept in its history.
+    pub async fn comment(&self, actor: Actor, id: &str, body: &str) -> Result<(), AppError> {
+        let msg = issue::Comment {
+            actor,
+            id: id.to_owned(),
+            body: body.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// What the issue is about: bug, idea, correction or work.
+    pub async fn set_type(&self, id: &str, to: &str) -> Result<Issue, AppError> {
+        let msg = issue::SetType(id.to_owned(), to.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Hides the issue from the lists; it is kept, with its history.
+    pub async fn archive(&self, id: &str) -> Result<Issue, AppError> {
+        let msg = issue::Archive(id.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
 }
 
 pub mod issue {
@@ -140,6 +194,20 @@ pub mod issue {
     pub struct Get(pub String);
     pub struct Save(pub String);
     pub struct File(pub String);
+    pub struct SetState {
+        pub actor: Actor,
+        pub id: String,
+        pub to: String,
+        pub reason: String,
+        pub evidence: Option<Evidence>,
+    }
+    pub struct Comment {
+        pub actor: Actor,
+        pub id: String,
+        pub body: String,
+    }
+    pub struct SetType(pub String, pub String);
+    pub struct Archive(pub String);
 
     requests!(IssuesServer, Call {
         // Infinity: git and Forgejo bound them, and a call may queue behind a Save reading origins with git.
@@ -151,19 +219,23 @@ pub mod issue {
         Get => Result<GetIssueResponse, AppError>, timeout = INFINITY;
         Save => Result<Issue, AppError>, timeout = INFINITY;
         File => Result<Issue, AppError>, timeout = INFINITY;
+        SetState => Result<Issue, AppError>, timeout = INFINITY;
+        Comment => Result<(), AppError>, timeout = INFINITY;
+        SetType => Result<Issue, AppError>, timeout = INFINITY;
+        Archive => Result<Issue, AppError>, timeout = INFINITY;
     });
     casts!(IssuesServer, Cast {});
 }
 
 impl GenServer for IssuesServer {
-    type Args = (SqlitePool, Board);
+    type Args = (SqlitePool, Board, Ledger);
     type Call = issue::Call;
     type Cast = issue::Cast;
     type Info = ();
 
-    async fn init((pool, board): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
+    async fn init((pool, board, ledger): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
         Ok(Self {
-            db: Db { pool },
+            db: Db { pool, ledger },
             board,
             filing: HashSet::new(),
         })
@@ -264,10 +336,58 @@ impl HandleCall<issue::File> for IssuesServer {
     }
 }
 
-/// What every handler reads and writes: the database. Cloned into the work a call runs off the loop.
+impl HandleCall<issue::SetState> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        m: issue::SetState,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::SetState> {
+        let db = self.db.clone();
+        Reply::off(async move {
+            db.set_state(&m.actor, &m.id, &m.to, &m.reason, m.evidence.as_ref())
+                .await
+        })
+    }
+}
+
+impl HandleCall<issue::Comment> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        m: issue::Comment,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::Comment> {
+        Reply::now(self.db.comment(&m.actor, &m.id, &m.body).await)
+    }
+}
+
+impl HandleCall<issue::SetType> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::SetType(id, to): issue::SetType,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::SetType> {
+        let db = self.db.clone();
+        Reply::off(async move { db.set_type(&id, &to).await })
+    }
+}
+
+impl HandleCall<issue::Archive> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::Archive(id): issue::Archive,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::Archive> {
+        let db = self.db.clone();
+        Reply::off(async move { db.archive(&id).await })
+    }
+}
+
+/// What every handler reads and writes: the database, and the ledger every change is recorded in. Cloned into the
+/// work a call runs off the loop.
 #[derive(Clone)]
 struct Db {
     pool: SqlitePool,
+    ledger: Ledger,
 }
 
 pub struct IssuesServer {
@@ -298,22 +418,30 @@ impl Db {
             return Err(AppError::Invalid("The issue needs a title.".into()));
         }
         let now = now_ms();
-        let existing: Option<(String,)> = sqlx::query_as(
-            "SELECT id FROM issues WHERE session_id = ? ORDER BY created_ms DESC LIMIT 1",
+        let mut tx = self.pool.begin().await?;
+        let existing: Option<(String, String, String, Option<String>)> = sqlx::query_as(
+            "SELECT id, title, progress, state FROM issues WHERE session_id = ? AND archived_ms IS NULL \
+             ORDER BY created_ms DESC LIMIT 1",
         )
         .bind(session)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
+        let before = existing.as_ref().map_or(
+            serde_json::Value::Null,
+            |(_, t, p, s)| json!({ "title": t, "progress": p, "state": s }),
+        );
         let id = match existing {
-            Some((id,)) => {
+            // A proposal again: it has no state until it is saved again (the old one is in the event).
+            Some((id, _, _, _)) => {
                 sqlx::query(
-                    "UPDATE issues SET title = ?, body = ?, progress = 'drafted', updated_ms = ? WHERE id = ?",
+                    "UPDATE issues SET title = ?, body = ?, progress = 'drafted', state = NULL, updated_ms = ? \
+                     WHERE id = ?",
                 )
                 .bind(title)
                 .bind(body)
                 .bind(now)
                 .bind(&id)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
                 id
             }
@@ -333,7 +461,7 @@ impl Db {
                 .bind(body)
                 .bind(now)
                 .bind(now)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await?;
                 id
             }
@@ -342,7 +470,7 @@ impl Db {
             "SELECT COALESCE(MAX(n), 0) + 1 FROM issue_stages WHERE issue_id = ? AND stage = 'proposal'",
         )
         .bind(&id)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
         sqlx::query(
             "INSERT INTO issue_stages (issue_id, stage, n, markdown, json, created_ms) VALUES (?, 'proposal', ?, ?, ?, ?)",
@@ -352,8 +480,17 @@ impl Db {
         .bind(format!("# {title}\n\n{body}\n"))
         .bind(json!({ "title": title, "body": body }).to_string())
         .bind(now)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        let change = Change {
+            subject: Subject::Issue,
+            id: &id,
+            action: "proposed",
+            from: before,
+            to: json!({ "title": title, "progress": "drafted", "proposal": n }),
+        };
+        ledger::record(&mut tx, &Actor::Session(session.to_owned()), change).await?;
+        self.ledger.commit(tx).await?;
         Ok(Proposal {
             session_id: session.to_owned(),
             issue_id: id,
@@ -369,7 +506,8 @@ impl Db {
     /// The latest issue `session` proposed, and its progress.
     async fn of_session(&self, session: &str) -> Result<Option<(String, String)>, AppError> {
         Ok(sqlx::query_as(
-            "SELECT id, progress FROM issues WHERE session_id = ? ORDER BY created_ms DESC LIMIT 1",
+            "SELECT id, progress FROM issues WHERE session_id = ? AND archived_ms IS NULL \
+             ORDER BY created_ms DESC LIMIT 1",
         )
         .bind(session)
         .fetch_optional(&self.pool)
@@ -400,21 +538,31 @@ impl IssuesServer {
         let p = &p;
         let record =
             json!({ "title": p.title, "body": p.body, "decision": word, "feedback": feedback });
+        let mut tx = self.db.pool.begin().await?;
         sqlx::query(
             "UPDATE issue_stages SET json = ? WHERE issue_id = ? AND stage = 'proposal' AND n = ?",
         )
         .bind(record.to_string())
         .bind(&p.issue_id)
         .bind(p.n)
-        .execute(&self.db.pool)
+        .execute(&mut *tx)
         .await?;
         if decision != Decision::DECISION_DENY {
             sqlx::query("UPDATE issues SET progress = 'approved', updated_ms = ? WHERE id = ?")
                 .bind(now_ms())
                 .bind(&p.issue_id)
-                .execute(&self.db.pool)
+                .execute(&mut *tx)
                 .await?;
         }
+        let change = Change {
+            subject: Subject::Issue,
+            id: &p.issue_id,
+            action: "decided",
+            from: json!({ "proposal": p.n }),
+            to: json!({ "decision": word, "feedback": feedback.trim() }),
+        };
+        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        self.db.ledger.commit(tx).await?;
         let answer = Answer::Decided {
             decision,
             feedback: feedback.trim().to_owned(),
@@ -428,16 +576,35 @@ impl IssuesServer {
         Ok(())
     }
 
-    /// Cancel on a New issue session: its waiting proposal is withdrawn and its unsaved issues are deleted (a saved
-    /// or filed one stays).
+    /// Cancel on a New issue session: its waiting proposal is withdrawn and its unsaved issues are archived (a
+    /// saved or filed one stays as it is). Nothing is deleted.
     async fn discard(&self, session: &str) -> Result<(), AppError> {
-        // The row first: the session has ended, so a Cancel that failed after it could not be tried again.
-        sqlx::query(
-            "DELETE FROM issues WHERE session_id = ? AND progress IN ('drafted', 'approved')",
+        // The rows first: the session has ended, so a Cancel that failed after them could not be tried again.
+        let mut tx = self.db.pool.begin().await?;
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM issues WHERE session_id = ? AND progress IN ('drafted', 'approved') \
+             AND archived_ms IS NULL",
         )
         .bind(session)
-        .execute(&self.db.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        for id in &ids {
+            sqlx::query("UPDATE issues SET archived_ms = ?, updated_ms = ? WHERE id = ?")
+                .bind(now_ms())
+                .bind(now_ms())
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            let change = Change {
+                subject: Subject::Issue,
+                id,
+                action: "archived",
+                from: serde_json::Value::Null,
+                to: json!({ "why": "the New issue session was cancelled" }),
+            };
+            ledger::record(&mut tx, &Actor::Reader, change).await?;
+        }
+        self.db.ledger.commit(tx).await?;
         self.board.withdraw(session).await;
         Ok(())
     }
@@ -445,7 +612,8 @@ impl IssuesServer {
 
 // ---- Saving, filing and reading the record (PR C) ----
 
-use crate::proto::anvil::v1::{GetIssueResponse, Issue, IssueStage};
+use crate::proto::anvil::v1::{GetIssueResponse, Issue, IssueEvent, IssueEvidence, IssueStage};
+use anvil_core::local::issue::{Evidence, State, Type};
 use anvil_core::local::transcript;
 
 type Row = (
@@ -459,9 +627,12 @@ type Row = (
     String,
     i64,
     i64,
+    String,
+    Option<String>,
+    Option<i64>,
 );
-const COLUMNS: &str =
-    "id, cwd, session_id, kind, title, body, progress, forgejo_url, created_ms, updated_ms";
+const COLUMNS: &str = "id, cwd, session_id, kind, title, body, progress, forgejo_url, created_ms, updated_ms, \
+                       type, state, archived_ms";
 
 fn issue_of(r: Row, forgejo_repo: String) -> Issue {
     Issue {
@@ -476,6 +647,9 @@ fn issue_of(r: Row, forgejo_repo: String) -> Issue {
         created_ms: r.8,
         updated_ms: r.9,
         forgejo_repo,
+        r#type: r.10,
+        state: r.11.unwrap_or_default(),
+        archived_ms: r.12.unwrap_or_default(),
         ..Default::default()
     }
 }
@@ -547,7 +721,7 @@ impl Db {
     /// Issues past a proposal, newest first.
     async fn list(&self) -> Result<Vec<Issue>, AppError> {
         let rows: Vec<Row> = sqlx::query_as(&format!(
-            "SELECT {COLUMNS} FROM issues WHERE progress != 'drafted' ORDER BY created_ms DESC"
+            "SELECT {COLUMNS} FROM issues WHERE progress != 'drafted' AND archived_ms IS NULL ORDER BY created_ms DESC"
         ))
         .fetch_all(&self.pool)
         .await?;
@@ -584,15 +758,63 @@ impl Db {
             .collect())
     }
 
-    /// The issue, its stages, and the whole record as one markdown document.
+    /// The issue's history, oldest first.
+    async fn events(&self, id: &str) -> Result<Vec<IssueEvent>, AppError> {
+        let rows: Vec<(i64, String, String, String, String, String)> = sqlx::query_as(
+            "SELECT at_ms, actor, actor_ref, action, from_json, to_json FROM events \
+             WHERE subject = 'issue' AND subject_id = ? ORDER BY at_ms, id",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(
+                |(at_ms, actor, actor_ref, action, from_json, to_json)| IssueEvent {
+                    at_ms,
+                    actor,
+                    actor_ref,
+                    action,
+                    from_json,
+                    to_json,
+                    ..Default::default()
+                },
+            )
+            .collect())
+    }
+
+    async fn evidence(&self, id: &str) -> Result<Vec<IssueEvidence>, AppError> {
+        let rows: Vec<(String, String, String, i64)> = sqlx::query_as(
+            "SELECT kind, ref, text, at_ms FROM issue_evidence WHERE issue_id = ? ORDER BY at_ms",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(kind, reference, text, at_ms)| IssueEvidence {
+                kind,
+                reference,
+                text,
+                at_ms,
+                ..Default::default()
+            })
+            .collect())
+    }
+
+    /// The issue, its stages, its history and evidence, and the whole record as one markdown document.
     async fn get(&self, id: &str) -> Result<GetIssueResponse, AppError> {
         let issue = self.issue(id).await?;
         let stages = self.stages(id).await?;
-        let markdown = export(&issue, &stages);
+        let events = self.events(id).await?;
+        let evidence = self.evidence(id).await?;
+        let markdown = export(&issue, &stages, &evidence, &events);
         Ok(GetIssueResponse {
             issue: Some(issue).into(),
             stages,
             markdown,
+            events,
+            evidence,
             ..Default::default()
         })
     }
@@ -622,25 +844,27 @@ impl Db {
         None
     }
 
+    /// Writes the stage; whether it changed (an identical one is left as it is).
     async fn put_stage(
-        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
         id: &str,
         stage: &str,
         markdown: &str,
         json: &serde_json::Value,
-    ) -> Result<(), AppError> {
-        sqlx::query(
+    ) -> Result<bool, AppError> {
+        let done = sqlx::query(
             "INSERT INTO issue_stages (issue_id, stage, n, markdown, json, created_ms) VALUES (?, ?, 1, ?, ?, ?) \
-             ON CONFLICT (issue_id, stage, n) DO UPDATE SET markdown = excluded.markdown, json = excluded.json",
+             ON CONFLICT (issue_id, stage, n) DO UPDATE SET markdown = excluded.markdown, json = excluded.json \
+             WHERE markdown != excluded.markdown OR json != excluded.json",
         )
         .bind(id)
         .bind(stage)
         .bind(markdown)
         .bind(json.to_string())
         .bind(now_ms())
-        .execute(&self.pool)
+        .execute(&mut **tx)
         .await?;
-        Ok(())
+        Ok(done.rows_affected() > 0)
     }
 
     /// Keeps an approved issue: the conversation (read again, so later turns are in), the final issue with the
@@ -655,13 +879,16 @@ impl Db {
         }
         // A transcript with no readable turns (rewritten, or a shape this reader doesn't know) never replaces the
         // conversation already kept.
-        if let Some(turns) = self
+        let turns = self
             .transcript(&r.3, &r.2)
             .map(|t| transcript::turns(&t))
-            .filter(|t| !t.is_empty())
-        {
+            .filter(|t| !t.is_empty());
+        let mut tx = self.pool.begin().await?;
+        let mut conversation = false;
+        if let Some(turns) = turns {
             let agent = if r.3 == "pi" { "pi" } else { "Claude Code" };
-            self.put_stage(
+            conversation = Self::put_stage(
+                &mut tx,
                 id,
                 "interview",
                 &transcript::markdown(&turns, agent),
@@ -674,24 +901,53 @@ impl Db {
             "SELECT json FROM issue_stages WHERE issue_id = ? AND stage = 'proposal' ORDER BY n DESC LIMIT 1",
         )
         .bind(id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
         let feedback = feedback
             .and_then(|(j,)| serde_json::from_str::<serde_json::Value>(&j).ok())
             .and_then(|j| j["feedback"].as_str().map(str::to_owned))
             .unwrap_or_default();
-        self.put_stage(
+        let kept = Self::put_stage(
+            &mut tx,
             id,
             "issue",
             &format!("# {title}\n\n{body}"),
             &json!({ "title": title, "body": body, "feedback": feedback }),
         )
         .await?;
-        sqlx::query("UPDATE issues SET progress = 'saved', updated_ms = ? WHERE id = ? AND progress = 'approved'")
-            .bind(now_ms())
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
+        let saved = sqlx::query(
+            "UPDATE issues SET progress = 'saved', state = 'open', updated_ms = ? WHERE id = ? AND progress = 'approved'",
+        )
+        .bind(now_ms())
+        .bind(id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        let change = if saved {
+            Some(Change {
+                subject: Subject::Issue,
+                id,
+                action: "saved",
+                from: json!({ "progress": "approved" }),
+                to: json!({ "progress": "saved", "state": "open" }),
+            })
+        } else if conversation || kept {
+            // Saved again: the conversation or the kept issue read anew.
+            Some(Change {
+                subject: Subject::Issue,
+                id,
+                action: "conversation",
+                from: serde_json::Value::Null,
+                to: json!({ "read_again": true }),
+            })
+        } else {
+            None
+        };
+        if let Some(change) = change {
+            ledger::record(&mut tx, &Actor::Reader, change).await?;
+        }
+        self.ledger.commit(tx).await?;
         self.issue(id).await
     }
 
@@ -714,26 +970,199 @@ impl Db {
         )
         .await
         .map_err(AppError::Precondition)?;
+        let mut tx = self.pool.begin().await?;
         sqlx::query(
             "UPDATE issues SET progress = 'filed', forgejo_url = ?, updated_ms = ? WHERE id = ?",
         )
         .bind(&url)
         .bind(now_ms())
         .bind(id)
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await?;
+        let change = Change {
+            subject: Subject::Issue,
+            id,
+            action: "filed",
+            from: json!({ "progress": saved.progress }),
+            to: json!({ "progress": "filed", "url": url }),
+        };
+        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        self.ledger.commit(tx).await?;
+        self.issue(id).await
+    }
+
+    /// A saved issue's state, checked by the ledger's rules; a close keeps its evidence.
+    async fn set_state(
+        &self,
+        actor: &Actor,
+        id: &str,
+        to: &str,
+        reason: &str,
+        evidence: Option<&Evidence>,
+    ) -> Result<Issue, AppError> {
+        let to = State::parse(to).ok_or_else(|| AppError::Invalid(format!("No state {to}.")))?;
+        let mut tx = self.pool.begin().await?;
+        let from: Option<Option<String>> =
+            sqlx::query_scalar("SELECT state FROM issues WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(from) = from else {
+            return Err(AppError::Invalid("No such issue.".into()));
+        };
+        let Some(from) = from.as_deref().and_then(State::parse) else {
+            return Err(AppError::Precondition(
+                "Save the issue before changing its state.".into(),
+            ));
+        };
+        anvil_core::local::issue::transition(from, to, reason, evidence)
+            .map_err(AppError::Precondition)?;
+        let now = now_ms();
+        sqlx::query("UPDATE issues SET state = ?, updated_ms = ? WHERE id = ?")
+            .bind(to.as_str())
+            .bind(now)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        if let (State::Closed, Some(e)) = (to, evidence) {
+            let (reference, text) = match e {
+                Evidence::Note(t) => ("", t.trim()),
+                Evidence::Pr(u) | Evidence::Verify(u) => (u.trim(), ""),
+            };
+            sqlx::query(
+                "INSERT INTO issue_evidence (issue_id, kind, ref, text, at_ms) VALUES (?, ?, ?, ?, ?)",
+            )
+            .bind(id)
+            .bind(e.kind())
+            .bind(reference)
+            .bind(text)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
+        let mut after = json!({ "state": to.as_str() });
+        if !reason.trim().is_empty() {
+            after["reason"] = json!(reason.trim());
+        }
+        if let (State::Closed, Some(e)) = (to, evidence) {
+            after["evidence"] = json!({ "kind": e.kind(), "text": e.text().trim() });
+        }
+        let change = Change {
+            subject: Subject::Issue,
+            id,
+            action: "state",
+            from: json!({ "state": from.as_str() }),
+            to: after,
+        };
+        ledger::record(&mut tx, actor, change).await?;
+        self.ledger.commit(tx).await?;
+        self.issue(id).await
+    }
+
+    async fn comment(&self, actor: &Actor, id: &str, body: &str) -> Result<(), AppError> {
+        let body = body.trim();
+        if body.is_empty() {
+            return Err(AppError::Invalid("Write the comment first.".into()));
+        }
+        let mut tx = self.pool.begin().await?;
+        let found: Option<String> = sqlx::query_scalar("SELECT id FROM issues WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if found.is_none() {
+            return Err(AppError::Invalid("No such issue.".into()));
+        }
+        let change = Change {
+            subject: Subject::Issue,
+            id,
+            action: "comment",
+            from: serde_json::Value::Null,
+            to: json!({ "body": body }),
+        };
+        ledger::record(&mut tx, actor, change).await?;
+        self.ledger.commit(tx).await
+    }
+
+    async fn set_type(&self, id: &str, to: &str) -> Result<Issue, AppError> {
+        let to = Type::parse(to).ok_or_else(|| AppError::Invalid(format!("No type {to}.")))?;
+        let mut tx = self.pool.begin().await?;
+        let from: Option<String> = sqlx::query_scalar("SELECT type FROM issues WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let Some(from) = from else {
+            return Err(AppError::Invalid("No such issue.".into()));
+        };
+        if from != to.as_str() {
+            sqlx::query("UPDATE issues SET type = ?, updated_ms = ? WHERE id = ?")
+                .bind(to.as_str())
+                .bind(now_ms())
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            let change = Change {
+                subject: Subject::Issue,
+                id,
+                action: "type",
+                from: json!(from),
+                to: json!(to.as_str()),
+            };
+            ledger::record(&mut tx, &Actor::Reader, change).await?;
+        }
+        self.ledger.commit(tx).await?;
+        self.issue(id).await
+    }
+
+    async fn archive(&self, id: &str) -> Result<Issue, AppError> {
+        let mut tx = self.pool.begin().await?;
+        let done = sqlx::query(
+            "UPDATE issues SET archived_ms = ?, updated_ms = ? WHERE id = ? AND archived_ms IS NULL",
+        )
+        .bind(now_ms())
+        .bind(now_ms())
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        if done.rows_affected() > 0 {
+            let change = Change {
+                subject: Subject::Issue,
+                id,
+                action: "archived",
+                from: serde_json::Value::Null,
+                to: json!({ "why": "archived by the reader" }),
+            };
+            ledger::record(&mut tx, &Actor::Reader, change).await?;
+        }
+        self.ledger.commit(tx).await?;
         self.issue(id).await
     }
 }
 
-/// The record as one markdown document: the issue, its progress, each proposal with the reader's decision and
-/// feedback, and the conversation.
-pub fn export(issue: &Issue, stages: &[IssueStage]) -> String {
+/// The record as one markdown document: the issue, its type, state and progress, its evidence, each proposal with
+/// the reader's decision and feedback, the conversation, and its history.
+pub fn export(
+    issue: &Issue,
+    stages: &[IssueStage],
+    evidence: &[IssueEvidence],
+    events: &[IssueEvent],
+) -> String {
     let mut out = format!("# {}\n\n{}\n\n---\n\n", issue.title, issue.body.trim());
+    out += &format!("Type: {}\n", issue.r#type);
+    if let Some(state) = State::parse(&issue.state) {
+        out += &format!("State: {}\n", state.words());
+    }
     out += &match issue.progress.as_str() {
         "filed" => format!("Filed: {}\n", issue.forgejo_url),
         p => format!("Progress: {p}\n"),
     };
+    for e in evidence {
+        let what = if e.reference.is_empty() {
+            &e.text
+        } else {
+            &e.reference
+        };
+        out += &format!("Closed with ({}): {what}\n", e.kind);
+    }
     let proposals: Vec<_> = stages.iter().filter(|s| s.stage == "proposal").collect();
     if !proposals.is_empty() {
         out += "\n## Proposals\n";
@@ -757,7 +1186,23 @@ pub fn export(issue: &Issue, stages: &[IssueStage]) -> String {
         out += &format!("\n## Conversation\n\n{}", s.markdown.trim_end());
         out += "\n";
     }
+    if !events.is_empty() {
+        out += "\n## History\n\n";
+        for e in events {
+            let who = match e.actor.as_str() {
+                "reader" => "the reader".to_owned(),
+                "session" => format!("session {}", e.actor_ref),
+                _ => e.actor_ref.clone(),
+            };
+            out += &format!("- {} · {who} · {}: {}\n", iso(e.at_ms), e.action, e.to_json);
+        }
+    }
     out
+}
+
+fn iso(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .map_or_else(String::new, |t| t.format("%Y-%m-%d %H:%M").to_string())
 }
 
 #[cfg(test)]
@@ -775,7 +1220,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancel_deletes_the_unsaved_issues_while_the_board_is_down() {
+    async fn cancel_archives_the_unsaved_issues_while_the_board_is_down() {
         let dir = tempfile::tempdir().unwrap();
         let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
         sqlx::query(
@@ -786,18 +1231,31 @@ mod tests {
         .await
         .unwrap();
         let server = IssuesServer {
-            db: Db { pool: pool.clone() },
+            db: Db {
+                pool: pool.clone(),
+                ledger: Ledger::default(),
+            },
             board: stopped_board().await,
             filing: HashSet::new(),
         };
         let done =
             tokio::time::timeout(std::time::Duration::from_secs(5), server.discard("s")).await;
         assert!(matches!(done, Ok(Ok(()))), "{done:?}");
-        let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM issues")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(left, 0);
+        // Kept, archived, with its event: nothing is deleted.
+        let archived: Option<i64> =
+            sqlx::query_scalar("SELECT archived_ms FROM issues WHERE id = 'i'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert!(archived.is_some());
+        let actions: Vec<String> =
+            sqlx::query_scalar("SELECT action FROM events WHERE subject_id = 'i'")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(actions, ["archived"]);
+        let listed = server.db.list().await.unwrap();
+        assert!(listed.is_empty(), "an archived issue is listed: {listed:?}");
     }
 
     #[test]

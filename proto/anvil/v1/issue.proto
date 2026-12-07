@@ -19,6 +19,17 @@ service IssueService {
   // Saves it, then creates it on Forgejo with Anvil's token (only when the repository's origin is on the configured
   // Forgejo). A refusal leaves it saved, to file again.
   rpc FileIssue(FileIssueRequest) returns (FileIssueResponse);
+  // The ledger (goals/workflow-in-app): a saved issue's state. A close needs evidence, a park a reason; a refusal is
+  // the reader's message.
+  rpc SetIssueState(SetIssueStateRequest) returns (SetIssueStateResponse);
+  // A comment, kept in the issue's history.
+  rpc AddIssueComment(AddIssueCommentRequest) returns (AddIssueCommentResponse);
+  // What the issue is about.
+  rpc SetIssueType(SetIssueTypeRequest) returns (SetIssueTypeResponse);
+  // Hides it from the lists; it is kept, with its history.
+  rpc ArchiveIssue(ArchiveIssueRequest) returns (ArchiveIssueResponse);
+  // One issue as GetIssue reads it, then again after each recorded change.
+  rpc WatchIssue(WatchIssueRequest) returns (stream WatchIssueResponse);
 }
 
 message Issue {
@@ -39,6 +50,36 @@ message Issue {
   int64 updated_ms = 10;
   // `owner/name` on the configured Forgejo when the origin is there; empty when it can't be filed.
   string forgejo_repo = 11;
+  // bug | idea | correction | work
+  string type = 12;
+  // open | in_progress | closed | parked; empty while it is a proposal (drafted or approved).
+  string state = 13;
+  // Archived (hidden from the lists, never deleted); 0 when not.
+  int64 archived_ms = 14;
+}
+
+// One recorded change to an issue: who made it, when, and from what to what.
+message IssueEvent {
+  int64 at_ms = 1;
+  // reader | session | system
+  string actor = 2;
+  // The session id, or the system's name (forgejo); empty for the reader.
+  string actor_ref = 3;
+  // proposed | decided | saved | filed | state | comment | type | archived | conversation
+  string action = 4;
+  // JSON snapshots: text to read, with ids where a row stands behind them; null where there was nothing.
+  string from_json = 5;
+  string to_json = 6;
+}
+
+// What an issue was closed with.
+message IssueEvidence {
+  // note | pr | verify
+  string kind = 1;
+  // The PR's url or the step id; empty for a note.
+  string reference = 2;
+  string text = 3;
+  int64 at_ms = 4;
 }
 
 // One stage of an issue, stored as markdown with its JSON beside it.
@@ -66,6 +107,9 @@ message GetIssueResponse {
   repeated IssueStage stages = 2;
   // The whole record as one markdown document (Export as markdown).
   string markdown = 3;
+  // Its history, oldest first: every change and comment.
+  repeated IssueEvent events = 4;
+  repeated IssueEvidence evidence = 5;
 }
 
 message SaveIssueRequest {
@@ -82,6 +126,55 @@ message FileIssueRequest {
 
 message FileIssueResponse {
   Issue issue = 1;
+}
+
+message SetIssueStateRequest {
+  string id = 1;
+  // open | in_progress | closed | parked
+  string state = 2;
+  // Why: needed to park.
+  string reason = 3;
+  // A close's evidence: note | pr, with its text (the note, or the PR's url).
+  string evidence_kind = 4;
+  string evidence = 5;
+}
+
+message SetIssueStateResponse {
+  Issue issue = 1;
+}
+
+message AddIssueCommentRequest {
+  string id = 1;
+  // Markdown.
+  string body = 2;
+}
+
+message AddIssueCommentResponse {}
+
+message SetIssueTypeRequest {
+  string id = 1;
+  // bug | idea | correction | work
+  string type = 2;
+}
+
+message SetIssueTypeResponse {
+  Issue issue = 1;
+}
+
+message ArchiveIssueRequest {
+  string id = 1;
+}
+
+message ArchiveIssueResponse {
+  Issue issue = 1;
+}
+
+message WatchIssueRequest {
+  string id = 1;
+}
+
+message WatchIssueResponse {
+  GetIssueResponse issue = 1;
 }
 
 message Proposal {

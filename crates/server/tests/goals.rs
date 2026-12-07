@@ -317,7 +317,59 @@ async fn setup_needs_a_saved_issue_and_one_live_goal_at_a_time() {
         .await
         .unwrap();
     assert_eq!(left, 0);
+
+    // A session that won't start (its folder is gone) keeps the goal as setup_failed, out of every list, and the
+    // issue open: it can be set up afterwards.
+    let cwd: String = sqlx::query_scalar("SELECT cwd FROM issues WHERE id = ?")
+        .bind(&unsaved)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let gone = |to: String| {
+        sqlx::query("UPDATE issues SET cwd = ? WHERE id = ?")
+            .bind(to)
+            .bind(&unsaved)
+            .execute(&pool)
+    };
+    gone("/nonexistent/anvil-folder".into()).await.unwrap();
+    a.refused(
+        "GoalService/StartSetup",
+        json!({ "issueId": unsaved, "kind": "claude" }),
+    )
+    .await;
+    gone(cwd).await.unwrap();
+    let failed: Vec<String> = sqlx::query_scalar("SELECT progress FROM goals WHERE issue_id = ?")
+        .bind(&unsaved)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(failed, ["setup_failed"]);
+    let listed = a.ok("GoalService/ListGoals", json!({})).await;
+    assert_eq!(listed["goals"], json!(null), "{listed}");
+    let got = a
+        .ok("IssueService/GetIssue", json!({ "id": unsaved }))
+        .await;
+    assert_eq!(got["issue"]["state"], "open", "{got}");
+    let actions: Vec<String> = got["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["action"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        actions[actions.len() - 2..],
+        ["state", "state"],
+        "in progress, then open again"
+    );
+
     let (goal, session) = start_setup(&a, &unsaved).await;
+    let got = a
+        .ok("IssueService/GetIssue", json!({ "id": unsaved }))
+        .await;
+    assert_eq!(
+        got["issue"]["state"], "in_progress",
+        "a setup starts the work"
+    );
     let s = session_until(&a.base, &session, |s| s["running"] == true).await;
     assert_eq!(
         (s["purpose"].as_str(), s["state"].as_str()),

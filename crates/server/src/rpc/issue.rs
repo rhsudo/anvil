@@ -1,4 +1,6 @@
 use super::*;
+use crate::local::ledger::Actor;
+use anvil_core::local::issue::Evidence;
 
 pub struct IssueSvc {
     pub issues: crate::local::issues::Issues,
@@ -80,5 +82,107 @@ impl IssueService for IssueSvc {
             issue: Some(issue).into(),
             ..Default::default()
         })
+    }
+
+    async fn set_issue_state(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetIssueStateRequest>,
+    ) -> ServiceResult<SetIssueStateResponse> {
+        let r = request.to_owned_message();
+        let evidence = match r.evidence_kind.as_str() {
+            "" => None,
+            "note" => Some(Evidence::Note(r.evidence)),
+            "pr" => Some(Evidence::Pr(r.evidence)),
+            k => {
+                return Err(app_error(AppError::Invalid(format!(
+                    "No evidence kind {k}."
+                ))));
+            }
+        };
+        let issue = self
+            .issues
+            .set_state(Actor::Reader, &r.id, &r.state, &r.reason, evidence)
+            .await
+            .map_err(app_error)?;
+        Response::ok(SetIssueStateResponse {
+            issue: Some(issue).into(),
+            ..Default::default()
+        })
+    }
+
+    async fn add_issue_comment(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, AddIssueCommentRequest>,
+    ) -> ServiceResult<AddIssueCommentResponse> {
+        let r = request.to_owned_message();
+        self.issues
+            .comment(Actor::Reader, &r.id, &r.body)
+            .await
+            .map_err(app_error)?;
+        Response::ok(AddIssueCommentResponse::default())
+    }
+
+    async fn set_issue_type(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetIssueTypeRequest>,
+    ) -> ServiceResult<SetIssueTypeResponse> {
+        let r = request.to_owned_message();
+        let issue = self
+            .issues
+            .set_type(&r.id, &r.r#type)
+            .await
+            .map_err(app_error)?;
+        Response::ok(SetIssueTypeResponse {
+            issue: Some(issue).into(),
+            ..Default::default()
+        })
+    }
+
+    async fn archive_issue(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, ArchiveIssueRequest>,
+    ) -> ServiceResult<ArchiveIssueResponse> {
+        let r = request.to_owned_message();
+        let issue = self.issues.archive(&r.id).await.map_err(app_error)?;
+        Response::ok(ArchiveIssueResponse {
+            issue: Some(issue).into(),
+            ..Default::default()
+        })
+    }
+
+    async fn watch_issue(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, WatchIssueRequest>,
+    ) -> ServiceResult<ServiceStream<WatchIssueResponse>> {
+        let id = request.to_owned_message().id;
+        // Subscribed before the first read: a change committed during it wakes the stream for one more read.
+        let rx = self.issues.changes();
+        // The first read fails here, as a plain error, for an issue that doesn't exist.
+        let first = self.issues.get(&id).await.map_err(app_error)?;
+        let issues = self.issues.clone();
+        let reads = futures::stream::unfold(
+            (issues, rx, id, Some(first)),
+            |(issues, mut rx, id, first)| async move {
+                let got = match first {
+                    Some(g) => Ok(g),
+                    None => {
+                        rx.changed().await.ok()?;
+                        rx.borrow_and_update();
+                        issues.get(&id).await.map_err(app_error)
+                    }
+                };
+                let item = got.map(|g| WatchIssueResponse {
+                    issue: Some(g).into(),
+                    ..Default::default()
+                });
+                Some((item, (issues, rx, id, None)))
+            },
+        );
+        Response::stream_ok(reads)
     }
 }

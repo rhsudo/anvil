@@ -1,7 +1,8 @@
-//! Local work: checkouts and their changes, secrets, terminals and their attention, transcripts and goal plans.
+//! Local work: checkouts and their changes, issues, secrets, terminals and their attention, transcripts and goal plans.
 
 pub mod attention;
 pub mod changes;
+pub mod issue;
 pub mod plan;
 pub mod secrets;
 pub mod terminal;

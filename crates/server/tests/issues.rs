@@ -680,3 +680,192 @@ async fn an_unreadable_transcript_keeps_the_conversation_already_saved() {
         "{got}"
     );
 }
+
+/// The ledger (goals/workflow-in-app, group 1): a saved issue's state, type, comments and history, live.
+#[tokio::test]
+async fn a_saved_issue_keeps_its_history_and_its_watchers_see_each_change() {
+    let (a, _, _) = signed_in().await;
+    let work = checkout("");
+    let (session, id) = approved(&a, "claude", work.path()).await;
+    let state = |to: &str, extra: Value| {
+        let mut body = json!({ "id": id, "state": to });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        call(&a.base, "IssueService/SetIssueState", body)
+    };
+    let (status, r) = state("parked", json!({ "reason": "later" })).await;
+    assert_ne!(status, 200, "a proposal has no state yet: {r}");
+    call(&a.base, "IssueService/SaveIssue", json!({ "id": id })).await;
+
+    let mut watch = stream(&a.base, "IssueService/WatchIssue", json!({ "id": id })).await;
+    let first = watch.recv().await.unwrap();
+    assert_eq!(first["issue"]["issue"]["state"], "open", "{first}");
+    assert_eq!(first["issue"]["issue"]["type"], "work");
+    call(
+        &a.base,
+        "IssueService/AddIssueComment",
+        json!({ "id": id, "body": "Seen on the Changes tab." }),
+    )
+    .await;
+    let next = tokio::time::timeout(Duration::from_secs(5), watch.recv())
+        .await
+        .expect("the comment reaches the watcher")
+        .unwrap();
+    let last = next["issue"]["events"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(last["action"], "comment", "{next}");
+    assert!(
+        last["toJson"]
+            .as_str()
+            .unwrap()
+            .contains("Seen on the Changes tab.")
+    );
+
+    for (to, extra, refusal) in [
+        ("closed", json!({}), "evidence"),
+        (
+            "closed",
+            json!({ "evidenceKind": "note", "evidence": " " }),
+            "evidence",
+        ),
+        ("parked", json!({ "reason": "  " }), "reason"),
+        ("open", json!({}), "already open"),
+    ] {
+        let (status, r) = state(to, extra).await;
+        assert_ne!(status, 200, "{to}: {r}");
+        assert!(
+            r["message"].as_str().unwrap().contains(refusal),
+            "{to}: {r}"
+        );
+    }
+    for (to, extra) in [
+        ("parked", json!({ "reason": "after the redesign" })),
+        ("open", json!({})),
+        ("in_progress", json!({})),
+        (
+            "closed",
+            json!({ "evidenceKind": "note", "evidence": "Fixed by hand." }),
+        ),
+    ] {
+        let (status, r) = state(to, extra).await;
+        assert_eq!(status, 200, "{to}: {r}");
+        assert_eq!(r["issue"]["state"], to);
+    }
+    let (status, r) = call(
+        &a.base,
+        "IssueService/SetIssueType",
+        json!({ "id": id, "type": "bug" }),
+    )
+    .await;
+    assert_eq!((status, &r["issue"]["type"]), (200, &json!("bug")), "{r}");
+
+    let (_, got) = call(&a.base, "IssueService/GetIssue", json!({ "id": id })).await;
+    let events: Vec<(String, String, String)> = got["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            let s = |k: &str| e[k].as_str().unwrap_or_default().to_owned();
+            (s("action"), s("actor"), s("actorRef"))
+        })
+        .collect();
+    let reader = |a: &str| (a.to_owned(), "reader".to_owned(), String::new());
+    assert_eq!(
+        events,
+        [
+            ("proposed".to_owned(), "session".to_owned(), session.clone()),
+            reader("decided"),
+            reader("saved"),
+            reader("comment"),
+            reader("state"),
+            reader("state"),
+            reader("state"),
+            reader("state"),
+            reader("type"),
+        ]
+    );
+    assert_eq!(got["evidence"][0]["kind"], "note");
+    assert_eq!(got["evidence"][0]["text"], "Fixed by hand.");
+    let md = got["markdown"].as_str().unwrap();
+    for part in [
+        "Type: bug",
+        "State: closed",
+        "Closed with (note): Fixed by hand.",
+        "## History",
+    ] {
+        assert!(md.contains(part), "{part} in {md}");
+    }
+
+    call(&a.base, "IssueService/ArchiveIssue", json!({ "id": id })).await;
+    let (_, list) = call(&a.base, "IssueService/ListIssues", json!({})).await;
+    assert_eq!(
+        list["issues"],
+        json!(null),
+        "an archived issue is not listed"
+    );
+    let (status, got) = call(&a.base, "IssueService/GetIssue", json!({ "id": id })).await;
+    assert_eq!(status, 200, "an archived issue is kept: {got}");
+    assert_ne!(got["issue"]["archivedMs"], json!(null));
+}
+
+/// Proposing again in a session whose issue is saved makes it a proposal again: no state until it is saved again, and
+/// the state it had is kept in the event.
+#[tokio::test]
+async fn a_saved_issue_proposed_again_has_no_state_until_saved_again() {
+    let (a, _, _) = signed_in().await;
+    let work = checkout("");
+    let (session, id) = approved(&a, "claude", work.path()).await;
+    call(&a.base, "IssueService/SaveIssue", json!({ "id": id })).await;
+    let (status, r) = call(
+        &a.base,
+        "IssueService/SetIssueState",
+        json!({ "id": id, "state": "parked", "reason": "later" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+
+    let (socket, t, s) = (a.socket(), a.token(), session.clone());
+    let waiting =
+        tokio::spawn(async move { mcp(&socket, Some(&t), &s, propose("Speed up diffs")).await });
+    proposals_until(&a.base, |p| {
+        p.iter().any(|p| p["sessionId"] == session.as_str())
+    })
+    .await;
+    let (_, got) = call(&a.base, "IssueService/GetIssue", json!({ "id": id })).await;
+    assert_eq!(got["issue"]["progress"], "drafted");
+    assert_eq!(
+        got["issue"]["state"],
+        json!(null),
+        "a proposal has no state: {got}"
+    );
+    let (status, r) = call(
+        &a.base,
+        "IssueService/SetIssueState",
+        json!({ "id": id, "state": "open" }),
+    )
+    .await;
+    assert_ne!(status, 200, "{r}");
+    let proposed = got["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|e| e["action"] == "proposed")
+        .unwrap();
+    let from: Value = serde_json::from_str(proposed["fromJson"].as_str().unwrap()).unwrap();
+    assert_eq!(from["state"], "parked", "{proposed}");
+
+    call(
+        &a.base,
+        "IssueService/DecideProposal",
+        json!({ "sessionId": session, "decision": "DECISION_APPROVE" }),
+    )
+    .await;
+    waiting.await.unwrap();
+    let (_, r) = call(&a.base, "IssueService/SaveIssue", json!({ "id": id })).await;
+    assert_eq!(r["issue"]["state"], "open", "{r}");
+}

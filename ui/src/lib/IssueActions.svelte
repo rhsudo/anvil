@@ -1,20 +1,23 @@
 <!--
 	What you can do with an approved issue (goals/new-issue): Save keeps it in Anvil's work record; File on Forgejo
 	(only when the repository's origin is on the configured Forgejo) saves it and creates it there with Anvil's token.
-	A refusal is shown and the issue stays saved, to file again.
+	A refusal is shown and the issue stays saved, to file again. Its type (bug, idea, correction, work) can be set
+	before or after saving (goals/workflow-in-app).
 -->
 <script lang="ts">
 	import { ConnectError } from '@connectrpc/connect';
 	import { issue as issues } from './api.ts';
-	import { btn } from '@anvil/design-system';
+	import { btn, SegmentedControl } from '@anvil/design-system';
 	import type { Issue } from '../client/anvil/v1/issue_pb.ts';
 
-	let { issue, onchange }: { issue: Issue; onchange: (issue: Issue) => void } = $props();
+	let { issue, onchange = () => {} }: { issue: Issue; onchange?: (issue: Issue) => void } = $props();
+
+	const types = ['bug', 'idea', 'correction', 'work'].map((t) => ({ id: t, label: t[0].toUpperCase() + t.slice(1) }));
 
 	let busy = $state('');
 	let error = $state('');
 
-	async function act(what: 'Saving' | 'Filing', call: () => Promise<{ issue?: Issue }>) {
+	async function act(what: 'Saving' | 'Filing' | 'Typing', call: () => Promise<{ issue?: Issue }>) {
 		busy = what;
 		error = '';
 		try {
@@ -32,6 +35,7 @@
 </script>
 
 <div class="flex flex-col gap-2" role="group" aria-label="Issue actions">
+	<SegmentedControl label="Type" items={types} value={issue.type} onchange={(t: string) => act('Typing', () => issues.setIssueType({ id: issue.id, type: t }))} />
 	{#if issue.progress === 'filed'}
 		<p class="text-[length:var(--type-control)]">
 			Filed on Forgejo:

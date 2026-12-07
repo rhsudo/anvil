@@ -104,8 +104,9 @@ pub async fn start_actors_with(
     // rest_for_one, in dependency order: everything after the bus publishes on it, and the PR server asks the queue.
     let terminals = local::terminals::Terminals::new(pool.clone())?;
     let board = local::proposals::Board::default();
-    let issues = local::issues::Issues::new(board.clone());
-    let goals = local::goals::Goals::new(board.clone());
+    let ledger = local::ledger::Ledger::default();
+    let issues = local::issues::Issues::new(board.clone(), ledger.clone());
+    let goals = local::goals::Goals::new(board.clone(), ledger);
     let agent = ai::agent::Agent::new(ai::agent::PiConfig::new(
         &dirs::data_dir().unwrap_or_default().join("anvil"),
     ));

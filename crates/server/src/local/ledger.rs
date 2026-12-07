@@ -1,0 +1,237 @@
+//! The ledger's write path (goals/workflow-in-app): every change to an issue or a goal records one event, in the
+//! transaction that makes the change, so a change is never kept without its record nor a record without its change.
+//! Events are only ever inserted. After a commit the revision moves, and whoever watches an issue reads it again.
+
+use std::sync::Arc;
+
+use serde_json::Value;
+use sqlx::{Sqlite, Transaction};
+use tokio::sync::watch;
+
+use crate::actors::AppError;
+
+/// Who made a change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Actor {
+    /// The person using Anvil: every RPC from the UI. Anvil has one.
+    Reader,
+    /// An agent session, through one of Anvil's tools, by its session id.
+    Session(String),
+    /// Anvil itself on behalf of another system, by name (`forgejo` for a merged pull request).
+    System(&'static str),
+}
+
+impl Actor {
+    fn columns(&self) -> (&'static str, &str) {
+        match self {
+            Actor::Reader => ("reader", ""),
+            Actor::Session(id) => ("session", id),
+            Actor::System(name) => ("system", name),
+        }
+    }
+}
+
+/// What a change was made to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subject {
+    Issue,
+    Goal,
+}
+
+impl Subject {
+    fn as_str(self) -> &'static str {
+        match self {
+            Subject::Issue => "issue",
+            Subject::Goal => "goal",
+        }
+    }
+}
+
+/// One change: what it did, from what, to what. `from` and `to` are snapshots (text the reader can read later, with
+/// ids where a row stands behind them), `Value::Null` where there was nothing.
+pub struct Change<'a> {
+    pub subject: Subject,
+    pub id: &'a str,
+    pub action: &'a str,
+    pub from: Value,
+    pub to: Value,
+}
+
+/// Records `change` by `actor` inside `tx`. The caller commits with [`Ledger::commit`].
+pub async fn record(
+    tx: &mut Transaction<'_, Sqlite>,
+    actor: &Actor,
+    change: Change<'_>,
+) -> Result<(), AppError> {
+    let (actor, actor_ref) = actor.columns();
+    sqlx::query(
+        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(now_ms())
+    .bind(actor)
+    .bind(actor_ref)
+    .bind(change.subject.as_str())
+    .bind(change.id)
+    .bind(change.action)
+    .bind(change.from.to_string())
+    .bind(change.to.to_string())
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// The revision every watcher of an issue or a goal follows: it moves after each commit that recorded a change.
+#[derive(Clone)]
+pub struct Ledger {
+    rev: Arc<watch::Sender<u64>>,
+}
+
+impl Default for Ledger {
+    fn default() -> Self {
+        Self {
+            rev: Arc::new(watch::Sender::new(0)),
+        }
+    }
+}
+
+impl Ledger {
+    /// Commits `tx`, then moves the revision.
+    pub async fn commit(&self, tx: Transaction<'_, Sqlite>) -> Result<(), AppError> {
+        tx.commit().await?;
+        self.rev.send_modify(|r| *r += 1);
+        Ok(())
+    }
+
+    pub fn watch(&self) -> watch::Receiver<u64> {
+        self.rev.subscribe()
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    async fn pool() -> (tempfile::TempDir, sqlx::SqlitePool) {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        (dir, pool)
+    }
+
+    /// Every function that writes an issue or a goal records the change, or takes the transaction of a caller that
+    /// does; nothing deletes from them or from the events. A new write without its event fails here.
+    #[test]
+    fn every_issue_and_goal_write_is_recorded_and_nothing_is_deleted() {
+        let tables = regex::Regex::new(
+            r"(UPDATE|INSERT INTO|DELETE FROM) (issues|issue_stages|issue_evidence|goals|goal_\w+|events)\b",
+        )
+        .unwrap();
+        let start = regex::Regex::new(r"^\s*(pub(\(\w+\))? )?(async )?fn ").unwrap();
+        let mut writes = 0;
+        for (file, source) in [
+            ("issues.rs", include_str!("issues.rs")),
+            ("goals.rs", include_str!("goals.rs")),
+            ("goals/group.rs", include_str!("goals/group.rs")),
+        ] {
+            let code = source.split("#[cfg(test)]").next().unwrap_or_default();
+            let mut functions: Vec<String> = vec![];
+            for line in code.lines() {
+                if start.is_match(line) || functions.is_empty() {
+                    functions.push(String::new());
+                }
+                if let Some(f) = functions.last_mut() {
+                    *f += line;
+                    *f += "\n";
+                }
+            }
+            for f in functions.iter().filter(|f| tables.is_match(f)) {
+                writes += 1;
+                let name = f.lines().next().unwrap_or_default().trim();
+                assert!(!f.contains("DELETE FROM"), "{file}: {name} deletes");
+                assert!(
+                    f.contains("ledger::record(") || f.contains("Transaction<"),
+                    "{file}: {name} writes without recording the change"
+                );
+            }
+        }
+        assert!(
+            writes > 20,
+            "the scan found only {writes} writing functions"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_change_and_its_event_are_kept_together_or_not_at_all() {
+        let (_dir, pool) = pool().await;
+        let ledger = Ledger::default();
+        let seen = ledger.watch();
+        sqlx::query(
+            "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms) \
+             VALUES ('i', '/w', 's', 'claude', 'T', 'B', 'saved', 0, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let change = || Change {
+            subject: Subject::Issue,
+            id: "i",
+            action: "title",
+            from: json!("T"),
+            to: json!("U"),
+        };
+
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("UPDATE issues SET title = 'U' WHERE id = 'i'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        record(&mut tx, &Actor::Session("s1".into()), change())
+            .await
+            .unwrap();
+        ledger.commit(tx).await.unwrap();
+        assert!(seen.has_changed().unwrap(), "a commit moves the revision");
+        let row: (String, String, String, String, String) = sqlx::query_as(
+            "SELECT actor, actor_ref, action, from_json, to_json FROM events WHERE subject_id = 'i'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            row,
+            (
+                "session".into(),
+                "s1".into(),
+                "title".into(),
+                "\"T\"".into(),
+                "\"U\"".into()
+            )
+        );
+
+        // The event can't be written: the change goes with it.
+        sqlx::query(
+            "CREATE TRIGGER refuse BEFORE INSERT ON events BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("UPDATE issues SET title = 'V' WHERE id = 'i'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert!(record(&mut tx, &Actor::Reader, change()).await.is_err());
+        drop(tx);
+        let title: String = sqlx::query_scalar("SELECT title FROM issues WHERE id = 'i'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(title, "U");
+    }
+}

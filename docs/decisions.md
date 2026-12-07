@@ -212,3 +212,27 @@ The token lives in `cli/mcp-token` beside the database (0600) and stays across r
 **Annotating a proposal.** The proposal's body is markdown rendered on the server (`Proposal.body_html`, `anvil_core::markdown`, as chat and the Guide). Commented text is marked with the CSS Custom Highlight API (`::highlight(anvil-annotation)` in `app.css`), found again by its text near its offset, so the `{@html}` DOM is never changed and no highlighter library is needed (Plannotator uses web-highlighter, which wraps the selection in `<mark>`s). The comment composer captures the key that opens it, so the terminal beside it never gets that key.
 
 **The conversation comes from the CLI's transcript (PR C).** At each Save or File, Anvil reads the session's file in its own CLI directory: Claude Code's `cli/claude/projects/<cwd>/<session>.jsonl` or pi's `cli/pi/sessions/--<cwd>--/<ts>_<session>.jsonl`. It keeps only the words of each turn (`anvil_core::local::transcript`): no thinking, tool calls or results, meta or side-chain entries. The record is what was said, never the agent's own account. The file is found by session id in any project folder, so a symlinked or canonicalised cwd doesn't matter. Filing saves first and sends the create once: a second File while one runs is refused (the `issues` server's set of issues being filed), and a refusal leaves the issue saved so File can be tried again. A create whose answer was lost can't be known without asking Forgejo, so a retry then may duplicate it.
+
+## The issue ledger (goals/workflow-in-app)
+
+An issue is Anvil's durable record of a piece of work, Anvil-only: Git and Forgejo never depend on it, and nothing
+mentions it outside Anvil unless the reader files it.
+
+- **Fixed values, display names elsewhere.** `issues.type` is `bug | idea | correction | work` (not `kind`, which is the
+  agent). `issues.state` is `open | in_progress | closed | parked`, NULL while `progress` is still a proposal (drafted,
+  approved); Save makes it open. The rules are `anvil_core::local::issue::transition`: open → in progress → closed or
+  parked, open → closed or parked, and closed or parked → open. A close needs evidence (a note, or the PR's url, kept
+  in `issue_evidence`); a park needs a reason. A goal setup moves an open issue to in progress, and a setup that never
+  starts moves it back.
+- **One event per change, in its transaction** (`local/ledger.rs`). `events` is append-only: actor (`reader` for every
+  RPC from the UI, `session` with its id for an agent's tool call, `system` with a name, `forgejo` for a merged PR),
+  subject (issue | goal) and id, action, and `from`/`to` JSON snapshots readable on their own. A change whose event
+  fails to write is rolled back with it. Comments are events (no editing yet).
+- **Nothing is deleted.** Cancel on a New issue session archives its unsaved issue (`archived_ms`, out of the lists);
+  a goal whose setup session never starts stays as `setup_failed`, out of the lists, the live-goal check and slug
+  reuse.
+- **Live by revision.** One `watch` revision, shared by the issues and goals servers, moves after every commit that
+  recorded a change; `WatchIssue` reads the issue again on each move. The revision is in memory: a page that reconnects
+  after a restart reads the whole issue again, so nothing is missed.
+- Goal events are recorded, not yet shown on the goal page.
+

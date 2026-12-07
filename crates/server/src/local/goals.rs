@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 use crate::actors::AppError;
 use crate::local::issues::Issues;
+use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 use crate::local::proposals::{Answer, Board};
 use crate::local::terminals::{SETUP, Terminals};
 use crate::otp::{CallError, ChildSpec, Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
@@ -25,6 +26,17 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// An issue's state change made with its goal: the event, naming the goal.
+fn issue_state<'a>(issue: &'a str, from: &str, to: &str, goal: &str) -> Change<'a> {
+    Change {
+        subject: Subject::Issue,
+        id: issue,
+        action: "state",
+        from: json!({ "state": from }),
+        to: json!({ "state": to, "goal": goal }),
+    }
 }
 
 fn new_id() -> String {
@@ -65,6 +77,8 @@ fn word(decision: Decision) -> Option<&'static str> {
 
 pub struct GoalsServer {
     pool: SqlitePool,
+    /// Every change to a goal (and the issue a setup starts) is recorded here.
+    ledger: Ledger,
     board: Board,
     terminals: Terminals,
     issues: Issues,
@@ -78,6 +92,7 @@ pub struct GoalsServer {
 pub struct Goals {
     server: Handle<GoalsServer>,
     board: Board,
+    ledger: Ledger,
 }
 
 /// The server is restarting (or gone): the call is refused, not lost.
@@ -87,10 +102,11 @@ fn down(e: CallError) -> AppError {
 
 impl Goals {
     /// The handle; nothing runs until `child_spec` is started under the root, after the board, terminals and issues.
-    pub fn new(board: Board) -> Self {
+    pub fn new(board: Board, ledger: Ledger) -> Self {
         Self {
             server: Handle::new(),
             board,
+            ledger,
         }
     }
 
@@ -98,7 +114,13 @@ impl Goals {
         ChildSpec::worker(
             "goals",
             &self.server,
-            (pool, self.board.clone(), terminals, issues),
+            (
+                pool,
+                self.ledger.clone(),
+                self.board.clone(),
+                terminals,
+                issues,
+            ),
         )
     }
 
@@ -448,17 +470,18 @@ pub mod goal {
 }
 
 impl GenServer for GoalsServer {
-    type Args = (SqlitePool, Board, Terminals, Issues);
+    type Args = (SqlitePool, Ledger, Board, Terminals, Issues);
     type Call = goal::Call;
     type Cast = goal::Cast;
     type Info = ();
 
     async fn init(
-        (pool, board, terminals, issues): Self::Args,
+        (pool, ledger, board, terminals, issues): Self::Args,
         _: &Ctx<Self>,
     ) -> Result<Self, String> {
         Ok(Self {
             pool,
+            ledger,
             board,
             terminals,
             issues,
@@ -614,7 +637,8 @@ impl GoalsServer {
                 .fetch_optional(self.pool())
                 .await?;
         let continued_by: Option<String> = sqlx::query_scalar(
-            "SELECT id FROM goals WHERE continues_id = ? ORDER BY created_ms DESC LIMIT 1",
+            "SELECT id FROM goals WHERE continues_id = ? AND progress != 'setup_failed' \
+             ORDER BY created_ms DESC LIMIT 1",
         )
         .bind(&r.0)
         .fetch_optional(self.pool())
@@ -645,10 +669,12 @@ impl GoalsServer {
 
     /// A slug no other goal in `cwd` has: `base`, then `base-2`, `base-3`…
     async fn free_slug(&self, cwd: &str, base: &str) -> Result<String, AppError> {
-        let taken: Vec<String> = sqlx::query_scalar("SELECT slug FROM goals WHERE cwd = ?")
-            .bind(cwd)
-            .fetch_all(self.pool())
-            .await?;
+        let taken: Vec<String> = sqlx::query_scalar(
+            "SELECT slug FROM goals WHERE cwd = ? AND progress != 'setup_failed'",
+        )
+        .bind(cwd)
+        .fetch_all(self.pool())
+        .await?;
         let mut slug = base.to_owned();
         let mut n = 2;
         while taken.contains(&slug) {
@@ -658,7 +684,9 @@ impl GoalsServer {
         Ok(slug)
     }
 
-    /// Creates the goal and starts its setup session with `prompt`. A failed start leaves no goal behind.
+    /// Creates the goal and starts its setup session with `prompt`; an open issue moves to in progress with it. A
+    /// failed start leaves the goal `setup_failed` (kept, never deleted, and out of every list and check) and the
+    /// issue as it was.
     #[allow(clippy::too_many_arguments)]
     async fn create(
         &self,
@@ -678,6 +706,7 @@ impl GoalsServer {
         let id = new_id();
         let slug = self.free_slug(cwd, &slugify(slug)).await?;
         let now = now_ms();
+        let mut tx = self.pool().begin().await?;
         sqlx::query(
             "INSERT INTO goals (id, issue_id, continues_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
              VALUES (?, ?, ?, ?, ?, ?, ?, 'setup', ?, ?)",
@@ -691,8 +720,34 @@ impl GoalsServer {
         .bind(kind)
         .bind(now)
         .bind(now)
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
+        let created = Change {
+            subject: Subject::Goal,
+            id: &id,
+            action: "created",
+            from: Value::Null,
+            to: json!({ "title": title, "slug": slug, "issue": issue_id, "continues": continues, "kind": kind }),
+        };
+        ledger::record(&mut tx, &Actor::Reader, created).await?;
+        let started = sqlx::query(
+            "UPDATE issues SET state = 'in_progress', updated_ms = ? WHERE id = ? AND state = 'open'",
+        )
+        .bind(now)
+        .bind(issue_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        if started {
+            ledger::record(
+                &mut tx,
+                &Actor::Reader,
+                issue_state(issue_id, "open", "in_progress", &id),
+            )
+            .await?;
+        }
+        self.ledger.commit(tx).await?;
         let session = match self
             .terminals
             .start_session(kind, cwd, prompt, &command, (0, 0), SETUP)
@@ -700,34 +755,84 @@ impl GoalsServer {
         {
             Ok(s) => s,
             Err(e) => {
-                sqlx::query("DELETE FROM goals WHERE id = ?")
-                    .bind(&id)
-                    .execute(self.pool())
+                self.setup_failed(&id, issue_id, started, &format!("{e:?}"))
                     .await?;
                 return Err(e);
             }
         };
-        let linked = sqlx::query("UPDATE goals SET session_id = ? WHERE id = ?")
-            .bind(&session.id)
-            .bind(&id)
-            .execute(self.pool())
-            .await;
+        let linked = self.link_session(&id, &session.id).await;
         if let Err(e) = linked {
             // A goal without its session could never be cancelled or closed: undo both.
             // The link's error is the one returned; an undo that fails too is only reported.
             if let Err(u) = self.terminals.end(&session.id, "cancelled").await {
                 eprintln!("anvil: ending an unlinked setup session failed: {u:?}");
             }
-            let undo = sqlx::query("DELETE FROM goals WHERE id = ?")
-                .bind(&id)
-                .execute(self.pool())
-                .await;
-            if let Err(u) = undo {
-                eprintln!("anvil: deleting an unlinked goal failed: {u:?}");
+            if let Err(u) = self
+                .setup_failed(&id, issue_id, started, &format!("{e:?}"))
+                .await
+            {
+                eprintln!("anvil: marking an unlinked goal failed: {u:?}");
             }
-            return Err(e.into());
+            return Err(e);
         }
         Ok((self.goal(&id).await?, session.id))
+    }
+
+    async fn link_session(&self, id: &str, session: &str) -> Result<(), AppError> {
+        let mut tx = self.pool().begin().await?;
+        sqlx::query("UPDATE goals SET session_id = ? WHERE id = ?")
+            .bind(session)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        let change = Change {
+            subject: Subject::Goal,
+            id,
+            action: "setup_session",
+            from: Value::Null,
+            to: json!({ "session": session }),
+        };
+        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        self.ledger.commit(tx).await
+    }
+
+    /// The setup session never started (or couldn't be linked): the goal is kept as `setup_failed`, and an issue it
+    /// had moved to in progress is open again.
+    async fn setup_failed(
+        &self,
+        id: &str,
+        issue_id: &str,
+        started: bool,
+        why: &str,
+    ) -> Result<(), AppError> {
+        let mut tx = self.pool().begin().await?;
+        sqlx::query("UPDATE goals SET progress = 'setup_failed', updated_ms = ? WHERE id = ?")
+            .bind(now_ms())
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        let change = Change {
+            subject: Subject::Goal,
+            id,
+            action: "progress",
+            from: json!({ "progress": "setup" }),
+            to: json!({ "progress": "setup_failed", "why": why }),
+        };
+        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        if started {
+            sqlx::query("UPDATE issues SET state = 'open', updated_ms = ? WHERE id = ? AND state = 'in_progress'")
+                .bind(now_ms())
+                .bind(issue_id)
+                .execute(&mut *tx)
+                .await?;
+            ledger::record(
+                &mut tx,
+                &Actor::Reader,
+                issue_state(issue_id, "in_progress", "open", id),
+            )
+            .await?;
+        }
+        self.ledger.commit(tx).await
     }
 
     /// Set up goal on a saved issue: a setup session with the issue as its prompt.
@@ -790,19 +895,22 @@ impl GoalsServer {
             .ok_or_else(|| AppError::Precondition("This session sets up no goal.".into()))
     }
 
+    /// A setup session's proposal, kept as the next stage of its kind.
     async fn put_stage(
         &self,
+        session: &str,
         goal: &str,
         stage: &str,
         markdown: &str,
         json: &Value,
     ) -> Result<i64, AppError> {
+        let mut tx = self.pool().begin().await?;
         let n: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(n), 0) + 1 FROM goal_stages WHERE goal_id = ? AND stage = ?",
         )
         .bind(goal)
         .bind(stage)
-        .fetch_one(self.pool())
+        .fetch_one(&mut *tx)
         .await?;
         sqlx::query(
             "INSERT INTO goal_stages (goal_id, stage, n, markdown, json, created_ms) VALUES (?, ?, ?, ?, ?, ?)",
@@ -813,8 +921,17 @@ impl GoalsServer {
         .bind(markdown)
         .bind(json.to_string())
         .bind(now_ms())
-        .execute(self.pool())
+        .execute(&mut *tx)
         .await?;
+        let change = Change {
+            subject: Subject::Goal,
+            id: goal,
+            action: "proposed",
+            from: Value::Null,
+            to: json!({ "stage": stage, "n": n }),
+        };
+        ledger::record(&mut tx, &Actor::Session(session.to_owned()), change).await?;
+        self.ledger.commit(tx).await?;
         Ok(n)
     }
 
@@ -915,7 +1032,13 @@ impl GoalsServer {
         }
         let proposal = json!({ "questions": list });
         let n = self
-            .put_stage(&goal, "interview", &md, &json!({ "proposal": proposal }))
+            .put_stage(
+                session,
+                &goal,
+                "interview",
+                &md,
+                &json!({ "proposal": proposal }),
+            )
             .await?;
         Ok(self.put_up(
             session,
@@ -968,7 +1091,13 @@ impl GoalsServer {
         };
         let proposal = json!({ "facts": list, "previous": previous });
         let n = self
-            .put_stage(&goal, "facts", &md, &json!({ "proposal": proposal }))
+            .put_stage(
+                session,
+                &goal,
+                "facts",
+                &md,
+                &json!({ "proposal": proposal }),
+            )
             .await?;
         Ok(self.put_up(
             session,
@@ -1008,6 +1137,7 @@ impl GoalsServer {
         })?;
         let n = self
             .put_stage(
+                session,
                 &goal,
                 "plan",
                 markdown,
@@ -1049,13 +1179,14 @@ impl GoalsServer {
             serde_json::from_str(result)
                 .map_err(|e| AppError::Invalid(format!("The answer is not JSON: {e}")))?
         };
+        let mut tx = self.pool().begin().await?;
         let old: Option<String> = sqlx::query_scalar(
             "SELECT json FROM goal_stages WHERE goal_id = ? AND stage = ? AND n = ?",
         )
         .bind(&p.goal_id)
         .bind(&p.kind)
         .bind(p.n)
-        .fetch_optional(self.pool())
+        .fetch_optional(&mut *tx)
         .await?;
         let mut record: Value = old
             .and_then(|j| serde_json::from_str(&j).ok())
@@ -1068,8 +1199,17 @@ impl GoalsServer {
             .bind(&p.goal_id)
             .bind(&p.kind)
             .bind(p.n)
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await?;
+        let change = Change {
+            subject: Subject::Goal,
+            id: &p.goal_id,
+            action: "decided",
+            from: json!({ "stage": p.kind, "n": p.n }),
+            to: json!({ "decision": w, "feedback": feedback.trim() }),
+        };
+        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        self.ledger.commit(tx).await?;
         let answer = Answer::Decided {
             decision,
             feedback: feedback.trim().to_owned(),
@@ -1142,20 +1282,44 @@ impl GoalsServer {
             .bind(&goal)
             .execute(&mut *tx)
             .await?;
-        tx.commit().await?;
-        Ok(())
+        let change = Change {
+            subject: Subject::Goal,
+            id: &goal,
+            action: "progress",
+            from: json!({ "progress": "setup" }),
+            to: json!({ "progress": "ready", "groups": parsed.groups.len() }),
+        };
+        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        self.ledger.commit(tx).await
     }
 
     /// Cancel on a setup session: the goal stays, "setup cancelled"; its issue can be set up again.
     async fn cancel_setup(&self, session: &str) -> Result<(), AppError> {
         // The row first: the session has ended, so a Cancel that failed after it could not be tried again.
-        sqlx::query(
-            "UPDATE goals SET progress = 'setup_cancelled', updated_ms = ? WHERE session_id = ? AND progress = 'setup'",
-        )
-        .bind(now_ms())
-        .bind(session)
-        .execute(self.pool())
-        .await?;
+        let mut tx = self.pool().begin().await?;
+        let ids: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM goals WHERE session_id = ? AND progress = 'setup'")
+                .bind(session)
+                .fetch_all(&mut *tx)
+                .await?;
+        for id in &ids {
+            sqlx::query(
+                "UPDATE goals SET progress = 'setup_cancelled', updated_ms = ? WHERE id = ?",
+            )
+            .bind(now_ms())
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+            let change = Change {
+                subject: Subject::Goal,
+                id,
+                action: "progress",
+                from: json!({ "progress": "setup" }),
+                to: json!({ "progress": "setup_cancelled" }),
+            };
+            ledger::record(&mut tx, &Actor::Reader, change).await?;
+        }
+        self.ledger.commit(tx).await?;
         self.board.withdraw(session).await;
         Ok(())
     }
@@ -1198,7 +1362,15 @@ impl GoalsServer {
         .bind(id)
         .execute(&mut *tx)
         .await?;
-        tx.commit().await?;
+        let change = Change {
+            subject: Subject::Goal,
+            id,
+            action: "progress",
+            from: json!({ "progress": "ready" }),
+            to: json!({ "progress": "ended", "reason": reason }),
+        };
+        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        self.ledger.commit(tx).await?;
         self.goal(id).await
     }
 
@@ -1288,20 +1460,29 @@ impl GoalsServer {
         if text.is_empty() {
             return Err(AppError::Invalid("Write the correction.".into()));
         }
+        let mut tx = self.pool().begin().await?;
         sqlx::query("INSERT INTO goal_corrections (goal_id, created_ms, replaces, text) VALUES (?, ?, ?, ?)")
             .bind(id)
             .bind(now_ms())
             .bind(replaces.trim())
             .bind(text)
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await?;
-        Ok(())
+        let change = Change {
+            subject: Subject::Goal,
+            id,
+            action: "correction",
+            from: json!(replaces.trim()),
+            to: json!(text),
+        };
+        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        self.ledger.commit(tx).await
     }
 
     /// Every goal, newest first.
     async fn list(&self) -> Result<Vec<Goal>, AppError> {
         let rows: Vec<Row> = sqlx::query_as(&format!(
-            "SELECT {COLUMNS} FROM goals ORDER BY created_ms DESC"
+            "SELECT {COLUMNS} FROM goals WHERE progress != 'setup_failed' ORDER BY created_ms DESC"
         ))
         .fetch_all(self.pool())
         .await?;
@@ -1617,8 +1798,9 @@ mod tests {
         let board = stopped_board().await;
         let server = GoalsServer {
             pool: pool.clone(),
+            ledger: Ledger::default(),
             terminals: Terminals::new(pool.clone()).unwrap(),
-            issues: Issues::new(board.clone()),
+            issues: Issues::new(board.clone(), Ledger::default()),
             board,
             busy: HashSet::new(),
         };
@@ -1630,6 +1812,19 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(progress, "setup_cancelled");
+        let event: (String, String, String) =
+            sqlx::query_as("SELECT actor, subject_id, to_json FROM events WHERE subject = 'goal'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            event,
+            (
+                "reader".into(),
+                "g".into(),
+                r#"{"progress":"setup_cancelled"}"#.into()
+            )
+        );
     }
 
     #[test]
