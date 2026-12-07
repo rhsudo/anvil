@@ -20,6 +20,12 @@ export function opened(list: OpenPr[], pr: OpenPr): OpenPr[] {
 	return list.map((t, i) => (i === at ? { ...t, title: pr.title } : t));
 }
 
+/** The list with `pr`'s title known, when its tab is open. A closed tab stays closed: a page that finishes loading
+ * just after its tab was closed must not bring the tab back. */
+export function retitled(list: OpenPr[], pr: OpenPr): OpenPr[] {
+	return list.some((t) => tabKey(t) === tabKey(pr)) ? opened(list, pr) : list;
+}
+
 /**
  * The list without `key`, and where to go: `next` is undefined when the closed tab was not the one showing, the
  * neighbour that takes its place (the one after it, else the one before) when it was, and null when none is left.

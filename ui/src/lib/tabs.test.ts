@@ -1,7 +1,7 @@
 // The tab strip's rules (ui/src/lib/tabs.ts).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { closed, opened, tabKey, type OpenPr } from './tabs.ts';
+import { closed, opened, retitled, tabKey, type OpenPr } from './tabs.ts';
 
 const a: OpenPr = { repo: 'rh/anvil', number: 60, title: 'Group sessions 3a' };
 const b: OpenPr = { repo: 'rh/anvil', number: 66, title: 'Tauri 3' };
@@ -26,4 +26,10 @@ void test('closing another tab stays put; closing the one showing moves to the n
 	assert.deepEqual(closed(list, tabKey(c), tabKey(c)).next, b);
 	assert.equal(closed([a], tabKey(a), tabKey(a)).next, null);
 	assert.deepEqual(closed(list, 'rh/anvil#1', tabKey(a)), { list, next: undefined });
+});
+
+void test('a title names an open tab but never reopens a closed one', () => {
+	assert.deepEqual(retitled([{ ...a, title: '' }, b], a), [a, b]);
+	const list = [b];
+	assert.equal(retitled(list, a), list);
 });
