@@ -965,6 +965,8 @@ fn check_proto(c: &anvil_core::pr::checks::PrCheck, now: i64) -> pb::PrCheck {
 pub struct GetChecks {
     pub repo: String,
     pub number: u64,
+    /// A commit to read instead of the PR's head (an agent's branch with no PR yet); empty: the PR's head.
+    pub sha: String,
 }
 
 pub struct GetJobLog {
@@ -977,6 +979,8 @@ pub struct GetJobLog {
     pub checked: bool,
     /// Steps not to read again while the job runs: the stream has their whole log.
     pub skip: Vec<u32>,
+    /// The job must be a run of this commit instead of the PR's head; empty: the PR's head.
+    pub sha: String,
 }
 
 /// A log as the page shows it: by step when it is split, else whole; ANSI codes stripped.
@@ -1942,14 +1946,18 @@ impl HandleCall<GetChecks> for PrActor {
             from_forgejo_job, from_forgejo_status, ordered_checks,
         };
         let pool = self.pool.clone();
-        let GetChecks { repo, number } = msg;
+        let GetChecks { repo, number, sha } = msg;
         let job = async move {
             let f = client(&pool).await?;
             let base = actors::base(&pool).await?.unwrap_or_default();
-            let (member, _) = host::pull_with_base(&f, &repo, number, Role::Watched)
-                .await
-                .map_err(host_error(&repo))?;
-            let sha = member.head_sha.clone();
+            let sha = if sha.is_empty() {
+                let (member, _) = host::pull_with_base(&f, &repo, number, Role::Watched)
+                    .await
+                    .map_err(host_error(&repo))?;
+                member.head_sha
+            } else {
+                sha
+            };
             let (runs, statuses) = futures::try_join!(
                 host::action_runs(&f, &repo, &sha),
                 host::commit_statuses(&f, &repo, &sha),
@@ -2018,6 +2026,7 @@ impl HandleCall<GetJobLog> for PrActor {
             attempt,
             checked,
             skip,
+            sha,
         } = msg;
         let job = async move {
             // Ownership first, even for a stored log: the store is shared by every account signed in here.
@@ -2026,10 +2035,15 @@ impl HandleCall<GetJobLog> for PrActor {
                 .await
                 .map_err(host_error(&repo))?;
             if !checked {
-                let (member, _) = host::pull_with_base(&f, &repo, number, Role::Watched)
-                    .await
-                    .map_err(host_error(&repo))?;
-                let runs = host::action_runs(&f, &repo, &member.head_sha)
+                let head = if sha.is_empty() {
+                    let (member, _) = host::pull_with_base(&f, &repo, number, Role::Watched)
+                        .await
+                        .map_err(host_error(&repo))?;
+                    member.head_sha
+                } else {
+                    sha
+                };
+                let runs = host::action_runs(&f, &repo, &head)
                     .await
                     .map_err(host_error(&repo))?;
                 let run_id = job.get("run_id").and_then(serde_json::Value::as_i64);

@@ -24,14 +24,20 @@ use crate::actors::AppError;
 use crate::forgejo::host::Secret;
 use crate::local::goals::Goals;
 use crate::local::issues::{Answer, Issues};
+use crate::local::ledger::Actor;
 use crate::local::terminals::Terminals;
+use crate::otp::Handle;
 use crate::proto::anvil::v1::Decision;
+use crate::review::pr::{GetChecks, GetJobLog, PrActor};
+use anvil_core::local::issue::Evidence;
 
 #[derive(Clone)]
 pub struct Mcp {
     issues: Issues,
     goals: Goals,
     terminals: Terminals,
+    /// The PR page's checks and job logs, read for the CI tools with the reader's token (never shown to the agent).
+    pr: Handle<PrActor>,
     /// The terminal session this connection named in its hello.
     session: String,
 }
@@ -64,6 +70,7 @@ pub fn serve(
     issues: Issues,
     goals: Goals,
     terminals: Terminals,
+    pr: Handle<PrActor>,
 ) -> std::io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
@@ -77,6 +84,7 @@ pub fn serve(
         issues,
         goals,
         terminals,
+        pr,
         session: String::new(),
     };
     tokio::spawn(async move {
@@ -134,6 +142,13 @@ async fn connection(stream: UnixStream, mut mcp: Mcp, token: Secret) {
                 .await
                 .unwrap_or_default();
         }
+        "plan" => {
+            let answer = plan(&mcp, &hello.session, &hello.input, &mut read).await;
+            write
+                .write_all(reply(answer).as_bytes())
+                .await
+                .unwrap_or_default();
+        }
         "mcp" => {
             if write.write_all(reply(json!({})).as_bytes()).await.is_err() {
                 return;
@@ -176,6 +191,56 @@ pub async fn stop(goals: &Goals, session: &str, input: &serde_json::Value) -> se
         Err(_) => vec![],
     };
     stop_decision(again, &open)
+}
+
+/// The draft gate (goals/workflow-in-app): a group session leaving plan mode (Claude Code's `ExitPlanMode` hook,
+/// `anvil hook plan`, or pi's `exit_plan_mode`) waits here for the reader's decision on its plan, put up as the
+/// group's draft. `{}` for any other session: no gate. The answer is `{decision: approved | denied, feedback}`; the
+/// relay or the extension turns it into its CLI's own words. The hook closing, or the session ending, withdraws it.
+pub async fn plan(
+    mcp: &Mcp,
+    session: &str,
+    input: &serde_json::Value,
+    read: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> serde_json::Value {
+    let markdown = input["tool_input"]["plan"].as_str().unwrap_or_default();
+    let proposal = match mcp.goals.propose_draft(session, markdown).await {
+        Ok(Some(p)) => p,
+        Ok(None) => return json!({}),
+        Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
+            return json!({ "decision": "denied", "feedback": m });
+        }
+        Err(e) => return json!({ "error": format!("{e:?}") }),
+    };
+    let answer = mcp.goals.put(proposal);
+    tokio::pin!(answer);
+    let mut every = tokio::time::interval(Duration::from_secs(2));
+    let mut byte = [0u8; 1];
+    let answer = loop {
+        tokio::select! {
+            a = &mut answer => break a,
+            // The relay never writes after its hello: anything here is it going away.
+            _ = read.read(&mut byte) => break mcp.withdraw(session).await,
+            _ = every.tick() => if !mcp.terminals.running(session).await {
+                break mcp.withdraw(session).await;
+            }
+        }
+    };
+    match answer {
+        Answer::Decided {
+            decision, feedback, ..
+        } => {
+            let word = if decision == Decision::DECISION_DENY {
+                "denied"
+            } else {
+                "approved"
+            };
+            json!({ "decision": word, "feedback": feedback })
+        }
+        Answer::Cancelled => {
+            json!({ "decision": "denied", "feedback": "The plan was withdrawn without a decision." })
+        }
+    }
 }
 
 /// The Stop hook's answer: block (with what to do) while steps are open, unless this stop follows a block.
@@ -323,6 +388,82 @@ fn group_tools() -> Vec<Tool> {
     ]
 }
 
+/// The tools of every agent session (goals/workflow-in-app): issues through Anvil, and CI read for the agent.
+fn ledger_tools() -> Vec<Tool> {
+    vec![
+        tool(
+            "issue_create",
+            "Record an idea, a bug, a plan correction or a piece of work as an Anvil issue, saved and open. This is \
+             the only way to record one: never write it to a file. Anvil notes this session's goal and group. A \
+             correction keeps the plan's wording it replaces; the plan's text is never edited.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "type": { "type": "string", "enum": ["bug", "idea", "correction", "work"] },
+                    "title": { "type": "string" },
+                    "body": { "type": "string", "description": "Markdown." },
+                    "replaces": { "type": "string", "description": "A correction: the plan's or a fact's wording it replaces (required for a correction)." },
+                    "goal": { "type": "string", "description": "A correction to another goal than this session's: its id." }
+                },
+                "required": ["type", "title", "body"]
+            }),
+        ),
+        tool(
+            "issue_comment",
+            "Comment on an Anvil issue; kept in its history.",
+            json!({
+                "type": "object",
+                "properties": { "id": { "type": "string" }, "body": { "type": "string", "description": "Markdown." } },
+                "required": ["id", "body"]
+            }),
+        ),
+        tool(
+            "issue_set_state",
+            "Move an Anvil issue: open, in_progress, closed or parked. Closing needs evidence (what fixed it, or the \
+             pull request's url); parking needs a reason.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "state": { "type": "string", "enum": ["open", "in_progress", "closed", "parked"] },
+                    "reason": { "type": "string", "description": "Why it is parked." },
+                    "evidence": { "type": "string", "description": "What closed it: a note, or the PR's url." }
+                },
+                "required": ["id", "state"]
+            }),
+        ),
+        tool(
+            "issue_history",
+            "An Anvil issue's whole record as markdown: the issue, its type and state, evidence, each proposal and \
+             decision, the conversation it came from, and every change and comment with who made it.",
+            json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }),
+        ),
+        tool(
+            "ci_status",
+            "The checks on Forgejo for this session's branch head (pushed), or for a pull request: each job's name, \
+             state and job id. Anvil reads them on your behalf.",
+            json!({
+                "type": "object",
+                "properties": { "pr": { "type": "integer", "description": "A pull request number in this repository; leave out for the branch head." } }
+            }),
+        ),
+        tool(
+            "job_log",
+            "One job's log from ci_status (or one step of it): Anvil's stored log, or read from Forgejo when it isn't \
+             stored yet.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "job": { "type": "integer", "description": "The job id from ci_status." },
+                    "step": { "type": "integer", "description": "One step's number; leave out for every step." },
+                    "pr": { "type": "integer", "description": "The pull request ci_status read; leave out for the branch head." }
+                },
+                "required": ["job"]
+            }),
+        ),
+    ]
+}
+
 fn text(s: impl Into<String>) -> Result<CallToolResponse, McpError> {
     Ok(CallToolResult::success(vec![ContentBlock::text(s.into())]).into())
 }
@@ -365,6 +506,7 @@ impl ServerHandler for Mcp {
         let mut tools = vec![propose_issue()];
         tools.extend(setup_tools());
         tools.extend(group_tools());
+        tools.extend(ledger_tools());
         Ok(ListToolsResult::with_all_items(tools))
     }
 
@@ -380,6 +522,25 @@ impl ServerHandler for Mcp {
             "group_status" | "complete_step" | "record_deviation" | "finish_group"
         ) {
             return self.call_group_tool(&name, request, session).await;
+        }
+        if matches!(
+            name.as_str(),
+            "issue_create"
+                | "issue_comment"
+                | "issue_set_state"
+                | "issue_history"
+                | "ci_status"
+                | "job_log"
+        ) {
+            let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
+            return match self.call_ledger_tool(&name, &args, &session).await {
+                Ok(t) => text(t),
+                // What the agent must fix is its tool result, not a protocol error.
+                Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
+                    Ok(CallToolResult::error(vec![ContentBlock::text(m)]).into())
+                }
+                Err(e) => Err(McpError::internal_error(format!("{e:?}"), None)),
+            };
         }
         if name != "propose_issue" {
             return self.call_setup_tool(&name, request, context, session).await;
@@ -564,6 +725,143 @@ impl Mcp {
             }
             Err(e) => Err(McpError::internal_error(format!("{e:?}"), None)),
         }
+    }
+}
+
+impl Mcp {
+    /// The issue and CI tools, for any session Anvil started for an agent. Every change is the session's.
+    async fn call_ledger_tool(
+        &self,
+        name: &str,
+        args: &serde_json::Value,
+        session: &str,
+    ) -> Result<String, AppError> {
+        let Some((purpose, kind, cwd)) = self.terminals.agent_session(session).await else {
+            return Err(AppError::Precondition(format!(
+                "{name} works only in a running session started by Anvil."
+            )));
+        };
+        let field = |k: &str| args[k].as_str().unwrap_or_default().trim().to_owned();
+        let actor = Actor::Session(session.to_owned());
+        match name {
+            "issue_create" => {
+                if purpose == crate::local::terminals::ISSUE {
+                    return Err(AppError::Precondition(
+                        "This is a New issue session: propose the issue with propose_issue, for the reader to \
+                         approve."
+                            .into(),
+                    ));
+                }
+                let new = crate::local::issues::NewIssue {
+                    actor,
+                    session: session.to_owned(),
+                    kind: kind.as_str().to_owned(),
+                    cwd,
+                    r#type: field("type"),
+                    title: field("title"),
+                    body: field("body"),
+                    goal: field("goal"),
+                    replaces: field("replaces"),
+                };
+                let i = self.issues.create(new).await?;
+                Ok(format!("created: issue {} ({}, open).", i.id, i.r#type))
+            }
+            "issue_comment" => {
+                self.issues
+                    .comment(actor, &field("id"), &field("body"))
+                    .await?;
+                Ok("commented.".into())
+            }
+            "issue_set_state" => {
+                let note = field("evidence");
+                let evidence = (!note.is_empty()).then(|| {
+                    if note.starts_with("http://") || note.starts_with("https://") {
+                        Evidence::Pr(note)
+                    } else {
+                        Evidence::Note(note)
+                    }
+                });
+                let to = field("state");
+                let i = self
+                    .issues
+                    .set_state(actor, &field("id"), &to, &field("reason"), evidence)
+                    .await?;
+                Ok(format!("{}: issue {}.", i.state, i.id))
+            }
+            "issue_history" => Ok(self.issues.get(&field("id")).await?.markdown),
+            "ci_status" => {
+                let (repo, number, sha) = self.ci_head(&cwd, args).await?;
+                let got = self
+                    .pr
+                    .send(GetChecks { repo, number, sha })
+                    .await
+                    .map_err(|e| AppError::Precondition(format!("Anvil's PR server: {e:?}")))??;
+                let mut out = format!("head {}: {}\n", got.head_sha, got.summary);
+                for c in &got.checks {
+                    let job = if c.job_id > 0 {
+                        format!(" (job {})", c.job_id)
+                    } else {
+                        String::new()
+                    };
+                    out += &format!("- {}: {}{job}\n", c.name, c.label);
+                    for st in &c.steps {
+                        out += &format!("  - step {} {}: {}\n", st.number, st.name, st.label);
+                    }
+                }
+                Ok(out)
+            }
+            _ => {
+                let (repo, number, sha) = self.ci_head(&cwd, args).await?;
+                let job_id = args["job"].as_i64().unwrap_or_default();
+                let step = args["step"].as_u64();
+                let got = self
+                    .pr
+                    .send(GetJobLog {
+                        repo,
+                        number,
+                        job_id,
+                        attempt: 0,
+                        checked: false,
+                        skip: vec![],
+                        sha,
+                    })
+                    .await
+                    .map_err(|e| AppError::Precondition(format!("Anvil's PR server: {e:?}")))??;
+                if !got.refused.is_empty() {
+                    return Ok(format!("not stored: {}", got.refused));
+                }
+                if got.steps.is_empty() {
+                    return Ok(got.text);
+                }
+                let steps = got
+                    .steps
+                    .iter()
+                    .filter(|s| step.is_none_or(|n| u64::from(s.number) == n));
+                Ok(steps
+                    .map(|s| format!("## step {}\n\n{}\n", s.number, s.text))
+                    .collect())
+            }
+        }
+    }
+
+    /// The repository, and the PR or commit the CI tools read: `pr`, or the branch head of the session's folder.
+    async fn ci_head(
+        &self,
+        cwd: &str,
+        args: &serde_json::Value,
+    ) -> Result<(String, u64, String), AppError> {
+        let repo = self.issues.repo(cwd).await?;
+        if repo.is_empty() {
+            return Err(AppError::Precondition(
+                "This folder's origin is not on the configured Forgejo: there is no CI to read."
+                    .into(),
+            ));
+        }
+        if let Some(n) = args["pr"].as_u64() {
+            return Ok((repo, n, String::new()));
+        }
+        let head = crate::local::git(cwd, &["rev-parse", "HEAD"]).await?;
+        Ok((repo, 0, String::from_utf8_lossy(&head).trim().to_owned()))
     }
 }
 

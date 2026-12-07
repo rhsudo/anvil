@@ -29,6 +29,7 @@ pub fn subcommand(args: &[String]) -> Option<io::Result<()>> {
         ),
         (Some("mcp"), _) => Some(path(2, "anvil mcp <socket>").and_then(mcp)),
         (Some("hook"), Some("stop")) => Some(path(3, "anvil hook stop <socket>").map(stop)),
+        (Some("hook"), Some("plan")) => Some(path(3, "anvil hook plan <socket>").map(plan)),
         _ => None,
     }
 }
@@ -222,4 +223,49 @@ fn stop(socket: &Path) {
         .filter(|answer| answer.get("error").is_none())
         .unwrap_or_else(|| json!({}));
     println!("{answer}");
+}
+
+/// `hook plan <socket>`: Claude Code's `PreToolUse` hook on `ExitPlanMode`. Anvil holds it until the reader decides on
+/// the plan (`mcp::plan`). Anvil unreachable or the call refused: deny, so plan mode holds (fail closed).
+fn plan(socket: &Path) {
+    let input = io::read_to_string(io::stdin())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    let answer = open(socket, &hello("plan", input)).ok().map(|(a, _)| a);
+    println!("{}", plan_hook_output(answer.as_ref()));
+}
+
+/// Anvil's decision in Claude Code's `PreToolUse` words: allow, deny with the reader's feedback, or `{}` (no gate).
+fn plan_hook_output(answer: Option<&Value>) -> Value {
+    let decide = |decision: &str, reason: String| {
+        json!({ "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": decision,
+            "permissionDecisionReason": reason,
+        } })
+    };
+    let Some(answer) = answer.filter(|a| a.get("error").is_none()) else {
+        return decide(
+            "deny",
+            "Anvil could not be reached, so the plan cannot be approved: stay in plan mode and try again when \
+             Anvil runs."
+                .into(),
+        );
+    };
+    let feedback = answer["feedback"].as_str().unwrap_or_default().trim();
+    match answer["decision"].as_str() {
+        Some("approved") => decide(
+            "allow",
+            "The reader approved the plan in Anvil; group_status has their feedback.".into(),
+        ),
+        Some(_) => decide(
+            "deny",
+            format!(
+                "The reader did not approve the plan in Anvil. Revise it with their feedback, then leave plan mode \
+                 again.\n\n# Feedback\n\n{feedback}"
+            ),
+        ),
+        None => json!({}),
+    }
 }

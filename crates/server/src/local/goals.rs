@@ -171,6 +171,22 @@ impl Goals {
     }
 
     /// `propose_plan`: a plan with issues is refused with all of them and never reaches the reader.
+    /// A group session's plan-mode plan (the draft gate, goals/workflow-in-app): the proposal to put up for the
+    /// reader, or `None` when `session` runs no group (no gate there).
+    pub async fn propose_draft(
+        &self,
+        session: &str,
+        markdown: &str,
+    ) -> Result<Option<Proposal>, AppError> {
+        self.server
+            .send(goal::ProposeDraft {
+                session: session.to_owned(),
+                markdown: markdown.to_owned(),
+            })
+            .await
+            .map_err(down)?
+    }
+
     pub async fn propose_plan(&self, session: &str, markdown: &str) -> Result<Proposal, AppError> {
         self.server
             .send(goal::ProposePlan {
@@ -373,6 +389,10 @@ pub mod goal {
         pub session: String,
         pub markdown: String,
     }
+    pub struct ProposeDraft {
+        pub session: String,
+        pub markdown: String,
+    }
     pub struct Decide {
         pub session: String,
         pub decision: Decision,
@@ -446,6 +466,7 @@ pub mod goal {
         ProposeInterview => Result<Proposal, AppError>, timeout = INFINITY;
         ProposeFacts => Result<Proposal, AppError>, timeout = INFINITY;
         ProposePlan => Result<Proposal, AppError>, timeout = INFINITY;
+        ProposeDraft => Result<Option<Proposal>, AppError>, timeout = INFINITY;
         Decide => Result<(), AppError>, timeout = INFINITY;
         CloseSetup => Result<(), AppError>, timeout = INFINITY;
         CancelSetup => Result<(), AppError>, timeout = INFINITY;
@@ -517,6 +538,16 @@ impl HandleCall<goal::ProposeFacts> for GoalsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::ProposeFacts> {
         Reply::now(self.propose_facts(&m.session, &m.facts).await)
+    }
+}
+
+impl HandleCall<goal::ProposeDraft> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::ProposeDraft,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::ProposeDraft> {
+        Reply::now(self.propose_draft(&m.session, &m.markdown).await)
     }
 }
 
@@ -854,6 +885,14 @@ impl GoalsServer {
             return Err(AppError::Precondition(
                 "This issue already has a goal being set up or worked on.".into(),
             ));
+        }
+        // A goal works an open issue (to in progress, then closed by its last merge), or one whose last goal ended
+        // (still in progress). A parked or closed one is reopened first, so the change is the reader's, in its history.
+        if !matches!(issue.state.as_str(), "open" | "in_progress") {
+            return Err(AppError::Precondition(format!(
+                "The issue is {}: reopen it before setting up a goal.",
+                issue.state.replace('_', " ")
+            )));
         }
         let feedback = got
             .stages
@@ -1454,29 +1493,33 @@ impl GoalsServer {
         .await
     }
 
+    /// The reader's correction, kept as a correction issue of the goal (goals/workflow-in-app): the plan's text is
+    /// never edited.
     async fn add_correction(&self, id: &str, text: &str, replaces: &str) -> Result<(), AppError> {
-        self.row(id).await?;
+        let goal = self.row(id).await?;
         let text = text.trim();
         if text.is_empty() {
             return Err(AppError::Invalid("Write the correction.".into()));
         }
-        let mut tx = self.pool().begin().await?;
-        sqlx::query("INSERT INTO goal_corrections (goal_id, created_ms, replaces, text) VALUES (?, ?, ?, ?)")
-            .bind(id)
-            .bind(now_ms())
-            .bind(replaces.trim())
-            .bind(text)
-            .execute(&mut *tx)
-            .await?;
-        let change = Change {
-            subject: Subject::Goal,
-            id,
-            action: "correction",
-            from: json!(replaces.trim()),
-            to: json!(text),
+        let title: String = text
+            .lines()
+            .next()
+            .unwrap_or(text)
+            .chars()
+            .take(80)
+            .collect();
+        let new = crate::local::issues::NewIssue {
+            actor: Actor::Reader,
+            session: String::new(),
+            kind: String::new(),
+            cwd: goal.6,
+            r#type: "correction".into(),
+            title,
+            body: text.to_owned(),
+            goal: id.to_owned(),
+            replaces: replaces.to_owned(),
         };
-        ledger::record(&mut tx, &Actor::Reader, change).await?;
-        self.ledger.commit(tx).await
+        self.issues.create(new).await.map(|_| ())
     }
 
     /// Every goal, newest first.
@@ -1575,9 +1618,13 @@ impl GoalsServer {
                 },
             )
             .collect();
+        // Correction issues, and the rows kept before corrections became issues.
         let corrections: Vec<(i64, String, String)> = sqlx::query_as(
-            "SELECT created_ms, replaces, text FROM goal_corrections WHERE goal_id = ? ORDER BY created_ms",
+            "SELECT created_ms, replaces, text FROM goal_corrections WHERE goal_id = ? \
+             UNION ALL SELECT created_ms, replaces, body FROM issues \
+             WHERE goal_id = ? AND type = 'correction' AND archived_ms IS NULL ORDER BY created_ms",
         )
+        .bind(id)
         .bind(id)
         .fetch_all(self.pool())
         .await?;

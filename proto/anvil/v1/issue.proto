@@ -28,8 +28,11 @@ service IssueService {
   rpc SetIssueType(SetIssueTypeRequest) returns (SetIssueTypeResponse);
   // Hides it from the lists; it is kept, with its history.
   rpc ArchiveIssue(ArchiveIssueRequest) returns (ArchiveIssueResponse);
-  // One issue as GetIssue reads it, then again after each recorded change.
+  // One issue as GetIssue reads it, then again after each recorded change. Opening it checks its linked PRs: one
+  // merged last closes the issue, with the PR as evidence.
   rpc WatchIssue(WatchIssueRequest) returns (stream WatchIssueResponse);
+  // Links a pull request on the configured Forgejo to the issue, by its url. Its merge closes the issue.
+  rpc LinkIssuePr(LinkIssuePrRequest) returns (LinkIssuePrResponse);
 }
 
 message Issue {
@@ -56,6 +59,20 @@ message Issue {
   string state = 13;
   // Archived (hidden from the lists, never deleted); 0 when not.
   int64 archived_ms = 14;
+  // The goal (and its group) of the session that recorded it; empty and 0 when none.
+  string goal_id = 15;
+  int32 group_n = 16;
+  // A correction's old wording ("Was: …"); empty otherwise.
+  string replaces = 17;
+}
+
+// A pull request linked to an issue: a goal's group PR, or one the reader linked.
+message IssueLink {
+  // `owner/name` on the configured Forgejo.
+  string repo = 1;
+  int64 number = 2;
+  string url = 3;
+  int64 added_ms = 4;
 }
 
 // One recorded change to an issue: who made it, when, and from what to what.
@@ -110,6 +127,7 @@ message GetIssueResponse {
   // Its history, oldest first: every change and comment.
   repeated IssueEvent events = 4;
   repeated IssueEvidence evidence = 5;
+  repeated IssueLink links = 6;
 }
 
 message SaveIssueRequest {
@@ -218,3 +236,11 @@ message DecideProposalRequest {
 }
 
 message DecideProposalResponse {}
+
+message LinkIssuePrRequest {
+  string id = 1;
+  // The PR's page on the configured Forgejo: <base>/<owner>/<name>/pulls/<n>.
+  string url = 2;
+}
+
+message LinkIssuePrResponse {}

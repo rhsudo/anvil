@@ -175,6 +175,69 @@ impl Issues {
         let msg = issue::Archive(id.to_owned());
         self.server.send(msg).await.map_err(down)?
     }
+
+    /// An issue recorded at once, saved and open (an agent's idea, bug or correction; the reader's correction). It
+    /// knows the goal and group of `session`; a correction needs its old wording and a goal.
+    pub async fn create(&self, new: NewIssue) -> Result<Issue, AppError> {
+        self.server.send(issue::Create(new)).await.map_err(down)?
+    }
+
+    /// Links a pull request to the issue; its merge closes it.
+    pub async fn link(
+        &self,
+        actor: Actor,
+        id: &str,
+        repo: &str,
+        number: i64,
+        url: &str,
+    ) -> Result<(), AppError> {
+        let msg = issue::Link {
+            actor,
+            id: id.to_owned(),
+            repo: repo.to_owned(),
+            number,
+            url: url.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// `owner/name` of `cwd`'s origin on the configured Forgejo; empty when it isn't there.
+    pub async fn repo(&self, cwd: &str) -> Result<String, AppError> {
+        self.server
+            .send(issue::Repo(cwd.to_owned()))
+            .await
+            .map_err(down)
+    }
+
+    /// Links the PR at `url` (its page on the configured Forgejo), for the reader.
+    pub async fn link_url(&self, id: &str, url: &str) -> Result<(), AppError> {
+        let msg = issue::LinkUrl(id.to_owned(), url.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Reads the issue's linked PRs on Forgejo: when every one has merged, the issue closes with the last as
+    /// evidence, by Forgejo. Not signed in, or Forgejo unreachable: nothing changes.
+    pub async fn check_links(&self, id: &str) -> Result<(), AppError> {
+        let msg = issue::CheckLinks(id.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+}
+
+/// An issue to record at once (`Issues::create`).
+pub struct NewIssue {
+    pub actor: Actor,
+    /// The session that records it (its goal and group come from it); empty for the reader.
+    pub session: String,
+    /// claude | pi; empty for the reader.
+    pub kind: String,
+    pub cwd: String,
+    pub r#type: String,
+    pub title: String,
+    pub body: String,
+    /// A goal named outright (a correction outside the goal's own sessions); empty: the session's.
+    pub goal: String,
+    /// A correction's old wording.
+    pub replaces: String,
 }
 
 pub mod issue {
@@ -208,6 +271,17 @@ pub mod issue {
     }
     pub struct SetType(pub String, pub String);
     pub struct Archive(pub String);
+    pub struct Create(pub NewIssue);
+    pub struct Link {
+        pub actor: Actor,
+        pub id: String,
+        pub repo: String,
+        pub number: i64,
+        pub url: String,
+    }
+    pub struct CheckLinks(pub String);
+    pub struct LinkUrl(pub String, pub String);
+    pub struct Repo(pub String);
 
     requests!(IssuesServer, Call {
         // Infinity: git and Forgejo bound them, and a call may queue behind a Save reading origins with git.
@@ -223,6 +297,11 @@ pub mod issue {
         Comment => Result<(), AppError>, timeout = INFINITY;
         SetType => Result<Issue, AppError>, timeout = INFINITY;
         Archive => Result<Issue, AppError>, timeout = INFINITY;
+        Create => Result<Issue, AppError>, timeout = INFINITY;
+        Link => Result<(), AppError>, timeout = INFINITY;
+        CheckLinks => Result<(), AppError>, timeout = INFINITY;
+        LinkUrl => Result<(), AppError>, timeout = INFINITY;
+        Repo => String, timeout = INFINITY;
     });
     casts!(IssuesServer, Cast {});
 }
@@ -379,6 +458,92 @@ impl HandleCall<issue::Archive> for IssuesServer {
     ) -> Reply<Self, issue::Archive> {
         let db = self.db.clone();
         Reply::off(async move { db.archive(&id).await })
+    }
+}
+
+impl HandleCall<issue::Create> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::Create(new): issue::Create,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::Create> {
+        let db = self.db.clone();
+        Reply::off(async move { db.create(&new).await })
+    }
+}
+
+impl HandleCall<issue::Link> for IssuesServer {
+    async fn handle_call(&mut self, m: issue::Link, _: &Ctx<Self>) -> Reply<Self, issue::Link> {
+        Reply::now(
+            self.db
+                .link(&m.actor, &m.id, &m.repo, m.number, &m.url)
+                .await,
+        )
+    }
+}
+
+impl HandleCall<issue::Repo> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::Repo(cwd): issue::Repo,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::Repo> {
+        // git off the loop.
+        let pool = self.db.pool.clone();
+        Reply::off(async move { repo_of(&pool, &cwd).await })
+    }
+}
+
+impl HandleCall<issue::LinkUrl> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::LinkUrl(id, url): issue::LinkUrl,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::LinkUrl> {
+        let base = match crate::actors::base(&self.db.pool).await {
+            Ok(Some(b)) => b,
+            Ok(None) => {
+                return Reply::now(Err(AppError::Precondition(
+                    "Set Forgejo's address in Settings first.".into(),
+                )));
+            }
+            Err(e) => return Reply::now(Err(e.into())),
+        };
+        let Some((repo, number)) = pr_of_url(&base, &url) else {
+            return Reply::now(Err(AppError::Invalid(format!(
+                "Not a pull request on {base}: paste its page, {base}/owner/name/pulls/1."
+            ))));
+        };
+        let url = format!("{}/{repo}/pulls/{number}", base.trim_end_matches('/'));
+        Reply::now(self.db.link(&Actor::Reader, &id, &repo, number, &url).await)
+    }
+}
+
+/// `owner/name` and the number of a PR page on the Forgejo at `base`.
+pub fn pr_of_url(base: &str, url: &str) -> Option<(String, i64)> {
+    let rest = url
+        .trim()
+        .strip_prefix(base.trim_end_matches('/'))?
+        .strip_prefix('/')?;
+    let parts: Vec<&str> = rest.trim_matches('/').split('/').collect();
+    match parts.as_slice() {
+        [owner, name, "pulls", n, ..] if !owner.is_empty() && !name.is_empty() => Some((
+            format!("{owner}/{name}"),
+            n.parse().ok().filter(|n| *n > 0)?,
+        )),
+        _ => None,
+    }
+}
+
+impl HandleCall<issue::CheckLinks> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::CheckLinks(id): issue::CheckLinks,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::CheckLinks> {
+        // Forgejo off the loop.
+        let db = self.db.clone();
+        Reply::off(async move { db.check_links(&id).await })
     }
 }
 
@@ -612,7 +777,9 @@ impl IssuesServer {
 
 // ---- Saving, filing and reading the record (PR C) ----
 
-use crate::proto::anvil::v1::{GetIssueResponse, Issue, IssueEvent, IssueEvidence, IssueStage};
+use crate::proto::anvil::v1::{
+    GetIssueResponse, Issue, IssueEvent, IssueEvidence, IssueLink, IssueStage,
+};
 use anvil_core::local::issue::{Evidence, State, Type};
 use anvil_core::local::transcript;
 
@@ -630,9 +797,12 @@ type Row = (
     String,
     Option<String>,
     Option<i64>,
+    Option<String>,
+    Option<i64>,
+    String,
 );
 const COLUMNS: &str = "id, cwd, session_id, kind, title, body, progress, forgejo_url, created_ms, updated_ms, \
-                       type, state, archived_ms";
+                       type, state, archived_ms, goal_id, group_n, replaces";
 
 fn issue_of(r: Row, forgejo_repo: String) -> Issue {
     Issue {
@@ -650,6 +820,9 @@ fn issue_of(r: Row, forgejo_repo: String) -> Issue {
         r#type: r.10,
         state: r.11.unwrap_or_default(),
         archived_ms: r.12.unwrap_or_default(),
+        goal_id: r.13.unwrap_or_default(),
+        group_n: r.14.unwrap_or_default() as i32,
+        replaces: r.15,
         ..Default::default()
     }
 }
@@ -808,6 +981,7 @@ impl Db {
         let stages = self.stages(id).await?;
         let events = self.events(id).await?;
         let evidence = self.evidence(id).await?;
+        let links = self.links(id).await?;
         let markdown = export(&issue, &stages, &evidence, &events);
         Ok(GetIssueResponse {
             issue: Some(issue).into(),
@@ -815,8 +989,199 @@ impl Db {
             markdown,
             events,
             evidence,
+            links,
             ..Default::default()
         })
+    }
+
+    async fn links(&self, id: &str) -> Result<Vec<IssueLink>, AppError> {
+        let rows: Vec<(String, i64, String, i64)> = sqlx::query_as(
+            "SELECT repo, number, url, added_ms FROM issue_links WHERE issue_id = ? ORDER BY added_ms",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(repo, number, url, added_ms)| IssueLink {
+                repo,
+                number,
+                url,
+                added_ms,
+                ..Default::default()
+            })
+            .collect())
+    }
+
+    async fn create(&self, n: &NewIssue) -> Result<Issue, AppError> {
+        let ty = Type::parse(&n.r#type).ok_or_else(|| {
+            AppError::Invalid(format!(
+                "No type {:?}: bug, idea, correction or work.",
+                n.r#type
+            ))
+        })?;
+        let (title, body, replaces) = (n.title.trim(), n.body.trim(), n.replaces.trim());
+        if title.is_empty() {
+            return Err(AppError::Invalid("The issue needs a title.".into()));
+        }
+        let mut tx = self.pool.begin().await?;
+        // The session's goal: the group it runs, or the goal it sets up.
+        // A group session runs in a worktree that Close removes: its issues keep the goal's folder instead.
+        let group: Option<(String, i64, String)> = sqlx::query_as(
+            "SELECT gg.goal_id, gg.n, g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+             WHERE gg.session_id = ? AND gg.state = 'running'",
+        )
+        .bind(&n.session)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let setup: Option<String> =
+            sqlx::query_scalar("SELECT id FROM goals WHERE session_id = ? AND progress = 'setup'")
+                .bind(&n.session)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let (mut goal, mut group_n, cwd) = match (group, setup) {
+            (Some((g, n, cwd)), _) => (Some(g), Some(n), cwd),
+            (None, Some(g)) => (Some(g), None, n.cwd.clone()),
+            (None, None) => (None, None, n.cwd.clone()),
+        };
+        let named = n.goal.trim();
+        if !named.is_empty() && goal.as_deref() != Some(named) {
+            let found: Option<String> = sqlx::query_scalar("SELECT id FROM goals WHERE id = ?")
+                .bind(named)
+                .fetch_optional(&mut *tx)
+                .await?;
+            if found.is_none() {
+                return Err(AppError::Invalid(format!("No goal {named}.")));
+            }
+            (goal, group_n) = (Some(named.to_owned()), None);
+        }
+        // An agent's correction names the wording it replaces; the reader's may leave it out (the goal page's form).
+        let agent = matches!(n.actor, Actor::Session(_));
+        if ty == Type::Correction && ((agent && replaces.is_empty()) || goal.is_none()) {
+            return Err(AppError::Invalid(
+                "A correction needs the wording it replaces (replaces) and its goal: the session's own, or goal."
+                    .into(),
+            ));
+        }
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).expect("the system's random source");
+        let id = uuid_v4(bytes);
+        let now = now_ms();
+        sqlx::query(
+            "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, state, type, goal_id, group_n, \
+             replaces, created_ms, updated_ms) VALUES (?, ?, ?, ?, ?, ?, 'saved', 'open', ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(&cwd)
+        .bind(&n.session)
+        .bind(&n.kind)
+        .bind(title)
+        .bind(body)
+        .bind(ty.as_str())
+        .bind(&goal)
+        .bind(group_n)
+        .bind(replaces)
+        .bind(now)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        let change = Change {
+            subject: Subject::Issue,
+            id: &id,
+            action: "created",
+            from: serde_json::Value::Null,
+            to: json!({ "type": ty.as_str(), "title": title, "state": "open", "goal": goal, "group": group_n,
+                        "replaces": replaces }),
+        };
+        ledger::record(&mut tx, &n.actor, change).await?;
+        self.ledger.commit(tx).await?;
+        self.issue(&id).await
+    }
+
+    async fn link(
+        &self,
+        actor: &Actor,
+        id: &str,
+        repo: &str,
+        number: i64,
+        url: &str,
+    ) -> Result<(), AppError> {
+        let mut tx = self.pool.begin().await?;
+        let found: Option<String> = sqlx::query_scalar("SELECT id FROM issues WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if found.is_none() {
+            return Err(AppError::Invalid("No such issue.".into()));
+        }
+        let added = sqlx::query(
+            "INSERT OR IGNORE INTO issue_links (issue_id, repo, number, url, added_ms) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(repo)
+        .bind(number)
+        .bind(url)
+        .bind(now_ms())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        if added {
+            let change = Change {
+                subject: Subject::Issue,
+                id,
+                action: "linked",
+                from: serde_json::Value::Null,
+                to: json!({ "repo": repo, "pr": number, "url": url }),
+            };
+            ledger::record(&mut tx, actor, change).await?;
+        }
+        self.ledger.commit(tx).await
+    }
+
+    async fn check_links(&self, id: &str) -> Result<(), AppError> {
+        let state: Option<Option<String>> =
+            sqlx::query_scalar("SELECT state FROM issues WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?;
+        if !matches!(state.flatten().as_deref(), Some("open" | "in_progress")) {
+            return Ok(());
+        }
+        let links = self.links(id).await?;
+        let Some(last) = links.last() else {
+            return Ok(());
+        };
+        // Not signed in: nothing to read the PRs with.
+        let Ok(forgejo) = crate::review::pr::client(&self.pool).await else {
+            return Ok(());
+        };
+        for l in &links {
+            let pr = crate::forgejo::host::pull(
+                &forgejo,
+                &l.repo,
+                l.number as u64,
+                anvil_core::workbench::Role::Author,
+            )
+            .await;
+            match pr {
+                Ok(pr) if pr.merged => {}
+                Ok(_) => return Ok(()),
+                Err(e) => {
+                    eprintln!("anvil: reading {}#{} failed: {e:?}", l.repo, l.number);
+                    return Ok(());
+                }
+            }
+        }
+        let evidence = Evidence::Pr(last.url.clone());
+        match self
+            .set_state(&Actor::System("forgejo"), id, "closed", "", Some(&evidence))
+            .await
+        {
+            // Closed meanwhile (by the reader, or a second check): nothing to do.
+            Err(AppError::Precondition(_)) => Ok(()),
+            done => done.map(|_| ()),
+        }
     }
 
     /// The session's transcript file in Anvil's CLI directory, if the CLI wrote one.
@@ -1286,5 +1651,29 @@ mod tests {
         ] {
             assert_eq!(forgejo_repo(origin, base), None, "{origin}");
         }
+    }
+}
+
+#[cfg(test)]
+mod pr_of_url_tests {
+    use super::pr_of_url;
+
+    #[test]
+    fn reads_a_pr_page_on_the_configured_forgejo_only() {
+        let base = "https://git.example/";
+        let pr = |u: &str| pr_of_url(base, u);
+        assert_eq!(
+            pr("https://git.example/rh/anvil/pulls/12"),
+            Some(("rh/anvil".into(), 12))
+        );
+        assert_eq!(
+            pr("https://git.example/rh/anvil/pulls/12/files"),
+            Some(("rh/anvil".into(), 12))
+        );
+        assert_eq!(pr("https://other.example/rh/anvil/pulls/12"), None);
+        assert_eq!(pr("https://git.example/rh/anvil/issues/12"), None);
+        assert_eq!(pr("https://git.examplex/rh/anvil/pulls/12"), None);
+        assert_eq!(pr("https://git.example/rh/anvil/pulls/0"), None);
+        assert_eq!(pr("https://git.example/rh/anvil/pulls/x"), None);
     }
 }

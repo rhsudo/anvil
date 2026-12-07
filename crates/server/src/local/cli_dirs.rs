@@ -138,6 +138,17 @@ impl CliDirs {
                 "command": format!("{} hook stop {}", quoted(&bin), quoted(&socket)),
             }] }]),
         ));
+        // The draft gate: a group session's plan waits for the reader in Anvil before it leaves plan mode
+        // (`mcp::plan`); any other session passes. A day's timeout: the reader may take their time.
+        step(merge(
+            &self.dir(Kind::Claude).join("settings.json"),
+            &["hooks", "PreToolUse"],
+            json!([{ "matcher": "ExitPlanMode", "hooks": [{
+                "type": "command",
+                "command": format!("{} hook plan {}", quoted(&bin), quoted(&socket)),
+                "timeout": 86400,
+            }] }]),
+        ));
         // pi's model servers and keys stay the reader's: linked, never copied (as `PiConfig::prepare` does).
         if let Some(theirs) = dirs::home_dir().map(|h| h.join(".pi/agent")) {
             for name in ["models.json", "auth.json"] {

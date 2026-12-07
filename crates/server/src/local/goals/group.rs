@@ -359,12 +359,15 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
             out += &format!("- {}\n", c.text);
         }
     }
+    out += "\n## Your plan\n\nLeave plan mode with your plan: it waits for the reader's approval in Anvil, and \
+            complete_step refuses until then. group_status shows the decision and its feedback.\n";
     out += "\n## How to finish\n\n\
             1. Work the steps in order. Commit as yourself, with no Co-Authored-By trailers.\n\
             2. After each step, call complete_step with its id: Anvil runs its verify command here. A failing verify \
             returns its output; fix the cause and call complete_step again.\n\
             3. A manual step waits for the reader to tick it on the goal page; group_status shows when it is.\n\
-            4. Call record_deviation when the work departs from the plan.\n\
+            4. Call record_deviation when the work departs from the plan. Record a bug, an idea or a correction \
+            with issue_create, never in a file.\n\
             5. When every step passes, call finish_group with short notes for the pull request, then stop. The reader \
             closes the session.\n";
     out
@@ -623,8 +626,76 @@ impl GoalsServer {
     }
 
     /// `group_status`: the group's steps with what each verify printed, and the next one.
+    /// The draft gate: the group's plan-mode plan, kept as stage `draft` with its group, waits for the reader.
+    pub(super) async fn propose_draft(
+        &self,
+        session: &str,
+        markdown: &str,
+    ) -> Result<Option<Proposal>, AppError> {
+        // Only "no running group" means no gate; any other error (the database) refuses, so plan mode holds.
+        let r = match self.running(session).await {
+            Ok(r) => r,
+            Err(AppError::Precondition(_)) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        let markdown = markdown.trim();
+        if markdown.is_empty() {
+            return Err(AppError::Invalid(
+                "The plan is empty: write it, then leave plan mode.".into(),
+            ));
+        }
+        let md = format!("# Draft: group {}\n\n{markdown}", r.n);
+        let n = self
+            .put_stage(
+                session,
+                &r.goal,
+                "draft",
+                &md,
+                &json!({ "proposal": { "markdown": markdown, "group": r.n } }),
+            )
+            .await?;
+        Ok(Some(self.put_up(
+            session,
+            &r.goal,
+            "draft",
+            n,
+            Proposal {
+                title: format!("Draft: group {}", r.n),
+                body: markdown.to_owned(),
+                body_html: anvil_core::markdown::render(markdown, &Default::default(), 1),
+                ..Default::default()
+            },
+        )))
+    }
+
+    /// The decision on group `n`'s latest draft and its feedback; `None` while none is decided.
+    pub(super) async fn draft_decision(
+        &self,
+        goal: &str,
+        n: i64,
+    ) -> Result<Option<(String, String)>, AppError> {
+        let drafts: Vec<String> = sqlx::query_scalar(
+            "SELECT json FROM goal_stages WHERE goal_id = ? AND stage = 'draft' ORDER BY n DESC",
+        )
+        .bind(goal)
+        .fetch_all(self.pool())
+        .await?;
+        let latest = drafts
+            .iter()
+            .filter_map(|j| serde_json::from_str::<Value>(j).ok())
+            .find(|j| j["proposal"]["group"].as_i64() == Some(n));
+        Ok(latest.and_then(|j| {
+            let decision = j["decision"].as_str()?.to_owned();
+            Some((
+                decision,
+                j["feedback"].as_str().unwrap_or_default().to_owned(),
+            ))
+        }))
+    }
+
     async fn group_status(&self, session: &str) -> Result<Value, AppError> {
         let r = self.running(session).await?;
+        let draft = self.draft_decision(&r.goal, r.n).await?;
         let steps: Vec<StatusRow> = sqlx::query_as(
             "SELECT id, text, verify, done_ms, output FROM goal_steps WHERE goal_id = ? AND group_n = ? \
              ORDER BY CAST(substr(id, instr(id, '.') + 1) AS INTEGER)",
@@ -645,6 +716,8 @@ impl GoalsServer {
                 "output": output,
             })).collect::<Vec<_>>(),
             "next": next,
+            // The plan-mode plan's decision in Anvil, with the reader's feedback to work in.
+            "draft": draft.map(|(decision, feedback)| json!({ "decision": decision, "feedback": feedback })),
         }))
     }
 
@@ -799,8 +872,66 @@ async fn goal_done(
             to: json!({ "progress": "done" }),
         };
         ledger::record(tx, actor, change).await?;
+        close_issue(tx, actor, goal).await?;
     }
     Ok(())
+}
+
+/// The goal is done: its issue, still open or in progress, closes with the goal's last PR as evidence (or, with no
+/// PR, a note that every group is done).
+async fn close_issue(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    actor: &Actor,
+    goal: &str,
+) -> Result<(), AppError> {
+    let (issue, state): (String, Option<String>) = sqlx::query_as(
+        "SELECT i.id, i.state FROM goals g JOIN issues i ON i.id = g.issue_id WHERE g.id = ?",
+    )
+    .bind(goal)
+    .fetch_one(&mut **tx)
+    .await?;
+    let Some(from) = state.filter(|s| s == "open" || s == "in_progress") else {
+        return Ok(());
+    };
+    let pr: Option<String> = sqlx::query_scalar(
+        "SELECT pr_url FROM goal_groups WHERE goal_id = ? AND pr_url != '' ORDER BY n DESC LIMIT 1",
+    )
+    .bind(goal)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let (kind, reference, text) = match &pr {
+        Some(url) => ("pr", url.as_str(), ""),
+        None => ("note", "", "Its goal is done: every group is done."),
+    };
+    let now = now_ms();
+    sqlx::query("UPDATE issues SET state = 'closed', updated_ms = ? WHERE id = ?")
+        .bind(now)
+        .bind(&issue)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO issue_evidence (issue_id, kind, ref, text, at_ms) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&issue)
+    .bind(kind)
+    .bind(reference)
+    .bind(text)
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    let shown = if reference.is_empty() {
+        text
+    } else {
+        reference
+    };
+    let change = Change {
+        subject: Subject::Issue,
+        id: &issue,
+        action: "state",
+        from: json!({ "state": from }),
+        to: json!({ "state": "closed", "goal": goal, "evidence": { "kind": kind, "text": shown } }),
+    };
+    ledger::record(tx, actor, change).await
 }
 
 /// The merged check off the loop: each closed group whose PR merged is done (`done_by = merge`) and its branch
@@ -917,6 +1048,29 @@ async fn close(r: Running, pool: SqlitePool, ledger: Ledger, pr: Pr) -> Result<(
             json!({ "pr": number, "url": url }),
         );
         ledger::record(&mut tx, &Actor::Reader, change).await?;
+        // The goal's issue keeps the link (never the PR's text): its merge closes the issue with the goal.
+        let issue: String = sqlx::query_scalar("SELECT issue_id FROM goals WHERE id = ?")
+            .bind(&r.goal)
+            .fetch_one(&mut *tx)
+            .await?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO issue_links (issue_id, repo, number, url, added_ms) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&issue)
+        .bind(&repo)
+        .bind(number)
+        .bind(&url)
+        .bind(now_ms())
+        .execute(&mut *tx)
+        .await?;
+        let linked = Change {
+            subject: Subject::Issue,
+            id: &issue,
+            action: "linked",
+            from: Value::Null,
+            to: json!({ "repo": repo, "pr": number, "url": url, "goal": r.goal, "group": r.n }),
+        };
+        ledger::record(&mut tx, &Actor::Reader, linked).await?;
         ledger.commit(tx).await?;
     }
     crate::local::git(&r.cwd, &["worktree", "remove", &r.worktree]).await?;
@@ -1098,6 +1252,18 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
             Ok(r) => r,
             Err(e) => return Reply::now(Err(e)),
         };
+        // The draft gate: no step is done before the reader approves the group's plan in Anvil.
+        match self.draft_decision(&r.goal, r.n).await {
+            Err(e) => return Reply::now(Err(e)),
+            Ok(Some((d, _))) if d.starts_with("approved") => {}
+            Ok(_) => {
+                return Reply::now(Err(AppError::Precondition(
+                    "The plan is not approved in Anvil yet: leave plan mode with your plan (ExitPlanMode, or \
+                     exit_plan_mode in pi), and wait for the reader."
+                        .into(),
+                )));
+            }
+        }
         let verify = match self.next_step(&r.goal, r.n).await {
             Err(e) => return Reply::now(Err(e)),
             Ok(None) => {

@@ -238,6 +238,27 @@ impl Terminals {
         row.and_then(|(kind, cwd)| Some((Kind::parse(&kind)?, cwd)))
     }
 
+    /// A running session Anvil started for an agent (any purpose but a shell): its purpose, CLI and folder.
+    pub async fn agent_session(&self, id: &str) -> Option<(String, Kind, String)> {
+        if !self.running(id).await {
+            self.sync().await;
+        }
+        if !self.running(id).await {
+            return None;
+        }
+        let row: Option<(String, String, String)> = sqlx::query_as(
+            "SELECT purpose, kind, cwd FROM terminals WHERE id = ? AND purpose IN (?, ?, ?) AND ended_ms IS NULL",
+        )
+        .bind(id)
+        .bind(ISSUE)
+        .bind(SETUP)
+        .bind(GROUP)
+        .fetch_optional(&self.shared.pool)
+        .await
+        .ok()?;
+        row.and_then(|(purpose, kind, cwd)| Some((purpose, Kind::parse(&kind)?, cwd)))
+    }
+
     /// A session's purpose and state: `None` when there is no such session.
     pub async fn purpose_state(&self, id: &str) -> Result<Option<(String, String)>, sqlx::Error> {
         sqlx::query_as("SELECT purpose, COALESCE(state, '') FROM terminals WHERE id = ?")

@@ -9,7 +9,7 @@ You work one group of a goal. Anvil made this worktree on the group's own branch
 
 ## 1. Plan first
 
-You start in plan mode. Read the brief and the code it touches, then write a short plan: how you will do each step, in order. Ask the reader when something is unclear. Exit plan mode with your plan (Claude Code: ExitPlanMode; pi: exit_plan_mode). Do no work until the reader approves it.
+You start in plan mode. Read the brief and the code it touches, then write a short plan: how you will do each step, in order. Ask the reader when something is unclear. Exit plan mode with your plan (Claude Code: ExitPlanMode; pi: exit_plan_mode). The plan waits for the reader in Anvil: approved, you leave plan mode; denied, you get their feedback, revise, and exit plan mode again. Do no work until it is approved: complete_step refuses until then. Once approved, call **group_status**: its `draft` has any feedback the reader approved it with.
 
 ## 2. Work the steps in order
 
@@ -24,7 +24,13 @@ You start in plan mode. Read the brief and the code it touches, then write a sho
 
 When the work has to depart from the plan (a step is wrong, something is missing, the order must change), call **record_deviation** with what and why, then go on. Later groups see it. Don't skip a step or change its verify command to make it pass.
 
-## 4. Finish
+## 4. Issues and CI
+
+- Something worth keeping that isn't this group's work (a bug you found, an idea, a correction to the plan or a fact): call **issue_create** with its type. Never write it to a file. A correction names the wording it replaces in `replaces`; the plan itself is never edited.
+- **issue_history**, **issue_comment** and **issue_set_state** read and change an Anvil issue by its id. Closing needs evidence; parking needs a reason.
+- **ci_status** shows the checks on Forgejo for your pushed branch head (or a PR number), and **job_log** one job's log, or one step of it. Anvil reads them for you.
+
+## 5. Finish
 
 When every step passes and the tree is clean (everything committed):
 1. Call **finish_group** with short notes for the pull request: what changed, and anything a reviewer should know.
