@@ -102,6 +102,13 @@ async fn a_pr_lists_the_files_of_its_diff() {
     assert_eq!(pr["pr"]["url"], format!("{forge_url}/o/r/pulls/1"));
     assert_eq!(pr["pr"]["title"], "Change 1");
     assert_eq!(pr["description"], "Intent");
+    // The header's age is a word from the server.
+    assert!(
+        pr["updated"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("updated ")),
+        "{pr}"
+    );
     assert_eq!(
         pr["files"][0],
         json!({"path": "src/gaps.ts", "status": "modified", "additions": 3, "deletions": 2, "hasPatch": true})

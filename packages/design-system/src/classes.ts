@@ -176,7 +176,7 @@ export const prTitle = 'm-0 min-w-0 truncate whitespace-nowrap font-sans text-[1
 export const prMeta = 'flex flex-none items-center gap-2 whitespace-nowrap font-mono text-[12px] leading-none text-muted-foreground';
 
 export const tabs = 'flex h-[30px] flex-none items-stretch gap-0 border-b border-border bg-background px-2';
-export const tabItem = `flex h-full flex-none items-center gap-1 border-b-2 border-transparent px-2.5 font-mono text-[12px] leading-none text-muted-foreground ${motion} ${focusRing} hover:text-foreground aria-selected:border-primary aria-selected:font-medium aria-selected:text-foreground`;
+export const tabItem = `flex h-full flex-none items-center gap-1 border-b-2 border-transparent px-2.5 font-mono text-[12px] leading-none text-muted-foreground ${motion} ${focusRing} hover:text-foreground aria-selected:border-primary aria-selected:font-medium aria-selected:text-foreground aria-[current=page]:border-primary aria-[current=page]:font-medium aria-[current=page]:text-foreground`;
 
 export const sheet = 'm-auto w-[min(560px,calc(100vw-32px))] rounded-[var(--ds-radius)] border border-border bg-card p-0 text-foreground backdrop:bg-black/60';
 export const sheetHead = 'flex items-center gap-2 border-b border-border px-3 py-2.5';

@@ -96,6 +96,7 @@ message GetPrResponse {
   string diff_warning = 4; // set when the diff's line counts disagree with the PR's
   // A merged PR: CI on the branch it merged into, when that is failing or still running.
   BaseCi base_ci = 5;
+  string updated = 6; // "updated 27 m ago", for the header
 }
 
 // CI on a base branch after a merge: the combined status of the branch's head commit.
@@ -434,6 +435,7 @@ message GetChecksResponse {
   uint32 attention = 5;
   uint32 running = 6;
   string warning = 7;
+  string tally = 8; // "5/6" for the tab: passed of the checks that decide; empty when none do
 }
 
 message PrCheck {

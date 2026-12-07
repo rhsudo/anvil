@@ -14,7 +14,8 @@
 		updatedAt,
 		selected,
 		open,
-		onselect
+		onselect,
+		tally = $bindable('')
 	}: {
 		prRef: PrRef;
 		/** A push lists the checks again. */
@@ -24,6 +25,8 @@
 		/** The tab is showing: checks and logs follow Forgejo only while it is. */
 		open: boolean;
 		onselect: (id: string) => void;
+		/** The tab's count ("5/6"), as the server words it. */
+		tally?: string;
 	} = $props();
 
 	const groupTone: Record<string, string> = { attention: tones.danger, running: tones.warning, passed: tones.success, skipped: tones.muted };
@@ -54,7 +57,10 @@
 		error = '';
 		return follow(
 			(signal) => pr.watchChecks({ pr: ref }, { signal }),
-			(r) => (checks = r.checks),
+			(r) => {
+				checks = r.checks;
+				tally = r.checks?.tally ?? '';
+			},
 			(e) => (error = e)
 		);
 	});

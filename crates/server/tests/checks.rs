@@ -114,6 +114,8 @@ async fn the_heads_checks_list_attention_first_with_superseded_runs_apart() {
     assert_eq!(names(&c["superseded"]), ["job:11"]);
     assert_eq!(c["summary"], "1 check needs attention");
     assert_eq!(c["attention"], 1);
+    // The tab's count: two of the three deciding checks passed.
+    assert_eq!(c["tally"], "2/3", "{c}");
     let failed = &c["checks"][0];
     assert_eq!(failed["group"], "attention");
     assert_eq!(failed["label"], "Failed");
