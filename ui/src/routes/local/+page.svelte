@@ -12,7 +12,8 @@
 	import NewIssue from '#lib/NewIssue.svelte';
 	import NewTerminal from '#lib/NewTerminal.svelte';
 	import TerminalList from '#lib/TerminalList.svelte';
-	import { field, ghost, primary, secondary } from '#lib/ui.ts';
+	import { btn, input, PaneTitle, Toolbar } from '@anvil/design-system';
+	import { sessions } from '#lib/terminals.svelte.ts';
 	import type { LocalRepo, Worktree } from '../../client/anvil/v1/local_pb.ts';
 	import type { Issue } from '../../client/anvil/v1/issue_pb.ts';
 	import type { Goal } from '../../client/anvil/v1/goal_pb.ts';
@@ -90,99 +91,101 @@
 
 {#snippet newSession(key: string, path: string)}
 	{#if starting === key}
-		<div class="my-2 basis-full rounded-md border p-3"><NewTerminal cwd={path} onstarted={opened} oncancel={() => (starting = '')} /></div>
+		<div class="basis-full border-b border-[var(--ds-line)] bg-card p-3"><NewTerminal cwd={path} onstarted={opened} oncancel={() => (starting = '')} /></div>
 	{/if}
 {/snippet}
 
 {#snippet row(w: Worktree)}
-	<li class="flex flex-wrap items-center gap-1">
+	<li class="flex flex-wrap items-center">
 		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- review() resolves the route; only the query differs -->
-		<a href={review(w)} class="flex flex-1 items-baseline gap-3 rounded-md px-2 py-1.5 hover:bg-accent" data-testid="worktree">
-			<span class="font-medium">{w.branch || w.label}</span>
-			<span class="text-[length:var(--type-caption)] text-muted-foreground">{w.label}</span>
-			{#if w.detached}<span class="text-[length:var(--type-caption)] text-muted-foreground">detached</span>{/if}
-			{#if w.locked}<span class="text-[length:var(--type-caption)] text-muted-foreground">locked</span>{/if}
-			<span class="ml-auto text-[length:var(--type-caption)] text-muted-foreground">
+		<a href={review(w)} class="flex h-[var(--ds-row-h)] min-w-0 flex-1 items-center gap-2.5 pl-6 pr-2 hover:bg-muted" data-testid="worktree">
+			<span class="font-mono text-[12px] text-foreground">{w.branch || w.label}</span>
+			<span class="min-w-0 truncate font-sans text-[12px] text-muted-foreground">{w.label}</span>
+			{#if w.detached}<span class="font-sans text-[12px] text-muted-foreground">detached</span>{/if}
+			{#if w.locked}<span class="font-sans text-[12px] text-muted-foreground">locked</span>{/if}
+			<span class="ml-auto flex-none font-mono text-[12px] text-muted-foreground">
 				{#if w.error}<span class="text-destructive">{w.error}</span>{:else}{w.summary}{w.summary && w.activityMs ? ' · ' : ''}{age(w.activityMs)}{/if}
 			</span>
 		</a>
-		<button type="button" class={ghost} onclick={() => (starting = `worktree:${w.path}`)} aria-label="New session in {w.branch || w.label}">New session</button>
+		<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-45 mr-3" onclick={() => (starting = `worktree:${w.path}`)} aria-label="New session in {w.branch || w.label}">New session</button>
 		{@render newSession(`worktree:${w.path}`, w.path)}
 	</li>
 {/snippet}
 
-<div class="flex flex-col gap-6">
-	<div class="flex items-center gap-3">
-		<h1 class="mr-auto text-xl font-semibold">Local repositories</h1>
-		<button type="button" class={secondary} disabled={busy || !repos.length} onclick={() => run(async () => (await local.refreshLocal({})).repos)}
-			>Fetch and refresh</button
-		>
-	</div>
+<div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
+	<Toolbar title="Local" sub="{repos.length} {repos.length === 1 ? 'repository' : 'repositories'} · {sessions.list.length} {sessions.list.length === 1 ? 'session' : 'sessions'}">
+		<form class="flex items-center gap-1.5" onsubmit={add}>
+			<input class="{input} w-[260px]" placeholder="/path/to/a/checkout or ~/…" bind:value={folder} aria-label="Repository folder" />
+			<button type="button" class={btn()} disabled={busy} onclick={pick}>Choose folder…</button>
+			<button class={btn('primary')} disabled={busy || !folder.trim()}>Add</button>
+		</form>
+		<button type="button" class={btn()} disabled={busy || !repos.length} onclick={() => run(async () => (await local.refreshLocal({})).repos)}>Fetch and refresh</button>
+	</Toolbar>
 
-	<form class="flex items-end gap-2" onsubmit={add}>
-		<label class="flex flex-1 flex-col gap-1">
-			<span class="text-[length:var(--type-control)] font-medium">Add a repository</span>
-			<input class={field} placeholder="/path/to/a/checkout or ~/…" bind:value={folder} aria-label="Repository folder" />
-		</label>
-		<button type="button" class={secondary} disabled={busy} onclick={pick}>Choose folder…</button>
-		<button class={primary} disabled={busy || !folder.trim()}>Add</button>
-	</form>
+	<div class="grid min-h-0 grid-cols-[minmax(0,1fr)_1px_320px]">
+		<div class="grid min-h-0 grid-rows-[auto_minmax(0,1fr)]">
+			<PaneTitle title="Repositories" count={repos.length} />
+			<div class="min-h-0 overflow-y-auto pb-6">
+				{#if error}<p role="alert" class="m-0 px-3 py-2 font-sans text-[12px] text-destructive">{error}</p>{/if}
+				{#if loading}
+					<p class="m-0 px-3 py-3 font-sans text-[12px] text-muted-foreground" role="status">Reading repositories…</p>
+				{:else if !repos.length}
+					<p class="m-0 px-3 py-3 font-sans text-[12px] text-muted-foreground">No repositories yet. Add a checkout's folder to review its branches and uncommitted work without Forgejo.</p>
+				{/if}
 
-	<TerminalList />
-
-	{#if error}<p role="alert" class="text-destructive">{error}</p>{/if}
-	{#if loading}
-		<p class="text-muted-foreground" role="status">Reading repositories…</p>
-	{:else if !repos.length}
-		<p class="text-muted-foreground">No repositories yet. Add a checkout's folder to review its branches and uncommitted work without Forgejo.</p>
-	{/if}
-
-	{#each repos as r (r.path)}
-		<section class="rounded-md border bg-card p-3" aria-label={r.name}>
-			<header class="mb-2 flex items-baseline gap-2">
-				<h2 class="font-semibold">{r.name}</h2>
-				<span class="text-[length:var(--type-caption)] text-muted-foreground">{r.path}</span>
-				<button type="button" class="{ghost} ml-auto" onclick={() => (starting = `issue:${r.path}`)} aria-label="New issue in {r.name}">New issue</button>
-				<button type="button" class={ghost} onclick={() => (starting = `repo:${r.path}`)} aria-label="New session in {r.name}">New session</button>
-				<button type="button" class={ghost} disabled={busy} onclick={() => run(() => local.removeRepo({ path: r.path }).then(() => {}))}>Remove</button>
-			</header>
-			{@render newSession(`repo:${r.path}`, r.path)}
-			{#if starting === `issue:${r.path}`}
-				<div class="my-2 rounded-md border p-3"><NewIssue cwd={r.path} onstarted={opened} oncancel={() => (starting = '')} /></div>
-			{/if}
-			{#if r.error}<p role="alert" class="text-destructive">{r.error}</p>{/if}
-			{#if r.fetchError}<p class="text-[length:var(--type-caption)] text-amber-600 dark:text-amber-400">Fetch failed: {r.fetchError}</p>{/if}
-			<ul>
-				{#each r.worktrees as w (w.path)}{@render row(w)}{/each}
-			</ul>
-			{#if r.more.length}
-				<details>
-					<summary class="cursor-pointer px-2 py-1 text-[length:var(--type-caption)] text-muted-foreground">{r.more.length} more</summary>
-					<ul>
-						{#each r.more as w (w.path)}{@render row(w)}{/each}
-					</ul>
-				</details>
-			{/if}
-			{#if issuesIn(r.path).length}
-				<h3 class="mt-2 px-2 text-[length:var(--type-caption)] font-medium text-muted-foreground">Issues</h3>
-				<ul aria-label="Issues in {r.name}">
-					{#each issuesIn(r.path) as i (i.id)}
-						<li class="flex items-baseline gap-3 rounded-md px-2 py-1.5 hover:bg-accent" data-testid="issue">
-							<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- issueLink() resolves the route -->
-							<a class="font-medium hover:underline" href={issueLink(i)}>{i.title}</a>
-							<span class="text-[length:var(--type-caption)] text-muted-foreground">
-								<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Forgejo's page, outside Anvil -->
-								{#if i.forgejoUrl}<a class="underline" href={i.forgejoUrl} target="_blank" rel="noreferrer">filed</a>{:else}{i.progress === 'approved' ? 'approved, not saved' : 'not filed'}{/if}
+				{#each repos as r (r.path)}
+					<section aria-label={r.name}>
+						<header class="flex h-8 items-center gap-2.5 border-b border-border bg-[var(--ds-panel)] px-3">
+							<h2 class="m-0 font-sans text-[13px] font-medium text-foreground">{r.name}</h2>
+							<span class="min-w-0 truncate font-mono text-[12px] text-muted-foreground">{r.path}</span>
+							<span class="ml-auto flex flex-none gap-0.5">
+								<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-45" onclick={() => (starting = `issue:${r.path}`)} aria-label="New issue in {r.name}">New issue</button>
+								<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-45" onclick={() => (starting = `repo:${r.path}`)} aria-label="New session in {r.name}">New session</button>
+								<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-45" disabled={busy} onclick={() => run(() => local.removeRepo({ path: r.path }).then(() => {}))}>Remove</button>
 							</span>
-							<span class="ml-auto text-[length:var(--type-caption)] text-muted-foreground">{new Date(Number(i.createdMs)).toLocaleDateString()}</span>
-						</li>
-					{/each}
-				</ul>
-			{/if}
-			{#if goalsIn(r.path).length}
-				<h3 class="mt-2 px-2 text-[length:var(--type-caption)] font-medium text-muted-foreground">Goals</h3>
-				<GoalList goals={goalsIn(r.path)} label="Goals in {r.name}" />
-			{/if}
-		</section>
-	{/each}
+						</header>
+						{@render newSession(`repo:${r.path}`, r.path)}
+						{#if starting === `issue:${r.path}`}
+							<div class="border-b border-[var(--ds-line)] bg-card p-3"><NewIssue cwd={r.path} onstarted={opened} oncancel={() => (starting = '')} /></div>
+						{/if}
+						{#if r.error}<p role="alert" class="m-0 px-6 py-2 font-sans text-[12px] text-destructive">{r.error}</p>{/if}
+						{#if r.fetchError}<p class="m-0 px-6 py-2 font-sans text-[12px] text-[var(--ds-warning)]">Fetch failed: {r.fetchError}</p>{/if}
+						<ul class="m-0 list-none border-b border-[var(--ds-line)] p-0">
+							{#each r.worktrees as w (w.path)}{@render row(w)}{/each}
+						</ul>
+						{#if r.more.length}
+							<details class="border-b border-[var(--ds-line)]">
+								<summary class="cursor-pointer py-1.5 pl-6 font-sans text-[12px] text-muted-foreground">{r.more.length} more</summary>
+								<ul class="m-0 list-none p-0">
+									{#each r.more as w (w.path)}{@render row(w)}{/each}
+								</ul>
+							</details>
+						{/if}
+						{#if issuesIn(r.path).length}
+							<h3 class="m-0 pb-1 pl-6 pt-3 font-mono text-[10px] font-medium uppercase tracking-[.07em] text-muted-foreground">Issues</h3>
+							<ul class="m-0 list-none p-0" aria-label="Issues in {r.name}">
+								{#each issuesIn(r.path) as i (i.id)}
+									<li class="flex items-baseline gap-3 py-1.5 pl-6 pr-3 hover:bg-muted" data-testid="issue">
+										<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- issueLink() resolves the route -->
+										<a class="font-sans text-[13px] text-foreground hover:underline" href={issueLink(i)}>{i.title}</a>
+										<span class="font-sans text-[12px] text-muted-foreground">
+											<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Forgejo's page, outside Anvil -->
+											{#if i.forgejoUrl}<a class="underline" href={i.forgejoUrl} target="_blank" rel="noreferrer">filed</a>{:else}{i.progress === 'approved' ? 'approved, not saved' : 'not filed'}{/if}
+										</span>
+										<span class="ml-auto font-mono text-[12px] text-muted-foreground">{new Date(Number(i.createdMs)).toLocaleDateString()}</span>
+									</li>
+								{/each}
+							</ul>
+						{/if}
+						{#if goalsIn(r.path).length}
+							<h3 class="m-0 pb-1 pl-6 pt-3 font-mono text-[10px] font-medium uppercase tracking-[.07em] text-muted-foreground">Goals</h3>
+							<div class="pl-4"><GoalList goals={goalsIn(r.path)} label="Goals in {r.name}" /></div>
+						{/if}
+					</section>
+				{/each}
+			</div>
+		</div>
+		<div class="bg-border"></div>
+		<TerminalList />
+	</div>
 </div>

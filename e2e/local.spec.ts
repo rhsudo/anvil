@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { scratch } from './scratch.ts';
 
 // G14: a local checkout reviewed with no Forgejo sign-in. Add the repository, open its branch (All changes), switch to
@@ -55,6 +55,14 @@ test('a local checkout is reviewed without Forgejo, mode by mode, with its chat 
 	await expect(page.getByTestId('local-title')).toHaveText('feature vs main (committed)');
 	await expect(files).toHaveCount(1);
 	await page.getByLabel('Compare mode').selectOption('uncommitted');
+	await expect(page.getByTestId('local-title')).toHaveText('Uncommitted on feature');
+	await expect(files).toHaveCount(3);
+
+	// The review has its own tab, named branch · folder, and the tab returns to it as it was last left (this mode).
+	const tabs = page.getByRole('tablist', { name: 'Open pull requests' });
+	await expect(tabs.getByRole('tab', { name: `feature · ${basename(dir)}` })).toHaveCount(1);
+	await page.getByRole('link', { name: 'Local', exact: true }).click();
+	await tabs.getByRole('tab', { name: `feature · ${basename(dir)}` }).click();
 	await expect(page.getByTestId('local-title')).toHaveText('Uncommitted on feature');
 	await expect(files).toHaveCount(3);
 	await expect(page.getByRole('region', { name: 'a.txt', exact: true })).toHaveCount(0);

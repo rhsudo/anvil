@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { choose, combobox } from './combobox.ts';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -71,8 +72,8 @@ test.afterAll(() => forgejo.close());
 async function signIn(page: Page) {
 	await page.goto('/');
 	await page.getByLabel('Forgejo base URL').fill(base);
-	await expect(page.getByLabel('Briefing model')).toBeEnabled();
-	await page.getByLabel('Briefing model').selectOption('local/fast');
+	await expect(combobox(page, 'Briefing model')).toBeEnabled();
+	await choose(page, 'Briefing model', /· local\/fast$/);
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status')).toHaveText('Saved');
 	await page.getByLabel(/access token/).fill(TOKEN);

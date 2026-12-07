@@ -44,7 +44,7 @@
 					class={tabButton}
 					role="tab"
 					aria-selected={selected}
-					title="{item.title} · #{item.number}"
+					title={item.number ? `${item.title} · #${item.number}` : item.title}
 					onclick={() => onSelect?.(item.id)}
 					onauxclick={(event) => {
 						if (event.button === 1) onClose?.(item.id);
@@ -52,9 +52,9 @@
 				>
 					<i class="block size-[7px] flex-none rounded-full {dotTone[item.status]}" title={item.status}></i>
 					<span class={tabTitle}>{item.title}</span>
-					<span class="{tabNum} text-[12px]">#{item.number}</span>
+					{#if item.number}<span class="{tabNum} text-[12px]">#{item.number}</span>{/if}
 				</button>
-				<button type="button" class={tabClose} aria-label="Close #{item.number}" onclick={() => onClose?.(item.id)}>
+				<button type="button" class={tabClose} aria-label="Close {item.number ? `#${item.number}` : item.title}" onclick={() => onClose?.(item.id)}>
 					<Icon name="close" size={10} />
 				</button>
 			</div>

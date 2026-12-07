@@ -17,6 +17,8 @@
 	import WorkspaceChat from '#lib/WorkspaceChat.svelte';
 	import WorktreeTerminals from '#lib/WorktreeTerminals.svelte';
 	import { loadThreads } from '#lib/comments.svelte.ts';
+	import { openTab, retitleTab } from '#lib/tabs.svelte.ts';
+	import { folderName } from '#lib/terminals.svelte.ts';
 	import ReviewTab from '#lib/ReviewTab.svelte';
 	import { resetReview, type Place, type PrRef } from '#lib/review.svelte.ts';
 	import { field, secondary } from '#lib/ui.ts';
@@ -33,7 +35,22 @@
 	});
 	const workspace = $derived(prRef.local!);
 
+	// The tab strip holds this review: one tab per folder, opened on arrival and kept at the address last shown (its
+	// compare mode, base and tab), then named "branch · folder" once loaded. Naming never reopens a closed tab.
+	$effect(() => {
+		const path = workspace.path;
+		const query = page.url.searchParams.toString();
+		untrack(() => openTab({ path, query, title: '' }));
+	});
+	$effect(() => {
+		// Only this folder's detail names it: on a switch the last folder's is still held until the load clears it.
+		const branch = loadedPath === workspace.path ? (detail?.pr?.headBranch ?? '') : '';
+		untrack(() => retitleTab({ path: workspace.path, query: page.url.searchParams.toString(), title: branch ? `${branch} · ${folderName(workspace.path)}` : '' }));
+	});
+
 	let detail = $state<GetPrResponse>();
+	/** The folder `detail` was read from. */
+	let loadedPath = $state('');
 	let bases = $state<GetBasesResponse>();
 	let error = $state('');
 	let moved = $state(false);
@@ -61,6 +78,7 @@
 			.then((r) => {
 				if (!current) return;
 				detail = r;
+				loadedPath = ref.local?.path ?? '';
 				pr.getMoves({ pr: ref })
 					.then((m) => current && (moved = m.paths.length > 0))
 					.catch(() => {});

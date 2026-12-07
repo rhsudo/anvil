@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { choose, combobox } from './combobox.ts';
 
 test('page talks to the service: unary call, event stream, saved setting', async ({ page }) => {
 	await page.goto('/');
@@ -54,14 +55,14 @@ test('deep URLs get the app shell', async ({ request }) => {
 // together; a stored model pi no longer lists still shows; a save the server refuses says so and keeps what was typed.
 test('model and thinking save together, a model pi no longer has still shows, a refused save keeps the form', async ({ page }) => {
 	await page.goto('/');
-	await expect(page.getByLabel('Model', { exact: true })).toBeEnabled();
-	await page.getByLabel('Model', { exact: true }).selectOption('local/fast');
-	await page.getByLabel('Thinking', { exact: true }).selectOption('high');
+	await expect(combobox(page, 'Model')).toBeEnabled();
+	await choose(page, 'Model', /· local\/fast$/);
+	await choose(page, 'Thinking', 'high');
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status')).toHaveText('Saved');
 	await page.reload();
-	await expect(page.getByLabel('Model', { exact: true })).toHaveValue('local/fast');
-	await expect(page.getByLabel('Thinking', { exact: true })).toHaveValue('high');
+	await expect(combobox(page, 'Model')).toContainText('local/fast');
+	await expect(combobox(page, 'Thinking')).toHaveText('high');
 
 	// The stored model is one models.json no longer has.
 	await page.route('**/api/anvil.v1.SettingsService/GetSettings', async (route) => {
@@ -70,14 +71,14 @@ test('model and thinking save together, a model pi no longer has still shows, a 
 		await route.fulfill({ json: body });
 	});
 	await page.reload();
-	await expect(page.getByLabel('Model', { exact: true })).toHaveValue('gone/old');
+	await expect(combobox(page, 'Model')).toHaveText('gone/old · not in models.json');
 	await page.unroute('**/api/anvil.v1.SettingsService/GetSettings');
 
 	await page.reload();
 	await page.route('**/api/anvil.v1.SettingsService/UpdateSettings', (route) =>
 		route.fulfill({ status: 500, json: { code: 'internal', message: 'disk full' } })
 	);
-	await expect(page.getByLabel('Model', { exact: true })).toBeEnabled();
+	await expect(combobox(page, 'Model')).toBeEnabled();
 	await page.getByLabel(/Hide PRs not updated for/).fill('7');
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status')).toContainText('Not saved:');
@@ -87,7 +88,7 @@ test('model and thinking save together, a model pi no longer has still shows, a 
 
 	// Back to the defaults the other specs expect.
 	await page.reload();
-	await page.getByLabel('Model', { exact: true }).selectOption('');
+	await choose(page, 'Model', "pi's first model");
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status')).toHaveText('Saved');
 });

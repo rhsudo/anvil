@@ -20,7 +20,7 @@
 
 <svelte:head><title>Goals · Anvil</title></svelte:head>
 
-<div class="grid h-full min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]">
+<div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)]">
 	<Toolbar title="Goals" sub="issue → goal → groups → pull requests" />
 	<div>{#if error}<Banner tone="danger" icon="alert">{error}</Banner>{/if}</div>
 	<div class="min-h-0 overflow-y-auto">

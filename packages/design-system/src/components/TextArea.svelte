@@ -12,7 +12,8 @@
 		disabled = false,
 		name,
 		id,
-		layout = 'stacked'
+		layout = 'stacked',
+		form
 	}: {
 		value?: string;
 		label?: string;
@@ -24,6 +25,8 @@
 		name?: string;
 		id?: string;
 		layout?: 'stacked' | 'row';
+		/** The id of a form elsewhere on the page that this field belongs to. */
+		form?: string;
 	} = $props();
 
 	// Every label needs a target: a caller's id, or one unique to this field (a name is not unique on a page).
@@ -32,5 +35,5 @@
 </script>
 
 <Field id={inputId} {label} {help} {error} {layout}>
-	<textarea id={inputId} {name} class={textarea} bind:value {placeholder} {rows} {disabled} aria-invalid={error ? 'true' : undefined}></textarea>
+	<textarea id={inputId} {name} {form} class={textarea} bind:value {placeholder} {rows} {disabled} aria-invalid={error ? 'true' : undefined}></textarea>
 </Field>

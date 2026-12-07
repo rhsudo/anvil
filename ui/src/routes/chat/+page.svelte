@@ -66,7 +66,7 @@
 	});
 </script>
 
-<div class="grid h-full min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]">
+<div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)]">
 	<Toolbar title="Chat">
 		<SelectField
 			ariaLabel="Model"
