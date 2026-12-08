@@ -92,7 +92,8 @@ test('an agent terminal runs beside a review, survives a reload and a second tab
 		// Collapse returns to the review with the session in its panel; a shell joins it there.
 		await page.getByRole('link', { name: 'Back to the review panel' }).click();
 		const panel = page.getByTestId('side-panel');
-		await expect(panel.getByRole('tab', { name: 'Claude Code' })).toBeVisible();
+		// The tab is named by the session's first prompt (its title); its CLI is the tooltip.
+		await expect(panel.getByRole('tab', { name: 'fix the bug' })).toBeVisible();
 		await expect(screen(page)).toContainText('you said: hello');
 		await panel.getByRole('button', { name: '+ New session' }).click();
 		await panel.getByLabel('Shell').check();
@@ -101,11 +102,14 @@ test('an agent terminal runs beside a review, survives a reload and a second tab
 		await expect(panel.getByRole('tab', { name: 'Shell' })).toBeVisible();
 		await expect(page.getByTestId('terminal-count')).toHaveText('terminals 2');
 
-		// A second Claude Code after the shell is numbered among its kind: 1 and 2, not by its place in the row.
+		// A second Claude Code with the same first prompt, after the shell: tabs of one name are numbered among
+		// themselves (1 and 2, not by their place in the row).
 		await panel.getByRole('button', { name: '+ New session' }).click();
+		await panel.getByLabel('First prompt (optional)').fill('fix the bug');
 		await panel.getByRole('button', { name: 'Start' }).click();
-		await expect(panel.getByRole('tab', { name: 'Claude Code 2' })).toBeVisible();
-		await expect(panel.getByRole('tab', { name: 'Claude Code 1' })).toBeVisible();
+		await expect(panel.getByRole('tab', { name: 'fix the bug 2', exact: true })).toBeVisible();
+		await expect(panel.getByRole('tab', { name: 'fix the bug 1', exact: true })).toBeVisible();
+		await expect(panel.getByRole('tab', { name: 'Shell', exact: true })).toBeVisible();
 		await expect(page.getByTestId('terminal-count')).toHaveText('terminals 3');
 		await panel.getByRole('link', { name: 'Expand' }).click();
 		await expect(page).toHaveURL(/\/local\/terminal\?id=/);

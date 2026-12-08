@@ -14,9 +14,11 @@
 
 	const here = $derived(sessions.list.filter((s) => s.cwd === cwd && s.running));
 	let adding = $state(false);
-	/** " 2" for the second session of its kind started here (the list is newest first); nothing when it is alone. */
+	/** A tab's name: the session's title, else its CLI. */
+	const label = (s: (typeof here)[number]) => s.title || kindLabel(s.kind);
+	/** " 2" for the second session of the same name started here (the list is newest first); nothing when it is alone. */
 	function numbered(s: (typeof here)[number]) {
-		const same = here.filter((x) => x.kind === s.kind);
+		const same = here.filter((x) => label(x) === label(s));
 		return same.length > 1 ? ` ${same.length - same.indexOf(s)}` : '';
 	}
 	// The chosen session, else the newest running one here.
@@ -33,7 +35,8 @@
 					aria-selected={s.id === shown}
 					class="{btn('ghost')} {s.id === shown ? 'bg-accent text-foreground' : ''}"
 					onclick={() => ((selected = s.id), (adding = false))}
-					>{kindLabel(s.kind)}{numbered(s)}{#if s.attention}<span class="ml-1 inline-block size-2 rounded-full bg-[var(--ds-warning)]" aria-label="wants you"></span>{/if}</button
+					title={s.title ? kindLabel(s.kind) : undefined}
+					><span class="inline-block max-w-[16rem] truncate align-bottom">{label(s)}{numbered(s)}</span>{#if s.attention}<span class="ml-1 inline-block size-2 rounded-full bg-[var(--ds-warning)]" aria-label="wants you"></span>{/if}</button
 				>
 			{/each}
 			<button type="button" class={btn('ghost')} aria-pressed={adding || !shown} onclick={() => (adding = true)}>+ New session</button>

@@ -86,7 +86,21 @@ type Row = (
     String,
     Option<String>,
     bool,
+    String,
 );
+
+/// An ordinary session's name: its first prompt's first line, cut short.
+fn prompt_title(prompt: &str) -> String {
+    let line = prompt
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or_default()
+        .trim();
+    match line.char_indices().nth(60) {
+        Some((cut, _)) => format!("{}…", line[..cut].trim_end()),
+        None => line.to_owned(),
+    }
+}
 
 /// A New issue session (goals/new-issue): its CLI gets Anvil's own config directory and MCP token.
 pub const ISSUE: &str = "issue";
@@ -839,7 +853,18 @@ impl TerminalsServer {
                  AND gg.finished_head != '' AND gg.finishing = '' \
                  AND EXISTS (SELECT 1 FROM goal_steps st WHERE st.goal_id = gg.goal_id AND st.group_n = gg.n) \
                  AND NOT EXISTS (SELECT 1 FROM goal_steps st WHERE st.goal_id = gg.goal_id \
-                   AND st.group_n = gg.n AND st.done_ms IS NULL))) \
+                   AND st.group_n = gg.n AND st.done_ms IS NULL))), \
+             COALESCE(CASE purpose \
+               WHEN 'issue' THEN (SELECT upper(substr(i.type, 1, 1)) || substr(i.type, 2) || ': ' || i.title \
+                 FROM issues i WHERE i.session_id = terminals.id AND i.title <> '' \
+                 ORDER BY i.created_ms DESC LIMIT 1) \
+               WHEN 'setup' THEN (SELECT 'Setup: ' || COALESCE(NULLIF(g.title, ''), i.title) \
+                 FROM goals g LEFT JOIN issues i ON i.id = g.issue_id WHERE g.session_id = terminals.id LIMIT 1) \
+               WHEN 'group' THEN (SELECT CASE WHEN gg.title = g.title THEN 'Group ' || gg.n \
+                 ELSE g.title || ' · group ' || gg.n END || ': ' || gg.title \
+                 FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id WHERE gg.session_id = terminals.id LIMIT 1) \
+             END, CASE purpose WHEN 'issue' THEN 'New ' || COALESCE(NULLIF(issue_type, ''), 'issue') \
+               WHEN 'setup' THEN 'Goal setup' WHEN 'group' THEN 'Group' ELSE '' END) \
              FROM terminals ORDER BY started_ms DESC",
         )
         .fetch_all(&self.shared.pool)
@@ -886,6 +911,7 @@ impl TerminalsServer {
                     purpose,
                     state,
                     can_close,
+                    title,
                 )| {
                     let activity = live.get(&id);
                     // Ended only once recorded: an open row not listed yet (a just-restarted Anvil, a helper from
@@ -907,7 +933,13 @@ impl TerminalsServer {
                             ..Default::default()
                         })
                         .collect();
+                    let title = if title.is_empty() {
+                        prompt_title(&prompt)
+                    } else {
+                        title
+                    };
                     TerminalSession {
+                        title,
                         goal_id,
                         finishing,
                         steps: group_steps,

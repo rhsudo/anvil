@@ -368,6 +368,8 @@ test('One-shot from the issue page: a goal of one group, started in plan mode in
 		sessions.push(sessionId(page));
 		await expect(screen(page)).toContainText('--permission-mode|plan');
 		await expect(screen(page)).toContainText('Use the group-session skill');
+		// No steps until its plan is approved: no empty Steps panel beside the terminal.
+		await expect(page.getByRole('complementary', { name: 'Steps' })).toHaveCount(0);
 
 		// Listed on Goals, and on the issue page, which hides the split button while it is in progress.
 		await page.getByRole('link', { name: 'Goals', exact: true }).first().click();

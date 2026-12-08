@@ -6,7 +6,7 @@
 	import { resolve } from '$app/paths';
 	import { AppShell, Banner, Brand, Sidebar, StatusBar, TabStrip, type NavGroupData, type NavItemData, type StatusItemData } from '@anvil/design-system';
 	import favicon from '#lib/assets/favicon.svg';
-	import { folderName, kindLabel, sessions, watchTerminals } from '#lib/terminals.svelte.ts';
+	import { folderName, sessionName, sessions, watchTerminals } from '#lib/terminals.svelte.ts';
 	import { proposals } from '#lib/issues.svelte.ts';
 	import { modelQueue, watchModelQueue } from '#lib/modelQueue.svelte.ts';
 	import { pollHealth, server } from '#lib/health.svelte.ts';
@@ -116,7 +116,7 @@
 		return { label: call.label, href, disabled: !href };
 	}
 	const sessionItem = (s: (typeof sessions.list)[number]) => ({
-		label: `${kindLabel(s.kind)} · ${folderName(s.cwd)}`,
+		label: sessionName(s),
 		href: `${resolve('/local/terminal')}?id=${encodeURIComponent(s.id)}`
 	});
 	const statusItems = $derived.by(() => {
