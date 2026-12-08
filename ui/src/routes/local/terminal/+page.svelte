@@ -96,7 +96,7 @@
 						{:else if proposal.kind === 'facts'}<FactsPanel {proposal} />
 						{:else}<ProposalReview {proposal} {onapproved} />{/if}
 					</aside>
-				{:else if s?.purpose === 'group' && s.steps.length}
+				{:else if (s?.purpose === 'group' || s?.purpose === 'repo') && s.steps.length}
 					<aside class="flex w-[28rem] shrink-0 flex-col gap-2 overflow-auto rounded-md border bg-card p-3" aria-label="Steps">
 						<h2 class="text-lg font-semibold">Steps</h2>
 						<GroupSteps goalId={s.goalId} steps={s.steps} running={live} />
