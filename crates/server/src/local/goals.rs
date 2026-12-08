@@ -789,6 +789,7 @@ impl GoalsServer {
                 size: (0, 0),
                 purpose: SETUP.to_owned(),
                 issue_type: String::new(),
+                resume: String::new(),
             })
             .await
         {

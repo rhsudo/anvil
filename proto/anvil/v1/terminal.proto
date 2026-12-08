@@ -97,6 +97,9 @@ message StartTerminalRequest {
   // A New issue session's type, chosen on the form: bug | work | idea (empty is work). It sets how much the session
   // asks, and the issue is saved with it. Rejected for any other purpose. (A correction comes from its goal's page.)
   string issue_type = 7;
+  // An ordinary Claude Code or pi session that reopens this conversation (the CLI's own id, from the reader's setup)
+  // instead of starting one: its history comes back, with Anvil's MCP server added. The prompt is not sent.
+  string resume = 8;
 }
 
 message StartTerminalResponse {

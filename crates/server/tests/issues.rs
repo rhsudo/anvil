@@ -12,7 +12,7 @@ use support::{call, serve, stream};
 
 /// Stands in for an agent CLI: writes what reached its environment (never the token itself, only whether it
 /// matches Anvil's token file), then waits.
-const FAKE: &str = r#"sh -c 'd="$CLAUDE_CONFIG_DIR$PI_CODING_AGENT_DIR"; tok=$(cat "$(dirname "${d:-/nonexistent/x}")/mcp-token" 2>/dev/null); if [ -n "$ANVIL_MCP_TOKEN" ] && [ "$ANVIL_MCP_TOKEN" = "$tok" ]; then m=match; else m=no; fi; printf "dir=%s\ntoken=%s\nsession=%s\ntimeout=%s\nponytail=%s\n" "$CLAUDE_CONFIG_DIR$PI_CODING_AGENT_DIR" "$m" "$ANVIL_SESSION" "$MCP_TOOL_TIMEOUT" "$PONYTAIL_DEFAULT_MODE" > env.txt; exec cat' fake"#;
+const FAKE: &str = r#"sh -c 'd="$CLAUDE_CONFIG_DIR$PI_CODING_AGENT_DIR"; tok=$(cat "$(dirname "${d:-/nonexistent/x}")/mcp-token" 2>/dev/null); if [ -n "$ANVIL_MCP_TOKEN" ] && [ "$ANVIL_MCP_TOKEN" = "$tok" ]; then m=match; else m=no; fi; printf "dir=%s\ntoken=%s\nsession=%s\ntimeout=%s\nponytail=%s\nsum=%s\n" "$CLAUDE_CONFIG_DIR$PI_CODING_AGENT_DIR" "$m" "$ANVIL_SESSION" "$MCP_TOOL_TIMEOUT" "$PONYTAIL_DEFAULT_MODE" "$(printf %s "$ANVIL_MCP_TOKEN" | shasum -a 256 | cut -c1-64)" > env.txt; exec cat' fake"#;
 
 struct Anvil {
     dir: tempfile::TempDir,
@@ -292,6 +292,153 @@ async fn save_as_written_keeps_the_readers_own_issue_with_no_session() {
 }
 
 #[tokio::test]
+async fn an_ordinary_terminal_agent_gets_anvils_shared_tools_for_its_launch_only() {
+    let a = setup().await;
+    let work = tempfile::tempdir().unwrap();
+    let pool = a.pool().await;
+    let argv_of = |id: String| {
+        let pool = pool.clone();
+        async move {
+            let (argv,): (String,) = sqlx::query_as("SELECT argv FROM terminals WHERE id = ?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            serde_json::from_str::<Vec<String>>(&argv).unwrap()
+        }
+    };
+    let terminal = a.cli().join("terminal");
+    let claude = start(&a.base, "claude", work.path(), "").await;
+    let pi = start(&a.base, "pi", work.path(), "").await;
+    // The server for this launch, before the CLI's own arguments; no secret in argv.
+    let config = terminal.join("claude-mcp.json").display().to_string();
+    let extension = terminal.join("anvil-mcp.ts").display().to_string();
+    for (id, flag, file) in [(&claude, "--mcp-config", &config), (&pi, "-e", &extension)] {
+        let argv = argv_of(id.clone()).await;
+        let at = argv
+            .iter()
+            .position(|x| x == flag)
+            .unwrap_or_else(|| panic!("{argv:?}"));
+        assert_eq!(&argv[at + 1], file);
+        assert!(
+            at < argv.iter().position(|x| x == "--session-id").unwrap(),
+            "{argv:?}"
+        );
+        assert!(!argv.join(" ").contains(&a.token()));
+    }
+    let entry: Value = serde_json::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
+    assert_eq!(
+        entry["mcpServers"]["anvil"]["env"]["ANVIL_MCP_TOKEN"],
+        "${ANVIL_MCP_TOKEN}"
+    );
+    let ts = std::fs::read_to_string(&extension).unwrap();
+    assert!(
+        ts.contains("pi.registerMcpServer(\"anvil\"") && ts.contains("${ANVIL_SESSION}"),
+        "{ts}"
+    );
+
+    // The shared tools only, and they act as the session.
+    let meta = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                       "io.modelcontextprotocol/clientCapabilities": {} });
+    // A session Anvil cannot confirm (not running, or a helper it cannot ask) lists no purpose tools either.
+    for session in [claude.as_str(), "no-such-session"] {
+        let list = mcp(
+            &a.socket(),
+            Some(&a.token()),
+            session,
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": { "_meta": meta } }),
+        )
+        .await;
+        let names: Vec<String> = list["result"]["tools"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{list}"))
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(
+            names.iter().any(|n| n == "issue_create") && names.iter().any(|n| n == "ci_status"),
+            "{session}: {names:?}"
+        );
+        assert!(
+            !names
+                .iter()
+                .any(|n| n.starts_with("propose_") || n == "complete_step"),
+            "{session}: {names:?}"
+        );
+    }
+    let created = mcp(
+        &a.socket(),
+        Some(&a.token()),
+        &claude,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": { "name": "issue_create", "_meta": meta,
+                            "arguments": { "type": "bug", "title": "From a terminal", "body": "It works." } } }),
+    )
+    .await;
+    assert!(created["result"]["isError"] != json!(true), "{created}");
+    let (actor,): (String,) =
+        sqlx::query_as("SELECT session_id FROM issues WHERE title = 'From a terminal'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(actor, claude);
+}
+
+#[tokio::test]
+async fn new_session_resumes_a_conversation_with_anvils_server() {
+    let a = setup().await;
+    let work = tempfile::tempdir().unwrap();
+    let pool = a.pool().await;
+    let start_with = |kind: &str, purpose: &str, resume: &str| {
+        let (base, cwd) = (a.base.clone(), work.path().to_owned());
+        let (kind, purpose, resume) = (kind.to_owned(), purpose.to_owned(), resume.to_owned());
+        async move {
+            call(
+                &base,
+                "TerminalService/StartTerminal",
+                json!({ "kind": kind, "cwd": cwd, "prompt": "ignored", "purpose": purpose, "resume": resume }),
+            )
+            .await
+        }
+    };
+    for (kind, flag) in [("claude", "--resume"), ("pi", "--session-id")] {
+        let (status, r) = start_with(kind, "", "conv-1234_ab.c").await;
+        assert_eq!(status, 200, "{r}");
+        let id = r["session"]["id"].as_str().unwrap().to_owned();
+        let (argv, agent): (String, String) =
+            sqlx::query_as("SELECT argv, agent_session_id FROM terminals WHERE id = ?")
+                .bind(&id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let argv: Vec<String> = serde_json::from_str(&argv).unwrap();
+        let at = argv.iter().position(|x| x == flag).unwrap();
+        assert_eq!(argv[at + 1], "conv-1234_ab.c", "{argv:?}");
+        assert!(
+            !argv.contains(&"ignored".to_owned()),
+            "the prompt is not sent: {argv:?}"
+        );
+        assert!(
+            argv.iter().any(|x| x == "--mcp-config" || x == "-e"),
+            "{argv:?}"
+        );
+        assert_eq!(
+            agent, "conv-1234_ab.c",
+            "its Resume reopens the same conversation"
+        );
+    }
+    // Only an ordinary agent session, and only an id.
+    for (kind, purpose, resume) in [
+        ("shell", "", "conv-1"),
+        ("claude", "issue", "conv-1"),
+        ("claude", "", "conv 1; rm"),
+    ] {
+        let (status, r) = start_with(kind, purpose, resume).await;
+        assert_ne!(status, 200, "{kind} {purpose:?} {resume:?}: {r}");
+    }
+}
+
+#[tokio::test]
 async fn a_proposal_waits_for_the_readers_decision_and_the_agent_gets_it() {
     let a = setup().await;
     let work = tempfile::tempdir().unwrap();
@@ -518,14 +665,42 @@ async fn a_new_issue_session_gets_anvils_cli_directory_and_token_but_its_row_and
         );
         assert!(argv.contains("Use the new-issue skill"), "{argv}");
     }
-    // An ordinary session keeps the reader's own setup.
-    let work = tempfile::tempdir().unwrap();
-    start(&a.base, "claude", work.path(), "").await;
-    let env = work.path().join("env.txt");
-    until("the fake CLI wrote its environment", || env.exists()).await;
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let got = std::fs::read_to_string(&env).unwrap();
-    assert!(got.contains("dir=\n") && got.contains("token=no"), "{got}");
+    // An ordinary session keeps the reader's own setup, with Anvil's token and its id (terminal agents get Anvil's
+    // tools); a shell gets neither.
+    let sum = {
+        use sha2::Digest;
+        let digest = sha2::Sha256::digest(a.token().as_bytes());
+        digest
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    };
+    for kind in ["claude", "pi", "shell"] {
+        let work = tempfile::tempdir().unwrap();
+        let session = start(&a.base, kind, work.path(), "").await;
+        if kind == "shell" {
+            let (argv,): (String,) = sqlx::query_as("SELECT argv FROM terminals WHERE id = ?")
+                .bind(&session)
+                .fetch_one(&a.pool().await)
+                .await
+                .unwrap();
+            assert!(!argv.contains("mcp"), "{argv}");
+            continue;
+        }
+        let env = work.path().join("env.txt");
+        until("the fake CLI wrote its environment", || env.exists()).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let got = std::fs::read_to_string(&env).unwrap();
+        assert!(
+            got.contains("dir=\n"),
+            "{kind}: the reader's own setup: {got}"
+        );
+        assert!(
+            got.contains(&format!("sum={sum}")),
+            "{kind}: Anvil's token: {got}"
+        );
+        assert!(got.contains(&format!("session={session}")), "{kind}: {got}");
+    }
 
     let log = std::fs::read_to_string(a.dir.path().join("pty.log")).unwrap_or_default();
     assert!(

@@ -56,7 +56,7 @@ test('an agent terminal runs beside a review, survives a reload and a second tab
 		await page.getByLabel('First prompt (optional)').fill('fix the bug');
 		await page.getByRole('button', { name: 'Start' }).click();
 		await expect(page).toHaveURL(/\/local\/terminal\?id=/);
-		await expect(screen(page)).toContainText(/argv:--session-id\|[0-9a-f-]{36}\|--\|fix the bug/);
+		await expect(screen(page)).toContainText(/argv:--mcp-config\|\/[^|]*\/terminal\/claude-mcp\.json\|--session-id\|[0-9a-f-]{36}\|--\|fix the bug/);
 		await say(page, 'hello');
 		await expect(screen(page)).toContainText('you said: hello');
 
@@ -161,6 +161,29 @@ test('a view whose session cannot attach says it ended instead of retrying forev
 	}
 });
 
+// Resume a conversation: New session reopens a conversation of the reader's by its id, with Anvil's server added
+// (docs/decisions.md, "Terminal agents get Anvil's tools"); the first prompt is not offered.
+test('New session resumes a conversation by its id', async ({ page }) => {
+	await setCommands(page, fake);
+	try {
+		const dir = repo();
+		await page.goto('/local');
+		await page.getByLabel('Repository folder').fill(dir);
+		await page.getByRole('button', { name: 'Add' }).click();
+		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: 'New session in main' }).click();
+		await page.getByLabel('Resume a conversation (optional)').fill('conv-42');
+		await expect(page.getByLabel('First prompt (optional)')).toHaveCount(0);
+		await page.getByRole('button', { name: 'Start' }).click();
+		await expect(screen(page)).toContainText(/argv:--mcp-config\|\/[^|]*\/terminal\/claude-mcp\.json\|--resume\|conv-42ready/);
+		await page.getByRole('button', { name: 'Stop' }).click();
+		await page.getByRole('link', { name: 'Local' }).click();
+		await page.getByTestId('terminal-session').getByRole('button', { name: 'Dismiss' }).click();
+		await expect(page.getByTestId('terminal-session')).toHaveCount(0);
+	} finally {
+		await setCommands(page, '');
+	}
+});
+
 /** The `anvil pty` helper's PID, asked over its socket beside this run's database (playwright.config.ts). */
 function helperPid(): Promise<number> {
 	return new Promise((resolve, reject) => {
@@ -195,7 +218,7 @@ test('after the terminal helper crashes, an agent session shows its last screen 
 		process.kill(await helperPid(), 'SIGKILL');
 		await expect(page.getByTestId('last-screen')).toContainText('you said: remember me');
 		await page.getByRole('button', { name: 'Resume' }).click();
-		await expect(screen(page)).toContainText(/argv:--resume\|[0-9a-f-]{36}ready/);
+		await expect(screen(page)).toContainText(/argv:--mcp-config\|\/[^|]*\/terminal\/claude-mcp\.json\|--resume\|[0-9a-f-]{36}ready/);
 		await say(page, 'back again');
 		await expect(screen(page)).toContainText('you said: back again');
 

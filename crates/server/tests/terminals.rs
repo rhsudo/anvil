@@ -156,7 +156,12 @@ async fn an_agent_cli_gets_its_session_id_and_prompt_and_echoes_what_is_typed() 
     let mut s = view(&base, &id).await;
     let out = read_until(&mut s, "ready").await;
     assert!(
-        out.contains(&format!("argv:--session-id|{id}|--|fix the bug|")),
+        // Anvil's server for this launch, then the CLI's own arguments (terminal agents get Anvil's tools). The screen
+        // wraps at 80 columns, wherever the (temporary) path puts it.
+        out.replace("\r\n", "").contains(&format!(
+            "argv:--mcp-config|{}|--session-id|{id}|--|fix the bug|",
+            dir.path().join("cli/terminal/claude-mcp.json").display()
+        )),
         "{out:?}"
     );
     type_in(&mut s, "hello there\r").await;
@@ -444,7 +449,11 @@ async fn a_crashed_helper_ends_its_sessions_and_resume_reopens_the_conversation(
     .await;
     let mut s = view(&base, &agent).await;
     let out = read_until(&mut s, "ready").await;
-    assert!(out.contains(&format!("argv:--resume|{agent}|")), "{out:?}");
+    assert!(
+        out.replace("\r\n", "")
+            .contains(&format!("/terminal/claude-mcp.json|--resume|{agent}|")),
+        "{out:?}"
+    );
 }
 
 #[tokio::test]

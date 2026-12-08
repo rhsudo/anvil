@@ -113,6 +113,32 @@ impl CliDirs {
         self.root.join(kind.as_str())
     }
 
+    /// Where an ordinary terminal session's Anvil server is described: the reader's own CLI setup, plus this, added
+    /// for the one launch (Claude Code's `--mcp-config` file, pi's `-e` extension), so their directories stay untouched.
+    fn terminal(&self) -> PathBuf {
+        self.root.join("terminal")
+    }
+
+    /// What an ordinary Claude Code or pi session started by Anvil adds to its command: Anvil's MCP server for this
+    /// launch. A shell gets nothing.
+    pub fn terminal_args(&self, kind: Kind) -> Vec<String> {
+        let file = |name: &str| self.terminal().join(name).to_string_lossy().into_owned();
+        match kind {
+            Kind::Claude => vec!["--mcp-config".to_owned(), file("claude-mcp.json")],
+            Kind::Pi => vec!["-e".to_owned(), file("anvil-mcp.ts")],
+            Kind::Shell => vec![],
+        }
+    }
+
+    /// An ordinary terminal session's environment: the MCP token and its id, as a purpose session gets them, without
+    /// Anvil's CLI directory (the reader's own setup runs).
+    pub fn terminal_env(&self, session: &str) -> Vec<(String, String)> {
+        vec![
+            ("ANVIL_MCP_TOKEN".to_owned(), self.token.0.clone()),
+            ("ANVIL_SESSION".to_owned(), session.to_owned()),
+        ]
+    }
+
     /// Installs the skills, the MCP entry and the Stop hook for Anvil's `socket` in both directories, and links pi's
     /// models and sign-ins. The MCP entry and the hook run this binary (`relay`). Anything else in them (what the
     /// reader installed) is kept. Every step is tried; the errors of those that failed come back together.
@@ -131,6 +157,26 @@ impl CliDirs {
             "ANVIL_SESSION": "${ANVIL_SESSION}",
         });
         let args = json!(["mcp", socket]);
+        // Ordinary terminal sessions: the same entry for one launch (`terminal_args`), rewritten at every start.
+        let entry = json!({ "command": bin, "args": args, "env": env });
+        let mut claude_entry = entry.clone();
+        claude_entry["type"] = json!("stdio");
+        step(std::fs::create_dir_all(self.terminal()).and_then(|()| {
+            std::fs::write(
+                self.terminal().join("claude-mcp.json"),
+                json!({ "mcpServers": { SERVER: claude_entry } }).to_string(),
+            )?;
+            std::fs::write(
+                self.terminal().join("anvil-mcp.ts"),
+                format!(
+                    "// Written by Anvil at start: its MCP server for an ordinary pi session it started (pi's own setup \
+                     otherwise).\nexport default function (pi: {{ registerMcpServer(name: string, config: object): void }}) \
+                     {{\n\tpi.registerMcpServer({}, {});\n}}\n",
+                    json!(SERVER),
+                    entry
+                ),
+            )
+        }));
         for kind in [Kind::Claude, Kind::Pi] {
             for (name, text) in SKILLS {
                 let skill = self.dir(kind).join("skills").join(name);
