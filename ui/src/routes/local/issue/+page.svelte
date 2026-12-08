@@ -14,7 +14,7 @@
 	import type { Goal } from '../../../client/anvil/v1/goal_pb.ts';
 	import IssueActions from '#lib/IssueActions.svelte';
 	import IssueState from '#lib/IssueState.svelte';
-	import { btn, input, textarea, Toolbar } from '@anvil/design-system';
+	import { btn, input, SplitButton, textarea, Toolbar } from '@anvil/design-system';
 	import type { GetIssueResponse, IssueEvent } from '../../../client/anvil/v1/issue_pb.ts';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
@@ -117,14 +117,30 @@
 		return out.sort((a, b) => a.at - b.at);
 	});
 
-	// A goal being set up or worked on hides Set up goal (Anvil refuses a second one).
+	// A goal being set up or worked on hides the split button (Anvil refuses a second one).
 	const live = $derived(goals.some((g) => g.progress === 'setup' || g.progress === 'ready'));
 
-	async function setUp(kind: string) {
+	// The split button's choices: set up a goal or one-shot it, with which CLI, and (one-shot only) a PR at start.
+	let mode = $state<'setup' | 'oneshot'>('setup');
+	let cli = $state<'claude' | 'pi'>('claude');
+	let openPr = $state(false);
+	const startLabel = $derived(`${mode === 'setup' ? 'Set up goal' : 'One-shot'} with ${cli === 'claude' ? 'Claude Code' : 'pi'}`);
+	const chosen = (on: boolean) => (on ? '✓' : undefined);
+	const startItems = $derived([
+		{ caption: 'Mode' },
+		{ label: 'Set up goal', hint: chosen(mode === 'setup'), onselect: () => (mode = 'setup') },
+		{ label: 'One-shot', hint: chosen(mode === 'oneshot'), onselect: () => (mode = 'oneshot') },
+		{ caption: 'CLI' },
+		{ label: 'Claude Code', hint: chosen(cli === 'claude'), onselect: () => (cli = 'claude') },
+		{ label: 'pi', hint: chosen(cli === 'pi'), onselect: () => (cli = 'pi') },
+		...(mode === 'oneshot' ? [{ separator: true }, { label: 'Open PR at start', hint: openPr ? 'on' : 'off', onselect: () => (openPr = !openPr) }] : [])
+	]);
+
+	async function start() {
 		starting = true;
 		error = '';
 		try {
-			const r = await goal.startSetup({ issueId: id, kind });
+			const r = mode === 'setup' ? await goal.startSetup({ issueId: id, kind: cli }) : await goal.oneShot({ issueId: id, kind: cli, openPr });
 			// eslint-disable-next-line svelte/no-navigation-without-resolve -- the route is resolved; only the query differs
 			await goto(`${resolve('/local/terminal')}?id=${encodeURIComponent(r.sessionId)}`);
 		} catch (e) {
@@ -202,8 +218,7 @@
 				{#if i.state}<IssueState issue={i} />{/if}
 				{#if (i.progress === 'saved' || i.progress === 'filed') && (i.state === 'open' || i.state === 'in_progress') && !live}
 					<div class="flex flex-wrap gap-2">
-						<button type="button" class={btn('primary')} disabled={starting} onclick={() => setUp('claude')}>Set up goal with Claude Code</button>
-						<button type="button" class={btn()} disabled={starting} onclick={() => setUp('pi')}>Set up goal with pi</button>
+						<SplitButton label={startLabel} items={startItems} disabled={starting} onclick={start} />
 					</div>
 				{/if}
 				{#if goals.length}

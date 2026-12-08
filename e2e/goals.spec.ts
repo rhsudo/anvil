@@ -17,7 +17,8 @@ import { scratch } from './scratch.ts';
 // PR 3b: with origin on Forgejo, Close pushes the branch and opens the PR; once it merges, the goal page shows the
 // group done and group 2 can start.
 
-const fake = `node ${join(import.meta.dirname, '../tests/fake-cli/fake-cli.mjs')}`;
+// Quoted: the server splits the command like a shell, and the checkout's path may hold a space.
+const fake = `node ${JSON.stringify(join(import.meta.dirname, '../tests/fake-cli/fake-cli.mjs'))}`;
 
 const PLAN = `# Plan: faster reviews
 
@@ -294,6 +295,67 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, Close
 		await groups.first().getByRole('button', { name: 'Group done' }).click();
 		await expect(groups.first()).toContainText('done');
 		await expect(groups.nth(1).getByRole('button', { name: 'Start group with Claude Code' })).toBeVisible();
+		expect(errors).toEqual([]);
+	} finally {
+		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
+		await page.goto('/local');
+		await expect(page.getByTestId('terminal-session').filter({ hasText: 'running since' })).toHaveCount(0);
+		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await setCommands(page, '');
+	}
+});
+
+test('One-shot from the issue page: a goal of one group, started in plan mode in its terminal', async ({ page }) => {
+	test.setTimeout(120_000);
+	const errors: string[] = [];
+	page.on('pageerror', (e) => errors.push(e.message));
+	await setCommands(page, fake);
+	const dir = repo();
+	const sessions: string[] = [];
+	try {
+		await page.goto('/local');
+		await page.getByLabel('Repository folder').fill(dir);
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
+		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
+		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: `New issue in ${basename(dir)}` }).click();
+		await page.getByTestId('editor').locator('.monaco-editor').click();
+		await page.keyboard.type('The readme is missing');
+		await page.getByRole('button', { name: 'Start with Claude Code' }).click();
+		await expect(page).toHaveURL(/\/local\/terminal\?id=/);
+		sessions.push(sessionId(page));
+		await expect(screen(page)).toContainText('ready');
+		await say(page, 'propose Write the readme');
+		await page.getByRole('region', { name: 'Proposed issue' }).getByRole('button', { name: 'Approve', exact: true }).click();
+		const approved = page.getByRole('complementary', { name: 'Approved issue' });
+		await approved.getByRole('button', { name: 'Save' }).click();
+		await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil, not filed.');
+		await approved.getByRole('link', { name: 'Open the issue' }).click();
+		await expect(page).toHaveURL(/\/local\/issue\?id=/);
+		const issueUrl = page.url();
+
+		// The split button: its right part picks One-shot; Open PR at start shows only then.
+		await expect(page.getByRole('menuitem', { name: /Open PR at start/ })).toHaveCount(0);
+		await page.getByRole('button', { name: 'More choices' }).click();
+		await expect(page.getByRole('menuitem', { name: /Open PR at start/ })).toHaveCount(0);
+		await page.getByRole('menuitem', { name: /One-shot/ }).click();
+		await page.getByRole('button', { name: 'More choices' }).click();
+		await expect(page.getByRole('menuitem', { name: /Open PR at start/ })).toBeVisible();
+		await page.keyboard.press('Escape');
+		await page.getByRole('button', { name: 'One-shot with Claude Code' }).click();
+
+		// The group's session, in plan mode.
+		await expect(page).toHaveURL(/\/local\/terminal\?id=/);
+		sessions.push(sessionId(page));
+		await expect(screen(page)).toContainText('--permission-mode|plan');
+		await expect(screen(page)).toContainText('Use the group-session skill');
+
+		// Listed on Goals, and on the issue page, which hides the split button while it is in progress.
+		await page.getByRole('link', { name: 'Goals', exact: true }).first().click();
+		await expect(page.getByTestId('goal').filter({ hasText: 'Write the readme' })).toBeVisible();
+		await page.goto(issueUrl);
+		await expect(page.getByRole('list', { name: 'Goals of this issue' })).toContainText('Goal: Write the readme');
+		await expect(page.getByRole('button', { name: 'More choices' })).toHaveCount(0);
 		expect(errors).toEqual([]);
 	} finally {
 		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });

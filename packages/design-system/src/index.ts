@@ -21,6 +21,7 @@ export { default as Inspector } from './components/Inspector.svelte';
 export { default as Kbd } from './components/Kbd.svelte';
 export { default as KeyValue } from './components/KeyValue.svelte';
 export { default as Menu } from './components/Menu.svelte';
+export { default as SplitButton } from './components/SplitButton.svelte';
 export { default as OverviewLanes } from './components/OverviewLanes.svelte';
 export { default as PaneTitle } from './components/PaneTitle.svelte';
 export { default as PRHeader } from './components/PRHeader.svelte';
