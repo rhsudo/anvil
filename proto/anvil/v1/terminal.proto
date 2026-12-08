@@ -69,6 +69,9 @@ message TerminalSession {
   repeated GoalStep steps = 17;
   // A group session's running finish_group: tests | base | review; empty when none. Stop is StopFinish.
   string finishing = 18;
+  // What it is for, said by Anvil: the issue, goal setup or group it works on, else its first prompt's first line.
+  // Empty for a session with neither: name it by its CLI and folder.
+  string title = 19;
 }
 
 message WatchTerminalsRequest {}

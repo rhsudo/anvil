@@ -811,3 +811,27 @@ async fn a_new_anvil_resumes_a_running_issue_session_and_leaves_a_paused_one() {
     let rest = session_until(&base, "rest", |_| true).await;
     assert!(rest.get("running").is_none(), "{rest}");
 }
+
+#[tokio::test]
+async fn a_session_is_named_by_what_it_is_for() {
+    let (_dir, base) = setup().await;
+    let work = tempfile::tempdir().unwrap();
+    // An ordinary session: its first prompt's first line, cut short.
+    let long = format!("\n  Fix the flaky queue test {}\nthen more", "x".repeat(80));
+    let plain = start(&base, work.path(), &long).await;
+    let s = session_until(&base, &plain, |s| s["title"].is_string()).await;
+    let title = s["title"].as_str().unwrap();
+    assert!(
+        title.starts_with("Fix the flaky queue test x")
+            && title.ends_with('…')
+            && title.chars().count() == 61,
+        "{title}"
+    );
+    // A New issue session before it proposes anything: its type (work by default).
+    let issue = start_issue(&base, work.path()).await;
+    session_until(&base, &issue, |s| s["title"] == "New work").await;
+    // No prompt and no purpose: no title, so the UI names it by its CLI and folder.
+    let bare = start(&base, work.path(), "").await;
+    let s = session_until(&base, &bare, |s| s["running"] == true).await;
+    assert!(s.get("title").is_none(), "{s}");
+}

@@ -1710,6 +1710,14 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
     let (goal, slug, shared) = ready_groups_on_forgejo(&a).await;
     let work = a.work.path();
     let bare = a.dir.path().join("origin.git");
+    sqlx::query(
+        "UPDATE issues SET forgejo_url = 'http://forge.test/rh/anvil/issues/7' \
+         WHERE id = (SELECT issue_id FROM goals WHERE id = ?)",
+    )
+    .bind(&goal)
+    .execute(&a.pool().await)
+    .await
+    .unwrap();
 
     let session = start_group(&a, &goal, 1).await;
     let wt = worktree(&a, &goal, 1);
@@ -1767,6 +1775,8 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
         text.starts_with("Adds a.txt.") && text.contains("1.1") && text.contains("`test -f a.txt`"),
         "{text}"
     );
+    // Group 1 of 2 only refers to the goal's Forgejo issue: its merge mustn't close it.
+    assert!(text.trim_end().ends_with("Part of #7"), "{text}");
     let got = get_goal(&a, &goal).await;
     assert_eq!(group(&got, 1)["state"], "closed");
     assert_eq!(
@@ -2399,6 +2409,11 @@ async fn one_shot_creates_a_ready_goal_of_one_group_and_starts_it() {
         "{g1}"
     );
     assert!(g1["steps"].is_null(), "no steps before the plan: {g1}");
+    // Named by its group, wherever it's listed.
+    session_until(&a.base, &session, |s| {
+        s["title"] == "Group 1: Speed up reviews"
+    })
+    .await;
     assert_eq!(issue_state(&a, &issue).await, "in_progress");
     let created: String = sqlx::query_scalar(
         "SELECT to_json FROM events WHERE subject = 'goal' AND subject_id = ? AND action = 'created'",
@@ -2670,6 +2685,14 @@ async fn one_shot_closed_on_forgejo(a: &Anvil) -> (String, String, String, suppo
         "not on Forgejo: {why}"
     );
     let shared = on_forgejo(a).await;
+    // Filed on Forgejo as #7: the PR's merge should close it there too.
+    sqlx::query(
+        "UPDATE issues SET forgejo_url = 'http://forge.test/rh/anvil/issues/7' WHERE id = ?",
+    )
+    .bind(&issue)
+    .execute(&a.pool().await)
+    .await
+    .unwrap();
     let (goal, session) = one_shot(a, &issue, true).await;
     let slug = get_goal(a, &goal).await["goal"]["slug"]
         .as_str()
@@ -2719,10 +2742,11 @@ async fn one_shot_closed_on_forgejo(a: &Anvil) -> (String, String, String, suppo
             posts[0]["base"].as_str()
         ),
         (
-            Some("Speed up reviews"),
+            Some("WIP: Speed up reviews"),
             Some(format!("{slug}-1").as_str()),
             Some("main")
-        )
+        ),
+        "a draft until Close"
     );
     assert!(
         posts[0]["body"]
@@ -2782,6 +2806,8 @@ async fn one_shot_pr_opens_at_start_and_close_updates_it() {
         body.starts_with("Adds a.txt.") && body.contains("`test -f a.txt`"),
         "{body}"
     );
+    // Its only group is the last: the merge closes the Forgejo issue.
+    assert!(body.trim_end().ends_with("Closes #7"), "{body}");
 }
 
 #[tokio::test]

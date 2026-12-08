@@ -86,12 +86,12 @@ async fn git_text(cwd: &str, args: &[&str]) -> Result<String, AppError> {
     )
 }
 
-/// Kills a command's whole process group when dropped: what it started (a test binary under `cargo test`, say) goes
-/// with it, on Stop, a timeout or a dropped call as when it ends.
-struct KillGroup(Option<u32>);
+/// Kills a command's whole process group and stops reading its output when dropped: what it started (a test binary
+/// under `cargo test`, say) goes with it, on Stop, a timeout or a dropped call as when it ends.
+struct KillGroup(Option<u32>, tokio::task::AbortHandle);
 
-impl Drop for KillGroup {
-    fn drop(&mut self) {
+impl KillGroup {
+    fn kill(&self) {
         if let Some(pid) = self.0.and_then(|p| i32::try_from(p).ok()) {
             // SAFETY: kill only sends a signal; the group is the command's own (`process_group(0)`).
             unsafe { libc::kill(-pid, libc::SIGKILL) };
@@ -99,9 +99,17 @@ impl Drop for KillGroup {
     }
 }
 
+impl Drop for KillGroup {
+    fn drop(&mut self) {
+        self.kill();
+        // A process that left the group (its own `setsid`) may still hold the pipe; the reader stops regardless.
+        self.1.abort();
+    }
+}
+
 /// Runs a step's verify command (or a touched test command) in the worktree with the reader's login shell, stopped
-/// after `limit`: passed, and its output (stdout and stderr together, the last lines). Dropping it kills the command
-/// and everything it started.
+/// after `limit`: passed, and its output (stdout and stderr together, the last lines). When it ends, is stopped or
+/// the call is dropped, everything it started is killed.
 async fn run_verify(cwd: &str, verify: &str, limit: Duration) -> (bool, String) {
     let shell = std::env::var("SHELL")
         .ok()
@@ -112,15 +120,39 @@ async fn run_verify(cwd: &str, verify: &str, limit: Duration) -> (bool, String) 
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
-    let child = match cmd.spawn() {
+    let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return (false, format!("Could not run the command: {e}")),
     };
-    let _group = KillGroup(child.id());
-    match tokio::time::timeout(limit, child.wait_with_output()).await {
+    // Read while it runs; the pipe ends only once every process holding it has ended, so the wait is on the shell.
+    let mut stdout = child.stdout.take();
+    let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut reading = tokio::spawn({
+        let buf = buf.clone();
+        async move {
+            let Some(out) = stdout.as_mut() else { return };
+            let mut chunk = [0u8; 8192];
+            while let Ok(n @ 1..) = tokio::io::AsyncReadExt::read(out, &mut chunk).await {
+                buf.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .extend_from_slice(&chunk[..n]);
+            }
+        }
+    });
+    let group = KillGroup(child.id(), reading.abort_handle());
+    let got = tokio::time::timeout(limit, child.wait()).await;
+    group.kill();
+    if tokio::time::timeout(Duration::from_secs(5), &mut reading)
+        .await
+        .is_err()
+    {
+        eprintln!("anvil: a process the command started still holds its output; reading stopped");
+    }
+    drop(group);
+    let out = std::mem::take(&mut *buf.lock().unwrap_or_else(|e| e.into_inner()));
+    match got {
         Err(_) => (
             false,
             format!(
@@ -129,10 +161,7 @@ async fn run_verify(cwd: &str, verify: &str, limit: Duration) -> (bool, String) 
             ),
         ),
         Ok(Err(e)) => (false, format!("Could not run the command: {e}")),
-        Ok(Ok(out)) => (
-            out.status.success(),
-            tail(&String::from_utf8_lossy(&out.stdout)),
-        ),
+        Ok(Ok(status)) => (status.success(), tail(&String::from_utf8_lossy(&out))),
     }
 }
 
@@ -445,7 +474,15 @@ struct Pr {
 
 /// The PR's text: the reader's notes, the goal, the group's steps with their verifies, the facts it makes true,
 /// its deviations and the goal's corrections.
-fn pr_text(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> Pr {
+/// `review`: finish_group's section, if any; the issue's `Closes` or `Part of` line stays last.
+fn pr_text(
+    got: &GetGoalResponse,
+    plan: &Plan,
+    facts: &[Value],
+    n: i64,
+    review: &str,
+    issue: Option<&str>,
+) -> Pr {
     let goal = got.goal.as_option().cloned().unwrap_or_default();
     let group = got.groups.iter().find(|g| i64::from(g.n) == n);
     let title = group.map(|g| g.title.as_str()).unwrap_or_default();
@@ -502,10 +539,37 @@ fn pr_text(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> Pr {
             body += &format!("- {}\n", c.text);
         }
     }
+    // The last group's merge closes the goal's Forgejo issue; earlier ones only refer to it.
+    if !review.is_empty() {
+        body += &format!("\n{review}");
+    }
+    if let Some(issue) = issue {
+        let word = if n == got.groups.len() as i64 {
+            "Closes"
+        } else {
+            "Part of"
+        };
+        body += &format!("\n{word} {issue}\n");
+    }
     Pr {
         title: format!("{} {n}: {title}", goal.slug),
         body,
     }
+}
+
+/// The goal's issue as a Forgejo reference from a PR in `repo`: `#N` in the same repository, `owner/name#N` in
+/// another; `None` for an issue never filed (no `…/owner/name/issues/N` url).
+fn issue_ref(forgejo_url: &str, repo: &str) -> Option<String> {
+    let (path, number) = forgejo_url.trim_end_matches('/').rsplit_once("/issues/")?;
+    number.parse::<u64>().ok()?;
+    let mut parts = path.rsplitn(3, '/');
+    let (name, owner) = (parts.next()?, parts.next()?);
+    let issue_repo = format!("{owner}/{name}");
+    Some(if issue_repo == repo {
+        format!("#{number}")
+    } else {
+        format!("{issue_repo}#{number}")
+    })
 }
 
 /// Close's checks: a clean tree, and every commit since the base the reader's own, with no co-author.
@@ -630,12 +694,22 @@ impl GoalsServer {
             .and_then(|(_, j)| serde_json::from_value(j).ok())
             .unwrap_or_default();
         let facts = self.accepted_facts(goal).await?;
-        let mut pr = pr_text(&got, &plan, &facts, n);
+        let filed: String = sqlx::query_scalar(
+            "SELECT i.forgejo_url FROM issues i JOIN goals g ON g.issue_id = i.id WHERE g.id = ?",
+        )
+        .bind(goal)
+        .fetch_optional(self.pool())
+        .await?
+        .unwrap_or_default();
+        let cwd = got
+            .goal
+            .as_option()
+            .map(|g| g.cwd.clone())
+            .unwrap_or_default();
+        let repo = crate::local::issues::repo_of(self.pool(), &cwd).await;
+        let issue = issue_ref(&filed, &repo);
         let review = finish::pr_section(&got, n, session);
-        if !review.is_empty() {
-            pr.body += &format!("\n{review}");
-        }
-        Ok(pr)
+        Ok(pr_text(&got, &plan, &facts, n, &review, issue.as_deref()))
     }
 
     /// The group's next open step: its id and verify command (`None`: manual).
@@ -1413,8 +1487,8 @@ async fn undo_start(cwd: &str, worktree: &Path, branch: &str, pushed: bool) {
 }
 
 /// The description of a PR opened at start, until Close writes the session's notes.
-const PLACEHOLDER: &str =
-    "Opened when the one-shot session started. Its notes replace this description at Close.";
+const PLACEHOLDER: &str = "Opened when the one-shot session started; the group is still running, so this is a draft \
+     (`WIP:`). Close replaces this title and description with the group's.";
 
 /// Open PR at start (One-shot): the new branch, with an empty start commit as the reader when it has none (Forgejo
 /// opens no PR without one), pushed and opened as a PR with the issue's title.
@@ -1447,7 +1521,8 @@ async fn open_pr_at_start(
     let forgejo = crate::review::pr::client(pool).await?;
     let into = base.strip_prefix("origin/").unwrap_or(&base);
     let (number, url) =
-        crate::forgejo::host::create_pull(&forgejo, &repo, &branch, into, title, PLACEHOLDER)
+        // A draft until Close: Forgejo's `WIP:` prefix keeps the empty start commit from looking ready to merge.
+        crate::forgejo::host::create_pull(&forgejo, &repo, &branch, into, &format!("WIP: {title}"), PLACEHOLDER)
             .await
             .map_err(|e| AppError::Precondition(format!("Forgejo refused the PR: {e}")))?;
     store_pr(pool, ledger, goal, 1, &repo, number, &url).await
@@ -1761,7 +1836,91 @@ impl HandleCall<goal::CancelGroup> for GoalsServer {
 
 #[cfg(test)]
 mod tests {
-    use super::locked;
+    use super::{issue_ref, locked, run_verify};
+
+    /// Dead includes a zombie: in CI's container PID 1 never reaps a killed process, and `kill -0` still finds it.
+    fn alive(pid: &str) -> bool {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+            .unwrap_or_default();
+        !out.is_empty() && !out.starts_with('Z')
+    }
+
+    #[tokio::test]
+    async fn a_verify_ends_with_everything_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        // Out of time: the shell and the grandchild it left in the background both end.
+        let (passed, out) = run_verify(
+            cwd,
+            "sleep 600 & echo $! > bg; sleep 600",
+            std::time::Duration::from_secs(2),
+        )
+        .await;
+        assert!(!passed && out.contains("was stopped"), "{out}");
+        let bg = std::fs::read_to_string(dir.path().join("bg")).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(
+            !alive(bg.trim()),
+            "the background sleep outlived the verify"
+        );
+        // Passed, with a server-like child still running: it ends too.
+        let (passed, _) = run_verify(
+            cwd,
+            "sleep 600 & echo $! > bg2",
+            std::time::Duration::from_secs(60),
+        )
+        .await;
+        assert!(passed);
+        let bg = std::fs::read_to_string(dir.path().join("bg2")).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert!(
+            !alive(bg.trim()),
+            "a background child outlived a passing verify"
+        );
+        // A process that leaves the group but keeps the output open can't hold the verify past a few seconds.
+        let started = std::time::Instant::now();
+        let (passed, out) = run_verify(
+            cwd,
+            // It keeps writing: once Anvil stops reading, its next write fails and it dies of SIGPIPE.
+            "echo before; perl -e 'use POSIX; setsid(); $|=1; while (1) { print \"x\"; select(undef, undef, undef, 0.05) }' & echo $! > esc; sleep 1",
+            std::time::Duration::from_secs(60),
+        )
+        .await;
+        assert!(passed && out.contains("before"), "{out}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(15),
+            "{:?}",
+            started.elapsed()
+        );
+        let esc = std::fs::read_to_string(dir.path().join("esc")).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let left = alive(esc.trim());
+        if left {
+            std::process::Command::new("kill")
+                .arg(esc.trim())
+                .status()
+                .unwrap();
+        }
+        assert!(
+            !left,
+            "the escaped writer kept a reader alive in Anvil after the verify"
+        );
+    }
+
+    #[test]
+    fn a_filed_issue_is_referred_to_by_number_in_its_repository_and_in_full_elsewhere() {
+        let url = "http://forge.test/rh/anvil/issues/91";
+        assert_eq!(issue_ref(url, "rh/anvil").as_deref(), Some("#91"));
+        assert_eq!(issue_ref(url, "rh/other").as_deref(), Some("rh/anvil#91"));
+        assert_eq!(issue_ref("", "rh/anvil"), None);
+        assert_eq!(
+            issue_ref("http://forge.test/rh/anvil/pulls/9", "rh/anvil"),
+            None
+        );
+    }
 
     fn groups(states: &[&str]) -> Vec<(i64, String)> {
         states

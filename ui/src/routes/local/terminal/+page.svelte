@@ -19,7 +19,7 @@
 	import { proposals } from '#lib/issues.svelte.ts';
 	import IssueActions from '#lib/IssueActions.svelte';
 	import type { Issue } from '../../../client/anvil/v1/issue_pb.ts';
-	import { folderName, kindLabel, sessions } from '#lib/terminals.svelte.ts';
+	import { sessionName, sessionPlace, sessions } from '#lib/terminals.svelte.ts';
 	import { btn, Toolbar } from '@anvil/design-system';
 	import { ConnectError } from '@connectrpc/connect';
 
@@ -59,10 +59,11 @@
 	const finishing: Record<string, string> = { tests: 'Running the touched tests', base: 'Running the red tests on the base', review: 'Reviewing the commits' };
 </script>
 
-<svelte:head><title>{s ? `${kindLabel(s.kind)} · ${folderName(s.cwd)}` : 'Terminal'} · Anvil</title></svelte:head>
+<svelte:head><title>{s ? sessionName(s) : 'Terminal'} · Anvil</title></svelte:head>
 
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
-	<Toolbar title={s ? `${kindLabel(s.kind)} · ${folderName(s.cwd)}` : 'Terminal'}>
+	<Toolbar title={s ? sessionName(s) : 'Terminal'}>
+		{#if s?.title}<span class="text-[length:var(--type-caption)] text-muted-foreground">{sessionPlace(s)}</span>{/if}
 		{#if s?.folderGone}<span class="text-[length:var(--type-caption)] text-[var(--ds-warning)]">folder gone</span>{/if}
 		{#if s && !s.folderGone}
 			<a class={btn('ghost')} href="{resolve('/local/review')}?path={encodeURIComponent(s.cwd)}&terminal={encodeURIComponent(s.id)}" aria-label="Back to the review panel">Collapse</a>
@@ -95,7 +96,7 @@
 						{:else if proposal.kind === 'facts'}<FactsPanel {proposal} />
 						{:else}<ProposalReview {proposal} {onapproved} />{/if}
 					</aside>
-				{:else if s?.purpose === 'group'}
+				{:else if s?.purpose === 'group' && s.steps.length}
 					<aside class="flex w-[28rem] shrink-0 flex-col gap-2 overflow-auto rounded-md border bg-card p-3" aria-label="Steps">
 						<h2 class="text-lg font-semibold">Steps</h2>
 						<GroupSteps goalId={s.goalId} steps={s.steps} running={live} />

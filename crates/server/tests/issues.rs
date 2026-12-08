@@ -1266,3 +1266,38 @@ async fn a_linked_pr_merging_closes_the_issue_once_as_forgejo() {
     let again = open("nothing more").await;
     assert_eq!(closes(&again["issue"]), 1, "closed once: {again}");
 }
+
+#[tokio::test]
+async fn a_new_issue_session_is_named_by_the_issue_it_proposed() {
+    let a = setup().await;
+    let work = tempfile::tempdir().unwrap();
+    let session = start(&a.base, "claude", work.path(), "issue").await;
+    let (socket, t, s) = (a.socket(), a.token(), session.clone());
+    let waiting =
+        tokio::spawn(async move { mcp(&socket, Some(&t), &s, propose("Faster reviews")).await });
+    proposals_until(&a.base, |p| p.len() == 1).await;
+    let mut rx = stream(&a.base, "TerminalService/WatchTerminals", json!({})).await;
+    let named = async {
+        while let Some(m) = rx.recv().await {
+            let me = m["sessions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|x| x["id"] == session.as_str());
+            if let Some(title) = me.and_then(|x| x["title"].as_str())
+                && title.ends_with(": Faster reviews")
+            {
+                return title.to_owned();
+            }
+        }
+        panic!("the terminals stream ended");
+    };
+    let title = tokio::time::timeout(Duration::from_secs(10), named)
+        .await
+        .expect("the session was never named by its issue");
+    assert!(
+        title.chars().next().is_some_and(char::is_uppercase),
+        "{title}"
+    );
+    waiting.abort();
+}
