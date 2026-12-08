@@ -287,6 +287,48 @@ fn down(e: CallError) -> AppError {
     AppError::Precondition(format!("The goals are unavailable: {e}"))
 }
 
+/// What a repository session works on now, for Close and Cancel.
+pub enum Driving {
+    Setup,
+    Group,
+}
+
+/// The goal setup or running group `session` drives, if any (a repository session drives at most one of each; a
+/// setup comes first).
+pub async fn driving(pool: &SqlitePool, session: &str) -> Result<Option<Driving>, AppError> {
+    let setup: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM goals WHERE session_id = ? AND progress = 'setup')",
+    )
+    .bind(session)
+    .fetch_one(pool)
+    .await?;
+    if setup {
+        return Ok(Some(Driving::Setup));
+    }
+    let group: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE session_id = ? AND state = 'running')",
+    )
+    .bind(session)
+    .fetch_one(pool)
+    .await?;
+    Ok(group.then_some(Driving::Group))
+}
+
+/// Who sets up a new goal: a setup session started for it, or the repository session that asked for it.
+#[derive(Clone, Copy)]
+enum Setup<'a> {
+    Start { kind: &'a str, prompt: &'a str },
+    Driver { kind: &'a str, session: &'a str },
+}
+
+impl Setup<'_> {
+    fn kind(&self) -> &str {
+        match self {
+            Setup::Start { kind, .. } | Setup::Driver { kind, .. } => kind,
+        }
+    }
+}
+
 impl Goals {
     /// The handle; nothing runs until `child_spec` is started under the root, after the board, terminals and issues.
     pub fn new(board: Board, ledger: Ledger) -> Self {
@@ -326,9 +368,28 @@ impl Goals {
             .send(goal::StartSetup {
                 issue_id: issue_id.to_owned(),
                 kind: kind.to_owned(),
+                driver: None,
             })
             .await
             .map_err(down)?
+    }
+
+    /// goal_create: a goal on a saved issue, set up by the repository session `session` (running `kind`) itself.
+    pub async fn create_goal(
+        &self,
+        issue_id: &str,
+        kind: &str,
+        session: &str,
+    ) -> Result<Goal, AppError> {
+        self.server
+            .send(goal::StartSetup {
+                issue_id: issue_id.to_owned(),
+                kind: kind.to_owned(),
+                driver: Some(session.to_owned()),
+            })
+            .await
+            .map_err(down)?
+            .map(|(goal, _)| goal)
     }
 
     /// One-shot on a saved issue: a ready goal of one group, whose session starts in plan mode; `open_pr` pushes the
@@ -486,6 +547,43 @@ impl Goals {
             goal_id: goal_id.to_owned(),
             n,
             kind: kind.to_owned(),
+            driver: None,
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// group_start: the group's worktree, branch and records, worked on by the repository session `session` (running
+    /// `kind`): no new session. Returns its group_status (the worktree to work in, the steps).
+    pub async fn start_group_here(
+        &self,
+        goal_id: &str,
+        n: i64,
+        kind: &str,
+        session: &str,
+    ) -> Result<Value, AppError> {
+        let msg = goal::StartGroup {
+            goal_id: goal_id.to_owned(),
+            n,
+            kind: kind.to_owned(),
+            driver: Some(session.to_owned()),
+        };
+        self.server.send(msg).await.map_err(down)??;
+        self.group_status(session).await
+    }
+
+    /// group_adopt: a group done outside the recorded flow, with its merged PR.
+    pub async fn adopt_group(
+        &self,
+        session: &str,
+        goal_id: &str,
+        n: i64,
+        pr_url: &str,
+    ) -> Result<(), AppError> {
+        let msg = goal::AdoptGroup {
+            session: session.to_owned(),
+            goal_id: goal_id.to_owned(),
+            n,
+            pr_url: pr_url.to_owned(),
         };
         self.server.send(msg).await.map_err(down)?
     }
@@ -584,6 +682,8 @@ pub mod goal {
     pub struct StartSetup {
         pub issue_id: String,
         pub kind: String,
+        /// goal_create: the repository session that sets the goal up itself; `None` starts a setup session.
+        pub driver: Option<String>,
     }
     pub struct OneShot {
         pub issue_id: String,
@@ -642,6 +742,14 @@ pub mod goal {
         pub goal_id: String,
         pub n: i64,
         pub kind: String,
+        /// group_start: the repository session that works on the group itself; `None` starts a group session.
+        pub driver: Option<String>,
+    }
+    pub struct AdoptGroup {
+        pub session: String,
+        pub goal_id: String,
+        pub n: i64,
+        pub pr_url: String,
     }
     pub struct GroupStatus {
         pub session: String,
@@ -716,6 +824,7 @@ pub mod goal {
         CheckMerged => Result<(), AppError>, timeout = INFINITY;
         // A verify runs up to 10 minutes; Start fetches and starts a CLI.
         StartGroup => Result<String, AppError>, timeout = INFINITY;
+        AdoptGroup => Result<(), AppError>;
         GroupStatus => Result<Value, AppError>, timeout = INFINITY;
         CompleteStep => Result<(bool, String), AppError>, timeout = INFINITY;
         RecordDeviation => Result<(), AppError>, timeout = INFINITY;
@@ -786,7 +895,10 @@ impl HandleCall<goal::StartSetup> for GoalsServer {
         m: goal::StartSetup,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::StartSetup> {
-        Reply::now(self.start_setup(&m.issue_id, &m.kind).await)
+        Reply::now(
+            self.start_setup(&m.issue_id, &m.kind, m.driver.as_deref())
+                .await,
+        )
     }
 }
 
@@ -984,10 +1096,9 @@ impl GoalsServer {
         Ok(slug)
     }
 
-    /// Creates the goal and starts its setup session with `prompt`; an open issue moves to in progress with it. A
-    /// failed start leaves the goal `setup_failed` (kept, never deleted, and out of every list and check) and the
-    /// issue as it was.
-    #[allow(clippy::too_many_arguments)]
+    /// Creates the goal and starts its setup session, or links the repository session that drives it; an open issue
+    /// moves to in progress with it. A failed start leaves the goal `setup_failed` (kept, never deleted, and out of
+    /// every list and check) and the issue as it was.
     async fn create(
         &self,
         issue_id: &str,
@@ -995,14 +1106,17 @@ impl GoalsServer {
         slug: &str,
         title: &str,
         cwd: &str,
-        kind: &str,
-        prompt: &str,
+        setup: Setup<'_>,
     ) -> Result<(Goal, String), AppError> {
+        let kind = setup.kind();
         let parsed = Kind::parse(kind)
             .filter(|k| *k != Kind::Shell)
             .ok_or_else(|| AppError::Invalid(format!("Set up with claude or pi, not {kind:?}.")))?;
         // Everything that can fail before the session starts runs before the row exists.
-        let command = self.terminals.command(parsed).await?;
+        let command = match setup {
+            Setup::Start { .. } => self.terminals.command(parsed).await?,
+            Setup::Driver { .. } => String::new(),
+        };
         let slug = self.free_slug(cwd, &slugify(slug)).await?;
         let mut tx = self.pool().begin().await?;
         let (id, started) = insert_goal(
@@ -1019,32 +1133,37 @@ impl GoalsServer {
         )
         .await?;
         self.ledger.commit(tx).await?;
-        let session = match self
-            .terminals
-            .start_session(StartSession {
-                kind: kind.to_owned(),
-                cwd: cwd.to_owned(),
-                prompt: prompt.to_owned(),
-                command,
-                size: (0, 0),
-                purpose: SETUP.to_owned(),
-                issue_type: String::new(),
-                resume: String::new(),
-            })
-            .await
-        {
-            Ok(s) => s,
-            Err(e) => {
-                self.setup_failed(&id, issue_id, started, &format!("{e:?}"))
-                    .await?;
-                return Err(e);
-            }
+        let session = match setup {
+            Setup::Driver { session, .. } => session.to_owned(),
+            Setup::Start { prompt, .. } => match self
+                .terminals
+                .start_session(StartSession {
+                    kind: kind.to_owned(),
+                    cwd: cwd.to_owned(),
+                    prompt: prompt.to_owned(),
+                    command,
+                    size: (0, 0),
+                    purpose: SETUP.to_owned(),
+                    issue_type: String::new(),
+                    resume: String::new(),
+                })
+                .await
+            {
+                Ok(s) => s.id,
+                Err(e) => {
+                    self.setup_failed(&id, issue_id, started, &format!("{e:?}"))
+                        .await?;
+                    return Err(e);
+                }
+            },
         };
-        let linked = self.link_session(&id, &session.id).await;
+        let linked = self.link_session(&id, &session).await;
         if let Err(e) = linked {
-            // A goal without its session could never be cancelled or closed: undo both.
-            // The link's error is the one returned; an undo that fails too is only reported.
-            if let Err(u) = self.terminals.end(&session.id, "cancelled").await {
+            // A goal without its session could never be cancelled or closed: undo both (a repository session
+            // driving it goes on). The link's error is the one returned; an undo that fails too is only reported.
+            if matches!(setup, Setup::Start { .. })
+                && let Err(u) = self.terminals.end(&session, "cancelled").await
+            {
                 eprintln!("anvil: ending an unlinked setup session failed: {u:?}");
             }
             if let Err(u) = self
@@ -1055,7 +1174,7 @@ impl GoalsServer {
             }
             return Err(e);
         }
-        Ok((self.goal(&id).await?, session.id))
+        Ok((self.goal(&id).await?, session))
     }
 
     async fn link_session(&self, id: &str, session: &str) -> Result<(), AppError> {
@@ -1086,8 +1205,28 @@ impl GoalsServer {
         setup_failed(&self.pool, &self.ledger, id, issue_id, started, why).await
     }
 
-    /// Set up goal on a saved issue: a setup session with the issue as its prompt.
-    async fn start_setup(&self, issue_id: &str, kind: &str) -> Result<(Goal, String), AppError> {
+    /// Set up goal on a saved issue: a setup session with the issue as its prompt, or (`driver`) the repository
+    /// session that called goal_create, which reads the issue itself.
+    async fn start_setup(
+        &self,
+        issue_id: &str,
+        kind: &str,
+        driver: Option<&str>,
+    ) -> Result<(Goal, String), AppError> {
+        if let Some(session) = driver {
+            let driving: Option<String> = sqlx::query_scalar(
+                "SELECT slug FROM goals WHERE session_id = ? AND progress = 'setup' LIMIT 1",
+            )
+            .bind(session)
+            .fetch_optional(self.pool())
+            .await?;
+            if let Some(slug) = driving {
+                return Err(AppError::Precondition(format!(
+                    "This session is setting up {slug} already: finish its plan and the reader's Close, or Cancel it, \
+                     first."
+                )));
+            }
+        }
         let got = self.startable(issue_id).await?;
         let issue = got.issue.as_option().cloned().unwrap_or_default();
         let feedback = got
@@ -1109,14 +1248,20 @@ impl GoalsServer {
             issue.title,
             issue.body.trim()
         );
+        let setup = match driver {
+            Some(session) => Setup::Driver { kind, session },
+            None => Setup::Start {
+                kind,
+                prompt: &prompt,
+            },
+        };
         self.create(
             issue_id,
             None,
             &issue.title,
             &issue.title,
             &issue.cwd,
-            kind,
-            &prompt,
+            setup,
         )
         .await
     }
@@ -1779,8 +1924,10 @@ impl GoalsServer {
             &g.slug,
             &g.title,
             &g.cwd,
-            kind,
-            &prompt,
+            Setup::Start {
+                kind,
+                prompt: &prompt,
+            },
         )
         .await
     }

@@ -873,24 +873,31 @@ pub(crate) async fn pick_folder() -> Result<String, AppError> {
     ))
 }
 
-pub(crate) async fn add_repo(pool: &SqlitePool, path: &str) -> Result<String, AppError> {
-    let path = &expand_home(path, dirs::home_dir().as_deref());
-    if !Path::new(path).is_absolute() || !Path::new(path).is_dir() {
-        return Err(AppError::Invalid(format!("{path} is not a folder.")));
-    }
+/// The repository `path` is in, as its main checkout's folder: the same for the checkout and each of its worktrees.
+pub(crate) async fn main_checkout(path: &str) -> Result<String, AppError> {
     let top = top_level(path).await?;
-    // A linked worktree adds its main checkout: the repository, with every worktree.
     let common = git_text(
         &top,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )
     .await?;
-    let main = match Path::new(&common).file_name().is_some_and(|n| n == ".git") {
-        true => Path::new(&common)
-            .parent()
-            .map_or(top.clone(), |p| p.to_string_lossy().into_owned()),
-        false => top,
-    };
+    Ok(
+        match Path::new(&common).file_name().is_some_and(|n| n == ".git") {
+            true => Path::new(&common)
+                .parent()
+                .map_or(top.clone(), |p| p.to_string_lossy().into_owned()),
+            false => top,
+        },
+    )
+}
+
+pub(crate) async fn add_repo(pool: &SqlitePool, path: &str) -> Result<String, AppError> {
+    let path = &expand_home(path, dirs::home_dir().as_deref());
+    if !Path::new(path).is_absolute() || !Path::new(path).is_dir() {
+        return Err(AppError::Invalid(format!("{path} is not a folder.")));
+    }
+    // A linked worktree adds its main checkout: the repository, with every worktree.
+    let main = main_checkout(path).await?;
     sqlx::query("INSERT OR IGNORE INTO local_repos (path, added_ms) VALUES (?, ?)")
         .bind(&main)
         .bind(now_ms())

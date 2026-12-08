@@ -397,3 +397,27 @@ the review itself while it still has its context, and the reader decides at the 
   it.
 - *Open files.* Anvil raises its open-file soft limit to the hard limit at start: as a Mac app it starts at 256, and
   every verify and test command inherits it.
+
+## One session per repository (decided 2026-12-08)
+
+Group agents spawned for each step had narrow context. Today's important review findings were where features
+interact, and one long session carrying context across issues caught them. So one reader-started session per
+repository drives Anvil's recorded flow itself: issues, goals, groups, steps, finish_group, verdicts and PRs are
+recorded as before; only "an agent per step" goes. Anvil issue `ae34ec31`, plan `goals/one-session-per-repo`.
+
+- **The `repo` purpose.** StartTerminal with `purpose: "repo"`. Its folder is the repository's main checkout, whichever
+  worktree it's started from (`local::main_checkout`). At most one runs per repository: a second Start returns the
+  running one. It gets Anvil's CLI dir and is supervised, like the other purpose sessions. Its title is
+  `Repository: <folder>`.
+- **Binding is the existing columns.** A goal in setup is the session in `goals.session_id`; a running group is the
+  session in `goal_groups.session_id`. A repository session is simply that session, so the setup and group tools
+  (and the draft gate on leaving plan mode) work unchanged. It drives at most one setup and one running group at a
+  time.
+- **Its own tools:** `goal_create` (Set up goal without starting a session), `group_start` (Start group without
+  starting a session: the worktree and branch, and group_status with the worktree's path), `group_adopt` (a group
+  done outside the flow, by its merged PR: `done_by = merge`). Each refuses an issue or goal of another repository.
+- **Close and Cancel** on a repository session act on what it drives, setup first. Close closes it and the session goes
+  on. Cancel cancels it and the session goes on; with nothing driven, Cancel ends the session.
+- **The reader keeps every decision on the goal page:** the interview, facts, plan and group plan, Close and Group
+  done; merging stays the reader's. So no tool needs Claude Code's `ask` permission.
+- **Next (groups 2 and 3):** the panel that shows the repository's session on every page, and the commands.

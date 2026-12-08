@@ -352,6 +352,51 @@ fn setup_tools() -> Vec<Tool> {
 }
 
 /// The group session tools (goals/group-sessions), for group sessions only.
+/// A repository session's own tools: it sets goals up and works on their groups itself, the reader deciding on the
+/// goal page.
+fn repo_tools() -> Vec<Tool> {
+    vec![
+        tool(
+            "goal_create",
+            "Create a goal from a saved issue of this repository and set it up yourself, as the goal-setup skill says: \
+             propose_interview, propose_facts and propose_plan each wait for the reader on the goal page. Once the \
+             plan is approved, the reader Closes the setup and the goal is ready.",
+            json!({
+                "type": "object",
+                "properties": { "issue": { "type": "string", "description": "The issue's id." } },
+                "required": ["issue"]
+            }),
+        ),
+        tool(
+            "group_start",
+            "Start group n of a ready goal of this repository and work on it yourself: Anvil makes its worktree and \
+             branch (no new session). Work in that worktree, as the group-session skill says: plan the group in plan \
+             mode (the reader approves it), complete_step each step, then finish_group; the reader Closes.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "goal": { "type": "string", "description": "The goal's id." },
+                    "n": { "type": "integer", "description": "The group's number." }
+                },
+                "required": ["goal", "n"]
+            }),
+        ),
+        tool(
+            "group_adopt",
+            "Record group n of a ready goal as done outside the recorded flow, by its merged pull request.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "goal": { "type": "string", "description": "The goal's id." },
+                    "n": { "type": "integer", "description": "The group's number." },
+                    "pr": { "type": "string", "description": "The merged pull request's url." }
+                },
+                "required": ["goal", "n", "pr"]
+            }),
+        ),
+    ]
+}
+
 fn group_tools() -> Vec<Tool> {
     let none = json!({ "type": "object", "properties": {} });
     vec![
@@ -563,12 +608,18 @@ impl ServerHandler for Mcp {
     ) -> Result<ListToolsResult, McpError> {
         // The shared tools, plus proposals, setup and groups only for a session Anvil knows has a purpose: an ordinary
         // terminal session, or one it cannot confirm yet, lists only what it could call.
-        let purpose = matches!(
-            self.terminals.agent_session(&self.session).await,
-            Some((purpose, _, _)) if !purpose.is_empty()
-        );
+        let purpose = self
+            .terminals
+            .agent_session(&self.session)
+            .await
+            .map(|(purpose, _, _)| purpose)
+            .unwrap_or_default();
         let mut tools = vec![];
-        if purpose {
+        if purpose == crate::local::terminals::REPO {
+            tools.extend(repo_tools());
+            tools.extend(setup_tools());
+            tools.extend(group_tools());
+        } else if !purpose.is_empty() {
             tools.push(propose_issue());
             tools.extend(setup_tools());
             tools.extend(group_tools());
@@ -593,6 +644,17 @@ impl ServerHandler for Mcp {
                 | "record_verdicts"
         ) {
             return self.call_group_tool(&name, request, session).await;
+        }
+        if matches!(name.as_str(), "goal_create" | "group_start" | "group_adopt") {
+            let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
+            return match self.call_repo_tool(&name, &args, &session).await {
+                Ok(t) => text(t),
+                // What the agent must fix is its tool result, not a protocol error.
+                Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
+                    Ok(CallToolResult::error(vec![ContentBlock::text(m)]).into())
+                }
+                Err(e) => Err(McpError::internal_error(format!("{e:?}"), None)),
+            };
         }
         if matches!(
             name.as_str(),
@@ -699,14 +761,20 @@ impl Mcp {
                 ));
             }
         };
-        if self
-            .terminals
-            .purpose_session(&session, crate::local::terminals::SETUP)
+        if !self
+            .is_one_of(
+                &session,
+                &[
+                    crate::local::terminals::SETUP,
+                    crate::local::terminals::REPO,
+                ],
+            )
             .await
-            .is_none()
         {
             return Err(McpError::invalid_request(
-                format!("{name} works only in a running goal setup session started by Anvil."),
+                format!(
+                    "{name} works only in a running goal setup or repository session started by Anvil."
+                ),
                 None,
             ));
         }
@@ -739,6 +807,95 @@ impl Mcp {
 }
 
 impl Mcp {
+    /// Whether `session` is a running session Anvil started with one of `purposes`.
+    async fn is_one_of(&self, session: &str, purposes: &[&str]) -> bool {
+        for purpose in purposes {
+            if self
+                .terminals
+                .purpose_session(session, purpose)
+                .await
+                .is_some()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// goal_create, group_start and group_adopt: only for a repository session, on its own repository's goals.
+    async fn call_repo_tool(
+        &self,
+        name: &str,
+        args: &serde_json::Value,
+        session: &str,
+    ) -> Result<String, AppError> {
+        let Some((kind, repo)) = self
+            .terminals
+            .purpose_session(session, crate::local::terminals::REPO)
+            .await
+        else {
+            return Err(AppError::Precondition(format!(
+                "{name} works only in a running repository session started by Anvil."
+            )));
+        };
+        let field = |k: &str| args[k].as_str().unwrap_or_default().to_owned();
+        let n = args["n"].as_i64().unwrap_or_default();
+        // The folder the issue or goal belongs to must be this session's repository.
+        let cwd = match name {
+            "goal_create" => self
+                .issues
+                .get(&field("issue"))
+                .await?
+                .issue
+                .as_option()
+                .map(|i| i.cwd.clone()),
+            _ => self
+                .goals
+                .get(&field("goal"))
+                .await?
+                .goal
+                .as_option()
+                .map(|g| g.cwd.clone()),
+        }
+        .unwrap_or_default();
+        if crate::local::main_checkout(&cwd).await.ok().as_deref() != Some(repo.as_str()) {
+            return Err(AppError::Precondition(format!(
+                "That belongs to {cwd}, not to this session's repository {repo}."
+            )));
+        }
+        match name {
+            "goal_create" => {
+                let goal = self
+                    .goals
+                    .create_goal(&field("issue"), kind.as_str(), session)
+                    .await?;
+                Ok(format!(
+                    "created goal {} ({}). Set it up with the goal-setup skill: propose_interview, propose_facts and \
+                     propose_plan each wait for the reader on the goal page; then the reader Closes the setup.",
+                    goal.slug, goal.id
+                ))
+            }
+            "group_start" => {
+                let status = self
+                    .goals
+                    .start_group_here(&field("goal"), n, kind.as_str(), session)
+                    .await?;
+                Ok(format!(
+                    "started group {n}: work in its worktree (below), reading goals/<slug>/brief.md there first, as \
+                     the group-session skill says.\n\n{status}"
+                ))
+            }
+            _ => {
+                self.goals
+                    .adopt_group(session, &field("goal"), n, &field("pr"))
+                    .await?;
+                Ok(format!("adopted: group {n} is done by {}.", field("pr")))
+            }
+        }
+    }
+}
+
+impl Mcp {
     /// The group tools answer at once (a verify waits for its command, finish_group for its tests and review):
     /// nothing waits on the reader.
     async fn call_group_tool(
@@ -747,14 +904,20 @@ impl Mcp {
         request: CallToolRequestParams,
         session: String,
     ) -> Result<CallToolResponse, McpError> {
-        if self
-            .terminals
-            .purpose_session(&session, crate::local::terminals::GROUP)
+        if !self
+            .is_one_of(
+                &session,
+                &[
+                    crate::local::terminals::GROUP,
+                    crate::local::terminals::REPO,
+                ],
+            )
             .await
-            .is_none()
         {
             return Err(McpError::invalid_request(
-                format!("{name} works only in a running group session started by Anvil."),
+                format!(
+                    "{name} works only in a running group or repository session started by Anvil."
+                ),
                 None,
             ));
         }

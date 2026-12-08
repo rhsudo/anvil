@@ -538,7 +538,7 @@ async fn each_tool_works_only_in_a_session_of_its_purpose() {
     )
     .await;
     assert!(
-        got.contains("only in a running goal setup session"),
+        got.contains("only in a running goal setup or repository session"),
         "{got}"
     );
     let got = mcp(
@@ -1081,7 +1081,10 @@ async fn groups_start_in_order_in_their_own_worktree_and_each_step_needs_its_ver
         json!({ "id": "1.1" }),
     )
     .await;
-    assert!(r.contains("only in a running group session"), "{r}");
+    assert!(
+        r.contains("only in a running group or repository session"),
+        "{r}"
+    );
     a.refused(
         "TerminalService/StartTerminal",
         json!({ "kind": "claude", "cwd": a.work.path(), "purpose": "group" }),
@@ -3050,4 +3053,279 @@ async fn a_worktree_off_its_branch_can_neither_finish_nor_close() {
     assert!(refused.contains("isn't on branch"), "{refused}");
     let r = finish(&a, &session, "").await;
     assert!(r.contains("isn't on branch"), "{r}");
+}
+
+/// The tools this session lists.
+async fn tool_names(a: &Anvil, session: &str) -> Vec<String> {
+    let meta = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                       "io.modelcontextprotocol/clientCapabilities": {} });
+    let list = support::mcp_relay(
+        &a.socket(),
+        Some(&a.token()),
+        session,
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": { "_meta": meta } }),
+    )
+    .await
+    .unwrap();
+    list["result"]["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{list}"))
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The goal id in goal_create's reply: "created goal <slug> (<id>). …".
+fn created(reply: &str) -> String {
+    assert!(reply.starts_with("created goal"), "{reply}");
+    reply
+        .split_once('(')
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .unwrap()
+        .0
+        .to_owned()
+}
+
+#[tokio::test]
+async fn a_repository_session_sets_up_a_goal_and_works_on_its_group_itself() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let repo = start(&a, a.work.path(), "repo").await;
+    // One per repository: started again from one of its worktrees, it's the same session.
+    let linked = a.dir.path().join("linked");
+    git(
+        a.work.path(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            linked.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(start(&a, &linked, "repo").await, repo);
+    let name = a
+        .work
+        .path()
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    session_until(&a.base, &repo, |s| {
+        s["title"] == format!("Repository: {name}").as_str()
+    })
+    .await;
+    assert!(
+        tool_names(&a, &repo)
+            .await
+            .contains(&"group_start".to_owned())
+    );
+
+    // Setup: the goal is this session's; the reader decides on the goal page; Close leaves the session running.
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &repo,
+        "goal_create",
+        json!({ "issue": issue }),
+    )
+    .await;
+    let goal = created(&r);
+    let again = mcp(
+        &a.socket(),
+        &a.token(),
+        &repo,
+        "goal_create",
+        json!({ "issue": issue }),
+    )
+    .await;
+    assert!(!again.starts_with("created"), "{again}");
+    through_plan_with(&a, &repo, "DECISION_APPROVE", GROUPS).await;
+    session_until(&a.base, &repo, |s| s["canClose"] == true).await;
+    a.ok("TerminalService/CloseSession", json!({ "id": repo }))
+        .await;
+    assert_eq!(goal_progress(&a, &goal).await, "ready");
+    // Nothing to close until the group is ready (a false field is left out of the JSON).
+    session_until(&a.base, &repo, |s| s["canClose"] != true).await;
+
+    // Group 1: its worktree, worked on by this session (no new one), its plan through the draft gate.
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &repo,
+        "group_start",
+        json!({ "goal": goal, "n": 1 }),
+    )
+    .await;
+    let wt = worktree(&a, &goal, 1);
+    assert!(
+        r.starts_with("started group 1") && r.contains(wt.to_str().unwrap()),
+        "{r}"
+    );
+    assert_eq!(
+        group(&get_goal(&a, &goal).await, 1)["sessionId"],
+        repo.as_str()
+    );
+    let second = mcp(
+        &a.socket(),
+        &a.token(),
+        &repo,
+        "group_start",
+        json!({ "goal": goal, "n": 2 }),
+    )
+    .await;
+    assert!(second.contains("working on group 1"), "{second}");
+    let leaving = plan_hook(&a, &repo, "Do the steps in order.");
+    waiting(&a, &repo, "draft").await;
+    decide(&a, &repo, "DECISION_APPROVE", "", Value::Null).await;
+    leaving.await.unwrap();
+    group_one_done(&a, &goal, &repo, "a\n").await;
+    finished(&a, &repo).await;
+    session_until(&a.base, &repo, |s| s["canClose"] == true).await;
+    a.ok("TerminalService/CloseSession", json!({ "id": repo }))
+        .await;
+    assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "closed");
+    // A false field is left out of the JSON.
+    let s = session_until(&a.base, &repo, |s| s["canClose"] != true).await;
+    assert_eq!(s["running"], true, "{s}");
+}
+
+#[tokio::test]
+async fn repository_tools_are_a_repository_sessions_and_only_for_its_own_repository() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let plain = start(&a, a.work.path(), "").await;
+    assert!(
+        !tool_names(&a, &plain)
+            .await
+            .contains(&"goal_create".to_owned())
+    );
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &plain,
+        "goal_create",
+        json!({ "issue": issue }),
+    )
+    .await;
+    assert!(r.contains("only in a running repository session"), "{r}");
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &plain,
+        "propose_plan",
+        json!({ "markdown": GROUPS }),
+    )
+    .await;
+    assert!(r.contains("works only in"), "{r}");
+
+    let other = a.dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "main"]);
+    let elsewhere = start(&a, &other, "repo").await;
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &elsewhere,
+        "goal_create",
+        json!({ "issue": issue }),
+    )
+    .await;
+    assert!(r.contains("not to this session's repository"), "{r}");
+}
+
+#[tokio::test]
+async fn a_group_done_outside_the_flow_is_adopted_by_its_merged_pr() {
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    let issue = get_goal(&a, &goal).await["goal"]["issueId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let repo = start(&a, a.work.path(), "repo").await;
+    let adopt = |pr: &str| {
+        let (socket, token, repo, args) = (
+            a.socket(),
+            a.token(),
+            repo.clone(),
+            json!({ "goal": goal, "n": 1, "pr": pr }),
+        );
+        async move { mcp(&socket, &token, &repo, "group_adopt", args).await }
+    };
+    let elsewhere = adopt("http://forge.test/rh/other/pulls/5").await;
+    assert!(
+        elsewhere.contains("is not a pull request of rh/anvil"),
+        "{elsewhere}"
+    );
+    let url = "http://forge.test/rh/anvil/pulls/5";
+    shared.lock().unwrap().prs.push(support::pr(
+        "http://forge.test",
+        "rh/anvil",
+        5,
+        "me",
+        "2026-12-08T00:00:00Z",
+        "abc",
+    ));
+    let open = adopt(url).await;
+    assert!(open.contains("isn't merged"), "{open}");
+    assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "not_started");
+    shared.lock().unwrap().prs[0]["merged"] = json!(true);
+    let r = adopt(url).await;
+    assert!(r.starts_with("adopted"), "{r}");
+    let g1 = group(&get_goal(&a, &goal).await, 1);
+    assert_eq!(
+        (g1["state"].as_str(), g1["prUrl"].as_str()),
+        (Some("done"), Some(url)),
+        "{g1}"
+    );
+    // Linked to the goal's issue, as Close's PR is.
+    let links = a.ok("IssueService/GetIssue", json!({ "id": issue })).await["links"].clone();
+    assert!(
+        links
+            .as_array()
+            .is_some_and(|l| l.iter().any(|l| l["url"] == url)),
+        "{links}"
+    );
+    let twice = adopt(url).await;
+    assert!(twice.contains("can't be adopted"), "{twice}");
+}
+
+#[tokio::test]
+async fn a_paused_repository_session_is_still_the_repositorys() {
+    let a = setup().await;
+    repository(&a);
+    let repo = start(&a, a.work.path(), "repo").await;
+    a.ok("TerminalService/PauseSession", json!({ "id": repo }))
+        .await;
+    // Pause ends its CLI: once the helper no longer lists it, the row's `ended_ms` is set.
+    session_until(&a.base, &repo, |s| s["running"] != true).await;
+    assert_eq!(start(&a, a.work.path(), "repo").await, repo);
+}
+
+#[tokio::test]
+async fn cancel_drops_what_a_repository_session_drives_and_ends_it_only_when_idle() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let repo = start(&a, a.work.path(), "repo").await;
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &repo,
+        "group_start",
+        json!({ "goal": goal, "n": 1 }),
+    )
+    .await;
+    assert!(r.starts_with("started group 1"), "{r}");
+    a.ok("TerminalService/CancelSession", json!({ "id": repo }))
+        .await;
+    assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "not_started");
+    let s = session_until(&a.base, &repo, |s| s["running"] == true).await;
+    assert!(s["endedAt"].is_null() || s["endedAt"] == "", "{s}");
+    a.ok("TerminalService/CancelSession", json!({ "id": repo }))
+        .await;
+    session_until(&a.base, &repo, |s| s["running"] != true).await;
 }

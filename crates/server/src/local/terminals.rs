@@ -108,6 +108,8 @@ pub const ISSUE: &str = "issue";
 pub const SETUP: &str = "setup";
 /// A goal's group session (goals/group-sessions): in the group's worktree, with the group-session skill and tools.
 pub const GROUP: &str = "group";
+/// A repository's session: one per repository, started by the reader, driving goals and groups itself.
+pub const REPO: &str = "repo";
 
 /// A group session's step, for its aside: session, goal, id, text, verify, done, output, and what its group's
 /// finish_group runs now.
@@ -263,13 +265,14 @@ impl Terminals {
             return None;
         }
         let row: Option<(String, String, String)> = sqlx::query_as(
-            "SELECT purpose, kind, cwd FROM terminals WHERE id = ? AND purpose IN ('', ?, ?, ?) AND kind != 'shell' \
+            "SELECT purpose, kind, cwd FROM terminals WHERE id = ? AND purpose IN ('', ?, ?, ?, ?) AND kind != 'shell' \
              AND ended_ms IS NULL",
         )
         .bind(id)
         .bind(ISSUE)
         .bind(SETUP)
         .bind(GROUP)
+        .bind(REPO)
         .fetch_optional(&self.shared.pool)
         .await
         .ok()?;
@@ -292,7 +295,14 @@ impl Terminals {
     /// Starts a session as `start` says: in its `cwd`, with `command` the Settings field for an agent CLI and `purpose`
     /// `ISSUE`, `SETUP`, `GROUP` or empty (a purpose session is supervised from here on). `issue_type` is a New
     /// issue's bug, work or idea (empty is work), and is refused for any other purpose.
-    pub async fn start_session(&self, start: StartSession) -> Result<TerminalSession, AppError> {
+    pub async fn start_session(
+        &self,
+        mut start: StartSession,
+    ) -> Result<TerminalSession, AppError> {
+        if start.purpose == REPO {
+            // One per repository, whichever of its worktrees it's started from.
+            start.cwd = crate::local::main_checkout(&start.cwd).await?;
+        }
         self.server.send(start).await.map_err(down)?
     }
 
@@ -843,12 +853,12 @@ impl TerminalsServer {
                purpose = 'issue' AND EXISTS (\
                  SELECT 1 FROM issues WHERE issues.session_id = terminals.id \
                  AND progress IN ('approved', 'saved', 'filed')) \
-               OR purpose = 'setup' AND EXISTS (\
+               OR purpose IN ('setup', 'repo') AND EXISTS (\
                  SELECT 1 FROM goals g JOIN goal_stages s ON s.goal_id = g.id \
                  WHERE g.session_id = terminals.id AND g.progress = 'setup' AND s.stage = 'plan' \
                  AND s.n = (SELECT MAX(n) FROM goal_stages WHERE goal_id = g.id AND stage = 'plan') \
                  AND json_extract(s.json, '$.decision') IN ('approved', 'approved_with_feedback')) \
-               OR purpose = 'group' AND EXISTS (\
+               OR purpose IN ('group', 'repo') AND EXISTS (\
                  SELECT 1 FROM goal_groups gg WHERE gg.session_id = terminals.id AND gg.state = 'running' \
                  AND gg.finished_head != '' AND gg.finishing = '' \
                  AND EXISTS (SELECT 1 FROM goal_steps st WHERE st.goal_id = gg.goal_id AND st.group_n = gg.n) \
@@ -864,7 +874,8 @@ impl TerminalsServer {
                  ELSE g.title || ' · group ' || gg.n END || ': ' || gg.title \
                  FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id WHERE gg.session_id = terminals.id LIMIT 1) \
              END, CASE purpose WHEN 'issue' THEN 'New ' || COALESCE(NULLIF(issue_type, ''), 'issue') \
-               WHEN 'setup' THEN 'Goal setup' WHEN 'group' THEN 'Group' ELSE '' END) \
+               WHEN 'setup' THEN 'Goal setup' WHEN 'group' THEN 'Group' \
+               WHEN 'repo' THEN 'Repository: ' || replace(cwd, rtrim(cwd, replace(cwd, '/', '')), '') ELSE '' END) \
              FROM terminals ORDER BY started_ms DESC",
         )
         .fetch_all(&self.shared.pool)
@@ -880,7 +891,8 @@ impl TerminalsServer {
         let steps: Vec<GroupStepRow> = match sqlx::query_as(
                 "SELECT gg.session_id, gg.goal_id, st.id, st.text, st.verify, st.done_ms, st.output, gg.finishing \
                  FROM goal_groups gg JOIN goal_steps st ON st.goal_id = gg.goal_id AND st.group_n = gg.n \
-                 WHERE gg.session_id IS NOT NULL \
+                 WHERE gg.session_id IS NOT NULL AND (gg.state = 'running' OR NOT EXISTS (\
+                   SELECT 1 FROM terminals t WHERE t.id = gg.session_id AND t.purpose = 'repo')) \
                  ORDER BY CAST(substr(st.id, instr(st.id, '.') + 1) AS INTEGER)",
             )
             .fetch_all(&self.shared.pool)
@@ -1006,14 +1018,16 @@ impl TerminalsServer {
             .ok_or_else(|| AppError::Invalid(format!("Unknown terminal kind: {kind}")))?;
         let purpose = match purpose {
             "" => "",
-            ISSUE | SETUP | GROUP if kind == Kind::Shell => {
+            ISSUE | SETUP | GROUP | REPO if kind == Kind::Shell => {
                 return Err(AppError::Invalid(
-                    "A shell cannot run a New issue, goal setup or group session.".into(),
+                    "A shell cannot run a New issue, goal setup, group or repository session."
+                        .into(),
                 ));
             }
             ISSUE => ISSUE,
             SETUP => SETUP,
             GROUP => GROUP,
+            REPO => REPO,
             other => return Err(AppError::Invalid(format!("Unknown purpose: {other}"))),
         };
         // New issue's type sets how much its session asks; a correction comes from its goal's page, not here.
@@ -1035,6 +1049,31 @@ impl TerminalsServer {
         };
         if !Path::new(cwd).is_dir() {
             return Err(AppError::Invalid(format!("Not a folder: {cwd}")));
+        }
+        if purpose == REPO {
+            let running: Option<String> = sqlx::query_scalar(
+                // Paused counts: Pause ends its CLI (and so `ended_ms`), but Resume brings it back.
+                "SELECT id FROM terminals WHERE purpose = 'repo' AND cwd = ? \
+                 AND state IN ('running', 'paused', 'crashing')",
+            )
+            .bind(cwd)
+            .fetch_optional(&self.shared.pool)
+            .await?;
+            if let Some(id) = running {
+                // The repository's session is already running: it's the one, not a second.
+                let listed = self
+                    .shared
+                    .list
+                    .borrow()
+                    .sessions
+                    .iter()
+                    .find(|s| s.id == id)
+                    .cloned();
+                return Ok(listed.unwrap_or(TerminalSession {
+                    id,
+                    ..Default::default()
+                }));
+            }
         }
         let mut id_bytes = [0u8; 16];
         getrandom::fill(&mut id_bytes).expect("the system's random source");
