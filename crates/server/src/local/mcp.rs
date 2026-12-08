@@ -477,6 +477,19 @@ fn ledger_tools() -> Vec<Tool> {
             }),
         ),
         tool(
+            "goal_status",
+            "A goal's status: its progress and issue; each group's state, session, branch, PR and steps; and what it \
+             waits on (the reader's decision on a proposal, a step, a group to start or close, a PR to merge). Name \
+             `goal` or `issue`; neither lists the goals that are neither done nor ended. Read-only.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "goal": { "type": "string", "description": "A goal id." },
+                    "issue": { "type": "string", "description": "An issue id: its live goal, else its latest." }
+                }
+            }),
+        ),
+        tool(
             "review_findings",
             "The AI review's findings as markdown (the PR page's Copy as Markdown), with the head sha it reviewed and \
              whether the head has moved since. While a review runs, what is there so far, marked unfinished.",
@@ -519,7 +532,13 @@ pub fn reply(answer: &Answer) -> String {
 
 impl ServerHandler for Mcp {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                // The relay says the list changed when it reconnects to a restarted (perhaps rebuilt) Anvil.
+                .enable_tool_list_changed()
+                .build(),
+        )
     }
 
     async fn list_tools(
@@ -566,6 +585,7 @@ impl ServerHandler for Mcp {
                 | "job_log"
                 | "review_status"
                 | "review_findings"
+                | "goal_status"
         ) {
             let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
             return match self.call_ledger_tool(&name, &args, &session).await {
@@ -824,6 +844,28 @@ impl Mcp {
                 Ok(format!("{}: issue {}.", i.state, i.id))
             }
             "issue_history" => Ok(self.issues.get(&field("id")).await?.markdown),
+            "goal_status" => {
+                let all = self.goals.list().await?;
+                let (goal, issue) = (field("goal"), field("issue"));
+                let id = if !goal.is_empty() {
+                    goal
+                } else if !issue.is_empty() {
+                    let of_issue = || all.iter().filter(|g| g.issue_id == issue);
+                    let Some(g) = of_issue().find(|g| live(g)).or_else(|| of_issue().next()) else {
+                        return Err(AppError::Invalid(format!("Issue {issue} has no goal.")));
+                    };
+                    g.id.clone()
+                } else {
+                    let lines: String = all.iter().filter(|g| live(g)).map(goal_line).collect();
+                    return Ok(if lines.is_empty() {
+                        "No goal is running.\n".into()
+                    } else {
+                        lines
+                    });
+                };
+                let got = self.goals.get(&id).await?;
+                Ok(goal_status(&got, &self.goals.waiting(&id)))
+            }
             "review_status" | "review_findings" => {
                 let (repo, number) = self.review_ref(&cwd, args).await?;
                 let (_, rx) = self.ai.watch(&repo, number).await?;
@@ -948,6 +990,69 @@ fn pr_arg(args: &serde_json::Value) -> Result<Option<u64>, AppError> {
     }
 }
 
+fn live(g: &crate::proto::anvil::v1::Goal) -> bool {
+    !matches!(g.progress.as_str(), "done" | "ended")
+}
+
+fn goal_line(g: &crate::proto::anvil::v1::Goal) -> String {
+    format!("goal {} ({}): {}: {}\n", g.id, g.slug, g.progress, g.title)
+}
+
+/// A goal for the agent: its line and issue, a line per group, then the one thing it waits on.
+fn goal_status(got: &crate::proto::anvil::v1::GetGoalResponse, waiting: &[String]) -> String {
+    let Some(g) = got.goal.as_option() else {
+        return "No such goal.\n".into();
+    };
+    let mut out = goal_line(g);
+    if !g.issue_id.is_empty() {
+        out += &format!("issue {}: {}\n", g.issue_id, g.issue_title);
+    }
+    let mut next = None;
+    for gr in &got.groups {
+        out += &format!("group {} \"{}\": {}", gr.n, gr.title, gr.state);
+        for (label, v) in [
+            ("session", &gr.session_id),
+            ("branch", &gr.branch),
+            ("PR", &gr.pr_url),
+        ] {
+            if !v.is_empty() {
+                out += &format!("; {label} {v}");
+            }
+        }
+        let open = gr.steps.iter().find(|s| s.done_ms == 0);
+        if !gr.steps.is_empty() {
+            let done = gr.steps.iter().filter(|s| s.done_ms > 0).count();
+            out += &format!("; steps {done}/{} done", gr.steps.len());
+        }
+        out.push('\n');
+        next = next.or(match (gr.state.as_str(), open) {
+            ("not_started", _) => Some(format!("group {} to start", gr.n)),
+            ("running", _) if gr.steps.is_empty() => {
+                Some(format!("group {}'s session: its plan", gr.n))
+            }
+            ("running", Some(s)) => Some(format!(
+                "group {}'s session: step {} {}",
+                gr.n, s.id, s.text
+            )),
+            ("running", None) => Some(format!("the reader to close group {}", gr.n)),
+            // Closed without a PR (no commits, or not on Forgejo): only the reader's Group done ends it.
+            ("closed", _) if gr.pr_url.is_empty() => {
+                Some(format!("the reader's Group done for group {}", gr.n))
+            }
+            ("closed", _) => Some(format!("group {}'s PR to merge: {}", gr.n, gr.pr_url)),
+            _ => None,
+        });
+    }
+    let waits = match (waiting.first(), g.progress.as_str()) {
+        (Some(kind), _) => format!("the reader's decision on the {kind}"),
+        (None, "setup") => "its setup session".into(),
+        (None, "done") => "nothing: done".into(),
+        (None, "ended") => format!("nothing: ended ({})", g.ended_reason),
+        (None, _) => next.unwrap_or_else(|| "nothing".into()),
+    };
+    out + &format!("waits on: {waits}\n")
+}
+
 /// The review's state for the agent: the run now, then the last finished review.
 fn review_status(s: &crate::proto::anvil::v1::WatchAiReviewResponse) -> String {
     use crate::proto::anvil::v1::watch_ai_review_response::State;
@@ -986,6 +1091,120 @@ fn review_status(s: &crate::proto::anvil::v1::WatchAiReviewResponse) -> String {
         );
     }
     out
+}
+
+#[cfg(test)]
+mod goal_status_tests {
+    use super::goal_status;
+    use crate::proto::anvil::v1::{GetGoalResponse, Goal, GoalGroup, GoalStep};
+
+    fn step(id: &str, done: bool) -> GoalStep {
+        GoalStep {
+            id: id.into(),
+            text: format!("do {id}"),
+            done_ms: i64::from(done),
+            ..Default::default()
+        }
+    }
+
+    fn goal(groups: Vec<GoalGroup>) -> GetGoalResponse {
+        GetGoalResponse {
+            goal: Goal {
+                id: "g1".into(),
+                slug: "s".into(),
+                title: "T".into(),
+                progress: "ready".into(),
+                issue_id: "i1".into(),
+                issue_title: "Issue".into(),
+                ..Default::default()
+            }
+            .into(),
+            groups,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn each_group_shows_its_state_and_the_goal_what_it_waits_on() {
+        let closed = GoalGroup {
+            n: 1,
+            title: "One".into(),
+            state: "closed".into(),
+            pr_url: "https://f/pulls/9".into(),
+            steps: vec![step("1.1", true)],
+            ..Default::default()
+        };
+        let running = GoalGroup {
+            n: 2,
+            title: "Two".into(),
+            state: "running".into(),
+            session_id: "t2".into(),
+            branch: "s-2".into(),
+            steps: vec![step("2.1", true), step("2.2", false)],
+            ..Default::default()
+        };
+        let out = goal_status(&goal(vec![closed.clone(), running]), &[]);
+        assert!(
+            out.starts_with("goal g1 (s): ready: T\nissue i1: Issue\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("group 1 \"One\": closed; PR https://f/pulls/9; steps 1/1 done\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains("group 2 \"Two\": running; session t2; branch s-2; steps 1/2 done\n"),
+            "{out}"
+        );
+        // The first group that waits on something decides.
+        assert!(
+            out.ends_with("waits on: group 1's PR to merge: https://f/pulls/9\n"),
+            "{out}"
+        );
+
+        let done = GoalGroup {
+            state: "done".into(),
+            ..closed
+        };
+        let all_done = GoalGroup {
+            n: 2,
+            state: "running".into(),
+            steps: vec![step("2.1", true)],
+            ..Default::default()
+        };
+        let out = goal_status(&goal(vec![done.clone(), all_done]), &[]);
+        assert!(
+            out.ends_with("waits on: the reader to close group 2\n"),
+            "{out}"
+        );
+        let open = GoalGroup {
+            n: 2,
+            state: "running".into(),
+            steps: vec![step("2.2", false)],
+            ..Default::default()
+        };
+        let out = goal_status(&goal(vec![done.clone(), open]), &[]);
+        assert!(
+            out.ends_with("waits on: group 2's session: step 2.2 do 2.2\n"),
+            "{out}"
+        );
+        let no_pr = GoalGroup {
+            pr_url: String::new(),
+            state: "closed".into(),
+            ..done.clone()
+        };
+        let out = goal_status(&goal(vec![no_pr]), &[]);
+        assert!(
+            out.ends_with("waits on: the reader's Group done for group 1\n"),
+            "{out}"
+        );
+        // A proposal waiting for the reader comes first.
+        let out = goal_status(&goal(vec![done]), &["draft".into()]);
+        assert!(
+            out.ends_with("waits on: the reader's decision on the draft\n"),
+            "{out}"
+        );
+    }
 }
 
 #[cfg(test)]

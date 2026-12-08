@@ -123,7 +123,15 @@ fn mcp(socket: &Path) -> io::Result<()> {
         }
         drop(gone);
         match reconnect(socket, &link)? {
-            Some(again) => read = again,
+            // A restarted Anvil may be a rebuilt one with other tools: the CLI reads its list again.
+            Some(again) => {
+                read = again;
+                say(
+                    &out,
+                    &json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" })
+                        .to_string(),
+                );
+            }
             None => return Ok(()),
         }
     }
