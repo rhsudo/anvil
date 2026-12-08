@@ -28,6 +28,7 @@ change, the scope and how to tell it is done is proposed as it stands, with what
 - Explore the code only when a question depends on what the code actually does. If a question can be answered by
   exploring the code, explore it instead of asking.
 - The issue is the only thing you produce: do not change code or files.
+- Anvil makes the worktree and branch, and pushes at Close: the session only commits. git checkout -b, git switch, git branch <name>, git worktree and git push are refused.
 - Keep the issue to one change, small enough for one pull request. Push back on scope creep: offer follow-up issues
   instead, and keep this one to one change.
 - When you have converged, call `propose_issue` with a short title and a markdown body: the problem, what should change,

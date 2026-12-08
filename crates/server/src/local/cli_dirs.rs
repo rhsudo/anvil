@@ -18,9 +18,11 @@ const SKILLS: [(&str, &str); 3] = [
     ("group-session", include_str!("../../kit/group-session.md")),
 ];
 
-/// pi extensions Anvil installs in its pi directory (pi loads `extensions/*.ts`): plan mode for group sessions.
-const PI_EXTENSIONS: [(&str, &str); 2] = [
+/// pi extensions Anvil installs in its pi directory (pi loads `extensions/*.ts`): plan mode for group sessions, the
+/// Stop gate and the branch guard.
+const PI_EXTENSIONS: [(&str, &str); 3] = [
     ("anvil-plan.ts", include_str!("../../kit/pi/anvil-plan.ts")),
+    ("anvil-git.ts", include_str!("../../kit/pi/anvil-git.ts")),
     ("anvil-stop.ts", include_str!("../../kit/pi/anvil-stop.ts")),
 ];
 
@@ -224,7 +226,8 @@ impl CliDirs {
             }] }]),
         ));
         // The draft gate: a group session's plan waits for the reader in Anvil before it leaves plan mode
-        // (`mcp::plan`); any other session passes. A day's timeout: the reader may take their time.
+        // (`mcp::plan`); any other session passes. A day's timeout: the reader may take their time. Beside it the branch
+        // guard: Anvil makes branches and worktrees and pushes, so a session's Bash may not (`relay::git`).
         step(merge(
             &self.dir(Kind::Claude).join("settings.json"),
             &["hooks", "PreToolUse"],
@@ -232,6 +235,9 @@ impl CliDirs {
                 "type": "command",
                 "command": format!("{} hook plan {}", quoted(&bin), quoted(&socket)),
                 "timeout": 86400,
+            }] }, { "matcher": "Bash", "hooks": [{
+                "type": "command",
+                "command": format!("{} hook git {}", quoted(&bin), quoted(&socket)),
             }] }]),
         ));
         let settings = self.dir(Kind::Claude).join("settings.json");

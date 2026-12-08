@@ -1,13 +1,14 @@
 //! The subcommands an Anvil binary (the server's `anvil`, the app's `anvil-app`) runs instead of Anvil, before any
 //! runtime or window starts: the terminal helper, and the agent CLIs' way to Anvil's socket (goals/tauri, group 5).
 //! `mcp` is an MCP server over stdio for Claude Code and pi; `hook stop` is Claude Code's Stop hook. Both name the
-//! MCP token and the session from their environment (`cli_dirs::CliDirs::env`) and never print the token.
+//! MCP token and the session from their environment (`cli_dirs::CliDirs::env`) and never print the token. `hook git`
+//! is the branch guard: Anvil makes branches and worktrees and pushes, so a session's Bash may not.
 
 use std::io::{self, BufRead, BufReader, Stdout, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -30,6 +31,8 @@ pub fn subcommand(args: &[String]) -> Option<io::Result<()>> {
         (Some("mcp"), _) => Some(path(2, "anvil mcp <socket>").and_then(mcp)),
         (Some("hook"), Some("stop")) => Some(path(3, "anvil hook stop <socket>").map(stop)),
         (Some("hook"), Some("plan")) => Some(path(3, "anvil hook plan <socket>").map(plan)),
+        // The socket is for symmetry with the other hooks: the guard needs nothing from Anvil.
+        (Some("hook"), Some("git")) => Some(path(3, "anvil hook git <socket>").map(|_| git())),
         _ => None,
     }
 }
@@ -267,5 +270,298 @@ fn plan_hook_output(answer: Option<&Value>) -> Value {
             ),
         ),
         None => json!({}),
+    }
+}
+
+/// `hook git <socket>`: Claude Code's `PreToolUse` hook on `Bash`. Denies a command that creates or switches a
+/// branch, adds a worktree or pushes (`git_refused`); `{}` lets anything else run.
+fn git() {
+    let input = io::read_to_string(io::stdin())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .unwrap_or(Value::Null);
+    let command = input["tool_input"]["command"].as_str().unwrap_or_default();
+    let answer = match git_refused(command) {
+        Some(found) => json!({ "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": format!(
+                "Anvil makes the worktree and branch, and pushes at Close: this session only commits. Refused: {found}"
+            ),
+        } }),
+        None => json!({}),
+    };
+    println!("{answer}");
+}
+
+/// A refused git subcommand, as `kit/pi/anvil-git.ts` writes it.
+#[derive(serde::Deserialize)]
+struct GitRule {
+    git: String,
+    #[serde(default)]
+    flags: Vec<String>,
+    #[serde(default)]
+    named: bool,
+    #[serde(default)]
+    unless: Vec<String>,
+}
+
+/// The rule list, read from pi's extension so both CLIs refuse the same commands.
+static GIT_RULES: LazyLock<Vec<GitRule>> = LazyLock::new(|| {
+    let text = include_str!("../../kit/pi/anvil-git.ts");
+    let head = "export const RULES: Rule[] = ";
+    let start = text.find(head).expect("RULES in anvil-git.ts") + head.len();
+    let end = start + text[start..].find("];").expect("RULES ends with ];") + 1;
+    serde_json::from_str(&text[start..end]).expect("RULES is JSON")
+});
+
+/// Words a command may start with before the program it runs: shell keywords and wrappers (their options skipped;
+/// `timeout` also its duration). The same list as `WRAPPERS` in anvil-git.ts.
+const GIT_WRAPPERS: [&str; 15] = [
+    "!", "{", "if", "then", "else", "elif", "do", "while", "until", "sudo", "env", "command",
+    "nohup", "time", "timeout",
+];
+
+/// The words of each simple command in `command`: split on `;`, `&`, `|`, parentheses, newlines and command
+/// substitutions, quotes and backslashes respected. A here-document's body is text, not commands: it is skipped.
+fn shell_segments(command: &str) -> Vec<Vec<String>> {
+    let (mut segments, mut words, mut word) = (vec![], vec![], String::new());
+    let mut in_word = false;
+    let mut quote: Option<char> = None;
+    // Here-documents opened on this line, read after it: their end words, and whether leading tabs are stripped.
+    let mut heredocs: Vec<(String, bool)> = vec![];
+    let mut prev = '\0';
+    let mut chars = command.chars().peekable();
+    let end_word = |words: &mut Vec<String>, word: &mut String, in_word: &mut bool| {
+        if *in_word {
+            words.push(std::mem::take(word));
+            *in_word = false;
+        }
+    };
+    while let Some(c) = chars.next() {
+        let before = std::mem::replace(&mut prev, c);
+        let substitution = c == '`' || (c == '$' && chars.peek() == Some(&'('));
+        match quote {
+            Some('\'') if c == '\'' => quote = None,
+            Some('\'') => word.push(c),
+            // A substitution inside double quotes runs: read it as a command of its own.
+            Some('"') if !substitution => match c {
+                '"' => quote = None,
+                '\\' => word.extend(chars.next()),
+                _ => word.push(c),
+            },
+            _ => match c {
+                '\'' | '"' if quote.is_none() => {
+                    quote = Some(c);
+                    in_word = true;
+                }
+                '\\' => {
+                    word.extend(chars.next());
+                    in_word = true;
+                }
+                c if c.is_whitespace() && c != '\n' => {
+                    end_word(&mut words, &mut word, &mut in_word);
+                }
+                // `<<END` or `<<-END`, the end word perhaps quoted: its body starts on the next line.
+                '<' if before != '<' && chars.peek() == Some(&'<') => {
+                    chars.next();
+                    if chars.peek() == Some(&'<') {
+                        // A here-string (`<<<`): an ordinary word follows.
+                        chars.next();
+                        prev = '<';
+                        continue;
+                    }
+                    end_word(&mut words, &mut word, &mut in_word);
+                    let tabs = chars.next_if_eq(&'-').is_some();
+                    while chars.next_if(|c| *c == ' ' || *c == '\t').is_some() {}
+                    let mut end = String::new();
+                    while let Some(c) =
+                        chars.next_if(|c| !c.is_whitespace() && !";&|()<>".contains(*c))
+                    {
+                        if !matches!(c, '\'' | '"' | '\\') {
+                            end.push(c);
+                        }
+                    }
+                    prev = end.chars().last().unwrap_or('<');
+                    if !end.is_empty() {
+                        heredocs.push((end, tabs));
+                    }
+                }
+                ';' | '&' | '|' | '(' | ')' | '\n' | '`' | '$' if c != '$' || substitution => {
+                    if c == '$' {
+                        chars.next();
+                    }
+                    quote = None;
+                    end_word(&mut words, &mut word, &mut in_word);
+                    if !words.is_empty() {
+                        segments.push(std::mem::take(&mut words));
+                    }
+                    // The line ended: skip the bodies of its here-documents, through each end line.
+                    if c == '\n' {
+                        for (end, tabs) in std::mem::take(&mut heredocs) {
+                            loop {
+                                let line: String =
+                                    chars.by_ref().take_while(|c| *c != '\n').collect();
+                                let line = if tabs {
+                                    line.trim_start_matches('\t')
+                                } else {
+                                    &line
+                                };
+                                if line == end || chars.peek().is_none() {
+                                    break;
+                                }
+                            }
+                        }
+                        prev = '\n';
+                    }
+                }
+                _ => {
+                    word.push(c);
+                    in_word = true;
+                }
+            },
+        }
+    }
+    end_word(&mut words, &mut word, &mut in_word);
+    if !words.is_empty() {
+        segments.push(words);
+    }
+    segments
+}
+
+/// The first simple command in `command` that runs a git subcommand `GIT_RULES` refuses, as written.
+fn git_refused(command: &str) -> Option<String> {
+    shell_segments(command).into_iter().find_map(|words| {
+        // Only the program a command runs: after `NAME=value` assignments, keywords and wrappers. `git` as an
+        // argument (`echo git push`) is text.
+        let mut at = 0;
+        while let Some(w) = words.get(at) {
+            let assignment = w.split_once('=').is_some_and(|(name, _)| {
+                name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            });
+            if assignment {
+                at += 1;
+            } else if GIT_WRAPPERS.contains(&w.as_str()) {
+                at += 1;
+                while words.get(at).is_some_and(|w| w.starts_with('-')) {
+                    at += 1;
+                }
+                if w == "timeout" {
+                    at += 1;
+                }
+            } else {
+                break;
+            }
+        }
+        let program = words.get(at)?;
+        if !(program == "git" || program.ends_with("/git")) {
+            return None;
+        }
+        let mut rest = words[at + 1..].iter();
+        // git's own options before the subcommand; these take the next word as their value.
+        let sub = loop {
+            let w = rest.next()?;
+            match w.as_str() {
+                "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" => {
+                    rest.next();
+                }
+                w if w.starts_with('-') => {}
+                _ => break w,
+            }
+        };
+        let args: Vec<&String> = rest.collect();
+        let refused = GIT_RULES.iter().filter(|r| r.git == *sub).any(|r| {
+            if !r.flags.is_empty() {
+                // A short flag may carry its value attached (`-bname`).
+                args.iter().any(|a| {
+                    r.flags.iter().any(|f| {
+                        a == &f
+                            || (f.len() == 2 && !f.starts_with("--") && a.starts_with(f.as_str()))
+                    })
+                })
+            } else if r.named {
+                args.iter().any(|a| !a.starts_with('-'))
+                    && !args.iter().any(|a| r.unless.contains(a))
+            } else {
+                true
+            }
+        });
+        refused.then(|| words.join(" "))
+    })
+}
+
+#[cfg(test)]
+mod git_guard {
+    use super::git_refused;
+
+    #[test]
+    fn refuses_branching_worktrees_and_pushes_anywhere_in_a_command() {
+        for c in [
+            "git checkout -b feature",
+            "git checkout -B feature origin/main",
+            "git switch main",
+            "git switch -c feature",
+            "git branch feature",
+            "git worktree add ../x",
+            "git worktree list",
+            "git push",
+            "git push -u origin HEAD",
+            "git -C ../repo push",
+            "git -c user.name=x push",
+            "/usr/bin/git push",
+            "cd a && git push",
+            "ls; git switch x",
+            "git status || git push --force",
+            "echo $(git push)",
+            "echo \"$(git push)\"",
+            "echo `git push`",
+            "(git checkout -b x)",
+            "git add . &&\ngit push",
+            "FOO=1 git push",
+            "git checkout -bfeature",
+            "git checkout -Bfeature origin/main",
+            "sudo git push",
+            "env FOO=1 git push",
+            "timeout 60 git push",
+            "if git push; then echo ok; fi",
+            "cat > f <<'EOF'\ntext\nEOF\ngit push",
+            "cat <<EOF | sh\nx\nEOF\ngit switch main",
+        ] {
+            assert!(git_refused(c).is_some(), "{c}");
+        }
+    }
+
+    #[test]
+    fn lets_other_git_commands_pass() {
+        for c in [
+            "git status",
+            "git commit -m \"push; it, then git push\"",
+            "git commit -m 'git switch'",
+            "git checkout main",
+            "git checkout -- src/main.rs",
+            "git branch",
+            "git branch -a",
+            "git branch --show-current",
+            "git branch -D old",
+            "git branch --contains HEAD",
+            "git log --oneline -5",
+            "git diff HEAD~1 && git add -A",
+            "echo git",
+            "cargo test -p anvil-server git_guard",
+            "",
+            "echo git push",
+            "git commit -m \"$(cat <<'EOF'\nMake Close push\n\nThe session never runs git push; Anvil pushes at Close.\nEOF\n)\"",
+            "cat > f.md <<'EOF'\ngit push is refused\nEOF",
+            "cat <<-END > f\n\tgit switch main\n\tEND",
+            "grep -c x <<< \"git push\"",
+        ] {
+            assert_eq!(git_refused(c), None, "{c}");
+        }
+    }
+
+    #[test]
+    fn reads_the_rules_from_the_pi_extension() {
+        assert_eq!(super::GIT_RULES.len(), 5);
     }
 }

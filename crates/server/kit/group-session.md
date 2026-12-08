@@ -14,6 +14,7 @@ You start in plan mode. Read the brief and the code it touches, then write a sho
 ## 2. Work the steps in order
 
 - One step at a time, in the brief's order. A step is done only when Anvil says so.
+- Anvil makes the worktree and branch, and pushes at Close: the session only commits. git checkout -b, git switch, git branch <name>, git worktree and git push are refused.
 - Commit as yourself (the repository's git identity), with clear messages. Never add a Co-Authored-By trailer or a "Generated with" line: Close refuses commits with one, or by another author.
 - After each step, call **complete_step** with its id. Anvil runs its verify command in this worktree and ticks the step only when it passes.
   - **failed:** read the output, fix the cause (not the check), commit, and call complete_step again.
