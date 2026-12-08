@@ -11,7 +11,7 @@
 	import ReviewBar from '#lib/ReviewBar.svelte';
 	import ThreadView from '#lib/ThreadView.svelte';
 	import { toggleQuiet } from '#lib/diff.svelte.ts';
-	import { markSection } from '#lib/here.ts';
+	import { markJump } from '#lib/here.ts';
 	import { comments, outdatedThreads } from '#lib/comments.svelte.ts';
 	import { failedTicks, fileViewed, folded, tick, unfold, type Place, type PrRef } from '#lib/review.svelte.ts';
 	import { PaneTitle, SearchField } from '@anvil/design-system';
@@ -60,7 +60,7 @@
 		const section = document.getElementById(anchor(path));
 		if (!section) return;
 		// shortcut: a removed symbol (old side) or one inside a hidden gap scrolls to its file; revealing it comes later.
-		if (row && row.side === 'after' && markSection(section, row.line, Math.max(row.line, row.end))) return;
+		if (row && row.side === 'after' && markJump(section, row.line, Math.max(row.line, row.end))) return;
 		section.scrollIntoView({ block: 'start' });
 	}
 

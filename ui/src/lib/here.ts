@@ -90,6 +90,18 @@ function rows(host: Element): { line: number; row: Element; gutter?: Element }[]
 	return found;
 }
 
+/** Marks rows with the current copy of the band; a row already marked keeps its place in the animation. */
+function paint(hits: { line: number; row: Element; gutter?: Element }[], signatureEnd: number) {
+	for (const { line, row, gutter } of hits) {
+		for (const element of gutter ? [row, gutter] : [row]) {
+			if (element.hasAttribute('data-here')) continue;
+			element.setAttribute('data-here', copy);
+			if (line > signatureEnd) element.setAttribute('data-here-part', 'body');
+			marked.push(element);
+		}
+	}
+}
+
 /**
  * Marks new lines `start`–`end` inside `host` (the signature, `start`–`signatureEnd`, blooms) and scrolls the first
  * into view. False when none of them has rendered yet, so the caller can try again after the next render.
@@ -99,13 +111,7 @@ export function markSection(host: Element, start: number, end: number, signature
 	if (!hits.length) return false;
 	clear();
 	copy = copy === 'a' ? 'b' : 'a';
-	for (const { line, row, gutter } of hits) {
-		for (const element of gutter ? [row, gutter] : [row]) {
-			element.setAttribute('data-here', copy);
-			if (line > signatureEnd) element.setAttribute('data-here-part', 'body');
-			marked.push(element);
-		}
-	}
+	paint(hits, signatureEnd);
 	// Scroll down to the row only: left to itself the browser also scrolls a long line's code sideways (by the
 	// gutter's width in split), hiding where the lines start.
 	const code = hits[0].row.closest('[data-code]');
@@ -114,4 +120,37 @@ export function markSection(host: Element, start: number, end: number, signature
 	if (code) code.scrollLeft = left;
 	timer = setTimeout(clear, HERE_MS);
 	return true;
+}
+
+/** Rows still to come in `host`: a slice waiting its turn to draw, or a diff waiting for its parts. */
+const drawing = (host: Element) => !!host.querySelector('[data-pending], [aria-busy="true"]');
+/** Stops the last jump's wait for its rows: a new jump replaces it. */
+let stopWaiting: (() => void) | undefined;
+
+/**
+ * markSection for a jump. Diffs draw a slice at a time, so while `section` is still drawing, each slice that draws
+ * rows in the range adds them to the mark, until the section has drawn or another jump comes.
+ * False when nothing is marked yet: the caller scrolls to the section meanwhile.
+ */
+export function markJump(section: Element, start: number, end: number): boolean {
+	stopWaiting?.();
+	let shown = markSection(section, start, end);
+	if (!drawing(section)) return shown;
+	const retry = (e: Event) => {
+		const hits = e.target instanceof Element ? rows(e.target).filter((r) => r.line >= start && r.line <= end) : [];
+		// The first rows to draw mark and scroll; later ones join that mark (no scroll, no restart), unless it has faded.
+		if (hits.length && !shown) shown = markSection(section, start, end);
+		else if (hits.length && marked.length) paint(hits, start);
+		if (!drawing(section)) stop();
+	};
+	const stop = () => {
+		section.removeEventListener('slicerender', retry);
+		clearTimeout(limit);
+		stopWaiting = undefined;
+	};
+	section.addEventListener('slicerender', retry);
+	// shortcut: a jump gives up after 10 s of drawing; a PR that takes longer marks only what had drawn by then.
+	const limit = setTimeout(stop, 10_000);
+	stopWaiting = stop;
+	return shown;
 }

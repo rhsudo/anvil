@@ -81,7 +81,7 @@ test('a saved issue is set up as a goal: interview, facts and plan beside the te
 	try {
 		await page.goto('/local');
 		await page.getByLabel('Repository folder').fill(dir);
-		await page.getByRole('button', { name: 'Add' }).click();
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
 		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
 
 		// An issue, approved and saved.
@@ -193,7 +193,7 @@ Facts: 2
 async function setUpGoal(page: Page, dir: string, sessions: string[]) {
 	await page.goto('/local');
 	await page.getByLabel('Repository folder').fill(dir);
-	await page.getByRole('button', { name: 'Add' }).click();
+	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
 	await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: `New issue in ${basename(dir)}` }).click();
 	await page.getByTestId('editor').locator('.monaco-editor').click();

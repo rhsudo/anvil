@@ -39,7 +39,7 @@ test('an AI review of a local checkout puts its findings at their lines and copi
 	const dir = repo();
 	await page.goto('/local');
 	await page.getByLabel('Repository folder').fill(dir);
-	await page.getByRole('button', { name: 'Add' }).click();
+	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	await page.getByTestId('worktree').filter({ hasText: 'review-me' }).click();
 	await expect(page.getByTestId('local-title')).toHaveText('review-me vs main');
 
@@ -91,7 +91,7 @@ test('an AI review of a local checkout puts its findings at their lines and copi
 	const other = repo();
 	await page.getByRole('link', { name: 'Local' }).click();
 	await page.getByLabel('Repository folder').fill(other);
-	await page.getByRole('button', { name: 'Add' }).click();
+	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	await page.getByRole('region', { name: basename(other) }).getByTestId('worktree').filter({ hasText: 'review-me' }).click();
 	await expect(page.getByRole('region', { name: 'b.txt', exact: true }).locator('[data-line]').first()).toBeVisible();
 	await expect(page.getByTestId('draft')).toHaveCount(0);

@@ -25,7 +25,7 @@
 	import { tick, untrack } from 'svelte';
 	import { pr } from '#lib/api.ts';
 	import { appearance, sharedScroll, slice } from '#lib/diff.svelte.ts';
-	import { markSection } from '#lib/here.ts';
+	import { markJump } from '#lib/here.ts';
 	import { answersFor, review, setNoise, setSymbols } from '#lib/review.svelte.ts';
 	import { rangesIn, spotsIn } from '#lib/comments.svelte.ts';
 	import type { SliceNote } from '#lib/diff.svelte.ts';
@@ -81,7 +81,7 @@
 
 	/** The outline's height: the hunk headers stick below it. */
 	let outlineHeight = $state(0);
-	/** A crumb's jump waiting for its rows to render. */
+	/** A crumb's jump waiting for its definition to be shown. */
 	let here: { start: number; end: number } | undefined;
 
 	$effect(() => {
@@ -117,11 +117,11 @@
 				if (request.structure) structured = true;
 				structure = true;
 				if (here && host) {
+					const { start, end } = here;
+					here = undefined;
+					// Once the new slices are attached: unchanged ones have their rows, new ones mark as they draw.
 					await tick();
-					// Pierre renders on attach; a frame later the rows are there to mark.
-					requestAnimationFrame(() => {
-						if (here && host && markSection(host, here.start, here.end)) here = undefined;
-					});
+					markJump(host, start, end);
 				}
 			})
 			.catch((e) => {
@@ -137,9 +137,10 @@
 	const show = (r: DefinitionReveal) => (shows = [...shows, { reveal: { ...r }, afterReveals: clicks.length }]);
 	/** A crumb's jump: show its definition if part of it is hidden, then mark it where it is. */
 	function jump(crumb: Crumb) {
-		here = { start: crumb.start, end: crumb.end };
-		if (crumb.reveal) show(crumb.reveal);
-		else if (host && markSection(host, crumb.start, crumb.end)) here = undefined;
+		if (crumb.reveal) {
+			here = { start: crumb.start, end: crumb.end };
+			show(crumb.reveal);
+		} else if (host) markJump(host, crumb.start, crumb.end);
 	}
 	/** The crumb's text, its kind word split off so it can take the keyword tint. */
 	const words = (c: Crumb) =>

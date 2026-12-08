@@ -111,7 +111,7 @@ test('a New issue session proposes; the reader comments, denies, then approves w
 	try {
 		await page.goto('/local');
 		await page.getByLabel('Repository folder').fill(dir);
-		await page.getByRole('button', { name: 'Add' }).click();
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
 		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
 
 		await newIssue(page, dir, 'Reviews of big PRs are slow', 'Start with Claude Code');
@@ -256,7 +256,7 @@ test('an approved issue is filed from beside the terminal, after a refusal; its 
 	try {
 		await page.goto('/local');
 		await page.getByLabel('Repository folder').fill(dir);
-		await page.getByRole('button', { name: 'Add' }).click();
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
 		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
 
 		await newIssue(page, dir, 'Reviews of big PRs are slow', 'Start with Claude Code');
@@ -311,7 +311,7 @@ test('a New issue session comes back after exit; Close saves its issue, Cancel d
 	try {
 		await page.goto('/local');
 		await page.getByLabel('Repository folder').fill(dir);
-		await page.getByRole('button', { name: 'Add' }).click();
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
 		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
 
 		await newIssue(page, dir, 'Exits and comes back', 'Start with Claude Code');
@@ -363,7 +363,7 @@ test('a saved issue is typed, parked, reopened, commented on and closed with evi
 	try {
 		await page.goto('/local');
 		await page.getByLabel('Repository folder').fill(dir);
-		await page.getByRole('button', { name: 'Add' }).click();
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
 		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
 
 		// The type chosen on New issue is the issue's from its first proposal.
@@ -439,7 +439,7 @@ test('a PR linked on the issue page closes the issue when it merges', async ({ p
 	try {
 		await page.goto('/local');
 		await page.getByLabel('Repository folder').fill(dir);
-		await page.getByRole('button', { name: 'Add' }).click();
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
 		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
 		await newIssue(page, dir, 'Linked', 'Start with Claude Code');
 		await say(page, 'propose Fix the scroll');

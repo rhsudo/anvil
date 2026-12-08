@@ -9,7 +9,7 @@
 	import { guide } from '#lib/api.ts';
 	import DiffLayoutBar from '#lib/DiffLayoutBar.svelte';
 	import PiLog from '#lib/PiLog.svelte';
-	import { markSection } from '#lib/here.ts';
+	import { markJump } from '#lib/here.ts';
 	import { startRequest } from '#lib/optimistic.ts';
 	import { folded as fileFolded, unfold, type Place } from '#lib/review.svelte.ts';
 	import { tick as rendered } from 'svelte';
@@ -148,7 +148,7 @@
 		}
 		const card = document.querySelector(`[data-guide-file="${CSS.escape(path)}"]`);
 		if (!card) return;
-		if (row && row.side === 'after' && markSection(card, row.line, Math.max(row.line, row.end))) return;
+		if (row && row.side === 'after' && markJump(card, row.line, Math.max(row.line, row.end))) return;
 		card.scrollIntoView({ block: 'start' });
 	}
 	/** The guide header's height, and each open section's bar's: what sticks above a section's narrative and diffs. */
