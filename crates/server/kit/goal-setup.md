@@ -96,6 +96,6 @@ The rules Anvil checks:
 
 The tool's answer:
 - **refused**: every issue with its line. Fix all of them and call `propose_plan` again. The reader never saw that plan.
-- **approved** or **approved with feedback**: stop. The reader closes this session, and Anvil stores the plan and its groups.
+- **approved** or **approved with feedback**: in a session Anvil started for this setup, stop: the reader closes it, and Anvil stores the plan and its groups. In a repository session the goal is ready already: go on with **group_start**.
 - **denied**: revise with the reader's feedback, asking first if it is unclear, then call `propose_plan` again.
 - **cancelled**: stop.

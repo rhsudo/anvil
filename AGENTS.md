@@ -39,7 +39,8 @@ Run only what a change touches, once. The full suites take about 10 minutes; CI 
 
 The repo is on Forgejo (`origin` = `git.example.com/rh/anvil`). You may commit, push and open PRs without asking.
 
-- `main` is unprotected and there is one contributor: small fixes (CI, docs, typos) may go straight to `main`.
+- `main` is unprotected and there is one contributor: a fix outside a goal's group, up to about 1,000 lines, may go
+  straight to `main` once `scripts/test-changed.sh` passes. Main's full CI reports afterwards; fix red at once.
 - A piece of planned work gets its own branch and PR, so light CI runs and the PR records it.
 - PRs merge by squash only, so a branch's history does not need tidying.
 - Open PRs with `tea` and the `drover` login:

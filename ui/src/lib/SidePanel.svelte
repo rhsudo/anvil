@@ -7,9 +7,26 @@
 	import type { Snippet } from 'svelte';
 	import { btn } from '@anvil/design-system';
 
-	let { title, header, children, onclose }: { title: string; header?: Snippet; children: Snippet; onclose: () => void } = $props();
+	let {
+		title,
+		header,
+		children,
+		onclose,
+		widthKey = 'anvil.sidePanel.width',
+		closeLabel = 'Close',
+		testid = 'side-panel'
+	}: {
+		title: string;
+		header?: Snippet;
+		children: Snippet;
+		onclose: () => void;
+		widthKey?: string;
+		closeLabel?: string;
+		testid?: string;
+	} = $props();
 
-	const KEY = 'anvil.sidePanel.width';
+	// svelte-ignore state_referenced_locally
+	const KEY = widthKey;
 	let width = $state(Number(globalThis.localStorage?.getItem(KEY)) || 420);
 
 	/** Drags the left edge: wider to the left, kept between 280 px and 70% of the window. */
@@ -27,12 +44,12 @@
 	}
 </script>
 
-<aside class="relative flex min-h-0 shrink-0 flex-col gap-2 border-l pb-4 pl-4" style:width="{width}px" aria-label={title} data-testid="side-panel">
+<aside class="relative flex min-h-0 shrink-0 flex-col gap-2 border-l pb-4 pl-4" style:width="{width}px" aria-label={title} data-testid={testid}>
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div class="absolute inset-y-0 -left-1 w-2 cursor-col-resize" onpointerdown={resize} title="Drag to resize"></div>
 	<div class="flex items-center gap-2">
 		<h2 class="font-semibold">{title}</h2>
-		<button type="button" class="{btn('ghost')} ml-auto" onclick={onclose} aria-label="Close {title}">✕</button>
+		<button type="button" class="{btn('ghost')} ml-auto" onclick={onclose} aria-label="{closeLabel} {title}">✕</button>
 	</div>
 	{@render header?.()}
 	<div class="flex min-h-0 flex-1 flex-col">{@render children()}</div>

@@ -597,10 +597,16 @@ impl Goals {
     }
 
     /// `complete_step`: runs the next step's verify; passed, and its output.
-    pub async fn complete_step(&self, session: &str, id: &str) -> Result<(bool, String), AppError> {
+    pub async fn complete_step(
+        &self,
+        session: &str,
+        id: &str,
+        evidence: &str,
+    ) -> Result<(bool, String), AppError> {
         let msg = goal::CompleteStep {
             session: session.to_owned(),
             id: id.to_owned(),
+            evidence: evidence.to_owned(),
         };
         self.server.send(msg).await.map_err(down)?
     }
@@ -757,6 +763,8 @@ pub mod goal {
     pub struct CompleteStep {
         pub session: String,
         pub id: String,
+        /// A manual step's evidence, from a repository session: what it checked and saw.
+        pub evidence: String,
     }
     pub struct RecordDeviation {
         pub session: String,
@@ -1222,7 +1230,7 @@ impl GoalsServer {
             .await?;
             if let Some(slug) = driving {
                 return Err(AppError::Precondition(format!(
-                    "This session is setting up {slug} already: finish its plan and the reader's Close, or Cancel it, \
+                    "This session is setting up {slug} already: finish its plan (approved, it is ready), or Cancel it, \
                      first."
                 )));
             }
@@ -1695,6 +1703,18 @@ impl GoalsServer {
             return Err(AppError::Precondition(
                 "No goal proposal is waiting in that session.".into(),
             ));
+        }
+        // The reader decides the plan and the pull request, nothing in between: a setup a repository session drives is
+        // done once its plan is approved, with no Close. A spawned setup session keeps its Close, which also ends it.
+        if p.kind == "plan" && w.starts_with("approved") {
+            let purpose: Option<String> =
+                sqlx::query_scalar("SELECT purpose FROM terminals WHERE id = ?")
+                    .bind(session)
+                    .fetch_optional(self.pool())
+                    .await?;
+            if purpose.as_deref() == Some(super::terminals::REPO) {
+                self.close_setup(session).await?;
+            }
         }
         Ok(())
     }
@@ -2266,7 +2286,9 @@ pub fn reply(kind: &str, answer: &Answer) -> String {
                 .into(),
         ),
         ("plan", Decision::DECISION_APPROVE) => {
-            "approved: the reader approved the plan. Stop here; the reader closes the session to store it.".into()
+            "approved: the reader approved the plan. In a repository session the goal is ready now: go on with \
+             group_start. In a setup session Anvil started, stop here; the reader closes it to store the plan."
+                .into()
         }
         ("plan", Decision::DECISION_APPROVE_WITH_FEEDBACK) => with_feedback(
             "approved with feedback: the reader approved the plan; their feedback is kept with it. Stop here; do \

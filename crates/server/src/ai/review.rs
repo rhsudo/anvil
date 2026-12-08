@@ -209,7 +209,7 @@ fn host_of(base: &str) -> Option<String> {
 }
 
 /// An added local repository with a remote pointing at `repo` on Forgejo, and that remote's name.
-async fn checkout_for(pool: &SqlitePool, repo: &str) -> Option<(String, String)> {
+pub(crate) async fn checkout_for(pool: &SqlitePool, repo: &str) -> Option<(String, String)> {
     let host = host_of(&actors::base(pool).await.ok()??)?;
     for path in local::repo_paths(pool).await.ok()? {
         let Ok(out) = local::git(&path, &["config", "--get-regexp", r"^remote\..*\.url$"]).await

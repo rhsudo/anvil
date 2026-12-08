@@ -327,7 +327,8 @@ pub async fn finish_group(
             .finish_step(session, &job, Step::Ready { head })
             .await?;
         return Ok(format!(
-            "finished: the touched tests pass{skipped}. Stop here: the reader closes the session."
+            "finished: the touched tests pass{skipped}. Stop here: the reader closes the session (a repository \
+             session calls group_close)."
         ));
     }
     goals
@@ -407,7 +408,7 @@ pub async fn finish_group(
     Ok(if none {
         format!(
             "finished: the touched tests pass{skipped} and the review found nothing. Stop here: the reader closes \
-             the session."
+             the session (a repository session calls group_close)."
         )
     } else {
         format!(

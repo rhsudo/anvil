@@ -605,6 +605,20 @@ async fn a_failed_regenerate_leaves_no_picture_drawing_forever() {
         )
     };
     assert!(drawing(&state), "the picture is being drawn");
+    // The fake hands out its answers in order as prompts arrive: wait until the picture's writer has taken the second,
+    // or the new guide could take it (a picture, read as a guide) and succeed (bug 01d2612e).
+    let taken = s.replies.with_file_name("replies.n");
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while std::fs::read_to_string(&taken)
+            .ok()
+            .and_then(|n| n.trim().parse::<u32>().ok())
+            < Some(2)
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the picture's writer asked");
     s.guides.generate("o/r", 1, with_pictures()).await.unwrap();
     let state = settled(&s.guides).await;
     assert!(

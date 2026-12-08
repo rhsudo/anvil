@@ -3124,7 +3124,8 @@ async fn a_repository_session_sets_up_a_goal_and_works_on_its_group_itself() {
             .contains(&"group_start".to_owned())
     );
 
-    // Setup: the goal is this session's; the reader decides on the goal page; Close leaves the session running.
+    // Setup: the goal is this session's; the reader decides on the goal page, and approving the plan is the last gate:
+    // the goal is ready with no Close, and the session keeps running.
     let r = mcp(
         &a.socket(),
         &a.token(),
@@ -3149,13 +3150,12 @@ async fn a_repository_session_sets_up_a_goal_and_works_on_its_group_itself() {
     )
     .await;
     assert!(!again.starts_with("created"), "{again}");
-    through_plan_with(&a, &repo, "DECISION_APPROVE", GROUPS).await;
-    session_until(&a.base, &repo, |s| s["canClose"] == true).await;
-    a.ok("TerminalService/CloseSession", json!({ "id": repo }))
-        .await;
+    let approved = through_plan_with(&a, &repo, "DECISION_APPROVE", GROUPS).await;
+    assert!(approved.contains("go on with group_start"), "{approved}");
     assert_eq!(goal_progress(&a, &goal).await, "ready");
-    // Nothing to close until the group is ready (a false field is left out of the JSON).
-    session_until(&a.base, &repo, |s| s["canClose"] != true).await;
+    // Nothing to close (a false field is left out of the JSON).
+    let s = session_until(&a.base, &repo, |s| s["canClose"] != true).await;
+    assert_eq!(s["running"], true, "{s}");
 
     // Group 1: its worktree, worked on by this session (no new one), its plan through the draft gate.
     let r = mcp(
@@ -3196,11 +3196,36 @@ async fn a_repository_session_sets_up_a_goal_and_works_on_its_group_itself() {
     waiting(&a, &repo, "draft").await;
     decide(&a, &repo, "DECISION_APPROVE", "", Value::Null).await;
     leaving.await.unwrap();
-    group_one_done(&a, &goal, &repo, "a\n").await;
+    // The session ticks the manual step itself, with what it checked; without evidence it is told to give it.
+    let tool = |name: &'static str, args: Value| {
+        let (socket, token, repo) = (a.socket(), a.token(), repo.clone());
+        async move { mcp(&socket, &token, &repo, name, args).await }
+    };
+    let wt = worktree(&a, &goal, 1);
+    std::fs::write(wt.join("a.txt"), "a\n").unwrap();
+    git(&wt, &["add", "a.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add a"]);
+    let r = tool("complete_step", json!({ "id": "1.1" })).await;
+    assert!(r.starts_with("passed"), "{r}");
+    let r = tool("complete_step", json!({ "id": "1.2" })).await;
+    assert!(r.contains("with `evidence`"), "{r}");
+    let r = tool(
+        "complete_step",
+        json!({ "id": "1.2", "evidence": "a.txt says a." }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    let step = group(&get_goal(&a, &goal).await, 1)["steps"][1].clone();
+    assert!(
+        !step["doneMs"].is_null() && step["output"] == "a.txt says a.",
+        "{step}"
+    );
+    // The session closes its own group, only once finish_group said finished.
+    let early = tool("group_close", json!({})).await;
+    assert!(!early.starts_with("closed"), "{early}");
     finished(&a, &repo).await;
-    session_until(&a.base, &repo, |s| s["canClose"] == true).await;
-    a.ok("TerminalService/CloseSession", json!({ "id": repo }))
-        .await;
+    let r = tool("group_close", json!({})).await;
+    assert!(r.starts_with("closed"), "{r}");
     assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "closed");
     // A false field is left out of the JSON.
     let s = session_until(&a.base, &repo, |s| s["canClose"] != true).await;

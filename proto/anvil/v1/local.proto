@@ -20,6 +20,23 @@ service LocalService {
   rpc GetFingerprint(GetFingerprintRequest) returns (GetFingerprintResponse);
   // What a review can compare against: the default branch, other branches, recent commits.
   rpc GetBases(GetBasesRequest) returns (GetBasesResponse);
+  // The added repository a page is about, for its repository session: from a folder (a worktree resolves to its
+  // repository), an issue, a goal, or a Forgejo repository (owner/name, through its remotes). Empty when none is added.
+  rpc ResolveRepository(ResolveRepositoryRequest) returns (ResolveRepositoryResponse);
+}
+
+// One of these, in this order of precedence.
+message ResolveRepositoryRequest {
+  string path = 1;
+  string issue_id = 2;
+  string goal_id = 3;
+  // "owner/name" on Forgejo.
+  string repo = 4;
+}
+
+message ResolveRepositoryResponse {
+  // The added repository's top level (as GetLocal lists it), or empty.
+  string path = 1;
 }
 
 message LocalRepo {

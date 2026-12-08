@@ -107,10 +107,9 @@ impl Drop for KillGroup {
     }
 }
 
-/// Runs a step's verify command (or a touched test command) in the worktree with the reader's login shell, stopped
-/// after `limit`: passed, and its output (stdout and stderr together, the last lines). When it ends, is stopped or
-/// the call is dropped, everything it started is killed.
-async fn run_verify(cwd: &str, verify: &str, limit: Duration) -> (bool, String) {
+/// The verify command: the reader's login shell in the worktree, its own process group, without the session's
+/// environment.
+fn verify_command(cwd: &str, verify: &str) -> tokio::process::Command {
     let shell = std::env::var("SHELL")
         .ok()
         .filter(|s| !s.is_empty())
@@ -122,6 +121,25 @@ async fn run_verify(cwd: &str, verify: &str, limit: Duration) -> (bool, String) 
         .stdout(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
+    // Anvil started from inside a session (a test run, or a dev build) would hand its session to every test it runs,
+    // whose own sessions then reach the outer one (bug 02960539).
+    for v in [
+        "ANVIL_SESSION",
+        "ANVIL_MCP_TOKEN",
+        "CLAUDE_CONFIG_DIR",
+        "PI_CODING_AGENT_DIR",
+        "MCP_TOOL_TIMEOUT",
+    ] {
+        cmd.env_remove(v);
+    }
+    cmd
+}
+
+/// Runs a step's verify command (or a touched test command) in the worktree with the reader's login shell, stopped
+/// after `limit`: passed, and its output (stdout and stderr together, the last lines). When it ends, is stopped or
+/// the call is dropped, everything it started is killed.
+async fn run_verify(cwd: &str, verify: &str, limit: Duration) -> (bool, String) {
+    let mut cmd = verify_command(cwd, verify);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return (false, format!("Could not run the command: {e}")),
@@ -948,6 +966,37 @@ impl GoalsServer {
         self.ledger.commit(tx).await
     }
 
+    /// A repository session ticks its group's next manual step, with its evidence as the step's output.
+    async fn tick_manual(
+        &self,
+        goal: &str,
+        n: i64,
+        step: &str,
+        evidence: &str,
+        session: &str,
+    ) -> Result<(), AppError> {
+        let mut tx = self.pool().begin().await?;
+        sqlx::query(
+            "UPDATE goal_steps SET output = ?, done_ms = ? WHERE goal_id = ? AND id = ? AND done_ms IS NULL",
+        )
+        .bind(evidence)
+        .bind(now_ms())
+        .bind(goal)
+        .bind(step)
+        .execute(&mut *tx)
+        .await?;
+        let change = group_change(
+            goal,
+            n,
+            "step",
+            Value::Null,
+            json!({ "step": step, "done": true, "evidence": evidence }),
+        );
+        ledger::record(&mut tx, &Actor::Session(session.to_owned()), change).await?;
+        self.ledger.commit(tx).await?;
+        Ok(())
+    }
+
     /// The reader ticks the running group's next step, when it is manual.
     async fn tick_step(&self, goal: &str, step: &str) -> Result<(), AppError> {
         let n: Option<i64> =
@@ -1581,8 +1630,8 @@ impl HandleCall<goal::StartGroup> for GoalsServer {
                 Ok(None) => {}
                 Ok(Some((slug, n))) => {
                     return Reply::now(Err(AppError::Precondition(format!(
-                        "This session is working on group {n} of {slug} already: the reader Closes or Cancels it \
-                         first."
+                        "This session is working on group {n} of {slug} already: close it (group_close) or the \
+                         reader Cancels it first."
                     ))));
                 }
                 Err(e) => return Reply::now(Err(e.into())),
@@ -1784,9 +1833,35 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
                 ))));
             }
             Ok(Some((id, None))) => {
+                // The reader decides the plan and the pull request; a repository session ticks a manual step itself,
+                // with what it checked as the step's output (the reader can still tick it, and reads it on the PR).
+                let repo: Option<String> =
+                    match sqlx::query_scalar("SELECT purpose FROM terminals WHERE id = ?")
+                        .bind(&m.session)
+                        .fetch_optional(self.pool())
+                        .await
+                    {
+                        Ok(p) => p,
+                        Err(e) => return Reply::now(Err(e.into())),
+                    };
+                let evidence = m.evidence.trim();
+                if repo.as_deref() == Some(crate::local::terminals::REPO) && !evidence.is_empty() {
+                    return Reply::now(
+                        self.tick_manual(&r.goal, r.n, &id, evidence, &m.session)
+                            .await
+                            .map(|_| (true, evidence.to_owned())),
+                    );
+                }
+                let how = match repo.as_deref() == Some(crate::local::terminals::REPO) {
+                    true => {
+                        "check it, then call complete_step again with `evidence`: what you checked and saw"
+                    }
+                    false => {
+                        "the reader ticks it on the goal page. Wait for it (group_status shows when), then go on"
+                    }
+                };
                 return Reply::now(Err(AppError::Invalid(format!(
-                    "Step {id} is manual: the reader ticks it on the goal page. Wait for it (group_status shows \
-                     when), then go on."
+                    "Step {id} is manual: {how}."
                 ))));
             }
             Ok(Some((_, Some(v)))) => v,
@@ -1980,7 +2055,30 @@ impl HandleCall<goal::CancelGroup> for GoalsServer {
 
 #[cfg(test)]
 mod tests {
-    use super::{issue_ref, locked, run_verify};
+    use super::{issue_ref, locked, run_verify, verify_command};
+
+    #[test]
+    fn verify_runs_without_the_sessions_environment() {
+        let cmd = verify_command("/", "true");
+        let removed: Vec<_> = cmd
+            .as_std()
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        for v in [
+            "ANVIL_SESSION",
+            "ANVIL_MCP_TOKEN",
+            "CLAUDE_CONFIG_DIR",
+            "PI_CODING_AGENT_DIR",
+            "MCP_TOOL_TIMEOUT",
+        ] {
+            assert!(
+                removed.iter().any(|r| r == v),
+                "{v} reaches the verify: {removed:?}"
+            );
+        }
+    }
 
     /// Dead includes a zombie: in CI's container PID 1 never reaps a killed process, and `kill -0` still finds it.
     fn alive(pid: &str) -> bool {

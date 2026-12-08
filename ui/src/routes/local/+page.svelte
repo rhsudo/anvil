@@ -91,7 +91,7 @@
 
 {#snippet newSession(key: string, path: string)}
 	{#if starting === key}
-		<div class="basis-full border-b border-[var(--ds-line)] bg-card p-3"><NewTerminal cwd={path} offerRepo onstarted={opened} oncancel={() => (starting = '')} /></div>
+		<div class="basis-full border-b border-[var(--ds-line)] bg-card p-3"><NewTerminal cwd={path} onstarted={opened} oncancel={() => (starting = '')} /></div>
 	{/if}
 {/snippet}
 

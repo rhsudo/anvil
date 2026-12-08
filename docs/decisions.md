@@ -411,7 +411,8 @@ recorded as before; only "an agent per step" goes. Anvil issue `ae34ec31`, plan 
 - **It runs the reader's own setup, not Anvil's CLI directory** (decided 2026-12-08, the same day). It's a free session
   that orchestrates itself, and the reader's `~/.claude` (or `~/.pi/agent`) holds their memories, conversations and
   plugins. Anvil adds for the launch only: its MCP server (as for an ordinary session), the long tool timeout a waiting
-  proposal needs, and for Claude Code the draft gate (`--settings cli/terminal/claude-repo-settings.json`). No Stop
+  proposal needs, and for Claude Code the draft gate (`--settings cli/terminal/claude-repo-settings.json`), which also
+  turns Plannotator off for that launch: it hooks ExitPlanMode too and would take the plan before Anvil's gate. No Stop
   hook and no branch guard. Like an ordinary session, it may start by reopening a conversation (`resume`), so a
   session's context carries into it. The tools' replies name Anvil's skill files (goal-setup, group-session), which
   its own setup doesn't load. pi gets the long timeout through its launch extension, but no draft gate yet, so
@@ -422,9 +423,16 @@ recorded as before; only "an agent per step" goes. Anvil issue `ae34ec31`, plan 
   time.
 - **Its own tools:** `goal_create` (Set up goal without starting a session), `group_start` (Start group without
   starting a session: the worktree and branch, and group_status with the worktree's path), `group_adopt` (a group
-  done outside the flow, by its merged PR: `done_by = merge`). Each refuses an issue or goal of another repository.
+  done outside the flow, by its merged PR: `done_by = merge`), `group_close` (the reader's Close on its group, refused
+  until finish_group said finished). Each refuses an issue or goal of another repository.
 - **Close and Cancel** on a repository session act on what it drives, setup first. Close closes it and the session goes
   on. Cancel cancels it and the session goes on; with nothing driven, Cancel ends the session.
-- **The reader keeps every decision on the goal page:** the interview, facts, plan and group plan, Close and Group
-  done; merging stays the reader's. So no tool needs Claude Code's `ask` permission.
-- **Next (groups 2 and 3):** the panel that shows the repository's session on every page, and the commands.
+- **Two reader gates** (the reader's rule, 2026-12-08): the reader approves the plan and approves the pull request;
+  the session does everything between. Approving a plan it drives makes the goal ready with no Close; it ticks a manual
+  step with `complete_step` and its evidence (the step's output); it closes its group with `group_close`, which opens
+  the PR. The interview, facts and group plan are still the reader's decisions on the goal page, and every button
+  (Close, tick, Group done) stays theirs too; merging stays the reader's. So no tool needs Claude Code's `ask`
+  permission.
+- **The panel** (group 2): beside every page but a terminal's own, the session of the repository the page is about
+  (`ResolveRepository`: a review's folder, an issue, a goal, a PR's owner/name), else the last one. Start, Resume and
+  Add repository there; it replaced New session's checkbox. Next (group 3): the commands.

@@ -1,28 +1,18 @@
 <!--
 	Starts a terminal session in a folder (agent terminals): Claude Code or pi, with an optional first prompt, or a
 	plain shell. The CLI runs as you, with your own setup plus Anvil's MCP server, and stays interactive after the
-	prompt. Or it reopens a conversation of yours by its id, history and all. Or, ticked, it's the repository's session,
-	which drives its goals and groups itself.
+	prompt. Or it reopens a conversation of yours by its id, history and all.
 -->
 <script lang="ts">
 	import { ConnectError } from '@connectrpc/connect';
 	import { terminal } from './api.ts';
 	import { btn, fieldLabel, textarea, TextField } from '@anvil/design-system';
 
-	// `offerRepo`: only where the started session is shown by id (Local). A repository session runs in the main checkout,
-	// so a worktree's panel, which lists the sessions in its own folder, would never show it.
-	let {
-		cwd,
-		onstarted,
-		oncancel,
-		offerRepo = false
-	}: { cwd: string; onstarted: (id: string) => void; oncancel?: () => void; offerRepo?: boolean } = $props();
+	let { cwd, onstarted, oncancel }: { cwd: string; onstarted: (id: string) => void; oncancel?: () => void } = $props();
 
 	let kind = $state('claude');
 	let prompt = $state('');
 	let resume = $state('');
-	/** The repository's session: one per repository, with Anvil's goal and group tools (docs/decisions.md). */
-	let repo = $state(false);
 	let busy = $state(false);
 	let error = $state('');
 
@@ -36,8 +26,7 @@
 				kind,
 				cwd,
 				prompt: agent && !resume.trim() ? prompt : '',
-				resume: agent ? resume.trim() : '',
-				purpose: agent && offerRepo && repo ? 'repo' : ''
+				resume: agent ? resume.trim() : ''
 			});
 			prompt = '';
 			resume = '';
@@ -58,11 +47,6 @@
 		{/each}
 	</fieldset>
 	{#if kind !== 'shell'}
-		{#if offerRepo}
-			<label class="flex items-center gap-1 text-[length:var(--type-control)]">
-				<input type="checkbox" bind:checked={repo} />Repository session: drives this repository's goals and groups itself
-			</label>
-		{/if}
 		<TextField bind:value={resume} label="Resume a conversation (optional)" placeholder="Its id, from your {kind === 'claude' ? 'Claude Code' : 'pi'} setup" />
 		{#if !resume.trim()}
 			<label class="flex flex-col gap-1">

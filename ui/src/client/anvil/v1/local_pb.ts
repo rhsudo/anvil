@@ -12,7 +12,62 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/local.proto.
  */
 export const file_anvil_v1_local: GenFile = /*@__PURE__*/
-  fileDesc("ChRhbnZpbC92MS9sb2NhbC5wcm90bxIIYW52aWwudjEirAEKCUxvY2FsUmVwbxIMCgRwYXRoGAEgASgJEgwKBG5hbWUYAiABKAkSJQoJd29ya3RyZWVzGAMgAygLMhIuYW52aWwudjEuV29ya3RyZWUSIAoEbW9yZRgEIAMoCzISLmFudmlsLnYxLldvcmt0cmVlEg0KBWVycm9yGAUgASgJEhYKDmRlZmF1bHRfYnJhbmNoGAYgASgJEhMKC2ZldGNoX2Vycm9yGAcgASgJIt4BCghXb3JrdHJlZRIMCgRwYXRoGAEgASgJEg0KBWxhYmVsGAIgASgJEg4KBmJyYW5jaBgDIAEoCRIMCgRoZWFkGAQgASgJEgwKBG1haW4YBSABKAgSEAoIZGV0YWNoZWQYBiABKAgSDgoGbG9ja2VkGAcgASgIEg8KB3N1bW1hcnkYCCABKAkSDQoFYWhlYWQYCSABKA0SDgoGYmVoaW5kGAogASgNEhMKC3VuY29tbWl0dGVkGAsgASgNEhMKC2FjdGl2aXR5X21zGAwgASgDEg0KBWVycm9yGA0gASgJIhEKD0dldExvY2FsUmVxdWVzdCI2ChBHZXRMb2NhbFJlc3BvbnNlEiIKBXJlcG9zGAEgAygLMhMuYW52aWwudjEuTG9jYWxSZXBvIh4KDkFkZFJlcG9SZXF1ZXN0EgwKBHBhdGgYASABKAkiHwoPQWRkUmVwb1Jlc3BvbnNlEgwKBHBhdGgYASABKAkiEwoRUGlja0ZvbGRlclJlcXVlc3QiIgoSUGlja0ZvbGRlclJlc3BvbnNlEgwKBHBhdGgYASABKAkiIQoRUmVtb3ZlUmVwb1JlcXVlc3QSDAoEcGF0aBgBIAEoCSIUChJSZW1vdmVSZXBvUmVzcG9uc2UiFQoTUmVmcmVzaExvY2FsUmVxdWVzdCI6ChRSZWZyZXNoTG9jYWxSZXNwb25zZRIiCgVyZXBvcxgBIAMoCzITLmFudmlsLnYxLkxvY2FsUmVwbyI6ChVHZXRGaW5nZXJwcmludFJlcXVlc3QSIQoFbG9jYWwYASABKAsyEi5hbnZpbC52MS5Mb2NhbFJlZiItChZHZXRGaW5nZXJwcmludFJlc3BvbnNlEhMKC2ZpbmdlcnByaW50GAEgASgJIjQKD0dldEJhc2VzUmVxdWVzdBIhCgVsb2NhbBgBIAEoCzISLmFudmlsLnYxLkxvY2FsUmVmIjgKCkJhc2VDb21taXQSCwoDc2hhGAEgASgJEg8KB3N1YmplY3QYAiABKAkSDAoEZGF0ZRgDIAEoCSJQCgtDb21wYXJlTW9kZRIKCgJpZBgBIAEoCRINCgVsYWJlbBgCIAEoCRITCgtkZXNjcmlwdGlvbhgDIAEoCRIRCgl1c2VzX2Jhc2UYBCABKAgiqgEKEEdldEJhc2VzUmVzcG9uc2USFgoOZGVmYXVsdF9icmFuY2gYASABKAkSEAoIYnJhbmNoZXMYAiADKAkSJQoHY29tbWl0cxgDIAMoCzIULmFudmlsLnYxLkJhc2VDb21taXQSJAoFbW9kZXMYBCADKAsyFS5hbnZpbC52MS5Db21wYXJlTW9kZRIPCgdzdWJqZWN0GAUgASgJEg4KBmJyYW5jaBgGIAEoCTKKBAoMTG9jYWxTZXJ2aWNlEkEKCEdldExvY2FsEhkuYW52aWwudjEuR2V0TG9jYWxSZXF1ZXN0GhouYW52aWwudjEuR2V0TG9jYWxSZXNwb25zZRI+CgdBZGRSZXBvEhguYW52aWwudjEuQWRkUmVwb1JlcXVlc3QaGS5hbnZpbC52MS5BZGRSZXBvUmVzcG9uc2USRwoKUmVtb3ZlUmVwbxIbLmFudmlsLnYxLlJlbW92ZVJlcG9SZXF1ZXN0GhwuYW52aWwudjEuUmVtb3ZlUmVwb1Jlc3BvbnNlEkcKClBpY2tGb2xkZXISGy5hbnZpbC52MS5QaWNrRm9sZGVyUmVxdWVzdBocLmFudmlsLnYxLlBpY2tGb2xkZXJSZXNwb25zZRJNCgxSZWZyZXNoTG9jYWwSHS5hbnZpbC52MS5SZWZyZXNoTG9jYWxSZXF1ZXN0Gh4uYW52aWwudjEuUmVmcmVzaExvY2FsUmVzcG9uc2USUwoOR2V0RmluZ2VycHJpbnQSHy5hbnZpbC52MS5HZXRGaW5nZXJwcmludFJlcXVlc3QaIC5hbnZpbC52MS5HZXRGaW5nZXJwcmludFJlc3BvbnNlEkEKCEdldEJhc2VzEhkuYW52aWwudjEuR2V0QmFzZXNSZXF1ZXN0GhouYW52aWwudjEuR2V0QmFzZXNSZXNwb25zZWIGcHJvdG8z", [file_anvil_v1_pr]);
+  fileDesc("ChRhbnZpbC92MS9sb2NhbC5wcm90bxIIYW52aWwudjEiWQoYUmVzb2x2ZVJlcG9zaXRvcnlSZXF1ZXN0EgwKBHBhdGgYASABKAkSEAoIaXNzdWVfaWQYAiABKAkSDwoHZ29hbF9pZBgDIAEoCRIMCgRyZXBvGAQgASgJIikKGVJlc29sdmVSZXBvc2l0b3J5UmVzcG9uc2USDAoEcGF0aBgBIAEoCSKsAQoJTG9jYWxSZXBvEgwKBHBhdGgYASABKAkSDAoEbmFtZRgCIAEoCRIlCgl3b3JrdHJlZXMYAyADKAsyEi5hbnZpbC52MS5Xb3JrdHJlZRIgCgRtb3JlGAQgAygLMhIuYW52aWwudjEuV29ya3RyZWUSDQoFZXJyb3IYBSABKAkSFgoOZGVmYXVsdF9icmFuY2gYBiABKAkSEwoLZmV0Y2hfZXJyb3IYByABKAki3gEKCFdvcmt0cmVlEgwKBHBhdGgYASABKAkSDQoFbGFiZWwYAiABKAkSDgoGYnJhbmNoGAMgASgJEgwKBGhlYWQYBCABKAkSDAoEbWFpbhgFIAEoCBIQCghkZXRhY2hlZBgGIAEoCBIOCgZsb2NrZWQYByABKAgSDwoHc3VtbWFyeRgIIAEoCRINCgVhaGVhZBgJIAEoDRIOCgZiZWhpbmQYCiABKA0SEwoLdW5jb21taXR0ZWQYCyABKA0SEwoLYWN0aXZpdHlfbXMYDCABKAMSDQoFZXJyb3IYDSABKAkiEQoPR2V0TG9jYWxSZXF1ZXN0IjYKEEdldExvY2FsUmVzcG9uc2USIgoFcmVwb3MYASADKAsyEy5hbnZpbC52MS5Mb2NhbFJlcG8iHgoOQWRkUmVwb1JlcXVlc3QSDAoEcGF0aBgBIAEoCSIfCg9BZGRSZXBvUmVzcG9uc2USDAoEcGF0aBgBIAEoCSITChFQaWNrRm9sZGVyUmVxdWVzdCIiChJQaWNrRm9sZGVyUmVzcG9uc2USDAoEcGF0aBgBIAEoCSIhChFSZW1vdmVSZXBvUmVxdWVzdBIMCgRwYXRoGAEgASgJIhQKElJlbW92ZVJlcG9SZXNwb25zZSIVChNSZWZyZXNoTG9jYWxSZXF1ZXN0IjoKFFJlZnJlc2hMb2NhbFJlc3BvbnNlEiIKBXJlcG9zGAEgAygLMhMuYW52aWwudjEuTG9jYWxSZXBvIjoKFUdldEZpbmdlcnByaW50UmVxdWVzdBIhCgVsb2NhbBgBIAEoCzISLmFudmlsLnYxLkxvY2FsUmVmIi0KFkdldEZpbmdlcnByaW50UmVzcG9uc2USEwoLZmluZ2VycHJpbnQYASABKAkiNAoPR2V0QmFzZXNSZXF1ZXN0EiEKBWxvY2FsGAEgASgLMhIuYW52aWwudjEuTG9jYWxSZWYiOAoKQmFzZUNvbW1pdBILCgNzaGEYASABKAkSDwoHc3ViamVjdBgCIAEoCRIMCgRkYXRlGAMgASgJIlAKC0NvbXBhcmVNb2RlEgoKAmlkGAEgASgJEg0KBWxhYmVsGAIgASgJEhMKC2Rlc2NyaXB0aW9uGAMgASgJEhEKCXVzZXNfYmFzZRgEIAEoCCKqAQoQR2V0QmFzZXNSZXNwb25zZRIWCg5kZWZhdWx0X2JyYW5jaBgBIAEoCRIQCghicmFuY2hlcxgCIAMoCRIlCgdjb21taXRzGAMgAygLMhQuYW52aWwudjEuQmFzZUNvbW1pdBIkCgVtb2RlcxgEIAMoCzIVLmFudmlsLnYxLkNvbXBhcmVNb2RlEg8KB3N1YmplY3QYBSABKAkSDgoGYnJhbmNoGAYgASgJMugECgxMb2NhbFNlcnZpY2USQQoIR2V0TG9jYWwSGS5hbnZpbC52MS5HZXRMb2NhbFJlcXVlc3QaGi5hbnZpbC52MS5HZXRMb2NhbFJlc3BvbnNlEj4KB0FkZFJlcG8SGC5hbnZpbC52MS5BZGRSZXBvUmVxdWVzdBoZLmFudmlsLnYxLkFkZFJlcG9SZXNwb25zZRJHCgpSZW1vdmVSZXBvEhsuYW52aWwudjEuUmVtb3ZlUmVwb1JlcXVlc3QaHC5hbnZpbC52MS5SZW1vdmVSZXBvUmVzcG9uc2USRwoKUGlja0ZvbGRlchIbLmFudmlsLnYxLlBpY2tGb2xkZXJSZXF1ZXN0GhwuYW52aWwudjEuUGlja0ZvbGRlclJlc3BvbnNlEk0KDFJlZnJlc2hMb2NhbBIdLmFudmlsLnYxLlJlZnJlc2hMb2NhbFJlcXVlc3QaHi5hbnZpbC52MS5SZWZyZXNoTG9jYWxSZXNwb25zZRJTCg5HZXRGaW5nZXJwcmludBIfLmFudmlsLnYxLkdldEZpbmdlcnByaW50UmVxdWVzdBogLmFudmlsLnYxLkdldEZpbmdlcnByaW50UmVzcG9uc2USQQoIR2V0QmFzZXMSGS5hbnZpbC52MS5HZXRCYXNlc1JlcXVlc3QaGi5hbnZpbC52MS5HZXRCYXNlc1Jlc3BvbnNlElwKEVJlc29sdmVSZXBvc2l0b3J5EiIuYW52aWwudjEuUmVzb2x2ZVJlcG9zaXRvcnlSZXF1ZXN0GiMuYW52aWwudjEuUmVzb2x2ZVJlcG9zaXRvcnlSZXNwb25zZWIGcHJvdG8z", [file_anvil_v1_pr]);
+
+/**
+ * One of these, in this order of precedence.
+ *
+ * @generated from message anvil.v1.ResolveRepositoryRequest
+ */
+export type ResolveRepositoryRequest = Message<"anvil.v1.ResolveRepositoryRequest"> & {
+  /**
+   * @generated from field: string path = 1;
+   */
+  path: string;
+
+  /**
+   * @generated from field: string issue_id = 2;
+   */
+  issueId: string;
+
+  /**
+   * @generated from field: string goal_id = 3;
+   */
+  goalId: string;
+
+  /**
+   * "owner/name" on Forgejo.
+   *
+   * @generated from field: string repo = 4;
+   */
+  repo: string;
+};
+
+/**
+ * Describes the message anvil.v1.ResolveRepositoryRequest.
+ * Use `create(ResolveRepositoryRequestSchema)` to create a new message.
+ */
+export const ResolveRepositoryRequestSchema: GenMessage<ResolveRepositoryRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_local, 0);
+
+/**
+ * @generated from message anvil.v1.ResolveRepositoryResponse
+ */
+export type ResolveRepositoryResponse = Message<"anvil.v1.ResolveRepositoryResponse"> & {
+  /**
+   * The added repository's top level (as GetLocal lists it), or empty.
+   *
+   * @generated from field: string path = 1;
+   */
+  path: string;
+};
+
+/**
+ * Describes the message anvil.v1.ResolveRepositoryResponse.
+ * Use `create(ResolveRepositoryResponseSchema)` to create a new message.
+ */
+export const ResolveRepositoryResponseSchema: GenMessage<ResolveRepositoryResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_local, 1);
 
 /**
  * @generated from message anvil.v1.LocalRepo
@@ -69,7 +124,7 @@ export type LocalRepo = Message<"anvil.v1.LocalRepo"> & {
  * Use `create(LocalRepoSchema)` to create a new message.
  */
 export const LocalRepoSchema: GenMessage<LocalRepo> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_local, 0);
+  messageDesc(file_anvil_v1_local, 2);
 
 /**
  * @generated from message anvil.v1.Worktree
@@ -152,7 +207,7 @@ export type Worktree = Message<"anvil.v1.Worktree"> & {
  * Use `create(WorktreeSchema)` to create a new message.
  */
 export const WorktreeSchema: GenMessage<Worktree> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_local, 1);
+  messageDesc(file_anvil_v1_local, 3);
 
 /**
  * @generated from message anvil.v1.GetLocalRequest
@@ -165,7 +220,7 @@ export type GetLocalRequest = Message<"anvil.v1.GetLocalRequest"> & {
  * Use `create(GetLocalRequestSchema)` to create a new message.
  */
 export const GetLocalRequestSchema: GenMessage<GetLocalRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_local, 2);
+  messageDesc(file_anvil_v1_local, 4);
 
 /**
  * @generated from message anvil.v1.GetLocalResponse
@@ -182,7 +237,7 @@ export type GetLocalResponse = Message<"anvil.v1.GetLocalResponse"> & {
  * Use `create(GetLocalResponseSchema)` to create a new message.
  */
 export const GetLocalResponseSchema: GenMessage<GetLocalResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_local, 3);
+  messageDesc(file_anvil_v1_local, 5);
 
 /**
  * @generated from message anvil.v1.AddRepoRequest
@@ -199,7 +254,7 @@ export type AddRepoRequest = Message<"anvil.v1.AddRepoRequest"> & {
  * Use `create(AddRepoRequestSchema)` to create a new message.
  */
 export const AddRepoRequestSchema: GenMessage<AddRepoRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_local, 4);
+  messageDesc(file_anvil_v1_local, 6);
 
 /**
  * @generated from message anvil.v1.AddRepoResponse
@@ -218,7 +273,7 @@ export type AddRepoResponse = Message<"anvil.v1.AddRepoResponse"> & {
  * Use `create(AddRepoResponseSchema)` to create a new message.
  */
 export const AddRepoResponseSchema: GenMessage<AddRepoResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_local, 5);
+  messageDesc(file_anvil_v1_local, 7);
 
 /**
  * @generated from message anvil.v1.PickFolderRequest
@@ -231,7 +286,7 @@ export type PickFolderRequest = Message<"anvil.v1.PickFolderRequest"> & {
  * Use `create(PickFolderRequestSchema)` to create a new message.
  */
 export const PickFolderRequestSchema: GenMessage<PickFolderRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_local, 6);
+  messageDesc(file_anvil_v1_local, 8);
 
 /**
  * @generated from message anvil.v1.PickFolderResponse
@@ -248,7 +303,7 @@ export type PickFolderResponse = Message<"anvil.v1.PickFolderResponse"> & {
  * Use `create(PickFolderResponseSchema)` to create a new message.
  */
 export const PickFolderResponseSchema: GenMessage<PickFolderResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_local, 7);
+  messageDesc(file_anvil_v1_local, 9);
 
 /**
  * @generated from message anvil.v1.RemoveRepoRequest
@@ -265,7 +320,7 @@ export type RemoveRepoRequest = Message<"anvil.v1.RemoveRepoRequest"> & {
  * Use `create(RemoveRepoRequestSchema)` to create a new message.
  */
 export const RemoveRepoRequestSchema: GenMessage<RemoveRepoRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_local, 8);
+  messageDesc(file_anvil_v1_local, 10);
 
 /**
  * @generated from message anvil.v1.RemoveRepoResponse
@@ -278,7 +333,7 @@ export type RemoveRepoResponse = Message<"anvil.v1.RemoveRepoResponse"> & {
  * Use `create(RemoveRepoResponseSchema)` to create a new message.
  */
 export const RemoveRepoResponseSchema: GenMessage<RemoveRepoResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_local, 9);
+  messageDesc(file_anvil_v1_local, 11);
 
 /**
  * @generated from message anvil.v1.RefreshLocalRequest
@@ -291,7 +346,7 @@ export type RefreshLocalRequest = Message<"anvil.v1.RefreshLocalRequest"> & {
  * Use `create(RefreshLocalRequestSchema)` to create a new message.
  */
 export const RefreshLocalRequestSchema: GenMessage<RefreshLocalRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_local, 10);
+  messageDesc(file_anvil_v1_local, 12);
 
 /**
  * @generated from message anvil.v1.RefreshLocalResponse
@@ -308,7 +363,7 @@ export type RefreshLocalResponse = Message<"anvil.v1.RefreshLocalResponse"> & {
  * Use `create(RefreshLocalResponseSchema)` to create a new message.
  */
 export const RefreshLocalResponseSchema: GenMessage<RefreshLocalResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_local, 11);
+  messageDesc(file_anvil_v1_local, 13);
 
 /**
  * @generated from message anvil.v1.GetFingerprintRequest
@@ -325,7 +380,7 @@ export type GetFingerprintRequest = Message<"anvil.v1.GetFingerprintRequest"> & 
  * Use `create(GetFingerprintRequestSchema)` to create a new message.
  */
 export const GetFingerprintRequestSchema: GenMessage<GetFingerprintRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_local, 12);
+  messageDesc(file_anvil_v1_local, 14);
 
 /**
  * @generated from message anvil.v1.GetFingerprintResponse
@@ -342,7 +397,7 @@ export type GetFingerprintResponse = Message<"anvil.v1.GetFingerprintResponse"> 
  * Use `create(GetFingerprintResponseSchema)` to create a new message.
  */
 export const GetFingerprintResponseSchema: GenMessage<GetFingerprintResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_local, 13);
+  messageDesc(file_anvil_v1_local, 15);
 
 /**
  * @generated from message anvil.v1.GetBasesRequest
@@ -359,7 +414,7 @@ export type GetBasesRequest = Message<"anvil.v1.GetBasesRequest"> & {
  * Use `create(GetBasesRequestSchema)` to create a new message.
  */
 export const GetBasesRequestSchema: GenMessage<GetBasesRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_local, 14);
+  messageDesc(file_anvil_v1_local, 16);
 
 /**
  * @generated from message anvil.v1.BaseCommit
@@ -386,7 +441,7 @@ export type BaseCommit = Message<"anvil.v1.BaseCommit"> & {
  * Use `create(BaseCommitSchema)` to create a new message.
  */
 export const BaseCommitSchema: GenMessage<BaseCommit> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_local, 15);
+  messageDesc(file_anvil_v1_local, 17);
 
 /**
  * @generated from message anvil.v1.CompareMode
@@ -420,7 +475,7 @@ export type CompareMode = Message<"anvil.v1.CompareMode"> & {
  * Use `create(CompareModeSchema)` to create a new message.
  */
 export const CompareModeSchema: GenMessage<CompareMode> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_local, 16);
+  messageDesc(file_anvil_v1_local, 18);
 
 /**
  * @generated from message anvil.v1.GetBasesResponse
@@ -466,7 +521,7 @@ export type GetBasesResponse = Message<"anvil.v1.GetBasesResponse"> & {
  * Use `create(GetBasesResponseSchema)` to create a new message.
  */
 export const GetBasesResponseSchema: GenMessage<GetBasesResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_local, 17);
+  messageDesc(file_anvil_v1_local, 19);
 
 /**
  * Local repositories: Git checkouts on this machine, reviewed without Forgejo. A review itself reads through
@@ -542,6 +597,17 @@ export const LocalService: GenService<{
     methodKind: "unary";
     input: typeof GetBasesRequestSchema;
     output: typeof GetBasesResponseSchema;
+  },
+  /**
+   * The added repository a page is about, for its repository session: from a folder (a worktree resolves to its
+   * repository), an issue, a goal, or a Forgejo repository (owner/name, through its remotes). Empty when none is added.
+   *
+   * @generated from rpc anvil.v1.LocalService.ResolveRepository
+   */
+  resolveRepository: {
+    methodKind: "unary";
+    input: typeof ResolveRepositoryRequestSchema;
+    output: typeof ResolveRepositoryResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_anvil_v1_local, 0);
