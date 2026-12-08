@@ -654,6 +654,7 @@ pub async fn serve(db: &std::path::Path) -> String {
         actors.goals.clone(),
         actors.terminals.clone(),
         actors.pr.clone(),
+        actors.ai_reviews.clone(),
     )
     .unwrap();
     actors.terminals.cli().write(&socket).unwrap();

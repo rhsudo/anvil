@@ -21,6 +21,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
 use crate::actors::AppError;
+use crate::ai::review::AiReviews;
 use crate::forgejo::host::Secret;
 use crate::local::goals::Goals;
 use crate::local::issues::{Answer, Issues};
@@ -38,6 +39,8 @@ pub struct Mcp {
     terminals: Terminals,
     /// The PR page's checks and job logs, read for the CI tools with the reader's token (never shown to the agent).
     pr: Handle<PrActor>,
+    /// The AI reviews, read (never started or stopped) for the review tools.
+    ai: AiReviews,
     /// The terminal session this connection named in its hello.
     session: String,
 }
@@ -71,6 +74,7 @@ pub fn serve(
     goals: Goals,
     terminals: Terminals,
     pr: Handle<PrActor>,
+    ai: AiReviews,
 ) -> std::io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
@@ -85,6 +89,7 @@ pub fn serve(
         goals,
         terminals,
         pr,
+        ai,
         session: String::new(),
     };
     tokio::spawn(async move {
@@ -461,6 +466,25 @@ fn ledger_tools() -> Vec<Tool> {
                 "required": ["job"]
             }),
         ),
+        tool(
+            "review_status",
+            "The AI review of a pull request, or of this session's folder (a local review): running, failed, done or \
+             none, and the last finished review's head sha, time, model and verdict. Read-only: the reader starts a \
+             review on the PR page. Poll it to watch a running review.",
+            json!({
+                "type": "object",
+                "properties": { "pr": { "type": "integer", "description": "A pull request number in this repository; leave out for this folder's local review." } }
+            }),
+        ),
+        tool(
+            "review_findings",
+            "The AI review's findings as markdown (the PR page's Copy as Markdown), with the head sha it reviewed and \
+             whether the head has moved since. While a review runs, what is there so far, marked unfinished.",
+            json!({
+                "type": "object",
+                "properties": { "pr": { "type": "integer", "description": "A pull request number in this repository; leave out for this folder's local review." } }
+            }),
+        ),
     ]
 }
 
@@ -540,6 +564,8 @@ impl ServerHandler for Mcp {
                 | "issue_history"
                 | "ci_status"
                 | "job_log"
+                | "review_status"
+                | "review_findings"
         ) {
             let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
             return match self.call_ledger_tool(&name, &args, &session).await {
@@ -798,6 +824,17 @@ impl Mcp {
                 Ok(format!("{}: issue {}.", i.state, i.id))
             }
             "issue_history" => Ok(self.issues.get(&field("id")).await?.markdown),
+            "review_status" | "review_findings" => {
+                let (repo, number) = self.review_ref(&cwd, args).await?;
+                let (_, rx) = self.ai.watch(&repo, number).await?;
+                let state = rx.borrow().clone();
+                let status = review_status(&state);
+                if name == "review_status" || state.result.as_option().is_none() {
+                    return Ok(status);
+                }
+                let md = self.ai.markdown(&repo, number).await?;
+                Ok(format!("{status}\n{md}"))
+            }
             "ci_status" => {
                 let (repo, number, sha) = self.ci_head(&cwd, args).await?;
                 let got = self
@@ -853,6 +890,30 @@ impl Mcp {
         }
     }
 
+    /// The review the review tools read: `pr` in the folder's Forgejo repository, or the folder's local review.
+    async fn review_ref(
+        &self,
+        cwd: &str,
+        args: &serde_json::Value,
+    ) -> Result<(String, u64), AppError> {
+        if let Some(n) = pr_arg(args)? {
+            let repo = self.issues.repo(cwd).await?;
+            if repo.is_empty() {
+                return Err(AppError::Precondition(
+                    "This folder's origin is not on the configured Forgejo: name no pr to read its local review."
+                        .into(),
+                ));
+            }
+            return Ok((repo, n));
+        }
+        let r = crate::proto::anvil::v1::LocalRef {
+            path: cwd.to_owned(),
+            mode: "all".into(),
+            ..Default::default()
+        };
+        Ok((crate::local::local_ref(&r)?.key(), 0))
+    }
+
     /// The repository, and the PR or commit the CI tools read: `pr`, or the branch head of the session's folder.
     async fn ci_head(
         &self,
@@ -866,11 +927,97 @@ impl Mcp {
                     .into(),
             ));
         }
-        if let Some(n) = args["pr"].as_u64() {
+        if let Some(n) = pr_arg(args)? {
             return Ok((repo, n, String::new()));
         }
         let head = crate::local::git(cwd, &["rev-parse", "HEAD"]).await?;
         Ok((repo, 0, String::from_utf8_lossy(&head).trim().to_owned()))
+    }
+}
+
+/// The `pr` a tool names: absent means none; anything but a whole number is refused, so a `"95"` is not taken
+/// for no PR and answered about something else.
+fn pr_arg(args: &serde_json::Value) -> Result<Option<u64>, AppError> {
+    match &args["pr"] {
+        serde_json::Value::Null => Ok(None),
+        v => v.as_u64().map(Some).ok_or_else(|| {
+            AppError::Invalid(format!(
+                "pr must be a whole number (a PR's number), not {v}."
+            ))
+        }),
+    }
+}
+
+/// The review's state for the agent: the run now, then the last finished review.
+fn review_status(s: &crate::proto::anvil::v1::WatchAiReviewResponse) -> String {
+    use crate::proto::anvil::v1::watch_ai_review_response::State;
+    let mut out = match &s.state {
+        Some(State::Running(r)) if r.waiting => format!(
+            "running: waiting for the model {}. Unfinished: its findings so far are the last finished review's.\n",
+            r.model
+        ),
+        Some(State::Running(r)) => format!(
+            "running: since {} on {}. Unfinished: its findings so far are the last finished review's.\n",
+            anvil_core::workbench::ms_iso(r.started_ms),
+            r.model
+        ),
+        Some(State::Failed(f)) => format!("failed: {}\n", f.message),
+        None if s.result.as_option().is_some() => "done.\n".into(),
+        None => {
+            return "none: no AI review yet. The reader starts one on the PR page.\n".into();
+        }
+    };
+    if let Some(r) = s.result.as_option() {
+        let head = if r.stale {
+            "an older head: the code has moved since"
+        } else {
+            "the current head"
+        };
+        out += &format!(
+            "last review: head {} ({head}), {} with {} ({}): {}, {} important, {} nit, {} pre-existing.\n",
+            r.head_sha,
+            anvil_core::workbench::ms_iso(r.written_ms),
+            r.model,
+            r.prompt,
+            r.correctness,
+            r.important,
+            r.nit,
+            r.pre_existing
+        );
+    }
+    out
+}
+
+#[cfg(test)]
+mod review_tool_tests {
+    use super::{pr_arg, review_status};
+    use crate::proto::anvil::v1::{WatchAiReviewResponse, watch_ai_review_response as w};
+    use serde_json::json;
+
+    #[test]
+    fn a_pr_that_is_not_a_whole_number_is_refused_not_ignored() {
+        assert_eq!(pr_arg(&json!({})).unwrap(), None);
+        assert_eq!(pr_arg(&json!({ "pr": 95 })).unwrap(), Some(95));
+        for bad in [json!("95"), json!(95.5), json!(-1), json!(true)] {
+            assert!(pr_arg(&json!({ "pr": bad })).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_review_waiting_for_its_model_is_marked_unfinished() {
+        let s = WatchAiReviewResponse {
+            state: Some(w::State::Running(Box::new(w::Running {
+                model: "m".into(),
+                waiting: true,
+                ..Default::default()
+            }))),
+            ..Default::default()
+        };
+        let out = review_status(&s);
+        assert!(
+            out.starts_with("running: waiting") && out.contains("Unfinished"),
+            "{out}"
+        );
     }
 }
 
