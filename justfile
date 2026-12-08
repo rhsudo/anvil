@@ -27,6 +27,15 @@ app:
     npx tauri build --bundles app
     open "${CARGO_TARGET_DIR:-target}/release/bundle/macos/Anvil.app"
 
+# Anvil's terminals live in the detached helper, so this runs from a Shell session inside Anvil and outlives the restart.
+# Pull main, build the app, then quit the running app and open the new build
+update:
+    git pull --ff-only
+    npx tauri build --bundles app
+    -osascript -e 'quit app "Anvil"'
+    sleep 2
+    open "${CARGO_TARGET_DIR:-target}/release/bundle/macos/Anvil.app"
+
 # Regenerate the TS client from proto/
 gen:
     cd ui && npm run gen
