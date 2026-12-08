@@ -367,3 +367,33 @@ added by launch flags: it brought Plannotator into every session, and the reader
   - left as Claude Code has them: the 1M context window (the reader's call, 2026-12-07), the model and effort, WebSearch and WebFetch, feature flags (turning them off
     removes features the docs don't list), prompt caching and auto-compaction (turning those off costs more).
   - pi has no web search in Anvil's sessions until Anvil's own search tool exists.
+
+## A group finishes through Anvil before Close (decided 2026-12-08)
+
+One-shot's group 2 (#93) closed with its steps green, then CI and the AI review found what no step ran or traced. The
+review has been about right every time and the reader answered every verdict report with "fix", so the session takes
+the review itself while it still has its context, and the reader decides at the merge.
+- *`finish_group(notes)`* (`local/goals/group/finish.rs`), once every step passed and the tree is clean. Anvil runs the
+  touched tests: the commands `scripts/test-changed.sh -n <base>` lists, each with the verify runner (login shell,
+  the worktree, 30 minutes each), all of them, collecting every failure. A red command is run again on the group's base
+  (checked out detached in the same worktree, so its builds are reused, and the branch is always put back), and the
+  agent hears whether it fails there too. Green, the first time: a local review of the worktree (`LocalRef`, mode
+  `committed`, base = the group's recorded base: the fetched default branch or the previous group's branch, never the
+  reader's local main), started with the saved review options and waited for. Its markdown is what `review_findings`
+  gives, without the reader's hand-off suffix; it is kept as a `review` goal stage with the session and the head.
+- *`record_verdicts(report)`* keeps the session's verdict report in that stage. The second `finish_group` is refused
+  until then, and reruns only the tests: one review round per session, no review-fix loops. The PR review still runs
+  after. When the tests pass (and on a clean first review), the group is ready at that commit (`finished_head`), and
+  the stage gets the commits made since the review ("Fixed after the review").
+- *Close* (and `can_close`) needs `finish_group` to have passed, and HEAD still to be that commit. The PR description
+  carries the notes, the steps, the facts, then the findings, the verdicts and the fixes.
+- *Invariant 6.* The tests and the review run because the reader started the goal or One-shot: a review started by a
+  group's `finish_group`, not by its own click. They show on the session page (`TerminalSession.finishing`: tests,
+  base or review) and the goal page, and Stop there (`StopFinish`) ends them: the test command's whole process group
+  is killed (each verify and test command runs in its own group), or the review is cancelled. Each phase is a ledger
+  event.
+- *Skip.* A red command that also failed on the base can be skipped by the reader on the goal page, with a reason
+  (`SkipTest`, a ledger event); later runs count it as passed and say so. A skip is per command, not per test inside
+  it.
+- *Open files.* Anvil raises its open-file soft limit to the hard limit at start: as a Mac app it starts at 256, and
+  every verify and test command inherits it.

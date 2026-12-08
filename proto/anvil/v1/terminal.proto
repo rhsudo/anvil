@@ -67,6 +67,8 @@ message TerminalSession {
   // A group session's goal and its group's steps, live.
   string goal_id = 16;
   repeated GoalStep steps = 17;
+  // A group session's running finish_group: tests | base | review; empty when none. Stop is StopFinish.
+  string finishing = 18;
 }
 
 message WatchTerminalsRequest {}

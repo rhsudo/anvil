@@ -68,6 +68,7 @@ pub struct Started {
 /// reach Anvil on (`local::mcp`), and points Anvil's CLI directories at that socket. No TCP port: server mode binds
 /// its own for the browser.
 pub async fn start(db: &Path, who: &str) -> io::Result<Started> {
+    raise_open_files();
     let lock = lock(db, who)?;
     let pool = crate::open_db(db).await.map_err(io::Error::other)?;
     let mut actors = crate::start_actors(pool, Duration::from_secs(1))
@@ -137,5 +138,42 @@ mod tests {
         lock(&dir.path().join("other.db"), "the app").unwrap();
         drop(first);
         lock(&db, "the app").unwrap();
+    }
+}
+
+/// Raises this process's open-file limit to its hard limit. A Mac app starts at launchd's 256, which every verify
+/// and touched-test command Anvil runs would inherit: a test suite that opens more fails with "Too many open files".
+pub fn raise_open_files() {
+    // shortcut: the hard limit, else 10240 (macOS refuses more than OPEN_MAX); a failure leaves the limit as it was.
+    let mut l = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit and setrlimit only read and write `l`.
+    unsafe {
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) != 0 || l.rlim_cur >= l.rlim_max {
+            return;
+        }
+        let soft = l.rlim_cur;
+        l.rlim_cur = l.rlim_max;
+        if libc::setrlimit(libc::RLIMIT_NOFILE, &l) != 0 {
+            l.rlim_cur = l.rlim_max.min(10240).max(soft);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &l);
+        }
+    }
+}
+
+#[cfg(test)]
+mod open_files_tests {
+    #[test]
+    fn the_open_file_limit_rises_to_at_least_10240_when_the_hard_limit_allows() {
+        let mut l = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // Not lowered first: the other tests in this process share the limit.
+        super::raise_open_files();
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut l) };
+        assert!(l.rlim_cur >= l.rlim_max.min(10240), "{}", l.rlim_cur);
     }
 }

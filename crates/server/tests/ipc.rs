@@ -254,10 +254,11 @@ async fn refuses_everything_but_the_api_and_logs_nothing() {
 }
 
 /// An agent CLI stand-in that answers what is typed and reports each resize (tests/fake-cli).
+// Quoted: the server splits the command like a shell, and the checkout's path may hold a space.
 const FAKE_CLI: &str = concat!(
-    "node ",
+    "node \"",
     env!("CARGO_MANIFEST_DIR"),
-    "/../../tests/fake-cli/fake-cli.mjs"
+    "/../../tests/fake-cli/fake-cli.mjs\""
 );
 
 fn view(views: &TerminalViews, view: u64, session: &str) -> UnboundedReceiver<Frame> {

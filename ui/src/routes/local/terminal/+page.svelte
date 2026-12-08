@@ -4,7 +4,8 @@
 	agent's conversation can be resumed from here. A New issue session has Pause/Resume, Cancel and Close (once its
 	issue is approved; Close saves it) instead of Stop, and restarts by itself when its CLI exits. A goal setup session
 	shows its interview, facts or plan beside the terminal; Close (once the plan is approved) stores the goal. A group
-	session shows its group's steps beside the terminal, live; Close (once every step passed) checks the commits.
+	session shows its group's steps beside the terminal, live, and what its finish_group runs (the touched tests, the
+	review) with Stop; Close (once finish_group passed) checks the commits.
 -->
 <script lang="ts">
 	import { page } from '$app/state';
@@ -55,6 +56,7 @@
 		}
 	}
 	const live = $derived(s?.state === 'running' || s?.state === 'paused' || s?.state === 'crashing');
+	const finishing: Record<string, string> = { tests: 'Running the touched tests', base: 'Running the red tests on the base', review: 'Reviewing the commits' };
 </script>
 
 <svelte:head><title>{s ? `${kindLabel(s.kind)} · ${folderName(s.cwd)}` : 'Terminal'} · Anvil</title></svelte:head>
@@ -97,6 +99,12 @@
 					<aside class="flex w-[28rem] shrink-0 flex-col gap-2 overflow-auto rounded-md border bg-card p-3" aria-label="Steps">
 						<h2 class="text-lg font-semibold">Steps</h2>
 						<GroupSteps goalId={s.goalId} steps={s.steps} running={live} />
+						{#if s.finishing}
+							<div class="flex items-center gap-2" data-testid="finishing">
+								<span class="text-[length:var(--type-control)]" role="status">finish_group: {finishing[s.finishing] ?? s.finishing}…</span>
+								<button type="button" class={btn()} onclick={() => act(() => goal.stopFinish({ goalId: s.goalId }))}>Stop</button>
+							</div>
+						{/if}
 					</aside>
 				{:else if approved}
 					<aside class="flex w-[28rem] shrink-0 flex-col gap-2 rounded-md border bg-card p-3" aria-label="Approved issue">

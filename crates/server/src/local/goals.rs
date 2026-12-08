@@ -4,7 +4,9 @@
 
 mod group;
 
-use std::collections::HashSet;
+pub use group::finish::finish_group;
+
+use std::collections::{HashMap, HashSet};
 
 use crate::actors::AppError;
 use crate::local::issues::Issues;
@@ -267,6 +269,8 @@ pub struct GoalsServer {
     issues: Issues,
     /// Goals whose group is being started, closed or verified off the loop: one at a time per goal.
     busy: HashSet<String>,
+    /// Each running finish_group's Stop, by goal.
+    stops: HashMap<String, tokio::sync::watch::Sender<bool>>,
 }
 
 /// The goals and their setup proposals: a cheap handle to the `goals` server. Its handlers run in its loop, one at a
@@ -511,14 +515,6 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
-    pub async fn finish_group(&self, session: &str, notes: &str) -> Result<(), AppError> {
-        let msg = goal::FinishGroup {
-            session: session.to_owned(),
-            notes: notes.to_owned(),
-        };
-        self.server.send(msg).await.map_err(down)?
-    }
-
     /// The reader ticks a manual step.
     pub async fn tick_step(&self, goal_id: &str, step_id: &str) -> Result<(), AppError> {
         let msg = goal::TickStep {
@@ -658,9 +654,33 @@ pub mod goal {
         pub session: String,
         pub text: String,
     }
-    pub struct FinishGroup {
+    pub struct FinishBegin {
         pub session: String,
         pub notes: String,
+    }
+    pub struct FinishStep {
+        pub session: String,
+        pub goal: String,
+        pub n: i64,
+        pub step: super::group::finish::Step,
+    }
+    pub struct FinishEnd {
+        pub session: String,
+        pub goal: String,
+        pub n: i64,
+    }
+    pub struct RecordVerdicts {
+        pub session: String,
+        pub report: String,
+    }
+    pub struct StopFinish {
+        pub goal_id: String,
+    }
+    pub struct SkipTest {
+        pub goal_id: String,
+        pub n: i64,
+        pub command: String,
+        pub reason: String,
     }
     pub struct TickStep {
         pub goal_id: String,
@@ -699,7 +719,12 @@ pub mod goal {
         GroupStatus => Result<Value, AppError>, timeout = INFINITY;
         CompleteStep => Result<(bool, String), AppError>, timeout = INFINITY;
         RecordDeviation => Result<(), AppError>, timeout = INFINITY;
-        FinishGroup => Result<(), AppError>, timeout = INFINITY;
+        FinishBegin => Result<super::group::finish::Job, AppError>, timeout = INFINITY;
+        FinishStep => Result<(), AppError>, timeout = INFINITY;
+        FinishEnd => (), timeout = INFINITY;
+        RecordVerdicts => Result<(), AppError>, timeout = INFINITY;
+        StopFinish => Result<(), AppError>, timeout = INFINITY;
+        SkipTest => Result<(), AppError>, timeout = INFINITY;
         TickStep => Result<(), AppError>, timeout = INFINITY;
         GroupDone => Result<(), AppError>, timeout = INFINITY;
         CloseGroup => Result<(), AppError>, timeout = INFINITY;
@@ -718,6 +743,31 @@ impl GenServer for GoalsServer {
         (pool, ledger, board, terminals, issues): Self::Args,
         _: &Ctx<Self>,
     ) -> Result<Self, String> {
+        // A finish_group that was running when this server stopped ended with it.
+        let ended = async {
+            let mut tx = pool.begin().await?;
+            let rows: Vec<(String, i64)> =
+                sqlx::query_as("SELECT goal_id, n FROM goal_groups WHERE finishing != ''")
+                    .fetch_all(&mut *tx)
+                    .await?;
+            for (goal, n) in &rows {
+                sqlx::query("UPDATE goal_groups SET finishing = '' WHERE goal_id = ? AND n = ?")
+                    .bind(goal)
+                    .bind(n)
+                    .execute(&mut *tx)
+                    .await?;
+                let change = Change {
+                    subject: Subject::Goal,
+                    id: goal,
+                    action: "finishing",
+                    from: Value::Null,
+                    to: json!({ "phase": "", "group": n, "why": "Anvil restarted" }),
+                };
+                ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
+            }
+            ledger.commit(tx).await
+        };
+        ended.await.map_err(|e| format!("{e:?}"))?;
         Ok(Self {
             pool,
             ledger,
@@ -725,6 +775,7 @@ impl GenServer for GoalsServer {
             terminals,
             issues,
             busy: HashSet::new(),
+            stops: HashMap::new(),
         })
     }
 }
@@ -1809,10 +1860,14 @@ impl GoalsServer {
             String,
             String,
             String,
+            String,
+            String,
+            String,
+            String,
         );
         let groups: Vec<GroupRow> = sqlx::query_as(
-            "SELECT n, title, summary, state, pr_url, session_id, branch, patch_path, notes, done_by \
-             FROM goal_groups WHERE goal_id = ? ORDER BY n",
+            "SELECT n, title, summary, state, pr_url, session_id, branch, patch_path, notes, done_by, \
+             finishing, finished_head, base_fails, skips FROM goal_groups WHERE goal_id = ? ORDER BY n",
         )
         .bind(id)
         .fetch_all(self.pool())
@@ -1828,8 +1883,29 @@ impl GoalsServer {
         let groups = groups
             .into_iter()
             .map(
-                |(n, title, summary, state, pr_url, session, branch, patch, notes, done_by)| {
+                |(
+                    n,
+                    title,
+                    summary,
+                    state,
+                    pr_url,
+                    session,
+                    branch,
+                    patch,
+                    notes,
+                    done_by,
+                    finishing,
+                    head,
+                    fails,
+                    skips,
+                )| {
+                    let (finishing, finished, skippable, skips) =
+                        group::finish::shown((finishing, head, fails, skips));
                     GoalGroup {
+                        finishing,
+                        finished,
+                        skippable,
+                        skips,
                         locked: group::locked(&goal.progress, &states, n),
                         n: n as i32,
                         title,
@@ -2091,6 +2167,7 @@ mod tests {
             issues: Issues::new(board.clone(), Ledger::default()),
             board,
             busy: HashSet::new(),
+            stops: HashMap::new(),
         };
         let done =
             tokio::time::timeout(std::time::Duration::from_secs(5), server.cancel_setup("s")).await;

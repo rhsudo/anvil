@@ -4,8 +4,9 @@
 // reports each resize. `propose <title>` calls Anvil's `propose_issue` the way a New issue session's CLI does (its MCP
 // entry in Anvil's CLI directory, the token and session from its environment) and prints the answer. In a goal setup
 // session, `interview`, `facts` and `plan <file>` call `propose_interview`, `propose_facts` and `propose_plan` (the
-// plan read from <file> in its folder). In a group session, `status`, `step <id>`, `deviation <text>` and
-// `finish <notes>` call group_status, complete_step, record_deviation and finish_group; `make <file>` writes a file and
+// plan read from <file> in its folder). In a group session, `status`, `step <id>`, `deviation <text>`, `finish <notes>`
+// and `verdicts <report>` call group_status, complete_step, record_deviation, finish_group and record_verdicts; `make
+// <file>` writes a file and
 // `commit <message>` commits everything, as the agent's work. `exitplan <plan>` leaves plan mode as Claude Code does:
 // it runs the PreToolUse hook Anvil installed for ExitPlanMode and prints its decision. `exit` exits.
 import { execFileSync, spawn } from 'node:child_process';
@@ -110,7 +111,7 @@ process.stdin.on('data', (chunk) => {
 			execFileSync('git', ['add', '-A']);
 			execFileSync('git', ['commit', '-qm', line.slice(7)]);
 			process.stdout.write('committed\r\n');
-		} else if (line === 'status' || line.startsWith('step ') || line.startsWith('deviation ') || line.startsWith('finish ')) {
+		} else if (line === 'status' || line.startsWith('step ') || line.startsWith('deviation ') || line.startsWith('finish ') || line.startsWith('verdicts ')) {
 			const [name, args] =
 				line === 'status'
 					? ['group_status', {}]
@@ -118,7 +119,9 @@ process.stdin.on('data', (chunk) => {
 						? ['complete_step', { id: line.slice(5) }]
 						: line.startsWith('deviation ')
 							? ['record_deviation', { text: line.slice(10) }]
-							: ['finish_group', { notes: line.slice(7) }];
+							: line.startsWith('verdicts ')
+								? ['record_verdicts', { report: line.slice(9) }]
+								: ['finish_group', { notes: line.slice(7) }];
 			void call(name, args).then(
 				(a) => process.stdout.write(`answer: ${a.replaceAll('\n', '\r\n')}\r\n`),
 				(e) => process.stdout.write(`answer error: ${e}\r\n`)

@@ -8,10 +8,28 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use support::{call, serve, stream};
+use support::{call, serve_with, stream};
 
 /// An agent CLI stand-in that only waits: the test calls the MCP server itself (`anvil mcp`), as the CLI would.
 const FAKE: &str = "sh -c 'exec cat' fake";
+
+/// pi for finish_group's review: the fake, answering with the reply in `review.txt` (CLEAN unless a test writes
+/// another).
+const FAKE_PI: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fake-pi/fake-pi.mjs"
+);
+const MODELS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../tests/fake-pi/models.json"
+);
+const CLEAN: &str = "Read the diff.\n<anvil-review:{NONCE}>\n{\"findings\": [], \"summary\": {\"correctness\": \
+                     \"Correct\", \"explanation\": \"Fine.\", \"confidence\": 0.9}}\n</anvil-review:{NONCE}>\n";
+/// One important finding.
+const FINDING: &str = "Read the diff.\n<anvil-review:{NONCE}>\n{\"findings\": [{\"file\": \"a.txt\", \"line\": 1, \
+                       \"end_line\": 1, \"severity\": \"important\", \"description\": \"a.txt loses its first value.\", \
+                       \"reasoning\": \"Traced its reader.\"}], \"summary\": {\"correctness\": \"Incorrect\", \
+                       \"explanation\": \"One bug.\", \"confidence\": 0.9}}\n</anvil-review:{NONCE}>\n";
 
 struct Anvil {
     dir: tempfile::TempDir,
@@ -20,6 +38,16 @@ struct Anvil {
 }
 
 impl Anvil {
+    /// What the fake pi answers finish_group's next review with.
+    fn review_reply(&self, reply: &str) {
+        std::fs::write(self.dir.path().join("review.txt"), reply).unwrap();
+    }
+
+    /// The prompts the fake pi was sent.
+    fn pi_prompts(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("prompts.jsonl")).unwrap_or_default()
+    }
+
     fn socket(&self) -> std::path::PathBuf {
         self.dir.path().join("anvil.sock")
     }
@@ -62,9 +90,31 @@ impl Anvil {
 }
 
 async fn setup() -> Anvil {
+    setup_with(&[]).await
+}
+
+/// `setup`, with `env` added to the fake pi's environment.
+async fn setup_with(env: &[(&str, &str)]) -> Anvil {
     anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
     let dir = tempfile::tempdir().unwrap();
-    let base = serve(&dir.path().join("anvil.db")).await;
+    let agent_dir = dir.path().join("pi");
+    std::fs::create_dir_all(&agent_dir).unwrap();
+    std::fs::copy(MODELS, agent_dir.join("models.json")).unwrap();
+    std::fs::write(dir.path().join("review.txt"), CLEAN).unwrap();
+    let p = |n: &str| dir.path().join(n).display().to_string();
+    let config = anvil_server::ai::agent::PiConfig {
+        bin: FAKE_PI.into(),
+        agent_dir,
+        env: vec![
+            ("FAKE_PI_REPLIES".into(), p("review.txt")),
+            ("FAKE_PI_PROMPTS".into(), p("prompts.jsonl")),
+        ]
+        .into_iter()
+        .chain(env.iter().map(|(k, v)| ((*k).into(), (*v).into())))
+        .collect(),
+        timeout: Duration::from_secs(5),
+    };
+    let base = serve_with(&dir.path().join("anvil.db"), Some(config)).await;
     let (status, _) = call(
         &base,
         "SettingsService/UpdateSettings",
@@ -1003,6 +1053,8 @@ async fn groups_start_in_order_in_their_own_worktree_and_each_step_needs_its_ver
     )
     .await;
     assert_eq!(r, "recorded.");
+    git(&wt, &["add", "a.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add a"]);
     let r = tool("finish_group", json!({ "notes": "Adds a.txt." })).await;
     assert!(r.starts_with("finished"), "{r}");
     session_until(&a.base, &session, |s| s["canClose"] == true).await;
@@ -1062,7 +1114,9 @@ async fn close_checks_the_tree_and_the_commits_and_group_done_starts_the_next_fr
 
     let close = || a.refused("TerminalService/CloseSession", json!({ "id": session }));
     let r = close().await;
-    assert!(r.contains("commit or remove") && r.contains("a.txt"), "{r}");
+    assert!(r.contains("finish_group has not passed"), "{r}");
+    let r = finish(&a, &session, "").await;
+    assert!(r.contains("Commit or remove") && r.contains("a.txt"), "{r}");
     git(&wt, &["add", "a.txt"]);
     git(
         &wt,
@@ -1077,6 +1131,7 @@ async fn close_checks_the_tree_and_the_commits_and_group_done_starts_the_next_fr
             "Other <other@example.com>",
         ],
     );
+    finished(&a, &session).await;
     let r = close().await;
     assert!(r.contains("authored by other@example.com"), "{r}");
     git(
@@ -1093,6 +1148,16 @@ async fn close_checks_the_tree_and_the_commits_and_group_done_starts_the_next_fr
     let r = close().await;
     assert!(r.contains("Co-Authored-By"), "{r}");
     git(&wt, &["commit", "-q", "--amend", "-m", "Add a"]);
+    let r = close().await;
+    assert!(r.contains("commits since finish_group passed"), "{r}");
+    finished(&a, &session).await;
+    std::fs::write(wt.join("late.txt"), "late\n").unwrap();
+    let r = close().await;
+    assert!(
+        r.contains("commit or remove") && r.contains("late.txt"),
+        "{r}"
+    );
+    std::fs::remove_file(wt.join("late.txt")).unwrap();
     a.ok("TerminalService/CloseSession", json!({ "id": session }))
         .await;
     assert!(!wt.exists(), "a closed group's worktree goes");
@@ -1138,6 +1203,7 @@ async fn close_checks_the_tree_and_the_commits_and_group_done_starts_the_next_fr
     )
     .await;
     assert!(r.starts_with("passed"), "{r}");
+    finished(&a, &second).await;
     a.ok("TerminalService/CloseSession", json!({ "id": second }))
         .await;
     a.ok("GoalService/GroupDone", json!({ "goalId": goal, "n": 2 }))
@@ -1254,6 +1320,390 @@ async fn group_one_done(a: &Anvil, goal: &str, session: &str, file: &str) {
     .await;
 }
 
+/// A fake `scripts/test-changed.sh` in group 1's worktree, committed: its plan runs `commands`.
+fn touched_tests(a: &Anvil, goal: &str, commands: &[&str]) {
+    let wt = worktree(a, goal, 1);
+    std::fs::create_dir_all(wt.join("scripts")).unwrap();
+    let mut script = String::from("#!/bin/sh\necho \"Changed since $2: 1 files. Running:\"\n");
+    for c in commands {
+        script += &format!("echo '  {c}'\n");
+    }
+    let path = wt.join("scripts/test-changed.sh");
+    std::fs::write(&path, script).unwrap();
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    git(&wt, &["add", "scripts"]);
+    git(&wt, &["commit", "-q", "-m", "Touched tests"]);
+}
+
+async fn finish(a: &Anvil, session: &str, notes: &str) -> String {
+    mcp(
+        &a.socket(),
+        &a.token(),
+        session,
+        "finish_group",
+        json!({ "notes": notes }),
+    )
+    .await
+}
+
+/// finish_group passes (the clean review): Close may follow.
+async fn finished(a: &Anvil, session: &str) {
+    let r = finish(a, session, "").await;
+    assert!(r.starts_with("finished"), "{r}");
+}
+
+#[tokio::test]
+async fn finish_group_refuses_on_red_tests() {
+    let a = setup().await;
+    let (goal, slug) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(r.contains("Step 1.1 is still open"), "{r}");
+    group_one_done(&a, &goal, &session, "a\n").await;
+    // `test -f fixed.txt` fails here and on the base; `test ! -f broken.txt` only here.
+    touched_tests(
+        &a,
+        &goal,
+        &[
+            "test -f README",
+            "test -f fixed.txt",
+            "test ! -f broken.txt",
+        ],
+    );
+    std::fs::write(wt.join("broken.txt"), "x\n").unwrap();
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(
+        r.contains("Commit or remove") && r.contains("broken.txt"),
+        "{r}"
+    );
+    git(&wt, &["add", "broken.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Break"]);
+
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(r.starts_with("failed: the touched tests are red"), "{r}");
+    assert!(
+        r.contains("`test -f fixed.txt` (it fails on the base too")
+            && r.contains("`test ! -f broken.txt` (it passes on the base")
+            && !r.contains("`test -f README`"),
+        "{r}"
+    );
+    assert_eq!(
+        git(&wt, &["branch", "--show-current"]),
+        format!("{slug}-1"),
+        "back on its branch after the base check"
+    );
+    assert!(
+        a.pi_prompts().is_empty(),
+        "no review while the tests are red"
+    );
+    let s = session_until(&a.base, &session, |s| s["state"] == "running").await;
+    assert_ne!(s["canClose"], true, "{s}");
+    let why = a
+        .refused("TerminalService/CloseSession", json!({ "id": session }))
+        .await;
+    assert!(why.contains("finish_group has not passed"), "{why}");
+
+    // Fixed: the tests pass and the review runs.
+    std::fs::write(wt.join("fixed.txt"), "x\n").unwrap();
+    git(&wt, &["add", "fixed.txt"]);
+    git(&wt, &["rm", "-q", "broken.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Fix"]);
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(r.starts_with("finished"), "{r}");
+}
+
+/// Group `n`'s review stages on the goal: their JSON.
+fn review_stages(got: &Value, n: i64) -> Vec<Value> {
+    got["stages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["stage"] == "review")
+        .map(|s| serde_json::from_str::<Value>(s["json"].as_str().unwrap()).unwrap())
+        .filter(|j| j["group"] == n)
+        .collect()
+}
+
+#[tokio::test]
+async fn finish_group_reviews_against_the_group_base() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    a.review_reply(FINDING);
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(
+        r.contains("The review found")
+            && r.contains("a.txt loses its first value.")
+            && r.contains("Committed changes vs `origin/main`")
+            && r.contains("record_verdicts"),
+        "{r}"
+    );
+    assert!(
+        !r.contains("Do not change any code"),
+        "the reader's hand-off suffix is not the session's: {r}"
+    );
+    let prompt = a.pi_prompts();
+    assert!(
+        prompt.contains("git merge-base origin/main HEAD") && prompt.contains("<merge-base>..HEAD"),
+        "pi reviews the branch's commits against the group's base: {prompt}"
+    );
+    let got = get_goal(&a, &goal).await;
+    let stages = review_stages(&got, 1);
+    assert_eq!(stages.len(), 1, "{got}");
+    assert!(
+        stages[0]["findings"]
+            .as_str()
+            .unwrap()
+            .contains("a.txt loses its first value.")
+    );
+    assert_eq!(stages[0]["session"], session.as_str());
+    let s = session_until(&a.base, &session, |s| s["state"] == "running").await;
+    assert_ne!(s["canClose"], true, "findings first get verdicts: {s}");
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(r.contains("Record your verdicts first"), "{r}");
+}
+
+#[tokio::test]
+async fn verdicts_then_a_second_finish_group_reruns_only_the_tests_and_close_follows() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    a.review_reply(FINDING);
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    let runs = a.dir.path().join("runs.log");
+    group_one_done(&a, &goal, &session, "a\n").await;
+    touched_tests(&a, &goal, &[&format!("echo run >> {}", runs.display())]);
+    let tool = |name: &'static str, args: Value| {
+        let (socket, token, session) = (a.socket(), a.token(), session.clone());
+        async move { mcp(&socket, &token, &session, name, args).await }
+    };
+    let r = tool("record_verdicts", json!({ "report": "Confirmed." })).await;
+    assert!(r.contains("call finish_group first"), "{r}");
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(r.contains("a.txt loses its first value."), "{r}");
+    let r = tool("record_verdicts", json!({ "report": "  " })).await;
+    assert!(r.contains("Give each finding a verdict"), "{r}");
+    let r = tool(
+        "record_verdicts",
+        json!({ "report": "1. a.txt loses its first value: Confirmed, introduced here (a.txt:1)." }),
+    )
+    .await;
+    assert!(r.starts_with("recorded"), "{r}");
+    std::fs::write(wt.join("a.txt"), "first\na\n").unwrap();
+    git(&wt, &["commit", "-q", "-am", "Keep a.txt's first value"]);
+
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(r.starts_with("finished: the touched tests pass."), "{r}");
+    assert_eq!(
+        std::fs::read_to_string(&runs).unwrap().lines().count(),
+        2,
+        "the tests ran each round"
+    );
+    assert_eq!(
+        a.pi_prompts().lines().count(),
+        1,
+        "one review round: the second finish_group reruns only the tests"
+    );
+    let got = get_goal(&a, &goal).await;
+    let stage = &review_stages(&got, 1)[0];
+    assert!(
+        stage["report"].as_str().unwrap().contains("Confirmed"),
+        "{stage}"
+    );
+    assert_eq!(stage["fixed"], json!(["Keep a.txt's first value"]));
+    session_until(&a.base, &session, |s| s["canClose"] == true).await;
+    a.ok("TerminalService/CloseSession", json!({ "id": session }))
+        .await;
+}
+
+#[tokio::test]
+async fn skip_a_test_that_fails_on_the_base() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let (both, here) = ("test -f fixed.txt", "test ! -f broken.txt");
+    touched_tests(&a, &goal, &[both, here]);
+    std::fs::write(wt.join("broken.txt"), "x\n").unwrap();
+    git(&wt, &["add", "broken.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Break"]);
+    let r = finish(&a, &session, "").await;
+    assert!(r.starts_with("failed"), "{r}");
+    assert_eq!(
+        group(&get_goal(&a, &goal).await, 1)["skippable"],
+        json!([both])
+    );
+
+    let skip = |command: &str, reason: &str| json!({ "goalId": goal, "n": 1, "command": command, "reason": reason });
+    let why = a.refused("GoalService/SkipTest", skip(here, "flaky")).await;
+    assert!(why.contains("did not fail on the base"), "{why}");
+    let why = a.refused("GoalService/SkipTest", skip(both, " ")).await;
+    assert!(why.contains("Say why"), "{why}");
+    a.ok(
+        "GoalService/SkipTest",
+        skip(both, "fixed.txt is missing on main too"),
+    )
+    .await;
+    let g1 = group(&get_goal(&a, &goal).await, 1);
+    assert!(g1["skippable"].is_null(), "{g1}");
+    assert_eq!(
+        g1["skips"],
+        json!([format!("{both} — fixed.txt is missing on main too")])
+    );
+
+    git(&wt, &["rm", "-q", "broken.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Fix"]);
+    let r = finish(&a, &session, "").await;
+    assert!(
+        r.starts_with("finished") && r.contains(&format!("skipped by the reader: `{both}`")),
+        "{r}"
+    );
+    let events: Vec<String> = sqlx::query_scalar(
+        "SELECT to_json FROM events WHERE subject_id = ? AND action = 'skipped' AND actor = 'reader'",
+    )
+    .bind(&goal)
+    .fetch_all(&a.pool().await)
+    .await
+    .unwrap();
+    assert!(
+        events[0].contains("fixed.txt is missing on main too"),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn stop_cancels_finish_group() {
+    // A slow review, to stop while it runs.
+    let a = setup_with(&[("FAKE_PI_DELAY_MS", "500")]).await;
+    let (goal, slug) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let refused = a
+        .refused("GoalService/StopFinish", json!({ "goalId": goal }))
+        .await;
+    assert!(refused.contains("not running"), "{refused}");
+
+    // Stopped while a test runs: the command and what it started are killed, and the tool says so.
+    let pid = a.dir.path().join("test.pid");
+    // `\$\$`: the inner sh's pid, not the login shell's (which Stop kills either way).
+    let slow = format!(
+        "sh -c \"echo \\$\\$ > {}; exec sleep 60\"; true",
+        pid.display()
+    );
+    touched_tests(&a, &goal, &[&slow]);
+    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    session_until(&a.base, &session, |s| s["finishing"] == "tests").await;
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(group(&got, 1)["finishing"], "tests");
+    a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
+        .await;
+    let r = tokio::time::timeout(Duration::from_secs(10), call)
+        .await
+        .expect("Stop ends the call at once")
+        .unwrap();
+    assert!(r.contains("Stopped by the reader"), "{r}");
+    session_until(&a.base, &session, |s| s["finishing"].is_null()).await;
+    let pid = std::fs::read_to_string(&pid).unwrap();
+    // Dead includes a zombie: in CI's container PID 1 never reaps the killed process, and `kill -0` still finds it.
+    let alive = || {
+        let out = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", pid.trim()])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&out.stdout);
+        !stat.trim().is_empty() && !stat.trim().starts_with('Z')
+    };
+    for _ in 0..50 {
+        if !alive() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    if alive() {
+        std::process::Command::new("kill")
+            .arg(pid.trim())
+            .status()
+            .unwrap();
+        panic!("the test's own process {pid} outlived Stop");
+    }
+
+    // Stopped while the review runs: the review ends, nothing is stored, and the next call reviews again.
+    touched_tests(&a, &goal, &["true"]);
+    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    session_until(&a.base, &session, |s| s["finishing"] == "review").await;
+    a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
+        .await;
+    let r = tokio::time::timeout(Duration::from_secs(10), call)
+        .await
+        .expect("Stop ends the call at once")
+        .unwrap();
+    assert!(r.contains("Stopped by the reader"), "{r}");
+    session_until(&a.base, &session, |s| s["finishing"].is_null()).await;
+    assert!(review_stages(&get_goal(&a, &goal).await, 1).is_empty());
+    assert_eq!(git(&wt, &["branch", "--show-current"]), format!("{slug}-1"));
+    let local = json!({ "local": { "path": wt, "mode": "committed", "base": "origin/main" } });
+    let mut rx = stream(
+        &a.base,
+        "AiReviewService/WatchAiReview",
+        json!({ "pr": local }),
+    )
+    .await;
+    let state = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let v = rx.recv().await.expect("the watch stays open");
+            if v.get("running").is_none() {
+                return v;
+            }
+        }
+    })
+    .await
+    .expect("the review was stopped");
+    assert!(state.get("result").is_none(), "{state}");
+
+    // Cancel while finish_group runs stops it too.
+    touched_tests(&a, &goal, &["sleep 60"]);
+    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    session_until(&a.base, &session, |s| s["finishing"] == "tests").await;
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    let r = tokio::time::timeout(Duration::from_secs(10), call)
+        .await
+        .expect("Cancel ends the call at once")
+        .unwrap();
+    assert!(r.contains("Stopped by the reader"), "{r}");
+    let g1 = group(&get_goal(&a, &goal).await, 1);
+    assert!(g1["finishing"].is_null(), "{g1}");
+}
+
+#[tokio::test]
+async fn finish_group_with_a_clean_review_is_ready_to_close() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(
+        r.starts_with("finished") && r.contains("the review found nothing"),
+        "{r}"
+    );
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(review_stages(&got, 1)[0]["findings"], "");
+    session_until(&a.base, &session, |s| s["canClose"] == true).await;
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "record_verdicts",
+        json!({ "report": "x" }),
+    )
+    .await;
+    assert!(r.contains("found nothing"), "{r}");
+}
+
 #[tokio::test]
 async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_group() {
     let a = setup().await;
@@ -1355,6 +1805,7 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
     )
     .await;
     assert!(r.starts_with("passed"), "{r}");
+    finished(&a, &second).await;
     a.ok("TerminalService/CloseSession", json!({ "id": second }))
         .await;
     let got = get_goal(&a, &goal).await;
@@ -1427,6 +1878,68 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
 }
 
 #[tokio::test]
+async fn close_pr_carries_the_review() {
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    a.review_reply(FINDING);
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(r.contains("a.txt loses its first value."), "{r}");
+    let report = "1. a.txt loses its first value: Confirmed, introduced here (a.txt:1).";
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "record_verdicts",
+        json!({ "report": report }),
+    )
+    .await;
+    assert!(r.starts_with("recorded"), "{r}");
+    std::fs::write(wt.join("a.txt"), "first\na\n").unwrap();
+    git(&wt, &["commit", "-q", "-am", "Keep a.txt's first value"]);
+    finished(&a, &session).await;
+
+    // The goal page shows the review as a stage: findings, verdicts, fixes.
+    let got = get_goal(&a, &goal).await;
+    let stage = got["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["stage"] == "review")
+        .unwrap();
+    let html = stage["html"].as_str().unwrap();
+    assert!(
+        html.contains("a.txt loses its first value.")
+            && html.contains("Verdicts")
+            && html.contains("Keep a.txt"),
+        "{html}"
+    );
+
+    a.ok("TerminalService/CloseSession", json!({ "id": session }))
+        .await;
+    let (_, body) = shared
+        .lock()
+        .unwrap()
+        .writes
+        .iter()
+        .find(|(c, _)| c.ends_with("/pulls"))
+        .cloned()
+        .unwrap();
+    let text = body["body"].as_str().unwrap();
+    let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s:?} in {text}"));
+    assert!(text.starts_with("Adds a.txt."), "{text}");
+    assert!(at("## Steps") < at("## Review before Close"), "{text}");
+    assert!(
+        at("a.txt loses its first value.") < at("## Verdicts"),
+        "{text}"
+    );
+    assert!(at(report) < at("## Fixed after the review"), "{text}");
+    at("- Keep a.txt's first value");
+}
+
+#[tokio::test]
 async fn cancel_after_a_refused_close_clears_its_branch_on_origin_and_its_pr_so_a_restart_can_close()
  {
     let a = setup().await;
@@ -1441,6 +1954,7 @@ async fn cancel_after_a_refused_close_clears_its_branch_on_origin_and_its_pr_so_
         .insert(call.clone(), (422, "no".into()));
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
     let r = a
         .refused("TerminalService/CloseSession", json!({ "id": session }))
         .await;
@@ -1471,6 +1985,7 @@ async fn cancel_after_a_refused_close_clears_its_branch_on_origin_and_its_pr_so_
     shared.lock().unwrap().refuse.remove(&call);
     let again = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &again, "a again\n").await;
+    finished(&a, &again).await;
     a.ok("TerminalService/CloseSession", json!({ "id": again }))
         .await;
     let got = get_goal(&a, &goal).await;
@@ -2302,6 +2817,115 @@ async fn one_shot_merged_pr_closes_the_issue_and_finishes_the_goal() {
 }
 
 #[tokio::test]
+async fn cancel_while_the_base_runs_saves_the_groups_work_not_the_bases() {
+    let a = setup().await;
+    let (goal, slug) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    // Red on the branch at once; slow on the base, where the worktree is detached.
+    touched_tests(
+        &a,
+        &goal,
+        &["git symbolic-ref -q HEAD >/dev/null && exit 1; sleep 20; exit 1"],
+    );
+    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    session_until(&a.base, &session, |s| s["finishing"] == "base").await;
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    let mut g1 = Value::Null;
+    for _ in 0..100 {
+        g1 = group(&get_goal(&a, &goal).await, 1);
+        if g1["state"] == "not_started" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(g1["state"], "not_started", "{g1}");
+    let patch = std::fs::read_to_string(g1["patchPath"].as_str().expect("a patch")).unwrap();
+    assert!(
+        patch.contains("a.txt"),
+        "the group's work, not the base's: {patch}"
+    );
+    let branch = format!("{slug}-1");
+    assert!(
+        git(a.work.path(), &["branch", "--list", &branch]).is_empty(),
+        "the branch went, so the group can start again"
+    );
+    call.abort();
+}
+
+#[tokio::test]
+async fn stop_ends_finish_group_while_it_lists_the_touched_tests() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    std::fs::create_dir_all(wt.join("scripts")).unwrap();
+    let path = wt.join("scripts/test-changed.sh");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\nsleep 30\necho \"Changed since $2: 1 files. Running:\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    git(&wt, &["add", "scripts"]);
+    git(&wt, &["commit", "-q", "-m", "A slow plan"]);
+    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    session_until(&a.base, &session, |s| s["finishing"] == "tests").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
+        .await;
+    let r = tokio::time::timeout(Duration::from_secs(10), call)
+        .await
+        .expect("Stop ends the call while the plan is listed")
+        .unwrap();
+    assert!(r.contains("Stopped by the reader"), "{r}");
+}
+
+#[tokio::test]
+async fn a_test_new_in_this_change_is_not_skippable_and_a_base_failure_shows_its_output() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    // `new_one` isn't a test file on the base; `old` fails there and says so.
+    std::fs::create_dir_all(wt.join("crates/x/tests")).unwrap();
+    std::fs::write(wt.join("crates/x/tests/new_one.rs"), "\n").unwrap();
+    git(&wt, &["add", "crates"]);
+    git(&wt, &["commit", "-q", "-m", "A new test"]);
+    let (new, old) = (
+        "false --test new_one",
+        "echo base-says-no; test -f fixed.txt",
+    );
+    touched_tests(&a, &goal, &[new, old]);
+    let r = finish(&a, &session, "").await;
+    assert!(r.contains("its test is new in this change"), "{r}");
+    assert!(
+        r.contains("On the base:") && r.contains("base-says-no"),
+        "{r}"
+    );
+    assert_eq!(
+        group(&get_goal(&a, &goal).await, 1)["skippable"],
+        json!([old])
+    );
+
+    // Green again: nothing is left to skip.
+    std::fs::write(wt.join("fixed.txt"), "x\n").unwrap();
+    git(&wt, &["add", "fixed.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Fix"]);
+    touched_tests(&a, &goal, &["test -f fixed.txt"]);
+    let r = finish(&a, &session, "").await;
+    assert!(
+        !r.starts_with("failed") && !r.contains("Commit or remove"),
+        "{r}"
+    );
+    let g1 = group(&get_goal(&a, &goal).await, 1);
+    assert!(g1["skippable"].is_null(), "{g1}");
+}
+
+#[tokio::test]
 async fn goal_status_shows_a_one_shot_goal_its_group_and_what_it_waits_on() {
     let a = setup().await;
     repository(&a);
@@ -2359,4 +2983,45 @@ async fn goal_status_shows_a_one_shot_goal_its_group_and_what_it_waits_on() {
         after.ends_with("waits on: group 1's session: step 1.1 Write a.txt\n"),
         "{after}"
     );
+}
+
+#[tokio::test]
+async fn cancel_after_a_red_finish_leaves_nothing_to_skip() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let fails = "test -f fixed.txt";
+    touched_tests(&a, &goal, &[fails]);
+    let r = finish(&a, &session, "").await;
+    assert!(r.starts_with("failed"), "{r}");
+    assert_eq!(
+        group(&get_goal(&a, &goal).await, 1)["skippable"],
+        json!([fails])
+    );
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    let g1 = group(&get_goal(&a, &goal).await, 1);
+    assert_eq!(g1["state"], "not_started", "{g1}");
+    assert!(g1["skippable"].is_null(), "{g1}");
+}
+
+#[tokio::test]
+async fn a_worktree_off_its_branch_can_neither_finish_nor_close() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(r.starts_with("finished"), "{r}");
+    session_until(&a.base, &session, |s| s["canClose"] == true).await;
+    // As a failed restore after the base comparison leaves it: detached, at the same commit.
+    git(&wt, &["checkout", "-q", "--detach"]);
+    let refused = a
+        .refused("TerminalService/CloseSession", json!({ "id": session }))
+        .await;
+    assert!(refused.contains("isn't on branch"), "{refused}");
+    let r = finish(&a, &session, "").await;
+    assert!(r.contains("isn't on branch"), "{r}");
 }

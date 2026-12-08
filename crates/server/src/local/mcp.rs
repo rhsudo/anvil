@@ -39,7 +39,7 @@ pub struct Mcp {
     terminals: Terminals,
     /// The PR page's checks and job logs, read for the CI tools with the reader's token (never shown to the agent).
     pr: Handle<PrActor>,
-    /// The AI reviews, read (never started or stopped) for the review tools.
+    /// The AI reviews: read for the review tools; finish_group starts (and Stop ends) a group's review.
     ai: AiReviews,
     /// The terminal session this connection named in its hello.
     session: String,
@@ -382,12 +382,27 @@ fn group_tools() -> Vec<Tool> {
         ),
         tool(
             "finish_group",
-            "Once every step passes: leave short notes for the pull request (what changed, anything the reviewer \
-             should know), then stop. The reader closes the session.",
+            "Once every step passes and everything is committed: Anvil runs the touched tests \
+             (scripts/test-changed.sh against the group's base) and, the first time, one AI review of the group's \
+             commits, and waits for both. Red tests: their output, and whether each fails on the base too; fix and \
+             call again. Findings: call record_verdicts, fix every Confirmed and Partly one with a test, then call \
+             finish_group again (tests only, no second review). `finished` means stop: the reader closes the \
+             session. Notes: short notes for the pull request (what changed, anything the reviewer should know).",
             json!({
                 "type": "object",
                 "properties": { "notes": { "type": "string" } },
                 "required": ["notes"]
+            }),
+        ),
+        tool(
+            "record_verdicts",
+            "After finish_group's review: a markdown report giving each finding a verdict (Confirmed / Partly / Not a \
+             bug / Intended) with concise code evidence, and whether the change introduced it, it was there before, \
+             or it is deliberate scope. Kept with the goal and put in the pull request. Record it before fixing.",
+            json!({
+                "type": "object",
+                "properties": { "report": { "type": "string" } },
+                "required": ["report"]
             }),
         ),
     ]
@@ -571,7 +586,11 @@ impl ServerHandler for Mcp {
         let name = request.name.to_string();
         if matches!(
             name.as_str(),
-            "group_status" | "complete_step" | "record_deviation" | "finish_group"
+            "group_status"
+                | "complete_step"
+                | "record_deviation"
+                | "finish_group"
+                | "record_verdicts"
         ) {
             return self.call_group_tool(&name, request, session).await;
         }
@@ -720,7 +739,8 @@ impl Mcp {
 }
 
 impl Mcp {
-    /// The group tools answer at once (a verify waits for its command): nothing waits on the reader.
+    /// The group tools answer at once (a verify waits for its command, finish_group for its tests and review):
+    /// nothing waits on the reader.
     async fn call_group_tool(
         &self,
         name: &str,
@@ -766,11 +786,19 @@ impl Mcp {
                 .record_deviation(&session, &field("text"))
                 .await
                 .map(|()| "recorded.".to_owned()),
-            _ => self
+            "record_verdicts" => self
                 .goals
-                .finish_group(&session, &field("notes"))
+                .record_verdicts(&session, &field("report"))
                 .await
-                .map(|()| "finished: stop here. The reader closes the session.".to_owned()),
+                .map(|()| {
+                    "recorded. Fix every Confirmed and Partly finding, each with a test that fails without the fix, \
+                     commit, then call finish_group again."
+                        .to_owned()
+                }),
+            _ => {
+                crate::local::goals::finish_group(&self.goals, &self.ai, &session, &field("notes"))
+                    .await
+            }
         };
         match done {
             Ok(t) => text(t),

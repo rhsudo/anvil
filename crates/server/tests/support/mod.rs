@@ -640,12 +640,26 @@ pub async fn start() -> (String, Shared) {
 
 /// Starts Anvil on `db` with the given clock, returning its base URL.
 pub async fn serve(db: &std::path::Path) -> String {
-    let actors = anvil_server::start_actors(
+    serve_with(db, None).await
+}
+
+/// `serve`, with pi run from `config` (the fake pi in tests that need an AI review).
+#[allow(dead_code)]
+pub async fn serve_with(
+    db: &std::path::Path,
+    config: Option<anvil_server::ai::agent::PiConfig>,
+) -> String {
+    // As `startup::start` does: a test run from Anvil (a verify) starts at its parent's limit.
+    anvil_server::startup::raise_open_files();
+    let mut actors = anvil_server::start_actors(
         anvil_server::open_db(db).await.unwrap(),
         Duration::from_secs(60),
     )
     .await
     .unwrap();
+    if let Some(config) = config {
+        actors.set_agent(actors.agent.with_config(config));
+    }
     // The agent CLIs' socket, as `startup::start` serves it.
     let socket = anvil_server::local::mcp::socket_path(db);
     anvil_server::local::mcp::serve(
@@ -755,6 +769,7 @@ pub async fn anvil_with(
     now: anvil_server::review::queue::Clock,
     config: Option<anvil_server::ai::agent::PiConfig>,
 ) -> Anvil {
+    anvil_server::startup::raise_open_files();
     let pool = anvil_server::open_db(db).await.unwrap();
     let mut actors = anvil_server::start_actors_with(
         pool,

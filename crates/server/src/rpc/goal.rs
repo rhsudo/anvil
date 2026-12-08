@@ -105,6 +105,32 @@ impl GoalService for GoalSvc {
         Response::ok(TickStepResponse::default())
     }
 
+    async fn skip_test(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SkipTestRequest>,
+    ) -> ServiceResult<SkipTestResponse> {
+        let r = request.to_owned_message();
+        self.goals
+            .skip_test(&r.goal_id, i64::from(r.n), &r.command, &r.reason)
+            .await
+            .map_err(app_error)?;
+        Response::ok(SkipTestResponse::default())
+    }
+
+    async fn stop_finish(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, StopFinishRequest>,
+    ) -> ServiceResult<StopFinishResponse> {
+        let r = request.to_owned_message();
+        self.goals
+            .stop_finish(&r.goal_id)
+            .await
+            .map_err(app_error)?;
+        Response::ok(StopFinishResponse::default())
+    }
+
     async fn group_done(
         &self,
         _: RequestContext,

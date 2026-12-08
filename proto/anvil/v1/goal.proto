@@ -26,6 +26,11 @@ service GoalService {
   rpc TickStep(TickStepRequest) returns (TickStepResponse);
   // Marks a closed group done without a merge: the next group starts from its branch.
   rpc GroupDone(GroupDoneRequest) returns (GroupDoneResponse);
+  // Skips a touched test command that failed on the group's branch and on its base too, with the reader's reason:
+  // finish_group then counts it as passed.
+  rpc SkipTest(SkipTestRequest) returns (SkipTestResponse);
+  // Stops a running finish_group's tests or review (invariant 6).
+  rpc StopFinish(StopFinishRequest) returns (StopFinishResponse);
   // One-shot: a saved issue becomes a one-group goal (no setup session) and that group's session starts, in plan mode.
   rpc OneShot(OneShotRequest) returns (OneShotResponse);
 }
@@ -95,6 +100,14 @@ message GoalGroup {
   string notes = 11;
   // merge | reader (Group done); empty until done.
   string done_by = 12;
+  // What finish_group runs now: tests | base | review; empty when nothing.
+  string finishing = 13;
+  // finish_group passed: the group may Close (at the commit it passed on).
+  bool finished = 14;
+  // The red touched-test commands that also failed on the base, not skipped yet: the reader may skip them.
+  repeated string skippable = 15;
+  // The reader's skips: "<command> — <reason>".
+  repeated string skips = 16;
 }
 
 message GoalCorrection {
@@ -205,6 +218,21 @@ message GroupDoneRequest {
 }
 
 message GroupDoneResponse {}
+
+message SkipTestRequest {
+  string goal_id = 1;
+  int32 n = 2;
+  string command = 3;
+  string reason = 4;
+}
+
+message SkipTestResponse {}
+
+message StopFinishRequest {
+  string goal_id = 1;
+}
+
+message StopFinishResponse {}
 
 message OneShotRequest {
   string issue_id = 1;
