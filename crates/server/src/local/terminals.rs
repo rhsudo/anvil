@@ -95,7 +95,8 @@ pub const SETUP: &str = "setup";
 /// A goal's group session (goals/group-sessions): in the group's worktree, with the group-session skill and tools.
 pub const GROUP: &str = "group";
 
-/// A group session's step, for its aside: session, goal, id, text, verify, done, output.
+/// A group session's step, for its aside: session, goal, id, text, verify, done, output, and what its group's
+/// finish_group runs now.
 type GroupStepRow = (
     String,
     String,
@@ -103,6 +104,7 @@ type GroupStepRow = (
     String,
     Option<String>,
     Option<i64>,
+    String,
     String,
 );
 
@@ -834,6 +836,7 @@ impl TerminalsServer {
                  AND json_extract(s.json, '$.decision') IN ('approved', 'approved_with_feedback')) \
                OR purpose = 'group' AND EXISTS (\
                  SELECT 1 FROM goal_groups gg WHERE gg.session_id = terminals.id AND gg.state = 'running' \
+                 AND gg.finished_head != '' AND gg.finishing = '' \
                  AND EXISTS (SELECT 1 FROM goal_steps st WHERE st.goal_id = gg.goal_id AND st.group_n = gg.n) \
                  AND NOT EXISTS (SELECT 1 FROM goal_steps st WHERE st.goal_id = gg.goal_id \
                    AND st.group_n = gg.n AND st.done_ms IS NULL))) \
@@ -850,7 +853,7 @@ impl TerminalsServer {
         };
         // Each group session's goal and steps, for the aside beside its terminal.
         let steps: Vec<GroupStepRow> = match sqlx::query_as(
-                "SELECT gg.session_id, gg.goal_id, st.id, st.text, st.verify, st.done_ms, st.output \
+                "SELECT gg.session_id, gg.goal_id, st.id, st.text, st.verify, st.done_ms, st.output, gg.finishing \
                  FROM goal_groups gg JOIN goal_steps st ON st.goal_id = gg.goal_id AND st.group_n = gg.n \
                  WHERE gg.session_id IS NOT NULL \
                  ORDER BY CAST(substr(st.id, instr(st.id, '.') + 1) AS INTEGER)",
@@ -892,6 +895,7 @@ impl TerminalsServer {
                     let folder_gone = !Path::new(&cwd).is_dir();
                     let mine = || steps.iter().filter(|st| st.0 == id);
                     let goal_id = mine().next().map(|st| st.1.clone()).unwrap_or_default();
+                    let finishing = mine().next().map(|st| st.7.clone()).unwrap_or_default();
                     let group_steps = mine()
                         .map(|st| GoalStep {
                             id: st.2.clone(),
@@ -905,6 +909,7 @@ impl TerminalsServer {
                         .collect();
                     TerminalSession {
                         goal_id,
+                        finishing,
                         steps: group_steps,
                         running,
                         folder_gone,

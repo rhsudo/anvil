@@ -191,6 +191,26 @@ Facts: 2
 `;
 
 /** A saved issue set up as a goal (facts accepted, plan approved, Close): the goal page. */
+const VERDICTS = 'Each finding: Not a bug, the sample review names files this change never touched.';
+
+// The end of a group (goals/before-close-a-group-finishes-through-an): finish_group runs the touched tests (none in
+// these repositories) and the review, whose findings come from the fake pi; the verdicts are recorded, and the second
+// finish_group reruns only the tests. Close shows only then.
+async function finishThroughAnvil(page: Page) {
+	await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeHidden();
+	await say(page, 'finish Adds made.txt.');
+	// The findings, then what to do (the answer's end: its start has scrolled off).
+	await expect(screen(page)).toContainText('a.txt loses its first value.');
+	await expect(screen(page)).toContainText('there is no second review');
+	await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeHidden();
+	await say(page, 'finish Adds made.txt.');
+	await expect(screen(page)).toContainText('Record your verdicts first');
+	await say(page, `verdicts ${VERDICTS}`);
+	await expect(screen(page)).toContainText('answer: recorded.');
+	await say(page, 'finish Adds made.txt.');
+	await expect(screen(page)).toContainText('answer: finished');
+}
+
 async function setUpGoal(page: Page, dir: string, sessions: string[]) {
 	await page.goto('/local');
 	await page.getByLabel('Repository folder').fill(dir);
@@ -280,8 +300,7 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, Close
 		await expect(steps.getByLabel('done')).toHaveCount(2);
 		await say(page, 'deviation The file holds one word');
 		await expect(screen(page)).toContainText('answer: recorded.');
-		await say(page, 'finish Adds made.txt.');
-		await expect(screen(page)).toContainText('answer: finished');
+		await finishThroughAnvil(page);
 		await page.getByRole('button', { name: 'Close', exact: true }).click();
 		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
 
@@ -454,20 +473,26 @@ test('with origin on Forgejo, Close pushes and opens the PR; its merge finishes 
 		await expect(screen(page)).toContainText('answer: passed');
 		const steps = page.getByRole('complementary', { name: 'Steps' });
 		await steps.getByRole('checkbox', { name: /1\.2 Look at it/ }).check();
-		await say(page, 'finish Adds made.txt.');
-		await expect(screen(page)).toContainText('answer: finished');
+		await finishThroughAnvil(page);
 		await page.getByRole('button', { name: 'Close', exact: true }).click();
 		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
 
-		// The branch is on origin and the PR is open on Forgejo.
+		// The branch is on origin and the PR is open on Forgejo, its description with the review and the verdicts.
 		expect(pulls).toHaveLength(1);
 		const branch = String(pulls[0].head);
 		expect(pulls[0].base).toBe('main');
-		expect(String(pulls[0].body)).toContain('Adds made.txt.');
+		const body = String(pulls[0].body);
+		expect(body).toContain('Adds made.txt.');
+		expect(body).toContain('## Review before Close');
+		expect(body).toContain('## Verdicts');
+		expect(body).toContain(VERDICTS);
 		expect(git(bare, 'rev-parse', branch)).toBe(git(dir, 'rev-parse', branch));
 		await page.getByRole('link', { name: 'Open the goal' }).click();
 		await expect(groups.first()).toContainText('closed');
 		await expect(groups.first().getByRole('link', { name: 'PR' })).toHaveAttribute('href', `${forge}/rh/anvil/pulls/1`);
+		const review = page.getByTestId('stage').filter({ hasText: 'review 1: group 1' });
+		await review.getByText('review 1: group 1').click();
+		await expect(review).toContainText(VERDICTS);
 		await expect(groups.first().getByTestId('group-action')).toContainText('Waiting for its PR to merge');
 
 		// Merged: the next read shows the group done and group 2 ready to start.

@@ -1,7 +1,9 @@
 <!--
 	One goal (goals/group-sessions): its state and links, its groups with their steps and one button each (Start group,
-	Open session, Group done, or why it is locked; Anvil decides), your corrections, End goal here and Continue as new
-	goal, and each setup stage (interview, facts, plan) as markdown. Export as markdown downloads the whole goal.
+	Open session, Group done, or why it is locked; Anvil decides), what its finish_group runs and whether it passed, Skip
+	for a red test that fails on the base too, your corrections, End goal here and Continue as new goal, and each stage
+	(interview, facts, plan, a group's plan and its review before Close) as markdown. Export as markdown downloads the
+	whole goal.
 -->
 <script lang="ts">
 	import { page } from '$app/state';
@@ -21,6 +23,9 @@
 	let reason = $state('');
 	let correction = $state('');
 	let replaces = $state('');
+	/** The reason typed for skipping each red test command, by group and command. */
+	let skipReason = $state<Record<string, string>>({});
+	const finishing: Record<string, string> = { tests: 'running the touched tests', base: 'running the red tests on the base', review: 'reviewing the commits' };
 
 	async function act(work: () => Promise<unknown>) {
 		busy = true;
@@ -47,7 +52,11 @@
 
 	const g = $derived(got?.goal);
 	const goalLink = (other: string) => `${resolve('/local/goal')}?id=${encodeURIComponent(other)}`;
-	const decision = (json: string) => ((JSON.parse(json || '{}') as { decision?: string }).decision ?? 'not decided').replaceAll('_', ' ');
+	function decision(stage: string, json: string) {
+		const j = JSON.parse(json || '{}') as { decision?: string; group?: number };
+		if (stage === 'review') return `group ${j.group}`;
+		return (j.decision ?? 'not decided').replaceAll('_', ' ');
+	}
 	/** Group `n`'s plan-mode plan, once approved in Anvil (the draft gate): its latest draft if approved, else none. */
 	function approvedDraft(n: number) {
 		const latest = (got?.stages ?? [])
@@ -123,6 +132,30 @@
 											{@html approved.html}
 										</div>
 									</details>
+								{/each}
+								{#if x.finishing}
+									<p class="text-[length:var(--type-control)]" role="status">finish_group: {finishing[x.finishing] ?? x.finishing}…</p>
+								{:else if x.finished && x.state === 'running'}
+									<p class="text-[length:var(--type-control)]" data-testid="finished">finish_group passed: the session can Close.</p>
+								{/if}
+								{#each x.skippable as command (command)}
+									<form
+										class="flex flex-wrap items-end gap-2"
+										aria-label="Skip {command}"
+										onsubmit={(e) => {
+											e.preventDefault();
+											void act(() => goal.skipTest({ goalId: id, n: x.n, command, reason: skipReason[`${x.n} ${command}`] ?? '' }));
+										}}
+									>
+										<label class="flex min-w-0 flex-1 flex-col gap-1">
+											<span class={fieldLabel}><code>{command}</code> fails on the base too. Why may it be skipped?</span>
+											<input class={input} bind:value={skipReason[`${x.n} ${command}`]} />
+										</label>
+										<button type="submit" class={btn()} disabled={busy || !skipReason[`${x.n} ${command}`]?.trim()}>Skip</button>
+									</form>
+								{/each}
+								{#each x.skips as skip (skip)}
+									<p class="text-[length:var(--type-control)] text-muted-foreground">Skipped: {skip}</p>
 								{/each}
 								{#if x.notes}<p class="text-[length:var(--type-control)]">Notes: {x.notes}</p>{/if}
 								{#if x.patchPath}<p class="text-[length:var(--type-control)] text-muted-foreground">Cancelled work saved as {x.patchPath}</p>{/if}
@@ -203,7 +236,7 @@
 
 				{#each got.stages as s (`${s.stage}/${s.n}`)}
 					<details class="rounded-md border p-2" data-testid="stage">
-						<summary class="cursor-pointer font-medium">{s.stage} {s.n}: {decision(s.json)}</summary>
+						<summary class="cursor-pointer font-medium">{s.stage} {s.n}: {decision(s.stage, s.json)}</summary>
 						<div {@attach fences} class="anvil-markdown mt-2">
 							<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
 							{@html s.html}

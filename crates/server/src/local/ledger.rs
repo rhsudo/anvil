@@ -139,6 +139,10 @@ mod tests {
             ("issues.rs", include_str!("issues.rs")),
             ("goals.rs", include_str!("goals.rs")),
             ("goals/group.rs", include_str!("goals/group.rs")),
+            (
+                "goals/group/finish.rs",
+                include_str!("goals/group/finish.rs"),
+            ),
         ] {
             let code = source.split("#[cfg(test)]").next().unwrap_or_default();
             let mut functions: Vec<String> = vec![];

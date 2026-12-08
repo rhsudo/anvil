@@ -9,6 +9,8 @@ use std::time::Duration;
 use super::*;
 use crate::local::terminals::{GROUP, StartSession};
 
+pub(super) mod finish;
+
 /// A change to a goal's group `n`, for the ledger.
 fn group_change<'a>(goal: &'a str, n: i64, action: &'a str, from: Value, to: Value) -> Change<'a> {
     let mut to = to;
@@ -84,9 +86,23 @@ async fn git_text(cwd: &str, args: &[&str]) -> Result<String, AppError> {
     )
 }
 
-/// Runs a step's verify command in the worktree with the reader's login shell: passed, and its output (stdout and
-/// stderr together, the last lines).
-async fn run_verify(cwd: &str, verify: &str) -> (bool, String) {
+/// Kills a command's whole process group when dropped: what it started (a test binary under `cargo test`, say) goes
+/// with it, on Stop, a timeout or a dropped call as when it ends.
+struct KillGroup(Option<u32>);
+
+impl Drop for KillGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0.and_then(|p| i32::try_from(p).ok()) {
+            // SAFETY: kill only sends a signal; the group is the command's own (`process_group(0)`).
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
+        }
+    }
+}
+
+/// Runs a step's verify command (or a touched test command) in the worktree with the reader's login shell, stopped
+/// after `limit`: passed, and its output (stdout and stderr together, the last lines). Dropping it kills the command
+/// and everything it started.
+async fn run_verify(cwd: &str, verify: &str, limit: Duration) -> (bool, String) {
     let shell = std::env::var("SHELL")
         .ok()
         .filter(|s| !s.is_empty())
@@ -95,13 +111,24 @@ async fn run_verify(cwd: &str, verify: &str) -> (bool, String) {
     cmd.args(["-l", "-c", &format!("exec 2>&1\n{verify}")])
         .current_dir(cwd)
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
         .kill_on_drop(true);
-    match tokio::time::timeout(VERIFY_LIMIT, cmd.output()).await {
+    let child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return (false, format!("Could not run the command: {e}")),
+    };
+    let _group = KillGroup(child.id());
+    match tokio::time::timeout(limit, child.wait_with_output()).await {
         Err(_) => (
             false,
-            "The verify command ran longer than 10 minutes and was stopped.".into(),
+            format!(
+                "The command ran longer than {} minutes and was stopped.",
+                limit.as_secs() / 60
+            ),
         ),
-        Ok(Err(e)) => (false, format!("Could not run the verify command: {e}")),
+        Ok(Err(e)) => (false, format!("Could not run the command: {e}")),
         Ok(Ok(out)) => (
             out.status.success(),
             tail(&String::from_utf8_lossy(&out.stdout)),
@@ -210,7 +237,8 @@ impl StartJob {
             let mut tx = pool.begin().await?;
             sqlx::query(
                 "UPDATE goal_groups SET state = 'running', session_id = ?, branch = ?, worktree = ?, base = ?, \
-                 patch_path = '' WHERE goal_id = ? AND n = ?",
+                 patch_path = '', finished_head = '', finishing = '', base_fails = '[]', skips = '[]' \
+                 WHERE goal_id = ? AND n = ?",
             )
             .bind(&session.id)
             .bind(&branch)
@@ -402,8 +430,10 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
             3. A manual step waits for the reader to tick it on the goal page; group_status shows when it is.\n\
             4. Call record_deviation when the work departs from the plan. Record a bug, an idea or a correction \
             with issue_create, never in a file.\n\
-            5. When every step passes, call finish_group with short notes for the pull request, then stop. The reader \
-            closes the session.\n";
+            5. When every step passes and everything is committed, call finish_group with short notes for the pull \
+            request: Anvil runs the touched tests and one review. Red tests: fix and call it again. Findings: call \
+            record_verdicts first, then fix every Confirmed and Partly one with a test, then call finish_group again \
+            (tests only). When it says finished, stop: the reader closes the session.\n";
     out
 }
 
@@ -479,6 +509,17 @@ fn pr_text(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> Pr {
 }
 
 /// Close's checks: a clean tree, and every commit since the base the reader's own, with no co-author.
+/// The group's worktree must be on its branch: after a failed restore from the base comparison it may be detached,
+/// and its HEAD is then not the branch Close would push.
+async fn on_branch(worktree: &str, branch: &str) -> Result<(), AppError> {
+    if git_text(worktree, &["branch", "--show-current"]).await? == branch {
+        return Ok(());
+    }
+    Err(AppError::Precondition(format!(
+        "The worktree isn't on branch {branch}: check it out (git checkout {branch}), then call finish_group again."
+    )))
+}
+
 async fn check_commits(worktree: &str, base: &str) -> Result<(), AppError> {
     let status = git_text(worktree, &["status", "--porcelain"]).await?;
     if !status.is_empty() {
@@ -581,7 +622,7 @@ impl GoalsServer {
         })
     }
 
-    async fn pr_text(&self, goal: &str, n: i64) -> Result<Pr, AppError> {
+    async fn pr_text(&self, goal: &str, n: i64, session: &str) -> Result<Pr, AppError> {
         let got = self.get(goal).await?;
         let plan: Plan = self
             .latest(goal, "groups")
@@ -589,7 +630,12 @@ impl GoalsServer {
             .and_then(|(_, j)| serde_json::from_value(j).ok())
             .unwrap_or_default();
         let facts = self.accepted_facts(goal).await?;
-        Ok(pr_text(&got, &plan, &facts, n))
+        let mut pr = pr_text(&got, &plan, &facts, n);
+        let review = finish::pr_section(&got, n, session);
+        if !review.is_empty() {
+            pr.body += &format!("\n{review}");
+        }
+        Ok(pr)
     }
 
     /// The group's next open step: its id and verify command (`None`: manual).
@@ -809,31 +855,6 @@ impl GoalsServer {
             "deviation",
             Value::Null,
             json!({ "text": text }),
-        );
-        ledger::record(&mut tx, &Actor::Session(session.to_owned()), change).await?;
-        self.ledger.commit(tx).await
-    }
-
-    async fn finish_group(&self, session: &str, notes: &str) -> Result<(), AppError> {
-        let r = self.running(session).await?;
-        if let Some((id, _)) = self.next_step(&r.goal, r.n).await? {
-            return Err(AppError::Precondition(format!(
-                "Step {id} is still open: every step must pass before finish_group."
-            )));
-        }
-        let mut tx = self.pool().begin().await?;
-        sqlx::query("UPDATE goal_groups SET notes = ? WHERE goal_id = ? AND n = ?")
-            .bind(notes.trim())
-            .bind(&r.goal)
-            .bind(r.n)
-            .execute(&mut *tx)
-            .await?;
-        let change = group_change(
-            &r.goal,
-            r.n,
-            "finished",
-            Value::Null,
-            json!({ "notes": notes.trim() }),
         );
         ledger::record(&mut tx, &Actor::Session(session.to_owned()), change).await?;
         self.ledger.commit(tx).await
@@ -1118,8 +1139,20 @@ async fn store_pr(
 
 /// Close off the loop: the checks; when origin is on the configured Forgejo, the push and the PR; then the worktree
 /// goes and the branch stays.
-async fn close(r: Running, pool: SqlitePool, ledger: Ledger, pr: Pr) -> Result<(), AppError> {
+async fn close(
+    r: Running,
+    pool: SqlitePool,
+    ledger: Ledger,
+    pr: Pr,
+    finished: String,
+) -> Result<(), AppError> {
+    on_branch(&r.worktree, &r.branch).await?;
     check_commits(&r.worktree, &r.base).await?;
+    if git_text(&r.worktree, &["rev-parse", "HEAD"]).await? != finished {
+        return Err(AppError::Precondition(
+            "There are commits since finish_group passed: the session calls finish_group again first.".into(),
+        ));
+    }
     let repo = crate::local::issues::repo_of(&pool, &r.cwd).await;
     let opened: Option<i64> =
         sqlx::query_scalar("SELECT pr_number FROM goal_groups WHERE goal_id = ? AND n = ?")
@@ -1197,6 +1230,25 @@ async fn cancel(
     data: PathBuf,
 ) -> Result<(), AppError> {
     let mut problems = vec![];
+    // A finish_group told to stop may still hold the worktree, checked out at the base: its `Ending` puts the branch
+    // back, then clears `finishing`. Until then the worktree's diff and branch would read as the base's.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let finishing: String =
+            sqlx::query_scalar("SELECT finishing FROM goal_groups WHERE goal_id = ? AND n = ?")
+                .bind(&r.goal)
+                .bind(r.n)
+                .fetch_one(&pool)
+                .await?;
+        if finishing.is_empty() {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            problems.push("finish_group had not stopped after a minute".to_owned());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     // A Close that failed after its push left the branch on origin (and maybe a PR): a restart starts from the base
     // again, so the old branch would refuse its push.
     if !r.branch.is_empty()
@@ -1237,13 +1289,25 @@ async fn cancel(
     }
     let mut patch = String::new();
     let mut kept = String::new();
-    if Path::new(&r.worktree).is_dir() {
+    let on_branch = if Path::new(&r.worktree).is_dir() {
+        git_text(&r.worktree, &["branch", "--show-current"])
+            .await
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    if Path::new(&r.worktree).is_dir() && on_branch.is_empty() {
+        // Not on its branch (detached at the base): its diff isn't the group's work, so nothing is saved or removed.
+        problems.push(format!(
+            "its worktree is not on branch {}, so its work was not saved and the worktree is kept at {}",
+            r.branch, r.worktree
+        ));
+        kept = r.worktree.clone();
+    } else if Path::new(&r.worktree).is_dir() {
         match save_patch(&r, &data).await {
             Ok(p) => {
                 patch = p;
-                let branch = git_text(&r.worktree, &["branch", "--show-current"])
-                    .await
-                    .unwrap_or_default();
+                let branch = on_branch;
                 if let Err(e) =
                     crate::local::git(&r.cwd, &["worktree", "remove", "--force", &r.worktree]).await
                 {
@@ -1267,7 +1331,8 @@ async fn cancel(
     let mut tx = pool.begin().await?;
     sqlx::query(
         "UPDATE goal_groups SET state = 'not_started', patch_path = ?, worktree = ?, notes = '', \
-         pr_number = NULL, pr_url = '' WHERE goal_id = ? AND n = ?",
+         pr_number = NULL, pr_url = '', finished_head = '', finishing = '', base_fails = '[]', skips = '[]' \
+         WHERE goal_id = ? AND n = ?",
     )
     .bind(&patch)
     .bind(&kept)
@@ -1519,7 +1584,7 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
         );
         let actor = Actor::Session(m.session.clone());
         Reply::then(async move {
-            let (passed, output) = run_verify(&r.worktree, &verify).await;
+            let (passed, output) = run_verify(&r.worktree, &verify, VERIFY_LIMIT).await;
             let written = async {
                 let mut tx = pool.begin().await?;
                 sqlx::query(
@@ -1557,16 +1622,6 @@ impl HandleCall<goal::RecordDeviation> for GoalsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::RecordDeviation> {
         Reply::now(self.record_deviation(&m.session, &m.text).await)
-    }
-}
-
-impl HandleCall<goal::FinishGroup> for GoalsServer {
-    async fn handle_call(
-        &mut self,
-        m: goal::FinishGroup,
-        _: &Ctx<Self>,
-    ) -> Reply<Self, goal::FinishGroup> {
-        Reply::now(self.finish_group(&m.session, &m.notes).await)
     }
 }
 
@@ -1649,7 +1704,24 @@ impl HandleCall<goal::CloseGroup> for GoalsServer {
             }
             Ok(true) => {}
         }
-        let pr = match self.pr_text(&r.goal, r.n).await {
+        let finished: Result<String, sqlx::Error> =
+            sqlx::query_scalar("SELECT finished_head FROM goal_groups WHERE goal_id = ? AND n = ?")
+                .bind(&r.goal)
+                .bind(r.n)
+                .fetch_one(self.pool())
+                .await;
+        let finished = match finished {
+            Err(e) => return Reply::now(Err(e.into())),
+            Ok(h) if h.is_empty() => {
+                return Reply::now(Err(AppError::Precondition(
+                    "finish_group has not passed: the session runs it after its last step (the touched tests and \
+                     a review), then Close."
+                        .into(),
+                )));
+            }
+            Ok(h) => h,
+        };
+        let pr = match self.pr_text(&r.goal, r.n, &m.session).await {
             Ok(pr) => pr,
             Err(e) => return Reply::now(Err(e)),
         };
@@ -1660,7 +1732,7 @@ impl HandleCall<goal::CloseGroup> for GoalsServer {
         }
         let (pool, ledger, goal) = (self.pool.clone(), self.ledger.clone(), r.goal.clone());
         Reply::then(async move {
-            let closed = close(r, pool, ledger, pr).await;
+            let closed = close(r, pool, ledger, pr, finished).await;
             move |s: &mut GoalsServer| {
                 s.busy.remove(&goal);
                 closed
@@ -1679,7 +1751,9 @@ impl HandleCall<goal::CancelGroup> for GoalsServer {
             Ok(r) => r,
             Err(e) => return Reply::now(Err(e)),
         };
-        // Cancel always goes ahead: its session has ended already.
+        // Cancel always goes ahead: its session has ended already. A finish_group still running stops first, so its
+        // tests or review don't run on in a worktree that goes.
+        self.stop_finish(&r.goal).ok();
         let (pool, ledger, data) = (self.pool.clone(), self.ledger.clone(), self.data_dir());
         Reply::off(cancel(r, pool, ledger, data))
     }
