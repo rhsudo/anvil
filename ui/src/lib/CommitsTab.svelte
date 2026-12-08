@@ -6,7 +6,7 @@
 	import { pr } from '#lib/api.ts';
 	import ChangesDiff from '#lib/ChangesDiff.svelte';
 	import DiffFileHeader from '#lib/DiffFileHeader.svelte';
-	import { markSection } from '#lib/here.ts';
+	import { markJump } from '#lib/here.ts';
 	import { startRequest } from '#lib/optimistic.ts';
 	import { btn } from '@anvil/design-system';
 	import type { GetCommitResponse, PrCommit } from '../client/anvil/v1/pr_pb.ts';
@@ -110,7 +110,7 @@
 	function jump(path: string, row?: Place) {
 		const section = document.getElementById(anchor(path));
 		if (!section) return;
-		if (row && row.side === 'after' && markSection(section, row.line, Math.max(row.line, row.end))) return;
+		if (row && row.side === 'after' && markJump(section, row.line, Math.max(row.line, row.end))) return;
 		section.scrollIntoView({ block: 'start' });
 	}
 

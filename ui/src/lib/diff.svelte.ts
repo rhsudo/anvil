@@ -1,5 +1,13 @@
 // The diff renderer (@pierre/diffs, as the donor uses) and the reader's diff appearance.
-import { FileDiff, processFile, type DiffLineAnnotation, type FileDiffOptions } from '@pierre/diffs';
+import {
+	FileDiff,
+	getFiletypeFromFileName,
+	getHighlighterIfLoaded,
+	preloadHighlighter,
+	processFile,
+	type DiffLineAnnotation,
+	type FileDiffOptions
+} from '@pierre/diffs';
 import { mount, unmount } from 'svelte';
 import type { Attachment } from 'svelte/attachments';
 import { HERE_CSS } from '#lib/here.ts';
@@ -172,74 +180,149 @@ function noteElement(note: SliceNote, go?: (note: SliceNote) => void): HTMLEleme
 	return el;
 }
 
-/** Renders one slice's patch into the element, and cleans up when the slice or its options change. */
+const THEME = 'pierre-dark';
+
+/** A slice render waiting its turn, with the languages it highlights in. */
+interface Waiting {
+	langs: string[];
+	/** Its highlighter has loaded, or failed to: draw it either way. */
+	ready?: boolean;
+	render: () => void;
+}
+/** Slice renders waiting their turn, in the order they attached. */
+const waiting: Waiting[] = [];
+/** How long one turn of renders may hold the main thread: a click waits at most about this, plus one slice. */
+const TURN_MS = 50;
+let scheduled = false;
+
+function schedule() {
+	if (scheduled) return;
+	scheduled = true;
+	setTimeout(drain);
+}
+
+function drain() {
+	scheduled = false;
+	const start = performance.now();
+	try {
+		while (waiting.length && performance.now() - start < TURN_MS) {
+			const next = waiting[0];
+			// Drawn before its highlighter has its languages, Pierre redraws every such slice in one task once it has
+			// them: load them first, so each slice draws once, in its turn.
+			if (!next.ready && !getHighlighterIfLoaded({ theme: THEME, langs: next.langs })) {
+				scheduled = true;
+				void preloadHighlighter({ themes: [THEME], langs: ['text', ...next.langs] })
+					.catch(() => {})
+					.finally(() => {
+						next.ready = true;
+						scheduled = false;
+						schedule();
+					});
+				return;
+			}
+			waiting.shift();
+			next.render();
+		}
+	} finally {
+		// Even after a slice that threw: the rest still draw.
+		if (waiting.length) schedule();
+	}
+}
+
+/** Runs `render` in a later task, a few at a time, so a big diff never blocks input; the cleanup drops it if still waiting. */
+function later(view: SliceView, render: () => void): () => void {
+	const langs = [...new Set([view.prevName ?? view.name, view.name].map((name) => getFiletypeFromFileName(name)))];
+	const item: Waiting = { langs, render };
+	waiting.push(item);
+	schedule();
+	return () => {
+		const at = waiting.indexOf(item);
+		if (at >= 0) waiting.splice(at, 1);
+	};
+}
+
+/**
+ * Renders one slice's patch into the element, and cleans up when the slice or its options change. Each slice renders
+ * in its own turn (`later`): rendered all at once, a 3,000-line file held the main thread for seconds, and a click
+ * (leaving the PR) waited for it.
+ */
 export function slice(view: SliceView): Attachment<HTMLElement> {
 	return (node) => {
-		const diff = processFile(view.patch);
-		if (!diff) {
-			node.textContent = 'This part of the diff could not be read.';
-			return;
-		}
-		diff.name = view.name;
-		if (view.prevName) diff.prevName = view.prevName;
-		// Pierre drops the empty side of a new or deleted file; in split view the reader wants it, blank.
-		if (view.layout === 'split') diff.type = 'change';
-		const mounted: ReturnType<typeof mount>[] = [];
-		const options: FileDiffOptions<Annotation, undefined> = {
-			// shortcut: one built-in theme; the donor's theme picker and contrast pass come with settings.
-			theme: 'pierre-dark',
-			themeType: 'dark',
-			diffStyle: view.layout,
-			overflow: view.wrap ? 'wrap' : 'scroll',
-			disableFileHeader: true,
-			hunkSeparators: 'simple',
-			unsafeCSS: CHANGES_CSS + HERE_CSS,
-			renderAnnotation: (annotation) => {
-				const m = annotation.metadata;
-				if (!m) return undefined;
-				if (!('spot' in m)) return noteElement(m, view.go);
-				const el = document.createElement('div');
-				const [side, line] = m.spot.split(':');
-				mounted.push(mount(LineComments, { target: el, props: { spot: { path: view.name, side, line: Number(line) } } }));
-				return el;
-			},
-			...(view.comments && {
-				enableGutterUtility: true,
-				onGutterUtilityClick: (range) => {
-					const spot = { path: view.name, side: range.side === 'deletions' ? 'before' : 'after', line: range.end };
-					if (commentable(spot)) openComposer({ ...spot, body: '' });
-				}
-			}),
-			// Pending until the rows are drawn: Pierre draws nothing until its highlighter has loaded.
-			onPostRender: (container, _, phase) => {
-				if (phase !== 'unmount' && container.shadowRoot?.querySelector('[data-line]')) node.removeAttribute('data-pending');
-				if (phase !== 'unmount' && container.shadowRoot) {
-					markRows(container.shadowRoot, view.quiet, 'data-noise-line');
-					markRows(container.shadowRoot, view.moved, 'data-moved-line');
-					markRows(container.shadowRoot, view.ranged, 'data-draft-range');
-				}
-				if (phase !== 'unmount') node.dispatchEvent(new Event('slicerender', { bubbles: true }));
-			}
-		};
 		node.setAttribute('data-pending', '');
-		const rendered = new FileDiff(options);
-		const notes = view.notes ? (JSON.parse(view.notes) as SliceNote[]) : [];
-		const side = (s: string) => (s === 'before' ? ('deletions' as const) : ('additions' as const));
-		const lineAnnotations: DiffLineAnnotation<Annotation>[] = notes.map((metadata) => ({
-			side: side(metadata.side),
-			lineNumber: metadata.line,
-			metadata
-		}));
-		const shown = view.spots ? sliceLines(view.patch) : [];
-		for (const spot of view.spots?.split(' ') ?? []) {
-			const [s, line] = spot.split(':');
-			if (shown.includes(spot)) lineAnnotations.push({ side: side(s), lineNumber: Number(line), metadata: { spot } });
-		}
-		rendered.render({ fileDiff: diff, containerWrapper: node, lineAnnotations });
+		let cleanup: (() => void) | undefined;
+		const cancel = later(view, () => (cleanup = draw(view, node)));
 		return () => {
-			rendered.cleanUp();
-			for (const m of mounted) void unmount(m);
+			cancel();
+			cleanup?.();
 		};
+	};
+}
+
+function draw(view: SliceView, node: HTMLElement): (() => void) | undefined {
+	const diff = processFile(view.patch);
+	if (!diff) {
+		node.removeAttribute('data-pending');
+		node.textContent = 'This part of the diff could not be read.';
+		return;
+	}
+	diff.name = view.name;
+	if (view.prevName) diff.prevName = view.prevName;
+	// Pierre drops the empty side of a new or deleted file; in split view the reader wants it, blank.
+	if (view.layout === 'split') diff.type = 'change';
+	const mounted: ReturnType<typeof mount>[] = [];
+	const options: FileDiffOptions<Annotation, undefined> = {
+		// shortcut: one built-in theme; the donor's theme picker and contrast pass come with settings.
+		theme: THEME,
+		themeType: 'dark',
+		diffStyle: view.layout,
+		overflow: view.wrap ? 'wrap' : 'scroll',
+		disableFileHeader: true,
+		hunkSeparators: 'simple',
+		unsafeCSS: CHANGES_CSS + HERE_CSS,
+		renderAnnotation: (annotation) => {
+			const m = annotation.metadata;
+			if (!m) return undefined;
+			if (!('spot' in m)) return noteElement(m, view.go);
+			const el = document.createElement('div');
+			const [side, line] = m.spot.split(':');
+			mounted.push(mount(LineComments, { target: el, props: { spot: { path: view.name, side, line: Number(line) } } }));
+			return el;
+		},
+		...(view.comments && {
+			enableGutterUtility: true,
+			onGutterUtilityClick: (range) => {
+				const spot = { path: view.name, side: range.side === 'deletions' ? 'before' : 'after', line: range.end };
+				if (commentable(spot)) openComposer({ ...spot, body: '' });
+			}
+		}),
+		// Pending until the rows are drawn: Pierre draws nothing until its highlighter has loaded.
+		onPostRender: (container, _, phase) => {
+			if (phase !== 'unmount' && container.shadowRoot?.querySelector('[data-line]')) node.removeAttribute('data-pending');
+			if (phase !== 'unmount' && container.shadowRoot) {
+				markRows(container.shadowRoot, view.quiet, 'data-noise-line');
+				markRows(container.shadowRoot, view.moved, 'data-moved-line');
+				markRows(container.shadowRoot, view.ranged, 'data-draft-range');
+			}
+			if (phase !== 'unmount') node.dispatchEvent(new Event('slicerender', { bubbles: true }));
+		}
+	};
+	const rendered = new FileDiff(options);
+	const notes = view.notes ? (JSON.parse(view.notes) as SliceNote[]) : [];
+	const side = (s: string) => (s === 'before' ? ('deletions' as const) : ('additions' as const));
+	const lineAnnotations: DiffLineAnnotation<Annotation>[] = notes.map((metadata) => ({
+		side: side(metadata.side),
+		lineNumber: metadata.line,
+		metadata
+	}));
+	const shown = view.spots ? sliceLines(view.patch) : [];
+	for (const spot of view.spots?.split(' ') ?? []) {
+		const [s, line] = spot.split(':');
+		if (shown.includes(spot)) lineAnnotations.push({ side: side(s), lineNumber: Number(line), metadata: { spot } });
+	}
+	rendered.render({ fileDiff: diff, containerWrapper: node, lineAnnotations });
+	return () => {
+		rendered.cleanUp();
+		for (const m of mounted) void unmount(m);
 	};
 }
 
@@ -293,12 +376,19 @@ export const sharedScroll: Attachment<HTMLElement> = (node) => {
 			}
 		align();
 	};
+	// Each align measures every slice of the hunk, and slices draw one task at a time: align once the hunk's own
+	// slices have all drawn, at most once a frame.
+	let frame = 0;
+	const soon = () => {
+		if (!node.querySelector('[data-pending]')) frame ||= requestAnimationFrame(() => ((frame = 0), bind()));
+	};
 	// Each slice says when Pierre has drawn it (`slice`); a slice off screen has no layout until it comes into view.
-	node.addEventListener('slicerender', bind);
+	node.addEventListener('slicerender', soon);
 	node.addEventListener('contentvisibilityautostatechange', align, true);
 	bind();
 	return () => {
-		node.removeEventListener('slicerender', bind);
+		cancelAnimationFrame(frame);
+		node.removeEventListener('slicerender', soon);
 		node.removeEventListener('contentvisibilityautostatechange', align, true);
 		for (const root of roots) root.removeEventListener('scroll', onScroll, true);
 	};

@@ -232,7 +232,7 @@ test('a local review opened after a PR shows none of its threads, and keeps draf
 	writeFileSync(join(dir, 'src/app.ts'), 'a\nb\nc\nd\n');
 	await page.getByRole('link', { name: 'Local' }).click();
 	await page.getByLabel('Repository folder').fill(dir);
-	await page.getByRole('button', { name: 'Add' }).click();
+	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	await page.getByTestId('worktree').filter({ hasText: 'threads' }).click();
 	const diffBox = page.getByTestId('changes-diff');
 	await expect(diffBox.locator('[data-line="3"]').first()).toBeVisible();

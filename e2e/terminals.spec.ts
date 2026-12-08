@@ -45,7 +45,7 @@ test('an agent terminal runs beside a review, survives a reload and a second tab
 		const dir = repo();
 		await page.goto('/local');
 		await page.getByLabel('Repository folder').fill(dir);
-		await page.getByRole('button', { name: 'Add' }).click();
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
 		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
 
 		// New session: Claude Code with a first prompt opens at full width. The view's first token request fails (Anvil
@@ -136,7 +136,7 @@ test('a view whose session cannot attach says it ended instead of retrying forev
 		const dir = repo();
 		await page.goto('/local');
 		await page.getByLabel('Repository folder').fill(dir);
-		await page.getByRole('button', { name: 'Add' }).click();
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
 		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: 'New session in main' }).click();
 		await page.getByRole('button', { name: 'Start' }).click();
 		await expect(screen(page)).toContainText('ready');
@@ -184,7 +184,7 @@ test('after the terminal helper crashes, an agent session shows its last screen 
 		const dir = repo();
 		await page.goto('/local');
 		await page.getByLabel('Repository folder').fill(dir);
-		await page.getByRole('button', { name: 'Add' }).click();
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
 		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: 'New session in main' }).click();
 		await page.getByRole('button', { name: 'Start' }).click();
 		await say(page, 'remember me');

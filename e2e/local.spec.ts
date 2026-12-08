@@ -34,7 +34,7 @@ test('a local checkout is reviewed without Forgejo, mode by mode, with its chat 
 	const dir = repo();
 	await page.goto('/local');
 	await page.getByLabel('Repository folder').fill(dir);
-	await page.getByRole('button', { name: 'Add' }).click();
+	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	const row = page.getByTestId('worktree').filter({ hasText: 'feature' });
 	await expect(row).toBeVisible();
 
@@ -100,7 +100,7 @@ test("a local review's tab keeps no one-off terminal and needs a folder", async 
 	const dir = repo();
 	await page.goto('/local');
 	await page.getByLabel('Repository folder').fill(dir);
-	await page.getByRole('button', { name: 'Add' }).click();
+	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	await expect(page.getByRole('region', { name: basename(dir), exact: true })).toBeVisible();
 	const tabs = page.getByRole('tablist', { name: 'Open tabs' });
 

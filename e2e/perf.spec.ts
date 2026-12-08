@@ -213,6 +213,9 @@ test('a large PR: open, tab switches, the large file, crumb jumps, comment typin
 	const title = page.getByRole('heading', { level: 1, name: 'A very large change' });
 	await page.getByLabel('Search', { exact: true }).fill('A very large change');
 	await expect(rows(page)).toHaveCount(1);
+	// The open's start, on Node's clock and the page's: every diff drawn is timed from it, after the server's measures.
+	const opening = performance.now();
+	const openFrom = await page.evaluate(() => performance.now());
 	const open = await during(page, async () => {
 		await rows(page).getByRole('link', { name: 'A very large change' }).click();
 		await expect(title).toBeVisible();
@@ -220,7 +223,6 @@ test('a large PR: open, tab switches, the large file, crumb jumps, comment typin
 	});
 	logPerf('open PR (input to paint)', open.slowest, 300);
 	logPerf('open PR (to its Summary on screen)', open.wall);
-
 	// Server: the file parts for the large files, read as the page asks (code structure on), twice: the first builds
 	// them, the second is what a reload or tab switch costs.
 	for (const path of ['src/big.ts', 'zz/huge.ts'])
@@ -231,6 +233,25 @@ test('a large PR: open, tab switches, the large file, crumb jumps, comment typin
 				});
 				expect(r.ok(), await r.text()).toBe(true);
 			}));
+
+	// The hidden Changes tab draws every file meanwhile: how long from the click until the last is drawn, and the
+	// longest block since. After the server's measures, which must not find its caches warmed by this wait.
+	await expect
+		.poll(
+			() =>
+				page.evaluate(() => {
+					const diffs = [...document.querySelectorAll('[data-testid="changes-diff"]')];
+					return diffs.length > 0 && diffs.every((d) => d.getAttribute('aria-busy') !== 'true') && !document.querySelector('[data-pending]') ? diffs.length : 0;
+				}),
+			{ timeout: 120_000, intervals: [100] }
+		)
+		.toBe(SMALL + 2);
+	logPerf('open PR: every diff drawn', performance.now() - opening);
+	const longest = await page.evaluate(
+		(from) => Math.max(0, ...(window as unknown as { __perf: { tasks: { at: number; ms: number }[] } }).__perf.tasks.filter((t) => t.at >= from).map((t) => t.ms)),
+		openFrom
+	);
+	logPerf('open PR: longest task while the diffs draw', longest);
 
 	const tabs = page.getByRole('navigation', { name: 'Pull request' });
 	const tab = async (name: string, ready: () => Promise<unknown>) =>
@@ -311,6 +332,17 @@ test('a large PR: open, tab switches, the large file, crumb jumps, comment typin
 	logPerf('comment typing: style per key', perKey('RecalcStyleDuration'), 16);
 	logPerf('comment typing: layout per key', perKey('LayoutDuration'), 8);
 	await page.keyboard.press('Escape');
+
+	// Leaving the PR while its diffs still draw: the click must not wait for them.
+	await page.goto('/pr/team/big/1');
+	await expect(title).toBeVisible();
+	const leave = await during(page, async () => {
+		await page.getByRole('link', { name: 'Queue' }).click();
+		await expect(rows(page).first()).toBeVisible();
+	});
+	logPerf('leave PR while its diffs draw (input to paint)', leave.slowest, 200);
+	logPerf('leave PR while its diffs draw (to the queue)', leave.wall);
+	logPerf('leave PR while its diffs draw, longest task', leave.longest, 250);
 });
 
 test('a timeline of 500 comments: render and reach its end', async ({ page }) => {
