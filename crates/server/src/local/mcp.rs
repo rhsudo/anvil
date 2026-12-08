@@ -503,9 +503,18 @@ impl ServerHandler for Mcp {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        let mut tools = vec![propose_issue()];
-        tools.extend(setup_tools());
-        tools.extend(group_tools());
+        // The shared tools, plus proposals, setup and groups only for a session Anvil knows has a purpose: an ordinary
+        // terminal session, or one it cannot confirm yet, lists only what it could call.
+        let purpose = matches!(
+            self.terminals.agent_session(&self.session).await,
+            Some((purpose, _, _)) if !purpose.is_empty()
+        );
+        let mut tools = vec![];
+        if purpose {
+            tools.push(propose_issue());
+            tools.extend(setup_tools());
+            tools.extend(group_tools());
+        }
         tools.extend(ledger_tools());
         Ok(ListToolsResult::with_all_items(tools))
     }

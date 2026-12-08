@@ -284,6 +284,28 @@ the reader's approval of their plan in Anvil. Context comes from Anvil, so any a
   - Anvil's own guard: `complete_step` is refused until the group's latest draft is approved. `group_status` carries
     that decision and its feedback. The goal page shows each group's approved plan.
 
+## Terminal agents get Anvil's tools (decided 2026-12-07)
+
+Every Claude Code or pi session Anvil starts in a terminal gets Anvil's MCP server, not only the purpose sessions:
+the reader works with them as with the others, and an agent that can file issues and read CI can be handed work.
+
+- **Two kinds of agent.** *Terminal agents* (Claude Code or pi in a terminal, nudged by the reader) get the token and
+  their session id through their environment, as purpose sessions do. *Scripted agents* (Guide, Review, Chat,
+  briefings: pi run by Anvil for one visible, cancellable output) do not: tools with side effects there would act
+  beyond what the reader asked for (invariant 6). A shell gets nothing.
+- **The reader's setup stays theirs.** An ordinary session runs with the reader's own `~/.claude` or `~/.pi`; Anvil
+  adds its server for the one launch, from files it writes at start in `cli/terminal/`: Claude Code's
+  `--mcp-config claude-mcp.json`, pi's `-e anvil-mcp.ts` (`pi.registerMcpServer`, the same entry). Both name the token
+  and session as `${ANVIL_MCP_TOKEN}`/`${ANVIL_SESSION}`, so argv (stored, and shown in `ps`) holds no secret.
+- **Scope.** An ordinary session lists and calls the shared tools only (issues, CI status, job logs); the proposal,
+  setup and group tools stay with their purposes (`mcp::list_tools`, `Terminals::agent_session`).
+- **Resume a conversation.** New session takes a conversation id: Anvil starts the CLI's resume (`claude --resume`,
+  `pi --session-id`) with the environment and the server above, and the session keeps that id, so its own Resume
+  reopens it again. This is how a conversation begun outside Anvil moves in with its history. A shell where the reader
+  types `claude --resume` themselves gets none of it: Anvil did not start that CLI.
+- Known limit: an issue an ordinary session files keeps the session's folder; one started in a worktree lists under no
+  repository on Local until that worktree is added (group sessions use their goal's folder instead).
+
 ## Agent sessions: Anvil's CLI directories with the reader's essentials (decided 2026-12-07)
 
 Issue, setup and group sessions keep Anvil's own CLI directories (`cli/claude`, `cli/pi`, "New issue: `/mcp`" above),

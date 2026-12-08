@@ -61,6 +61,10 @@ pub enum Request {
     },
     Attach {
         id: String,
+        /// The view's size: the screen takes it before the redraw, so wrapped lines and the cursor land where the view
+        /// draws them (a redraw at another width puts the cursor on the wrong row).
+        #[serde(default)]
+        size: Option<(u16, u16)>,
     },
     Shutdown,
 }
@@ -479,11 +483,14 @@ async fn serve(
             let _ = exit.send(()).await;
             return;
         }
-        Request::Attach { id } => {
+        Request::Attach { id, size } => {
             let Some(p) = pane(&id) else {
                 write_line(&mut write, &fail("That session is not running.")).await;
                 return;
             };
+            if let Some((cols, rows)) = size {
+                p.resize(cols, rows);
+            }
             if write_line(&mut write, &Reply::default()).await {
                 view(p, lines, write).await;
             }

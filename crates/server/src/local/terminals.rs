@@ -247,7 +247,8 @@ impl Terminals {
             return None;
         }
         let row: Option<(String, String, String)> = sqlx::query_as(
-            "SELECT purpose, kind, cwd FROM terminals WHERE id = ? AND purpose IN (?, ?, ?) AND ended_ms IS NULL",
+            "SELECT purpose, kind, cwd FROM terminals WHERE id = ? AND purpose IN ('', ?, ?, ?) AND kind != 'shell' \
+             AND ended_ms IS NULL",
         )
         .bind(id)
         .bind(ISSUE)
@@ -352,6 +353,8 @@ pub struct StartSession {
     pub size: (u16, u16),
     pub purpose: String,
     pub issue_type: String,
+    /// An ordinary agent session that reopens this conversation of the CLI's, instead of starting one.
+    pub resume: String,
 }
 pub struct Resume(pub String);
 pub struct ResumePurpose(pub String);
@@ -950,6 +953,7 @@ impl TerminalsServer {
             size,
             purpose,
             issue_type,
+            resume,
         }: StartSession,
         me: &Ctx<Self>,
     ) -> Result<TerminalSession, AppError> {
@@ -1012,11 +1016,32 @@ impl TerminalsServer {
         } else {
             prompt.to_owned()
         };
-        let argv = argv(kind, command, &shell, &id, &first).map_err(AppError::Invalid)?;
+        // A conversation reopened: the CLI's own id, the session's from now on (its Resume reopens it again).
+        let resume = resume.trim();
+        if !resume.is_empty()
+            && (!purpose.is_empty()
+                || !resume
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+        {
+            return Err(AppError::Invalid(
+                "Only an ordinary Claude Code or pi session reopens a conversation, named by its id.".into(),
+            ));
+        }
+        let built = if resume.is_empty() {
+            argv(kind, command, &shell, &id, &first).map_err(AppError::Invalid)?
+        } else {
+            resume_argv(kind, command, resume).map_err(AppError::Invalid)?
+        };
+        let argv = self.with_anvil(kind, purpose, built);
         {
             let env = self.env(kind, purpose, &id);
             self.spawn(&id, &argv, cwd, size, env).await?;
-            let agent_session = if kind == Kind::Shell { "" } else { id.as_str() };
+            let agent_session = match (kind, resume) {
+                (Kind::Shell, _) => "",
+                (_, "") => id.as_str(),
+                (_, r) => r,
+            };
             sqlx::query(
                 "INSERT INTO terminals (id, kind, cwd, argv, prompt, agent_session_id, started_ms, purpose, state, \
                  issue_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1102,7 +1127,11 @@ impl TerminalsServer {
         }
         let kind = Kind::parse(&kind).unwrap_or(Kind::Shell);
         let command = command(&self.shared.pool, kind).await?;
-        let argv = resume_argv(kind, &command, &agent).map_err(AppError::Precondition)?;
+        let argv = self.with_anvil(
+            kind,
+            &purpose,
+            resume_argv(kind, &command, &agent).map_err(AppError::Precondition)?,
+        );
         let env = self.env(kind, &purpose, id);
         self.spawn(id, &argv, &cwd, (0, 0), env).await?;
         sqlx::query(
@@ -1215,11 +1244,23 @@ impl TerminalsServer {
 
     /// The extra environment a session gets: a purpose session's CLI directory, MCP token and id.
     fn env(&self, kind: Kind, purpose: &str, id: &str) -> Vec<(String, String)> {
-        if !purpose.is_empty() && kind != Kind::Shell {
-            self.shared.cli.env(kind, id)
-        } else {
-            vec![]
+        match (kind, purpose) {
+            (Kind::Shell, _) => vec![],
+            (_, "") => self.shared.cli.terminal_env(id),
+            _ => self.shared.cli.env(kind, id),
         }
+    }
+
+    /// An ordinary agent session's command gets Anvil's MCP server for this launch, before its own arguments.
+    fn with_anvil(&self, kind: Kind, purpose: &str, mut argv: Vec<String>) -> Vec<String> {
+        if purpose.is_empty() && !argv.is_empty() {
+            let at = argv
+                .iter()
+                .position(|a| a == "--session-id" || a == "--resume")
+                .unwrap_or(argv.len());
+            argv.splice(at..at, self.shared.cli.terminal_args(kind));
+        }
+        argv
     }
 }
 
@@ -1441,7 +1482,16 @@ async fn view(
     };
     let (read, mut write) = stream.into_split();
     let mut lines = BufReader::new(read).lines();
-    let Some(attach) = line(&Request::Attach { id }) else {
+    // A view sends its size first: it goes with the attach, so the redraw is drawn at the view's width.
+    let first = tokio::time::timeout(Duration::from_millis(500), typed.recv())
+        .await
+        .ok()
+        .flatten();
+    let (size, pending) = match first {
+        Some(Input::Resize(cols, rows)) => (Some((cols, rows)), None),
+        other => (None, other),
+    };
+    let Some(attach) = line(&Request::Attach { id, size }) else {
         return;
     };
     let accepted = match write.write_all(&attach).await {
@@ -1453,6 +1503,17 @@ async fn view(
         .is_none_or(|r| r.error.is_some())
     {
         return;
+    }
+    // Keystrokes that came before any size go on after the attach.
+    if let Some(Input::Bytes(bytes)) = pending {
+        let typed = In {
+            input: Some(B64.encode(&bytes)),
+            ..Default::default()
+        };
+        let Some(l) = line(&typed) else { return };
+        if write.write_all(&l).await.is_err() {
+            return;
+        }
     }
     loop {
         tokio::select! {

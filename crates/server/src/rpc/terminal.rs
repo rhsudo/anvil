@@ -90,6 +90,7 @@ impl TerminalService for TerminalSvc {
                 size,
                 purpose: r.purpose,
                 issue_type: r.issue_type,
+                resume: r.resume,
             })
             .await
             .map_err(app_error)?;

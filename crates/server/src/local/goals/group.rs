@@ -199,6 +199,7 @@ impl StartJob {
                 size: (0, 0),
                 purpose: GROUP.to_owned(),
                 issue_type: String::new(),
+                resume: String::new(),
             })
             .await?;
         let linked = async {
