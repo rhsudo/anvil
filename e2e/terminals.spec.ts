@@ -96,6 +96,8 @@ test('an agent terminal runs beside a review, survives a reload and a second tab
 		await expect(panel.getByRole('tab', { name: 'fix the bug' })).toBeVisible();
 		await expect(screen(page)).toContainText('you said: hello');
 		await panel.getByRole('button', { name: '+ New session' }).click();
+		// The panel lists the sessions in its own folder; a repository session runs in the main checkout, so it isn't offered.
+		await expect(panel.getByLabel(/Repository session/)).toHaveCount(0);
 		await panel.getByLabel('Shell').check();
 		await expect(panel.getByLabel('First prompt (optional)')).toHaveCount(0);
 		await panel.getByRole('button', { name: 'Start' }).click();
@@ -166,6 +168,52 @@ test('a view whose session cannot attach says it ended instead of retrying forev
 	}
 });
 
+// A redraw is drawn at the width the view had when it connected. If the view narrows before the redraw arrives
+// (the layout settling), it must take the redraw at that width first and only then fit, or the long line wraps
+// differently from where the redraw put the cursor and the next output overwrites a line (CI lost `ready` this way).
+test('a view that narrows before its redraw arrives keeps every line', async ({ page }) => {
+	await setCommands(page, fake);
+	try {
+		const dir = repo();
+		await page.setViewportSize({ width: 1600, height: 900 });
+		await page.goto('/local');
+		await page.getByLabel('Repository folder').fill(dir);
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
+		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: 'New session in main' }).click();
+		// A prompt long enough to wrap over a different number of rows at the two widths.
+		await page.getByLabel('First prompt (optional)').fill(`long ${'word '.repeat(60)}end`);
+		await page.getByRole('button', { name: 'Start' }).click();
+		await expect(screen(page)).toContainText('ready');
+		// Hold what the session sends (the redraw first) until the view has narrowed.
+		const held: (string | Buffer)[] = [];
+		let release = () => {};
+		await page.routeWebSocket(/\/terminal\//, (ws) => {
+			const server = ws.connectToServer();
+			let holding = true;
+			server.onMessage((m) => (holding ? held.push(m) : ws.send(m)));
+			release = () => {
+				holding = false;
+				for (const m of held.splice(0)) ws.send(m);
+			};
+		});
+		await page.reload();
+		await expect.poll(() => held.length).toBeGreaterThan(0);
+		await page.setViewportSize({ width: 900, height: 900 });
+		await page.waitForTimeout(500);
+		release();
+		await say(page, 'after');
+		await expect(screen(page)).toContainText('after');
+		await expect(screen(page)).toContainText('ready');
+		await page.unrouteAll();
+		await page.getByRole('button', { name: 'Stop' }).click();
+		await page.getByRole('link', { name: 'Local' }).click();
+		await page.getByTestId('terminal-session').getByRole('button', { name: 'Dismiss' }).click();
+		await expect(page.getByTestId('terminal-session')).toHaveCount(0);
+	} finally {
+		await setCommands(page, '');
+	}
+});
+
 // Resume a conversation: New session reopens a conversation of the reader's by its id, with Anvil's server added
 // (docs/decisions.md, "Terminal agents get Anvil's tools"); the first prompt is not offered.
 test('New session resumes a conversation by its id', async ({ page }) => {
@@ -181,6 +229,37 @@ test('New session resumes a conversation by its id', async ({ page }) => {
 		await page.getByRole('button', { name: 'Start' }).click();
 		await expect(screen(page)).toContainText(/argv:--mcp-config\|\/[^|]*\/terminal\/claude-mcp\.json\|--resume\|conv-42ready/);
 		await page.getByRole('button', { name: 'Stop' }).click();
+		await page.getByRole('link', { name: 'Local' }).click();
+		await page.getByTestId('terminal-session').getByRole('button', { name: 'Dismiss' }).click();
+		await expect(page.getByTestId('terminal-session')).toHaveCount(0);
+	} finally {
+		await setCommands(page, '');
+	}
+});
+
+// A repository session from New session: the reader's own setup plus Anvil's server and draft gate, reopening a
+// conversation (docs/decisions.md, "One session per repository"); Start again gives the same session, not a second.
+test('New session starts the repository session, reopening a conversation, and only one', async ({ page }) => {
+	await setCommands(page, fake);
+	try {
+		const dir = repo();
+		await page.goto('/local');
+		await page.getByLabel('Repository folder').fill(dir);
+		await page.getByRole('button', { name: 'Add', exact: true }).click();
+		const region = page.getByRole('region', { name: basename(dir), exact: true });
+		await region.getByRole('button', { name: 'New session in main' }).click();
+		await page.getByLabel(/Repository session/).check();
+		await page.getByLabel('Resume a conversation (optional)').fill('conv-7');
+		await page.getByRole('button', { name: 'Start' }).click();
+		await expect(screen(page)).toContainText(/--mcp-config\|[^|]*claude-mcp\.json\|--settings\|[^|]*claude-repo-settings\.json\|--resume\|conv-7ready/);
+		const first = new URL(page.url()).searchParams.get('id');
+		await page.getByRole('link', { name: 'Local' }).click();
+		await region.getByRole('button', { name: 'New session in main' }).click();
+		await page.getByLabel(/Repository session/).check();
+		await page.getByRole('button', { name: 'Start' }).click();
+		await expect(page).toHaveURL(new RegExp(`id=${first}`));
+		// Idle, Cancel ends it; then it's dismissed like any ended session.
+		await page.getByRole('button', { name: 'Cancel' }).click();
 		await page.getByRole('link', { name: 'Local' }).click();
 		await page.getByTestId('terminal-session').getByRole('button', { name: 'Dismiss' }).click();
 		await expect(page.getByTestId('terminal-session')).toHaveCount(0);

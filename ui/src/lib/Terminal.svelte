@@ -44,6 +44,11 @@
 			if (ws?.readyState === WebSocket.OPEN) ws.send(data);
 		};
 		const resize = () => send(JSON.stringify({ resize: [term.cols, term.rows] }));
+		// The redraw is drawn at the width the view had when it connected: a fit before it's written would wrap its long
+		// lines away from where it puts the cursor, and the next output would overwrite a line. So fits wait for it.
+		let drawn = true;
+		let refit = false;
+		const fitNow = () => (drawn ? fit.fit() : (refit = true));
 
 		async function connect(fresh: boolean) {
 			let token: string;
@@ -64,6 +69,7 @@
 			ws.onopen = () => {
 				opened = true;
 				closed = '';
+				drawn = false;
 				term.reset();
 				resize();
 			};
@@ -71,10 +77,17 @@
 			ws.onmessage = (e: { data: unknown }) => {
 				received = true;
 				empty = 0;
-				term.write(new Uint8Array(e.data as ArrayBuffer));
+				const bytes = new Uint8Array(e.data as ArrayBuffer);
+				if (drawn) return void term.write(bytes);
+				term.write(bytes, () => {
+					drawn = true;
+					if (refit) fit.fit();
+					refit = false;
+				});
 			};
 			ws.onclose = () => {
 				if (stopped) return;
+				drawn = true;
 				// Open until now: Anvil restarted (the session lives on in its helper) or the session ended. Ask again;
 				// a refusal then says which.
 				if (opened && !received) empty++;
@@ -89,7 +102,7 @@
 		const typed = term.onData((d) => send(encoder.encode(d)));
 		const binary = term.onBinary((d) => send(Uint8Array.from(d, (c) => c.charCodeAt(0))));
 		const sized = term.onResize(resize);
-		const observer = new ResizeObserver(() => fit.fit());
+		const observer = new ResizeObserver(fitNow);
 		observer.observe(box);
 		term.focus();
 
