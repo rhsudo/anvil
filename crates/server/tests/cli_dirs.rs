@@ -130,6 +130,20 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
             Some(r"'/Apps/Anvil'\''s app/anvil-app' hook stop '/data/Application Support/a.sock'")
         )
     );
+    // PreToolUse: the draft gate on ExitPlanMode, and the branch guard on Bash beside it.
+    let pre = &settings()["hooks"]["PreToolUse"];
+    assert_eq!(pre[0]["matcher"], "ExitPlanMode");
+    assert_eq!(
+        (
+            pre[1]["matcher"].as_str(),
+            pre[1]["hooks"][0]["command"].as_str()
+        ),
+        (
+            Some("Bash"),
+            Some(r"'/Apps/Anvil'\''s app/anvil-app' hook git '/data/Application Support/a.sock'")
+        )
+    );
+    assert!(root.join("pi/extensions/anvil-git.ts").exists());
     let pi_stop = std::fs::read_to_string(root.join("pi/extensions/anvil-stop.ts")).unwrap();
     assert!(
         pi_stop.contains("const SOCKET = \"/data/Application Support/a.sock\";")
