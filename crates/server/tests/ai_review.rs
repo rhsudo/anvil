@@ -641,3 +641,102 @@ async fn a_run_outlives_its_ipc_watcher() {
     ipc.cancel(1);
     assert!(t.settled(&pr).await["result"].is_object());
 }
+
+/// `review_status` and `review_findings` (goals/terminal-agents-can-read-a-pr-s-ai-revie): an ordinary terminal
+/// session reads its folder's AI review, missing, running, done and reviewed at an older head; never starting one.
+#[tokio::test]
+async fn a_terminal_agent_reads_its_folders_ai_review() {
+    anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
+    let t = setup(&[("FAKE_PI_DELAY_MS", "1500".into())]).await;
+    let socket = t.dir.path().join("anvil.sock");
+    let actors = &t.a.actors;
+    anvil_server::local::mcp::serve(
+        &socket,
+        actors.issues.clone(),
+        actors.goals.clone(),
+        actors.terminals.clone(),
+        actors.pr.clone(),
+        actors.ai_reviews.clone(),
+    )
+    .unwrap();
+    actors.terminals.cli().write(&socket).unwrap();
+    t.a.call(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "terminals": { "claudeCommand": "sh -c 'exec cat' fake" } } }),
+    )
+    .await;
+    let r =
+        t.a.call(
+            "TerminalService/StartTerminal",
+            json!({ "kind": "claude", "cwd": t.repo, "prompt": "", "purpose": "" }),
+        )
+        .await;
+    let session = r["session"]["id"].as_str().unwrap().to_owned();
+    let token = std::fs::read_to_string(t.dir.path().join("cli/mcp-token")).unwrap();
+    let meta = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                       "io.modelcontextprotocol/clientCapabilities": {} });
+    let tool = |name: &str| {
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                           "params": { "name": name, "arguments": {}, "_meta": meta } });
+        let (socket, token, session) = (socket.clone(), token.clone(), session.clone());
+        async move {
+            let r = mcp_relay(&socket, Some(&token), &session, &body)
+                .await
+                .unwrap();
+            r["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{r}"))
+                .to_owned()
+        }
+    };
+
+    let list = mcp_relay(
+        &socket,
+        Some(&token),
+        &session,
+        &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": { "_meta": meta } }),
+    )
+    .await
+    .unwrap();
+    let names = list["result"]["tools"].to_string();
+    assert!(
+        names.contains("\"review_status\"") && names.contains("\"review_findings\""),
+        "{names}"
+    );
+
+    // Missing.
+    for name in ["review_status", "review_findings"] {
+        assert!(tool(name).await.starts_with("none: no AI review yet"));
+    }
+
+    // Running: marked unfinished, with nothing finished yet.
+    let pr = t.local();
+    t.start(&pr, "standard").await;
+    let r = tool("review_findings").await;
+    assert!(r.starts_with("running"), "{r}");
+    assert!(!r.contains("last review"), "{r}");
+
+    // Done, at the current head: the findings are Copy as Markdown's text.
+    let head = t.settled(&pr).await["result"]["headSha"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = tool("review_status").await;
+    assert!(
+        r.starts_with("done.\n")
+            && r.contains(&format!("head {head} (the current head)"))
+            && r.contains("1 important, 3 nit, 1 pre-existing"),
+        "{r}"
+    );
+    let md =
+        t.a.call("AiReviewService/GetReviewMarkdown", json!({"pr": pr}))
+            .await;
+    let r = tool("review_findings").await;
+    assert!(r.ends_with(md["text"].as_str().unwrap()), "{r}");
+    assert!(r.contains("[pre_existing] The repo has no tests."), "{r}");
+
+    // An edit moves the head: the findings are about an older one.
+    std::fs::write(t.repo.join("a.txt"), "changed after the review\n").unwrap();
+    let r = tool("review_findings").await;
+    assert!(r.contains(&format!("head {head} (an older head")), "{r}");
+}

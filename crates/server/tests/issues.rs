@@ -356,7 +356,14 @@ async fn an_ordinary_terminal_agent_gets_anvils_shared_tools_for_its_launch_only
             .map(|t| t["name"].as_str().unwrap().to_owned())
             .collect();
         assert!(
-            names.iter().any(|n| n == "issue_create") && names.iter().any(|n| n == "ci_status"),
+            [
+                "issue_create",
+                "ci_status",
+                "review_status",
+                "review_findings"
+            ]
+            .iter()
+            .all(|t| names.iter().any(|n| n == t)),
             "{session}: {names:?}"
         );
         assert!(

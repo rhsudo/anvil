@@ -297,8 +297,9 @@ the reader works with them as with the others, and an agent that can file issues
   adds its server for the one launch, from files it writes at start in `cli/terminal/`: Claude Code's
   `--mcp-config claude-mcp.json`, pi's `-e anvil-mcp.ts` (`pi.registerMcpServer`, the same entry). Both name the token
   and session as `${ANVIL_MCP_TOKEN}`/`${ANVIL_SESSION}`, so argv (stored, and shown in `ps`) holds no secret.
-- **Scope.** An ordinary session lists and calls the shared tools only (issues, CI status, job logs); the proposal,
-  setup and group tools stay with their purposes (`mcp::list_tools`, `Terminals::agent_session`).
+- **Scope.** An ordinary session lists and calls the shared tools only (issues, CI status, job logs, a PR's AI review:
+  `review_status`, `review_findings`); the proposal, setup and group tools stay with their purposes
+  (`mcp::list_tools`, `Terminals::agent_session`).
 - **Resume a conversation.** New session takes a conversation id: Anvil starts the CLI's resume (`claude --resume`,
   `pi --session-id`) with the environment and the server above, and the session keeps that id, so its own Resume
   reopens it again. This is how a conversation begun outside Anvil moves in with its history. A shell where the reader
