@@ -141,6 +141,37 @@ impl CliDirs {
         ]
     }
 
+    /// A repository session runs the reader's own setup, like an ordinary one (their memories, conversations and
+    /// plugins), plus Anvil's MCP server and, for Claude Code, the draft gate on leaving plan mode. No Stop hook and no
+    /// branch guard: it orchestrates itself.
+    pub fn repo_args(&self, kind: Kind) -> Vec<String> {
+        let mut args = self.terminal_args(kind);
+        if kind == Kind::Claude {
+            let settings = self.terminal().join("claude-repo-settings.json");
+            args.extend([
+                "--settings".to_owned(),
+                settings.to_string_lossy().into_owned(),
+            ]);
+        }
+        args
+    }
+
+    /// An Anvil skill's file, for a repository session to read: it runs the reader's own setup, which doesn't load
+    /// Anvil's skills.
+    pub fn skill_file(&self, kind: Kind, name: &str) -> PathBuf {
+        self.dir(kind).join("skills").join(name).join("SKILL.md")
+    }
+
+    /// A repository session's environment: an ordinary one's, with the long tool timeout a proposal waiting for the
+    /// reader needs.
+    pub fn repo_env(&self, kind: Kind, session: &str) -> Vec<(String, String)> {
+        let mut env = self.terminal_env(session);
+        if kind == Kind::Claude {
+            env.push(("MCP_TOOL_TIMEOUT".to_owned(), (WAIT_S * 1000).to_string()));
+        }
+        env
+    }
+
     /// Installs the skills, the MCP entry and the Stop hook for Anvil's `socket` in both directories, and links pi's
     /// models and sign-ins. The MCP entry and the hook run this binary (`relay`). Anything else in them (what the
     /// reader installed) is kept. Every step is tried; the errors of those that failed come back together.
@@ -168,6 +199,16 @@ impl CliDirs {
                 self.terminal().join("claude-mcp.json"),
                 json!({ "mcpServers": { SERVER: claude_entry } }).to_string(),
             )?;
+            // A repository session's extra Claude Code settings, layered on the reader's own (`--settings`).
+            std::fs::write(
+                self.terminal().join("claude-repo-settings.json"),
+                json!({ "hooks": { "PreToolUse": [{ "matcher": "ExitPlanMode", "hooks": [{
+                    "type": "command",
+                    "command": format!("{} hook plan {}", quoted(&bin), quoted(&socket)),
+                    "timeout": 86400,
+                }] }] } })
+                .to_string(),
+            )?;
             std::fs::write(
                 self.terminal().join("anvil-mcp.ts"),
                 format!(
@@ -175,7 +216,12 @@ impl CliDirs {
                      otherwise).\nexport default function (pi: {{ registerMcpServer(name: string, config: object): void }}) \
                      {{\n\tpi.registerMcpServer({}, {});\n}}\n",
                     json!(SERVER),
-                    entry
+                    // pi's own default is 60s: a proposal waits for the reader, a step for its verify.
+                    {
+                        let mut pi_entry = entry.clone();
+                        pi_entry["timeout"] = json!(WAIT_S);
+                        pi_entry
+                    }
                 ),
             )
         }));

@@ -358,7 +358,7 @@ fn repo_tools() -> Vec<Tool> {
     vec![
         tool(
             "goal_create",
-            "Create a goal from a saved issue of this repository and set it up yourself, as the goal-setup skill says: \
+            "Create a goal from a saved issue of this repository and set it up yourself, as Anvil's goal-setup skill says: \
              propose_interview, propose_facts and propose_plan each wait for the reader on the goal page. Once the \
              plan is approved, the reader Closes the setup and the goal is ready.",
             json!({
@@ -370,7 +370,7 @@ fn repo_tools() -> Vec<Tool> {
         tool(
             "group_start",
             "Start group n of a ready goal of this repository and work on it yourself: Anvil makes its worktree and \
-             branch (no new session). Work in that worktree, as the group-session skill says: plan the group in plan \
+             branch (no new session). Work in that worktree, as Anvil's group-session skill says: plan the group in plan \
              mode (the reader approves it), complete_step each step, then finish_group; the reader Closes.",
             json!({
                 "type": "object",
@@ -863,16 +863,31 @@ impl Mcp {
                 "That belongs to {cwd}, not to this session's repository {repo}."
             )));
         }
+        // Its own setup doesn't load Anvil's skills: the replies name their files.
+        let skill = |name: &str| {
+            self.terminals
+                .cli()
+                .skill_file(kind, name)
+                .display()
+                .to_string()
+        };
         match name {
+            "group_start" if kind == anvil_core::local::terminal::Kind::Pi => Err(AppError::Precondition(
+                "A pi repository session can't work on a group yet: pi has no plan gate there, and a step needs the \
+                 group's plan approved in Anvil. Start the group from the goal page, or use Claude Code."
+                    .into(),
+            )),
             "goal_create" => {
                 let goal = self
                     .goals
                     .create_goal(&field("issue"), kind.as_str(), session)
                     .await?;
                 Ok(format!(
-                    "created goal {} ({}). Set it up with the goal-setup skill: propose_interview, propose_facts and \
-                     propose_plan each wait for the reader on the goal page; then the reader Closes the setup.",
-                    goal.slug, goal.id
+                    "created goal {} ({}). Read {} and follow it: propose_interview, propose_facts and propose_plan \
+                     each wait for the reader on the goal page; then the reader Closes the setup.",
+                    goal.slug,
+                    goal.id,
+                    skill("goal-setup")
                 ))
             }
             "group_start" => {
@@ -881,8 +896,9 @@ impl Mcp {
                     .start_group_here(&field("goal"), n, kind.as_str(), session)
                     .await?;
                 Ok(format!(
-                    "started group {n}: work in its worktree (below), reading goals/<slug>/brief.md there first, as \
-                     the group-session skill says.\n\n{status}"
+                    "started group {n}: work in its worktree (below), reading goals/<slug>/brief.md there first, and \
+                     follow {}.\n\n{status}",
+                    skill("group-session")
                 ))
             }
             _ => {

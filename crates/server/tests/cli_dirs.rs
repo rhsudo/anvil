@@ -79,6 +79,12 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
         serde_json::from_str(&std::fs::read_to_string(root.join("pi/mcp.json")).unwrap()).unwrap();
     assert_eq!(entry(&pi["mcpServers"]["anvil"]), relay);
     assert_eq!(pi["mcpServers"]["anvil"]["timeout"], 86400);
+    // An ordinary or repository pi session gets the same long timeout through its launch extension; Claude Code's
+    // launch file has none (its timeout is MCP_TOOL_TIMEOUT).
+    let extension = std::fs::read_to_string(root.join("terminal/anvil-mcp.ts")).unwrap();
+    assert!(extension.contains("\"timeout\":86400"), "{extension}");
+    let launch = std::fs::read_to_string(root.join("terminal/claude-mcp.json")).unwrap();
+    assert!(!launch.contains("timeout"), "{launch}");
     // Attribution off: no Co-Authored-By trailer, no "Generated with" line.
     let settings = || -> Value {
         serde_json::from_str(&std::fs::read_to_string(root.join("claude/settings.json")).unwrap())

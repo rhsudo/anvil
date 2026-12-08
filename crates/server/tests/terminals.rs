@@ -835,3 +835,61 @@ async fn a_session_is_named_by_what_it_is_for() {
     let s = session_until(&base, &bare, |s| s["running"] == true).await;
     assert!(s.get("title").is_none(), "{s}");
 }
+
+#[tokio::test]
+async fn a_repository_session_runs_the_readers_own_setup_with_anvils_tools_and_may_reopen_a_conversation()
+ {
+    let (dir, base) = setup().await;
+    // Prints which config directory and tool timeout it got, then its arguments.
+    let fake = r#"sh -c 'stty -echo; printf "cfg:%s|timeout:%s|argv:" "${CLAUDE_CONFIG_DIR:-mine}" "${MCP_TOOL_TIMEOUT:-none}"; printf "%s|" "$@"; printf "\nready\n"; while IFS= read -r l; do printf "%s\n" "$l"; done' fake"#;
+    let (status, _) = call(
+        &base,
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "terminals": { "claudeCommand": fake, "piCommand": FAKE } } }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(git.success());
+    let (status, r) = call(
+        &base,
+        "TerminalService/StartTerminal",
+        json!({ "kind": "claude", "cwd": repo, "purpose": "repo", "resume": "conv-1", "cols": 200, "rows": 30 }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    let id = r["session"]["id"].as_str().unwrap().to_owned();
+    let mut s = view(&base, &id).await;
+    let out = read_until(&mut s, "ready").await.replace("\r\n", "");
+    let terminal = dir.path().join("cli/terminal");
+    assert!(
+        out.contains(&format!(
+            "cfg:mine|timeout:86400000|argv:--mcp-config|{}|--settings|{}|--resume|conv-1|",
+            terminal.join("claude-mcp.json").display(),
+            terminal.join("claude-repo-settings.json").display()
+        )),
+        "{out:?}"
+    );
+    // Only the draft gate is added: no Stop hook and no branch guard, it orchestrates itself.
+    let settings = std::fs::read_to_string(terminal.join("claude-repo-settings.json")).unwrap();
+    assert!(
+        settings.contains("hook plan")
+            && !settings.contains("hook stop")
+            && !settings.contains("hook git"),
+        "{settings}"
+    );
+    // A purpose session Anvil drives still can't reopen a conversation.
+    let (status, r) = call(
+        &base,
+        "TerminalService/StartTerminal",
+        json!({ "kind": "claude", "cwd": repo, "purpose": "setup", "resume": "conv-1" }),
+    )
+    .await;
+    assert_ne!(status, 200, "{r}");
+}
