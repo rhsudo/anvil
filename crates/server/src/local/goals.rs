@@ -553,6 +553,17 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
+    /// The kinds of the goal's proposals waiting for the reader (interview, plan, draft…).
+    pub fn waiting(&self, id: &str) -> Vec<String> {
+        let board = self.board.watch();
+        let got = board.borrow();
+        got.proposals
+            .iter()
+            .filter(|p| p.goal_id == id)
+            .map(|p| p.kind.clone())
+            .collect()
+    }
+
     /// Every goal, newest first.
     pub async fn list(&self) -> Result<Vec<Goal>, AppError> {
         self.server.send(goal::List).await.map_err(down)?

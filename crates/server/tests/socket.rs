@@ -109,18 +109,26 @@ async fn the_mcp_relay_outlives_an_anvil_restart() {
         .unwrap();
     let mut stdin = relay.stdin.take().unwrap();
     let mut lines = tokio::io::BufReader::new(relay.stdout.take().unwrap()).lines();
+    // Notifications from Anvil or the relay, in order; `ask` returns the next answer.
+    let mut notes: Vec<String> = vec![];
     let mut ask = async |msg: serde_json::Value| -> Option<serde_json::Value> {
         stdin
             .write_all(format!("{msg}\n").as_bytes())
             .await
             .unwrap();
         msg.get("id")?;
-        let line = tokio::time::timeout(std::time::Duration::from_secs(10), lines.next_line())
-            .await
-            .expect("an answer")
-            .unwrap()
-            .expect("the relay is still there");
-        Some(serde_json::from_str(&line).unwrap())
+        loop {
+            let line = tokio::time::timeout(std::time::Duration::from_secs(10), lines.next_line())
+                .await
+                .expect("an answer")
+                .unwrap()
+                .expect("the relay is still there");
+            let got: serde_json::Value = serde_json::from_str(&line).unwrap();
+            match got["method"].as_str() {
+                Some(method) if got.get("id").is_none() => notes.push(method.to_owned()),
+                _ => return Some(got),
+            }
+        }
     };
     let list = |id: u64| json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list" });
     let init = ask(
@@ -131,6 +139,11 @@ async fn the_mcp_relay_outlives_an_anvil_restart() {
     .await
     .unwrap();
     assert!(init["result"].is_object(), "{init}");
+    assert_eq!(
+        init["result"]["capabilities"]["tools"]["listChanged"],
+        json!(true),
+        "{init}"
+    );
     ask(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await;
     assert!(ask(list(1)).await.unwrap()["result"]["tools"].is_array());
 
@@ -161,6 +174,8 @@ async fn the_mcp_relay_outlives_an_anvil_restart() {
     };
     assert!(r["result"]["tools"].is_array(), "{r}");
     again.kill().await.unwrap();
+    // The CLI was told to read the list again, once: a rebuilt Anvil's new tools reach a running session.
+    assert_eq!(notes, ["notifications/tools/list_changed"]);
 }
 
 #[tokio::test]

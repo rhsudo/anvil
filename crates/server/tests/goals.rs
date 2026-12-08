@@ -2300,3 +2300,63 @@ async fn one_shot_merged_pr_closes_the_issue_and_finishes_the_goal() {
         "{list}"
     );
 }
+
+#[tokio::test]
+async fn goal_status_shows_a_one_shot_goal_its_group_and_what_it_waits_on() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let (goal, session) = one_shot(&a, &issue, false).await;
+    let token = a.token();
+    let tool = |args: Value| {
+        let (socket, token, session) = (a.socket(), token.clone(), session.clone());
+        async move { mcp(&socket, &token, &session, "goal_status", args).await }
+    };
+
+    let by_goal = tool(json!({ "goal": goal })).await;
+    assert!(by_goal.starts_with(&format!("goal {goal} (")), "{by_goal}");
+    assert!(by_goal.contains(&format!("issue {issue}: ")), "{by_goal}");
+    assert!(
+        by_goal.contains(&format!(
+            "group 1 \"Speed up reviews\": running; session {session}"
+        )),
+        "{by_goal}"
+    );
+    assert!(
+        by_goal.ends_with("waits on: group 1's session: its plan\n"),
+        "{by_goal}"
+    );
+    assert_eq!(tool(json!({ "issue": issue })).await, by_goal);
+    let list = tool(json!({})).await;
+    assert!(
+        list.contains(&format!("goal {goal} (")) && list.contains(": ready: "),
+        "{list}"
+    );
+    assert!(
+        tool(json!({ "issue": "nope" }))
+            .await
+            .contains("has no goal")
+    );
+    assert!(!tool(json!({ "goal": "nope" })).await.starts_with("goal "));
+
+    // The session's draft waits for the reader: that is what the goal waits on.
+    let leaving = plan_hook(
+        &a,
+        &session,
+        "Do it.\n\n- [ ] Write a.txt — verify: `test -f a.txt`\n",
+    );
+    waiting(&a, &session, "draft").await;
+    let now = tool(json!({ "goal": goal })).await;
+    assert!(
+        now.ends_with("waits on: the reader's decision on the draft\n"),
+        "{now}"
+    );
+    decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
+    leaving.await.unwrap();
+    let after = tool(json!({ "goal": goal })).await;
+    assert!(after.contains("steps 0/1 done"), "{after}");
+    assert!(
+        after.ends_with("waits on: group 1's session: step 1.1 Write a.txt\n"),
+        "{after}"
+    );
+}
