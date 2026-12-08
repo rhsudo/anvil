@@ -10,7 +10,8 @@ import { scratch } from './scratch.ts';
 // fake CLI proposes through Anvil's /mcp as a real one would; the proposal waits beside the terminal, and the
 // reader's comments and decision come back to the agent as Plannotator-style feedback.
 
-const fake = `node ${join(import.meta.dirname, '../tests/fake-cli/fake-cli.mjs')}`;
+// Quoted: the server splits the command like a shell, and the checkout's path may hold a space.
+const fake = `node ${JSON.stringify(join(import.meta.dirname, '../tests/fake-cli/fake-cli.mjs'))}`;
 
 function repo(origin = ''): string {
 	const dir = scratch('issue-');

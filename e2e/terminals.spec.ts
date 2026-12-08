@@ -9,7 +9,8 @@ import { scratch } from './scratch.ts';
 // would) in a real PTY. It takes the first prompt and a session id, echoes typing, follows resizes, survives a reload
 // and a second tab, shows in the header, wants the reader after a bell, sits beside a review, and stops.
 
-const fake = `node ${join(import.meta.dirname, '../tests/fake-cli/fake-cli.mjs')}`;
+// Quoted: the server splits the command like a shell, and the checkout's path may hold a space.
+const fake = `node ${JSON.stringify(join(import.meta.dirname, '../tests/fake-cli/fake-cli.mjs'))}`;
 
 function repo(): string {
 	const dir = scratch('term-');

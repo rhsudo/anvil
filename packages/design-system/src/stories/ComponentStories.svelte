@@ -27,6 +27,7 @@
 		SettingsForm,
 		Sheet,
 		Sidebar,
+		SplitButton,
 		StatusBar,
 		TabStrip,
 		Tag,
@@ -76,6 +77,17 @@
 	let waitingOpen = $state(false);
 	let activeTab = $state('pr-60');
 	let currentNav = $state('overview');
+	let splitMode = $state('Set up goal');
+	let splitCli = $state('Claude Code');
+	const pick = (value: string, chosen: string) => ({ label: value, hint: value === chosen ? '✓' : undefined });
+	const splitItems = $derived([
+		{ caption: 'Mode' },
+		{ ...pick('Set up goal', splitMode), onselect: () => (splitMode = 'Set up goal') },
+		{ ...pick('One-shot', splitMode), onselect: () => (splitMode = 'One-shot') },
+		{ caption: 'CLI' },
+		{ ...pick('Claude Code', splitCli), onselect: () => (splitCli = 'Claude Code') },
+		{ ...pick('pi', splitCli), onselect: () => (splitCli = 'pi') }
+	]);
 
 	const tabs = [
 		{ id: 'pr-66', title: 'Tauri 3: the app', number: 66, status: 'checks' as const },
@@ -162,6 +174,14 @@
 			<Button disabled>Disabled</Button>
 			<Button pressed={true}>Pinned</Button>
 			<Button variant="primary"><Icon name="refresh" size={12} />Refresh</Button>
+		</div>
+	</StorySection>
+
+	<StorySection title="Split button" note="One action and its choices: the main part runs the chosen action, the right part (about 20%) opens a menu of choices. ArrowDown, Enter or Space on it opens the menu.">
+		<div class="flex flex-wrap items-center gap-2">
+			<SplitButton label="{splitMode} with {splitCli}" items={splitItems} onclick={() => {}} />
+			<SplitButton variant="default" label="Set up goal with pi" items={splitItems} />
+			<SplitButton label="Disabled" items={splitItems} disabled />
 		</div>
 	</StorySection>
 
