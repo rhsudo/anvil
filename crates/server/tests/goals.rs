@@ -1458,7 +1458,7 @@ async fn cancel_after_a_refused_close_clears_its_branch_on_origin_and_its_pr_so_
     let r = a
         .refused("TerminalService/CancelSession", json!({ "id": session }))
         .await;
-    assert!(r.contains("PR #5 is still open on Forgejo"), "{r}");
+    assert!(r.contains("PR #5 lost its branch on origin"), "{r}");
     assert_eq!(
         git(&bare, &["branch", "--list", &branch]),
         "",
@@ -1824,4 +1824,479 @@ async fn a_session_reads_ci_for_its_branch_head_or_a_pr_without_the_token() {
     for r in &said {
         assert!(!r.contains(support::TOKEN), "{r}");
     }
+}
+
+/// One-shot on `issue`: the goal's id and the group session's.
+async fn one_shot(a: &Anvil, issue: &str, open_pr: bool) -> (String, String) {
+    let r = a
+        .ok(
+            "GoalService/OneShot",
+            json!({ "issueId": issue, "kind": "claude", "openPr": open_pr }),
+        )
+        .await;
+    (
+        r["goal"]["id"].as_str().unwrap().to_owned(),
+        r["sessionId"].as_str().unwrap().to_owned(),
+    )
+}
+
+async fn issue_state(a: &Anvil, issue: &str) -> String {
+    let i = a.ok("IssueService/GetIssue", json!({ "id": issue })).await;
+    i["issue"]["state"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn one_shot_creates_a_ready_goal_of_one_group_and_starts_it() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let (goal, session) = one_shot(&a, &issue, false).await;
+
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(
+        (
+            got["goal"]["progress"].as_str(),
+            got["goal"]["issueId"].as_str()
+        ),
+        (Some("ready"), Some(issue.as_str())),
+        "{got}"
+    );
+    assert!(
+        got["goal"]["sessionId"].is_null(),
+        "no setup session: {got}"
+    );
+    let groups = got["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{got}");
+    let g1 = group(&got, 1);
+    assert_eq!(
+        (
+            g1["title"].as_str(),
+            g1["summary"].as_str(),
+            g1["state"].as_str(),
+            g1["sessionId"].as_str()
+        ),
+        (
+            Some("Speed up reviews"),
+            Some("Reviews are slow."),
+            Some("running"),
+            Some(session.as_str())
+        ),
+        "{g1}"
+    );
+    assert!(g1["steps"].is_null(), "no steps before the plan: {g1}");
+    assert_eq!(issue_state(&a, &issue).await, "in_progress");
+    let created: String = sqlx::query_scalar(
+        "SELECT to_json FROM events WHERE subject = 'goal' AND subject_id = ? AND action = 'created'",
+    )
+    .bind(&goal)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap();
+    let created: Value = serde_json::from_str(&created).unwrap();
+    assert_eq!(
+        (&created["issue"], &created["oneShot"]),
+        (&json!(issue), &json!(true))
+    );
+    let list = a.ok("GoalService/ListGoals", json!({})).await;
+    assert_eq!(list["goals"][0]["id"], goal.as_str(), "{list}");
+
+    let why = a
+        .refused(
+            "GoalService/OneShot",
+            json!({ "issueId": issue, "kind": "claude" }),
+        )
+        .await;
+    assert!(why.contains("already has a goal"), "{why}");
+}
+
+#[tokio::test]
+async fn one_shot_creates_nothing_live_when_its_start_fails_and_waits_for_a_setup() {
+    let a = setup().await;
+    // `a.work` is no repository: the start cannot fetch or make a worktree.
+    let issue = issue(&a, true).await;
+    let why = a
+        .refused(
+            "GoalService/OneShot",
+            json!({ "issueId": issue, "kind": "claude" }),
+        )
+        .await;
+    assert!(!why.is_empty());
+    let progress: Vec<String> = sqlx::query_scalar("SELECT progress FROM goals")
+        .fetch_all(&a.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(progress, ["setup_failed"]);
+    assert_eq!(issue_state(&a, &issue).await, "open");
+    let list = a.ok("GoalService/ListGoals", json!({})).await;
+    assert!(list["goals"].is_null(), "{list}");
+
+    // A goal in setup holds the issue, as for Set up goal.
+    start_setup(&a, &issue).await;
+    let why = a
+        .refused(
+            "GoalService/OneShot",
+            json!({ "issueId": issue, "kind": "claude" }),
+        )
+        .await;
+    assert!(why.contains("already has a goal"), "{why}");
+}
+
+#[tokio::test]
+async fn one_shot_worktree_is_new_on_its_branch_from_the_fetched_base_in_plan_mode() {
+    let a = setup().await;
+    repository(&a);
+    // origin moves on after the clone: the group starts from the fetched base, not the local main.
+    let other = a.dir.path().join("other");
+    git(
+        a.dir.path(),
+        &[
+            "clone",
+            "-q",
+            a.dir.path().join("origin.git").to_str().unwrap(),
+            other.to_str().unwrap(),
+        ],
+    );
+    git(
+        &other,
+        &[
+            "-c",
+            &format!("user.email={ME}"),
+            "-c",
+            "user.name=Me",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "Later",
+        ],
+    );
+    git(&other, &["push", "-q", "origin", "main"]);
+    let issue = issue(&a, true).await;
+    let (goal, session) = one_shot(&a, &issue, false).await;
+    let slug = get_goal(&a, &goal).await["goal"]["slug"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let wt = worktree(&a, &goal, 1);
+    assert_eq!(git(&wt, &["branch", "--show-current"]), format!("{slug}-1"));
+    assert_eq!(
+        git(&wt, &["rev-parse", "HEAD"]),
+        git(&other, &["rev-parse", "HEAD"]),
+        "from the fetched default branch"
+    );
+    assert_ne!(
+        git(&wt, &["rev-parse", "HEAD"]),
+        git(a.work.path(), &["rev-parse", "main"])
+    );
+    let brief = std::fs::read_to_string(wt.join(format!("goals/{slug}/brief.md"))).unwrap();
+    assert!(
+        brief.contains("Reviews are slow.") && brief.contains("None yet (a one-shot)"),
+        "{brief}"
+    );
+    let argv: String = sqlx::query_scalar("SELECT argv FROM terminals WHERE id = ?")
+        .bind(&session)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    let argv: Vec<String> = serde_json::from_str(&argv).unwrap();
+    assert!(
+        argv.windows(2)
+            .any(|w| w[0] == "--permission-mode" && w[1] == "plan"),
+        "{argv:?}"
+    );
+    session_until(&a.base, &session, |s| s["purpose"] == "group").await;
+}
+
+#[tokio::test]
+async fn one_shot_draft_step_lines_become_the_groups_steps() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let (goal, session) = one_shot(&a, &issue, false).await;
+
+    // No steps yet: nothing to close, so no Close button (looked at after the list's refresh, every 2 s) and
+    // CloseSession is refused.
+    session_until(&a.base, &session, |s| s["purpose"] == "group").await;
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let s = session_until(&a.base, &session, |s| s["purpose"] == "group").await;
+    assert!(s.get("canClose").is_none(), "{s}");
+    let why = a
+        .refused("TerminalService/CloseSession", json!({ "id": session }))
+        .await;
+    assert!(why.contains("no steps yet"), "{why}");
+    assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "running");
+
+    // No step lines: refused with the parser's issues before the reader sees it, so plan mode holds.
+    let out = plan_hook(&a, &session, "Just prose.\n\n- [ ] Add a")
+        .await
+        .unwrap();
+    assert_eq!(
+        out["hookSpecificOutput"]["permissionDecision"], "deny",
+        "{out}"
+    );
+    assert!(out.to_string().contains("unclear"), "{out}");
+    let out = plan_hook(&a, &session, "Just prose.").await.unwrap();
+    assert!(out.to_string().contains("no steps"), "{out}");
+    assert!(group(&get_goal(&a, &goal).await, 1)["steps"].is_null());
+
+    let draft = "Write a file, then look at it.\n\n- [ ] Write a.txt — verify: `test -f a.txt`\n\
+                 - [ ] Read it — verify: manual\n";
+    let leaving = plan_hook(&a, &session, draft);
+    waiting(&a, &session, "draft").await;
+    decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
+    let out = leaving.await.unwrap();
+    assert_eq!(
+        out["hookSpecificOutput"]["permissionDecision"], "allow",
+        "{out}"
+    );
+
+    let token = a.token();
+    let tool = |name: &'static str, args: Value| {
+        let (socket, token, session) = (a.socket(), token.clone(), session.clone());
+        async move { mcp(&socket, &token, &session, name, args).await }
+    };
+    let status: Value = serde_json::from_str(&tool("group_status", json!({})).await).unwrap();
+    let ids: Vec<(&str, &str)> = status["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["id"].as_str().unwrap(), s["verify"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        ids,
+        [("1.1", "test -f a.txt"), ("1.2", "manual")],
+        "{status}"
+    );
+    let r = tool("complete_step", json!({ "id": "1.1" })).await;
+    assert!(r.starts_with("failed"), "{r}");
+    std::fs::write(worktree(&a, &goal, 1).join("a.txt"), "a\n").unwrap();
+    let r = tool("complete_step", json!({ "id": "1.1" })).await;
+    assert!(r.starts_with("passed"), "{r}");
+    let steps = group(&get_goal(&a, &goal).await, 1)["steps"].clone();
+    assert_eq!(steps.as_array().unwrap().len(), 2, "{steps}");
+
+    // Cancelled and started again: the brief lists the approved steps, not "None yet".
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    start_group_planning(&a, &goal, 1).await;
+    let slug = get_goal(&a, &goal).await["goal"]["slug"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let brief =
+        std::fs::read_to_string(worktree(&a, &goal, 1).join(format!("goals/{slug}/brief.md")))
+            .unwrap();
+    assert!(
+        brief.contains("1.1 Write a.txt") && !brief.contains("None yet"),
+        "{brief}"
+    );
+}
+
+#[tokio::test]
+async fn one_shot_with_open_pr_refuses_a_missing_sign_in_before_anything_exists() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    on_forgejo(&a).await;
+    a.ok("AuthService/ClearToken", json!({})).await;
+    let why = a
+        .refused(
+            "GoalService/OneShot",
+            json!({ "issueId": issue, "kind": "claude", "openPr": true }),
+        )
+        .await;
+    assert!(why.contains("Sign in to Forgejo"), "{why}");
+    let goals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM goals")
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(goals, 0, "no goal, so no session and no push");
+    let bare = a.dir.path().join("origin.git");
+    assert_eq!(
+        git(&bare, &["branch"]).lines().count(),
+        1,
+        "only main on origin"
+    );
+    assert_eq!(issue_state(&a, &issue).await, "open");
+}
+
+/// Signed in against the Forgejo mock, `a.work`'s origin naming `rh/anvil` there (pushes go to the bare repository).
+async fn on_forgejo(a: &Anvil) -> support::Shared {
+    let (forge, shared) = support::start().await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": forge } }),
+    )
+    .await;
+    a.ok("AuthService/SetToken", json!({ "token": support::TOKEN }))
+        .await;
+    let bare = a.dir.path().join("origin.git");
+    let url = format!("{forge}/rh/anvil.git");
+    git(a.work.path(), &["remote", "set-url", "origin", &url]);
+    git(
+        a.work.path(),
+        &["config", &format!("url.{}.insteadOf", bare.display()), &url],
+    );
+    shared
+}
+
+/// A one-shot with Open PR at start, worked through one step and closed: the goal, its issue and slug.
+async fn one_shot_closed_on_forgejo(a: &Anvil) -> (String, String, String, support::Shared) {
+    repository(a);
+    let issue = issue(a, true).await;
+    let why = a
+        .refused(
+            "GoalService/OneShot",
+            json!({ "issueId": issue, "kind": "claude", "openPr": true }),
+        )
+        .await;
+    assert!(
+        why.contains("Open PR at start needs"),
+        "not on Forgejo: {why}"
+    );
+    let shared = on_forgejo(a).await;
+    let (goal, session) = one_shot(a, &issue, true).await;
+    let slug = get_goal(a, &goal).await["goal"]["slug"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let leaving = plan_hook(a, &session, "- [ ] Write a.txt — verify: `test -f a.txt`");
+    waiting(a, &session, "draft").await;
+    decide(a, &session, "DECISION_APPROVE", "", Value::Null).await;
+    leaving.await.unwrap();
+    let wt = worktree(a, &goal, 1);
+    std::fs::write(wt.join("a.txt"), "a\n").unwrap();
+    git(&wt, &["add", "a.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add a"]);
+    let (socket, token) = (a.socket(), a.token());
+    let r = mcp(
+        &socket,
+        &token,
+        &session,
+        "complete_step",
+        json!({ "id": "1.1" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    let r = mcp(
+        &socket,
+        &token,
+        &session,
+        "finish_group",
+        json!({ "notes": "Adds a.txt." }),
+    )
+    .await;
+    assert!(r.starts_with("finished"), "{r}");
+    // Before Close: the PR opened at start, with the issue's title and a placeholder.
+    let posts: Vec<Value> = shared
+        .lock()
+        .unwrap()
+        .writes
+        .iter()
+        .filter(|(c, _)| c == "POST /api/v1/repos/rh/anvil/pulls")
+        .map(|(_, b)| b.clone())
+        .collect();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert_eq!(
+        (
+            posts[0]["title"].as_str(),
+            posts[0]["head"].as_str(),
+            posts[0]["base"].as_str()
+        ),
+        (
+            Some("Speed up reviews"),
+            Some(format!("{slug}-1").as_str()),
+            Some("main")
+        )
+    );
+    assert!(
+        posts[0]["body"]
+            .as_str()
+            .unwrap()
+            .starts_with("Opened when")
+    );
+    a.ok("TerminalService/CloseSession", json!({ "id": session }))
+        .await;
+    (goal, issue, slug, shared)
+}
+
+#[tokio::test]
+async fn one_shot_pr_opens_at_start_and_close_updates_it() {
+    let a = setup().await;
+    let (goal, issue, slug, shared) = one_shot_closed_on_forgejo(&a).await;
+    let bare = a.dir.path().join("origin.git");
+    let branch = format!("{slug}-1");
+    // The start commit, as the reader, then the session's.
+    let log = git(
+        &bare,
+        &["log", "--format=%ae %s", &format!("main..{branch}")],
+    );
+    assert_eq!(
+        log,
+        format!("{ME} Add a\n{ME} Start: Speed up reviews"),
+        "{log}"
+    );
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(
+        (
+            group(&got, 1)["state"].as_str(),
+            group(&got, 1)["prUrl"].as_str()
+        ),
+        (Some("closed"), Some("http://forge.test/rh/anvil/pulls/1"))
+    );
+    let i = a.ok("IssueService/GetIssue", json!({ "id": issue })).await;
+    assert_eq!(
+        i["links"][0]["url"], "http://forge.test/rh/anvil/pulls/1",
+        "{i}"
+    );
+    let f = shared.lock().unwrap();
+    let posts = f
+        .writes
+        .iter()
+        .filter(|(c, _)| c.ends_with("/pulls"))
+        .count();
+    assert_eq!(posts, 1, "Close opens no second PR");
+    let (_, edit) = f
+        .writes
+        .iter()
+        .find(|(c, _)| c == "PATCH /api/v1/repos/rh/anvil/pulls/1")
+        .expect("Close updates the PR");
+    assert_eq!(edit["title"], format!("{slug} 1: Speed up reviews"));
+    let body = edit["body"].as_str().unwrap();
+    assert!(
+        body.starts_with("Adds a.txt.") && body.contains("`test -f a.txt`"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn one_shot_merged_pr_closes_the_issue_and_finishes_the_goal() {
+    let a = setup().await;
+    let (goal, issue, _, shared) = one_shot_closed_on_forgejo(&a).await;
+    assert_eq!(get_goal(&a, &goal).await["goal"]["progress"], "ready");
+    assert_eq!(issue_state(&a, &issue).await, "in_progress");
+
+    shared.lock().unwrap().prs[0]["merged"] = json!(true);
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(
+        (
+            got["goal"]["progress"].as_str(),
+            group(&got, 1)["doneBy"].as_str()
+        ),
+        (Some("done"), Some("merge")),
+        "{got}"
+    );
+    let i = a.ok("IssueService/GetIssue", json!({ "id": issue })).await;
+    assert_eq!(i["issue"]["state"], "closed", "{i}");
+    assert_eq!(
+        i["evidence"][0]["reference"],
+        "http://forge.test/rh/anvil/pulls/1"
+    );
+    let list = a.ok("GoalService/ListGoals", json!({})).await;
+    let listed = &list["goals"][0];
+    assert_eq!(
+        (listed["id"].as_str(), listed["progress"].as_str()),
+        (Some(goal.as_str()), Some("done")),
+        "{list}"
+    );
 }

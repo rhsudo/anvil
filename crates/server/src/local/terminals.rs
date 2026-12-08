@@ -834,6 +834,7 @@ impl TerminalsServer {
                  AND json_extract(s.json, '$.decision') IN ('approved', 'approved_with_feedback')) \
                OR purpose = 'group' AND EXISTS (\
                  SELECT 1 FROM goal_groups gg WHERE gg.session_id = terminals.id AND gg.state = 'running' \
+                 AND EXISTS (SELECT 1 FROM goal_steps st WHERE st.goal_id = gg.goal_id AND st.group_n = gg.n) \
                  AND NOT EXISTS (SELECT 1 FROM goal_steps st WHERE st.goal_id = gg.goal_id \
                    AND st.group_n = gg.n AND st.done_ms IS NULL))) \
              FROM terminals ORDER BY started_ms DESC",

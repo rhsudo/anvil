@@ -267,6 +267,44 @@ pub fn parse(md: &str, fact_ids: &[String]) -> Result<Plan, Vec<Issue>> {
     })
 }
 
+/// A one-shot's plan-mode plan, read for group `n`'s steps: every step line outside code fences, numbered `n.1`,
+/// `n.2`… in order. A line that looks like a step but does not parse, or no step at all, is an issue.
+pub fn steps(md: &str, n: u32) -> Result<Vec<Step>, Vec<Issue>> {
+    let lines: Vec<&str> = md.lines().map(|l| l.trim_end_matches('\r')).collect();
+    let mask = fenced(&lines);
+    let path = format!("Group {n}");
+    let (mut steps, mut issues) = (vec![], vec![]);
+    for (i, raw) in lines.iter().enumerate() {
+        if mask[i] || !raw.trim_start().starts_with("- [") {
+            continue;
+        }
+        match STEP.captures(raw) {
+            Some(c) => steps.push(Step {
+                id: format!("{n}.{}", steps.len() + 1),
+                text: c[1].to_owned(),
+                verify: c.get(2).map(|m| m.as_str().to_owned()),
+            }),
+            None => issues.push(Issue {
+                line: i + 1,
+                path: path.clone(),
+                message: format!("This step line is unclear: {raw:?}. Write it as `{STEP_LINE}`."),
+            }),
+        }
+    }
+    if steps.is_empty() && issues.is_empty() {
+        issues.push(Issue {
+            line: 0,
+            path,
+            message: format!("The plan has no steps. Write each as `{STEP_LINE}`."),
+        });
+    }
+    if issues.is_empty() {
+        Ok(steps)
+    } else {
+        Err(issues)
+    }
+}
+
 /// The issues as the agent reads them: one per line, with where it is.
 pub fn issues_text(issues: &[Issue]) -> String {
     issues

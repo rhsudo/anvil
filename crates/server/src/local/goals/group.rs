@@ -126,6 +126,18 @@ struct StartJob {
 }
 
 impl StartJob {
+    /// The group's worktree: `<data>/worktrees/<goal>/<n>/<repo>`.
+    fn path(&self) -> PathBuf {
+        let repo = Path::new(&self.cwd)
+            .file_name()
+            .map_or_else(|| "repo".into(), |n| n.to_string_lossy().into_owned());
+        self.data
+            .join("worktrees")
+            .join(&self.goal)
+            .join(self.n.to_string())
+            .join(repo)
+    }
+
     /// Makes (or reuses) the worktree, writes the goal's copy into it, and starts the group session.
     async fn run(
         self,
@@ -133,15 +145,7 @@ impl StartJob {
         ledger: Ledger,
         terminals: Terminals,
     ) -> Result<String, AppError> {
-        let repo = Path::new(&self.cwd)
-            .file_name()
-            .map_or_else(|| "repo".into(), |n| n.to_string_lossy().into_owned());
-        let path = self
-            .data
-            .join("worktrees")
-            .join(&self.goal)
-            .join(self.n.to_string())
-            .join(repo);
+        let path = self.path();
         let path_s = path.to_string_lossy().into_owned();
         let branch = format!("{}-{}", self.slug, self.n);
         let base = match self.base.clone() {
@@ -295,7 +299,35 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
             out += &format!("\n## This group\n\n{}\n", g.summary.trim());
         }
         out += "\n### Steps\n\n";
-        for s in &g.steps {
+        // A one-shot's plan stage never gains steps: once approved they are only in goal_steps (the response's).
+        let approved: Vec<plan::Step> = got
+            .groups
+            .iter()
+            .find(|x| i64::from(x.n) == n)
+            .map(|x| {
+                x.steps
+                    .iter()
+                    .map(|s| plan::Step {
+                        id: s.id.clone(),
+                        text: s.text.clone(),
+                        verify: (!s.manual).then(|| s.verify.clone()),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let steps = if g.steps.is_empty() {
+            &approved
+        } else {
+            &g.steps
+        };
+        if steps.is_empty() {
+            out += &format!(
+                "None yet (a one-shot). Write them in your plan, one per line, as `{}`; the approved plan's step \
+                 lines become this group's steps ({n}.1, {n}.2…).\n",
+                plan::STEP_LINE
+            );
+        }
+        for s in steps {
             let check = match &s.verify {
                 Some(v) => format!("`{v}`"),
                 None => "manual (the reader ticks it)".into(),
@@ -561,6 +593,16 @@ impl GoalsServer {
     }
 
     /// The group's next open step: its id and verify command (`None`: manual).
+    async fn has_steps(&self, goal: &str, n: i64) -> Result<bool, AppError> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM goal_steps WHERE goal_id = ? AND group_n = ?)",
+        )
+        .bind(goal)
+        .bind(n)
+        .fetch_one(self.pool())
+        .await?)
+    }
+
     async fn next_step(
         &self,
         goal: &str,
@@ -646,6 +688,26 @@ impl GoalsServer {
                 "The plan is empty: write it, then leave plan mode.".into(),
             ));
         }
+        // A one-shot's group has no steps: its plan's step lines become them once approved.
+        let has_steps: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM goal_steps WHERE goal_id = ? AND group_n = ?)",
+        )
+        .bind(&r.goal)
+        .bind(r.n)
+        .fetch_one(self.pool())
+        .await?;
+        let steps = if has_steps {
+            None
+        } else {
+            Some(plan::steps(markdown, r.n as u32).map_err(|issues| {
+                AppError::Invalid(format!(
+                    "refused: this group has no steps yet, so your plan's step lines become them, and the plan \
+                     has {} issue(s). Fix every one and leave plan mode again.\n\n{}",
+                    issues.len(),
+                    plan::issues_text(&issues)
+                ))
+            })?)
+        };
         let md = format!("# Draft: group {}\n\n{markdown}", r.n);
         let n = self
             .put_stage(
@@ -653,7 +715,7 @@ impl GoalsServer {
                 &r.goal,
                 "draft",
                 &md,
-                &json!({ "proposal": { "markdown": markdown, "group": r.n } }),
+                &json!({ "proposal": { "markdown": markdown, "group": r.n, "steps": steps } }),
             )
             .await?;
         Ok(Some(self.put_up(
@@ -1001,6 +1063,59 @@ async fn check_merged(
     Ok(())
 }
 
+/// A group's PR, opened: kept on the group, and linked to the goal's issue (never its text), so its merge closes the
+/// issue with the goal.
+async fn store_pr(
+    pool: &SqlitePool,
+    ledger: &Ledger,
+    goal: &str,
+    n: i64,
+    repo: &str,
+    number: i64,
+    url: &str,
+) -> Result<(), AppError> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE goal_groups SET pr_number = ?, pr_url = ? WHERE goal_id = ? AND n = ?")
+        .bind(number)
+        .bind(url)
+        .bind(goal)
+        .bind(n)
+        .execute(&mut *tx)
+        .await?;
+    let change = group_change(
+        goal,
+        n,
+        "pr",
+        Value::Null,
+        json!({ "pr": number, "url": url }),
+    );
+    ledger::record(&mut tx, &Actor::Reader, change).await?;
+    // The goal's issue keeps the link (never the PR's text): its merge closes the issue with the goal.
+    let issue: String = sqlx::query_scalar("SELECT issue_id FROM goals WHERE id = ?")
+        .bind(goal)
+        .fetch_one(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT OR IGNORE INTO issue_links (issue_id, repo, number, url, added_ms) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(&issue)
+    .bind(repo)
+    .bind(number)
+    .bind(url)
+    .bind(now_ms())
+    .execute(&mut *tx)
+    .await?;
+    let linked = Change {
+        subject: Subject::Issue,
+        id: &issue,
+        action: "linked",
+        from: Value::Null,
+        to: json!({ "repo": repo, "pr": number, "url": url, "goal": goal, "group": n }),
+    };
+    ledger::record(&mut tx, &Actor::Reader, linked).await?;
+    ledger.commit(tx).await
+}
+
 /// Close off the loop: the checks; when origin is on the configured Forgejo, the push and the PR; then the worktree
 /// goes and the branch stays.
 async fn close(r: Running, pool: SqlitePool, ledger: Ledger, pr: Pr) -> Result<(), AppError> {
@@ -1021,7 +1136,24 @@ async fn close(r: Running, pool: SqlitePool, ledger: Ledger, pr: Pr) -> Result<(
         // Anvil's git: the reader's pre-push hooks don't run.
         crate::local::git(&r.worktree, &["push", "--quiet", "-u", "origin", &r.branch]).await?;
     }
-    // A Close whose PR was opened but whose worktree removal failed opens no second PR.
+    // A PR opened at start (One-shot), or by a Close whose worktree removal failed, is updated: never a second PR.
+    if publish && let Some(number) = opened {
+        let forgejo = crate::review::pr::client(&pool).await?;
+        let edit = serde_json::from_value(json!({ "title": pr.title, "body": pr.body }))
+            .expect("an EditPullRequestOption");
+        crate::forgejo::host::write_pull(
+            &forgejo,
+            &repo,
+            number as u64,
+            crate::forgejo::host::PrWrite::Edit(Box::new(edit)),
+        )
+        .await
+        .map_err(|e| {
+            AppError::Precondition(format!(
+                "The branch is pushed, but Forgejo refused the PR's new title and description: {e}"
+            ))
+        })?;
+    }
     if publish && opened.is_none() {
         let forgejo = crate::review::pr::client(&pool).await?;
         let base = r.base.strip_prefix("origin/").unwrap_or(&r.base);
@@ -1034,46 +1166,7 @@ async fn close(r: Running, pool: SqlitePool, ledger: Ledger, pr: Pr) -> Result<(
                 "The branch is pushed, but Forgejo refused the PR: {e}"
             ))
         })?;
-        let mut tx = pool.begin().await?;
-        sqlx::query("UPDATE goal_groups SET pr_number = ?, pr_url = ? WHERE goal_id = ? AND n = ?")
-            .bind(number)
-            .bind(&url)
-            .bind(&r.goal)
-            .bind(r.n)
-            .execute(&mut *tx)
-            .await?;
-        let change = group_change(
-            &r.goal,
-            r.n,
-            "pr",
-            Value::Null,
-            json!({ "pr": number, "url": url }),
-        );
-        ledger::record(&mut tx, &Actor::Reader, change).await?;
-        // The goal's issue keeps the link (never the PR's text): its merge closes the issue with the goal.
-        let issue: String = sqlx::query_scalar("SELECT issue_id FROM goals WHERE id = ?")
-            .bind(&r.goal)
-            .fetch_one(&mut *tx)
-            .await?;
-        sqlx::query(
-            "INSERT OR IGNORE INTO issue_links (issue_id, repo, number, url, added_ms) VALUES (?, ?, ?, ?, ?)",
-        )
-        .bind(&issue)
-        .bind(&repo)
-        .bind(number)
-        .bind(&url)
-        .bind(now_ms())
-        .execute(&mut *tx)
-        .await?;
-        let linked = Change {
-            subject: Subject::Issue,
-            id: &issue,
-            action: "linked",
-            from: Value::Null,
-            to: json!({ "repo": repo, "pr": number, "url": url, "goal": r.goal, "group": r.n }),
-        };
-        ledger::record(&mut tx, &Actor::Reader, linked).await?;
-        ledger.commit(tx).await?;
+        store_pr(&pool, &ledger, &r.goal, r.n, &repo, number, &url).await?;
     }
     crate::local::git(&r.cwd, &["worktree", "remove", &r.worktree]).await?;
     let mut tx = pool.begin().await?;
@@ -1138,7 +1231,8 @@ async fn cancel(
     .await?;
     if let Some((number, url)) = opened {
         problems.push(format!(
-            "PR #{number} is still open on Forgejo: close it there ({url})"
+            "PR #{number} lost its branch on origin, which Forgejo usually closes it for; if it is still open, close it \
+             there ({url})"
         ));
     }
     let mut patch = String::new();
@@ -1229,6 +1323,132 @@ impl HandleCall<goal::StartGroup> for GoalsServer {
             move |s: &mut GoalsServer| {
                 s.busy.remove(&goal);
                 started
+            }
+        })
+    }
+}
+
+/// A one-shot whose start failed after its worktree was made: the branch (on origin too, when `pushed`) and the
+/// worktree go, so the issue can be tried again. Each failure is only reported: the start's error is the one returned.
+async fn undo_start(cwd: &str, worktree: &Path, branch: &str, pushed: bool) {
+    let mut undo: Vec<Vec<&str>> = vec![];
+    if pushed {
+        undo.push(vec!["push", "--quiet", "origin", "--delete", branch]);
+    }
+    let wt = worktree.to_string_lossy();
+    if worktree.is_dir() {
+        undo.push(vec!["worktree", "remove", "--force", &wt]);
+    }
+    undo.push(vec!["branch", "-D", branch]);
+    for args in undo {
+        if let Err(e) = crate::local::git(cwd, &args).await {
+            eprintln!("anvil: undoing a one-shot's start: git {args:?} failed: {e:?}");
+        }
+    }
+}
+
+/// The description of a PR opened at start, until Close writes the session's notes.
+const PLACEHOLDER: &str =
+    "Opened when the one-shot session started. Its notes replace this description at Close.";
+
+/// Open PR at start (One-shot): the new branch, with an empty start commit as the reader when it has none (Forgejo
+/// opens no PR without one), pushed and opened as a PR with the issue's title.
+async fn open_pr_at_start(
+    pool: &SqlitePool,
+    ledger: &Ledger,
+    goal: &str,
+    title: &str,
+) -> Result<(), AppError> {
+    let (worktree, base, branch, cwd): (String, String, String, String) = sqlx::query_as(
+        "SELECT gg.worktree, gg.base, gg.branch, g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+         WHERE gg.goal_id = ? AND gg.n = 1",
+    )
+    .bind(goal)
+    .fetch_one(pool)
+    .await?;
+    let repo = crate::local::issues::repo_of(pool, &cwd).await;
+    if git_text(&worktree, &["rev-list", &format!("{base}..HEAD")])
+        .await?
+        .is_empty()
+    {
+        let message = format!("Start: {title}");
+        crate::local::git(
+            &worktree,
+            &["commit", "--quiet", "--allow-empty", "-m", &message],
+        )
+        .await?;
+    }
+    crate::local::git(&worktree, &["push", "--quiet", "-u", "origin", &branch]).await?;
+    let forgejo = crate::review::pr::client(pool).await?;
+    let into = base.strip_prefix("origin/").unwrap_or(&base);
+    let (number, url) =
+        crate::forgejo::host::create_pull(&forgejo, &repo, &branch, into, title, PLACEHOLDER)
+            .await
+            .map_err(|e| AppError::Precondition(format!("Forgejo refused the PR: {e}")))?;
+    store_pr(pool, ledger, goal, 1, &repo, number, &url).await
+}
+
+impl HandleCall<goal::OneShot> for GoalsServer {
+    async fn handle_call(&mut self, m: goal::OneShot, _: &Ctx<Self>) -> Reply<Self, goal::OneShot> {
+        let (id, started) = match self.one_shot_goal(&m.issue_id, &m.kind, m.open_pr).await {
+            Ok(made) => made,
+            Err(e) => return Reply::now(Err(e)),
+        };
+        let start = goal::StartGroup {
+            goal_id: id.clone(),
+            n: 1,
+            kind: m.kind,
+        };
+        let prepared =
+            async { Ok((self.prepare_start(&start).await?, self.goal(&id).await?)) }.await;
+        let (pool, ledger) = (self.pool.clone(), self.ledger.clone());
+        let (job, goal) = match prepared {
+            Ok(p) => p,
+            Err(e) => {
+                let why = format!("{e:?}");
+                if let Err(u) = setup_failed(&pool, &ledger, &id, &m.issue_id, started, &why).await
+                {
+                    eprintln!("anvil: marking a one-shot that never started failed: {u:?}");
+                }
+                return Reply::now(Err(e));
+            }
+        };
+        self.busy.insert(id.clone());
+        let terminals = self.terminals.clone();
+        let (cwd, worktree, branch) = (job.cwd.clone(), job.path(), format!("{}-1", job.slug));
+        let open_pr = m.open_pr;
+        Reply::then(async move {
+            let run = match job
+                .run(pool.clone(), ledger.clone(), terminals.clone())
+                .await
+            {
+                Ok(session) if open_pr => {
+                    match open_pr_at_start(&pool, &ledger, &id, &goal.title).await {
+                        Ok(()) => Ok(session),
+                        Err(e) => {
+                            if let Err(u) = terminals.end(&session, "cancelled").await {
+                                eprintln!("anvil: ending a one-shot whose PR failed: {u:?}");
+                            }
+                            Err(e)
+                        }
+                    }
+                }
+                run => run,
+            };
+            if let Err(e) = &run {
+                // A worktree made before the failure (the session refused, say) would refuse the retry's branch.
+                if worktree.is_dir() {
+                    undo_start(&cwd, &worktree, &branch, open_pr).await;
+                }
+                let why = format!("{e:?}");
+                if let Err(u) = setup_failed(&pool, &ledger, &id, &m.issue_id, started, &why).await
+                {
+                    eprintln!("anvil: marking a one-shot that never started failed: {u:?}");
+                }
+            }
+            move |s: &mut GoalsServer| {
+                s.busy.remove(&id);
+                run.map(|session| (goal, session))
             }
         })
     }
@@ -1418,6 +1638,16 @@ impl HandleCall<goal::CloseGroup> for GoalsServer {
                 ))));
             }
             Ok(None) => {}
+        }
+        // A one-shot's steps come from its approved plan: with none yet there is nothing done to close.
+        match self.has_steps(&r.goal, r.n).await {
+            Err(e) => return Reply::now(Err(e)),
+            Ok(false) => {
+                return Reply::now(Err(AppError::Precondition(
+                    "This group has no steps yet: approve its plan and pass its steps before Close.".into(),
+                )));
+            }
+            Ok(true) => {}
         }
         let pr = match self.pr_text(&r.goal, r.n).await {
             Ok(pr) => pr,
