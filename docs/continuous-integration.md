@@ -40,7 +40,7 @@ Agent terminals link Ghostty's VT library, which builds from source with exactly
 
 Job containers share the runner's network, so two runs at once (a push to `main` and a PR, say) see each other's ports. `scripts/ci.sh` gives Playwright a random port per run (`ANVIL_E2E_PORT`, 20000–39999); locally it stays 7880. Found when `main`'s run and a PR's overlapped and the second failed with "127.0.0.1:7880 is already used".
 
-They also share its memory: two Rust builds at once ran it out, and the kernel killed `rustc` (`SIGKILL` while compiling `anvil-server`, runs 485 and 489 on 2026-12-06; each passed when rerun alone). The runner now runs one job at a time (`capacity: 1` under `runner:` in its `config.yaml`), so a second run waits instead. A `SIGKILL` from `rustc` in a log means memory, not the change: rerun it.
+They also share its memory: two Rust builds at once ran it out, and the kernel killed `rustc` (`SIGKILL` while compiling `anvil-server`, runs 485 and 489 on 2026-12-06; each passed when rerun alone). The runner now runs one job at a time (`capacity: 1` under `runner:` in its `config.yaml`), so a second run waits instead. A `SIGKILL` from `rustc` in a log means memory, not the change: rerun it. Linking the server's many test binaries at once did it too (`ld terminated with signal 9`, #105), so `scripts/ci.sh` builds four jobs at a time (`CARGO_BUILD_JOBS`).
 
 ## Performance
 

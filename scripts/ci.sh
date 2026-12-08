@@ -3,6 +3,9 @@
 set -euo pipefail
 mode="${1:-light}"
 cd "$(dirname "$0")/.."
+# The runner shares 16 GB with Forgejo: linking the server's test binaries all at once ran it out (the linker killed by
+# SIGKILL, PR #105, 2026-12-08). Four at a time; a reader's own setting wins.
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 buf=ui/node_modules/.bin/buf
 
 (cd ui && npm ci)
