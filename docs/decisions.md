@@ -407,8 +407,15 @@ recorded as before; only "an agent per step" goes. Anvil issue `ae34ec31`, plan 
 
 - **The `repo` purpose.** StartTerminal with `purpose: "repo"`. Its folder is the repository's main checkout, whichever
   worktree it's started from (`local::main_checkout`). At most one runs per repository: a second Start returns the
-  running one. It gets Anvil's CLI dir and is supervised, like the other purpose sessions. Its title is
-  `Repository: <folder>`.
+  running one. It is supervised, like the other purpose sessions. Its title is `Repository: <folder>`.
+- **It runs the reader's own setup, not Anvil's CLI directory** (decided 2026-12-08, the same day). It's a free session
+  that orchestrates itself, and the reader's `~/.claude` (or `~/.pi/agent`) holds their memories, conversations and
+  plugins. Anvil adds for the launch only: its MCP server (as for an ordinary session), the long tool timeout a waiting
+  proposal needs, and for Claude Code the draft gate (`--settings cli/terminal/claude-repo-settings.json`). No Stop
+  hook and no branch guard. Like an ordinary session, it may start by reopening a conversation (`resume`), so a
+  session's context carries into it. The tools' replies name Anvil's skill files (goal-setup, group-session), which
+  its own setup doesn't load. pi gets the long timeout through its launch extension, but no draft gate yet, so
+  `group_start` refuses a pi repository session: a step needs the group's plan approved in Anvil.
 - **Binding is the existing columns.** A goal in setup is the session in `goals.session_id`; a running group is the
   session in `goal_groups.session_id`. A repository session is simply that session, so the setup and group tools
   (and the draft gate on leaving plan mode) work unchanged. It drives at most one setup and one running group at a

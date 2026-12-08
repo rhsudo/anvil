@@ -1096,13 +1096,14 @@ impl TerminalsServer {
         // A conversation reopened: the CLI's own id, the session's from now on (its Resume reopens it again).
         let resume = resume.trim();
         if !resume.is_empty()
-            && (!purpose.is_empty()
+            && (!matches!(purpose, "" | REPO)
                 || !resume
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
         {
             return Err(AppError::Invalid(
-                "Only an ordinary Claude Code or pi session reopens a conversation, named by its id.".into(),
+                "Only an ordinary or repository Claude Code or pi session reopens a conversation, named by its id."
+                    .into(),
             ));
         }
         let built = if resume.is_empty() {
@@ -1324,18 +1325,25 @@ impl TerminalsServer {
         match (kind, purpose) {
             (Kind::Shell, _) => vec![],
             (_, "") => self.shared.cli.terminal_env(id),
+            (_, REPO) => self.shared.cli.repo_env(kind, id),
             _ => self.shared.cli.env(kind, id),
         }
     }
 
-    /// An ordinary agent session's command gets Anvil's MCP server for this launch, before its own arguments.
+    /// An ordinary or repository session's command gets Anvil's additions for this launch, before its own arguments
+    /// (a purpose session has them in Anvil's CLI directory).
     fn with_anvil(&self, kind: Kind, purpose: &str, mut argv: Vec<String>) -> Vec<String> {
-        if purpose.is_empty() && !argv.is_empty() {
+        let added = match purpose {
+            "" => self.shared.cli.terminal_args(kind),
+            REPO => self.shared.cli.repo_args(kind),
+            _ => return argv,
+        };
+        if !argv.is_empty() {
             let at = argv
                 .iter()
                 .position(|a| a == "--session-id" || a == "--resume")
                 .unwrap_or(argv.len());
-            argv.splice(at..at, self.shared.cli.terminal_args(kind));
+            argv.splice(at..at, added);
         }
         argv
     }

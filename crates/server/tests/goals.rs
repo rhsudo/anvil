@@ -3134,6 +3134,12 @@ async fn a_repository_session_sets_up_a_goal_and_works_on_its_group_itself() {
     )
     .await;
     let goal = created(&r);
+    // It runs the reader's own setup, so the reply names Anvil's skill by its file.
+    let skill = a.dir.path().join("cli/claude/skills/goal-setup/SKILL.md");
+    assert!(
+        r.contains(skill.to_str().unwrap()) && skill.is_file(),
+        "{r}"
+    );
     let again = mcp(
         &a.socket(),
         &a.token(),
@@ -3163,6 +3169,14 @@ async fn a_repository_session_sets_up_a_goal_and_works_on_its_group_itself() {
     let wt = worktree(&a, &goal, 1);
     assert!(
         r.starts_with("started group 1") && r.contains(wt.to_str().unwrap()),
+        "{r}"
+    );
+    let skill = a
+        .dir
+        .path()
+        .join("cli/claude/skills/group-session/SKILL.md");
+    assert!(
+        r.contains(skill.to_str().unwrap()) && skill.is_file(),
         "{r}"
     );
     assert_eq!(
@@ -3328,4 +3342,30 @@ async fn cancel_drops_what_a_repository_session_drives_and_ends_it_only_when_idl
     a.ok("TerminalService/CancelSession", json!({ "id": repo }))
         .await;
     session_until(&a.base, &repo, |s| s["running"] != true).await;
+}
+
+#[tokio::test]
+async fn a_pi_repository_session_is_told_it_cant_work_on_a_group_yet() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let r = a
+        .ok(
+            "TerminalService/StartTerminal",
+            json!({ "kind": "pi", "cwd": a.work.path(), "purpose": "repo" }),
+        )
+        .await;
+    let repo = r["session"]["id"].as_str().unwrap().to_owned();
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &repo,
+        "group_start",
+        json!({ "goal": goal, "n": 1 }),
+    )
+    .await;
+    assert!(
+        r.contains("pi repository session can't work on a group yet"),
+        "{r}"
+    );
+    assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "not_started");
 }
