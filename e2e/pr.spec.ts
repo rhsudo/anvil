@@ -217,9 +217,11 @@ test('a PR opens from the queue, shows its diff with gaps to reveal, and is read
 	const lastFile = page.getByRole('region', { name: 'src/last.ts' });
 	await expect(lastFile.locator('pre[data-diff-type="single"]')).toBeAttached();
 	await page.getByRole('button', { name: 'Split' }).click();
-	// Every modified file follows the toggle, not only the first.
-	await expect(gapsFile(page).locator('pre[data-diff-type="split"]').first()).toBeAttached();
-	await expect(lastFile.locator('pre[data-diff-type="split"]')).toBeAttached();
+	// Every modified file follows the toggle, not only the first. The toggle redraws every slice of every file (the
+	// 3,000-line one too), a 50 ms turn at a time: on a 6x slower CPU that took 5–20 s, so CI's runner can pass 5 s.
+	const redraw = { timeout: 30_000 };
+	await expect(gapsFile(page).locator('pre[data-diff-type="split"]').first()).toBeAttached(redraw);
+	await expect(lastFile.locator('pre[data-diff-type="split"]')).toBeAttached(redraw);
 	await expect(lastFile.locator('pre[data-diff-type="single"]')).toHaveCount(0);
 	await page.reload();
 	await expect(page.getByRole('button', { name: 'Split' })).toHaveAttribute('aria-pressed', 'true');

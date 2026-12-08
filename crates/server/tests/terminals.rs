@@ -878,6 +878,11 @@ async fn a_repository_session_runs_the_readers_own_setup_with_anvils_tools_and_m
     );
     // Only the draft gate is added: no Stop hook and no branch guard, it orchestrates itself.
     let settings = std::fs::read_to_string(terminal.join("claude-repo-settings.json")).unwrap();
+    let parsed: Value = serde_json::from_str(&settings).unwrap();
+    assert_eq!(
+        parsed["enabledPlugins"]["plannotator@plannotator"], false,
+        "one plan gate: {settings}"
+    );
     assert!(
         settings.contains("hook plan")
             && !settings.contains("hook stop")

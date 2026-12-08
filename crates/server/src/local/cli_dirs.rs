@@ -199,14 +199,18 @@ impl CliDirs {
                 self.terminal().join("claude-mcp.json"),
                 json!({ "mcpServers": { SERVER: claude_entry } }).to_string(),
             )?;
-            // A repository session's extra Claude Code settings, layered on the reader's own (`--settings`).
+            // A repository session's extra Claude Code settings, layered on the reader's own (`--settings`). Plannotator
+            // also hooks ExitPlanMode and would take the plan first: off in this session, so Anvil's gate is the one.
             std::fs::write(
                 self.terminal().join("claude-repo-settings.json"),
-                json!({ "hooks": { "PreToolUse": [{ "matcher": "ExitPlanMode", "hooks": [{
-                    "type": "command",
-                    "command": format!("{} hook plan {}", quoted(&bin), quoted(&socket)),
-                    "timeout": 86400,
-                }] }] } })
+                json!({
+                    "hooks": { "PreToolUse": [{ "matcher": "ExitPlanMode", "hooks": [{
+                        "type": "command",
+                        "command": format!("{} hook plan {}", quoted(&bin), quoted(&socket)),
+                        "timeout": 86400,
+                    }] }] },
+                    "enabledPlugins": { "plannotator@plannotator": false },
+                })
                 .to_string(),
             )?;
             std::fs::write(

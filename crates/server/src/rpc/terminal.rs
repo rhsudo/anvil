@@ -187,8 +187,29 @@ impl TerminalService for TerminalSvc {
         request: ServiceRequest<'_, ResumeSessionRequest>,
     ) -> ServiceResult<ResumeSessionResponse> {
         let id = request.to_owned_message().id;
-        self.purpose_in(&id, &["paused"], "Only a paused session can be resumed.")
-            .await?;
+        let (purpose, state) = self.purpose_state(&id).await?;
+        // A repository session also comes back after Cancel ended it: it's the repository's, not one piece of work's.
+        let repo = purpose == crate::local::terminals::REPO;
+        if purpose.is_empty() || !(state == "paused" || repo && state == "cancelled") {
+            return Err(app_error(AppError::Precondition(
+                "Only a paused session, or an ended repository session, can be resumed.".into(),
+            )));
+        }
+        if repo {
+            let live: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM terminals WHERE purpose = 'repo' AND id != ?1 \
+                 AND cwd = (SELECT cwd FROM terminals WHERE id = ?1) AND state IN ('running', 'paused', 'crashing')",
+            )
+            .bind(&id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(internal)?;
+            if live > 0 {
+                return Err(app_error(AppError::Precondition(
+                    "This repository already has its session.".into(),
+                )));
+            }
+        }
         self.terminals
             .resume_purpose(&id)
             .await

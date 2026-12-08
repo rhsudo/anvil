@@ -914,6 +914,48 @@ pub(crate) async fn remove_repo(pool: &SqlitePool, path: &str) -> Result<(), App
     Ok(())
 }
 
+/// The added repository a folder, an issue, a goal or a Forgejo `owner/name` belongs to; empty when none is added.
+pub(crate) async fn resolve_repo(
+    pool: &SqlitePool,
+    path: &str,
+    issue: &str,
+    goal: &str,
+    repo: &str,
+) -> Result<String, AppError> {
+    let folder: Option<String> = if !path.is_empty() {
+        Some(path.to_owned())
+    } else if !issue.is_empty() {
+        sqlx::query_scalar("SELECT cwd FROM issues WHERE id = ?")
+            .bind(issue)
+            .fetch_optional(pool)
+            .await?
+    } else if !goal.is_empty() {
+        sqlx::query_scalar("SELECT cwd FROM goals WHERE id = ?")
+            .bind(goal)
+            .fetch_optional(pool)
+            .await?
+    } else if !repo.is_empty() {
+        return Ok(crate::ai::review::checkout_for(pool, repo)
+            .await
+            .map(|(path, _)| path)
+            .unwrap_or_default());
+    } else {
+        None
+    };
+    // A folder that is gone or not in Git belongs to no repository.
+    let main = match folder {
+        Some(f) if Path::new(&f).is_dir() => main_checkout(&f).await.ok(),
+        _ => None,
+    };
+    let Some(main) = main else {
+        return Ok(String::new());
+    };
+    Ok(match repo_paths(pool).await?.contains(&main) {
+        true => main,
+        false => String::new(),
+    })
+}
+
 pub(crate) async fn repo_paths(pool: &SqlitePool) -> Result<Vec<String>, AppError> {
     Ok(
         sqlx::query_scalar("SELECT path FROM local_repos ORDER BY path")

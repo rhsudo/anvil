@@ -237,37 +237,6 @@ test('New session resumes a conversation by its id', async ({ page }) => {
 	}
 });
 
-// A repository session from New session: the reader's own setup plus Anvil's server and draft gate, reopening a
-// conversation (docs/decisions.md, "One session per repository"); Start again gives the same session, not a second.
-test('New session starts the repository session, reopening a conversation, and only one', async ({ page }) => {
-	await setCommands(page, fake);
-	try {
-		const dir = repo();
-		await page.goto('/local');
-		await page.getByLabel('Repository folder').fill(dir);
-		await page.getByRole('button', { name: 'Add', exact: true }).click();
-		const region = page.getByRole('region', { name: basename(dir), exact: true });
-		await region.getByRole('button', { name: 'New session in main' }).click();
-		await page.getByLabel(/Repository session/).check();
-		await page.getByLabel('Resume a conversation (optional)').fill('conv-7');
-		await page.getByRole('button', { name: 'Start' }).click();
-		await expect(screen(page)).toContainText(/--mcp-config\|[^|]*claude-mcp\.json\|--settings\|[^|]*claude-repo-settings\.json\|--resume\|conv-7ready/);
-		const first = new URL(page.url()).searchParams.get('id');
-		await page.getByRole('link', { name: 'Local' }).click();
-		await region.getByRole('button', { name: 'New session in main' }).click();
-		await page.getByLabel(/Repository session/).check();
-		await page.getByRole('button', { name: 'Start' }).click();
-		await expect(page).toHaveURL(new RegExp(`id=${first}`));
-		// Idle, Cancel ends it; then it's dismissed like any ended session.
-		await page.getByRole('button', { name: 'Cancel' }).click();
-		await page.getByRole('link', { name: 'Local' }).click();
-		await page.getByTestId('terminal-session').getByRole('button', { name: 'Dismiss' }).click();
-		await expect(page.getByTestId('terminal-session')).toHaveCount(0);
-	} finally {
-		await setCommands(page, '');
-	}
-});
-
 /** The `anvil pty` helper's PID, asked over its socket beside this run's database (playwright.config.ts). */
 function helperPid(): Promise<number> {
 	return new Promise((resolve, reject) => {

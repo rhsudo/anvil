@@ -360,7 +360,7 @@ fn repo_tools() -> Vec<Tool> {
             "goal_create",
             "Create a goal from a saved issue of this repository and set it up yourself, as Anvil's goal-setup skill says: \
              propose_interview, propose_facts and propose_plan each wait for the reader on the goal page. Once the \
-             plan is approved, the reader Closes the setup and the goal is ready.",
+             plan is approved, the goal is ready.",
             json!({
                 "type": "object",
                 "properties": { "issue": { "type": "string", "description": "The issue's id." } },
@@ -371,7 +371,7 @@ fn repo_tools() -> Vec<Tool> {
             "group_start",
             "Start group n of a ready goal of this repository and work on it yourself: Anvil makes its worktree and \
              branch (no new session). Work in that worktree, as Anvil's group-session skill says: plan the group in plan \
-             mode (the reader approves it), complete_step each step, then finish_group; the reader Closes.",
+             mode (the reader approves it), complete_step each step, finish_group, then group_close.",
             json!({
                 "type": "object",
                 "properties": {
@@ -380,6 +380,12 @@ fn repo_tools() -> Vec<Tool> {
                 },
                 "required": ["goal", "n"]
             }),
+        ),
+        tool(
+            "group_close",
+            "Close the group this session works on, once finish_group said finished: Anvil checks the commits, pushes \
+             the branch and opens its pull request, which the reader reviews and merges.",
+            json!({ "type": "object", "properties": {} }),
         ),
         tool(
             "group_adopt",
@@ -409,10 +415,14 @@ fn group_tools() -> Vec<Tool> {
             "complete_step",
             "Complete the next open step: Anvil runs its verify command in this worktree (up to 10 minutes) and ticks \
              the step only when it exits 0. A failing verify returns its output: fix the cause and call again. Only \
-             the next step is accepted; a manual step is ticked by the reader.",
+             the next step is accepted. A manual step is ticked by the reader, or in a repository session by you, \
+             with `evidence`: what you checked and saw.",
             json!({
                 "type": "object",
-                "properties": { "id": { "type": "string", "description": "The step id, N.M." } },
+                "properties": {
+                    "id": { "type": "string", "description": "The step id, N.M." },
+                    "evidence": { "type": "string", "description": "A manual step, in a repository session: what you checked and saw." }
+                },
                 "required": ["id"]
             }),
         ),
@@ -432,7 +442,7 @@ fn group_tools() -> Vec<Tool> {
              commits, and waits for both. Red tests: their output, and whether each fails on the base too; fix and \
              call again. Findings: call record_verdicts, fix every Confirmed and Partly one with a test, then call \
              finish_group again (tests only, no second review). `finished` means stop: the reader closes the \
-             session. Notes: short notes for the pull request (what changed, anything the reviewer should know).",
+             session (a repository session calls group_close). Notes: short notes for the pull request (what changed, anything the reviewer should know).",
             json!({
                 "type": "object",
                 "properties": { "notes": { "type": "string" } },
@@ -645,7 +655,10 @@ impl ServerHandler for Mcp {
         ) {
             return self.call_group_tool(&name, request, session).await;
         }
-        if matches!(name.as_str(), "goal_create" | "group_start" | "group_adopt") {
+        if matches!(
+            name.as_str(),
+            "goal_create" | "group_start" | "group_adopt" | "group_close"
+        ) {
             let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
             return match self.call_repo_tool(&name, &args, &session).await {
                 Ok(t) => text(t),
@@ -840,6 +853,15 @@ impl Mcp {
         };
         let field = |k: &str| args[k].as_str().unwrap_or_default().to_owned();
         let n = args["n"].as_i64().unwrap_or_default();
+        // The reader's Close, done by the session: only its own running group, which finish_group finished.
+        if name == "group_close" {
+            // close() refuses anything but its own running group with every step passed and finish_group finished.
+            self.goals.close_group(session).await?;
+            return Ok(
+                "closed: Anvil pushed the branch and opened the pull request; the reader reviews and merges it."
+                    .into(),
+            );
+        }
         // The folder the issue or goal belongs to must be this session's repository.
         let cwd = match name {
             "goal_create" => self
@@ -884,7 +906,7 @@ impl Mcp {
                     .await?;
                 Ok(format!(
                     "created goal {} ({}). Read {} and follow it: propose_interview, propose_facts and propose_plan \
-                     each wait for the reader on the goal page; then the reader Closes the setup.",
+                     each wait for the reader on the goal page; once the plan is approved the goal is ready.",
                     goal.slug,
                     goal.id,
                     skill("goal-setup")
@@ -945,7 +967,11 @@ impl Mcp {
                 .group_status(&session)
                 .await
                 .map(|v| v.to_string()),
-            "complete_step" => match self.goals.complete_step(&session, &field("id")).await {
+            "complete_step" => match self
+                .goals
+                .complete_step(&session, &field("id"), &field("evidence"))
+                .await
+            {
                 Ok((true, output)) => Ok(format!(
                     "passed: step {} is ticked.\n\n{output}",
                     field("id")

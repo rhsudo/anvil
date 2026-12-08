@@ -20,7 +20,7 @@ A one-shot's brief lists no steps: you write them. Put each in your plan on its 
 - Commit as yourself (the repository's git identity), with clear messages. Never add a Co-Authored-By trailer or a "Generated with" line: Close refuses commits with one, or by another author.
 - After each step, call **complete_step** with its id. Anvil runs its verify command in this worktree and ticks the step only when it passes.
   - **failed:** read the output, fix the cause (not the check), commit, and call complete_step again.
-  - **manual:** the reader ticks it on the goal page. Tell them what to check, then call **group_status** until it shows done.
+  - **manual:** the reader ticks it on the goal page. Tell them what to check, then call **group_status** until it shows done. In a repository session, check it yourself and call **complete_step** with `evidence`: what you checked and saw.
 - Call **group_status** whenever you lose track: every step, its verify, whether it is done, and the next one.
 
 ## 3. Deviations
@@ -42,4 +42,4 @@ When every step passes and the tree is clean (everything committed), finish thro
    - **Findings:** don't fix anything yet. Check each finding against the code, then call **record_verdicts** with a report: a verdict per finding (Confirmed / Partly / Not a bug / Intended), concise code evidence, and whether the change introduced it, it was there before, or it is deliberate scope.
 2. Fix every Confirmed and Partly finding, each with a test that fails without the fix, and commit. Not a bug and Intended are not fixed: their evidence is the record, and the reader can overrule on the PR.
 3. Call **finish_group** again: Anvil reruns only the touched tests (one review round). Green says `finished`.
-4. Stop. The reader closes the session: Anvil checks the commits and opens the PR with the findings, your verdicts and the fixes.
+4. Stop. The reader closes the session: Anvil checks the commits and opens the PR with the findings, your verdicts and the fixes. In a repository session, call **group_close** yourself: the reader's gate is the PR.

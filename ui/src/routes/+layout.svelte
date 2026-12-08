@@ -17,6 +17,8 @@
 	import type { QueueCall } from '../client/anvil/v1/agent_pb.ts';
 	import { inTauri, openExternal } from '#lib/ipc.ts';
 	import { listen } from '@tauri-apps/api/event';
+	import RepoPanel from '#lib/RepoPanel.svelte';
+	import { local } from '#lib/api.ts';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -59,6 +61,69 @@
 		}
 	];
 	const pinned: NavItemData[] = [{ id: resolve('/'), label: 'Settings', icon: 'settings', href: resolve('/') }];
+
+	// The repository's session beside every page: the repository this page is about (a review's folder, an issue, a goal,
+	// a PR's repository), else the last one. Its own session page shows the session at full width, so no panel there.
+	const PANEL = 'anvil.repoPanel.open';
+	let panelOpen = $state(globalThis.localStorage?.getItem(PANEL) === '1');
+	function setPanel(open: boolean) {
+		panelOpen = open;
+		localStorage.setItem(PANEL, open ? '1' : '0');
+	}
+	let repoPath = $state('');
+	let unadded = $state('');
+	let repos = $state<string[]>([]);
+	const about = $derived.by((): Record<string, string> | null => {
+		const q = page.url.searchParams;
+		switch (page.route.id) {
+			case '/local/review':
+				return { path: q.get('path') ?? '' };
+			case '/local/issue':
+				return { issueId: q.get('id') ?? '' };
+			case '/local/goal':
+				return { goalId: q.get('id') ?? '' };
+			case '/pr/[owner]/[repo]/[index]':
+				return { repo: `${page.params.owner}/${page.params.repo}` };
+			default:
+				return null;
+		}
+	});
+	// The added repositories, for the picker: again after a pick, which may have added one.
+	function loadRepos() {
+		void local
+			.getLocal({})
+			.then((r) => {
+				repos = r.repos.map((x) => x.path);
+				if (!repoPath && repos.length === 1) repoPath = repos[0];
+			})
+			.catch(() => {});
+	}
+	function pick(path: string) {
+		repoPath = path;
+		unadded = '';
+		loadRepos();
+	}
+	const onSessionPage = $derived(page.route.id === '/local/terminal');
+	$effect(() => {
+		const q = about;
+		if (!q) {
+			unadded = '';
+			return;
+		}
+		let current = true;
+		void local
+			.resolveRepository(q)
+			.then(({ path }) => {
+				if (!current) return;
+				unadded = !path && q.repo ? q.repo : '';
+				if (path) repoPath = path;
+			})
+			.catch(() => {});
+		return () => (current = false);
+	});
+	$effect(() => {
+		if (panelOpen) loadRepos();
+	});
 
 	// The sidebar narrows to its icon rail (⌘B, or the tab strip's chip).
 	let collapsed = $state(false);
@@ -194,7 +259,18 @@
 					<Banner tone="danger" icon="alert">Anvil's server stopped working: {server.failed}. Restart Anvil.</Banner>
 				{/if}
 			</div>
-			<div class="min-h-0">{@render children()}</div>
+			<div class="flex min-h-0 min-w-0">
+				<div class="min-h-0 min-w-0 flex-1">{@render children()}</div>
+				{#if !onSessionPage}
+					{#if panelOpen}
+						<RepoPanel path={repoPath} {unadded} {repos} onpick={pick} oncollapse={() => setPanel(false)} />
+					{:else}
+						<button type="button" class="shrink-0 border-l px-1 text-[length:var(--type-caption)] text-muted-foreground [writing-mode:vertical-rl]" onclick={() => setPanel(true)} aria-label="Open the repository session">
+							Repository session
+						</button>
+					{/if}
+				{/if}
+			</div>
 		</div>
 	</AppShell>
 </div>

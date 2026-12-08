@@ -36,6 +36,26 @@ impl LocalService for LocalSvc {
         })
     }
 
+    async fn resolve_repository(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, ResolveRepositoryRequest>,
+    ) -> ServiceResult<ResolveRepositoryResponse> {
+        let r = request.to_owned_message();
+        Response::ok(ResolveRepositoryResponse {
+            path: local::resolve_repo(
+                &self.pool,
+                r.path.trim(),
+                &r.issue_id,
+                &r.goal_id,
+                r.repo.trim(),
+            )
+            .await
+            .map_err(app_error)?,
+            ..Default::default()
+        })
+    }
+
     async fn remove_repo(
         &self,
         _: RequestContext,
