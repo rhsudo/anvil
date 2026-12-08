@@ -75,6 +75,189 @@ fn word(decision: Decision) -> Option<&'static str> {
     }
 }
 
+/// A goal's row as Set up, Continue and One-shot make it.
+struct NewGoal<'a> {
+    issue_id: &'a str,
+    continues: Option<&'a str>,
+    slug: &'a str,
+    title: &'a str,
+    cwd: &'a str,
+    kind: &'a str,
+    /// `setup`; `ready` for a one-shot, which has no setup.
+    progress: &'a str,
+}
+
+/// Inserts the goal, with its `created` event; an open issue moves to in progress with it. Its id, and whether the
+/// issue moved.
+/// A one-shot's single group and its groups stage, in the transaction whose goal "created" event (`oneShot`, one
+/// group) records them.
+async fn insert_one_group(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    id: &str,
+    title: &str,
+    plan: &Plan,
+) -> Result<(), AppError> {
+    let summary = plan.groups.first().map_or("", |g| g.summary.as_str());
+    sqlx::query("INSERT INTO goal_groups (goal_id, n, title, summary) VALUES (?, 1, ?, ?)")
+        .bind(id)
+        .bind(title)
+        .bind(summary)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO goal_stages (goal_id, stage, n, markdown, json, created_ms) VALUES (?, 'groups', 1, ?, ?, ?)",
+    )
+    .bind(id)
+    .bind(format!("# Groups\n\n1. {title} (one-shot)\n"))
+    .bind(serde_json::to_string(plan).expect("serializes"))
+    .bind(now_ms())
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn insert_goal(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    g: NewGoal<'_>,
+) -> Result<(String, bool), AppError> {
+    let id = new_id();
+    let now = now_ms();
+    sqlx::query(
+        "INSERT INTO goals (id, issue_id, continues_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(g.issue_id)
+    .bind(g.continues)
+    .bind(g.slug)
+    .bind(g.title)
+    .bind(g.cwd)
+    .bind(g.kind)
+    .bind(g.progress)
+    .bind(now)
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    let mut to = json!({ "title": g.title, "slug": g.slug, "issue": g.issue_id, "continues": g.continues,
+                         "kind": g.kind });
+    if g.progress == "ready" {
+        to["oneShot"] = json!(true);
+        to["groups"] = json!(1);
+    }
+    let created = Change {
+        subject: Subject::Goal,
+        id: &id,
+        action: "created",
+        from: Value::Null,
+        to,
+    };
+    ledger::record(tx, &Actor::Reader, created).await?;
+    let started = sqlx::query(
+        "UPDATE issues SET state = 'in_progress', updated_ms = ? WHERE id = ? AND state = 'open'",
+    )
+    .bind(now)
+    .bind(g.issue_id)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected()
+        > 0;
+    if started {
+        ledger::record(
+            tx,
+            &Actor::Reader,
+            issue_state(g.issue_id, "open", "in_progress", &id),
+        )
+        .await?;
+    }
+    Ok((id, started))
+}
+
+/// The goal's first session never started (or couldn't be linked): the goal is kept as `setup_failed` (out of every
+/// list and check), and an issue it had moved to in progress is open again.
+pub(crate) async fn setup_failed(
+    pool: &SqlitePool,
+    ledger: &Ledger,
+    id: &str,
+    issue_id: &str,
+    started: bool,
+    why: &str,
+) -> Result<(), AppError> {
+    let mut tx = pool.begin().await?;
+    let from: String = sqlx::query_scalar("SELECT progress FROM goals WHERE id = ?")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE goals SET progress = 'setup_failed', updated_ms = ? WHERE id = ?")
+        .bind(now_ms())
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let change = Change {
+        subject: Subject::Goal,
+        id,
+        action: "progress",
+        from: json!({ "progress": from }),
+        to: json!({ "progress": "setup_failed", "why": why }),
+    };
+    ledger::record(&mut tx, &Actor::Reader, change).await?;
+    if started {
+        sqlx::query("UPDATE issues SET state = 'open', updated_ms = ? WHERE id = ? AND state = 'in_progress'")
+            .bind(now_ms())
+            .bind(issue_id)
+            .execute(&mut *tx)
+            .await?;
+        ledger::record(
+            &mut tx,
+            &Actor::Reader,
+            issue_state(issue_id, "in_progress", "open", id),
+        )
+        .await?;
+    }
+    ledger.commit(tx).await
+}
+
+/// An approved one-shot draft: its step lines become its group's steps, unless the group has steps already.
+async fn approve_steps(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    goal: &str,
+    draft: &Value,
+) -> Result<(), AppError> {
+    let Ok(steps) = serde_json::from_value::<Vec<plan::Step>>(draft["steps"].clone()) else {
+        return Ok(());
+    };
+    let n = draft["group"].as_i64().unwrap_or_default();
+    let has: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM goal_steps WHERE goal_id = ? AND group_n = ?)",
+    )
+    .bind(goal)
+    .bind(n)
+    .fetch_one(&mut **tx)
+    .await?;
+    if has || steps.is_empty() {
+        return Ok(());
+    }
+    for s in &steps {
+        sqlx::query(
+            "INSERT INTO goal_steps (goal_id, group_n, id, text, verify) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(goal)
+        .bind(n)
+        .bind(&s.id)
+        .bind(&s.text)
+        .bind(&s.verify)
+        .execute(&mut **tx)
+        .await?;
+    }
+    let change = Change {
+        subject: Subject::Goal,
+        id: goal,
+        action: "steps",
+        from: Value::Null,
+        to: json!({ "group": n, "steps": steps.iter().map(|s| &s.id).collect::<Vec<_>>() }),
+    };
+    ledger::record(tx, &Actor::Reader, change).await
+}
+
 pub struct GoalsServer {
     pool: SqlitePool,
     /// Every change to a goal (and the issue a setup starts) is recorded here.
@@ -139,6 +322,24 @@ impl Goals {
             .send(goal::StartSetup {
                 issue_id: issue_id.to_owned(),
                 kind: kind.to_owned(),
+            })
+            .await
+            .map_err(down)?
+    }
+
+    /// One-shot on a saved issue: a ready goal of one group, whose session starts in plan mode; `open_pr` pushes the
+    /// branch and opens its PR first.
+    pub async fn one_shot(
+        &self,
+        issue_id: &str,
+        kind: &str,
+        open_pr: bool,
+    ) -> Result<(Goal, String), AppError> {
+        self.server
+            .send(goal::OneShot {
+                issue_id: issue_id.to_owned(),
+                kind: kind.to_owned(),
+                open_pr,
             })
             .await
             .map_err(down)?
@@ -377,6 +578,11 @@ pub mod goal {
         pub issue_id: String,
         pub kind: String,
     }
+    pub struct OneShot {
+        pub issue_id: String,
+        pub kind: String,
+        pub open_pr: bool,
+    }
     pub struct ProposeInterview {
         pub session: String,
         pub questions: Value,
@@ -463,6 +669,7 @@ pub mod goal {
     // Infinity: Set up and Continue start a CLI through the terminals server, and every call may queue behind one.
     requests!(GoalsServer, Call {
         StartSetup => Result<(Goal, String), AppError>, timeout = INFINITY;
+        OneShot => Result<(Goal, String), AppError>, timeout = INFINITY;
         ProposeInterview => Result<Proposal, AppError>, timeout = INFINITY;
         ProposeFacts => Result<Proposal, AppError>, timeout = INFINITY;
         ProposePlan => Result<Proposal, AppError>, timeout = INFINITY;
@@ -734,50 +941,21 @@ impl GoalsServer {
             .ok_or_else(|| AppError::Invalid(format!("Set up with claude or pi, not {kind:?}.")))?;
         // Everything that can fail before the session starts runs before the row exists.
         let command = self.terminals.command(parsed).await?;
-        let id = new_id();
         let slug = self.free_slug(cwd, &slugify(slug)).await?;
-        let now = now_ms();
         let mut tx = self.pool().begin().await?;
-        sqlx::query(
-            "INSERT INTO goals (id, issue_id, continues_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'setup', ?, ?)",
+        let (id, started) = insert_goal(
+            &mut tx,
+            NewGoal {
+                issue_id,
+                continues,
+                slug: &slug,
+                title,
+                cwd,
+                kind,
+                progress: "setup",
+            },
         )
-        .bind(&id)
-        .bind(issue_id)
-        .bind(continues)
-        .bind(&slug)
-        .bind(title)
-        .bind(cwd)
-        .bind(kind)
-        .bind(now)
-        .bind(now)
-        .execute(&mut *tx)
         .await?;
-        let created = Change {
-            subject: Subject::Goal,
-            id: &id,
-            action: "created",
-            from: Value::Null,
-            to: json!({ "title": title, "slug": slug, "issue": issue_id, "continues": continues, "kind": kind }),
-        };
-        ledger::record(&mut tx, &Actor::Reader, created).await?;
-        let started = sqlx::query(
-            "UPDATE issues SET state = 'in_progress', updated_ms = ? WHERE id = ? AND state = 'open'",
-        )
-        .bind(now)
-        .bind(issue_id)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected()
-            > 0;
-        if started {
-            ledger::record(
-                &mut tx,
-                &Actor::Reader,
-                issue_state(issue_id, "open", "in_progress", &id),
-            )
-            .await?;
-        }
         self.ledger.commit(tx).await?;
         let session = match self
             .terminals
@@ -836,8 +1014,6 @@ impl GoalsServer {
         self.ledger.commit(tx).await
     }
 
-    /// The setup session never started (or couldn't be linked): the goal is kept as `setup_failed`, and an issue it
-    /// had moved to in progress is open again.
     async fn setup_failed(
         &self,
         id: &str,
@@ -845,64 +1021,13 @@ impl GoalsServer {
         started: bool,
         why: &str,
     ) -> Result<(), AppError> {
-        let mut tx = self.pool().begin().await?;
-        sqlx::query("UPDATE goals SET progress = 'setup_failed', updated_ms = ? WHERE id = ?")
-            .bind(now_ms())
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        let change = Change {
-            subject: Subject::Goal,
-            id,
-            action: "progress",
-            from: json!({ "progress": "setup" }),
-            to: json!({ "progress": "setup_failed", "why": why }),
-        };
-        ledger::record(&mut tx, &Actor::Reader, change).await?;
-        if started {
-            sqlx::query("UPDATE issues SET state = 'open', updated_ms = ? WHERE id = ? AND state = 'in_progress'")
-                .bind(now_ms())
-                .bind(issue_id)
-                .execute(&mut *tx)
-                .await?;
-            ledger::record(
-                &mut tx,
-                &Actor::Reader,
-                issue_state(issue_id, "in_progress", "open", id),
-            )
-            .await?;
-        }
-        self.ledger.commit(tx).await
+        setup_failed(&self.pool, &self.ledger, id, issue_id, started, why).await
     }
 
     /// Set up goal on a saved issue: a setup session with the issue as its prompt.
     async fn start_setup(&self, issue_id: &str, kind: &str) -> Result<(Goal, String), AppError> {
-        let got = self.issues.get(issue_id).await?;
+        let got = self.startable(issue_id).await?;
         let issue = got.issue.as_option().cloned().unwrap_or_default();
-        if !matches!(issue.progress.as_str(), "saved" | "filed") {
-            return Err(AppError::Precondition(
-                "Save the issue before setting up a goal.".into(),
-            ));
-        }
-        let live: Option<String> = sqlx::query_scalar(
-            "SELECT id FROM goals WHERE issue_id = ? AND progress IN ('setup', 'ready') LIMIT 1",
-        )
-        .bind(issue_id)
-        .fetch_optional(self.pool())
-        .await?;
-        if live.is_some() {
-            return Err(AppError::Precondition(
-                "This issue already has a goal being set up or worked on.".into(),
-            ));
-        }
-        // A goal works an open issue (to in progress, then closed by its last merge), or one whose last goal ended
-        // (still in progress). A parked or closed one is reopened first, so the change is the reader's, in its history.
-        if !matches!(issue.state.as_str(), "open" | "in_progress") {
-            return Err(AppError::Precondition(format!(
-                "The issue is {}: reopen it before setting up a goal.",
-                issue.state.replace('_', " ")
-            )));
-        }
         let feedback = got
             .stages
             .iter()
@@ -932,6 +1057,99 @@ impl GoalsServer {
             &prompt,
         )
         .await
+    }
+
+    /// An issue a goal can start on (Set up goal, One-shot): saved, open or in progress, with no goal in setup or
+    /// ready.
+    async fn startable(
+        &self,
+        issue_id: &str,
+    ) -> Result<crate::proto::anvil::v1::GetIssueResponse, AppError> {
+        let got = self.issues.get(issue_id).await?;
+        let issue = got.issue.as_option().cloned().unwrap_or_default();
+        if !matches!(issue.progress.as_str(), "saved" | "filed") {
+            return Err(AppError::Precondition(
+                "Save the issue before setting up a goal.".into(),
+            ));
+        }
+        let live: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM goals WHERE issue_id = ? AND progress IN ('setup', 'ready') LIMIT 1",
+        )
+        .bind(issue_id)
+        .fetch_optional(self.pool())
+        .await?;
+        if live.is_some() {
+            return Err(AppError::Precondition(
+                "This issue already has a goal being set up or worked on.".into(),
+            ));
+        }
+        // A goal works an open issue (to in progress, then closed by its last merge), or one whose last goal ended
+        // (still in progress). A parked or closed one is reopened first, so the change is the reader's, in its history.
+        if !matches!(issue.state.as_str(), "open" | "in_progress") {
+            return Err(AppError::Precondition(format!(
+                "The issue is {}: reopen it before setting up a goal.",
+                issue.state.replace('_', " ")
+            )));
+        }
+        Ok(got)
+    }
+
+    /// One-shot's goal: ready, with one group (the issue's title, its body as the summary, no steps until the
+    /// session's plan is approved) and that one-group plan as its groups stage. Nothing is written when the kind or
+    /// the Settings command is wrong. Its id, and whether the issue moved to in progress.
+    async fn one_shot_goal(
+        &self,
+        issue_id: &str,
+        kind: &str,
+        open_pr: bool,
+    ) -> Result<(String, bool), AppError> {
+        let parsed = Kind::parse(kind)
+            .filter(|k| *k != Kind::Shell)
+            .ok_or_else(|| {
+                AppError::Invalid(format!("One-shot with claude or pi, not {kind:?}."))
+            })?;
+        self.terminals.command(parsed).await?;
+        let got = self.startable(issue_id).await?;
+        let issue = got.issue.as_option().cloned().unwrap_or_default();
+        if open_pr
+            && crate::local::issues::repo_of(self.pool(), &issue.cwd)
+                .await
+                .is_empty()
+        {
+            return Err(AppError::Precondition(
+                "Open PR at start needs the repository's origin on the Forgejo Anvil is signed in to.".into(),
+            ));
+        }
+        // The PR opens after the push: refuse a missing sign-in now, before a goal, a session or a branch exists.
+        if open_pr {
+            crate::review::pr::client(self.pool()).await?;
+        }
+        let slug = self.free_slug(&issue.cwd, &slugify(&issue.title)).await?;
+        let plan = Plan {
+            groups: vec![plan::Group {
+                n: 1,
+                title: issue.title.clone(),
+                summary: issue.body.trim().to_owned(),
+                ..Default::default()
+            }],
+        };
+        let mut tx = self.pool().begin().await?;
+        let (id, started) = insert_goal(
+            &mut tx,
+            NewGoal {
+                issue_id,
+                continues: None,
+                slug: &slug,
+                title: &issue.title,
+                cwd: &issue.cwd,
+                kind,
+                progress: "ready",
+            },
+        )
+        .await?;
+        insert_one_group(&mut tx, &id, &issue.title, &plan).await?;
+        self.ledger.commit(tx).await?;
+        Ok((id, started))
     }
 
     /// The goal a running setup session sets up.
@@ -1257,6 +1475,9 @@ impl GoalsServer {
             to: json!({ "decision": w, "feedback": feedback.trim() }),
         };
         ledger::record(&mut tx, &Actor::Reader, change).await?;
+        if p.kind == "draft" && w.starts_with("approved") {
+            approve_steps(&mut tx, &p.goal_id, &record["proposal"]).await?;
+        }
         self.ledger.commit(tx).await?;
         let answer = Answer::Decided {
             decision,

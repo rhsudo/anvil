@@ -1,6 +1,6 @@
 //! The plan parser (goals/group-sessions): a valid plan, and each refusal with its line.
 
-use anvil_core::local::plan::{Issue, Step, parse};
+use anvil_core::local::plan::{Issue, Step, parse, steps};
 
 fn facts(ids: &[&str]) -> Vec<String> {
     ids.iter().map(|s| (*s).to_owned()).collect()
@@ -143,4 +143,29 @@ fn every_issue_comes_back_at_once_in_line_order() {
     let issues = refused(md, &["1"]);
     assert!(issues.len() >= 3, "{issues:#?}");
     assert!(issues.windows(2).all(|w| w[0].line <= w[1].line));
+}
+
+#[test]
+fn a_one_shot_plan_gives_its_step_lines_in_order_and_refuses_unclear_ones() {
+    let md = "Approach.\n\n```\n- [ ] fenced — verify: `no`\n```\n\n- [ ] Add a — verify: `test -f a`\n- [ ] Look — verify: manual\n";
+    assert_eq!(
+        steps(md, 1).unwrap(),
+        [
+            Step {
+                id: "1.1".into(),
+                text: "Add a".into(),
+                verify: Some("test -f a".into())
+            },
+            Step {
+                id: "1.2".into(),
+                text: "Look".into(),
+                verify: None
+            },
+        ]
+    );
+    let bad = steps("- [ ] Add a\n", 1).unwrap_err();
+    assert_eq!((bad.len(), bad[0].line), (1, 1));
+    assert!(bad[0].message.contains("unclear"));
+    let none = steps("Just prose.", 1).unwrap_err();
+    assert!(none[0].message.contains("no steps"));
 }

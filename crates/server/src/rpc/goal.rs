@@ -148,4 +148,22 @@ impl GoalService for GoalSvc {
             .map_err(app_error)?;
         Response::ok(AddCorrectionResponse::default())
     }
+
+    async fn one_shot(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, OneShotRequest>,
+    ) -> ServiceResult<OneShotResponse> {
+        let r = request.to_owned_message();
+        let (goal, session_id) = self
+            .goals
+            .one_shot(&r.issue_id, &r.kind, r.open_pr)
+            .await
+            .map_err(app_error)?;
+        Response::ok(OneShotResponse {
+            goal: Some(goal).into(),
+            session_id,
+            ..Default::default()
+        })
+    }
 }

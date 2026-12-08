@@ -26,6 +26,8 @@ service GoalService {
   rpc TickStep(TickStepRequest) returns (TickStepResponse);
   // Marks a closed group done without a merge: the next group starts from its branch.
   rpc GroupDone(GroupDoneRequest) returns (GroupDoneResponse);
+  // One-shot: a saved issue becomes a one-group goal (no setup session) and that group's session starts, in plan mode.
+  rpc OneShot(OneShotRequest) returns (OneShotResponse);
 }
 
 message Goal {
@@ -203,3 +205,17 @@ message GroupDoneRequest {
 }
 
 message GroupDoneResponse {}
+
+message OneShotRequest {
+  string issue_id = 1;
+  // claude | pi
+  string kind = 2;
+  // Push the new branch and open its PR now; Close then updates that PR.
+  bool open_pr = 3;
+}
+
+message OneShotResponse {
+  Goal goal = 1;
+  // The group session.
+  string session_id = 2;
+}
