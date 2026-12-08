@@ -179,6 +179,8 @@ struct StartJob {
     brief: String,
     /// The latest stage of each kind, as `<stage>.md`.
     stages: Vec<(String, String)>,
+    /// The repository session that works on the group itself; `None`: a group session is started for it.
+    driver: Option<String>,
 }
 
 impl StartJob {
@@ -250,18 +252,24 @@ impl StartJob {
             "Use the group-session skill. You're on group {} of {}. Read goals/{}/brief.md first.",
             self.n, self.slug, self.slug
         );
-        let session = terminals
-            .start_session(StartSession {
-                kind: self.kind.as_str().to_owned(),
-                cwd: path_s.clone(),
-                prompt,
-                command,
-                size: (0, 0),
-                purpose: GROUP.to_owned(),
-                issue_type: String::new(),
-                resume: String::new(),
-            })
-            .await?;
+        let session = match &self.driver {
+            Some(id) => id.clone(),
+            None => {
+                terminals
+                    .start_session(StartSession {
+                        kind: self.kind.as_str().to_owned(),
+                        cwd: path_s.clone(),
+                        prompt,
+                        command,
+                        size: (0, 0),
+                        purpose: GROUP.to_owned(),
+                        issue_type: String::new(),
+                        resume: String::new(),
+                    })
+                    .await?
+                    .id
+            }
+        };
         let linked = async {
             let mut tx = pool.begin().await?;
             sqlx::query(
@@ -269,7 +277,7 @@ impl StartJob {
                  patch_path = '', finished_head = '', finishing = '', base_fails = '[]', skips = '[]' \
                  WHERE goal_id = ? AND n = ?",
             )
-            .bind(&session.id)
+            .bind(&session)
             .bind(&branch)
             .bind(&path_s)
             .bind(&base)
@@ -282,20 +290,23 @@ impl StartJob {
                 self.n,
                 "group",
                 json!({ "state": "not_started" }),
-                json!({ "state": "running", "session": session.id, "branch": branch }),
+                json!({ "state": "running", "session": session, "branch": branch }),
             );
             ledger::record(&mut tx, &Actor::Reader, change).await?;
             ledger.commit(tx).await
         }
         .await;
         if let Err(e) = linked {
-            // A session no group knows could never be closed: end it. The write's error is the one returned.
-            if let Err(u) = terminals.end(&session.id, "cancelled").await {
+            // A session no group knows could never be closed: end it (a repository session driving it goes on). The
+            // write's error is the one returned.
+            if self.driver.is_none()
+                && let Err(u) = terminals.end(&session, "cancelled").await
+            {
                 eprintln!("anvil: ending an unlinked group session failed: {u:?}");
             }
             return Err(e);
         }
-        Ok(session.id)
+        Ok(session)
     }
 
     /// `goals/<slug>/` in the worktree: the brief and the setup stages, kept out of Git by the repository's exclude.
@@ -786,6 +797,7 @@ impl GoalsServer {
             command: self.terminals.command(kind).await?,
             brief,
             stages,
+            driver: m.driver.clone(),
         })
     }
 
@@ -892,6 +904,8 @@ impl GoalsServer {
         Ok(json!({
             "group": r.n,
             "state": "running",
+            "worktree": r.worktree,
+            "branch": r.branch,
             "steps": steps.iter().map(|(id, text, verify, done, output)| json!({
                 "id": id,
                 "text": text,
@@ -1160,14 +1174,14 @@ async fn check_merged(
 
 /// A group's PR, opened: kept on the group, and linked to the goal's issue (never its text), so its merge closes the
 /// issue with the goal.
+/// `pr`: its repository, number and url.
 async fn store_pr(
     pool: &SqlitePool,
     ledger: &Ledger,
+    actor: &Actor,
     goal: &str,
     n: i64,
-    repo: &str,
-    number: i64,
-    url: &str,
+    (repo, number, url): (&str, i64, &str),
 ) -> Result<(), AppError> {
     let mut tx = pool.begin().await?;
     sqlx::query("UPDATE goal_groups SET pr_number = ?, pr_url = ? WHERE goal_id = ? AND n = ?")
@@ -1184,7 +1198,7 @@ async fn store_pr(
         Value::Null,
         json!({ "pr": number, "url": url }),
     );
-    ledger::record(&mut tx, &Actor::Reader, change).await?;
+    ledger::record(&mut tx, actor, change).await?;
     // The goal's issue keeps the link (never the PR's text): its merge closes the issue with the goal.
     let issue: String = sqlx::query_scalar("SELECT issue_id FROM goals WHERE id = ?")
         .bind(goal)
@@ -1207,7 +1221,7 @@ async fn store_pr(
         from: Value::Null,
         to: json!({ "repo": repo, "pr": number, "url": url, "goal": goal, "group": n }),
     };
-    ledger::record(&mut tx, &Actor::Reader, linked).await?;
+    ledger::record(&mut tx, actor, linked).await?;
     ledger.commit(tx).await
 }
 
@@ -1273,7 +1287,15 @@ async fn close(
                 "The branch is pushed, but Forgejo refused the PR: {e}"
             ))
         })?;
-        store_pr(&pool, &ledger, &r.goal, r.n, &repo, number, &url).await?;
+        store_pr(
+            &pool,
+            &ledger,
+            &Actor::Reader,
+            &r.goal,
+            r.n,
+            (&repo, number, &url),
+        )
+        .await?;
     }
     crate::local::git(&r.cwd, &["worktree", "remove", &r.worktree]).await?;
     let mut tx = pool.begin().await?;
@@ -1439,12 +1461,133 @@ async fn cancel(
     Ok(())
 }
 
+impl HandleCall<goal::AdoptGroup> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::AdoptGroup,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::AdoptGroup> {
+        let cwd: Result<Option<String>, sqlx::Error> =
+            sqlx::query_scalar("SELECT cwd FROM goals WHERE id = ?")
+                .bind(&m.goal_id)
+                .fetch_optional(self.pool())
+                .await;
+        let cwd = match cwd {
+            Ok(Some(c)) => c,
+            Ok(None) => return Reply::now(Err(AppError::Invalid("No such goal.".into()))),
+            Err(e) => return Reply::now(Err(e.into())),
+        };
+        // Reading the PR on Forgejo is slow: off the loop.
+        let (pool, ledger) = (self.pool.clone(), self.ledger.clone());
+        Reply::then(async move {
+            let adopted = adopt_group(pool, ledger, cwd, m).await;
+            move |_: &mut GoalsServer| adopted
+        })
+    }
+}
+
+/// group_adopt: a group of a ready goal, not started, done outside the recorded flow by its PR, which must be merged
+/// and in the goal's repository. The PR is linked to the goal's issue as Close's would be.
+async fn adopt_group(
+    pool: SqlitePool,
+    ledger: Ledger,
+    cwd: String,
+    m: goal::AdoptGroup,
+) -> Result<(), AppError> {
+    let repo = crate::local::issues::repo_of(&pool, &cwd).await;
+    let number = m
+        .pr_url
+        .trim_end_matches('/')
+        .rsplit_once(&format!("/{repo}/pulls/"))
+        .and_then(|(_, n)| n.parse::<u64>().ok())
+        .filter(|_| !repo.is_empty())
+        .ok_or_else(|| {
+            AppError::Invalid(format!(
+                "{:?} is not a pull request of {repo} (…/{repo}/pulls/<number>).",
+                m.pr_url
+            ))
+        })?;
+    let forgejo = crate::review::pr::client(&pool).await?;
+    let pr =
+        crate::forgejo::host::pull(&forgejo, &repo, number, anvil_core::workbench::Role::Author)
+            .await
+            .map_err(|e| {
+                AppError::Precondition(format!("Reading {repo}#{number} failed: {e:?}"))
+            })?;
+    if !pr.merged {
+        return Err(AppError::Precondition(format!(
+            "{repo}#{number} isn't merged: a group is adopted by its merged PR."
+        )));
+    }
+    let number = number as i64;
+    let actor = Actor::Session(m.session.clone());
+    let mut tx = pool.begin().await?;
+    let done = sqlx::query(
+        "UPDATE goal_groups SET state = 'done', done_by = 'merge' \
+         WHERE goal_id = ? AND n = ? AND state = 'not_started' \
+         AND EXISTS (SELECT 1 FROM goals WHERE id = ? AND progress = 'ready')",
+    )
+    .bind(&m.goal_id)
+    .bind(m.n)
+    .bind(&m.goal_id)
+    .execute(&mut *tx)
+    .await?;
+    if done.rows_affected() == 0 {
+        return Err(AppError::Precondition(format!(
+            "Group {} of this goal can't be adopted: the goal must be ready (its plan approved and closed) and the \
+             group not started.",
+            m.n
+        )));
+    }
+    let change = group_change(
+        &m.goal_id,
+        m.n,
+        "group",
+        json!({ "state": "not_started" }),
+        json!({ "state": "done", "by": "adopted", "pr": number }),
+    );
+    ledger::record(&mut tx, &actor, change).await?;
+    ledger.commit(tx).await?;
+    // Linked as Close links its PR; then the goal may be done, closing its issue with the PR as evidence.
+    store_pr(
+        &pool,
+        &ledger,
+        &actor,
+        &m.goal_id,
+        m.n,
+        (&repo, number, &m.pr_url),
+    )
+    .await?;
+    let mut tx = pool.begin().await?;
+    goal_done(&mut tx, &actor, &m.goal_id).await?;
+    ledger.commit(tx).await
+}
+
 impl HandleCall<goal::StartGroup> for GoalsServer {
     async fn handle_call(
         &mut self,
         m: goal::StartGroup,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::StartGroup> {
+        if let Some(session) = &m.driver {
+            let driving: Result<Option<(String, i64)>, sqlx::Error> = sqlx::query_as(
+                "SELECT g.slug, gg.n FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+                 WHERE gg.session_id = ? AND gg.state = 'running' LIMIT 1",
+            )
+            .bind(session)
+            .fetch_optional(self.pool())
+            .await;
+            match driving {
+                Ok(None) => {}
+                Ok(Some((slug, n))) => {
+                    return Reply::now(Err(AppError::Precondition(format!(
+                        "This session is working on group {n} of {slug} already: the reader Closes or Cancels it \
+                         first."
+                    ))));
+                }
+                Err(e) => return Reply::now(Err(e.into())),
+            }
+        }
         let job = match self.prepare_start(&m).await {
             Ok(j) => j,
             Err(e) => return Reply::now(Err(e)),
@@ -1525,7 +1668,7 @@ async fn open_pr_at_start(
         crate::forgejo::host::create_pull(&forgejo, &repo, &branch, into, &format!("WIP: {title}"), PLACEHOLDER)
             .await
             .map_err(|e| AppError::Precondition(format!("Forgejo refused the PR: {e}")))?;
-    store_pr(pool, ledger, goal, 1, &repo, number, &url).await
+    store_pr(pool, ledger, &Actor::Reader, goal, 1, (&repo, number, &url)).await
 }
 
 impl HandleCall<goal::OneShot> for GoalsServer {
@@ -1538,6 +1681,7 @@ impl HandleCall<goal::OneShot> for GoalsServer {
             goal_id: id.clone(),
             n: 1,
             kind: m.kind,
+            driver: None,
         };
         let prepared =
             async { Ok((self.prepare_start(&start).await?, self.goal(&id).await?)) }.await;
