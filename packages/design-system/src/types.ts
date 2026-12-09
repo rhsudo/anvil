@@ -49,7 +49,9 @@ export type IconName =
 	| 'stop'
 	| 'arrow-up'
 	| 'arrow-down'
-	| 'clock';
+	| 'clock'
+	| 'edit'
+	| 'flask';
 
 export interface NavItemData {
 	id: string;
@@ -73,9 +75,11 @@ export interface TabData {
 	title: string;
 	/** A PR's number; a tab without one (a local review) shows its title only. */
 	number?: number;
-	/** What the tab's dot says: the PR's state, or running checks. */
-	status: 'open' | 'draft' | 'merged' | 'closed' | 'checks';
+	/** What the tab's dot says: the PR's state, running checks, AI work running, work finished there, or a session wanting you. */
+	status: 'open' | 'draft' | 'merged' | 'closed' | 'checks' | 'running' | 'ready' | 'attention';
 	selected?: boolean;
+	/** A preview tab: its title in italics; the next visit replaces it until it is kept (a double-click keeps it). */
+	preview?: boolean;
 }
 
 export interface StatusItemData {
@@ -160,6 +164,8 @@ export interface PrTab {
 	label: string;
 	count?: string | number;
 	href?: string;
+	/** A dot after the label: something is ready there, or running. */
+	dot?: 'ready' | 'running';
 }
 
 /** A pull request as the queue and overview render it. */

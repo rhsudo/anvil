@@ -69,10 +69,12 @@
 
 	// The tab strip holds this PR: opened by its number on arrival, then named once loaded. Naming never reopens it,
 	// so a tab closed while its PR still loads stays closed.
+	// A visit opens a preview; the query keeps the sub-tab it is on, and another sub-tab keeps the tab (tabs.ts, `opened`).
 	$effect(() => {
 		const repo = `${prRef.owner}/${prRef.repo}`;
 		const number = prRef.index;
-		untrack(() => openTab({ repo, number, title: '' }));
+		const query = page.url.search.slice(1);
+		untrack(() => openTab({ repo, number, title: '', query, preview: true }));
 	});
 	$effect(() => {
 		const title = detail?.pr?.title ?? '';
@@ -104,7 +106,7 @@
 	const show = (t: string, at = '') => goto(tabHref(t, at), { reset: false });
 
 	const p = $derived(detail?.pr);
-	const inspector = $derived(tab === 'summary' || tab === 'changes');
+	const inspector = $derived(tab === 'summary');
 	const files = $derived(detail?.files ?? []);
 	const prState = $derived(p?.merged ? 'merged' : p?.state === 'closed' ? 'closed' : p?.isDraft ? 'draft' : 'open');
 	/** A finding from the Review tab: Changes, at its lines. */
@@ -119,6 +121,9 @@
 		else await changes?.jump(t.path, { side: t.side, line: t.line, end: t.line });
 	}
 
+	// What the Guide and Review tabs show beside their names: a dot while writing or written, the findings' count.
+	let guideMark = $state<{ dot?: 'ready' | 'running' }>({});
+	let reviewMark = $state<{ dot?: 'running'; count?: number }>({});
 </script>
 
 <svelte:head><title>{p ? `${p.title} · #${p.number}` : 'Pull request'} · Anvil</title></svelte:head>
@@ -165,15 +170,15 @@
 					{ id: 'changes', label: 'Changes', count: files.length, href: tabHref('changes') },
 					{ id: 'commits', label: 'Commits', count: commitCount || '', href: tabHref('commits', commit) },
 					{ id: 'checks', label: 'Checks', count: checksTally, href: tabHref('checks', job) },
-					{ id: 'guide', label: 'Guide', href: tabHref('guide') },
-					{ id: 'review', label: 'Review', href: tabHref('review') }
+					{ id: 'guide', label: 'Guide', href: tabHref('guide'), ...guideMark },
+					{ id: 'review', label: 'Review', href: tabHref('review'), ...reviewMark }
 				]}
 			/>
 		</div>
 
-		<!-- The inspector sits beside Summary and Changes, where readiness and the review meet; on the other tabs it
-		     stays mounted, hidden, so it keeps following the checks. Changes fills its column with its own panes; the
-		     other tabs keep their margin. -->
+		<!-- The inspector (readiness, merge, reviewers) sits beside Summary only: Changes needs the width for the diff.
+		     On the other tabs it stays mounted, hidden, so it keeps following the checks. Changes fills its column with
+		     its own panes; the other tabs keep their margin. -->
 		<div class="grid min-h-0 flex-1 {inspector ? 'grid-cols-[minmax(0,1fr)_var(--ds-inspector-w)]' : 'grid-cols-1'}">
 			<div class="flex min-h-0 min-w-0 flex-col">
 				<div class={tab === 'summary' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
@@ -188,11 +193,11 @@
 					<ChecksTab {prRef} bind:tally={checksTally} updatedAt={p.updatedAt} selected={job} open={tab === 'checks'} onselect={(id: string) => show('checks', id)} />
 				</div>
 
-				<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
-					<GuideTab {prRef} {files} open={tab === 'guide'} />
+				<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+					<GuideTab bind:mark={guideMark} {prRef} {files} />
 				</div>
-				<div class={tab === 'review' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
-					<ReviewTab {prRef} open={tab === 'review'} onjump={findingAt} />
+				<div class={tab === 'review' ? 'flex min-h-0 flex-1 flex-col px-3 pt-3' : 'hidden'}>
+					<ReviewTab bind:mark={reviewMark} {prRef} open={tab === 'review'} onjump={findingAt} />
 				</div>
 
 				<div class={tab === 'changes' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>

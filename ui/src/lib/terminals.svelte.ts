@@ -1,4 +1,6 @@
 // Terminal sessions as the server last sent them: one Watch stream, started by the layout, read by every view.
+import { goto } from '$app/navigation';
+import { resolve } from '$app/paths';
 import { terminal } from './api.ts';
 import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 import { proposals } from './issues.svelte.ts';
@@ -49,4 +51,60 @@ export function socketToken(fresh = false) {
 				throw e;
 			});
 	return token;
+}
+
+const DOCK = 'anvil.repoPanel.open';
+// The pick survives a reload of the window, not a restart: a session it names may have ended, and then the dock falls back.
+const PICK = 'anvil.dock.pick';
+const saved = (key: string) => globalThis.sessionStorage?.getItem(`${PICK}.${key}`) ?? '';
+const savePick = () => {
+	sessionStorage.setItem(`${PICK}.shown`, dock.shown);
+	sessionStorage.setItem(`${PICK}.for`, dock.pickedFor);
+};
+/** The terminal dock, the right panel on every page: open or not, and the session the reader picked in it. */
+export const dock = $state({
+	open: globalThis.localStorage?.getItem(DOCK) === '1',
+	/** The picked session's id; empty: the page's repository session. */
+	shown: saved('shown'),
+	/** The repository the pick was made on; empty: the next one a page names. */
+	pickedFor: saved('for'),
+	/** The repository the dock is about (the page's, else the last). */
+	repo: '',
+	/** The dock shows every session, ended ones too, in place of a terminal. */
+	all: false
+});
+
+export function setDockOpen(open: boolean) {
+	dock.open = open;
+	localStorage.setItem(DOCK, open ? '1' : '0');
+}
+
+/** Shows a session in the dock and opens it (empty: the repository's session). It stays until a page about another repository. */
+export function showInDock(id: string) {
+	dock.all = false;
+	dock.shown = id;
+	dock.pickedFor = dock.repo;
+	savePick();
+	setDockOpen(true);
+}
+
+/** Lists every session in the dock, ended ones too (Local's list until the dock). */
+export function showAllSessions() {
+	dock.all = true;
+	setDockOpen(true);
+}
+
+/** Opens a session where it starts: a running one in the dock, an ended one on its page (its last screen). */
+export function openSession(id: string) {
+	if (sessions.list.some((s) => s.id === id && s.running)) return showInDock(id);
+	// eslint-disable-next-line svelte/no-navigation-without-resolve -- the route is resolved; only the query differs
+	void goto(`${resolve('/local/terminal')}?id=${encodeURIComponent(id)}`);
+}
+
+/** The page is about `repo` now: a pick made on another repository gives way to this one's session. */
+export function dockRepository(repo: string) {
+	if (dock.shown && dock.pickedFor && dock.pickedFor !== repo) dock.shown = '';
+	else if (dock.shown) dock.pickedFor = repo;
+	savePick();
+	dock.repo = repo;
 }

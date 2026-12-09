@@ -1,7 +1,7 @@
 // The tab strip's rules (ui/src/lib/tabs.ts).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { closed, opened, retitled, tabKey, type OpenPr } from './tabs.ts';
+import { closed, opened, retitled, tabKey, updated, type OpenPr } from './tabs.ts';
 
 const a: OpenPr = { repo: 'rh/anvil', number: 60, title: 'Group sessions 3a' };
 const b: OpenPr = { repo: 'rh/anvil', number: 66, title: 'Tauri 3' };
@@ -42,4 +42,33 @@ void test('a local review is one tab per folder: it keeps its place, follows the
 	const moved = opened(named, { ...r, query: 'path=%2Fwork%2Fanvil&tab=guide' });
 	assert.deepEqual(moved[1], { path: '/work/anvil', query: 'path=%2Fwork%2Fanvil&tab=guide', title: 'main · anvil' });
 	assert.equal(moved.length, 2);
+});
+
+void test('a preview takes the place of the last preview; a kept tab is never replaced', () => {
+	const list = opened(opened([a], { ...b, preview: true }), { ...c, preview: true });
+	assert.deepEqual(list.map(tabKey), ['rh/anvil#60', 'rh/other#60']);
+	assert.equal(list[1].preview, true);
+	const kept = updated(list, tabKey(c), { preview: false });
+	assert.deepEqual(opened(kept, { ...b, preview: true }).map(tabKey), ['rh/anvil#60', 'rh/other#60', 'rh/anvil#66']);
+});
+
+void test('visiting a kept tab leaves it kept; another sub-tab of a preview keeps it', () => {
+	const list = opened([a], { ...a, preview: true });
+	assert.equal(list[0].preview, undefined);
+	const shown = opened([], { ...b, query: 'tab=changes', preview: true });
+	assert.equal(opened(shown, { ...b, query: 'tab=changes', preview: true })[0].preview, true);
+	assert.equal(opened(shown, { ...b, query: 'tab=review', preview: true })[0].preview, undefined);
+});
+
+void test('a title arriving later keeps a preview a preview', () => {
+	const list = opened([], { ...b, title: '', preview: true });
+	assert.equal(retitled(list, b)[0].preview, true);
+});
+
+void test('updated marks work finished and returns the same list when nothing changes', () => {
+	const list = [a];
+	const fresh = updated(list, tabKey(a), { fresh: true });
+	assert.equal(fresh[0].fresh, true);
+	assert.equal(updated(list, tabKey(a), { fresh: false }), list);
+	assert.equal(updated(list, 'nope#1', { fresh: true }), list);
 });

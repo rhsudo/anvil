@@ -82,6 +82,8 @@ let line = '';
 process.stdin.on('data', (chunk) => {
 	for (const ch of chunk.toString()) {
 		if (ch === '\x03') process.exit(0);
+		// Ctrl+L repaints, as Claude Code's does (Anvil sends it when a view attaches): it is never part of the line.
+		if (ch === '\x0c') continue;
 		if (ch !== '\r') {
 			line += ch;
 			process.stdout.write(ch);

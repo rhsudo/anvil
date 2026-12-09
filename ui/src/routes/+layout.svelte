@@ -1,23 +1,24 @@
 <script lang="ts">
 	import '../app.css';
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { AppShell, Banner, Brand, Sidebar, StatusBar, TabStrip, type NavGroupData, type NavItemData, type StatusItemData } from '@anvil/design-system';
 	import favicon from '#lib/assets/favicon.svg';
-	import { folderName, sessionName, sessions, watchTerminals } from '#lib/terminals.svelte.ts';
+	import { dock, dockRepository, folderName, sessionName, sessions, setDockOpen, showAllSessions, showInDock, watchTerminals } from '#lib/terminals.svelte.ts';
 	import { proposals } from '#lib/issues.svelte.ts';
 	import { modelQueue, watchModelQueue } from '#lib/modelQueue.svelte.ts';
 	import { pollHealth, server } from '#lib/health.svelte.ts';
-	import { closeTab, tabs as openPrs } from '#lib/tabs.svelte.ts';
+	import { unreachable } from '#lib/health.ts';
+	import { closeTab, tabs as openPrs, updateTab } from '#lib/tabs.svelte.ts';
 	import { tabKey, type OpenTab } from '#lib/tabs.ts';
 	import { prParams } from '#lib/links.ts';
 	import { queueTarget } from '#lib/queueLinks.ts';
 	import type { QueueCall } from '../client/anvil/v1/agent_pb.ts';
 	import { inTauri, openExternal } from '#lib/ipc.ts';
 	import { listen } from '@tauri-apps/api/event';
-	import RepoPanel from '#lib/RepoPanel.svelte';
+	import TerminalDock from '#lib/TerminalDock.svelte';
 	import { local } from '#lib/api.ts';
 	import type { LayoutProps } from './$types';
 
@@ -45,31 +46,21 @@
 
 	const groups: NavGroupData[] = [
 		{
-			caption: 'Review',
-			items: [
-				{ id: resolve('/overview'), label: 'Overview', icon: 'overview', href: resolve('/overview') },
-				{ id: resolve('/queue'), label: 'Queue', icon: 'queue', href: resolve('/queue') }
-			]
-		},
-		{
 			caption: 'Work',
 			items: [
+				{ id: resolve('/overview'), label: 'Overview', icon: 'overview', href: resolve('/overview') },
+				{ id: resolve('/queue'), label: 'Pull requests', icon: 'queue', href: resolve('/queue') },
 				{ id: resolve('/local'), label: 'Local', icon: 'folder', href: resolve('/local') },
-				{ id: resolve('/goals'), label: 'Goals', icon: 'target', href: resolve('/goals') },
-				{ id: resolve('/chat'), label: 'Chat', icon: 'chat', href: resolve('/chat') }
+				{ id: resolve('/goals'), label: 'Goals', icon: 'target', href: resolve('/goals') }
 			]
 		}
 	];
 	const pinned: NavItemData[] = [{ id: resolve('/'), label: 'Settings', icon: 'settings', href: resolve('/') }];
 
-	// The repository's session beside every page: the repository this page is about (a review's folder, an issue, a goal,
-	// a PR's repository), else the last one. Its own session page shows the session at full width, so no panel there.
-	const PANEL = 'anvil.repoPanel.open';
-	let panelOpen = $state(globalThis.localStorage?.getItem(PANEL) === '1');
-	function setPanel(open: boolean) {
-		panelOpen = open;
-		localStorage.setItem(PANEL, open ? '1' : '0');
-	}
+	// The terminal dock beside every page, about the repository this page is about (a review's folder, an issue, a
+	// goal, a PR's repository), else the last one. A session's own page shows it at full width, so no dock there.
+	// An issue's or a goal's page belongs to Goals, where they are listed.
+	const railCurrent = $derived(page.route.id === '/local/issue' || page.route.id === '/local/goal' ? resolve('/goals') : page.url.pathname);
 	let repoPath = $state('');
 	let unadded = $state('');
 	let repos = $state<string[]>([]);
@@ -94,12 +85,16 @@
 			.getLocal({})
 			.then((r) => {
 				repos = r.repos.map((x) => x.path);
-				if (!repoPath && repos.length === 1) repoPath = repos[0];
+				if (!repoPath && repos.length === 1) {
+					repoPath = repos[0];
+					dockRepository(repoPath);
+				}
 			})
 			.catch(() => {});
 	}
 	function pick(path: string) {
 		repoPath = path;
+		dockRepository(path);
 		unadded = '';
 		loadRepos();
 	}
@@ -116,19 +111,38 @@
 			.then(({ path }) => {
 				if (!current) return;
 				unadded = !path && q.repo ? q.repo : '';
-				if (path) repoPath = path;
+				if (path) {
+					repoPath = path;
+					dockRepository(path);
+				}
 			})
 			.catch(() => {});
 		return () => (current = false);
 	});
 	$effect(() => {
-		if (panelOpen) loadRepos();
+		if (dock.open) loadRepos();
 	});
 
-	// The sidebar narrows to its icon rail (⌘B, or the tab strip's chip).
+	// The sidebar narrows to its icon rail (⌘B, or the toggle in its foot).
 	let collapsed = $state(false);
 	function toggleRail(event: KeyboardEvent) {
-		if (event.key !== 'b' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+		if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
+		// In the app, ⌘1–8 a tab by place, ⌘9 the last; ⌘⇧[ and ⌘⇧] the one before and after. A browser keeps these for its own tabs.
+		const list = openPrs.list;
+		const at = list.findIndex((t) => tabKey(t) === showing);
+		const to = !inTauri()
+			? -2
+			: /^Digit[1-9]$/.test(event.code) && !event.shiftKey
+			? event.code === 'Digit9' ? list.length - 1 : Number(event.code.slice(5)) - 1
+			: event.shiftKey && event.code === 'BracketLeft' ? (at <= 0 ? list.length - 1 : at - 1)
+				: event.shiftKey && event.code === 'BracketRight' ? (at + 1) % list.length
+					: -2;
+		if (to !== -2) {
+			event.preventDefault();
+			if (list[to]) show(list[to]);
+			return;
+		}
+		if (event.key !== 'b' || event.shiftKey) return;
 		event.preventDefault();
 		collapsed = !collapsed;
 	}
@@ -143,13 +157,46 @@
 	);
 	function show(t: OpenTab) {
 		if ('path' in t) void goto(resolve(`/local/review?${t.query}`));
-		else void goto(resolve('/pr/[owner]/[repo]/[index]', prParams(t.repo, t.number)));
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- the route is resolved; only the query (the sub-tab it was left on) is added
+		else void goto(`${resolve('/pr/[owner]/[repo]/[index]', prParams(t.repo, t.number))}${t.query ? `?${t.query}` : ''}`);
 	}
+
+	// Each tab's dot: AI work for it running or waiting (from the model queue), a session in its folder wanting you,
+	// work that finished while another tab showed, else plain.
+	const busy = $derived(
+		[...modelQueue.running, ...modelQueue.waiting].flatMap((call) =>
+			call.pr && (call.kind === 'guide' || call.kind === 'review')
+				? [call.pr.local ? tabKey({ path: call.pr.local.path }) : tabKey({ repo: `${call.pr.owner}/${call.pr.repo}`, number: call.pr.index })]
+				: []
+		)
+	);
+	// Work running in a tab keeps it (no longer a preview); when it ends while another tab shows, that tab is marked.
+	let wasBusy: string[] = [];
+	$effect(() => {
+		const now = busy;
+		untrack(() => {
+			for (const key of now) updateTab(key, { preview: false });
+			for (const key of wasBusy) if (!now.includes(key) && key !== showing) updateTab(key, { fresh: true });
+		});
+		wasBusy = now;
+	});
+	$effect(() => {
+		const key = showing;
+		if (key) untrack(() => updateTab(key, { fresh: false }));
+	});
+	const status = (t: OpenTab) =>
+		busy.includes(tabKey(t))
+			? ('running' as const)
+			: 'path' in t && sessions.list.some((x) => x.attention && x.cwd === t.path)
+				? ('attention' as const)
+				: t.fresh
+					? ('ready' as const)
+					: ('open' as const);
 	const strip = $derived(
 		openPrs.list.map((t) =>
 			'path' in t
-				? { id: tabKey(t), title: t.title || folderName(t.path), status: 'open' as const }
-				: { id: tabKey(t), title: t.title || `${t.repo} #${t.number}`, number: t.number, status: 'open' as const }
+				? { id: tabKey(t), title: t.title || folderName(t.path), status: status(t), preview: t.preview }
+				: { id: tabKey(t), title: t.title || `${t.repo} #${t.number}`, number: t.number, status: status(t), preview: t.preview }
 		)
 	);
 
@@ -160,7 +207,7 @@
 
 	function close(key: string) {
 		const next = closeTab(key, showing);
-		if (next === null) void goto(resolve('/queue'));
+		if (next === null) void goto(resolve('/overview'));
 		else if (next) show(next);
 	}
 
@@ -173,23 +220,29 @@
 				? `${resolve('/pr/[owner]/[repo]/[index]', { owner: t.owner, repo: t.repo, index: t.index })}?tab=${t.tab}`
 				: t.to === 'local'
 					? `${resolve('/local/review')}?${t.query}`
-					: t.to === 'chat'
-						? `${resolve('/chat')}?chat=${encodeURIComponent(t.id)}`
-						: t.to === 'queue'
-							? resolve('/queue')
-							: undefined;
+					: t.to === 'queue'
+						? resolve('/queue')
+						: undefined;
 		return { label: call.label, href, disabled: !href };
 	}
-	const sessionItem = (s: (typeof sessions.list)[number]) => ({
-		label: sessionName(s),
-		href: `${resolve('/local/terminal')}?id=${encodeURIComponent(s.id)}`
-	});
+	// Every session, in the dock; a session's own page has none, so from there the list opens beside Local.
+	function allSessions() {
+		showAllSessions();
+		if (onSessionPage) void goto(resolve('/local'));
+	}
+	// A session opens in the dock; on a session's own page (no dock there), on its page.
+	const sessionItem = (s: (typeof sessions.list)[number]) =>
+		onSessionPage ? { label: sessionName(s), href: `${resolve('/local/terminal')}?id=${encodeURIComponent(s.id)}` } : { label: sessionName(s), onselect: () => showInDock(s.id) };
 	const statusItems = $derived.by(() => {
 		const running = sessions.list.filter((s) => s.running);
 		const wanting = sessions.list.filter((s) => s.attention);
-		const items: StatusItemData[] = [
-			{ id: 'health', label: server.failed ? 'server down' : 'server ok', beacon: server.failed ? 'down' : 'ok' }
-		];
+		// In the app the server runs inside the window's process, so its health says nothing; the terminal helper (the
+		// separate process that keeps sessions alive) is what can fail there, and its dot leads the terminals item.
+		const app = inTauri();
+		const away = unreachable(server);
+		const items: StatusItemData[] = app
+			? []
+			: [{ id: 'health', label: server.failed ? 'server down' : away ? 'server unreachable' : 'server ok', beacon: server.failed || away ? 'down' : 'ok' }];
 		if (modelQueue.running.length) {
 			const { running: now, waiting } = modelQueue;
 			items.push({
@@ -199,13 +252,14 @@
 				menu: [{ caption: 'Running' }, ...now.map(callItem), ...(waiting.length ? [{ caption: 'Waiting' }, ...waiting.map(callItem)] : [])]
 			});
 		}
-		if (running.length)
+		if (running.length || app)
 			items.push({
 				id: 'terminals',
 				testid: 'terminal-count',
 				label: `terminals ${running.length}`,
-				title: 'Terminal sessions running',
-				menu: [...running.map(sessionItem), { separator: true }, { label: 'All sessions', href: `${resolve('/local')}#terminals` }]
+				title: sessions.problem || 'Terminal sessions running',
+				...(app ? { beacon: sessions.problem ? 'down' : 'ok' } : {}),
+				menu: [...running.map(sessionItem), { separator: true }, { label: 'All sessions', onselect: allSessions }]
 			});
 		if (proposals.list.length || wanting.length)
 			items.push({
@@ -214,7 +268,7 @@
 				separator: true,
 				label: proposals.list.length ? '● A proposal waits for you' : '● A session wants you',
 				menu: [
-					...(proposals.list.length ? [{ label: 'Proposals in Local', href: `${resolve('/local')}#terminals` }] : []),
+					...(proposals.list.length ? [{ label: 'Proposals', onselect: allSessions }] : []),
 					...wanting.map(sessionItem)
 				]
 			});
@@ -232,11 +286,13 @@
 <div class="h-dvh">
 	<AppShell>
 		{#snippet corner()}
-			<!-- In the app the corner stays empty: the traffic lights sit there. -->
-			{#if !inTauri()}<Brand compact={collapsed} />{/if}
+			<!-- In the app the traffic lights sit first in the corner (main.rs places them at x 14). The bar stays as it is
+			     when the sidebar collapses. -->
+			{#if inTauri()}<div class="h-full w-[66px] flex-none" data-tauri-drag-region></div>{/if}
+			<Brand />
 		{/snippet}
 		{#snippet sidebar()}
-			<Sidebar {groups} {pinned} current={page.url.pathname} {collapsed} />
+			<Sidebar {groups} {pinned} current={railCurrent} {collapsed} onToggle={() => (collapsed = !collapsed)} />
 		{/snippet}
 		{#snippet tabs()}
 			<TabStrip
@@ -244,9 +300,8 @@
 				active={showing ?? undefined}
 				onSelect={select}
 				onClose={close}
-				onNew={() => void goto(resolve('/queue'))}
-				railCollapsed={collapsed}
-				onToggleRail={() => (collapsed = !collapsed)}
+				onNew={() => void goto(resolve('/overview'))}
+				onPin={(key: string) => updateTab(key, { preview: false })}
 			/>
 		{/snippet}
 		{#snippet status()}
@@ -262,11 +317,11 @@
 			<div class="flex min-h-0 min-w-0">
 				<div class="min-h-0 min-w-0 flex-1">{@render children()}</div>
 				{#if !onSessionPage}
-					{#if panelOpen}
-						<RepoPanel path={repoPath} {unadded} {repos} onpick={pick} oncollapse={() => setPanel(false)} />
+					{#if dock.open}
+						<TerminalDock path={repoPath} folder={page.route.id === '/local/review' ? (page.url.searchParams.get('path') ?? '') : ''} {unadded} {repos} onpick={pick} oncollapse={() => setDockOpen(false)} />
 					{:else}
-						<button type="button" class="shrink-0 border-l px-1 text-[length:var(--type-caption)] text-muted-foreground [writing-mode:vertical-rl]" onclick={() => setPanel(true)} aria-label="Open the repository session">
-							Repository session
+						<button type="button" class="shrink-0 border-l px-1 text-[length:var(--type-caption)] text-muted-foreground [writing-mode:vertical-rl]" onclick={() => setDockOpen(true)} aria-label="Open the terminal dock">
+							Terminal
 						</button>
 					{/if}
 				{/if}

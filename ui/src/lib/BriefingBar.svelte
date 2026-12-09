@@ -1,6 +1,6 @@
 <!--
 	Briefings on the queue: Brief all (only when asked; it briefs what is missing or out of date, then writes the daily
-	briefing), its progress and Cancel, the briefing chips (each sets the Briefing filter), and the daily briefing.
+	briefing, which shows on the Overview), its progress and Cancel, and the briefing chips (each sets the Briefing filter).
 	Briefings are plain text: model output is never rendered as Markdown.
 -->
 <script lang="ts">
@@ -8,11 +8,11 @@
 	import { queue } from './api.ts';
 	import type { QueueFilters, QueueSnapshot } from '../client/anvil/v1/queue_pb.ts';
 	import { btn } from '@anvil/design-system';
+	import { resolve } from '$app/paths';
 
 	let { s, edit }: { s: QueueSnapshot; edit: (change: Partial<QueueFilters>) => void } = $props();
 
 	const b = $derived(s.briefings);
-	const daily = $derived(s.daily);
 	const current = $derived(s.rows.find((r) => r.member?.url === b?.current)?.member);
 	let error = $state('');
 
@@ -26,7 +26,7 @@
 	}
 
 	const label = $derived(
-		b?.toBrief ? `Brief ${b.toBrief} PR${b.toBrief === 1 ? '' : 's'}` : 'Daily briefing only'
+		b?.toBrief ? `Brief ${b.toBrief} PR${b.toBrief === 1 ? '' : 's'}` : 'Write briefing'
 	);
 	const chips = $derived([
 		{ value: 'all', label: 'All', n: undefined },
@@ -37,9 +37,11 @@
 	].filter((c) => c.value !== 'failed' || c.n));
 	const chip =
 		'rounded-full border px-2 py-0.5 text-[length:var(--type-caption)] text-muted-foreground hover:bg-accent aria-pressed:bg-accent aria-pressed:font-medium aria-pressed:text-foreground';
-	const time = (ms: bigint) => new Date(Number(ms)).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 </script>
 
+<!-- With no PRs there is nothing to brief and every count is 0: the bar stays out of the way (a run still shows). The
+     counts are the whole queue's, so a chip that empties the list keeps the bar, and its chips, to go back. -->
+{#if b?.ready || b?.stale || b?.failed || b?.none || b?.running || error || b?.error}
 <section aria-label="Briefings" class="flex flex-col gap-2" data-testid="briefings">
 	<div class="flex flex-wrap items-center gap-2">
 		{#if b?.running}
@@ -49,6 +51,7 @@
 			<button type="button" class={btn('ghost')} onclick={() => call(() => queue.cancelBriefing({}))}>Cancel</button>
 		{:else}
 			<button type="button" class={btn('primary')} disabled={!s.rows.length} onclick={() => call(() => queue.briefAll({}))}>{label}</button>
+			<a class="text-[length:var(--type-caption)] text-muted-foreground hover:text-foreground hover:underline" href={resolve('/overview')}>Briefing → Overview</a>
 		{/if}
 		<div role="group" aria-label="Briefing" class="flex flex-wrap gap-1">
 			{#each chips as c (c.value)}
@@ -59,28 +62,5 @@
 		</div>
 	</div>
 	{#if error || b?.error}<p role="alert" class="text-[length:var(--type-caption)] text-[var(--ds-danger)]">{error || b?.error}</p>{/if}
-	{#if daily}
-		<article class="rounded-lg border bg-card p-3" data-testid="daily-briefing">
-			<h2 class="text-[length:var(--type-control)] font-semibold">Daily briefing</h2>
-			<p class="mt-1 whitespace-pre-wrap">{daily.summary}</p>
-			{#if daily.items.length}
-				<ol class="mt-2 list-decimal pl-5 text-[length:var(--type-control)]">
-					{#each daily.items as item (item.pr)}
-						<li>
-							<button
-								type="button"
-								class="font-medium hover:underline"
-								onclick={() => document.querySelector(`[data-url="${CSS.escape(item.url)}"]`)?.scrollIntoView({ block: 'center' })}
-								>{item.pr}</button
-							>
-							{item.line}
-						</li>
-					{/each}
-				</ol>
-			{/if}
-			<p class="mt-2 text-[length:var(--type-caption)] text-muted-foreground">
-				Written {time(daily.writtenMs)} · {daily.prs} PR{daily.prs === 1 ? '' : 's'} · {daily.model}
-			</p>
-		</article>
-	{/if}
 </section>
+{/if}

@@ -8,7 +8,7 @@
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
 	import { terminal } from './api.ts';
-	import { sessionName, sessionPlace, sessions } from './terminals.svelte.ts';
+	import { sessionName, sessionPlace, sessions, showInDock } from './terminals.svelte.ts';
 	import { waiting } from './issues.svelte.ts';
 	import { btn, PaneTitle } from '@anvil/design-system';
 
@@ -27,8 +27,8 @@
 	const settled = (state: string) => !state || state === 'closed' || state === 'cancelled';
 </script>
 
-<!-- A pane: its title row, then the sessions scroll. `#terminals` is where the status bar's "All sessions" lands. -->
-<section id="terminals" class="grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]" aria-label="Terminal sessions">
+<!-- A pane in the dock, in place of a terminal: its title row, then the sessions scroll. -->
+<section class="grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]" aria-label="Terminal sessions">
 	<PaneTitle title="Terminal sessions" count={sessions.list.length}>
 		{#if running > 1}<button type="button" class={btn('ghost')} onclick={() => act(() => terminal.stopAllTerminals({}))}>Stop all</button>{/if}
 	</PaneTitle>
@@ -50,9 +50,13 @@
 				<li class="grid gap-0.5 border-b border-[var(--ds-line)] px-3 py-1.5" data-testid="terminal-session">
 					<div class="flex min-w-0 items-center gap-2">
 						{#if s.attention}<span class="size-[7px] flex-none rounded-full bg-[var(--ds-warning)]" title="Wants you" aria-label="Wants you"></span>{/if}
-						<a class="min-w-0 flex-1 truncate font-mono text-[12px] text-foreground hover:underline" href="{resolve('/local/terminal')}?id={encodeURIComponent(s.id)}"
-							>{sessionName(s)}</a
-						>
+						{#if s.running}
+							<button type="button" class="min-w-0 flex-1 truncate text-left font-mono text-[12px] text-foreground hover:underline" onclick={() => showInDock(s.id)}>{sessionName(s)}</button>
+						{:else}
+							<a class="min-w-0 flex-1 truncate font-mono text-[12px] text-foreground hover:underline" href="{resolve('/local/terminal')}?id={encodeURIComponent(s.id)}"
+								>{sessionName(s)}</a
+							>
+						{/if}
 						{#if s.running}
 							{#if !s.state}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => act(() => terminal.stopTerminal({ id: s.id }))}>Stop</button>{/if}
 						{:else}

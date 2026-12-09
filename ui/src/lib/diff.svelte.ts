@@ -267,8 +267,7 @@ function draw(view: SliceView, node: HTMLElement): (() => void) | undefined {
 	}
 	diff.name = view.name;
 	if (view.prevName) diff.prevName = view.prevName;
-	// Pierre drops the empty side of a new or deleted file; in split view the reader wants it, blank.
-	if (view.layout === 'split') diff.type = 'change';
+	// A new or deleted file has one side: Pierre shows it full width, in split view too (as the donor does).
 	const mounted: ReturnType<typeof mount>[] = [];
 	const options: FileDiffOptions<Annotation, undefined> = {
 		// shortcut: one built-in theme; the donor's theme picker and contrast pass come with settings.

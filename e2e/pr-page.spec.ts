@@ -129,8 +129,8 @@ test('the header and tab bar hold still across tabs, and a long branch name neve
 		await tabs.getByRole('link', { name: new RegExp(`^${tab}`) }).click();
 		await expect(tabs.getByRole('link', { name: new RegExp(`^${tab}`) })).toHaveAttribute('aria-current', 'page');
 		expect(await at(), tab).toEqual(first);
-		// The inspector sits beside Summary and Changes only.
-		await expect(page.getByTestId('pr-sidebar')).toBeVisible({ visible: tab === 'Summary' || tab === 'Changes' });
+		// The inspector sits beside Summary only.
+		await expect(page.getByTestId('pr-sidebar')).toBeVisible({ visible: tab === 'Summary' });
 	}
 	// The merge panel names the head branch ("Delete … after merging").
 	await page.getByRole('button', { name: 'Merge', exact: true }).click();
@@ -155,13 +155,40 @@ test('a pure rename says the contents are unchanged and shows no diff', async ({
 	await expect.poll(() => font(page.getByRole('heading', { name: 'src/edit.ts' }).or(page.getByText('src/edit.ts', { exact: true })).first())).toMatch(/Geist Mono/);
 });
 
-test('the app nav holds still across Overview, Queue, Local and Chat', async ({ page }) => {
+test('One file shows the files one at a time, with Previous and Next under each; the tree goes to one, and the choice holds', async ({ page }) => {
+	await signIn(page);
+	await page.goto('/pr/team/page/1?tab=changes');
+	const sections = page.getByTestId('diff-scroller').locator('section');
+	await expect(sections).toHaveCount(2);
+	await page.getByRole('button', { name: 'One file', exact: true }).click();
+	await expect(sections).toHaveCount(1);
+	const steps = page.getByTestId('file-steps');
+	const [prev, next] = [steps.getByRole('button').first(), steps.getByRole('button').last()];
+	await expect(steps).toContainText('1 / 2');
+	await expect(prev).toBeDisabled();
+	const first = (await sections.getAttribute('aria-label'))!;
+	// Next goes on, and stops at the last file: it never wraps to the first.
+	await next.click();
+	await expect(steps).toContainText('2 / 2');
+	await expect(next).toBeDisabled();
+	await expect(sections).not.toHaveAttribute('aria-label', first);
+	// The tree goes to a file the same way.
+	await page.getByRole('complementary', { name: 'Files' }).getByText(first.split('/').pop()!, { exact: true }).click();
+	await expect(sections).toHaveAttribute('aria-label', first);
+	await expect(steps).toContainText('1 / 2');
+	// Kept in the browser.
+	await page.reload();
+	await expect(sections).toHaveCount(1);
+	await expect(page.getByRole('button', { name: 'One file', exact: true })).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('the app nav holds still across Overview, Pull requests, Local and Goals', async ({ page }) => {
 	await signIn(page);
 	const nav = page.getByRole('navigation', { name: 'Anvil' });
-	const at = async () => Promise.all(['Overview', 'Queue', 'Local', 'Chat'].map((n) => nav.getByRole('link', { name: n, exact: true }).boundingBox()));
+	const at = async () => Promise.all(['Overview', 'Pull requests', 'Local', 'Goals'].map((n) => nav.getByRole('link', { name: n, exact: true }).boundingBox()));
 	await page.goto('/overview');
 	const first = await at();
-	for (const path of ['/queue', '/local', '/chat']) {
+	for (const path of ['/queue', '/local', '/goals']) {
 		await page.goto(path);
 		await expect(nav.getByRole('link', { name: 'Overview', exact: true })).toBeVisible();
 		expect(await at(), path).toEqual(first);
@@ -171,17 +198,23 @@ test('the app nav holds still across Overview, Queue, Local and Chat', async ({ 
 test('the shell: Settings sits at the sidebar foot, and each PR visited stays open as a tab until closed', async ({ page }) => {
 	await signIn(page);
 	const nav = page.getByRole('navigation', { name: 'Anvil' });
-	const chat = await nav.getByRole('link', { name: 'Chat', exact: true }).boundingBox();
+	const goals = await nav.getByRole('link', { name: 'Goals', exact: true }).boundingBox();
 	const settings = await nav.getByRole('link', { name: 'Settings', exact: true }).boundingBox();
 	const viewport = page.viewportSize();
-	expect(settings && chat && viewport && settings.y > chat.y + 100 && settings.y + settings.height > viewport.height - 80).toBe(true);
+	expect(settings && goals && viewport && settings.y > goals.y + 100 && settings.y + settings.height > viewport.height - 80).toBe(true);
 
 	const tabs = page.getByRole('tablist', { name: 'Open tabs' });
 	await page.goto('/pr/team/page/1');
 	await expect(tabs.getByRole('tab', { name: /State 1/ })).toHaveAttribute('aria-selected', 'true');
+	// A visit opens a preview that the next visit replaces; a double click keeps it.
+	await tabs.getByRole('tab', { name: /State 1/ }).dblclick();
 	await page.goto('/pr/team/page/3');
 	await expect(tabs.getByRole('tab')).toHaveText([/State 1/, /State 3/]);
 	await expect(tabs.getByRole('tab', { name: /State 3/ })).toHaveAttribute('aria-selected', 'true');
+	// ⌘1 picks a tab only in the app: a browser tab keeps it for its own tabs.
+	await page.keyboard.press('ControlOrMeta+1');
+	await page.waitForTimeout(300);
+	await expect(page).toHaveURL(/\/pr\/team\/page\/3$/);
 
 	// A tab goes to its PR; closing the one showing goes to its neighbour, closing the last to the queue.
 	await tabs.getByRole('tab', { name: /State 1/ }).click();
@@ -190,7 +223,7 @@ test('the shell: Settings sits at the sidebar foot, and each PR visited stays op
 	await expect(page).toHaveURL(/\/pr\/team\/page\/3$/);
 	await expect(tabs.getByRole('tab')).toHaveText([/State 3/]);
 	await tabs.getByRole('button', { name: 'Close #3' }).click();
-	await expect(page).toHaveURL(/\/queue$/);
+	await expect(page).toHaveURL(/\/overview$/);
 	await expect(tabs.getByRole('tab')).toHaveCount(0);
 });
 
@@ -201,26 +234,29 @@ test('the shell: ⌘B and its chip narrow the sidebar to icons; no palette chip 
 	const wide = (await nav.boundingBox())!.width;
 	await page.keyboard.press('ControlOrMeta+b');
 	await expect.poll(async () => (await nav.boundingBox())!.width).toBeLessThan(wide / 2);
-	await expect(nav.getByRole('link', { name: 'Queue', exact: true })).toHaveAttribute('title', 'Queue');
+	await expect(nav.getByRole('link', { name: 'Pull requests', exact: true })).toHaveAttribute('title', 'Pull requests');
 	const chip = page.getByRole('button', { name: '⌘B' });
 	await expect(chip).toHaveAttribute('aria-pressed', 'true');
 	await chip.click();
 	await expect.poll(async () => (await nav.boundingBox())!.width).toBe(wide);
 });
 
-test('the shell: the title bar spans the window, its tabs start where the screen does, and the rail leaves room for the traffic lights', async ({ page }) => {
+test('the shell: the title bar spans the window, and its tabs start past the traffic lights whether the sidebar is wide or a rail', async ({ page }) => {
 	await signIn(page);
 	await page.goto('/pr/team/page/1');
 	const nav = page.getByRole('navigation', { name: 'Anvil' });
 	const strip = page.getByRole('tablist', { name: 'Open tabs' });
 	const box = async () => ({ nav: (await nav.boundingBox())!, strip: (await strip.boundingBox())! });
+	let left = 0;
 	for (const collapsed of [false, true]) {
 		if (collapsed) await page.keyboard.press('ControlOrMeta+b');
-		await expect.poll(async () => (await nav.boundingBox())!.width < 150).toBe(collapsed);
+		await expect.poll(async () => (await nav.boundingBox())!.width < 100).toBe(collapsed);
 		const b = await box();
-		// The bar is above the sidebar, and the tabs line up with the sidebar's edge (its 1px border aside).
+		// The bar is above the sidebar. Its corner keeps the full sidebar's width, so the tabs start at the same place
+		// whether the sidebar is wide or a rail.
 		expect(b.strip.y + b.strip.height).toBeLessThanOrEqual(b.nav.y + 1);
-		expect(Math.abs(b.strip.x - (b.nav.x + b.nav.width))).toBeLessThanOrEqual(6);
+		if (!collapsed) left = b.nav.x + b.nav.width;
+		expect(Math.abs(b.strip.x - left)).toBeLessThanOrEqual(6);
 		// The traffic lights sit at x 14 and need ~78px: no tab starts before that.
 		expect(b.strip.x).toBeGreaterThanOrEqual(78);
 	}

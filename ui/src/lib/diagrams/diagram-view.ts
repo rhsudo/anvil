@@ -75,17 +75,15 @@ export function fitView(art: Size, box: Size, padding = DIAGRAM_PADDING): View {
   };
 }
 
-/** The inline preview's box height and starting view. The box is always as tall as the diagram at that scale, so
- * the reader sees the whole height without opening it; only width can overflow. The diagram fits the column's width
- * when its labels stay readable at that scale; otherwise it shows at natural size from the left, and the reader pans
- * sideways to the rest. A narrower diagram is centered. */
+/** The inline preview's tallest box: a big diagram previews small, and ⤢ opens it large. */
+export const PREVIEW_MAX_HEIGHT = 320;
+
+/** The inline preview's box height and starting view: the whole diagram, fitted. The box is as tall as the diagram at
+ * the column's width, up to PREVIEW_MAX_HEIGHT; the diagram fits inside it, never above natural size, centered. */
 export function previewLayout(art: Size, width: number, padding = DIAGRAM_PADDING): { height: number; view: View } {
-  const fit = fitWidthScale(art, width, padding);
-  const scale = fit >= READABLE_SCALE ? fit : 1;
-  return {
-    height: Math.ceil(art.height * scale + 2 * padding),
-    view: { scale, x: place(art.width * scale, width, padding), y: padding },
-  };
+  const height = Math.min(Math.ceil(art.height * Math.min(1, fitWidthScale(art, width, padding)) + 2 * padding), PREVIEW_MAX_HEIGHT);
+  const view = fitView(art, { width, height }, padding);
+  return { height, view };
 }
 
 /** The expanded view's starting view: the whole diagram when its labels stay readable, else the full width when that

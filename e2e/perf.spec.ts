@@ -175,7 +175,7 @@ const rows = (page: Page) => page.getByTestId('queue-row');
 
 /** The queue with all 502 rows, synced at least once. The search is kept with the queue's filters: clear it. */
 async function queue(page: Page) {
-	await page.getByRole('link', { name: 'Queue', exact: true }).click();
+	await page.getByRole('link', { name: 'Pull requests', exact: true }).click();
 	// After the queue has shown (and with it the saved search), or the saved search comes back over the cleared one.
 	await expect(rows(page).first()).toBeVisible({ timeout: 120_000 });
 	await page.getByLabel('Search', { exact: true }).fill('');
@@ -337,7 +337,7 @@ test('a large PR: open, tab switches, the large file, crumb jumps, comment typin
 	await page.goto('/pr/team/big/1');
 	await expect(title).toBeVisible();
 	const leave = await during(page, async () => {
-		await page.getByRole('link', { name: 'Queue' }).click();
+		await page.getByRole('link', { name: 'Pull requests', exact: true }).click();
 		await expect(rows(page).first()).toBeVisible();
 	});
 	logPerf('leave PR while its diffs draw (input to paint)', leave.slowest, 200);
@@ -376,7 +376,7 @@ test('the heap after five more visits to the large PR, and a resize sweep on its
 		await rows(page).getByRole('link', { name: 'A very large change' }).click();
 		await page.getByRole('navigation', { name: 'Pull request' }).getByRole('link', { name: /^Changes/ }).click();
 		await expect(page.getByTestId('tree-file')).toHaveCount(SMALL + 2, { timeout: 60_000 });
-		await page.getByRole('link', { name: 'Queue', exact: true }).click();
+		await page.getByRole('link', { name: 'Pull requests', exact: true }).click();
 		await expect(rows(page).first()).toBeVisible();
 	};
 	await visit();

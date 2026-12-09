@@ -2224,6 +2224,51 @@ async fn a_group_waits_for_its_plan_in_anvil_and_records_issues_through_its_tool
             .await
             .starts_with("commented")
     );
+    // An agent links the issue's PRs, any number of them; each is recorded as the session's.
+    sqlx::query("INSERT OR REPLACE INTO settings (key, value) VALUES ('forgejo_base_url', 'http://forge.test')")
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    for n in [5, 6] {
+        let r = tool(
+            "issue_link_pr",
+            json!({ "id": id, "url": format!("http://forge.test/rh/anvil/pulls/{n}") }),
+        )
+        .await;
+        assert_eq!(r, "linked.");
+    }
+    let r = tool(
+        "issue_link_pr",
+        json!({ "id": id, "url": "http://elsewhere.test/rh/anvil/pulls/7" }),
+    )
+    .await;
+    assert!(r.starts_with("Not a pull request"), "{r}");
+    let i = a.ok("IssueService/GetIssue", json!({ "id": id })).await;
+    let links: Vec<&str> = i["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["url"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        links,
+        [
+            "http://forge.test/rh/anvil/pulls/5",
+            "http://forge.test/rh/anvil/pulls/6"
+        ],
+        "{i}"
+    );
+    let linked = i["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["action"] == "linked")
+        .unwrap();
+    assert_eq!(
+        (&linked["actor"], &linked["actorRef"]),
+        (&json!("session"), &json!(session)),
+        "{i}"
+    );
     let r = tool("issue_set_state", json!({ "id": id, "state": "closed" })).await;
     assert!(r.contains("evidence"), "{r}");
     let r = tool(

@@ -1,3 +1,5 @@
+import { toSessionPage } from './dock.ts';
+import { editor, typeIn } from './editor.ts';
 import { expect, test, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -54,7 +56,7 @@ function repo(plan = PLAN): string {
 }
 
 async function setCommands(page: Page, command: string) {
-	await page.goto('/');
+	await page.goto('/?section=terminals');
 	await page.getByLabel('Claude Code command').fill(command);
 	await page.getByLabel('pi command').fill(command);
 	await page.getByRole('button', { name: 'Save' }).click();
@@ -81,16 +83,17 @@ test('a saved issue is set up as a goal: interview, facts and plan beside the te
 	const sessions: string[] = [];
 	try {
 		await page.goto('/local');
+		await page.getByRole('button', { name: '+ Repository' }).click();
 		await page.getByLabel('Repository folder').fill(dir);
 		await page.getByRole('button', { name: 'Add', exact: true }).click();
-		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
+		await expect(page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('worktree')).toBeVisible();
 
 		// An issue, approved and saved.
 		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: `New issue in ${basename(dir)}` }).click();
 		await page.getByTestId('editor').locator('.monaco-editor').click();
 		await page.keyboard.type('Reviews of big PRs are slow');
 		await page.getByRole('button', { name: 'Start with Claude Code' }).click();
-		await expect(page).toHaveURL(/\/local\/terminal\?id=/);
+		await toSessionPage(page);
 		sessions.push(sessionId(page));
 		await expect(screen(page)).toContainText('ready');
 		await say(page, 'propose Speed up reviews');
@@ -102,16 +105,19 @@ test('a saved issue is set up as a goal: interview, facts and plan beside the te
 
 		// Set up goal: a setup session with the issue as its prompt.
 		await page.getByRole('button', { name: 'Set up goal with Claude Code' }).click();
-		await expect(page).toHaveURL(/\/local\/terminal\?id=/);
+		await toSessionPage(page);
 		sessions.push(sessionId(page));
 		await expect(screen(page)).toContainText('Use the goal-setup skill');
 		await expect(screen(page)).toContainText('ready');
 
-		// The interview: the recommended answer is preselected; the answers and the note reach the agent.
+		// The interview: Use fills in the recommended answer; the answers and the note reach the agent.
 		await say(page, 'interview');
 		const interview = page.getByRole('region', { name: 'Interview' });
+		await interview.getByRole('button', { name: 'Use', exact: true }).first().click();
 		await expect(interview.getByRole('radio', { name: /Big ones only/ })).toBeChecked();
-		await interview.getByLabel('Note').fill('Only on the Changes tab');
+		await interview.getByRole('button', { name: '+ Note' }).click();
+		await typeIn(page, interview, 'Note', 'Only on the Changes tab');
+		await interview.getByRole('button', { name: 'Save', exact: true }).click();
 		await interview.getByRole('button', { name: 'Send answers' }).click();
 		await expect(screen(page)).toContainText('answer: answered');
 		await expect(screen(page)).toContainText('Note: Only on the Changes tab');
@@ -120,14 +126,22 @@ test('a saved issue is set up as a goal: interview, facts and plan beside the te
 		await say(page, 'facts');
 		const facts = page.getByRole('region', { name: 'Facts' });
 		await expect(facts.getByTestId('fact')).toHaveCount(2);
-		await facts.getByLabel('Comment on fact 2').fill('Say where it shows');
+		await facts.getByRole('button', { name: 'Comment on fact 2' }).click();
+		await typeIn(page, facts, 'Comment', 'Say where it shows');
+		await facts.getByRole('button', { name: 'Save', exact: true }).click();
+		await expect(facts.getByTestId('fact').nth(1)).toContainText('Say where it shows');
+		// The comment button opens its editor again, after a save.
+		await facts.getByRole('button', { name: 'Comment on fact 2' }).click();
+		await expect(editor(facts, 'Comment')).toBeVisible();
+		await facts.getByRole('button', { name: 'Cancel', exact: true }).click();
 		await facts.getByRole('button', { name: 'Send for revision' }).click();
 		await expect(screen(page)).toContainText('answer: revise');
 		await say(page, 'facts');
-		await expect(facts.getByLabel('Comment on fact 2')).toHaveValue('');
-		await facts.getByTestId('fact').nth(1).getByRole('button', { name: 'Edit' }).click();
-		await facts.getByLabel('Fact 2', { exact: true }).fill('A progress bar shows above the diff while it loads.');
-		for (const box of await facts.getByRole('checkbox', { name: 'Accept' }).all()) await box.check();
+		await expect(facts.getByText('Say where it shows')).toHaveCount(0);
+		await facts.getByRole('button', { name: 'Edit fact 2' }).click();
+		await typeIn(page, facts, 'Fact 2', 'A progress bar shows above the diff while it loads.');
+		await facts.getByRole('button', { name: 'Save', exact: true }).click();
+		await facts.getByRole('button', { name: 'Accept all' }).click();
 		await facts.getByRole('button', { name: 'Accept facts' }).click();
 		await expect(screen(page)).toContainText('answer: accepted');
 		await expect(screen(page)).toContainText('A progress bar shows above the diff');
@@ -152,21 +166,18 @@ test('a saved issue is set up as a goal: interview, facts and plan beside the te
 		await expect(page.getByTestId('stage')).toHaveCount(5); // interview, facts ×2, plan, groups
 
 		// A correction stays with its wording.
-		await page.getByLabel('Correction', { exact: true }).fill('Use a spinner instead.');
-		await page.getByLabel(/wording it replaces/).fill('Show a progress bar');
+		await page.getByRole('button', { name: '+ Correction' }).click();
+		await typeIn(page, page, 'Correction', 'Use a spinner instead.');
+		await typeIn(page, page, "The plan's wording it replaces", 'Show a progress bar');
 		await page.getByRole('button', { name: 'Add correction' }).click();
 		await expect(page.getByTestId('correction')).toContainText('Use a spinner instead. (replaces “Show a progress bar”)');
 
-		// Listed on Goals and under its repository in Local.
+		// On the Goals board, in its repository's lane.
 		await page.getByRole('link', { name: 'Goals', exact: true }).first().click();
-		await expect(page.getByTestId('goal').filter({ hasText: 'Speed up reviews' })).toContainText('ready');
-		await page.goto('/local');
-		await expect(page.getByRole('list', { name: `Goals in ${basename(dir)}` }).getByTestId('goal')).toHaveCount(1);
+		await expect(page.locator(`[id="${dir}"]`).getByTestId('board-card').filter({ hasText: 'Speed up reviews' })).toHaveCount(1);
 		expect(errors).toEqual([]);
 	} finally {
 		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
-		await page.goto('/local');
-		await expect(page.getByTestId('terminal-session').filter({ hasText: 'running since' })).toHaveCount(0);
 		// Cancel returns before the CLI has exited; Dismiss is refused until it has.
 		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
@@ -213,14 +224,15 @@ async function finishThroughAnvil(page: Page) {
 
 async function setUpGoal(page: Page, dir: string, sessions: string[]) {
 	await page.goto('/local');
+	await page.getByRole('button', { name: '+ Repository' }).click();
 	await page.getByLabel('Repository folder').fill(dir);
 	await page.getByRole('button', { name: 'Add', exact: true }).click();
-	await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
+	await expect(page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('worktree')).toBeVisible();
 	await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: `New issue in ${basename(dir)}` }).click();
 	await page.getByTestId('editor').locator('.monaco-editor').click();
 	await page.keyboard.type('One file is missing');
 	await page.getByRole('button', { name: 'Start with Claude Code' }).click();
-	await expect(page).toHaveURL(/\/local\/terminal\?id=/);
+	await toSessionPage(page);
 	sessions.push(sessionId(page));
 	await expect(screen(page)).toContainText('ready');
 	await say(page, 'propose Add the file');
@@ -230,13 +242,13 @@ async function setUpGoal(page: Page, dir: string, sessions: string[]) {
 	await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil, not filed.');
 	await approved.getByRole('link', { name: 'Open the issue' }).click();
 	await page.getByRole('button', { name: 'Set up goal with Claude Code' }).click();
-	await expect(page).toHaveURL(/\/local\/terminal\?id=/);
+	await toSessionPage(page);
 	sessions.push(sessionId(page));
 	await expect(screen(page)).toContainText('ready');
 	await say(page, 'facts');
 	const facts = page.getByRole('region', { name: 'Facts' });
 	await expect(facts.getByTestId('fact')).toHaveCount(2);
-	for (const box of await facts.getByRole('checkbox', { name: 'Accept' }).all()) await box.check();
+	await facts.getByRole('button', { name: 'Accept all' }).click();
 	await facts.getByRole('button', { name: 'Accept facts' }).click();
 	await expect(screen(page)).toContainText('answer: accepted');
 	await say(page, 'plan plan.md');
@@ -257,11 +269,12 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, Close
 	try {
 		await setUpGoal(page, dir, sessions);
 		const groups = page.getByTestId('group');
-		await expect(groups.nth(1).getByTestId('group-action')).toContainText('Waiting for group 1');
+		// Why a group can't start yet shows in its body, under the header's actions.
+		await expect(groups.nth(1)).toContainText('Waiting for group 1');
 
 		// Start group: a group session in plan mode, its steps beside the terminal.
 		await groups.first().getByRole('button', { name: 'Start group with Claude Code' }).click();
-		await expect(page).toHaveURL(/\/local\/terminal\?id=/);
+		await toSessionPage(page);
 		sessions.push(sessionId(page));
 		await expect(screen(page)).toContainText('--permission-mode|plan');
 		await expect(screen(page)).toContainText('Use the group-session skill');
@@ -275,7 +288,9 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, Close
 		await say(page, 'exitplan Make the file first.');
 		const draft = page.getByRole('region', { name: 'Proposed draft' });
 		await expect(draft.getByTestId('proposal-title')).toHaveText('Draft: group 1');
-		await draft.getByLabel('Overall comment').fill('Say which file.');
+		await draft.getByRole('button', { name: '+ Overall comment' }).click();
+		await typeIn(page, draft, 'Overall comment', 'Say which file.');
+		await draft.getByRole('button', { name: 'Save', exact: true }).click();
 		await draft.getByRole('button', { name: 'Deny with feedback' }).click();
 		await expect(screen(page)).toContainText('plan: deny');
 		await expect(screen(page)).toContainText('Say which file.');
@@ -317,8 +332,6 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, Close
 		expect(errors).toEqual([]);
 	} finally {
 		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
-		await page.goto('/local');
-		await expect(page.getByTestId('terminal-session').filter({ hasText: 'running since' })).toHaveCount(0);
 		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
 		await setCommands(page, '');
@@ -334,14 +347,15 @@ test('One-shot from the issue page: a goal of one group, started in plan mode in
 	const sessions: string[] = [];
 	try {
 		await page.goto('/local');
+		await page.getByRole('button', { name: '+ Repository' }).click();
 		await page.getByLabel('Repository folder').fill(dir);
 		await page.getByRole('button', { name: 'Add', exact: true }).click();
-		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
+		await expect(page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('worktree')).toBeVisible();
 		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: `New issue in ${basename(dir)}` }).click();
 		await page.getByTestId('editor').locator('.monaco-editor').click();
 		await page.keyboard.type('The readme is missing');
 		await page.getByRole('button', { name: 'Start with Claude Code' }).click();
-		await expect(page).toHaveURL(/\/local\/terminal\?id=/);
+		await toSessionPage(page);
 		sessions.push(sessionId(page));
 		await expect(screen(page)).toContainText('ready');
 		await say(page, 'propose Write the readme');
@@ -364,7 +378,7 @@ test('One-shot from the issue page: a goal of one group, started in plan mode in
 		await page.getByRole('button', { name: 'One-shot with Claude Code' }).click();
 
 		// The group's session, in plan mode.
-		await expect(page).toHaveURL(/\/local\/terminal\?id=/);
+		await toSessionPage(page);
 		sessions.push(sessionId(page));
 		await expect(screen(page)).toContainText('--permission-mode|plan');
 		await expect(screen(page)).toContainText('Use the group-session skill');
@@ -373,15 +387,13 @@ test('One-shot from the issue page: a goal of one group, started in plan mode in
 
 		// Listed on Goals, and on the issue page, which hides the split button while it is in progress.
 		await page.getByRole('link', { name: 'Goals', exact: true }).first().click();
-		await expect(page.getByTestId('goal').filter({ hasText: 'Write the readme' })).toBeVisible();
+		await expect(page.getByTestId('board-card').filter({ hasText: 'Write the readme' })).toBeVisible();
 		await page.goto(issueUrl);
-		await expect(page.getByRole('list', { name: 'Goals of this issue' })).toContainText('Goal: Write the readme');
+		await expect(page.getByRole('link', { name: 'Goal: Write the readme' })).toBeVisible();
 		await expect(page.getByRole('button', { name: 'More choices' })).toHaveCount(0);
 		expect(errors).toEqual([]);
 	} finally {
 		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
-		await page.goto('/local');
-		await expect(page.getByTestId('terminal-session').filter({ hasText: 'running since' })).toHaveCount(0);
 		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
 		await setCommands(page, '');
@@ -450,7 +462,7 @@ test.afterAll(() => forgejo.close());
 test('with origin on Forgejo, Close pushes and opens the PR; its CI joins the group\'s history; its merge finishes the group and unlocks the next', async ({ page }) => {
 	test.setTimeout(240_000);
 	await setCommands(page, fake);
-	await page.goto('/');
+	await page.goto('/?section=connection');
 	await page.getByLabel('Forgejo base URL').fill(forge);
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
@@ -472,7 +484,7 @@ test('with origin on Forgejo, Close pushes and opens the PR; its CI joins the gr
 		await setUpGoal(page, dir, sessions);
 		const groups = page.getByTestId('group');
 		await groups.first().getByRole('button', { name: 'Start group with Claude Code' }).click();
-		await expect(page).toHaveURL(/\/local\/terminal\?id=/);
+		await toSessionPage(page);
 		sessions.push(sessionId(page));
 		await expect(screen(page)).toContainText('ready');
 		await say(page, 'exitplan Make made.txt.');
@@ -502,10 +514,11 @@ test('with origin on Forgejo, Close pushes and opens the PR; its CI joins the gr
 		await page.getByRole('link', { name: 'Open the goal' }).click();
 		await expect(groups.first()).toContainText('closed');
 		await expect(groups.first().getByRole('link', { name: 'PR' })).toHaveAttribute('href', `${forge}/rh/anvil/pulls/1`);
-		const review = page.getByTestId('stage').filter({ hasText: 'review 1: group 1' });
-		await review.getByText('review 1: group 1').click();
+		// A stage's header: its name and number, then what was decided as a tag.
+		const review = page.getByTestId('stage').filter({ hasText: /review 1\s*group 1/ });
+		await review.locator('summary').click();
 		await expect(review).toContainText(VERDICTS);
-		await expect(groups.first().getByTestId('group-action')).toContainText('Waiting for its PR to merge');
+		await expect(groups.first()).toContainText('Waiting for its PR to merge');
 
 		// Its CI finished: the watcher (every minute) records it, and the goal page lists it under the group.
 		await expect(groups.first().getByTestId('group-history')).toHaveCount(0);
@@ -522,8 +535,6 @@ test('with origin on Forgejo, Close pushes and opens the PR; its CI joins the gr
 		await expect(groups.nth(1).getByRole('button', { name: 'Start group with Claude Code' })).toBeVisible();
 	} finally {
 		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
-		await page.goto('/local');
-		await expect(page.getByTestId('terminal-session').filter({ hasText: 'running since' })).toHaveCount(0);
 		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
 		await api(page, 'AuthService/ClearToken', {});

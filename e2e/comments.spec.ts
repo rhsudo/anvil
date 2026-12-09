@@ -1,9 +1,10 @@
+import { editor, typeIn } from './editor.ts';
 import { expect, test, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { scratch } from './scratch.ts';
 
 // Comments and reviews (G10) against a Forgejo that keeps what is posted: a thread from ben on line 3, a comment
@@ -157,7 +158,7 @@ test('a draft from the gutter survives a reload, and an approval sends it', asyn
 	// The "+" in the gutter of new line 4.
 	await diffBox.locator('[data-line="4"]').first().hover();
 	await diffBox.locator('[data-utility-button]').first().click();
-	await page.getByRole('textbox', { name: 'Comment' }).fill('Is c needed?');
+	await typeIn(page, page, 'Comment', 'Is c needed?');
 	await page.getByRole('button', { name: 'Add to review' }).click();
 	await expect(diffBox.getByTestId('draft')).toContainText('Is c needed?');
 	expect(posts).toHaveLength(0);
@@ -184,9 +185,12 @@ test('a reply joins its thread, and a thread resolved in Anvil says so and stays
 	await changes(page);
 	const thread = page.getByTestId('changes-diff').getByTestId('thread');
 	await thread.getByRole('button', { name: 'Reply' }).click();
-	await page.getByRole('textbox', { name: 'Reply' }).fill('Three is the count.');
+	await typeIn(page, page, 'Reply', 'Three is the count.');
 	await page.getByRole('button', { name: 'Reply now' }).click();
+	// The composer (an editor inside the thread) shows the words too: wait for it to close on the sent reply.
+	await expect(editor(page, 'Reply')).toHaveCount(0);
 	await expect(thread).toContainText('Three is the count.');
+	await expect.poll(() => posts.length).toBe(1);
 	expect(posts[0].comments[0]).toMatchObject({ path: 'src/app.ts', new_position: 3 });
 	// Forgejo's API cannot join a conversation: the reply quotes ben's comment.
 	expect(posts[0].comments[0].body).toMatch(/^> \*\*@ben\*\* \[wrote\]\(.*#issuecomment-11\):\n> Why \*\*three\*\*\?\n\nThree is the count\.$/);
@@ -231,6 +235,7 @@ test('a local review opened after a PR shows none of its threads, and keeps draf
 	mkdirSync(join(dir, 'src'));
 	writeFileSync(join(dir, 'src/app.ts'), 'a\nb\nc\nd\n');
 	await page.getByRole('link', { name: 'Local' }).click();
+	await page.getByRole('button', { name: '+ Repository' }).click();
 	await page.getByLabel('Repository folder').fill(dir);
 	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	await page.getByTestId('worktree').filter({ hasText: 'threads' }).click();
@@ -241,14 +246,14 @@ test('a local review opened after a PR shows none of its threads, and keeps draf
 	await expect(async () => {
 		await diffBox.locator('[data-line="4"]').first().hover();
 		await diffBox.locator('[data-utility-button]').first().click({ timeout: 1000 });
-		await expect(page.getByRole('textbox', { name: 'Comment' })).toBeVisible({ timeout: 1000 });
+		await expect(editor(page, 'Comment')).toBeVisible({ timeout: 1000 });
 	}).toPass();
 	await expect(page.getByRole('button', { name: 'Comment now' })).toHaveCount(0);
 	await expect(page.getByTestId('review-button')).toHaveCount(0);
 	// Later specs add their own checkout.
-	await page.getByRole('link', { name: 'Local' }).click();
-	await page.getByRole('button', { name: 'Remove' }).click();
-	await expect(page.getByTestId('worktree')).toHaveCount(0);
+	await page.getByRole('link', { name: 'Local', exact: true }).click();
+	await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: 'Remove' }).click();
+	await expect(page.getByRole('region', { name: basename(dir), exact: true })).toHaveCount(0);
 });
 
 test('an AI review of a PR puts a finding under its line, and a review sends the rest in its text', async ({ page }) => {
@@ -282,21 +287,20 @@ test('⌘↩ during input composition keeps the comment open; Request changes se
 	const diffBox = page.getByTestId('changes-diff');
 	await diffBox.locator('[data-line="4"]').first().hover();
 	await diffBox.locator('[data-utility-button]').first().click();
-	const box = page.getByRole('textbox', { name: 'Comment' });
-	await box.fill('仕様は');
-	await box.dispatchEvent('keydown', { key: 'Enter', metaKey: true, isComposing: true, bubbles: true });
-	// Safari's: sent after the composition ends, isComposing false and keyCode 229.
-	await box.dispatchEvent('keydown', { key: 'Enter', metaKey: true, keyCode: 229, bubbles: true });
+	await typeIn(page, page, 'Comment', '仕様は');
+	// The editor's input: Monaco takes the keys there, and leaves an Enter that ends a composition alone.
+	const box = editor(page, 'Comment').locator('textarea, .native-edit-context').first();
+	await box.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', metaKey: true, isComposing: true, bubbles: true });
 	// Nothing to wait for when nothing happens: give a save the time it would take, then look.
 	await page.waitForTimeout(500);
 	await expect(page.getByTestId('comment-composer')).toBeVisible();
 	await expect(diffBox.getByTestId('draft')).toHaveCount(0);
-	await box.press('Meta+Enter');
+	await page.keyboard.press('ControlOrMeta+Enter');
 	await expect(diffBox.getByTestId('draft')).toContainText('仕様は');
 
 	await page.getByTestId('review-button').click();
 	await page.getByRole('radio', { name: /Request changes/ }).check();
-	await page.getByLabel('Review summary').fill('Please split this.');
+	await typeIn(page, page, 'Review summary', 'Please split this.');
 	await page.getByRole('button', { name: 'Submit review' }).click();
 	await expect(page.getByRole('status').filter({ hasText: 'Review posted' })).toBeVisible();
 	expect(posts.at(-1)?.event).toBe('REQUEST_CHANGES');
@@ -310,7 +314,7 @@ test('a review sent from an older head is refused and keeps its drafts', async (
 	const diffBox = page.getByTestId('changes-diff');
 	await diffBox.locator('[data-line="4"]').first().hover();
 	await diffBox.locator('[data-utility-button]').first().click();
-	await page.getByRole('textbox', { name: 'Comment' }).fill('Kept?');
+	await typeIn(page, page, 'Comment', 'Kept?');
 	await page.getByRole('button', { name: 'Add to review' }).click();
 	await expect(diffBox.getByTestId('draft')).toContainText('Kept?');
 

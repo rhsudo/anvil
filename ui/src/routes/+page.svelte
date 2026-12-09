@@ -6,7 +6,10 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import type { AuthStatus } from '../client/anvil/v1/auth_pb.ts';
 	import type { CodeIntelligence, Settings, WatchSessionToolsResponse } from '../client/anvil/v1/settings_pb.ts';
-	import { btn, CheckboxField, SelectField, SettingsForm, TextArea, TextField, Toolbar, toolbarSub } from '@anvil/design-system';
+	import { btn, CheckboxField, navItem, SelectField, SettingsForm, TextArea, TextField, Toolbar, toolbarSub } from '@anvil/design-system';
+	import { page } from '$app/state';
+	import { beforeNavigate } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import type { SettingsSection } from '@anvil/design-system';
 
 	let status = $state('connecting…');
@@ -119,6 +122,30 @@
 		{ title: 'Diagnostics' }
 	];
 
+	// One section at a time, picked in the inner sidebar and named in the URL (`?section=ai`); the fields stay in this one
+	// page, so an edit survives a switch and Save still saves every section.
+	const slug = (title: string) => title.toLowerCase().replaceAll(' ', '-');
+	const current = $derived(sections.find((x) => slug(x.title) === page.url.searchParams.get('section')) ?? sections[0]);
+
+	// Unsaved edits: each Save-backed section's fields against what was last loaded or saved (a typed token counts too).
+	const fields = (): Record<string, string[]> => ({
+		Connection: [baseUrl, watched, inactivityDays],
+		'Job logs': [logDays, logMb],
+		AI: [aiModel, aiThinking, modelCalls],
+		Briefings: [briefModel, briefThinking],
+		Terminals: [claudeCommand, piCommand]
+	});
+	const snapshot = () => Object.fromEntries(Object.entries(fields()).map(([k, v]) => [k, JSON.stringify(v)]));
+	let baseline = $state<Record<string, string>>({});
+	const unsaved = $derived.by(() => {
+		const now = snapshot();
+		return new Set(loaded ? Object.keys(now).filter((k) => now[k] !== baseline[k] || (k === 'Connection' && token !== '')) : []);
+	});
+	beforeNavigate((nav) => {
+		if (!unsaved.size || nav.to?.url.pathname === page.url.pathname) return;
+		if (nav.type === 'leave' || !confirm(`Unsaved settings in ${[...unsaved].join(', ')}. Leave without saving?`)) nav.cancel();
+	});
+
 	const authLine = $derived(
 		authError ||
 			(authStatus?.login
@@ -185,6 +212,7 @@
 		modelCalls = String(s?.modelCalls?.atOnce || 1);
 		claudeCommand = s?.terminals?.claudeCommand ?? '';
 		piCommand = s?.terminals?.piCommand ?? '';
+		baseline = snapshot();
 	}
 
 	async function saveCode(next: typeof code) {
@@ -242,10 +270,20 @@
 
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
 	<Toolbar title="Settings">
-		<span role="status" class={toolbarSub}>{saveMessage}</span>
+		<span role="status" class={toolbarSub}
+			><!-- A refused save says why before anything else: its edits are still unsaved, and that alone would hide the reason. -->{#if saveMessage.startsWith('Not saved')}{saveMessage}{:else if unsaved.size}<span class="text-[var(--ds-warning)]" data-testid="unsaved">● Unsaved changes</span>{:else}{saveMessage}{/if}</span
+		>
 		<button type="submit" form="settings-form" class={btn('primary')} disabled={!loaded}>Save</button>
 	</Toolbar>
-	<SettingsForm {sections}>
+	<div class="grid min-h-0 grid-cols-[200px_minmax(0,1fr)]">
+		<nav class="min-h-0 overflow-y-auto border-r border-[var(--ds-line)] p-2" aria-label="Settings sections">
+			{#each sections as x (x.title)}
+				<a class={navItem} href="{resolve('/')}?section={slug(x.title)}" aria-current={x === current ? 'page' : undefined}
+					>{x.title}{#if unsaved.has(x.title)}<span class="ml-auto size-1.5 rounded-full bg-[var(--ds-warning)]" title="Unsaved changes"></span>{/if}</a
+				>
+			{/each}
+		</nav>
+	<SettingsForm sections={[current]}>
 		{#snippet children(section: SettingsSection)}
 			{#if section.title === 'Connection'}
 				<TextField layout="row" form="settings-form" id="base-url" type="url" label="Forgejo base URL" bind:value={baseUrl} placeholder="https://forgejo.example" disabled={!loaded} />
@@ -377,4 +415,5 @@
 			{/if}
 		{/snippet}
 	</SettingsForm>
+	</div>
 </div>

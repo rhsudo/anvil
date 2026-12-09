@@ -1,19 +1,67 @@
+<!--
+	The Overview: a snapshot of everything worth seeing in Anvil, each item one click from its place. What waits on the
+	reader (goals, proposals), the sessions running, the goals board's lanes, the repositories' worktrees, then the pull
+	request lanes (the donor's lanes page before it became the "morning" page, docs/parity.md).
+-->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
-	import { OverviewLanes, Toolbar, Banner, type LaneData } from '@anvil/design-system';
-	import { queue } from '#lib/api.ts';
+	import { Icon, Menu, OverviewLanes, PaneTitle, Toolbar, Banner, type LaneData } from '@anvil/design-system';
+	import { local, queue } from '#lib/api.ts';
+	import { board, boardCards, cardHref, loadBoard } from '#lib/boardCards.svelte.ts';
+	import { proposals } from '#lib/issues.svelte.ts';
+	import { folderName, sessionName, sessionPlace, sessions, showInDock } from '#lib/terminals.svelte.ts';
+	import { starred } from '#lib/starred.svelte.ts';
+	import type { LocalRepo } from '../../client/anvil/v1/local_pb.ts';
 	import { failures, hidden, store, watchQueue } from '#lib/queue.svelte.ts';
 	import SyncLine from '#lib/SyncLine.svelte';
+	import DailyBriefing from '#lib/DailyBriefing.svelte';
 	import SnoozeMenu from '#lib/SnoozeMenu.svelte';
 	import QuickMerge from '#lib/QuickMerge.svelte';
 	import { prParams } from '#lib/links.ts';
 	import { overviewRow } from '#lib/overviewRows.ts';
 	import type { OverviewLane, OverviewRow } from '../../client/anvil/v1/queue_pb.ts';
 
-	// The lanes page from the donor before it became the "morning" page (docs/parity.md). The server builds every lane.
+	// Local work: the board's cards, the repositories.
+	let repos = $state<LocalRepo[]>([]);
+	onMount(() => {
+		void loadBoard();
+		local.getLocal({}).then((r) => (repos = r.repos), () => {});
+	});
+	const cards = $derived(boardCards());
+	const needs = $derived(cards.filter((c) => c.needs));
+	// A proposal for a new issue has no goal (and so no card) yet: it waits in its session.
+	const issueProposals = $derived(proposals.list.filter((p) => !p.goalId));
+	const live = $derived(sessions.list.filter((s) => s.running));
+	const BOARD = [
+		['inbox', 'Inbox'],
+		['shaping', 'Shaping'],
+		['building', 'Building'],
+		['review', 'In review']
+	] as const;
+	const cardLink = (c: (typeof cards)[number]) => cardHref({ goal: resolve('/local/goal'), issue: resolve('/local/issue') }, c);
+	// Starred repositories (Local's star), each with a menu of its branches: a branch opens its local changes.
+	const stars = $derived(repos.filter((r) => starred.paths.includes(r.path)));
+	let anchors = $state<Record<string, HTMLElement>>({});
+	let picking = $state('');
+	let pickerOpen = $state(false);
+	const branches = $derived(
+		[...(stars.find((r) => r.path === picking)?.worktrees ?? []), ...(stars.find((r) => r.path === picking)?.more ?? [])].map((w) => ({
+			label: w.branch || w.label,
+			hint: w.summary || (w.main ? 'main checkout' : ''),
+			href: review(w.path)
+		}))
+	);
+	function pick(path: string) {
+		picking = path;
+		pickerOpen = true;
+	}
+	const review = (path: string) => `${resolve('/local/review')}?${new URLSearchParams({ path })}`;
+	const item = 'flex h-[var(--ds-row-h)] min-w-0 items-center gap-2 px-3 font-sans text-[12px] hover:bg-muted';
+
+	// The server builds every PR lane.
 	onMount(() => {
 		const abort = new AbortController();
 		void watchQueue(abort.signal);
@@ -69,8 +117,10 @@
 	}
 </script>
 
+<svelte:head><title>Overview · Anvil</title></svelte:head>
+
 <div class="grid h-full min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]">
-	<Toolbar title="Overview" sub="What you can act on now">
+	<Toolbar title="Overview">
 		{#if o && s?.sync?.checkedAt}
 			<nav aria-label="Lanes" class="flex items-center gap-0.5 font-sans text-[12px]">
 				{#each lanes as l (l.id)}
@@ -89,7 +139,71 @@
 		{#if store.streamError}<Banner tone="danger" icon="alert">Updates stopped: {store.streamError}. Retrying…</Banner>{/if}
 		{#if error}<Banner tone="danger" icon="alert">{error}</Banner>{/if}
 		{#each failures() as p (p.id)}<Banner tone="danger" icon="alert">{p.error}</Banner>{/each}
+		{#if board.error}<Banner tone="danger" icon="alert">{board.error}</Banner>{/if}
 	</div>
+
+	<div class="min-h-0 overflow-y-auto">
+	{#if s?.daily}<DailyBriefing daily={s.daily} canRun={s.rows.length > 0} running={!!s.briefings?.running} runError={s.briefings?.error ?? ''} />{/if}
+
+	<!-- Four panes: two by two, or one row when the page is wide; never a part-filled row, so every divider runs the
+	     full height. -->
+	<div class="@container border-b border-border">
+	<div class="grid grid-cols-2 @3xl:grid-cols-4 [&>section]:border-r [&>section]:border-[var(--ds-line)] [&>section:nth-child(-n+2)]:border-b @3xl:[&>section:nth-child(-n+2)]:border-b-0" data-testid="snapshot">
+		<section aria-label="Needs you">
+			<PaneTitle title="Needs you" count={needs.length + issueProposals.length} />
+			<ul class="m-0 max-h-[220px] list-none overflow-y-auto p-0">
+				{#each issueProposals as p (p.sessionId)}
+					<li><button type="button" class="{item} w-full text-left" onclick={() => showInDock(p.sessionId)}><span class="min-w-0 flex-1 truncate">{p.title}</span><span class="flex-none text-primary">issue proposal</span></button></li>
+				{/each}
+				{#each needs as c (c.key)}
+					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- cardLink() resolves the route; only the query differs -->
+					<li><a class={item} href={cardLink(c)}><span class="min-w-0 flex-1 truncate">{c.title}</span><span class="flex-none text-primary">{c.needs.replace('Waiting on you: ', '')}</span></a></li>
+				{:else}
+					{#if !issueProposals.length}<li class="px-3 py-2 font-sans text-[12px] text-muted-foreground">{board.loaded ? 'Nothing waits on you.' : 'Loading…'}</li>{/if}
+				{/each}
+			</ul>
+		</section>
+		<section aria-label="Sessions running">
+			<PaneTitle title="Sessions running" count={live.length} />
+			<ul class="m-0 max-h-[220px] list-none overflow-y-auto p-0">
+				{#each live as t (t.id)}
+					<li><button type="button" class="{item} w-full text-left" onclick={() => showInDock(t.id)}><i class="block size-[7px] flex-none rounded-full bg-[var(--ds-success)]"></i><span class="min-w-0 flex-1 truncate">{sessionName(t)}</span>{#if t.title}<span class="flex-none text-muted-foreground">{sessionPlace(t)}</span>{/if}</button></li>
+				{:else}
+					<li class="px-3 py-2 font-sans text-[12px] text-muted-foreground">No session is running.</li>
+				{/each}
+			</ul>
+		</section>
+		<section aria-label="Goals">
+			<PaneTitle title="Goals" count={cards.filter((c) => c.lane !== 'done' && c.lane !== 'parked' && c.lane !== 'ideas').length} />
+			<ul class="m-0 list-none p-0">
+				{#each BOARD as [lane, label] (lane)}
+					{@const n = cards.filter((c) => c.lane === lane).length}
+					<li><a class={item} href={resolve('/goals')}><span class="flex-1 {n ? 'text-foreground' : 'text-muted-foreground'}">{label}</span><span class="font-mono {n ? 'text-foreground' : 'text-muted-foreground'}">{n}</span></a></li>
+				{/each}
+			</ul>
+		</section>
+		<section aria-label="Starred repositories">
+			<PaneTitle title="Starred repositories" count={stars.length} />
+			<ul class="m-0 max-h-[220px] list-none overflow-y-auto p-0">
+				{#each stars as r (r.path)}
+					{@const n = r.worktrees.length + r.more.length}
+					<li>
+						<button type="button" bind:this={anchors[r.path]} class="{item} w-full text-left" aria-haspopup="menu" title={r.path} onclick={() => pick(r.path)}>
+							<span class="text-[var(--ds-warning)]"><Icon name="star" size={12} /></span>
+							<span class="flex-none font-medium text-foreground">{r.name || folderName(r.path)}</span>
+							<span class="ml-auto flex flex-none items-center gap-1 text-muted-foreground">{n} {n === 1 ? 'branch' : 'branches'}<Icon name="chevron-down" size={12} /></span>
+						</button>
+					</li>
+				{:else}
+					<li class="px-3 py-2 font-sans text-[12px] text-muted-foreground">Star a repository on <a class="underline" href={resolve('/local')}>Local</a> to see it here.</li>
+				{/each}
+			</ul>
+			<Menu bind:open={pickerOpen} anchor={anchors[picking]} align="start" matchWidth items={branches} />
+		</section>
+	</div>
+	</div>
+
+	<PaneTitle title="Pull requests" />
 
 	{#if s && !s.login}
 		<p class="px-3 py-4 text-muted-foreground"><a class="underline" href={resolve('/')}>Sign in to Forgejo</a> to see your PRs.</p>
@@ -114,4 +228,5 @@
 		<!-- Before the first sync the lanes are empty, which is not the same as all clear. -->
 		<p class="px-3 py-4 text-muted-foreground">{s.sync?.message || 'Loading…'}</p>
 	{/if}
+	</div>
 </div>

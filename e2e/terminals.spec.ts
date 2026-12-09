@@ -1,3 +1,4 @@
+import { editor, typeIn } from './editor.ts';
 import { expect, test, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, writeFileSync } from 'node:fs';
@@ -25,7 +26,7 @@ function repo(): string {
 }
 
 async function setCommands(page: Page, command: string) {
-	await page.goto('/');
+	await page.goto('/?section=terminals');
 	await page.getByLabel('Claude Code command').fill(command);
 	await page.getByLabel('pi command').fill(command);
 	await page.getByRole('button', { name: 'Save' }).click();
@@ -34,29 +35,57 @@ async function setCommands(page: Page, command: string) {
 
 const screen = (page: Page) => page.getByTestId('terminal').locator('.xterm-rows');
 
+/** Stops the dock's session, then dismisses every ended one from the dock's list. */
+async function stopAndDismiss(page: Page) {
+	await page.getByTestId('repo-side-panel').getByRole('button', { name: 'Stop' }).click();
+	await dismissAll(page);
+}
+
+/** Dismisses every ended session from the dock's list. */
+async function dismissAll(page: Page) {
+	const dock = page.getByTestId('repo-side-panel');
+	if (!(await dock.isVisible())) {
+		// A session's own page has no dock: Local has it, folded or open.
+		await page.goto('/local');
+		const opener = page.getByRole('button', { name: 'Open the terminal dock' });
+		await expect(dock.or(opener)).toBeVisible();
+		if (await opener.isVisible()) await opener.click();
+	}
+	await dock.getByRole('button', { name: 'Switch session' }).click();
+	await page.getByRole('menuitem', { name: 'All sessions' }).click();
+	const rows = dock.getByTestId('terminal-session');
+	while ((await rows.count()) > 0) {
+		const n = await rows.count();
+		await rows.first().getByRole('button', { name: 'Dismiss' }).click();
+		await expect(rows).toHaveCount(n - 1);
+	}
+}
+
 async function say(page: Page, text: string) {
 	await page.getByTestId('terminal').click();
 	await page.keyboard.type(text);
 	await page.keyboard.press('Enter');
 }
 
-test('an agent terminal runs beside a review, survives a reload and a second tab, and stops', async ({ page, context }) => {
+test('an agent terminal runs in the dock, survives a reload and a second tab, and stops', async ({ page, context }) => {
 	await setCommands(page, fake);
 	try {
 		const dir = repo();
 		await page.goto('/local');
+		await page.getByRole('button', { name: '+ Repository' }).click();
 		await page.getByLabel('Repository folder').fill(dir);
 		await page.getByRole('button', { name: 'Add', exact: true }).click();
-		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
+		await expect(page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('worktree')).toBeVisible();
 
-		// New session: Claude Code with a first prompt opens at full width. The view's first token request fails (Anvil
+		// New session: Claude Code with a first prompt opens in the dock. The view's first token request fails (Anvil
 		// restarting, say): it says so and tries again rather than staying blank.
 		let failOnce = true;
 		await page.route('**/GetTerminalToken', (route) => (failOnce ? ((failOnce = false), route.abort()) : route.continue()));
 		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: 'New session in main' }).click();
-		await page.getByLabel('First prompt (optional)').fill('fix the bug');
+		await typeIn(page, page, 'First prompt', 'fix the bug');
 		await page.getByRole('button', { name: 'Start' }).click();
-		await expect(page).toHaveURL(/\/local\/terminal\?id=/);
+		const dock = page.getByTestId('repo-side-panel');
+		await expect(dock.getByRole('button', { name: 'Switch session' })).toContainText('fix the bug');
 		await expect(screen(page)).toContainText(/argv:--mcp-config\|\/[^|]*\/terminal\/claude-mcp\.json\|--session-id\|[0-9a-f-]{36}\|--\|fix the bug/);
 		await say(page, 'hello');
 		await expect(screen(page)).toContainText('you said: hello');
@@ -65,70 +94,52 @@ test('an agent terminal runs beside a review, survives a reload and a second tab
 		await page.setViewportSize({ width: 900, height: 600 });
 		await expect(screen(page)).toContainText(/size:\d+x\d+/);
 
-		// The header counts it; a reload redraws the screen as it was.
+		// The status bar counts it; a reload keeps the dock on it and redraws the screen as it was.
 		await expect(page.getByTestId('terminal-count')).toHaveText('terminals 1');
 		await page.reload();
 		await expect(screen(page)).toContainText('you said: hello');
 
-		// A second tab shows the same session; what one types, both see.
+		// Expand gives it its own page; a second tab there shows the same session, and what one types, both see.
+		const expand = (await dock.getByRole('link', { name: 'Expand' }).getAttribute('href'))!;
 		const second = await context.newPage();
-		await second.goto(page.url());
+		await second.goto(expand);
 		await expect(screen(second)).toContainText('you said: hello');
 		await say(second, 'from two');
 		await expect(screen(page)).toContainText('you said: from two');
 		await second.close();
 
-		// A bell wants the reader: the status bar and the list say so, cleared by opening the session.
+		// A bell wants the reader: the status bar and the dock's list of sessions say so, cleared by opening it.
 		await say(page, 'bell');
 		await expect(screen(page)).toContainText('rang');
-		await page.getByRole('link', { name: 'Local' }).click();
-		const row = page.getByTestId('terminal-session');
-		await expect(row.getByLabel('Wants you')).toBeVisible();
 		await expect(page.getByTestId('attention')).toHaveText('● A session wants you');
-		await row.getByRole('link').click();
+		await dock.getByRole('button', { name: 'Switch session' }).click();
+		await page.getByRole('menuitem', { name: 'All sessions' }).click();
+		const row = dock.getByTestId('terminal-session');
+		await expect(row.getByLabel('Wants you')).toBeVisible();
+		await row.getByRole('button', { name: 'fix the bug' }).click();
 		await expect(screen(page)).toContainText('rang');
 		await expect(page.getByTestId('attention')).toHaveCount(0);
 
-		// Collapse returns to the review with the session in its panel; a shell joins it there.
-		await page.getByRole('link', { name: 'Back to the review panel' }).click();
-		const panel = page.getByTestId('side-panel');
-		// The tab is named by the session's first prompt (its title); its CLI is the tooltip.
-		await expect(panel.getByRole('tab', { name: 'fix the bug' })).toBeVisible();
-		await expect(screen(page)).toContainText('you said: hello');
-		await panel.getByRole('button', { name: '+ New session' }).click();
-		// The panel lists the sessions in its own folder; a repository session runs in the main checkout, so it isn't offered.
-		await expect(panel.getByLabel(/Repository session/)).toHaveCount(0);
-		await panel.getByLabel('Shell').check();
-		await expect(panel.getByLabel('First prompt (optional)')).toHaveCount(0);
-		await panel.getByRole('button', { name: 'Start' }).click();
-		await expect(panel.getByRole('tab', { name: 'Shell' })).toBeVisible();
+		// + starts another session in the same folder: a shell, which takes no first prompt.
+		await dock.getByRole('button', { name: 'New session' }).click();
+		await dock.getByLabel('Shell').check();
+		await expect(editor(dock, 'First prompt')).toHaveCount(0);
+		await dock.getByRole('button', { name: 'Start' }).click();
+		await expect(dock.getByRole('button', { name: 'Switch session' })).toContainText('Shell');
 		await expect(page.getByTestId('terminal-count')).toHaveText('terminals 2');
 
-		// A second Claude Code with the same first prompt, after the shell: tabs of one name are numbered among
-		// themselves (1 and 2, not by their place in the row).
-		await panel.getByRole('button', { name: '+ New session' }).click();
-		await panel.getByLabel('First prompt (optional)').fill('fix the bug');
-		await panel.getByRole('button', { name: 'Start' }).click();
-		await expect(panel.getByRole('tab', { name: 'fix the bug 2', exact: true })).toBeVisible();
-		await expect(panel.getByRole('tab', { name: 'fix the bug 1', exact: true })).toBeVisible();
-		await expect(panel.getByRole('tab', { name: 'Shell', exact: true })).toBeVisible();
-		await expect(page.getByTestId('terminal-count')).toHaveText('terminals 3');
-		await panel.getByRole('link', { name: 'Expand' }).click();
-		await expect(page).toHaveURL(/\/local\/terminal\?id=/);
-		// The status bar's terminals menu opens any running session.
-		const expanded = new URL(page.url()).searchParams.get('id') ?? '';
+		// The status bar's terminals menu shows any running session in the dock.
 		await page.getByTestId('terminal-count').click();
-		const other = page.locator(`a[role=menuitem][href*="?id="]:not([href$="${expanded}"])`).first();
-		const id = new URL((await other.getAttribute('href')) ?? '', page.url()).searchParams.get('id');
-		await other.click();
-		await expect(page).toHaveURL(new RegExp(`/local/terminal\\?id=${id}$`));
+		await page.getByRole('menuitem', { name: 'fix the bug' }).click();
+		await expect(dock.getByRole('button', { name: 'Switch session' })).toContainText('fix the bug');
 
 		// Stop all ends both; ended sessions stay listed until dismissed.
-		await page.getByRole('link', { name: 'Local' }).click();
-		await page.getByRole('button', { name: 'Stop all' }).click();
-		await expect(row.filter({ hasText: 'ended' })).toHaveCount(3);
+		await dock.getByRole('button', { name: 'Switch session' }).click();
+		await page.getByRole('menuitem', { name: 'All sessions' }).click();
+		await dock.getByRole('button', { name: 'Stop all' }).click();
+		await expect(row.filter({ hasText: 'ended' })).toHaveCount(2);
 		await expect(page.getByTestId('terminal-count')).toHaveCount(0);
-		for (let n = 3; n > 0; n--) {
+		for (let n = 2; n > 0; n--) {
 			await row.first().getByRole('button', { name: 'Dismiss' }).click();
 			await expect(row).toHaveCount(n - 1);
 		}
@@ -142,6 +153,7 @@ test('a view whose session cannot attach says it ended instead of retrying forev
 	try {
 		const dir = repo();
 		await page.goto('/local');
+		await page.getByRole('button', { name: '+ Repository' }).click();
 		await page.getByLabel('Repository folder').fill(dir);
 		await page.getByRole('button', { name: 'Add', exact: true }).click();
 		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: 'New session in main' }).click();
@@ -159,10 +171,7 @@ test('a view whose session cannot attach says it ended instead of retrying forev
 		await page.waitForTimeout(3000);
 		expect(opened).toBeLessThanOrEqual(3);
 		await page.unrouteAll();
-		await page.getByRole('button', { name: 'Stop' }).click();
-		await page.getByRole('link', { name: 'Local' }).click();
-		await page.getByTestId('terminal-session').getByRole('button', { name: 'Dismiss' }).click();
-		await expect(page.getByTestId('terminal-session')).toHaveCount(0);
+		await stopAndDismiss(page);
 	} finally {
 		await setCommands(page, '');
 	}
@@ -177,11 +186,12 @@ test('a view that narrows before its redraw arrives keeps every line', async ({ 
 		const dir = repo();
 		await page.setViewportSize({ width: 1600, height: 900 });
 		await page.goto('/local');
+		await page.getByRole('button', { name: '+ Repository' }).click();
 		await page.getByLabel('Repository folder').fill(dir);
 		await page.getByRole('button', { name: 'Add', exact: true }).click();
 		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: 'New session in main' }).click();
 		// A prompt long enough to wrap over a different number of rows at the two widths.
-		await page.getByLabel('First prompt (optional)').fill(`long ${'word '.repeat(60)}end`);
+		await typeIn(page, page, 'First prompt', `long ${'word '.repeat(60)}end`);
 		await page.getByRole('button', { name: 'Start' }).click();
 		await expect(screen(page)).toContainText('ready');
 		// Hold what the session sends (the redraw first) until the view has narrowed.
@@ -205,10 +215,7 @@ test('a view that narrows before its redraw arrives keeps every line', async ({ 
 		await expect(screen(page)).toContainText('after');
 		await expect(screen(page)).toContainText('ready');
 		await page.unrouteAll();
-		await page.getByRole('button', { name: 'Stop' }).click();
-		await page.getByRole('link', { name: 'Local' }).click();
-		await page.getByTestId('terminal-session').getByRole('button', { name: 'Dismiss' }).click();
-		await expect(page.getByTestId('terminal-session')).toHaveCount(0);
+		await stopAndDismiss(page);
 	} finally {
 		await setCommands(page, '');
 	}
@@ -221,17 +228,15 @@ test('New session resumes a conversation by its id', async ({ page }) => {
 	try {
 		const dir = repo();
 		await page.goto('/local');
+		await page.getByRole('button', { name: '+ Repository' }).click();
 		await page.getByLabel('Repository folder').fill(dir);
 		await page.getByRole('button', { name: 'Add' }).click();
 		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: 'New session in main' }).click();
 		await page.getByLabel('Resume a conversation (optional)').fill('conv-42');
-		await expect(page.getByLabel('First prompt (optional)')).toHaveCount(0);
+		await expect(editor(page, 'First prompt')).toHaveCount(0);
 		await page.getByRole('button', { name: 'Start' }).click();
 		await expect(screen(page)).toContainText(/argv:--mcp-config\|\/[^|]*\/terminal\/claude-mcp\.json\|--resume\|conv-42ready/);
-		await page.getByRole('button', { name: 'Stop' }).click();
-		await page.getByRole('link', { name: 'Local' }).click();
-		await page.getByTestId('terminal-session').getByRole('button', { name: 'Dismiss' }).click();
-		await expect(page.getByTestId('terminal-session')).toHaveCount(0);
+		await stopAndDismiss(page);
 	} finally {
 		await setCommands(page, '');
 	}
@@ -259,6 +264,7 @@ test('after the terminal helper crashes, an agent session shows its last screen 
 	try {
 		const dir = repo();
 		await page.goto('/local');
+		await page.getByRole('button', { name: '+ Repository' }).click();
 		await page.getByLabel('Repository folder').fill(dir);
 		await page.getByRole('button', { name: 'Add', exact: true }).click();
 		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: 'New session in main' }).click();
@@ -267,6 +273,11 @@ test('after the terminal helper crashes, an agent session shows its last screen 
 		await expect(screen(page)).toContainText('you said: remember me');
 		// Anvil saves a changed screen every 2 s; let it.
 		await page.waitForTimeout(2500);
+		// An ended session shows on its own page: its last screen, and Resume.
+		const expand = (await page.getByTestId('repo-side-panel').getByRole('link', { name: 'Expand' }).getAttribute('href'))!;
+		// The dock folds away, so the page's own Stop and Resume are the only ones.
+		await page.getByTestId('repo-side-panel').getByRole('button', { name: 'Collapse' }).click();
+		await page.goto(expand);
 
 		process.kill(await helperPid(), 'SIGKILL');
 		await expect(page.getByTestId('last-screen')).toContainText('you said: remember me');
@@ -277,9 +288,7 @@ test('after the terminal helper crashes, an agent session shows its last screen 
 
 		await page.getByRole('button', { name: 'Stop' }).click();
 		await expect(page.getByTestId('last-screen')).toBeVisible();
-		await page.getByRole('link', { name: 'Local' }).click();
-		await page.getByTestId('terminal-session').getByRole('button', { name: 'Dismiss' }).click();
-		await expect(page.getByTestId('terminal-session')).toHaveCount(0);
+		await dismissAll(page);
 	} finally {
 		await setCommands(page, '');
 	}
@@ -305,11 +314,12 @@ esac
 `
 	);
 	chmodSync(bin, 0o755);
-	await page.goto('/');
+	await page.goto('/?section=terminals');
 	await page.getByLabel('Claude Code command').fill(`'${bin}' claude`);
 	await page.getByLabel('pi command').fill(`'${bin}' pi`);
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await page.getByRole('link', { name: 'Session tools', exact: true }).click();
 	try {
 		const rows = page.getByRole('list', { name: 'Session tools' }).getByTestId('session-tool');
 		await expect(rows).toHaveCount(5);

@@ -157,7 +157,7 @@ const gapsFile = (page: Page) => page.getByRole('region', { name: 'src/gaps.ts' 
 
 test('a PR opens from the queue, shows its diff with gaps to reveal, and is read once opened', async ({ page }) => {
 	await signIn(page);
-	await page.getByRole('link', { name: 'Queue' }).click();
+	await page.getByRole('link', { name: 'Pull requests', exact: true }).click();
 	const row = page.getByTestId('queue-row');
 	await expect(row).toHaveCount(1);
 	// Specs share one database, so whether the PR starts unread depends on which ran first: open it to start read.
@@ -177,9 +177,9 @@ test('a PR opens from the queue, shows its diff with gaps to reveal, and is read
 	// Find a file narrows the tree and the diffs; nothing matching says so.
 	const find = page.getByLabel('Find a file', { exact: true });
 	const filesTitle = page.getByRole('complementary', { name: 'Files' }).getByText('Files', { exact: true }).locator('..');
-	await expect(filesTitle).toHaveText(/^Files\s*4\s*$/);
+	await expect(filesTitle).toHaveText(/^\s*Files\s*4\s*$/);
 	await find.fill('last');
-	await expect(filesTitle).toHaveText(/^Files\s*1\/4\s*$/);
+	await expect(filesTitle).toHaveText(/^\s*Files\s*1\/4\s*$/);
 	await expect(page.getByTestId('diff-scroller').locator('section')).toHaveCount(1);
 	await expect(page.getByRole('tree', { name: 'Changed files' })).not.toContainText('gaps.ts');
 	await find.fill('no-such-file');
@@ -213,7 +213,7 @@ test('a PR opens from the queue, shows its diff with gaps to reveal, and is read
 	await expect(huge.getByTestId('hunk-range')).toHaveText('L1–3000');
 	await expect(huge.getByTestId('gap-bar')).toHaveCount(0);
 
-	// Split layout reaches every file, added ones too, and is kept across a reload.
+	// Split layout reaches every modified file and is kept across a reload; an added file has one side, so it stays full width.
 	const lastFile = page.getByRole('region', { name: 'src/last.ts' });
 	await expect(lastFile.locator('pre[data-diff-type="single"]')).toBeAttached();
 	await page.getByRole('button', { name: 'Split' }).click();
@@ -226,12 +226,12 @@ test('a PR opens from the queue, shows its diff with gaps to reveal, and is read
 	await page.reload();
 	await expect(page.getByRole('button', { name: 'Split' })).toHaveAttribute('aria-pressed', 'true');
 	await expect(gapsFile(page).locator('pre[data-diff-type="split"]').first()).toBeAttached();
-	await expect(huge.locator('pre[data-diff-type="split"]').first()).toBeAttached();
-	await expect(huge.locator('pre[data-diff-type="single"]')).toHaveCount(0);
+	await expect(huge.locator('pre[data-diff-type="single"]').first()).toBeAttached();
+	await expect(huge.locator('pre[data-diff-type="split"]')).toHaveCount(0);
 	await page.getByRole('button', { name: 'Unified' }).click();
 
 	// Opened, so read. Someone pushes: unread, until it is opened again.
-	await page.getByRole('link', { name: 'Queue' }).click();
+	await page.getByRole('link', { name: 'Pull requests', exact: true }).click();
 	await expect(row).toHaveCount(1);
 	await expect(row.getByTestId('unread')).toHaveCount(0);
 	head = 'head2';
@@ -239,7 +239,7 @@ test('a PR opens from the queue, shows its diff with gaps to reveal, and is read
 	await expect(row.getByTestId('unread')).toHaveAttribute('title', 'New commits since your last visit');
 	await row.getByRole('link', { name: 'Gaps and a huge file' }).click();
 	await expect(page.getByRole('heading', { name: 'Gaps and a huge file' })).toBeVisible();
-	await page.getByRole('link', { name: 'Queue' }).click();
+	await page.getByRole('link', { name: 'Pull requests', exact: true }).click();
 	await expect(row).toHaveCount(1);
 	await expect(row.getByTestId('unread')).toHaveCount(0);
 });

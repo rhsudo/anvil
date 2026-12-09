@@ -82,7 +82,7 @@ const row = (page: Page, n: number) => page.locator(`[data-testid="queue-row"][d
 
 test('the queue lists, filters, saves a view, stars, snoozes and mutes, and keeps it all across a reload', async ({ page }) => {
 	await signIn(page);
-	await page.getByRole('link', { name: 'Queue' }).click();
+	await page.getByRole('link', { name: 'Pull requests', exact: true }).click();
 	await expect(rows(page)).toHaveCount(2);
 	await expect(row(page, 1)).toContainText('Change 1 by ana');
 	await expect(row(page, 1)).toContainText('review-requested');
@@ -127,6 +127,8 @@ test('the queue lists, filters, saves a view, stars, snoozes and mutes, and keep
 	// Snooze #1 until tomorrow: it leaves the list for Snoozed, survives a reload, and Unsnooze brings it back.
 	// In a short window the menu opens above its button, whole, rather than clipped by the grid's scroll.
 	await page.setViewportSize({ width: 1280, height: 420 });
+	// Snooze and Mute show over the card on hover.
+	await row(page, 1).hover();
 	await row(page, 1).getByText('Snooze…').click();
 	await expect(row(page, 1).getByRole('group', { name: 'Snooze #1' })).toBeInViewport({ ratio: 1 });
 	await row(page, 1).getByRole('button', { name: /^Tomorrow morning/ }).click();
@@ -142,6 +144,7 @@ test('the queue lists, filters, saves a view, stars, snoozes and mutes, and keep
 	await expect(row(page, 1)).toHaveCount(1);
 
 	// Mute #2: hidden, still hidden after a reload, and Unmute brings it back.
+	await row(page, 2).hover();
 	await row(page, 2).getByRole('button', { name: 'Mute' }).click();
 	await expect(row(page, 2)).toHaveCount(0);
 	await expect(page.getByText(/^Muted \(1\)/)).toBeVisible();

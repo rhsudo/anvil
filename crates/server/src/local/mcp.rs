@@ -573,6 +573,19 @@ fn ledger_tools() -> Vec<Tool> {
             }),
         ),
         tool(
+            "issue_link_pr",
+            "Link a pull request to an Anvil issue: every PR that is part of its work, one call each (a group's Close \
+             links its own PR already). The issue closes when all its linked PRs have merged.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "url": { "type": "string", "description": "The PR's page on the configured Forgejo: https://<forgejo>/owner/name/pulls/1." }
+                },
+                "required": ["id", "url"]
+            }),
+        ),
+        tool(
             "issue_history",
             "An Anvil issue's whole record as markdown: the issue, its type and state, evidence, each proposal and \
              decision, the conversation it came from, and every change and comment with who made it.",
@@ -772,6 +785,7 @@ impl Mcp {
             "issue_create"
                 | "issue_comment"
                 | "issue_set_state"
+                | "issue_link_pr"
                 | "issue_history"
                 | "ci_status"
                 | "job_log"
@@ -1212,6 +1226,12 @@ impl Mcp {
                     .set_state(actor, &field("id"), &to, &field("reason"), evidence)
                     .await?;
                 Ok(format!("{}: issue {}.", i.state, i.id))
+            }
+            "issue_link_pr" => {
+                self.issues
+                    .link_url(actor, &field("id"), &field("url"))
+                    .await?;
+                Ok("linked.".into())
             }
             "issue_history" => Ok(self.issues.get(&field("id")).await?.markdown),
             "goal_status" => {

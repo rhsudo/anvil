@@ -45,7 +45,9 @@
 		stop: 'M6 6h12v12H6z',
 		'arrow-up': 'M12 20V4M5 11l7-7 7 7',
 		'arrow-down': 'M12 4v16M5 13l7 7 7-7',
-		clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 7v5l3 2'
+		clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 7v5l3 2',
+		edit: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4',
+		flask: 'M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3M7.5 14h9'
 	};
 
 	const filled = new Set<IconName>(['star', 'play']);

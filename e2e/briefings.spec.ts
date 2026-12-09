@@ -72,10 +72,13 @@ test.afterAll(() => forgejo.close());
 async function signIn(page: Page) {
 	await page.goto('/');
 	await page.getByLabel('Forgejo base URL').fill(base);
+	// Another section keeps the edit above: Save saves every section.
+	await page.getByRole('link', { name: 'Briefings', exact: true }).click();
 	await expect(combobox(page, 'Briefing model')).toBeEnabled();
 	await choose(page, 'Briefing model', /· local\/fast$/);
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status')).toHaveText('Saved');
+	await page.getByRole('link', { name: 'Connection', exact: true }).click();
 	await page.getByLabel(/access token/).fill(TOKEN);
 	await page.getByRole('button', { name: 'Sign in' }).click();
 	await expect(page.getByTestId('auth')).toContainText('Signed in as me');
@@ -90,13 +93,16 @@ test('Brief all briefs the queue and writes a daily briefing; a second click onl
 	await briefings.getByRole('button', { name: 'Brief 2 PRs' }).click();
 
 	await expect(rows.getByTestId('briefing').first()).toContainText('Uploads now retry three times', { timeout: 15_000 });
+	// With every PR briefed, the button writes the daily briefing only; that briefing tops the Overview.
+	await expect(briefings.getByRole('button', { name: 'Write briefing' })).toBeVisible();
+	await briefings.getByRole('link', { name: 'Briefing → Overview' }).click();
 	await expect(page.getByTestId('daily-briefing')).toContainText('start with the upload retries');
-	await expect(page.getByTestId('daily-briefing').getByRole('button', { name: 'team/brief#' })).toHaveCount(1);
-	await expect(briefings.getByRole('button', { name: 'Daily briefing only' })).toBeVisible();
+	await expect(page.getByTestId('daily-briefing').getByRole('link', { name: /^team\/brief#/ })).toHaveCount(1);
+	await page.goto('/queue');
 
-	// The summary line opens the briefing as the row under its PR, where the grid's scroll cannot clip it.
+	// The summary line opens the briefing inside its PR's card.
 	await rows.first().getByTestId('briefing').getByRole('button').first().click();
-	const detail = rows.first().locator('xpath=following-sibling::tr[1]').getByTestId('briefing-detail');
+	const detail = rows.first().getByTestId('briefing-detail');
 	await expect(detail).toContainText('retry policy');
 	await expect(detail).toContainText('Check that a retry cannot duplicate an upload.');
 	await expect(detail).toContainText('Briefing model: local/fast');

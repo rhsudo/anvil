@@ -1,6 +1,6 @@
 <script lang="ts">
 	// The donor's DiffFileHeader: path (old → new on a rename), status and line counts. It pins above the file's hunks.
-	// With its Viewed tick.
+	// With its Viewed tick; or, given `fold` (the guide), a caret that folds the diff in this view only.
 	import { fileViewed, review, tick } from '#lib/review.svelte.ts';
 	import type { PrFile } from '../client/anvil/v1/pr_pb.ts';
 	import type { PrRef } from '#lib/review.svelte.ts';
@@ -8,12 +8,15 @@
 	let {
 		prRef,
 		file,
-		commit
+		commit,
+		fold
 	}: {
 		prRef: PrRef;
 		file: PrFile;
 		/** A commit's file: its own Viewed (commit marks), no Quiet. */
 		commit?: { viewed: boolean; toggle: () => void };
+		/** The guide's folding, apart from Viewed: open or folded here, nothing recorded. */
+		fold?: { open: boolean; toggle: () => void };
 	} = $props();
 	const viewed = $derived(commit ? commit.viewed : fileViewed(file.path, file.viewed));
 	// With quiet changes hidden: the code's own counts, and what is hidden (the donor's quietHeader).
@@ -48,6 +51,18 @@
 		</span>
 		{#if quiet}<span class="text-[length:var(--type-caption)] tabular-nums text-[#8b949e]" data-testid="quiet-stat">{noise!.stat}</span>{/if}
 	{/if}
+	{#if fold}
+		<button
+			type="button"
+			class="-my-1 grid size-6 place-content-center rounded-md text-[#a9b4c2] hover:bg-white/10 hover:text-[#c5ccd6] focus-visible:outline-2 focus-visible:outline-[color:var(--code-ring)]"
+			aria-expanded={fold.open}
+			aria-label="{fold.open ? 'Fold' : 'Open'} {file.path}"
+			data-testid="file-fold"
+			onclick={fold.toggle}
+		>
+			<svg class="size-3.5 transition-transform {fold.open ? '' : '-rotate-90'}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+		</button>
+	{:else}
 	<!-- The donor's .changes-file-actions Viewed: a box drawn for the dark header, a 3:1 outline unchecked, the ring's
 	     blue with a dark check when checked. -->
 	<label
@@ -63,4 +78,5 @@
 		/>
 		Viewed
 	</label>
+	{/if}
 </header>

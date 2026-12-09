@@ -148,11 +148,12 @@ test('the Checks tab lists attention first, opens a job with its steps and store
 	const rows = page.getByTestId('checks-list').getByTestId('check-row');
 	await expect(rows.first()).toHaveAttribute('data-check', 'job:21');
 	await expect(rows.nth(1)).toHaveAttribute('data-check', 'job:22');
-	await expect(page.getByRole('button', { name: 'Needs attention (1)' })).toBeVisible();
+	await expect(page.getByTestId('checks')).toContainText('1 check needs attention');
 
 	// The first check opens: the failed step open on its log (ANSI codes stripped), the finished one closed.
 	const detail = page.getByTestId('check-detail');
-	await expect(detail.getByRole('heading', { name: 'test' })).toBeVisible();
+	await expect(rows.first().getByRole('heading', { name: 'test' })).toBeVisible();
+	await expect(rows.first().getByRole('button', { name: /^test/ })).toHaveAttribute('aria-expanded', 'true');
 	await expect(detail.getByText('2 of 2 complete')).toBeVisible();
 	const failed = detail.locator('li[data-state=attention]');
 	await expect(failed.getByRole('button')).toHaveAttribute('aria-expanded', 'true');
@@ -171,9 +172,16 @@ test('the Checks tab lists attention first, opens a job with its steps and store
 	await expect(failed.getByTestId('step-log')).toHaveText('error: test failed');
 	expect(logReads).toBe(reads);
 
+	// The card's header folds the job away and opens it again.
+	const header = rows.first().getByRole('button', { name: /^test/ });
+	await header.click();
+	await expect(detail).toHaveCount(0);
+	await header.click();
+	await expect(failed.getByTestId('step-log')).toHaveText('error: test failed');
+
 	// The superseded run's job and its log.
 	await page.getByText('Superseded runs (1)').click();
-	await page.locator('[data-check="job:11"]').click();
+	await page.locator('[data-check="job:11"]').getByRole('button').first().click();
 	await expect(page).toHaveURL(/job=job%3A11$/);
 	await expect(failed.getByTestId('step-log')).toHaveText('an older failure');
 });
@@ -188,7 +196,8 @@ test('a running job updates on its own: its log follows the output, then it comp
 	const detail = page.getByTestId('check-detail');
 	const running = detail.locator('li[data-state=running]');
 	await expect(running.getByTestId('step-log')).toHaveText('compiling');
-	await expect(page.getByRole('button', { name: 'Running (1)' })).toBeVisible();
+	const card = page.locator('[data-check="job:23"]');
+	await expect(card).toHaveAttribute('data-state', 'running');
 
 	// More output: it appears without a click, and the box stays at its end.
 	const more = Array.from({ length: 120 }, (_, i) => `line ${i}`).join('\n');
@@ -201,7 +210,7 @@ test('a running job updates on its own: its log follows the output, then it comp
 
 	// It completes: the list updates, the passed step closes, and the log is stored.
 	jobs[202][2] = job(23, 202, 'build', 'success');
-	await expect(page.getByRole('button', { name: 'Running (0)' })).toBeVisible({ timeout: 10_000 });
+	await expect(card).toHaveAttribute('data-state', 'passed', { timeout: 10_000 });
 	await expect(detail.locator('li[data-state=running]')).toHaveCount(0);
 	await expect(detail.getByTestId('step-log')).toHaveCount(0);
 	await page.reload();
@@ -235,8 +244,8 @@ test('a log that arrives after switching job is not shown', async ({ page }) => 
 		await route.continue().catch(() => {});
 	});
 	await page.getByText('Superseded runs (1)').click();
-	await page.locator('[data-check="job:11"]').click();
-	await page.locator('[data-check="job:21"]').click();
+	await page.locator('[data-check="job:11"]').getByRole('button').first().click();
+	await page.locator('[data-check="job:21"]').getByRole('button').first().click();
 	await expect(page).toHaveURL(/job=job%3A21$/);
 	await page.waitForTimeout(2000);
 	await expect(failed.getByTestId('step-log')).toHaveText('error: test failed');

@@ -19,8 +19,8 @@
 	--ds-bar-h: 38px;
 	--ds-tool-h: 36px;
 	--ds-status-h: 24px;
-	--ds-sidebar-w: 208px;
-	--ds-rail-w: 78px; /* the traffic lights need ~78px (they start at x 14) */
+	--ds-sidebar-w: 164px;
+	--ds-rail-w: 48px; /* icons only; the traffic lights sit in the title bar's corner, which keeps the full sidebar width */
 	--ds-inspector-w: 292px;
 	--ds-tree-w: 232px;
 

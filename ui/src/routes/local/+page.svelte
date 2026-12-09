@@ -1,22 +1,20 @@
 <!--
 	Local repositories (G14, the donor's LocalWorkNav): Git checkouts on this machine, each with its worktrees, newest
-	activity first, the rest folded under "N more". A worktree opens as a local review. Needs no Forgejo sign-in.
+	activity first, the rest folded under "N more". A worktree opens as a local review. Needs no Forgejo sign-in. A
+	repository's issues and goals live on the Goals board; its row links there with its open count.
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
-	import { goto } from '$app/navigation';
-	import { goal, issue, local } from '#lib/api.ts';
-	import GoalList from '#lib/GoalList.svelte';
+	import { issue, local } from '#lib/api.ts';
 	import NewIssue from '#lib/NewIssue.svelte';
 	import NewTerminal from '#lib/NewTerminal.svelte';
-	import TerminalList from '#lib/TerminalList.svelte';
-	import { btn, input, PaneTitle, Toolbar } from '@anvil/design-system';
-	import { sessions } from '#lib/terminals.svelte.ts';
+	import { btn, Icon, input, PaneTitle, Toolbar } from '@anvil/design-system';
+	import { starred, toggleStar } from '#lib/starred.svelte.ts';
+	import { sessions, showInDock } from '#lib/terminals.svelte.ts';
 	import type { LocalRepo, Worktree } from '../../client/anvil/v1/local_pb.ts';
 	import type { Issue } from '../../client/anvil/v1/issue_pb.ts';
-	import type { Goal } from '../../client/anvil/v1/goal_pb.ts';
 
 	let repos = $state<LocalRepo[]>([]);
 	let loading = $state(true);
@@ -27,8 +25,8 @@
 	 * worktree). */
 	let starting = $state('');
 	function opened(id: string) {
-		// eslint-disable-next-line svelte/no-navigation-without-resolve -- the route is resolved; only the query differs
-		void goto(`${resolve('/local/terminal')}?id=${encodeURIComponent(id)}`);
+		starting = '';
+		showInDock(id);
 	}
 
 	async function run(work: () => Promise<LocalRepo[] | void>) {
@@ -45,19 +43,14 @@
 	}
 	onMount(() => void run(async () => {}));
 
-	// Issues from New issue sessions, under the repository they were made in.
+	// A repository's open issues, counted: the list itself is its swimlane on the Goals board.
 	let issues = $state<Issue[]>([]);
 	onMount(() => {
 		issue.listIssues({}).then((r) => (issues = r.issues), () => {});
 	});
-	const issuesIn = (path: string) => issues.filter((i) => i.cwd === path);
-	// Goals set up from those issues (goals/group-sessions).
-	let goals = $state<Goal[]>([]);
-	onMount(() => {
-		goal.listGoals({}).then((r) => (goals = r.goals), () => {});
-	});
-	const goalsIn = (path: string) => goals.filter((g) => g.cwd === path);
-	const issueLink = (i: Issue) => `${resolve('/local/issue')}?id=${encodeURIComponent(i.id)}`;
+	const openIn = (path: string) => issues.filter((i) => i.cwd === path && (i.state === 'open' || i.state === 'in_progress')).length;
+	// The add-repository form, behind its button.
+	let adding = $state(false);
 
 	function add(e: SubmitEvent) {
 		e.preventDefault();
@@ -66,6 +59,7 @@
 		void run(async () => {
 			await local.addRepo({ path });
 			folder = '';
+			adding = false;
 		});
 	}
 
@@ -74,6 +68,7 @@
 		void run(async () => {
 			const { path } = await local.pickFolder({});
 			if (path) await local.addRepo({ path });
+			adding = false;
 		});
 	}
 
@@ -98,12 +93,12 @@
 {#snippet row(w: Worktree)}
 	<li class="flex flex-wrap items-center">
 		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- review() resolves the route; only the query differs -->
-		<a href={review(w)} class="flex h-[var(--ds-row-h)] min-w-0 flex-1 items-center gap-2.5 pl-6 pr-2 hover:bg-muted" data-testid="worktree">
-			<span class="font-mono text-[12px] text-foreground">{w.branch || w.label}</span>
+		<a href={review(w)} class="flex h-[var(--ds-row-h)] min-w-0 flex-1 items-center gap-2.5 overflow-hidden pl-6 pr-2 hover:bg-muted" data-testid="worktree">
+			<span class="flex-none whitespace-nowrap font-mono text-[12px] text-foreground">{w.branch || w.label}</span>
 			<span class="min-w-0 truncate font-sans text-[12px] text-muted-foreground">{w.label}</span>
 			{#if w.detached}<span class="font-sans text-[12px] text-muted-foreground">detached</span>{/if}
 			{#if w.locked}<span class="font-sans text-[12px] text-muted-foreground">locked</span>{/if}
-			<span class="ml-auto flex-none font-mono text-[12px] text-muted-foreground">
+			<span class="ml-auto min-w-0 truncate font-mono text-[12px] text-muted-foreground" title={w.error || `${w.summary}${w.summary && w.activityMs ? ' · ' : ''}${age(w.activityMs)}`}>
 				{#if w.error}<span class="text-[var(--ds-danger)]">{w.error}</span>{:else}{w.summary}{w.summary && w.activityMs ? ' · ' : ''}{age(w.activityMs)}{/if}
 			</span>
 		</a>
@@ -112,17 +107,25 @@
 	</li>
 {/snippet}
 
-<div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
+<div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)]">
 	<Toolbar title="Local" sub="{repos.length} {repos.length === 1 ? 'repository' : 'repositories'} · {sessions.list.length} {sessions.list.length === 1 ? 'session' : 'sessions'}">
-		<form class="flex items-center gap-1.5" onsubmit={add}>
-			<input class="{input} w-[260px]" placeholder="/path/to/a/checkout or ~/…" bind:value={folder} aria-label="Repository folder" />
-			<button type="button" class={btn()} disabled={busy} onclick={pick}>Choose folder…</button>
-			<button class={btn('primary')} disabled={busy || !folder.trim()}>Add</button>
-		</form>
+		<button type="button" class={btn()} aria-expanded={adding} onclick={() => (adding = !adding)}>+ Repository</button>
 		<button type="button" class={btn()} disabled={busy || !repos.length} onclick={() => run(async () => (await local.refreshLocal({})).repos)}>Fetch and refresh</button>
 	</Toolbar>
 
-	<div class="grid min-h-0 grid-cols-[minmax(0,1fr)_1px_320px]">
+	<div>
+		{#if adding}
+			<form class="flex items-center gap-1.5 border-b border-[var(--ds-line)] bg-card px-3 py-2" onsubmit={add}>
+				<!-- svelte-ignore a11y_autofocus -->
+				<input class="{input} w-[320px] min-w-0" placeholder="/path/to/a/checkout or ~/…" bind:value={folder} aria-label="Repository folder" autofocus />
+				<button type="button" class={btn()} disabled={busy} onclick={pick}>Choose folder…</button>
+				<button class={btn('primary')} disabled={busy || !folder.trim()}>Add</button>
+				<button type="button" class="{btn('ghost')} ml-auto" onclick={() => (adding = false)}>Cancel</button>
+			</form>
+		{/if}
+	</div>
+
+	<div class="grid min-h-0 grid-cols-[minmax(0,1fr)]">
 		<div class="grid min-h-0 grid-rows-[auto_minmax(0,1fr)]">
 			<PaneTitle title="Repositories" count={repos.length} />
 			<div class="min-h-0 overflow-y-auto pb-6">
@@ -136,9 +139,18 @@
 				{#each repos as r (r.path)}
 					<section aria-label={r.name}>
 						<header class="flex h-8 items-center gap-2.5 border-b border-border bg-[var(--ds-panel)] px-3">
+							<button
+								type="button"
+								class="-mr-1 flex-none rounded-[var(--ds-radius)] p-0.5 hover:bg-muted {starred.paths.includes(r.path) ? 'text-[var(--ds-warning)]' : 'text-muted-foreground'}"
+								aria-pressed={starred.paths.includes(r.path)}
+								aria-label="Star {r.name}: show it on the Overview"
+								title="Star: show it on the Overview"
+								onclick={() => toggleStar(r.path)}><Icon name="star" size={13} /></button
+							>
 							<h2 class="m-0 font-sans text-[13px] font-medium text-foreground">{r.name}</h2>
-							<span class="min-w-0 truncate font-mono text-[12px] text-muted-foreground">{r.path}</span>
-							<span class="ml-auto flex flex-none gap-0.5">
+							<span class="min-w-0 truncate font-mono text-[12px] text-muted-foreground" title={r.path}>{r.path}</span>
+							<span class="ml-auto flex flex-none items-center gap-0.5">
+								<a class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" href="{resolve('/goals')}#{encodeURIComponent(r.path)}">{openIn(r.path)} open {openIn(r.path) === 1 ? 'issue' : 'issues'}</a>
 								<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-45" onclick={() => (starting = `issue:${r.path}`)} aria-label="New issue in {r.name}">New issue</button>
 								<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-45" onclick={() => (starting = `repo:${r.path}`)} aria-label="New session in {r.name}">New session</button>
 								<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-45" disabled={busy} onclick={() => run(() => local.removeRepo({ path: r.path }).then(() => {}))}>Remove</button>
@@ -161,32 +173,9 @@
 								</ul>
 							</details>
 						{/if}
-						{#if issuesIn(r.path).length}
-							<h3 class="m-0 pb-1 pl-6 pt-3 font-mono text-[10px] font-medium uppercase tracking-[.07em] text-muted-foreground">Issues</h3>
-							<ul class="m-0 list-none p-0" aria-label="Issues in {r.name}">
-								{#each issuesIn(r.path) as i (i.id)}
-									<li class="flex items-baseline gap-3 py-1.5 pl-6 pr-3 hover:bg-muted" data-testid="issue">
-										<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- issueLink() resolves the route -->
-										<a class="font-sans text-[13px] text-foreground hover:underline" href={issueLink(i)}>{i.title}</a>
-										<span class="font-mono text-[11px] text-muted-foreground" data-testid="issue-type-state">{i.type}{#if i.state}&nbsp;· {i.state.replaceAll('_', ' ')}{/if}</span>
-										<span class="font-sans text-[12px] text-muted-foreground">
-											<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Forgejo's page, outside Anvil -->
-											{#if i.forgejoUrl}<a class="underline" href={i.forgejoUrl} target="_blank" rel="noreferrer">filed</a>{:else}{i.progress === 'approved' ? 'approved, not saved' : 'not filed'}{/if}
-										</span>
-										<span class="ml-auto font-mono text-[12px] text-muted-foreground">{new Date(Number(i.createdMs)).toLocaleDateString()}</span>
-									</li>
-								{/each}
-							</ul>
-						{/if}
-						{#if goalsIn(r.path).length}
-							<h3 class="m-0 pb-1 pl-6 pt-3 font-mono text-[10px] font-medium uppercase tracking-[.07em] text-muted-foreground">Goals</h3>
-							<div class="pl-4"><GoalList goals={goalsIn(r.path)} label="Goals in {r.name}" /></div>
-						{/if}
 					</section>
 				{/each}
 			</div>
 		</div>
-		<div class="bg-border"></div>
-		<TerminalList />
 	</div>
 </div>

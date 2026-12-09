@@ -23,15 +23,18 @@ function repo(prefix: string): string {
 }
 
 async function settings(page: Page, command: string, base: string) {
-	await page.goto('/');
+	await page.goto('/?section=terminals');
 	await page.getByLabel('Claude Code command').fill(command);
 	await page.getByLabel('pi command').fill(command);
+	await page.getByRole('link', { name: 'Connection', exact: true }).click();
 	await page.getByLabel('Forgejo base URL').fill(base);
 	await page.getByRole('button', { name: 'Save', exact: true }).first().click();
 	await expect(page.getByRole('status').filter({ hasText: 'Saved' }).first()).toBeVisible();
 }
 
 const panel = (page: Page) => page.getByTestId('repo-side-panel');
+/** The dock's repository picker: it names the repository the dock is about. */
+const repoPick = (page: Page) => panel(page).getByRole('combobox', { name: 'Repository' });
 const screen = (page: Page) => panel(page).getByTestId('terminal').locator('.xterm-rows');
 
 test('the repository session follows the page, starts, resumes, adds a repository and keeps its place', async ({ page }) => {
@@ -51,8 +54,8 @@ test('the repository session follows the page, starts, resumes, adds a repositor
 		// Closed until the reader opens it; then it's the review's repository, with no session yet.
 		await page.goto(`/local/review?path=${encodeURIComponent(a)}`);
 		await expect(panel(page)).toHaveCount(0);
-		await page.getByRole('button', { name: 'Open the repository session' }).click();
-		await expect(panel(page)).toContainText(`Repository: ${basename(a)}`);
+		await page.getByRole('button', { name: 'Open the terminal dock' }).click();
+		await expect(repoPick(page)).toContainText(basename(a));
 		const sockets: string[] = [];
 		page.on('websocket', (ws) => void (ws.url().includes('/terminal/') && sockets.push(ws.url())));
 		await panel(page).getByRole('button', { name: 'Start with Claude Code' }).click();
@@ -66,33 +69,32 @@ test('the repository session follows the page, starts, resumes, adds a repositor
 		await expect(page).toHaveURL(/\/local\/goal\?id=/);
 		await page.getByRole('link', { name: /Issue: Panel issue/ }).click();
 		await expect(page).toHaveURL(/\/local\/issue\?id=/);
-		await expect(panel(page)).toContainText(`Repository: ${basename(a)}`);
+		await expect(repoPick(page)).toContainText(basename(a));
 		await expect(screen(page)).toContainText('ready');
 		expect(sockets).toHaveLength(1);
 
 		// Collapsed and its width: both kept across a reload.
 		await page.evaluate(() => localStorage.setItem('anvil.repoPanel.width', '520'));
-		await panel(page).getByRole('button', { name: `Collapse Repository: ${basename(a)}` }).click();
+		await panel(page).getByRole('button', { name: 'Collapse Terminal' }).click();
 		await page.reload();
 		await expect(panel(page)).toHaveCount(0);
-		await page.getByRole('button', { name: 'Open the repository session' }).click();
+		await page.getByRole('button', { name: 'Open the terminal dock' }).click();
 		await expect.poll(async () => Math.round((await panel(page).boundingBox())?.width ?? 0)).toBe(520);
 
 		// A PR from another added repository switches to it; one not added offers Add repository.
 		await page.goto(`/pr/rh/${basename(b)}/1`);
-		await expect(panel(page)).toContainText(`Repository: ${basename(b)}`);
+		await expect(repoPick(page)).toContainText(basename(b));
 		await expect(panel(page).getByRole('button', { name: 'Start with Claude Code' })).toBeVisible();
 		await page.goto('/pr/rh/nowhere/1');
 		await expect(panel(page)).toContainText("rh/nowhere isn't added on this machine.");
 		await panel(page).getByLabel('Repository folder').fill(c);
 		await panel(page).getByRole('button', { name: 'Add repository' }).click();
-		await expect(panel(page)).toContainText(`Repository: ${basename(c)}`);
-		await expect(panel(page).getByLabel('Repository', { exact: true })).toHaveValue(new RegExp(`/${basename(c)}$`));
+		await expect(repoPick(page)).toContainText(basename(c));
 
 		// Cancel ends the idle session; Resume reopens its conversation in the same row.
 		await page.goto(`/local/review?path=${encodeURIComponent(a)}`);
 		await panel(page).getByRole('button', { name: 'Cancel' }).click();
-		await expect(panel(page)).toContainText("This repository's session has ended.");
+		await expect(panel(page)).toContainText("This repository's Claude Code session has ended.");
 		await panel(page).getByRole('button', { name: 'Resume' }).click();
 		await expect(screen(page)).toContainText(/--resume\|[^|]+\|?ready/);
 	} finally {
@@ -113,7 +115,7 @@ test('a repository session per CLI: Start with pi beside Claude Code, and the pi
 	try {
 		expect((await api(page, 'LocalService/AddRepo', { path: a })).ok()).toBe(true);
 		await page.goto(`/local/review?path=${encodeURIComponent(a)}`);
-		const open = page.getByRole('button', { name: 'Open the repository session' });
+		const open = page.getByRole('button', { name: 'Open the terminal dock' });
 		await expect(panel(page).or(open)).toBeVisible();
 		if (await open.isVisible()) await open.click();
 		await panel(page).getByRole('button', { name: 'Start with Claude Code' }).click();
@@ -141,7 +143,7 @@ test('a repository session per CLI: Start with pi beside Claude Code, and the pi
 		await expect(panel(page).getByRole('checkbox', { name: 'PR updates' })).toBeVisible();
 		// Cancel ends only the shown one; the other runs on.
 		await panel(page).getByRole('button', { name: 'Cancel' }).click();
-		await expect(panel(page)).toContainText("This repository's session has ended.");
+		await expect(panel(page)).toContainText("This repository's Claude Code session has ended.");
 		await picker.getByRole('button', { name: 'pi' }).click();
 		await expect(screen(page)).toContainText(/anvil-repo\.ts.*ready/);
 		expect(await shownId()).toBe(pi);

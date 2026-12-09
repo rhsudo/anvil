@@ -9,10 +9,10 @@
 	import { Terminal } from '@xterm/xterm';
 	import { FitAddon } from '@xterm/addon-fit';
 	import { terminal } from './api.ts';
-	import { socketToken } from './terminals.svelte.ts';
+	import { sessions, socketToken } from './terminals.svelte.ts';
 	import { inTauri, IpcSocket } from './ipc.ts';
 
-	let { id }: { id: string } = $props();
+	let { id, flush = false }: { id: string; /** Edge to edge, square corners: the view fills its page. */ flush?: boolean } = $props();
 
 	let box: HTMLDivElement;
 	/** Why the view has no live session. */
@@ -83,6 +83,10 @@
 					drawn = true;
 					if (refit) fit.fit();
 					refit = false;
+					// A view at another size than the last one (the repository panel shows the session narrower) reflows the
+					// screen, and Claude Code then redraws its prompt area by its old row count, rows off. Ctrl+L makes it
+					// repaint whole; it keeps the conversation and what's typed.
+					if (sessions.list.find((s) => s.id === id)?.kind === 'claude') send(encoder.encode('\x0c'));
 				});
 			};
 			ws.onclose = () => {
@@ -121,6 +125,6 @@
 
 <!-- min-w-0: beside a panel it must shrink below the width xterm was fitted to. -->
 <div class="flex min-h-0 min-w-0 flex-1 flex-col gap-1">
-	<div bind:this={box} class="min-h-0 flex-1 rounded-md bg-black p-1" data-testid="terminal"></div>
+	<div bind:this={box} class="min-h-0 flex-1 overflow-hidden bg-black p-1 {flush ? '' : 'rounded-md'}" data-testid="terminal"></div>
 	{#if closed}<p role="status" class="text-[length:var(--type-caption)] text-muted-foreground">{closed}</p>{/if}
 </div>

@@ -23,7 +23,9 @@
 	// the file's structure, so crumbs resolve in place.
 	import { ConnectError } from '@connectrpc/connect';
 	import { tick, untrack } from 'svelte';
+	import { Skeleton } from '@anvil/design-system';
 	import { pr } from '#lib/api.ts';
+	import { isLockFile } from '#lib/lockFiles.ts';
 	import { appearance, sharedScroll, slice } from '#lib/diff.svelte.ts';
 	import { markJump } from '#lib/here.ts';
 	import { answersFor, review, setNoise, setSymbols } from '#lib/review.svelte.ts';
@@ -65,6 +67,9 @@
 	let whole = $state(false);
 	let noise = $state<FileNoise>();
 	const quietHidden = $derived(!!noise?.allHidden && !shownNoise.includes('file'));
+	/** A lock file is quiet until the reader opens it: not even asked for, so a big one costs nothing. */
+	let lockShown = $state(false);
+	const lockHidden = $derived(isLockFile(file.path) && !lockShown);
 	let parts = $state<DiffPart[]>([]);
 	let status = $state('');
 	let error = $state('');
@@ -85,6 +90,10 @@
 	let here: { start: number; end: number } | undefined;
 
 	$effect(() => {
+		if (lockHidden) {
+			loading = false;
+			return;
+		}
 		const request = {
 			pr: prRef,
 			path: file.path,
@@ -172,6 +181,20 @@
 		<p class="px-3 py-2 text-[length:var(--type-caption)] text-[#c5ccd6]" role="status">
 			Couldn’t match this file to its diff, so its unchanged lines cannot be shown.
 		</p>
+	{/if}
+	{#if lockHidden}
+		<div class="{bar} pl-3" data-testid="quiet-lock">
+			<span>Lock file</span>
+			<span class="tabular-nums">{lines(file.additions + file.deletions)} changed</span>
+			<button type="button" class={control} onclick={() => (lockShown = true)}>Show changes</button>
+		</div>
+	{:else if (file.hasPatch || whole) && !error && !file.binary && !(file.unchangedMove && !whole) && !structured}
+		<!-- The outline's place, kept until the structure pass fills it (two files at a time), so the code doesn't jump. -->
+		<div class="{bar} pl-3" aria-hidden="true"><Skeleton class="w-[28%]" /></div>
+	{/if}
+	{#if loading && !parts.length && (file.hasPatch || whole) && !error && !file.binary}
+		<!-- The code's place: a bar per changed line (20px rows, as the code), up to a screenful, until the patch arrives. -->
+		<Skeleton lines={Math.min(file.additions + file.deletions + 6, 16)} class="gap-[10px] py-[13px] pr-6 pl-14" />
 	{/if}
 	{#if quietHidden && noise}
 		<!-- Every change is quiet and hidden: the file is one bar (the donor's "Reformatted · 3 changes, 40 lines"). -->
@@ -286,21 +309,26 @@
 					<!-- Also by value: a comment change elsewhere keeps this slice; only a new set of lines here redraws it. -->
 					{@const spots = commit ? undefined : spotsIn(file.path)}
 					{@const ranged = commit ? undefined : rangesIn(file.path)}
+					<!-- Strings, so the structure pass (a new hunk object, the same lines) keeps the drawn slice instead of redrawing it. -->
+					{@const quiet = hunk.quietLines.join(' ')}
+					{@const moved = hunk.movedLines.join(' ')}
+					{@const notes = noteJson(hunk.moveNotes.filter((n) => n.line > 0))}
 					<div
-						class="[content-visibility:auto] data-pending:animate-pulse data-pending:bg-white/5 [--diffs-font-family:var(--font-code)] [--diffs-font-size:var(--type-code)] [--diffs-line-height:var(--leading-code)]"
+						class="[content-visibility:auto] data-pending:h-[var(--slice-h)] data-pending:animate-pulse data-pending:bg-[repeating-linear-gradient(to_bottom,transparent_0_5px,rgb(255_255_255/0.06)_5px_15px,transparent_15px_20px)] data-pending:bg-[length:70%_100%] data-pending:bg-[position:56px_8px] data-pending:bg-no-repeat [--diffs-font-family:var(--font-code)] [--diffs-font-size:var(--type-code)] [--diffs-line-height:var(--leading-code)]"
 						style:--slice-top={i > 0 ? '0px' : undefined}
 						style:--slice-bottom={i < hunk.slices.length - 1 ? '0px' : undefined}
 						style:--slice-scrollbar={i < hunk.slices.length - 1 ? 'none' : undefined}
-						style:contain-intrinsic-height="{(appearance.layout === 'split' ? s.splitRows : s.unifiedRows) * 20 + 16}px"
+						style:--slice-h="{(appearance.layout === 'split' ? s.splitRows : s.unifiedRows) * 20 + 16}px"
+						style:contain-intrinsic-height="var(--slice-h)"
 						{@attach slice({
 							patch,
 							name: file.path,
 							prevName: file.previousPath,
 							layout: appearance.layout,
 							wrap: appearance.wrap,
-							quiet: hunk.quietLines.join(' '),
-							moved: hunk.movedLines.join(' '),
-							notes: noteJson(hunk.moveNotes.filter((n) => n.line > 0)),
+							quiet,
+							moved,
+							notes,
 							go,
 							comments: !commit,
 							spots,

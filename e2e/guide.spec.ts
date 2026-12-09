@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import { choose, combobox } from './combobox.ts';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -107,15 +108,21 @@ async function signIn(page: Page) {
 	await expect(page.getByTestId('auth')).toContainText('Signed in as me');
 }
 
+/** The guide's on/off pills hide their checkbox under the drawn ring, so the reader (and the test) clicks the pill. */
+async function pill(box: Locator, on: boolean) {
+	if ((await box.isChecked()) !== on) await box.locator('xpath=ancestor::label[1]').click();
+	await expect(box).toBeChecked({ checked: on });
+}
+
 test('a guide is generated, its sections show their diffs, pi\'s work reads as a log, and a reviewed section folds and stays reviewed', async ({ page }) => {
 	await signIn(page);
 	await page.goto('/pr/team/guide/1?tab=guide');
 	const setup = page.getByRole('form', { name: 'Guide setup' });
-	await expect(setup.getByLabel('Model')).toBeEnabled();
-	await setup.getByLabel('Model').selectOption('local/fast');
+	await expect(combobox(page, 'Model')).toBeEnabled();
+	await choose(page, 'Model', /^Fast/);
 	// Pictures are off by default.
 	await expect(setup.getByLabel('Draw pictures')).not.toBeChecked();
-	await setup.getByLabel('Draw pictures').check();
+	await pill(setup.getByLabel('Draw pictures'), true);
 	await setup.getByRole('button', { name: 'Generate' }).click();
 
 	const guide = page.getByTestId('guide');
@@ -148,10 +155,10 @@ test('a guide is generated, its sections show their diffs, pi\'s work reads as a
 	const retry = first.getByLabel('src/retry.ts', { exact: true });
 	await retry.getByRole('button', { name: 'attempts', exact: true }).click();
 	await expect(retry.locator('[data-line][data-here]').first()).toBeAttached();
-	// Viewed folds the file's diff to its header, and opens it again.
-	await retry.getByLabel('Viewed src/retry.ts').check();
+	// The caret folds the file's diff to its header here (nothing recorded), and opens it again.
+	await retry.getByRole('button', { name: 'Fold src/retry.ts' }).click();
 	await expect(retry.locator('[data-line]')).toHaveCount(0);
-	await retry.getByLabel('Viewed src/retry.ts').uncheck();
+	await retry.getByRole('button', { name: 'Open src/retry.ts' }).click();
 	await expect(retry.locator('[data-line]').first()).toBeAttached();
 
 	// What pi did: its saved session as a log (the prompt as one line, then its answer).
@@ -159,7 +166,7 @@ test('a guide is generated, its sections show their diffs, pi\'s work reads as a
 	await expect(guide.getByTestId('pi-log')).toContainText('Sent the pull request to pi');
 	await expect(guide.getByTestId('pi-log')).toContainText('I read the diff once and grouped it.');
 
-	await first.getByLabel('Reviewed').check();
+	await pill(first.getByLabel('Reviewed'), true);
 	await expect(guide.getByText('1/2 reviewed')).toBeVisible();
 	// A reviewed section folds to one row.
 	await expect(first.locator('h3')).toHaveCount(0);
@@ -186,13 +193,13 @@ test('the picture is sandboxed, nothing loads from elsewhere, and a failed guide
 	const setup = page.getByRole('form', { name: 'Guide setup' });
 	await expect(setup.or(page.getByTestId('guide-section').first())).toBeVisible({ timeout: 15_000 });
 	if (await setup.isVisible()) {
-		await expect(setup.getByLabel('Model')).toBeEnabled();
-		await setup.getByLabel('Model').selectOption('local/fast');
-		await setup.getByLabel('Draw pictures').check();
+		await expect(combobox(page, 'Model')).toBeEnabled();
+		await choose(page, 'Model', /^Fast/);
+		await pill(setup.getByLabel('Draw pictures'), true);
 		await setup.getByRole('button', { name: 'Generate' }).click();
 	}
 	const section = page.getByTestId('guide-section').first();
-	if (await section.getByLabel('Reviewed').isChecked()) await section.getByLabel('Reviewed').uncheck();
+	await pill(section.getByLabel('Reviewed'), false);
 	const picture = section.getByTestId('illustration');
 	await expect(picture.getByRole('button', { name: 'Play illustration' })).toBeEnabled({ timeout: 15_000 });
 	const frame = picture.locator('iframe').first();
@@ -235,7 +242,7 @@ test('the picture is sandboxed, nothing loads from elsewhere, and a failed guide
 	await page.reload();
 	await page.getByRole('button', { name: 'Regenerate' }).click();
 	const again = page.getByRole('form', { name: 'Guide setup' });
-	await expect(again.getByLabel('Model')).toHaveValue('local/fast');
+	await expect(combobox(page, 'Model')).toContainText(/^Fast/);
 	await expect(again.getByLabel('Draw pictures')).toBeChecked();
 	await page.waitForTimeout(500);
 	await expect(page.getByTestId('model-queue')).toHaveCount(0);

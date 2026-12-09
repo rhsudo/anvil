@@ -14,6 +14,10 @@
 
 {#snippet count(item: PrTab)}
 	{#if item.count !== undefined && item.count !== ''}<span class="text-[var(--ds-meta)]">{item.count}</span>{/if}
+	{#if item.dot}<i
+			class="ml-0.5 inline-block size-1.5 rounded-full align-middle {item.dot === 'running' ? 'animate-pulse bg-[var(--ds-brand)]' : 'bg-[var(--ds-success)]'}"
+			title={item.dot === 'running' ? 'Running' : 'Ready'}
+		></i>{/if}
 {/snippet}
 
 {#if items.every((item) => item.href)}
