@@ -194,7 +194,10 @@ The token lives in `cli/mcp-token` beside the database (0600) and stays across r
 
 **Attribution off.** Commits and PRs made in Anvil's sessions are the reader's: `cli/claude/settings.json` gets `"attribution": {"commit": "", "pr": ""}` (no Co-Authored-By trailer, no "Generated with" line), merged like the MCP entry, so the reader's other settings there stay. pi has no such setting and needs none: pi 1.8.0's install contains neither text (checked 2026-12-05).
 
-**Waiting for the reader.** `propose_issue` returns only when the reader decides, the session ends, or the call is cancelled. pi's entry sets `"timeout": 86400` (seconds) and Claude Code's session gets `MCP_TOOL_TIMEOUT=86400000` (ms). Ordinary terminals keep the reader's own setup (PR #44); only New issue sessions use Anvil's directories.
+**Waiting for the reader.** `propose_issue` returns only when the reader decides, the session ends, or the call is cancelled. pi's entry sets `"timeout": 86400` (seconds) and Claude Code's session gets `MCP_TOOL_TIMEOUT=86400000` (ms). Ordinary terminals keep the reader's own setup (PR #44); only New issue sessions use Anvil's directories. A total timeout isn't the only limit: Claude Code also drops a call that is silent for 30 minutes
+(`CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT`), which a review or the reader's decision can outlast. So every tool call whose
+client sent a `progressToken` gets a `notifications/progress` at once and then every 30 s until it answers
+(`local/mcp.rs`, `PROGRESS_EVERY`); a client that sends no token hears only the reply.
 
 **Goal setup (goals/group-sessions PR 2).** A saved issue's page starts a `setup` session: Anvil's CLI directories, the `goal-setup` skill (`crates/server/kit/goal-setup.md`, after the reader's Plannotator setup-goal skill, with the plan template verbatim) and three more tools beside `propose_issue`.
 - *The tools.* `propose_interview(questions)`, `propose_facts(facts)` and `propose_plan(markdown)` block like `propose_issue`, but only in a setup session. Each is refused from any other purpose, and `propose_issue` is refused from a setup session.

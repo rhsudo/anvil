@@ -3656,3 +3656,49 @@ async fn one_session_per_cli_in_a_repository() {
     session_until(&a.base, &claude, |s| s["running"] == true).await;
     session_until(&a.base, &pi, |s| s["running"] == true).await;
 }
+
+/// What a relay sent `propose_issue` with `meta` prints in `wait`, while the call waits for the reader.
+async fn while_waiting(a: &Anvil, meta: Value, wait: Duration) -> Vec<Value> {
+    let session = start(a, a.work.path(), "issue").await;
+    let body = json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+        "params": { "name": "propose_issue", "arguments": { "title": "T", "body": "B" }, "_meta": meta } });
+    let (_child, _stdin, mut lines) =
+        support::mcp_relay_open(&a.socket(), &a.token(), &session, &body).await;
+    let mut seen = vec![];
+    let read = async {
+        while let Ok(Some(line)) = lines.next_line().await {
+            seen.push(serde_json::from_str::<Value>(&line).unwrap());
+        }
+    };
+    tokio::time::timeout(wait, read).await.ok();
+    assert!(
+        seen.iter().all(|m| m["id"] != 7),
+        "the call waits for the reader: {seen:?}"
+    );
+    seen
+}
+
+#[tokio::test]
+async fn a_tool_call_that_waits_says_it_is_still_working_when_the_client_asks() {
+    let a = setup().await;
+    let meta = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                       "io.modelcontextprotocol/clientCapabilities": {} });
+    // No progress token: only the reply, in time.
+    let seen = while_waiting(&a, meta.clone(), Duration::from_secs(3)).await;
+    assert!(seen.is_empty(), "{seen:?}");
+    // A progress token: a notification at once (and then every 30 s), so a client counting silence keeps waiting.
+    let mut asked = meta;
+    asked["progressToken"] = json!("p-1");
+    let seen = while_waiting(&a, asked, Duration::from_secs(3)).await;
+    let progress: Vec<&Value> = seen
+        .iter()
+        .filter(|m| m["method"] == "notifications/progress")
+        .collect();
+    assert_eq!(progress.len(), 1, "{seen:?}");
+    assert_eq!(progress[0]["params"]["progressToken"], "p-1");
+    assert_eq!(progress[0]["params"]["progress"], 1.0);
+    assert_eq!(
+        progress[0]["params"]["message"],
+        "propose_issue is still working"
+    );
+}
