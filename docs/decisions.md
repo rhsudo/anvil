@@ -424,7 +424,14 @@ recorded as before; only "an agent per step" goes. Anvil issue `ae34ec31`, plan 
 - **Its own tools:** `goal_create` (Set up goal without starting a session), `group_start` (Start group without
   starting a session: the worktree and branch, and group_status with the worktree's path), `group_adopt` (a group
   done outside the flow, by its merged PR: `done_by = merge`), `group_close` (the reader's Close on its group, refused
-  until finish_group said finished). Each refuses an issue or goal of another repository.
+  until finish_group said finished), `skip_test`, `goal_end` and `goal_continue` (the goal page's Skip test, End
+  goal and Continue as new goal; the continuation is its own setup, and the ledger records the session, not the
+  reader). Each refuses an issue or goal of another repository. Group done stays a button only: it marks a group done
+  without a merged PR, which would skip the reader's PR gate.
+- **Commands** (group 3): `/issue`, `/goal`, `/group` and `/finish` only name those tools in order and where the reader
+  decides; the tools stay complete without them. They reach that launch only: a Claude Code plugin directory
+  (`--plugin-dir cli/terminal/anvil-repo-plugin`) and a pi extension (`-e cli/terminal/anvil-repo.ts`), never the
+  reader's own directories.
 - **Close and Cancel** on a repository session act on what it drives, setup first. Close closes it and the session goes
   on. Cancel cancels it and the session goes on; with nothing driven, Cancel ends the session.
 - **Two reader gates** (the reader's rule, 2026-12-08): the reader approves the plan and approves the pull request;
@@ -435,4 +442,5 @@ recorded as before; only "an agent per step" goes. Anvil issue `ae34ec31`, plan 
   permission.
 - **The panel** (group 2): beside every page but a terminal's own, the session of the repository the page is about
   (`ResolveRepository`: a review's folder, an issue, a goal, a PR's owner/name), else the last one. Start, Resume and
-  Add repository there; it replaced New session's checkbox. Next (group 3): the commands.
+  Add repository there; it replaced New session's checkbox. A session's `worktree` names the group worktree it works
+  in, so the review page of that worktree lists it too.

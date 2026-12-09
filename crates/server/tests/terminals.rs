@@ -870,9 +870,10 @@ async fn a_repository_session_runs_the_readers_own_setup_with_anvils_tools_and_m
     let terminal = dir.path().join("cli/terminal");
     assert!(
         out.contains(&format!(
-            "cfg:mine|timeout:86400000|argv:--mcp-config|{}|--settings|{}|--resume|conv-1|",
+            "cfg:mine|timeout:86400000|argv:--mcp-config|{}|--settings|{}|--plugin-dir|{}|--resume|conv-1|",
             terminal.join("claude-mcp.json").display(),
-            terminal.join("claude-repo-settings.json").display()
+            terminal.join("claude-repo-settings.json").display(),
+            terminal.join("anvil-repo-plugin").display()
         )),
         "{out:?}"
     );
@@ -897,4 +898,76 @@ async fn a_repository_session_runs_the_readers_own_setup_with_anvils_tools_and_m
     )
     .await;
     assert_ne!(status, 200, "{r}");
+}
+
+#[tokio::test]
+async fn a_repository_session_gets_the_commands() {
+    let (dir, base) = setup().await;
+    // Prints its arguments.
+    let fake = r#"sh -c 'stty -echo; printf "argv:"; printf "%s|" "$@"; printf "\nready\n"; while IFS= read -r l; do printf "%s\n" "$l"; done' fake"#;
+    let (status, _) = call(
+        &base,
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "terminals": { "claudeCommand": fake, "piCommand": fake } } }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let terminal = dir.path().join("cli/terminal");
+    let plugin = terminal.join("anvil-repo-plugin");
+    let extension = terminal.join("anvil-repo.ts");
+    // A repository has one repository session: each start gets its own repository.
+    let argv = |kind: &'static str, purpose: &'static str| {
+        let repo = dir.path().join(format!("{kind}-{purpose}"));
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        assert!(git.success());
+        let base = base.clone();
+        async move {
+            let (status, r) = call(
+                &base,
+                "TerminalService/StartTerminal",
+                json!({ "kind": kind, "cwd": repo, "purpose": purpose, "cols": 400, "rows": 30 }),
+            )
+            .await;
+            assert_eq!(status, 200, "{r}");
+            let id = r["session"]["id"].as_str().unwrap().to_owned();
+            let mut s = view(&base, &id).await;
+            let out = read_until(&mut s, "ready").await.replace("\r\n", "");
+            call(&base, "TerminalService/StopTerminal", json!({ "id": id })).await;
+            out
+        }
+    };
+    let claude = argv("claude", "repo").await;
+    assert!(
+        claude.contains(&format!("|--plugin-dir|{}|", plugin.display())),
+        "{claude:?}"
+    );
+    let pi = argv("pi", "repo").await;
+    assert!(
+        pi.contains(&format!("|-e|{}|", extension.display())),
+        "{pi:?}"
+    );
+    // Only for that launch: an ordinary session gets neither, and nothing is written outside Anvil's directory.
+    let plain = argv("claude", "").await;
+    assert!(!plain.contains("--plugin-dir"), "{plain:?}");
+    let plain = argv("pi", "").await;
+    assert!(!plain.contains("anvil-repo.ts"), "{plain:?}");
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(plugin.join(".claude-plugin/plugin.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(manifest["name"], "anvil");
+    let ts = std::fs::read_to_string(&extension).unwrap();
+    for name in ["issue", "goal", "group", "finish"] {
+        let text = std::fs::read_to_string(plugin.join(format!("commands/{name}.md"))).unwrap();
+        assert!(text.starts_with("---\ndescription: "), "{name}: {text}");
+        assert!(
+            ts.contains(&format!("\"{name}\":{{")),
+            "pi has /{name}: {ts}"
+        );
+    }
 }

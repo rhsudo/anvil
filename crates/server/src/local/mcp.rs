@@ -354,6 +354,30 @@ fn setup_tools() -> Vec<Tool> {
 /// The group session tools (goals/group-sessions), for group sessions only.
 /// A repository session's own tools: it sets goals up and works on their groups itself, the reader deciding on the
 /// goal page.
+/// The tools a session of `purpose` sees ("" for an ordinary one).
+fn tools_for(purpose: &str) -> Vec<Tool> {
+    let mut tools = vec![];
+    if purpose == crate::local::terminals::REPO {
+        tools.extend(repo_tools());
+        tools.extend(setup_tools());
+        tools.extend(group_tools());
+    } else if !purpose.is_empty() {
+        tools.push(propose_issue());
+        tools.extend(setup_tools());
+        tools.extend(group_tools());
+    }
+    tools.extend(ledger_tools());
+    tools
+}
+
+/// The names of the tools a repository session sees: what its commands may name.
+pub fn repo_tool_names() -> Vec<String> {
+    tools_for(crate::local::terminals::REPO)
+        .into_iter()
+        .map(|t| t.name.into_owned())
+        .collect()
+}
+
 fn repo_tools() -> Vec<Tool> {
     vec![
         tool(
@@ -386,6 +410,44 @@ fn repo_tools() -> Vec<Tool> {
             "Close the group this session works on, once finish_group said finished: Anvil checks the commits, pushes \
              the branch and opens its pull request, which the reader reviews and merges.",
             json!({ "type": "object", "properties": {} }),
+        ),
+        tool(
+            "skip_test",
+            "Skip a touched test for group n's finish_group, as the reader's Skip test on the goal page: only a test \
+             that also failed on the base in the last finish_group, with the reason, which goes into the pull request.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "goal": { "type": "string", "description": "The goal's id." },
+                    "n": { "type": "integer", "description": "The group's number." },
+                    "command": { "type": "string", "description": "The test command, as finish_group named it." },
+                    "reason": { "type": "string", "description": "Why it may be skipped." }
+                },
+                "required": ["goal", "n", "command", "reason"]
+            }),
+        ),
+        tool(
+            "goal_end",
+            "End a goal here, as the goal page's End goal: between groups only; the groups not done are carried \
+             forward, for goal_continue.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "goal": { "type": "string", "description": "The goal's id." },
+                    "reason": { "type": "string", "description": "Why it ends here." }
+                },
+                "required": ["goal", "reason"]
+            }),
+        ),
+        tool(
+            "goal_continue",
+            "Continue an ended or done goal as a new goal that you set up yourself, as the goal page's Continue as new \
+             goal: the reply is what its setup starts from (the old goal's groups, deviations, corrections and facts).",
+            json!({
+                "type": "object",
+                "properties": { "goal": { "type": "string", "description": "The ended or done goal's id." } },
+                "required": ["goal"]
+            }),
         ),
         tool(
             "group_adopt",
@@ -624,18 +686,7 @@ impl ServerHandler for Mcp {
             .await
             .map(|(purpose, _, _)| purpose)
             .unwrap_or_default();
-        let mut tools = vec![];
-        if purpose == crate::local::terminals::REPO {
-            tools.extend(repo_tools());
-            tools.extend(setup_tools());
-            tools.extend(group_tools());
-        } else if !purpose.is_empty() {
-            tools.push(propose_issue());
-            tools.extend(setup_tools());
-            tools.extend(group_tools());
-        }
-        tools.extend(ledger_tools());
-        Ok(ListToolsResult::with_all_items(tools))
+        Ok(ListToolsResult::with_all_items(tools_for(&purpose)))
     }
 
     async fn call_tool(
@@ -657,7 +708,13 @@ impl ServerHandler for Mcp {
         }
         if matches!(
             name.as_str(),
-            "goal_create" | "group_start" | "group_adopt" | "group_close"
+            "goal_create"
+                | "group_start"
+                | "group_adopt"
+                | "group_close"
+                | "skip_test"
+                | "goal_end"
+                | "goal_continue"
         ) {
             let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
             return match self.call_repo_tool(&name, &args, &session).await {
@@ -921,6 +978,45 @@ impl Mcp {
                     "started group {n}: work in its worktree (below), reading goals/<slug>/brief.md there first, and \
                      follow {}.\n\n{status}",
                     skill("group-session")
+                ))
+            }
+            "skip_test" => {
+                self.goals
+                    .skip_test(
+                        &field("goal"),
+                        n,
+                        &field("command"),
+                        &field("reason"),
+                        Some(session),
+                    )
+                    .await?;
+                Ok(format!(
+                    "skipped: `{}` for group {n}. Call finish_group again.",
+                    field("command")
+                ))
+            }
+            "goal_end" => {
+                let goal = self
+                    .goals
+                    .end(&field("goal"), &field("reason"), Some(session))
+                    .await?;
+                Ok(format!(
+                    "ended: {} ({}); its groups not done are carried forward.",
+                    goal.slug, goal.progress
+                ))
+            }
+            "goal_continue" => {
+                let (goal, brief) = self
+                    .goals
+                    .continue_here(&field("goal"), kind.as_str(), session)
+                    .await?;
+                Ok(format!(
+                    "created goal {} ({}), continuing the old one. Read {} and follow it: propose_interview, \
+                     propose_facts and propose_plan each wait for the reader; once the plan is approved the goal is \
+                     ready. Its setup starts from:\n\n{brief}",
+                    goal.slug,
+                    goal.id,
+                    skill("goal-setup")
                 ))
             }
             _ => {

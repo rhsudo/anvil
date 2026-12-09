@@ -313,7 +313,7 @@ pub async fn finish_group(
         String::new()
     } else {
         format!(
-            " (skipped by the reader: {})",
+            " (skipped: {})",
             skipped
                 .iter()
                 .map(|c| format!("`{c}`"))
@@ -372,8 +372,14 @@ pub async fn finish_group(
             match &rx.borrow_and_update().state {
                 Some(State::Running(_)) => {}
                 Some(State::Failed(f)) => {
+                    // An answer Anvil couldn't read may still hold the findings (bug 3a68b908): the session reads
+                    // them here, as running it again replaces this run.
+                    let answer = match f.answer.trim() {
+                        "" => String::new(),
+                        a => format!("\n\nIts answer, which Anvil couldn't read:\n\n{a}"),
+                    };
                     return Err(AppError::Precondition(format!(
-                        "The review failed: {}. Call finish_group again to run it again.",
+                        "The review failed: {}. Call finish_group again to run it again.{answer}",
                         f.message
                     )));
                 }
@@ -526,23 +532,27 @@ impl GoalsServer {
         }
         let written = async {
             let mut tx = self.pool().begin().await?;
-            sqlx::query(
-                // Each run starts with nothing to skip: a red run lists its base failures again.
+            // Each run starts with nothing to skip: a red run lists its base failures again. After the review the PR's
+            // notes are the first round's, when it had any; the fixes list under "Fixed after the review" (bug
+            // f0746de4). The event records the notes kept.
+            let stored: String = sqlx::query_scalar(
                 "UPDATE goal_groups SET finishing = 'tests', finished_head = '', base_fails = '[]', \
-                 notes = CASE WHEN ? = '' THEN notes ELSE ? END WHERE goal_id = ? AND n = ?",
+                 notes = CASE WHEN ? = '' OR (? AND notes != '') THEN notes ELSE ? END WHERE goal_id = ? AND n = ? \
+                 RETURNING notes",
             )
             .bind(notes.trim())
+            .bind(round == Round::Retest)
             .bind(notes.trim())
             .bind(&r.goal)
             .bind(r.n)
-            .execute(&mut *tx)
+            .fetch_one(&mut *tx)
             .await?;
             let round = if round == Round::Review {
                 "review"
             } else {
                 "retest"
             };
-            let to = json!({ "phase": "tests", "round": round, "notes": notes.trim() });
+            let to = json!({ "phase": "tests", "round": round, "notes": stored });
             let change = group_change(&r.goal, r.n, "finishing", Value::Null, to);
             ledger::record(&mut tx, &Actor::Session(session.to_owned()), change).await?;
             self.ledger.commit(tx).await
@@ -728,6 +738,7 @@ impl GoalsServer {
         n: i64,
         command: &str,
         reason: &str,
+        actor: &Actor,
     ) -> Result<(), AppError> {
         let reason = reason.trim();
         if reason.is_empty() {
@@ -765,7 +776,7 @@ impl GoalsServer {
             Value::Null,
             json!({ "command": command, "reason": reason }),
         );
-        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        ledger::record(&mut tx, actor, change).await?;
         self.ledger.commit(tx).await
     }
 }
@@ -827,7 +838,11 @@ impl HandleCall<goal::SkipTest> for GoalsServer {
         m: goal::SkipTest,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::SkipTest> {
-        Reply::now(self.skip_test(&m.goal_id, m.n, &m.command, &m.reason).await)
+        let actor = m.session.map_or(Actor::Reader, Actor::Session);
+        Reply::now(
+            self.skip_test(&m.goal_id, m.n, &m.command, &m.reason, &actor)
+                .await,
+        )
     }
 }
 
@@ -885,12 +900,14 @@ impl Goals {
         n: i64,
         command: &str,
         reason: &str,
+        session: Option<&str>,
     ) -> Result<(), AppError> {
         let msg = goal::SkipTest {
             goal_id: goal_id.to_owned(),
             n,
             command: command.to_owned(),
             reason: reason.to_owned(),
+            session: session.map(str::to_owned),
         };
         self.server.send(msg).await.map_err(down)?
     }
