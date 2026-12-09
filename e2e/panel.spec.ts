@@ -102,3 +102,53 @@ test('the repository session follows the page, starts, resumes, adds a repositor
 		await settings(page, '', before);
 	}
 });
+
+test('a repository session per CLI: Start with pi beside Claude Code, and the picker switches the panel between them', async ({ page }) => {
+	await page.goto('/');
+	const before = await page.getByLabel('Forgejo base URL').inputValue();
+	await settings(page, fake, FORGE);
+	const a = repo('panel-cli-');
+	const sessions: string[] = [];
+	const shownId = async () => new URL((await panel(page).getByRole('link', { name: 'Expand' }).getAttribute('href')) ?? '', 'http://x').searchParams.get('id') ?? '';
+	try {
+		expect((await api(page, 'LocalService/AddRepo', { path: a })).ok()).toBe(true);
+		await page.goto(`/local/review?path=${encodeURIComponent(a)}`);
+		const open = page.getByRole('button', { name: 'Open the repository session' });
+		await expect(panel(page).or(open)).toBeVisible();
+		if (await open.isVisible()) await open.click();
+		await panel(page).getByRole('button', { name: 'Start with Claude Code' }).click();
+		await expect(screen(page)).toContainText(/claude-repo-settings\.json.*ready/);
+		const claude = await shownId();
+		sessions.push(claude);
+		// One CLI's session open: no picker yet, and the other CLI can start beside it.
+		const picker = panel(page).getByRole('group', { name: 'Session' });
+		await expect(picker).toHaveCount(0);
+		await expect(panel(page).getByRole('button', { name: 'Start with Claude Code' })).toHaveCount(0);
+		await panel(page).getByRole('button', { name: 'Start with pi' }).click();
+		await expect(screen(page)).toContainText(/anvil-repo\.ts.*ready/);
+		const pi = await shownId();
+		sessions.push(pi);
+		expect(pi).not.toBe(claude);
+
+		// Both: the picker shows the one just started, switches to the other, and each keeps its own controls.
+		await expect(panel(page).getByRole('button', { name: /^Start with/ })).toHaveCount(0);
+		await expect(picker.getByRole('button', { name: 'pi' })).toHaveAttribute('aria-pressed', 'true');
+		await picker.getByRole('button', { name: 'Claude Code' }).click();
+		await expect(picker.getByRole('button', { name: 'Claude Code' })).toHaveAttribute('aria-pressed', 'true');
+		await expect(screen(page)).toContainText(/claude-repo-settings\.json.*ready/);
+		expect(await shownId()).toBe(claude);
+		await expect(panel(page).getByRole('button', { name: 'Pause' })).toBeVisible();
+		await expect(panel(page).getByRole('checkbox', { name: 'PR updates' })).toBeVisible();
+		// Cancel ends only the shown one; the other runs on.
+		await panel(page).getByRole('button', { name: 'Cancel' }).click();
+		await expect(panel(page)).toContainText("This repository's session has ended.");
+		await picker.getByRole('button', { name: 'pi' }).click();
+		await expect(screen(page)).toContainText(/anvil-repo\.ts.*ready/);
+		expect(await shownId()).toBe(pi);
+	} finally {
+		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
+		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
+		await api(page, 'LocalService/RemoveRepo', { path: a });
+		await settings(page, '', before);
+	}
+});

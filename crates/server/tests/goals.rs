@@ -3600,3 +3600,59 @@ async fn notes_first_given_after_the_review_are_kept_and_recorded_as_kept() {
     let to: Value = serde_json::from_str(&to).unwrap();
     assert_eq!(to["notes"], notes.as_str(), "{to}");
 }
+
+/// A repository session of `kind` started from `cwd`.
+async fn start_repo(a: &Anvil, kind: &str, cwd: &Path) -> String {
+    let r = a
+        .ok(
+            "TerminalService/StartTerminal",
+            json!({ "kind": kind, "cwd": cwd, "purpose": "repo" }),
+        )
+        .await;
+    r["session"]["id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn one_session_per_cli_in_a_repository() {
+    let a = setup().await;
+    repository(&a);
+    let claude = start_repo(&a, "claude", a.work.path()).await;
+    let pi = start_repo(&a, "pi", a.work.path()).await;
+    assert_ne!(claude, pi, "each CLI has its own");
+    // Started again from a worktree of the repository, each CLI gets its own back.
+    let linked = a.dir.path().join("linked");
+    git(
+        a.work.path(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "side",
+            linked.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(start_repo(&a, "claude", &linked).await, claude);
+    assert_eq!(start_repo(&a, "pi", &linked).await, pi);
+    session_until(&a.base, &claude, |s| s["running"] == true).await;
+    session_until(&a.base, &pi, |s| s["running"] == true).await;
+
+    // The Claude session ends and a new one starts: the old one can't come back beside it, pi or not.
+    a.ok("TerminalService/CancelSession", json!({ "id": claude }))
+        .await;
+    session_until(&a.base, &claude, |s| s["running"] != true).await;
+    let second = start_repo(&a, "claude", a.work.path()).await;
+    assert_ne!(second, claude);
+    let why = a
+        .refused("TerminalService/ResumeSession", json!({ "id": claude }))
+        .await;
+    assert!(why.contains("already has its Claude Code session"), "{why}");
+    // With only pi live, it comes back.
+    a.ok("TerminalService/CancelSession", json!({ "id": second }))
+        .await;
+    session_until(&a.base, &second, |s| s["running"] != true).await;
+    a.ok("TerminalService/ResumeSession", json!({ "id": claude }))
+        .await;
+    session_until(&a.base, &claude, |s| s["running"] == true).await;
+    session_until(&a.base, &pi, |s| s["running"] == true).await;
+}

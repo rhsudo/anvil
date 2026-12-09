@@ -406,8 +406,9 @@ repository drives Anvil's recorded flow itself: issues, goals, groups, steps, fi
 recorded as before; only "an agent per step" goes. Anvil issue `ae34ec31`, plan `goals/one-session-per-repo`.
 
 - **The `repo` purpose.** StartTerminal with `purpose: "repo"`. Its folder is the repository's main checkout, whichever
-  worktree it's started from (`local::main_checkout`). At most one runs per repository: a second Start returns the
-  running one. It is supervised, like the other purpose sessions. Its title is `Repository: <folder>`.
+  worktree it's started from (`local::main_checkout`). At most one runs per CLI per repository (goal 545ea840): a
+  Claude Code and a pi session run side by side, since each CLI keeps its own conversations; a second Start of the
+  same CLI returns the running one, and Resume of an ended one waits until that CLI's other session ends. It is supervised, like the other purpose sessions. Its title is `Repository: <folder>`.
 - **It runs the reader's own setup, not Anvil's CLI directory** (decided 2026-12-08, the same day). It's a free session
   that orchestrates itself, and the reader's `~/.claude` (or `~/.pi/agent`) holds their memories, conversations and
   plugins. Anvil adds for the launch only: its MCP server (as for an ordinary session), the long tool timeout a waiting
