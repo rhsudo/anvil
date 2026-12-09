@@ -18,6 +18,28 @@ const SKILLS: [(&str, &str); 3] = [
     ("group-session", include_str!("../../kit/group-session.md")),
 ];
 
+/// A repository session's commands for the reader (`/issue`, `/goal`, `/group`, `/finish`): each names Anvil's tools in
+/// order and where the reader decides; the tools work without them. Claude Code reads them from a plugin directory, pi
+/// from a launch extension, both under `cli/terminal/` and passed for that launch only.
+pub const COMMANDS: [(&str, &str); 4] = [
+    ("issue", include_str!("../../kit/commands/issue.md")),
+    ("goal", include_str!("../../kit/commands/goal.md")),
+    ("group", include_str!("../../kit/commands/group.md")),
+    ("finish", include_str!("../../kit/commands/finish.md")),
+];
+
+/// A command file's description (its frontmatter) and body.
+fn command_parts(text: &str) -> (&str, &str) {
+    let rest = text.strip_prefix("---\n").unwrap_or(text);
+    match rest.split_once("\n---\n") {
+        Some((front, body)) => (
+            front.strip_prefix("description: ").unwrap_or(front).trim(),
+            body.trim(),
+        ),
+        None => ("", text.trim()),
+    }
+}
+
 /// pi extensions Anvil installs in its pi directory (pi loads `extensions/*.ts`): plan mode for group sessions, the
 /// Stop gate and the branch guard.
 const PI_EXTENSIONS: [(&str, &str); 3] = [
@@ -146,12 +168,16 @@ impl CliDirs {
     /// branch guard: it orchestrates itself.
     pub fn repo_args(&self, kind: Kind) -> Vec<String> {
         let mut args = self.terminal_args(kind);
-        if kind == Kind::Claude {
-            let settings = self.terminal().join("claude-repo-settings.json");
-            args.extend([
+        let file = |name: &str| self.terminal().join(name).to_string_lossy().into_owned();
+        match kind {
+            Kind::Claude => args.extend([
                 "--settings".to_owned(),
-                settings.to_string_lossy().into_owned(),
-            ]);
+                file("claude-repo-settings.json"),
+                "--plugin-dir".to_owned(),
+                file("anvil-repo-plugin"),
+            ]),
+            Kind::Pi => args.extend(["-e".to_owned(), file("anvil-repo.ts")]),
+            Kind::Shell => {}
         }
         args
     }
@@ -212,6 +238,37 @@ impl CliDirs {
                     "enabledPlugins": { "plannotator@plannotator": false },
                 })
                 .to_string(),
+            )?;
+            // The reader's commands: a Claude Code plugin directory and a pi extension.
+            let plugin = self.terminal().join("anvil-repo-plugin");
+            std::fs::create_dir_all(plugin.join(".claude-plugin"))?;
+            std::fs::create_dir_all(plugin.join("commands"))?;
+            std::fs::write(
+                plugin.join(".claude-plugin/plugin.json"),
+                json!({ "name": "anvil", "description": "Anvil's commands for a repository session" }).to_string(),
+            )?;
+            let mut pi_commands = serde_json::Map::new();
+            for (name, text) in COMMANDS {
+                std::fs::write(plugin.join("commands").join(format!("{name}.md")), text)?;
+                let (description, body) = command_parts(text);
+                pi_commands.insert(
+                    name.to_owned(),
+                    json!({ "description": description, "body": body }),
+                );
+            }
+            std::fs::write(
+                self.terminal().join("anvil-repo.ts"),
+                format!(
+                    "// Written by Anvil at start: the reader's commands in a repository session it started.\n\
+                     type Pi = {{ registerCommand(name: string, o: {{ description: string; handler: (args: string) => Promise<void> }}): void; \
+                     sendUserMessage(text: string): void }};\n\
+                     const commands: Record<string, {{ description: string; body: string }}> = {};\n\
+                     export default function (pi: Pi) {{\n\
+                     \tfor (const [name, c] of Object.entries(commands)) {{\n\
+                     \t\tpi.registerCommand(name, {{ description: c.description, handler: async (args) => pi.sendUserMessage(c.body.replaceAll('$ARGUMENTS', args.trim())) }});\n\
+                     \t}}\n}}\n",
+                    Value::Object(pi_commands)
+                ),
             )?;
             std::fs::write(
                 self.terminal().join("anvil-mcp.ts"),

@@ -122,6 +122,7 @@ type GroupStepRow = (
     Option<i64>,
     String,
     String,
+    String,
 );
 
 /// A purpose session's supervisor gives up on its third exit within `CRASH_PERIOD` (two restarts are allowed), and
@@ -889,7 +890,8 @@ impl TerminalsServer {
         };
         // Each group session's goal and steps, for the aside beside its terminal.
         let steps: Vec<GroupStepRow> = match sqlx::query_as(
-                "SELECT gg.session_id, gg.goal_id, st.id, st.text, st.verify, st.done_ms, st.output, gg.finishing \
+                "SELECT gg.session_id, gg.goal_id, st.id, st.text, st.verify, st.done_ms, st.output, gg.finishing, \
+                 COALESCE(gg.worktree, '') \
                  FROM goal_groups gg JOIN goal_steps st ON st.goal_id = gg.goal_id AND st.group_n = gg.n \
                  WHERE gg.session_id IS NOT NULL AND (gg.state = 'running' OR NOT EXISTS (\
                    SELECT 1 FROM terminals t WHERE t.id = gg.session_id AND t.purpose = 'repo')) \
@@ -934,6 +936,12 @@ impl TerminalsServer {
                     let mine = || steps.iter().filter(|st| st.0 == id);
                     let goal_id = mine().next().map(|st| st.1.clone()).unwrap_or_default();
                     let finishing = mine().next().map(|st| st.7.clone()).unwrap_or_default();
+                    // A repository session works in its group's worktree, not in its own folder.
+                    let worktree = mine()
+                        .next()
+                        .map(|st| st.8.clone())
+                        .filter(|w| *w != cwd)
+                        .unwrap_or_default();
                     let group_steps = mine()
                         .map(|st| GoalStep {
                             id: st.2.clone(),
@@ -954,6 +962,7 @@ impl TerminalsServer {
                         title,
                         goal_id,
                         finishing,
+                        worktree,
                         steps: group_steps,
                         running,
                         folder_gone,

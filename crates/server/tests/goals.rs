@@ -1561,7 +1561,7 @@ async fn skip_a_test_that_fails_on_the_base() {
     git(&wt, &["commit", "-q", "-m", "Fix"]);
     let r = finish(&a, &session, "").await;
     assert!(
-        r.starts_with("finished") && r.contains(&format!("skipped by the reader: `{both}`")),
+        r.starts_with("finished") && r.contains(&format!("skipped: `{both}`")),
         "{r}"
     );
     let events: Vec<String> = sqlx::query_scalar(
@@ -3183,6 +3183,8 @@ async fn a_repository_session_sets_up_a_goal_and_works_on_its_group_itself() {
         group(&get_goal(&a, &goal).await, 1)["sessionId"],
         repo.as_str()
     );
+    // Its group's worktree, so the review page of that worktree lists it too.
+    session_until(&a.base, &repo, |s| s["worktree"] == wt.to_str().unwrap()).await;
     let second = mcp(
         &a.socket(),
         &a.token(),
@@ -3393,4 +3395,208 @@ async fn a_pi_repository_session_is_told_it_cant_work_on_a_group_yet() {
         "{r}"
     );
     assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "not_started");
+}
+
+/// The actor and session of the last `action` event on `subject_id`.
+async fn last_actor(a: &Anvil, subject_id: &str, action: &str) -> (String, String) {
+    sqlx::query_as(
+        "SELECT actor, actor_ref FROM events WHERE subject_id = ? AND action = ? ORDER BY id DESC LIMIT 1",
+    )
+    .bind(subject_id)
+    .bind(action)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_repository_session_skips_a_test_that_fails_on_the_base_as_the_reader_would() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let (both, here) = ("test -f fixed.txt", "test ! -f broken.txt");
+    touched_tests(&a, &goal, &[both, here]);
+    std::fs::write(wt.join("broken.txt"), "x\n").unwrap();
+    git(&wt, &["add", "broken.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Break"]);
+    let r = finish(&a, &session, "").await;
+    assert!(r.starts_with("failed"), "{r}");
+
+    let repo = start(&a, a.work.path(), "repo").await;
+    let skip = |command: &'static str| {
+        let (socket, token, repo, goal) = (a.socket(), a.token(), repo.clone(), goal.clone());
+        async move {
+            let args = json!({ "goal": goal, "n": 1, "command": command, "reason": "missing on main too" });
+            mcp(&socket, &token, &repo, "skip_test", args).await
+        }
+    };
+    let r = skip(here).await;
+    assert!(r.contains("did not fail on the base"), "{r}");
+    let r = skip(both).await;
+    assert!(r.starts_with("skipped"), "{r}");
+    assert_eq!(
+        group(&get_goal(&a, &goal).await, 1)["skips"],
+        json!([format!("{both} — missing on main too")])
+    );
+    assert_eq!(
+        last_actor(&a, &goal, "skipped").await,
+        ("session".to_owned(), repo.clone())
+    );
+}
+
+#[tokio::test]
+async fn a_repository_session_ends_a_goal_and_sets_up_its_continuation_itself() {
+    let a = setup().await;
+    repository(&a);
+    let (old, _) = ready_goal(&a).await;
+    sqlx::query("UPDATE goal_groups SET state = 'done' WHERE goal_id = ? AND n = 1")
+        .bind(&old)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    let repo = start(&a, a.work.path(), "repo").await;
+    let tool = |name: &'static str, args: Value| {
+        let (socket, token, repo) = (a.socket(), a.token(), repo.clone());
+        async move { mcp(&socket, &token, &repo, name, args).await }
+    };
+    // Another repository's session can't.
+    let other = a.dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "main"]);
+    let elsewhere = start(&a, &other, "repo").await;
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &elsewhere,
+        "goal_end",
+        json!({ "goal": old, "reason": "scope changed" }),
+    )
+    .await;
+    assert!(r.contains("not to this session's repository"), "{r}");
+
+    let r = tool(
+        "goal_end",
+        json!({ "goal": old, "reason": "scope changed" }),
+    )
+    .await;
+    assert!(r.starts_with("ended"), "{r}");
+    assert_eq!(goal_progress(&a, &old).await, "ended");
+    assert_eq!(
+        last_actor(&a, &old, "progress").await,
+        ("session".to_owned(), repo.clone())
+    );
+
+    // The continuation is this session's own setup: no new session, and the reply is what it starts from.
+    let r = tool("goal_continue", json!({ "goal": old })).await;
+    assert!(
+        r.starts_with("created goal")
+            && r.contains("scope changed")
+            && r.contains("Group 2: Progress"),
+        "{r}"
+    );
+    let new = get_goal(&a, &old).await["goal"]["continuedById"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(get_goal(&a, &new).await["goal"]["sessionId"], repo.as_str());
+    // One setup at a time.
+    let again = tool("goal_continue", json!({ "goal": old })).await;
+    assert!(again.contains("setting up"), "{again}");
+}
+
+#[tokio::test]
+async fn a_review_anvil_cannot_read_hands_its_answer_to_the_session() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    // Its block's code is not the run's: Anvil refuses it, but the findings are in it.
+    a.review_reply(&FINDING.replace("{NONCE}", "pnwrongcode"));
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(
+        r.contains("The review failed") && r.contains("a.txt loses its first value."),
+        "{r}"
+    );
+}
+
+#[tokio::test]
+async fn the_notes_after_the_review_keep_the_first_rounds() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    a.review_reply(FINDING);
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let r = finish(&a, &session, "Adds a.txt, with its tests.").await;
+    assert!(r.contains("The review found"), "{r}");
+    let verdicts = a
+        .tool(
+            &session,
+            "record_verdicts",
+            json!({ "report": "1. Confirmed: fixed." }),
+        )
+        .await
+        .unwrap();
+    assert!(verdicts.starts_with("recorded"), "{verdicts}");
+    let r = finish(&a, &session, "Review fixes.").await;
+    assert!(r.starts_with("finished"), "{r}");
+    let notes: String =
+        sqlx::query_scalar("SELECT notes FROM goal_groups WHERE goal_id = ? AND n = 1")
+            .bind(&goal)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    assert_eq!(notes, "Adds a.txt, with its tests.");
+    let to: String = sqlx::query_scalar(
+        "SELECT to_json FROM events WHERE subject_id = ? AND action = 'finishing' \
+         AND json_extract(to_json, '$.phase') = 'tests' ORDER BY id DESC LIMIT 1",
+    )
+    .bind(&goal)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap();
+    let to: Value = serde_json::from_str(&to).unwrap();
+    assert_eq!(
+        to["notes"], "Adds a.txt, with its tests.",
+        "the event records the notes kept: {to}"
+    );
+}
+
+#[tokio::test]
+async fn notes_first_given_after_the_review_are_kept_and_recorded_as_kept() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    a.review_reply(FINDING);
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let r = finish(&a, &session, "").await;
+    assert!(r.contains("The review found"), "{r}");
+    a.tool(
+        &session,
+        "record_verdicts",
+        json!({ "report": "1. Confirmed: fixed." }),
+    )
+    .await
+    .unwrap();
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(r.starts_with("finished"), "{r}");
+    let pool = a.pool().await;
+    let notes: String =
+        sqlx::query_scalar("SELECT notes FROM goal_groups WHERE goal_id = ? AND n = 1")
+            .bind(&goal)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(notes, "Adds a.txt.");
+    let to: String = sqlx::query_scalar(
+        "SELECT to_json FROM events WHERE subject_id = ? AND action = 'finishing' \
+         AND json_extract(to_json, '$.phase') = 'tests' ORDER BY id DESC LIMIT 1",
+    )
+    .bind(&goal)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let to: Value = serde_json::from_str(&to).unwrap();
+    assert_eq!(to["notes"], notes.as_str(), "{to}");
 }

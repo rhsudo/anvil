@@ -68,7 +68,11 @@ impl GoalService for GoalSvc {
         request: ServiceRequest<'_, EndGoalRequest>,
     ) -> ServiceResult<EndGoalResponse> {
         let r = request.to_owned_message();
-        let goal = self.goals.end(&r.id, &r.reason).await.map_err(app_error)?;
+        let goal = self
+            .goals
+            .end(&r.id, &r.reason, None)
+            .await
+            .map_err(app_error)?;
         Response::ok(EndGoalResponse {
             goal: Some(goal).into(),
             ..Default::default()
@@ -112,7 +116,7 @@ impl GoalService for GoalSvc {
     ) -> ServiceResult<SkipTestResponse> {
         let r = request.to_owned_message();
         self.goals
-            .skip_test(&r.goal_id, i64::from(r.n), &r.command, &r.reason)
+            .skip_test(&r.goal_id, i64::from(r.n), &r.command, &r.reason, None)
             .await
             .map_err(app_error)?;
         Response::ok(SkipTestResponse::default())

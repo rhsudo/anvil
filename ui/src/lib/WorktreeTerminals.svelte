@@ -12,7 +12,8 @@
 
 	let { cwd, selected = $bindable(''), onclose }: { cwd: string; selected?: string; onclose: () => void } = $props();
 
-	const here = $derived(sessions.list.filter((s) => s.cwd === cwd && s.running));
+	// A repository session shows on its group's worktree too.
+	const here = $derived(sessions.list.filter((s) => (s.cwd === cwd || s.worktree === cwd) && s.running));
 	let adding = $state(false);
 	/** A tab's name: the session's title, else its CLI. */
 	const label = (s: (typeof here)[number]) => s.title || kindLabel(s.kind);

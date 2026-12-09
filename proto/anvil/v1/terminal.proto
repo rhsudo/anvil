@@ -72,6 +72,8 @@ message TerminalSession {
   // What it is for, said by Anvil: the issue, goal setup or group it works on, else its first prompt's first line.
   // Empty for a session with neither: name it by its CLI and folder.
   string title = 19;
+  // The group worktree it works in, when that is not its own folder: a repository session driving a group.
+  string worktree = 20;
 }
 
 message WatchTerminalsRequest {}

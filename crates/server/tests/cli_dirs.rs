@@ -27,7 +27,7 @@ fn files_under(dir: &Path) -> Vec<String> {
 #[test]
 fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_everything_else() {
     let home = tempfile::tempdir().unwrap();
-    // SAFETY: this test binary has one test, and it sets HOME before anything reads it.
+    // SAFETY: the only other test here reads no environment, and this one sets HOME before anything reads it.
     unsafe { std::env::set_var("HOME", home.path()) };
     std::fs::create_dir_all(home.path().join(".pi/agent")).unwrap();
     std::fs::write(home.path().join(".pi/agent/models.json"), "{}").unwrap();
@@ -256,4 +256,47 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
         pi["mcpServers"]["anvil"]["args"],
         json!(["mcp", "/data/c.sock"])
     );
+}
+
+/// The commands only name Anvil's tools, and the flow they walk stays complete without them: each of its steps is a
+/// tool a repository session has (goal "One session per repository", fact 7).
+#[test]
+fn commands_name_existing_tools() {
+    let tools = anvil_server::local::mcp::repo_tool_names();
+    for (name, text) in anvil_server::local::cli_dirs::COMMANDS {
+        let named: Vec<&str> = text
+            .split("**")
+            .skip(1)
+            .step_by(2)
+            .filter(|w| w.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+            .collect();
+        assert!(!named.is_empty(), "/{name} names no tool");
+        for tool in named {
+            assert!(
+                tools.iter().any(|t| t == tool),
+                "/{name} names {tool}, which a repository session doesn't have"
+            );
+        }
+    }
+    for step in [
+        "issue_create",
+        "goal_create",
+        "propose_interview",
+        "propose_facts",
+        "propose_plan",
+        "goal_status",
+        "group_start",
+        "complete_step",
+        "finish_group",
+        "record_verdicts",
+        "skip_test",
+        "group_close",
+        "goal_end",
+        "goal_continue",
+    ] {
+        assert!(
+            tools.iter().any(|t| t == step),
+            "{step} is not a tool: {tools:?}"
+        );
+    }
 }

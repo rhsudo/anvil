@@ -503,11 +503,17 @@ impl Goals {
     }
 
     /// End goal here: between groups only. The groups not done are carried forward.
-    pub async fn end(&self, id: &str, reason: &str) -> Result<Goal, AppError> {
+    pub async fn end(
+        &self,
+        id: &str,
+        reason: &str,
+        session: Option<&str>,
+    ) -> Result<Goal, AppError> {
         self.server
             .send(goal::End {
                 id: id.to_owned(),
                 reason: reason.to_owned(),
+                session: session.map(str::to_owned),
             })
             .await
             .map_err(down)?
@@ -519,6 +525,25 @@ impl Goals {
             .send(goal::ContinueFrom {
                 id: id.to_owned(),
                 kind: kind.to_owned(),
+                driver: None,
+            })
+            .await
+            .map_err(down)?
+    }
+
+    /// Continue as new goal, set up by the repository session `session` itself: the new goal and what its setup
+    /// starts from (the old goal's groups, deviations, corrections and facts).
+    pub async fn continue_here(
+        &self,
+        id: &str,
+        kind: &str,
+        session: &str,
+    ) -> Result<(Goal, String), AppError> {
+        self.server
+            .send(goal::ContinueFrom {
+                id: id.to_owned(),
+                kind: kind.to_owned(),
+                driver: Some(session.to_owned()),
             })
             .await
             .map_err(down)?
@@ -727,10 +752,14 @@ pub mod goal {
     pub struct End {
         pub id: String,
         pub reason: String,
+        /// The repository session that ends it; none: the reader.
+        pub session: Option<String>,
     }
     pub struct ContinueFrom {
         pub id: String,
         pub kind: String,
+        /// A repository session that sets the new goal up itself; none starts a setup session.
+        pub driver: Option<String>,
     }
     pub struct AddCorrection {
         pub id: String,
@@ -797,6 +826,8 @@ pub mod goal {
         pub n: i64,
         pub command: String,
         pub reason: String,
+        /// The repository session that skips it; none: the reader.
+        pub session: Option<String>,
     }
     pub struct TickStep {
         pub goal_id: String,
@@ -981,7 +1012,8 @@ impl HandleCall<goal::CancelSetup> for GoalsServer {
 
 impl HandleCall<goal::End> for GoalsServer {
     async fn handle_call(&mut self, m: goal::End, _: &Ctx<Self>) -> Reply<Self, goal::End> {
-        Reply::now(self.end(&m.id, &m.reason).await)
+        let actor = m.session.map_or(Actor::Reader, Actor::Session);
+        Reply::now(self.end(&m.id, &m.reason, &actor).await)
     }
 }
 
@@ -991,7 +1023,10 @@ impl HandleCall<goal::ContinueFrom> for GoalsServer {
         m: goal::ContinueFrom,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::ContinueFrom> {
-        Reply::now(self.continue_from(&m.id, &m.kind).await)
+        Reply::now(
+            self.continue_from(&m.id, &m.kind, m.driver.as_deref())
+                .await,
+        )
     }
 }
 
@@ -1116,6 +1151,21 @@ impl GoalsServer {
         cwd: &str,
         setup: Setup<'_>,
     ) -> Result<(Goal, String), AppError> {
+        // A repository session sets up one goal at a time.
+        if let Setup::Driver { session, .. } = setup {
+            let driving: Option<String> = sqlx::query_scalar(
+                "SELECT slug FROM goals WHERE session_id = ? AND progress = 'setup' LIMIT 1",
+            )
+            .bind(session)
+            .fetch_optional(self.pool())
+            .await?;
+            if let Some(slug) = driving {
+                return Err(AppError::Precondition(format!(
+                    "This session is setting up {slug} already: finish its plan (approved, it is ready), or Cancel it, \
+                     first."
+                )));
+            }
+        }
         let kind = setup.kind();
         let parsed = Kind::parse(kind)
             .filter(|k| *k != Kind::Shell)
@@ -1221,20 +1271,6 @@ impl GoalsServer {
         kind: &str,
         driver: Option<&str>,
     ) -> Result<(Goal, String), AppError> {
-        if let Some(session) = driver {
-            let driving: Option<String> = sqlx::query_scalar(
-                "SELECT slug FROM goals WHERE session_id = ? AND progress = 'setup' LIMIT 1",
-            )
-            .bind(session)
-            .fetch_optional(self.pool())
-            .await?;
-            if let Some(slug) = driving {
-                return Err(AppError::Precondition(format!(
-                    "This session is setting up {slug} already: finish its plan (approved, it is ready), or Cancel it, \
-                     first."
-                )));
-            }
-        }
         let got = self.startable(issue_id).await?;
         let issue = got.issue.as_option().cloned().unwrap_or_default();
         let feedback = got
@@ -1821,7 +1857,7 @@ impl GoalsServer {
     }
 
     /// End goal here: between groups only. The groups not done are carried forward.
-    async fn end(&self, id: &str, reason: &str) -> Result<Goal, AppError> {
+    async fn end(&self, id: &str, reason: &str, actor: &Actor) -> Result<Goal, AppError> {
         let r = self.row(id).await?;
         if r.8 != "ready" {
             return Err(AppError::Precondition(
@@ -1865,14 +1901,20 @@ impl GoalsServer {
             from: json!({ "progress": "ready" }),
             to: json!({ "progress": "ended", "reason": reason }),
         };
-        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        ledger::record(&mut tx, actor, change).await?;
         self.ledger.commit(tx).await?;
         self.goal(id).await
     }
 
     /// Continue as new goal: setup seeded with the issue, what the old goal finished and carried, its deviations,
     /// corrections and reason, and its facts with their ids.
-    async fn continue_from(&self, id: &str, kind: &str) -> Result<(Goal, String), AppError> {
+    /// The new goal and its session's id, or with a `driver`, the new goal and its setup's brief.
+    async fn continue_from(
+        &self,
+        id: &str,
+        kind: &str,
+        driver: Option<&str>,
+    ) -> Result<(Goal, String), AppError> {
         let old = self.get(id).await?;
         let g = old.goal.as_option().cloned().unwrap_or_default();
         if !matches!(g.progress.as_str(), "ended" | "done") {
@@ -1938,18 +1980,20 @@ impl GoalsServer {
                 );
             }
         }
-        self.create(
-            &g.issue_id,
-            Some(id),
-            &g.slug,
-            &g.title,
-            &g.cwd,
-            Setup::Start {
+        let setup = match driver {
+            Some(session) => Setup::Driver { kind, session },
+            None => Setup::Start {
                 kind,
                 prompt: &prompt,
             },
-        )
-        .await
+        };
+        let (goal, session) = self
+            .create(&g.issue_id, Some(id), &g.slug, &g.title, &g.cwd, setup)
+            .await?;
+        Ok(match driver {
+            Some(_) => (goal, prompt),
+            None => (goal, session),
+        })
     }
 
     /// The reader's correction, kept as a correction issue of the goal (goals/workflow-in-app): the plan's text is
