@@ -9,11 +9,12 @@
 	import { guide } from '#lib/api.ts';
 	import DiffLayoutBar from '#lib/DiffLayoutBar.svelte';
 	import PiLog from '#lib/PiLog.svelte';
+	import Editor from '#lib/Editor.svelte';
 	import { markJump } from '#lib/here.ts';
 	import { startRequest } from '#lib/optimistic.ts';
-	import { folded as fileFolded, unfold, type Place } from '#lib/review.svelte.ts';
+	import type { Place } from '#lib/review.svelte.ts';
 	import { tick as rendered } from 'svelte';
-	import { btn, fieldLabel, input, textarea } from '@anvil/design-system';
+	import { btn, fieldLabel, input, PaneTitle, SegmentedControl, SelectField } from '@anvil/design-system';
 	import ChangesDiff from '#lib/ChangesDiff.svelte';
 	import SvgIllustration from '#lib/illustration/SvgIllustration.svelte';
 	import DiffFileHeader from '#lib/DiffFileHeader.svelte';
@@ -21,7 +22,16 @@
 	import type { PrFile } from '../client/anvil/v1/pr_pb.ts';
 	import type { PrRef } from '#lib/review.svelte.ts';
 
-	let { prRef, files, open }: { prRef: PrRef; files: PrFile[]; /** The tab is showing. */ open: boolean } = $props();
+	let {
+		prRef,
+		files,
+		mark = $bindable({})
+	}: {
+		prRef: PrRef;
+		files: PrFile[];
+		/** For the tab: a dot while the guide writes or once it is written; none while the reader sets up a new one. */
+		mark?: { dot?: 'ready' | 'running' };
+	} = $props();
 
 	const STYLES = [
 		['concise', 'Concise'],
@@ -29,6 +39,13 @@
 		['educational', 'Educational'],
 		['custom', 'Custom']
 	] as const;
+	/** What each style asks of pi, in brief (the prompt's words are in crates/core/src/ai/guide_options.rs). */
+	const STYLE_HELP: Record<string, string> = {
+		concise: 'The main behaviour changes, why they matter, and the essential code. Only the sections needed; no background or incidental detail.',
+		'in-depth': 'Everything that matters: interactions, edge cases, failure paths and tradeoffs, a section per mechanism.',
+		educational: 'For a reader new to this area: the concepts and the reasoning behind the code, with examples tied to it.',
+		custom: 'Your own instructions decide which sections it writes and how deep it goes.'
+	};
 	const caption = 'text-[length:var(--type-caption)] text-muted-foreground';
 
 	let gs = $state<WatchGuideResponse | undefined>();
@@ -44,9 +61,9 @@
 	let ticks = $state<Record<number, { reviewed: boolean; error: string }>>({});
 	let now = $state(Date.now());
 
-	// The guide state, followed while the tab is open.
+	// The guide state, followed while the page is: the tab's dot reads it too.
 	$effect(() => {
-		if (!open) return;
+		void prRef;
 		const abort = new AbortController();
 		watchError = '';
 		void (async () => {
@@ -61,6 +78,9 @@
 
 	const current = $derived(gs?.guide);
 	const writing = $derived(gs?.state.case === 'writing' ? gs.state.value : undefined);
+	$effect(() => {
+		mark = { dot: writing ? 'running' : current && !editing ? 'ready' : undefined };
+	});
 	const showSetup = $derived(!!gs && !writing && (editing || !current));
 
 	// Another PR on the same page: its own setup.
@@ -133,17 +153,39 @@
 			() => delete ticks[i]
 		);
 	}
-	/** A reviewed section folds to one row; the reader can open it again, and fold it back. */
+	/** A section folds to one row with its caret; a reviewed one folds by itself until the reader opens it again. */
 	let opened = $state<Record<number, boolean>>({});
-	const folded = (i: number) => reviewed(i) && !opened[i];
+	const folded = (i: number) => !(opened[i] ?? !reviewed(i));
 	const fileOf = (path: string) => files.find((f) => f.path === path);
+
+	// Diffs fold here apart from Viewed (that is review state, the Changes tab's): open or folded per section and file,
+	// starting as the reader chose ("Start collapsed", kept in the browser).
+	const START = 'anvil.guide.startCollapsed';
+	let startCollapsed = $state(globalThis.localStorage?.getItem(START) === '1');
+	function setStartCollapsed(on: boolean) {
+		startCollapsed = on;
+		localStorage.setItem(START, on ? '1' : '0');
+	}
+	let shown = $state<Record<string, boolean>>({});
+	const isOpen = (key: string) => shown[key] ?? !startCollapsed;
+	const keysOf = (i: number) => current?.sections[i]?.files.map((f) => `${i}:${f.path}`) ?? [];
+	const allKeys = $derived((current?.sections ?? []).flatMap((_, i) => keysOf(i)));
+	const anyOpen = $derived(allKeys.some(isOpen));
+	const sectionsOpen = $derived((current?.sections ?? []).some((_, i) => !folded(i)));
+	const setSections = (open: boolean) => {
+		for (let i = 0; i < (current?.sections.length ?? 0); i++) opened[i] = open;
+	};
+	const setAll = (keys: string[], open: boolean) => {
+		for (const k of keys) shown[k] = open;
+	};
 	/** Goes to a file's diff in the guide, or to one of its symbols (a file folded as Viewed opens first), and marks it,
 	 * as Changes does. */
 	/** A picture's evidence: its line in the section's diff. */
 	const showCode = (e: Evidence) => void jump(e.filePath, { side: 'after', line: e.startLine, end: e.startLine });
 	async function jump(path: string, row?: Place) {
-		if (row && fileFolded(path, fileOf(path)?.viewed)) {
-			unfold(path);
+		const keys = (current?.sections ?? []).flatMap((s, i) => (s.files.some((f) => f.path === path) ? [`${i}:${path}`] : []));
+		if (row && keys.some((k) => !isOpen(k))) {
+			for (const k of keys) shown[k] = true;
 			await rendered();
 		}
 		const card = document.querySelector(`[data-guide-file="${CSS.escape(path)}"]`);
@@ -153,10 +195,13 @@
 	}
 	/** The guide header's height, and each open section's bar's: what sticks above a section's narrative and diffs. */
 	let headH = $state(0);
-	let bars = $state<Record<number, number>>({});
+	/** A section bar's height: the file headers stick below it. */
+	const BAR = 44;
 	/** What pi did: its saved session, shown when asked for. */
 	let workOpen = $state(false);
 	const position = (i: number) => `${String(i + 1).padStart(2, '0')} / ${String(current?.sections.length ?? 0).padStart(2, '0')}`;
+	/** The head with its hashes shortened to 7: a commit id, or a local review's "worktree@<state>". */
+	const head = (sha: string) => sha.replace(/[0-9a-f]{8,}/g, (h) => h.slice(0, 7));
 	const reviewedCount = $derived(current?.sections.filter((_, i) => reviewed(i)).length ?? 0);
 	/** Pictures (G8): how many the guide planned, and the sections still drawing, in the order the server draws them. */
 	const planned = $derived(current?.sections.filter((s) => s.picture).length ?? 0);
@@ -181,10 +226,40 @@
 	const fileId = (i: number, path: string) => `guide-${i + 1}-${path.replace(/[^A-Za-z0-9]+/g, '-')}`;
 	const name = (path: string) => path.slice(path.lastIndexOf('/') + 1);
 	const dir = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf('/')));
-	const chevron = 'size-3.5 shrink-0 text-muted-foreground/50';
 </script>
 
-<div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto pb-6" data-testid="guide">
+<!-- A section's Reviewed tick as a pill: a ring to fill, then green with its check. Still a checkbox to the keyboard and a screen reader. -->
+<!-- An on/off setup option, drawn as the sections' Reviewed pill, square. -->
+{#snippet pill(text: string, on: boolean, set: (on: boolean) => void)}
+	<label
+		class="flex shrink-0 cursor-pointer items-center gap-1.5 self-start border px-2.5 py-1 text-[11.5px] font-medium transition-colors select-none has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-[var(--ring)] {on
+			? 'border-[var(--ds-success)]/40 bg-[var(--ds-success)]/15 text-[var(--ds-success)] hover:bg-[var(--ds-success)]/25'
+			: 'border-border text-muted-foreground hover:border-foreground/30 hover:bg-muted hover:text-foreground'}"
+	>
+		<input type="checkbox" class="sr-only" checked={on} onchange={(e) => set(e.currentTarget.checked)} />
+		<span class="grid size-3.5 place-content-center rounded-full border-[1.5px] {on ? 'border-transparent bg-[var(--ds-success)] text-[var(--background)]' : 'border-current'}" aria-hidden="true">
+			{#if on}<svg class="size-2.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-7" /></svg>{/if}
+		</span>
+		{text}
+	</label>
+{/snippet}
+
+{#snippet reviewedToggle(i: number, done: boolean)}
+	<label
+		class="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors select-none has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-[var(--ring)] {done
+			? 'border-[var(--ds-success)]/40 bg-[var(--ds-success)]/15 text-[var(--ds-success)] hover:bg-[var(--ds-success)]/25'
+			: 'border-border text-muted-foreground hover:border-foreground/30 hover:bg-muted hover:text-foreground'}"
+	>
+		<input type="checkbox" class="sr-only" checked={done} aria-busy={!!ticks[i] && !ticks[i].error} onchange={() => toggle(i)} />
+		<span class="grid size-3.5 place-content-center rounded-full border-[1.5px] {done ? 'border-transparent bg-[var(--ds-success)] text-[var(--background)]' : 'border-current'}" aria-hidden="true">
+			{#if done}<svg class="size-2.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-7" /></svg>{/if}
+		</span>
+		{done ? 'Reviewed' : 'Mark reviewed'}
+	</label>
+{/snippet}
+
+<div class="flex min-h-0 flex-1 flex-col">
+<div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-6 pt-4 {writing ? 'pb-3' : 'pb-6'}" data-testid="guide">
 	{#if watchError}
 		<p role="alert" class="text-[var(--ds-danger)]">{watchError}</p>
 	{:else if !gs}
@@ -192,12 +267,12 @@
 	{/if}
 
 	{#if writing}
-		<div class="flex flex-col gap-3 rounded-lg border border-border/50 bg-card px-4 py-3">
+		<div class="flex min-h-0 flex-1 flex-col gap-3 rounded-lg border border-border/50 bg-card px-4 py-3">
 			<div class="flex items-center gap-3" role="status">
 				{#if writing.waiting}<span>Waiting for the model ({writing.model})…</span>{:else}<span>Writing the guide with {writing.model}… <span class="font-mono tabular-nums">{elapsed}</span></span>{/if}
 				<button type="button" class="{btn()} ml-auto" onclick={cancel}>Cancel</button>
 			</div>
-			{#if writing.chatId}{#key writing.chatId}<PiLog chatId={writing.chatId} />{/key}{/if}
+			{#if writing.chatId}{#key writing.chatId}<PiLog chatId={writing.chatId} fill />{/key}{/if}
 		</div>
 	{:else if gs?.state.case === 'failed'}
 		<div class="rounded-md border border-[var(--ds-danger-border)] bg-[var(--ds-danger-bg)] px-4 py-3" role="alert">
@@ -237,22 +312,25 @@
 			{#if setup?.unavailable}<p role="alert" class="text-[var(--ds-danger)]">{setup.unavailable}</p>{/if}
 			{#if !setup && !setupError}<p class={caption} role="status">Reading the PR…</p>{/if}
 			{#if options && setup && !setup.unavailable}
-				<fieldset class="flex flex-wrap gap-2">
-					<legend class="{fieldLabel} mb-1">Style</legend>
-					{#each STYLES as [value, name] (value)}
-						<label class="flex items-center gap-1"><input type="radio" bind:group={options.style} {value} /> {name}</label>
-					{/each}
-				</fieldset>
+				<div class="flex flex-col gap-1.5">
+					<span class={fieldLabel}>Style</span>
+					<div class="self-start"><SegmentedControl label="Style" bind:value={options.style} items={STYLES.map(([id, label]) => ({ id, label }))} /></div>
+					<p class={caption}>{STYLE_HELP[options.style] ?? ''}</p>
+				</div>
 				{#if options.style === 'custom'}
-					<textarea class="{textarea} min-h-20" aria-label="Custom instructions" bind:value={options.customInstructions}></textarea>
+					<Editor bind:value={options.customInstructions} label="Custom instructions" placeholder="What the guide should cover, and how deep. Markdown." />
 				{/if}
-				<label class="flex items-center gap-2"><input type="checkbox" bind:checked={options.reduceNoise} /> Leave out noise (whitespace, formatting, comments, widened imports)</label>
-				<label class="flex items-center gap-2"><input type="checkbox" bind:checked={options.excludeGenerated} /> Leave out generated files</label>
-				<label class="flex items-center gap-2"><input type="checkbox" bind:checked={options.excludeTests} /> Leave out tests</label>
-				<label class="flex items-center gap-2"
-					><input type="checkbox" bind:checked={options.drawPictures} /> Draw pictures</label
-				>
-				<p class="-mt-1 ml-6 text-[length:var(--type-caption)] text-muted-foreground">
+				{@const o = options}
+				<div class="flex flex-col gap-1.5">
+					<span class={fieldLabel}>Options</span>
+					<div class="flex flex-col gap-1.5">
+						{@render pill('Leave out noise (whitespace, formatting, comments, widened imports)', o.reduceNoise, (v) => (o.reduceNoise = v))}
+						{@render pill('Leave out generated files', o.excludeGenerated, (v) => (o.excludeGenerated = v))}
+						{@render pill('Leave out tests', o.excludeTests, (v) => (o.excludeTests = v))}
+						{@render pill('Draw pictures', o.drawPictures, (v) => (o.drawPictures = v))}
+					</div>
+				</div>
+				<p class="-mt-1 text-[length:var(--type-caption)] text-muted-foreground">Draw pictures: 
 					After the guide is written, one section at a time, in the background. Each takes several minutes; the guide's header shows
 					progress.
 				</p>
@@ -261,22 +339,18 @@
 					<input class={input} placeholder=".md .snap" bind:value={extensions} />
 				</label>
 				<div class="flex flex-wrap gap-3">
-					<label class="flex flex-col gap-1">
-						<span class={fieldLabel}>Model</span>
-						<select class={input} bind:value={options.model} aria-label="Model">
-							{#each setup.models as m (m.model?.id)}
-								<option value={m.model?.id} disabled={!!m.tooLarge}
-									>{m.model?.name}{m.model?.contextWindow ? ` · ${tokens(m.model.contextWindow)}` : ''}{m.tooLarge ? ' · too small' : ''}</option
-								>
-							{/each}
-						</select>
-					</label>
-					<label class="flex flex-col gap-1">
-						<span class={fieldLabel}>Thinking</span>
-						<select class="{input} w-32" bind:value={options.thinking} disabled={!levels.length} aria-label="Thinking">
-							{#each levels as l (l)}<option value={l}>{l}</option>{/each}
-						</select>
-					</label>
+					<div class="min-w-56">
+						<SelectField
+							label="Model"
+							bind:value={options.model}
+							options={setup.models.map((m) => ({
+								value: m.model?.id ?? '',
+								label: `${m.model?.name ?? ''}${m.model?.contextWindow ? ` · ${tokens(m.model.contextWindow)}` : ''}${m.tooLarge ? ' · too small' : ''}`,
+								disabled: !!m.tooLarge
+							}))}
+						/>
+					</div>
+					<div class="w-32"><SelectField label="Thinking" bind:value={options.thinking} disabled={!levels.length} options={levels.map((l) => ({ value: l, label: l }))} /></div>
 				</div>
 				{#if chosen?.tooLarge}<p class="text-[var(--ds-warning)]">{chosen.tooLarge}</p>{/if}
 				<div class="flex gap-2">
@@ -290,15 +364,16 @@
 	{#if current && !editing && !writing}
 		<!-- The guide's header stays at the top; each open section's bar sticks under it, and the file and hunk headers
 		     under that (--diff-top). -->
-		<header class="sticky top-0 z-40 -mt-px flex items-start gap-6 bg-background pt-px pb-3" bind:offsetHeight={headH}>
+		<!-- Opaque across the tab's side padding, and over the 16px above it (before:), so nothing scrolls into view around it. -->
+		<header class="sticky top-0 z-40 -mx-6 -mt-px flex flex-col bg-background px-6 pt-px before:absolute before:inset-x-0 before:bottom-full before:h-4 before:bg-background" bind:offsetHeight={headH}>
 			<div class="max-w-[72ch]">
 				<h2 class="text-[22px] font-semibold tracking-tight [text-wrap:balance]">{current.title}</h2>
 				{#if current.intent}<p class="mt-1.5 text-[13px] leading-relaxed text-muted-foreground">{current.intent}</p>{/if}
-				<p class="mt-2 flex flex-wrap items-center gap-x-2 font-mono text-[11px] text-muted-foreground/70">
+				<p class="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 font-mono text-[11px] text-muted-foreground/70">
 					<span>{reviewedCount}/{current.sections.length} reviewed</span>
 					<span>·</span><span>{current.model}</span>
 					<span>·</span><span>{written}</span>
-					<span>·</span><span>{current.headSha.slice(0, 7)}</span>
+					<span>·</span><span>{head(current.headSha)}</span>
 					{#if drawing.length}
 						<span>·</span>
 						<span class="rounded border border-border px-1.5 text-foreground/80" role="status" data-testid="pictures-progress"
@@ -319,45 +394,58 @@
 					{/if}
 				</p>
 			</div>
-			<div class="ml-auto flex shrink-0 items-center gap-2">
-				<DiffLayoutBar />
-				<button type="button" class={btn()} onclick={() => ((setup = undefined), (editing = true))}>Regenerate</button>
+			<!-- The guide's tools, as the Changes tab's Diff bar: flush across the tab, between the guide's header and its sections. -->
+			<div class="-mx-6 mt-4 border-t border-[var(--ds-line)] [&>*]:h-auto [&>*]:py-1.5">
+				<PaneTitle title="Guide">
+					<div class="flex items-center gap-1.5 font-sans text-[length:var(--type-control)] font-normal tracking-normal normal-case text-foreground">
+						<DiffLayoutBar />
+						<button type="button" class={btn()} onclick={() => setSections(!sectionsOpen)}>{sectionsOpen ? 'Collapse sections' : 'Expand sections'}</button>
+						<button type="button" class={btn()} onclick={() => setAll(allKeys, !anyOpen)}>{anyOpen ? 'Collapse files' : 'Expand files'}</button>
+						<button type="button" class={btn()} aria-pressed={startCollapsed} title="Open every guide with its diffs folded" onclick={() => setStartCollapsed(!startCollapsed)}
+							>{startCollapsed ? '✓ ' : ''}Start collapsed</button
+						>
+						<button type="button" class={btn()} onclick={() => ((setup = undefined), (editing = true))}>Regenerate</button>
+					</div>
+				</PaneTitle>
 			</div>
 		</header>
 
-		<div class="flex flex-col gap-4" style="--guide-top: {Math.max(0, headH - 1)}px">
+		<div class="-mx-6 -mt-3 flex flex-col" style="--guide-top: {Math.max(0, headH - 1)}px">
 			{#each current.sections as s, i (i)}
 				{@const done = reviewed(i)}
 				{#if folded(i)}
-					<div class="flex items-center gap-3 rounded-lg border border-border/50 bg-muted/10 px-4 py-3" data-testid="guide-section" aria-label={s.title}>
-						<input type="checkbox" checked={done} aria-label="Reviewed" aria-busy={!!ticks[i] && !ticks[i].error} onchange={() => toggle(i)} />
-						<button type="button" class="group flex min-w-0 flex-1 items-center gap-3 text-left" onclick={() => (opened[i] = true)} aria-expanded="false">
-							<span class="min-w-0 flex-1 truncate text-sm font-medium text-foreground/70">{s.title}</span>
+					<!-- A folded section: its bar as when open (title, position, Reviewed, caret), the caret pointing right. -->
+					<div
+						class="flex h-11 items-center gap-3 border-b border-border/50 bg-[color-mix(in_oklab,var(--card)_92%,var(--muted))] px-4 md:px-6"
+						data-testid="guide-section"
+						aria-label={s.title}
+					>
+						<button type="button" class="flex min-w-0 flex-1 items-center gap-3 text-left" onclick={() => (opened[i] = true)}>
+							<span class="min-w-0 flex-1 truncate text-[15px] font-semibold text-foreground/70">{s.title}</span>
 							<span class="shrink-0 text-[11px] text-muted-foreground/60">{s.files.length} {s.files.length === 1 ? 'file' : 'files'}</span>
-							<span class="shrink-0 font-mono text-[10px] text-muted-foreground/50">{position(i)}</span>
-							<svg class="{chevron} -rotate-90 group-hover:text-muted-foreground" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+						</button>
+						<span class="shrink-0 font-mono text-[11px] text-muted-foreground/60">{position(i)}</span>
+						{@render reviewedToggle(i, done)}
+						<button type="button" class="grid size-6 shrink-0 place-content-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Open {s.title}" aria-expanded="false" onclick={() => (opened[i] = true)}>
+							<svg class="size-3.5 -rotate-90" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
 						</button>
 					</div>
 				{:else}
-					<section
-						class="overflow-clip rounded-lg border border-border/50 bg-card"
-						aria-label={s.title}
-						data-testid="guide-section"
-						style="--diff-top: calc(var(--guide-top) + {bars[i] ?? 0}px)"
-					>
-						<div class="sticky top-[var(--guide-top)] z-30 flex items-center gap-3 border-b border-border/40 bg-card px-4 py-2.5 md:px-6" bind:offsetHeight={bars[i]}>
+					<section aria-label={s.title} data-testid="guide-section">
+						<div class="sticky top-[var(--guide-top)] z-30 flex h-11 items-center gap-3 border-b border-border/40 bg-card px-4 md:px-6">
 							<h3 class="min-w-0 flex-1 truncate text-[15px] font-semibold" title={s.title}>{s.title}</h3>
-							<span class="shrink-0 font-mono text-[11px] text-muted-foreground/60">{position(i)}</span>
-							<label class="flex shrink-0 items-center gap-1.5 text-[11.5px] text-muted-foreground hover:text-foreground">
-								<input type="checkbox" checked={done} aria-busy={!!ticks[i] && !ticks[i].error} onchange={() => toggle(i)} />
-								{done ? 'Reviewed' : 'Mark reviewed'}
-							</label>
-							{#if done}
-								<button type="button" class="rounded p-0.5 text-muted-foreground/50 hover:text-foreground" aria-label="Fold" onclick={() => (opened[i] = false)}>
-									<svg class="size-3.5 rotate-180" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
-								</button>
+							{#if s.files.length}
+								<button type="button" class="shrink-0 rounded px-1.5 py-0.5 text-[11.5px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => setAll(keysOf(i), !keysOf(i).some(isOpen))}
+									>{keysOf(i).some(isOpen) ? 'Collapse files' : 'Expand files'}</button
+								>
 							{/if}
+							<span class="shrink-0 font-mono text-[11px] text-muted-foreground/60">{position(i)}</span>
+							{@render reviewedToggle(i, done)}
+							<button type="button" class="grid size-6 shrink-0 place-content-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Fold {s.title}" aria-expanded="true" onclick={() => (opened[i] = false)}>
+								<svg class="size-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+							</button>
 						</div>
+						<div class="border-b border-border/50 bg-card" style="--diff-top: calc(var(--guide-top) + {BAR}px)">
 						{#if ticks[i]?.error}<p role="alert" class="px-6 pt-2 text-[11.5px] text-[var(--ds-danger)]">Not saved: {ticks[i].error}</p>{/if}
 						<div class="md:grid md:grid-cols-[minmax(260px,36%)_minmax(0,1fr)] lg:grid-cols-[440px_minmax(0,1fr)]">
 							<div class="border-b border-border/40 md:border-r md:border-b-0">
@@ -398,6 +486,7 @@
 											<li>
 												<a
 													href="#{fileId(i, gf.path)}"
+													onclick={() => (shown[`${i}:${gf.path}`] = true)}
 													class="flex w-full items-center gap-2 rounded-md border border-border/50 bg-background px-2.5 py-1.5 hover:border-border"
 													title={gf.summary ? `${gf.path}\n\n${gf.summary}` : gf.path}
 												>
@@ -423,9 +512,10 @@
 									<div id={fileId(i, gf.path)} class="scroll-mt-[calc(var(--diff-top)+0.5rem)]">
 										{#if gf.summary}<p class="mb-1.5 px-1 {caption}">{gf.summary}</p>{/if}
 										{#if f}
+											{@const key = `${i}:${f.path}`}
 											<div class="overflow-clip rounded-md border border-black/40" aria-label={f.path} data-guide-file={f.path}>
-												<DiffFileHeader {prRef} file={f} />
-												{#if !fileFolded(f.path, f.viewed)}<ChangesDiff {prRef} file={f} onjump={jump} />{/if}
+												<DiffFileHeader {prRef} file={f} fold={{ open: isOpen(key), toggle: () => (shown[key] = !isOpen(key)) }} />
+												{#if isOpen(key)}<ChangesDiff {prRef} file={f} onjump={jump} />{/if}
 											</div>
 										{:else}
 											<p class={caption}>{gf.path} is not in the PR's current changes.</p>
@@ -434,12 +524,27 @@
 								{/each}
 							</div>
 						</div>
+						</div>
 					</section>
 				{/if}
 			{/each}
 
+			{#if current.chatId}
+				<!-- A section of its own, as the others: folded at first, its log's height the reader's to drag. -->
+				<details class="group border-b border-border/50 bg-card" ontoggle={(e) => (workOpen ||= e.currentTarget.open)}>
+					<summary class="flex h-11 cursor-pointer list-none items-center gap-3 px-4 hover:bg-muted/40 md:px-6 [&::-webkit-details-marker]:hidden">
+						<span class="min-w-0 flex-1 truncate text-[15px] font-semibold text-foreground/70">What pi did</span>
+						<span class="shrink-0 text-[11px] text-muted-foreground/60">{current.model}</span>
+						<span class="grid size-6 shrink-0 place-content-center text-muted-foreground" aria-hidden="true"
+							><svg class="size-3.5 -rotate-90 transition-transform group-open:rotate-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m4 6 4 4 4-4" /></svg></span
+						>
+					</summary>
+					{#if workOpen}<PiLog chatId={current.chatId} model={current.model} flush />{/if}
+				</details>
+			{/if}
+
 			{#if current.unplaced.length}
-				<section class="rounded-lg border border-border/50 bg-card px-6 py-5" aria-label="Everything else">
+				<section class="border-b border-border/50 bg-card px-6 py-5" aria-label="Everything else">
 					<h3 class="text-[15px] font-semibold">Everything else</h3>
 					<p class="mt-1 {caption}">Changed files the guide does not walk through, and why.</p>
 					<ul class="mt-3 space-y-1">
@@ -457,12 +562,7 @@
 					</ul>
 				</details>
 			{/if}
-			{#if current.chatId}
-				<details class={caption} ontoggle={(e) => (workOpen ||= e.currentTarget.open)}>
-					<summary class="cursor-pointer">What pi did</summary>
-					{#if workOpen}<div class="mt-2"><PiLog chatId={current.chatId} model={current.model} /></div>{/if}
-				</details>
-			{/if}
 		</div>
 	{/if}
+</div>
 </div>

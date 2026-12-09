@@ -1825,16 +1825,44 @@ impl GoalsServer {
         self.ledger.commit(tx).await
     }
 
-    /// Cancel on a setup session: the goal stays, "setup cancelled"; its issue can be set up again.
+    /// Cancel on a setup session: the goal stays, "setup cancelled"; its issue can be set up again. An issue this setup
+    /// moved to in progress is open again, as after a failed setup (`setup_failed`).
     async fn cancel_setup(&self, session: &str) -> Result<(), AppError> {
         // The row first: the session has ended, so a Cancel that failed after it could not be tried again.
         let mut tx = self.pool().begin().await?;
-        let ids: Vec<String> =
-            sqlx::query_scalar("SELECT id FROM goals WHERE session_id = ? AND progress = 'setup'")
-                .bind(session)
-                .fetch_all(&mut *tx)
+        let ids: Vec<(String, String)> = sqlx::query_as(
+            "SELECT id, issue_id FROM goals WHERE session_id = ? AND progress = 'setup'",
+        )
+        .bind(session)
+        .fetch_all(&mut *tx)
+        .await?;
+        for (id, issue_id) in &ids {
+            let started: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM events WHERE subject = 'issue' AND subject_id = ? AND action = 'state' \
+                 AND json_extract(to_json, '$.state') = 'in_progress' AND json_extract(to_json, '$.goal') = ?)",
+            )
+            .bind(issue_id)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if started
+                && sqlx::query(
+                    "UPDATE issues SET state = 'open', updated_ms = ? WHERE id = ? AND state = 'in_progress'",
+                )
+                .bind(now_ms())
+                .bind(issue_id)
+                .execute(&mut *tx)
+                .await?
+                .rows_affected()
+                    > 0
+            {
+                ledger::record(
+                    &mut tx,
+                    &Actor::Reader,
+                    issue_state(issue_id, "in_progress", "open", id),
+                )
                 .await?;
-        for id in &ids {
+            }
             sqlx::query(
                 "UPDATE goals SET progress = 'setup_cancelled', updated_ms = ? WHERE id = ?",
             )
@@ -2404,10 +2432,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
         for q in [
-            "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms) \
-             VALUES ('i', '/w', 'n', 'claude', 'T', 'B', 'saved', 0, 0)",
+            "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, state, created_ms, updated_ms) \
+             VALUES ('i', '/w', 'n', 'claude', 'T', 'B', 'saved', 'in_progress', 0, 0)",
             "INSERT INTO goals (id, issue_id, session_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
              VALUES ('g', 'i', 's', 't', 'T', '/w', 'claude', 'setup', 0, 0)",
+            // The setup moved the issue to in progress.
+            "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
+             VALUES (0, 'reader', '', 'issue', 'i', 'state', '{\"state\":\"open\"}', '{\"state\":\"in_progress\",\"goal\":\"g\"}')",
         ] {
             sqlx::query(q).execute(&pool).await.unwrap();
         }
@@ -2429,6 +2460,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(progress, "setup_cancelled");
+        let state: String = sqlx::query_scalar("SELECT state FROM issues WHERE id = 'i'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(state, "open", "the issue the setup started is open again");
         let event: (String, String, String) =
             sqlx::query_as("SELECT actor, subject_id, to_json FROM events WHERE subject = 'goal'")
                 .fetch_one(&pool)

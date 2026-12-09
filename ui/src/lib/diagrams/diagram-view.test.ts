@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   MAX_SCALE,
-  READABLE_SCALE,
   clampOffset,
   expandedView,
   fitScale,
@@ -12,6 +11,7 @@ import {
   minScale,
   panBy,
   previewLayout,
+  PREVIEW_MAX_HEIGHT,
   svgSize,
   wheelZoomFactor,
   zoomAt,
@@ -25,28 +25,19 @@ void test('a small diagram previews at natural size, centered, in a box as tall 
   assert.deepEqual(view, { scale: 1, x: 300, y: 16 });
 });
 
-void test('a diagram slightly wider than the column fits its width while labels stay readable', () => {
-  // 800 − 32 padding = 768 of room for 900 → 0.8533…, just above the readable floor.
-  const { height, view } = previewLayout({ width: 900, height: 400 }, 800);
-  near(view.scale, 768 / 900);
-  assert.ok(view.scale >= READABLE_SCALE);
-  assert.equal(view.x, 16);
-  assert.equal(height, Math.ceil(400 * (768 / 900) + 32));
-});
-
-void test('a very wide diagram shows at natural size from the left instead of shrinking its text', () => {
+void test('a wide diagram previews whole, fitted to the column', () => {
   const { height, view } = previewLayout({ width: 2400, height: 500 }, 800);
-  assert.equal(view.scale, 1);
-  assert.equal(view.x, 16);
-  assert.equal(view.y, 16);
-  assert.equal(height, 532);
+  near(view.scale, 768 / 2400);
+  assert.equal(height, Math.ceil(500 * (768 / 2400) + 32));
+  near(view.x, 16);
 });
 
-void test('a tall diagram is never cut off: the box takes its full height', () => {
+void test('a tall diagram previews whole in a box no taller than the cap', () => {
   const { height, view } = previewLayout({ width: 300, height: 1800 }, 800);
-  assert.equal(view.scale, 1);
-  assert.equal(height, 1832);
-  assert.equal(view.x, 250);
+  assert.equal(height, PREVIEW_MAX_HEIGHT);
+  near(view.scale, (PREVIEW_MAX_HEIGHT - 32) / 1800);
+  near(view.y, 16);
+  near(view.x, (800 - 300 * view.scale) / 2);
 });
 
 void test('fit shows the whole diagram, never above natural size', () => {

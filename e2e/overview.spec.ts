@@ -99,7 +99,7 @@ const laneRow = (page: Page, id: string, n: number) => lane(page, id).locator(`[
 
 test('the Overview puts each PR in its lane, opens a lane in the queue, and snoozes from a row', async ({ page }) => {
 	await signIn(page);
-	await page.getByRole('link', { name: 'Overview' }).click();
+	await page.getByRole('link', { name: 'Overview', exact: true }).click();
 	await expect(laneRow(page, 'review', 1)).toBeVisible();
 	await expect(laneRow(page, 'fix', 2)).toBeVisible();
 	await expect(laneRow(page, 'merge', 3)).toBeVisible();
@@ -133,12 +133,12 @@ test('the Overview puts each PR in its lane, opens a lane in the queue, and snoo
 	await expect(page.getByTestId('queue-row')).toHaveCount(4);
 
 	// Snooze #1 from its Overview row: it leaves Review; unsnooze it from the queue to leave the account clean.
-	await page.getByRole('link', { name: 'Overview' }).click();
+	await page.getByRole('link', { name: 'Overview', exact: true }).click();
 	await laneRow(page, 'review', 1).getByText('Snooze…').click();
 	await laneRow(page, 'review', 1).getByRole('button', { name: /^Tomorrow morning/ }).click();
 	await expect(laneRow(page, 'review', 1)).toHaveCount(0);
 	await expect(lane(page, 'review')).toContainText('Nothing');
-	await page.getByRole('link', { name: 'Queue' }).click();
+	await page.getByRole('link', { name: 'Pull requests', exact: true }).click();
 	await page.getByText(/^Snoozed \(1\)/).click();
 	await page.getByTestId('snoozed').getByRole('button', { name: 'Unsnooze' }).click();
 	await expect(page.getByTestId('queue-row')).toHaveCount(4);

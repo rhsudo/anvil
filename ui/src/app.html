@@ -1,12 +1,13 @@
 <!doctype html>
-<html lang="en" class="dark">
+<!-- The dark background (tokens.css, .dark --background) before the stylesheet loads, so a reload never flashes white. -->
+<html lang="en" class="dark overscroll-none" style="background: #171a20">
 	<head>
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<meta name="text-scale" content="scale" />
 		%sveltekit.head%
 	</head>
-	<body data-sveltekit-preload-data="hover">
+	<body class="overscroll-none" data-sveltekit-preload-data="hover">
 		<div style="display: contents">%sveltekit.body%</div>
 	</body>
 </html>

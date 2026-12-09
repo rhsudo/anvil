@@ -10,31 +10,15 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
-	import { goal, issue, terminal } from '#lib/api.ts';
+	import { goal, terminal } from '#lib/api.ts';
 	import Terminal from '#lib/Terminal.svelte';
-	import ProposalReview from '#lib/ProposalReview.svelte';
-	import InterviewPanel from '#lib/InterviewPanel.svelte';
-	import FactsPanel from '#lib/FactsPanel.svelte';
-	import GroupSteps from '#lib/GroupSteps.svelte';
-	import { proposals } from '#lib/issues.svelte.ts';
-	import IssueActions from '#lib/IssueActions.svelte';
-	import type { Issue } from '../../../client/anvil/v1/issue_pb.ts';
-	import { sessionName, sessionPlace, sessions } from '#lib/terminals.svelte.ts';
+	import SessionPanels from '#lib/SessionPanels.svelte';
+	import { sessionName, sessionPlace, sessions, showInDock } from '#lib/terminals.svelte.ts';
 	import { btn, Toolbar } from '@anvil/design-system';
 	import { ConnectError } from '@connectrpc/connect';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	const s = $derived(sessions.list.find((x) => x.id === id));
-	const proposal = $derived(proposals.list.find((p) => p.sessionId === id));
-
-	// After an approval the proposal leaves the list; its issue stays beside the terminal for Save or File.
-	let approved = $state<Issue | undefined>();
-	async function onapproved(issueId: string) {
-		approved = (await issue.getIssue({ id: issueId })).issue;
-	}
-	$effect(() => {
-		if (proposal || approved?.sessionId !== id) approved = undefined;
-	});
 
 	// A setup or group session's goal, for the link to its page. A group session carries its own.
 	let setupGoal = $state('');
@@ -56,17 +40,17 @@
 		}
 	}
 	const live = $derived(s?.state === 'running' || s?.state === 'paused' || s?.state === 'crashing');
-	const finishing: Record<string, string> = { tests: 'Running the touched tests', base: 'Running the red tests on the base', review: 'Reviewing the commits' };
 </script>
 
 <svelte:head><title>{s ? sessionName(s) : 'Terminal'} · Anvil</title></svelte:head>
 
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
-	<Toolbar title={s ? sessionName(s) : 'Terminal'}>
+	<Toolbar title={s ? sessionName(s) : 'Terminal'} sub={s?.cwd}>
+		{#if goalId}<a class="text-[length:var(--type-control)] underline" href="{resolve('/local/goal')}?id={encodeURIComponent(goalId)}">Open the goal</a>{/if}
 		{#if s?.title}<span class="text-[length:var(--type-caption)] text-muted-foreground">{sessionPlace(s)}</span>{/if}
 		{#if s?.folderGone}<span class="text-[length:var(--type-caption)] text-[var(--ds-warning)]">folder gone</span>{/if}
 		{#if s && !s.folderGone}
-			<a class={btn('ghost')} href="{resolve('/local/review')}?path={encodeURIComponent(s.cwd)}&terminal={encodeURIComponent(s.id)}" aria-label="Back to the review panel">Collapse</a>
+			<a class={btn('ghost')} href="{resolve('/local/review')}?path={encodeURIComponent(s.cwd)}" onclick={() => showInDock(s.id)} aria-label="Back to the review, the session in the dock">Collapse</a>
 		{/if}
 		{#if s?.state}
 			{#if s.state === 'crashing'}<span class="text-[length:var(--type-control)] text-[var(--ds-warning)]" role="status">keeps exiting</span>{/if}
@@ -80,41 +64,13 @@
 			{#if s?.resumable}<button type="button" class={btn()} onclick={() => act(() => terminal.resumeTerminal({ id }))}>Resume</button>{/if}
 		{/if}
 	</Toolbar>
-	<div class="flex min-h-0 min-w-0 flex-col gap-2 px-4 pt-3 pb-4">
+	<div class="flex min-h-0 min-w-0 flex-col gap-2">
 		{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}
-		{#if s}
-			<p class="text-[length:var(--type-control)] text-muted-foreground">
-				{s.cwd}
-				{#if goalId}· <a class="underline" href="{resolve('/local/goal')}?id={encodeURIComponent(goalId)}">Open the goal</a>{/if}
-			</p>
-		{/if}
 		{#if !s || s.running}
-			<div class="flex min-h-0 flex-1 gap-3">
-				{#key id}<Terminal {id} />{/key}
-				{#if proposal}
-					<aside class="w-[28rem] shrink-0 min-h-0">
-						{#if proposal.kind === 'interview'}<InterviewPanel {proposal} />
-						{:else if proposal.kind === 'facts'}<FactsPanel {proposal} />
-						{:else}<ProposalReview {proposal} {onapproved} />{/if}
-					</aside>
-				{:else if (s?.purpose === 'group' || s?.purpose === 'repo') && s.steps.length}
-					<aside class="flex w-[28rem] shrink-0 flex-col gap-2 overflow-auto rounded-md border bg-card p-3" aria-label="Steps">
-						<h2 class="text-lg font-semibold">Steps</h2>
-						<GroupSteps goalId={s.goalId} steps={s.steps} running={live} />
-						{#if s.finishing}
-							<div class="flex items-center gap-2" data-testid="finishing">
-								<span class="text-[length:var(--type-control)]" role="status">finish_group: {finishing[s.finishing] ?? s.finishing}…</span>
-								<button type="button" class={btn()} onclick={() => act(() => goal.stopFinish({ goalId: s.goalId }))}>Stop</button>
-							</div>
-						{/if}
-					</aside>
-				{:else if approved}
-					<aside class="flex w-[28rem] shrink-0 flex-col gap-2 rounded-md border bg-card p-3" aria-label="Approved issue">
-						<h2 class="text-lg font-semibold">{approved.title}</h2>
-						<IssueActions issue={approved} onchange={(i: Issue) => (approved = i)} />
-						<a class="text-[length:var(--type-control)] underline" href="{resolve('/local/issue')}?id={encodeURIComponent(approved.id)}">Open the issue</a>
-					</aside>
-				{/if}
+			<!-- Flush: the terminal runs to the panel's border, which is the panel's resize edge. -->
+			<div class="flex min-h-0 flex-1 bg-black">
+				{#key id}<Terminal {id} flush />{/key}
+				<SessionPanels {id} {s} />
 			</div>
 		{:else}
 			<p class="text-[length:var(--type-control)] text-muted-foreground" role="status">{s.state === 'closed' ? 'Closed' : s.state === 'cancelled' ? 'Cancelled' : s.state === 'paused' ? 'Paused' : 'Ended'} {new Date(s.endedAt).toLocaleString()}{s.exitCode ? ` (exit ${s.exitCode})` : ''}. Its last screen:</p>

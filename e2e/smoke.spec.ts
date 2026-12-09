@@ -2,7 +2,8 @@ import { expect, test } from '@playwright/test';
 import { choose, combobox } from './combobox.ts';
 
 test('page talks to the service: unary call, event stream, saved setting', async ({ page }) => {
-	await page.goto('/');
+	// Settings shows one section at a time; the server's readouts are in Diagnostics.
+	await page.goto('/?section=diagnostics');
 	await expect(page.getByTestId('status')).toHaveText('ok');
 
 	const tick = page.getByTestId('tick');
@@ -10,6 +11,7 @@ test('page talks to the service: unary call, event stream, saved setting', async
 	const first = Number(await tick.textContent());
 	await expect.poll(async () => Number(await tick.textContent())).toBeGreaterThan(first);
 
+	await page.getByRole('link', { name: 'Connection', exact: true }).click();
 	await page.getByLabel('Forgejo base URL').fill('https://forge.example');
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status')).toHaveText('Saved');
@@ -38,7 +40,7 @@ test('the failed banner polls Check, and only the home page holds the health str
 	await page.unroute('**/api/anvil.v1.HealthService/Check');
 	await expect(page.getByTestId('server-failed')).toHaveCount(0, { timeout: 10_000 });
 
-	await page.goto('/');
+	await page.goto('/?section=diagnostics');
 	await expect(page.getByTestId('tick')).not.toHaveText('0');
 	expect(watches).toBeGreaterThan(0);
 });
@@ -54,7 +56,7 @@ test('deep URLs get the app shell', async ({ request }) => {
 // model-settings-flow and the failed-save check (donor browser checks): the model and its thinking level are saved
 // together; a stored model pi no longer lists still shows; a save the server refuses says so and keeps what was typed.
 test('model and thinking save together, a model pi no longer has still shows, a refused save keeps the form', async ({ page }) => {
-	await page.goto('/');
+	await page.goto('/?section=ai');
 	await expect(combobox(page, 'Model')).toBeEnabled();
 	await choose(page, 'Model', /· local\/fast$/);
 	await choose(page, 'Thinking', 'high');
@@ -79,6 +81,7 @@ test('model and thinking save together, a model pi no longer has still shows, a 
 		route.fulfill({ status: 500, json: { code: 'internal', message: 'disk full' } })
 	);
 	await expect(combobox(page, 'Model')).toBeEnabled();
+	await page.getByRole('link', { name: 'Connection', exact: true }).click();
 	await page.getByLabel(/Hide PRs not updated for/).fill('7');
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status')).toContainText('Not saved:');
@@ -87,7 +90,7 @@ test('model and thinking save together, a model pi no longer has still shows, a 
 	await page.unroute('**/api/anvil.v1.SettingsService/UpdateSettings');
 
 	// Back to the defaults the other specs expect.
-	await page.reload();
+	await page.goto('/?section=ai');
 	await choose(page, 'Model', "pi's first model");
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status')).toHaveText('Saved');

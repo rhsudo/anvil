@@ -3,6 +3,8 @@
 // tick runs, the file shows as expected.
 import { pr } from './api.ts';
 import { startRequest } from './optimistic.ts';
+import { updateTab } from './tabs.svelte.ts';
+import { tabKey } from './tabs.ts';
 import type { FileNoise, SymbolRow, ViewedState } from '../client/anvil/v1/pr_pb.ts';
 
 /** Where a jump lands: a symbol row, or the other end of a move. */
@@ -91,6 +93,8 @@ export function setViewedStates(states: ViewedState[]) {
 
 /** Ticks or unticks symbols of one file, or whole files (`ids` empty). */
 export function tick(prRef: PrRef, paths: string[], ids: string[], viewed: boolean) {
+	// Ticking Viewed is acting in the tab: a preview is kept.
+	updateTab(prRef.local ? tabKey({ path: prRef.local.path }) : tabKey({ repo: `${prRef.owner}/${prRef.repo}`, number: prRef.index }), { preview: false });
 	const id = nextId++;
 	const entries = paths.map((path) => ({ id, path, ids, viewed, state: 'pending' as const, error: '' }));
 	review.ticks = [...review.ticks, ...entries];

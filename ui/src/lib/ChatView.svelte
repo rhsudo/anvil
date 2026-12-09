@@ -4,6 +4,7 @@
 	message steers the reply (pi takes it in before its next step) or follows up once it finishes; both are pi's own.
 -->
 <script lang="ts">
+	import Editor from './Editor.svelte';
 	import { fences } from './diagrams/fences.ts';
 	import { onMount } from 'svelte';
 	import { ConnectError } from '@connectrpc/connect';
@@ -11,7 +12,7 @@
 	import { apply, fromHistory, type Chat } from './chat.svelte.ts';
 	import { startRequest } from './optimistic.ts';
 	import { tail } from './tail.ts';
-	import { btn, textarea } from '@anvil/design-system';
+	import { btn } from '@anvil/design-system';
 
 	/** `model`: reopen the saved session (pi has ended) with it before reading. `readonly`: no message box (a finished
 	 * AI review's run, shown as it went). */
@@ -73,13 +74,6 @@
 		}
 	}
 
-	function keydown(e: KeyboardEvent) {
-		// Not while an input method composes a word (its Enter picks the word; Safari's comes with keyCode 229).
-		if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
-			e.preventDefault();
-			send(false);
-		}
-	}
 	const caption = 'text-[length:var(--type-caption)] text-muted-foreground';
 	const running = $derived(chat?.running ?? false);
 </script>
@@ -168,14 +162,17 @@
 			send(false);
 		}}
 	>
-		<textarea
-			class="{textarea} min-h-16 flex-1 resize-y"
-			aria-label="Message"
-			placeholder={running ? 'Steer pi (Enter), or follow up after it finishes' : 'Message pi (Enter sends, Shift+Enter for a new line)'}
-			bind:value={draft}
-			onkeydown={keydown}
-			disabled={!chat}
-		></textarea>
+		<div class="min-w-0 flex-1">
+			<Editor
+				bind:value={draft}
+				label="Message"
+				placeholder={running ? 'Steer pi (Enter), or follow up after it finishes' : 'Message pi (Enter sends, Shift+Enter for a new line)'}
+				height={72}
+				autofocus={false}
+				enterSends
+				onsave={() => chat && send(false)}
+			/>
+		</div>
 		{#if running}
 			<button type="submit" class={btn('primary')} disabled={!draft.trim()} title="pi takes it in before its next step">Steer</button>
 			<button type="button" class={btn()} disabled={!draft.trim()} onclick={() => send(true)} title="pi takes it in once it finishes">Follow up</button>

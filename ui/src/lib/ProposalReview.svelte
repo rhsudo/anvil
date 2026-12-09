@@ -7,10 +7,12 @@
 -->
 <script lang="ts">
 	import { goal, issue } from './api.ts';
+	import Editor from './Editor.svelte';
+	import NoteField from './NoteField.svelte';
 	import { exportAnnotations, type Annotation } from './annotations.ts';
 	import { fences } from './diagrams/fences.ts';
 	import { startRequest } from './optimistic.ts';
-	import { btn, fieldLabel, textarea } from '@anvil/design-system';
+	import { btn, Icon } from '@anvil/design-system';
 	import { Decision, type Proposal } from '../client/anvil/v1/issue_pb.ts';
 
 	let { proposal, onapproved }: { proposal: Proposal; onapproved?: (issueId: string) => void } = $props();
@@ -19,7 +21,6 @@
 	let overall = $state('');
 	let pick = $state<{ text: string; offset: number; length: number; top: number } | null>(null);
 	let draft = $state<{ text: string; offset: number; length: number; comment: string } | null>(null);
-	let editing = $state('');
 	let sending = $state<'pending' | 'failed' | ''>('');
 	let error = $state('');
 	let body = $state<HTMLDivElement>();
@@ -90,16 +91,10 @@
 		getSelection()?.removeAllRanges();
 	}
 
-	function keys(e: KeyboardEvent, ok: () => void, cancel: () => void) {
-		if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !e.isComposing) {
-			e.preventDefault();
-			ok();
-		} else if (e.key === 'Escape') cancel();
-	}
-
 	// Each comment's text is marked in the proposal with the CSS Custom Highlight API, leaving the rendered HTML as is.
-	$effect(() => {
-		if (!body || typeof CSS === 'undefined' || !('highlights' in CSS)) return;
+	/** The comment's text in the rendered proposal, found by its offset in the body's text. */
+	function rangeOf(a: Annotation): Range[] {
+		if (!body) return [];
 		const nodes: Text[] = [];
 		const walk = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
 		while (walk.nextNode()) nodes.push(walk.currentNode as Text);
@@ -109,15 +104,48 @@
 				pos -= n.length;
 			}
 		};
-		const ranges = annotations.flatMap((a) => {
-			const start = at(a.offset);
-			const end = at(a.offset + (a.length ?? a.originalText.length));
-			if (!start || !end) return [];
-			const r = document.createRange();
-			r.setStart(...start);
-			r.setEnd(...end);
-			return [r];
-		});
+		const start = at(a.offset);
+		const end = at(a.offset + (a.length ?? a.originalText.length));
+		if (!start || !end) return [];
+		const r = document.createRange();
+		r.setStart(...start);
+		r.setEnd(...end);
+		return [r];
+	}
+
+	/** Scrolls the panel to a comment's highlight. */
+	function jump(a: Annotation) {
+		const [r] = rangeOf(a);
+		if (!r || !panel) return;
+		panel.scrollTo({ top: r.getBoundingClientRect().top - panel.getBoundingClientRect().top + panel.scrollTop - 48, behavior: 'smooth' });
+	}
+
+	// A/B (2026-12-09): the comment list below the proposal, or in the panel's footer beside the actions.
+	const LAYOUT = 'anvil.annotate.comments';
+	let layout = $state<'below' | 'footer'>(globalThis.localStorage?.getItem(LAYOUT) === 'footer' ? 'footer' : 'below');
+	function setLayout(to: 'below' | 'footer') {
+		layout = to;
+		localStorage.setItem(LAYOUT, to);
+	}
+	let list = $state<HTMLElement>();
+
+	// Clicking a highlight opens its comment in a popover, editable there; it stays until its × (or Esc).
+	let pop = $state<{ id: string; top: number; left: number } | null>(null);
+	/** The popover's width: wide enough to read a comment, never past the panel. */
+	const POP = 460;
+	function clicked(e: MouseEvent) {
+		// A click that ends a selection is the start of a new comment, not a look at one.
+		if (draft || !panel || !getSelection()?.isCollapsed) return;
+		const a = annotations.find((x) => rangeOf(x).some((r) => [...r.getClientRects()].some((b) => e.clientX >= b.left && e.clientX <= b.right && e.clientY >= b.top && e.clientY <= b.bottom)));
+		if (!a) return;
+		const box = rangeOf(a)[0].getBoundingClientRect();
+		const at = panel.getBoundingClientRect();
+		pop = { id: a.id, top: box.bottom - at.top + panel.scrollTop + 4, left: Math.max(12, Math.min(box.left - at.left, at.width - POP - 12)) };
+	}
+
+	$effect(() => {
+		if (!body || typeof CSS === 'undefined' || !('highlights' in CSS)) return;
+		const ranges = annotations.flatMap(rangeOf);
 		CSS.highlights.set('anvil-annotation', new Highlight(...ranges));
 		return () => CSS.highlights.delete('anvil-annotation');
 	});
@@ -145,82 +173,117 @@
 <svelte:window onkeydowncapture={typed} />
 <svelte:document onselectionchange={() => draft || selected()} />
 
-<div bind:this={panel} class="relative flex h-full flex-col gap-3 overflow-auto rounded-md border bg-card p-3" role="region" aria-label="Proposed {noun}">
-	<p class="text-[length:var(--type-caption)] font-medium text-[var(--ds-warning)]">Waiting for you · proposal {proposal.n}</p>
-	<h2 class="text-lg font-semibold" data-testid="proposal-title">{proposal.title}</h2>
-	<div bind:this={body} {@attach fences} class="anvil-markdown" data-testid="proposal-body">
-		<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
-		{@html proposal.bodyHtml}
-	</div>
-	{#if groups.length}
-		<section class="flex flex-col gap-2 rounded-md border p-2" aria-label="Parsed groups">
-			<h3 class="font-semibold">As Anvil reads it: {groups.length} {groups.length === 1 ? 'group' : 'groups'}</h3>
-			{#each groups as g (g.n)}
-				<div>
-					<p class="font-medium">Group {g.n}: {g.title} <span class="text-[length:var(--type-caption)] text-muted-foreground">· facts {g.facts.join(', ')}</span></p>
-					<ul class="ml-4 list-disc text-[length:var(--type-control)]">
-						{#each g.steps as st (st.id)}
-							<li>{st.id} {st.text} <span class="text-muted-foreground">— {st.verify ? st.verify : 'manual'}</span></li>
-						{/each}
-					</ul>
-				</div>
-			{/each}
-		</section>
-	{/if}
-
-	{#if pick}
-		<div class="absolute left-3 z-10 rounded-md border bg-popover p-1 shadow" style="top: {pick.top + 4}px">
-			<!-- mousedown would clear the selection before the click -->
-			<button type="button" class={btn('ghost')} onmousedown={(e) => e.preventDefault()} onclick={() => compose()}>Comment</button>
-		</div>
-	{/if}
-	{#if draft}
-		<div class="flex flex-col gap-1 rounded-md border p-2" role="group" aria-label="New comment">
-			<p class="truncate text-[length:var(--type-caption)] text-muted-foreground">On “{draft.text}”</p>
-			<textarea
-				class={textarea}
-				rows="3"
-				aria-label="Comment"
-				{@attach (el: HTMLTextAreaElement) => el.focus()}
-				bind:value={draft.comment}
-				onkeydown={(e) => keys(e, save, () => (draft = null))}
-			></textarea>
-			<div class="flex gap-2">
-				<button type="button" class={btn()} onclick={save}>Add comment</button>
-				<button type="button" class={btn('ghost')} onclick={() => (draft = null)}>Cancel</button>
+<div class="flex h-full flex-col overflow-hidden rounded-md border bg-card" role="region" aria-label="Proposed {noun}">
+	<div bind:this={panel} class="relative flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3">
+		<div class="flex flex-wrap items-baseline justify-between gap-2">
+			<p class="m-0 text-[length:var(--type-caption)] font-medium text-[var(--ds-warning)]">Waiting for you · proposal {proposal.n}</p>
+			<div class="flex items-center gap-2 text-[11px] text-muted-foreground">
+				{#if annotations.length && layout === 'below'}
+					<button type="button" class="font-mono hover:text-foreground" onclick={() => list?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+						>{annotations.length} {annotations.length === 1 ? 'comment' : 'comments'} ↓</button
+					>
+				{/if}
+				<span role="group" aria-label="Comments layout" class="inline-flex overflow-hidden rounded border border-border">
+					<button type="button" class="px-1.5 py-0.5 aria-pressed:bg-accent aria-pressed:text-foreground" aria-pressed={layout === 'below'} onclick={() => setLayout('below')}>A</button>
+					<button type="button" class="border-l border-border px-1.5 py-0.5 aria-pressed:bg-accent aria-pressed:text-foreground" aria-pressed={layout === 'footer'} onclick={() => setLayout('footer')}>B</button>
+				</span>
 			</div>
 		</div>
-	{/if}
+		<h2 class="m-0 text-lg font-semibold" data-testid="proposal-title">{proposal.title}</h2>
+		<!-- The panel is narrow: the proposal's headings step down to fit it. -->
+		<div
+			bind:this={body}
+			{@attach fences}
+			onclick={clicked}
+			role="presentation"
+			class="anvil-markdown selection:bg-primary/45 selection:text-foreground [&_h1]:text-[18px] [&_h1]:leading-snug [&_h2]:text-[15.5px] [&_h2]:leading-snug [&_h3]:text-[14px] [&_h4]:text-[13.5px]"
+			data-testid="proposal-body"
+		>
+			<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
+			{@html proposal.bodyHtml}
+		</div>
+		{#if groups.length}
+			<section class="flex flex-col gap-2 rounded-md border p-2" aria-label="Parsed groups">
+				<h3 class="m-0 font-semibold">As Anvil reads it: {groups.length} {groups.length === 1 ? 'group' : 'groups'}</h3>
+				{#each groups as g (g.n)}
+					<div>
+						<p class="m-0 font-medium">Group {g.n}: {g.title} <span class="text-[length:var(--type-caption)] text-muted-foreground">· facts {g.facts.join(', ')}</span></p>
+						<ul class="ml-4 list-disc text-[length:var(--type-control)]">
+							{#each g.steps as st (st.id)}
+								<li>{st.id} {st.text} <span class="text-muted-foreground">— {st.verify ? st.verify : 'manual'}</span></li>
+							{/each}
+						</ul>
+					</div>
+				{/each}
+			</section>
+		{/if}
 
+		{#if pick}
+			<div class="absolute left-3 z-10 rounded-md border bg-popover p-1 shadow" style="top: {pick.top + 4}px">
+				<!-- mousedown would clear the selection before the click -->
+				<button type="button" class="{btn('primary')} gap-1.5" onmousedown={(e) => e.preventDefault()} onclick={() => compose()}><Icon name="comment" size={14} />Comment</button>
+			</div>
+		{/if}
+		{#if draft}
+			<div class="flex flex-col gap-1 rounded-md border p-2" role="group" aria-label="New comment">
+				<p class="m-0 truncate text-[length:var(--type-caption)] text-muted-foreground">On “{draft.text}”</p>
+				<Editor bind:value={draft.comment} label="Comment" height={110} onsave={save} oncancel={() => (draft = null)} />
+				<div class="flex gap-2">
+					<button type="button" class={btn()} onclick={save}>Add comment</button>
+					<button type="button" class={btn('ghost')} onclick={() => (draft = null)}>Cancel</button>
+				</div>
+			</div>
+		{/if}
+
+		{#if pop}
+			{#each annotations.filter((x) => x.id === pop?.id) as a (a.id)}
+				<div
+					class="absolute z-20 flex max-w-[calc(100%-24px)] flex-col gap-1.5 rounded-md border bg-popover p-2 shadow-lg"
+					style="top: {pop.top}px; left: {pop.left}px; width: {POP}px"
+					role="dialog"
+					aria-label="Comment"
+					tabindex="-1"
+					onkeydown={(e) => e.key === 'Escape' && !e.defaultPrevented && (pop = null)}
+				>
+					<button type="button" class="absolute top-1 right-1 grid size-6 place-content-center rounded text-muted-foreground hover:bg-muted hover:text-foreground" aria-label="Close" onclick={() => (pop = null)}
+						><Icon name="x" size={14} /></button
+					>
+					<div class="pr-7"><NoteField bind:value={a.text} label="Comment" onremove={() => ((annotations = annotations.filter((x) => x.id !== a.id)), (pop = null))} /></div>
+				</div>
+			{/each}
+		{/if}
+
+		{#if layout === 'below'}{@render comments('flex flex-col gap-2')}{/if}
+	</div>
+
+	<!-- Always in view: the overall comment and the decision. -->
+	<footer class="flex flex-col gap-2 border-t border-border bg-card p-3">
+		{#if layout === 'footer' && annotations.length}
+			<details open class="group/c">
+				<summary class="cursor-pointer text-[length:var(--type-caption)] text-muted-foreground">{annotations.length} {annotations.length === 1 ? 'comment' : 'comments'}</summary>
+				<div class="mt-1.5 max-h-40 overflow-auto">{@render comments('flex flex-col gap-1.5')}</div>
+			</details>
+		{/if}
+		<NoteField bind:value={overall} label="Overall comment" placeholder="Anything about the {noun} as a whole." />
+		{#if error}<p role="alert" class="m-0 text-[var(--ds-danger)]">{error}</p>{/if}
+		<div class="flex flex-wrap gap-2">
+			<button type="button" class={btn('primary')} disabled={sending === 'pending'} onclick={() => decide(Decision.APPROVE)}>Approve</button>
+			<button type="button" class={btn()} disabled={sending === 'pending' || !all.length} onclick={() => decide(Decision.APPROVE_WITH_FEEDBACK)}>Approve with feedback</button>
+			<button type="button" class={btn()} disabled={sending === 'pending' || !all.length} onclick={() => decide(Decision.DENY)}>Deny with feedback</button>
+			{#if sending === 'pending'}<span class="self-center text-[length:var(--type-caption)] text-muted-foreground" role="status">Sending…</span>{/if}
+		</div>
+	</footer>
+</div>
+
+{#snippet comments(cls: string)}
 	{#if annotations.length}
-		<ul class="flex flex-col gap-2" aria-label="Comments">
+		<ul bind:this={list} class="m-0 list-none pl-0 {cls}" aria-label="Comments">
 			{#each annotations as a (a.id)}
 				<li class="rounded-md border p-2 text-[length:var(--type-control)]">
-					<p class="truncate text-muted-foreground">“{a.originalText}”</p>
-					{#if editing === a.id}
-						<textarea class={textarea} rows="2" aria-label="Edit comment" bind:value={a.text} onkeydown={(e) => keys(e, () => (editing = ''), () => (editing = ''))}></textarea>
-					{:else if a.text}
-						<p>{a.text}</p>
-					{/if}
-					<div class="flex gap-1">
-						<button type="button" class={btn('ghost')} onclick={() => (editing = editing === a.id ? '' : a.id)}>{editing === a.id ? 'Done' : 'Edit'}</button>
-						<button type="button" class={btn('ghost')} onclick={() => (annotations = annotations.filter((x) => x.id !== a.id))}>Delete</button>
-					</div>
+					<button type="button" class="block w-full truncate text-left text-muted-foreground hover:text-foreground" title="Show it in the {noun}" onclick={() => jump(a)}>“{a.originalText}”</button>
+					<NoteField bind:value={a.text} label="Comment" onremove={() => (annotations = annotations.filter((x) => x.id !== a.id))} />
 				</li>
 			{/each}
 		</ul>
 	{/if}
-
-	<label class="flex flex-col gap-1">
-		<span class={fieldLabel}>Overall comment</span>
-		<textarea class={textarea} rows="3" bind:value={overall} placeholder="Anything about the {noun} as a whole."></textarea>
-	</label>
-
-	{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}
-	<div class="flex flex-wrap gap-2">
-		<button type="button" class={btn('primary')} disabled={sending === 'pending'} onclick={() => decide(Decision.APPROVE)}>Approve</button>
-		<button type="button" class={btn()} disabled={sending === 'pending' || !all.length} onclick={() => decide(Decision.APPROVE_WITH_FEEDBACK)}>Approve with feedback</button>
-		<button type="button" class={btn()} disabled={sending === 'pending' || !all.length} onclick={() => decide(Decision.DENY)}>Deny with feedback</button>
-		{#if sending === 'pending'}<span class="self-center text-[length:var(--type-caption)] text-muted-foreground" role="status">Sending…</span>{/if}
-	</div>
-</div>
+{/snippet}

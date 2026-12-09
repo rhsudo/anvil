@@ -209,9 +209,9 @@ impl Issues {
             .map_err(down)
     }
 
-    /// Links the PR at `url` (its page on the configured Forgejo), for the reader.
-    pub async fn link_url(&self, id: &str, url: &str) -> Result<(), AppError> {
-        let msg = issue::LinkUrl(id.to_owned(), url.to_owned());
+    /// Links the PR at `url` (its page on the configured Forgejo), for the reader or an agent's `issue_link_pr`.
+    pub async fn link_url(&self, actor: Actor, id: &str, url: &str) -> Result<(), AppError> {
+        let msg = issue::LinkUrl(actor, id.to_owned(), url.to_owned());
         self.server.send(msg).await.map_err(down)?
     }
 
@@ -280,7 +280,7 @@ pub mod issue {
         pub url: String,
     }
     pub struct CheckLinks(pub String);
-    pub struct LinkUrl(pub String, pub String);
+    pub struct LinkUrl(pub Actor, pub String, pub String);
     pub struct Repo(pub String);
 
     requests!(IssuesServer, Call {
@@ -497,7 +497,7 @@ impl HandleCall<issue::Repo> for IssuesServer {
 impl HandleCall<issue::LinkUrl> for IssuesServer {
     async fn handle_call(
         &mut self,
-        issue::LinkUrl(id, url): issue::LinkUrl,
+        issue::LinkUrl(actor, id, url): issue::LinkUrl,
         _: &Ctx<Self>,
     ) -> Reply<Self, issue::LinkUrl> {
         let base = match crate::actors::base(&self.db.pool).await {
@@ -515,7 +515,7 @@ impl HandleCall<issue::LinkUrl> for IssuesServer {
             ))));
         };
         let url = format!("{}/{repo}/pulls/{number}", base.trim_end_matches('/'));
-        Reply::now(self.db.link(&Actor::Reader, &id, &repo, number, &url).await)
+        Reply::now(self.db.link(&actor, &id, &repo, number, &url).await)
     }
 }
 
@@ -926,6 +926,7 @@ impl Db {
             .map(|(stage, n, markdown, json, created_ms)| IssueStage {
                 stage,
                 n: n as i32,
+                html: anvil_core::markdown::render(&markdown, &Default::default(), 3),
                 markdown,
                 json,
                 created_ms,
@@ -987,6 +988,7 @@ impl Db {
         let links = self.links(id).await?;
         let markdown = export(&issue, &stages, &evidence, &events);
         Ok(GetIssueResponse {
+            body_html: anvil_core::markdown::render(&issue.body, &Default::default(), 3),
             issue: Some(issue).into(),
             stages,
             markdown,

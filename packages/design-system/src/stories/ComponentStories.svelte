@@ -19,6 +19,8 @@
 		PaneTitle,
 		PRHeader,
 		ProgressBar,
+		Skeleton,
+		Spinner,
 		PRTabs,
 		QueueTable,
 		SearchField,
@@ -278,6 +280,8 @@
 				<span class="font-mono text-[12px] text-muted-foreground">4/6 checks</span>
 				<ProgressBar value={66} label="Checks passed" />
 			</div>
+			<span class="flex items-center gap-2 font-sans text-[12px] text-muted-foreground"><Spinner label="Reading the checkout" /> Reading the checkout…</span>
+			<Skeleton lines={4} class="w-[320px]" />
 			<KeyValue key="head" value="6641257" />
 			<KeyValue key="base" value="main" />
 		</div>
@@ -306,7 +310,7 @@
 
 	<StorySection title="Sidebar and tab strip" note="The persistent 208px sidebar, or a 52px rail; the open PRs above the screen with their state dot.">
 		<div class="flex h-[360px] overflow-hidden rounded-[var(--ds-radius)] border border-border">
-			<Sidebar groups={navGroups} {pinned} current={currentNav} collapsed={railCollapsed} onNavigate={(id: string) => (currentNav = id)} />
+			<Sidebar groups={navGroups} {pinned} current={currentNav} collapsed={railCollapsed} onNavigate={(id: string) => (currentNav = id)} onToggle={() => (railCollapsed = !railCollapsed)} />
 			<div class="flex min-w-0 flex-1 flex-col">
 				<TabStrip
 					tabs={tabs}
@@ -314,8 +318,6 @@
 					onSelect={(id: string) => (activeTab = id)}
 					onClose={() => {}}
 					onNew={() => {}}
-					railCollapsed={railCollapsed}
-					onToggleRail={() => (railCollapsed = !railCollapsed)}
 					onPalette={() => (paletteOpen = true)}
 				/>
 				<div class="grid flex-1 place-items-center bg-background font-sans text-[13px] text-muted-foreground">

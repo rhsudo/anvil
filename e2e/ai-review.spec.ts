@@ -1,3 +1,5 @@
+import { typeIn } from './editor.ts';
+import { choose } from './combobox.ts';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -38,16 +40,19 @@ test('an AI review of a local checkout puts its findings at their lines and copi
 	await context.grantPermissions(['clipboard-read', 'clipboard-write']);
 	const dir = repo();
 	await page.goto('/local');
+	await page.getByRole('button', { name: '+ Repository' }).click();
 	await page.getByLabel('Repository folder').fill(dir);
 	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	await page.getByTestId('worktree').filter({ hasText: 'review-me' }).click();
 	await expect(page.getByTestId('local-title')).toHaveText('review-me vs main');
 
 	await page.getByRole('link', { name: 'Review' }).click();
-	await page.getByLabel('Prompt').selectOption('deep');
+	await choose(page, 'Prompt', /^Deep/);
 	await page.getByRole('button', { name: 'Run review' }).click();
 	// The verdict is counted from the findings, not taken from pi.
-	await expect(page.getByTestId('verdict')).toHaveText('Issues Found · 1 important · 3 nit · 1 pre-existing · confidence 0.8');
+	await expect(page.getByTestId('verdict')).toHaveText('Issues Found');
+	const review = page.getByTestId('ai-review');
+	for (const part of ['Confidence 80%', 'Important 1', 'Nit 3', 'Pre-existing 1']) await expect(review).toContainText(part);
 	await expect(page.getByTestId('unplaced-finding')).toHaveCount(3);
 
 	// A finding opens Changes at its lines; the range's rows are tinted.
@@ -63,7 +68,7 @@ test('an AI review of a local checkout puts its findings at their lines and copi
 
 	// Edited, a finding is the reader's.
 	await a.getByTestId('draft').getByRole('button', { name: 'Edit' }).click();
-	await page.getByRole('textbox', { name: 'Comment' }).fill('Fixed wording.');
+	await typeIn(page, page, 'Comment', 'Fixed wording.');
 	await page.getByRole('button', { name: 'Save draft' }).click();
 	await expect(a.getByTestId('draft')).toContainText('Fixed wording.');
 	await expect(a.getByTestId('draft')).not.toContainText('AI review');
@@ -71,7 +76,7 @@ test('an AI review of a local checkout puts its findings at their lines and copi
 	// A note of one's own, kept and never sent.
 	// Unified: the deleted rows come first, so the last row numbered 2 is new line 2.
 	await gutterPlus(b.locator('[data-line="2"]').last(), page);
-	await page.getByRole('textbox', { name: 'Comment' }).fill('Mine too.');
+	await typeIn(page, page, 'Comment', 'Mine too.');
 	await expect(page.getByRole('button', { name: 'Comment now' })).toHaveCount(0);
 	await page.getByRole('button', { name: 'Add to review' }).click();
 	await expect(b.getByTestId('draft').filter({ hasText: 'Mine too.' })).toBeVisible();
@@ -90,6 +95,7 @@ test('an AI review of a local checkout puts its findings at their lines and copi
 	// owner, repo and index; their worktree tells them apart).
 	const other = repo();
 	await page.getByRole('link', { name: 'Local' }).click();
+	await page.getByRole('button', { name: '+ Repository' }).click();
 	await page.getByLabel('Repository folder').fill(other);
 	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	await page.getByRole('region', { name: basename(other) }).getByTestId('worktree').filter({ hasText: 'review-me' }).click();

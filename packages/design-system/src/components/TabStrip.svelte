@@ -10,8 +10,7 @@
 		onSelect,
 		onClose,
 		onNew,
-		railCollapsed = false,
-		onToggleRail,
+		onPin,
 		onPalette
 	}: {
 		tabs: TabData[];
@@ -19,8 +18,8 @@
 		onSelect?: (id: string) => void;
 		onClose?: (id: string) => void;
 		onNew?: () => void;
-		railCollapsed?: boolean;
-		onToggleRail?: () => void;
+		/** Keeps a preview tab (double-click). */
+		onPin?: (id: string) => void;
 		onPalette?: () => void;
 	} = $props();
 
@@ -29,7 +28,10 @@
 		draft: 'bg-[var(--ds-meta)]',
 		merged: 'bg-[var(--ds-info)]',
 		closed: 'bg-[var(--ds-danger)]',
-		checks: 'bg-[var(--ds-warning)]'
+		checks: 'bg-[var(--ds-warning)]',
+		running: 'animate-pulse bg-[var(--ds-brand)]',
+		ready: 'bg-[var(--ds-success)] ring-2 ring-[var(--ds-success)]/30',
+		attention: 'bg-[var(--ds-warning)]'
 	};
 </script>
 
@@ -46,12 +48,13 @@
 					aria-selected={selected}
 					title={item.number ? `${item.title} · #${item.number}` : item.title}
 					onclick={() => onSelect?.(item.id)}
+					ondblclick={() => item.preview && onPin?.(item.id)}
 					onauxclick={(event) => {
 						if (event.button === 1) onClose?.(item.id);
 					}}
 				>
 					<i class="block size-[7px] flex-none rounded-full {dotTone[item.status]}" title={item.status}></i>
-					<span class={tabTitle}>{item.title}</span>
+					<span class="{tabTitle} {item.preview ? 'italic' : ''}">{item.title}</span>
 					{#if item.number}<span class="{tabNum} text-[12px]">#{item.number}</span>{/if}
 				</button>
 				<button type="button" class={tabClose} aria-label="Close {item.number ? `#${item.number}` : item.title}" onclick={() => onClose?.(item.id)}>
@@ -63,18 +66,12 @@
 	<button type="button" class={tabNew} title={onPalette ? 'Open a pull request — ⌘K' : 'Open a pull request'} aria-label="Open a pull request" onclick={onNew}>
 		<Icon name="plus" size={14} />
 	</button>
-	<div class={stripTools}>
-		<!-- A chip only for what its host wires: an unwired one would look like it works. -->
-		{#if onToggleRail}
-			<button type="button" class={chipBtn} title="Collapse sidebar — ⌘B" aria-pressed={railCollapsed} onclick={onToggleRail}>
-				<Icon name="panel" size={13} />
-				<span>⌘B</span>
-			</button>
-		{/if}
-		{#if onPalette}
+	<!-- A chip only for what its host wires: an unwired one would look like it works. -->
+	{#if onPalette}
+		<div class={stripTools}>
 			<button type="button" class={chipBtn} title="Command palette — ⌘K" onclick={onPalette}>
 				<span>⌘K</span>
 			</button>
-		{/if}
-	</div>
+		</div>
+	{/if}
 </div>

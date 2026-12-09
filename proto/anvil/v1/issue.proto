@@ -109,6 +109,8 @@ message IssueStage {
   string markdown = 3;
   string json = 4;
   int64 created_ms = 5;
+  // The markdown as sanitized HTML; set by GetIssue.
+  string html = 6;
 }
 
 message ListIssuesRequest {}
@@ -130,6 +132,8 @@ message GetIssueResponse {
   repeated IssueEvent events = 4;
   repeated IssueEvidence evidence = 5;
   repeated IssueLink links = 6;
+  // The issue's body as sanitized HTML.
+  string body_html = 7;
 }
 
 message SaveIssueRequest {

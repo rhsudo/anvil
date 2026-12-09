@@ -1,7 +1,7 @@
 <script lang="ts">
 	// A pan-and-zoom canvas for a rendered diagram (ported from the donor's components/DiagramCanvas.tsx). Inline
-	// (`preview`) it renders at a readable scale in a box as tall as the diagram; a wide one pans sideways and a vertical
-	// wheel scrolls the page. `expanded` fills its container and a plain wheel pans. Drag pans, ⌘/Ctrl-wheel zooms at the
+	// (`preview`) the whole diagram fits a box at most PREVIEW_MAX_HEIGHT tall (⤢ opens it large); a vertical wheel
+	// scrolls the page. `expanded` fills its container and a plain wheel pans. Drag pans, ⌘/Ctrl-wheel zooms at the
 	// pointer, and the focused canvas takes arrows, + / − and 0. Panning moves the art with a transform only.
 	import { btn } from '@anvil/design-system';
 	import {
@@ -111,13 +111,19 @@
 	const button = `${btn('ghost')} border bg-card px-2 py-0.5 disabled:opacity-40`;
 </script>
 
-<div
-	{@attach measure}
-	class="relative w-full overflow-hidden rounded-md border bg-card {mode === 'expanded' ? 'h-full' : ''}"
-	data-mode={mode}
-	data-scale={view.scale.toFixed(3)}
-	style:height={preview ? `${preview.height}px` : undefined}
->
+<div class="flex w-full flex-col overflow-hidden rounded-md border bg-card {mode === 'expanded' ? 'h-full' : ''}" data-mode={mode} data-scale={view.scale.toFixed(3)}>
+	<!-- Its own row, so the controls never sit over the art. -->
+	<div class="flex justify-end gap-1 border-b px-2 py-1.5">
+		<button type="button" class={button} aria-label="Zoom out" title="Zoom out (−)" disabled={view.scale <= low + 1e-6} onclick={() => zoom(1 / ZOOM_STEP)}>−</button>
+		<button type="button" class={button} aria-label="Zoom in" title="Zoom in (+)" disabled={view.scale >= MAX_SCALE - 1e-6} onclick={() => zoom(ZOOM_STEP)}>+</button>
+		<button type="button" class={button} aria-label="Fit diagram" title="Fit the whole diagram" onclick={() => (moved = fitView(art, box))}>Fit</button>
+		<button type="button" class={button} aria-label="Reset view" title="Reset view (0)" disabled={!moved} onclick={() => (moved = undefined)}>Reset</button>
+		{#if onExpand}
+			<button type="button" class={button} aria-label="Expand diagram" title="Expand diagram" aria-haspopup="dialog" onclick={onExpand}>⤢</button>
+		{/if}
+		<button type="button" class={button} aria-label={copied ? 'Copied diagram source' : 'Copy diagram source'} onclick={copy}>{copied ? 'Copied' : 'Copy'}</button>
+	</div>
+<div {@attach measure} class="relative shrink-0 overflow-hidden {mode === 'expanded' ? 'min-h-0 flex-1' : ''}" style:height={preview ? `${preview.height}px` : undefined}>
 	<!-- The canvas pans and zooms from the keyboard once focused, as the donor's does. -->
 	<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 	<div
@@ -160,14 +166,5 @@
 			? 'Drag, scroll or use the arrow keys to pan · ⌘-scroll or + / − to zoom · 0 resets'
 			: 'Drag or use the arrow keys to pan. Plus and minus zoom, 0 resets.'}
 	</span>
-	<div class="absolute top-2 right-2 flex gap-1">
-		<button type="button" class={button} aria-label="Zoom out" title="Zoom out (−)" disabled={view.scale <= low + 1e-6} onclick={() => zoom(1 / ZOOM_STEP)}>−</button>
-		<button type="button" class={button} aria-label="Zoom in" title="Zoom in (+)" disabled={view.scale >= MAX_SCALE - 1e-6} onclick={() => zoom(ZOOM_STEP)}>+</button>
-		<button type="button" class={button} aria-label="Fit diagram" title="Fit the whole diagram" onclick={() => (moved = fitView(art, box))}>Fit</button>
-		<button type="button" class={button} aria-label="Reset view" title="Reset view (0)" disabled={!moved} onclick={() => (moved = undefined)}>Reset</button>
-		{#if onExpand}
-			<button type="button" class={button} aria-label="Expand diagram" title="Expand diagram" aria-haspopup="dialog" onclick={onExpand}>⤢</button>
-		{/if}
-		<button type="button" class={button} aria-label={copied ? 'Copied diagram source' : 'Copy diagram source'} onclick={copy}>{copied ? 'Copied' : 'Copy'}</button>
-	</div>
+</div>
 </div>

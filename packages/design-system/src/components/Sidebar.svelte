@@ -1,6 +1,6 @@
 <script lang="ts">
-	// The persistent target for every destination: 208px, or a 78px rail (wide enough for the traffic lights above it).
-	// It starts under the title bar; the brand lives in the bar's corner (AppShell).
+	// The persistent target for every destination: 164px, or a 78px icon rail.
+	// It starts under the title bar; the brand lives in the bar's corner (AppShell). Its foot holds the collapse toggle.
 	import { nav, navBadge, navBadgeHot, navCaption, navItem, sideFoot, sidebar } from '../classes.ts';
 	import Icon from './Icon.svelte';
 	import type { NavGroupData, NavItemData } from '../types.ts';
@@ -12,6 +12,7 @@
 		current,
 		collapsed = false,
 		onNavigate,
+		onToggle,
 		children
 	}: {
 		groups: NavGroupData[];
@@ -21,6 +22,8 @@
 		current?: string;
 		collapsed?: boolean;
 		onNavigate?: (id: string) => void;
+		/** Collapse or expand the sidebar (⌘B); without it, no toggle shows. */
+		onToggle?: () => void;
 		/** Extra content above the pinned items. */
 		children?: Snippet;
 	} = $props();
@@ -34,15 +37,22 @@
 
 <nav class={sidebar} style:width aria-label="Anvil">
 	<div class={nav}>
-		{#each groups as group (group.caption)}
-			{#if !collapsed}<p class={navCaption}>{group.caption}</p>{/if}
+		{#each groups as group, i (group.caption)}
+			<!-- Beside the rail a rule stands in for the caption between groups. -->
+			{#if !collapsed}<p class={navCaption}>{group.caption}</p>{:else if i > 0}<div class="mx-2 my-1.5 border-t border-border" role="separator"></div>{/if}
 			{#each group.items as item (item.id)}{@render navButton(item)}{/each}
 		{/each}
 	</div>
 	{#if children}{@render children()}{/if}
-	{#if pinned.length}
+	{#if pinned.length || onToggle}
 		<div class="{sideFoot} {collapsed ? 'px-1.5' : ''}">
 			{#each pinned as item (item.id)}{@render navButton(item)}{/each}
+			{#if onToggle}
+				<button type="button" class={itemClass()} title="{collapsed ? 'Expand' : 'Collapse'} sidebar — ⌘B" aria-pressed={collapsed} onclick={onToggle}>
+					<Icon name="panel" size={15} class="opacity-85" />
+					{#if !collapsed}<span>Collapse</span>{/if}
+				</button>
+			{/if}
 		</div>
 	{/if}
 </nav>

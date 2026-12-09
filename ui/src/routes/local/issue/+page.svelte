@@ -2,19 +2,21 @@
 	One issue (goals/new-issue, goals/workflow-in-app): the issue, its type and state, Save or File on Forgejo while it
 	can be, and one timeline: each proposal with your decision and feedback, the conversation read from the session's
 	transcript, every recorded change with who made it, and the comments. It follows the issue live (WatchIssue).
-	Close needs evidence, Park a reason; Archive hides it from the lists and keeps it. Export as markdown downloads the
+	Close needs evidence, Park a reason; Archive hides it from the lists and keeps it. Copy as Markdown copies the
 	whole record. A saved issue can be set up as a goal (goals/group-sessions), and links to its goals.
 -->
 <script lang="ts">
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
-	import { goto } from '$app/navigation';
+	import { showInDock } from '#lib/terminals.svelte.ts';
 	import { goal, issue as issues } from '#lib/api.ts';
 	import type { Goal } from '../../../client/anvil/v1/goal_pb.ts';
 	import IssueActions from '#lib/IssueActions.svelte';
 	import IssueState from '#lib/IssueState.svelte';
-	import { btn, input, SplitButton, textarea, Toolbar } from '@anvil/design-system';
+	import { btn, input, SplitButton, tag, toneText, Toolbar } from '@anvil/design-system';
+	import Editor from '#lib/Editor.svelte';
+	import { fences } from '#lib/diagrams/fences.ts';
 	import type { GetIssueResponse, IssueEvent } from '../../../client/anvil/v1/issue_pb.ts';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
@@ -56,8 +58,8 @@
 	const who = (e: IssueEvent) => (e.actor === 'reader' ? 'You' : e.actor === 'session' ? `Session ${e.actorRef.slice(0, 8)}` : e.actorRef);
 
 	type Entry =
-		| { kind: 'proposal'; at: number; n: number; markdown: string; decision: string; feedback: string; by: string }
-		| { kind: 'conversation'; at: number; markdown: string }
+		| { kind: 'proposal'; at: number; n: number; html: string; decision: string; feedback: string; by: string }
+		| { kind: 'conversation'; at: number; html: string }
 		| { kind: 'event'; at: number; by: string; text: string; body: string };
 
 	/** One event in words: what changed, and the text it carries (a comment, a reason, evidence). */
@@ -102,14 +104,14 @@
 					kind: 'proposal',
 					at: Number(s.createdMs),
 					n: s.n,
-					markdown: s.markdown,
+					html: s.html,
 					decision: words(j.decision ?? 'not decided'),
 					feedback: text(j.feedback),
 					by: proposedBy.get(s.n) ?? ''
 				};
 			});
 		const talk = got.stages.find((s) => s.stage === 'interview');
-		if (talk) out.push({ kind: 'conversation', at: Number(talk.createdMs), markdown: talk.markdown });
+		if (talk) out.push({ kind: 'conversation', at: Number(talk.createdMs), html: talk.html });
 		for (const e of got.events) {
 			if (e.action === 'proposed' || e.action === 'decided') continue;
 			out.push({ kind: 'event', at: Number(e.atMs), by: who(e), ...describe(e) });
@@ -141,8 +143,7 @@
 		error = '';
 		try {
 			const r = mode === 'setup' ? await goal.startSetup({ issueId: id, kind: cli }) : await goal.oneShot({ issueId: id, kind: cli, openPr });
-			// eslint-disable-next-line svelte/no-navigation-without-resolve -- the route is resolved; only the query differs
-			await goto(`${resolve('/local/terminal')}?id=${encodeURIComponent(r.sessionId)}`);
+			showInDock(r.sessionId);
 		} catch (e) {
 			error = ConnectError.from(e).rawMessage;
 		} finally {
@@ -151,6 +152,16 @@
 	}
 
 	let comment = $state('');
+	/** The comment editor opens on request: it takes focus when it mounts, which would scroll the page to it. */
+	let commentOpen = $state(false);
+	/** Link PR opens its field on request, as + Comment. */
+	let linking = $state(false);
+	/** A section's header: tinted, with a border under it, as the guide's and the goal's. */
+	const bar = 'flex h-11 items-center gap-3 border-b border-border bg-[color-mix(in_oklab,var(--card)_85%,var(--muted))] px-6';
+	const row = 'flex h-11 items-center gap-3 px-6';
+	const heading = 'm-0 min-w-0 flex-1 text-[15px] font-semibold';
+	const caption = 'text-[length:var(--type-control)] text-muted-foreground';
+	const pill = 'inline-flex h-[18px] flex-none items-center rounded-[var(--ds-radius)] border border-current/40 px-1.5 font-sans text-[11px] leading-none';
 	let commenting = $state(false);
 	async function addComment() {
 		commenting = true;
@@ -158,6 +169,7 @@
 		try {
 			await issues.addIssueComment({ id, body: comment });
 			comment = '';
+			commentOpen = false;
 		} catch (e) {
 			error = ConnectError.from(e).rawMessage;
 		} finally {
@@ -171,6 +183,7 @@
 		try {
 			await issues.linkIssuePr({ id, url: prUrl });
 			prUrl = '';
+			linking = false;
 		} catch (e) {
 			error = ConnectError.from(e).rawMessage;
 		}
@@ -185,13 +198,17 @@
 		}
 	}
 
-	function exportMarkdown() {
+	// The window of the desktop app ignores browser downloads, so the markdown goes to the clipboard.
+	let copied = $state(false);
+	async function copyMarkdown() {
 		if (!got?.issue) return;
-		const a = document.createElement('a');
-		a.href = URL.createObjectURL(new Blob([got.markdown], { type: 'text/markdown' }));
-		a.download = `${got.issue.title.replace(/[^\w -]+/g, '').trim() || 'issue'}.md`;
-		a.click();
-		URL.revokeObjectURL(a.href);
+		try {
+			await navigator.clipboard.writeText(got.markdown);
+			copied = true;
+			setTimeout(() => (copied = false), 1500);
+		} catch (e) {
+			error = e instanceof Error ? e.message : String(e);
+		}
 	}
 </script>
 
@@ -199,102 +216,149 @@
 
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
 	<Toolbar title={got?.issue?.title ?? 'Issue'}>
-		{#snippet lead()}<a class="font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground hover:text-foreground" href={resolve('/local')}>← Local</a>{/snippet}
+		{#snippet lead()}<a class="whitespace-nowrap font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground hover:text-foreground" href={resolve('/goals')}>← Goals</a>{/snippet}
 		{#if got?.issue}
 			{#if !got.issue.archivedMs}<button type="button" class={btn()} onclick={archive}>Archive</button>{/if}
-			<button type="button" class={btn()} onclick={exportMarkdown}>Export as markdown</button>
+			<button type="button" class={btn()} onclick={copyMarkdown}>{copied ? 'Copied' : 'Copy as Markdown'}</button>
 		{/if}
 	</Toolbar>
 	<div class="min-h-0 overflow-y-auto">
-		<div class="mx-auto flex max-w-5xl flex-col gap-4 px-6 pt-4 pb-8">
-			{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}
-			{#if streamError}<p role="status" class="text-[length:var(--type-caption)] text-[var(--ds-warning)]">Reconnecting: {streamError}</p>{/if}
-			{#if got?.issue}
-				{@const i = got.issue}
-				<p class="text-[length:var(--type-caption)] text-muted-foreground">
-					{i.cwd} · {new Date(Number(i.createdMs)).toLocaleString()}{#if i.archivedMs}&nbsp;· archived {new Date(Number(i.archivedMs)).toLocaleString()}{/if}
-				</p>
-				<IssueActions issue={i} />
-				{#if i.state}<IssueState issue={i} />{/if}
-				{#if (i.progress === 'saved' || i.progress === 'filed') && (i.state === 'open' || i.state === 'in_progress') && !live}
-					<div class="flex flex-wrap gap-2">
-						<SplitButton label={startLabel} items={startItems} disabled={starting} onclick={start} />
-					</div>
-				{/if}
-				{#if goals.length}
-					<ul class="flex flex-col gap-1 text-[length:var(--type-control)]" aria-label="Goals of this issue">
-						{#each goals as g (g.id)}
-							<li><a class="underline" href="{resolve('/local/goal')}?id={encodeURIComponent(g.id)}">Goal: {g.title}</a> <span class="text-muted-foreground">· {g.progress.replaceAll('_', ' ')}</span></li>
-						{/each}
-					</ul>
-				{/if}
-				<pre class="whitespace-pre-wrap rounded-md border bg-card p-3 font-sans text-[length:var(--type-prose)]" data-testid="issue-body">{i.body}</pre>
-				{#if i.replaces}<p class="text-[length:var(--type-control)] text-muted-foreground" data-testid="issue-replaces">Was: {i.replaces}</p>{/if}
+		{#if error}<p role="alert" class="px-6 pt-3 text-[var(--ds-danger)]">{error}</p>{/if}
+		{#if streamError}<p role="status" class="px-6 pt-3 text-[length:var(--type-caption)] text-[var(--ds-warning)]">Reconnecting: {streamError}</p>{/if}
+		{#if got?.issue}
+			{@const i = got.issue}
+			<!-- Where the issue stands, as pills: its folder, when it was written, its goals with their states. -->
+			<div class="flex flex-wrap items-center gap-1.5 border-b border-border px-6 py-2.5">
+				<span class="{tag} font-mono" title="Folder">{i.cwd}</span>
+				<span class={tag}>{new Date(Number(i.createdMs)).toLocaleString()}</span>
+				{#if i.archivedMs}<span class="{pill} {toneText('muted')}">archived {new Date(Number(i.archivedMs)).toLocaleString()}</span>{/if}
+				{#each goals as g (g.id)}
+					<!-- A link, and looks it: the brand colour and an arrow, underlined on hover. -->
+					<a class="{tag} group/l min-w-0 hover:bg-accent" href="{resolve('/local/goal')}?id={encodeURIComponent(g.id)}" aria-label="Goal: {g.title}"
+						><span class="text-muted-foreground">Goal</span><span class="truncate text-[var(--ds-brand)] group-hover/l:underline">{g.title}</span><span class="text-muted-foreground"
+							>· {g.progress.replaceAll('_', ' ')}</span
+						><span class="text-[var(--ds-brand)]" aria-hidden="true">→</span></a
+					>
+				{/each}
+			</div>
 
-				<section aria-label="Pull requests" class="flex flex-col gap-2">
-					{#if got.links.length}
-						<ul class="flex flex-col gap-1 text-[length:var(--type-control)]">
+			<section aria-label="Status" class="border-b border-border/50">
+				<div class={bar}><h2 class={heading}>Status</h2></div>
+				<div class="flex flex-col gap-2.5 px-6 py-3.5">
+					<IssueActions issue={i} />
+					{#if i.state}<IssueState issue={i} />{/if}
+					<!-- The PRs that close the issue when all have merged; + Link PR opens its field below, as Close… does. -->
+					<div class="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-4" aria-label="Pull requests" role="group">
+						<span class="font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground">PRs</span>
+						<ul class="m-0 flex list-none flex-wrap items-center gap-1.5 pl-0">
 							{#each got.links as l (l.url)}
 								<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the PR on Forgejo -->
-								<li data-testid="issue-link"><a class="underline" href={l.url} target="_blank" rel="noreferrer">{l.repo}#{l.number}</a></li>
+								<li data-testid="issue-link"><a class="{tag} text-[var(--ds-brand)] hover:bg-accent hover:underline" href={l.url} target="_blank" rel="noreferrer">{l.repo}#{l.number} ↗</a></li>
+							{:else}
+								<li class={caption}>None linked.</li>
 							{/each}
+							<li><button type="button" class={btn()} aria-pressed={linking} onclick={() => ((linking = !linking), (prUrl = ''))}>+ Link PR</button></li>
 						</ul>
+					</div>
+					{#if linking}
+						<form
+							class="grid grid-cols-[88px_minmax(0,1fr)] gap-x-4"
+							onsubmit={(e) => {
+								e.preventDefault();
+								void linkPr();
+							}}
+						>
+							<span></span>
+							<div class="flex flex-wrap gap-2">
+								<input class="{input} min-w-80 flex-1" aria-label="Pull request url" placeholder="The PR's page on Forgejo. The issue closes when all its PRs have merged." bind:value={prUrl} {@attach (el: HTMLInputElement) => el.focus()} />
+								<button type="submit" class={btn('primary')} disabled={!prUrl.trim()}>Link PR</button>
+								<button type="button" class={btn('ghost')} onclick={() => ((linking = false), (prUrl = ''))}>Cancel</button>
+							</div>
+						</form>
 					{/if}
-					<form
-						class="flex flex-wrap gap-2"
-						onsubmit={(e) => {
-							e.preventDefault();
-							void linkPr();
-						}}
-					>
-						<input class="{input} min-w-80 flex-1" aria-label="Pull request url" placeholder="Link a PR: its page on Forgejo. Its merge closes the issue." bind:value={prUrl} />
-						<button type="submit" class={btn()} disabled={!prUrl.trim()}>Link PR</button>
-					</form>
-				</section>
+					{#if (i.progress === 'saved' || i.progress === 'filed') && (i.state === 'open' || i.state === 'in_progress') && !live}
+						<div class="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-4">
+							<span class="font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground">Goal</span>
+							<div class="w-fit"><SplitButton label={startLabel} items={startItems} disabled={starting} onclick={start} /></div>
+						</div>
+					{/if}
+				</div>
+			</section>
 
-				<section aria-label="Timeline" class="flex flex-col gap-2">
-					<h2 class="font-semibold">Timeline</h2>
-					<ol class="flex flex-col gap-2">
-						{#each timeline as entry, k (k)}
-							<li class="rounded-md border p-2" data-testid="timeline-entry">
-								{#if entry.kind === 'proposal'}
-									<details>
-										<summary class="cursor-pointer">Proposal {entry.n}: {entry.decision}{#if entry.by}<span class="text-muted-foreground"> · {entry.by}</span>{/if}</summary>
-										<pre class="mt-2 whitespace-pre-wrap font-sans">{entry.markdown}</pre>
-										{#if entry.feedback}<pre class="mt-2 whitespace-pre-wrap rounded bg-muted p-2 font-sans" data-testid="feedback">{entry.feedback}</pre>{/if}
-									</details>
-								{:else if entry.kind === 'conversation'}
-									<details open>
-										<summary class="cursor-pointer">Conversation</summary>
-										<pre class="mt-2 whitespace-pre-wrap font-sans" data-testid="conversation">{entry.markdown}</pre>
-									</details>
-								{:else}
-									<p class="text-[length:var(--type-control)]">
+			<section aria-label="Issue" class="border-b border-border/50">
+				<div class={bar}><h2 class={heading}>Issue</h2></div>
+				<div {@attach fences} class="anvil-markdown px-6 py-4" data-testid="issue-body">
+					<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
+					{@html got.bodyHtml}
+				</div>
+				{#if i.replaces}<p class="m-0 px-6 pb-3 {caption}" data-testid="issue-replaces">Was: {i.replaces}</p>{/if}
+			</section>
+
+
+			<section aria-label="Timeline">
+				<div class={bar}>
+					<h2 class={heading}>Timeline <span class="font-mono text-[12px] text-muted-foreground">{timeline.length}</span></h2>
+					{#if !commentOpen}<button type="button" class={btn()} onclick={() => (commentOpen = true)}>+ Comment</button>{/if}
+				</div>
+				<ol class="m-0 list-none pl-0">
+					{#each timeline as entry, k (k)}
+						<li class="border-b border-border/50" data-testid="timeline-entry">
+							{#if entry.kind === 'proposal' || entry.kind === 'conversation'}
+								<details class="group/t">
+									<summary class="{row} cursor-pointer list-none hover:bg-muted/40 [&::-webkit-details-marker]:hidden">
+										<svg class="size-3.5 flex-none -rotate-90 text-muted-foreground group-open/t:rotate-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+										{#if entry.kind === 'proposal'}
+											<span class="min-w-0 flex-1 truncate font-medium">Proposal {entry.n}: {entry.decision}</span>
+											{#if entry.by}<span class={caption}>{entry.by}</span>{/if}
+										{:else}
+											<span class="min-w-0 flex-1 font-medium">Conversation</span>
+										{/if}
+									</summary>
+									{#if entry.kind === 'proposal'}
+										<div {@attach fences} class="anvil-markdown px-6 pb-3 pl-12">
+											<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
+											{@html entry.html}
+										</div>
+										{#if entry.feedback}<pre class="mx-6 mb-3 ml-12 whitespace-pre-wrap rounded bg-muted p-2 font-sans" data-testid="feedback">{entry.feedback}</pre>{/if}
+									{:else}
+										<div {@attach fences} class="anvil-markdown px-6 pb-3 pl-12" data-testid="conversation">
+											<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
+											{@html entry.html}
+										</div>
+									{/if}
+								</details>
+							{:else}
+								<div class="flex flex-col gap-1 px-6 py-2.5">
+									<p class="m-0 text-[length:var(--type-control)]">
 										<span class="font-medium">{entry.by}</span>
 										{entry.text}
 										<span class="text-[length:var(--type-caption)] text-muted-foreground"> · {new Date(entry.at).toLocaleString()}</span>
 									</p>
-									{#if entry.body}<pre class="mt-1 whitespace-pre-wrap font-sans">{entry.body}</pre>{/if}
-								{/if}
-							</li>
-						{/each}
-					</ol>
-					{#if got.issue.sessionId && !got.stages.some((s) => s.stage === 'interview')}
-						<p class="text-muted-foreground">The conversation is read from the session's transcript when the issue is saved.</p>
-					{/if}
-				</section>
-
+									{#if entry.body}<pre class="m-0 whitespace-pre-wrap font-sans">{entry.body}</pre>{/if}
+								</div>
+							{/if}
+						</li>
+					{/each}
+				</ol>
+				{#if got.issue.sessionId && !got.stages.some((s) => s.stage === 'interview')}
+					<p class="m-0 border-b border-border/50 px-6 py-2.5 {caption}">The conversation is read from the session's transcript when the issue is saved.</p>
+				{/if}
+				{#if commentOpen}
 				<form
-					class="flex flex-col gap-2"
+					class="flex flex-col gap-2 px-6 py-3"
 					onsubmit={(e) => {
 						e.preventDefault();
 						void addComment();
 					}}
 				>
-					<textarea class={textarea} aria-label="Comment on the issue" placeholder="Comment (markdown)" bind:value={comment}></textarea>
-					<div><button type="submit" class={btn()} disabled={commenting || !comment.trim()}>Comment</button></div>
+					<Editor bind:value={comment} label="Comment on the issue" placeholder="Comment (markdown)" />
+					<div class="flex gap-2">
+						<button type="submit" class={btn('primary')} disabled={commenting || !comment.trim()}>Comment</button>
+						<button type="button" class={btn('ghost')} onclick={() => ((commentOpen = false), (comment = ''))}>Cancel</button>
+					</div>
 				</form>
-			{/if}
-		</div>
+				{/if}
+			</section>
+		{/if}
 	</div>
 </div>

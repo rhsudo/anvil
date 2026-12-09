@@ -106,6 +106,9 @@
 		reopened: 'reopened this pull request'
 	};
 	const eventTone: Record<string, string> = { merged: 'info', closed: 'danger', reopened: 'success' };
+	let timeline = $state<HTMLElement>();
+	/** The timeline's entries and code threads, not its day headings. */
+	const events = $derived(rows.filter((r) => r.kind !== 'day').length);
 </script>
 
 {#snippet when(at: string)}
@@ -256,6 +259,11 @@
 					<span class="text-[color:var(--code-deleted)]">−{summary.deletions}</span>
 				</button>
 				<span>{summary.commits} {summary.commits === 1 ? 'commit' : 'commits'}</span>
+				<!-- The timeline sits under a long description; this says it is there and takes you to it. -->
+				<button type="button" class={btn('ghost')} onclick={() => timeline?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
+					Timeline · {events}
+					{events === 1 ? 'event' : 'events'} ↓
+				</button>
 			</div>
 			{#if summary.descriptionHtml}
 				<!-- eslint-disable-next-line svelte/no-at-html-tags -- sanitized on the server (crates/core/src/markdown.rs) -->
@@ -265,7 +273,10 @@
 			{/if}
 		</section>
 
-		<h2 class="mb-3 text-[length:var(--type-section-title)] font-semibold">Timeline</h2>
+		<div bind:this={timeline} class="mb-4 flex h-11 max-w-[960px] scroll-mt-2 items-center gap-3 rounded-md border border-border bg-[color-mix(in_oklab,var(--card)_85%,var(--muted))] px-4">
+			<h2 class="m-0 text-[length:var(--type-section-title)] font-semibold">Timeline</h2>
+			<span class="text-[length:var(--type-control)] text-muted-foreground">{events} {events === 1 ? 'event' : 'events'}</span>
+		</div>
 		<ol class="max-w-[960px]" aria-label="Timeline">
 			{#each rows as r, i (r.kind === 'day' ? r.key : r.kind === 'thread' ? `thread:${r.thread.id}` : r.entry.key)}
 				<li class="relative pb-6 pl-10" data-entry={r.kind === 'day' ? 'day' : r.kind === 'thread' ? 'thread' : r.entry.entry.case}>

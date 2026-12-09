@@ -238,7 +238,7 @@ impl IssueService for IssueSvc {
     ) -> ServiceResult<LinkIssuePrResponse> {
         let r = request.to_owned_message();
         self.issues
-            .link_url(&r.id, &r.url)
+            .link_url(Actor::Reader, &r.id, &r.url)
             .await
             .map_err(app_error)?;
         Response::ok(LinkIssuePrResponse::default())

@@ -4,9 +4,10 @@
 	prompt. Or it reopens a conversation of yours by its id, history and all.
 -->
 <script lang="ts">
+	import Editor from './Editor.svelte';
 	import { ConnectError } from '@connectrpc/connect';
 	import { terminal } from './api.ts';
-	import { btn, fieldLabel, textarea, TextField } from '@anvil/design-system';
+	import { btn, fieldLabel, TextField } from '@anvil/design-system';
 
 	let { cwd, onstarted, oncancel }: { cwd: string; onstarted: (id: string) => void; oncancel?: () => void } = $props();
 
@@ -49,10 +50,10 @@
 	{#if kind !== 'shell'}
 		<TextField bind:value={resume} label="Resume a conversation (optional)" placeholder="Its id, from your {kind === 'claude' ? 'Claude Code' : 'pi'} setup" />
 		{#if !resume.trim()}
-			<label class="flex flex-col gap-1">
+			<div class="flex flex-col gap-1">
 				<span class={fieldLabel}>First prompt (optional)</span>
-				<textarea rows="3" class={textarea} bind:value={prompt} placeholder="What should it do? You can keep talking to it afterwards."></textarea>
-			</label>
+				<Editor bind:value={prompt} label="First prompt" placeholder="What should it do? You can keep talking to it afterwards." height={90} autofocus={false} />
+			</div>
 		{/if}
 	{/if}
 	<p class="text-[length:var(--type-caption)] text-muted-foreground">

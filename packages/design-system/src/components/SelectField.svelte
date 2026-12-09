@@ -1,7 +1,7 @@
 <script lang="ts">
 	// A select drawn in the theme, not the OS list: a combobox button and a listbox popover. The keys a native select
 	// has: arrows open and move, Enter or Space chooses, Escape closes, Home/End, and a letter jumps to an option.
-	import { menu, select, selectOption } from '../classes.ts';
+	import { menu, menuCaption, select, selectOption } from '../classes.ts';
 	import Field from './Field.svelte';
 	import Icon from './Icon.svelte';
 
@@ -14,16 +14,20 @@
 		id,
 		ariaLabel,
 		layout = 'stacked',
+		compact = false,
 		onchange
 	}: {
 		value?: string;
 		label?: string;
-		options: { value: string; label: string }[];
+		/** `group` heads a run of options with a caption (as an optgroup); `title` is the option's tooltip; a `disabled` one shows but can't be chosen. */
+		options: { value: string; label: string; group?: string; title?: string; disabled?: boolean }[];
 		help?: string;
 		disabled?: boolean;
 		id?: string;
 		ariaLabel?: string;
 		layout?: 'stacked' | 'row';
+		/** 26px tall, for a toolbar. */
+		compact?: boolean;
 		onchange?: (value: string) => void;
 	} = $props();
 
@@ -47,7 +51,8 @@
 		const rect = button.getBoundingClientRect();
 		anchor = { top: rect.top, left: rect.left };
 		const below = window.innerHeight - rect.bottom;
-		const height = Math.min(options.length * 30 + 8, 280);
+		const groups = new Set(options.map((option) => option.group).filter(Boolean)).size;
+		const height = Math.min(options.length * 30 + groups * 24 + 8, 280);
 		position = { top: below < height + 8 ? Math.max(8, rect.top - height - 2) : rect.bottom + 2, left: rect.left, width: rect.width };
 		active = Math.max(0, options.findIndex((option) => option.value === value));
 		open = true;
@@ -57,7 +62,7 @@
 		const option = options[index];
 		open = false;
 		button?.focus();
-		if (!option || option.value === value) return;
+		if (!option || option.disabled || option.value === value) return;
 		value = option.value;
 		onchange?.(option.value);
 	}
@@ -121,7 +126,8 @@
 		bind:this={button}
 		id={inputId}
 		type="button"
-		class={select}
+		class="{select} {compact ? 'h-[26px]' : ''}"
+		title={current?.title}
 		role="combobox"
 		aria-haspopup="listbox"
 		aria-expanded={open}
@@ -149,9 +155,12 @@
 		style:min-width="{position.width}px"
 	>
 		{#each options as option, index (option.value)}
+			{#if option.group && option.group !== options[index - 1]?.group}<div class={menuCaption} role="presentation">{option.group}</div>{/if}
 			<div
+				title={option.title}
+				aria-disabled={option.disabled || undefined}
 				id="{listId}-{index}"
-				class={selectOption}
+				class="{selectOption} aria-disabled:cursor-default aria-disabled:opacity-45"
 				role="option"
 				aria-selected={option.value === value}
 				data-active={index === active || undefined}
@@ -160,7 +169,8 @@
 				onclick={() => choose(index)}
 				onkeydown={keydown}
 			>
-				<span class="min-w-0 flex-1 truncate">{option.label}</span>
+				<!-- `truncate` clips at the line box, which `leading-none` makes the letters' height: pad it so descenders show, with no change to the row. -->
+				<span class="-my-0.5 min-w-0 flex-1 truncate py-0.5">{option.label}</span>
 				{#if option.value === value}<Icon name="check" size={13} class="text-primary" />{/if}
 			</div>
 		{/each}

@@ -7,17 +7,23 @@
 		open = $bindable(false),
 		items,
 		anchor,
+		align = 'auto',
+		matchWidth = false,
 		onSelect
 	}: {
 		open?: boolean;
 		items: MenuItemData[];
 		/** The element the menu hangs under; the menu is fixed and kept inside the window. */
 		anchor?: HTMLElement;
+		/** Which edge of the anchor the menu lines up with; auto: the left one in the window's left half. */
+		align?: 'auto' | 'start' | 'end';
+		/** As wide as the anchor at least (a switcher's list). */
+		matchWidth?: boolean;
 		onSelect?: (item: MenuItemData) => void;
 	} = $props();
 
 	let element = $state<HTMLDivElement>();
-	let position = $state({ top: 0, left: 0 });
+	let position = $state({ top: 0, left: 0, width: 0 });
 
 	$effect(() => {
 		if (!open || !anchor || !element) return;
@@ -26,10 +32,12 @@
 		// Below the anchor, or above it when there is no room (the status bar); under its left edge in the window's
 		// left half, under its right edge otherwise.
 		const below = rect.bottom + 2 + box.height + 8 <= window.innerHeight;
-		const left = rect.left < window.innerWidth / 2 ? rect.left : rect.right - box.width;
+		const start = align === 'auto' ? rect.left < window.innerWidth / 2 : align === 'start';
+		const left = start ? rect.left : rect.right - box.width;
 		position = {
 			top: below ? rect.bottom + 2 : Math.max(8, rect.top - box.height - 2),
-			left: Math.max(8, Math.min(left, window.innerWidth - box.width - 8))
+			left: Math.max(8, Math.min(left, window.innerWidth - box.width - 8)),
+			width: matchWidth ? rect.width : 0
 		};
 	});
 
@@ -84,7 +92,7 @@
 </script>
 
 {#if open}
-	<div bind:this={element} class={menu} role="menu" tabindex="-1" onkeydown={keydown} style:top="{position.top}px" style:left="{position.left}px">
+	<div bind:this={element} class={menu} role="menu" tabindex="-1" onkeydown={keydown} style:top="{position.top}px" style:left="{position.left}px" style:min-width={position.width ? `${position.width}px` : undefined}>
 		{#each items as item, index (index)}
 			{#if item.separator}
 				<hr class="my-1 border-0 border-t border-[var(--ds-line)]" />

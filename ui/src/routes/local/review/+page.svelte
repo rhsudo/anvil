@@ -1,10 +1,10 @@
 <!--
 	A local review (G14, the donor's LocalWorkspace): one worktree read like a PR, through the same Changes, Commits and
-	Guide tabs, with what it compares chosen in the header (six modes, as Plannotator offers them) and the worktree's chat
-	in a panel beside it. Files that change on disk are announced, never re-rendered under the reader.
+	Guide tabs, with what it compares chosen in the header (six modes, as Plannotator offers them); its sessions are in
+	the terminal dock beside it. Files that change on disk are announced, never re-rendered under the reader.
 -->
 <script lang="ts">
-	import { Banner, btn, input, PRTabs, toolbar, toolbarSpacer, toolbarTitle } from '@anvil/design-system';
+	import { Banner, PRTabs, SelectField, Spinner, toolbar, toolbarSpacer, toolbarTitle } from '@anvil/design-system';
 	import { onMount, untrack } from 'svelte';
 	import { SvelteURLSearchParams } from 'svelte/reactivity';
 	import { page } from '$app/state';
@@ -13,10 +13,9 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { local, pr } from '#lib/api.ts';
 	import ChangesTab from '#lib/ChangesTab.svelte';
+	import DiffSkeleton from '#lib/DiffSkeleton.svelte';
 	import CommitsTab from '#lib/CommitsTab.svelte';
 	import GuideTab from '#lib/GuideTab.svelte';
-	import WorkspaceChat from '#lib/WorkspaceChat.svelte';
-	import WorktreeTerminals from '#lib/WorktreeTerminals.svelte';
 	import { loadThreads } from '#lib/comments.svelte.ts';
 	import { openTab, retitleTab } from '#lib/tabs.svelte.ts';
 	import { folderName } from '#lib/terminals.svelte.ts';
@@ -47,7 +46,8 @@
 	$effect(() => {
 		const path = workspace.path;
 		const query = tabQuery;
-		if (path) untrack(() => openTab({ path, query, title: '' }));
+		// A visit opens a preview; another view of it (mode, base, sub-tab) keeps it (tabs.ts, `opened`).
+		if (path) untrack(() => openTab({ path, query, title: '', preview: true }));
 	});
 	$effect(() => {
 		// Only this folder's detail names it: on a switch the last folder's is still held until the load clears it.
@@ -141,55 +141,42 @@
 	const p = $derived(detail?.pr);
 	const files = $derived(detail?.files ?? []);
 
-	const CHAT = 'anvil.localChat.open';
-	let chatOpen = $state(globalThis.localStorage?.getItem(CHAT) === '1');
-	function setChat(open: boolean) {
-		chatOpen = open;
-		localStorage.setItem(CHAT, open ? '1' : '0');
-	}
 
-	// The worktree's terminals (agent terminals): opened by its button, or by a link naming a session (`terminal=`).
-	const TERMINAL = 'anvil.localTerminal.open';
-	let terminalOpen = $state(globalThis.localStorage?.getItem(TERMINAL) === '1' || !!page.url.searchParams.get('terminal'));
-	let terminalId = $state(page.url.searchParams.get('terminal') ?? '');
-	function setTerminal(open: boolean) {
-		terminalOpen = open;
-		localStorage.setItem(TERMINAL, open ? '1' : '0');
-	}
+	// What the Guide and Review tabs show beside their names: a dot while writing or written, the findings' count.
+	let guideMark = $state<{ dot?: 'ready' | 'running' }>({});
+	let reviewMark = $state<{ dot?: 'running'; count?: number }>({});
+	/** The bases to compare against: the default branch, then branches and recent commits, and an unlisted one in the URL. */
+	const baseOptions = $derived([
+		{ value: '', label: `${bases?.defaultBranch || 'default branch'} (default)` },
+		...(bases?.branches ?? []).map((b) => ({ value: b, label: b, group: 'Branches' })),
+		...(bases?.commits ?? []).map((c) => ({ value: c.sha, label: `${c.sha.slice(0, 7)} ${c.subject}`, group: 'Commits' })),
+		...(workspace.base && !bases?.branches.includes(workspace.base) && !bases?.commits.some((c) => c.sha === workspace.base) ? [{ value: workspace.base, label: workspace.base }] : [])
+	]);
 </script>
 
 <svelte:head><title>{p?.title ?? 'Local review'} · Anvil</title></svelte:head>
 
-<div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)_auto]">
+<div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)]">
 	<div class="flex min-h-0 min-w-0 flex-col">
 		<div class={toolbar}>
 			<h1 class={toolbarTitle} data-testid="local-title">{p?.title ?? bases?.subject ?? 'Local review'}</h1>
 			<span class={toolbarSpacer}></span>
-			<label class="flex items-center gap-2 font-sans text-[12px]">
+			<div class="flex items-center gap-2 font-sans text-[12px]">
 				<span class="text-muted-foreground">Compare</span>
-				<select class="{input} h-[26px] py-0" value={workspace.mode} onchange={(e) => go({ mode: e.currentTarget.value, commit: '' })} aria-label="Compare mode" title={mode?.description}>
-					{#each bases?.modes ?? [] as m (m.id)}<option value={m.id} title={m.description}>{m.label}</option>{/each}
-				</select>
-			</label>
+				<SelectField
+					compact
+					ariaLabel="Compare mode"
+					value={workspace.mode}
+					options={(bases?.modes ?? []).map((m) => ({ value: m.id, label: m.label, title: m.description }))}
+					onchange={(v: string) => go({ mode: v, commit: '' })}
+				/>
+			</div>
 			{#if mode?.usesBase}
-				<label class="flex items-center gap-2 font-sans text-[12px]">
+				<div class="flex max-w-64 items-center gap-2 font-sans text-[12px]">
 					<span class="text-muted-foreground">against</span>
-					<select class="{input} h-[26px] max-w-64 py-0" value={workspace.base} onchange={(e) => go({ base: e.currentTarget.value, commit: '' })} aria-label="Base">
-						<option value="">{bases?.defaultBranch || 'default branch'} (default)</option>
-						<optgroup label="Branches">
-							{#each bases?.branches ?? [] as b (b)}<option value={b}>{b}</option>{/each}
-						</optgroup>
-						<optgroup label="Commits">
-							{#each bases?.commits ?? [] as c (c.sha)}<option value={c.sha}>{c.sha.slice(0, 7)} {c.subject}</option>{/each}
-						</optgroup>
-						{#if workspace.base && !bases?.branches.includes(workspace.base) && !bases?.commits.some((c) => c.sha === workspace.base)}
-							<option value={workspace.base}>{workspace.base}</option>
-						{/if}
-					</select>
-				</label>
+					<SelectField compact ariaLabel="Base" value={workspace.base} options={baseOptions} onchange={(v: string) => go({ base: v, commit: '' })} />
+				</div>
 			{/if}
-			<button type="button" class={btn()} aria-pressed={chatOpen} onclick={() => setChat(!chatOpen)}>Chat</button>
-			<button type="button" class={btn()} aria-pressed={terminalOpen} onclick={() => setTerminal(!terminalOpen)}>Terminal</button>
 		</div>
 		<p class="m-0 truncate border-b border-[var(--ds-line)] px-4 py-1.5 font-mono text-[12px] text-muted-foreground">
 			{workspace.path}{#if mode} · {mode.description}{/if}
@@ -204,8 +191,6 @@
 
 		{#if error}
 			<Banner tone="danger" icon="alert">{error}</Banner>
-		{:else if !p}
-			<p class="px-6 pt-4 text-muted-foreground" role="status">Reading the checkout…</p>
 		{:else}
 			{#if detail?.diffWarning}
 				<Banner tone="warn" icon="alert">{detail.diffWarning}</Banner>
@@ -218,37 +203,36 @@
 					items={[
 						{ id: 'changes', label: 'Changes', count: files.length, href: href({ tab: '' }) },
 						{ id: 'commits', label: 'Commits', count: commitCount || '', href: href({ tab: 'commits' }) },
-						{ id: 'guide', label: 'Guide', href: href({ tab: 'guide' }) },
-						{ id: 'review', label: 'Review', href: href({ tab: 'review' }) }
+						{ id: 'guide', label: 'Guide', href: href({ tab: 'guide' }), ...guideMark },
+						{ id: 'review', label: 'Review', href: href({ tab: 'review' }), ...reviewMark }
 					]}
 				/>
 			</div>
 
 			<!-- Changes fills the column with its own panes; the other tabs keep their margin. -->
 			<div class={tab === 'changes' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-				{#if files.length}
+				{#if !p}
+					<DiffSkeleton label="Reading the checkout" />
+				{:else if files.length}
 					<ChangesTab bind:this={changes} {prRef} {files} additions={p.additions} deletions={p.deletions} {moved} active={tab === 'changes'} />
 				{:else}
 					<p class="px-6 pt-4 text-muted-foreground">Nothing to compare: {mode?.label ?? 'this mode'} has no changes.</p>
 				{/if}
 			</div>
-			<div class={tab === 'commits' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
-				<CommitsTab {prRef} bind:count={commitCount} updatedAt={readAt} selected={commit} open={tab === 'commits'} onselect={(sha: string) => go({ tab: 'commits', commit: sha })} />
-			</div>
-			<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
-				<GuideTab {prRef} {files} open={tab === 'guide'} />
-			</div>
-			<div class={tab === 'review' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
-				<ReviewTab {prRef} open={tab === 'review'} onjump={findingAt} />
-			</div>
-		{/if}
-	</div>
-	<div class="flex min-h-0 gap-4 {chatOpen || terminalOpen ? 'border-l border-border p-3' : ''}">
-		{#if chatOpen}
-			<WorkspaceChat {workspace} fingerprint={seen} onclose={() => setChat(false)} />
-		{/if}
-		{#if terminalOpen}
-			<WorktreeTerminals cwd={workspace.path} bind:selected={terminalId} onclose={() => setTerminal(false)} />
+			<!-- The other tabs read the checkout too: they wait for it. -->
+			{#if !p}
+				{#if tab !== 'changes'}<p class="flex items-center gap-2 px-6 pt-4 text-muted-foreground" role="status"><Spinner label="Reading the checkout" />Reading the checkout…</p>{/if}
+			{:else}
+				<div class={tab === 'commits' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
+					<CommitsTab {prRef} bind:count={commitCount} updatedAt={readAt} selected={commit} open={tab === 'commits'} onselect={(sha: string) => go({ tab: 'commits', commit: sha })} />
+				</div>
+				<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+					<GuideTab bind:mark={guideMark} {prRef} {files} />
+				</div>
+				<div class={tab === 'review' ? 'flex min-h-0 flex-1 flex-col px-3 pt-3' : 'hidden'}>
+					<ReviewTab bind:mark={reviewMark} {prRef} open={tab === 'review'} onjump={findingAt} />
+				</div>
+			{/if}
 		{/if}
 	</div>
 </div>

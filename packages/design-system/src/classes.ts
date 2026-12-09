@@ -108,9 +108,9 @@ export const paneTitle = 'flex h-[26px] flex-none items-center gap-1.5 border-b 
 export const paneCount = 'text-[var(--ds-meta)]';
 
 export const sidebar = 'flex min-h-0 flex-col border-r border-border bg-sidebar pt-2 pb-2';
-/** The title bar's corner, above the sidebar: the traffic lights in the app, the brand in a browser. */
-export const corner = 'flex min-w-[var(--ds-rail-w)] items-center border-r border-b border-border bg-[var(--ds-titlebar)]';
-export const brand = 'flex h-full w-full items-center gap-2 px-3';
+/** The title bar's corner, as wide as the open sidebar: the traffic lights in the app, then the brand. */
+export const corner = 'flex w-[var(--ds-sidebar-w)] flex-none items-center border-r border-b border-border bg-[var(--ds-titlebar)]';
+export const brand = 'flex h-full flex-1 items-center justify-center gap-2 px-3';
 export const nav = 'min-h-0 flex-1 overflow-y-auto px-1.5';
 export const navCaption = 'px-2 pb-1.5 pt-3.5 font-mono text-[10px] font-medium uppercase leading-none tracking-[.09em] text-muted-foreground';
 export const navItem = `relative flex h-[30px] w-full items-center gap-2.5 rounded-[var(--ds-radius)] px-2 text-left font-sans text-[13px] leading-none text-foreground/85 ${motion} ${focusRing} before:absolute before:-left-1.5 before:bottom-[5px] before:top-[5px] before:w-0.5 before:bg-primary before:opacity-0 hover:bg-muted hover:text-foreground aria-[current=page]:bg-accent aria-[current=page]:font-medium aria-[current=page]:text-accent-foreground aria-[current=page]:before:opacity-100`;
@@ -197,3 +197,7 @@ export const prose =
 	'max-w-[78ch] font-sans text-[16px] leading-[1.62] text-foreground/85 [&_h2]:mt-[1.6em] [&_h2]:mb-[.5em] [&_h2]:text-[1.25em] [&_h2]:font-semibold [&_h2]:leading-[1.25] [&_h2]:text-foreground [&_h3]:mt-[1.6em] [&_h3]:mb-[.5em] [&_h3]:text-[1.06em] [&_h3]:font-semibold [&_h3]:leading-[1.25] [&_h3]:text-foreground [&_ul]:my-[.6em] [&_ul]:pl-5 [&_ul]:list-disc [&_ol]:my-[.6em] [&_ol]:pl-5 [&_ol]:list-decimal [&_li]:my-[.28em] [&_p]:my-[.75em] [&_code]:rounded-[var(--ds-radius)] [&_code]:bg-muted [&_code]:px-1 [&_code]:py-px [&_code]:font-mono [&_code]:text-[.87em] [&_code]:text-foreground [&_pre]:my-[.75em] [&_pre]:overflow-x-auto [&_pre]:rounded-[var(--ds-radius)] [&_pre]:border [&_pre]:border-border [&_pre]:bg-card [&_pre]:p-2.5 [&_pre_code]:bg-transparent [&_pre_code]:p-0 [&_blockquote]:my-[.75em] [&_blockquote]:border-l-[3px] [&_blockquote]:border-border [&_blockquote]:pl-3 [&_blockquote]:text-muted-foreground [&_a]:text-ring [&_a]:underline';
 
 export const keys = 'grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-1.5 font-sans text-[13px]';
+
+/** Loading: a turning ring (Spinner) and the bars that stand in for content (Skeleton). */
+export const spinner = 'inline-block flex-none animate-spin rounded-full border-[1.5px] border-current border-t-transparent align-[-2px] opacity-80';
+export const skeleton = 'block h-2.5 animate-pulse rounded-[var(--ds-radius)] bg-white/[0.07]';

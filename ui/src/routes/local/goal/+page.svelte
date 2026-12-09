@@ -2,18 +2,19 @@
 	One goal (goals/group-sessions): its state and links, its groups with their steps and one button each (Start group,
 	Open session, Group done, or why it is locked; Anvil decides), what its finish_group runs and whether it passed, Skip
 	for a red test that fails on the base too, your corrections, End goal here and Continue as new goal, and each stage
-	(interview, facts, plan, a group's plan and its review before Close) as markdown. Export as markdown downloads the
+	(interview, facts, plan, a group's plan and its review before Close) as markdown. Copy as Markdown copies the
 	whole goal.
 -->
 <script lang="ts">
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
-	import { goto } from '$app/navigation';
+	import { openSession, showInDock } from '#lib/terminals.svelte.ts';
 	import { ConnectError } from '@connectrpc/connect';
 	import { fences } from '#lib/diagrams/fences.ts';
 	import { goal } from '#lib/api.ts';
 	import GroupSteps from '#lib/GroupSteps.svelte';
-	import { btn, fieldLabel, input, textarea, Toolbar } from '@anvil/design-system';
+	import { btn, fieldLabel, tag, toneText, Toolbar, type Tone } from '@anvil/design-system';
+	import Editor from '#lib/Editor.svelte';
 	import type { GetGoalResponse } from '../../../client/anvil/v1/goal_pb.ts';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
@@ -23,6 +24,14 @@
 	let reason = $state('');
 	let correction = $state('');
 	let replaces = $state('');
+	/** The Corrections form shows when asked for. */
+	let adding = $state(false);
+	const PROGRESS: Record<string, Tone> = { setup: 'info', setup_cancelled: 'warn', ready: 'ok', ended: 'muted', done: 'merged' };
+	const GROUP: Record<string, Tone> = { not_started: 'muted', running: 'info', closed: 'warn', done: 'ok', carried: 'muted' };
+	const bar = 'flex h-11 cursor-pointer list-none items-center gap-3 bg-card px-6 hover:bg-muted/40 [&::-webkit-details-marker]:hidden';
+	const caption = 'text-[length:var(--type-control)] text-muted-foreground';
+	/** A state pill: tag's shape, its colour from the state (tag fixes its own text colour). */
+	const pill = 'inline-flex h-[18px] flex-none items-center rounded-[var(--ds-radius)] border border-current/40 px-1.5 font-sans text-[11px] leading-none';
 	/** The reason typed for skipping each red test command, by group and command. */
 	let skipReason = $state<Record<string, string>>({});
 	const finishing: Record<string, string> = { tests: 'running the touched tests', base: 'running the red tests on the base', review: 'reviewing the commits' };
@@ -70,26 +79,28 @@
 	async function continueAs(kind: string) {
 		await act(async () => {
 			const r = await goal.continueGoal({ id, kind });
-			// eslint-disable-next-line svelte/no-navigation-without-resolve -- the route is resolved; only the query differs
-			await goto(`${resolve('/local/terminal')}?id=${encodeURIComponent(r.sessionId)}`);
+			showInDock(r.sessionId);
 		});
 	}
 
 	async function startGroup(n: number, kind: string) {
 		await act(async () => {
 			const r = await goal.startGroup({ goalId: id, n, kind });
-			// eslint-disable-next-line svelte/no-navigation-without-resolve -- the route is resolved; only the query differs
-			await goto(`${resolve('/local/terminal')}?id=${encodeURIComponent(r.sessionId)}`);
+			showInDock(r.sessionId);
 		});
 	}
 
-	function exportMarkdown() {
+	// The window of the desktop app ignores browser downloads, so the markdown goes to the clipboard.
+	let copied = $state(false);
+	async function copyMarkdown() {
 		if (!got?.goal) return;
-		const a = document.createElement('a');
-		a.href = URL.createObjectURL(new Blob([got.markdown], { type: 'text/markdown' }));
-		a.download = `${got.goal.slug || 'goal'}.md`;
-		a.click();
-		URL.revokeObjectURL(a.href);
+		try {
+			await navigator.clipboard.writeText(got.markdown);
+			copied = true;
+			setTimeout(() => (copied = false), 1500);
+		} catch (e) {
+			error = e instanceof Error ? e.message : String(e);
+		}
 	}
 </script>
 
@@ -97,46 +108,97 @@
 
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
 	<Toolbar title={g?.title ?? 'Goal'}>
-		{#snippet lead()}<a class="font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground hover:text-foreground" href={resolve('/goals')}>← Goals</a>{/snippet}
-		{#if got && g}<button type="button" class={btn()} onclick={exportMarkdown}>Export as markdown</button>{/if}
+		{#snippet lead()}<a class="whitespace-nowrap font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground hover:text-foreground" href={resolve('/goals')}>← Goals</a>{/snippet}
+		{#if got && g}<button type="button" class={btn()} onclick={copyMarkdown}>{copied ? 'Copied' : 'Copy as Markdown'}</button>{/if}
 	</Toolbar>
 	<div class="min-h-0 overflow-y-auto">
-		<div class="mx-auto flex max-w-5xl flex-col gap-4 px-6 pt-4 pb-8">
-			{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}
-			{#if got && g}
-				<p class="flex flex-wrap gap-x-3 text-[length:var(--type-control)] text-muted-foreground">
-					<span data-testid="goal-state">{g.progress.replaceAll('_', ' ')}</span>
-					<span>{g.cwd}</span>
-					<a class="underline" href="{resolve('/local/issue')}?id={encodeURIComponent(g.issueId)}">Issue: {g.issueTitle}</a>
-					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- goalLink() resolves the route -->
-					{#if g.continuesId}<a class="underline" href={goalLink(g.continuesId)}>Continues an earlier goal</a>{/if}
-					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- goalLink() resolves the route -->
-					{#if g.continuedById}<a class="underline" href={goalLink(g.continuedById)}>Continued by a new goal</a>{/if}
-					{#if g.sessionId && g.progress === 'setup'}<a class="underline" href="{resolve('/local/terminal')}?id={encodeURIComponent(g.sessionId)}">Open the setup session</a>{/if}
-				</p>
-				{#if g.endedReason}<p>Ended here: {g.endedReason}</p>{/if}
+		{#if error}<p role="alert" class="px-6 pt-3 text-[var(--ds-danger)]">{error}</p>{/if}
+		{#if got && g}
+			<!-- Where the goal stands, as pills: its state, folder, issue, the goals it continues or is continued by. -->
+			<div class="flex flex-wrap items-center gap-1.5 border-b border-border px-6 py-2.5">
+				<span data-testid="goal-state" class="{pill} {toneText(PROGRESS[g.progress])}">{g.progress.replaceAll('_', ' ')}</span>
+				<span class="{tag} font-mono" title="Folder">{g.cwd}</span>
+				<a class="{tag} group/l min-w-0 hover:bg-accent" href="{resolve('/local/issue')}?id={encodeURIComponent(g.issueId)}" aria-label="Issue: {g.issueTitle}"
+					><span class="text-muted-foreground">Issue</span><span class="truncate text-[var(--ds-brand)] group-hover/l:underline">{g.issueTitle}</span><span class="text-[var(--ds-brand)]" aria-hidden="true">→</span></a
+				>
+				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- goalLink() resolves the route -->
+				{#if g.continuesId}<a class="{tag} text-[var(--ds-brand)] hover:bg-accent hover:underline" href={goalLink(g.continuesId)}>← Continues an earlier goal</a>{/if}
+				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- goalLink() resolves the route -->
+				{#if g.continuedById}<a class="{tag} text-[var(--ds-brand)] hover:bg-accent hover:underline" href={goalLink(g.continuedById)}>Continued by a new goal →</a>{/if}
+				{#if g.sessionId && g.progress === 'setup'}<button type="button" class="{tag} text-[var(--ds-brand)] hover:bg-accent" onclick={() => openSession(g.sessionId)}>Open the setup session</button>{/if}
+			</div>
+			{#if g.endedReason || g.progress === 'ready' || g.progress === 'ended' || g.progress === 'done'}
+				<div class="flex flex-col gap-2 border-b border-border px-6 py-3">
+					{#if g.endedReason}<p class="m-0">Ended here: {g.endedReason}</p>{/if}
+					{#if g.progress === 'ready'}
+						<form
+							class="flex flex-col gap-2"
+							aria-label="End goal"
+							onsubmit={(e) => {
+								e.preventDefault();
+								void act(() => goal.endGoal({ id, reason }));
+							}}
+						>
+							<Editor bind:value={reason} label="Why it ends here" placeholder="Why the goal ends here. Markdown." height={90} autofocus={false} />
+							<button type="submit" class="{btn()} self-start" disabled={busy || !reason.trim()}>End goal here</button>
+						</form>
+					{/if}
+					{#if g.progress === 'ended' || g.progress === 'done'}
+						<div class="flex flex-wrap gap-2">
+							<button type="button" class={btn('primary')} disabled={busy} onclick={() => continueAs('claude')}>Continue as new goal with Claude Code</button>
+							<button type="button" class={btn()} disabled={busy} onclick={() => continueAs('pi')}>Continue with pi</button>
+						</div>
+					{/if}
+				</div>
+			{/if}
 
-				{#if got.groups.length}
-					<section class="flex flex-col gap-3" aria-label="Groups">
-						<h2 class="font-semibold">Groups</h2>
-						{#each got.groups as x (x.n)}
-							<div class="flex flex-col gap-1 rounded-md border p-3" data-testid="group">
-								<h3 class="font-medium">Group {x.n}: {x.title} <span class="text-[length:var(--type-caption)] text-muted-foreground">· {x.state.replaceAll('_', ' ')}</span></h3>
-								{#if x.summary}<p class="text-[length:var(--type-control)] text-muted-foreground whitespace-pre-line">{x.summary}</p>{/if}
+			{#if got.groups.length}
+				<div aria-label="Groups" role="group">
+					{#each got.groups as x (x.n)}
+						<!-- A group folds to its bar; finished ones start folded. Its actions stay on the bar. -->
+						<details class="group/g border-b border-border/50" open={x.state !== 'done' && x.state !== 'carried'} data-testid="group">
+							<summary class="{bar} sticky top-0 z-10">
+								<svg class="size-3.5 flex-none -rotate-90 text-muted-foreground group-open/g:rotate-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+								<h3 class="m-0 min-w-0 flex-1 truncate text-[15px] font-semibold"><span class="font-mono text-muted-foreground">{String(x.n).padStart(2, '0')}</span> {x.title}</h3>
+								<span class="{pill} {toneText(GROUP[x.state])}">{x.state.replaceAll('_', ' ')}</span>
+								<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the group's PR on Forgejo -->
+								{#if x.prUrl}<a class="{tag} hover:bg-accent" href={x.prUrl} target="_blank" rel="noreferrer">PR ↗</a>{/if}
+								<span class="flex flex-none items-center gap-2" data-testid="group-action">
+									{#if x.state === 'running' && x.sessionId}
+										<button type="button" class={btn('primary')} onclick={() => openSession(x.sessionId)}>Open session</button>
+									{:else if x.state === 'closed'}
+										<button type="button" class={btn()} disabled={busy} onclick={() => act(() => goal.groupDone({ goalId: id, n: x.n }))}>Group done</button>
+									{:else if x.state === 'not_started' && !x.locked}
+										<button type="button" class={btn('primary')} disabled={busy} onclick={() => startGroup(x.n, 'claude')}>Start group with Claude Code</button>
+										<button type="button" class={btn()} disabled={busy} onclick={() => startGroup(x.n, 'pi')}>Start with pi</button>
+									{/if}
+								</span>
+							</summary>
+							<div class="flex flex-col gap-2 px-6 py-3">
+								{#if x.state === 'closed'}
+									{#if x.prUrl}
+										<p class="m-0 {caption}">Waiting for its PR to merge (checked every minute). Group done without the merge: the next group starts from this group's branch.</p>
+									{:else}
+										<p class="m-0 text-[length:var(--type-control)] text-[var(--ds-warning)]">Nothing is merged: the next group starts from this group's branch.</p>
+									{/if}
+								{:else if x.state === 'not_started' && x.locked}
+									<p class="m-0 {caption}">{x.locked}</p>
+								{/if}
+								{#if x.summary}<p class="m-0 text-[length:var(--type-control)] whitespace-pre-line text-muted-foreground">{x.summary}</p>{/if}
 								<GroupSteps goalId={id} steps={x.steps} running={x.state === 'running'} ontick={() => act(async () => {})} />
 								{#each approvedDraft(x.n) as approved (approved.n)}
-									<details class="rounded-md border p-2" data-testid="approved-draft">
-										<summary class="cursor-pointer text-[length:var(--type-control)]">Approved plan</summary>
-										<div {@attach fences} class="anvil-markdown mt-2">
+									<details class="border-y border-border/50" data-testid="approved-draft">
+										<summary class="cursor-pointer py-1.5 text-[length:var(--type-control)]">Approved plan</summary>
+										<div {@attach fences} class="anvil-markdown pb-2">
 											<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
 											{@html approved.html}
 										</div>
 									</details>
 								{/each}
 								{#if x.finishing}
-									<p class="text-[length:var(--type-control)]" role="status">finish_group: {finishing[x.finishing] ?? x.finishing}…</p>
+									<p class="m-0 text-[length:var(--type-control)]" role="status">finish_group: {finishing[x.finishing] ?? x.finishing}…</p>
 								{:else if x.finished && x.state === 'running'}
-									<p class="text-[length:var(--type-control)]" data-testid="finished">finish_group passed: the session can Close.</p>
+									<p class="m-0 text-[length:var(--type-control)]" data-testid="finished">finish_group passed: the session can Close.</p>
 								{/if}
 								{#each x.skippable as command (command)}
 									<form
@@ -147,110 +209,92 @@
 											void act(() => goal.skipTest({ goalId: id, n: x.n, command, reason: skipReason[`${x.n} ${command}`] ?? '' }));
 										}}
 									>
-										<label class="flex min-w-0 flex-1 flex-col gap-1">
+										<div class="flex min-w-0 flex-1 flex-col gap-1">
 											<span class={fieldLabel}><code>{command}</code> fails on the base too. Why may it be skipped?</span>
-											<input class={input} bind:value={skipReason[`${x.n} ${command}`]} />
-										</label>
+											<Editor bind:value={() => skipReason[`${x.n} ${command}`] ?? '', (v) => (skipReason[`${x.n} ${command}`] = v)} label="Why {command} may be skipped" height={70} autofocus={false} />
+										</div>
 										<button type="submit" class={btn()} disabled={busy || !skipReason[`${x.n} ${command}`]?.trim()}>Skip</button>
 									</form>
 								{/each}
 								{#each x.skips as skip (skip)}
-									<p class="text-[length:var(--type-control)] text-muted-foreground">Skipped: {skip}</p>
+									<p class="m-0 {caption}">Skipped: {skip}</p>
 								{/each}
-								{#if x.notes}<p class="text-[length:var(--type-control)]">Notes: {x.notes}</p>{/if}
-								{#if x.patchPath}<p class="text-[length:var(--type-control)] text-muted-foreground">Cancelled work saved as {x.patchPath}</p>{/if}
-								<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the group's PR on Forgejo -->
-								{#if x.prUrl}<a class="underline" href={x.prUrl} target="_blank" rel="noreferrer">PR</a>{/if}
+								{#if x.notes}<p class="m-0 text-[length:var(--type-control)]">Notes: {x.notes}</p>{/if}
+								{#if x.patchPath}<p class="m-0 {caption}">Cancelled work saved as {x.patchPath}</p>{/if}
 								{#each got.deviations.filter((d) => d.groupN === x.n) as d (d.createdMs)}
-									<p class="text-[length:var(--type-control)]">Deviation: {d.text}</p>
+									<p class="m-0 text-[length:var(--type-control)]">Deviation: {d.text}</p>
 								{/each}
 								{#if got.history.some((h) => h.groupN === x.n)}
-									<ul class="text-[length:var(--type-control)]" data-testid="group-history" aria-label="Group {x.n}'s PR history">
+									<ul class="m-0 pl-0 list-none text-[length:var(--type-control)]" data-testid="group-history" aria-label="Group {x.n}'s PR history">
 										{#each got.history.filter((h) => h.groupN === x.n) as h, i (i)}
 											<li><span class="text-muted-foreground">{new Date(Number(h.atMs)).toLocaleString()}</span> {h.text}</li>
 										{/each}
 									</ul>
 								{/if}
-								<div class="flex flex-wrap items-center gap-2" data-testid="group-action">
-									{#if x.state === 'running' && x.sessionId}
-										<a class={btn('primary')} href="{resolve('/local/terminal')}?id={encodeURIComponent(x.sessionId)}">Open session</a>
-									{:else if x.state === 'closed'}
-										<button type="button" class={btn()} disabled={busy} onclick={() => act(() => goal.groupDone({ goalId: id, n: x.n }))}>Group done</button>
-										{#if x.prUrl}
-											<span class="text-[length:var(--type-control)] text-muted-foreground">Waiting for its PR to merge (checked every minute). Group done without the merge: the next group starts from this group's branch.</span>
-										{:else}
-											<span class="text-[length:var(--type-control)] text-[var(--ds-warning)]">Nothing is merged: the next group starts from this group's branch.</span>
-										{/if}
-									{:else if x.state === 'not_started' && !x.locked}
-										<button type="button" class={btn('primary')} disabled={busy} onclick={() => startGroup(x.n, 'claude')}>Start group with Claude Code</button>
-										<button type="button" class={btn()} disabled={busy} onclick={() => startGroup(x.n, 'pi')}>Start with pi</button>
-									{:else if x.state === 'not_started'}
-										<span class="text-[length:var(--type-control)] text-muted-foreground">{x.locked}</span>
-									{/if}
-								</div>
 							</div>
-						{/each}
-					</section>
-				{/if}
+						</details>
+					{/each}
+				</div>
+			{/if}
 
-				<section class="flex flex-col gap-2" aria-label="Corrections">
-					<h2 class="font-semibold">Corrections</h2>
-					{#if got.corrections.length}
-						<ul class="flex flex-col gap-1 text-[length:var(--type-control)]">
-							{#each got.corrections as c (c.createdMs)}
-								<li data-testid="correction">
-									<span class="text-muted-foreground">{new Date(Number(c.createdMs)).toLocaleDateString()}:</span>
-									{c.text}
-									{#if c.replaces}<span class="text-muted-foreground">(replaces “{c.replaces}”)</span>{/if}
-								</li>
-							{/each}
-						</ul>
-					{/if}
-					<form
-						class="flex flex-col gap-2"
-						onsubmit={(e) => {
-							e.preventDefault();
-							void act(() => goal.addCorrection({ id, text: correction, replaces })).then(() => {
-								if (!error) correction = replaces = '';
-							});
-						}}
-					>
-						<label class="flex flex-col gap-1"><span class={fieldLabel}>Correction</span><textarea class={textarea} rows="2" bind:value={correction}></textarea></label>
-						<label class="flex flex-col gap-1"><span class={fieldLabel}>The plan's wording it replaces (optional)</span><input class={input} bind:value={replaces} /></label>
-						<button type="submit" class="{btn()} self-start" disabled={busy || !correction.trim()}>Add correction</button>
-					</form>
-				</section>
-
-				{#if g.progress === 'ready'}
-					<form
-						class="flex flex-col gap-2"
-						aria-label="End goal"
-						onsubmit={(e) => {
-							e.preventDefault();
-							void act(() => goal.endGoal({ id, reason }));
-						}}
-					>
-						<label class="flex flex-col gap-1"><span class={fieldLabel}>Why it ends here</span><textarea class={textarea} rows="2" bind:value={reason}></textarea></label>
-						<button type="submit" class="{btn()} self-start" disabled={busy || !reason.trim()}>End goal here</button>
-					</form>
-				{/if}
-				{#if g.progress === 'ended' || g.progress === 'done'}
-					<div class="flex flex-wrap gap-2">
-						<button type="button" class={btn('primary')} disabled={busy} onclick={() => continueAs('claude')}>Continue as new goal with Claude Code</button>
-						<button type="button" class={btn()} disabled={busy} onclick={() => continueAs('pi')}>Continue with pi</button>
+			<section aria-label="Corrections" class="border-b border-border/50">
+				<div class={bar}>
+					<h2 class="m-0 min-w-0 flex-1 text-[15px] font-semibold">Corrections <span class="font-mono text-[12px] text-muted-foreground">{got.corrections.length}</span></h2>
+					{#if !adding}<button type="button" class={btn()} onclick={() => (adding = true)}>+ Correction</button>{/if}
+				</div>
+				{#if got.corrections.length || adding}
+					<div class="flex flex-col gap-3 px-6 py-3">
+						{#if got.corrections.length}
+							<ul class="m-0 flex list-none flex-col gap-1 pl-0 text-[length:var(--type-control)]">
+								{#each got.corrections as c (c.createdMs)}
+									<li data-testid="correction">
+										<span class="text-muted-foreground">{new Date(Number(c.createdMs)).toLocaleDateString()}:</span>
+										{c.text}
+										{#if c.replaces}<span class="text-muted-foreground">(replaces “{c.replaces}”)</span>{/if}
+									</li>
+								{/each}
+							</ul>
+						{/if}
+						{#if adding}
+							<form
+								class="flex flex-col gap-2"
+								onsubmit={(e) => {
+									e.preventDefault();
+									void act(() => goal.addCorrection({ id, text: correction, replaces })).then(() => {
+										if (error) return;
+										correction = replaces = '';
+										adding = false;
+									});
+								}}
+							>
+								<Editor bind:value={correction} label="Correction" placeholder="What the plan gets wrong, and what is right instead. Markdown." />
+								<div class="flex flex-col gap-1">
+									<span class={fieldLabel}>The plan's wording it replaces (optional)</span>
+									<Editor bind:value={replaces} label="The plan's wording it replaces" height={70} autofocus={false} />
+								</div>
+								<div class="flex gap-2">
+									<button type="submit" class={btn('primary')} disabled={busy || !correction.trim()}>Add correction</button>
+									<button type="button" class={btn('ghost')} onclick={() => ((adding = false), (correction = replaces = ''))}>Cancel</button>
+								</div>
+							</form>
+						{/if}
 					</div>
 				{/if}
+			</section>
 
-				{#each got.stages as s (`${s.stage}/${s.n}`)}
-					<details class="rounded-md border p-2" data-testid="stage">
-						<summary class="cursor-pointer font-medium">{s.stage} {s.n}: {decision(s.stage, s.json)}</summary>
-						<div {@attach fences} class="anvil-markdown mt-2">
-							<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
-							{@html s.html}
-						</div>
-					</details>
-				{/each}
-			{/if}
-		</div>
+			{#each got.stages as s (`${s.stage}/${s.n}`)}
+				<details class="group/s border-b border-border/50" data-testid="stage">
+					<summary class={bar}>
+						<svg class="size-3.5 flex-none -rotate-90 text-muted-foreground group-open/s:rotate-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+						<span class="min-w-0 flex-1 truncate text-[15px] font-semibold text-foreground/70">{s.stage} {s.n}</span>
+						<span class={tag}>{decision(s.stage, s.json)}</span>
+					</summary>
+					<div {@attach fences} class="anvil-markdown px-6 py-3">
+						<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
+						{@html s.html}
+					</div>
+				</details>
+			{/each}
+		{/if}
 	</div>
 </div>

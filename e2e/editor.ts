@@ -1,0 +1,17 @@
+// Notes, comments and prompts are Monaco editors, not textareas: a test types into one by its label.
+import type { Locator, Page } from '@playwright/test';
+
+/** The editor labelled `label` (its host is a group named after it). */
+export const editor = (scope: Page | Locator, label: string) => scope.getByTestId('editor').and(scope.getByRole('group', { name: label, exact: true }));
+
+/** Replaces the text of the editor `label` with `text`. */
+export async function typeIn(page: Page, scope: Page | Locator, label: string, text: string) {
+	await editor(scope, label).locator('.monaco-editor').click();
+	await page.keyboard.press('ControlOrMeta+a');
+	await page.keyboard.insertText(text);
+}
+
+/** What the editor `label` shows (Monaco draws spaces as no-break spaces). */
+export async function editorText(scope: Page | Locator, label: string) {
+	return ((await editor(scope, label).locator('.view-lines').textContent()) ?? '').replaceAll(' ', ' ');
+}

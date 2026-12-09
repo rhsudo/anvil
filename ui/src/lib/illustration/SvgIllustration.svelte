@@ -4,7 +4,7 @@
 	// scenario; an explorable picture selects its parts, and Expand shows it large beside its details. Left out: the
 	// donor's xyflow explorer canvas (pan and zoom over the drawing); the drawing selects its own parts.
 	import type { Evidence, Illustration } from '../../client/anvil/v1/guide_pb.ts';
-	import { btn } from '@anvil/design-system';
+	import { btn, SelectField } from '@anvil/design-system';
 	import { buildSvgIllustrationDocument } from './document.ts';
 	import { diagramFocus } from './exploration.ts';
 	import DiagramInspector from './DiagramInspector.svelte';
@@ -129,23 +129,20 @@
 {#snippet scenarios()}
 	<div class="flex flex-wrap items-center gap-2 {caption}">
 		{#if illustration.scenarios.length > 1}
-			<label
-				>Scenario
-				<select
-					class="ml-1 rounded border border-input bg-background px-1"
-					aria-label="Illustration scenario"
-					disabled={!ready}
-					value={scenario}
-					onchange={(e) => {
-						scenario = Number(e.currentTarget.value);
-						index = 0;
-						playing = false;
-						send('show', { scenario, index: 0, animate: false });
-					}}
-				>
-					{#each illustration.scenarios as s, i (s.id)}<option value={i}>{s.title}</option>{/each}
-				</select>
-			</label>
+			<span>Scenario</span>
+			<SelectField
+				compact
+				ariaLabel="Illustration scenario"
+				disabled={!ready}
+				value={String(scenario)}
+				options={illustration.scenarios.map((s, i) => ({ value: String(i), label: s.title }))}
+				onchange={(v: string) => {
+					scenario = Number(v);
+					index = 0;
+					playing = false;
+					send('show', { scenario, index: 0, animate: false });
+				}}
+			/>
 		{/if}
 		<p>{selected.input}</p>
 	</div>
@@ -180,14 +177,15 @@
 				aria-valuetext="{index + 1} of {last + 1}: {frame.title}"
 				oninput={(e) => go(Number(e.currentTarget.value), false)}
 			/>
-			<label
-				><span class="sr-only">Playback speed</span>
-				<select class="rounded border border-input bg-background px-1 {caption}" bind:value={speed}>
-					<option value={0.5}>0.5×</option>
-					<option value={1}>1×</option>
-					<option value={2}>2×</option>
-				</select>
-			</label>
+			<div class="w-20">
+				<SelectField
+					compact
+					ariaLabel="Playback speed"
+					value={String(speed)}
+					options={[0.5, 1, 2].map((x) => ({ value: String(x), label: `${x}×` }))}
+					onchange={(v: string) => (speed = Number(v))}
+				/>
+			</div>
 			<button type="button" class={btn('ghost')} aria-label="Restart illustration" disabled={!ready} onclick={() => go(0, false)}>↺</button>
 		</div>
 	{/if}

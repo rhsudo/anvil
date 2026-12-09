@@ -9,7 +9,7 @@
 		CheckboxField,
 		FilterChips,
 		Icon,
-		QueueTable,
+		QueueList,
 		SearchField,
 		SelectField,
 		Sheet,
@@ -20,7 +20,6 @@
 		tabItem,
 		tabs,
 		type FilterChipData,
-		type QueueColumn,
 		type QueueGroup
 	} from '@anvil/design-system';
 	import { queue } from '#lib/api.ts';
@@ -122,17 +121,14 @@
 		if (active && name) void view({ case: 'rename', value: { id: active.id, name } });
 	}
 
-	const columns: QueueColumn[] = [
-		{ id: 'star', label: '', width: '30px' },
-		{ id: 'title', label: 'Pull request', sortKey: 'title' },
-		{ id: 'repo', label: 'Repository', sortKey: 'repo', width: '110px' },
-		{ id: 'author', label: 'Author', sortKey: 'author', width: '80px' },
-		{ id: 'review', label: 'Review', sortKey: 'status', width: '130px' },
-		{ id: 'checks', label: 'Checks', width: '64px' },
-		{ id: 'size', label: 'Size', sortKey: 'size', width: '76px' },
-		{ id: 'age', label: 'Updated', sortKey: 'updated', width: '68px' },
-		{ id: 'briefing', label: 'Briefing', width: '160px' },
-		{ id: 'actions', label: '', width: '130px' }
+	const sorts = [
+		{ key: 'priority', label: 'Priority' },
+		{ key: 'updated', label: 'Updated' },
+		{ key: 'title', label: 'Title' },
+		{ key: 'repo', label: 'Repo' },
+		{ key: 'author', label: 'Author' },
+		{ key: 'status', label: 'Review' },
+		{ key: 'size', label: 'Size' }
 	];
 	const options = (pairs: [string, string][]) => pairs.map(([value, label]) => ({ value, label }));
 	const within = options([0, 7, 14, 30, 90, 180, 365].map((d) => [String(d), d ? `${d} days` : 'Any time']));
@@ -140,7 +136,7 @@
 </script>
 
 <div class="grid h-full min-h-0 grid-rows-[auto_auto_auto_auto_minmax(0,1fr)_auto]">
-	<Toolbar title="Queue" sub={s ? `${rows.length} of ${s.total}` : undefined}>
+	<Toolbar title="Pull requests" sub={s ? `${rows.length} of ${s.total}` : undefined}>
 		<div class="contents" onfocusin={() => (searching = true)} onfocusout={() => (searching = false)}>
 			<SearchField label="Search" placeholder="Search title, number, author…" value={query} oninput={search} />
 		</div>
@@ -197,12 +193,12 @@
 		{#if store.streamError}<Banner tone="danger" icon="alert">Queue updates stopped: {store.streamError}. Retrying…</Banner>{/if}
 		{#if actionError}<Banner tone="danger" icon="alert">{actionError}</Banner>{/if}
 		{#each failures() as p (p.id)}<Banner tone="danger" icon="alert">{p.error}</Banner>{/each}
-		{#if f && s}<div class="px-3 py-2"><BriefingBar {s} {edit} /></div>{/if}
+		{#if f && s}<div class="px-3 py-2 empty:hidden"><BriefingBar {s} {edit} /></div>{/if}
 	</div>
 
 	{#if f && s}
-		<QueueTable
-			{columns}
+		<QueueList
+			{sorts}
 			{rows}
 			{groups}
 			{grouped}
@@ -229,7 +225,7 @@
 					{#if briefErrors[url]}<span role="alert" class="text-[var(--ds-danger)]">{briefErrors[url]}</span>{/if}
 				</div>
 			{/snippet}
-		</QueueTable>
+		</QueueList>
 
 		<div class="flex flex-col border-t border-border font-sans text-[12px]">
 			{#each [{ name: 'Snoozed', list: s.snoozed, testid: 'snoozed' }, { name: 'Muted', list: s.muted, testid: 'muted' }] as group (group.testid)}

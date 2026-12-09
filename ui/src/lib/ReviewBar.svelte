@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Editor from './Editor.svelte';
 	// The Changes tab's review controls (the donor's SubmitReviewDialog): the drafts waiting, and a review with them —
 	// Approve, Request changes or Comment. Forgejo takes only comments on your own PR. Beside it, the switch for the
 	// threads whose line left the diff, which have nowhere to sit in it (listed by the page).
@@ -48,12 +49,7 @@
 				if (ready) void submit();
 			}}
 		>
-			<textarea
-				class="min-h-24 w-full resize-y rounded-md border border-input bg-background px-2.5 py-1.5 text-[length:var(--type-control)] focus-visible:outline-2 focus-visible:outline-ring"
-				aria-label="Review summary"
-				placeholder="Leave a comment"
-				bind:value={body}
-			></textarea>
+			<Editor bind:value={body} label="Review summary" placeholder="Leave a comment" height={110} />
 			<fieldset class="flex flex-col gap-1 text-[length:var(--type-control)]">
 				<legend class="sr-only">Review action</legend>
 				{#each events as e (e.id)}

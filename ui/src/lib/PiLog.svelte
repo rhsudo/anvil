@@ -1,6 +1,8 @@
 <!--
 	pi's work on a guide as a plain log: what it thinks, reads and writes, in monospace, in a box of fixed height that
 	follows the end (scroll up to read back; it follows again once you are back at the end). The prompt shows as one line.
+	`fill`: the box takes its container's height instead (a run in progress, alone on the page). `flush`: square, edge to
+	edge, and its height dragged by the reader (the finished guide's own section).
 -->
 <script lang="ts">
 	import { ConnectError } from '@connectrpc/connect';
@@ -8,7 +10,7 @@
 	import type { ChatEvent, Turn } from '../client/anvil/v1/agent_pb.ts';
 
 	/** `model`: reopen the saved session (pi has ended) with it before reading. */
-	let { chatId, model = '' }: { chatId: string; model?: string } = $props();
+	let { chatId, model = '', fill = false, flush = false }: { chatId: string; model?: string; fill?: boolean; flush?: boolean } = $props();
 
 	type Kind = 'sent' | 'thinking' | 'tool' | 'text' | 'error';
 	let entries = $state<{ kind: Kind; text: string }[]>([]);
@@ -91,7 +93,7 @@
 <div
 	bind:this={box}
 	onscroll={() => box && (following = box.scrollHeight - box.scrollTop - box.clientHeight < 24)}
-	class="h-64 overflow-x-hidden overflow-y-auto rounded-md border bg-muted/30 px-3 py-2 font-code text-[11.5px] leading-relaxed"
+	class="{fill ? 'min-h-0 flex-1' : 'h-64'} {flush ? 'min-h-24 resize-y border-t border-border/40 px-6' : 'rounded-md border px-3'} overflow-x-hidden overflow-y-auto bg-muted/30 py-2 font-code text-[11.5px] leading-relaxed"
 	data-testid="pi-log"
 >
 	{#if watchError}<p role="alert" class="text-[var(--ds-danger)]">{watchError}</p>{/if}

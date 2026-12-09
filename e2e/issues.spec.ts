@@ -1,6 +1,8 @@
+import { toSessionPage } from './dock.ts';
+import { editor, editorText, typeIn } from './editor.ts';
 import { expect, test, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { basename, join } from 'node:path';
@@ -27,7 +29,7 @@ function repo(origin = ''): string {
 }
 
 async function setCommands(page: Page, command: string) {
-	await page.goto('/');
+	await page.goto('/?section=terminals');
 	await page.getByLabel('Claude Code command').fill(command);
 	await page.getByLabel('pi command').fill(command);
 	await page.getByRole('button', { name: 'Save' }).click();
@@ -53,7 +55,7 @@ async function newIssue(page: Page, dir: string, problem: string, start: string,
 	await page.getByTestId('editor').locator('.monaco-editor').click();
 	await page.keyboard.type(problem);
 	await page.getByRole('button', { name: start }).click();
-	await expect(page).toHaveURL(/\/local\/terminal\?id=/);
+	await toSessionPage(page);
 	ids.push(new URL(page.url()).searchParams.get('id')!);
 	await expect(screen(page)).toContainText(`Use the new-issue skill. Type: ${type.toLowerCase()}.`);
 	await expect(screen(page)).toContainText('ready');
@@ -93,13 +95,9 @@ async function cleanup(page: Page, dir: string) {
 	// New issue sessions have no Stop (stopped, they would restart): Cancel ends those still open.
 	for (const id of ids) await api(page, 'TerminalService/CancelSession', { id });
 	await api(page, 'TerminalService/StopAllTerminals', {});
-	await page.goto('/local');
-	const rows = page.getByTestId('terminal-session');
-	await expect(rows).toHaveCount(ids.length);
-	await expect(rows.filter({ hasText: 'running since' })).toHaveCount(0);
-	for (const id of ids) await api(page, 'TerminalService/DismissTerminal', { id });
+	// Dismiss is refused until a session has ended.
+	for (const id of ids) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
 	ids.length = 0;
-	await expect(rows).toHaveCount(0);
 	await api(page, 'LocalService/RemoveRepo', { path: dir });
 }
 
@@ -111,9 +109,10 @@ test('a New issue session proposes; the reader comments, denies, then approves w
 	const dir = repo();
 	try {
 		await page.goto('/local');
+		await page.getByRole('button', { name: '+ Repository' }).click();
 		await page.getByLabel('Repository folder').fill(dir);
 		await page.getByRole('button', { name: 'Add', exact: true }).click();
-		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
+		await expect(page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('worktree')).toBeVisible();
 
 		await newIssue(page, dir, 'Reviews of big PRs are slow', 'Start with Claude Code');
 		await expect(screen(page)).toContainText('Reviews of big PRs are slow');
@@ -133,21 +132,21 @@ test('a New issue session proposes; the reader comments, denies, then approves w
 		// With text still selected, typing in a field goes to that field, not into a new comment.
 		await review.getByTestId('proposal-title').click();
 		await select(page, 'slow');
-		await expect(review.getByRole('button', { name: 'Comment' })).toBeVisible();
-		const overall = review.getByLabel('Overall comment');
-		for (let i = 0; i < 10 && !(await overall.evaluate((el) => el === document.activeElement)); i++) await page.keyboard.press('Tab');
-		await expect(overall).toBeFocused();
+		await expect(review.getByRole('button', { name: 'Comment', exact: true })).toBeVisible();
+		await review.getByRole('button', { name: '+ Overall comment' }).click();
+		// It opens focused: typing goes to it, with no click that would clear the selection.
+		await expect(editor(review, 'Overall comment').locator('.monaco-editor.focused')).toBeVisible();
 		await page.keyboard.type('ok');
-		await expect(review.getByLabel('Overall comment')).toHaveValue('ok');
+		await expect.poll(() => editorText(review, 'Overall comment')).toBe('ok');
 		await expect(review.getByRole('group', { name: 'New comment' })).toBeHidden();
-		await review.getByLabel('Overall comment').fill('');
+		await review.getByRole('button', { name: 'Cancel', exact: true }).click();
 
 		// A comment across two paragraphs is highlighted.
 		await select(page, 'scrolls', 'scrolls');
-		await review.getByRole('button', { name: 'Comment' }).click();
+		await review.getByRole('button', { name: 'Comment', exact: true }).click();
 		await review.getByRole('button', { name: 'Add comment' }).click();
 		await select(page, 'tab.', 'Done when');
-		await review.getByRole('button', { name: 'Comment' }).click();
+		await review.getByRole('button', { name: 'Comment', exact: true }).click();
 		await review.getByRole('button', { name: 'Add comment' }).click();
 		await expect.poll(() => highlighted(page)).toBe(2);
 		const deletes = review.getByRole('button', { name: 'Delete' });
@@ -156,9 +155,9 @@ test('a New issue session proposes; the reader comments, denies, then approves w
 
 		// A comment on a selection (typing opens it, as in Plannotator), then Deny with feedback.
 		await select(page, 'Changes tab');
-		await expect(review.getByRole('button', { name: 'Comment' })).toBeVisible();
+		await expect(review.getByRole('button', { name: 'Comment', exact: true })).toBeVisible();
 		await page.keyboard.type('Only the diff view');
-		await expect(review.getByLabel('Comment', { exact: true })).toHaveValue('Only the diff view');
+		await expect.poll(() => editorText(review.getByRole('group', { name: 'New comment' }), 'Comment')).toBe('Only the diff view');
 		await review.getByRole('button', { name: 'Add comment' }).click();
 		await expect(review.getByRole('list', { name: 'Comments' })).toContainText('Only the diff view');
 		await review.getByRole('button', { name: 'Deny with feedback' }).click();
@@ -172,10 +171,16 @@ test('a New issue session proposes; the reader comments, denies, then approves w
 		await say(page, 'propose Speed up the Changes tab');
 		await expect(review).toContainText('proposal 2');
 		await expect(review.getByRole('list', { name: 'Comments' })).toBeHidden();
+		// Elsewhere, the dock's list of sessions says which one waits; opening it shows it in the dock.
 		await page.goto('/local');
-		await expect(page.getByTestId('terminal-session').filter({ hasText: 'waiting for you' })).toHaveCount(1);
-		await page.getByTestId('terminal-session').filter({ hasText: 'waiting for you' }).getByRole('link').click();
-		await review.getByLabel('Overall comment').fill('Mention big diffs.');
+		await page.getByTestId('terminal-count').click();
+		await page.getByRole('menuitem', { name: 'All sessions' }).click();
+		const waits = page.getByTestId('terminal-session').filter({ hasText: 'waiting for you' });
+		await expect(waits).toHaveCount(1);
+		await waits.getByRole('button').first().click();
+		await review.getByRole('button', { name: '+ Overall comment' }).click();
+		await typeIn(page, review, 'Overall comment', 'Mention big diffs.');
+		await review.getByRole('button', { name: 'Save', exact: true }).click();
 		await review.getByRole('button', { name: 'Approve with feedback' }).click();
 		await expect(screen(page)).toContainText('answer: approved with feedback');
 		await expect(screen(page)).toContainText('General feedback about the issue');
@@ -256,14 +261,17 @@ test('an approved issue is filed from beside the terminal, after a refusal; its 
 	const dir = repo(`${forge}/rh/anvil.git`);
 	try {
 		await page.goto('/local');
+		await page.getByRole('button', { name: '+ Repository' }).click();
 		await page.getByLabel('Repository folder').fill(dir);
 		await page.getByRole('button', { name: 'Add', exact: true }).click();
-		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
+		await expect(page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('worktree')).toBeVisible();
 
 		await newIssue(page, dir, 'Reviews of big PRs are slow', 'Start with Claude Code');
 		await say(page, 'propose Speed up reviews');
 		const review = page.getByRole('region', { name: 'Proposed issue' });
-		await review.getByLabel('Overall comment').fill('Mention big diffs.');
+		await review.getByRole('button', { name: '+ Overall comment' }).click();
+		await typeIn(page, review, 'Overall comment', 'Mention big diffs.');
+		await review.getByRole('button', { name: 'Save', exact: true }).click();
 		await review.getByRole('button', { name: 'Approve with feedback' }).click();
 
 		// Beside the terminal: Save or File. Forgejo refuses; the issue stays saved, and File works the second time.
@@ -273,29 +281,30 @@ test('an approved issue is filed from beside the terminal, after a refusal; its 
 		await expect(approved.getByRole('alert')).toContainText('You may not create issues here');
 		await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil, not filed.');
 		await approved.getByRole('button', { name: 'File on Forgejo' }).click();
-		await expect(approved).toContainText(`Filed on Forgejo: ${forge}/rh/anvil/issues/7`);
+		await expect(approved).toContainText(`Filed: ${forge}/rh/anvil/issues/7`);
 		expect(created).toHaveLength(2);
 		expect(created[1]).toMatchObject({ title: 'Speed up reviews' });
 
 		// Its page: the issue, the proposal with the feedback, the conversation from the transcript, and the export.
 		await approved.getByRole('link', { name: 'Open the issue' }).click();
-		await expect(page.getByRole('heading', { name: 'Speed up reviews' })).toBeVisible();
+		await expect(page.getByRole('heading', { level: 1 })).toContainText('Speed up reviews');
 		await expect(page.getByTestId('conversation')).toContainText('Use the new-issue skill');
 		await expect(page.getByTestId('conversation')).toContainText('I propose: Speed up reviews');
 		await page.getByText('Proposal 1: approved with feedback').click();
 		await expect(page.getByTestId('feedback')).toContainText('Mention big diffs.');
-		const download = page.waitForEvent('download');
-		await page.getByRole('button', { name: 'Export as markdown' }).click();
-		const md = readFileSync((await (await download).path())!, 'utf8');
+		await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+		await page.getByRole('button', { name: 'Copy as Markdown' }).click();
+		await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
+		const md = await page.evaluate(() => navigator.clipboard.readText());
 		expect(md).toContain(`Filed: ${forge}/rh/anvil/issues/7`);
 		expect(md).toContain('## Conversation');
 
-		// Local lists it under its repository, filed.
-		await page.goto('/local');
-		const listed = page.getByRole('list', { name: `Issues in ${basename(dir)}` }).getByTestId('issue');
+		// Goals shows it in its repository's lane, filed.
+		await page.goto('/goals');
+		const listed = page.locator(`[id="${dir}"]`).getByTestId('board-card');
 		await expect(listed).toHaveCount(1);
 		await expect(listed).toContainText('Speed up reviews');
-		await expect(listed.getByRole('link', { name: 'filed' })).toHaveAttribute('href', `${forge}/rh/anvil/issues/7`);
+		await expect(listed.getByRole('link', { name: 'On Forgejo ↗' })).toHaveAttribute('href', `${forge}/rh/anvil/issues/7`);
 	} finally {
 		await cleanup(page, dir);
 		await api(page, 'AuthService/ClearToken', {});
@@ -311,9 +320,10 @@ test('a New issue session comes back after exit; Close saves its issue, Cancel d
 	const dir = repo();
 	try {
 		await page.goto('/local');
+		await page.getByRole('button', { name: '+ Repository' }).click();
 		await page.getByLabel('Repository folder').fill(dir);
 		await page.getByRole('button', { name: 'Add', exact: true }).click();
-		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
+		await expect(page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('worktree')).toBeVisible();
 
 		await newIssue(page, dir, 'Exits and comes back', 'Start with Claude Code');
 		const id = ids.at(-1)!;
@@ -330,8 +340,8 @@ test('a New issue session comes back after exit; Close saves its issue, Cancel d
 		await expect(screen(page)).toContainText('answer: approved');
 		await page.getByRole('button', { name: 'Close', exact: true }).click();
 		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
-		const listed = () => page.getByRole('list', { name: `Issues in ${basename(dir)}` }).getByTestId('issue');
-		await page.goto('/local');
+		const listed = () => page.locator(`[id="${dir}"]`).getByTestId('board-card');
+		await page.goto('/goals');
 		await expect(listed()).toHaveCount(1);
 		await expect(listed()).toContainText('Keep this one');
 		const kept = (await (await api(page, 'IssueService/ListIssues', {})).json()).issues.find((i: { title: string }) => i.title === 'Keep this one');
@@ -344,7 +354,7 @@ test('a New issue session comes back after exit; Close saves its issue, Cancel d
 		await expect(screen(page)).toContainText('answer: approved');
 		await page.getByRole('button', { name: 'Cancel', exact: true }).click();
 		await expect(page.getByRole('status').filter({ hasText: /^Cancelled/ })).toBeVisible();
-		await page.goto('/local');
+		await page.goto('/goals');
 		await expect(listed()).toHaveCount(1);
 		await expect(listed()).toContainText('Keep this one');
 	} finally {
@@ -363,9 +373,10 @@ test('a saved issue is typed, parked, reopened, commented on and closed with evi
 	const dir = repo();
 	try {
 		await page.goto('/local');
+		await page.getByRole('button', { name: '+ Repository' }).click();
 		await page.getByLabel('Repository folder').fill(dir);
 		await page.getByRole('button', { name: 'Add', exact: true }).click();
-		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
+		await expect(page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('worktree')).toBeVisible();
 
 		// The type chosen on New issue is the issue's from its first proposal.
 		await newIssue(page, dir, 'The ledger', 'Start with Claude Code', 'Idea');
@@ -382,24 +393,27 @@ test('a saved issue is typed, parked, reopened, commented on and closed with evi
 		const id = new URL(page.url()).searchParams.get('id')!;
 
 		const state = page.getByRole('group', { name: 'Issue state' });
-		await expect(state.getByRole('button', { name: 'Close' })).toBeDisabled();
-		await expect(state.getByRole('button', { name: 'Park' })).toBeDisabled();
-		await state.getByLabel('Evidence or reason').fill('After the redesign.');
-		await state.getByRole('button', { name: 'Park' }).click();
+		// Park… asks for its reason; Park waits for one.
+		await state.getByRole('button', { name: 'Park…' }).click();
+		await expect(state.getByRole('button', { name: 'Park', exact: true })).toBeDisabled();
+		await typeIn(page, state, 'Evidence or reason', 'After the redesign.');
+		await state.getByRole('button', { name: 'Park', exact: true }).click();
 		await expect(page.getByTestId('issue-state')).toHaveText('parked');
 		await state.getByRole('button', { name: 'Reopen' }).click();
 		await expect(page.getByTestId('issue-state')).toHaveText('open');
 
-		await page.getByLabel('Comment on the issue').fill('Seen on the Changes tab.');
+		await page.getByRole('button', { name: '+ Comment' }).click();
+		await typeIn(page, page, 'Comment on the issue', 'Seen on the Changes tab.');
 		await page.getByRole('button', { name: 'Comment', exact: true }).click();
-		await expect(page.getByLabel('Comment on the issue')).toHaveValue('');
+		await expect(editor(page, 'Comment on the issue')).toHaveCount(0);
 		await expect(page.getByTestId('timeline-entry').filter({ hasText: 'Seen on the Changes tab.' })).toContainText('You commented');
 		// A change made elsewhere shows without a reload.
 		expect((await api(page, 'IssueService/AddIssueComment', { id, body: 'From elsewhere.' })).ok()).toBe(true);
 		await expect(page.getByTestId('timeline-entry').filter({ hasText: 'From elsewhere.' })).toBeVisible();
 
-		await state.getByLabel('Evidence or reason').fill('Fixed by hand.');
-		await state.getByRole('button', { name: 'Close' }).click();
+		await state.getByRole('button', { name: 'Close…' }).click();
+		await typeIn(page, state, 'Evidence or reason', 'Fixed by hand.');
+		await state.getByRole('button', { name: 'Close', exact: true }).click();
 		await expect(page.getByTestId('issue-state')).toHaveText('closed');
 		const timeline = page.getByTestId('timeline-entry');
 		await expect(timeline.filter({ hasText: 'Proposal 1: approved' })).toContainText('Session ');
@@ -409,15 +423,16 @@ test('a saved issue is typed, parked, reopened, commented on and closed with evi
 		await expect(timeline.filter({ hasText: 'parked → open' })).toHaveCount(1);
 		await expect(timeline.filter({ hasText: 'open → closed' })).toContainText('Evidence (note): Fixed by hand.');
 
-		// Local lists it as a closed bug; archived, it leaves the list.
-		await page.goto('/local');
-		const listed = page.getByRole('list', { name: `Issues in ${basename(dir)}` }).getByTestId('issue');
-		await expect(listed.getByTestId('issue-type-state')).toHaveText('bug · closed');
+		// Goals shows it in its repository's lane as a closed bug; archived, it leaves the board.
+		await page.goto('/goals');
+		const listed = page.locator(`[id="${dir}"]`).getByTestId('board-card').filter({ hasText: 'Track every change' });
+		await expect(listed).toContainText('bug');
+		await expect(listed).toContainText('closed');
 		await listed.getByRole('link', { name: 'Track every change' }).click();
 		await page.getByRole('button', { name: 'Archive' }).click();
 		await expect(page.getByText(/archived/).first()).toBeVisible();
-		await page.goto('/local');
-		await expect(page.getByRole('list', { name: `Issues in ${basename(dir)}` })).toBeHidden();
+		await page.goto('/goals');
+		await expect(page.getByTestId('board-card').filter({ hasText: 'Track every change' })).toHaveCount(0);
 	} finally {
 		await cleanup(page, dir);
 		await setCommands(page, '');
@@ -439,9 +454,10 @@ test('a PR linked on the issue page closes the issue when it merges', async ({ p
 	const dir = repo(`${forge}/rh/anvil.git`);
 	try {
 		await page.goto('/local');
+		await page.getByRole('button', { name: '+ Repository' }).click();
 		await page.getByLabel('Repository folder').fill(dir);
 		await page.getByRole('button', { name: 'Add', exact: true }).click();
-		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
+		await expect(page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('worktree')).toBeVisible();
 		await newIssue(page, dir, 'Linked', 'Start with Claude Code');
 		await say(page, 'propose Fix the scroll');
 		await page.getByRole('region', { name: 'Proposed issue' }).getByRole('button', { name: 'Approve', exact: true }).click();
@@ -450,12 +466,13 @@ test('a PR linked on the issue page closes the issue when it merges', async ({ p
 		await approved.getByRole('link', { name: 'Open the issue' }).click();
 		await expect(page.getByTestId('issue-state')).toHaveText('open');
 
+		await page.getByRole('button', { name: '+ Link PR' }).click();
 		await page.getByLabel('Pull request url').fill('https://elsewhere.test/rh/anvil/pulls/5');
-		await page.getByRole('button', { name: 'Link PR' }).click();
+		await page.getByRole('button', { name: 'Link PR', exact: true }).click();
 		await expect(page.getByRole('alert').filter({ hasText: 'Not a pull request on' })).toBeVisible();
 		await page.getByLabel('Pull request url').fill(`${forge}/rh/anvil/pulls/5`);
-		await page.getByRole('button', { name: 'Link PR' }).click();
-		await expect(page.getByTestId('issue-link')).toHaveText('rh/anvil#5');
+		await page.getByRole('button', { name: 'Link PR', exact: true }).click();
+		await expect(page.getByTestId('issue-link')).toHaveText('rh/anvil#5 ↗');
 		await expect(page.getByTestId('timeline-entry').filter({ hasText: 'linked PR #5' })).toContainText('You');
 
 		prMerged = true;
@@ -472,11 +489,13 @@ test('a PR linked on the issue page closes the issue when it merges', async ({ p
 // Save as written: the reader's own title and body become the issue, with no session and no model.
 test('Save as written keeps the reader’s own issue and opens it', async ({ page }) => {
 	const dir = repo();
+	const filler: string[] = [];
 	try {
 		await page.goto('/local');
+		await page.getByRole('button', { name: '+ Repository' }).click();
 		await page.getByLabel('Repository folder').fill(dir);
 		await page.getByRole('button', { name: 'Add' }).click();
-		await expect(page.getByTestId('worktree').filter({ hasText: 'main' })).toBeVisible();
+		await expect(page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('worktree')).toBeVisible();
 		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: `New issue in ${basename(dir)}` }).click();
 		const save = page.getByRole('button', { name: 'Save as written' });
 		await page.getByRole('group', { name: 'Type' }).getByRole('button', { name: 'Work' }).click();
@@ -492,9 +511,21 @@ test('Save as written keeps the reader’s own issue and opens it', async ({ pag
 		// No session, so no transcript to read.
 		await expect(page.getByText("The conversation is read from the session's transcript")).toHaveCount(0);
 		await expect(page.getByRole('group', { name: 'Issue actions' }).getByRole('button', { name: 'Work' })).toHaveAttribute('aria-pressed', 'true');
-		await page.getByRole('link', { name: '← Local' }).click();
-		await expect(page.getByRole('list', { name: `Issues in ${basename(dir)}` })).toContainText('The review reads its own dependencies');
+		await page.getByRole('link', { name: '← Goals' }).click();
+		await expect(page).toHaveURL(/\/goals$/);
+		// Local's "1 open issue" lands on the repository's lane in Goals, scrolled into view: here below another
+		// repository's lane that is taller than the window.
+		const above = scratch('a-');
+		for (let i = 0; i < 8; i++) filler.push((await (await api(page, 'IssueService/CreateIssue', { cwd: above, type: 'work', title: `Filler ${i}`, body: 'b' })).json()).issue.id);
+		await page.setViewportSize({ width: 1280, height: 500 });
+		await page.goto('/local');
+		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('link', { name: '1 open issue' }).click();
+		await expect(page).toHaveURL(/\/goals#/);
+		const lane = page.locator(`[id="${dir}"]`);
+		await expect(lane).toContainText('The review reads its own dependencies');
+		await expect(lane).toBeInViewport();
 	} finally {
+		for (const id of filler) await api(page, 'IssueService/ArchiveIssue', { id });
 		await cleanup(page, dir);
 	}
 });

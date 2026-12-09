@@ -117,7 +117,7 @@ const order = async (page: Page) =>
 
 test('sort, group, label and conflict filters order and narrow the queue, and a sort survives a reload', async ({ page }) => {
 	await signIn(page);
-	await page.getByRole('link', { name: 'Queue' }).click();
+	await page.getByRole('link', { name: 'Pull requests', exact: true }).click();
 	await expect(rows(page)).toHaveCount(3, { timeout: 15_000 });
 
 	// pr-list-sort: by creation, both ways; kept across a reload. Each control sends the whole sort from the last
@@ -156,7 +156,7 @@ test('sort, group, label and conflict filters order and narrow the queue, and a 
 
 test('a PR older than the inactivity setting is hidden until the setting allows it', async ({ page }) => {
 	await signIn(page);
-	await page.getByRole('link', { name: 'Queue' }).click();
+	await page.getByRole('link', { name: 'Pull requests', exact: true }).click();
 	await expect(rows(page)).toHaveCount(3, { timeout: 15_000 });
 	await expect(page.locator('[data-testid="queue-row"][data-url$="/pulls/4"]')).toHaveCount(0);
 
@@ -169,7 +169,7 @@ test('a PR older than the inactivity setting is hidden until the setting allows 
 	};
 	try {
 		await inactivity('0');
-		await page.getByRole('link', { name: 'Queue' }).click();
+		await page.getByRole('link', { name: 'Pull requests', exact: true }).click();
 		await page.getByRole('button', { name: 'Refresh' }).click();
 		await expect(page.locator('[data-testid="queue-row"][data-url$="/pulls/4"]')).toHaveCount(1, { timeout: 15_000 });
 	} finally {
@@ -179,7 +179,7 @@ test('a PR older than the inactivity setting is hidden until the setting allows 
 
 test('Refresh brings a new PR into the open queue without a reload, and its button stays put', async ({ page }) => {
 	await signIn(page);
-	await page.getByRole('link', { name: 'Queue' }).click();
+	await page.getByRole('link', { name: 'Pull requests', exact: true }).click();
 	await expect(rows(page)).toHaveCount(3, { timeout: 15_000 });
 	const refresh = page.getByTestId('sync').getByRole('button', { name: 'Refresh' });
 	const before = await refresh.boundingBox();
@@ -200,7 +200,7 @@ test('Needs my response lists my own PR with changes requested', async ({ page }
 	mine = true;
 	try {
 		await signIn(page);
-		await page.getByRole('link', { name: 'Queue' }).click();
+		await page.getByRole('link', { name: 'Pull requests', exact: true }).click();
 		await page.getByTestId('sync').getByRole('button', { name: 'Refresh' }).click();
 		await expect(rows(page)).toHaveCount(4, { timeout: 15_000 });
 		await pick(page, 'Show', 'Needs my response');
@@ -216,7 +216,7 @@ test('Needs my response lists my own PR with changes requested', async ({ page }
 
 test('a star or mute the server refuses is undone, with the server message', async ({ page }) => {
 	await signIn(page);
-	await page.getByRole('link', { name: 'Queue' }).click();
+	await page.getByRole('link', { name: 'Pull requests', exact: true }).click();
 	const row = page.locator('[data-testid="queue-row"][data-url$="/pulls/1"]');
 	await expect(row).toHaveCount(1, { timeout: 15_000 });
 	await page.route('**/api/anvil.v1.QueueService/SetStarred', (route) =>
