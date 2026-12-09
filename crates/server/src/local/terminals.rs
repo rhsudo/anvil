@@ -109,7 +109,7 @@ pub const ISSUE: &str = "issue";
 pub const SETUP: &str = "setup";
 /// A goal's group session (goals/group-sessions): in the group's worktree, with the group-session skill and tools.
 pub const GROUP: &str = "group";
-/// A repository's session: one per repository, started by the reader, driving goals and groups itself.
+/// A repository's session: one per CLI per repository, started by the reader, driving goals and groups itself.
 pub const REPO: &str = "repo";
 
 /// A group session's step, for its aside: session, goal, id, text, verify, done, output, and what its group's
@@ -348,7 +348,7 @@ impl Terminals {
         mut start: StartSession,
     ) -> Result<TerminalSession, AppError> {
         if start.purpose == REPO {
-            // One per repository, whichever of its worktrees it's started from.
+            // One per CLI per repository, whichever of its worktrees it's started from.
             start.cwd = crate::local::main_checkout(&start.cwd).await?;
         }
         self.server.send(start).await.map_err(down)?
@@ -1124,14 +1124,16 @@ impl TerminalsServer {
         if purpose == REPO {
             let running: Option<String> = sqlx::query_scalar(
                 // Paused counts: Pause ends its CLI (and so `ended_ms`), but Resume brings it back.
-                "SELECT id FROM terminals WHERE purpose = 'repo' AND cwd = ? \
+                // One per CLI: each keeps its own conversations, so a Claude Code and a pi session run side by side.
+                "SELECT id FROM terminals WHERE purpose = 'repo' AND cwd = ? AND kind = ? \
                  AND state IN ('running', 'paused', 'crashing')",
             )
             .bind(cwd)
+            .bind(kind.as_str())
             .fetch_optional(&self.shared.pool)
             .await?;
             if let Some(id) = running {
-                // The repository's session is already running: it's the one, not a second.
+                // This CLI's session of the repository is already running: it's the one, not a second.
                 let listed = self
                     .shared
                     .list

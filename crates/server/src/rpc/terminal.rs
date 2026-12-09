@@ -209,18 +209,21 @@ impl TerminalService for TerminalSvc {
             )));
         }
         if repo {
-            let live: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM terminals WHERE purpose = 'repo' AND id != ?1 \
-                 AND cwd = (SELECT cwd FROM terminals WHERE id = ?1) AND state IN ('running', 'paused', 'crashing')",
+            // Another live session of the same CLI: one per CLI per repository.
+            let live: Option<String> = sqlx::query_scalar(
+                "SELECT kind FROM terminals WHERE purpose = 'repo' AND id != ?1 \
+                 AND (cwd, kind) = (SELECT cwd, kind FROM terminals WHERE id = ?1) \
+                 AND state IN ('running', 'paused', 'crashing') LIMIT 1",
             )
             .bind(&id)
-            .fetch_one(&self.pool)
+            .fetch_optional(&self.pool)
             .await
             .map_err(internal)?;
-            if live > 0 {
-                return Err(app_error(AppError::Precondition(
-                    "This repository already has its session.".into(),
-                )));
+            if let Some(kind) = live {
+                let cli = if kind == "pi" { "pi" } else { "Claude Code" };
+                return Err(app_error(AppError::Precondition(format!(
+                    "This repository already has its {cli} session (one per CLI): resume or end that one."
+                ))));
             }
         }
         self.terminals

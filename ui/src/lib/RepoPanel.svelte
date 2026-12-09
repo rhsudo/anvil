@@ -1,6 +1,6 @@
 <!--
-	The repository's session, beside every page (goal "One session per repository"): the one agent session that drives
-	this repository's goals and groups itself. The layout says which repository the page is about; pages without one
+	The repository's session, beside every page (goal "One session per repository"): the agent session that drives
+	this repository's goals and groups itself, one per CLI (Claude Code, pi); with both, a picker chooses which shows. The layout says which repository the page is about; pages without one
 	keep the last, with a picker. Its terminal stays connected while the repository stays the same. No session: Start
 	(Claude Code or pi). Ended: Resume. A PR whose repository isn't added: Add repository. Proposals and the full
 	controls open on the session's own page (Expand).
@@ -23,10 +23,27 @@
 		oncollapse
 	}: { path: string; unadded: string; repos: string[]; onpick: (path: string) => void; oncollapse: () => void } = $props();
 
-	// The repository's session: the live one, else the newest ended one (Resume reopens it).
+	const KINDS = [
+		{ kind: 'claude', label: 'Claude Code' },
+		{ kind: 'pi', label: 'pi' }
+	];
+	const isLive = (s: { state: string }) => s.state === 'running' || s.state === 'paused' || s.state === 'crashing';
+	// Newest first. Each CLI's session: its live one, else its newest ended one (Resume reopens it).
 	const mine = $derived(sessions.list.filter((s) => s.purpose === 'repo' && s.cwd === path));
-	const live = $derived(mine.find((s) => s.state === 'running' || s.state === 'paused' || s.state === 'crashing'));
-	const ended = $derived(live ? undefined : mine[0]);
+	const perKind = $derived(
+		KINDS.map((k) => {
+			const of = mine.filter((s) => s.kind === k.kind);
+			return { ...k, session: of.find(isLive) ?? of[0] };
+		}).filter((k) => k.session)
+	);
+	const missing = $derived(KINDS.filter((k) => !perKind.some((p) => p.kind === k.kind)));
+	// The reader's pick per repository, for this page's life; else a live one, else the newest ended.
+	let picked = $state<Record<string, string>>({});
+	const shown = $derived(
+		perKind.find((k) => k.kind === picked[path]) ?? perKind.find((k) => isLive(k.session)) ?? perKind.find((k) => k.session === mine[0])
+	);
+	const live = $derived(shown && isLive(shown.session) ? shown.session : undefined);
+	const ended = $derived(live ? undefined : shown?.session);
 
 	let error = $state('');
 	let busy = $state(false);
@@ -41,7 +58,11 @@
 			busy = false;
 		}
 	}
-	const start = (kind: string) => act(() => terminal.startTerminal({ kind, cwd: path, purpose: 'repo' }));
+	const start = (kind: string) =>
+		act(async () => {
+			await terminal.startTerminal({ kind, cwd: path, purpose: 'repo' });
+			picked[path] = kind;
+		});
 	let folder = $state('');
 	const add = (path: string) => act(async () => path && onpick((await local.addRepo({ path })).path));
 	const choose = () => act(async () => add((await local.pickFolder({})).path));
@@ -57,6 +78,20 @@
 					{#each repos as r (r)}<option value={r}>{folderName(r)}</option>{/each}
 				</select>
 			</label>
+		{/if}
+		{#if perKind.length > 1 || (perKind.length && missing.length)}
+			<div class="flex items-center gap-2 text-[length:var(--type-control)]">
+				{#if perKind.length > 1}
+					<div class="flex gap-1" role="group" aria-label="Session">
+						{#each perKind as k (k.kind)}
+							<button type="button" class={btn(k.kind === shown?.kind ? 'primary' : 'ghost')} aria-pressed={k.kind === shown?.kind} onclick={() => (picked[path] = k.kind)}>{k.label}</button>
+						{/each}
+					</div>
+				{/if}
+				{#each missing as k (k.kind)}
+					<button type="button" class="{btn('ghost')} ml-auto" disabled={busy} onclick={() => start(k.kind)}>Start with {k.label}</button>
+				{/each}
+			</div>
 		{/if}
 		{#if live}
 			<div class="flex items-center gap-2 text-[length:var(--type-control)]">
