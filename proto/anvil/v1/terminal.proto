@@ -29,6 +29,8 @@ service TerminalService {
   // A purpose session (New issue): Pause stops its CLI and keeps it from restarting; Resume reopens the conversation.
   rpc PauseSession(PauseSessionRequest) returns (PauseSessionResponse);
   rpc ResumeSession(ResumeSessionRequest) returns (ResumeSessionResponse);
+  // Whether Anvil types a line into the session when its group's CI, AI review or PR changes.
+  rpc SetSessionNotify(SetSessionNotifyRequest) returns (SetSessionNotifyResponse);
   // Ends a purpose session and discards its unsaved work (New issue: the drafted issue).
   rpc CancelSession(CancelSessionRequest) returns (CancelSessionResponse);
   // Ends a purpose session and keeps its work (New issue: saves the approved issue). Refused until can_close.
@@ -74,6 +76,8 @@ message TerminalSession {
   string title = 19;
   // The group worktree it works in, when that is not its own folder: a repository session driving a group.
   string worktree = 20;
+  // Anvil types a line into it when its group's CI, AI review or PR changes (a repository session only).
+  bool notify = 21;
 }
 
 message WatchTerminalsRequest {}
@@ -156,6 +160,13 @@ message PauseSessionRequest {
 }
 
 message PauseSessionResponse {}
+
+message SetSessionNotifyRequest {
+  string id = 1;
+  bool on = 2;
+}
+
+message SetSessionNotifyResponse {}
 
 message ResumeSessionRequest {
   string id = 1;

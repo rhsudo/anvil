@@ -63,6 +63,7 @@
 				<span class="text-muted-foreground">{live.state}</span>
 				{#if live.state === 'running'}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.pauseSession({ id: live.id }))}>Pause</button>{/if}
 				{#if live.state === 'paused'}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.resumeSession({ id: live.id }))}>Resume</button>{/if}
+				<label class="flex items-center gap-1" title="Anvil types one line into the session when its group's CI, AI review or PR changes"><input type="checkbox" checked={live.notify} disabled={busy} onchange={(e) => act(() => terminal.setSessionNotify({ id: live.id, on: e.currentTarget.checked }))} /> PR updates</label>
 				<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.cancelSession({ id: live.id }))}>Cancel</button>
 				{#if live.canClose}<button type="button" class={btn('primary')} disabled={busy} onclick={() => act(() => terminal.closeSession({ id: live.id }))}>Close</button>{/if}
 				<a class="{btn('ghost')} ml-auto" href="{resolve('/local/terminal')}?id={encodeURIComponent(live.id)}">Expand</a>

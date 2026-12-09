@@ -163,6 +163,14 @@ message GetGoalResponse {
   repeated GoalDeviation deviations = 5;
   // The whole goal as one markdown document (Export).
   string markdown = 6;
+  // What happened to each group's pull request after Close, in order: CI runs, reruns, AI reviews, merge or close.
+  repeated GoalHistoryLine history = 7;
+}
+
+message GoalHistoryLine {
+  int64 at_ms = 1;
+  int32 group_n = 2;
+  string text = 3;
 }
 
 message EndGoalRequest {

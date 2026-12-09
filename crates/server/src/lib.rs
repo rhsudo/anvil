@@ -67,6 +67,7 @@ pub struct Actors {
     pub issues: local::issues::Issues,
     pub goals: local::goals::Goals,
     pub session_tools: local::session_tools::SessionTools,
+    pub notify: local::notify::Notify,
 }
 
 /// Starts the domain actors under the supervision tree. Fails with the reason when a server cannot start.
@@ -108,7 +109,8 @@ pub async fn start_actors_with(
     let session_tools = local::session_tools::SessionTools::default();
     let ledger = local::ledger::Ledger::default();
     let issues = local::issues::Issues::new(board.clone(), ledger.clone());
-    let goals = local::goals::Goals::new(board.clone(), ledger);
+    let goals = local::goals::Goals::new(board.clone(), ledger.clone());
+    let notify = local::notify::Notify::default();
     let agent = ai::agent::Agent::new(ai::agent::PiConfig::new(
         &dirs::data_dir().unwrap_or_default().join("anvil"),
     ));
@@ -151,6 +153,14 @@ pub async fn start_actors_with(
             issues.child_spec(pool.clone()),
             goals.child_spec(pool.clone(), terminals.clone(), issues.clone()),
             session_tools.child_spec(pool.clone(), terminals.cli().clone()),
+            notify.child_spec(
+                pool.clone(),
+                ledger,
+                pr.clone(),
+                terminals.clone(),
+                goals.clone(),
+                sync_every,
+            ),
         ],
     )
     .await?;
@@ -172,6 +182,7 @@ pub async fn start_actors_with(
         terminals,
         issues,
         session_tools,
+        notify,
         auth,
         ai_reviews,
         guides,
