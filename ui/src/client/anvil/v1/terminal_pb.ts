@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/terminal.proto.
  */
 export const file_anvil_v1_terminal: GenFile = /*@__PURE__*/
-  fileDesc("ChdhbnZpbC92MS90ZXJtaW5hbC5wcm90bxIIYW52aWwudjEi/QIKD1Rlcm1pbmFsU2Vzc2lvbhIKCgJpZBgBIAEoCRIMCgRraW5kGAIgASgJEgsKA2N3ZBgDIAEoCRISCgpzdGFydGVkX2F0GAQgASgJEhAKCGVuZGVkX2F0GAUgASgJEg8KB3J1bm5pbmcYBiABKAgSEQoJZXhpdF9jb2RlGAcgASgFEhMKC2ZvbGRlcl9nb25lGAggASgIEhEKCWF0dGVudGlvbhgJIAEoCBIOCgZwcm9tcHQYCiABKAkSEQoJcmVzdW1hYmxlGAsgASgIEhMKC2xhc3Rfc2NyZWVuGAwgASgJEg8KB3B1cnBvc2UYDSABKAkSDQoFc3RhdGUYDiABKAkSEQoJY2FuX2Nsb3NlGA8gASgIEg8KB2dvYWxfaWQYECABKAkSIQoFc3RlcHMYESADKAsyEi5hbnZpbC52MS5Hb2FsU3RlcBIRCglmaW5pc2hpbmcYEiABKAkSDQoFdGl0bGUYEyABKAkSEAoId29ya3RyZWUYFCABKAkiFwoVV2F0Y2hUZXJtaW5hbHNSZXF1ZXN0IoQBChZXYXRjaFRlcm1pbmFsc1Jlc3BvbnNlEisKCHNlc3Npb25zGAEgAygLMhkuYW52aWwudjEuVGVybWluYWxTZXNzaW9uEhYKDmhlbHBlcl9wcm9ibGVtGAIgASgJEiUKCXByb3Bvc2FscxgDIAMoCzISLmFudmlsLnYxLlByb3Bvc2FsIpIBChRTdGFydFRlcm1pbmFsUmVxdWVzdBIMCgRraW5kGAEgASgJEgsKA2N3ZBgCIAEoCRIOCgZwcm9tcHQYAyABKAkSDAoEY29scxgEIAEoDRIMCgRyb3dzGAUgASgNEg8KB3B1cnBvc2UYBiABKAkSEgoKaXNzdWVfdHlwZRgHIAEoCRIOCgZyZXN1bWUYCCABKAkiQwoVU3RhcnRUZXJtaW5hbFJlc3BvbnNlEioKB3Nlc3Npb24YASABKAsyGS5hbnZpbC52MS5UZXJtaW5hbFNlc3Npb24iIQoTU3RvcFRlcm1pbmFsUmVxdWVzdBIKCgJpZBgBIAEoCSIWChRTdG9wVGVybWluYWxSZXNwb25zZSIZChdTdG9wQWxsVGVybWluYWxzUmVxdWVzdCIaChhTdG9wQWxsVGVybWluYWxzUmVzcG9uc2UiIwoVUmVzdW1lVGVybWluYWxSZXF1ZXN0EgoKAmlkGAEgASgJIhgKFlJlc3VtZVRlcm1pbmFsUmVzcG9uc2UiHgocUmVzdGFydFRlcm1pbmFsSGVscGVyUmVxdWVzdCIfCh1SZXN0YXJ0VGVybWluYWxIZWxwZXJSZXNwb25zZSIkChZEaXNtaXNzVGVybWluYWxSZXF1ZXN0EgoKAmlkGAEgASgJIhkKF0Rpc21pc3NUZXJtaW5hbFJlc3BvbnNlIiUKF01hcmtUZXJtaW5hbFNlZW5SZXF1ZXN0EgoKAmlkGAEgASgJIhoKGE1hcmtUZXJtaW5hbFNlZW5SZXNwb25zZSIZChdHZXRUZXJtaW5hbFRva2VuUmVxdWVzdCIpChhHZXRUZXJtaW5hbFRva2VuUmVzcG9uc2USDQoFdG9rZW4YASABKAkiIQoTUGF1c2VTZXNzaW9uUmVxdWVzdBIKCgJpZBgBIAEoCSIWChRQYXVzZVNlc3Npb25SZXNwb25zZSIiChRSZXN1bWVTZXNzaW9uUmVxdWVzdBIKCgJpZBgBIAEoCSIXChVSZXN1bWVTZXNzaW9uUmVzcG9uc2UiIgoUQ2FuY2VsU2Vzc2lvblJlcXVlc3QSCgoCaWQYASABKAkiFwoVQ2FuY2VsU2Vzc2lvblJlc3BvbnNlIiEKE0Nsb3NlU2Vzc2lvblJlcXVlc3QSCgoCaWQYASABKAkiFgoUQ2xvc2VTZXNzaW9uUmVzcG9uc2Uy8wgKD1Rlcm1pbmFsU2VydmljZRJVCg5XYXRjaFRlcm1pbmFscxIfLmFudmlsLnYxLldhdGNoVGVybWluYWxzUmVxdWVzdBogLmFudmlsLnYxLldhdGNoVGVybWluYWxzUmVzcG9uc2UwARJQCg1TdGFydFRlcm1pbmFsEh4uYW52aWwudjEuU3RhcnRUZXJtaW5hbFJlcXVlc3QaHy5hbnZpbC52MS5TdGFydFRlcm1pbmFsUmVzcG9uc2USTQoMU3RvcFRlcm1pbmFsEh0uYW52aWwudjEuU3RvcFRlcm1pbmFsUmVxdWVzdBoeLmFudmlsLnYxLlN0b3BUZXJtaW5hbFJlc3BvbnNlElkKEFN0b3BBbGxUZXJtaW5hbHMSIS5hbnZpbC52MS5TdG9wQWxsVGVybWluYWxzUmVxdWVzdBoiLmFudmlsLnYxLlN0b3BBbGxUZXJtaW5hbHNSZXNwb25zZRJTCg5SZXN1bWVUZXJtaW5hbBIfLmFudmlsLnYxLlJlc3VtZVRlcm1pbmFsUmVxdWVzdBogLmFudmlsLnYxLlJlc3VtZVRlcm1pbmFsUmVzcG9uc2USaAoVUmVzdGFydFRlcm1pbmFsSGVscGVyEiYuYW52aWwudjEuUmVzdGFydFRlcm1pbmFsSGVscGVyUmVxdWVzdBonLmFudmlsLnYxLlJlc3RhcnRUZXJtaW5hbEhlbHBlclJlc3BvbnNlElYKD0Rpc21pc3NUZXJtaW5hbBIgLmFudmlsLnYxLkRpc21pc3NUZXJtaW5hbFJlcXVlc3QaIS5hbnZpbC52MS5EaXNtaXNzVGVybWluYWxSZXNwb25zZRJZChBNYXJrVGVybWluYWxTZWVuEiEuYW52aWwudjEuTWFya1Rlcm1pbmFsU2VlblJlcXVlc3QaIi5hbnZpbC52MS5NYXJrVGVybWluYWxTZWVuUmVzcG9uc2USWQoQR2V0VGVybWluYWxUb2tlbhIhLmFudmlsLnYxLkdldFRlcm1pbmFsVG9rZW5SZXF1ZXN0GiIuYW52aWwudjEuR2V0VGVybWluYWxUb2tlblJlc3BvbnNlEk0KDFBhdXNlU2Vzc2lvbhIdLmFudmlsLnYxLlBhdXNlU2Vzc2lvblJlcXVlc3QaHi5hbnZpbC52MS5QYXVzZVNlc3Npb25SZXNwb25zZRJQCg1SZXN1bWVTZXNzaW9uEh4uYW52aWwudjEuUmVzdW1lU2Vzc2lvblJlcXVlc3QaHy5hbnZpbC52MS5SZXN1bWVTZXNzaW9uUmVzcG9uc2USUAoNQ2FuY2VsU2Vzc2lvbhIeLmFudmlsLnYxLkNhbmNlbFNlc3Npb25SZXF1ZXN0Gh8uYW52aWwudjEuQ2FuY2VsU2Vzc2lvblJlc3BvbnNlEk0KDENsb3NlU2Vzc2lvbhIdLmFudmlsLnYxLkNsb3NlU2Vzc2lvblJlcXVlc3QaHi5hbnZpbC52MS5DbG9zZVNlc3Npb25SZXNwb25zZWIGcHJvdG8z", [file_anvil_v1_goal, file_anvil_v1_issue]);
+  fileDesc("ChdhbnZpbC92MS90ZXJtaW5hbC5wcm90bxIIYW52aWwudjEijQMKD1Rlcm1pbmFsU2Vzc2lvbhIKCgJpZBgBIAEoCRIMCgRraW5kGAIgASgJEgsKA2N3ZBgDIAEoCRISCgpzdGFydGVkX2F0GAQgASgJEhAKCGVuZGVkX2F0GAUgASgJEg8KB3J1bm5pbmcYBiABKAgSEQoJZXhpdF9jb2RlGAcgASgFEhMKC2ZvbGRlcl9nb25lGAggASgIEhEKCWF0dGVudGlvbhgJIAEoCBIOCgZwcm9tcHQYCiABKAkSEQoJcmVzdW1hYmxlGAsgASgIEhMKC2xhc3Rfc2NyZWVuGAwgASgJEg8KB3B1cnBvc2UYDSABKAkSDQoFc3RhdGUYDiABKAkSEQoJY2FuX2Nsb3NlGA8gASgIEg8KB2dvYWxfaWQYECABKAkSIQoFc3RlcHMYESADKAsyEi5hbnZpbC52MS5Hb2FsU3RlcBIRCglmaW5pc2hpbmcYEiABKAkSDQoFdGl0bGUYEyABKAkSEAoId29ya3RyZWUYFCABKAkSDgoGbm90aWZ5GBUgASgIIhcKFVdhdGNoVGVybWluYWxzUmVxdWVzdCKEAQoWV2F0Y2hUZXJtaW5hbHNSZXNwb25zZRIrCghzZXNzaW9ucxgBIAMoCzIZLmFudmlsLnYxLlRlcm1pbmFsU2Vzc2lvbhIWCg5oZWxwZXJfcHJvYmxlbRgCIAEoCRIlCglwcm9wb3NhbHMYAyADKAsyEi5hbnZpbC52MS5Qcm9wb3NhbCKSAQoUU3RhcnRUZXJtaW5hbFJlcXVlc3QSDAoEa2luZBgBIAEoCRILCgNjd2QYAiABKAkSDgoGcHJvbXB0GAMgASgJEgwKBGNvbHMYBCABKA0SDAoEcm93cxgFIAEoDRIPCgdwdXJwb3NlGAYgASgJEhIKCmlzc3VlX3R5cGUYByABKAkSDgoGcmVzdW1lGAggASgJIkMKFVN0YXJ0VGVybWluYWxSZXNwb25zZRIqCgdzZXNzaW9uGAEgASgLMhkuYW52aWwudjEuVGVybWluYWxTZXNzaW9uIiEKE1N0b3BUZXJtaW5hbFJlcXVlc3QSCgoCaWQYASABKAkiFgoUU3RvcFRlcm1pbmFsUmVzcG9uc2UiGQoXU3RvcEFsbFRlcm1pbmFsc1JlcXVlc3QiGgoYU3RvcEFsbFRlcm1pbmFsc1Jlc3BvbnNlIiMKFVJlc3VtZVRlcm1pbmFsUmVxdWVzdBIKCgJpZBgBIAEoCSIYChZSZXN1bWVUZXJtaW5hbFJlc3BvbnNlIh4KHFJlc3RhcnRUZXJtaW5hbEhlbHBlclJlcXVlc3QiHwodUmVzdGFydFRlcm1pbmFsSGVscGVyUmVzcG9uc2UiJAoWRGlzbWlzc1Rlcm1pbmFsUmVxdWVzdBIKCgJpZBgBIAEoCSIZChdEaXNtaXNzVGVybWluYWxSZXNwb25zZSIlChdNYXJrVGVybWluYWxTZWVuUmVxdWVzdBIKCgJpZBgBIAEoCSIaChhNYXJrVGVybWluYWxTZWVuUmVzcG9uc2UiGQoXR2V0VGVybWluYWxUb2tlblJlcXVlc3QiKQoYR2V0VGVybWluYWxUb2tlblJlc3BvbnNlEg0KBXRva2VuGAEgASgJIiEKE1BhdXNlU2Vzc2lvblJlcXVlc3QSCgoCaWQYASABKAkiFgoUUGF1c2VTZXNzaW9uUmVzcG9uc2UiMQoXU2V0U2Vzc2lvbk5vdGlmeVJlcXVlc3QSCgoCaWQYASABKAkSCgoCb24YAiABKAgiGgoYU2V0U2Vzc2lvbk5vdGlmeVJlc3BvbnNlIiIKFFJlc3VtZVNlc3Npb25SZXF1ZXN0EgoKAmlkGAEgASgJIhcKFVJlc3VtZVNlc3Npb25SZXNwb25zZSIiChRDYW5jZWxTZXNzaW9uUmVxdWVzdBIKCgJpZBgBIAEoCSIXChVDYW5jZWxTZXNzaW9uUmVzcG9uc2UiIQoTQ2xvc2VTZXNzaW9uUmVxdWVzdBIKCgJpZBgBIAEoCSIWChRDbG9zZVNlc3Npb25SZXNwb25zZTLOCQoPVGVybWluYWxTZXJ2aWNlElUKDldhdGNoVGVybWluYWxzEh8uYW52aWwudjEuV2F0Y2hUZXJtaW5hbHNSZXF1ZXN0GiAuYW52aWwudjEuV2F0Y2hUZXJtaW5hbHNSZXNwb25zZTABElAKDVN0YXJ0VGVybWluYWwSHi5hbnZpbC52MS5TdGFydFRlcm1pbmFsUmVxdWVzdBofLmFudmlsLnYxLlN0YXJ0VGVybWluYWxSZXNwb25zZRJNCgxTdG9wVGVybWluYWwSHS5hbnZpbC52MS5TdG9wVGVybWluYWxSZXF1ZXN0Gh4uYW52aWwudjEuU3RvcFRlcm1pbmFsUmVzcG9uc2USWQoQU3RvcEFsbFRlcm1pbmFscxIhLmFudmlsLnYxLlN0b3BBbGxUZXJtaW5hbHNSZXF1ZXN0GiIuYW52aWwudjEuU3RvcEFsbFRlcm1pbmFsc1Jlc3BvbnNlElMKDlJlc3VtZVRlcm1pbmFsEh8uYW52aWwudjEuUmVzdW1lVGVybWluYWxSZXF1ZXN0GiAuYW52aWwudjEuUmVzdW1lVGVybWluYWxSZXNwb25zZRJoChVSZXN0YXJ0VGVybWluYWxIZWxwZXISJi5hbnZpbC52MS5SZXN0YXJ0VGVybWluYWxIZWxwZXJSZXF1ZXN0GicuYW52aWwudjEuUmVzdGFydFRlcm1pbmFsSGVscGVyUmVzcG9uc2USVgoPRGlzbWlzc1Rlcm1pbmFsEiAuYW52aWwudjEuRGlzbWlzc1Rlcm1pbmFsUmVxdWVzdBohLmFudmlsLnYxLkRpc21pc3NUZXJtaW5hbFJlc3BvbnNlElkKEE1hcmtUZXJtaW5hbFNlZW4SIS5hbnZpbC52MS5NYXJrVGVybWluYWxTZWVuUmVxdWVzdBoiLmFudmlsLnYxLk1hcmtUZXJtaW5hbFNlZW5SZXNwb25zZRJZChBHZXRUZXJtaW5hbFRva2VuEiEuYW52aWwudjEuR2V0VGVybWluYWxUb2tlblJlcXVlc3QaIi5hbnZpbC52MS5HZXRUZXJtaW5hbFRva2VuUmVzcG9uc2USTQoMUGF1c2VTZXNzaW9uEh0uYW52aWwudjEuUGF1c2VTZXNzaW9uUmVxdWVzdBoeLmFudmlsLnYxLlBhdXNlU2Vzc2lvblJlc3BvbnNlElAKDVJlc3VtZVNlc3Npb24SHi5hbnZpbC52MS5SZXN1bWVTZXNzaW9uUmVxdWVzdBofLmFudmlsLnYxLlJlc3VtZVNlc3Npb25SZXNwb25zZRJZChBTZXRTZXNzaW9uTm90aWZ5EiEuYW52aWwudjEuU2V0U2Vzc2lvbk5vdGlmeVJlcXVlc3QaIi5hbnZpbC52MS5TZXRTZXNzaW9uTm90aWZ5UmVzcG9uc2USUAoNQ2FuY2VsU2Vzc2lvbhIeLmFudmlsLnYxLkNhbmNlbFNlc3Npb25SZXF1ZXN0Gh8uYW52aWwudjEuQ2FuY2VsU2Vzc2lvblJlc3BvbnNlEk0KDENsb3NlU2Vzc2lvbhIdLmFudmlsLnYxLkNsb3NlU2Vzc2lvblJlcXVlc3QaHi5hbnZpbC52MS5DbG9zZVNlc3Npb25SZXNwb25zZWIGcHJvdG8z", [file_anvil_v1_goal, file_anvil_v1_issue]);
 
 /**
  * @generated from message anvil.v1.TerminalSession
@@ -157,6 +157,13 @@ export type TerminalSession = Message<"anvil.v1.TerminalSession"> & {
    * @generated from field: string worktree = 20;
    */
   worktree: string;
+
+  /**
+   * Anvil types a line into it when its group's CI, AI review or PR changes (a repository session only).
+   *
+   * @generated from field: bool notify = 21;
+   */
+  notify: boolean;
 };
 
 /**
@@ -532,6 +539,41 @@ export const PauseSessionResponseSchema: GenMessage<PauseSessionResponse> = /*@_
   messageDesc(file_anvil_v1_terminal, 20);
 
 /**
+ * @generated from message anvil.v1.SetSessionNotifyRequest
+ */
+export type SetSessionNotifyRequest = Message<"anvil.v1.SetSessionNotifyRequest"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: bool on = 2;
+   */
+  on: boolean;
+};
+
+/**
+ * Describes the message anvil.v1.SetSessionNotifyRequest.
+ * Use `create(SetSessionNotifyRequestSchema)` to create a new message.
+ */
+export const SetSessionNotifyRequestSchema: GenMessage<SetSessionNotifyRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_terminal, 21);
+
+/**
+ * @generated from message anvil.v1.SetSessionNotifyResponse
+ */
+export type SetSessionNotifyResponse = Message<"anvil.v1.SetSessionNotifyResponse"> & {
+};
+
+/**
+ * Describes the message anvil.v1.SetSessionNotifyResponse.
+ * Use `create(SetSessionNotifyResponseSchema)` to create a new message.
+ */
+export const SetSessionNotifyResponseSchema: GenMessage<SetSessionNotifyResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_terminal, 22);
+
+/**
  * @generated from message anvil.v1.ResumeSessionRequest
  */
 export type ResumeSessionRequest = Message<"anvil.v1.ResumeSessionRequest"> & {
@@ -546,7 +588,7 @@ export type ResumeSessionRequest = Message<"anvil.v1.ResumeSessionRequest"> & {
  * Use `create(ResumeSessionRequestSchema)` to create a new message.
  */
 export const ResumeSessionRequestSchema: GenMessage<ResumeSessionRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_terminal, 21);
+  messageDesc(file_anvil_v1_terminal, 23);
 
 /**
  * @generated from message anvil.v1.ResumeSessionResponse
@@ -559,7 +601,7 @@ export type ResumeSessionResponse = Message<"anvil.v1.ResumeSessionResponse"> & 
  * Use `create(ResumeSessionResponseSchema)` to create a new message.
  */
 export const ResumeSessionResponseSchema: GenMessage<ResumeSessionResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_terminal, 22);
+  messageDesc(file_anvil_v1_terminal, 24);
 
 /**
  * @generated from message anvil.v1.CancelSessionRequest
@@ -576,7 +618,7 @@ export type CancelSessionRequest = Message<"anvil.v1.CancelSessionRequest"> & {
  * Use `create(CancelSessionRequestSchema)` to create a new message.
  */
 export const CancelSessionRequestSchema: GenMessage<CancelSessionRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_terminal, 23);
+  messageDesc(file_anvil_v1_terminal, 25);
 
 /**
  * @generated from message anvil.v1.CancelSessionResponse
@@ -589,7 +631,7 @@ export type CancelSessionResponse = Message<"anvil.v1.CancelSessionResponse"> & 
  * Use `create(CancelSessionResponseSchema)` to create a new message.
  */
 export const CancelSessionResponseSchema: GenMessage<CancelSessionResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_terminal, 24);
+  messageDesc(file_anvil_v1_terminal, 26);
 
 /**
  * @generated from message anvil.v1.CloseSessionRequest
@@ -606,7 +648,7 @@ export type CloseSessionRequest = Message<"anvil.v1.CloseSessionRequest"> & {
  * Use `create(CloseSessionRequestSchema)` to create a new message.
  */
 export const CloseSessionRequestSchema: GenMessage<CloseSessionRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_terminal, 25);
+  messageDesc(file_anvil_v1_terminal, 27);
 
 /**
  * @generated from message anvil.v1.CloseSessionResponse
@@ -619,7 +661,7 @@ export type CloseSessionResponse = Message<"anvil.v1.CloseSessionResponse"> & {
  * Use `create(CloseSessionResponseSchema)` to create a new message.
  */
 export const CloseSessionResponseSchema: GenMessage<CloseSessionResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_terminal, 26);
+  messageDesc(file_anvil_v1_terminal, 28);
 
 /**
  * Terminal sessions in the Local tab: an agent CLI or a shell in a real PTY, run as the reader in a worktree, owned by
@@ -733,6 +775,16 @@ export const TerminalService: GenService<{
     methodKind: "unary";
     input: typeof ResumeSessionRequestSchema;
     output: typeof ResumeSessionResponseSchema;
+  },
+  /**
+   * Whether Anvil types a line into the session when its group's CI, AI review or PR changes.
+   *
+   * @generated from rpc anvil.v1.TerminalService.SetSessionNotify
+   */
+  setSessionNotify: {
+    methodKind: "unary";
+    input: typeof SetSessionNotifyRequestSchema;
+    output: typeof SetSessionNotifyResponseSchema;
   },
   /**
    * Ends a purpose session and discards its unsaved work (New issue: the drafted issue).

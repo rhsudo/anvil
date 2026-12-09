@@ -164,6 +164,13 @@
 								{#each got.deviations.filter((d) => d.groupN === x.n) as d (d.createdMs)}
 									<p class="text-[length:var(--type-control)]">Deviation: {d.text}</p>
 								{/each}
+								{#if got.history.some((h) => h.groupN === x.n)}
+									<ul class="text-[length:var(--type-control)]" data-testid="group-history" aria-label="Group {x.n}'s PR history">
+										{#each got.history.filter((h) => h.groupN === x.n) as h, i (i)}
+											<li><span class="text-muted-foreground">{new Date(Number(h.atMs)).toLocaleString()}</span> {h.text}</li>
+										{/each}
+									</ul>
+								{/if}
 								<div class="flex flex-wrap items-center gap-2" data-testid="group-action">
 									{#if x.state === 'running' && x.sessionId}
 										<a class={btn('primary')} href="{resolve('/local/terminal')}?id={encodeURIComponent(x.sessionId)}">Open session</a>

@@ -1,0 +1,384 @@
+//! Anvil tells a repository session what changed on its group's pull request (goal "One session per repository",
+//! group 4): its CI finished (or ran again), its AI review finished, it merged or was closed. Each change is one event
+//! in the goal's ledger, so the goal page shows it as history and each fires once, across restarts too. A repository
+//! session with its toggle on gets one fixed line Anvil writes itself, typed only while it is idle; a burst becomes
+//! one line. No text from the event (a log, a review, a comment, a check's name) is ever typed.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use anvil_core::workbench::{PrState, Role};
+use serde_json::{Value, json};
+use sqlx::SqlitePool;
+
+use crate::actors::AppError;
+use crate::local::goals::Goals;
+use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
+use crate::local::terminals::{REPO, Terminals};
+use crate::otp::{CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, INFINITY, Reply};
+use crate::review::pr::{GetChecks, PrActor};
+use crate::{casts, requests};
+
+/// A session is idle once it has neither printed nor been typed into for this long.
+const IDLE: Duration = Duration::from_secs(5);
+/// How often a queued line looks again for its session to be idle.
+const FLUSH_EVERY: Duration = Duration::from_secs(1);
+
+#[derive(Clone)]
+pub struct Notify {
+    server: Handle<NotifyServer>,
+}
+
+impl Default for Notify {
+    fn default() -> Self {
+        Self {
+            server: Handle::new(),
+        }
+    }
+}
+
+fn down(e: CallError) -> AppError {
+    AppError::Precondition(format!("Anvil's PR watcher is unavailable: {e}"))
+}
+
+impl Notify {
+    /// Looks at every group's pull request every `every`.
+    pub fn child_spec(
+        &self,
+        pool: SqlitePool,
+        ledger: Ledger,
+        pr: Handle<PrActor>,
+        terminals: Terminals,
+        goals: Goals,
+        every: Duration,
+    ) -> ChildSpec {
+        ChildSpec::worker(
+            "notify",
+            &self.server,
+            (pool, ledger, pr, terminals, goals, every),
+        )
+    }
+
+    /// Looks now, as the timer would: the events it recorded.
+    pub async fn check(&self) -> Result<usize, AppError> {
+        self.server.send(watch::Check).await.map_err(down)?
+    }
+}
+
+pub mod watch {
+    use super::*;
+
+    pub struct Check;
+
+    requests!(NotifyServer, Call {
+        Check => Result<usize, AppError>, timeout = INFINITY;
+    });
+    casts!(NotifyServer, Cast {});
+}
+
+pub enum Info {
+    Watch,
+    Flush,
+}
+
+pub struct NotifyServer {
+    pool: SqlitePool,
+    ledger: Ledger,
+    pr: Handle<PrActor>,
+    terminals: Terminals,
+    goals: Goals,
+    every: Duration,
+    /// What each session is still to be told, waiting for it to be idle.
+    pending: HashMap<String, Vec<String>>,
+}
+
+impl GenServer for NotifyServer {
+    type Args = (
+        SqlitePool,
+        Ledger,
+        Handle<PrActor>,
+        Terminals,
+        Goals,
+        Duration,
+    );
+    type Call = watch::Call;
+    type Cast = watch::Cast;
+    type Info = Info;
+
+    async fn init(
+        (pool, ledger, pr, terminals, goals, every): Self::Args,
+        me: &Ctx<Self>,
+    ) -> Result<Self, String> {
+        // Once now: what changed while Anvil was stopped.
+        me.send_after(Duration::ZERO, Info::Watch);
+        Ok(Self {
+            pool,
+            ledger,
+            pr,
+            terminals,
+            goals,
+            every,
+            pending: HashMap::new(),
+        })
+    }
+
+    async fn handle_info(&mut self, msg: Info, me: &Ctx<Self>) -> Flow {
+        match msg {
+            Info::Watch => {
+                if let Err(e) = self.check(me).await {
+                    eprintln!("anvil: watching the groups' pull requests failed: {e:?}");
+                }
+                me.send_after(self.every, Info::Watch);
+            }
+            Info::Flush => self.flush(me).await,
+        }
+        Flow::Continue
+    }
+}
+
+impl HandleCall<watch::Check> for NotifyServer {
+    async fn handle_call(&mut self, _: watch::Check, me: &Ctx<Self>) -> Reply<Self, watch::Check> {
+        Reply::now(self.check(me).await)
+    }
+}
+
+/// A group with a pull request that isn't done; or one the goal page saw merge before the watcher did, so its history
+/// still gets the merge (a group merged before it had any history isn't looked at again).
+#[derive(sqlx::FromRow)]
+struct Watched {
+    goal_id: String,
+    n: i64,
+    pr_number: i64,
+    pr_url: String,
+    session_id: Option<String>,
+    cwd: String,
+}
+
+/// What the ledger already says about a group's pull request.
+#[derive(Default)]
+struct Seen {
+    /// The last finished CI's key, and every head that had one.
+    ci: Option<String>,
+    heads: Vec<String>,
+    review_ms: i64,
+    ended: bool,
+}
+
+/// One change, as recorded and as typed.
+struct Found {
+    to: Value,
+    said: String,
+}
+
+impl NotifyServer {
+    async fn check(&mut self, me: &Ctx<Self>) -> Result<usize, AppError> {
+        let groups: Vec<Watched> = sqlx::query_as(
+            "SELECT gg.goal_id, gg.n, gg.pr_number, gg.pr_url, gg.session_id, g.cwd FROM goal_groups gg \
+             JOIN goals g ON g.id = gg.goal_id WHERE gg.pr_number IS NOT NULL AND (gg.state = 'closed' \
+             OR gg.state = 'done' AND gg.done_by = 'merge' AND EXISTS (SELECT 1 FROM events e \
+               WHERE e.subject = 'goal' AND e.subject_id = gg.goal_id AND e.action = 'pr_event' \
+               AND json_extract(e.to_json, '$.group') = gg.n))",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut recorded = 0;
+        for g in groups {
+            let seen = self.seen(&g).await?;
+            if seen.ended {
+                continue;
+            }
+            let found = match self.look(&g, &seen).await {
+                Ok(f) => f,
+                // One unreadable PR (Forgejo down, a renamed repository) doesn't hold up the others.
+                Err(e) => {
+                    eprintln!("anvil: reading {}'s checks failed: {e:?}", g.pr_url);
+                    continue;
+                }
+            };
+            if found.is_empty() {
+                continue;
+            }
+            let mut tx = self.pool.begin().await?;
+            for f in &found {
+                let change = Change {
+                    subject: Subject::Goal,
+                    id: &g.goal_id,
+                    action: "pr_event",
+                    from: Value::Null,
+                    to: f.to.clone(),
+                };
+                ledger::record(&mut tx, &Actor::System("forgejo"), change).await?;
+            }
+            self.ledger.commit(tx).await?;
+            recorded += found.len();
+            if found.iter().any(|f| f.to["kind"] == "merged") {
+                // Marks the group done by its merge, as opening the goal page does.
+                if let Err(e) = self.goals.get(&g.goal_id).await {
+                    eprintln!("anvil: marking {}'s merged group failed: {e:?}", g.goal_id);
+                }
+            }
+            if let Some(session) = &g.session_id
+                && self.told(session).await
+            {
+                let q = self.pending.entry(session.clone()).or_default();
+                q.extend(found.into_iter().map(|f| f.said));
+                me.send_after(Duration::ZERO, Info::Flush);
+            }
+        }
+        Ok(recorded)
+    }
+
+    /// A live repository session with its toggle on.
+    async fn told(&self, session: &str) -> bool {
+        let on: Option<(String, bool)> =
+            sqlx::query_as("SELECT purpose, notify FROM terminals WHERE id = ?")
+                .bind(session)
+                .fetch_optional(&self.pool)
+                .await
+                .ok()
+                .flatten();
+        on.is_some_and(|(purpose, notify)| purpose == REPO && notify)
+            && self.terminals.running(session).await
+    }
+
+    async fn seen(&self, g: &Watched) -> Result<Seen, AppError> {
+        let events: Vec<String> = sqlx::query_scalar(
+            "SELECT to_json FROM events WHERE subject = 'goal' AND subject_id = ? AND action = 'pr_event' \
+             AND json_extract(to_json, '$.group') = ? ORDER BY id",
+        )
+        .bind(&g.goal_id)
+        .bind(g.n)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut seen = Seen::default();
+        for e in events {
+            let e: Value = serde_json::from_str(&e).unwrap_or_default();
+            let text = |k: &str| e[k].as_str().unwrap_or_default().to_owned();
+            match e["kind"].as_str().unwrap_or_default() {
+                "ci" | "rerun" => {
+                    seen.ci = Some(text("key"));
+                    seen.heads.push(text("sha"));
+                }
+                "review" => seen.review_ms = e["written_ms"].as_i64().unwrap_or_default(),
+                "merged" | "closed" => seen.ended = true,
+                _ => {}
+            }
+        }
+        Ok(seen)
+    }
+
+    /// What changed since `seen`: the PR's state, its CI, its AI review.
+    async fn look(&self, g: &Watched, seen: &Seen) -> Result<Vec<Found>, AppError> {
+        let mut found = vec![];
+        let n = g.pr_number;
+        let base = json!({ "group": g.n, "pr": n });
+        let with = |extra: Value| {
+            let mut v = base.clone();
+            if let (Some(v), Value::Object(extra)) = (v.as_object_mut(), extra) {
+                v.extend(extra);
+            }
+            v
+        };
+        // A review is Anvil's own record: no network.
+        let review_ms: Option<i64> =
+            sqlx::query_scalar("SELECT MAX(written_ms) FROM ai_reviews WHERE pr = ?")
+                .bind(&g.pr_url)
+                .fetch_one(&self.pool)
+                .await?;
+        if let Some(ms) = review_ms.filter(|ms| *ms > seen.review_ms) {
+            found.push(Found {
+                to: with(json!({ "kind": "review", "written_ms": ms })),
+                said: format!("#{n}: the AI review finished (review_findings {n})"),
+            });
+        }
+        let repo = crate::local::issues::repo_of(&self.pool, &g.cwd).await;
+        if repo.is_empty() {
+            return Ok(found);
+        }
+        let forgejo = crate::review::pr::client(&self.pool).await?;
+        let pr = crate::forgejo::host::pull(&forgejo, &repo, n as u64, Role::Author)
+            .await
+            .map_err(|e| AppError::Precondition(format!("{e:?}")))?;
+        let got = self
+            .pr
+            .send(GetChecks {
+                repo,
+                number: n as u64,
+                // The head `pull` just read: GetChecks would read the PR again for an empty sha.
+                sha: pr.head_sha.clone(),
+            })
+            .await
+            .map_err(|e| AppError::Precondition(format!("Anvil's PR server: {e:?}")))??;
+        if got.running == 0 && !got.checks.is_empty() {
+            let mut parts: Vec<String> = got
+                .checks
+                .iter()
+                .map(|c| format!("{}:{}:{}", c.id, c.attempt, c.group))
+                .collect();
+            parts.sort();
+            let key = format!("{}|{}", got.head_sha, parts.join(","));
+            if seen.ci.as_deref() != Some(key.as_str()) {
+                let rerun = seen.heads.contains(&got.head_sha);
+                let failed = got.attention > 0;
+                // The failing check's name goes into the history only, never into what is typed.
+                let check = got
+                    .checks
+                    .iter()
+                    .find(|c| c.group == "attention")
+                    .map(|c| c.name.clone())
+                    .unwrap_or_default();
+                let result = if failed { "failed" } else { "passed" };
+                let kind = if rerun { "rerun" } else { "ci" };
+                found.push(Found {
+                    to: with(json!({ "kind": kind, "sha": got.head_sha, "key": key, "result": result, "check": check })),
+                    said: format!(
+                        "#{n}: CI {}{result} (ci_status {n})",
+                        if rerun { "ran again and " } else { "" }
+                    ),
+                });
+            }
+        }
+        if pr.merged {
+            found.push(Found {
+                to: with(json!({ "kind": "merged" })),
+                said: format!("#{n} merged"),
+            });
+        } else if pr.state == PrState::Closed {
+            found.push(Found {
+                to: with(json!({ "kind": "closed" })),
+                said: format!("#{n} was closed without merging"),
+            });
+        }
+        Ok(found)
+    }
+
+    /// Types each waiting session's line once it is idle; a session that ended is told nothing.
+    async fn flush(&mut self, me: &Ctx<Self>) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64);
+        let mut left = HashMap::new();
+        for (session, said) in std::mem::take(&mut self.pending) {
+            let Some(a) = self.terminals.activity(&session).await else {
+                continue;
+            };
+            // Turned off (or no longer a live repository session) since: told nothing.
+            if !self.told(&session).await {
+                continue;
+            }
+            let last = a.last_output.max(a.last_input).unwrap_or_default();
+            if now - last < IDLE.as_millis() as i64 {
+                left.insert(session, said);
+                continue;
+            }
+            let line = format!("[Anvil] {}.", said.join("; "));
+            if !self.terminals.type_line(&session, &line).await {
+                eprintln!("anvil: typing into session {session} failed");
+            }
+        }
+        if !left.is_empty() {
+            self.pending = left;
+            me.send_after(FLUSH_EVERY, Info::Flush);
+        }
+    }
+}

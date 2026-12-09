@@ -181,6 +181,19 @@ impl TerminalService for TerminalSvc {
         Response::ok(PauseSessionResponse::default())
     }
 
+    async fn set_session_notify(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetSessionNotifyRequest>,
+    ) -> ServiceResult<SetSessionNotifyResponse> {
+        let r = request.to_owned_message();
+        self.terminals
+            .set_notify(&r.id, r.on)
+            .await
+            .map_err(app_error)?;
+        Response::ok(SetSessionNotifyResponse::default())
+    }
+
     async fn resume_session(
         &self,
         _: RequestContext,

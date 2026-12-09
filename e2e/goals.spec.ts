@@ -393,6 +393,9 @@ const TOKEN = 'e2e-goals-token-7c2d';
 let forgejo: Server;
 let forge = '';
 let merged = false;
+// Group 1's PR has one finished CI run, its `test` job failed (the watcher's history).
+let ciFailed = false;
+const job = { id: 90, run_id: 9, name: 'test', status: 'failure', attempt: 1, steps: [] };
 const pulls: Record<string, unknown>[] = [];
 
 test.beforeAll(async () => {
@@ -429,6 +432,13 @@ test.beforeAll(async () => {
 			return;
 		}
 		if (path === '/api/v1/repos/rh/anvil/pulls/1') return json(pr());
+		if (path === '/api/v1/repos/rh/anvil/statuses/head-sha') return json([]);
+		if (path === '/api/v1/repos/rh/anvil/actions/runs') {
+			const runs = ciFailed ? [{ id: 9, index_in_repo: 9, workflow_id: 'pr.yml', event: 'pull_request', title: 'Change', commit_sha: 'head-sha' }] : [];
+			return json({ total_count: runs.length, workflow_runs: runs });
+		}
+		if (path === '/api/v1/repos/rh/anvil/actions/runs/9/jobs') return json([job]);
+		if (path === '/api/v1/repos/rh/anvil/actions/jobs/90') return json(job);
 		json({ message: 'not found' }, 404);
 	});
 	await new Promise<void>((resolve) => forgejo.listen(0, '127.0.0.1', resolve));
@@ -437,8 +447,8 @@ test.beforeAll(async () => {
 
 test.afterAll(() => forgejo.close());
 
-test('with origin on Forgejo, Close pushes and opens the PR; its merge finishes the group and unlocks the next', async ({ page }) => {
-	test.setTimeout(150_000);
+test('with origin on Forgejo, Close pushes and opens the PR; its CI joins the group\'s history; its merge finishes the group and unlocks the next', async ({ page }) => {
+	test.setTimeout(240_000);
 	await setCommands(page, fake);
 	await page.goto('/');
 	await page.getByLabel('Forgejo base URL').fill(forge);
@@ -497,6 +507,14 @@ test('with origin on Forgejo, Close pushes and opens the PR; its merge finishes 
 		await expect(review).toContainText(VERDICTS);
 		await expect(groups.first().getByTestId('group-action')).toContainText('Waiting for its PR to merge');
 
+		// Its CI finished: the watcher (every minute) records it, and the goal page lists it under the group.
+		await expect(groups.first().getByTestId('group-history')).toHaveCount(0);
+		ciFailed = true;
+		await expect(async () => {
+			await page.reload();
+			await expect(groups.first().getByTestId('group-history')).toContainText('CI failed on #1: test', { timeout: 1000 });
+		}).toPass({ timeout: 90_000 });
+
 		// Merged: the next read shows the group done and group 2 ready to start.
 		merged = true;
 		await page.reload();
@@ -509,6 +527,28 @@ test('with origin on Forgejo, Close pushes and opens the PR; its merge finishes 
 		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
 		await api(page, 'AuthService/ClearToken', {});
+		await setCommands(page, '');
+	}
+});
+
+test('a repository session\'s PR updates (history typed into it) can be turned off and stay off', async ({ page }) => {
+	await setCommands(page, fake);
+	const dir = repo();
+	const started = await api(page, 'TerminalService/StartTerminal', { kind: 'claude', cwd: dir, purpose: 'repo' });
+	expect(started.ok()).toBe(true);
+	const id = (await started.json()).session.id as string;
+	try {
+		await page.goto(`/local/terminal?id=${encodeURIComponent(id)}`);
+		const toggle = page.getByRole('checkbox', { name: 'PR updates' });
+		await expect(toggle).toBeChecked();
+		await toggle.uncheck();
+		await expect(toggle).not.toBeChecked();
+		await page.reload();
+		await expect(page.getByRole('checkbox', { name: 'PR updates' })).not.toBeChecked();
+	} finally {
+		await api(page, 'TerminalService/CancelSession', { id });
+		await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
 		await setCommands(page, '');
 	}
 });

@@ -72,6 +72,7 @@
 			{#if s.state === 'crashing'}<span class="text-[length:var(--type-control)] text-[var(--ds-warning)]" role="status">keeps exiting</span>{/if}
 			{#if s.state === 'running'}<button type="button" class={btn()} onclick={() => act(() => terminal.pauseSession({ id }))}>Pause</button>{/if}
 			{#if s.state === 'paused'}<button type="button" class={btn()} onclick={() => act(() => terminal.resumeSession({ id }))}>Resume</button>{/if}
+			{#if s.purpose === 'repo'}<label class="flex items-center gap-1 text-[length:var(--type-control)]" title="Anvil types one line into the session when its group's CI, AI review or PR changes"><input type="checkbox" checked={s.notify} onchange={(e) => act(() => terminal.setSessionNotify({ id, on: e.currentTarget.checked }))} /> PR updates</label>{/if}
 			{#if live}<button type="button" class={btn()} onclick={() => act(() => terminal.cancelSession({ id }))}>Cancel</button>{/if}
 			{#if s.canClose}<button type="button" class={btn('primary')} onclick={() => act(() => terminal.closeSession({ id }))}>Close</button>{/if}
 		{:else}

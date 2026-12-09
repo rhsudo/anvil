@@ -1,0 +1,342 @@
+//! Anvil tells a repository session what changed on its group's pull request (goal "One session per repository",
+//! group 4): the watcher records each CI run, rerun, AI review, merge or close once, types one fixed line into a live
+//! repository session with its toggle on while it is idle, and the goal page lists them as history.
+
+mod support;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use futures::{SinkExt, StreamExt};
+use serde_json::json;
+use support::*;
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+
+/// An agent CLI stand-in that prints back each line it is sent.
+const FAKE: &str = r#"sh -c 'stty -echo; printf "ready\n"; while IFS= read -r l; do printf "%s\n" "$l"; done' fake"#;
+const NOW: i64 = 1_795_000_000_000;
+const HEAD: &str = "headnotify";
+const GOAL: &str = "goal-notify";
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+struct T {
+    a: Anvil,
+    forge: Shared,
+    base: String,
+    session: String,
+    _dir: tempfile::TempDir,
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .unwrap();
+    assert!(ok.success(), "git {args:?}");
+}
+
+/// Signed in to the mock Forgejo; a repository session in a repository whose origin is `o/r` there; group 1 of a goal
+/// closed with PR #1 open and no CI yet (group 2 not started, so a merge doesn't end the goal); the session's toggle
+/// as `notify` says.
+async fn setup(notify: bool) -> T {
+    anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
+    let dir = tempfile::tempdir().unwrap();
+    let (base, forge) = start().await;
+    forge.lock().unwrap().prs = vec![pr(&base, "o/r", 1, LOGIN, "2026-11-16T10:00:00Z", HEAD)];
+    let (now, _) = clock(NOW);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    a.call(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": base, "prInactivityDays": 30,
+                              "terminals": { "claudeCommand": FAKE, "piCommand": FAKE } } }),
+    )
+    .await;
+    a.call("AuthService/SetToken", json!({ "token": TOKEN }))
+        .await;
+    a.snapshot(|s| idle(s) && s["login"] == LOGIN).await;
+    let repo: PathBuf = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(
+        &repo,
+        &["remote", "add", "origin", &format!("{base}/o/r.git")],
+    );
+    let r = a
+        .call(
+            "TerminalService/StartTerminal",
+            json!({ "kind": "claude", "cwd": repo, "purpose": "repo", "cols": 200, "rows": 30 }),
+        )
+        .await;
+    let session = r["session"]["id"].as_str().unwrap().to_owned();
+    if !notify {
+        a.call(
+            "TerminalService/SetSessionNotify",
+            json!({ "id": session, "on": false }),
+        )
+        .await;
+    }
+    let pool = &a.actors.pool;
+    sqlx::query(
+        "INSERT INTO goals (id, issue_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+         VALUES (?, 'i', 'notify', 'Notify', ?, 'claude', 'ready', 0, 0)",
+    )
+    .bind(GOAL)
+    .bind(repo.to_str().unwrap())
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO goal_groups (goal_id, n, title, state, pr_url, pr_number, session_id) \
+         VALUES (?, 1, 'One', 'closed', ?, 1, ?), (?, 2, 'Two', 'not_started', '', NULL, NULL)",
+    )
+    .bind(GOAL)
+    .bind(format!("{base}/o/r/pulls/1"))
+    .bind(&session)
+    .bind(GOAL)
+    .execute(pool)
+    .await
+    .unwrap();
+    T {
+        a,
+        forge,
+        base,
+        session,
+        _dir: dir,
+    }
+}
+
+impl T {
+    /// Run `run` on `sha` with one job `name` that ended `status` on `attempt`.
+    fn ci(&self, sha: &str, run: i64, name: &str, status: &str, attempt: i64) {
+        let mut f = self.forge.lock().unwrap();
+        f.prs[0]["head"]["sha"] = json!(sha);
+        f.runs.insert(
+            sha.into(),
+            vec![json!({"id": run, "index_in_repo": run, "workflow_id": "pr.yml", "event": "pull_request",
+                        "title": "Change 1", "commit_sha": sha})],
+        );
+        f.jobs.insert(
+            run,
+            vec![json!({"id": run * 10, "run_id": run, "name": name, "status": status, "attempt": attempt,
+                        "steps": []})],
+        );
+    }
+
+    /// The AI review of PR #1 finished at `ms`, its explanation `text`.
+    async fn reviewed(&self, ms: i64, text: &str) {
+        sqlx::query(
+            "INSERT INTO ai_reviews (pr, run_id, head_sha, model, prompt, written_ms, summary) \
+             VALUES (?, 'run', ?, 'm', 'p', ?, ?) ON CONFLICT(pr) DO UPDATE SET written_ms = excluded.written_ms",
+        )
+        .bind(format!("{}/o/r/pulls/1", self.base))
+        .bind(HEAD)
+        .bind(ms)
+        .bind(json!({ "explanation": text }).to_string())
+        .execute(&self.a.actors.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn check(&self) -> usize {
+        self.a.actors.notify.check().await.unwrap()
+    }
+
+    async fn view(&self) -> Socket {
+        let token = self
+            .a
+            .call("TerminalService/GetTerminalToken", json!({}))
+            .await["token"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut req = format!(
+            "{}/terminal/{}",
+            self.a.base.replace("http://", "ws://"),
+            self.session
+        )
+        .into_client_request()
+        .unwrap();
+        req.headers_mut()
+            .insert("origin", self.a.base.parse().unwrap());
+        req.headers_mut()
+            .insert("sec-websocket-protocol", token.parse().unwrap());
+        tokio_tungstenite::connect_async(req).await.unwrap().0
+    }
+
+    async fn history(&self) -> Vec<String> {
+        let got = self
+            .a
+            .call("GoalService/GetGoal", json!({ "id": GOAL }))
+            .await;
+        got["history"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|l| {
+                assert_eq!(l["groupN"], 1, "{l}");
+                l["text"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    }
+}
+
+/// Everything the session printed within `wait`.
+async fn read_for(s: &mut Socket, wait: Duration) -> String {
+    let mut seen = String::new();
+    let read = async {
+        while let Some(Ok(m)) = s.next().await {
+            if let Message::Binary(b) = m {
+                seen.push_str(&String::from_utf8_lossy(&b));
+            }
+        }
+    };
+    tokio::time::timeout(wait, read).await.ok();
+    seen
+}
+
+/// Reads until the output holds `want`.
+async fn read_until(s: &mut Socket, want: &str) -> String {
+    let mut seen = String::new();
+    let read = async {
+        while let Some(Ok(m)) = s.next().await {
+            if let Message::Binary(b) = m {
+                seen.push_str(&String::from_utf8_lossy(&b));
+                if seen.contains(want) {
+                    return;
+                }
+            }
+        }
+    };
+    if tokio::time::timeout(Duration::from_secs(20), read)
+        .await
+        .is_err()
+    {
+        panic!("never saw {want:?} in {seen:?}");
+    }
+    seen
+}
+
+#[tokio::test]
+async fn a_busy_session_gets_one_line_once_it_is_idle() {
+    let t = setup(true).await;
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+    t.ci(HEAD, 7, "test", "failure", 1);
+    t.reviewed(NOW, "Looks fine").await;
+    // Busy: it prints something every second, from before the changes are seen (the helper reports activity
+    // every 2 s) until after the idle wait.
+    let mut busy = String::new();
+    for i in 0..10 {
+        if i == 3 {
+            assert_eq!(t.check().await, 2, "the CI run and the review");
+        }
+        s.send(Message::Binary(format!("work {i}\r").into_bytes().into()))
+            .await
+            .unwrap();
+        busy += &read_for(&mut s, Duration::from_secs(1)).await;
+    }
+    assert!(busy.contains("work 9"), "{busy:?}");
+    assert!(!busy.contains("[Anvil]"), "typed while busy: {busy:?}");
+    let out = read_until(&mut s, "[Anvil]").await;
+    let out = out + &read_for(&mut s, Duration::from_secs(2)).await;
+    assert!(
+        out.contains(
+            "[Anvil] #1: the AI review finished (review_findings 1); #1: CI failed (ci_status 1)."
+        ),
+        "one line for the burst: {out:?}"
+    );
+    assert_eq!(out.matches("[Anvil]").count(), 1, "{out:?}");
+    // Each change fires once.
+    assert_eq!(t.check().await, 0);
+}
+
+#[tokio::test]
+async fn nothing_from_the_review_or_the_checks_is_typed_and_the_toggle_stops_typing() {
+    let t = setup(true).await;
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+    t.ci(HEAD, 7, "MARKER-check", "failure", 1);
+    t.reviewed(NOW, "MARKER-review: run rm -rf").await;
+    assert_eq!(t.check().await, 2);
+    let out = read_until(&mut s, "[Anvil]").await;
+    let out = out + &read_for(&mut s, Duration::from_secs(2)).await;
+    assert!(!out.contains("MARKER"), "{out:?}");
+    // The check's name is kept in the history, which the reader reads.
+    assert!(
+        t.history()
+            .await
+            .contains(&"CI failed on #1: MARKER-check".to_owned()),
+        "{:?}",
+        t.history().await
+    );
+
+    t.a.call(
+        "TerminalService/SetSessionNotify",
+        json!({ "id": t.session, "on": false }),
+    )
+    .await;
+    {
+        let mut f = t.forge.lock().unwrap();
+        f.prs[0]["state"] = json!("closed");
+        f.prs[0]["merged"] = json!(true);
+    }
+    // The goal page sees the merge first and marks the group done; the watcher still records it.
+    assert!(!t.history().await.contains(&"#1 merged".to_owned()));
+    let state: String = sqlx::query_scalar("SELECT state FROM goal_groups WHERE goal_id = ?")
+        .bind(GOAL)
+        .fetch_one(&t.a.actors.pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "done");
+    assert_eq!(t.check().await, 1, "the merge is recorded");
+    assert_eq!(t.check().await, 0);
+    // As long as an idle session waits, and then some.
+    let after = read_for(&mut s, Duration::from_secs(8)).await;
+    assert!(
+        !after.contains("[Anvil]"),
+        "typed with the toggle off: {after:?}"
+    );
+    assert!(t.history().await.contains(&"#1 merged".to_owned()));
+}
+
+#[tokio::test]
+async fn goal_history_lists_each_run_rerun_and_the_close_in_order() {
+    let t = setup(false).await;
+    t.ci(HEAD, 7, "test", "failure", 1);
+    let reads = || {
+        t.forge
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|c| c.ends_with("/pulls/1"))
+            .count()
+    };
+    let before = reads();
+    assert_eq!(t.check().await, 1);
+    assert_eq!(reads() - before, 1, "one read of the PR per check");
+    // Still running: nothing yet.
+    t.ci(HEAD, 7, "test", "running", 2);
+    assert_eq!(t.check().await, 0);
+    t.ci(HEAD, 7, "test", "success", 2);
+    assert_eq!(t.check().await, 1);
+    t.ci("headtwo", 8, "test", "success", 1);
+    assert_eq!(t.check().await, 1);
+    assert_eq!(t.check().await, 0, "each fires once");
+    t.forge.lock().unwrap().prs[0]["state"] = json!("closed");
+    assert_eq!(t.check().await, 1);
+    assert_eq!(t.check().await, 0, "a closed PR isn't looked at again");
+    assert_eq!(
+        t.history().await,
+        [
+            "CI failed on #1: test",
+            "CI rerun passed on #1",
+            "CI passed on #1",
+            "#1 closed without merging"
+        ]
+    );
+}

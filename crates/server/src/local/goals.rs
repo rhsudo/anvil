@@ -15,8 +15,8 @@ use crate::local::proposals::{Answer, Board};
 use crate::local::terminals::{SETUP, StartSession, Terminals};
 use crate::otp::{CallError, ChildSpec, Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1::{
-    Decision, GetGoalResponse, Goal, GoalCorrection, GoalDeviation, GoalGroup, GoalStage, GoalStep,
-    Proposal,
+    Decision, GetGoalResponse, Goal, GoalCorrection, GoalDeviation, GoalGroup, GoalHistoryLine,
+    GoalStage, GoalStep, Proposal,
 };
 use crate::{casts, requests};
 use anvil_core::local::plan::{self, Plan};
@@ -2180,16 +2180,55 @@ impl GoalsServer {
                 ..Default::default()
             })
             .collect();
+        // The watcher's events (local/notify.rs), one sentence each.
+        let events: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT at_ms, to_json FROM events WHERE subject = 'goal' AND subject_id = ? AND action = 'pr_event' \
+             ORDER BY id",
+        )
+        .bind(id)
+        .fetch_all(self.pool())
+        .await?;
+        let history = events
+            .into_iter()
+            .filter_map(|(at_ms, to)| {
+                let e: Value = serde_json::from_str(&to).ok()?;
+                Some(GoalHistoryLine {
+                    at_ms,
+                    group_n: e["group"].as_i64().unwrap_or_default() as i32,
+                    text: history_line(&e),
+                    ..Default::default()
+                })
+            })
+            .collect();
         let mut got = GetGoalResponse {
             goal: Some(goal).into(),
             stages,
             groups,
             corrections,
             deviations,
+            history,
             ..Default::default()
         };
         got.markdown = export(&got);
         Ok(got)
+    }
+}
+
+/// A watcher event as the goal page's history says it.
+fn history_line(e: &Value) -> String {
+    let pr = e["pr"].as_i64().unwrap_or_default();
+    let text = |k: &str| e[k].as_str().unwrap_or_default().to_owned();
+    let ci = |what: &str| match (text("result").as_str(), text("check")) {
+        ("failed", check) if !check.is_empty() => format!("{what} failed on #{pr}: {check}"),
+        (result, _) => format!("{what} {result} on #{pr}"),
+    };
+    match text("kind").as_str() {
+        "ci" => ci("CI"),
+        "rerun" => ci("CI rerun"),
+        "review" => format!("AI review of #{pr} finished"),
+        "merged" => format!("#{pr} merged"),
+        "closed" => format!("#{pr} closed without merging"),
+        other => format!("#{pr}: {other}"),
     }
 }
 

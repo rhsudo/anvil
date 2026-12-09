@@ -87,6 +87,7 @@ type Row = (
     Option<String>,
     bool,
     String,
+    bool,
 );
 
 /// An ordinary session's name: its first prompt's first line, cut short.
@@ -228,6 +229,52 @@ impl Terminals {
             .send(Running(id.to_owned()))
             .await
             .unwrap_or(false)
+    }
+
+    /// A running session's last input and output, as the helper's last list said; `None` when it isn't running.
+    pub async fn activity(&self, id: &str) -> Option<Activity> {
+        self.server
+            .send(ActivityOf(id.to_owned()))
+            .await
+            .ok()
+            .flatten()
+    }
+
+    /// Turns the session's typed lines on or off.
+    pub async fn set_notify(&self, id: &str, on: bool) -> Result<(), AppError> {
+        let done = sqlx::query("UPDATE terminals SET notify = ? WHERE id = ?")
+            .bind(on)
+            .bind(id)
+            .execute(&self.shared.pool)
+            .await?;
+        if done.rows_affected() == 0 {
+            return Err(AppError::Invalid("No such session.".into()));
+        }
+        self.sync().await;
+        Ok(())
+    }
+
+    /// Types `line` into a running session and presses Enter, as a view would: the line first (so the view keeps the
+    /// session's size), Enter a moment later (a CLI reads a fast burst ending in Enter as a paste with a newline).
+    pub async fn type_line(&self, id: &str, line: &str) -> bool {
+        let (keys, typed) = tokio::sync::mpsc::unbounded_channel();
+        if keys.send(Input::Bytes(line.as_bytes().to_vec())).is_err() {
+            return false;
+        }
+        let Some(mut output) = self.attach(id, typed).await else {
+            return false;
+        };
+        tokio::spawn(async move {
+            let drain = async { while output.recv().await.is_some() {} };
+            let enter = async {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                keys.send(Input::Bytes(b"\r".to_vec())).ok();
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                drop(keys);
+            };
+            tokio::join!(drain, enter);
+        });
+        true
     }
 
     /// Asks the helper now instead of at the next list.
@@ -393,6 +440,8 @@ pub struct Stop(pub String);
 pub struct StopAll;
 pub struct Dismiss(pub String);
 pub struct Running(pub String);
+/// A running session's activity, as the helper's last list said.
+pub struct ActivityOf(pub String);
 pub struct SyncNow;
 pub struct RestartHelper;
 
@@ -407,6 +456,7 @@ requests!(TerminalsServer, Call {
     StopAll => (), timeout = INFINITY;
     Dismiss => Result<(), AppError>, timeout = INFINITY;
     Running => bool, timeout = INFINITY;
+    ActivityOf => Option<Activity>, timeout = INFINITY;
     SyncNow => (), timeout = INFINITY;
     RestartHelper => (), timeout = INFINITY;
 });
@@ -535,6 +585,16 @@ impl HandleCall<Dismiss> for TerminalsServer {
 impl HandleCall<Running> for TerminalsServer {
     async fn handle_call(&mut self, Running(id): Running, _: &Ctx<Self>) -> Reply<Self, Running> {
         Reply::now(self.live.contains_key(&id))
+    }
+}
+
+impl HandleCall<ActivityOf> for TerminalsServer {
+    async fn handle_call(
+        &mut self,
+        ActivityOf(id): ActivityOf,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, ActivityOf> {
+        Reply::now(self.live.get(&id).copied())
     }
 }
 
@@ -877,7 +937,7 @@ impl TerminalsServer {
              END, CASE purpose WHEN 'issue' THEN 'New ' || COALESCE(NULLIF(issue_type, ''), 'issue') \
                WHEN 'setup' THEN 'Goal setup' WHEN 'group' THEN 'Group' \
                WHEN 'repo' THEN 'Repository: ' || replace(cwd, rtrim(cwd, replace(cwd, '/', '')), '') ELSE '' END) \
-             FROM terminals ORDER BY started_ms DESC",
+             , notify FROM terminals ORDER BY started_ms DESC",
         )
         .fetch_all(&self.shared.pool)
         .await
@@ -926,6 +986,7 @@ impl TerminalsServer {
                     state,
                     can_close,
                     title,
+                    notify,
                 )| {
                     let activity = live.get(&id);
                     // Ended only once recorded: an open row not listed yet (a just-restarted Anvil, a helper from
@@ -984,6 +1045,7 @@ impl TerminalsServer {
                         purpose,
                         state: state.unwrap_or_default(),
                         can_close,
+                        notify,
                         ..Default::default()
                     }
                 },

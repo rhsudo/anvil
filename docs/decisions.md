@@ -444,3 +444,17 @@ recorded as before; only "an agent per step" goes. Anvil issue `ae34ec31`, plan 
   (`ResolveRepository`: a review's folder, an issue, a goal, a PR's owner/name), else the last one. Start, Resume and
   Add repository there; it replaced New session's checkbox. A session's `worktree` names the group worktree it works
   in, so the review page of that worktree lists it too.
+- **Anvil tells it what changed** (group 4, `local/notify.rs`). One watcher looks at each group with a PR that isn't
+  done, every minute and once at start: the PR's state (`host::pull`), its head's CI (`GetChecks`, as `ci_status`)
+  and the AI review Anvil stored. Each change is one ledger event on the goal (`System("forgejo")`, action
+  `pr_event`, `to.kind` one of `ci`, `rerun` (a finished run on a head that had one), `review`, `merged`, `closed`),
+  compared with the group's earlier ones, so it fires once, across restarts too. A group the goal page saw merge
+  first is still looked at once its history has begun; one merged before it had any history is not.
+  - **Typing.** The group's session gets one fixed line Anvil writes (`[Anvil] #107: CI failed (ci_status 107).`),
+    then Enter, only when it's a live repository session with its toggle on (`terminals.notify`, default on; "PR
+    updates" in the panel and on the terminal page), and only once it has neither printed nor been typed into for
+    5 s; a burst becomes one line. Nothing from a log, a review or a check's name is typed: a repository's CI output
+    must not become instructions to the agent. Typing goes through a server-side view (`Terminals::type_line`), so
+    the pty helper's protocol is unchanged.
+  - **History.** GetGoal's `history` renders those events, one sentence each with the failing check's name, under
+    each group on the goal page, whether or not the toggle is on.

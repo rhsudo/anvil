@@ -10,6 +10,7 @@ pub mod goals;
 pub mod issues;
 pub mod ledger;
 pub mod mcp;
+pub mod notify;
 pub mod proposals;
 pub mod pty;
 pub mod relay;
