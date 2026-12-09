@@ -12,7 +12,7 @@ use rmcp::ServerHandler;
 use rmcp::ServiceExt;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListToolsResult,
-    PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+    PaginatedRequestParams, ProgressNotificationParam, ServerCapabilities, ServerConfig, Tool,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use serde::{Deserialize, Serialize};
@@ -47,6 +47,9 @@ pub struct Mcp {
 
 /// The hello's limits: it comes before the token is checked.
 const HELLO_MAX: u64 = 64 * 1024;
+/// How often a tool call that is still working says so. A client drops a call that is silent for long (Claude Code:
+/// 30 minutes), and finish_group's tests and review, a long verify or the reader's decision can take longer.
+const PROGRESS_EVERY: Duration = Duration::from_secs(30);
 const HELLO_WAIT: Duration = Duration::from_secs(10);
 
 /// The first line of every connection (`relay` writes it).
@@ -689,7 +692,45 @@ impl ServerHandler for Mcp {
         Ok(ListToolsResult::with_all_items(tools_for(&purpose)))
     }
 
+    /// Every call, and while it works, a progress notification at once and then every `PROGRESS_EVERY`, when the client
+    /// asked for progress (a `progressToken`).
     async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let Some(token) = context.meta.get_progress_token() else {
+            return self.call(request, context).await;
+        };
+        let (peer, cancelled) = (context.peer.clone(), context.ct.clone());
+        let name = request.name.to_string();
+        let call = self.call(request, context);
+        tokio::pin!(call);
+        let mut every = tokio::time::interval(PROGRESS_EVERY);
+        // A notify that stalled (the client stopped reading) is followed by one more, not a burst of the missed ones.
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut n = 0.0;
+        loop {
+            tokio::select! {
+                done = &mut call => return done,
+                // The client cancelled: a tool that runs on regardless (finish_group) is no longer reported.
+                () = cancelled.cancelled() => return call.await,
+                _ = every.tick() => {
+                    n += 1.0;
+                    let note = ProgressNotificationParam::new(token.clone(), n)
+                        .with_message(format!("{name} is still working"));
+                    // A client that left stops hearing it; the call itself ends on its own.
+                    if let Err(e) = peer.notify_progress(note).await {
+                        eprintln!("anvil: telling the session {name} is working failed: {e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Mcp {
+    async fn call(
         &self,
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,

@@ -857,6 +857,29 @@ pub fn idle(s: &Value) -> bool {
     s["sync"]["status"] == "idle"
 }
 
+/// A relay sent `body`, and the lines it answers with, for a test that reads more than the reply. Dropping its stdin
+/// ends the relay's session.
+pub async fn mcp_relay_open(
+    socket: &std::path::Path,
+    token: &str,
+    session: &str,
+    body: &Value,
+) -> (
+    tokio::process::Child,
+    tokio::process::ChildStdin,
+    tokio::io::Lines<tokio::io::BufReader<tokio::process::ChildStdout>>,
+) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut child = relay(&["mcp", &socket.to_string_lossy()], Some(token), session);
+    let mut stdin = child.stdin.take().unwrap();
+    stdin
+        .write_all(format!("{body}\n").as_bytes())
+        .await
+        .unwrap();
+    let lines = tokio::io::BufReader::new(child.stdout.take().unwrap()).lines();
+    (child, stdin, lines)
+}
+
 /// Starts `anvil <args>` as an agent CLI does: the MCP token (when given) and the session in its environment.
 fn relay(args: &[&str], token: Option<&str>, session: &str) -> tokio::process::Child {
     let mut cmd = tokio::process::Command::new(env!("CARGO_BIN_EXE_anvil"));
