@@ -11,7 +11,7 @@ Forgejo Actions runs `scripts/ci.sh`. The workflows in `.forgejo/workflows/` onl
 | `buf breaking` against the previous commit         | No                             | Yes                                     |
 | Playwright                                         | Yes                            | Yes                                     |
 
-A pull request can merge green and still break `main` only through `buf breaking`, which compares against the previous commit and so runs on `main`. Fix a red `main`, or revert the change that broke it, before merging anything else.
+A pull request is tested merged with its base branch as the base is at that moment, not as the branch alone (`pr.yml`'s merge step), so a branch made before other PRs merged is tested with them. Main can still go red after a green PR through `buf breaking`, which compares against the previous commit and so runs on `main`, or when another PR merges after this one's run. Fix a red `main`, or revert the change that broke it, before merging anything else.
 
 ## The Tauri app
 
