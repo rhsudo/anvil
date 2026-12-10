@@ -2,6 +2,7 @@ pub mod actors;
 pub mod ai;
 pub mod forgejo;
 pub mod ipc;
+pub mod itsaplan;
 pub mod local;
 pub mod otp;
 pub mod review;
@@ -29,8 +30,8 @@ use actors::{AuthActor, EventBus, SettingsActor};
 use otp::{ChildSpec, Flags, Handle, Root, Strategy, Supervisor};
 use proto::anvil::v1::{
     AgentServiceExt, AiReviewServiceExt, AuthServiceExt, GoalServiceExt, GuideServiceExt,
-    HealthServiceExt, IssueServiceExt, LocalServiceExt, PrServiceExt, QueueServiceExt,
-    SettingsServiceExt, TerminalServiceExt,
+    HealthServiceExt, IssueServiceExt, ItsaplanServiceExt, LocalServiceExt, PrServiceExt,
+    QueueServiceExt, SettingsServiceExt, TerminalServiceExt,
 };
 use review::pr::PrActor;
 use review::queue::QueueActor;
@@ -260,6 +261,10 @@ pub fn app(actors: &Actors) -> Router {
     .register(connect);
     let connect = Arc::new(rpc::GoalSvc {
         goals: actors.goals.clone(),
+    })
+    .register(connect);
+    let connect = Arc::new(rpc::ItsaplanSvc {
+        itsaplan: itsaplan::Itsaplan::new(actors.pool.clone()),
     })
     .register(connect);
     let connect = Arc::new(rpc::IssueSvc {

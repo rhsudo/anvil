@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { agent, auth, health, settings } from '#lib/api.ts';
+	import ItsaplanSignIn from '#lib/ItsaplanSignIn.svelte';
 	import { server, watchHealth } from '#lib/health.svelte.ts';
 	import type { Model } from '../client/anvil/v1/agent_pb.ts';
 	import { ConnectError } from '@connectrpc/connect';
@@ -101,6 +102,7 @@
 
 	const sections: SettingsSection[] = [
 		{ title: 'Connection' },
+		{ title: 'itsaplan', description: 'A project tracker with docs. Signed in, the sidebar shows its projects, and a repository on Local can be linked to one of them.' },
 		{
 			title: 'Job logs',
 			description:
@@ -276,7 +278,7 @@
 		<button type="submit" form="settings-form" class={btn('primary')} disabled={!loaded}>Save</button>
 	</Toolbar>
 	<div class="grid min-h-0 grid-cols-[200px_minmax(0,1fr)]">
-		<nav class="min-h-0 overflow-y-auto border-r border-[var(--ds-line)] p-2" aria-label="Settings sections">
+		<nav class="min-h-0 overflow-y-auto border-r border-[var(--ds-line)] p-2 pb-6" aria-label="Settings sections">
 			{#each sections as x (x.title)}
 				<a class={navItem} href="{resolve('/')}?section={slug(x.title)}" aria-current={x === current ? 'page' : undefined}
 					>{x.title}{#if unsaved.has(x.title)}<span class="ml-auto size-1.5 rounded-full bg-[var(--ds-warning)]" title="Unsaved changes"></span>{/if}</a
@@ -320,6 +322,8 @@
 						<button type="submit" form="token-form" class={btn('primary')} disabled={!loaded || authBusy}>Sign in</button>
 					</span>
 				</div>
+			{:else if section.title === 'itsaplan'}
+				<ItsaplanSignIn />
 			{:else if section.title === 'Job logs'}
 				<TextField layout="row" form="settings-form" id="log-days" type="number" min={0} max={36500} label="Keep for (days)" bind:value={logDays} disabled={!loaded} />
 				<TextField layout="row" form="settings-form" id="log-mb" type="number" min={0} max={1000000} label="Keep at most (MB)" bind:value={logMb} disabled={!loaded} />

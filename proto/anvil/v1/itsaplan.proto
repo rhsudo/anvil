@@ -1,0 +1,219 @@
+syntax = "proto3";
+
+package anvil.v1;
+
+// itsaplan, a project tracker with docs, read through its REST API with the reader's API key. The key goes in through
+// SignIn and never comes back out. A repository on Local can be linked to one itsaplan project.
+service ItsaplanService {
+  // Checks the stored key against itsaplan (/me).
+  rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
+  // Checks the URL and key first; stores them only if itsaplan accepts them.
+  rpc SignIn(SignInRequest) returns (SignInResponse);
+  rpc SignOut(SignOutRequest) returns (SignOutResponse);
+  // The projects the key can see.
+  rpc ListProjects(ListProjectsRequest) returns (ListProjectsResponse);
+  // A project: its board columns with their issues, initiatives, cycles and docs.
+  rpc GetProject(GetProjectRequest) returns (GetProjectResponse);
+  rpc GetItsaplanIssue(GetItsaplanIssueRequest) returns (GetItsaplanIssueResponse);
+  rpc GetDocument(GetDocumentRequest) returns (GetDocumentResponse);
+  // The projects a repository could be linked to, the one whose connected repository matches its origin first.
+  rpc SuggestLink(SuggestLinkRequest) returns (SuggestLinkResponse);
+  rpc LinkRepository(LinkRepositoryRequest) returns (LinkRepositoryResponse);
+  rpc UnlinkRepository(UnlinkRepositoryRequest) returns (UnlinkRepositoryResponse);
+  rpc ListLinks(ListLinksRequest) returns (ListLinksResponse);
+  // A message each time one of the scopes' change markers moves (itsaplan's /sync/rev, polled): refetch then.
+  rpc WatchItsaplan(WatchItsaplanRequest) returns (stream WatchItsaplanResponse);
+}
+
+message ItsaplanStatus {
+  bool signed_in = 1;
+  string url = 2;
+  // Empty unless itsaplan accepted the key.
+  string user_name = 3;
+  // Why the stored key cannot be used right now; empty when it can.
+  string problem = 4;
+}
+
+message GetStatusRequest {}
+
+message GetStatusResponse {
+  ItsaplanStatus status = 1;
+}
+
+message SignInRequest {
+  string url = 1;
+  string key = 2;
+}
+
+message SignInResponse {
+  ItsaplanStatus status = 1;
+}
+
+message SignOutRequest {}
+
+message SignOutResponse {
+  ItsaplanStatus status = 1;
+}
+
+message ItsaplanProject {
+  int64 id = 1;
+  // The issue key's prefix, e.g. ANV.
+  string key = 2;
+  string name = 3;
+  // How itsaplan's routes name it (`<team>.<KEY>`): what GetProject, GetDocument and links take.
+  string ref = 4;
+}
+
+message ListProjectsRequest {}
+
+message ListProjectsResponse {
+  repeated ItsaplanProject projects = 1;
+}
+
+message ItsaplanColumn {
+  int64 id = 1;
+  string name = 2;
+  // backlog | unstarted | started | completed | canceled
+  string state_type = 3;
+}
+
+// An issue as a list shows it.
+message ItsaplanIssueSummary {
+  int64 id = 1;
+  // e.g. ANV-12
+  string identifier = 2;
+  string title = 3;
+  int64 column_id = 4;
+  // Empty when nobody is assigned.
+  string assignee = 5;
+}
+
+message ItsaplanInitiative {
+  int64 id = 1;
+  string name = 2;
+  string status = 3;
+}
+
+message ItsaplanCycle {
+  int64 id = 1;
+  string name = 2;
+  string status = 3;
+}
+
+message ItsaplanDocumentSummary {
+  int64 id = 1;
+  string title = 2;
+}
+
+message GetProjectRequest {
+  // The project's ref.
+  string key = 1;
+}
+
+message GetProjectResponse {
+  ItsaplanProject project = 1;
+  repeated ItsaplanColumn columns = 2;
+  repeated ItsaplanIssueSummary issues = 3;
+  repeated ItsaplanInitiative initiatives = 4;
+  repeated ItsaplanCycle cycles = 5;
+  repeated ItsaplanDocumentSummary documents = 6;
+}
+
+message ItsaplanChecklistItem {
+  string content = 1;
+  bool done = 2;
+}
+
+message ItsaplanChecklist {
+  string title = 1;
+  repeated ItsaplanChecklistItem items = 2;
+}
+
+// A comment or a change, as the issue's feed lists it.
+message ItsaplanFeedEntry {
+  // comment | change
+  string kind = 1;
+  string author = 2;
+  // A comment's markdown as sanitized HTML; a change's description as text.
+  string html = 3;
+  string text = 4;
+  int64 at_ms = 5;
+}
+
+message GetItsaplanIssueRequest {
+  int64 id = 1;
+}
+
+message GetItsaplanIssueResponse {
+  ItsaplanProject project = 1;
+  ItsaplanIssueSummary issue = 2;
+  // The description's markdown as sanitized HTML.
+  string description_html = 3;
+  string column = 4;
+  repeated ItsaplanIssueSummary subtasks = 5;
+  repeated ItsaplanChecklist checklists = 6;
+  repeated ItsaplanDocumentSummary documents = 7;
+  // Newest first.
+  repeated ItsaplanFeedEntry feed = 8;
+}
+
+message GetDocumentRequest {
+  // The project's ref.
+  string project = 1;
+  int64 id = 2;
+}
+
+message GetDocumentResponse {
+  string title = 1;
+  // The document's markdown as sanitized HTML.
+  string html = 2;
+  int64 version = 3;
+}
+
+message SuggestLinkRequest {
+  // The repository's folder, as Local lists it.
+  string path = 1;
+}
+
+message SuggestLinkResponse {
+  repeated ItsaplanProject projects = 1;
+  // The first project is the one whose connected repository matches the repository's origin.
+  bool matched = 2;
+}
+
+message ItsaplanLink {
+  string path = 1;
+  ItsaplanProject project = 2;
+}
+
+message LinkRepositoryRequest {
+  string path = 1;
+  // The project's ref.
+  string project = 2;
+}
+
+message LinkRepositoryResponse {
+  ItsaplanLink link = 1;
+}
+
+message UnlinkRepositoryRequest {
+  string path = 1;
+}
+
+message UnlinkRepositoryResponse {}
+
+message ListLinksRequest {}
+
+message ListLinksResponse {
+  repeated ItsaplanLink links = 1;
+}
+
+message WatchItsaplanRequest {
+  // itsaplan's sync scopes, e.g. `board:3`, `issue:12`, `documents:3`; at most 20.
+  repeated string scopes = 1;
+}
+
+message WatchItsaplanResponse {
+  // The scopes whose marker moved.
+  repeated string changed = 1;
+}

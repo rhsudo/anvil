@@ -1,0 +1,361 @@
+//! The only module that talks to itsaplan's REST API. Shapes follow its `apps/api/src/modules/*/model.ts`; only the
+//! fields Anvil uses are read, so a new field there changes nothing here.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use anvil_core::host_access::HostFailure;
+use reqwest::{Method, StatusCode, header};
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+use crate::forgejo::host::Secret;
+
+/// A failed call: what to tell the reader (itsaplan's own words when it gave any), and its kind.
+#[derive(Debug)]
+pub struct Failure {
+    pub message: String,
+    pub kind: HostFailure,
+}
+
+pub type Result<T> = std::result::Result<T, Failure>;
+
+/// The base URL and the reader's API key. The key goes only into the `x-api-key` header.
+#[derive(Clone)]
+pub struct Client {
+    base: String,
+    key: Secret,
+    http: reqwest::Client,
+}
+
+#[derive(Deserialize)]
+struct ErrorBody {
+    error: String,
+}
+
+impl Client {
+    pub fn new(base: &str, key: Secret) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .user_agent(concat!("anvil/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .unwrap_or_default();
+        Self {
+            base: base.trim_end_matches('/').to_owned(),
+            key,
+            http,
+        }
+    }
+
+    async fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, String)]) -> Result<T> {
+        let network = |_| Failure {
+            message: format!(
+                "Could not reach itsaplan at {}. Check the URL and your connection, then try again.",
+                self.base
+            ),
+            kind: HostFailure::Network,
+        };
+        let res = self
+            .http
+            .request(Method::GET, format!("{}{path}", self.base))
+            .header("x-api-key", &self.key.0)
+            .query(query)
+            .send()
+            .await
+            .map_err(network)?;
+        let status = res.status();
+        if status.is_success() {
+            return res.json().await.map_err(|_| Failure {
+                message: format!(
+                    "{} did not answer as itsaplan does. Check the URL.",
+                    self.base
+                ),
+                kind: HostFailure::Other(0),
+            });
+        }
+        let retry = res
+            .headers()
+            .get(header::RETRY_AFTER)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let said = res
+            .json::<ErrorBody>()
+            .await
+            .map(|b| b.error)
+            .unwrap_or_default();
+        Err(failure(status, &said, retry.as_deref()))
+    }
+
+    /// Who the key belongs to.
+    pub async fn me(&self) -> Result<User> {
+        match self.get::<Me>("/me", &[]).await? {
+            Me {
+                user: Some(user), ..
+            } => Ok(user),
+            Me { .. } => Err(failure(StatusCode::UNAUTHORIZED, "", None)),
+        }
+    }
+
+    pub async fn projects(&self) -> Result<Vec<Project>> {
+        self.get("/projects", &[]).await
+    }
+
+    pub async fn project(&self, r#ref: &str) -> Result<ProjectDetail> {
+        self.get(&format!("/projects/{}", seg(r#ref)), &[]).await
+    }
+
+    /// A project's issues: 500 at most, as many as itsaplan answers in one call.
+    pub async fn issues(&self, r#ref: &str) -> Result<Vec<IssueHit>> {
+        self.get(
+            &format!("/projects/{}/issues", seg(r#ref)),
+            &[("limit", "500".into())],
+        )
+        .await
+    }
+
+    pub async fn issue(&self, id: i64) -> Result<Issue> {
+        self.get(&format!("/issues/{id}"), &[]).await
+    }
+
+    /// The newest page of an issue's comments and changes.
+    pub async fn feed(&self, id: i64) -> Result<Vec<FeedItem>> {
+        Ok(self
+            .get::<Feed>(&format!("/issues/{id}/feed"), &[("limit", "50".into())])
+            .await?
+            .items)
+    }
+
+    pub async fn documents(&self, r#ref: &str) -> Result<Vec<DocumentSummary>> {
+        self.get(&format!("/projects/{}/documents", seg(r#ref)), &[])
+            .await
+    }
+
+    pub async fn document(&self, r#ref: &str, id: i64) -> Result<Document> {
+        self.get(&format!("/projects/{}/documents/{id}", seg(r#ref)), &[])
+            .await
+    }
+
+    pub async fn issue_documents(&self, r#ref: &str, issue: i64) -> Result<Vec<IssueDocument>> {
+        self.get(
+            &format!("/projects/{}/documents/for-issue/{issue}", seg(r#ref)),
+            &[],
+        )
+        .await
+    }
+
+    pub async fn initiatives(&self, r#ref: &str) -> Result<Vec<Initiative>> {
+        Ok(self
+            .get::<Page<Initiative>>(
+                &format!("/projects/{}/initiatives", seg(r#ref)),
+                &[("pageSize", "100".into())],
+            )
+            .await?
+            .items)
+    }
+
+    pub async fn cycles(&self, r#ref: &str) -> Result<Vec<Cycle>> {
+        self.get(&format!("/projects/{}/cycles", seg(r#ref)), &[])
+            .await
+    }
+
+    pub async fn repositories(&self, r#ref: &str) -> Result<Vec<Repository>> {
+        self.get(&format!("/projects/{}/repositories", seg(r#ref)), &[])
+            .await
+    }
+
+    /// Each scope's change marker: opaque, compared for equality only.
+    pub async fn revs(&self, scopes: &[String]) -> Result<HashMap<String, String>> {
+        Ok(self
+            .get::<Revs>("/sync/rev", &[("scopes", scopes.join(","))])
+            .await?
+            .revs)
+    }
+}
+
+/// A path segment: refs are `<team>.<KEY>`, safe as they are, but a stray `/` must not change the route.
+fn seg(s: &str) -> String {
+    url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+fn failure(status: StatusCode, said: &str, retry: Option<&str>) -> Failure {
+    let kind = HostFailure::from_status(status.as_u16(), said);
+    let message = match status.as_u16() {
+        401 => "itsaplan rejected the API key: it is invalid, expired or revoked. Create a new one in itsaplan (Account → API keys) and sign in again.".to_owned(),
+        403 => format!("itsaplan denied access{}", tail(said)),
+        404 => format!("itsaplan could not find it{}", tail(said)),
+        429 => format!(
+            "itsaplan's rate limit was reached{}",
+            retry.map(|r| format!("; try again in {r} s.")).unwrap_or_else(|| ".".into())
+        ),
+        s => format!("itsaplan answered with an error ({s}){}", tail(said)),
+    };
+    Failure { message, kind }
+}
+
+fn tail(said: &str) -> String {
+    if said.is_empty() {
+        ".".into()
+    } else {
+        format!(": {said}")
+    }
+}
+
+#[derive(Deserialize)]
+struct Me {
+    user: Option<User>,
+}
+
+#[derive(Deserialize)]
+pub struct User {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+pub struct Project {
+    pub id: i64,
+    pub key: String,
+    #[serde(rename = "ref")]
+    pub r#ref: String,
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+pub struct ProjectDetail {
+    pub project: Project,
+    pub columns: Vec<Column>,
+    pub assignees: Vec<Assignee>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Assignee {
+    pub user_id: String,
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Column {
+    pub id: i64,
+    pub name: String,
+    pub state_type: String,
+}
+
+#[derive(Deserialize)]
+pub struct Named {
+    pub name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueHit {
+    pub id: i64,
+    pub identifier: String,
+    pub title: String,
+    pub column_id: i64,
+    pub assignee: Option<Named>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Issue {
+    pub id: i64,
+    pub project_id: i64,
+    pub identifier: String,
+    pub title: String,
+    pub description: String,
+    pub column_id: i64,
+    pub assignee_user_id: Option<String>,
+    pub subtasks: Vec<IssueRef>,
+    pub checklists: Vec<Checklist>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueRef {
+    pub id: i64,
+    pub identifier: String,
+    pub title: String,
+    pub column_id: i64,
+    pub assignee_user_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Feed {
+    items: Vec<FeedItem>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FeedItem {
+    /// comment | activity
+    pub kind: String,
+    pub actor_name: Option<String>,
+    pub body: Option<String>,
+    pub action: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Deserialize)]
+pub struct Checklist {
+    pub title: String,
+    pub items: Vec<ChecklistItem>,
+}
+
+#[derive(Deserialize)]
+pub struct ChecklistItem {
+    pub content: String,
+    pub done: bool,
+}
+
+#[derive(Deserialize)]
+pub struct DocumentSummary {
+    pub id: i64,
+    pub title: String,
+}
+
+#[derive(Deserialize)]
+pub struct Document {
+    pub title: String,
+    pub content: String,
+    pub version: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueDocument {
+    pub document_id: i64,
+    pub title: String,
+}
+
+#[derive(Deserialize)]
+struct Page<T> {
+    items: Vec<T>,
+}
+
+#[derive(Deserialize)]
+pub struct Initiative {
+    pub id: i64,
+    pub title: String,
+    pub status: String,
+}
+
+#[derive(Deserialize)]
+pub struct Cycle {
+    pub id: i64,
+    pub name: String,
+    pub status: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Repository {
+    pub base_url: String,
+    pub full_name: String,
+}
+
+#[derive(Deserialize)]
+struct Revs {
+    revs: HashMap<String, String>,
+}

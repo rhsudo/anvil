@@ -20,6 +20,7 @@
 	import { listen } from '@tauri-apps/api/event';
 	import TerminalDock from '#lib/TerminalDock.svelte';
 	import { local } from '#lib/api.ts';
+	import { itsaplan, loadItsaplan } from '#lib/itsaplan.svelte.ts';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -31,6 +32,7 @@
 		void watchTerminals(abort.signal);
 		void watchModelQueue(abort.signal);
 		void pollHealth(abort.signal);
+		void loadItsaplan();
 		// The app's menu bar (app/src-tauri/src/main.rs): ⌘W and ⌘, arrive here even when nothing has focus.
 		const unlisten = inTauri() ? listen<string>('menu', (event) => menu(event.payload)) : undefined;
 		return () => {
@@ -44,23 +46,33 @@
 	}
 
 
-	const groups: NavGroupData[] = [
-		{
-			caption: 'Work',
-			items: [
-				{ id: resolve('/overview'), label: 'Overview', icon: 'overview', href: resolve('/overview') },
-				{ id: resolve('/queue'), label: 'Pull requests', icon: 'queue', href: resolve('/queue') },
-				{ id: resolve('/local'), label: 'Local', icon: 'folder', href: resolve('/local') },
-				{ id: resolve('/goals'), label: 'Goals', icon: 'target', href: resolve('/goals') }
-			]
-		}
-	];
+	const work: NavGroupData = {
+		caption: 'Work',
+		items: [
+			{ id: resolve('/overview'), label: 'Overview', icon: 'overview', href: resolve('/overview') },
+			{ id: resolve('/queue'), label: 'Pull requests', icon: 'queue', href: resolve('/queue') },
+			{ id: resolve('/local'), label: 'Local', icon: 'folder', href: resolve('/local') },
+			{ id: resolve('/goals'), label: 'Goals', icon: 'target', href: resolve('/goals') }
+		]
+	};
+	// itsaplan's section, only while signed in to it.
+	const groups: NavGroupData[] = $derived(
+		itsaplan.status?.signedIn
+			? [work, { caption: 'itsaplan', items: [{ id: resolve('/itsaplan'), label: 'Projects', icon: 'panel', href: resolve('/itsaplan') }] }]
+			: [work]
+	);
 	const pinned: NavItemData[] = [{ id: resolve('/'), label: 'Settings', icon: 'settings', href: resolve('/') }];
 
 	// The terminal dock beside every page, about the repository this page is about (a review's folder, an issue, a
 	// goal, a PR's repository), else the last one. A session's own page shows it at full width, so no dock there.
-	// An issue's or a goal's page belongs to Goals, where they are listed.
-	const railCurrent = $derived(page.route.id === '/local/issue' || page.route.id === '/local/goal' ? resolve('/goals') : page.url.pathname);
+	// An issue's or a goal's page belongs to Goals, where they are listed; an itsaplan page to itsaplan's Projects.
+	const railCurrent = $derived(
+		page.route.id === '/local/issue' || page.route.id === '/local/goal'
+			? resolve('/goals')
+			: page.route.id?.startsWith('/itsaplan')
+				? resolve('/itsaplan')
+				: page.url.pathname
+	);
 	let repoPath = $state('');
 	let unadded = $state('');
 	let repos = $state<string[]>([]);
