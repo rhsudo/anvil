@@ -788,6 +788,119 @@ async fn an_agent_asks_first() {
 }
 
 #[tokio::test]
+async fn a_bulk_write_sets_an_initiative_on_several_issues_once_approved() {
+    let Fake { url, writes, .. } = fake().await;
+    let (dir, base) = anvil().await;
+    let (session, _work) = agent_session(&base, &url).await;
+
+    // Checked first: an unknown key, or nothing to set, is the agent's to fix; nothing reaches the reader.
+    for (args, says) in [
+        (
+            json!({ "action": "bulk", "issues": ["ANV-12", "ANV-99"], "initiative": "Batch 1" }),
+            "No issue ANV-99",
+        ),
+        (
+            json!({ "action": "bulk", "issues": ["ANV-12", "OPS-1"], "initiative": "Batch 1" }),
+            "one project at a time",
+        ),
+        (
+            json!({ "action": "bulk", "issues": ["ANV-12"] }),
+            "an initiative or a priority",
+        ),
+        (
+            json!({ "action": "bulk", "issues": ["ANV-12"], "priority": "soon" }),
+            "No priority",
+        ),
+    ] {
+        let (said, error) = tool(dir.path(), &session, args).await;
+        assert!(error && said.contains(says), "{said}");
+    }
+
+    // One request for both issues; the panel lists them and says the initiative is new.
+    let (d, s) = (dir.path().to_owned(), session.clone());
+    let asked = tokio::spawn(async move {
+        tool(
+            &d,
+            &s,
+            json!({ "action": "bulk", "issues": ["ANV-12", "anv-13", "ANV-12"], "initiative": "1 · Sessions in bounds", "priority": "High" }),
+        )
+        .await
+    });
+    let p = waiting(&base, &session).await;
+    assert_eq!(
+        p["title"],
+        "Set initiative 1 · Sessions in bounds (new) and priority high on 2 issues in core.ANV",
+        "{p}"
+    );
+    let body = p["body"].as_str().unwrap();
+    assert!(
+        body.contains("**ANV-12** Sign in with an API key")
+            && body.contains("**ANV-13** Read the board"),
+        "{body}"
+    );
+    assert!(
+        writes.lock().unwrap().is_empty(),
+        "nothing is made before the reader decides"
+    );
+
+    let (status, r) = call(
+        &base,
+        "ItsaplanService/DecideItsaplanProposal",
+        json!({ "sessionId": session, "decision": "DECISION_APPROVE" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    let (said, _) = asked.await.unwrap();
+    assert_eq!(
+        said,
+        "approved: Set initiative 1 · Sessions in bounds and priority high on 2 of 2 issues in core.ANV."
+    );
+    assert_eq!(
+        *writes.lock().unwrap(),
+        [
+            (
+                "POST /projects/core.ANV/initiatives".to_owned(),
+                json!({ "title": "1 · Sessions in bounds" })
+            ),
+            (
+                "PATCH /projects/core.ANV/issues/bulk".to_owned(),
+                json!({ "keys": ["ANV-12", "ANV-13"], "patch": { "initiativeId": 20, "priority": "high" } })
+            ),
+        ]
+    );
+
+    // An initiative the project has is used, not made again.
+    let (d, s) = (dir.path().to_owned(), session.clone());
+    let asked = tokio::spawn(async move {
+        tool(
+            &d,
+            &s,
+            json!({ "action": "bulk", "issues": ["ANV-13"], "initiative": "workflow into anvil" }),
+        )
+        .await
+    });
+    let p = waiting(&base, &session).await;
+    assert_eq!(
+        p["title"], "Set initiative Workflow into Anvil on 1 issue in core.ANV",
+        "{p}"
+    );
+    call(
+        &base,
+        "ItsaplanService/DecideItsaplanProposal",
+        json!({ "sessionId": session, "decision": "DECISION_APPROVE" }),
+    )
+    .await;
+    asked.await.unwrap();
+    assert_eq!(
+        writes.lock().unwrap().last().unwrap(),
+        &(
+            "PATCH /projects/core.ANV/issues/bulk".to_owned(),
+            json!({ "keys": ["ANV-13"], "patch": { "initiativeId": 7 } })
+        )
+    );
+}
+
+#[tokio::test]
 async fn assigned_issues_in_linked_projects() {
     let Fake { url, .. } = fake().await;
     let (dir, base) = anvil().await;

@@ -261,6 +261,30 @@ impl Client {
         .await
     }
 
+    /// A new initiative in a project: its id.
+    pub async fn create_initiative(&self, r#ref: &str, title: &str) -> Result<i64> {
+        let made: Id = self
+            .write(
+                Method::POST,
+                &format!("/projects/{}/initiatives", seg(r#ref)),
+                json!({ "title": title }),
+            )
+            .await?;
+        Ok(made.id)
+    }
+
+    /// One change applied to several issues of a project, named by key: how many itsaplan updated.
+    pub async fn bulk_update(&self, r#ref: &str, keys: &[String], patch: Value) -> Result<i64> {
+        let done: Updated = self
+            .write(
+                Method::PATCH,
+                &format!("/projects/{}/issues/bulk", seg(r#ref)),
+                json!({ "keys": keys, "patch": patch }),
+            )
+            .await?;
+        Ok(done.updated)
+    }
+
     /// A comment by the key's owner.
     pub async fn comment(&self, issue: i64, body: &str) -> Result<()> {
         self.write::<Value>(
@@ -550,6 +574,11 @@ pub struct Created {
 #[derive(Deserialize)]
 struct Id {
     id: i64,
+}
+
+#[derive(Deserialize)]
+struct Updated {
+    updated: i64,
 }
 
 #[derive(Deserialize)]

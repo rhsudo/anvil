@@ -381,11 +381,14 @@ fn tools_for(purpose: &str) -> Vec<Tool> {
 fn propose_itsaplan() -> Tool {
     tool(
         "propose_itsaplan",
-        "Ask the reader to let Anvil write to itsaplan, their project tracker: create an issue, comment on one, or          move one to another column. Anvil checks the request with itsaplan, shows it to the reader and waits for          their decision: approved (Anvil makes it and says what it made), denied with feedback (nothing is written),          or cancelled. You never get itsaplan's key.",
+        "Ask the reader to let Anvil write to itsaplan, their project tracker: create an issue, comment on one,          move one to another column, or (bulk) set an initiative or a priority on several issues at once. One request          waits at a time: a new one withdraws the one before. Anvil checks the request with itsaplan, shows it to the reader and waits for          their decision: approved (Anvil makes it and says what it made), denied with feedback (nothing is written),          or cancelled. You never get itsaplan's key.",
         json!({
             "type": "object",
             "properties": {
-                "action": { "type": "string", "enum": ["create", "comment", "move"] },
+                "action": { "type": "string", "enum": ["create", "comment", "move", "bulk"] },
+                "issues": { "type": "array", "items": { "type": "string" }, "description": "bulk: the issues' keys, all in one project." },
+                "initiative": { "type": "string", "description": "bulk: the initiative's name; made in the project if it has none by that name." },
+                "priority": { "type": "string", "enum": ["urgent", "high", "medium", "low"], "description": "bulk: the priority to set." },
                 "issue": { "type": "string", "description": "comment, move: the issue's key, like ANV-12." },
                 "project": { "type": "string", "description": "create: the project's key (ANV) or ref (core.ANV)." },
                 "title": { "type": "string", "description": "create: the new issue's title." },
@@ -870,6 +873,17 @@ impl Mcp {
                 title: field("title"),
                 body: field("body"),
                 column: field("column"),
+                issues: args
+                    .get("issues")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|k| k.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                initiative: field("initiative"),
+                priority: field("priority"),
             };
             let write = match self.itsaplan.ask(ask).await {
                 Ok(w) => w,

@@ -136,13 +136,21 @@ impl ItsaplanService for ItsaplanSvc {
         };
         let write: Write = serde_json::from_str(&p.json)
             .map_err(|e| ConnectError::internal(format!("The waiting write is unreadable: {e}")))?;
-        let (made, note) = match decision {
+        let (made, note): (String, Option<Vec<(i64, serde_json::Value)>>) = match decision {
             Decision::DECISION_DENY => (String::new(), None),
             Decision::DECISION_APPROVE | Decision::DECISION_APPROVE_WITH_FEEDBACK => {
                 // A refusal by itsaplan leaves the proposal waiting, for the reader to try again or deny.
-                let (id, key, made) = self.itsaplan.apply(&write).await.map_err(app_error)?;
-                let to = serde_json::json!({ "write": write, "key": key, "made": made });
-                (made, Some((id, to)))
+                let (touched, made) = self.itsaplan.apply(&write).await.map_err(app_error)?;
+                let notes = touched
+                    .into_iter()
+                    .map(|(id, key)| {
+                        (
+                            id,
+                            serde_json::json!({ "write": write, "key": key, "made": made }),
+                        )
+                    })
+                    .collect();
+                (made, Some(notes))
             }
             _ => return Err(ConnectError::invalid_argument("Choose a decision.")),
         };
@@ -156,7 +164,7 @@ impl ItsaplanService for ItsaplanSvc {
             .answer(&r.session_id, p.n, answer)
             .await
             .map_err(app_error)?;
-        if let Some((id, to)) = note {
+        for (id, to) in note.unwrap_or_default() {
             let actor = Actor::Session(r.session_id.clone());
             // The write stands either way; only its line in the Anvil issue's history is missing.
             if let Err(e) = self.issues.note_itsaplan(actor, id, to).await {

@@ -324,8 +324,23 @@ pub async fn fake() -> Fake {
             }),
         )
         .route(
+            "/projects/{r}/issues/bulk",
+            patch(|h: HeaderMap, State(s): State<Shared>, UrlPath(r): UrlPath<String>, Json(b): Json<Value>| async move {
+                let n = b["keys"].as_array().map_or(0, Vec::len);
+                wrote(&h, &s, format!("PATCH /projects/{r}/issues/bulk"), b)
+                    .unwrap_or_else(|| Json(json!({"updated": n})).into_response())
+            }),
+        )
+        .route(
             "/projects/{r}/initiatives",
-            get(|h: HeaderMap| async move {
+            post(|h: HeaderMap, State(s): State<Shared>, UrlPath(r): UrlPath<String>, Json(b): Json<Value>| async move {
+                let what = format!("POST /projects/{r}/initiatives");
+                if let Some(no) = wrote(&h, &s, what.clone(), b) {
+                    return no;
+                }
+                (StatusCode::CREATED, Json(json!({"id": 20 + made(&s, &what)}))).into_response()
+            })
+            .get(|h: HeaderMap| async move {
                 guarded(h, json!({"items": [{"id": 7, "projectId": 3, "title": "Workflow into Anvil", "description": "",
                     "status": "active", "position": 0, "createdAt": "2026-12-01T10:00:00.000Z",
                     "updatedAt": "2026-12-01T10:00:00.000Z", "labelIds": [],
