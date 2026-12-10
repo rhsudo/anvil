@@ -24,7 +24,10 @@ use axum::{
     routing::get,
 };
 use rust_embed::RustEmbed;
-use sqlx::{SqlitePool, sqlite::SqliteConnectOptions};
+use sqlx::{
+    SqlitePool,
+    sqlite::{SqliteConnectOptions, SqliteJournalMode},
+};
 
 use actors::{AuthActor, EventBus, SettingsActor};
 use otp::{ChildSpec, Flags, Handle, Root, Strategy, Supervisor};
@@ -44,7 +47,10 @@ pub async fn open_db(path: &Path) -> Result<SqlitePool, sqlx::Error> {
     let pool = SqlitePool::connect_with(
         SqliteConnectOptions::new()
             .filename(path)
-            .create_if_missing(true),
+            .create_if_missing(true)
+            // WAL: a reader never blocks a writer. In the default rollback journal a read held open by one actor made
+            // another's write fail "database is locked" (filed_on_itsaplan on CI, 2026-12-10).
+            .journal_mode(SqliteJournalMode::Wal),
     )
     .await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
@@ -340,4 +346,18 @@ async fn ui(uri: Uri) -> impl IntoResponse {
         file.data,
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    #[tokio::test]
+    async fn the_database_is_in_wal_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = super::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(mode, "wal");
+    }
 }
