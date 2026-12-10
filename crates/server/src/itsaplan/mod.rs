@@ -7,15 +7,18 @@ pub mod host;
 use std::collections::HashMap;
 use std::time::Duration;
 
+use anvil_core::host_access::HostFailure;
 use futures::Stream;
+use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use crate::actors::{AppError, get};
 use crate::forgejo::host::{Secret, base_url};
 use crate::proto::anvil::v1::{
-    GetItsaplanIssueResponse, GetProjectResponse, ItsaplanChecklist, ItsaplanChecklistItem,
-    ItsaplanColumn, ItsaplanCycle, ItsaplanDocumentSummary, ItsaplanFeedEntry, ItsaplanInitiative,
-    ItsaplanIssueSummary, ItsaplanLink, ItsaplanProject, ItsaplanStatus,
+    GetItsaplanIssueResponse, GetProjectResponse, ItsaplanAssigned, ItsaplanChecklist,
+    ItsaplanChecklistItem, ItsaplanColumn, ItsaplanCycle, ItsaplanDocumentSummary,
+    ItsaplanFeedEntry, ItsaplanInitiative, ItsaplanIssueSummary, ItsaplanLink, ItsaplanProject,
+    ItsaplanStatus,
 };
 use host::{Client, Failure};
 
@@ -29,7 +32,11 @@ pub const MAX_SCOPES: usize = 20;
 
 impl From<Failure> for AppError {
     fn from(f: Failure) -> Self {
-        AppError::Host(f.message, f.kind)
+        match f.kind {
+            // itsaplan refused what was asked (a column of another project, a title too long): the request's fault.
+            HostFailure::Other(400 | 422) => AppError::Invalid(f.message),
+            kind => AppError::Host(f.message, kind),
+        }
     }
 }
 
@@ -48,6 +55,15 @@ fn project(p: host::Project) -> ItsaplanProject {
         key: p.key,
         name: p.name,
         r#ref: p.r#ref,
+        ..Default::default()
+    }
+}
+
+fn column_of(c: host::Column) -> ItsaplanColumn {
+    ItsaplanColumn {
+        id: c.id,
+        name: c.name,
+        state_type: c.state_type,
         ..Default::default()
     }
 }
@@ -162,16 +178,7 @@ impl Itsaplan {
         )?;
         Ok(GetProjectResponse {
             project: project(detail.project).into(),
-            columns: detail
-                .columns
-                .into_iter()
-                .map(|c| ItsaplanColumn {
-                    id: c.id,
-                    name: c.name,
-                    state_type: c.state_type,
-                    ..Default::default()
-                })
-                .collect(),
+            columns: detail.columns.into_iter().map(column_of).collect(),
             issues: issues
                 .into_iter()
                 .map(|i| ItsaplanIssueSummary {
@@ -242,8 +249,10 @@ impl Itsaplan {
             .find(|c| c.id == issue.column_id)
             .map(|c| c.name.clone())
             .unwrap_or_default();
+        let columns = detail.columns.into_iter().map(column_of).collect();
         Ok(GetItsaplanIssueResponse {
             project: project(p).into(),
+            columns,
             issue: ItsaplanIssueSummary {
                 id: issue.id,
                 identifier: issue.identifier,
@@ -316,6 +325,211 @@ impl Itsaplan {
                 .collect(),
             ..Default::default()
         })
+    }
+
+    /// A new issue in the project's first backlog column (else its first unstarted one, else its first): its id and key.
+    pub async fn create(
+        &self,
+        r#ref: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<(i64, String), AppError> {
+        let c = self.client().await?;
+        let columns = c.project(r#ref).await?.columns;
+        let column = ["backlog", "unstarted"]
+            .iter()
+            .find_map(|t| columns.iter().find(|c| c.state_type == *t))
+            .or(columns.first())
+            .ok_or_else(|| {
+                AppError::Precondition(format!("itsaplan project {ref} has no columns."))
+            })?;
+        let made = c.create_issue(r#ref, title, body, column.id).await?;
+        Ok((made.id, made.identifier))
+    }
+
+    /// An itsaplan issue as Anvil works on it: in the repository linked to its project (the first, by path).
+    pub async fn tracked(&self, id: i64) -> Result<crate::local::issues::Tracked, AppError> {
+        let issue = self.client().await?.issue(id).await?;
+        let cwd: Option<String> = sqlx::query_scalar(
+            "SELECT path FROM itsaplan_links WHERE project_id = ? ORDER BY path LIMIT 1",
+        )
+        .bind(issue.project_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let cwd = cwd.ok_or_else(|| {
+            AppError::Precondition(format!(
+                "No repository on Local is linked to {}'s project: link one with Link itsaplan first.",
+                issue.identifier
+            ))
+        })?;
+        Ok(crate::local::issues::Tracked {
+            cwd,
+            itsaplan_id: issue.id,
+            key: issue.identifier,
+            title: issue.title,
+            body: issue.description,
+        })
+    }
+
+    /// What an agent asks to write, checked against itsaplan first (the issue, project and column exist), so the
+    /// reader decides on exactly what will be written.
+    pub async fn ask(&self, a: Ask) -> Result<Write, AppError> {
+        let c = self.client().await?;
+        let need = |v: &str, what: &str| {
+            if v.trim().is_empty() {
+                Err(AppError::Invalid(format!("{} needs {what}.", a.action)))
+            } else {
+                Ok(v.trim().to_owned())
+            }
+        };
+        match a.action.as_str() {
+            "create" => {
+                // A ref names one project; a bare key only while one team has it.
+                let named = need(&a.project, "project")?;
+                let projects = c.projects().await?;
+                let exact = projects.iter().find(|p| p.r#ref == named);
+                let keyed: Vec<&host::Project> = projects
+                    .iter()
+                    .filter(|p| p.key.eq_ignore_ascii_case(&named))
+                    .collect();
+                let project = match (exact, keyed.as_slice()) {
+                    (Some(p), _) | (None, &[p]) => p.r#ref.clone(),
+                    (None, []) => {
+                        return Err(AppError::Invalid(format!("No itsaplan project {named}.")));
+                    }
+                    (None, several) => {
+                        let refs: Vec<&str> = several.iter().map(|p| p.r#ref.as_str()).collect();
+                        return Err(AppError::Invalid(format!(
+                            "Several projects have the key {named}: name one by its ref ({}).",
+                            refs.join(", ")
+                        )));
+                    }
+                };
+                Ok(Write::Create {
+                    project,
+                    title: need(&a.title, "title")?,
+                    body: a.body.trim().to_owned(),
+                })
+            }
+            "comment" => {
+                let issue = c.issue_by_key(&need(&a.issue, "issue")?).await?;
+                Ok(Write::Comment {
+                    issue: issue.id,
+                    key: issue.identifier,
+                    body: need(&a.body, "body")?,
+                })
+            }
+            "move" => {
+                let issue = c.issue_by_key(&need(&a.issue, "issue")?).await?;
+                let want = need(&a.column, "column")?;
+                let p = c
+                    .projects()
+                    .await?
+                    .into_iter()
+                    .find(|p| p.id == issue.project_id);
+                let columns = match p {
+                    Some(p) => c.project(&p.r#ref).await?.columns,
+                    None => vec![],
+                };
+                let column = columns
+                    .into_iter()
+                    .find(|c| c.name.eq_ignore_ascii_case(&want))
+                    .ok_or_else(|| {
+                        AppError::Invalid(format!("{} has no column {want:?}.", issue.identifier))
+                    })?;
+                Ok(Write::Move {
+                    issue: issue.id,
+                    key: issue.identifier,
+                    column_id: column.id,
+                    column: column.name,
+                })
+            }
+            other => Err(AppError::Invalid(format!(
+                "No action {other:?}: create, comment or move."
+            ))),
+        }
+    }
+
+    /// Makes an approved write: the issue it touched (its id and key) and what to tell the agent.
+    pub async fn apply(&self, w: &Write) -> Result<(i64, String, String), AppError> {
+        Ok(match w {
+            Write::Create {
+                project,
+                title,
+                body,
+            } => {
+                let (id, key) = self.create(project, title, body).await?;
+                (id, key.clone(), format!("Created {key} in {project}."))
+            }
+            Write::Comment { issue, key, body } => {
+                self.comment(*issue, body).await?;
+                (*issue, key.clone(), format!("Commented on {key}."))
+            }
+            Write::Move {
+                issue,
+                key,
+                column_id,
+                column,
+            } => {
+                self.move_issue(*issue, *column_id).await?;
+                (*issue, key.clone(), format!("Moved {key} to {column}."))
+            }
+        })
+    }
+
+    /// The signed-in user's issues in each linked project (signed out: none), with their column.
+    pub async fn assigned(&self) -> Result<Vec<ItsaplanAssigned>, AppError> {
+        let Some((url, key)) = self.stored().await? else {
+            return Ok(vec![]);
+        };
+        let c = Client::new(&url, key);
+        let me = c.me().await?;
+        let links: Vec<(String, String)> =
+            sqlx::query_as("SELECT project_key, MIN(path) FROM itsaplan_links GROUP BY project_key ORDER BY project_key")
+                .fetch_all(&self.pool)
+                .await?;
+        let found = futures::future::try_join_all(
+            links
+                .iter()
+                .map(|(r, _)| async { tokio::try_join!(c.project(r), c.assigned(r, &me.id)) }),
+        )
+        .await?;
+        let mut out = vec![];
+        for ((r, path), (detail, hits)) in links.into_iter().zip(found) {
+            for i in hits {
+                let column = detail.columns.iter().find(|c| c.id == i.column_id);
+                out.push(ItsaplanAssigned {
+                    project: r.clone(),
+                    path: path.clone(),
+                    column: column.map(|c| c.name.clone()).unwrap_or_default(),
+                    state_type: column.map(|c| c.state_type.clone()).unwrap_or_default(),
+                    issue: ItsaplanIssueSummary {
+                        id: i.id,
+                        identifier: i.identifier,
+                        title: i.title,
+                        column_id: i.column_id,
+                        assignee: me.name.clone(),
+                        ..Default::default()
+                    }
+                    .into(),
+                    ..Default::default()
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// A comment on an issue, as the key's owner.
+    pub async fn comment(&self, id: i64, body: &str) -> Result<(), AppError> {
+        if body.trim().is_empty() {
+            return Err(AppError::Invalid("Write a comment first.".into()));
+        }
+        Ok(self.client().await?.comment(id, body).await?)
+    }
+
+    /// Moves an issue to another column of its project.
+    pub async fn move_issue(&self, id: i64, column: i64) -> Result<(), AppError> {
+        Ok(self.client().await?.move_issue(id, column).await?)
     }
 
     /// A doc's title, its markdown as HTML, and its version.
@@ -460,4 +674,103 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or_default()
+}
+
+/// The itsaplan project (its ref) `cwd`'s repository is linked to (a worktree counts as its main checkout); empty
+/// when none.
+pub async fn linked_project(pool: &SqlitePool, cwd: &str) -> String {
+    let Ok(main) = crate::local::main_checkout(cwd).await else {
+        return String::new();
+    };
+    sqlx::query_scalar("SELECT project_key FROM itsaplan_links WHERE path = ?")
+        .bind(main)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// The itsaplan issue an Anvil issue was filed as or made from: its id and key.
+pub async fn reference(pool: &SqlitePool, issue: &str) -> Result<Option<(i64, String)>, AppError> {
+    Ok(
+        sqlx::query_as("SELECT itsaplan_id, itsaplan_key FROM itsaplan_issues WHERE issue_id = ?")
+            .bind(issue)
+            .fetch_optional(pool)
+            .await?,
+    )
+}
+
+/// An agent's request to write to itsaplan, as `propose_itsaplan` takes it.
+#[derive(Default)]
+pub struct Ask {
+    /// create | comment | move
+    pub action: String,
+    /// The issue's key (comment, move).
+    pub issue: String,
+    /// The project's key or ref (create).
+    pub project: String,
+    pub title: String,
+    pub body: String,
+    /// The column's name (move).
+    pub column: String,
+}
+
+/// A write the reader approves or denies, checked already; kept as the proposal's JSON.
+#[derive(Serialize, Deserialize, Debug, PartialEq)]
+#[serde(tag = "action", rename_all = "lowercase")]
+pub enum Write {
+    Create {
+        project: String,
+        title: String,
+        body: String,
+    },
+    Comment {
+        issue: i64,
+        key: String,
+        body: String,
+    },
+    Move {
+        issue: i64,
+        key: String,
+        column_id: i64,
+        column: String,
+    },
+}
+
+impl Write {
+    /// A one-line title and the markdown the reader decides on.
+    pub fn shown(&self) -> (String, String) {
+        match self {
+            Write::Create {
+                project,
+                title,
+                body,
+            } => (
+                format!("Create an issue in {project}"),
+                format!("## {title}\n\n{body}"),
+            ),
+            Write::Comment { key, body, .. } => (format!("Comment on {key}"), body.clone()),
+            Write::Move { key, column, .. } => (
+                format!("Move {key} to {column}"),
+                format!("Move **{key}** to the **{column}** column."),
+            ),
+        }
+    }
+
+    /// The proposal the reader sees, in `session`.
+    pub fn proposal(&self, session: &str) -> crate::proto::anvil::v1::Proposal {
+        static N: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+        let (title, body) = self.shown();
+        crate::proto::anvil::v1::Proposal {
+            session_id: session.to_owned(),
+            n: N.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            body_html: markdown(&body),
+            title,
+            body,
+            kind: "itsaplan".into(),
+            json: serde_json::to_string(self).unwrap_or_default(),
+            ..Default::default()
+        }
+    }
 }

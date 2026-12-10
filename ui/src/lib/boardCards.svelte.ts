@@ -1,26 +1,37 @@
 // The board's cards, shared by the Goals board and the Overview: every issue with the goal set up from it, that goal's
-// groups, its lane (board.ts) and what waits on the reader.
+// groups, its lane (board.ts) and what waits on the reader. Signed in to itsaplan, the reader's assigned issues in
+// linked projects join it: one Anvil works on carries its key and column, one it doesn't yet is a card of its own (an
+// inbox card, or done once itsaplan says completed or canceled) that opens the itsaplan issue.
 import { ConnectError } from '@connectrpc/connect';
-import { goal as goals, issue as issues } from './api.ts';
+import { goal as goals, issue as issues, itsaplan } from './api.ts';
 import { goalOf, laneOf, type Lane } from './board.ts';
 import { proposals } from './issues.svelte.ts';
 import { sessions } from './terminals.svelte.ts';
 import type { Goal, GoalGroup } from '../client/anvil/v1/goal_pb.ts';
 import type { Issue } from '../client/anvil/v1/issue_pb.ts';
+import type { ItsaplanAssigned } from '../client/anvil/v1/itsaplan_pb.ts';
 
 type Board = {
 	issues: Issue[];
 	goals: Goal[];
 	/** A ready goal's groups, by goal id: they say whether it is being built or waits on review. */
 	groups: Record<string, GoalGroup[]>;
+	/** The reader's itsaplan issues in linked projects; none when signed out or unreachable. */
+	assigned: ItsaplanAssigned[];
 	loaded: boolean;
 	error: string;
 };
-export const board = $state<Board>({ issues: [], goals: [], groups: {}, loaded: false, error: '' });
+export const board = $state<Board>({ issues: [], goals: [], groups: {}, assigned: [], loaded: false, error: '' });
 
 export async function loadBoard() {
 	try {
-		const [i, g] = await Promise.all([issues.listIssues({}), goals.listGoals({})]);
+		// itsaplan's cards are extra: the board shows without them when itsaplan can't be reached.
+		const mine = itsaplan.listAssigned({}).then(
+			(r) => r.issues,
+			() => []
+		);
+		const [i, g, a] = await Promise.all([issues.listIssues({}), goals.listGoals({}), mine]);
+		board.assigned = a;
 		board.error = '';
 		board.issues = i.issues;
 		board.goals = g.goals;
@@ -41,12 +52,14 @@ export function boardCards() {
 	const own = board.issues.filter((i) => !(i.type === 'correction' && i.goalId));
 	const orphans = board.goals.filter((g) => !g.continuedById && !own.some((i) => i.id === g.issueId));
 	const all = [...own.map((i) => ({ issue: i, goal: goalOf(i, board.goals) })), ...orphans.map((g) => ({ issue: undefined, goal: g }))];
-	return all.map(({ issue, goal }) => {
+	const cards = all.map(({ issue, goal }) => {
 		const gs = (goal && board.groups[goal.id]) ?? [];
 		const lane: Lane = laneOf(issue ?? { id: goal?.issueId ?? '', type: '', state: '' }, goal, gs);
 		const proposal = goal && proposals.list.find((p) => p.sessionId === goal.sessionId);
 		const needs = proposal ? `Waiting on you: the ${proposal.kind}` : lane === 'review' ? 'A pull request is ready for you' : '';
+		const there = issue?.itsaplanId ? board.assigned.find((a) => a.issue?.id === issue.itsaplanId) : undefined;
 		return {
+			itsaplan: issue?.itsaplanKey ? { id: issue.itsaplanId, key: issue.itsaplanKey, column: there?.column ?? '' } : undefined,
 			key: issue?.id ?? goal?.id ?? '',
 			repo: issue?.cwd ?? goal?.cwd ?? '',
 			title: issue?.title ?? goal?.issueTitle ?? goal?.title ?? '',
@@ -60,9 +73,32 @@ export function boardCards() {
 			corrections: goal ? corrections.filter((c) => c.goalId === goal.id).length : 0
 		};
 	});
+	const tracked = board.issues.map((i) => i.itsaplanId).filter((id) => id);
+	const untracked = board.assigned
+		.filter((a) => a.issue && !tracked.includes(a.issue.id))
+		.map((a) => ({
+			itsaplan: { id: a.issue?.id ?? 0n, key: a.issue?.identifier ?? '', column: a.column },
+			key: `itsaplan:${a.issue?.id}`,
+			repo: a.path,
+			title: a.issue?.title ?? '',
+			issue: undefined,
+			goal: undefined,
+			groups: [] as GoalGroup[],
+			lane: a.stateType === 'completed' || a.stateType === 'canceled' ? 'done' : 'inbox',
+			needs: '',
+			// No date of its own: a done one shows under Show all.
+			updated: 0,
+			live: false,
+			corrections: 0
+		}));
+	return [...cards, ...untracked];
 }
 export type Card = ReturnType<typeof boardCards>[number];
 
-/** Where a card opens: its goal, else its issue. */
-export const cardHref = (base: { goal: string; issue: string }, c: Card) =>
-	c.goal ? `${base.goal}?id=${encodeURIComponent(c.goal.id)}` : `${base.issue}?id=${encodeURIComponent(c.issue?.id ?? '')}`;
+/** Where a card opens: its goal, else its issue, else (an itsaplan issue Anvil has no issue for) itsaplan's. */
+export const cardHref = (base: { goal: string; issue: string; itsaplan: string }, c: Card) =>
+	c.goal
+		? `${base.goal}?id=${encodeURIComponent(c.goal.id)}`
+		: c.issue || !c.itsaplan
+			? `${base.issue}?id=${encodeURIComponent(c.issue?.id ?? '')}`
+			: `${base.itsaplan}?id=${c.itsaplan.id}`;

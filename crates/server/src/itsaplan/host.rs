@@ -8,6 +8,7 @@ use anvil_core::host_access::HostFailure;
 use reqwest::{Method, StatusCode, header};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 
 use crate::forgejo::host::Secret;
 
@@ -48,6 +49,26 @@ impl Client {
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str, query: &[(&str, String)]) -> Result<T> {
+        self.send(Method::GET, path, query, None).await
+    }
+
+    /// A call that changes something in itsaplan, with its JSON body.
+    async fn write<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        body: Value,
+    ) -> Result<T> {
+        self.send(method, path, &[], Some(body)).await
+    }
+
+    async fn send<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<Value>,
+    ) -> Result<T> {
         let network = |_| Failure {
             message: format!(
                 "Could not reach itsaplan at {}. Check the URL and your connection, then try again.",
@@ -55,14 +76,15 @@ impl Client {
             ),
             kind: HostFailure::Network,
         };
-        let res = self
+        let mut req = self
             .http
-            .request(Method::GET, format!("{}{path}", self.base))
+            .request(method, format!("{}{path}", self.base))
             .header("x-api-key", &self.key.0)
-            .query(query)
-            .send()
-            .await
-            .map_err(network)?;
+            .query(query);
+        if let Some(body) = body {
+            req = req.json(&body);
+        }
+        let res = req.send().await.map_err(network)?;
         let status = res.status();
         if status.is_success() {
             return res.json().await.map_err(|_| Failure {
@@ -113,8 +135,51 @@ impl Client {
         .await
     }
 
+    /// A project's issues assigned to one user.
+    pub async fn assigned(&self, r#ref: &str, user: &str) -> Result<Vec<IssueHit>> {
+        self.get(
+            &format!("/projects/{}/issues", seg(r#ref)),
+            &[("limit", "500".into()), ("assigneeUserId", user.to_owned())],
+        )
+        .await
+    }
+
     pub async fn issue(&self, id: i64) -> Result<Issue> {
         self.get(&format!("/issues/{id}"), &[]).await
+    }
+
+    /// An issue by its key (`ANV-12`: number 12 of a project keyed ANV). itsaplan's routes take a project's ref; a bare
+    /// key works only while one team has it, so each project with that key is asked, by its ref.
+    pub async fn issue_by_key(&self, key: &str) -> Result<Issue> {
+        let Some((project, n)) = key
+            .rsplit_once('-')
+            .filter(|(p, n)| !p.is_empty() && n.parse::<u32>().is_ok())
+        else {
+            return Err(Failure {
+                message: format!("{key} is not an itsaplan issue key (like ANV-12)."),
+                kind: HostFailure::Other(400),
+            });
+        };
+        let refs = self
+            .projects()
+            .await?
+            .into_iter()
+            .filter(|p| p.key.eq_ignore_ascii_case(project))
+            .map(|p| p.r#ref);
+        for r in refs {
+            match self
+                .get(&format!("/projects/{}/issues/{n}", seg(&r)), &[])
+                .await
+            {
+                Err(f) if f.kind == HostFailure::NotFound => continue,
+                found => return found,
+            }
+        }
+        Err(failure(
+            StatusCode::NOT_FOUND,
+            &format!("no issue {key}"),
+            None,
+        ))
     }
 
     /// The newest page of an issue's comments and changes.
@@ -161,6 +226,45 @@ impl Client {
     pub async fn repositories(&self, r#ref: &str) -> Result<Vec<Repository>> {
         self.get(&format!("/projects/{}/repositories", seg(r#ref)), &[])
             .await
+    }
+
+    /// A new issue in a project's column; itsaplan answers its id and key.
+    pub async fn create_issue(
+        &self,
+        r#ref: &str,
+        title: &str,
+        description: &str,
+        column: i64,
+    ) -> Result<Created> {
+        let body = json!({ "title": title, "description": description, "columnId": column });
+        self.write(
+            Method::POST,
+            &format!("/projects/{}/issues", seg(r#ref)),
+            body,
+        )
+        .await
+    }
+
+    /// A comment by the key's owner.
+    pub async fn comment(&self, issue: i64, body: &str) -> Result<()> {
+        self.write::<Value>(
+            Method::POST,
+            &format!("/issues/{issue}/comments"),
+            json!({ "body": body }),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// The issue moved to another column of its project.
+    pub async fn move_issue(&self, issue: i64, column: i64) -> Result<()> {
+        self.write::<Value>(
+            Method::PATCH,
+            &format!("/issues/{issue}"),
+            json!({ "columnId": column }),
+        )
+        .await
+        .map(drop)
     }
 
     /// Each scope's change marker: opaque, compared for equality only.
@@ -307,6 +411,12 @@ pub struct Checklist {
 pub struct ChecklistItem {
     pub content: String,
     pub done: bool,
+}
+
+#[derive(Deserialize)]
+pub struct Created {
+    pub id: i64,
+    pub identifier: String,
 }
 
 #[derive(Deserialize)]

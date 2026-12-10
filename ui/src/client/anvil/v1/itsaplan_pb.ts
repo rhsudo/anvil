@@ -4,13 +4,15 @@
 
 import type { GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
 import { fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
+import type { Decision, Issue } from "./issue_pb";
+import { file_anvil_v1_issue } from "./issue_pb";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file anvil/v1/itsaplan.proto.
  */
 export const file_anvil_v1_itsaplan: GenFile = /*@__PURE__*/
-  fileDesc("ChdhbnZpbC92MS9pdHNhcGxhbi5wcm90bxIIYW52aWwudjEiVAoOSXRzYXBsYW5TdGF0dXMSEQoJc2lnbmVkX2luGAEgASgIEgsKA3VybBgCIAEoCRIRCgl1c2VyX25hbWUYAyABKAkSDwoHcHJvYmxlbRgEIAEoCSISChBHZXRTdGF0dXNSZXF1ZXN0Ij0KEUdldFN0YXR1c1Jlc3BvbnNlEigKBnN0YXR1cxgBIAEoCzIYLmFudmlsLnYxLkl0c2FwbGFuU3RhdHVzIikKDVNpZ25JblJlcXVlc3QSCwoDdXJsGAEgASgJEgsKA2tleRgCIAEoCSI6Cg5TaWduSW5SZXNwb25zZRIoCgZzdGF0dXMYASABKAsyGC5hbnZpbC52MS5JdHNhcGxhblN0YXR1cyIQCg5TaWduT3V0UmVxdWVzdCI7Cg9TaWduT3V0UmVzcG9uc2USKAoGc3RhdHVzGAEgASgLMhguYW52aWwudjEuSXRzYXBsYW5TdGF0dXMiRQoPSXRzYXBsYW5Qcm9qZWN0EgoKAmlkGAEgASgDEgsKA2tleRgCIAEoCRIMCgRuYW1lGAMgASgJEgsKA3JlZhgEIAEoCSIVChNMaXN0UHJvamVjdHNSZXF1ZXN0IkMKFExpc3RQcm9qZWN0c1Jlc3BvbnNlEisKCHByb2plY3RzGAEgAygLMhkuYW52aWwudjEuSXRzYXBsYW5Qcm9qZWN0Ij4KDkl0c2FwbGFuQ29sdW1uEgoKAmlkGAEgASgDEgwKBG5hbWUYAiABKAkSEgoKc3RhdGVfdHlwZRgDIAEoCSJqChRJdHNhcGxhbklzc3VlU3VtbWFyeRIKCgJpZBgBIAEoAxISCgppZGVudGlmaWVyGAIgASgJEg0KBXRpdGxlGAMgASgJEhEKCWNvbHVtbl9pZBgEIAEoAxIQCghhc3NpZ25lZRgFIAEoCSI+ChJJdHNhcGxhbkluaXRpYXRpdmUSCgoCaWQYASABKAMSDAoEbmFtZRgCIAEoCRIOCgZzdGF0dXMYAyABKAkiOQoNSXRzYXBsYW5DeWNsZRIKCgJpZBgBIAEoAxIMCgRuYW1lGAIgASgJEg4KBnN0YXR1cxgDIAEoCSI0ChdJdHNhcGxhbkRvY3VtZW50U3VtbWFyeRIKCgJpZBgBIAEoAxINCgV0aXRsZRgCIAEoCSIgChFHZXRQcm9qZWN0UmVxdWVzdBILCgNrZXkYASABKAkirQIKEkdldFByb2plY3RSZXNwb25zZRIqCgdwcm9qZWN0GAEgASgLMhkuYW52aWwudjEuSXRzYXBsYW5Qcm9qZWN0EikKB2NvbHVtbnMYAiADKAsyGC5hbnZpbC52MS5JdHNhcGxhbkNvbHVtbhIuCgZpc3N1ZXMYAyADKAsyHi5hbnZpbC52MS5JdHNhcGxhbklzc3VlU3VtbWFyeRIxCgtpbml0aWF0aXZlcxgEIAMoCzIcLmFudmlsLnYxLkl0c2FwbGFuSW5pdGlhdGl2ZRInCgZjeWNsZXMYBSADKAsyFy5hbnZpbC52MS5JdHNhcGxhbkN5Y2xlEjQKCWRvY3VtZW50cxgGIAMoCzIhLmFudmlsLnYxLkl0c2FwbGFuRG9jdW1lbnRTdW1tYXJ5IjYKFUl0c2FwbGFuQ2hlY2tsaXN0SXRlbRIPCgdjb250ZW50GAEgASgJEgwKBGRvbmUYAiABKAgiUgoRSXRzYXBsYW5DaGVja2xpc3QSDQoFdGl0bGUYASABKAkSLgoFaXRlbXMYAiADKAsyHy5hbnZpbC52MS5JdHNhcGxhbkNoZWNrbGlzdEl0ZW0iXAoRSXRzYXBsYW5GZWVkRW50cnkSDAoEa2luZBgBIAEoCRIOCgZhdXRob3IYAiABKAkSDAoEaHRtbBgDIAEoCRIMCgR0ZXh0GAQgASgJEg0KBWF0X21zGAUgASgDIiUKF0dldEl0c2FwbGFuSXNzdWVSZXF1ZXN0EgoKAmlkGAEgASgDIuMCChhHZXRJdHNhcGxhbklzc3VlUmVzcG9uc2USKgoHcHJvamVjdBgBIAEoCzIZLmFudmlsLnYxLkl0c2FwbGFuUHJvamVjdBItCgVpc3N1ZRgCIAEoCzIeLmFudmlsLnYxLkl0c2FwbGFuSXNzdWVTdW1tYXJ5EhgKEGRlc2NyaXB0aW9uX2h0bWwYAyABKAkSDgoGY29sdW1uGAQgASgJEjAKCHN1YnRhc2tzGAUgAygLMh4uYW52aWwudjEuSXRzYXBsYW5Jc3N1ZVN1bW1hcnkSLwoKY2hlY2tsaXN0cxgGIAMoCzIbLmFudmlsLnYxLkl0c2FwbGFuQ2hlY2tsaXN0EjQKCWRvY3VtZW50cxgHIAMoCzIhLmFudmlsLnYxLkl0c2FwbGFuRG9jdW1lbnRTdW1tYXJ5EikKBGZlZWQYCCADKAsyGy5hbnZpbC52MS5JdHNhcGxhbkZlZWRFbnRyeSIxChJHZXREb2N1bWVudFJlcXVlc3QSDwoHcHJvamVjdBgBIAEoCRIKCgJpZBgCIAEoAyJDChNHZXREb2N1bWVudFJlc3BvbnNlEg0KBXRpdGxlGAEgASgJEgwKBGh0bWwYAiABKAkSDwoHdmVyc2lvbhgDIAEoAyIiChJTdWdnZXN0TGlua1JlcXVlc3QSDAoEcGF0aBgBIAEoCSJTChNTdWdnZXN0TGlua1Jlc3BvbnNlEisKCHByb2plY3RzGAEgAygLMhkuYW52aWwudjEuSXRzYXBsYW5Qcm9qZWN0Eg8KB21hdGNoZWQYAiABKAgiSAoMSXRzYXBsYW5MaW5rEgwKBHBhdGgYASABKAkSKgoHcHJvamVjdBgCIAEoCzIZLmFudmlsLnYxLkl0c2FwbGFuUHJvamVjdCI2ChVMaW5rUmVwb3NpdG9yeVJlcXVlc3QSDAoEcGF0aBgBIAEoCRIPCgdwcm9qZWN0GAIgASgJIj4KFkxpbmtSZXBvc2l0b3J5UmVzcG9uc2USJAoEbGluaxgBIAEoCzIWLmFudmlsLnYxLkl0c2FwbGFuTGluayInChdVbmxpbmtSZXBvc2l0b3J5UmVxdWVzdBIMCgRwYXRoGAEgASgJIhoKGFVubGlua1JlcG9zaXRvcnlSZXNwb25zZSISChBMaXN0TGlua3NSZXF1ZXN0IjoKEUxpc3RMaW5rc1Jlc3BvbnNlEiUKBWxpbmtzGAEgAygLMhYuYW52aWwudjEuSXRzYXBsYW5MaW5rIiYKFFdhdGNoSXRzYXBsYW5SZXF1ZXN0Eg4KBnNjb3BlcxgBIAMoCSIoChVXYXRjaEl0c2FwbGFuUmVzcG9uc2USDwoHY2hhbmdlZBgBIAMoCTKpBwoPSXRzYXBsYW5TZXJ2aWNlEkQKCUdldFN0YXR1cxIaLmFudmlsLnYxLkdldFN0YXR1c1JlcXVlc3QaGy5hbnZpbC52MS5HZXRTdGF0dXNSZXNwb25zZRI7CgZTaWduSW4SFy5hbnZpbC52MS5TaWduSW5SZXF1ZXN0GhguYW52aWwudjEuU2lnbkluUmVzcG9uc2USPgoHU2lnbk91dBIYLmFudmlsLnYxLlNpZ25PdXRSZXF1ZXN0GhkuYW52aWwudjEuU2lnbk91dFJlc3BvbnNlEk0KDExpc3RQcm9qZWN0cxIdLmFudmlsLnYxLkxpc3RQcm9qZWN0c1JlcXVlc3QaHi5hbnZpbC52MS5MaXN0UHJvamVjdHNSZXNwb25zZRJHCgpHZXRQcm9qZWN0EhsuYW52aWwudjEuR2V0UHJvamVjdFJlcXVlc3QaHC5hbnZpbC52MS5HZXRQcm9qZWN0UmVzcG9uc2USWQoQR2V0SXRzYXBsYW5Jc3N1ZRIhLmFudmlsLnYxLkdldEl0c2FwbGFuSXNzdWVSZXF1ZXN0GiIuYW52aWwudjEuR2V0SXRzYXBsYW5Jc3N1ZVJlc3BvbnNlEkoKC0dldERvY3VtZW50EhwuYW52aWwudjEuR2V0RG9jdW1lbnRSZXF1ZXN0Gh0uYW52aWwudjEuR2V0RG9jdW1lbnRSZXNwb25zZRJKCgtTdWdnZXN0TGluaxIcLmFudmlsLnYxLlN1Z2dlc3RMaW5rUmVxdWVzdBodLmFudmlsLnYxLlN1Z2dlc3RMaW5rUmVzcG9uc2USUwoOTGlua1JlcG9zaXRvcnkSHy5hbnZpbC52MS5MaW5rUmVwb3NpdG9yeVJlcXVlc3QaIC5hbnZpbC52MS5MaW5rUmVwb3NpdG9yeVJlc3BvbnNlElkKEFVubGlua1JlcG9zaXRvcnkSIS5hbnZpbC52MS5VbmxpbmtSZXBvc2l0b3J5UmVxdWVzdBoiLmFudmlsLnYxLlVubGlua1JlcG9zaXRvcnlSZXNwb25zZRJECglMaXN0TGlua3MSGi5hbnZpbC52MS5MaXN0TGlua3NSZXF1ZXN0GhsuYW52aWwudjEuTGlzdExpbmtzUmVzcG9uc2USUgoNV2F0Y2hJdHNhcGxhbhIeLmFudmlsLnYxLldhdGNoSXRzYXBsYW5SZXF1ZXN0Gh8uYW52aWwudjEuV2F0Y2hJdHNhcGxhblJlc3BvbnNlMAFiBnByb3RvMw");
+  fileDesc("ChdhbnZpbC92MS9pdHNhcGxhbi5wcm90bxIIYW52aWwudjEiVAoOSXRzYXBsYW5TdGF0dXMSEQoJc2lnbmVkX2luGAEgASgIEgsKA3VybBgCIAEoCRIRCgl1c2VyX25hbWUYAyABKAkSDwoHcHJvYmxlbRgEIAEoCSISChBHZXRTdGF0dXNSZXF1ZXN0Ij0KEUdldFN0YXR1c1Jlc3BvbnNlEigKBnN0YXR1cxgBIAEoCzIYLmFudmlsLnYxLkl0c2FwbGFuU3RhdHVzIikKDVNpZ25JblJlcXVlc3QSCwoDdXJsGAEgASgJEgsKA2tleRgCIAEoCSI6Cg5TaWduSW5SZXNwb25zZRIoCgZzdGF0dXMYASABKAsyGC5hbnZpbC52MS5JdHNhcGxhblN0YXR1cyIQCg5TaWduT3V0UmVxdWVzdCI7Cg9TaWduT3V0UmVzcG9uc2USKAoGc3RhdHVzGAEgASgLMhguYW52aWwudjEuSXRzYXBsYW5TdGF0dXMiRQoPSXRzYXBsYW5Qcm9qZWN0EgoKAmlkGAEgASgDEgsKA2tleRgCIAEoCRIMCgRuYW1lGAMgASgJEgsKA3JlZhgEIAEoCSIVChNMaXN0UHJvamVjdHNSZXF1ZXN0IkMKFExpc3RQcm9qZWN0c1Jlc3BvbnNlEisKCHByb2plY3RzGAEgAygLMhkuYW52aWwudjEuSXRzYXBsYW5Qcm9qZWN0Ij4KDkl0c2FwbGFuQ29sdW1uEgoKAmlkGAEgASgDEgwKBG5hbWUYAiABKAkSEgoKc3RhdGVfdHlwZRgDIAEoCSJqChRJdHNhcGxhbklzc3VlU3VtbWFyeRIKCgJpZBgBIAEoAxISCgppZGVudGlmaWVyGAIgASgJEg0KBXRpdGxlGAMgASgJEhEKCWNvbHVtbl9pZBgEIAEoAxIQCghhc3NpZ25lZRgFIAEoCSI+ChJJdHNhcGxhbkluaXRpYXRpdmUSCgoCaWQYASABKAMSDAoEbmFtZRgCIAEoCRIOCgZzdGF0dXMYAyABKAkiOQoNSXRzYXBsYW5DeWNsZRIKCgJpZBgBIAEoAxIMCgRuYW1lGAIgASgJEg4KBnN0YXR1cxgDIAEoCSI0ChdJdHNhcGxhbkRvY3VtZW50U3VtbWFyeRIKCgJpZBgBIAEoAxINCgV0aXRsZRgCIAEoCSIgChFHZXRQcm9qZWN0UmVxdWVzdBILCgNrZXkYASABKAkirQIKEkdldFByb2plY3RSZXNwb25zZRIqCgdwcm9qZWN0GAEgASgLMhkuYW52aWwudjEuSXRzYXBsYW5Qcm9qZWN0EikKB2NvbHVtbnMYAiADKAsyGC5hbnZpbC52MS5JdHNhcGxhbkNvbHVtbhIuCgZpc3N1ZXMYAyADKAsyHi5hbnZpbC52MS5JdHNhcGxhbklzc3VlU3VtbWFyeRIxCgtpbml0aWF0aXZlcxgEIAMoCzIcLmFudmlsLnYxLkl0c2FwbGFuSW5pdGlhdGl2ZRInCgZjeWNsZXMYBSADKAsyFy5hbnZpbC52MS5JdHNhcGxhbkN5Y2xlEjQKCWRvY3VtZW50cxgGIAMoCzIhLmFudmlsLnYxLkl0c2FwbGFuRG9jdW1lbnRTdW1tYXJ5IjYKFUl0c2FwbGFuQ2hlY2tsaXN0SXRlbRIPCgdjb250ZW50GAEgASgJEgwKBGRvbmUYAiABKAgiUgoRSXRzYXBsYW5DaGVja2xpc3QSDQoFdGl0bGUYASABKAkSLgoFaXRlbXMYAiADKAsyHy5hbnZpbC52MS5JdHNhcGxhbkNoZWNrbGlzdEl0ZW0iXAoRSXRzYXBsYW5GZWVkRW50cnkSDAoEa2luZBgBIAEoCRIOCgZhdXRob3IYAiABKAkSDAoEaHRtbBgDIAEoCRIMCgR0ZXh0GAQgASgJEg0KBWF0X21zGAUgASgDIiUKF0dldEl0c2FwbGFuSXNzdWVSZXF1ZXN0EgoKAmlkGAEgASgDIo4DChhHZXRJdHNhcGxhbklzc3VlUmVzcG9uc2USKgoHcHJvamVjdBgBIAEoCzIZLmFudmlsLnYxLkl0c2FwbGFuUHJvamVjdBItCgVpc3N1ZRgCIAEoCzIeLmFudmlsLnYxLkl0c2FwbGFuSXNzdWVTdW1tYXJ5EhgKEGRlc2NyaXB0aW9uX2h0bWwYAyABKAkSDgoGY29sdW1uGAQgASgJEjAKCHN1YnRhc2tzGAUgAygLMh4uYW52aWwudjEuSXRzYXBsYW5Jc3N1ZVN1bW1hcnkSLwoKY2hlY2tsaXN0cxgGIAMoCzIbLmFudmlsLnYxLkl0c2FwbGFuQ2hlY2tsaXN0EjQKCWRvY3VtZW50cxgHIAMoCzIhLmFudmlsLnYxLkl0c2FwbGFuRG9jdW1lbnRTdW1tYXJ5EikKBGZlZWQYCCADKAsyGy5hbnZpbC52MS5JdHNhcGxhbkZlZWRFbnRyeRIpCgdjb2x1bW5zGAkgAygLMhguYW52aWwudjEuSXRzYXBsYW5Db2x1bW4iJwoZVHJhY2tJdHNhcGxhbklzc3VlUmVxdWVzdBIKCgJpZBgBIAEoAyI8ChpUcmFja0l0c2FwbGFuSXNzdWVSZXNwb25zZRIeCgVpc3N1ZRgBIAEoCzIPLmFudmlsLnYxLklzc3VlIjcKG0NvbW1lbnRJdHNhcGxhbklzc3VlUmVxdWVzdBIKCgJpZBgBIAEoAxIMCgRib2R5GAIgASgJIh4KHENvbW1lbnRJdHNhcGxhbklzc3VlUmVzcG9uc2UiOQoYTW92ZUl0c2FwbGFuSXNzdWVSZXF1ZXN0EgoKAmlkGAEgASgDEhEKCWNvbHVtbl9pZBgCIAEoAyIbChlNb3ZlSXRzYXBsYW5Jc3N1ZVJlc3BvbnNlImsKHURlY2lkZUl0c2FwbGFuUHJvcG9zYWxSZXF1ZXN0EhIKCnNlc3Npb25faWQYASABKAkSJAoIZGVjaXNpb24YAiABKA4yEi5hbnZpbC52MS5EZWNpc2lvbhIQCghmZWVkYmFjaxgDIAEoCSIgCh5EZWNpZGVJdHNhcGxhblByb3Bvc2FsUmVzcG9uc2UiMQoSR2V0RG9jdW1lbnRSZXF1ZXN0Eg8KB3Byb2plY3QYASABKAkSCgoCaWQYAiABKAMiQwoTR2V0RG9jdW1lbnRSZXNwb25zZRINCgV0aXRsZRgBIAEoCRIMCgRodG1sGAIgASgJEg8KB3ZlcnNpb24YAyABKAMiIgoSU3VnZ2VzdExpbmtSZXF1ZXN0EgwKBHBhdGgYASABKAkiUwoTU3VnZ2VzdExpbmtSZXNwb25zZRIrCghwcm9qZWN0cxgBIAMoCzIZLmFudmlsLnYxLkl0c2FwbGFuUHJvamVjdBIPCgdtYXRjaGVkGAIgASgIIkgKDEl0c2FwbGFuTGluaxIMCgRwYXRoGAEgASgJEioKB3Byb2plY3QYAiABKAsyGS5hbnZpbC52MS5JdHNhcGxhblByb2plY3QiNgoVTGlua1JlcG9zaXRvcnlSZXF1ZXN0EgwKBHBhdGgYASABKAkSDwoHcHJvamVjdBgCIAEoCSI+ChZMaW5rUmVwb3NpdG9yeVJlc3BvbnNlEiQKBGxpbmsYASABKAsyFi5hbnZpbC52MS5JdHNhcGxhbkxpbmsiJwoXVW5saW5rUmVwb3NpdG9yeVJlcXVlc3QSDAoEcGF0aBgBIAEoCSIaChhVbmxpbmtSZXBvc2l0b3J5UmVzcG9uc2UiEgoQTGlzdExpbmtzUmVxdWVzdCI6ChFMaXN0TGlua3NSZXNwb25zZRIlCgVsaW5rcxgBIAMoCzIWLmFudmlsLnYxLkl0c2FwbGFuTGluayIVChNMaXN0QXNzaWduZWRSZXF1ZXN0IoQBChBJdHNhcGxhbkFzc2lnbmVkEi0KBWlzc3VlGAEgASgLMh4uYW52aWwudjEuSXRzYXBsYW5Jc3N1ZVN1bW1hcnkSDwoHcHJvamVjdBgCIAEoCRIOCgZjb2x1bW4YAyABKAkSEgoKc3RhdGVfdHlwZRgEIAEoCRIMCgRwYXRoGAUgASgJIkIKFExpc3RBc3NpZ25lZFJlc3BvbnNlEioKBmlzc3VlcxgBIAMoCzIaLmFudmlsLnYxLkl0c2FwbGFuQXNzaWduZWQiJgoUV2F0Y2hJdHNhcGxhblJlcXVlc3QSDgoGc2NvcGVzGAEgAygJIigKFVdhdGNoSXRzYXBsYW5SZXNwb25zZRIPCgdjaGFuZ2VkGAEgAygJMosLCg9JdHNhcGxhblNlcnZpY2USRAoJR2V0U3RhdHVzEhouYW52aWwudjEuR2V0U3RhdHVzUmVxdWVzdBobLmFudmlsLnYxLkdldFN0YXR1c1Jlc3BvbnNlEjsKBlNpZ25JbhIXLmFudmlsLnYxLlNpZ25JblJlcXVlc3QaGC5hbnZpbC52MS5TaWduSW5SZXNwb25zZRI+CgdTaWduT3V0EhguYW52aWwudjEuU2lnbk91dFJlcXVlc3QaGS5hbnZpbC52MS5TaWduT3V0UmVzcG9uc2USTQoMTGlzdFByb2plY3RzEh0uYW52aWwudjEuTGlzdFByb2plY3RzUmVxdWVzdBoeLmFudmlsLnYxLkxpc3RQcm9qZWN0c1Jlc3BvbnNlEkcKCkdldFByb2plY3QSGy5hbnZpbC52MS5HZXRQcm9qZWN0UmVxdWVzdBocLmFudmlsLnYxLkdldFByb2plY3RSZXNwb25zZRJZChBHZXRJdHNhcGxhbklzc3VlEiEuYW52aWwudjEuR2V0SXRzYXBsYW5Jc3N1ZVJlcXVlc3QaIi5hbnZpbC52MS5HZXRJdHNhcGxhbklzc3VlUmVzcG9uc2USSgoLR2V0RG9jdW1lbnQSHC5hbnZpbC52MS5HZXREb2N1bWVudFJlcXVlc3QaHS5hbnZpbC52MS5HZXREb2N1bWVudFJlc3BvbnNlEl8KElRyYWNrSXRzYXBsYW5Jc3N1ZRIjLmFudmlsLnYxLlRyYWNrSXRzYXBsYW5Jc3N1ZVJlcXVlc3QaJC5hbnZpbC52MS5UcmFja0l0c2FwbGFuSXNzdWVSZXNwb25zZRJlChRDb21tZW50SXRzYXBsYW5Jc3N1ZRIlLmFudmlsLnYxLkNvbW1lbnRJdHNhcGxhbklzc3VlUmVxdWVzdBomLmFudmlsLnYxLkNvbW1lbnRJdHNhcGxhbklzc3VlUmVzcG9uc2USXAoRTW92ZUl0c2FwbGFuSXNzdWUSIi5hbnZpbC52MS5Nb3ZlSXRzYXBsYW5Jc3N1ZVJlcXVlc3QaIy5hbnZpbC52MS5Nb3ZlSXRzYXBsYW5Jc3N1ZVJlc3BvbnNlEmsKFkRlY2lkZUl0c2FwbGFuUHJvcG9zYWwSJy5hbnZpbC52MS5EZWNpZGVJdHNhcGxhblByb3Bvc2FsUmVxdWVzdBooLmFudmlsLnYxLkRlY2lkZUl0c2FwbGFuUHJvcG9zYWxSZXNwb25zZRJKCgtTdWdnZXN0TGluaxIcLmFudmlsLnYxLlN1Z2dlc3RMaW5rUmVxdWVzdBodLmFudmlsLnYxLlN1Z2dlc3RMaW5rUmVzcG9uc2USUwoOTGlua1JlcG9zaXRvcnkSHy5hbnZpbC52MS5MaW5rUmVwb3NpdG9yeVJlcXVlc3QaIC5hbnZpbC52MS5MaW5rUmVwb3NpdG9yeVJlc3BvbnNlElkKEFVubGlua1JlcG9zaXRvcnkSIS5hbnZpbC52MS5VbmxpbmtSZXBvc2l0b3J5UmVxdWVzdBoiLmFudmlsLnYxLlVubGlua1JlcG9zaXRvcnlSZXNwb25zZRJECglMaXN0TGlua3MSGi5hbnZpbC52MS5MaXN0TGlua3NSZXF1ZXN0GhsuYW52aWwudjEuTGlzdExpbmtzUmVzcG9uc2USTQoMTGlzdEFzc2lnbmVkEh0uYW52aWwudjEuTGlzdEFzc2lnbmVkUmVxdWVzdBoeLmFudmlsLnYxLkxpc3RBc3NpZ25lZFJlc3BvbnNlElIKDVdhdGNoSXRzYXBsYW4SHi5hbnZpbC52MS5XYXRjaEl0c2FwbGFuUmVxdWVzdBofLmFudmlsLnYxLldhdGNoSXRzYXBsYW5SZXNwb25zZTABYgZwcm90bzM", [file_anvil_v1_issue]);
 
 /**
  * @generated from message anvil.v1.ItsaplanStatus
@@ -573,6 +575,13 @@ export type GetItsaplanIssueResponse = Message<"anvil.v1.GetItsaplanIssueRespons
    * @generated from field: repeated anvil.v1.ItsaplanFeedEntry feed = 8;
    */
   feed: ItsaplanFeedEntry[];
+
+  /**
+   * The project's columns, in board order: where the issue can move.
+   *
+   * @generated from field: repeated anvil.v1.ItsaplanColumn columns = 9;
+   */
+  columns: ItsaplanColumn[];
 };
 
 /**
@@ -581,6 +590,152 @@ export type GetItsaplanIssueResponse = Message<"anvil.v1.GetItsaplanIssueRespons
  */
 export const GetItsaplanIssueResponseSchema: GenMessage<GetItsaplanIssueResponse> = /*@__PURE__*/
   messageDesc(file_anvil_v1_itsaplan, 21);
+
+/**
+ * @generated from message anvil.v1.TrackItsaplanIssueRequest
+ */
+export type TrackItsaplanIssueRequest = Message<"anvil.v1.TrackItsaplanIssueRequest"> & {
+  /**
+   * @generated from field: int64 id = 1;
+   */
+  id: bigint;
+};
+
+/**
+ * Describes the message anvil.v1.TrackItsaplanIssueRequest.
+ * Use `create(TrackItsaplanIssueRequestSchema)` to create a new message.
+ */
+export const TrackItsaplanIssueRequestSchema: GenMessage<TrackItsaplanIssueRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_itsaplan, 22);
+
+/**
+ * @generated from message anvil.v1.TrackItsaplanIssueResponse
+ */
+export type TrackItsaplanIssueResponse = Message<"anvil.v1.TrackItsaplanIssueResponse"> & {
+  /**
+   * @generated from field: anvil.v1.Issue issue = 1;
+   */
+  issue?: Issue | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.TrackItsaplanIssueResponse.
+ * Use `create(TrackItsaplanIssueResponseSchema)` to create a new message.
+ */
+export const TrackItsaplanIssueResponseSchema: GenMessage<TrackItsaplanIssueResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_itsaplan, 23);
+
+/**
+ * @generated from message anvil.v1.CommentItsaplanIssueRequest
+ */
+export type CommentItsaplanIssueRequest = Message<"anvil.v1.CommentItsaplanIssueRequest"> & {
+  /**
+   * @generated from field: int64 id = 1;
+   */
+  id: bigint;
+
+  /**
+   * Markdown.
+   *
+   * @generated from field: string body = 2;
+   */
+  body: string;
+};
+
+/**
+ * Describes the message anvil.v1.CommentItsaplanIssueRequest.
+ * Use `create(CommentItsaplanIssueRequestSchema)` to create a new message.
+ */
+export const CommentItsaplanIssueRequestSchema: GenMessage<CommentItsaplanIssueRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_itsaplan, 24);
+
+/**
+ * @generated from message anvil.v1.CommentItsaplanIssueResponse
+ */
+export type CommentItsaplanIssueResponse = Message<"anvil.v1.CommentItsaplanIssueResponse"> & {
+};
+
+/**
+ * Describes the message anvil.v1.CommentItsaplanIssueResponse.
+ * Use `create(CommentItsaplanIssueResponseSchema)` to create a new message.
+ */
+export const CommentItsaplanIssueResponseSchema: GenMessage<CommentItsaplanIssueResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_itsaplan, 25);
+
+/**
+ * @generated from message anvil.v1.MoveItsaplanIssueRequest
+ */
+export type MoveItsaplanIssueRequest = Message<"anvil.v1.MoveItsaplanIssueRequest"> & {
+  /**
+   * @generated from field: int64 id = 1;
+   */
+  id: bigint;
+
+  /**
+   * @generated from field: int64 column_id = 2;
+   */
+  columnId: bigint;
+};
+
+/**
+ * Describes the message anvil.v1.MoveItsaplanIssueRequest.
+ * Use `create(MoveItsaplanIssueRequestSchema)` to create a new message.
+ */
+export const MoveItsaplanIssueRequestSchema: GenMessage<MoveItsaplanIssueRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_itsaplan, 26);
+
+/**
+ * @generated from message anvil.v1.MoveItsaplanIssueResponse
+ */
+export type MoveItsaplanIssueResponse = Message<"anvil.v1.MoveItsaplanIssueResponse"> & {
+};
+
+/**
+ * Describes the message anvil.v1.MoveItsaplanIssueResponse.
+ * Use `create(MoveItsaplanIssueResponseSchema)` to create a new message.
+ */
+export const MoveItsaplanIssueResponseSchema: GenMessage<MoveItsaplanIssueResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_itsaplan, 27);
+
+/**
+ * @generated from message anvil.v1.DecideItsaplanProposalRequest
+ */
+export type DecideItsaplanProposalRequest = Message<"anvil.v1.DecideItsaplanProposalRequest"> & {
+  /**
+   * @generated from field: string session_id = 1;
+   */
+  sessionId: string;
+
+  /**
+   * @generated from field: anvil.v1.Decision decision = 2;
+   */
+  decision: Decision;
+
+  /**
+   * @generated from field: string feedback = 3;
+   */
+  feedback: string;
+};
+
+/**
+ * Describes the message anvil.v1.DecideItsaplanProposalRequest.
+ * Use `create(DecideItsaplanProposalRequestSchema)` to create a new message.
+ */
+export const DecideItsaplanProposalRequestSchema: GenMessage<DecideItsaplanProposalRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_itsaplan, 28);
+
+/**
+ * @generated from message anvil.v1.DecideItsaplanProposalResponse
+ */
+export type DecideItsaplanProposalResponse = Message<"anvil.v1.DecideItsaplanProposalResponse"> & {
+};
+
+/**
+ * Describes the message anvil.v1.DecideItsaplanProposalResponse.
+ * Use `create(DecideItsaplanProposalResponseSchema)` to create a new message.
+ */
+export const DecideItsaplanProposalResponseSchema: GenMessage<DecideItsaplanProposalResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_itsaplan, 29);
 
 /**
  * @generated from message anvil.v1.GetDocumentRequest
@@ -604,7 +759,7 @@ export type GetDocumentRequest = Message<"anvil.v1.GetDocumentRequest"> & {
  * Use `create(GetDocumentRequestSchema)` to create a new message.
  */
 export const GetDocumentRequestSchema: GenMessage<GetDocumentRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_itsaplan, 22);
+  messageDesc(file_anvil_v1_itsaplan, 30);
 
 /**
  * @generated from message anvil.v1.GetDocumentResponse
@@ -633,7 +788,7 @@ export type GetDocumentResponse = Message<"anvil.v1.GetDocumentResponse"> & {
  * Use `create(GetDocumentResponseSchema)` to create a new message.
  */
 export const GetDocumentResponseSchema: GenMessage<GetDocumentResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_itsaplan, 23);
+  messageDesc(file_anvil_v1_itsaplan, 31);
 
 /**
  * @generated from message anvil.v1.SuggestLinkRequest
@@ -652,7 +807,7 @@ export type SuggestLinkRequest = Message<"anvil.v1.SuggestLinkRequest"> & {
  * Use `create(SuggestLinkRequestSchema)` to create a new message.
  */
 export const SuggestLinkRequestSchema: GenMessage<SuggestLinkRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_itsaplan, 24);
+  messageDesc(file_anvil_v1_itsaplan, 32);
 
 /**
  * @generated from message anvil.v1.SuggestLinkResponse
@@ -676,7 +831,7 @@ export type SuggestLinkResponse = Message<"anvil.v1.SuggestLinkResponse"> & {
  * Use `create(SuggestLinkResponseSchema)` to create a new message.
  */
 export const SuggestLinkResponseSchema: GenMessage<SuggestLinkResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_itsaplan, 25);
+  messageDesc(file_anvil_v1_itsaplan, 33);
 
 /**
  * @generated from message anvil.v1.ItsaplanLink
@@ -698,7 +853,7 @@ export type ItsaplanLink = Message<"anvil.v1.ItsaplanLink"> & {
  * Use `create(ItsaplanLinkSchema)` to create a new message.
  */
 export const ItsaplanLinkSchema: GenMessage<ItsaplanLink> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_itsaplan, 26);
+  messageDesc(file_anvil_v1_itsaplan, 34);
 
 /**
  * @generated from message anvil.v1.LinkRepositoryRequest
@@ -722,7 +877,7 @@ export type LinkRepositoryRequest = Message<"anvil.v1.LinkRepositoryRequest"> & 
  * Use `create(LinkRepositoryRequestSchema)` to create a new message.
  */
 export const LinkRepositoryRequestSchema: GenMessage<LinkRepositoryRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_itsaplan, 27);
+  messageDesc(file_anvil_v1_itsaplan, 35);
 
 /**
  * @generated from message anvil.v1.LinkRepositoryResponse
@@ -739,7 +894,7 @@ export type LinkRepositoryResponse = Message<"anvil.v1.LinkRepositoryResponse"> 
  * Use `create(LinkRepositoryResponseSchema)` to create a new message.
  */
 export const LinkRepositoryResponseSchema: GenMessage<LinkRepositoryResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_itsaplan, 28);
+  messageDesc(file_anvil_v1_itsaplan, 36);
 
 /**
  * @generated from message anvil.v1.UnlinkRepositoryRequest
@@ -756,7 +911,7 @@ export type UnlinkRepositoryRequest = Message<"anvil.v1.UnlinkRepositoryRequest"
  * Use `create(UnlinkRepositoryRequestSchema)` to create a new message.
  */
 export const UnlinkRepositoryRequestSchema: GenMessage<UnlinkRepositoryRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_itsaplan, 29);
+  messageDesc(file_anvil_v1_itsaplan, 37);
 
 /**
  * @generated from message anvil.v1.UnlinkRepositoryResponse
@@ -769,7 +924,7 @@ export type UnlinkRepositoryResponse = Message<"anvil.v1.UnlinkRepositoryRespons
  * Use `create(UnlinkRepositoryResponseSchema)` to create a new message.
  */
 export const UnlinkRepositoryResponseSchema: GenMessage<UnlinkRepositoryResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_itsaplan, 30);
+  messageDesc(file_anvil_v1_itsaplan, 38);
 
 /**
  * @generated from message anvil.v1.ListLinksRequest
@@ -782,7 +937,7 @@ export type ListLinksRequest = Message<"anvil.v1.ListLinksRequest"> & {
  * Use `create(ListLinksRequestSchema)` to create a new message.
  */
 export const ListLinksRequestSchema: GenMessage<ListLinksRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_itsaplan, 31);
+  messageDesc(file_anvil_v1_itsaplan, 39);
 
 /**
  * @generated from message anvil.v1.ListLinksResponse
@@ -799,7 +954,80 @@ export type ListLinksResponse = Message<"anvil.v1.ListLinksResponse"> & {
  * Use `create(ListLinksResponseSchema)` to create a new message.
  */
 export const ListLinksResponseSchema: GenMessage<ListLinksResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_itsaplan, 32);
+  messageDesc(file_anvil_v1_itsaplan, 40);
+
+/**
+ * @generated from message anvil.v1.ListAssignedRequest
+ */
+export type ListAssignedRequest = Message<"anvil.v1.ListAssignedRequest"> & {
+};
+
+/**
+ * Describes the message anvil.v1.ListAssignedRequest.
+ * Use `create(ListAssignedRequestSchema)` to create a new message.
+ */
+export const ListAssignedRequestSchema: GenMessage<ListAssignedRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_itsaplan, 41);
+
+/**
+ * @generated from message anvil.v1.ItsaplanAssigned
+ */
+export type ItsaplanAssigned = Message<"anvil.v1.ItsaplanAssigned"> & {
+  /**
+   * @generated from field: anvil.v1.ItsaplanIssueSummary issue = 1;
+   */
+  issue?: ItsaplanIssueSummary | undefined;
+
+  /**
+   * The project's ref.
+   *
+   * @generated from field: string project = 2;
+   */
+  project: string;
+
+  /**
+   * @generated from field: string column = 3;
+   */
+  column: string;
+
+  /**
+   * backlog | unstarted | started | completed | canceled
+   *
+   * @generated from field: string state_type = 4;
+   */
+  stateType: string;
+
+  /**
+   * The repository on Local linked to the project.
+   *
+   * @generated from field: string path = 5;
+   */
+  path: string;
+};
+
+/**
+ * Describes the message anvil.v1.ItsaplanAssigned.
+ * Use `create(ItsaplanAssignedSchema)` to create a new message.
+ */
+export const ItsaplanAssignedSchema: GenMessage<ItsaplanAssigned> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_itsaplan, 42);
+
+/**
+ * @generated from message anvil.v1.ListAssignedResponse
+ */
+export type ListAssignedResponse = Message<"anvil.v1.ListAssignedResponse"> & {
+  /**
+   * @generated from field: repeated anvil.v1.ItsaplanAssigned issues = 1;
+   */
+  issues: ItsaplanAssigned[];
+};
+
+/**
+ * Describes the message anvil.v1.ListAssignedResponse.
+ * Use `create(ListAssignedResponseSchema)` to create a new message.
+ */
+export const ListAssignedResponseSchema: GenMessage<ListAssignedResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_itsaplan, 43);
 
 /**
  * @generated from message anvil.v1.WatchItsaplanRequest
@@ -818,7 +1046,7 @@ export type WatchItsaplanRequest = Message<"anvil.v1.WatchItsaplanRequest"> & {
  * Use `create(WatchItsaplanRequestSchema)` to create a new message.
  */
 export const WatchItsaplanRequestSchema: GenMessage<WatchItsaplanRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_itsaplan, 33);
+  messageDesc(file_anvil_v1_itsaplan, 44);
 
 /**
  * @generated from message anvil.v1.WatchItsaplanResponse
@@ -837,7 +1065,7 @@ export type WatchItsaplanResponse = Message<"anvil.v1.WatchItsaplanResponse"> & 
  * Use `create(WatchItsaplanResponseSchema)` to create a new message.
  */
 export const WatchItsaplanResponseSchema: GenMessage<WatchItsaplanResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_itsaplan, 34);
+  messageDesc(file_anvil_v1_itsaplan, 45);
 
 /**
  * itsaplan, a project tracker with docs, read through its REST API with the reader's API key. The key goes in through
@@ -911,6 +1139,48 @@ export const ItsaplanService: GenService<{
     output: typeof GetDocumentResponseSchema;
   },
   /**
+   * The Anvil issue for an itsaplan issue, in the repository linked to its project: made once (filed already), then
+   * the same one. A goal is set up from it as from any issue.
+   *
+   * @generated from rpc anvil.v1.ItsaplanService.TrackItsaplanIssue
+   */
+  trackItsaplanIssue: {
+    methodKind: "unary";
+    input: typeof TrackItsaplanIssueRequestSchema;
+    output: typeof TrackItsaplanIssueResponseSchema;
+  },
+  /**
+   * A comment by the key's owner.
+   *
+   * @generated from rpc anvil.v1.ItsaplanService.CommentItsaplanIssue
+   */
+  commentItsaplanIssue: {
+    methodKind: "unary";
+    input: typeof CommentItsaplanIssueRequestSchema;
+    output: typeof CommentItsaplanIssueResponseSchema;
+  },
+  /**
+   * Moves the issue to another column of its project.
+   *
+   * @generated from rpc anvil.v1.ItsaplanService.MoveItsaplanIssue
+   */
+  moveItsaplanIssue: {
+    methodKind: "unary";
+    input: typeof MoveItsaplanIssueRequestSchema;
+    output: typeof MoveItsaplanIssueResponseSchema;
+  },
+  /**
+   * The reader's decision on a write an agent asked for (propose_itsaplan, a proposal of kind `itsaplan`): approved,
+   * Anvil makes it and the agent hears what was made; denied, nothing is written.
+   *
+   * @generated from rpc anvil.v1.ItsaplanService.DecideItsaplanProposal
+   */
+  decideItsaplanProposal: {
+    methodKind: "unary";
+    input: typeof DecideItsaplanProposalRequestSchema;
+    output: typeof DecideItsaplanProposalResponseSchema;
+  },
+  /**
    * The projects a repository could be linked to, the one whose connected repository matches its origin first.
    *
    * @generated from rpc anvil.v1.ItsaplanService.SuggestLink
@@ -943,6 +1213,17 @@ export const ItsaplanService: GenService<{
     methodKind: "unary";
     input: typeof ListLinksRequestSchema;
     output: typeof ListLinksResponseSchema;
+  },
+  /**
+   * The issues assigned to the signed-in user in the projects linked to repositories on Local: the board's itsaplan
+   * cards. Empty when signed out.
+   *
+   * @generated from rpc anvil.v1.ItsaplanService.ListAssigned
+   */
+  listAssigned: {
+    methodKind: "unary";
+    input: typeof ListAssignedRequestSchema;
+    output: typeof ListAssignedResponseSchema;
   },
   /**
    * A message each time one of the scopes' change markers moves (itsaplan's /sync/rev, polled): refetch then.

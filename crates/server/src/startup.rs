@@ -90,6 +90,7 @@ pub async fn start(db: &Path, who: &str) -> io::Result<Started> {
         actors.terminals.clone(),
         actors.pr.clone(),
         actors.ai_reviews.clone(),
+        crate::itsaplan::Itsaplan::new(actors.pool.clone()),
     )?;
     // Best effort: a file there that Anvil does not own (Claude Code's `.claude.json`, say) must never stop Anvil.
     if let Err(e) = actors.terminals.cli().write(&socket) {

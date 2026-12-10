@@ -32,7 +32,8 @@
 	});
 	const cards = $derived(boardCards());
 	const needs = $derived(cards.filter((c) => c.needs));
-	// A proposal for a new issue has no goal (and so no card) yet: it waits in its session.
+	// A proposal for a new issue, or a write to itsaplan an agent asks for, has no goal (and so no card): it waits in
+	// its session.
 	const issueProposals = $derived(proposals.list.filter((p) => !p.goalId));
 	const live = $derived(sessions.list.filter((s) => s.running));
 	const BOARD = [
@@ -41,7 +42,7 @@
 		['building', 'Building'],
 		['review', 'In review']
 	] as const;
-	const cardLink = (c: (typeof cards)[number]) => cardHref({ goal: resolve('/local/goal'), issue: resolve('/local/issue') }, c);
+	const cardLink = (c: (typeof cards)[number]) => cardHref({ goal: resolve('/local/goal'), issue: resolve('/local/issue'), itsaplan: resolve('/itsaplan/issue') }, c);
 	// Starred repositories (Local's star), each with a menu of its branches: a branch opens its local changes.
 	const stars = $derived(repos.filter((r) => starred.paths.includes(r.path)));
 	let anchors = $state<Record<string, HTMLElement>>({});
@@ -153,7 +154,7 @@
 			<PaneTitle title="Needs you" count={needs.length + issueProposals.length} />
 			<ul class="m-0 max-h-[220px] list-none overflow-y-auto p-0">
 				{#each issueProposals as p (p.sessionId)}
-					<li><button type="button" class="{item} w-full text-left" onclick={() => showInDock(p.sessionId)}><span class="min-w-0 flex-1 truncate">{p.title}</span><span class="flex-none text-primary">issue proposal</span></button></li>
+					<li><button type="button" class="{item} w-full text-left" onclick={() => showInDock(p.sessionId)}><span class="min-w-0 flex-1 truncate">{p.title}</span><span class="flex-none text-primary">{p.kind === 'itsaplan' ? 'write to itsaplan' : 'issue proposal'}</span></button></li>
 				{/each}
 				{#each needs as c (c.key)}
 					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- cardLink() resolves the route; only the query differs -->

@@ -2,6 +2,8 @@
 //! recorded so tests can count reads. Only the endpoints `host.rs` calls exist.
 #![allow(dead_code)]
 
+pub mod itsaplan;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -669,6 +671,7 @@ pub async fn serve_with(
         actors.terminals.clone(),
         actors.pr.clone(),
         actors.ai_reviews.clone(),
+        anvil_server::itsaplan::Itsaplan::new(actors.pool.clone()),
     )
     .unwrap();
     actors.terminals.cli().write(&socket).unwrap();

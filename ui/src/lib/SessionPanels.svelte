@@ -11,6 +11,7 @@
 	import InterviewPanel from './InterviewPanel.svelte';
 	import FactsPanel from './FactsPanel.svelte';
 	import ProposalReview from './ProposalReview.svelte';
+	import ItsaplanProposal from './ItsaplanProposal.svelte';
 	import GroupSteps from './GroupSteps.svelte';
 	import IssueActions from './IssueActions.svelte';
 	import { proposals } from './issues.svelte.ts';
@@ -119,6 +120,7 @@
 			<aside class="min-h-0">
 				{#if proposal.kind === 'interview'}<InterviewPanel {proposal} />
 				{:else if proposal.kind === 'facts'}<FactsPanel {proposal} />
+				{:else if proposal.kind === 'itsaplan'}<ItsaplanProposal {proposal} />
 				{:else}<ProposalReview {proposal} {onapproved} />{/if}
 			</aside>
 		{:else if steps && s}

@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use anvil_core::local::terminal::uuid_v4;
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::SqlitePool;
 use tokio::sync::watch;
 
@@ -107,6 +107,24 @@ impl Issues {
         self.server.send(msg).await.map_err(down)?
     }
 
+    /// The shared proposal board.
+    pub fn board(&self) -> &Board {
+        &self.board
+    }
+
+    /// Records an approved itsaplan write on the Anvil issue that refers to that itsaplan issue, if any.
+    pub async fn note_itsaplan(
+        &self,
+        actor: Actor,
+        itsaplan_id: i64,
+        to: Value,
+    ) -> Result<(), AppError> {
+        self.server
+            .send(issue::Note(actor, itsaplan_id, to))
+            .await
+            .map_err(down)?
+    }
+
     /// Withdraws `session`'s waiting proposal (the session ended, or the agent stopped waiting).
     pub async fn withdraw(&self, session: &str) {
         self.board.withdraw(session).await
@@ -178,6 +196,11 @@ impl Issues {
 
     /// An issue recorded at once, saved and open (an agent's idea, bug or correction; the reader's correction). It
     /// knows the goal and group of `session`; a correction needs its old wording and a goal.
+    /// The Anvil issue for an itsaplan issue, made once.
+    pub async fn track(&self, t: Tracked) -> Result<Issue, AppError> {
+        self.server.send(issue::Track(t)).await.map_err(down)?
+    }
+
     pub async fn create(&self, new: NewIssue) -> Result<Issue, AppError> {
         self.server.send(issue::Create(new)).await.map_err(down)?
     }
@@ -224,6 +247,15 @@ impl Issues {
 }
 
 /// An issue to record at once (`Issues::create`).
+/// An itsaplan issue to work on in Anvil: the repository linked to its project, and what itsaplan says of it.
+pub struct Tracked {
+    pub cwd: String,
+    pub itsaplan_id: i64,
+    pub key: String,
+    pub title: String,
+    pub body: String,
+}
+
 pub struct NewIssue {
     pub actor: Actor,
     /// The session that records it (its goal and group come from it); empty for the reader.
@@ -282,6 +314,8 @@ pub mod issue {
     pub struct CheckLinks(pub String);
     pub struct LinkUrl(pub Actor, pub String, pub String);
     pub struct Repo(pub String);
+    pub struct Track(pub super::Tracked);
+    pub struct Note(pub Actor, pub i64, pub serde_json::Value);
 
     requests!(IssuesServer, Call {
         // Infinity: git and Forgejo bound them, and a call may queue behind a Save reading origins with git.
@@ -302,6 +336,8 @@ pub mod issue {
         CheckLinks => Result<(), AppError>, timeout = INFINITY;
         LinkUrl => Result<(), AppError>, timeout = INFINITY;
         Repo => String, timeout = INFINITY;
+        Track => Result<Issue, AppError>, timeout = INFINITY;
+        Note => Result<(), AppError>, timeout = INFINITY;
     });
     casts!(IssuesServer, Cast {});
 }
@@ -458,6 +494,28 @@ impl HandleCall<issue::Archive> for IssuesServer {
     ) -> Reply<Self, issue::Archive> {
         let db = self.db.clone();
         Reply::off(async move { db.archive(&id).await })
+    }
+}
+
+impl HandleCall<issue::Note> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::Note(actor, id, to): issue::Note,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::Note> {
+        let db = self.db.clone();
+        Reply::off(async move { db.note_itsaplan(&actor, id, to).await })
+    }
+}
+
+impl HandleCall<issue::Track> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::Track(t): issue::Track,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::Track> {
+        // In the actor's turn: two clicks at once make one issue.
+        Reply::now(self.db.track(t).await)
     }
 }
 
@@ -891,7 +949,20 @@ impl Db {
     async fn issue(&self, id: &str) -> Result<Issue, AppError> {
         let r = self.row(id).await?;
         let repo = self.repo_of(&r.1).await;
-        Ok(issue_of(r, repo))
+        let project = crate::itsaplan::linked_project(&self.pool, &r.1).await;
+        self.with_itsaplan(issue_of(r, repo), project).await
+    }
+
+    /// Where the issue files (a linked itsaplan project instead of Forgejo) and the itsaplan issue it refers to.
+    async fn with_itsaplan(&self, mut issue: Issue, project: String) -> Result<Issue, AppError> {
+        if !project.is_empty() {
+            issue.forgejo_repo.clear();
+        }
+        issue.itsaplan_project = project;
+        if let Some((id, key)) = crate::itsaplan::reference(&self.pool, &issue.id).await? {
+            (issue.itsaplan_id, issue.itsaplan_key) = (id, key);
+        }
+        Ok(issue)
     }
 
     /// Issues past a proposal, newest first.
@@ -901,15 +972,16 @@ impl Db {
         ))
         .fetch_all(&self.pool)
         .await?;
-        let mut repos: HashMap<String, String> = HashMap::new();
+        let mut repos: HashMap<String, (String, String)> = HashMap::new();
         let mut out = vec![];
         for r in rows {
             if !repos.contains_key(&r.1) {
                 let repo = self.repo_of(&r.1).await;
-                repos.insert(r.1.clone(), repo);
+                let project = crate::itsaplan::linked_project(&self.pool, &r.1).await;
+                repos.insert(r.1.clone(), (repo, project));
             }
-            let repo = repos[&r.1].clone();
-            out.push(issue_of(r, repo));
+            let (repo, project) = repos[&r.1].clone();
+            out.push(self.with_itsaplan(issue_of(r, repo), project).await?);
         }
         Ok(out)
     }
@@ -1331,6 +1403,9 @@ impl Db {
         if saved.progress == "filed" {
             return Ok(saved);
         }
+        if !saved.itsaplan_project.is_empty() {
+            return self.file_on_itsaplan(saved).await;
+        }
         if saved.forgejo_repo.is_empty() {
             return Err(AppError::Precondition(
                 "This repository's origin is not on the configured Forgejo, so it can only be saved.".into(),
@@ -1364,6 +1439,117 @@ impl Db {
         ledger::record(&mut tx, &Actor::Reader, change).await?;
         self.ledger.commit(tx).await?;
         self.issue(id).await
+    }
+
+    /// The Anvil issue that refers to an itsaplan issue: the one it was filed as or made from, else a new one, filed
+    /// already (it is in itsaplan), so a goal can be set up from it as from any saved issue.
+    async fn track(&self, t: Tracked) -> Result<Issue, AppError> {
+        let known: Option<String> =
+            sqlx::query_scalar("SELECT issue_id FROM itsaplan_issues WHERE itsaplan_id = ?")
+                .bind(t.itsaplan_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        if let Some(id) = known {
+            return self.issue(&id).await;
+        }
+        let body = if t.body.trim().is_empty() {
+            t.title.clone()
+        } else {
+            t.body
+        };
+        let made = self
+            .create(&NewIssue {
+                actor: Actor::Reader,
+                session: String::new(),
+                kind: String::new(),
+                cwd: t.cwd,
+                r#type: "work".into(),
+                title: t.title,
+                body,
+                goal: String::new(),
+                replaces: String::new(),
+            })
+            .await?;
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES (?, ?, ?)",
+        )
+        .bind(&made.id)
+        .bind(t.itsaplan_id)
+        .bind(&t.key)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE issues SET progress = 'filed', updated_ms = ? WHERE id = ?")
+            .bind(now_ms())
+            .bind(&made.id)
+            .execute(&mut *tx)
+            .await?;
+        let change = Change {
+            subject: Subject::Issue,
+            id: &made.id,
+            action: "filed",
+            from: json!({ "progress": made.progress }),
+            to: json!({ "progress": "filed", "itsaplan": t.key, "itsaplanId": t.itsaplan_id, "from": true }),
+        };
+        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        self.ledger.commit(tx).await?;
+        self.issue(&made.id).await
+    }
+
+    async fn note_itsaplan(
+        &self,
+        actor: &Actor,
+        itsaplan_id: i64,
+        to: Value,
+    ) -> Result<(), AppError> {
+        let issue: Option<String> =
+            sqlx::query_scalar("SELECT issue_id FROM itsaplan_issues WHERE itsaplan_id = ?")
+                .bind(itsaplan_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some(id) = issue else { return Ok(()) };
+        let mut tx = self.pool.begin().await?;
+        let change = Change {
+            subject: Subject::Issue,
+            id: &id,
+            action: "itsaplan",
+            from: Value::Null,
+            to,
+        };
+        ledger::record(&mut tx, actor, change).await?;
+        self.ledger.commit(tx).await
+    }
+
+    /// Files a saved issue in its repository's itsaplan project; Anvil keeps the new issue's id and key.
+    async fn file_on_itsaplan(&self, saved: Issue) -> Result<Issue, AppError> {
+        let itsaplan = crate::itsaplan::Itsaplan::new(self.pool.clone());
+        let (made, key) = itsaplan
+            .create(&saved.itsaplan_project, &saved.title, &saved.body)
+            .await?;
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES (?, ?, ?)",
+        )
+        .bind(&saved.id)
+        .bind(made)
+        .bind(&key)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE issues SET progress = 'filed', updated_ms = ? WHERE id = ?")
+            .bind(now_ms())
+            .bind(&saved.id)
+            .execute(&mut *tx)
+            .await?;
+        let change = Change {
+            subject: Subject::Issue,
+            id: &saved.id,
+            action: "filed",
+            from: json!({ "progress": saved.progress }),
+            to: json!({ "progress": "filed", "itsaplan": key, "itsaplanId": made }),
+        };
+        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        self.ledger.commit(tx).await?;
+        self.issue(&saved.id).await
     }
 
     /// A saved issue's state, checked by the ledger's rules; a close keeps its evidence.

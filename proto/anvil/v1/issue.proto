@@ -66,6 +66,12 @@ message Issue {
   int32 group_n = 16;
   // A correction's old wording ("Was: …"); empty otherwise.
   string replaces = 17;
+  // The itsaplan project (its ref) the repository is linked to; filing goes there instead of Forgejo, and
+  // forgejo_repo is then empty. Empty when the repository is not linked.
+  string itsaplan_project = 18;
+  // The itsaplan issue it was filed as or made from; 0 and empty when none.
+  int64 itsaplan_id = 19;
+  string itsaplan_key = 20;
 }
 
 // A pull request linked to an issue: a goal's group PR, or one the reader linked.
