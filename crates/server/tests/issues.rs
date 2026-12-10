@@ -1337,6 +1337,16 @@ async fn filed_on_itsaplan() {
     .await;
     let id = r["issue"]["id"].as_str().unwrap().to_owned();
     assert_eq!(r["issue"]["itsaplanProject"], "core.ANV", "{r}");
+    // Its comments, made before it is filed, follow it there oldest first.
+    for body in ["First thought.", "Decided: **columns** first."] {
+        let (status, r) = call(
+            &a.base,
+            "IssueService/AddIssueComment",
+            json!({ "id": id, "body": body }),
+        )
+        .await;
+        assert_eq!(status, 200, "{r}");
+    }
     assert_eq!(
         r["issue"].get("forgejoRepo"),
         None,
@@ -1352,16 +1362,36 @@ async fn filed_on_itsaplan() {
     );
     assert_eq!(r["issue"].get("forgejoUrl"), None, "{r}");
     assert_eq!(
-        *itsaplan.writes.lock().unwrap(),
-        [(
+        itsaplan.writes.lock().unwrap()[0],
+        (
             "POST /projects/core.ANV/issues".to_owned(),
-            json!({ "title": "Read the board", "description": "Columns **and** cards.", "columnId": 10 })
-        )],
-        "made once, in the first backlog column"
+            json!({ "title": "Read the board", "description": "Columns **and** cards.", "columnId": 10, "typeId": 3 })
+        ),
+        "made once, in the first backlog column, as a Task (Anvil's work)"
     );
+    let comments: Vec<(String, String)> = itsaplan.writes.lock().unwrap()[1..]
+        .iter()
+        .map(|(what, b)| {
+            (
+                what.clone(),
+                b["body"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(comments.len(), 2, "{comments:?}");
+    for ((what, body), want) in comments
+        .iter()
+        .zip(["First thought.", "Decided: **columns** first."])
+    {
+        assert_eq!(what, "POST /issues/40/comments");
+        assert!(
+            body.starts_with("*From Anvil, ") && body.ends_with(want),
+            "{body}"
+        );
+    }
     // Filed is filed: a second click writes nothing more, and the history says where it went.
     call(&a.base, "IssueService/FileIssue", json!({ "id": id })).await;
-    assert_eq!(itsaplan.writes.lock().unwrap().len(), 1);
+    assert_eq!(itsaplan.writes.lock().unwrap().len(), 3);
     let mut rx = stream(&a.base, "IssueService/WatchIssue", json!({ "id": id })).await;
     let h = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await

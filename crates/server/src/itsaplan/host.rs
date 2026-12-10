@@ -243,15 +243,16 @@ impl Client {
             .await
     }
 
-    /// A new issue in a project's column; itsaplan answers its id and key.
+    /// A new issue in a project's column, of one of its types if given; itsaplan answers its id and key.
     pub async fn create_issue(
         &self,
         r#ref: &str,
         title: &str,
         description: &str,
         column: i64,
+        type_id: Option<i64>,
     ) -> Result<Created> {
-        let body = json!({ "title": title, "description": description, "columnId": column });
+        let body = json!({ "title": title, "description": description, "columnId": column, "typeId": type_id });
         self.write(
             Method::POST,
             &format!("/projects/{}/issues", seg(r#ref)),
@@ -447,6 +448,15 @@ pub struct ProjectDetail {
     pub project: Project,
     pub columns: Vec<Column>,
     pub assignees: Vec<Assignee>,
+    #[serde(rename = "issueTypes", default)]
+    pub issue_types: Vec<IssueType>,
+}
+
+/// One of a project's issue types (Bug, Feature, Task…).
+#[derive(Deserialize)]
+pub struct IssueType {
+    pub id: i64,
+    pub name: String,
 }
 
 #[derive(Deserialize)]

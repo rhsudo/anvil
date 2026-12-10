@@ -21,6 +21,7 @@ let server: Server;
 let url = '';
 /** What the fake answers; a test changes it to stand for a change in itsaplan. */
 const fake = { title: 'Sign in with an API key', board: '1', column: 11, writes: [] as string[], down: false };
+let bulkMade = 0;
 
 const project = { id: 3, teamId: 1, teamName: 'Core', teamRef: 'core', key: 'ANV', ref: 'core.ANV', name: 'Anvil', description: '' };
 const at = '2026-12-02T10:00:00.000Z';
@@ -34,6 +35,11 @@ function answer(path: string, query: URLSearchParams): unknown {
 			columns: [
 				{ id: 10, name: 'Backlog', stateType: 'backlog' },
 				{ id: 11, name: 'In progress', stateType: 'started' }
+			],
+			issueTypes: [
+				{ id: 1, name: 'Feature' },
+				{ id: 2, name: 'Bug' },
+				{ id: 3, name: 'Task' }
 			],
 			assignees: [{ userId: 'u-1', name: 'Rae Holt' }]
 		};
@@ -97,8 +103,12 @@ test.beforeAll(async () => {
 				const b = JSON.parse(sent || '{}');
 				if (req.method === 'PATCH' && b.columnId) fake.column = b.columnId;
 				res.statusCode = req.method === 'POST' ? 201 : 200;
+				// File all's issues get their own ids (one id is linked once); the rest keep 40, which other tests expect.
+				const bulk = b.title?.startsWith('Bulk ') ? 60 + bulkMade++ : 0;
 				const made = u.pathname.endsWith('/issues')
-					? { id: 40, identifier: 'ANV-40' }
+					? bulk
+						? { id: bulk, identifier: `ANV-${bulk}` }
+						: { id: 40, identifier: 'ANV-40' }
 					: u.pathname.endsWith('/items/batch')
 						? b.items.map((_: unknown, i: number) => ({ id: 100 + i }))
 						: { id: 1, version: 1 };
@@ -281,7 +291,7 @@ test('act: comment, move, board cards, set up a goal, file, and a write an agent
 		await page.goto(`/local/issue?id=${made.issue.id}`);
 		await page.getByRole('button', { name: 'File on itsaplan' }).click();
 		await expect(page.getByTestId('itsaplan-key')).toHaveText('ANV-40');
-		expect(fake.writes.at(-1)).toBe('POST /projects/core.ANV/issues {"columnId":10,"description":"On reload.","title":"Cards flicker"}');
+		expect(fake.writes.at(-1)).toBe('POST /projects/core.ANV/issues {"columnId":10,"description":"On reload.","title":"Cards flicker","typeId":2}');
 
 		// An agent asks to comment; the reader sees the write beside its terminal and approves it; Anvil makes it.
 		await setCommands(page, cli);
@@ -395,6 +405,63 @@ test('mirror: a goal on an itsaplan issue publishes its plan there, and its page
 		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
 		if (issue) await api(page, 'IssueService/ArchiveIssue', { id: issue });
 		await setCommands(page, '');
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await page.goto('/?section=itsaplan');
+		await page.getByRole('button', { name: 'Sign out' }).click();
+		await expect(page.getByTestId('itsaplan-auth')).toHaveText('Not signed in.');
+	}
+});
+
+test('file all: unfiled issues of a repository go to itsaplan in one go, with their comments, past one that fails', async ({ page }) => {
+	await page.goto('/?section=itsaplan');
+	await page.getByLabel('itsaplan URL').fill(url);
+	await page.getByLabel('itsaplan API key').fill(KEY);
+	await page.getByRole('button', { name: 'Sign in' }).click();
+	await expect(page.getByTestId('itsaplan-auth')).toHaveText(`Signed in to ${url} as Rae Holt.`);
+	const dir = repo();
+	await page.goto('/local');
+	await page.getByRole('button', { name: '+ Repository' }).click();
+	await page.getByLabel('Repository folder').fill(dir);
+	await page.getByRole('button', { name: 'Add', exact: true }).click();
+	const header = page.getByRole('region', { name: basename(dir), exact: true });
+	await header.getByRole('button', { name: `Link ${basename(dir)} to itsaplan` }).click();
+	await header.getByRole('button', { name: 'Link', exact: true }).click();
+	await expect(header.getByRole('link', { name: 'itsaplan ANV' })).toBeVisible();
+	const made: string[] = [];
+	try {
+		for (const [type, title] of [
+			['bug', 'Bulk one'],
+			['idea', 'Bulk refuse me'],
+			['work', 'Bulk three']
+		]) {
+			made.push((await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type, title, body: 'x' })).json()).issue.id);
+		}
+		await api(page, 'IssueService/AddIssueComment', { id: made[0], body: 'Decided: **yes**.' });
+		const before = fake.writes.length;
+
+		await page.goto('/goals');
+		const lane = page.getByTestId('swimlane').filter({ hasText: basename(dir) });
+		await lane.getByRole('button', { name: 'File all on itsaplan (3)' }).click();
+		await expect(lane).toContainText('File 3 issues on itsaplan, with their comments?');
+		await lane.getByRole('button', { name: 'File 3', exact: true }).click();
+
+		// The refused one is said; the other two are filed, the first with its comment, and the button is gone.
+		await expect(page.getByText('1 of 3 not filed.')).toBeVisible();
+		await expect(page.getByText('Bulk refuse me: itsaplan answered with an error (400): Comments are closed on this issue')).toBeVisible();
+		const wrote = fake.writes.slice(before);
+		const created = wrote.filter((w) => w.startsWith('POST /projects/core.ANV/issues')).map((w) => JSON.parse(w.split(' ').slice(2).join(' ')));
+		expect([...created].sort((a, b) => a.title.localeCompare(b.title))).toEqual([
+			{ columnId: 10, description: 'x', title: 'Bulk one', typeId: 2 },
+			{ columnId: 10, description: 'x', title: 'Bulk three', typeId: 3 }
+		]);
+		// The fake numbers the issues it makes from 60, in the order they came.
+		const one = 60 + created.findIndex((c) => c.title === 'Bulk one');
+		expect(wrote.filter((w) => w.includes('/comments'))).toEqual([expect.stringMatching(new RegExp(`^POST /issues/${one}/comments .*Decided: \\*\\*yes\\*\\*\\.`))]);
+		// Both filed carry their key; ANV-12 is the reader's own itsaplan issue in the linked project.
+		for (const key of ['ANV-60', 'ANV-61']) await expect(lane.getByTestId('itsaplan-mark').filter({ hasText: key })).toHaveCount(1);
+		await expect(lane.getByRole('button', { name: /File all on itsaplan/ })).toHaveCount(0);
+	} finally {
+		for (const id of made) await api(page, 'IssueService/ArchiveIssue', { id });
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
 		await page.goto('/?section=itsaplan');
 		await page.getByRole('button', { name: 'Sign out' }).click();
