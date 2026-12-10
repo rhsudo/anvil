@@ -44,12 +44,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .setup(|app| {
             let db = startup::db_path(std::env::var_os("ANVIL_DB"));
             match tauri::async_runtime::block_on(startup::start(&db, "the app")) {
-                Ok(Started { actors, lock }) => {
+                Ok(Started {
+                    actors,
+                    lock,
+                    workbench,
+                }) => {
                     app.manage(Backend {
                         ipc: Ipc::new(anvil_server::app(&actors)),
                         terminals: TerminalViews::new(actors.terminals.clone()),
                         _actors: actors,
                         _lock: lock,
+                        _workbench: workbench,
                     });
                 }
                 // Another Anvil on this database, or its socket can't be served: say so, then quit.
@@ -123,6 +128,8 @@ struct Backend {
     terminals: TerminalViews,
     _actors: Actors,
     _lock: Lock,
+    /// Held so the workbench's server stops with the app.
+    _workbench: anvil_server::workbench::Workbench,
 }
 
 #[derive(Deserialize)]

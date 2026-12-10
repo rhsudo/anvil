@@ -1,0 +1,12 @@
+{
+  "vscode": {
+    "version": "1.145.2",
+    "commit": "c4453f8ea430795f941c1b2ff6c9321135a74a02"
+  },
+  "monacoVscodeApi": "40.1.0",
+  "package": "https://git.example.com/api/packages/rh/generic/vscode-reh",
+  "sha256": {
+    "darwin-arm64": "4cfb1f7b3f4028fc902cf11d5364322cdbd3148fcb0828d58a762060320add6a",
+    "linux-arm64": "5c2d86d3e84af0139e537c28386046598439e6f3a5e2c07206df495b8bbe6583"
+  }
+}

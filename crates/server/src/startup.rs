@@ -62,6 +62,8 @@ pub fn lock(db: &Path, who: &str) -> io::Result<Lock> {
 pub struct Started {
     pub actors: Actors,
     pub lock: Lock,
+    /// The workbench's server, started on first use and stopped with Anvil.
+    pub workbench: crate::workbench::Workbench,
 }
 
 /// Locks the database (before anything writes to it), opens it, starts the servers and the socket the agent CLIs
@@ -106,7 +108,15 @@ pub async fn start(db: &Path, who: &str) -> io::Result<Started> {
             }
         });
     }
-    Ok(Started { actors, lock })
+    let workbench = crate::workbench::Workbench::new(
+        db.parent().unwrap_or(Path::new(".")),
+        crate::workbench::default_server(),
+    );
+    Ok(Started {
+        actors,
+        lock,
+        workbench,
+    })
 }
 
 #[cfg(test)]
