@@ -9,7 +9,9 @@
 		],
 		"paths": {
 			"@anvil/design-system": ["../packages/design-system/src/index.ts"],
-			"@anvil/design-system/classes": ["../packages/design-system/src/classes.ts"]
+			"@anvil/design-system/classes": ["../packages/design-system/src/classes.ts"],
+			"@anvil/workbench": ["../packages/workbench/src/index.ts"],
+			"@anvil/workbench/editor": ["../packages/workbench/src/editor.ts"]
 		}
 	},
 	"include": [

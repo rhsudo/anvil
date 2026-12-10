@@ -9,11 +9,12 @@ use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{self, HeaderValue, header};
 use futures::StreamExt;
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::task::AbortHandle;
 use tower::ServiceExt;
 
 use crate::local::terminals::{Input, Terminals};
+use crate::workbench::Workbench;
 
 /// One piece of a response.
 #[derive(Debug)]
@@ -153,45 +154,44 @@ async fn respond(router: Router, request: Request, sink: &mut impl FnMut(Frame) 
     sink(Frame::End);
 }
 
-/// The app's terminal views (goals/tauri, group 4): the same views the browser opens over its WebSocket, without the
-/// Origin and token checks, since only the app's own commands reach them.
-#[derive(Clone)]
-pub struct TerminalViews {
-    terminals: Terminals,
-    views: Arc<Mutex<HashMap<u64, OpenView>>>,
+/// The views the page has open over IPC, by its id for each: where its input goes, and its task.
+struct Views<I> {
+    views: Arc<Mutex<HashMap<u64, OpenView<I>>>>,
 }
 
-/// A view the page has open: where its keys go, and its task.
-struct OpenView {
-    input: UnboundedSender<Input>,
+impl<I> Clone for Views<I> {
+    fn clone(&self) -> Self {
+        Self {
+            views: self.views.clone(),
+        }
+    }
+}
+
+struct OpenView<I> {
+    input: UnboundedSender<I>,
     task: AbortHandle,
 }
 
-impl TerminalViews {
-    pub fn new(terminals: Terminals) -> Self {
+impl<I: Send + 'static> Views<I> {
+    fn new() -> Self {
         Self {
-            terminals,
             views: Arc::default(),
         }
     }
 
-    /// Opens view `view` of `session`: `Head` once it's open, the screen and then output as `Chunk`s, `End` when the
-    /// session ends; `Error` when it isn't running. A `sink` that returns false ends the view.
-    pub fn open(
-        &self,
-        view: u64,
-        session: String,
-        mut sink: impl FnMut(Frame) -> bool + Send + 'static,
-    ) {
+    /// Runs `run` (given the view's input) as view `view`; it leaves the map when it returns.
+    fn open<F>(&self, view: u64, run: impl FnOnce(UnboundedReceiver<I>) -> F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
         let (input, typed) = tokio::sync::mpsc::unbounded_channel();
-        let terminals = self.terminals.clone();
-        let views = self.views.clone();
+        let run = run(typed);
         // Held across the spawn, so a `close` that comes while the view is still attaching finds it.
-        let mut map = views.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut map = self.views.lock().unwrap_or_else(PoisonError::into_inner);
         let task = tokio::spawn({
-            let views = views.clone();
+            let views = self.views.clone();
             async move {
-                watch(terminals, session, typed, &mut sink).await;
+                run.await;
                 let mut map = views.lock().unwrap_or_else(PoisonError::into_inner);
                 // Only its own entry: a reloaded page may have reused the id.
                 if map.get(&view).map(|open| open.task.id()) == Some(tokio::task::id()) {
@@ -209,17 +209,14 @@ impl TerminalViews {
         }
     }
 
-    /// Keys or a resize for view `view`, in the order they're sent; false when the view has ended (the page hears so
-    /// from its `End`).
-    pub fn send(&self, view: u64, input: Input) -> bool {
+    fn send(&self, view: u64, input: I) -> bool {
         let views = self.views.lock().unwrap_or_else(PoisonError::into_inner);
         views
             .get(&view)
             .is_some_and(|open| open.input.send(input).is_ok())
     }
 
-    /// Ends view `view`, even while it is still attaching; the session goes on.
-    pub fn close(&self, view: u64) {
+    fn close(&self, view: u64) {
         let gone = self
             .views
             .lock()
@@ -231,10 +228,139 @@ impl TerminalViews {
     }
 }
 
+/// The app's terminal views (goals/tauri, group 4): the same views the browser opens over its WebSocket, without the
+/// Origin and token checks, since only the app's own commands reach them.
+#[derive(Clone)]
+pub struct TerminalViews {
+    terminals: Terminals,
+    views: Views<Input>,
+}
+
+impl TerminalViews {
+    pub fn new(terminals: Terminals) -> Self {
+        Self {
+            terminals,
+            views: Views::new(),
+        }
+    }
+
+    /// Opens view `view` of `session`: `Head` once it's open, the screen and then output as `Chunk`s, `End` when the
+    /// session ends; `Error` when it isn't running. A `sink` that returns false ends the view.
+    pub fn open(
+        &self,
+        view: u64,
+        session: String,
+        mut sink: impl FnMut(Frame) -> bool + Send + 'static,
+    ) {
+        let terminals = self.terminals.clone();
+        self.views.open(view, move |typed| async move {
+            watch(terminals, session, typed, &mut sink).await;
+        });
+    }
+
+    /// Keys or a resize for view `view`, in the order they're sent; false when the view has ended (the page hears so
+    /// from its `End`).
+    pub fn send(&self, view: u64, input: Input) -> bool {
+        self.views.send(view, input)
+    }
+
+    /// Ends view `view`, even while it is still attaching; the session goes on.
+    pub fn close(&self, view: u64) {
+        self.views.close(view)
+    }
+}
+
+/// The app's workbench connections: what `/workbench/socket` relays for a browser, without its Origin and token
+/// checks, since only the app's own commands reach them.
+#[derive(Clone)]
+pub struct WorkbenchViews {
+    workbench: Workbench,
+    views: Views<Vec<u8>>,
+}
+
+impl WorkbenchViews {
+    pub fn new(workbench: Workbench) -> Self {
+        Self {
+            workbench,
+            views: Views::new(),
+        }
+    }
+
+    /// Opens connection `view` to the server with the page's `query` (`Workbench::connect`): `Head` once connected,
+    /// the server's bytes as `Chunk`s, `End` when it closes; `Error` when it cannot be reached. A `sink` that returns
+    /// false ends it.
+    pub fn open(
+        &self,
+        view: u64,
+        query: String,
+        mut sink: impl FnMut(Frame) -> bool + Send + 'static,
+    ) {
+        let workbench = self.workbench.clone();
+        self.views.open(view, move |typed| async move {
+            relay(workbench, query, typed, &mut sink).await;
+        });
+    }
+
+    /// Bytes for connection `view`, in the order they're sent; false when it has ended.
+    pub fn send(&self, view: u64, bytes: Vec<u8>) -> bool {
+        self.views.send(view, bytes)
+    }
+
+    /// Ends connection `view`, even while it is still connecting.
+    pub fn close(&self, view: u64) {
+        self.views.close(view)
+    }
+}
+
+async fn relay(
+    workbench: Workbench,
+    query: String,
+    mut typed: UnboundedReceiver<Vec<u8>>,
+    sink: &mut impl FnMut(Frame) -> bool,
+) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let stream = match workbench.connect(&query).await {
+        Ok(s) => s,
+        Err(e) => {
+            sink(Frame::Error(e));
+            return;
+        }
+    };
+    if !sink(Frame::Head {
+        status: 200,
+        headers: vec![],
+    }) {
+        return;
+    }
+    let (mut from, mut to) = stream.into_split();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        tokio::select! {
+            n = from.read(&mut buf) => match n {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if !sink(Frame::Chunk(Bytes::copy_from_slice(&buf[..n]))) {
+                        return;
+                    }
+                }
+            },
+            bytes = typed.recv() => match bytes {
+                Some(bytes) => {
+                    if to.write_all(&bytes).await.is_err() {
+                        break;
+                    }
+                }
+                None => return,
+            },
+        }
+    }
+    sink(Frame::End);
+}
+
 async fn watch(
     terminals: Terminals,
     session: String,
-    typed: tokio::sync::mpsc::UnboundedReceiver<Input>,
+    typed: UnboundedReceiver<Input>,
     sink: &mut impl FnMut(Frame) -> bool,
 ) {
     let Some(mut output) = terminals.attach(&session, typed).await else {
@@ -273,6 +399,6 @@ mod tests {
         });
         assert!(matches!(rx.recv().await, Some(Frame::Error(_))));
         assert!(rx.recv().await.is_none(), "the view's task is done");
-        assert!(views.views.lock().unwrap().is_empty());
+        assert!(views.views.views.lock().unwrap().is_empty());
     }
 }

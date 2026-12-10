@@ -35,7 +35,7 @@ use otp::{ChildSpec, Flags, Handle, Root, Strategy, Supervisor};
 use proto::anvil::v1::{
     AgentServiceExt, AiReviewServiceExt, AuthServiceExt, GoalServiceExt, GuideServiceExt,
     HealthServiceExt, IssueServiceExt, ItsaplanServiceExt, LocalServiceExt, PrServiceExt,
-    QueueServiceExt, SettingsServiceExt, TerminalServiceExt,
+    QueueServiceExt, SettingsServiceExt, TerminalServiceExt, WorkbenchServiceExt,
 };
 use review::pr::PrActor;
 use review::queue::QueueActor;
@@ -77,6 +77,8 @@ pub struct Actors {
     pub session_tools: local::session_tools::SessionTools,
     pub notify: local::notify::Notify,
     pub outbox: itsaplan::mirror::Outbox,
+    /// The workbench's server, beside the database; started on first use and stopped with Anvil.
+    pub workbench: workbench::Workbench,
 }
 
 /// Starts the domain actors under the supervision tree. Fails with the reason when a server cannot start.
@@ -204,6 +206,13 @@ pub async fn start_actors_with(
         agent,
         queue,
         bus,
+        workbench: workbench::Workbench::new(
+            pool.connect_options()
+                .get_filename()
+                .parent()
+                .unwrap_or(Path::new(".")),
+            workbench::default_server(),
+        ),
     })
 }
 
@@ -285,7 +294,12 @@ pub fn app(actors: &Actors) -> Router {
         issues: actors.issues.clone(),
     })
     .register(connect);
+    let connect = Arc::new(rpc::WorkbenchSvc {
+        workbench: actors.workbench.clone(),
+    })
+    .register(connect);
     let sessions = actors.terminals.clone();
+    let workbench = actors.workbench.clone();
     Router::new()
         .route("/api/health", get(|| async { "ok" }))
         .nest_service("/api", connect.into_axum_service())
@@ -296,6 +310,17 @@ pub fn app(actors: &Actors) -> Router {
                     local::terminals::socket(sessions.clone(), id, headers, ws)
                 },
             ),
+        )
+        .route(
+            "/workbench/socket",
+            get(move |uri: Uri, headers: HeaderMap, ws: WebSocketUpgrade| {
+                workbench::relay(
+                    workbench.clone(),
+                    uri.query().unwrap_or_default().to_owned(),
+                    headers,
+                    ws,
+                )
+            }),
         )
         .fallback(ui)
         .layer(middleware::from_fn(loopback_only))
@@ -325,8 +350,16 @@ async fn loopback_only(request: Request, next: Next) -> Response {
 #[allow_missing = true]
 struct Ui;
 
-/// Serves the Svelte build; unknown paths get index.html so every screen has a URL.
+/// Serves the Svelte build; unknown paths get index.html so every screen has a URL. No other site may frame a page:
+/// a framed page is Anvil's own origin, so it would pass the Origin checks (the workbench would open any folder).
 async fn ui(uri: Uri) -> impl IntoResponse {
+    (
+        [(header::CONTENT_SECURITY_POLICY, "frame-ancestors 'self'")],
+        page(uri),
+    )
+}
+
+fn page(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let (path, file) = match Ui::get(path) {
         Some(f) => (path, f),

@@ -7,8 +7,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use anvil_server::ipc::{Frame, Ipc, Request, TerminalViews};
+use std::path::Path;
+
+use anvil_server::ipc::{Frame, Ipc, Request, TerminalViews, WorkbenchViews};
 use anvil_server::local::terminals::Input;
+use anvil_server::workbench::Workbench;
 use axum::body::{Body, Bytes};
 use serde_json::{Value, json};
 use support::*;
@@ -396,4 +399,59 @@ async fn terminal_a_session_that_is_not_running_is_refused() {
         other => panic!("expected a refusal, got {other:?}"),
     }
     assert!(rx.recv().await.is_none());
+}
+
+#[tokio::test]
+async fn workbench_relay_keeps_order_without_a_token() {
+    let dir = tempfile::tempdir().unwrap();
+    // The stand-in server: says what it was asked, then echoes (tests/data/fake-reh).
+    let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fake-reh");
+    let views = WorkbenchViews::new(Workbench::new(dir.path(), fake));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    views.open(1, "reconnectionToken=r1".into(), move |frame| {
+        tx.send(frame).is_ok()
+    });
+    assert_eq!(head(&mut rx).await, 200);
+
+    let sent: Vec<u8> = (0..200u32)
+        .flat_map(|i| format!("{i:03},").into_bytes())
+        .collect();
+    for piece in sent.chunks(4) {
+        assert!(views.send(1, piece.to_vec()));
+    }
+    let want = [
+        b"GET /?reconnectionToken=r1&skipWebSocketFrames=true HTTP/1.1\n".as_slice(),
+        &sent,
+    ]
+    .concat();
+    let mut got = Vec::new();
+    while got.len() < want.len() {
+        got.extend_from_slice(&chunk(&mut rx).await);
+    }
+    assert_eq!(
+        String::from_utf8_lossy(&got),
+        String::from_utf8_lossy(&want)
+    );
+
+    // Closing ends it: the task and its sink are gone.
+    views.close(1);
+    assert!(
+        timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(!views.send(1, b"late".to_vec()));
+}
+
+#[tokio::test]
+async fn workbench_relay_says_why_it_cannot_connect() {
+    let dir = tempfile::tempdir().unwrap();
+    let views = WorkbenchViews::new(Workbench::new(dir.path(), dir.path().join("no-server")));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    views.open(1, String::new(), move |frame| tx.send(frame).is_ok());
+    match next(&mut rx).await {
+        Frame::Error(message) => assert!(message.contains("is not at"), "{message}"),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
 }

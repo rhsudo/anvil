@@ -14,12 +14,28 @@ export type Message =
 type Invoke = (cmd: string, args: Record<string, unknown>) => Promise<unknown>;
 type NewChannel = new () => { onmessage: (message: Message) => void };
 
+/**
+ * A body chunk. Not `instanceof ArrayBuffer`: in the Workbench sub-tab's iframe the app's callbacks run in the parent
+ * window, whose `ArrayBuffer` is another one.
+ */
+export function isBytes(message: unknown): message is ArrayBuffer {
+	return Object.prototype.toString.call(message) === '[object ArrayBuffer]';
+}
+
 export function inTauri(): boolean {
 	return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+/**
+ * Where a page's call and view ids start. The app keeps one id space per window, and the Workbench sub-tab's iframe is
+ * a second page in it: counting from 0, each page would reuse the other's ids, and the app stops the older call.
+ */
+export function firstId(): number {
+	return crypto.getRandomValues(new Uint32Array(1))[0] * 2 ** 20;
+}
+
 export function makeIpcFetch(call: Invoke, ChannelOf: NewChannel): typeof fetch {
-	let next = 0;
+	let next = firstId();
 	return async (input, init) => {
 		const id = next++;
 		const url = new URL(input instanceof Request ? input.url : String(input), 'http://app');
@@ -40,7 +56,7 @@ export function makeIpcFetch(call: Invoke, ChannelOf: NewChannel): typeof fetch 
 			const channel = new ChannelOf();
 			channel.onmessage = (message) => {
 				if (done) return;
-				if (message instanceof ArrayBuffer) {
+				if (isBytes(message)) {
 					stream?.enqueue(new Uint8Array(message));
 				} else if ('head' in message) {
 					const body = new ReadableStream<Uint8Array>({ start: (c) => (stream = c) });
@@ -70,12 +86,13 @@ export function makeIpcFetch(call: Invoke, ChannelOf: NewChannel): typeof fetch 
 
 export const ipcFetch = makeIpcFetch(invoke, Channel);
 
-let nextView = 0;
+let nextView = firstId();
 
 /**
  * A terminal view in the app (goals/tauri, group 4): the part of `WebSocket` that `Terminal.svelte` uses, over the
  * app's terminal commands instead of `/terminal/{id}`, so its reconnect logic stays the same. No token: only the app's
- * own page reaches these commands.
+ * own page reaches these commands. With `kind` 'workbench', a connection to the workbench's server over its
+ * `workbench_*` commands instead of `/workbench/socket`; `target` is then VS Code's query.
  */
 export class IpcSocket {
 	readyState: number = WebSocket.CONNECTING;
@@ -85,13 +102,15 @@ export class IpcSocket {
 	onclose: (() => void) | null = null;
 	readonly #view = nextView++;
 	readonly #call: Invoke;
+	readonly #kind: 'terminal' | 'workbench';
 
-	constructor(session: string, call: Invoke = invoke, ChannelOf: NewChannel = Channel) {
+	constructor(target: string, call: Invoke = invoke, ChannelOf: NewChannel = Channel, kind: 'terminal' | 'workbench' = 'terminal') {
 		this.#call = call;
+		this.#kind = kind;
 		const channel = new ChannelOf();
 		channel.onmessage = (message) => {
 			if (this.readyState === WebSocket.CLOSED) return;
-			if (message instanceof ArrayBuffer) {
+			if (isBytes(message)) {
 				this.onmessage?.({ data: message });
 			} else if ('head' in message) {
 				this.readyState = WebSocket.OPEN;
@@ -102,21 +121,24 @@ export class IpcSocket {
 				this.onclose?.();
 			}
 		};
-		call('terminal_open', { view: this.#view, session, channel }).catch(() => {
+		const opened = kind === 'terminal' ? { session: target } : { query: target };
+		call(`${kind}_open`, { view: this.#view, ...opened, channel }).catch(() => {
 			this.readyState = WebSocket.CLOSED;
 			this.onclose?.();
 		});
 	}
 
 	/** Keys as bytes; the view's size as its JSON text, as over the WebSocket. */
+	// shortcut: bytes cross IPC as a JSON number array; send a raw body (`invoke` with a Uint8Array) if the workbench's
+	// traffic makes it slow.
 	send(data: string | Uint8Array): void {
 		const input = typeof data === 'string' ? { text: data } : { bytes: [...data] };
-		this.#call('terminal_send', { view: this.#view, ...input }).catch(() => undefined);
+		this.#call(`${this.#kind}_send`, { view: this.#view, ...input }).catch(() => undefined);
 	}
 
 	close(): void {
 		this.readyState = WebSocket.CLOSED;
-		this.#call('terminal_close', { view: this.#view }).catch(() => undefined);
+		this.#call(`${this.#kind}_close`, { view: this.#view }).catch(() => undefined);
 	}
 }
 

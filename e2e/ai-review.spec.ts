@@ -99,6 +99,8 @@ test('an AI review of a local checkout puts its findings at their lines and copi
 	await page.getByLabel('Repository folder').fill(other);
 	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	await page.getByRole('region', { name: basename(other) }).getByTestId('worktree').filter({ hasText: 'review-me' }).click();
+	// The Workbench opens first: Changes is a sub-tab away.
+	await page.getByRole('link', { name: /^Changes/ }).click();
 	await expect(page.getByRole('region', { name: 'b.txt', exact: true }).locator('[data-line]').first()).toBeVisible();
 	await expect(page.getByTestId('draft')).toHaveCount(0);
 

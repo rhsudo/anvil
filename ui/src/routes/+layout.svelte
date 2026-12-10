@@ -25,9 +25,13 @@
 
 	let { children }: LayoutProps = $props();
 
+	/** The workbench's own page, in the Workbench sub-tab's iframe: no shell, no streams, no menu. */
+	const bare = page.route.id === '/workbench';
+
 	// Terminal sessions, the model queue (the status bar's streams) and the server's health (the failed banner,
 	// polled: a stream here would hold one of the browser's six connections on every page).
 	onMount(() => {
+		if (bare) return;
 		const abort = new AbortController();
 		void watchTerminals(abort.signal);
 		void watchModelQueue(abort.signal);
@@ -132,7 +136,7 @@
 		return () => (current = false);
 	});
 	$effect(() => {
-		if (dock.open) loadRepos();
+		if (!bare && dock.open) loadRepos();
 	});
 
 	// The sidebar narrows to its icon rail (⌘B, or the toggle in its foot).
@@ -289,55 +293,59 @@
 </script>
 
 <!-- In the app, links to other sites open in the default browser (a no-op in a browser tab). -->
-<svelte:window onclick={openExternal} onkeydown={toggleRail} />
+<svelte:window onclick={openExternal} onkeydown={bare ? undefined : toggleRail} />
 
 <svelte:head>
 	<link rel="icon" href={favicon} />
 </svelte:head>
 
-<div class="h-dvh">
-	<AppShell>
-		{#snippet corner()}
-			<!-- In the app the traffic lights sit first in the corner (main.rs places them at x 14). The bar stays as it is
-			     when the sidebar collapses. -->
-			{#if inTauri()}<div class="h-full w-[66px] flex-none" data-tauri-drag-region></div>{/if}
-			<Brand />
-		{/snippet}
-		{#snippet sidebar()}
-			<Sidebar {groups} {pinned} current={railCurrent} {collapsed} onToggle={() => (collapsed = !collapsed)} />
-		{/snippet}
-		{#snippet tabs()}
-			<TabStrip
-				tabs={strip}
-				active={showing ?? undefined}
-				onSelect={select}
-				onClose={close}
-				onNew={() => void goto(resolve('/overview'))}
-				onPin={(key: string) => updateTab(key, { preview: false })}
-			/>
-		{/snippet}
-		{#snippet status()}
-			<StatusBar items={statusItems} />
-		{/snippet}
+{#if bare}
+	{@render children()}
+{:else}
+	<div class="h-dvh">
+		<AppShell>
+			{#snippet corner()}
+				<!-- In the app the traffic lights sit first in the corner (main.rs places them at x 14). The bar stays as it is
+				     when the sidebar collapses. -->
+				{#if inTauri()}<div class="h-full w-[66px] flex-none" data-tauri-drag-region></div>{/if}
+				<Brand />
+			{/snippet}
+			{#snippet sidebar()}
+				<Sidebar {groups} {pinned} current={railCurrent} {collapsed} onToggle={() => (collapsed = !collapsed)} />
+			{/snippet}
+			{#snippet tabs()}
+				<TabStrip
+					tabs={strip}
+					active={showing ?? undefined}
+					onSelect={select}
+					onClose={close}
+					onNew={() => void goto(resolve('/overview'))}
+					onPin={(key: string) => updateTab(key, { preview: false })}
+				/>
+			{/snippet}
+			{#snippet status()}
+				<StatusBar items={statusItems} />
+			{/snippet}
 
-		<div class="grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
-			<div data-testid={server.failed ? 'server-failed' : undefined}>
-				{#if server.failed}
-					<Banner tone="danger" icon="alert">Anvil's server stopped working: {server.failed}. Restart Anvil.</Banner>
-				{/if}
-			</div>
-			<div class="flex min-h-0 min-w-0">
-				<div class="min-h-0 min-w-0 flex-1">{@render children()}</div>
-				{#if !onSessionPage}
-					{#if dock.open}
-						<TerminalDock path={repoPath} folder={page.route.id === '/local/review' ? (page.url.searchParams.get('path') ?? '') : ''} {unadded} {repos} onpick={pick} oncollapse={() => setDockOpen(false)} />
-					{:else}
-						<button type="button" class="shrink-0 border-l px-1 text-[length:var(--type-caption)] text-muted-foreground [writing-mode:vertical-rl]" onclick={() => setDockOpen(true)} aria-label="Open the terminal dock">
-							Terminal
-						</button>
+			<div class="grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
+				<div data-testid={server.failed ? 'server-failed' : undefined}>
+					{#if server.failed}
+						<Banner tone="danger" icon="alert">Anvil's server stopped working: {server.failed}. Restart Anvil.</Banner>
 					{/if}
-				{/if}
+				</div>
+				<div class="flex min-h-0 min-w-0">
+					<div class="min-h-0 min-w-0 flex-1">{@render children()}</div>
+					{#if !onSessionPage}
+						{#if dock.open}
+							<TerminalDock path={repoPath} folder={page.route.id === '/local/review' ? (page.url.searchParams.get('path') ?? '') : ''} {unadded} {repos} onpick={pick} oncollapse={() => setDockOpen(false)} />
+						{:else}
+							<button type="button" class="shrink-0 border-l px-1 text-[length:var(--type-caption)] text-muted-foreground [writing-mode:vertical-rl]" onclick={() => setDockOpen(true)} aria-label="Open the terminal dock">
+								Terminal
+							</button>
+						{/if}
+					{/if}
+				</div>
 			</div>
-		</div>
-	</AppShell>
-</div>
+		</AppShell>
+	</div>
+{/if}

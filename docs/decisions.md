@@ -565,3 +565,25 @@ workspace is `vscode-remote`.
   and the data directory.
 - **VS Code's CSS** sits beside Tailwind inside the workbench. Invariant 5 binds Anvil's components, not a vendored
   workbench; Anvil's own markup around it stays on Tailwind.
+
+## Workbench relay and page (decided 2026-12-10; goal "Port Chase", group 2)
+
+- **The relay.** The page reaches the server through Anvil, never directly. VS Code's `webSocketFactory`
+  (`packages/workbench/src/platform/socket.ts`) opens the relay. `Workbench::connect` keeps only VS Code's
+  `reconnectionToken` and `reconnection`, then upgrades on `workbench.sock` with `skipWebSocketFrames=true`. What
+  follows is VS Code's own byte stream, which frames its messages itself, so both relays copy bytes:
+  - **In a browser:** `/workbench/socket` on Anvil's HTTP, guarded as `/terminal/{id}` is. The Origin must be Anvil's
+    own, and the token arrives as the subprotocol. The token is new each time Anvil starts and comes only from
+    `WorkbenchService.StartWorkbench`, which also starts the server and says why it could not.
+  - **In the app:** the `workbench_open`/`workbench_send`/`workbench_close` commands, the same frames as a terminal
+    view, with no token (only the app's own page reaches them). `workbench_send` is sync, so bytes keep their order.
+- **Its own page.** `monaco-vscode-api` starts its services once per page, and a plain editor created first (New
+  issue, comments) would hold them. So the workbench runs in an iframe at `/workbench?path=`, from the same build.
+  - The bundle carries one Monaco: Anvil's editors use the workbench's editor package (`@anvil/workbench/editor`).
+    `monaco-editor` is gone.
+  - The page renders without Anvil's shell and borrows the app's IPC from its parent.
+  - It tells the sub-tab `ready` or `error`. Until then the sub-tab shows a skeleton and "Starting the workbench…";
+    an error shows with a Retry.
+  - The iframe also keeps VS Code's CSS and its keys inside its own page.
+- **The sub-tab** is leftmost and the default on a Local changes tab. It mounts on first view and stays mounted, so
+  switching to Changes and back keeps the workbench.

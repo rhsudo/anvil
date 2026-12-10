@@ -11,6 +11,11 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::UnixStream;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 
@@ -27,6 +32,8 @@ struct Inner {
     server: PathBuf,
     socket: PathBuf,
     data: PathBuf,
+    /// The secret the browser's relay requires (`StartWorkbench` hands it to the page), new each time Anvil starts.
+    token: String,
     child: Mutex<Option<Child>>,
 }
 
@@ -89,6 +96,7 @@ impl Workbench {
                 server,
                 socket: dir.join("workbench.sock"),
                 data: dir.join("workbench"),
+                token: crate::local::terminals::random_hex(32),
                 child: Mutex::new(None),
             }),
         }
@@ -96,6 +104,10 @@ impl Workbench {
 
     pub fn data_dir(&self) -> &Path {
         &self.inner.data
+    }
+
+    pub fn token(&self) -> &str {
+        &self.inner.token
     }
 
     /// The server's pid, while it runs.
@@ -192,6 +204,123 @@ impl Workbench {
             kill_group(pid);
         }
         started.map(|()| child)
+    }
+}
+
+impl Workbench {
+    /// A new connection to the server, for one of the page's sockets. `query` is the page's (VS Code's
+    /// `reconnectionToken` and `reconnection`; nothing else passes). The upgrade asks for `skipWebSocketFrames`, so what
+    /// follows is VS Code's own byte stream, which frames its messages itself: a relay copies bytes and need not keep the
+    /// page's message boundaries.
+    pub async fn connect(&self, query: &str) -> Result<UnixStream, String> {
+        let fail = |e: std::io::Error| format!("the workbench server: {e}");
+        // Built before any await: the serializer is not `Send`.
+        let forwarded = {
+            let mut q = url::form_urlencoded::Serializer::new(String::new());
+            for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+                if k == "reconnectionToken" || k == "reconnection" {
+                    q.append_pair(&k, &v);
+                }
+            }
+            q.append_pair("skipWebSocketFrames", "true");
+            q.finish()
+        };
+        let mut stream = UnixStream::connect(self.socket().await?)
+            .await
+            .map_err(fail)?;
+        let key = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            crate::local::terminals::random_hex(8),
+        );
+        stream
+            .write_all(
+                format!(
+                    "GET /?{} HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+                     Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n",
+                    forwarded
+                )
+                .as_bytes(),
+            )
+            .await
+            .map_err(fail)?;
+        // Byte by byte, so nothing after the head is read here: it belongs to the relay.
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            if head.len() > 16 * 1024 {
+                return Err("the workbench server: an answer too long".into());
+            }
+            head.push(stream.read_u8().await.map_err(fail)?);
+        }
+        let head = String::from_utf8_lossy(&head);
+        if !head.starts_with("HTTP/1.1 101 ") {
+            return Err(format!(
+                "the workbench server refused the connection: {}",
+                head.lines().next().unwrap_or_default()
+            ));
+        }
+        Ok(stream)
+    }
+}
+
+/// `GET /workbench/socket`: the page's connection to the server, relayed. Whoever reaches it can run code as the
+/// reader (the server runs extensions and a terminal), so it gets the terminal WebSocket's guards
+/// (`local::terminals::socket`): the Origin must be Anvil's own, and the token (from `StartWorkbench`, which a foreign
+/// page cannot read) arrives as the subprotocol, never in the URL.
+pub async fn relay(
+    workbench: Workbench,
+    query: String,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    let text = |h| {
+        headers
+            .get(h)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+    };
+    if text(header::ORIGIN) != format!("http://{}", text(header::HOST)) {
+        return (StatusCode::FORBIDDEN, "Wrong origin").into_response();
+    }
+    let token = workbench.token().to_owned();
+    if !text(header::SEC_WEBSOCKET_PROTOCOL)
+        .split(',')
+        .any(|p| p.trim() == token)
+    {
+        return (StatusCode::FORBIDDEN, "Missing or wrong token").into_response();
+    }
+    let stream = match workbench.connect(&query).await {
+        Ok(s) => s,
+        Err(e) => return (StatusCode::BAD_GATEWAY, e).into_response(),
+    };
+    // The protocol must be echoed back or the browser drops the socket.
+    ws.protocols([token])
+        .on_upgrade(move |socket| over_socket(stream, socket))
+}
+
+/// Copies the page's binary messages to the server and the server's bytes back, until either side closes.
+async fn over_socket(stream: UnixStream, mut socket: WebSocket) {
+    let (mut from, mut to) = stream.into_split();
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        tokio::select! {
+            n = from.read(&mut buf) => match n {
+                Ok(0) | Err(_) => return socket.send(Message::Close(None)).await.unwrap_or_default(),
+                Ok(n) => {
+                    if socket.send(Message::Binary(buf[..n].to_vec().into())).await.is_err() {
+                        return;
+                    }
+                }
+            },
+            msg = socket.recv() => match msg {
+                Some(Ok(Message::Binary(bytes))) => {
+                    if to.write_all(&bytes).await.is_err() {
+                        return;
+                    }
+                }
+                Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
+                Some(Ok(_)) => {}
+            },
+        }
     }
 }
 

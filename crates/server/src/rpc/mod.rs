@@ -69,6 +69,7 @@ mod pr;
 mod queue;
 mod settings;
 mod terminal;
+mod workbench;
 
 pub use agent::*;
 pub use ai_review::*;
@@ -83,3 +84,4 @@ pub use pr::*;
 pub use queue::*;
 pub use settings::*;
 pub use terminal::*;
+pub use workbench::*;

@@ -196,3 +196,124 @@ async fn no_token_reaches_the_server() {
         assert!(found.is_empty(), "{k} is in {found:?}");
     }
 }
+
+/// The stand-in server (`tests/data/fake-reh`): answers the upgrade, says what it was asked, then echoes.
+fn fake_server() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fake-reh")
+}
+
+/// Anvil's HTTP on loopback, its workbench run from `server`: the base URL, and the database's directory.
+async fn serve(server: std::path::PathBuf) -> (String, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = anvil_server::open_db(&dir.path().join("anvil.db"))
+        .await
+        .unwrap();
+    let mut actors = anvil_server::start_actors(pool, Duration::from_secs(60))
+        .await
+        .unwrap();
+    actors.workbench = Workbench::new(dir.path(), server);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        axum::serve(listener, anvil_server::app(&actors))
+            .await
+            .unwrap()
+    });
+    (base, dir)
+}
+
+async fn open(
+    host: &str,
+    origin: &str,
+    token: Option<&str>,
+) -> Result<
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+    u16,
+> {
+    use tokio_tungstenite::tungstenite::{self, client::IntoClientRequest};
+    let mut req = format!("ws://{host}/workbench/socket?reconnectionToken=r1&reconnection=false&skipWebSocketFrames=false&evil=1")
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert("Origin", origin.parse().unwrap());
+    if let Some(t) = token {
+        req.headers_mut()
+            .insert("Sec-WebSocket-Protocol", t.parse().unwrap());
+    }
+    match tokio_tungstenite::connect_async(req).await {
+        Ok((ws, _)) => Ok(ws),
+        Err(tungstenite::Error::Http(res)) => Err(res.status().as_u16()),
+        Err(e) => panic!("{e}"),
+    }
+}
+
+#[tokio::test]
+async fn relay_refuses_foreign_origin_and_bad_token() {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let _one = ONE_AT_A_TIME.lock().await;
+    let (host, _dir) = serve(fake_server()).await;
+    let ours = format!("http://{host}");
+
+    // The token comes from the RPC, which starts the server.
+    let res: serde_json::Value = reqwest::Client::new()
+        .post(format!(
+            "{ours}/api/anvil.v1.WorkbenchService/StartWorkbench"
+        ))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = res["token"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{res}"))
+        .to_owned();
+    assert_eq!(token.len(), 64);
+
+    assert_eq!(
+        open(&host, "http://evil.example", Some(&token)).await.err(),
+        Some(403)
+    );
+    assert_eq!(open(&host, &ours, None).await.err(), Some(403));
+    assert_eq!(open(&host, &ours, Some("wrong")).await.err(), Some(403));
+
+    let mut ws = open(&host, &ours, Some(&token)).await.unwrap();
+    // Only VS Code's reconnection parameters reach the server, and its stream comes without WebSocket frames.
+    let mut got = Vec::new();
+    while !got.contains(&b'\n') {
+        match ws.next().await.unwrap().unwrap() {
+            Message::Binary(b) => got.extend_from_slice(&b),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(
+        String::from_utf8_lossy(&got),
+        "GET /?reconnectionToken=r1&reconnection=false&skipWebSocketFrames=true HTTP/1.1\n"
+    );
+    ws.send(Message::Binary(b"hello".to_vec().into()))
+        .await
+        .unwrap();
+    let mut echo = Vec::new();
+    while echo.len() < 5 {
+        match ws.next().await.unwrap().unwrap() {
+            Message::Binary(b) => echo.extend_from_slice(&b),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(echo, b"hello");
+}
+
+#[tokio::test]
+async fn no_other_site_frames_the_workbench_page() {
+    // A framed /workbench is Anvil's own origin: it would pass the relay's Origin check.
+    let (base, _dir) = serve(fake_server()).await;
+    let response = reqwest::get(format!("http://{base}/workbench?path=/tmp"))
+        .await
+        .unwrap();
+    assert_eq!(
+        response.headers()["content-security-policy"],
+        "frame-ancestors 'self'"
+    );
+}
