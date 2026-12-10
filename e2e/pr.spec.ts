@@ -403,6 +403,9 @@ test('a thread that loads late above the reader does not move what they are read
 		});
 		await page.goto('/pr/team/app/1?tab=changes');
 		await expect(gapsFile(page).getByTestId('hunk-range')).toHaveText(['L47–54', 'L148–154']);
+		// Every slice drawn first: a slice still drawing settles to its real height, a few pixels off its estimate, and
+		// one between the reader and src/last.ts would move it with no thread involved (1 run in 20).
+		await expect(page.getByTestId('diff-scroller').locator('[data-pending]')).toHaveCount(0, { timeout: 30_000 });
 		const last = page.getByRole('region', { name: 'src/last.ts' });
 		await last.scrollIntoViewIfNeeded();
 		await expect(last).toBeInViewport();
