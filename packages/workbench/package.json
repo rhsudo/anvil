@@ -1,0 +1,8 @@
+{
+  "name": "@anvil/workbench",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@codingame/monaco-vscode-api": "40.1.0"
+  }
+}

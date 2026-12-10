@@ -39,6 +39,8 @@ fi
 cargo fmt --all --check
 # The app needs WebKit's dev packages, which only full CI installs; its clippy runs below.
 cargo clippy --workspace --exclude anvil-app --all-targets -- -D warnings
+# The workbench's server, for crates/server/tests/workbench.rs: unpacked into target/, so the Rust cache keeps it.
+scripts/fetch-workbench-server.sh
 cargo test -p anvil-core -p anvil-server
 
 (cd ui && npm run check && npm run lint && npm run test && npm run build)

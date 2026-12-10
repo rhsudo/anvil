@@ -519,3 +519,49 @@ from the server, like Forgejo: rendering what itsaplan holds is a fixed step, so
   made; a 409 means a teammate edited it, so nothing is overwritten and the goal page says so. Each pass also polls
   `issue:<id>` for running goals and reports a teammate's edit, move or close on the goal page; nothing in the goal
   changes.
+
+## Workbench server (decided 2026-12-10; goal "Port Chase", group 1)
+
+The Workbench sub-tab is VS Code's workbench from `monaco-vscode-api`, ported from Chase (docs/parity-chase.md).
+Extensions, files, search, git and the terminal run in a sidecar: VS Code's remote extension-host server (reh). The
+workspace is `vscode-remote`.
+
+- **The pair.** `monaco-vscode-api` 40.1.0 is built from VS Code 1.145.2 (commit `c4453f8e`), and the server is pinned at that same commit: the server refuses a client from another commit. Both pins live in the repo:
+  - `packages/workbench/server.json` holds the version, commit and sha256 per platform.
+  - `packages/workbench/package.json` holds the `monaco-vscode-api` version.
+  - `scripts/fetch-workbench-server.sh --check-pair` checks the pair against the release's own `config.vscode`.
+  - The fetch also checks the commit in the unpacked `product.json`.
+- **Built from source, not VSCodium's.** No VSCodium reh newer than 1.121.0 shares a VS Code version with a
+  `monaco-vscode-api` release, and the latest rust-analyzer on Open VSX needs VS Code ^1.144. Chase's fetch used
+  Microsoft's own server, which is not open source. So `just workbench-server-build <platform>` builds Code - OSS's
+  reh from Microsoft's source on the reader's Mac, once per version bump and never in CI:
+  1. It skips Copilot's packaging step.
+  2. It drops the built-ins Chase drops (Copilot, Microsoft sign-in and others).
+  3. It points the gallery at Open VSX.
+  4. It uploads the tarball as a Forgejo generic package (`rh/vscode-reh/<version>/vscode-reh-<platform>.tar.gz`).
+  5. It prints the sha256 for `server.json`.
+
+  Platforms: `darwin-arm64` (the Mac) and `linux-arm64`, which is built in Docker and matches the CI runner. The
+  Docker build uses bookworm, as CI's container is, so the native modules match its glibc, and clang 16, because
+  gcc 12 cannot compile Electron's V8 headers.
+  `scripts/fetch-workbench-server.sh` downloads one, checks its sha256 and unpacks it into
+  `target/workbench-server/<version>`, which CI's Rust cache keeps. The package needs a token to read: CI passes the
+  `PACKAGES_TOKEN` secret as `FORGEJO_TOKEN`. Release builds bundle the server (the publish goal).
+- **To bump:**
+  1. Pick a `monaco-vscode-api` release.
+  2. Set its `config.vscode` version and commit in `server.json`.
+  3. Run the build for each platform, paste the sums, and run the fetch.
+- **A private socket, no port.** `crates/server/src/workbench.rs` starts the server once, on first use:
+  - It listens on `workbench.sock` beside `anvil.sock`, mode 0600 (`--socket-path`), never a TCP port.
+  - It runs `--without-connection-token`: the socket's mode and Anvil's relay (group 2: IPC in the app; Anvil's HTTP in
+    a browser, behind the terminal WebSocket's Origin and token checks) guard it, so no token exists to leak.
+  - Its data directory is `workbench/` (0700), beside the database.
+  - It runs in its own process group, killed when Anvil stops, and when a start fails. A group left by an Anvil that
+    died without running destructors (a signal, a crash) is killed at the next start, found through
+    `workbench/server.pid` and checked by command, so a reused pid is left alone.
+- **No token reaches it.** Its environment is cleared down to `PATH`, `HOME` and `LANG`; the server sets its own
+  `VSCODE_*`. Its extensions run arbitrary code, so they must not inherit Anvil's MCP token or any Forgejo or itsaplan
+  secret. `no_token_reaches_the_server` (crates/server/tests/workbench.rs) runs it with those set and checks `ps eww`
+  and the data directory.
+- **VS Code's CSS** sits beside Tailwind inside the workbench. Invariant 5 binds Anvil's components, not a vendored
+  workbench; Anvil's own markup around it stays on Tailwind.

@@ -40,6 +40,15 @@ update:
 gen:
     cd ui && npm run gen
 
+# Build the workbench's server (Code - OSS reh) for a platform, upload it to Forgejo and print its sha256 for
+# packages/workbench/server.json. Once per version bump, on the Mac (docs/decisions.md, Workbench server).
+workbench-server-build platform="darwin-arm64":
+    scripts/build-workbench-server.sh {{platform}}
+
+# Fetch the pinned workbench server into target/workbench-server
+workbench-server:
+    scripts/fetch-workbench-server.sh
+
 # Rust tests
 test:
     cargo test -p anvil-core -p anvil-server

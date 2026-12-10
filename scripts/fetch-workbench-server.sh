@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Fetches the workbench server (Code - OSS's reh) pinned in packages/workbench/server.json for this platform: checks
+# the pair with monaco-vscode-api, downloads from Forgejo's generic packages, checks the sha256, unpacks into
+# target/workbench-server/<version>. `--check-pair` checks only the pair. VSCODE_VERSION overrides the pinned version
+# (a mismatched pair must fail). FORGEJO_TOKEN, when set, authenticates the download.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+pin="$root/packages/workbench/server.json"
+get() { node -p "require(process.argv[1]).$2" "$1"; }
+
+version="${VSCODE_VERSION:-$(get "$pin" vscode.version)}"
+commit="$(get "$pin" vscode.commit)"
+mva="$(get "$root/packages/workbench/package.json" "dependencies['@codingame/monaco-vscode-api']")"
+[ "$mva" = "$(get "$pin" monacoVscodeApi)" ] ||
+  { echo "monaco-vscode-api $mva in package.json is not $(get "$pin" monacoVscodeApi) in server.json" >&2; exit 1; }
+# monaco-vscode-api's own package.json names the VS Code it is built from (not in the published package).
+paired="$(curl -sSfL "https://raw.githubusercontent.com/CodinGame/monaco-vscode-api/v$mva/package.json" |
+  node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const v=JSON.parse(s).config.vscode;console.log(v.version+" "+v.commit)})')"
+[ "$paired" = "$version $commit" ] ||
+  { echo "monaco-vscode-api $mva is VS Code $paired; the server is pinned at $version $commit" >&2; exit 1; }
+echo "pair ok: monaco-vscode-api $mva = VS Code $version ($commit)"
+[ "${1:-}" = --check-pair ] && exit 0
+
+case "$(uname -s)-$(uname -m)" in
+  Darwin-arm64) platform=darwin-arm64 ;;
+  Linux-aarch64 | Linux-arm64) platform=linux-arm64 ;;
+  *) echo "no workbench server is built for $(uname -s)-$(uname -m)" >&2; exit 1 ;;
+esac
+sha="$(get "$pin" "sha256['$platform']")"
+[ -n "$sha" ] && [ "$sha" != undefined ] || { echo "no sha256 pinned for $platform" >&2; exit 1; }
+dest="$root/target/workbench-server/$version"
+if [ "$(get "$dest/product.json" commit 2>/dev/null)" = "$commit" ]; then
+  echo "already at $dest"
+  exit 0
+fi
+
+# One download per machine, shared by worktrees; the build script writes the same file.
+cache="${ANVIL_BUILD_CACHE:-$HOME/.cache/anvil}"
+tarball="$cache/vscode-reh-$platform-$version.tar.gz"
+mkdir -p "$cache"
+if [ ! -f "$tarball" ] || [ "$(shasum -a 256 "$tarball" | cut -d' ' -f1)" != "$sha" ]; then
+  curl -sSfL ${FORGEJO_TOKEN:+-H "Authorization: token $FORGEJO_TOKEN"} -o "$tarball.part" \
+    "$(get "$pin" package)/$version/vscode-reh-$platform.tar.gz"
+  mv "$tarball.part" "$tarball"
+fi
+got="$(shasum -a 256 "$tarball" | cut -d' ' -f1)"
+[ "$got" = "$sha" ] || { echo "sha256 of $tarball is $got, pinned $sha" >&2; rm -f "$tarball"; exit 1; }
+
+tmp="$(mktemp -d "$root/target/workbench-server.XXXXXX" 2>/dev/null || { mkdir -p "$root/target" && mktemp -d "$root/target/workbench-server.XXXXXX"; })"
+tar xzf "$tarball" -C "$tmp"
+[ "$(get "$tmp/vscode-reh-$platform/product.json" commit)" = "$commit" ] || { echo "the server's commit is not $commit" >&2; rm -rf "$tmp"; exit 1; }
+rm -rf "$dest"
+mkdir -p "$(dirname "$dest")"
+mv "$tmp/vscode-reh-$platform" "$dest"
+rmdir "$tmp"
+echo "unpacked $dest"

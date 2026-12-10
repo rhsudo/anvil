@@ -21,6 +21,13 @@ A pull request is tested merged with its base branch as the base is at that mome
 
 The workflows need a Forgejo repository with Actions enabled and a `forgejo-runner` registered with the `self-hosted` label.
 
+## Workbench server
+
+`scripts/ci.sh` fetches the workbench's server (`scripts/fetch-workbench-server.sh`, docs/decisions.md, Workbench
+server) for `crates/server/tests/workbench.rs`. It comes from a Forgejo package that needs a token to read, so the
+repository needs an Actions secret `PACKAGES_TOKEN` (a token with `read:package`). It unpacks into `target/`, which
+the Rust cache keeps. The job installs `lsof` for the test's no-TCP-port check.
+
 ## Cache
 
 `actions/cache` keeps two entries, served by the runner's cache server (`cache:` in the runner's `config.yaml`):

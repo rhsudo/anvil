@@ -8,6 +8,7 @@ pub mod otp;
 pub mod review;
 pub mod rpc;
 pub mod startup;
+pub mod workbench;
 
 pub mod proto {
     connectrpc::include_generated!();
