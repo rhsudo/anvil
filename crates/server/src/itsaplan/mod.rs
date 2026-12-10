@@ -343,14 +343,22 @@ impl Itsaplan {
     }
 
     /// A new issue in the project's first backlog column (else its first unstarted one, else its first): its id and key.
+    /// `kind` names an issue type (Bug, Task…); one the project lacks leaves the issue without a type.
     pub async fn create(
         &self,
         r#ref: &str,
         title: &str,
         body: &str,
+        kind: &str,
     ) -> Result<(i64, String), AppError> {
         let c = self.client().await?;
-        let columns = c.project(r#ref).await?.columns;
+        let project = c.project(r#ref).await?;
+        let type_id = project
+            .issue_types
+            .iter()
+            .find(|t| !kind.is_empty() && t.name.eq_ignore_ascii_case(kind))
+            .map(|t| t.id);
+        let columns = project.columns;
         let column = ["backlog", "unstarted"]
             .iter()
             .find_map(|t| columns.iter().find(|c| c.state_type == *t))
@@ -358,7 +366,9 @@ impl Itsaplan {
             .ok_or_else(|| {
                 AppError::Precondition(format!("itsaplan project {ref} has no columns."))
             })?;
-        let made = c.create_issue(r#ref, title, body, column.id).await?;
+        let made = c
+            .create_issue(r#ref, title, body, column.id, type_id)
+            .await?;
         Ok((made.id, made.identifier))
     }
 
@@ -473,7 +483,7 @@ impl Itsaplan {
                 title,
                 body,
             } => {
-                let (id, key) = self.create(project, title, body).await?;
+                let (id, key) = self.create(project, title, body, "").await?;
                 (id, key.clone(), format!("Created {key} in {project}."))
             }
             Write::Comment { issue, key, body } => {

@@ -68,6 +68,35 @@
 			filing = '';
 		}
 	}
+
+	/** A repository's issues that File on itsaplan would file: kept in Anvil, not filed anywhere, not done. */
+	const fileable = (repo: string): Issue[] =>
+		cards.flatMap((c) =>
+			c.repo === repo && c.lane !== 'done' && !c.itsaplan && c.issue && !c.issue.forgejoUrl && c.issue.itsaplanProject && (c.issue.progress === 'saved' || c.issue.progress === 'approved') ? [c.issue] : []
+		);
+	// File all: one confirmation for the count, then each issue in turn through the same File; stoppable between issues,
+	// and an issue that fails is reported without stopping the rest.
+	let asking = $state('');
+	const bulk = $state({ repo: '', done: 0, total: 0, stop: false });
+	async function fileAll(repo: string) {
+		asking = '';
+		const list = fileable(repo);
+		Object.assign(bulk, { repo, done: 0, total: list.length, stop: false });
+		board.error = '';
+		const failed: string[] = [];
+		for (const i of list) {
+			if (bulk.stop) break;
+			try {
+				const got = (await issues.fileIssue({ id: i.id })).issue;
+				if (got) board.issues = board.issues.map((x) => (x.id === i.id ? got : x));
+			} catch (e) {
+				failed.push(`${i.title}: ${ConnectError.from(e).rawMessage}`);
+			}
+			bulk.done++;
+		}
+		if (failed.length) board.error = `${failed.length} of ${bulk.total} not filed. ${failed.join(' · ')}`;
+		bulk.repo = '';
+	}
 </script>
 
 <svelte:head><title>Goals · Anvil</title></svelte:head>
@@ -114,7 +143,7 @@
 			{:else if !filed && (i.forgejoRepo || i.itsaplanProject) && (i.progress === 'saved' || i.progress === 'approved') && c.lane !== 'done'}
 				<div class="flex items-center gap-2">
 					<span class="font-mono text-[11px] whitespace-nowrap text-muted-foreground">local</span>
-					<button type="button" class="{btn('ghost')} ml-auto whitespace-nowrap" disabled={!!filing} onclick={() => file(i)}
+					<button type="button" class="{btn('ghost')} ml-auto whitespace-nowrap" disabled={!!filing || !!bulk.repo} onclick={() => file(i)}
 						>{filing === i.id ? 'Filing…' : i.itsaplanProject ? 'File on itsaplan' : 'File on Forgejo'}</button
 					>
 				</div>
@@ -150,14 +179,28 @@
 					{/each}
 				</div>
 				{#each repos as repo (repo)}
+					{@const n = fileable(repo).length}
 					<!-- The raw path: the router decodes a link's #fragment before it looks the id up. -->
 					<details open id={repo} class="group scroll-mt-[26px] border-b border-border" data-testid="swimlane">
 						<!-- As wide as the visible board and held at its left, so the chevron stays in view when the board scrolls sideways. -->
 						<summary class="sticky left-0 flex h-8 w-[100cqw] cursor-pointer list-none items-center gap-2.5 border-b border-[var(--ds-line)] bg-[var(--ds-panel)] px-3 hover:bg-muted [&::-webkit-details-marker]:hidden">
 							<span class="font-sans text-[13px] font-medium text-foreground">{folderName(repo)}</span>
 							<span class="min-w-0 truncate font-mono text-[12px] text-muted-foreground" title={repo}>{repo}</span>
+							<!-- Its buttons don't fold the lane. -->
+							<span class="ml-auto flex flex-none items-center gap-2" role="presentation" onclick={(e) => e.preventDefault()}>
+								{#if bulk.repo === repo}
+									<span class="font-mono text-[12px] text-muted-foreground" data-testid="file-all-progress">Filing {bulk.done} of {bulk.total} on itsaplan</span>
+									<button type="button" class={btn('ghost')} disabled={bulk.stop} onclick={() => (bulk.stop = true)}>{bulk.stop ? 'Stopping…' : 'Stop'}</button>
+								{:else if asking === repo}
+									<span class="font-sans text-[12px] text-foreground">File {n} {n === 1 ? 'issue' : 'issues'} on itsaplan, with their comments?</span>
+									<button type="button" class={btn()} onclick={() => void fileAll(repo)}>File {n}</button>
+									<button type="button" class={btn('ghost')} onclick={() => (asking = '')}>Cancel</button>
+								{:else if n > 1}
+									<button type="button" class={btn('ghost')} disabled={!!bulk.repo || !!filing} onclick={() => (asking = repo)}>File all on itsaplan ({n})</button>
+								{/if}
+							</span>
 							<!-- Down while open, right while folded: the row says it folds. -->
-							<Icon name="chevron-down" size={14} class="ml-auto flex-none text-muted-foreground transition-transform group-[:not([open])]:-rotate-90" />
+							<Icon name="chevron-down" size={14} class="flex-none text-muted-foreground transition-transform group-[:not([open])]:-rotate-90" />
 						</summary>
 						<div class="grid grid-cols-5">
 							{#each COLUMNS as col, i (col.lane)}

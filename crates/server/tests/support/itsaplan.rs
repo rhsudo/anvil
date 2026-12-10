@@ -170,7 +170,10 @@ pub async fn fake() -> Fake {
                         {"id": 10, "projectId": 3, "name": "Backlog", "stateType": "backlog", "color": "#888", "position": 0},
                         {"id": 11, "projectId": 3, "name": "In progress", "stateType": "started", "color": "#08f", "position": 1},
                         {"id": 12, "projectId": 3, "name": "Done", "stateType": "completed", "color": "#0a0", "position": 2}],
-                    "issueTypes": [], "labels": [], "labelGroups": [], "customFields": [], "issueTemplates": [],
+                    "issueTypes": [{"id": 1, "projectId": 3, "name": "Feature", "icon": "star"},
+                                   {"id": 2, "projectId": 3, "name": "Bug", "icon": "bug"},
+                                   {"id": 3, "projectId": 3, "name": "Task", "icon": "check"}],
+                    "labels": [], "labelGroups": [], "customFields": [], "issueTemplates": [],
                     "assignees": [{"userId": "u-1", "name": "Rae Holt", "email": "rae@example.test", "kind": "member",
                                    "canReadWorkItems": true, "canAssign": true}],
                     "viewer": {"role": "member", "via": "project"}, "permissions": {}, "sharingEnabled": false}))

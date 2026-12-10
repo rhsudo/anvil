@@ -1524,11 +1524,19 @@ impl Db {
         self.ledger.commit(tx).await
     }
 
-    /// Files a saved issue in its repository's itsaplan project; Anvil keeps the new issue's id and key.
+    /// Files a saved issue in its repository's itsaplan project, as the itsaplan type closest to its own; Anvil keeps
+    /// the new issue's id and key. Its comments follow, oldest first, once the link is kept: a refused comment never
+    /// files the issue twice.
     async fn file_on_itsaplan(&self, saved: Issue) -> Result<Issue, AppError> {
         let itsaplan = crate::itsaplan::Itsaplan::new(self.pool.clone());
+        let kind = match saved.r#type.as_str() {
+            "bug" => "Bug",
+            "idea" => "Feature",
+            "work" | "correction" => "Task",
+            _ => "",
+        };
         let (made, key) = itsaplan
-            .create(&saved.itsaplan_project, &saved.title, &saved.body)
+            .create(&saved.itsaplan_project, &saved.title, &saved.body, kind)
             .await?;
         let mut tx = self.pool.begin().await?;
         sqlx::query(
@@ -1553,6 +1561,31 @@ impl Db {
         };
         ledger::record(&mut tx, &Actor::Reader, change).await?;
         self.ledger.commit(tx).await?;
+        let comments: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT at_ms, COALESCE(json_extract(to_json, '$.body'), '') FROM events \
+             WHERE subject = 'issue' AND subject_id = ? AND action = 'comment' ORDER BY at_ms, id",
+        )
+        .bind(&saved.id)
+        .fetch_all(&self.pool)
+        .await?;
+        let total = comments.len();
+        for (n, (at, body)) in comments.into_iter().enumerate() {
+            let text = format!(
+                "*From Anvil, {}*\n\n{}",
+                anvil_core::workbench::ms_iso(at),
+                body.trim()
+            );
+            if let Err(e) = itsaplan.comment(made, &text).await {
+                let why = match e {
+                    AppError::Invalid(m) | AppError::Precondition(m) | AppError::Host(m, _) => m,
+                    AppError::Db(d) => d.to_string(),
+                };
+                return Err(AppError::Precondition(format!(
+                    "Filed as {key}, but comment {} of {total} didn't reach itsaplan: {why}",
+                    n + 1
+                )));
+            }
+        }
         self.issue(&saved.id).await
     }
 
