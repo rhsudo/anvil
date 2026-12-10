@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use serde_json::{Value, json};
@@ -60,9 +60,10 @@ pub type Writes = Arc<Mutex<Vec<(String, Value)>>>;
 /// While set, every write is answered with this status (and `Retry-After` seconds, if any) and not made.
 pub type Down = Arc<Mutex<Option<(u16, Option<u64>)>>>;
 
-/// A fake itsaplan: its URL, the markers, and the writes it took.
+/// A fake itsaplan: its API base (`{web}/api`), its web address, the markers, and the writes it took.
 pub struct Fake {
     pub url: String,
+    pub web: String,
     pub revs: Revs,
     pub writes: Writes,
     pub down: Down,
@@ -141,10 +142,14 @@ pub async fn fake() -> Fake {
         issue: issue.clone(),
         doc: doc.clone(),
     };
-    let router = Router::new()
+    let api = Router::new()
         .route(
             "/me",
             get(|h: HeaderMap| async move {
+                // The key `denied` stands for an account itsaplan refuses: a 403 in its own words.
+                if h.get("x-api-key").is_some_and(|v| v == "denied") {
+                    return (StatusCode::FORBIDDEN, Json(json!({"error": "Account suspended"}))).into_response();
+                }
                 guarded(h, json!({"authenticated": true, "user": {
                     "id": "u-1", "name": "Rae Holt", "email": "rae@example.test", "emailVerified": true,
                     "timezone": "UTC", "isAgent": false}}))
@@ -362,11 +367,19 @@ pub async fn fake() -> Fake {
             ),
         )
         .with_state(shared);
+    // The web app at the root, as itsaplan serves it: `/me` sends a browser to sign in, pages are HTML.
+    let page = || async { Html("<!doctype html><title>itsaplan</title>") };
+    let router = Router::new()
+        .nest("/api", api)
+        .route("/me", get(|| async { Redirect::temporary("/login") }))
+        .route("/login", get(page))
+        .route("/pages/{*rest}", get(page));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
+    let web = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     Fake {
-        url,
+        url: format!("{web}/api"),
+        web,
         revs,
         writes,
         down,

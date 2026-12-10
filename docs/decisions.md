@@ -474,7 +474,10 @@ from the server, like Forgejo: rendering what itsaplan holds is a fixed step, so
   itsaplan see as much as the reader sees in Anvil; the reader acts in Anvil, and Anvil's code writes to itsaplan
   (groups 2 and 3). Local and Forgejo issues work as before.
 - **The key.** Settings → itsaplan takes its URL and an API key (`x-api-key`). `SignIn` asks `GET /me` first and stores
-  both (`itsaplan_url`, `itsaplan_key` in `settings`) only if itsaplan accepts the key. Like the Forgejo token: no
+  both (`itsaplan_url`, `itsaplan_key` in `settings`) only if itsaplan accepts the key. itsaplan serves its API under
+  `/api`, so when `{url}/me` does not answer as the API (a redirect, or a page) `SignIn` tries `{url}/api/me` and stores
+  the base that answered. itsaplan calls never follow redirects: a redirect is "not itsaplan", and the key never goes
+  to a redirect target. Like the Forgejo token: no
   response carries it, it lives in `Secret` (no `Display`, redacted `Debug`), it is never logged, and it never reaches
   a session's environment (`tests/itsaplan.rs`, `the_key_never_leaves`, runs the real binary and reads its output).
   Sign out forgets the key and keeps the URL.
