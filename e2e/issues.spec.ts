@@ -1,5 +1,5 @@
 import { toSessionPage } from './dock.ts';
-import { editor, editorText, typeIn } from './editor.ts';
+import { editor, editorText, focusedEditor, typeIn } from './editor.ts';
 import { expect, test, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -136,6 +136,7 @@ test('a New issue session proposes; the reader comments, denies, then approves w
 		await review.getByRole('button', { name: '+ Overall comment' }).click();
 		// It opens focused: typing goes to it, with no click that would clear the selection.
 		await expect(editor(review, 'Overall comment').locator('.monaco-editor.focused')).toBeVisible();
+		await expect.poll(() => focusedEditor(page)).toBe('Overall comment');
 		await page.keyboard.type('ok');
 		await expect.poll(() => editorText(review, 'Overall comment')).toBe('ok');
 		await expect(review.getByRole('group', { name: 'New comment' })).toBeHidden();
