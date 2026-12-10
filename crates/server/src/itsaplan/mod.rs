@@ -469,14 +469,101 @@ impl Itsaplan {
                     column: column.name,
                 })
             }
+            "bulk" => {
+                let initiative = a.initiative.trim().to_owned();
+                let priority = a.priority.trim().to_lowercase();
+                if initiative.is_empty() && priority.is_empty() {
+                    return Err(AppError::Invalid(
+                        "bulk needs an initiative or a priority to set.".into(),
+                    ));
+                }
+                if !priority.is_empty()
+                    && !["urgent", "high", "medium", "low"].contains(&priority.as_str())
+                {
+                    return Err(AppError::Invalid(format!(
+                        "No priority {priority:?}: urgent, high, medium or low."
+                    )));
+                }
+                let keys: Vec<String> = a
+                    .issues
+                    .iter()
+                    .map(|k| k.trim().to_uppercase())
+                    .filter(|k| !k.is_empty())
+                    .collect();
+                let Some(first) = keys.first() else {
+                    return Err(AppError::Invalid(
+                        "bulk needs issues: their keys, like ANV-12.".into(),
+                    ));
+                };
+                let prefix = first
+                    .rsplit_once('-')
+                    .map(|(p, _)| p)
+                    .unwrap_or_default()
+                    .to_owned();
+                if let Some(other) = keys
+                    .iter()
+                    .find(|k| k.rsplit_once('-').map(|(p, _)| p) != Some(prefix.as_str()))
+                {
+                    return Err(AppError::Invalid(format!(
+                        "bulk works on one project at a time: {other} isn't in {prefix}."
+                    )));
+                }
+                let projects = c.projects().await?;
+                let project = match projects
+                    .iter()
+                    .filter(|p| p.key.eq_ignore_ascii_case(&prefix))
+                    .collect::<Vec<_>>()
+                    .as_slice()
+                {
+                    [p] => p.r#ref.clone(),
+                    [] => return Err(AppError::Invalid(format!("No itsaplan project {prefix}."))),
+                    _ => {
+                        return Err(AppError::Invalid(format!(
+                            "Several projects have the key {prefix}; bulk can't tell them apart."
+                        )));
+                    }
+                };
+                let known = c.issues(&project).await?;
+                let mut issues: Vec<(i64, String, String)> = Vec::new();
+                for k in &keys {
+                    match known.iter().find(|i| i.identifier.eq_ignore_ascii_case(k)) {
+                        Some(i) if !issues.iter().any(|(id, ..)| *id == i.id) => {
+                            issues.push((i.id, i.identifier.clone(), i.title.clone()));
+                        }
+                        Some(_) => {}
+                        None => {
+                            return Err(AppError::Invalid(format!("No issue {k} in {project}.")));
+                        }
+                    }
+                }
+                let initiative = if initiative.is_empty() {
+                    None
+                } else {
+                    let found = c
+                        .initiatives(&project)
+                        .await?
+                        .into_iter()
+                        .find(|i| i.title.eq_ignore_ascii_case(&initiative));
+                    Some(match found {
+                        Some(i) => (Some(i.id), i.title),
+                        None => (None, initiative),
+                    })
+                };
+                Ok(Write::Bulk {
+                    project,
+                    issues,
+                    initiative,
+                    priority,
+                })
+            }
             other => Err(AppError::Invalid(format!(
-                "No action {other:?}: create, comment or move."
+                "No action {other:?}: create, comment, move or bulk."
             ))),
         }
     }
 
-    /// Makes an approved write: the issue it touched (its id and key) and what to tell the agent.
-    pub async fn apply(&self, w: &Write) -> Result<(i64, String, String), AppError> {
+    /// Makes an approved write: the issues it touched (id and key) and what to tell the agent.
+    pub async fn apply(&self, w: &Write) -> Result<(Vec<(i64, String)>, String), AppError> {
         Ok(match w {
             Write::Create {
                 project,
@@ -484,11 +571,12 @@ impl Itsaplan {
                 body,
             } => {
                 let (id, key) = self.create(project, title, body, "").await?;
-                (id, key.clone(), format!("Created {key} in {project}."))
+                let made = format!("Created {key} in {project}.");
+                (vec![(id, key)], made)
             }
             Write::Comment { issue, key, body } => {
                 self.comment(*issue, body).await?;
-                (*issue, key.clone(), format!("Commented on {key}."))
+                (vec![(*issue, key.clone())], format!("Commented on {key}."))
             }
             Write::Move {
                 issue,
@@ -497,7 +585,44 @@ impl Itsaplan {
                 column,
             } => {
                 self.move_issue(*issue, *column_id).await?;
-                (*issue, key.clone(), format!("Moved {key} to {column}."))
+                (
+                    vec![(*issue, key.clone())],
+                    format!("Moved {key} to {column}."),
+                )
+            }
+            Write::Bulk {
+                project,
+                issues,
+                initiative,
+                priority,
+            } => {
+                let c = self.client().await?;
+                let mut patch = serde_json::Map::new();
+                let mut said = Vec::new();
+                if let Some((id, title)) = initiative {
+                    // Made at approval, not when asked: a denied request leaves no initiative behind.
+                    let id = match id {
+                        Some(id) => *id,
+                        None => c.create_initiative(project, title).await?,
+                    };
+                    patch.insert("initiativeId".into(), id.into());
+                    said.push(format!("initiative {title}"));
+                }
+                if !priority.is_empty() {
+                    patch.insert("priority".into(), priority.as_str().into());
+                    said.push(format!("priority {priority}"));
+                }
+                let keys: Vec<String> = issues.iter().map(|(_, k, _)| k.clone()).collect();
+                let updated = c.bulk_update(project, &keys, patch.into()).await?;
+                let touched = issues.iter().map(|(id, k, _)| (*id, k.clone())).collect();
+                (
+                    touched,
+                    format!(
+                        "Set {} on {updated} of {} issues in {project}.",
+                        said.join(" and "),
+                        keys.len()
+                    ),
+                )
             }
         })
     }
@@ -729,7 +854,7 @@ pub async fn reference(pool: &SqlitePool, issue: &str) -> Result<Option<(i64, St
 /// An agent's request to write to itsaplan, as `propose_itsaplan` takes it.
 #[derive(Default)]
 pub struct Ask {
-    /// create | comment | move
+    /// create | comment | move | bulk
     pub action: String,
     /// The issue's key (comment, move).
     pub issue: String,
@@ -739,6 +864,12 @@ pub struct Ask {
     pub body: String,
     /// The column's name (move).
     pub column: String,
+    /// The issues' keys (bulk).
+    pub issues: Vec<String>,
+    /// An initiative's name, made if the project lacks it (bulk).
+    pub initiative: String,
+    /// urgent, high, medium or low (bulk).
+    pub priority: String,
 }
 
 /// A write the reader approves or denies, checked already; kept as the proposal's JSON.
@@ -761,6 +892,15 @@ pub enum Write {
         column_id: i64,
         column: String,
     },
+    /// One change to several issues of a project: each as (id, key, title).
+    Bulk {
+        project: String,
+        issues: Vec<(i64, String, String)>,
+        /// The initiative's id when it exists, else None (made on approval), and its name.
+        initiative: Option<(Option<i64>, String)>,
+        /// Empty: unchanged.
+        priority: String,
+    },
 }
 
 impl Write {
@@ -780,6 +920,36 @@ impl Write {
                 format!("Move {key} to {column}"),
                 format!("Move **{key}** to the **{column}** column."),
             ),
+            Write::Bulk {
+                project,
+                issues,
+                initiative,
+                priority,
+            } => {
+                let mut set = Vec::new();
+                if let Some((id, name)) = initiative {
+                    let new = if id.is_none() { " (new)" } else { "" };
+                    set.push(format!("initiative **{name}**{new}"));
+                }
+                if !priority.is_empty() {
+                    set.push(format!("priority **{priority}**"));
+                }
+                let list: String = issues
+                    .iter()
+                    .map(|(_, key, title)| format!("- **{key}** {title}\n"))
+                    .collect();
+                let n = match issues.len() {
+                    1 => "1 issue".to_owned(),
+                    n => format!("{n} issues"),
+                };
+                (
+                    format!(
+                        "Set {} on {n} in {project}",
+                        set.join(" and ").replace("**", "")
+                    ),
+                    format!("Set {} on {n}:\n\n{list}", set.join(" and ")),
+                )
+            }
         }
     }
 
