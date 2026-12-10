@@ -2,6 +2,7 @@
 //! recorded so tests can count reads. Only the endpoints `host.rs` calls exist.
 #![allow(dead_code)]
 
+pub mod goals;
 pub mod itsaplan;
 
 use std::collections::HashMap;
@@ -642,15 +643,15 @@ pub async fn start() -> (String, Shared) {
 
 /// Starts Anvil on `db` with the given clock, returning its base URL.
 pub async fn serve(db: &std::path::Path) -> String {
-    serve_with(db, None).await
+    serve_with(db, None).await.0
 }
 
-/// `serve`, with pi run from `config` (the fake pi in tests that need an AI review).
-#[allow(dead_code)]
+/// `serve`, with pi run from `config` (the fake pi in tests that need an AI review); and the itsaplan outbox, which a
+/// test sends at once instead of waiting for its timer.
 pub async fn serve_with(
     db: &std::path::Path,
     config: Option<anvil_server::ai::agent::PiConfig>,
-) -> String {
+) -> (String, anvil_server::itsaplan::mirror::Outbox) {
     // As `startup::start` does: a test run from Anvil (a verify) starts at its parent's limit.
     anvil_server::startup::raise_open_files();
     let mut actors = anvil_server::start_actors(
@@ -677,12 +678,13 @@ pub async fn serve_with(
     actors.terminals.cli().write(&socket).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
+    let outbox = actors.outbox.clone();
     tokio::spawn(async move {
         axum::serve(listener, anvil_server::app(&actors))
             .await
             .unwrap()
     });
-    base
+    (base, outbox)
 }
 
 pub async fn call(base: &str, method: &str, body: Value) -> (u16, Value) {

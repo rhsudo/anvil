@@ -1,6 +1,7 @@
 //! A fake itsaplan for the server's tests: shapes follow itsaplan's `apps/api/src/modules/*/model.ts`. Project
 //! core.ANV (id 3, columns 10 Backlog, 11 In progress, 12 Done) holds ANV-12 and ANV-13; a write is recorded, and one
-//! naming a column outside 10..=12 is refused as itsaplan refuses it.
+//! naming a column outside 10..=12 is refused as itsaplan refuses it. A test can fail every write (`down`), edit
+//! ANV-12 (`issue`) or the mirrored doc (`doc`) as a teammate would.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -56,23 +57,56 @@ pub fn other() -> Value {
 /// Every write the fake was asked for: `(method path, body)`.
 pub type Writes = Arc<Mutex<Vec<(String, Value)>>>;
 
+/// While set, every write is answered with this status (and `Retry-After` seconds, if any) and not made.
+pub type Down = Arc<Mutex<Option<(u16, Option<u64>)>>>;
+
 /// A fake itsaplan: its URL, the markers, and the writes it took.
 pub struct Fake {
     pub url: String,
     pub revs: Revs,
     pub writes: Writes,
+    pub down: Down,
+    /// ANV-12 as `/issues/12` answers it.
+    pub issue: Arc<Mutex<Value>>,
+    /// The document Anvil made: `{version, content}`.
+    pub doc: Arc<Mutex<Value>>,
 }
 
 #[derive(Clone)]
 struct Shared {
     revs: Revs,
     writes: Writes,
+    down: Down,
+    issue: Arc<Mutex<Value>>,
+    doc: Arc<Mutex<Value>>,
+}
+
+/// How many writes to `what` were made before this one: a made thing's id is counted from it.
+fn made(s: &Shared, what: &str) -> i64 {
+    s.writes
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(w, _)| w == what)
+        .count() as i64
+        - 1
 }
 
 /// A write, recorded; refused like itsaplan when the key is wrong or the column is not the project's.
 fn wrote(h: &HeaderMap, s: &Shared, what: String, body: Value) -> Option<Response> {
     if !ok(h) {
         return Some(refused());
+    }
+    if let Some((status, retry)) = *s.down.lock().unwrap() {
+        let mut r = (
+            StatusCode::from_u16(status).unwrap(),
+            Json(json!({"error": "itsaplan is down for maintenance"})),
+        )
+            .into_response();
+        if let Some(retry) = retry {
+            r.headers_mut().insert("retry-after", retry.into());
+        }
+        return Some(r);
     }
     if let Some(c) = body.get("columnId").and_then(Value::as_i64)
         && !(10..=12).contains(&c)
@@ -95,9 +129,17 @@ pub async fn fake() -> Fake {
         ("issue:12".to_owned(), "1".to_owned()),
     ])));
     let writes: Writes = Arc::default();
+    let (down, issue, doc): (Down, _, _) = (
+        Arc::default(),
+        Arc::new(Mutex::new(issue12())),
+        Arc::new(Mutex::new(json!({}))),
+    );
     let shared = Shared {
         revs: revs.clone(),
         writes: writes.clone(),
+        down: down.clone(),
+        issue: issue.clone(),
+        doc: doc.clone(),
     };
     let router = Router::new()
         .route(
@@ -132,10 +174,12 @@ pub async fn fake() -> Fake {
         .route(
             "/projects/{r}/issues",
             post(|h: HeaderMap, State(s): State<Shared>, UrlPath(r): UrlPath<String>, Json(b): Json<Value>| async move {
-                if let Some(no) = wrote(&h, &s, format!("POST /projects/{r}/issues"), b) {
+                let what = format!("POST /projects/{r}/issues");
+                if let Some(no) = wrote(&h, &s, what.clone(), b) {
                     return no;
                 }
-                (StatusCode::CREATED, Json(json!({"id": 40, "projectId": 3, "sequenceNumber": 40, "identifier": "ANV-40"})))
+                let n = 40 + made(&s, &what);
+                (StatusCode::CREATED, Json(json!({"id": n, "projectId": 3, "sequenceNumber": n, "identifier": format!("ANV-{n}")})))
                     .into_response()
             })
             .get(|h: HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
@@ -164,11 +208,49 @@ pub async fn fake() -> Fake {
             }),
         )
         .route(
+            "/issues/{id}/checklists",
+            post(|h: HeaderMap, State(s): State<Shared>, UrlPath(id): UrlPath<i64>, Json(b): Json<Value>| async move {
+                let what = format!("POST /issues/{id}/checklists");
+                if let Some(no) = wrote(&h, &s, what.clone(), b.clone()) {
+                    return no;
+                }
+                let n = 60 + made(&s, &what) + id;
+                (StatusCode::CREATED, Json(json!({"id": n, "title": b["title"], "position": 0, "items": []}))).into_response()
+            }),
+        )
+        .route(
+            "/checklists/{id}/items/batch",
+            post(|h: HeaderMap, State(s): State<Shared>, UrlPath(id): UrlPath<i64>, Json(b): Json<Value>| async move {
+                if let Some(no) = wrote(&h, &s, format!("POST /checklists/{id}/items/batch"), b.clone()) {
+                    return no;
+                }
+                let items: Vec<Value> = b["items"].as_array().unwrap().iter().enumerate()
+                    .map(|(i, it)| json!({"id": id * 100 + i as i64, "content": it["content"], "done": false, "position": i}))
+                    .collect();
+                (StatusCode::CREATED, Json(json!(items))).into_response()
+            }),
+        )
+        .route(
+            "/checklists/items/{id}",
+            patch(|h: HeaderMap, State(s): State<Shared>, UrlPath(id): UrlPath<i64>, Json(b): Json<Value>| async move {
+                wrote(&h, &s, format!("PATCH /checklists/items/{id}"), b.clone()).unwrap_or_else(|| {
+                    Json(json!({"id": id, "content": "", "done": b["done"], "position": 0})).into_response()
+                })
+            }),
+        )
+        .route(
+            "/projects/{r}/documents/{id}/issues",
+            post(|h: HeaderMap, State(s): State<Shared>, UrlPath((r, id)): UrlPath<(String, i64)>, Json(b): Json<Value>| async move {
+                wrote(&h, &s, format!("POST /projects/{r}/documents/{id}/issues"), b)
+                    .unwrap_or_else(|| (StatusCode::CREATED, Json(json!({"documentId": id}))).into_response())
+            }),
+        )
+        .route(
             "/issues/{id}",
             patch(|h: HeaderMap, State(s): State<Shared>, UrlPath(id): UrlPath<i64>, Json(b): Json<Value>| async move {
                 wrote(&h, &s, format!("PATCH /issues/{id}"), b).unwrap_or_else(|| Json(json!({"id": id})).into_response())
             })
-            .get(|h: HeaderMap| async move { guarded(h, issue12()) })
+            .get(|h: HeaderMap, State(s): State<Shared>| async move { guarded(h, s.issue.lock().unwrap().clone()) })
         )
         .route(
             "/issues/{id}/comments",
@@ -190,7 +272,14 @@ pub async fn fake() -> Fake {
         )
         .route(
             "/projects/{r}/documents",
-            get(|h: HeaderMap| async move {
+            post(|h: HeaderMap, State(s): State<Shared>, UrlPath(r): UrlPath<String>, Json(b): Json<Value>| async move {
+                if let Some(no) = wrote(&h, &s, format!("POST /projects/{r}/documents"), b.clone()) {
+                    return no;
+                }
+                *s.doc.lock().unwrap() = json!({"version": 1, "content": b["content"]});
+                (StatusCode::CREATED, Json(json!({"id": 50, "projectId": 3, "title": b["title"], "version": 1}))).into_response()
+            })
+            .get(|h: HeaderMap| async move {
                 guarded(h, json!([{"id": 5, "projectId": 3, "title": "Release notes", "metadata": {}, "fullWidth": false,
                     "isPrivate": false, "visibility": "public", "isLocked": false, "isPinned": false, "isFavorite": false,
                     "position": 0, "version": 4, "createdAt": "2026-12-01T10:00:00.000Z", "updatedAt": "2026-12-01T10:00:00.000Z"}]))
@@ -198,7 +287,20 @@ pub async fn fake() -> Fake {
         )
         .route(
             "/projects/{r}/documents/{id}",
-            get(|h: HeaderMap| async move {
+            patch(|h: HeaderMap, State(s): State<Shared>, UrlPath((r, id)): UrlPath<(String, i64)>, Json(b): Json<Value>| async move {
+                let at = s.doc.lock().unwrap()["version"].clone();
+                if b["version"] != at {
+                    return (StatusCode::CONFLICT,
+                            Json(json!({"error": "This document changed elsewhere. Reload it before continuing."}))).into_response();
+                }
+                if let Some(no) = wrote(&h, &s, format!("PATCH /projects/{r}/documents/{id}"), b.clone()) {
+                    return no;
+                }
+                let v = at.as_i64().unwrap() + 1;
+                *s.doc.lock().unwrap() = json!({"version": v, "content": b["content"]});
+                Json(json!({"id": id, "projectId": 3, "title": "Goal", "version": v})).into_response()
+            })
+            .get(|h: HeaderMap| async move {
                 guarded(h, json!({"id": 5, "projectId": 3, "title": "Release notes", "metadata": {}, "fullWidth": false,
                     "isPrivate": false, "visibility": "public", "isLocked": false, "isPinned": false, "isFavorite": false,
                     "position": 0, "version": 4, "createdAt": "2026-12-01T10:00:00.000Z",
@@ -263,7 +365,14 @@ pub async fn fake() -> Fake {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    Fake { url, revs, writes }
+    Fake {
+        url,
+        revs,
+        writes,
+        down,
+        issue,
+        doc,
+    }
 }
 
 /// ANV-12, in itsaplan's issue shape.

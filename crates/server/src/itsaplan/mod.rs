@@ -3,6 +3,7 @@
 //! one itsaplan project (`itsaplan_links`).
 
 pub mod host;
+pub mod mirror;
 
 use std::collections::HashMap;
 use std::time::Duration;

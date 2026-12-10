@@ -69,6 +69,7 @@ pub struct Actors {
     pub goals: local::goals::Goals,
     pub session_tools: local::session_tools::SessionTools,
     pub notify: local::notify::Notify,
+    pub outbox: itsaplan::mirror::Outbox,
 }
 
 /// Starts the domain actors under the supervision tree. Fails with the reason when a server cannot start.
@@ -112,6 +113,7 @@ pub async fn start_actors_with(
     let issues = local::issues::Issues::new(board.clone(), ledger.clone());
     let goals = local::goals::Goals::new(board.clone(), ledger.clone());
     let notify = local::notify::Notify::default();
+    let outbox = itsaplan::mirror::Outbox::default();
     let agent = ai::agent::Agent::new(ai::agent::PiConfig::new(
         &dirs::data_dir().unwrap_or_default().join("anvil"),
     ));
@@ -162,6 +164,8 @@ pub async fn start_actors_with(
                 goals.clone(),
                 sync_every,
             ),
+            // Every 5 s in the app (a twelfth of the sync interval), so a waiting write goes soon after itsaplan is back.
+            outbox.child_spec(itsaplan::Itsaplan::new(pool.clone()), sync_every / 12),
         ],
     )
     .await?;
@@ -184,6 +188,7 @@ pub async fn start_actors_with(
         issues,
         session_tools,
         notify,
+        outbox,
         auth,
         ai_reviews,
         guides,

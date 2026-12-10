@@ -8,329 +8,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use support::{call, serve_with, stream};
-
-/// An agent CLI stand-in that only waits: the test calls the MCP server itself (`anvil mcp`), as the CLI would.
-const FAKE: &str = "sh -c 'exec cat' fake";
-
-/// pi for finish_group's review: the fake, answering with the reply in `review.txt` (CLEAN unless a test writes
-/// another).
-const FAKE_PI: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../tests/fake-pi/fake-pi.mjs"
-);
-const MODELS: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../tests/fake-pi/models.json"
-);
-const CLEAN: &str = "Read the diff.\n<anvil-review:{NONCE}>\n{\"findings\": [], \"summary\": {\"correctness\": \
-                     \"Correct\", \"explanation\": \"Fine.\", \"confidence\": 0.9}}\n</anvil-review:{NONCE}>\n";
-/// One important finding.
-const FINDING: &str = "Read the diff.\n<anvil-review:{NONCE}>\n{\"findings\": [{\"file\": \"a.txt\", \"line\": 1, \
-                       \"end_line\": 1, \"severity\": \"important\", \"description\": \"a.txt loses its first value.\", \
-                       \"reasoning\": \"Traced its reader.\"}], \"summary\": {\"correctness\": \"Incorrect\", \
-                       \"explanation\": \"One bug.\", \"confidence\": 0.9}}\n</anvil-review:{NONCE}>\n";
-
-struct Anvil {
-    dir: tempfile::TempDir,
-    base: String,
-    work: tempfile::TempDir,
-}
-
-impl Anvil {
-    /// What the fake pi answers finish_group's next review with.
-    fn review_reply(&self, reply: &str) {
-        std::fs::write(self.dir.path().join("review.txt"), reply).unwrap();
-    }
-
-    /// The prompts the fake pi was sent.
-    fn pi_prompts(&self) -> String {
-        std::fs::read_to_string(self.dir.path().join("prompts.jsonl")).unwrap_or_default()
-    }
-
-    fn socket(&self) -> std::path::PathBuf {
-        self.dir.path().join("anvil.sock")
-    }
-
-    fn token(&self) -> String {
-        std::fs::read_to_string(self.dir.path().join("cli/mcp-token")).unwrap()
-    }
-
-    async fn pool(&self) -> sqlx::SqlitePool {
-        sqlx::SqlitePool::connect(&format!(
-            "sqlite://{}",
-            self.dir.path().join("anvil.db").display()
-        ))
-        .await
-        .unwrap()
-    }
-
-    async fn ok(&self, method: &str, body: Value) -> Value {
-        let (status, r) = call(&self.base, method, body).await;
-        assert_eq!(status, 200, "{method}: {r}");
-        r
-    }
-
-    async fn refused(&self, method: &str, body: Value) -> String {
-        let (status, r) = call(&self.base, method, body).await;
-        assert_ne!(status, 200, "{method} should be refused: {r}");
-        r.to_string()
-    }
-
-    /// Calls a tool from `session` in the background; the CLI's call waits for the reader.
-    fn tool(&self, session: &str, name: &str, args: Value) -> tokio::task::JoinHandle<String> {
-        let (socket, token, session, name) = (
-            self.socket(),
-            self.token(),
-            session.to_owned(),
-            name.to_owned(),
-        );
-        tokio::spawn(async move { mcp(&socket, &token, &session, &name, args).await })
-    }
-}
-
-async fn setup() -> Anvil {
-    setup_with(&[]).await
-}
-
-/// `setup`, with `env` added to the fake pi's environment.
-async fn setup_with(env: &[(&str, &str)]) -> Anvil {
-    anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
-    let dir = tempfile::tempdir().unwrap();
-    let agent_dir = dir.path().join("pi");
-    std::fs::create_dir_all(&agent_dir).unwrap();
-    std::fs::copy(MODELS, agent_dir.join("models.json")).unwrap();
-    std::fs::write(dir.path().join("review.txt"), CLEAN).unwrap();
-    let p = |n: &str| dir.path().join(n).display().to_string();
-    let config = anvil_server::ai::agent::PiConfig {
-        bin: FAKE_PI.into(),
-        agent_dir,
-        env: vec![
-            ("FAKE_PI_REPLIES".into(), p("review.txt")),
-            ("FAKE_PI_PROMPTS".into(), p("prompts.jsonl")),
-        ]
-        .into_iter()
-        .chain(env.iter().map(|(k, v)| ((*k).into(), (*v).into())))
-        .collect(),
-        timeout: Duration::from_secs(5),
-    };
-    let base = serve_with(&dir.path().join("anvil.db"), Some(config)).await;
-    let (status, _) = call(
-        &base,
-        "SettingsService/UpdateSettings",
-        json!({ "settings": { "terminals": { "claudeCommand": FAKE, "piCommand": FAKE } } }),
-    )
-    .await;
-    assert_eq!(status, 200);
-    Anvil {
-        dir,
-        base,
-        work: tempfile::tempdir().unwrap(),
-    }
-}
-
-/// One tool call through the relay a CLI runs (`anvil mcp`): its text answer, or the JSON-RPC error message.
-async fn mcp(socket: &Path, token: &str, session: &str, name: &str, args: Value) -> String {
-    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": { "name": name, "arguments": args,
-                    "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                               "io.modelcontextprotocol/clientCapabilities": {} } } });
-    let r = support::mcp_relay(socket, Some(token), session, &body)
-        .await
-        .unwrap();
-    r["result"]["content"][0]["text"]
-        .as_str()
-        .or(r["error"]["message"].as_str())
-        .unwrap_or_default()
-        .to_owned()
-}
-
-async fn proposals_until(base: &str, ok: impl Fn(&[Value]) -> bool) -> Vec<Value> {
-    let mut rx = stream(base, "IssueService/WatchProposals", json!({})).await;
-    let wait = async {
-        while let Some(m) = rx.recv().await {
-            let p = m["proposals"].as_array().cloned().unwrap_or_default();
-            if ok(&p) {
-                return p;
-            }
-        }
-        panic!("the proposals stream ended");
-    };
-    tokio::time::timeout(Duration::from_secs(10), wait)
-        .await
-        .expect("the proposals never got there")
-}
-
-async fn session_until(base: &str, id: &str, ok: impl Fn(&Value) -> bool) -> Value {
-    let mut rx = stream(base, "TerminalService/WatchTerminals", json!({})).await;
-    let wait = async {
-        while let Some(m) = rx.recv().await {
-            if let Some(s) = m["sessions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|s| s["id"] == id)
-                && ok(s)
-            {
-                return s.clone();
-            }
-        }
-        panic!("the terminals stream ended");
-    };
-    tokio::time::timeout(Duration::from_secs(10), wait)
-        .await
-        .expect("the session never got there")
-}
-
-async fn start(a: &Anvil, cwd: &Path, purpose: &str) -> String {
-    let r = a
-        .ok(
-            "TerminalService/StartTerminal",
-            json!({ "kind": "claude", "cwd": cwd, "prompt": "Reviews are slow", "purpose": purpose }),
-        )
-        .await;
-    r["session"]["id"].as_str().unwrap().to_owned()
-}
-
-/// An issue proposed and approved in a New issue session; saved unless `save` is false.
-async fn issue(a: &Anvil, save: bool) -> String {
-    let session = start(a, a.work.path(), "issue").await;
-    let waiting = a.tool(
-        &session,
-        "propose_issue",
-        json!({ "title": "Speed up reviews", "body": "Reviews are slow." }),
-    );
-    let p = proposals_until(&a.base, |p| {
-        p.iter().any(|p| p["sessionId"] == session.as_str())
-    })
-    .await;
-    let id = p
-        .iter()
-        .find(|p| p["sessionId"] == session.as_str())
-        .unwrap()["issueId"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    a.ok(
-        "IssueService/DecideProposal",
-        json!({ "sessionId": session, "decision": "DECISION_APPROVE" }),
-    )
-    .await;
-    assert!(waiting.await.unwrap().starts_with("approved"));
-    if save {
-        a.ok("IssueService/SaveIssue", json!({ "id": id })).await;
-    }
-    id
-}
-
-async fn start_setup(a: &Anvil, issue: &str) -> (String, String) {
-    let r = a
-        .ok(
-            "GoalService/StartSetup",
-            json!({ "issueId": issue, "kind": "claude" }),
-        )
-        .await;
-    (
-        r["goal"]["id"].as_str().unwrap().to_owned(),
-        r["sessionId"].as_str().unwrap().to_owned(),
-    )
-}
-
-async fn waiting(a: &Anvil, session: &str, kind: &str) -> Value {
-    let p = proposals_until(&a.base, |p| {
-        p.iter()
-            .any(|p| p["sessionId"] == session && p["kind"] == kind)
-    })
-    .await;
-    p.into_iter().find(|p| p["sessionId"] == session).unwrap()
-}
-
-async fn decide(a: &Anvil, session: &str, decision: &str, feedback: &str, result: Value) {
-    let json = if result.is_null() {
-        String::new()
-    } else {
-        result.to_string()
-    };
-    a.ok(
-        "GoalService/DecideGoalProposal",
-        json!({ "sessionId": session, "decision": decision, "feedback": feedback, "json": json }),
-    )
-    .await;
-}
-
-fn facts() -> Value {
-    json!([
-        { "id": "1", "text": "The Changes tab scrolls smoothly.", "automated": true },
-        { "id": "2", "text": "The reader sees a spinner.", "automated": false }
-    ])
-}
-
-/// Both facts accepted, the second edited.
-fn accepted() -> Value {
-    json!({ "facts": [
-        { "id": "1", "text": "The Changes tab scrolls smoothly.", "accepted": true, "automated": true },
-        { "id": "2", "text": "The reader sees a progress bar.", "accepted": true, "automated": false }
-    ] })
-}
-
-const PLAN: &str = "# Plan: faster reviews
-
-Virtualise the diff.
-
-## Group 1: Virtual list
-
-Facts: 1
-
-- [ ] Render only visible rows — verify: `cargo test -p anvil-core`
-
-## Group 2: Progress
-
-Facts: 2
-
-- [ ] Show a progress bar — verify: manual
-
-## Risks
-
-- Scroll position.
-";
-
-/// Facts accepted, then the plan proposed and decided: the setup session is ready to close.
-async fn through_plan(a: &Anvil, session: &str, decision: &str) -> String {
-    through_plan_with(a, session, decision, PLAN).await
-}
-
-async fn through_plan_with(a: &Anvil, session: &str, decision: &str, plan: &str) -> String {
-    let f = a.tool(session, "propose_facts", json!({ "facts": facts() }));
-    waiting(a, session, "facts").await;
-    decide(a, session, "DECISION_APPROVE", "", accepted()).await;
-    let got = f.await.unwrap();
-    assert!(got.starts_with("accepted"), "{got}");
-    assert!(
-        got.contains("- 2: The reader sees a progress bar. (manual check)"),
-        "the edit reaches the agent: {got}"
-    );
-    let p = a.tool(session, "propose_plan", json!({ "markdown": plan }));
-    let shown = waiting(a, session, "plan").await;
-    let groups: Value = serde_json::from_str(shown["json"].as_str().unwrap()).unwrap();
-    assert_eq!(groups["groups"].as_array().unwrap().len(), 2, "{shown}");
-    decide(a, session, decision, "", Value::Null).await;
-    p.await.unwrap()
-}
-
-/// A goal set up and closed: ready, two groups.
-async fn ready_goal(a: &Anvil) -> (String, String) {
-    let issue = issue(a, true).await;
-    let (goal, session) = start_setup(a, &issue).await;
-    through_plan(a, &session, "DECISION_APPROVE").await;
-    session_until(&a.base, &session, |s| s["canClose"] == true).await;
-    a.ok("TerminalService/CloseSession", json!({ "id": session }))
-        .await;
-    (goal, issue)
-}
-
-async fn get_goal(a: &Anvil, id: &str) -> Value {
-    a.ok("GoalService/GetGoal", json!({ "id": id })).await
-}
+use support::goals::*;
+use support::{call, stream};
 
 #[tokio::test]
 async fn setup_needs_a_saved_issue_and_one_live_goal_at_a_time() {
@@ -3813,4 +3492,80 @@ async fn a_goal_from_an_itsaplan_issue() {
     let (goal, _) = start_setup(&a, issue["id"].as_str().unwrap()).await;
     let g = a.ok("GoalService/GetGoal", json!({ "id": goal })).await;
     assert_eq!(g["goal"]["issueId"], issue["id"], "{g}");
+}
+
+#[tokio::test]
+async fn itsaplan_keys_in_branch_and_pr() {
+    let a = setup().await;
+    let (forge, shared) = support::start().await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": forge } }),
+    )
+    .await;
+    a.ok("AuthService/SetToken", json!({ "token": support::TOKEN }))
+        .await;
+    repository(&a);
+    let itsaplan = support::itsaplan::fake().await;
+    let (goal, session, _) = tracked_goal(&a, &itsaplan).await;
+    through_plan_with(&a, &session, "DECISION_APPROVE", GROUPS).await;
+    session_until(&a.base, &session, |s| s["canClose"] == true).await;
+    a.ok("TerminalService/CloseSession", json!({ "id": session }))
+        .await;
+    let bare = a.dir.path().join("origin.git");
+    let url = format!("{forge}/rh/anvil.git");
+    git(a.work.path(), &["remote", "set-url", "origin", &url]);
+    git(
+        a.work.path(),
+        &["config", &format!("url.{}.insteadOf", bare.display()), &url],
+    );
+    a.outbox.check().await.unwrap();
+
+    // The branch starts with the issue's key, so itsaplan links it to ANV-12.
+    let session = start_group(&a, &goal, 1).await;
+    let got = get_goal(&a, &goal).await;
+    let slug = got["goal"]["slug"].as_str().unwrap();
+    assert_eq!(
+        group(&got, 1)["branch"],
+        format!("ANV-12-{slug}-1"),
+        "{got}"
+    );
+
+    // itsaplan down: the steps complete all the same, and their ticks wait.
+    *itsaplan.down.lock().unwrap() = Some((503, None));
+    group_one_done(&a, &goal, &session, "a\n").await;
+    a.outbox.check().await.unwrap();
+    let got = get_goal(&a, &goal).await;
+    assert!(group(&got, 1)["steps"][1]["doneMs"].is_string(), "{got}");
+    assert_eq!(got["itsaplan"]["waiting"], 2, "{got}");
+    // Back: both items of group 1's checklist are ticked.
+    *itsaplan.down.lock().unwrap() = None;
+    a.outbox.check().await.unwrap();
+    let ticks: Vec<String> = support::goals::wrote(&itsaplan)
+        .into_iter()
+        .filter(|w| w.starts_with("PATCH /checklists/items/"))
+        .collect();
+    assert_eq!(
+        ticks,
+        [
+            r#"PATCH /checklists/items/10000 {"done":true}"#,
+            r#"PATCH /checklists/items/10001 {"done":true}"#
+        ]
+    );
+
+    // Group 1 of 2: its PR refers to the issue; the last group's closes it (pr_text's unit test).
+    finished(&a, &session).await;
+    a.ok("TerminalService/CloseSession", json!({ "id": session }))
+        .await;
+    let (_, body) = shared
+        .lock()
+        .unwrap()
+        .writes
+        .iter()
+        .find(|(c, _)| c.ends_with("/pulls"))
+        .cloned()
+        .unwrap();
+    let text = body["body"].as_str().unwrap();
+    assert!(text.trim_end().ends_with("Refs ANV-12"), "{text}");
+    assert_eq!(body["head"], format!("ANV-12-{slug}-1"), "{body}");
 }

@@ -59,6 +59,14 @@
 		return () => clearInterval(timer);
 	});
 
+	// Writes to itsaplan still waiting: read again every 5 s, as the outbox sends them.
+	const mirroring = $derived((got?.itsaplan?.waiting ?? 0) > 0);
+	$effect(() => {
+		if (!mirroring) return;
+		const timer = setInterval(() => void act(async () => {}), 5_000);
+		return () => clearInterval(timer);
+	});
+
 	const g = $derived(got?.goal);
 	const goalLink = (other: string) => `${resolve('/local/goal')}?id=${encodeURIComponent(other)}`;
 	function decision(stage: string, json: string) {
@@ -127,6 +135,18 @@
 				{#if g.continuedById}<a class="{tag} text-[var(--ds-brand)] hover:bg-accent hover:underline" href={goalLink(g.continuedById)}>Continued by a new goal →</a>{/if}
 				{#if g.sessionId && g.progress === 'setup'}<button type="button" class="{tag} text-[var(--ds-brand)] hover:bg-accent" onclick={() => openSession(g.sessionId)}>Open the setup session</button>{/if}
 			</div>
+			<!-- Its itsaplan mirror: the issue and the published doc, the writes still waiting, a doc left as a teammate edited it, and teammates' changes. -->
+			{#if got.itsaplan}
+				{@const m = got.itsaplan}
+				<div data-testid="goal-itsaplan" class="flex flex-wrap items-center gap-1.5 border-b border-border px-6 py-2">
+					<span class="text-muted-foreground">itsaplan</span>
+					<a class="{tag} text-[var(--ds-brand)] hover:bg-accent hover:underline" href="{resolve('/itsaplan/issue')}?id={m.issueId}">{m.key}</a>
+					{#if m.docId}<a class="{tag} text-[var(--ds-brand)] hover:bg-accent hover:underline" href="{resolve('/itsaplan/doc')}?project={encodeURIComponent(m.projectRef)}&id={m.docId}">Plan doc</a>{/if}
+					{#if m.waiting}<span class="{pill} {toneText('warn')}" title={m.error}>{m.waiting} {m.waiting === 1 ? 'write' : 'writes'} waiting{m.error ? `: ${m.error}` : ''}</span>{/if}
+					{#if m.conflict}<span class="{pill} {toneText('warn')}">A teammate edited the doc; Anvil didn't overwrite it</span>{/if}
+					{#if m.changed.length}<span class="{pill} {toneText('info')}">Changed in itsaplan: {m.changed.join('; ')}</span>{/if}
+				</div>
+			{/if}
 			{#if g.endedReason || g.progress === 'ready' || g.progress === 'ended' || g.progress === 'done'}
 				<div class="flex flex-col gap-2 border-b border-border px-6 py-3">
 					{#if g.endedReason}<p class="m-0">Ended here: {g.endedReason}</p>{/if}

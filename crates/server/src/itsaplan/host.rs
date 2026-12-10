@@ -17,6 +17,8 @@ use crate::forgejo::host::Secret;
 pub struct Failure {
     pub message: String,
     pub kind: HostFailure,
+    /// Seconds itsaplan asked to wait before trying again (`Retry-After`).
+    pub retry_after: Option<u64>,
 }
 
 pub type Result<T> = std::result::Result<T, Failure>;
@@ -75,6 +77,7 @@ impl Client {
                 self.base
             ),
             kind: HostFailure::Network,
+            retry_after: None,
         };
         let mut req = self
             .http
@@ -93,6 +96,7 @@ impl Client {
                     self.base
                 ),
                 kind: HostFailure::Other(0),
+                retry_after: None,
             });
         }
         let retry = res
@@ -158,6 +162,7 @@ impl Client {
             return Err(Failure {
                 message: format!("{key} is not an itsaplan issue key (like ANV-12)."),
                 kind: HostFailure::Other(400),
+                retry_after: None,
             });
         };
         let refs = self
@@ -267,6 +272,105 @@ impl Client {
         .map(drop)
     }
 
+    /// A subtask of `parent`, in the same project and column.
+    pub async fn create_subtask(
+        &self,
+        r#ref: &str,
+        parent: i64,
+        title: &str,
+        description: &str,
+        column: i64,
+    ) -> Result<Created> {
+        let body = json!({ "title": title, "description": description, "columnId": column, "parentId": parent });
+        self.write(
+            Method::POST,
+            &format!("/projects/{}/issues", seg(r#ref)),
+            body,
+        )
+        .await
+    }
+
+    /// A new document in a project: its id and version.
+    pub async fn create_document(
+        &self,
+        r#ref: &str,
+        title: &str,
+        content: &str,
+    ) -> Result<Versioned> {
+        self.write(
+            Method::POST,
+            &format!("/projects/{}/documents", seg(r#ref)),
+            json!({ "title": title, "content": content }),
+        )
+        .await
+    }
+
+    /// The document listed on the issue's page.
+    pub async fn link_document(&self, r#ref: &str, document: i64, issue: i64) -> Result<()> {
+        self.write::<Value>(
+            Method::POST,
+            &format!("/projects/{}/documents/{document}/issues", seg(r#ref)),
+            json!({ "issueId": issue }),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// The document's content replaced, only if it is still at `version`: itsaplan answers 409 when someone else
+    /// changed it since.
+    pub async fn update_document(
+        &self,
+        r#ref: &str,
+        document: i64,
+        version: i64,
+        content: &str,
+    ) -> Result<Versioned> {
+        self.write(
+            Method::PATCH,
+            &format!("/projects/{}/documents/{document}", seg(r#ref)),
+            json!({ "version": version, "content": content }),
+        )
+        .await
+    }
+
+    /// An empty checklist on an issue: its id.
+    pub async fn create_checklist(&self, issue: i64, title: &str) -> Result<i64> {
+        Ok(self
+            .write::<Id>(
+                Method::POST,
+                &format!("/issues/{issue}/checklists"),
+                json!({ "title": title }),
+            )
+            .await?
+            .id)
+    }
+
+    /// Items appended to a checklist, all or none: their ids, in order.
+    pub async fn add_items(&self, checklist: i64, items: &[String]) -> Result<Vec<i64>> {
+        let items: Vec<Value> = items.iter().map(|c| json!({ "content": c })).collect();
+        Ok(self
+            .write::<Vec<Id>>(
+                Method::POST,
+                &format!("/checklists/{checklist}/items/batch"),
+                json!({ "items": items }),
+            )
+            .await?
+            .into_iter()
+            .map(|i| i.id)
+            .collect())
+    }
+
+    /// A checklist item ticked.
+    pub async fn tick(&self, item: i64) -> Result<()> {
+        self.write::<Value>(
+            Method::PATCH,
+            &format!("/checklists/items/{item}"),
+            json!({ "done": true }),
+        )
+        .await
+        .map(drop)
+    }
+
     /// Each scope's change marker: opaque, compared for equality only.
     pub async fn revs(&self, scopes: &[String]) -> Result<HashMap<String, String>> {
         Ok(self
@@ -293,7 +397,11 @@ fn failure(status: StatusCode, said: &str, retry: Option<&str>) -> Failure {
         ),
         s => format!("itsaplan answered with an error ({s}){}", tail(said)),
     };
-    Failure { message, kind }
+    Failure {
+        message,
+        kind,
+        retry_after: retry.and_then(|r| r.trim().parse().ok()),
+    }
 }
 
 fn tail(said: &str) -> String {
@@ -417,6 +525,17 @@ pub struct ChecklistItem {
 pub struct Created {
     pub id: i64,
     pub identifier: String,
+}
+
+#[derive(Deserialize)]
+struct Id {
+    id: i64,
+}
+
+#[derive(Deserialize)]
+pub struct Versioned {
+    pub id: i64,
+    pub version: i64,
 }
 
 #[derive(Deserialize)]
