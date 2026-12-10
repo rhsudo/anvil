@@ -11,6 +11,10 @@ export async function typeIn(page: Page, scope: Page | Locator, label: string, t
 	await page.keyboard.insertText(text);
 }
 
+/** The label of the editor the keyboard is in, or '' (Monaco shows `.focused` before its input takes keys). */
+export const focusedEditor = (page: Page) =>
+	page.evaluate(() => document.activeElement?.closest('[data-testid="editor"]')?.getAttribute('aria-label') ?? '');
+
 /** What the editor `label` shows (Monaco draws spaces as no-break spaces). */
 export async function editorText(scope: Page | Locator, label: string) {
 	return ((await editor(scope, label).locator('.view-lines').textContent()) ?? '').replaceAll(' ', ' ');
