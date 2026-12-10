@@ -112,6 +112,87 @@ async fn sign_in_checks_the_key_first_and_sign_out_forgets_it() {
     assert_eq!(m["error"]["code"], "failed_precondition", "{m}");
 }
 
+#[tokio::test]
+async fn sign_in_with_the_web_address() {
+    let Fake { url, web, .. } = fake().await;
+    let (_dir, base) = anvil().await;
+
+    // `/me` at the web address redirects to `/login`: not itsaplan, so `/api` is tried and stored.
+    for given in [web.clone(), format!("{web}/"), format!("{url}/")] {
+        let (status, r) = call(
+            &base,
+            "ItsaplanService/SignIn",
+            json!({"url": given, "key": key()}),
+        )
+        .await;
+        assert_eq!(status, 200, "{given}: {r}");
+        let (_, r) = call(&base, "ItsaplanService/GetStatus", json!({})).await;
+        assert_eq!(r["status"]["signedIn"], true, "{given}: {r}");
+        assert_eq!(r["status"]["url"], url, "{given}: {r}");
+    }
+}
+
+#[tokio::test]
+async fn sign_in_fails_where_neither_base_is_itsaplan_and_a_wrong_key_is_still_the_key() {
+    let Fake { url, web, .. } = fake().await;
+    let (_dir, base) = anvil().await;
+
+    // Pages at both `{given}/me` and `{given}/api/me`: the URL is wrong, and nothing is stored.
+    let (status, r) = call(
+        &base,
+        "ItsaplanService/SignIn",
+        json!({"url": format!("{web}/pages/x"), "key": key()}),
+    )
+    .await;
+    assert_ne!(status, 200, "{r}");
+    assert!(
+        r["message"]
+            .as_str()
+            .unwrap()
+            .contains("did not answer as itsaplan does. Check the URL."),
+        "{r}"
+    );
+    let (_, r) = call(&base, "ItsaplanService/GetStatus", json!({})).await;
+    assert_eq!(r["status"].get("signedIn"), None, "{r}");
+    assert_eq!(r["status"].get("url"), None, "no URL stored: {r}");
+
+    // A wrong key is reported as the key, at the web address (via the fallback) and at `/api` itself.
+    for given in [web.clone(), url] {
+        let (status, r) = call(
+            &base,
+            "ItsaplanService/SignIn",
+            json!({"url": given, "key": "nope"}),
+        )
+        .await;
+        assert_eq!(status, 401, "{given}: {r}");
+        assert!(
+            r["message"]
+                .as_str()
+                .unwrap()
+                .contains("rejected the API key"),
+            "{given}: {r}"
+        );
+    }
+    let (_, r) = call(&base, "ItsaplanService/GetStatus", json!({})).await;
+    assert_eq!(r["status"].get("url"), None, "{r}");
+
+    // itsaplan refusing at `/api` is its answer, not a wrong URL: the reader gets its words.
+    let (status, r) = call(
+        &base,
+        "ItsaplanService/SignIn",
+        json!({"url": web, "key": "denied"}),
+    )
+    .await;
+    assert_ne!(status, 200, "{r}");
+    assert!(
+        r["message"]
+            .as_str()
+            .unwrap()
+            .contains("itsaplan denied access: Account suspended"),
+        "{r}"
+    );
+}
+
 /// Every itsaplan RPC's answer, as JSON text, with the reader signed in and a repository linked.
 async fn every_answer(base: &str, repo: &str) -> Vec<String> {
     let mut out = vec![];

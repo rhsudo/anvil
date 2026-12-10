@@ -127,7 +127,21 @@ impl Itsaplan {
         if key.0.is_empty() {
             return Err(AppError::Invalid("Enter an itsaplan API key.".into()));
         }
-        let user = Client::new(&url, key.clone()).me().await?;
+        // The web address (https://plan.example) is not the API: itsaplan serves that under `/api`.
+        let (url, user) = match Client::new(&url, key.clone()).me().await {
+            Err(f) if f.kind == HostFailure::Other(0) => {
+                let api = format!("{url}/api");
+                match Client::new(&api, key.clone()).me().await {
+                    Ok(user) => (api, user),
+                    // Not the API at `/api` either: the URL they gave was wrong. Anything else is itsaplan's answer.
+                    Err(g) if matches!(g.kind, HostFailure::Other(0) | HostFailure::NotFound) => {
+                        return Err(f.into());
+                    }
+                    Err(g) => return Err(g.into()),
+                }
+            }
+            r => (url, r?),
+        };
         let mut tx = self.pool.begin().await?;
         for (k, v) in [(URL, url.as_str()), (KEY, key.0.as_str())] {
             sqlx::query(

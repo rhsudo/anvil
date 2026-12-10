@@ -41,6 +41,8 @@ impl Client {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .user_agent(concat!("anvil/", env!("CARGO_PKG_VERSION")))
+            // A redirect means a web page (itsaplan's `/me` sends a browser to `/login`), never the API.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap_or_default();
         Self {
@@ -90,14 +92,10 @@ impl Client {
         let res = req.send().await.map_err(network)?;
         let status = res.status();
         if status.is_success() {
-            return res.json().await.map_err(|_| Failure {
-                message: format!(
-                    "{} did not answer as itsaplan does. Check the URL.",
-                    self.base
-                ),
-                kind: HostFailure::Other(0),
-                retry_after: None,
-            });
+            return res.json().await.map_err(|_| self.not_itsaplan());
+        }
+        if status.is_redirection() {
+            return Err(self.not_itsaplan());
         }
         let retry = res
             .headers()
@@ -110,6 +108,18 @@ impl Client {
             .map(|b| b.error)
             .unwrap_or_default();
         Err(failure(status, &said, retry.as_deref()))
+    }
+
+    /// The base answered, but not as itsaplan's API: a redirect or a page.
+    fn not_itsaplan(&self) -> Failure {
+        Failure {
+            message: format!(
+                "{} did not answer as itsaplan does. Check the URL.",
+                self.base
+            ),
+            kind: HostFailure::Other(0),
+            retry_after: None,
+        }
     }
 
     /// Who the key belongs to.
