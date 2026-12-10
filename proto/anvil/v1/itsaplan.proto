@@ -2,6 +2,8 @@ syntax = "proto3";
 
 package anvil.v1;
 
+import "anvil/v1/issue.proto";
+
 // itsaplan, a project tracker with docs, read through its REST API with the reader's API key. The key goes in through
 // SignIn and never comes back out. A repository on Local can be linked to one itsaplan project.
 service ItsaplanService {
@@ -16,11 +18,24 @@ service ItsaplanService {
   rpc GetProject(GetProjectRequest) returns (GetProjectResponse);
   rpc GetItsaplanIssue(GetItsaplanIssueRequest) returns (GetItsaplanIssueResponse);
   rpc GetDocument(GetDocumentRequest) returns (GetDocumentResponse);
+  // The Anvil issue for an itsaplan issue, in the repository linked to its project: made once (filed already), then
+  // the same one. A goal is set up from it as from any issue.
+  rpc TrackItsaplanIssue(TrackItsaplanIssueRequest) returns (TrackItsaplanIssueResponse);
+  // A comment by the key's owner.
+  rpc CommentItsaplanIssue(CommentItsaplanIssueRequest) returns (CommentItsaplanIssueResponse);
+  // Moves the issue to another column of its project.
+  rpc MoveItsaplanIssue(MoveItsaplanIssueRequest) returns (MoveItsaplanIssueResponse);
+  // The reader's decision on a write an agent asked for (propose_itsaplan, a proposal of kind `itsaplan`): approved,
+  // Anvil makes it and the agent hears what was made; denied, nothing is written.
+  rpc DecideItsaplanProposal(DecideItsaplanProposalRequest) returns (DecideItsaplanProposalResponse);
   // The projects a repository could be linked to, the one whose connected repository matches its origin first.
   rpc SuggestLink(SuggestLinkRequest) returns (SuggestLinkResponse);
   rpc LinkRepository(LinkRepositoryRequest) returns (LinkRepositoryResponse);
   rpc UnlinkRepository(UnlinkRepositoryRequest) returns (UnlinkRepositoryResponse);
   rpc ListLinks(ListLinksRequest) returns (ListLinksResponse);
+  // The issues assigned to the signed-in user in the projects linked to repositories on Local: the board's itsaplan
+  // cards. Empty when signed out.
+  rpc ListAssigned(ListAssignedRequest) returns (ListAssignedResponse);
   // A message each time one of the scopes' change markers moves (itsaplan's /sync/rev, polled): refetch then.
   rpc WatchItsaplan(WatchItsaplanRequest) returns (stream WatchItsaplanResponse);
 }
@@ -155,7 +170,40 @@ message GetItsaplanIssueResponse {
   repeated ItsaplanDocumentSummary documents = 7;
   // Newest first.
   repeated ItsaplanFeedEntry feed = 8;
+  // The project's columns, in board order: where the issue can move.
+  repeated ItsaplanColumn columns = 9;
 }
+
+message TrackItsaplanIssueRequest {
+  int64 id = 1;
+}
+
+message TrackItsaplanIssueResponse {
+  Issue issue = 1;
+}
+
+message CommentItsaplanIssueRequest {
+  int64 id = 1;
+  // Markdown.
+  string body = 2;
+}
+
+message CommentItsaplanIssueResponse {}
+
+message MoveItsaplanIssueRequest {
+  int64 id = 1;
+  int64 column_id = 2;
+}
+
+message MoveItsaplanIssueResponse {}
+
+message DecideItsaplanProposalRequest {
+  string session_id = 1;
+  Decision decision = 2;
+  string feedback = 3;
+}
+
+message DecideItsaplanProposalResponse {}
 
 message GetDocumentRequest {
   // The project's ref.
@@ -206,6 +254,23 @@ message ListLinksRequest {}
 
 message ListLinksResponse {
   repeated ItsaplanLink links = 1;
+}
+
+message ListAssignedRequest {}
+
+message ItsaplanAssigned {
+  ItsaplanIssueSummary issue = 1;
+  // The project's ref.
+  string project = 2;
+  string column = 3;
+  // backlog | unstarted | started | completed | canceled
+  string state_type = 4;
+  // The repository on Local linked to the project.
+  string path = 5;
+}
+
+message ListAssignedResponse {
+  repeated ItsaplanAssigned issues = 1;
 }
 
 message WatchItsaplanRequest {

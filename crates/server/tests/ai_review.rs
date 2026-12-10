@@ -657,6 +657,7 @@ async fn a_terminal_agent_reads_its_folders_ai_review() {
         actors.terminals.clone(),
         actors.pr.clone(),
         actors.ai_reviews.clone(),
+        anvil_server::itsaplan::Itsaplan::new(actors.pool.clone()),
     )
     .unwrap();
     actors.terminals.cli().write(&socket).unwrap();

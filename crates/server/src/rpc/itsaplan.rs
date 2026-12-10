@@ -1,9 +1,14 @@
 use super::*;
 
-use crate::itsaplan::{Itsaplan, MAX_SCOPES};
+use crate::itsaplan::{Itsaplan, MAX_SCOPES, Write};
+use crate::local::ledger::Actor;
+use crate::local::proposals::Answer;
 
 pub struct ItsaplanSvc {
     pub itsaplan: Itsaplan,
+    pub issues: crate::local::issues::Issues,
+    /// One decision at a time: a second Approve finds the write made and its proposal gone, never writes twice.
+    pub deciding: tokio::sync::Mutex<()>,
 }
 
 impl ItsaplanService for ItsaplanSvc {
@@ -69,6 +74,96 @@ impl ItsaplanService for ItsaplanSvc {
     ) -> ServiceResult<GetItsaplanIssueResponse> {
         let id = request.to_owned_message().id;
         Response::ok(self.itsaplan.issue(id).await.map_err(app_error)?)
+    }
+
+    async fn track_itsaplan_issue(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, TrackItsaplanIssueRequest>,
+    ) -> ServiceResult<TrackItsaplanIssueResponse> {
+        let id = request.to_owned_message().id;
+        let tracked = self.itsaplan.tracked(id).await.map_err(app_error)?;
+        Response::ok(TrackItsaplanIssueResponse {
+            issue: Some(self.issues.track(tracked).await.map_err(app_error)?).into(),
+            ..Default::default()
+        })
+    }
+
+    async fn comment_itsaplan_issue(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, CommentItsaplanIssueRequest>,
+    ) -> ServiceResult<CommentItsaplanIssueResponse> {
+        let r = request.to_owned_message();
+        self.itsaplan
+            .comment(r.id, &r.body)
+            .await
+            .map_err(app_error)?;
+        Response::ok(CommentItsaplanIssueResponse::default())
+    }
+
+    async fn move_itsaplan_issue(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, MoveItsaplanIssueRequest>,
+    ) -> ServiceResult<MoveItsaplanIssueResponse> {
+        let r = request.to_owned_message();
+        self.itsaplan
+            .move_issue(r.id, r.column_id)
+            .await
+            .map_err(app_error)?;
+        Response::ok(MoveItsaplanIssueResponse::default())
+    }
+
+    async fn decide_itsaplan_proposal(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, DecideItsaplanProposalRequest>,
+    ) -> ServiceResult<DecideItsaplanProposalResponse> {
+        let r = request.to_owned_message();
+        let decision = r.decision.as_known().unwrap_or_default();
+        let _turn = self.deciding.lock().await;
+        let board = self.issues.board();
+        let p = board
+            .get(&r.session_id)
+            .await
+            .map_err(app_error)?
+            .filter(|p| p.kind == "itsaplan");
+        let Some(p) = p else {
+            return Err(ConnectError::failed_precondition(
+                "No itsaplan write is waiting in that session.",
+            ));
+        };
+        let write: Write = serde_json::from_str(&p.json)
+            .map_err(|e| ConnectError::internal(format!("The waiting write is unreadable: {e}")))?;
+        let (made, note) = match decision {
+            Decision::DECISION_DENY => (String::new(), None),
+            Decision::DECISION_APPROVE | Decision::DECISION_APPROVE_WITH_FEEDBACK => {
+                // A refusal by itsaplan leaves the proposal waiting, for the reader to try again or deny.
+                let (id, key, made) = self.itsaplan.apply(&write).await.map_err(app_error)?;
+                let to = serde_json::json!({ "write": write, "key": key, "made": made });
+                (made, Some((id, to)))
+            }
+            _ => return Err(ConnectError::invalid_argument("Choose a decision.")),
+        };
+        // Answered as soon as the write is made: a proposal left waiting would be approved, and written, twice.
+        let answer = Answer::Decided {
+            decision,
+            feedback: r.feedback.trim().to_owned(),
+            json: made,
+        };
+        board
+            .answer(&r.session_id, p.n, answer)
+            .await
+            .map_err(app_error)?;
+        if let Some((id, to)) = note {
+            let actor = Actor::Session(r.session_id.clone());
+            // The write stands either way; only its line in the Anvil issue's history is missing.
+            if let Err(e) = self.issues.note_itsaplan(actor, id, to).await {
+                eprintln!("anvil: noting an itsaplan write in its issue's history failed: {e:?}");
+            }
+        }
+        Response::ok(DecideItsaplanProposalResponse::default())
     }
 
     async fn get_document(
@@ -138,6 +233,17 @@ impl ItsaplanService for ItsaplanSvc {
     ) -> ServiceResult<ListLinksResponse> {
         Response::ok(ListLinksResponse {
             links: self.itsaplan.links().await.map_err(app_error)?,
+            ..Default::default()
+        })
+    }
+
+    async fn list_assigned(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, ListAssignedRequest>,
+    ) -> ServiceResult<ListAssignedResponse> {
+        Response::ok(ListAssignedResponse {
+            issues: self.itsaplan.assigned().await.map_err(app_error)?,
             ..Default::default()
         })
     }

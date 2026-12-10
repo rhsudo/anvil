@@ -488,4 +488,18 @@ from the server, like Forgejo: rendering what itsaplan holds is a fixed step, so
   the ones that moved; the page refetches. The first poll only records where they stand, and a failed poll is not a
   change.
 - **Shapes.** `itsaplan/host.rs` reads only the fields Anvil uses, from itsaplan's `apps/api/src/modules/*/model.ts`.
-  The fakes in `tests/itsaplan.rs` and `e2e/itsaplan.spec.ts` copy them; tests never call a real instance.
+  The fakes in `tests/support/itsaplan.rs` and `e2e/itsaplan.spec.ts` copy them; tests never call a real instance.
+- **Writes (group 2).** The reader comments on and moves an itsaplan issue from its page. An issue in a linked
+  repository files in the linked project (its first `backlog` column, else `unstarted`, else the first), never on
+  Forgejo; Set up goal on an itsaplan issue makes one Anvil issue for it, filed already, in the repository linked to its
+  project. Either way the pair is kept in `itsaplan_issues` (its own table: the `issues` row is already sqlx's
+  16-column tuple), and the issue carries `itsaplan_id`, `itsaplan_key` and the linked `itsaplan_project`. itsaplan's
+  400 or 422 is the request's fault, answered as an invalid argument with itsaplan's words.
+- **An agent asks, the reader decides.** Every Anvil session has `propose_itsaplan` (create, comment, move; issues by
+  key, columns by name). Anvil checks it with itsaplan first, puts it on the shared proposal board as kind `itsaplan`,
+  and the agent waits. Approve: Anvil makes the write, notes it on the Anvil issue for that itsaplan issue (ledger
+  action `itsaplan`), and tells the agent what it made; one decision at a time, so a second Approve finds nothing
+  waiting. Deny: nothing is written. The agent never gets the key.
+- **The board.** `ListAssigned` asks each linked project for the signed-in user's issues
+  (`assigneeUserId`). An Anvil issue for one carries itsaplan's mark, key and column; one Anvil has none for is a card
+  of its own (Inbox, or Done when itsaplan says completed or canceled) that opens itsaplan's page.

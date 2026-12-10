@@ -78,7 +78,10 @@
 			case 'saved':
 				return { text: 'saved it: open', body: '' };
 			case 'filed':
+				if (to.itsaplan) return { text: `${to.from ? 'took it from' : 'filed it on'} itsaplan: ${text(to.itsaplan)}`, body: '' };
 				return { text: 'filed it on Forgejo', body: text(to.url) };
+			case 'itsaplan':
+				return { text: `on itsaplan: ${text(to.made)}`, body: '' };
 			case 'conversation':
 				return { text: 'read the conversation again', body: '' };
 			case 'archived':

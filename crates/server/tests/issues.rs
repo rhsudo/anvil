@@ -369,7 +369,9 @@ async fn an_ordinary_terminal_agent_gets_anvils_shared_tools_for_its_launch_only
         assert!(
             !names
                 .iter()
-                .any(|n| n.starts_with("propose_") || n == "complete_step"),
+                // propose_itsaplan is every session's: the reader decides each write (goal "itsaplan integration").
+                .any(|n| (n.starts_with("propose_") && n != "propose_itsaplan")
+                    || n == "complete_step"),
             "{session}: {names:?}"
         );
     }
@@ -1300,4 +1302,81 @@ async fn a_new_issue_session_is_named_by_the_issue_it_proposed() {
         "{title}"
     );
     waiting.abort();
+}
+
+#[tokio::test]
+async fn filed_on_itsaplan() {
+    let (a, forge, _) = signed_in().await;
+    let itsaplan = support::itsaplan::fake().await;
+    let (status, r) = call(
+        &a.base,
+        "ItsaplanService/SignIn",
+        json!({ "url": itsaplan.url, "key": support::itsaplan::key() }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    let linked = checkout(&format!("{forge}/rh/anvil.git"));
+    let path = linked.path().to_string_lossy().into_owned();
+    let (status, r) = call(&a.base, "LocalService/AddRepo", json!({ "path": path })).await;
+    assert_eq!(status, 200, "{r}");
+    let path = r["path"].as_str().unwrap().to_owned();
+    let (status, r) = call(
+        &a.base,
+        "ItsaplanService/LinkRepository",
+        json!({ "path": path, "project": "core.ANV" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+
+    // A linked repository's issue files in its itsaplan project, not on Forgejo.
+    let (_, r) = call(
+        &a.base,
+        "IssueService/CreateIssue",
+        json!({ "cwd": path, "type": "work", "title": "Read the board", "body": "Columns **and** cards." }),
+    )
+    .await;
+    let id = r["issue"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(r["issue"]["itsaplanProject"], "core.ANV", "{r}");
+    assert_eq!(
+        r["issue"].get("forgejoRepo"),
+        None,
+        "Forgejo is not offered: {r}"
+    );
+    let (status, r) = call(&a.base, "IssueService/FileIssue", json!({ "id": id })).await;
+    assert_eq!(status, 200, "{r}");
+    assert_eq!(r["issue"]["progress"], "filed", "{r}");
+    assert_eq!(
+        (&r["issue"]["itsaplanKey"], &r["issue"]["itsaplanId"]),
+        (&json!("ANV-40"), &json!("40")),
+        "{r}"
+    );
+    assert_eq!(r["issue"].get("forgejoUrl"), None, "{r}");
+    assert_eq!(
+        *itsaplan.writes.lock().unwrap(),
+        [(
+            "POST /projects/core.ANV/issues".to_owned(),
+            json!({ "title": "Read the board", "description": "Columns **and** cards.", "columnId": 10 })
+        )],
+        "made once, in the first backlog column"
+    );
+    // Filed is filed: a second click writes nothing more, and the history says where it went.
+    call(&a.base, "IssueService/FileIssue", json!({ "id": id })).await;
+    assert_eq!(itsaplan.writes.lock().unwrap().len(), 1);
+    let mut rx = stream(&a.base, "IssueService/WatchIssue", json!({ "id": id })).await;
+    let h = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(h.to_string().contains("ANV-40"), "{h}");
+
+    // A repository that is not linked still files on Forgejo.
+    let other = checkout(&format!("{forge}/rh/anvil.git"));
+    let (_, r) = call(
+        &a.base,
+        "IssueService/CreateIssue",
+        json!({ "cwd": other.path(), "type": "bug", "title": "Elsewhere", "body": "x" }),
+    )
+    .await;
+    assert_eq!(r["issue"]["forgejoRepo"], "rh/anvil", "{r}");
+    assert_eq!(r["issue"].get("itsaplanProject"), None, "{r}");
 }

@@ -5,7 +5,8 @@
 // entry in Anvil's CLI directory, the token and session from its environment) and prints the answer. In a goal setup
 // session, `interview`, `facts` and `plan <file>` call `propose_interview`, `propose_facts` and `propose_plan` (the
 // plan read from <file> in its folder). In a group session, `status`, `step <id>`, `deviation <text>`, `finish <notes>`
-// and `verdicts <report>` call group_status, complete_step, record_deviation, finish_group and record_verdicts; `make
+// and `verdicts <report>` call group_status, complete_step, record_deviation, finish_group and record_verdicts.
+// `itsaplan <json>` calls propose_itsaplan with those arguments, in any session; `make
 // <file>` writes a file and
 // `commit <message>` commits everything, as the agent's work. `exitplan <plan>` leaves plan mode as Claude Code does:
 // it runs the PreToolUse hook Anvil installed for ExitPlanMode and prints its decision. `exit` exits.
@@ -26,9 +27,11 @@ if (args.includes('--')) transcript('user', args[args.length - 1]);
 // As Claude Code and pi do: start the MCP server Anvil configured (its relay to Anvil's socket) and speak MCP on its
 // stdio, with `${VAR}` in its `env` expanded from this process's environment.
 async function call(name, args) {
+	// An ordinary session's server comes in `--mcp-config <file>`; a purpose session's is in its config directory.
 	const dir = process.env.CLAUDE_CONFIG_DIR ?? process.env.PI_CODING_AGENT_DIR;
-	if (!dir || !process.env.ANVIL_MCP_TOKEN) return 'no anvil mcp';
-	const file = process.env.CLAUDE_CONFIG_DIR ? `${dir}/.claude.json` : `${dir}/mcp.json`;
+	const given = process.argv.indexOf('--mcp-config');
+	const file = given >= 0 ? process.argv[given + 1] : !dir ? '' : process.env.CLAUDE_CONFIG_DIR ? `${dir}/.claude.json` : `${dir}/mcp.json`;
+	if (!file || !process.env.ANVIL_MCP_TOKEN) return 'no anvil mcp';
 	const { command, args: argv = [], env = {} } = JSON.parse(readFileSync(file, 'utf8')).mcpServers.anvil;
 	const expanded = Object.fromEntries(
 		Object.entries(env).map(([k, v]) => [k, v.replace(/\$\{(\w+)\}/g, (_, n) => process.env[n] ?? '')])
@@ -125,6 +128,12 @@ process.stdin.on('data', (chunk) => {
 								? ['record_verdicts', { report: line.slice(9) }]
 								: ['finish_group', { notes: line.slice(7) }];
 			void call(name, args).then(
+				(a) => process.stdout.write(`answer: ${a.replaceAll('\n', '\r\n')}\r\n`),
+				(e) => process.stdout.write(`answer error: ${e}\r\n`)
+			);
+		} else if (line.startsWith('itsaplan ')) {
+			process.stdout.write('asked, waiting\r\n');
+			void call('propose_itsaplan', JSON.parse(line.slice(9))).then(
 				(a) => process.stdout.write(`answer: ${a.replaceAll('\n', '\r\n')}\r\n`),
 				(e) => process.stdout.write(`answer error: ${e}\r\n`)
 			);

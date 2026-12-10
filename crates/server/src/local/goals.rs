@@ -1685,7 +1685,12 @@ impl GoalsServer {
         result: &str,
     ) -> Result<(), AppError> {
         let w = word(decision).ok_or_else(|| AppError::Invalid("Choose a decision.".into()))?;
-        let Some(p) = self.board.get(session).await?.filter(|p| p.kind != "issue") else {
+        let Some(p) = self
+            .board
+            .get(session)
+            .await?
+            .filter(|p| p.kind != "issue" && p.kind != "itsaplan")
+        else {
             return Err(AppError::Precondition(
                 "No goal proposal is waiting in that session.".into(),
             ));

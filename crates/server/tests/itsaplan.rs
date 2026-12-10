@@ -4,215 +4,12 @@
 
 mod support;
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::{Path as UrlPath, Query, State};
-use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Response};
-use axum::{Json, Router, routing::get};
-use serde_json::{Value, json};
+use serde_json::json;
+use support::itsaplan::{Fake, fake, key};
 use support::{call, serve, stream};
-
-/// The key the fake accepts, built at run time so no scanner flags this file.
-fn key() -> String {
-    ["itsaplan-", "k3y-", &"7".repeat(12)].concat()
-}
-
-/// Each scope's change marker; a test moves one to stand for a change in itsaplan.
-type Revs = Arc<Mutex<HashMap<String, String>>>;
-
-fn ok(h: &HeaderMap) -> bool {
-    h.get("x-api-key").and_then(|v| v.to_str().ok()) == Some(key().as_str())
-}
-
-fn refused() -> Response {
-    (
-        StatusCode::UNAUTHORIZED,
-        Json(json!({"error": "Invalid API key", "code": "UNAUTHORIZED"})),
-    )
-        .into_response()
-}
-
-/// Answers with `body` when the key is right.
-fn guarded(h: HeaderMap, body: Value) -> Response {
-    if ok(&h) {
-        Json(body).into_response()
-    } else {
-        refused()
-    }
-}
-
-fn project() -> Value {
-    json!({"id": 3, "teamId": 1, "teamName": "Core", "teamRef": "core", "key": "ANV", "ref": "core.ANV",
-           "name": "Anvil", "description": "", "role": "member", "isFavorite": false, "isHidden": false,
-           "archivedAt": null, "createdAt": "2026-12-01T10:00:00.000Z"})
-}
-
-fn other() -> Value {
-    json!({"id": 4, "teamId": 1, "teamName": "Core", "teamRef": "core", "key": "OPS", "ref": "core.OPS",
-           "name": "Operations", "description": "", "role": "member", "isFavorite": false, "isHidden": false,
-           "archivedAt": null, "createdAt": "2026-12-01T10:00:00.000Z"})
-}
-
-/// A fake itsaplan: the URL and the markers.
-async fn fake() -> (String, Revs) {
-    let revs: Revs = Arc::new(Mutex::new(HashMap::from([
-        ("board:3".to_owned(), "1".to_owned()),
-        ("issue:12".to_owned(), "1".to_owned()),
-    ])));
-    let router = Router::new()
-        .route(
-            "/me",
-            get(|h: HeaderMap| async move {
-                guarded(h, json!({"authenticated": true, "user": {
-                    "id": "u-1", "name": "Rae Holt", "email": "rae@example.test", "emailVerified": true,
-                    "timezone": "UTC", "isAgent": false}}))
-            }),
-        )
-        .route(
-            "/projects",
-            get(|h: HeaderMap| async move { guarded(h, json!([project(), other()])) }),
-        )
-        .route(
-            "/projects/{r}",
-            get(|h: HeaderMap, UrlPath(r): UrlPath<String>| async move {
-                if r != "core.ANV" {
-                    return (StatusCode::NOT_FOUND, Json(json!({"error": "Project not found"}))).into_response();
-                }
-                guarded(h, json!({"project": project(),
-                    "columns": [
-                        {"id": 10, "projectId": 3, "name": "Backlog", "stateType": "backlog", "color": "#888", "position": 0},
-                        {"id": 11, "projectId": 3, "name": "In progress", "stateType": "started", "color": "#08f", "position": 1},
-                        {"id": 12, "projectId": 3, "name": "Done", "stateType": "completed", "color": "#0a0", "position": 2}],
-                    "issueTypes": [], "labels": [], "labelGroups": [], "customFields": [], "issueTemplates": [],
-                    "assignees": [{"userId": "u-1", "name": "Rae Holt", "email": "rae@example.test", "kind": "member",
-                                   "canReadWorkItems": true, "canAssign": true}],
-                    "viewer": {"role": "member", "via": "project"}, "permissions": {}, "sharingEnabled": false}))
-            }),
-        )
-        .route(
-            "/projects/{r}/issues",
-            get(|h: HeaderMap| async move {
-                guarded(h, json!([
-                    {"id": 12, "sequenceNumber": 12, "identifier": "ANV-12", "title": "Sign in with an API key",
-                     "position": 0, "columnId": 11, "column": {"name": "In progress", "stateType": "started", "color": "#08f"},
-                     "assigneeUserId": "u-1", "assignee": {"name": "Rae Holt"}, "labelIds": [], "archived": false,
-                     "loggedMinutes": 0, "createdAt": "2026-12-02T10:00:00.000Z", "updatedAt": "2026-12-02T10:00:00.000Z",
-                     "statusSince": "2026-12-02T10:00:00.000Z"},
-                    {"id": 13, "sequenceNumber": 13, "identifier": "ANV-13", "title": "Read the board",
-                     "position": 1, "columnId": 10, "column": {"name": "Backlog", "stateType": "backlog", "color": "#888"},
-                     "assigneeUserId": null, "assignee": null, "labelIds": [], "archived": false, "loggedMinutes": 0,
-                     "createdAt": "2026-12-02T10:00:00.000Z", "updatedAt": "2026-12-02T10:00:00.000Z",
-                     "statusSince": "2026-12-02T10:00:00.000Z"}]))
-            }),
-        )
-        .route(
-            "/issues/{id}",
-            get(|h: HeaderMap| async move {
-                guarded(h, json!({"id": 12, "projectId": 3, "sequenceNumber": 12, "identifier": "ANV-12",
-                    "title": "Sign in with an API key", "description": "Use **x-api-key**.",
-                    "columnId": 11, "parentId": null, "assigneeUserId": "u-1", "labelIds": [], "fieldValues": [],
-                    "loggedMinutes": 0, "position": 0, "createdAt": "2026-12-02T10:00:00.000Z",
-                    "updatedAt": "2026-12-02T10:00:00.000Z", "statusSince": "2026-12-02T10:00:00.000Z",
-                    "shareExtended": false, "fields": [], "links": [], "watchers": [], "ancestors": [], "development": [],
-                    "subtasks": [{"id": 14, "sequenceNumber": 14, "identifier": "ANV-14", "title": "Store the key",
-                                  "columnId": 12, "assigneeUserId": "u-1", "archived": false}],
-                    "checklists": [{"id": 1, "title": "Done when", "position": 0, "items": [
-                        {"id": 1, "content": "Key checked with /me", "done": true, "position": 0},
-                        {"id": 2, "content": "Key never logged", "done": false, "position": 1}]}]}))
-            }),
-        )
-        .route(
-            "/issues/{id}/feed",
-            get(|h: HeaderMap| async move {
-                guarded(h, json!({"items": [
-                    {"id": 2, "issueId": 12, "kind": "comment", "actorName": "Rae Holt", "body": "Looks *right*.",
-                     "payload": {}, "createdAt": "2026-12-03T09:00:00.000Z", "reactions": []},
-                    {"id": 1, "issueId": 12, "kind": "activity", "actorName": "Rae Holt", "action": "moved to In progress",
-                     "payload": {}, "createdAt": "2026-12-02T11:00:00.000Z", "reactions": []}],
-                    "nextCursor": null}))
-            }),
-        )
-        .route(
-            "/projects/{r}/documents",
-            get(|h: HeaderMap| async move {
-                guarded(h, json!([{"id": 5, "projectId": 3, "title": "Release notes", "metadata": {}, "fullWidth": false,
-                    "isPrivate": false, "visibility": "public", "isLocked": false, "isPinned": false, "isFavorite": false,
-                    "position": 0, "version": 4, "createdAt": "2026-12-01T10:00:00.000Z", "updatedAt": "2026-12-01T10:00:00.000Z"}]))
-            }),
-        )
-        .route(
-            "/projects/{r}/documents/{id}",
-            get(|h: HeaderMap| async move {
-                guarded(h, json!({"id": 5, "projectId": 3, "title": "Release notes", "metadata": {}, "fullWidth": false,
-                    "isPrivate": false, "visibility": "public", "isLocked": false, "isPinned": false, "isFavorite": false,
-                    "position": 0, "version": 4, "createdAt": "2026-12-01T10:00:00.000Z",
-                    "updatedAt": "2026-12-01T10:00:00.000Z", "memberIds": [], "content": "# Notes\n\nShipped **sign-in**.",
-                    "contentJson": null, "shareIncludeChildren": false, "shareIncludeIssues": false}))
-            }),
-        )
-        .route(
-            "/projects/{r}/documents/for-issue/{id}",
-            get(|h: HeaderMap| async move {
-                guarded(h, json!([{"documentId": 5, "title": "Release notes", "isPrivate": false, "archived": false,
-                                   "createdAt": "2026-12-01T10:00:00.000Z"}]))
-            }),
-        )
-        .route(
-            "/projects/{r}/initiatives",
-            get(|h: HeaderMap| async move {
-                guarded(h, json!({"items": [{"id": 7, "projectId": 3, "title": "Workflow into Anvil", "description": "",
-                    "status": "active", "position": 0, "createdAt": "2026-12-01T10:00:00.000Z",
-                    "updatedAt": "2026-12-01T10:00:00.000Z", "labelIds": [],
-                    "progress": {"completed": 1, "canceled": 0, "total": 3}, "favorite": false}],
-                    "total": 1, "page": 1, "pageSize": 100}))
-            }),
-        )
-        .route(
-            "/projects/{r}/cycles",
-            get(|h: HeaderMap| async move {
-                guarded(h, json!([{"id": 8, "projectId": 3, "name": "Week 50", "goal": "", "startDate": "2026-12-07",
-                    "endDate": "2026-12-13", "status": "active", "createdAt": "2026-12-01T10:00:00.000Z",
-                    "updatedAt": "2026-12-01T10:00:00.000Z", "progress": {"completed": 0, "canceled": 0, "total": 2}}]))
-            }),
-        )
-        .route(
-            "/projects/{r}/repositories",
-            get(|h: HeaderMap, UrlPath(r): UrlPath<String>| async move {
-                let repos = if r == "core.ANV" {
-                    json!([{"id": 1, "provider": "forgejo", "baseUrl": "https://git.example.test",
-                            "fullName": "rh/anvil", "webUrl": "https://git.example.test/rh/anvil"}])
-                } else {
-                    json!([])
-                };
-                guarded(h, repos)
-            }),
-        )
-        .route(
-            "/sync/rev",
-            get(
-                |h: HeaderMap, State(revs): State<Revs>, Query(q): Query<HashMap<String, String>>| async move {
-                    let revs = revs.lock().unwrap();
-                    let out: serde_json::Map<String, Value> = q
-                        .get("scopes")
-                        .map(|s| s.split(',').collect::<Vec<_>>())
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|s| (s.to_owned(), json!(revs.get(s).cloned().unwrap_or("0".into()))))
-                        .collect();
-                    guarded(h, json!({"revs": out}))
-                },
-            ),
-        )
-        .with_state(revs.clone());
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    (url, revs)
-}
 
 async fn anvil() -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().unwrap();
@@ -232,7 +29,7 @@ async fn sign_in_as(base: &str, url: &str) {
 
 #[tokio::test]
 async fn sign_in_checks_the_key_first_and_sign_out_forgets_it() {
-    let (url, _) = fake().await;
+    let Fake { url, .. } = fake().await;
     let (_dir, base) = anvil().await;
 
     let (_, r) = call(&base, "ItsaplanService/GetStatus", json!({})).await;
@@ -385,7 +182,7 @@ async fn added_repo(base: &str, dir: &Path, name: &str, origin: &str) -> String 
 
 #[tokio::test]
 async fn the_key_never_leaves() {
-    let (url, _) = fake().await;
+    let Fake { url, .. } = fake().await;
     let dir = tempfile::tempdir().unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -463,7 +260,7 @@ async fn the_key_never_leaves() {
 
 #[tokio::test]
 async fn link_suggests_the_project_whose_repository_is_the_origin() {
-    let (url, _) = fake().await;
+    let Fake { url, .. } = fake().await;
     let (dir, base) = anvil().await;
     sign_in_as(&base, &url).await;
     let anvil = added_repo(
@@ -550,7 +347,7 @@ async fn link_suggests_the_project_whose_repository_is_the_origin() {
 
 #[tokio::test]
 async fn read_projects_issues_and_docs() {
-    let (url, _) = fake().await;
+    let Fake { url, .. } = fake().await;
     let (_dir, base) = anvil().await;
     sign_in_as(&base, &url).await;
 
@@ -648,7 +445,7 @@ async fn read_projects_issues_and_docs() {
 
 #[tokio::test]
 async fn markers_say_which_scope_changed() {
-    let (url, revs) = fake().await;
+    let Fake { url, revs, .. } = fake().await;
     let (_dir, base) = anvil().await;
     sign_in_as(&base, &url).await;
     let mut rx = stream(
@@ -676,4 +473,311 @@ async fn markers_say_which_scope_changed() {
     .await;
     let m = rx.recv().await.unwrap();
     assert!(m.get("error").is_some(), "{m}");
+}
+
+#[tokio::test]
+async fn comment_and_move() {
+    let Fake { url, writes, .. } = fake().await;
+    let (_dir, base) = anvil().await;
+    sign_in_as(&base, &url).await;
+
+    // The issue says where it can move: its project's columns, in board order.
+    let (_, r) = call(&base, "ItsaplanService/GetItsaplanIssue", json!({"id": 12})).await;
+    let names: Vec<&str> = r["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Backlog", "In progress", "Done"], "{r}");
+
+    // A comment and a move are made in itsaplan.
+    let (status, r) = call(
+        &base,
+        "ItsaplanService/CommentItsaplanIssue",
+        json!({"id": 12, "body": "Shipped in **#112**."}),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    let (status, r) = call(
+        &base,
+        "ItsaplanService/MoveItsaplanIssue",
+        json!({"id": 12, "columnId": 12}),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    assert_eq!(
+        *writes.lock().unwrap(),
+        [
+            (
+                "POST /issues/12/comments".to_owned(),
+                json!({"body": "Shipped in **#112**."})
+            ),
+            ("PATCH /issues/12".to_owned(), json!({"columnId": 12})),
+        ]
+    );
+
+    // itsaplan's refusal comes back in its words, and an empty comment never leaves.
+    let (status, r) = call(
+        &base,
+        "ItsaplanService/MoveItsaplanIssue",
+        json!({"id": 12, "columnId": 99}),
+    )
+    .await;
+    assert_eq!(status, 400, "{r}");
+    assert!(
+        r["message"]
+            .as_str()
+            .unwrap()
+            .contains("Column is not in this project"),
+        "{r}"
+    );
+    let (status, _) = call(
+        &base,
+        "ItsaplanService/CommentItsaplanIssue",
+        json!({"id": 12, "body": "  "}),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(writes.lock().unwrap().len(), 2, "nothing more was written");
+}
+
+/// One `tools/call` through the relay an agent CLI runs: the tool's text and whether it is an error.
+async fn tool(dir: &Path, session: &str, args: serde_json::Value) -> (String, bool) {
+    let token = std::fs::read_to_string(dir.join("cli/mcp-token")).unwrap();
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "propose_itsaplan", "arguments": args,
+                    "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                               "io.modelcontextprotocol/clientCapabilities": {} } } });
+    let r = support::mcp_relay(&dir.join("anvil.sock"), Some(&token), session, &body)
+        .await
+        .unwrap();
+    let text = r["result"]["content"][0]["text"]
+        .as_str()
+        .or(r["error"]["message"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    (text, r["result"]["isError"] == true)
+}
+
+/// Signed in, and an ordinary Claude Code session (a fake CLI that writes its environment to env.txt) in a new
+/// folder: the session's id and the folder.
+async fn agent_session(base: &str, url: &str) -> (String, tempfile::TempDir) {
+    anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
+    sign_in_as(base, url).await;
+    let (status, _) = call(
+        base,
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "terminals": { "claudeCommand": "sh -c 'env > env.txt; exec cat' fake" } } }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let work = tempfile::tempdir().unwrap();
+    let (status, r) = call(
+        base,
+        "TerminalService/StartTerminal",
+        json!({ "kind": "claude", "cwd": work.path(), "purpose": "" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    (r["session"]["id"].as_str().unwrap().to_owned(), work)
+}
+
+/// The itsaplan write waiting in `session`, once it is there.
+async fn waiting(base: &str, session: &str) -> serde_json::Value {
+    let mut rx = stream(base, "IssueService/WatchProposals", json!({})).await;
+    let wait = async {
+        while let Some(m) = rx.recv().await {
+            let hit = m["proposals"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|p| p["sessionId"] == session);
+            if let Some(p) = hit {
+                return p.clone();
+            }
+        }
+        panic!("the proposals stream ended");
+    };
+    tokio::time::timeout(Duration::from_secs(10), wait)
+        .await
+        .expect("no proposal came")
+}
+
+#[tokio::test]
+async fn an_agent_asks_first() {
+    let Fake { url, writes, .. } = fake().await;
+    let (dir, base) = anvil().await;
+    let (session, work) = agent_session(&base, &url).await;
+
+    // A write itsaplan would refuse is the agent's to fix: nothing reaches the reader.
+    let (said, error) = tool(
+        dir.path(),
+        &session,
+        json!({ "action": "move", "issue": "ANV-12", "column": "Shipped" }),
+    )
+    .await;
+    assert!(error && said.contains("no column \"Shipped\""), "{said}");
+
+    // A project named by its bare key is the one project with that key, written down by its ref.
+    let (d, s) = (dir.path().to_owned(), session.clone());
+    let asked = tokio::spawn(async move {
+        tool(
+            &d,
+            &s,
+            json!({ "action": "create", "project": "ANV", "title": "Cards flicker" }),
+        )
+        .await
+    });
+    let p = waiting(&base, &session).await;
+    assert_eq!(p["title"], "Create an issue in core.ANV", "{p}");
+    call(
+        &base,
+        "ItsaplanService/DecideItsaplanProposal",
+        json!({ "sessionId": session, "decision": "DECISION_DENY", "feedback": "Not now." }),
+    )
+    .await;
+    asked.await.unwrap();
+
+    // Denied: nothing is written, and the agent hears the reader's feedback.
+    let (d, s) = (dir.path().to_owned(), session.clone());
+    let asked = tokio::spawn(async move {
+        tool(
+            &d,
+            &s,
+            json!({ "action": "comment", "issue": "ANV-12", "body": "Shipped in #112." }),
+        )
+        .await
+    });
+    let p = waiting(&base, &session).await;
+    assert_eq!(
+        (&p["kind"], &p["title"]),
+        (&json!("itsaplan"), &json!("Comment on ANV-12")),
+        "{p}"
+    );
+    let (status, r) = call(
+        &base,
+        "ItsaplanService/DecideItsaplanProposal",
+        json!({ "sessionId": session, "decision": "DECISION_DENY", "feedback": "Wait for the release." }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    let (said, _) = asked.await.unwrap();
+    assert!(
+        said.starts_with("denied") && said.contains("Wait for the release."),
+        "{said}"
+    );
+    assert!(
+        writes.lock().unwrap().is_empty(),
+        "a denied write is never made"
+    );
+
+    // Approved: Anvil makes it once, and the agent hears what was made.
+    let (d, s) = (dir.path().to_owned(), session.clone());
+    let asked = tokio::spawn(async move {
+        tool(
+            &d,
+            &s,
+            json!({ "action": "move", "issue": "ANV-12", "column": "done" }),
+        )
+        .await
+    });
+    let p = waiting(&base, &session).await;
+    assert_eq!(p["title"], "Move ANV-12 to Done", "{p}");
+    let decide = json!({ "sessionId": session, "decision": "DECISION_APPROVE" });
+    let (status, r) = call(
+        &base,
+        "ItsaplanService/DecideItsaplanProposal",
+        decide.clone(),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    let (said, _) = asked.await.unwrap();
+    assert_eq!(said, "approved: Moved ANV-12 to Done.");
+    let (status, _) = call(&base, "ItsaplanService/DecideItsaplanProposal", decide).await;
+    assert_ne!(status, 200, "nothing waits any more");
+    assert_eq!(
+        *writes.lock().unwrap(),
+        [("PATCH /issues/12".to_owned(), json!({ "columnId": 12 }))]
+    );
+
+    // The agent's session never had the key.
+    let env = std::fs::read_to_string(work.path().join("env.txt")).unwrap();
+    assert!(!env.contains(&key()), "the key reached the session");
+}
+
+#[tokio::test]
+async fn assigned_issues_in_linked_projects() {
+    let Fake { url, .. } = fake().await;
+    let (dir, base) = anvil().await;
+    // Signed out: none, not a refusal (the board asks whatever the sign-in).
+    let (status, r) = call(&base, "ItsaplanService/ListAssigned", json!({})).await;
+    assert_eq!((status, r.get("issues")), (200, None), "{r}");
+    sign_in_as(&base, &url).await;
+    let (_, r) = call(&base, "ItsaplanService/ListAssigned", json!({})).await;
+    assert_eq!(r.get("issues"), None, "no linked project, no cards: {r}");
+
+    let path = added_repo(
+        &base,
+        dir.path(),
+        "anvil",
+        "https://git.example.test/rh/anvil.git",
+    )
+    .await;
+    let (status, r) = call(
+        &base,
+        "ItsaplanService/LinkRepository",
+        json!({"path": path, "project": "core.ANV"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    let (_, r) = call(&base, "ItsaplanService/ListAssigned", json!({})).await;
+    assert_eq!(
+        r["issues"],
+        json!([{"issue": {"id": "12", "identifier": "ANV-12", "title": "Sign in with an API key", "columnId": "11",
+                          "assignee": "Rae Holt"},
+                "project": "core.ANV", "column": "In progress", "stateType": "started", "path": path}]),
+        "only the reader's own: {r}"
+    );
+}
+
+#[tokio::test]
+async fn an_approved_write_is_made_once_even_if_its_note_fails() {
+    let Fake { url, writes, .. } = fake().await;
+    let (dir, base) = anvil().await;
+    let (session, _work) = agent_session(&base, &url).await;
+    // The history note can't be written (its table is gone); the write itself must still be made only once.
+    let pool = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        dir.path().join("anvil.db").display()
+    ))
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE itsaplan_issues RENAME TO gone")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let (d, s) = (dir.path().to_owned(), session.clone());
+    let asked = tokio::spawn(async move {
+        tool(
+            &d,
+            &s,
+            json!({ "action": "comment", "issue": "ANV-12", "body": "Once." }),
+        )
+        .await
+    });
+    waiting(&base, &session).await;
+    let decide = json!({ "sessionId": session, "decision": "DECISION_APPROVE" });
+    let (status, r) = call(
+        &base,
+        "ItsaplanService/DecideItsaplanProposal",
+        decide.clone(),
+    )
+    .await;
+    assert_eq!(status, 200, "the write was made: {r}");
+    assert_eq!(asked.await.unwrap().0, "approved: Commented on ANV-12.");
+    let (status, _) = call(&base, "ItsaplanService/DecideItsaplanProposal", decide).await;
+    assert_ne!(status, 200, "nothing waits any more");
+    assert_eq!(writes.lock().unwrap().len(), 1, "written once");
 }

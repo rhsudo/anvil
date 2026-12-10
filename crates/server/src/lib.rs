@@ -265,6 +265,8 @@ pub fn app(actors: &Actors) -> Router {
     .register(connect);
     let connect = Arc::new(rpc::ItsaplanSvc {
         itsaplan: itsaplan::Itsaplan::new(actors.pool.clone()),
+        issues: actors.issues.clone(),
+        deciding: Default::default(),
     })
     .register(connect);
     let connect = Arc::new(rpc::IssueSvc {

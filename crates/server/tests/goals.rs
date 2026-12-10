@@ -3747,3 +3747,70 @@ async fn a_tool_call_that_waits_says_it_is_still_working_when_the_client_asks() 
         "propose_issue is still working"
     );
 }
+
+#[tokio::test]
+async fn a_goal_from_an_itsaplan_issue() {
+    let a = setup().await;
+    let itsaplan = support::itsaplan::fake().await;
+    a.ok(
+        "ItsaplanService/SignIn",
+        json!({ "url": itsaplan.url, "key": support::itsaplan::key() }),
+    )
+    .await;
+    // No repository linked to the issue's project yet: nothing to work in.
+    let r = a
+        .refused("ItsaplanService/TrackItsaplanIssue", json!({ "id": 12 }))
+        .await;
+    assert!(r.contains("Link itsaplan"), "{r}");
+
+    git(a.work.path(), &["init", "-q"]);
+    let added = a
+        .ok("LocalService/AddRepo", json!({ "path": a.work.path() }))
+        .await;
+    let path = added["path"].as_str().unwrap();
+    a.ok(
+        "ItsaplanService/LinkRepository",
+        json!({ "path": path, "project": "core.ANV" }),
+    )
+    .await;
+
+    // The itsaplan issue becomes one Anvil issue there, filed already, whichever click made it.
+    let first = a
+        .ok("ItsaplanService/TrackItsaplanIssue", json!({ "id": 12 }))
+        .await;
+    let again = a
+        .ok("ItsaplanService/TrackItsaplanIssue", json!({ "id": 12 }))
+        .await;
+    let issue = &first["issue"];
+    assert_eq!(issue["id"], again["issue"]["id"], "made once");
+    assert_eq!(
+        (
+            &issue["title"],
+            &issue["body"],
+            &issue["cwd"],
+            &issue["progress"],
+            &issue["state"]
+        ),
+        (
+            &json!("Sign in with an API key"),
+            &json!("Use **x-api-key**."),
+            &json!(path),
+            &json!("filed"),
+            &json!("open")
+        ),
+        "{issue}"
+    );
+    assert_eq!(
+        (&issue["itsaplanKey"], &issue["itsaplanId"]),
+        (&json!("ANV-12"), &json!("12"))
+    );
+    assert!(
+        itsaplan.writes.lock().unwrap().is_empty(),
+        "nothing written to itsaplan"
+    );
+
+    // A goal is set up from it as from any issue.
+    let (goal, _) = start_setup(&a, issue["id"].as_str().unwrap()).await;
+    let g = a.ok("GoalService/GetGoal", json!({ "id": goal })).await;
+    assert_eq!(g["goal"]["issueId"], issue["id"], "{g}");
+}

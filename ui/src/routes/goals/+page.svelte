@@ -3,7 +3,8 @@
 	by what Anvil recorded (lib/board.ts), never dragged. A card says where its work is and what waits on the reader; a
 	local issue is dashed and can be filed on Forgejo, a filed one links there. Its corrections are a count on it. Done
 	shows the last 14 days unless asked for all; open ideas and parked issues wait in folded lanes. A card opens its goal,
-	else its issue.
+	else its issue. An itsaplan issue (filed there, or assigned to the reader in a linked project) is solid and carries
+	itsaplan's mark, its key and its column there; one Anvil has no issue for opens on itsaplan's page.
 -->
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
@@ -51,7 +52,7 @@
 	const repos = $derived([...new Set(cards.map((c) => c.repo))].sort((a, b) => folderName(a).localeCompare(folderName(b))));
 
 	const STATE: Record<string, Tone> = { open: 'open', in_progress: 'info', closed: 'closed', parked: 'draft' };
-	const href = (c: Card) => cardHref({ goal: resolve('/local/goal'), issue: resolve('/local/issue') }, c);
+	const href = (c: Card) => cardHref({ goal: resolve('/local/goal'), issue: resolve('/local/issue'), itsaplan: resolve('/itsaplan/issue') }, c);
 
 	let filing = $state('');
 	async function file(i: Issue) {
@@ -72,7 +73,7 @@
 <svelte:head><title>Goals · Anvil</title></svelte:head>
 
 {#snippet card(c: Card)}
-	{@const filed = !!c.issue?.forgejoUrl}
+	{@const filed = !!c.issue?.forgejoUrl || !!c.itsaplan}
 	<li
 		class="grid min-w-0 gap-1.5 rounded-[var(--ds-radius)] border bg-card p-2.5 [overflow-wrap:anywhere] {filed || !c.issue ? 'border-border' : 'border-dashed border-border'} {c.needs ? 'shadow-[inset_2px_0_0_var(--primary)]' : ''} {c.lane === 'done' ? 'opacity-70' : ''}"
 		data-testid="board-card"
@@ -85,6 +86,12 @@
 				<span class="inline-flex items-center gap-1 rounded-[var(--ds-radius)] bg-[var(--ds-brand)]/15 px-1.5 font-medium uppercase tracking-[.06em] text-[var(--ds-brand)]"><Icon name="target" size={11} />Goal</span>
 			{:else}
 				<span class="inline-flex items-center gap-1 rounded-[var(--ds-radius)] border border-border px-1.5 uppercase tracking-[.06em]">Issue</span>
+			{/if}
+			{#if c.itsaplan}
+				<a class="inline-flex items-center gap-1 hover:underline" href="{resolve('/itsaplan/issue')}?id={c.itsaplan.id}" data-testid="itsaplan-mark"
+					><Icon name="panel" size={11} />itsaplan · {c.itsaplan.key}</a
+				>
+				{#if c.itsaplan.column}<Badge tone="info">{c.itsaplan.column}</Badge>{/if}
 			{/if}
 			{#if c.issue?.type}<span>{c.issue.type}</span>{/if}
 			{#if c.goal && c.issue}<a class="text-[var(--ds-brand)] hover:underline" href="{resolve('/local/issue')}?id={encodeURIComponent(c.issue.id)}">Issue →</a>{/if}
@@ -101,13 +108,15 @@
 		{#if c.needs}<p class="m-0 font-sans text-[12px] text-primary">{c.needs}</p>{/if}
 		{#if c.issue}
 			{@const i = c.issue}
-			{#if filed}
+			{#if i.forgejoUrl}
 				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Forgejo's page, outside Anvil -->
 				<a class="font-mono text-[11px] text-muted-foreground underline" href={i.forgejoUrl} target="_blank" rel="noreferrer">On Forgejo ↗</a>
-			{:else if i.forgejoRepo && (i.progress === 'saved' || i.progress === 'approved') && c.lane !== 'done'}
+			{:else if !filed && (i.forgejoRepo || i.itsaplanProject) && (i.progress === 'saved' || i.progress === 'approved') && c.lane !== 'done'}
 				<div class="flex items-center gap-2">
 					<span class="font-mono text-[11px] whitespace-nowrap text-muted-foreground">local</span>
-					<button type="button" class="{btn('ghost')} ml-auto whitespace-nowrap" disabled={!!filing} onclick={() => file(i)}>{filing === i.id ? 'Filing…' : 'File on Forgejo'}</button>
+					<button type="button" class="{btn('ghost')} ml-auto whitespace-nowrap" disabled={!!filing} onclick={() => file(i)}
+						>{filing === i.id ? 'Filing…' : i.itsaplanProject ? 'File on itsaplan' : 'File on Forgejo'}</button
+					>
 				</div>
 			{/if}
 		{/if}

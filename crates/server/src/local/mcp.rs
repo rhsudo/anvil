@@ -35,6 +35,8 @@ use anvil_core::local::issue::Evidence;
 #[derive(Clone)]
 pub struct Mcp {
     issues: Issues,
+    /// Checks what an agent asks to write to itsaplan; the key stays in Anvil.
+    itsaplan: crate::itsaplan::Itsaplan,
     goals: Goals,
     terminals: Terminals,
     /// The PR page's checks and job logs, read for the CI tools with the reader's token (never shown to the agent).
@@ -78,6 +80,7 @@ pub fn serve(
     terminals: Terminals,
     pr: Handle<PrActor>,
     ai: AiReviews,
+    itsaplan: crate::itsaplan::Itsaplan,
 ) -> std::io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
@@ -89,6 +92,7 @@ pub fn serve(
     let token = terminals.cli().token().clone();
     let mcp = Mcp {
         issues,
+        itsaplan,
         goals,
         terminals,
         pr,
@@ -370,7 +374,49 @@ fn tools_for(purpose: &str) -> Vec<Tool> {
         tools.extend(group_tools());
     }
     tools.extend(ledger_tools());
+    tools.push(propose_itsaplan());
     tools
+}
+
+fn propose_itsaplan() -> Tool {
+    tool(
+        "propose_itsaplan",
+        "Ask the reader to let Anvil write to itsaplan, their project tracker: create an issue, comment on one, or          move one to another column. Anvil checks the request with itsaplan, shows it to the reader and waits for          their decision: approved (Anvil makes it and says what it made), denied with feedback (nothing is written),          or cancelled. You never get itsaplan's key.",
+        json!({
+            "type": "object",
+            "properties": {
+                "action": { "type": "string", "enum": ["create", "comment", "move"] },
+                "issue": { "type": "string", "description": "comment, move: the issue's key, like ANV-12." },
+                "project": { "type": "string", "description": "create: the project's key (ANV) or ref (core.ANV)." },
+                "title": { "type": "string", "description": "create: the new issue's title." },
+                "body": { "type": "string", "description": "create: the description; comment: the comment. Markdown." },
+                "column": { "type": "string", "description": "move: the column's name, like Done." }
+            },
+            "required": ["action"]
+        }),
+    )
+}
+
+/// `propose_itsaplan`'s answer to the agent.
+fn itsaplan_reply(answer: &Answer) -> String {
+    match answer {
+        Answer::Decided {
+            decision: Decision::DECISION_DENY,
+            feedback,
+            ..
+        } => format!(
+            "denied: the reader denied this write; nothing was written to itsaplan. Do not ask again unless their              feedback says to.\n\n# Feedback\n\n{feedback}"
+        ),
+        Answer::Decided { feedback, json, .. } if feedback.is_empty() => {
+            format!("approved: {json}")
+        }
+        Answer::Decided { feedback, json, .. } => {
+            format!("approved: {json}\n\n# Feedback\n\n{feedback}")
+        }
+        Answer::Cancelled => {
+            "cancelled: the request was withdrawn without a decision; nothing was written.".into()
+        }
+    }
 }
 
 /// The names of the tools a repository session sees: what its commands may name.
@@ -802,6 +848,45 @@ impl Mcp {
                 }
                 Err(e) => Err(McpError::internal_error(format!("{e:?}"), None)),
             };
+        }
+        if name == "propose_itsaplan" {
+            let args = request.arguments.unwrap_or_default();
+            let field = |k: &str| {
+                args.get(k)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            if self.terminals.agent_session(&session).await.is_none() {
+                return Err(McpError::invalid_request(
+                    "propose_itsaplan works only in a running session started by Anvil.",
+                    None,
+                ));
+            }
+            let ask = crate::itsaplan::Ask {
+                action: field("action"),
+                issue: field("issue"),
+                project: field("project"),
+                title: field("title"),
+                body: field("body"),
+                column: field("column"),
+            };
+            let write = match self.itsaplan.ask(ask).await {
+                Ok(w) => w,
+                // What the agent must fix is its tool result, not a protocol error.
+                Err(AppError::Invalid(m) | AppError::Precondition(m) | AppError::Host(m, _)) => {
+                    return Ok(CallToolResult::error(vec![ContentBlock::text(m)]).into());
+                }
+                Err(e) => return Err(McpError::internal_error(format!("{e:?}"), None)),
+            };
+            let answer = self
+                .wait(
+                    &session,
+                    self.issues.put(write.proposal(&session)),
+                    &context,
+                )
+                .await;
+            return text(itsaplan_reply(&answer));
         }
         if name != "propose_issue" {
             return self.call_setup_tool(&name, request, context, session).await;
