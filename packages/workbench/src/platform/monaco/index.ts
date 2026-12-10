@@ -1,0 +1,69 @@
+// Ported from Chase's packages/workbench/src/platform/monaco/index.ts (MIT, Pascal Seeber; THIRD_PARTY_NOTICES.md).
+// Cut to the services of the explorer, editor, search, source control, settings and terminal; Chase's Tauri file
+// systems, dialogs, clipboard, request and terminal backends are gone: files, search, git and the terminal run in the
+// server, and the rest uses the browser's.
+import type { IEditorOverrideServices } from '@codingame/monaco-vscode-api';
+import { getExtensionGalleryServiceOverride } from './extension-gallery.ts';
+import { getSignServiceOverride } from './sign.ts';
+import { getEditTelemetryServiceOverride } from './edit-telemetry.ts';
+
+export async function initUserConfiguration(configurationJson: string): Promise<void> {
+	const { initUserConfiguration: init } = await import('@codingame/monaco-vscode-configuration-service-override');
+	await init(configurationJson);
+}
+
+/** Merges the service overrides; literal imports keep each one code-split by Vite. */
+export async function buildServiceOverrides(): Promise<IEditorOverrideServices> {
+	const overrides = await Promise.all([
+		import('@codingame/monaco-vscode-log-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-extensions-service-override').then((m) =>
+			m.default({ enableWorkerExtensionHost: true })
+		),
+		getExtensionGalleryServiceOverride(),
+		import('@codingame/monaco-vscode-model-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-notifications-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-dialogs-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-configuration-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-keybindings-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-textmate-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-theme-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-languages-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-multi-diff-editor-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-timeline-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-outline-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-relauncher-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-user-data-profile-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-preferences-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-view-banner-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-view-status-bar-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-view-title-bar-service-override').then((m) => m.default()),
+		// shortcut: webviews use view-common's default host assets; Live Preview (group 3) ports Chase's webview.ts.
+		import('@codingame/monaco-vscode-view-common-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-snippets-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-output-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-terminal-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-search-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-markers-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-accessibility-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-storage-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-remote-agent-service-override').then((m) =>
+			m.default({ scanRemoteExtensions: true })
+		),
+		import('@codingame/monaco-vscode-lifecycle-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-environment-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-workspace-trust-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-working-copy-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-scm-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-quickaccess-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-explorer-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-secret-storage-service-override').then((m) => m.default()),
+		import('@codingame/monaco-vscode-workbench-service-override').then((m) => m.default())
+	]);
+	return Object.assign(
+		{},
+		...overrides,
+		// No connection token: Anvil's relay does the checks (crates/server/src/workbench.rs).
+		getSignServiceOverride(undefined),
+		getEditTelemetryServiceOverride()
+	) as IEditorOverrideServices;
+}

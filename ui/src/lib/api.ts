@@ -13,6 +13,7 @@ import { PrService } from '../client/anvil/v1/pr_pb.ts';
 import { QueueService } from '../client/anvil/v1/queue_pb.ts';
 import { SettingsService } from '../client/anvil/v1/settings_pb.ts';
 import { TerminalService } from '../client/anvil/v1/terminal_pb.ts';
+import { WorkbenchService } from '../client/anvil/v1/workbench_pb.ts';
 import { inTauri, ipcFetch } from './ipc.ts';
 
 // In the Tauri app over IPC, in a browser tab over HTTP: nobody chooses (goals/tauri, fact 2).
@@ -31,3 +32,4 @@ export const terminal = createClient(TerminalService, transport);
 export const issue = createClient(IssueService, transport);
 export const goal = createClient(GoalService, transport);
 export const itsaplan = createClient(ItsaplanService, transport);
+export const workbench = createClient(WorkbenchService, transport);

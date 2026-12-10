@@ -1,0 +1,17 @@
+syntax = "proto3";
+
+package anvil.v1;
+
+// The Workbench sub-tab's server (docs/decisions.md, Workbench relay). The page reaches it over the WebSocket at
+// /workbench/socket, which takes the token from StartWorkbench as its subprotocol; the app relays it over IPC instead.
+service WorkbenchService {
+  // Starts the workbench's server if it is not running; fails with the reason it could not start. Returns the secret
+  // the WebSocket requires, new each time Anvil starts.
+  rpc StartWorkbench(StartWorkbenchRequest) returns (StartWorkbenchResponse);
+}
+
+message StartWorkbenchRequest {}
+
+message StartWorkbenchResponse {
+  string token = 1;
+}

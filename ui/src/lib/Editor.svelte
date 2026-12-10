@@ -3,19 +3,12 @@
 	dark theme). Monaco and its one worker load on first use, so pages without an editor stay small.
 -->
 <script lang="ts" module>
-	type Monaco = typeof import('monaco-editor/editor/editor.api');
+	type Monaco = typeof import('@anvil/workbench/editor');
 	let monaco: Promise<Monaco> | undefined;
 
 	function load() {
-		monaco ??= (async () => {
-			const [api, { default: EditorWorker }] = await Promise.all([
-				import('monaco-editor/editor/editor.api'),
-				import('monaco-editor/editor/editor.worker?worker'),
-				import('monaco-editor/languages/definitions/markdown/register')
-			]);
-			self.MonacoEnvironment = { getWorker: () => new EditorWorker() };
-			return api;
-		})().catch((e: unknown) => {
+		// The workbench's Monaco (monaco-vscode-api's editor package), with its worker and markdown.
+		monaco ??= import('@anvil/workbench/editor').catch((e: unknown) => {
 			monaco = undefined;
 			throw e;
 		});
@@ -53,7 +46,7 @@
 
 	let host: HTMLDivElement;
 	let error = $state('');
-	let editor: import('monaco-editor/editor/editor.api').editor.IStandaloneCodeEditor | undefined;
+	let editor: import('@anvil/workbench/editor').editor.IStandaloneCodeEditor | undefined;
 	// The placeholder can change after the editor exists (New issue's type).
 	$effect(() => {
 		const text = placeholder;

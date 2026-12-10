@@ -14,6 +14,7 @@ fn main() {
             "../../proto/anvil/v1/queue.proto",
             "../../proto/anvil/v1/settings.proto",
             "../../proto/anvil/v1/terminal.proto",
+            "../../proto/anvil/v1/workbench.proto",
         ])
         .includes(&["../../proto"])
         .include_file("_connectrpc.rs")

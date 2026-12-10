@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { inTauri, IpcSocket, makeIpcFetch, type Message } from './ipc.ts';
+import { runInNewContext } from 'node:vm';
+import { firstId, inTauri, IpcSocket, isBytes, makeIpcFetch, type Message } from './ipc.ts';
 
 /** A stand-in for Tauri: records each invoke, and keeps the last Channel so a test can send frames on it. */
 function fake() {
@@ -72,7 +73,9 @@ void test('aborting cancels the call in the app with its id', async () => {
 	send(head);
 	const response = await pending;
 	abort.abort();
-	assert.deepEqual(calls.at(-1), { cmd: 'rpc_cancel', args: { id: 1 } });
+	// The second call's id: one after the first's.
+	const first = (calls[0].args.request as { id: number }).id;
+	assert.deepEqual(calls.at(-1), { cmd: 'rpc_cancel', args: { id: first + 1 } });
 	await assert.rejects(response.text());
 });
 
@@ -87,7 +90,7 @@ void test('only the app has Tauri: a browser tab keeps its own fetch', () => {
 });
 
 /** A stand-in for Tauri for a terminal view: the calls it got, and the view's Channel. */
-function fakeView() {
+function fakeView(kind: 'terminal' | 'workbench' = 'terminal') {
 	const calls: { cmd: string; args: Record<string, unknown> }[] = [];
 	const channels: { onmessage: (m: Message) => void }[] = [];
 	class FakeChannel {
@@ -102,7 +105,8 @@ function fakeView() {
 			calls.push({ cmd, args });
 			return Promise.resolve();
 		},
-		FakeChannel
+		FakeChannel,
+		kind
 	);
 	const events: string[] = [];
 	socket.onopen = () => events.push('open');
@@ -144,4 +148,39 @@ void test('keys go as bytes, the size as text, and closing ends the view, all wi
 		{ cmd: 'terminal_close', args: { view } }
 	]);
 	assert.equal(socket.readyState, WebSocket.CLOSED);
+});
+
+void test('a workbench connection goes over the workbench commands, with the query', () => {
+	const { calls, socket, events, send } = fakeView('workbench');
+	assert.deepEqual(calls[0].cmd, 'workbench_open');
+	assert.equal(calls[0].args.query, 'session-1');
+	send(head);
+	socket.send(new Uint8Array([1, 2]));
+	socket.close();
+	const view = calls[0].args.view;
+	assert.deepEqual(calls.slice(1), [
+		{ cmd: 'workbench_send', args: { view, bytes: [1, 2] } },
+		{ cmd: 'workbench_close', args: { view } }
+	]);
+	assert.deepEqual(events, ['open']);
+});
+
+void test('two pages in one window start their ids apart, within what a u64 and a JS number both hold', () => {
+	const ids = new Set(Array.from({ length: 50 }, firstId));
+	assert.equal(ids.size, 50);
+	for (const id of ids) assert.ok(Number.isSafeInteger(id) && id >= 0);
+});
+
+void test("bytes from another window (the iframe's parent runs the app's callbacks) are bytes", () => {
+	const theirs = runInNewContext('new ArrayBuffer(2)') as ArrayBuffer;
+	assert.equal(theirs instanceof ArrayBuffer, false);
+	assert.equal(isBytes(theirs), true);
+	assert.equal(isBytes({ end: true }), false);
+});
+
+void test('a workbench connection passes on bytes from another window', () => {
+	const { send, events } = fakeView('workbench');
+	send(head);
+	send(runInNewContext('new Uint8Array([104, 105]).buffer') as ArrayBuffer);
+	assert.deepEqual(events, ['open', 'message:hi']);
 });

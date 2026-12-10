@@ -87,6 +87,7 @@ design:
 setup:
     cd ui && npm ci
     cd packages/design-system && npm ci
+    cd packages/workbench && npm ci
     npm ci
     npx playwright install chromium
 

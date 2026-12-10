@@ -20,6 +20,7 @@
 	import { openTab, retitleTab } from '#lib/tabs.svelte.ts';
 	import { folderName } from '#lib/terminals.svelte.ts';
 	import ReviewTab from '#lib/ReviewTab.svelte';
+	import WorkbenchPane from '#lib/WorkbenchPane.svelte';
 	import { resetReview, type Place, type PrRef } from '#lib/review.svelte.ts';
 	import type { GetPrResponse } from '../../../client/anvil/v1/pr_pb.ts';
 	import type { GetBasesResponse } from '../../../client/anvil/v1/local_pb.ts';
@@ -115,9 +116,15 @@
 	});
 	const changedOnDisk = $derived(!!readAt && !!seen && seen !== readAt);
 
+	// The Workbench is the default (goal port-chase, fact 1): no `tab`, or one this page doesn't know.
 	const tab = $derived.by(() => {
 		const t = q.get('tab');
-		return t === 'commits' || t === 'guide' || t === 'review' ? t : 'changes';
+		return t === 'changes' || t === 'commits' || t === 'guide' || t === 'review' ? t : 'workbench';
+	});
+	/** The workbench mounts on first view and then stays, hidden: leaving the sub-tab must not reload it. */
+	let workbenchShown = $state(false);
+	$effect(() => {
+		if (tab === 'workbench') workbenchShown = true;
 	});
 	const commit = $derived(q.get('commit') ?? '');
 	function href(change: Record<string, string>) {
@@ -133,7 +140,7 @@
 	const go = (change: Record<string, string>) => goto(href(change), { reset: false });
 	/** A finding from the Review tab: Changes, at its lines. */
 	async function findingAt(path: string, start: number, end: number) {
-		await go({ tab: '' });
+		await go({ tab: 'changes' });
 		await changes?.jump(path, { side: 'after', line: start, end });
 	}
 
@@ -201,7 +208,8 @@
 					label="Local review"
 					value={tab}
 					items={[
-						{ id: 'changes', label: 'Changes', count: files.length, href: href({ tab: '' }) },
+						{ id: 'workbench', label: 'Workbench', href: href({ tab: '' }) },
+						{ id: 'changes', label: 'Changes', count: files.length, href: href({ tab: 'changes' }) },
 						{ id: 'commits', label: 'Commits', count: commitCount || '', href: href({ tab: 'commits' }) },
 						{ id: 'guide', label: 'Guide', href: href({ tab: 'guide' }), ...guideMark },
 						{ id: 'review', label: 'Review', href: href({ tab: 'review' }), ...reviewMark }
@@ -209,6 +217,11 @@
 				/>
 			</div>
 
+			{#if workbenchShown && workspace.path}
+				<div class={tab === 'workbench' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+					<WorkbenchPane folder={workspace.path} />
+				</div>
+			{/if}
 			<!-- Changes fills the column with its own panes; the other tabs keep their margin. -->
 			<div class={tab === 'changes' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
 				{#if !p}
@@ -221,7 +234,7 @@
 			</div>
 			<!-- The other tabs read the checkout too: they wait for it. -->
 			{#if !p}
-				{#if tab !== 'changes'}<p class="flex items-center gap-2 px-6 pt-4 text-muted-foreground" role="status"><Spinner label="Reading the checkout" />Reading the checkout…</p>{/if}
+				{#if tab !== 'changes' && tab !== 'workbench'}<p class="flex items-center gap-2 px-6 pt-4 text-muted-foreground" role="status"><Spinner label="Reading the checkout" />Reading the checkout…</p>{/if}
 			{:else}
 				<div class={tab === 'commits' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
 					<CommitsTab {prRef} bind:count={commitCount} updatedAt={readAt} selected={commit} open={tab === 'commits'} onselect={(sha: string) => go({ tab: 'commits', commit: sha })} />

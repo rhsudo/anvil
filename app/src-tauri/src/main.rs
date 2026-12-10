@@ -6,7 +6,7 @@
 //! (`anvil_server::local::mcp`): the app opens no TCP port.
 
 use anvil_server::Actors;
-use anvil_server::ipc::{Frame, Ipc, Request, TerminalViews};
+use anvil_server::ipc::{Frame, Ipc, Request, TerminalViews, WorkbenchViews};
 use anvil_server::local::terminals::{self, Input};
 use anvil_server::startup::{self, Lock, Started};
 use serde::Deserialize;
@@ -44,17 +44,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .setup(|app| {
             let db = startup::db_path(std::env::var_os("ANVIL_DB"));
             match tauri::async_runtime::block_on(startup::start(&db, "the app")) {
-                Ok(Started {
-                    actors,
-                    lock,
-                    workbench,
-                }) => {
+                Ok(Started { actors, lock }) => {
                     app.manage(Backend {
                         ipc: Ipc::new(anvil_server::app(&actors)),
                         terminals: TerminalViews::new(actors.terminals.clone()),
+                        workbench: WorkbenchViews::new(actors.workbench.clone()),
                         _actors: actors,
                         _lock: lock,
-                        _workbench: workbench,
                     });
                 }
                 // Another Anvil on this database, or its socket can't be served: say so, then quit.
@@ -74,7 +70,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             rpc_cancel,
             terminal_open,
             terminal_send,
-            terminal_close
+            terminal_close,
+            workbench_open,
+            workbench_send,
+            workbench_close
         ])
         .run(tauri::generate_context!())?;
     Ok(())
@@ -126,10 +125,9 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 struct Backend {
     ipc: Ipc,
     terminals: TerminalViews,
+    workbench: WorkbenchViews,
     _actors: Actors,
     _lock: Lock,
-    /// Held so the workbench's server stops with the app.
-    _workbench: anvil_server::workbench::Workbench,
 }
 
 #[derive(Deserialize)]
@@ -210,6 +208,35 @@ fn terminal_send(app: AppHandle, view: u64, bytes: Option<Vec<u8>>, text: Option
     if let (Some(backend), Some(input)) = (app.try_state::<Backend>(), input) {
         // A view that has ended takes no more input; the page already has its End.
         backend.terminals.send(view, input);
+    }
+}
+
+/// A connection to the workbench's server (`IpcSocket` in `ui/src/lib/ipc.ts`, opened by the workbench's socket
+/// factory): the same frames as a terminal view. `query` is VS Code's; `Workbench::connect` keeps what it needs.
+#[tauri::command]
+async fn workbench_open(
+    app: AppHandle,
+    view: u64,
+    query: String,
+    channel: Channel<InvokeResponseBody>,
+) {
+    if let Some(backend) = app.try_state::<Backend>() {
+        backend.workbench.open(view, query, to(channel));
+    }
+}
+
+/// Bytes for the server. Not `async`, as `terminal_send`: they reach it in the order they were sent.
+#[tauri::command]
+fn workbench_send(app: AppHandle, view: u64, bytes: Option<Vec<u8>>) {
+    if let (Some(backend), Some(bytes)) = (app.try_state::<Backend>(), bytes) {
+        backend.workbench.send(view, bytes);
+    }
+}
+
+#[tauri::command]
+fn workbench_close(app: AppHandle, view: u64) {
+    if let Some(backend) = app.try_state::<Backend>() {
+        backend.workbench.close(view);
     }
 }
 

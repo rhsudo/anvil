@@ -239,6 +239,8 @@ test('a local review opened after a PR shows none of its threads, and keeps draf
 	await page.getByLabel('Repository folder').fill(dir);
 	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	await page.getByTestId('worktree').filter({ hasText: 'threads' }).click();
+	// The Workbench opens first: Changes is a sub-tab away.
+	await page.getByRole('link', { name: /^Changes/ }).click();
 	const diffBox = page.getByTestId('changes-diff');
 	await expect(diffBox.locator('[data-line="3"]').first()).toBeVisible();
 	await expect(diffBox.getByTestId('thread')).toHaveCount(0);

@@ -1,0 +1,23 @@
+#!/usr/bin/env node
+// A stand-in for the workbench's server (crates/server/src/workbench.rs) in the relay tests: it listens on
+// --socket-path, answers an upgrade with 101, sends the request line it got and a newline, then echoes every byte.
+import net from 'node:net';
+const socket = process.argv[process.argv.indexOf('--socket-path') + 1];
+net
+  .createServer((c) => {
+    let head = Buffer.alloc(0);
+    const onHead = (chunk) => {
+      head = Buffer.concat([head, chunk]);
+      const end = head.indexOf('\r\n\r\n');
+      if (end < 0) return;
+      c.off('data', onHead);
+      const line = head.subarray(0, head.indexOf('\r\n')).toString();
+      c.write(`HTTP/1.1 101 Switching Protocols\r\n\r\n${line}\n`);
+      const rest = head.subarray(end + 4);
+      if (rest.length) c.write(rest);
+      c.pipe(c);
+    };
+    c.on('data', onHead);
+    c.on('error', () => {});
+  })
+  .listen(socket);
