@@ -1819,6 +1819,7 @@ impl GoalsServer {
             .bind(&goal)
             .execute(&mut *tx)
             .await?;
+        self.mirror_plan(&mut tx, &goal, &record, &parsed).await?;
         let change = Change {
             subject: Subject::Goal,
             id: &goal,
@@ -1828,6 +1829,53 @@ impl GoalsServer {
         };
         ledger::record(&mut tx, &Actor::Reader, change).await?;
         self.ledger.commit(tx).await
+    }
+
+    /// A goal on an itsaplan issue publishes its approved plan there: the facts and plan as one doc linked to the
+    /// issue, the issue moved to the project's first started column, and a subtask per group with its steps as a
+    /// checklist. Queued only; the outbox sends them.
+    async fn mirror_plan(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        goal: &str,
+        record: &Value,
+        plan: &Plan,
+    ) -> Result<(), AppError> {
+        let title: String = sqlx::query_scalar("SELECT title FROM goals WHERE id = ?")
+            .bind(goal)
+            .fetch_one(&mut **tx)
+            .await?;
+        let facts: String = self
+            .accepted_facts(goal)
+            .await?
+            .iter()
+            .map(|f| format!("- {}\n", f["text"].as_str().unwrap_or_default()))
+            .collect();
+        let base = format!(
+            "## Facts\n\n{facts}\n{}",
+            record["proposal"]["markdown"].as_str().unwrap_or_default()
+        );
+        let mirror = crate::itsaplan::mirror::enqueue;
+        mirror(
+            tx,
+            goal,
+            "doc",
+            json!({ "title": format!("Goal: {title}"), "base": base }),
+        )
+        .await?;
+        mirror(tx, goal, "move_started", json!({})).await?;
+        for g in &plan.groups {
+            let steps: Vec<Value> = g
+                .steps
+                .iter()
+                .map(|s| json!({ "id": s.id, "text": s.text }))
+                .collect();
+            let group =
+                json!({ "n": g.n, "title": format!("{}: {}", g.n, g.title), "summary": g.summary });
+            mirror(tx, goal, "subtask", group).await?;
+            mirror(tx, goal, "checklist", json!({ "n": g.n, "steps": steps })).await?;
+        }
+        Ok(())
     }
 
     /// Cancel on a setup session: the goal stays, "setup cancelled"; its issue can be set up again. An issue this setup
@@ -2240,6 +2288,9 @@ impl GoalsServer {
             corrections,
             deviations,
             history,
+            itsaplan: crate::itsaplan::mirror::state(self.pool(), id)
+                .await?
+                .into(),
             ..Default::default()
         };
         got.markdown = export(&got);

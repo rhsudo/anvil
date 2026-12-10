@@ -781,3 +781,352 @@ async fn an_approved_write_is_made_once_even_if_its_note_fails() {
     assert_ne!(status, 200, "nothing waits any more");
     assert_eq!(writes.lock().unwrap().len(), 1, "written once");
 }
+
+/// Mirror writes queued for `goal`, as a goal's change queues them.
+async fn queue(a: &support::goals::Anvil, goal: &str, writes: &[(&str, serde_json::Value)]) {
+    let pool = a.pool().await;
+    let mut tx = pool.begin().await.unwrap();
+    for (kind, payload) in writes {
+        anvil_server::itsaplan::mirror::enqueue(&mut tx, goal, kind, payload.clone())
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+}
+
+/// How long the goal's first waiting write waits before it is tried again, in seconds.
+async fn retry_in(a: &support::goals::Anvil, goal: &str) -> i64 {
+    let next: i64 = sqlx::query_scalar(
+        "SELECT next_ms FROM itsaplan_outbox WHERE goal_id = ? AND sent_ms IS NULL ORDER BY id LIMIT 1",
+    )
+    .bind(goal)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    (next - now + 500) / 1000
+}
+
+#[tokio::test]
+async fn outbox_waits_while_itsaplan_is_down_and_sends_in_order_after() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let (goal, _, _) = support::goals::tracked_goal(&a, &itsaplan).await;
+    queue(
+        &a,
+        &goal,
+        &[
+            ("move_started", json!({})),
+            ("doc", json!({ "title": "Goal: sign in", "base": "# Plan" })),
+        ],
+    )
+    .await;
+
+    // Down: nothing is made, the goal page says how many wait and why, and the first waits 5 s before a retry.
+    *itsaplan.down.lock().unwrap() = Some((503, None));
+    assert_eq!(a.outbox.check().await.unwrap(), 0);
+    let g = support::goals::get_goal(&a, &goal).await;
+    assert_eq!(g["itsaplan"]["waiting"], 2, "{g}");
+    assert!(
+        g["itsaplan"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("down for maintenance"),
+        "{g}"
+    );
+    assert!((4..=6).contains(&retry_in(&a, &goal).await));
+    // Rate-limited: it waits as long as itsaplan asked.
+    *itsaplan.down.lock().unwrap() = Some((429, Some(120)));
+    a.outbox.check().await.unwrap();
+    assert!((118..=121).contains(&retry_in(&a, &goal).await));
+    assert!(support::goals::wrote(&itsaplan).is_empty());
+
+    // Back: the writes go in the order they were queued, and none waits.
+    *itsaplan.down.lock().unwrap() = None;
+    a.outbox.check().await.unwrap();
+    assert_eq!(
+        support::goals::wrote(&itsaplan),
+        [
+            r#"PATCH /issues/12 {"columnId":11}"#,
+            r##"POST /projects/core.ANV/documents {"content":"# Plan","title":"Goal: sign in"}"##,
+            r#"POST /projects/core.ANV/documents/50/issues {"issueId":12}"#,
+        ]
+    );
+    let g = support::goals::get_goal(&a, &goal).await;
+    assert_eq!(
+        (&g["itsaplan"]["waiting"], &g["itsaplan"]["docId"]),
+        (&json!(null), &json!("50")),
+        "{g}"
+    );
+}
+
+/// A goal from ANV-12 set up and closed: its plan approved, its groups stored. The goal and its Anvil issue.
+async fn mirrored_goal(a: &support::goals::Anvil, itsaplan: &Fake) -> (String, String) {
+    let (goal, session, issue) = support::goals::tracked_goal(a, itsaplan).await;
+    support::goals::through_plan(a, &session, "DECISION_APPROVE").await;
+    support::goals::session_until(&a.base, &session, |s| s["canClose"] == true).await;
+    a.ok("TerminalService/CloseSession", json!({ "id": session }))
+        .await;
+    (goal, issue)
+}
+
+#[tokio::test]
+async fn plan_approved_is_mirrored() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let (goal, _) = mirrored_goal(&a, &itsaplan).await;
+    assert!(
+        support::goals::wrote(&itsaplan).is_empty(),
+        "queued, not sent, while the plan is approved"
+    );
+
+    a.outbox.check().await.unwrap();
+    let wrote = support::goals::wrote(&itsaplan);
+    let paths: Vec<&str> = wrote
+        .iter()
+        .map(|w| w.split(" {").next().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "POST /projects/core.ANV/documents",
+            "POST /projects/core.ANV/documents/50/issues",
+            "PATCH /issues/12",
+            "POST /projects/core.ANV/issues",
+            "POST /issues/40/checklists",
+            "POST /checklists/100/items/batch",
+            "POST /projects/core.ANV/issues",
+            "POST /issues/41/checklists",
+            "POST /checklists/101/items/batch",
+        ],
+        "{wrote:#?}"
+    );
+    // The doc: the goal's title, the accepted facts as the reader edited them, then the plan.
+    let (_, doc) = itsaplan.writes.lock().unwrap()[0].clone();
+    assert_eq!(doc["title"], "Goal: Sign in with an API key", "{doc}");
+    let text = doc["content"].as_str().unwrap();
+    assert!(
+        text.starts_with(
+            "## Facts\n\n- The Changes tab scrolls smoothly.\n- The reader sees a progress bar.\n\n# Plan: faster reviews"
+        ),
+        "{text}"
+    );
+    assert!(wrote[1].ends_with(r#"{"issueId":12}"#));
+    assert!(wrote[2].ends_with(r#"{"columnId":11}"#), "to In progress");
+    // A subtask of ANV-12 per group, in the backlog, each with its steps as a checklist.
+    assert!(
+        wrote[3].contains(r#""columnId":10"#)
+            && wrote[3].contains(r#""parentId":12"#)
+            && wrote[3].contains(r#""title":"1: Virtual list""#),
+        "{}",
+        wrote[3]
+    );
+    assert!(wrote[4].ends_with(r#"{"title":"Steps"}"#));
+    assert!(
+        wrote[5].ends_with(r#"{"items":[{"content":"1.1 Render only visible rows"}]}"#),
+        "{}",
+        wrote[5]
+    );
+    assert!(wrote[6].contains(r#""title":"2: Progress""#));
+    assert!(wrote[8].ends_with(r#"{"items":[{"content":"2.1 Show a progress bar"}]}"#));
+
+    // Sent once: a second pass makes nothing new.
+    a.outbox.check().await.unwrap();
+    assert_eq!(support::goals::wrote(&itsaplan).len(), 9);
+    let g = support::goals::get_goal(&a, &goal).await;
+    assert_eq!(
+        (
+            &g["itsaplan"]["key"],
+            &g["itsaplan"]["docId"],
+            &g["itsaplan"]["projectRef"]
+        ),
+        (&json!("ANV-12"), &json!("50"), &json!("core.ANV")),
+        "{g}"
+    );
+}
+
+#[tokio::test]
+async fn a_correction_keeps_a_teammates_edit() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let (goal, _) = mirrored_goal(&a, &itsaplan).await;
+    a.outbox.check().await.unwrap();
+
+    // A correction updates the published doc, at the version Anvil made.
+    a.ok(
+        "GoalService/AddCorrection",
+        json!({ "id": goal, "text": "Use a spinner after all.", "replaces": "Show a progress bar" }),
+    )
+    .await;
+    a.outbox.check().await.unwrap();
+    let doc = itsaplan.doc.lock().unwrap().clone();
+    assert_eq!(doc["version"], 2, "{doc}");
+    assert!(
+        doc["content"]
+            .as_str()
+            .unwrap()
+            .ends_with("## Corrections\n\n- Use a spinner after all. (was: Show a progress bar)\n"),
+        "{doc}"
+    );
+
+    // A teammate edits the doc: the next correction leaves their edit as it is, and the goal page says so.
+    *itsaplan.doc.lock().unwrap() = json!({ "version": 3, "content": "Edited by Sam." });
+    a.ok(
+        "GoalService/AddCorrection",
+        json!({ "id": goal, "text": "Keep the spinner small.", "replaces": "" }),
+    )
+    .await;
+    a.outbox.check().await.unwrap();
+    assert_eq!(
+        *itsaplan.doc.lock().unwrap(),
+        json!({ "version": 3, "content": "Edited by Sam." })
+    );
+    let g = support::goals::get_goal(&a, &goal).await;
+    assert_eq!(
+        (&g["itsaplan"]["conflict"], &g["itsaplan"]["waiting"]),
+        (&json!(true), &json!(null)),
+        "not retried: {g}"
+    );
+    // Later corrections don't try again either.
+    a.ok(
+        "GoalService/AddCorrection",
+        json!({ "id": goal, "text": "Round its corners.", "replaces": "" }),
+    )
+    .await;
+    a.outbox.check().await.unwrap();
+    assert_eq!(itsaplan.doc.lock().unwrap()["content"], "Edited by Sam.");
+}
+
+#[tokio::test]
+async fn changed_in_itsaplan() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let (goal, _) = mirrored_goal(&a, &itsaplan).await;
+    a.outbox.check().await.unwrap();
+    let g = support::goals::get_goal(&a, &goal).await;
+    assert_eq!(
+        g["itsaplan"]["changed"],
+        json!(null),
+        "Anvil's own writes aren't reported: {g}"
+    );
+
+    // A teammate edits the description and moves the issue to Done.
+    {
+        let mut issue = itsaplan.issue.lock().unwrap();
+        issue["description"] = json!("Use **x-api-key**, and nothing else.");
+        issue["columnId"] = json!(12);
+    }
+    itsaplan
+        .revs
+        .lock()
+        .unwrap()
+        .insert("issue:12".into(), "2".into());
+    a.outbox.check().await.unwrap();
+    let g = support::goals::get_goal(&a, &goal).await;
+    assert_eq!(
+        g["itsaplan"]["changed"],
+        json!(["Description edited", "Closed (Done)"]),
+        "{g}"
+    );
+    // Reported only: the goal and its groups are as they were.
+    assert_eq!(g["goal"]["progress"], "ready");
+    assert!(
+        g["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|gr| gr["state"] == "not_started"),
+        "{g}"
+    );
+    // Nothing new: nothing more reported.
+    a.outbox.check().await.unwrap();
+    let again = support::goals::get_goal(&a, &goal).await;
+    assert_eq!(again["itsaplan"]["changed"], g["itsaplan"]["changed"]);
+}
+
+#[tokio::test]
+async fn a_goal_in_setup_is_not_watched() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    // A correction during setup makes the goal's mirror; the goal isn't running yet.
+    let (goal, _, _) = support::goals::tracked_goal(&a, &itsaplan).await;
+    a.ok(
+        "GoalService/AddCorrection",
+        json!({ "id": goal, "text": "Keep it small.", "replaces": "" }),
+    )
+    .await;
+    a.outbox.check().await.unwrap();
+    itsaplan.issue.lock().unwrap()["description"] = json!("Edited.");
+    itsaplan
+        .revs
+        .lock()
+        .unwrap()
+        .insert("issue:12".into(), "2".into());
+    a.outbox.check().await.unwrap();
+    let g = support::goals::get_goal(&a, &goal).await;
+    assert_eq!(g["goal"]["progress"], "setup");
+    assert_eq!(g["itsaplan"]["changed"], json!(null), "{g}");
+}
+
+#[tokio::test]
+async fn an_archived_correction_leaves_the_doc() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let (goal, _) = mirrored_goal(&a, &itsaplan).await;
+    a.ok(
+        "GoalService/AddCorrection",
+        json!({ "id": goal, "text": "Use a spinner after all.", "replaces": "" }),
+    )
+    .await;
+    a.outbox.check().await.unwrap();
+    assert!(
+        itsaplan.doc.lock().unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .contains("Use a spinner after all.")
+    );
+    let correction: String =
+        sqlx::query_scalar("SELECT id FROM issues WHERE type = 'correction' AND goal_id = ?")
+            .bind(&goal)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    a.ok("IssueService/ArchiveIssue", json!({ "id": correction }))
+        .await;
+    a.outbox.check().await.unwrap();
+    let doc = itsaplan.doc.lock().unwrap().clone();
+    assert_eq!(doc["version"], 3, "{doc}");
+    assert!(
+        !doc["content"].as_str().unwrap().contains("Corrections"),
+        "{doc}"
+    );
+}
+
+#[tokio::test]
+async fn a_write_anvil_cannot_make_waits_with_its_reason() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let (goal, _, _) = support::goals::tracked_goal(&a, &itsaplan).await;
+    queue(
+        &a,
+        &goal,
+        &[("doc", json!({ "title": "Goal: sign in", "base": "# Plan" }))],
+    )
+    .await;
+    // The issue moved to a project the reader can't see: Anvil can't name the project to write to.
+    itsaplan.issue.lock().unwrap()["projectId"] = json!(99);
+    assert_eq!(a.outbox.check().await.unwrap(), 0, "the pass goes on");
+    let g = support::goals::get_goal(&a, &goal).await;
+    assert_eq!(g["itsaplan"]["waiting"], 1, "{g}");
+    assert!(
+        g["itsaplan"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("isn't one of yours"),
+        "{g}"
+    );
+    assert!((4..=6).contains(&retry_in(&a, &goal).await));
+}

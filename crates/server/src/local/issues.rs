@@ -1167,6 +1167,10 @@ impl Db {
         .bind(now)
         .execute(&mut *tx)
         .await?;
+        // A goal's correction reaches the doc its plan was published as, if it was.
+        if let (Some(goal), "correction") = (&goal, ty.as_str()) {
+            crate::itsaplan::mirror::enqueue(&mut tx, goal, "doc_update", json!({})).await?;
+        }
         let change = Change {
             subject: Subject::Issue,
             id: &id,
@@ -1692,6 +1696,16 @@ impl Db {
                 from: serde_json::Value::Null,
                 to: json!({ "why": "archived by the reader" }),
             };
+            // An archived correction leaves the goal's published doc too.
+            let goal: Option<String> = sqlx::query_scalar(
+                "SELECT goal_id FROM issues WHERE id = ? AND type = 'correction' AND goal_id IS NOT NULL",
+            )
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(goal) = goal {
+                crate::itsaplan::mirror::enqueue(&mut tx, &goal, "doc_update", json!({})).await?;
+            }
             ledger::record(&mut tx, &Actor::Reader, change).await?;
         }
         self.ledger.commit(tx).await?;

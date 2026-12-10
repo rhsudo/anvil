@@ -10,7 +10,8 @@ import { scratch } from './scratch.ts';
 
 // goal "itsaplan integration". Group 1 (read): sign in, the sidebar's itsaplan section, a repository's link, and
 // reading a project, an issue and a doc, refreshed when itsaplan's change markers move. Group 2 (act): comment, move,
-// the board's itsaplan cards, Set up goal, filing, and an agent's write the reader approves. Against a fake itsaplan
+// the board's itsaplan cards, Set up goal, filing, and an agent's write the reader approves. Group 3 (mirror): a goal
+// on an itsaplan issue publishes its plan there, and the goal page says what is published and what still waits. Against a fake itsaplan
 // (shapes from its apps/api/src/modules/*/model.ts); the Anvil server calls it, not the browser.
 
 /** Built at run time so no scanner flags this file. */
@@ -19,7 +20,7 @@ const KEY = ['itsaplan-', 'e2e-', '9'.repeat(10)].join('');
 let server: Server;
 let url = '';
 /** What the fake answers; a test changes it to stand for a change in itsaplan. */
-const fake = { title: 'Sign in with an API key', board: '1', column: 11, writes: [] as string[] };
+const fake = { title: 'Sign in with an API key', board: '1', column: 11, writes: [] as string[], down: false };
 
 const project = { id: 3, teamId: 1, teamName: 'Core', teamRef: 'core', key: 'ANV', ref: 'core.ANV', name: 'Anvil', description: '' };
 const at = '2026-12-02T10:00:00.000Z';
@@ -84,6 +85,10 @@ test.beforeAll(async () => {
 			let sent = '';
 			req.on('data', (c) => (sent += c));
 			req.on('end', () => {
+				if (fake.down) {
+					res.statusCode = 503;
+					return res.end('{"error":"itsaplan is down for maintenance"}');
+				}
 				if (sent.includes('refuse me')) {
 					res.statusCode = 400;
 					return res.end('{"error":"Comments are closed on this issue"}');
@@ -92,7 +97,12 @@ test.beforeAll(async () => {
 				const b = JSON.parse(sent || '{}');
 				if (req.method === 'PATCH' && b.columnId) fake.column = b.columnId;
 				res.statusCode = req.method === 'POST' ? 201 : 200;
-				res.end(JSON.stringify(u.pathname.endsWith('/issues') ? { id: 40, identifier: 'ANV-40' } : { id: 1 }));
+				const made = u.pathname.endsWith('/issues')
+					? { id: 40, identifier: 'ANV-40' }
+					: u.pathname.endsWith('/items/batch')
+						? b.items.map((_: unknown, i: number) => ({ id: 100 + i }))
+						: { id: 1, version: 1 };
+				res.end(JSON.stringify(made));
 			});
 			return;
 		}
@@ -109,7 +119,7 @@ test.beforeAll(async () => {
 
 test.afterAll(() => server.close());
 
-/** A repository whose origin is the itsaplan project's connected one. */
+/** A repository whose origin is the itsaplan project's connected one, with a plan the fake CLI proposes. */
 function repo(): string {
 	const dir = scratch('itsaplan-');
 	const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd: dir });
@@ -118,6 +128,7 @@ function repo(): string {
 	writeFileSync(join(dir, 'a.txt'), 'a\n');
 	git('add', '.');
 	git('commit', '-qm', 'base');
+	writeFileSync(join(dir, 'plan.md'), '# Plan: sign in\n\n## Group 1: The key\n\nFacts: 1, 2\n\n- [ ] Store it — verify: `true`\n');
 	return dir;
 }
 
@@ -303,6 +314,88 @@ test('act: comment, move, board cards, set up a goal, file, and a write an agent
 		await setCommands(page, '');
 		await page.goto('/local');
 		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: 'Remove' }).click();
+		await page.goto('/?section=itsaplan');
+		await page.getByRole('button', { name: 'Sign out' }).click();
+		await expect(page.getByTestId('itsaplan-auth')).toHaveText('Not signed in.');
+	}
+});
+
+test('mirror: a goal on an itsaplan issue publishes its plan there, and its page says what still waits', async ({ page }) => {
+	// The outbox sends every 5 s and waits 5 s after a failure: real time, not a test clock.
+	test.setTimeout(120_000);
+	await page.goto('/?section=itsaplan');
+	await page.getByLabel('itsaplan URL').fill(url);
+	await page.getByLabel('itsaplan API key').fill(KEY);
+	await page.getByRole('button', { name: 'Sign in' }).click();
+	await expect(page.getByTestId('itsaplan-auth')).toHaveText(`Signed in to ${url} as Rae Holt.`);
+	const dir = repo();
+	await page.goto('/local');
+	await page.getByRole('button', { name: '+ Repository' }).click();
+	await page.getByLabel('Repository folder').fill(dir);
+	await page.getByRole('button', { name: 'Add', exact: true }).click();
+	const header = page.getByRole('region', { name: basename(dir), exact: true });
+	await header.getByRole('button', { name: `Link ${basename(dir)} to itsaplan` }).click();
+	await header.getByRole('button', { name: 'Link', exact: true }).click();
+	await expect(header.getByRole('link', { name: 'itsaplan ANV' })).toBeVisible();
+	await setCommands(page, cli);
+	const sessions: string[] = [];
+	let issue = '';
+	try {
+		// A goal set up from ANV-12, through facts and plan as the fake CLI proposes them.
+		await page.goto('/itsaplan/issue?id=12');
+		await page.getByRole('button', { name: 'Set up goal' }).click();
+		await expect(page).toHaveURL(/\/local\/issue\?id=/);
+		issue = new URL(page.url()).searchParams.get('id')!;
+		await page.getByRole('button', { name: 'Set up goal with Claude Code' }).click();
+		sessions.push(await toSessionPage(page));
+		const screen = page.getByTestId('terminal').locator('.xterm-rows');
+		await expect(screen).toContainText('ready');
+		const say = async (text: string) => {
+			await page.getByTestId('terminal').click();
+			await page.keyboard.type(text);
+			await page.keyboard.press('Enter');
+		};
+		await say('facts');
+		const facts = page.getByRole('region', { name: 'Facts' });
+		await facts.getByRole('button', { name: 'Accept all' }).click();
+		await facts.getByRole('button', { name: 'Accept facts' }).click();
+		await expect(screen).toContainText('answer: accepted');
+		await say('plan plan.md');
+		await page.getByRole('region', { name: 'Proposed plan' }).getByRole('button', { name: 'Approve', exact: true }).click();
+		await expect(screen).toContainText('answer: approved');
+
+		// itsaplan down when the plan is approved: the goal is ready all the same, and its page says what waits and why.
+		fake.down = true;
+		const before = fake.writes.length;
+		await page.getByRole('button', { name: 'Close', exact: true }).click();
+		await page.getByRole('link', { name: 'Open the goal' }).click();
+		await expect(page.getByTestId('goal-state')).toHaveText('ready');
+		const line = page.getByTestId('goal-itsaplan');
+		await expect(line.getByRole('link', { name: 'ANV-12' })).toBeVisible();
+		await expect(line).toContainText('4 writes waiting: itsaplan answered with an error (503): itsaplan is down for maintenance', { timeout: 15_000 });
+		await expect(line.getByRole('link', { name: 'Plan doc' })).toHaveCount(0);
+
+		// Back: the writes are made, and the page shows the published doc without a reload.
+		fake.down = false;
+		await expect(line.getByRole('link', { name: 'Plan doc' })).toBeVisible({ timeout: 30_000 });
+		await expect(line).not.toContainText('waiting');
+		expect(fake.writes.slice(before).map((w) => w.split(' {')[0])).toEqual([
+			'POST /projects/core.ANV/documents',
+			'POST /projects/core.ANV/documents/1/issues',
+			'PATCH /issues/12',
+			'POST /projects/core.ANV/issues',
+			'POST /issues/40/checklists',
+			'POST /checklists/1/items/batch'
+		]);
+	} finally {
+		// Leave the shared database as it was: the setup session dismissed, the issue archived, the commands cleared,
+		// the repository removed, signed out.
+		fake.down = false;
+		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
+		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
+		if (issue) await api(page, 'IssueService/ArchiveIssue', { id: issue });
+		await setCommands(page, '');
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
 		await page.goto('/?section=itsaplan');
 		await page.getByRole('button', { name: 'Sign out' }).click();
 		await expect(page.getByTestId('itsaplan-auth')).toHaveText('Not signed in.');

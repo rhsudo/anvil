@@ -503,3 +503,16 @@ from the server, like Forgejo: rendering what itsaplan holds is a fixed step, so
 - **The board.** `ListAssigned` asks each linked project for the signed-in user's issues
   (`assigneeUserId`). An Anvil issue for one carries itsaplan's mark, key and column; one Anvil has none for is a card
   of its own (Inbox, or Done when itsaplan says completed or canceled) that opens itsaplan's page.
+- **The mirror (group 3).** A goal on an itsaplan issue shows its progress there with no click per write; issues
+  themselves are still made only by the reader. Each write is queued in `itsaplan_outbox`, in the transaction of the
+  change it mirrors (`itsaplan::mirror::enqueue`), so itsaplan being down never stops a goal. The outbox, a worker,
+  sends every 5 s, oldest first per goal, and a goal's writes stop at its first failure so they stay in order; a failed
+  write waits as long as `Retry-After` says, else 5 s doubling up to 10 min, and the goal page shows how many wait and
+  why (it reads the goal again every 5 s while any do). Plan approved (at Close of the setup, when the groups exist):
+  the facts and plan as one doc linked to the issue, the issue moved to the first `started` column, a subtask per
+  group with its steps as a checklist. Ids itsaplan answers are kept (`itsaplan_mirror_refs`), so a retry never makes
+  a thing twice and a step's tick finds its item. A group's branch starts with the key (itsaplan links a branch by
+  it); its PR says `Refs KEY`, the last group's `Closes KEY`. A correction rewrites the doc at the version Anvil
+  made; a 409 means a teammate edited it, so nothing is overwritten and the goal page says so. Each pass also polls
+  `issue:<id>` for running goals and reports a teammate's edit, move or close on the goal page; nothing in the goal
+  changes.

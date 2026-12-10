@@ -223,7 +223,12 @@ impl StartJob {
     ) -> Result<String, AppError> {
         let path = self.path();
         let path_s = path.to_string_lossy().into_owned();
-        let branch = format!("{}-{}", self.slug, self.n);
+        let branch = format!(
+            "{}{}-{}",
+            crate::itsaplan::mirror::branch_prefix(&pool, &self.goal).await?,
+            self.slug,
+            self.n
+        );
         let base = match self.base.clone() {
             Some(b) => b,
             None => {
@@ -511,6 +516,7 @@ fn pr_text(
     n: i64,
     review: &str,
     issue: Option<&str>,
+    itsaplan: Option<&str>,
 ) -> Pr {
     let goal = got.goal.as_option().cloned().unwrap_or_default();
     let group = got.groups.iter().find(|g| i64::from(g.n) == n);
@@ -579,6 +585,15 @@ fn pr_text(
             "Part of"
         };
         body += &format!("\n{word} {issue}\n");
+    }
+    // itsaplan links the PR to its issue by the key; the last group's closes it.
+    if let Some(key) = itsaplan {
+        let word = if n == got.groups.len() as i64 {
+            "Closes"
+        } else {
+            "Refs"
+        };
+        body += &format!("\n{word} {key}\n");
     }
     Pr {
         title: format!("{} {n}: {title}", goal.slug),
@@ -738,7 +753,16 @@ impl GoalsServer {
         let repo = crate::local::issues::repo_of(self.pool(), &cwd).await;
         let issue = issue_ref(&filed, &repo);
         let review = finish::pr_section(&got, n, session);
-        Ok(pr_text(&got, &plan, &facts, n, &review, issue.as_deref()))
+        let key = crate::itsaplan::mirror::issue_key(self.pool(), goal).await?;
+        Ok(pr_text(
+            &got,
+            &plan,
+            &facts,
+            n,
+            &review,
+            issue.as_deref(),
+            key.as_deref(),
+        ))
     }
 
     /// The group's next open step: its id and verify command (`None`: manual).
@@ -985,6 +1009,7 @@ impl GoalsServer {
         .bind(step)
         .execute(&mut *tx)
         .await?;
+        crate::itsaplan::mirror::enqueue(&mut tx, goal, "tick", json!({ "step": step })).await?;
         let change = group_change(
             goal,
             n,
@@ -1030,6 +1055,7 @@ impl GoalsServer {
             .bind(step)
             .execute(&mut *tx)
             .await?;
+        crate::itsaplan::mirror::enqueue(&mut tx, goal, "tick", json!({ "step": step })).await?;
         let change = group_change(
             goal,
             n,
@@ -1748,13 +1774,20 @@ impl HandleCall<goal::OneShot> for GoalsServer {
         };
         self.busy.insert(id.clone());
         let terminals = self.terminals.clone();
-        let (cwd, worktree, branch) = (job.cwd.clone(), job.path(), format!("{}-1", job.slug));
+        let (cwd, worktree) = (job.cwd.clone(), job.path());
         let open_pr = m.open_pr;
         Reply::then(async move {
-            let run = match job
-                .run(pool.clone(), ledger.clone(), terminals.clone())
-                .await
-            {
+            // The key in the branch: looked up here, so a failure is handled as any failed start.
+            let prefix = crate::itsaplan::mirror::branch_prefix(&pool, &job.goal).await;
+            let branch = format!("{}{}-1", prefix.as_deref().unwrap_or_default(), job.slug);
+            let started_run = match prefix {
+                Ok(_) => {
+                    job.run(pool.clone(), ledger.clone(), terminals.clone())
+                        .await
+                }
+                Err(e) => Err(e),
+            };
+            let run = match started_run {
                 Ok(session) if open_pr => {
                     match open_pr_at_start(&pool, &ledger, &id, &goal.title).await {
                         Ok(()) => Ok(session),
@@ -1890,6 +1923,10 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
                 .bind(&id)
                 .execute(&mut *tx)
                 .await?;
+                if passed {
+                    crate::itsaplan::mirror::enqueue(&mut tx, &r.goal, "tick", json!({ "step": id }))
+                        .await?;
+                }
                 let change = group_change(
                     &r.goal,
                     r.n,
@@ -2055,7 +2092,29 @@ impl HandleCall<goal::CancelGroup> for GoalsServer {
 
 #[cfg(test)]
 mod tests {
-    use super::{issue_ref, locked, run_verify, verify_command};
+    use super::{issue_ref, locked, pr_text, run_verify, verify_command};
+    use crate::proto::anvil::v1::{GetGoalResponse, GoalGroup};
+
+    #[test]
+    fn an_itsaplan_key_is_referred_to_and_closed_by_the_last_group() {
+        let got = GetGoalResponse {
+            groups: (1..=2)
+                .map(|n| GoalGroup {
+                    n,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let body = |n| pr_text(&got, &Default::default(), &[], n, "", None, Some("ANV-12")).body;
+        assert!(body(1).trim_end().ends_with("Refs ANV-12"), "{}", body(1));
+        assert!(body(2).trim_end().ends_with("Closes ANV-12"), "{}", body(2));
+        assert!(
+            !pr_text(&got, &Default::default(), &[], 2, "", None, None)
+                .body
+                .contains("ANV")
+        );
+    }
 
     #[test]
     fn verify_runs_without_the_sessions_environment() {
