@@ -700,7 +700,7 @@ async fn save_patch(r: &Running, data: &Path) -> Result<String, AppError> {
 
 impl GoalsServer {
     /// Anvil's data directory: the database's folder.
-    fn data_dir(&self) -> PathBuf {
+    pub(super) fn data_dir(&self) -> PathBuf {
         self.pool
             .connect_options()
             .get_filename()
@@ -1092,7 +1092,109 @@ impl GoalsServer {
         );
         ledger::record(&mut tx, &Actor::Reader, change).await?;
         goal_done(&mut tx, &Actor::Reader, goal).await?;
-        self.ledger.commit(tx).await
+        self.ledger.commit(tx).await?;
+        let (worktree, cwd): (String, String) = sqlx::query_as(
+            "SELECT gg.worktree, g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+             WHERE gg.goal_id = ? AND gg.n = ?",
+        )
+        .bind(goal)
+        .bind(n)
+        .fetch_one(self.pool())
+        .await?;
+        let place = (cwd.as_str(), worktree.as_str(), self.data_dir());
+        remove_worktree(self.pool(), &self.ledger, &Actor::Reader, (goal, n), place).await;
+        Ok(())
+    }
+}
+
+/// A closed group's worktree, kept since Close, goes once the group is done, its PR is closed or its goal ends: forced,
+/// as its work is pushed and its build is ignored files. Work left uncommitted (a slip in the workflow) is saved first
+/// as a patch, as Cancel saves a group's, recorded on the group and commented on the goal's issue; if it can't be saved,
+/// the worktree is kept. Failing to remove it is logged; the group's state doesn't wait on it.
+/// `group`: the goal and the group's number; `place`: the main checkout, the worktree and Anvil's data directory.
+pub(super) async fn remove_worktree(
+    pool: &SqlitePool,
+    ledger: &Ledger,
+    actor: &Actor,
+    (goal, n): (&str, i64),
+    (cwd, worktree, data): (&str, &str, PathBuf),
+) {
+    if worktree.is_empty() {
+        return;
+    }
+    let mut patch = String::new();
+    let removed = if Path::new(worktree).is_dir() {
+        // From HEAD: the committed work is on the branch already, so only what isn't committed goes in the patch.
+        let r = Running {
+            goal: goal.to_owned(),
+            n,
+            worktree: worktree.to_owned(),
+            base: "HEAD".into(),
+            branch: String::new(),
+            cwd: cwd.to_owned(),
+        };
+        match save_patch(&r, &data).await {
+            Ok(p) => patch = p,
+            Err(e) => {
+                eprintln!(
+                    "anvil: saving {worktree}'s uncommitted work failed, so it is kept: {e:?}"
+                );
+                return;
+            }
+        }
+        crate::local::git(cwd, &["worktree", "remove", "--force", worktree]).await
+    } else {
+        // Deleted by hand: git forgets it.
+        crate::local::git(cwd, &["worktree", "prune"]).await
+    };
+    if let Err(e) = removed {
+        eprintln!("anvil: removing the worktree {worktree} failed: {e:?}");
+        return;
+    }
+    let cleared = async {
+        let mut tx = pool.begin().await?;
+        sqlx::query(
+            "UPDATE goal_groups SET worktree = '', patch_path = COALESCE(NULLIF(?, ''), patch_path) \
+             WHERE goal_id = ? AND n = ?",
+        )
+        .bind(&patch)
+        .bind(goal)
+        .bind(n)
+        .execute(&mut *tx)
+        .await?;
+        let change = group_change(
+            goal,
+            n,
+            "worktree",
+            json!({ "worktree": worktree }),
+            json!({ "worktree": "", "removed": true, "patch": patch }),
+        );
+        ledger::record(&mut tx, actor, change).await?;
+        let issue: Option<String> = sqlx::query_scalar(
+            "SELECT issue_id FROM goals WHERE id = ? AND issue_id IS NOT NULL AND issue_id != ''",
+        )
+        .bind(goal)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(issue) = issue.filter(|_| !patch.is_empty()) {
+            let body = format!(
+                "Group {n}'s worktree had uncommitted work when it was removed. It is saved as `{patch}`; \
+                 apply it with `git apply`. Its PR holds only the committed work."
+            );
+            let comment = Change {
+                subject: Subject::Issue,
+                id: &issue,
+                action: "comment",
+                from: serde_json::Value::Null,
+                to: json!({ "body": body }),
+            };
+            ledger::record(&mut tx, actor, comment).await?;
+        }
+        ledger.commit(tx).await
+    }
+    .await;
+    if let Err(e) = cleared {
+        eprintln!("anvil: forgetting the removed worktree {worktree} failed: {e:?}");
     }
 }
 
@@ -1182,6 +1284,16 @@ async fn close_issue(
     ledger::record(tx, actor, change).await
 }
 
+/// A closed group with a PR, waiting for it to merge.
+#[derive(sqlx::FromRow)]
+struct Waiting {
+    n: i64,
+    pr_number: i64,
+    branch: String,
+    worktree: String,
+    cwd: String,
+}
+
 /// The merged check off the loop: each closed group whose PR merged is done (`done_by = merge`) and its branch
 /// deleted in the main checkout.
 async fn check_merged(
@@ -1189,14 +1301,22 @@ async fn check_merged(
     ledger: Ledger,
     goal: String,
     cwd: String,
-    waiting: Vec<(i64, i64, String)>,
+    waiting: Vec<Waiting>,
+    data: PathBuf,
 ) -> Result<(), AppError> {
     let repo = crate::local::issues::repo_of(&pool, &cwd).await;
     if repo.is_empty() {
         return Ok(());
     }
     let forgejo = crate::review::pr::client(&pool).await?;
-    for (n, number, branch) in waiting {
+    for Waiting {
+        n,
+        pr_number: number,
+        branch,
+        worktree,
+        ..
+    } in waiting
+    {
         let pr = crate::forgejo::host::pull(
             &forgejo,
             &repo,
@@ -1213,6 +1333,18 @@ async fn check_merged(
             }
         };
         if !pr.merged {
+            // Closed without a merge: its worktree goes; the branch stays, as the group does, for the reader.
+            if pr.state == anvil_core::workbench::PrState::Closed {
+                let forgejo = Actor::System("forgejo");
+                remove_worktree(
+                    &pool,
+                    &ledger,
+                    &forgejo,
+                    (&goal, n),
+                    (&cwd, &worktree, data.clone()),
+                )
+                .await;
+            }
             continue;
         }
         let forgejo = Actor::System("forgejo");
@@ -1237,6 +1369,15 @@ async fn check_merged(
             goal_done(&mut tx, &forgejo, &goal).await?;
         }
         ledger.commit(tx).await?;
+        // The worktree first: git won't delete a branch a worktree has checked out.
+        remove_worktree(
+            &pool,
+            &ledger,
+            &forgejo,
+            (&goal, n),
+            (&cwd, &worktree, data.clone()),
+        )
+        .await;
         // Merged on Forgejo (often squashed), so `-D`: git can't see the merge locally.
         if !branch.is_empty()
             && let Err(e) = crate::local::git(&cwd, &["branch", "-D", &branch]).await
@@ -1300,8 +1441,8 @@ async fn store_pr(
     ledger.commit(tx).await
 }
 
-/// Close off the loop: the checks; when origin is on the configured Forgejo, the push and the PR; then the worktree
-/// goes and the branch stays.
+/// Close off the loop: the checks; when origin is on the configured Forgejo, the push and the PR. The worktree stays,
+/// with its build, so a CI fix is made there; it goes when the group is done or its PR is closed (`remove_worktree`).
 async fn close(
     r: Running,
     pool: SqlitePool,
@@ -1332,7 +1473,7 @@ async fn close(
         // Anvil's git: the reader's pre-push hooks don't run.
         crate::local::git(&r.worktree, &["push", "--quiet", "-u", "origin", &r.branch]).await?;
     }
-    // A PR opened at start (One-shot), or by a Close whose worktree removal failed, is updated: never a second PR.
+    // A PR opened at start (One-shot) is updated: never a second PR.
     if publish && let Some(number) = opened {
         let forgejo = crate::review::pr::client(&pool).await?;
         let edit = serde_json::from_value(json!({ "title": pr.title, "body": pr.body }))
@@ -1372,15 +1513,12 @@ async fn close(
         )
         .await?;
     }
-    crate::local::git(&r.cwd, &["worktree", "remove", &r.worktree]).await?;
     let mut tx = pool.begin().await?;
-    sqlx::query(
-        "UPDATE goal_groups SET state = 'closed', worktree = '' WHERE goal_id = ? AND n = ?",
-    )
-    .bind(&r.goal)
-    .bind(r.n)
-    .execute(&mut *tx)
-    .await?;
+    sqlx::query("UPDATE goal_groups SET state = 'closed' WHERE goal_id = ? AND n = ?")
+        .bind(&r.goal)
+        .bind(r.n)
+        .execute(&mut *tx)
+        .await?;
     let change = group_change(
         &r.goal,
         r.n,
@@ -1982,8 +2120,9 @@ impl HandleCall<goal::CheckMerged> for GoalsServer {
         m: goal::CheckMerged,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::CheckMerged> {
-        let rows: Result<Vec<(i64, i64, String, String)>, sqlx::Error> = sqlx::query_as(
-            "SELECT gg.n, gg.pr_number, gg.branch, g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+        let rows: Result<Vec<Waiting>, sqlx::Error> = sqlx::query_as(
+            "SELECT gg.n, gg.pr_number, gg.branch, gg.worktree, g.cwd FROM goal_groups gg \
+             JOIN goals g ON g.id = gg.goal_id \
              WHERE gg.goal_id = ? AND gg.state = 'closed' AND gg.pr_number IS NOT NULL",
         )
         .bind(&m.id)
@@ -1994,14 +2133,15 @@ impl HandleCall<goal::CheckMerged> for GoalsServer {
             Ok(r) => r,
             Err(e) => return Reply::now(Err(e.into())),
         };
-        let cwd = rows[0].3.clone();
-        let waiting = rows.into_iter().map(|(n, pr, b, _)| (n, pr, b)).collect();
+        let cwd = rows[0].cwd.clone();
+        let waiting = rows;
         Reply::off(check_merged(
             self.pool.clone(),
             self.ledger.clone(),
             m.id,
             cwd,
             waiting,
+            self.data_dir(),
         ))
     }
 }

@@ -842,7 +842,12 @@ async fn close_checks_the_tree_and_the_commits_and_group_done_starts_the_next_fr
     std::fs::remove_file(wt.join("late.txt")).unwrap();
     a.ok("TerminalService/CloseSession", json!({ "id": session }))
         .await;
-    assert!(!wt.exists(), "a closed group's worktree goes");
+    // The worktree stays, on its branch, for a fix after Close.
+    assert_eq!(
+        git(&wt, &["branch", "--show-current"]),
+        format!("{slug}-1"),
+        "a closed group keeps its worktree"
+    );
     let got = get_goal(&a, &goal).await;
     assert_eq!(group(&got, 1)["state"], "closed");
     assert!(
@@ -863,6 +868,7 @@ async fn close_checks_the_tree_and_the_commits_and_group_done_starts_the_next_fr
         ),
         (Some("done"), Some("reader"))
     );
+    assert!(!wt.exists(), "Group done removes its worktree");
     assert_eq!(get_goal(&a, &goal).await["goal"]["progress"], "ready");
     let second = start_group(&a, &goal, 2).await;
     let wt2 = worktree(&a, &goal, 2);
@@ -1466,8 +1472,9 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
         "http://forge.test/rh/anvil/pulls/1"
     );
     assert!(!group(&got, 2)["locked"].is_null(), "{got}");
+    assert!(wt.is_dir(), "the worktree stays until the PR merges");
 
-    // Merged on Forgejo: the next read finishes the group, deletes its branch and unlocks the next.
+    // Merged on Forgejo: the next read finishes the group, removes its worktree, deletes its branch and unlocks the next.
     shared.lock().unwrap().prs[0]["merged"] = json!(true);
     let got = get_goal(&a, &goal).await;
     assert_eq!(
@@ -1478,6 +1485,7 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
         (Some("done"), Some("merge"))
     );
     assert!(group(&got, 2)["locked"].is_null(), "{got}");
+    assert!(!wt.exists(), "merged: the worktree goes");
     assert_eq!(git(work, &["branch", "--list", &branch]), "");
 
     // A group with no commits (its file kept out of Git) closes with no push and no PR.
@@ -3568,4 +3576,91 @@ async fn itsaplan_keys_in_branch_and_pr() {
     let text = body["body"].as_str().unwrap();
     assert!(text.trim_end().ends_with("Refs ANV-12"), "{text}");
     assert_eq!(body["head"], format!("ANV-12-{slug}-1"), "{body}");
+}
+
+#[tokio::test]
+async fn a_pr_closed_without_a_merge_removes_its_worktree_and_keeps_its_branch() {
+    let a = setup().await;
+    let (goal, slug, shared) = ready_groups_on_forgejo(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
+    a.ok("TerminalService/CloseSession", json!({ "id": session }))
+        .await;
+    let wt = worktree(&a, &goal, 1);
+    assert!(wt.is_dir());
+
+    shared.lock().unwrap().prs[0]["state"] = json!("closed");
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(group(&got, 1)["state"], "closed", "not done: {got}");
+    assert!(!wt.exists(), "its worktree goes");
+    let branch = format!("{slug}-1");
+    assert_eq!(
+        git(a.work.path(), &["branch", "--list", &branch]).trim_start_matches(['*', '+', ' ']),
+        branch,
+        "its branch stays"
+    );
+}
+
+#[tokio::test]
+async fn uncommitted_work_in_a_removed_worktree_is_saved_as_a_patch_and_noted_on_the_issue() {
+    let a = setup().await;
+    let (goal, _slug, _shared) = ready_groups_on_forgejo(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
+    a.ok("TerminalService/CloseSession", json!({ "id": session }))
+        .await;
+    let wt = worktree(&a, &goal, 1);
+    std::fs::write(wt.join("wip.txt"), "not committed\n").unwrap();
+
+    a.ok("GoalService/GroupDone", json!({ "goalId": goal, "n": 1 }))
+        .await;
+    assert!(!wt.exists(), "the worktree goes");
+    let got = get_goal(&a, &goal).await;
+    let patch = group(&got, 1)["patchPath"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(!patch.is_empty(), "the patch is recorded: {got}");
+    let text = std::fs::read_to_string(&patch).unwrap();
+    assert!(
+        text.contains("wip.txt") && text.contains("+not committed"),
+        "{text}"
+    );
+
+    let issue = got["goal"]["issueId"].as_str().unwrap().to_owned();
+    let events = a.ok("IssueService/GetIssue", json!({ "id": issue })).await["events"].clone();
+    assert!(
+        events
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["action"] == "comment" && e.to_string().contains(&patch)),
+        "the goal's issue says where: {events}"
+    );
+}
+
+#[tokio::test]
+async fn ending_a_goal_removes_its_closed_groups_worktree() {
+    let a = setup().await;
+    let (goal, _slug, _shared) = ready_groups_on_forgejo(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
+    a.ok("TerminalService/CloseSession", json!({ "id": session }))
+        .await;
+    let wt = worktree(&a, &goal, 1);
+    assert!(wt.is_dir());
+
+    a.ok(
+        "GoalService/EndGoal",
+        json!({ "id": goal, "reason": "scope changed" }),
+    )
+    .await;
+    assert!(
+        !wt.exists(),
+        "nothing removes a carried group's worktree later"
+    );
+    assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "carried");
 }

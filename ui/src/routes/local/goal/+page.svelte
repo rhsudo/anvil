@@ -240,7 +240,7 @@
 									<p class="m-0 {caption}">Skipped: {skip}</p>
 								{/each}
 								{#if x.notes}<p class="m-0 text-[length:var(--type-control)]">Notes: {x.notes}</p>{/if}
-								{#if x.patchPath}<p class="m-0 {caption}">Cancelled work saved as {x.patchPath}</p>{/if}
+								{#if x.patchPath}<p class="m-0 {caption}">Unsaved work saved as {x.patchPath}</p>{/if}
 								{#each got.deviations.filter((d) => d.groupN === x.n) as d (d.createdMs)}
 									<p class="m-0 text-[length:var(--type-control)]">Deviation: {d.text}</p>
 								{/each}

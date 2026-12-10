@@ -662,7 +662,7 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// Close on a group session: every step passed, a clean tree and the reader's own commits; the worktree goes.
+    /// Close on a group session: every step passed, a clean tree and the reader's own commits; the worktree stays.
     pub async fn close_group(&self, session: &str) -> Result<(), AppError> {
         let msg = goal::CloseGroup {
             session: session.to_owned(),
@@ -1937,7 +1937,7 @@ impl GoalsServer {
         Ok(())
     }
 
-    /// End goal here: between groups only. The groups not done are carried forward.
+    /// End goal here: between groups only. The groups not done are carried forward; a closed group's kept worktree goes.
     async fn end(&self, id: &str, reason: &str, actor: &Actor) -> Result<Goal, AppError> {
         let r = self.row(id).await?;
         if r.8 != "ready" {
@@ -1960,6 +1960,14 @@ impl GoalsServer {
                 "A group is running: close or cancel it first. A goal ends between groups.".into(),
             ));
         }
+        // Read before they are carried: nothing removes a carried group's worktree later.
+        let kept: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT gg.n, gg.worktree, g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+             WHERE gg.goal_id = ? AND gg.state = 'closed' AND gg.worktree != ''",
+        )
+        .bind(id)
+        .fetch_all(self.pool())
+        .await?;
         let mut tx = self.pool().begin().await?;
         sqlx::query(
             "UPDATE goal_groups SET state = 'carried' WHERE goal_id = ? AND state != 'done'",
@@ -1984,6 +1992,10 @@ impl GoalsServer {
         };
         ledger::record(&mut tx, actor, change).await?;
         self.ledger.commit(tx).await?;
+        for (n, worktree, cwd) in kept {
+            let place = (cwd.as_str(), worktree.as_str(), self.data_dir());
+            group::remove_worktree(self.pool(), &self.ledger, actor, (id, n), place).await;
+        }
         self.goal(id).await
     }
 
