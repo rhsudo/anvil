@@ -101,6 +101,8 @@ test("a local review's tab keeps no one-off terminal and needs a folder", async 
 	await page.goto(`/local/review?path=${encodeURIComponent(dir)}&terminal=gone`);
 	await expect(page.getByTestId('local-title')).toHaveText('feature vs main');
 	await page.getByRole('link', { name: 'Local', exact: true }).click();
+	// On Local before the tab is clicked: clicked while the review still shows, it would stay at the address it has.
+	await expect(page).toHaveURL(/\/local$/);
 	await tabs.getByRole('tab', { name: `feature · ${basename(dir)}` }).click();
 	await expect(page.getByTestId('local-title')).toHaveText('feature vs main');
 	expect(new URL(page.url()).searchParams.has('terminal')).toBe(false);

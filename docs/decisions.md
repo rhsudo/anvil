@@ -463,3 +463,29 @@ recorded as before; only "an agent per step" goes. Anvil issue `ae34ec31`, plan 
     the pty helper's protocol is unchanged.
   - **History.** GetGoal's `history` renders those events, one sentence each with the failing check's name, under
     each group on the goal page, whether or not the toggle is on.
+
+## itsaplan (decided 2026-12-09; goal "itsaplan integration")
+
+itsaplan is the reader's project tracker with docs (a Linear and Notion in one). Anvil reaches it through its REST API
+from the server, like Forgejo: rendering what itsaplan holds is a fixed step, so code does it, never an AI session.
+
+- **Who owns what.** itsaplan owns the issues and docs it tracks; Anvil owns its own workflow (goals, groups, steps,
+  the ledger) and keeps its own records and UI, so the reader never needs itsaplan's web app. Teammates reading
+  itsaplan see as much as the reader sees in Anvil; the reader acts in Anvil, and Anvil's code writes to itsaplan
+  (groups 2 and 3). Local and Forgejo issues work as before.
+- **The key.** Settings → itsaplan takes its URL and an API key (`x-api-key`). `SignIn` asks `GET /me` first and stores
+  both (`itsaplan_url`, `itsaplan_key` in `settings`) only if itsaplan accepts the key. Like the Forgejo token: no
+  response carries it, it lives in `Secret` (no `Display`, redacted `Debug`), it is never logged, and it never reaches
+  a session's environment (`tests/itsaplan.rs`, `the_key_never_leaves`, runs the real binary and reads its output).
+  Sign out forgets the key and keeps the URL.
+- **The link.** A repository on Local is linked to one itsaplan project (`itsaplan_links`, by the project's id and
+  `ref`, `<team>.<KEY>`, which itsaplan's routes take). itsaplan has no lookup from a repository URL, so `SuggestLink`
+  lists the projects and their connected repositories and puts first the one whose `baseUrl` + `fullName` is the
+  repository's origin (parsed as `forgejo_repo` does); the reader confirms. Removing the repository removes its link.
+  A linked repository's issues and goals tie into itsaplan; an unlinked one is untouched.
+- **Markers, polled.** itsaplan has no push: `GET /sync/rev?scopes=…` answers an opaque marker per scope (`board:<id>`,
+  `documents:<id>`, `issue:<id>`, at most 20). `WatchItsaplan` polls it every 3 s for the scopes a page shows and sends
+  the ones that moved; the page refetches. The first poll only records where they stand, and a failed poll is not a
+  change.
+- **Shapes.** `itsaplan/host.rs` reads only the fields Anvil uses, from itsaplan's `apps/api/src/modules/*/model.ts`.
+  The fakes in `tests/itsaplan.rs` and `e2e/itsaplan.spec.ts` copy them; tests never call a real instance.

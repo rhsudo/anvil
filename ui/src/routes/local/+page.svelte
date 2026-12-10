@@ -7,7 +7,10 @@
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
-	import { issue, local } from '#lib/api.ts';
+	import { issue, itsaplan as itsaplanApi, local } from '#lib/api.ts';
+	import ItsaplanLink from '#lib/ItsaplanLink.svelte';
+	import { itsaplan } from '#lib/itsaplan.svelte.ts';
+	import type { ItsaplanLink as Link } from '../../client/anvil/v1/itsaplan_pb.ts';
 	import NewIssue from '#lib/NewIssue.svelte';
 	import NewTerminal from '#lib/NewTerminal.svelte';
 	import { btn, Icon, input, PaneTitle, Toolbar } from '@anvil/design-system';
@@ -47,6 +50,12 @@
 	let issues = $state<Issue[]>([]);
 	onMount(() => {
 		issue.listIssues({}).then((r) => (issues = r.issues), () => {});
+	});
+	// Each repository's itsaplan project, while signed in to itsaplan.
+	let links = $state<Link[]>([]);
+	const loadLinks = () => void itsaplanApi.listLinks({}).then((r) => (links = r.links), () => {});
+	$effect(() => {
+		if (itsaplan.status?.signedIn) loadLinks();
 	});
 	const openIn = (path: string) => issues.filter((i) => i.cwd === path && (i.state === 'open' || i.state === 'in_progress')).length;
 	// The add-repository form, behind its button.
@@ -153,6 +162,7 @@
 								<a class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" href="{resolve('/goals')}#{encodeURIComponent(r.path)}">{openIn(r.path)} open {openIn(r.path) === 1 ? 'issue' : 'issues'}</a>
 								<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-45" onclick={() => (starting = `issue:${r.path}`)} aria-label="New issue in {r.name}">New issue</button>
 								<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-45" onclick={() => (starting = `repo:${r.path}`)} aria-label="New session in {r.name}">New session</button>
+								{#if itsaplan.status?.signedIn}<ItsaplanLink path={r.path} name={r.name} link={links.find((l) => l.path === r.path)} onchange={loadLinks} />{/if}
 								<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-45" disabled={busy} onclick={() => run(() => local.removeRepo({ path: r.path }).then(() => {}))}>Remove</button>
 							</span>
 						</header>
