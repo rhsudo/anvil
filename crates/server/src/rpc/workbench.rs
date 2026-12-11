@@ -1,7 +1,22 @@
 use super::*;
+use crate::workbench::user_data;
 
 pub struct WorkbenchSvc {
     pub workbench: crate::workbench::Workbench,
+}
+
+/// A user-data failure as the code VS Code's file service needs: a missing file is NOT_FOUND (it then seeds
+/// defaults), one already there ALREADY_EXISTS.
+fn fs_error(e: std::io::Error) -> ConnectError {
+    use std::io::ErrorKind::*;
+    match e.kind() {
+        NotFound => ConnectError::not_found(e.to_string()),
+        AlreadyExists => ConnectError::already_exists(e.to_string()),
+        InvalidInput | IsADirectory | NotADirectory | DirectoryNotEmpty => {
+            ConnectError::invalid_argument(e.to_string())
+        }
+        _ => ConnectError::internal(e.to_string()),
+    }
 }
 
 impl WorkbenchService for WorkbenchSvc {
@@ -18,5 +33,107 @@ impl WorkbenchService for WorkbenchSvc {
             token: self.workbench.token().to_owned(),
             ..Default::default()
         })
+    }
+
+    async fn stat_user_data(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, StatUserDataRequest>,
+    ) -> ServiceResult<StatUserDataResponse> {
+        let r = request.to_owned_message();
+        let s = user_data::stat(&self.workbench.user_data_dir(), &r.path)
+            .await
+            .map_err(fs_error)?;
+        Response::ok(StatUserDataResponse {
+            folder: s.folder,
+            size: i64::try_from(s.size).unwrap_or(i64::MAX),
+            modified_ms: s.modified_ms,
+            ..Default::default()
+        })
+    }
+
+    async fn list_user_data(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, ListUserDataRequest>,
+    ) -> ServiceResult<ListUserDataResponse> {
+        let r = request.to_owned_message();
+        let entries = user_data::list(&self.workbench.user_data_dir(), &r.path)
+            .await
+            .map_err(fs_error)?;
+        Response::ok(ListUserDataResponse {
+            entries: entries
+                .into_iter()
+                .map(|(name, folder)| UserDataEntry {
+                    name,
+                    folder,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        })
+    }
+
+    async fn read_user_data(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, ReadUserDataRequest>,
+    ) -> ServiceResult<ReadUserDataResponse> {
+        let r = request.to_owned_message();
+        let content = user_data::read(&self.workbench.user_data_dir(), &r.path)
+            .await
+            .map_err(fs_error)?;
+        Response::ok(ReadUserDataResponse {
+            content,
+            ..Default::default()
+        })
+    }
+
+    async fn write_user_data(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, WriteUserDataRequest>,
+    ) -> ServiceResult<WriteUserDataResponse> {
+        let r = request.to_owned_message();
+        user_data::write(&self.workbench.user_data_dir(), &r.path, &r.content)
+            .await
+            .map_err(fs_error)?;
+        Response::ok(WriteUserDataResponse::default())
+    }
+
+    async fn make_user_data_folder(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, MakeUserDataFolderRequest>,
+    ) -> ServiceResult<MakeUserDataFolderResponse> {
+        let r = request.to_owned_message();
+        user_data::make_folder(&self.workbench.user_data_dir(), &r.path)
+            .await
+            .map_err(fs_error)?;
+        Response::ok(MakeUserDataFolderResponse::default())
+    }
+
+    async fn delete_user_data(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, DeleteUserDataRequest>,
+    ) -> ServiceResult<DeleteUserDataResponse> {
+        let r = request.to_owned_message();
+        user_data::delete(&self.workbench.user_data_dir(), &r.path, r.recursive)
+            .await
+            .map_err(fs_error)?;
+        Response::ok(DeleteUserDataResponse::default())
+    }
+
+    async fn rename_user_data(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, RenameUserDataRequest>,
+    ) -> ServiceResult<RenameUserDataResponse> {
+        let r = request.to_owned_message();
+        user_data::rename(&self.workbench.user_data_dir(), &r.from, &r.to, r.overwrite)
+            .await
+            .map_err(fs_error)?;
+        Response::ok(RenameUserDataResponse::default())
     }
 }

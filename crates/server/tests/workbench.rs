@@ -367,3 +367,162 @@ async fn the_server_skips_signature_checks_until_the_reader_says_otherwise() {
         r#"{"extensions.verifySignature": true}"#
     );
 }
+
+/// The workbench's settings live on disk, in `<data>/workbench/user/`, so a reload keeps them: written, read, listed
+/// and renamed through the API; a missing file is NOT_FOUND (VS Code then seeds its defaults); a path that leaves the
+/// folder is refused, and nothing outside it is touched.
+#[tokio::test]
+async fn user_data_is_kept_on_disk_and_confined_to_its_folder() {
+    let (base, dir) = serve(fake_server()).await;
+    let call = |method: &'static str, body: serde_json::Value| {
+        let base = base.clone();
+        async move {
+            let res = reqwest::Client::new()
+                .post(format!(
+                    "http://{base}/api/anvil.v1.WorkbenchService/{method}"
+                ))
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            let status = res.status().as_u16();
+            (
+                status,
+                res.json::<serde_json::Value>().await.unwrap_or_default(),
+            )
+        }
+    };
+    // "{}" as base64, then a setting.
+    let (missing, body) = call(
+        "ReadUserData",
+        serde_json::json!({ "path": "/User/settings.json" }),
+    )
+    .await;
+    assert_eq!(
+        (missing, body["code"].as_str()),
+        (404, Some("not_found")),
+        "{body}"
+    );
+    assert_eq!(
+        call("MakeUserDataFolder", serde_json::json!({ "path": "/User" }))
+            .await
+            .0,
+        200
+    );
+    let settings = r#"{"editor.fontSize": 17}"#;
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(settings);
+    let (ok, body) = call(
+        "WriteUserData",
+        serde_json::json!({ "path": "/User/settings.json", "content": b64 }),
+    )
+    .await;
+    assert_eq!(ok, 200, "{body}");
+    let on_disk = dir.path().join("workbench/user/User/settings.json");
+    assert_eq!(std::fs::read_to_string(&on_disk).unwrap(), settings);
+    let (_, read) = call(
+        "ReadUserData",
+        serde_json::json!({ "path": "/User/settings.json" }),
+    )
+    .await;
+    assert_eq!(read["content"], b64);
+    let (_, stat) = call("StatUserData", serde_json::json!({ "path": "/User" })).await;
+    assert_eq!(stat["folder"], true, "{stat}");
+    let (_, list) = call("ListUserData", serde_json::json!({ "path": "/User" })).await;
+    assert_eq!(
+        list["entries"],
+        serde_json::json!([{ "name": "settings.json" }]),
+        "no leftover temporary file"
+    );
+
+    let (taken, _) = call(
+        "RenameUserData",
+        serde_json::json!({ "from": "/User/settings.json", "to": "/User" }),
+    )
+    .await;
+    assert_eq!(taken, 409, "renaming onto what exists needs overwrite");
+
+    std::fs::write(dir.path().join("outside.json"), "keep").unwrap();
+    for (method, body) in [
+        (
+            "ReadUserData",
+            serde_json::json!({ "path": "../../outside.json" }),
+        ),
+        (
+            "WriteUserData",
+            serde_json::json!({ "path": "/../../outside.json", "content": b64 }),
+        ),
+        (
+            "DeleteUserData",
+            serde_json::json!({ "path": "/", "recursive": true }),
+        ),
+        (
+            "RenameUserData",
+            serde_json::json!({ "from": "/User/settings.json", "to": "../x.json" }),
+        ),
+    ] {
+        let (status, err) = call(method, body).await;
+        assert_eq!(status, 400, "{method} must refuse: {err}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("outside.json")).unwrap(),
+        "keep"
+    );
+    assert!(
+        on_disk.exists(),
+        "the refused delete left the user data alone"
+    );
+}
+
+/// An extension's files (an icon, a theme) are served for the page to load by URL, from the server's built-in and
+/// installed extension folders only: a file elsewhere, a `..` or a symlink out of them, and another site's page are
+/// refused.
+#[tokio::test]
+async fn extension_files_are_served_and_nothing_else() {
+    let server = tempfile::tempdir().unwrap();
+    let builtin = server.path().join("extensions/theme-x");
+    std::fs::create_dir_all(&builtin).unwrap();
+    std::fs::write(builtin.join("icon.svg"), "<svg/>").unwrap();
+    std::fs::write(server.path().join("secret.txt"), "no").unwrap();
+    std::os::unix::fs::symlink(server.path().join("secret.txt"), builtin.join("link.txt")).unwrap();
+    let (base, dir) = serve(server.path().to_owned()).await;
+    let installed = dir
+        .path()
+        .join("workbench/extensions/me.theme-1.0.0/themes");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("dark.json"), r#"{"colors":{}}"#).unwrap();
+
+    let get = |path: std::path::PathBuf, site: &'static str| {
+        let base = base.clone();
+        async move {
+            let res = reqwest::Client::new()
+                .get(format!("http://{base}/workbench/resource"))
+                .query(&[("path", path.to_str().unwrap())])
+                .header("sec-fetch-site", site)
+                .send()
+                .await
+                .unwrap();
+            let status = res.status().as_u16();
+            let kind = res
+                .headers()
+                .get("content-type")
+                .map(|v| v.to_str().unwrap().to_owned());
+            (status, kind, res.text().await.unwrap())
+        }
+    };
+    assert_eq!(
+        get(builtin.join("icon.svg"), "same-origin").await,
+        (200, Some("image/svg+xml".into()), "<svg/>".into())
+    );
+    assert_eq!(get(installed.join("dark.json"), "same-origin").await.0, 200);
+    for outside in [
+        server.path().join("secret.txt"),
+        builtin.join("../../secret.txt"),
+        builtin.join("link.txt"),
+        dir.path().join("anvil.db"),
+    ] {
+        let (status, _, body) = get(outside.clone(), "same-origin").await;
+        assert_eq!(status, 403, "{} must be refused: {body}", outside.display());
+    }
+    assert_eq!(get(builtin.join("icon.svg"), "cross-site").await.0, 403);
+}

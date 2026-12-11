@@ -6,6 +6,7 @@ import { setupWorkers } from './workers.ts';
 import { buildServiceOverrides, initUserConfiguration } from '../platform/monaco/index.ts';
 import { hideUnsupportedCustomEditors } from '../platform/monaco/custom-editors.ts';
 import { relaySocketFactory, type Relay } from '../platform/socket.ts';
+import { registerUserData, type UserData } from '../platform/user-data.ts';
 import { DEFAULT_COLOR_THEME, WORKBENCH_CONFIGURATION_DEFAULTS } from '../shell/layout.ts';
 import { productConfiguration, SAFETY_DEFAULTS } from '../shell/product.ts';
 import pin from '../../server.json';
@@ -17,11 +18,18 @@ export type WorkbenchOptions = {
 	/** The folder to open, as a path on the reader's machine. */
 	folder: string;
 	relay: Relay;
+	/** Where settings, keybindings and snippets are kept: Anvil's disk, so a reload keeps them. */
+	userData: UserData;
+	/** Where the page loads an extension's files by URL (`?path=` is added): Anvil's `/workbench/resource` in a browser,
+	 * the app's `anvil-resource:` scheme in its window. */
+	resources: string;
 };
 
 /** Starts VS Code's workbench in `container` on `folder`. Once per page: the services cannot start twice. */
-export async function startWorkbench(container: HTMLElement, { folder, relay }: WorkbenchOptions): Promise<void> {
+export async function startWorkbench(container: HTMLElement, { folder, relay, userData, resources }: WorkbenchOptions): Promise<void> {
 	setupWorkers();
+	await registerUserData(userData);
+	// Written only when there is no settings file yet: after that, the reader's own.
 	await initUserConfiguration(
 		JSON.stringify({
 			'workbench.colorTheme': DEFAULT_COLOR_THEME,
@@ -59,8 +67,8 @@ export async function startWorkbench(container: HTMLElement, { folder, relay }: 
 			},
 			remoteAuthority: REMOTE_AUTHORITY,
 			webSocketFactory: relaySocketFactory(relay),
-			// shortcut: remote extension resources (vscode-remote-resource) are not relayed; group 3 adds a
-			// resourceUriProvider over the HTTP relay when extensions need them.
+			// An extension's file on the server (an icon, a theme) by URL: Anvil serves the extension folders' files.
+			resourceUriProvider: (uri) => Uri.parse(`${resources}?path=${encodeURIComponent(uri.path)}`),
 			disabledExtensions: ['vscode.github', 'vscode.github-authentication']
 		},
 		{ userHome: Uri.file(folder) }
