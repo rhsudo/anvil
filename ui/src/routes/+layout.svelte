@@ -8,6 +8,7 @@
 	import favicon from '#lib/assets/favicon.svg';
 	import { dock, dockRepository, folderName, sessionName, sessions, setDockOpen, showAllSessions, showInDock, watchTerminals } from '#lib/terminals.svelte.ts';
 	import { proposals } from '#lib/issues.svelte.ts';
+	import { inboxList } from '#lib/inbox.svelte.ts';
 	import { modelQueue, watchModelQueue } from '#lib/modelQueue.svelte.ts';
 	import { pollHealth, server } from '#lib/health.svelte.ts';
 	import { unreachable } from '#lib/health.ts';
@@ -56,15 +57,25 @@
 	}
 
 
-	const work: NavGroupData = {
+	// The inbox first, its badge live: how many threads wait for the reader.
+	const work: NavGroupData = $derived({
 		caption: 'Work',
 		items: [
+			{
+				id: resolve('/inbox'),
+				label: 'Inbox',
+				icon: 'chat',
+				href: resolve('/inbox'),
+				badge: inboxList.waiting ? String(inboxList.waiting) : undefined,
+				hot: inboxList.waiting > 0,
+				title: inboxList.waiting ? `${inboxList.waiting} waiting for you` : undefined
+			},
 			{ id: resolve('/overview'), label: 'Overview', icon: 'overview', href: resolve('/overview') },
 			{ id: resolve('/queue'), label: 'Pull requests', icon: 'queue', href: resolve('/queue') },
 			{ id: resolve('/local'), label: 'Local', icon: 'folder', href: resolve('/local') },
 			{ id: resolve('/goals'), label: 'Goals', icon: 'target', href: resolve('/goals') }
 		]
-	};
+	});
 	// itsaplan's section, only while signed in to it.
 	const groups: NavGroupData[] = $derived(
 		itsaplan.status?.signedIn

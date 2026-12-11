@@ -1,4 +1,4 @@
-//! The ledger's write path (goals/workflow-in-app): every change to an issue or a goal records one event, in the
+//! The ledger's write path (goals/workflow-in-app): every change to an issue, a goal or an inbox thread records one event, in the
 //! transaction that makes the change, so a change is never kept without its record nor a record without its change.
 //! Events are only ever inserted. After a commit the revision moves, and whoever watches an issue reads it again.
 
@@ -36,6 +36,8 @@ impl Actor {
 pub enum Subject {
     Issue,
     Goal,
+    /// An inbox thread: its messages, tags, answers and releases.
+    Thread,
 }
 
 impl Subject {
@@ -43,6 +45,7 @@ impl Subject {
         match self {
             Subject::Issue => "issue",
             Subject::Goal => "goal",
+            Subject::Thread => "thread",
         }
     }
 }
