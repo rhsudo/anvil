@@ -14,7 +14,6 @@ use tokio::task::AbortHandle;
 use tower::ServiceExt;
 
 use crate::local::terminals::{Input, Terminals};
-use crate::workbench::Workbench;
 
 /// One piece of a response.
 #[derive(Debug)]
@@ -268,93 +267,6 @@ impl TerminalViews {
     pub fn close(&self, view: u64) {
         self.views.close(view)
     }
-}
-
-/// The app's workbench connections: what `/workbench/socket` relays for a browser, without its Origin and token
-/// checks, since only the app's own commands reach them.
-#[derive(Clone)]
-pub struct WorkbenchViews {
-    workbench: Workbench,
-    views: Views<Vec<u8>>,
-}
-
-impl WorkbenchViews {
-    pub fn new(workbench: Workbench) -> Self {
-        Self {
-            workbench,
-            views: Views::new(),
-        }
-    }
-
-    /// Opens connection `view` to the server with the page's `query` (`Workbench::connect`): `Head` once connected,
-    /// the server's bytes as `Chunk`s, `End` when it closes; `Error` when it cannot be reached. A `sink` that returns
-    /// false ends it.
-    pub fn open(
-        &self,
-        view: u64,
-        query: String,
-        mut sink: impl FnMut(Frame) -> bool + Send + 'static,
-    ) {
-        let workbench = self.workbench.clone();
-        self.views.open(view, move |typed| async move {
-            relay(workbench, query, typed, &mut sink).await;
-        });
-    }
-
-    /// Bytes for connection `view`, in the order they're sent; false when it has ended.
-    pub fn send(&self, view: u64, bytes: Vec<u8>) -> bool {
-        self.views.send(view, bytes)
-    }
-
-    /// Ends connection `view`, even while it is still connecting.
-    pub fn close(&self, view: u64) {
-        self.views.close(view)
-    }
-}
-
-async fn relay(
-    workbench: Workbench,
-    query: String,
-    mut typed: UnboundedReceiver<Vec<u8>>,
-    sink: &mut impl FnMut(Frame) -> bool,
-) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let stream = match workbench.connect(&query).await {
-        Ok(s) => s,
-        Err(e) => {
-            sink(Frame::Error(e));
-            return;
-        }
-    };
-    if !sink(Frame::Head {
-        status: 200,
-        headers: vec![],
-    }) {
-        return;
-    }
-    let (mut from, mut to) = stream.into_split();
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        tokio::select! {
-            n = from.read(&mut buf) => match n {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if !sink(Frame::Chunk(Bytes::copy_from_slice(&buf[..n]))) {
-                        return;
-                    }
-                }
-            },
-            bytes = typed.recv() => match bytes {
-                Some(bytes) => {
-                    if to.write_all(&bytes).await.is_err() {
-                        break;
-                    }
-                }
-                None => return,
-            },
-        }
-    }
-    sink(Frame::End);
 }
 
 async fn watch(

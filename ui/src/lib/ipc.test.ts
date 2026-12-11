@@ -84,13 +84,18 @@ void test('only the app has Tauri: a browser tab keeps its own fetch', () => {
 	assert.equal(inTauri(), false);
 	g.window = {};
 	assert.equal(inTauri(), false);
-	g.window = { __TAURI_INTERNALS__: {} };
+	const top = { __TAURI_INTERNALS__: {}, top: {} };
+	top.top = top;
+	g.window = top;
 	assert.equal(inTauri(), true);
+	// A frame in the app's window (the workbench, on loopback HTTP) uses HTTP.
+	g.window = { __TAURI_INTERNALS__: {}, top };
+	assert.equal(inTauri(), false);
 	delete g.window;
 });
 
 /** A stand-in for Tauri for a terminal view: the calls it got, and the view's Channel. */
-function fakeView(kind: 'terminal' | 'workbench' = 'terminal') {
+function fakeView() {
 	const calls: { cmd: string; args: Record<string, unknown> }[] = [];
 	const channels: { onmessage: (m: Message) => void }[] = [];
 	class FakeChannel {
@@ -105,8 +110,7 @@ function fakeView(kind: 'terminal' | 'workbench' = 'terminal') {
 			calls.push({ cmd, args });
 			return Promise.resolve();
 		},
-		FakeChannel,
-		kind
+		FakeChannel
 	);
 	const events: string[] = [];
 	socket.onopen = () => events.push('open');
@@ -150,21 +154,6 @@ void test('keys go as bytes, the size as text, and closing ends the view, all wi
 	assert.equal(socket.readyState, WebSocket.CLOSED);
 });
 
-void test('a workbench connection goes over the workbench commands, with the query', () => {
-	const { calls, socket, events, send } = fakeView('workbench');
-	assert.deepEqual(calls[0].cmd, 'workbench_open');
-	assert.equal(calls[0].args.query, 'session-1');
-	send(head);
-	socket.send(new Uint8Array([1, 2]));
-	socket.close();
-	const view = calls[0].args.view;
-	assert.deepEqual(calls.slice(1), [
-		{ cmd: 'workbench_send', args: { view, bytes: [1, 2] } },
-		{ cmd: 'workbench_close', args: { view } }
-	]);
-	assert.deepEqual(events, ['open']);
-});
-
 void test('two pages in one window start their ids apart, within what a u64 and a JS number both hold', () => {
 	const ids = new Set(Array.from({ length: 50 }, firstId));
 	assert.equal(ids.size, 50);
@@ -178,9 +167,3 @@ void test("bytes from another window (the iframe's parent runs the app's callbac
 	assert.equal(isBytes({ end: true }), false);
 });
 
-void test('a workbench connection passes on bytes from another window', () => {
-	const { send, events } = fakeView('workbench');
-	send(head);
-	send(runInNewContext('new Uint8Array([104, 105]).buffer') as ArrayBuffer);
-	assert.deepEqual(events, ['open', 'message:hi']);
-});

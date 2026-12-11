@@ -3,6 +3,7 @@ import { sveltekit } from '@sveltejs/kit/vite';
 import tailwindcss from '@tailwindcss/vite';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
+import { webviewPatch } from './src/webview/patch.ts';
 
 const packageRoot = fileURLToPath(new URL('../packages/design-system', import.meta.url));
 const workbenchRoot = fileURLToPath(new URL('../packages/workbench', import.meta.url));
@@ -62,6 +63,7 @@ export default defineConfig({
 	plugins: [
 		vscodeCssAsString(),
 		xtermLigaturesStub(),
+		webviewPatch(),
 		tailwindcss(),
 		sveltekit({
 			compilerOptions: {

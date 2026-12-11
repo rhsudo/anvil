@@ -14,8 +14,8 @@ export async function initUserConfiguration(configurationJson: string): Promise<
 }
 
 /** Merges the service overrides; literal imports keep each one code-split by Vite. */
-/** `webviewOrigin`: where webviews load their host files (the app's webview host); none in a browser. */
-export async function buildServiceOverrides(webviewOrigin?: string): Promise<IEditorOverrideServices> {
+/** `webviewOrigin`: where webviews load their host files (Anvil's webview host). */
+export async function buildServiceOverrides(webviewOrigin: string): Promise<IEditorOverrideServices> {
 	const overrides = await Promise.all([
 		import('@codingame/monaco-vscode-log-service-override').then((m) => m.default()),
 		import('@codingame/monaco-vscode-extensions-service-override').then((m) =>

@@ -1,5 +1,5 @@
 // Notes, comments and prompts are Monaco editors, not textareas: a test types into one by its label.
-import type { Locator, Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 
 /** The editor labelled `label` (its host is a group named after it). */
 export const editor = (scope: Page | Locator, label: string) => scope.getByTestId('editor').and(scope.getByRole('group', { name: label, exact: true }));
@@ -7,6 +7,8 @@ export const editor = (scope: Page | Locator, label: string) => scope.getByTestI
 /** Replaces the text of the editor `label` with `text`. */
 export async function typeIn(page: Page, scope: Page | Locator, label: string, text: string) {
 	await editor(scope, label).locator('.monaco-editor').click();
+	// Monaco shows itself focused before its input takes keys: typed then, the text is lost (flaky in CI).
+	await expect.poll(() => focusedEditor(page)).toBe(label);
 	await page.keyboard.press('ControlOrMeta+a');
 	await page.keyboard.insertText(text);
 }

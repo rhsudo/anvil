@@ -298,6 +298,10 @@ async fn relay_refuses_foreign_origin_and_bad_token() {
         .as_str()
         .unwrap_or_else(|| panic!("{res}"))
         .to_owned();
+    // Webviews get another origin than Anvil's pages, on the same host.
+    let webviews = res["webviewOrigin"].as_str().unwrap_or_default();
+    assert!(webviews.starts_with("http://127.0.0.1:"), "{res}");
+    assert_ne!(webviews, ours);
     assert_eq!(token.len(), 64);
 
     assert_eq!(
@@ -335,15 +339,42 @@ async fn relay_refuses_foreign_origin_and_bad_token() {
 
 #[tokio::test]
 async fn no_other_site_frames_the_workbench_page() {
-    // A framed /workbench is Anvil's own origin: it would pass the relay's Origin check.
+    // A framed /workbench is Anvil's own origin: it would pass the relay's Origin check. Only Anvil and the app's window.
     let (base, _dir) = serve(fake_server()).await;
     let response = reqwest::get(format!("http://{base}/workbench?path=/tmp"))
         .await
         .unwrap();
-    assert_eq!(
-        response.headers()["content-security-policy"],
-        "frame-ancestors 'self'"
-    );
+    let policy = response.headers()["content-security-policy"]
+        .to_str()
+        .unwrap();
+    // A debug build also lets the dev server (`tauri dev`) frame it.
+    let allowed = [
+        "frame-ancestors 'self' tauri://localhost",
+        "frame-ancestors 'self' tauri://localhost http://localhost:5173",
+    ];
+    assert!(allowed.contains(&policy), "{policy}");
+}
+
+#[tokio::test]
+async fn the_app_serves_on_another_port_when_its_own_is_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = anvil_server::open_db(&dir.path().join("anvil.db"))
+        .await
+        .unwrap();
+    let actors = anvil_server::start_actors(pool, Duration::from_secs(60))
+        .await
+        .unwrap();
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = taken.local_addr().unwrap().to_string();
+    let origin = anvil_server::serve_loopback(&actors, &addr).await.unwrap();
+    assert!(origin.starts_with("http://127.0.0.1:"), "{origin}");
+    assert_ne!(origin, format!("http://{addr}"));
+    let health = reqwest::get(format!("{origin}/api/health")).await.unwrap();
+    assert_eq!(health.status().as_u16(), 200);
+    // Free, it is the one used.
+    drop(taken);
+    let origin = anvil_server::serve_loopback(&actors, &addr).await.unwrap();
+    assert_eq!(origin, format!("http://{addr}"));
 }
 
 #[tokio::test]
@@ -555,6 +586,35 @@ async fn the_webview_host_serves_only_the_built_assets() {
             .await,
             403
         );
+    }
+    // VS Code's host page and worker carry Anvil's workaround for WebKit under `tauri://`, and its files are served.
+    let text = |path: String| {
+        let url = format!("{origin}{path}");
+        async move { reqwest::get(url).await.unwrap().text().await.unwrap() }
+    };
+    let named = |prefix: &str, suffix: &str| {
+        std::fs::read_dir(&assets).ok().and_then(|d| {
+            d.filter_map(|e| e.ok()?.file_name().into_string().ok())
+                .find(|n| n.starts_with(prefix) && n.ends_with(suffix))
+        })
+    };
+    if let (Some(page), Some(worker)) = (named("index.", ".html"), named("service-worker.", ".js"))
+    {
+        let page = text(format!("/_app/immutable/assets/{page}")).await;
+        assert!(
+            page.contains("<script src=\"anvil-webview-host.js\"></script>"),
+            "{page}"
+        );
+        let worker = text(format!("/_app/immutable/assets/{worker}")).await;
+        assert!(worker.starts_with("// Anvil's addition"), "{worker}");
+        assert!(worker.contains("anvil-host") && worker.contains("sw.addEventListener('fetch'"));
+        let host = text("/_app/immutable/assets/anvil-webview-host.js".into()).await;
+        assert!(host.contains("anvil-webview-relay.html"));
+        assert_eq!(
+            get("/_app/immutable/assets/anvil-webview-relay.html", None).await,
+            200
+        );
+        assert_eq!(get("/_app/immutable/assets/fake.html", None).await, 200);
     }
     for path in [
         "/",

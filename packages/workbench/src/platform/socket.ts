@@ -7,7 +7,7 @@ import type {
 	IWebSocketFactory
 } from '@codingame/monaco-vscode-remote-agent-service-override/vscode/vs/platform/remote/browser/browserSocketFactory';
 
-/** The part of `WebSocket` the relay uses; the app's `IpcSocket` (ui/src/lib/ipc.ts) has it too. */
+/** The part of `WebSocket` the relay uses. */
 export type SocketLike = {
 	binaryType: string;
 	onopen: (() => void) | null;
@@ -17,8 +17,8 @@ export type SocketLike = {
 	close(): void;
 };
 
-/** Where a connection goes: over the app's IPC when `ipc` is given, else Anvil's HTTP relay with its token. */
-export type Relay = { token: string; ipc?: (query: string) => SocketLike };
+/** Anvil's HTTP relay and the token it requires. */
+export type Relay = { token: string };
 
 /** VS Code's query, kept; Anvil passes only its reconnection parameters on. */
 export function relayUrl(vscodeUrl: string, origin: string): string {
@@ -30,11 +30,7 @@ export function relayUrl(vscodeUrl: string, origin: string): string {
 export function relaySocketFactory(relay: Relay): IWebSocketFactory {
 	return {
 		create(url: string): IWebSocket {
-			const query = new URL(url).search.slice(1);
-			const socket: SocketLike = relay.ipc
-				? relay.ipc(query)
-				: (new WebSocket(relayUrl(url, location.origin), [relay.token]) as unknown as SocketLike);
-			return adapt(socket);
+			return adapt(new WebSocket(relayUrl(url, location.origin), [relay.token]) as unknown as SocketLike);
 		}
 	};
 }

@@ -1,13 +1,16 @@
 <!--
 	The Workbench sub-tab (goal port-chase, fact 2): VS Code's workbench on this tab's folder, in its own page (an iframe
-	at /workbench), since monaco-vscode-api's services start once per page and Anvil's own editors use Monaco too.
+	at /workbench), since monaco-vscode-api's services start once per page and Anvil's own editors use Monaco too. In the
+	app that page is on Anvil's loopback HTTP server (`http_origin`), since VS Code needs an `http` origin.
 	Until the iframe says it is ready, a skeleton of the workbench's layout and a status line stand in; a failed start
 	shows its error and a Retry.
 -->
 <script lang="ts">
 	import { Skeleton, Spinner, btn } from '@anvil/design-system';
 	import { resolve } from '$app/paths';
+	import { invoke } from '@tauri-apps/api/core';
 	import { untrack } from 'svelte';
+	import { inTauri } from '#lib/ipc.ts';
 
 	let { folder }: { folder: string } = $props();
 
@@ -19,7 +22,15 @@
 	let detail = $state('');
 	let frame = $state<HTMLIFrameElement>();
 
-	const src = $derived(`${resolve('/workbench')}?${new URLSearchParams({ path: folder })}`);
+	/** Where the workbench page is served: this page's origin in a tab, the app's loopback server in the app. */
+	let base = $state(inTauri() ? '' : location.origin);
+	if (inTauri()) {
+		invoke<string>('http_origin').then(
+			(origin) => (base = origin),
+			(e: unknown) => (error = String(e))
+		);
+	}
+	const src = $derived(base && `${base}${resolve('/workbench')}?${new URLSearchParams({ path: folder })}`);
 	/** The page the iframe has: `src` once the folder before it has saved its state (its open editors). */
 	let shown = $state(untrack(() => src));
 	/** Answers the workbench's `saved`. */
@@ -41,7 +52,7 @@
 		};
 		const late = setTimeout(swap, 2000);
 		onSaved = swap;
-		live.postMessage({ type: 'save' }, location.origin);
+		live.postMessage({ type: 'save' }, base);
 	});
 
 	$effect(() => {
@@ -59,7 +70,7 @@
 
 	function heard(event: MessageEvent<{ type?: string; message?: string; detail?: string }>) {
 		// Only our own iframe: any other window could post.
-		if (event.origin !== location.origin || !frame || event.source !== frame.contentWindow) return;
+		if (event.origin !== base || !frame || event.source !== frame.contentWindow) return;
 		if (event.data.type === 'ready') ready = true;
 		else if (event.data.type === 'saved') onSaved?.();
 		else if (event.data.type === 'error') {
@@ -73,7 +84,7 @@
 
 <div class="relative flex min-h-0 flex-1 flex-col" data-testid="workbench" data-folder={folder}>
 	{#key `${shown}#${attempt}`}
-		<iframe bind:this={frame} src={shown} title="Workbench" class="min-h-0 w-full flex-1 border-0 {ready ? '' : 'invisible'}"></iframe>
+		<iframe bind:this={frame} src={shown || undefined} title="Workbench" class="min-h-0 w-full flex-1 border-0 {ready ? '' : 'invisible'}"></iframe>
 	{/key}
 	{#if !ready}
 		<!-- The workbench's own layout while it starts: the activity bar on top, the explorer, the editor, the status bar. -->

@@ -37,6 +37,8 @@ struct Inner {
     /// The secret the browser's relay requires (`StartWorkbench` hands it to the page), new each time Anvil starts.
     token: String,
     child: Mutex<Option<Child>>,
+    /// Where its webviews load their frame: another origin than the page's (`crate::webview_host`).
+    webview: crate::WebviewHost,
 }
 
 impl Drop for Inner {
@@ -124,8 +126,14 @@ impl Workbench {
                 data: dir.join("workbench"),
                 token: crate::local::terminals::random_hex(32),
                 child: Mutex::new(None),
+                webview: Default::default(),
             }),
         }
+    }
+
+    /// The webview host's origin, starting it on first use.
+    pub async fn webview_origin(&self) -> std::io::Result<String> {
+        self.inner.webview.origin().await
     }
 
     pub fn data_dir(&self) -> &Path {
@@ -335,8 +343,7 @@ impl Workbench {
     }
 }
 
-/// `GET /workbench/resource?path=…`: an extension's file (`Workbench::resource`), for the page in a browser; the app
-/// has its own scheme for it (`anvil-resource:`). An `<img>` can carry no token, and what it gets is no secret: the
+/// `GET /workbench/resource?path=…`: an extension's file (`Workbench::resource`), for the workbench page. An `<img>` can carry no token, and what it gets is no secret: the
 /// extension folders' files, which any program of the reader's can read. So the only guard is that no other site's
 /// page asks (`Sec-Fetch-Site`, which browsers send and pages cannot set).
 pub async fn resource(workbench: Workbench, query: &str, headers: HeaderMap) -> Response {
@@ -353,8 +360,8 @@ pub async fn resource(workbench: Workbench, query: &str, headers: HeaderMap) -> 
     }
 }
 
-/// The `path` a resource URL's query names (`?path=…`), for the browser's route and the app's scheme alike.
-pub fn resource_path(query: &str) -> Option<String> {
+/// The `path` a resource URL's query names (`?path=…`).
+fn resource_path(query: &str) -> Option<String> {
     url::form_urlencoded::parse(query.as_bytes())
         .find(|(k, _)| k == "path")
         .map(|(_, v)| v.into_owned())
