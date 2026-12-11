@@ -3,6 +3,7 @@ syntax = "proto3";
 package anvil.v1;
 
 import "anvil/v1/goal.proto";
+import "anvil/v1/inbox.proto";
 import "anvil/v1/issue.proto";
 
 // Terminal sessions in the Local tab: an agent CLI or a shell in a real PTY, run as the reader in a worktree, owned by
@@ -92,6 +93,8 @@ message WatchTerminalsResponse {
   // New issue proposals waiting for the reader (the same list as IssueService.WatchProposals). Carried here so a page
   // holds one stream fewer: a browser allows 6 connections to Anvil, and every stream keeps one.
   repeated Proposal proposals = 3;
+  // The inbox (the same as InboxService.WatchInbox), carried here for the same reason.
+  WatchInboxResponse inbox = 4;
 }
 
 message StartTerminalRequest {

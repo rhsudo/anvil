@@ -7,6 +7,7 @@ fn main() {
             "../../proto/anvil/v1/goal.proto",
             "../../proto/anvil/v1/guide.proto",
             "../../proto/anvil/v1/health.proto",
+            "../../proto/anvil/v1/inbox.proto",
             "../../proto/anvil/v1/issue.proto",
             "../../proto/anvil/v1/itsaplan.proto",
             "../../proto/anvil/v1/local.proto",

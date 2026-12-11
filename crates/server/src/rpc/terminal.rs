@@ -5,6 +5,7 @@ pub struct TerminalSvc {
     pub terminals: crate::local::terminals::Terminals,
     pub issues: crate::local::issues::Issues,
     pub goals: crate::local::goals::Goals,
+    pub inbox: crate::local::inbox::Inbox,
     pub pool: sqlx::SqlitePool,
 }
 
@@ -44,17 +45,24 @@ impl TerminalService for TerminalSvc {
         _: RequestContext,
         _: ServiceRequest<'_, WatchTerminalsRequest>,
     ) -> ServiceResult<ServiceStream<WatchTerminalsResponse>> {
-        let state = (self.terminals.watch(), self.issues.watch(), true);
-        let lists = futures::stream::unfold(state, |(mut rx, mut px, first)| async move {
+        let state = (
+            self.terminals.watch(),
+            self.issues.watch(),
+            self.inbox.watch(),
+            true,
+        );
+        let lists = futures::stream::unfold(state, |(mut rx, mut px, mut ix, first)| async move {
             if !first {
                 tokio::select! {
                     r = rx.changed() => r.ok()?,
                     r = px.changed() => r.ok()?,
+                    r = ix.changed() => r.ok()?,
                 }
             }
             let mut r = rx.borrow_and_update().clone();
             r.proposals = px.borrow_and_update().proposals.clone();
-            Some((Ok(r), (rx, px, false)))
+            r.inbox = Some(ix.borrow_and_update().clone()).into();
+            Some((Ok(r), (rx, px, ix, false)))
         });
         Response::stream_ok(lists)
     }

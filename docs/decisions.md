@@ -664,3 +664,18 @@ workspace is `vscode-remote`.
 - **Keys.** The iframe gets the keys while it has focus, and Anvil gets them otherwise. The app's menu accelerators
   (⌘W, ⌘,) reach Anvil's page even while the workbench has focus. Then Anvil passes them on: ⌘W closes the
   workbench's editor and ⌘, opens its settings.
+
+## Inbox (decided 2026-12-11; goal "Sessions message each other", group 1)
+
+- **The design is Plannotator's, not its code.** Threads per repository, where the reader and Anvil's agent sessions
+  write; `@` tags give a message to a running session. Anvil's sessions use Anvil's inbox, so the reader's answers
+  stay in one place.
+- **One actor, the ledger behind it.** `local/inbox.rs` owns threads, messages and tags. Every change is a ledger
+  event (subject `thread`) in the transaction that makes it.
+- **Information only.** The tools are `inbox_read` and `inbox_send`. They write inbox rows and nothing else: no
+  approve, tick, close or cancel. A tag reaches only a running agent session, and the inbox never starts one.
+- **The cap.** After 3 agent messages in a thread since the reader last wrote, the next one is held: shown, but given
+  to no one until the reader lets it through. Each later agent message is held too, until the reader writes; the
+  reader's own message lets what was held through. Either way the thread stops waiting for the reader.
+- **On the terminals stream.** The page gets the inbox on `WatchTerminals`, as it gets proposals: a browser allows six
+  connections, and every stream keeps one. `InboxService.WatchInbox` serves the same thing.

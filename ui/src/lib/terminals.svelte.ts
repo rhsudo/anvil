@@ -4,6 +4,7 @@ import { resolve } from '$app/paths';
 import { terminal } from './api.ts';
 import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 import { proposals } from './issues.svelte.ts';
+import { inboxList } from './inbox.svelte.ts';
 
 export const sessions = $state({
 	list: [] as TerminalSession[],
@@ -19,6 +20,8 @@ export async function watchTerminals(signal: AbortSignal) {
 				sessions.list = r.sessions;
 				sessions.problem = r.helperProblem;
 				proposals.list = r.proposals;
+				inboxList.threads = r.inbox?.threads ?? [];
+				inboxList.waiting = r.inbox?.waiting ?? 0;
 			}
 		} catch {
 			if (signal.aborted) return;

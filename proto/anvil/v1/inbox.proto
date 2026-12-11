@@ -1,0 +1,121 @@
+syntax = "proto3";
+
+package anvil.v1;
+
+// The inbox (goals/sessions-message-each-other-through-anvi): threads per repository where the reader and Anvil's
+// agent sessions write, tagging running sessions. Agents write through Anvil's MCP tools (inbox_read, inbox_send);
+// the reader through this service. Every change is in the ledger (subject `thread`).
+service InboxService {
+  // Every thread, again after each change.
+  rpc WatchInbox(WatchInboxRequest) returns (stream WatchInboxResponse);
+  // Starts a thread in a repository with the reader's first message.
+  rpc StartThread(StartThreadRequest) returns (StartThreadResponse);
+  // The reader writes in a thread. Tags reach only running sessions: tagging one that isn't is refused.
+  rpc SendMessage(SendMessageRequest) returns (SendMessageResponse);
+  // The reader answers a message's questions; the answers go back to the asking session as a message.
+  rpc AnswerQuestions(AnswerQuestionsRequest) returns (AnswerQuestionsResponse);
+  // The reader lets a held agent message (past the agent-to-agent cap) through.
+  rpc ReleaseMessage(ReleaseMessageRequest) returns (ReleaseMessageResponse);
+}
+
+message WatchInboxRequest {}
+
+message WatchInboxResponse {
+  // Newest activity first.
+  repeated InboxThread threads = 1;
+  // How many threads wait for the reader: the sidebar's badge.
+  int32 waiting = 2;
+}
+
+message InboxThread {
+  string id = 1;
+  // The repository's main checkout folder.
+  string repo = 2;
+  string subject = 3;
+  string updated_at = 4; // ISO-8601
+  // Oldest first.
+  repeated InboxMessage messages = 5;
+  // It waits for the reader: an agent wrote last, a question is open or a message is held.
+  bool waiting = 6;
+}
+
+message InboxMessage {
+  string id = 1;
+  string at = 2; // ISO-8601
+  // reader | session
+  string author = 3;
+  // The writing session's id; empty for the reader.
+  string session_id = 4;
+  // The session's name when it wrote; empty for the reader.
+  string author_name = 5;
+  string body = 6;
+  // The body rendered to safe HTML.
+  string body_html = 7;
+  repeated InboxQuestion questions = 8;
+  repeated InboxTag tags = 9;
+  // Past the agent-to-agent cap: shown, but its tags wait for the reader's OK.
+  bool held = 10;
+}
+
+message InboxQuestion {
+  string id = 1;
+  string prompt = 2;
+  repeated InboxChoice options = 3;
+  bool multiple = 4;
+  // The chosen option ids; empty while it is open.
+  repeated string answer = 5;
+}
+
+message InboxChoice {
+  string id = 1;
+  string label = 2;
+}
+
+message InboxTag {
+  string session_id = 1;
+  // The session's name when it was tagged.
+  string session_name = 2;
+  // The session has been given the message.
+  bool delivered = 3;
+}
+
+message StartThreadRequest {
+  // A folder in the repository.
+  string repo = 1;
+  string subject = 2;
+  string body = 3;
+  // Session ids.
+  repeated string tags = 4;
+}
+
+message StartThreadResponse {
+  string thread_id = 1;
+}
+
+message SendMessageRequest {
+  string thread_id = 1;
+  string body = 2;
+  repeated string tags = 3;
+}
+
+message SendMessageResponse {
+  string message_id = 1;
+}
+
+message AnswerQuestionsRequest {
+  string message_id = 1;
+  repeated InboxAnswer answers = 2;
+}
+
+message InboxAnswer {
+  string question_id = 1;
+  repeated string option_ids = 2;
+}
+
+message AnswerQuestionsResponse {}
+
+message ReleaseMessageRequest {
+  string message_id = 1;
+}
+
+message ReleaseMessageResponse {}

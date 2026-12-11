@@ -34,8 +34,8 @@ use actors::{AuthActor, EventBus, SettingsActor};
 use otp::{ChildSpec, Flags, Handle, Root, Strategy, Supervisor};
 use proto::anvil::v1::{
     AgentServiceExt, AiReviewServiceExt, AuthServiceExt, GoalServiceExt, GuideServiceExt,
-    HealthServiceExt, IssueServiceExt, ItsaplanServiceExt, LocalServiceExt, PrServiceExt,
-    QueueServiceExt, SettingsServiceExt, TerminalServiceExt, WorkbenchServiceExt,
+    HealthServiceExt, InboxServiceExt, IssueServiceExt, ItsaplanServiceExt, LocalServiceExt,
+    PrServiceExt, QueueServiceExt, SettingsServiceExt, TerminalServiceExt, WorkbenchServiceExt,
 };
 use review::pr::PrActor;
 use review::queue::QueueActor;
@@ -74,6 +74,7 @@ pub struct Actors {
     pub terminals: local::terminals::Terminals,
     pub issues: local::issues::Issues,
     pub goals: local::goals::Goals,
+    pub inbox: local::inbox::Inbox,
     pub session_tools: local::session_tools::SessionTools,
     pub notify: local::notify::Notify,
     pub outbox: itsaplan::mirror::Outbox,
@@ -124,6 +125,7 @@ pub async fn start_actors_with(
     let issues = local::issues::Issues::new(board.clone(), ledger.clone());
     let goals = local::goals::Goals::new(board.clone(), ledger.clone());
     let notify = local::notify::Notify::default();
+    let inbox = local::inbox::Inbox::default();
     let outbox = itsaplan::mirror::Outbox::default();
     let code_index = local::code_index::CodeIndex::default();
     // Beside the database, as the workbench's data is.
@@ -175,6 +177,7 @@ pub async fn start_actors_with(
             issues.child_spec(pool.clone()),
             goals.child_spec(pool.clone(), terminals.clone(), issues.clone()),
             session_tools.child_spec(pool.clone(), terminals.cli().clone()),
+            inbox.child_spec(pool.clone(), ledger.clone(), terminals.clone()),
             notify.child_spec(
                 pool.clone(),
                 ledger,
@@ -204,6 +207,7 @@ pub async fn start_actors_with(
         root: Arc::new(root),
         settings,
         goals,
+        inbox,
         terminals,
         issues,
         session_tools,
@@ -283,6 +287,7 @@ pub fn app(actors: &Actors) -> Router {
         terminals: actors.terminals.clone(),
         issues: actors.issues.clone(),
         goals: actors.goals.clone(),
+        inbox: actors.inbox.clone(),
         pool: actors.pool.clone(),
     })
     .register(connect);
@@ -294,6 +299,10 @@ pub fn app(actors: &Actors) -> Router {
         itsaplan: itsaplan::Itsaplan::new(actors.pool.clone()),
         issues: actors.issues.clone(),
         deciding: Default::default(),
+    })
+    .register(connect);
+    let connect = Arc::new(rpc::InboxSvc {
+        inbox: actors.inbox.clone(),
     })
     .register(connect);
     let connect = Arc::new(rpc::IssueSvc {

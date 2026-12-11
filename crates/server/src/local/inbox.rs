@@ -1,0 +1,673 @@
+//! The inbox (goals/sessions-message-each-other-through-anvi): threads per repository where the reader and Anvil's
+//! agent sessions write, tagging running sessions. Information only: a message changes nothing but the inbox. Every
+//! change is one ledger event (subject `thread`) in the transaction that makes it.
+//!
+//! The agent-to-agent cap: after [`CAP`] agent messages in a thread since the reader last wrote, the next agent
+//! message is held (shown, its tags not given to anyone) until the reader releases it.
+
+use std::sync::Arc;
+
+use anvil_core::local::terminal::uuid_v4;
+use anvil_core::workbench::ms_iso;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::{Sqlite, SqlitePool, Transaction};
+use tokio::sync::watch;
+
+use crate::actors::AppError;
+use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
+use crate::local::terminals::Terminals;
+use crate::otp::{CallError, ChildSpec, Ctx, GenServer, Handle, HandleCall, Reply};
+use crate::proto::anvil::v1::{
+    InboxChoice, InboxMessage, InboxQuestion, InboxTag, InboxThread, WatchInboxResponse,
+};
+use crate::{casts, requests};
+
+/// Agent messages in a thread since the reader last wrote before the next one waits for the reader.
+pub const CAP: i64 = 3;
+/// `inbox_messages.held`: past the cap, waiting for the reader's OK.
+const HELD: i64 = 1;
+/// `inbox_messages.held`: was held, and the reader let it through (Release, or by writing in the thread).
+const RELEASED: i64 = 2;
+
+/// A question with choices an agent asks the reader.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Question {
+    pub id: String,
+    pub prompt: String,
+    pub options: Vec<Choice>,
+    #[serde(default)]
+    pub multiple: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Choice {
+    pub id: String,
+    pub label: String,
+}
+
+/// A message to write: by the reader or a session (`Actor::Session`), in a thread or as a new one.
+pub struct Message {
+    pub actor: Actor,
+    pub body: String,
+    /// Session ids.
+    pub tags: Vec<String>,
+    pub questions: Vec<Question>,
+}
+
+/// Where a message went.
+#[derive(Debug)]
+pub struct Sent {
+    pub thread_id: String,
+    pub message_id: String,
+    /// Past the cap: it waits for the reader's OK.
+    pub held: bool,
+}
+
+/// The inbox: a cheap handle to the `inbox` server.
+#[derive(Clone)]
+pub struct Inbox {
+    server: Handle<InboxServer>,
+    /// Outlives the server's restarts, so the page's stream does too.
+    list: Arc<watch::Sender<WatchInboxResponse>>,
+}
+
+impl Default for Inbox {
+    fn default() -> Self {
+        Self {
+            server: Handle::new(),
+            list: Arc::new(watch::channel(WatchInboxResponse::default()).0),
+        }
+    }
+}
+
+fn down(e: CallError) -> AppError {
+    AppError::Precondition(format!("The inbox is unavailable: {e}"))
+}
+
+impl Inbox {
+    pub fn child_spec(&self, pool: SqlitePool, ledger: Ledger, terminals: Terminals) -> ChildSpec {
+        ChildSpec::worker(
+            "inbox",
+            &self.server,
+            (pool, ledger, terminals, self.list.clone()),
+        )
+    }
+
+    /// Every thread, again after each change.
+    pub fn watch(&self) -> watch::Receiver<WatchInboxResponse> {
+        self.list.subscribe()
+    }
+
+    /// Starts a thread in the repository holding `folder`.
+    pub async fn start_thread(
+        &self,
+        folder: &str,
+        subject: &str,
+        message: Message,
+    ) -> Result<Sent, AppError> {
+        let repo = crate::local::main_checkout(folder).await?;
+        let m = msg::Start(repo, subject.trim().to_owned(), message);
+        self.server.send(m).await.map_err(down)?
+    }
+
+    /// Writes in a thread.
+    pub async fn send(&self, thread_id: &str, message: Message) -> Result<Sent, AppError> {
+        let m = msg::Send(thread_id.to_owned(), message);
+        self.server.send(m).await.map_err(down)?
+    }
+
+    /// The reader answers a message's questions: `(question id, option ids)`.
+    pub async fn answer(
+        &self,
+        message_id: &str,
+        answers: Vec<(String, Vec<String>)>,
+    ) -> Result<Sent, AppError> {
+        let m = msg::Answer(message_id.to_owned(), answers);
+        self.server.send(m).await.map_err(down)?
+    }
+
+    /// The reader lets a held message through.
+    pub async fn release(&self, message_id: &str) -> Result<(), AppError> {
+        let m = msg::Release(message_id.to_owned());
+        self.server.send(m).await.map_err(down)?
+    }
+}
+
+pub mod msg {
+    use super::*;
+
+    pub struct Start(pub String, pub String, pub Message);
+    pub struct Send(pub String, pub Message);
+    pub struct Answer(pub String, pub Vec<(String, Vec<String>)>);
+    pub struct Release(pub String);
+
+    requests!(InboxServer, Call {
+        Start => Result<Sent, AppError>;
+        Send => Result<Sent, AppError>;
+        Answer => Result<Sent, AppError>;
+        Release => Result<(), AppError>;
+    });
+    casts!(InboxServer, Cast {});
+}
+
+pub struct InboxServer {
+    pool: SqlitePool,
+    ledger: Ledger,
+    terminals: Terminals,
+    list: Arc<watch::Sender<WatchInboxResponse>>,
+}
+
+impl GenServer for InboxServer {
+    type Args = (
+        SqlitePool,
+        Ledger,
+        Terminals,
+        Arc<watch::Sender<WatchInboxResponse>>,
+    );
+    type Call = msg::Call;
+    type Cast = msg::Cast;
+    type Info = ();
+
+    async fn init(
+        (pool, ledger, terminals, list): Self::Args,
+        _: &Ctx<Self>,
+    ) -> Result<Self, String> {
+        let me = Self {
+            pool,
+            ledger,
+            terminals,
+            list,
+        };
+        me.publish().await.map_err(|e| format!("{e:?}"))?;
+        Ok(me)
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+fn new_id() -> Result<String, AppError> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes)
+        .map_err(|e| AppError::Precondition(format!("No random source for an id: {e}")))?;
+    Ok(uuid_v4(bytes))
+}
+
+fn json_error(e: serde_json::Error) -> AppError {
+    AppError::Precondition(format!("The inbox's stored JSON is unreadable: {e}"))
+}
+
+fn event<'a>(id: &'a str, action: &'a str, to: Value) -> Change<'a> {
+    Change {
+        subject: Subject::Thread,
+        id,
+        action,
+        from: Value::Null,
+        to,
+    }
+}
+
+/// A row of `inbox_messages` as the snapshot reads it.
+type MessageRow = (
+    String,
+    String,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+);
+
+impl InboxServer {
+    /// A session's name as the reader sees it: its title, else its CLI and folder; its id when it isn't listed.
+    fn name(&self, id: &str) -> String {
+        let list = self.terminals.watch();
+        let list = list.borrow();
+        let Some(s) = list.sessions.iter().find(|s| s.id == id) else {
+            return id.to_owned();
+        };
+        if !s.title.is_empty() {
+            return s.title.clone();
+        }
+        let cli = match s.kind.as_str() {
+            "claude" => "Claude Code",
+            other => other,
+        };
+        let folder = s
+            .cwd
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or(&s.cwd);
+        format!("{cli} · {folder}")
+    }
+
+    /// The tags as `(session id, name)`, each a running agent session; refused, naming the first that isn't.
+    async fn tags(&self, tags: &[String]) -> Result<Vec<(String, String)>, AppError> {
+        let mut out: Vec<(String, String)> = vec![];
+        for id in tags.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
+            if out.iter().any(|(t, _)| t == id) {
+                continue;
+            }
+            let name = self.name(id);
+            if self.terminals.agent_session(id).await.is_none() {
+                return Err(AppError::Precondition(format!(
+                    "{name} is not running: the inbox reaches only running agent sessions and never starts one."
+                )));
+            }
+            out.push((id.to_owned(), name));
+        }
+        Ok(out)
+    }
+
+    /// Writes `m` in `thread` inside `tx`: the message, its `tags` (resolved by [`Self::tags`] before the transaction
+    /// began: checking a session can write to the database, which waits on this transaction) and their events. Held
+    /// when an agent is past the cap; a reader's message releases what was held before it.
+    async fn write(
+        &self,
+        tx: &mut Transaction<'_, Sqlite>,
+        thread: &str,
+        m: Message,
+        tags: Vec<(String, String)>,
+    ) -> Result<Sent, AppError> {
+        let body = m.body.trim();
+        if body.is_empty() {
+            return Err(AppError::Invalid("The message needs some text.".into()));
+        }
+        for q in &m.questions {
+            if q.id.trim().is_empty() || q.prompt.trim().is_empty() || q.options.is_empty() {
+                return Err(AppError::Invalid(
+                    "Each question needs an id, a prompt and at least one choice.".into(),
+                ));
+            }
+        }
+        let (author, session, name) = match &m.actor {
+            Actor::Session(id) => ("session", id.clone(), self.name(id)),
+            _ => ("reader", String::new(), String::new()),
+        };
+        let held = author == "session"
+            && {
+                let since: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM inbox_messages WHERE thread_id = ? AND author = 'session' AND at_ms > \
+                 COALESCE((SELECT MAX(at_ms) FROM inbox_messages WHERE thread_id = ? AND author = 'reader'), -1)",
+            )
+            .bind(thread)
+            .bind(thread)
+            .fetch_one(&mut **tx)
+            .await?;
+                since >= CAP
+            };
+        let (id, now) = (new_id()?, now_ms());
+        let questions = serde_json::to_string(&m.questions).map_err(json_error)?;
+        sqlx::query(
+            "INSERT INTO inbox_messages (id, thread_id, at_ms, author, author_session, author_name, body, \
+             questions_json, answers_json, held) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)",
+        )
+        .bind(&id)
+        .bind(thread)
+        .bind(now)
+        .bind(author)
+        .bind(&session)
+        .bind(&name)
+        .bind(body)
+        .bind(&questions)
+        .bind(if held { HELD } else { 0 })
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query("UPDATE inbox_threads SET updated_ms = ? WHERE id = ?")
+            .bind(now)
+            .bind(thread)
+            .execute(&mut **tx)
+            .await?;
+        if author == "reader" {
+            // The reader wrote here: that is their OK for what waited on it.
+            let waiting: Vec<String> = sqlx::query_scalar(
+                "SELECT id FROM inbox_messages WHERE thread_id = ? AND held = ?",
+            )
+            .bind(thread)
+            .bind(HELD)
+            .fetch_all(&mut **tx)
+            .await?;
+            for w in &waiting {
+                sqlx::query("UPDATE inbox_messages SET held = ? WHERE id = ?")
+                    .bind(RELEASED)
+                    .bind(w)
+                    .execute(&mut **tx)
+                    .await?;
+                let to = json!({ "message": w, "by": "reply" });
+                ledger::record(tx, &m.actor, event(thread, "release", to)).await?;
+            }
+        }
+        let to = json!({ "message": id, "author": name, "body": body, "questions": m.questions, "held": held });
+        ledger::record(tx, &m.actor, event(thread, "message", to)).await?;
+        for (tag, tag_name) in &tags {
+            sqlx::query(
+                "INSERT INTO inbox_tags (message_id, session_id, session_name, delivered_ms) VALUES (?, ?, ?, NULL)",
+            )
+            .bind(&id)
+            .bind(tag)
+            .bind(tag_name)
+            .execute(&mut **tx)
+            .await?;
+            let to = json!({ "message": id, "session": tag, "name": tag_name });
+            ledger::record(tx, &m.actor, event(thread, "tag", to)).await?;
+        }
+        Ok(Sent {
+            thread_id: thread.to_owned(),
+            message_id: id,
+            held,
+        })
+    }
+
+    async fn start(&self, repo: String, subject: String, m: Message) -> Result<Sent, AppError> {
+        let subject = match subject.is_empty() {
+            false => subject,
+            true => m
+                .body
+                .trim()
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(80)
+                .collect(),
+        };
+        if subject.is_empty() {
+            return Err(AppError::Invalid("The message needs some text.".into()));
+        }
+        let tags = self.tags(&m.tags).await?;
+        let (thread, now) = (new_id()?, now_ms());
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO inbox_threads (id, repo, subject, created_ms, updated_ms) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&thread)
+        .bind(&repo)
+        .bind(&subject)
+        .bind(now)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        let to = json!({ "repo": repo, "subject": subject });
+        ledger::record(&mut tx, &m.actor, event(&thread, "start", to)).await?;
+        let sent = self.write(&mut tx, &thread, m, tags).await?;
+        self.ledger.commit(tx).await?;
+        Ok(sent)
+    }
+
+    async fn send(&self, thread: &str, m: Message) -> Result<Sent, AppError> {
+        let tags = self.tags(&m.tags).await?;
+        let mut tx = self.pool.begin().await?;
+        let found: Option<String> = sqlx::query_scalar("SELECT id FROM inbox_threads WHERE id = ?")
+            .bind(thread)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if found.is_none() {
+            return Err(AppError::Invalid(format!("No thread {thread}.")));
+        }
+        let sent = self.write(&mut tx, thread, m, tags).await?;
+        self.ledger.commit(tx).await?;
+        Ok(sent)
+    }
+
+    async fn answer(
+        &self,
+        message: &str,
+        answers: Vec<(String, Vec<String>)>,
+    ) -> Result<Sent, AppError> {
+        // Read and checked before the transaction: one call at a time, so nothing changes them meanwhile.
+        let row: Option<(String, String, String, String)> = sqlx::query_as(
+            "SELECT thread_id, author_session, questions_json, answers_json FROM inbox_messages WHERE id = ?",
+        )
+        .bind(message)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((thread, asker, questions, given)) = row else {
+            return Err(AppError::Invalid(format!("No message {message}.")));
+        };
+        let questions: Vec<Question> = serde_json::from_str(&questions).map_err(json_error)?;
+        let mut given: serde_json::Map<String, Value> =
+            serde_json::from_str(&given).map_err(json_error)?;
+        let mut lines = vec![];
+        for (qid, picks) in answers {
+            let Some(q) = questions.iter().find(|q| q.id == qid) else {
+                return Err(AppError::Invalid(format!(
+                    "The message has no question {qid}."
+                )));
+            };
+            if given.contains_key(&qid) {
+                return Err(AppError::Invalid(format!(
+                    "\"{}\" is answered already.",
+                    q.prompt
+                )));
+            }
+            let labels: Vec<&str> = picks
+                .iter()
+                .map(|p| {
+                    q.options
+                        .iter()
+                        .find(|o| &o.id == p)
+                        .map(|o| o.label.as_str())
+                })
+                .collect::<Option<_>>()
+                .ok_or_else(|| {
+                    AppError::Invalid(format!("\"{}\" has no such choice.", q.prompt))
+                })?;
+            if labels.is_empty() || (!q.multiple && labels.len() > 1) {
+                return Err(AppError::Invalid(format!(
+                    "\"{}\" takes {} choice.",
+                    q.prompt,
+                    if q.multiple { "at least one" } else { "one" }
+                )));
+            }
+            lines.push(format!("- {}: {}", q.prompt, labels.join(", ")));
+            given.insert(qid, json!(picks));
+        }
+        if lines.is_empty() {
+            return Err(AppError::Invalid("Choose an answer first.".into()));
+        }
+        // The answers go back to the asking session, if it still runs; ended, it can read them in the thread.
+        let tags = match self.terminals.agent_session(&asker).await {
+            Some(_) => vec![(asker.clone(), self.name(&asker))],
+            None => vec![],
+        };
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("UPDATE inbox_messages SET answers_json = ? WHERE id = ?")
+            .bind(Value::Object(given.clone()).to_string())
+            .bind(message)
+            .execute(&mut *tx)
+            .await?;
+        let to = json!({ "message": message, "answers": given });
+        ledger::record(&mut tx, &Actor::Reader, event(&thread, "answer", to)).await?;
+        let reply = Message {
+            actor: Actor::Reader,
+            body: format!("Answers to your questions:\n{}", lines.join("\n")),
+            tags: vec![],
+            questions: vec![],
+        };
+        let sent = self.write(&mut tx, &thread, reply, tags).await?;
+        self.ledger.commit(tx).await?;
+        Ok(sent)
+    }
+
+    async fn release(&self, message: &str) -> Result<(), AppError> {
+        let mut tx = self.pool.begin().await?;
+        let thread: Option<String> =
+            sqlx::query_scalar("SELECT thread_id FROM inbox_messages WHERE id = ? AND held = ?")
+                .bind(message)
+                .bind(HELD)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some(thread) = thread else {
+            return Err(AppError::Invalid(
+                "That message isn't waiting for your OK.".into(),
+            ));
+        };
+        sqlx::query("UPDATE inbox_messages SET held = ? WHERE id = ?")
+            .bind(RELEASED)
+            .bind(message)
+            .execute(&mut *tx)
+            .await?;
+        ledger::record(
+            &mut tx,
+            &Actor::Reader,
+            event(&thread, "release", json!({ "message": message })),
+        )
+        .await?;
+        self.ledger.commit(tx).await
+    }
+
+    /// Reads every thread and sends it to the watchers.
+    /// shortcut: sends every thread on each change; page it when threads run into the hundreds.
+    async fn publish(&self) -> Result<(), AppError> {
+        let threads: Vec<(String, String, String, i64)> = sqlx::query_as(
+            "SELECT id, repo, subject, updated_ms FROM inbox_threads ORDER BY updated_ms DESC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let messages: Vec<MessageRow> = sqlx::query_as(
+            "SELECT id, thread_id, at_ms, author, author_session, author_name, body, questions_json, answers_json, \
+             held FROM inbox_messages ORDER BY at_ms, rowid",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let tags: Vec<(String, String, String, Option<i64>)> = sqlx::query_as(
+            "SELECT message_id, session_id, session_name, delivered_ms FROM inbox_tags ORDER BY rowid",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut out = WatchInboxResponse::default();
+        for (id, repo, subject, updated) in threads {
+            let mut thread = InboxThread {
+                id: id.clone(),
+                repo,
+                subject,
+                updated_at: ms_iso(updated),
+                ..Default::default()
+            };
+            for (mid, _, at, author, session, name, body, questions, answers, held) in
+                messages.iter().filter(|m| m.1 == id)
+            {
+                let questions: Vec<Question> = serde_json::from_str(questions).unwrap_or_default();
+                let answers: serde_json::Map<String, Value> =
+                    serde_json::from_str(answers).unwrap_or_default();
+                thread.messages.push(InboxMessage {
+                    id: mid.clone(),
+                    at: ms_iso(*at),
+                    author: author.clone(),
+                    session_id: session.clone(),
+                    author_name: name.clone(),
+                    body: body.clone(),
+                    body_html: anvil_core::markdown::render(body, &Default::default(), 3),
+                    questions: questions
+                        .into_iter()
+                        .map(|q| InboxQuestion {
+                            answer: answers
+                                .get(&q.id)
+                                .and_then(|a| serde_json::from_value(a.clone()).ok())
+                                .unwrap_or_default(),
+                            id: q.id,
+                            prompt: q.prompt,
+                            options: q
+                                .options
+                                .into_iter()
+                                .map(|o| InboxChoice {
+                                    id: o.id,
+                                    label: o.label,
+                                    ..Default::default()
+                                })
+                                .collect(),
+                            multiple: q.multiple,
+                            ..Default::default()
+                        })
+                        .collect(),
+                    tags: tags
+                        .iter()
+                        .filter(|t| &t.0 == mid)
+                        .map(|t| InboxTag {
+                            session_id: t.1.clone(),
+                            session_name: t.2.clone(),
+                            delivered: t.3.is_some(),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    held: *held == HELD,
+                    ..Default::default()
+                });
+            }
+            let ms = &thread.messages;
+            // The last message that isn't held: an agent's waits for the reader, unless the reader released it.
+            let last = messages.iter().rfind(|m| m.1 == id && m.9 != HELD);
+            thread.waiting = ms.iter().any(|m| m.held)
+                || ms
+                    .iter()
+                    .any(|m| m.questions.iter().any(|q| q.answer.is_empty()))
+                || last.is_some_and(|m| m.3 == "session" && m.9 != RELEASED);
+            out.waiting += i32::from(thread.waiting);
+            out.threads.push(thread);
+        }
+        self.list.send_replace(out);
+        Ok(())
+    }
+
+    /// Answers `r`, then sends the inbox again when it changed something.
+    async fn done<T>(&self, r: Result<T, AppError>) -> Result<T, AppError> {
+        if r.is_ok()
+            && let Err(e) = self.publish().await
+        {
+            eprintln!("anvil: reading the inbox failed: {e:?}");
+        }
+        r
+    }
+}
+
+impl HandleCall<msg::Start> for InboxServer {
+    async fn handle_call(
+        &mut self,
+        msg::Start(repo, subject, m): msg::Start,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, msg::Start> {
+        let r = self.start(repo, subject, m).await;
+        Reply::now(self.done(r).await)
+    }
+}
+
+impl HandleCall<msg::Send> for InboxServer {
+    async fn handle_call(
+        &mut self,
+        msg::Send(thread, m): msg::Send,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, msg::Send> {
+        let r = self.send(&thread, m).await;
+        Reply::now(self.done(r).await)
+    }
+}
+
+impl HandleCall<msg::Answer> for InboxServer {
+    async fn handle_call(
+        &mut self,
+        msg::Answer(message, answers): msg::Answer,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, msg::Answer> {
+        let r = self.answer(&message, answers).await;
+        Reply::now(self.done(r).await)
+    }
+}
+
+impl HandleCall<msg::Release> for InboxServer {
+    async fn handle_call(
+        &mut self,
+        msg::Release(message): msg::Release,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, msg::Release> {
+        let r = self.release(&message).await;
+        Reply::now(self.done(r).await)
+    }
+}

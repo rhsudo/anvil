@@ -8,6 +8,7 @@
 pub mod cli_dirs;
 pub mod code_index;
 pub mod goals;
+pub mod inbox;
 pub mod issues;
 pub mod ledger;
 pub mod mcp;

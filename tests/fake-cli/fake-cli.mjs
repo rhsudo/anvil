@@ -6,7 +6,7 @@
 // session, `interview`, `facts` and `plan <file>` call `propose_interview`, `propose_facts` and `propose_plan` (the
 // plan read from <file> in its folder). In a group session, `status`, `step <id>`, `deviation <text>`, `finish <notes>`
 // and `verdicts <report>` call group_status, complete_step, record_deviation, finish_group and record_verdicts.
-// `itsaplan <json>` calls propose_itsaplan with those arguments, in any session; `make
+// `itsaplan <json>` calls propose_itsaplan with those arguments, in any session; `tool <name> <json>` calls any tool; `make
 // <file>` writes a file and
 // `commit <message>` commits everything, as the agent's work. `exitplan <plan>` leaves plan mode as Claude Code does:
 // it runs the PreToolUse hook Anvil installed for ExitPlanMode and prints its decision. `exit` exits.
@@ -134,6 +134,14 @@ process.stdin.on('data', (chunk) => {
 								? ['record_verdicts', { report: line.slice(9) }]
 								: ['finish_group', { notes: line.slice(7) }];
 			void call(name, args).then(
+				(a) => process.stdout.write(`answer: ${a.replaceAll('\n', '\r\n')}\r\n`),
+				(e) => process.stdout.write(`answer error: ${e}\r\n`)
+			);
+		} else if (line.startsWith('tool ')) {
+			// `tool <name> <json>`: any of Anvil's tools, with those arguments.
+			const rest = line.slice(5);
+			const space = rest.indexOf(' ');
+			void call(rest.slice(0, space), JSON.parse(rest.slice(space + 1))).then(
 				(a) => process.stdout.write(`answer: ${a.replaceAll('\n', '\r\n')}\r\n`),
 				(e) => process.stdout.write(`answer error: ${e}\r\n`)
 			);

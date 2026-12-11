@@ -45,6 +45,8 @@ pub struct Mcp {
     ai: AiReviews,
     /// The repositories' code indexes, for code_search.
     code_index: crate::local::code_index::CodeIndex,
+    /// The inbox: threads the reader and the sessions write in.
+    inbox: crate::local::inbox::Inbox,
     /// The terminal session this connection named in its hello.
     session: String,
 }
@@ -92,6 +94,7 @@ pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
         pr: actors.pr.clone(),
         ai: actors.ai_reviews.clone(),
         code_index: actors.code_index.clone(),
+        inbox: actors.inbox.clone(),
         session: String::new(),
     };
     tokio::spawn(async move {
@@ -576,6 +579,52 @@ fn group_tools() -> Vec<Tool> {
 fn ledger_tools() -> Vec<Tool> {
     vec![
         tool(
+            "inbox_read",
+            "Read Anvil's inbox, where the reader and Anvil's agent sessions write to each other in threads. Without \
+             `thread`: the threads of this session's repository (or `repository`), the threads anywhere that tag \
+             you, and the running sessions you can tag. With `thread`: its messages, oldest first.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "thread": { "type": "string", "description": "A thread's id, to read its messages." },
+                    "repository": { "type": "string", "description": "A folder in the repository whose threads to list; this session's when left out." }
+                }
+            }),
+        ),
+        tool(
+            "inbox_send",
+            "Write in Anvil's inbox: anything that needs the reader goes there, and a session you tag gets the message. \
+             Information only: a message changes nothing else (it approves, ticks, closes or cancels nothing). Tags \
+             reach only running sessions; the inbox never starts one. After 3 agent messages in a thread since the \
+             reader last wrote, the next waits for the reader's OK. Without `thread`, starts a thread in this \
+             session's repository.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "thread": { "type": "string", "description": "The thread to write in; leave out to start one." },
+                    "subject": { "type": "string", "description": "A new thread's subject, one line (default: the body's first line)." },
+                    "body": { "type": "string", "description": "Markdown. Link issues, PRs, goals and sessions by URL or id." },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Running session ids to give the message to (inbox_read lists them)." },
+                    "questions": {
+                        "type": "array",
+                        "description": "Questions for the reader, answered with choices in the inbox; the answers come back to you as a message.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "prompt": { "type": "string" },
+                                "multiple": { "type": "boolean", "description": "Several choices may be picked." },
+                                "options": { "type": "array", "items": { "type": "object", "properties": {
+                                    "id": { "type": "string" }, "label": { "type": "string" } }, "required": ["id", "label"] } }
+                            },
+                            "required": ["id", "prompt", "options"]
+                        }
+                    }
+                },
+                "required": ["body"]
+            }),
+        ),
+        tool(
             "code_search",
             "Search a repository's files by keywords, ranked by BM25 (SQLite FTS5, porter stemming; no embeddings). \
              Gitignored, binary and over-1 MiB files are left out. The index is built on a repository's first search \
@@ -852,6 +901,8 @@ impl Mcp {
                 | "review_findings"
                 | "goal_status"
                 | "code_search"
+                | "inbox_read"
+                | "inbox_send"
         ) {
             let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
             return match self.call_ledger_tool(&name, &args, &session).await {
@@ -1290,6 +1341,9 @@ impl Mcp {
                 "{name} works only in a running session started by Anvil."
             )));
         };
+        if name.starts_with("inbox_") {
+            return self.inbox_tool(name, args, session, &cwd).await;
+        }
         let field = |k: &str| args[k].as_str().unwrap_or_default().trim().to_owned();
         let actor = Actor::Session(session.to_owned());
         match name {
@@ -1778,5 +1832,157 @@ mod stop_tests {
         );
         assert_eq!(stop_decision(true, &open), serde_json::json!({}));
         assert_eq!(stop_decision(false, &[]), serde_json::json!({}));
+    }
+}
+
+impl Mcp {
+    /// The inbox tools: `inbox_read` and `inbox_send`, for `session`, which runs in `cwd`.
+    async fn inbox_tool(
+        &self,
+        name: &str,
+        args: &serde_json::Value,
+        session: &str,
+        cwd: &str,
+    ) -> Result<String, AppError> {
+        use crate::local::inbox::{Message, Question};
+        let field = |k: &str| args[k].as_str().unwrap_or_default().trim().to_owned();
+        let thread = field("thread");
+        if name == "inbox_send" {
+            let tags: Vec<String> = match &args["tags"] {
+                serde_json::Value::Null => vec![],
+                v => serde_json::from_value(v.clone())
+                    .map_err(|e| AppError::Invalid(format!("tags: {e}")))?,
+            };
+            let questions: Vec<Question> = match &args["questions"] {
+                serde_json::Value::Null => vec![],
+                v => serde_json::from_value(v.clone())
+                    .map_err(|e| AppError::Invalid(format!("questions: {e}")))?,
+            };
+            let message = Message {
+                actor: Actor::Session(session.to_owned()),
+                body: field("body"),
+                tags,
+                questions,
+            };
+            let sent = match thread.is_empty() {
+                true => {
+                    let folder = match field("repository") {
+                        r if r.is_empty() => cwd.to_owned(),
+                        r => r,
+                    };
+                    self.inbox
+                        .start_thread(&folder, &field("subject"), message)
+                        .await?
+                }
+                false => self.inbox.send(&thread, message).await?,
+            };
+            let held = match sent.held {
+                true => {
+                    " It waits for the reader's OK: 3 agent messages came since the reader last wrote here."
+                }
+                false => "",
+            };
+            return Ok(format!(
+                "Sent: message {} in thread {}.{held}",
+                sent.message_id, sent.thread_id
+            ));
+        }
+        let inbox = self.inbox.watch().borrow().clone();
+        if !thread.is_empty() {
+            let Some(t) = inbox.threads.iter().find(|t| t.id == thread) else {
+                return Err(AppError::Invalid(format!("No thread {thread}.")));
+            };
+            let mut out = format!("Thread {}: {} ({})\n", t.id, t.subject, t.repo);
+            for m in &t.messages {
+                let who = match m.author.as_str() {
+                    "reader" => "the reader".to_owned(),
+                    _ if m.session_id == session => "you".to_owned(),
+                    _ => format!("{} ({})", m.author_name, m.session_id),
+                };
+                out.push_str(&format!("\n[{}] {who}, {}", m.id, m.at));
+                if m.held {
+                    out.push_str(" — held: waits for the reader's OK");
+                }
+                out.push_str(&format!("\n{}\n", m.body));
+                if !m.tags.is_empty() {
+                    let names: Vec<_> = m
+                        .tags
+                        .iter()
+                        .map(|t| match t.session_id == session {
+                            true => "you".to_owned(),
+                            false => t.session_name.clone(),
+                        })
+                        .collect();
+                    out.push_str(&format!("Tagged: {}\n", names.join(", ")));
+                }
+                for q in &m.questions {
+                    let options: Vec<_> = q.options.iter().map(|o| o.label.as_str()).collect();
+                    let state = match q.answer.is_empty() {
+                        true => "open".to_owned(),
+                        false => format!("answered: {}", q.answer.join(", ")),
+                    };
+                    out.push_str(&format!(
+                        "Question {}: {} [{}] ({state})\n",
+                        q.id,
+                        q.prompt,
+                        options.join(" | ")
+                    ));
+                }
+            }
+            return Ok(out);
+        }
+        let folder = match field("repository") {
+            r if r.is_empty() => cwd.to_owned(),
+            r => r,
+        };
+        let repo = crate::local::main_checkout(&folder).await?;
+        let line = |t: &crate::proto::anvil::v1::InboxThread| {
+            let last = t
+                .messages
+                .last()
+                .map_or(String::new(), |m| match m.author.as_str() {
+                    "reader" => "the reader".to_owned(),
+                    _ => m.author_name.clone(),
+                });
+            format!(
+                "- {} · {} · {} messages · last: {last}\n",
+                t.id,
+                t.subject,
+                t.messages.len()
+            )
+        };
+        let mut out = format!("Threads in {repo}:\n");
+        let here: Vec<_> = inbox.threads.iter().filter(|t| t.repo == repo).collect();
+        if here.is_empty() {
+            out.push_str("(none)\n");
+        }
+        here.iter().for_each(|t| out.push_str(&line(t)));
+        let tagged: Vec<_> = inbox
+            .threads
+            .iter()
+            .filter(|t| {
+                t.repo != repo
+                    && t.messages
+                        .iter()
+                        .any(|m| m.tags.iter().any(|g| g.session_id == session))
+            })
+            .collect();
+        if !tagged.is_empty() {
+            out.push_str("\nThreads elsewhere that tag you:\n");
+            tagged.iter().for_each(|t| out.push_str(&line(t)));
+        }
+        out.push_str("\nRunning sessions you can tag:\n");
+        let sessions = self.terminals.watch().borrow().sessions.clone();
+        for s in sessions
+            .iter()
+            .filter(|s| s.running && s.kind != "shell" && s.id != session)
+        {
+            let name = match s.title.is_empty() {
+                true => format!("{} · {}", s.kind, s.cwd),
+                false => s.title.clone(),
+            };
+            out.push_str(&format!("- {}: {name}\n", s.id));
+        }
+        Ok(out)
     }
 }
