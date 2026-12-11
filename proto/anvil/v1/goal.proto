@@ -22,7 +22,8 @@ service GoalService {
   rpc AddCorrection(AddCorrectionRequest) returns (AddCorrectionResponse);
   // Starts a group session for the next group, in its own worktree; refused with the group's locked reason.
   rpc StartGroup(StartGroupRequest) returns (StartGroupResponse);
-  // Ticks a running group's next open step when it is manual (the reader checked it).
+  // Ticks a running group's next open step: a manual one (the reader checked it), or one whose verify command can't
+  // pass, with the reader's reason.
   rpc TickStep(TickStepRequest) returns (TickStepResponse);
   // Marks a closed group done without a merge: the next group starts from its branch.
   rpc GroupDone(GroupDoneRequest) returns (GroupDoneResponse);
@@ -78,6 +79,8 @@ message GoalStep {
   bool manual = 4;
   int64 done_ms = 5;
   string output = 6;
+  // Set when the reader ticked a step that has a verify command, instead of running it: their reason.
+  string ticked_reason = 7;
 }
 
 message GoalGroup {
@@ -233,6 +236,9 @@ message TickStepRequest {
   string goal_id = 1;
   // N.M
   string step_id = 2;
+  // Required for a step with a verify command: why the reader ticks it instead (its verify can't pass). Kept on the
+  // step, in the record and in the PR.
+  string reason = 3;
 }
 
 message TickStepResponse {}
