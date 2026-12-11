@@ -168,13 +168,17 @@ struct Mirror {
     changed: String,
 }
 
-/// The first column of the first state type that has one, else the project's first column.
-fn column_of(columns: &[super::host::Column], types: &[&str]) -> Option<i64> {
+/// The first column of the first state type that has one.
+fn first_of(columns: &[super::host::Column], types: &[&str]) -> Option<i64> {
     types
         .iter()
         .find_map(|t| columns.iter().find(|c| c.state_type == *t))
-        .or(columns.first())
         .map(|c| c.id)
+}
+
+/// The first column of the first state type that has one, else the project's first column.
+fn column_of(columns: &[super::host::Column], types: &[&str]) -> Option<i64> {
+    first_of(columns, types).or(columns.first().map(|c| c.id))
 }
 
 impl Itsaplan {
@@ -315,11 +319,16 @@ impl Itsaplan {
                     Err(f) => return Err(f.into()),
                 }
             }
-            "move_started" => {
+            "move_started" | "goal_done" => {
+                let to = if kind == "goal_done" {
+                    "completed"
+                } else {
+                    "started"
+                };
                 let r = self.project_ref(c, &m).await?;
                 let columns = c.project(&r).await?.columns;
-                if let Some(col) = columns.iter().find(|c| c.state_type == "started") {
-                    c.move_issue(m.itsaplan_id, col.id).await?;
+                if let Some(col) = first_of(&columns, &[to]) {
+                    c.move_issue(m.itsaplan_id, col).await?;
                     // Anvil's own move: looked at afresh, not reported as a teammate's.
                     sqlx::query(
                         "UPDATE itsaplan_mirror SET rev = NULL, seen = NULL WHERE goal_id = ?",
@@ -348,6 +357,21 @@ impl Itsaplan {
                         )
                         .await?;
                     self.keep_id(goal, &name, made.id).await?;
+                }
+            }
+            "subtask_done" | "subtask_canceled" => {
+                let Some(issue) = self.id_of(goal, &format!("group:{}", p["n"])).await? else {
+                    return Ok(());
+                };
+                let types: &[&str] = if kind == "subtask_canceled" {
+                    &["canceled", "completed"]
+                } else {
+                    &["completed"]
+                };
+                let r = self.project_ref(c, &m).await?;
+                let columns = c.project(&r).await?.columns;
+                if let Some(col) = first_of(&columns, types) {
+                    c.move_issue(issue, col).await?;
                 }
             }
             "checklist" => {
@@ -626,5 +650,31 @@ impl GenServer for OutboxServer {
 impl HandleCall<outbox::Check> for OutboxServer {
     async fn handle_call(&mut self, _: outbox::Check, _: &Ctx<Self>) -> Reply<Self, outbox::Check> {
         Reply::now(self.itsaplan.mirror_pass(true).await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn col(id: i64, state_type: &str) -> super::super::host::Column {
+        super::super::host::Column {
+            id,
+            name: String::new(),
+            state_type: state_type.into(),
+        }
+    }
+
+    #[test]
+    fn a_canceled_subtask_falls_back_to_completed() {
+        let with = [
+            col(10, "backlog"),
+            col(12, "completed"),
+            col(13, "canceled"),
+        ];
+        let without = [col(10, "backlog"), col(12, "completed")];
+        assert_eq!(first_of(&with, &["canceled", "completed"]), Some(13));
+        assert_eq!(first_of(&without, &["canceled", "completed"]), Some(12));
+        assert_eq!(first_of(&[col(10, "backlog")], &["completed"]), None);
     }
 }

@@ -509,6 +509,11 @@ impl Goals {
         reason: &str,
         session: Option<&str>,
     ) -> Result<Goal, AppError> {
+        // A group merged since the page last looked is done, not carried (its subtask moves to Done, not Canceled).
+        let check = goal::CheckMerged { id: id.to_owned() };
+        if let Err(e) = self.server.send(check).await.map_err(down)? {
+            eprintln!("anvil: checking goal {id}'s PRs failed: {e:?}");
+        }
         self.server
             .send(goal::End {
                 id: id.to_owned(),
@@ -1990,6 +1995,16 @@ impl GoalsServer {
         .fetch_all(self.pool())
         .await?;
         let mut tx = self.pool().begin().await?;
+        let open: Vec<i64> =
+            sqlx::query_scalar("SELECT n FROM goal_groups WHERE goal_id = ? AND state != 'done'")
+                .bind(id)
+                .fetch_all(&mut *tx)
+                .await?;
+        for n in open {
+            crate::itsaplan::mirror::enqueue(&mut tx, id, "subtask_canceled", json!({ "n": n }))
+                .await?;
+        }
+        crate::itsaplan::mirror::enqueue(&mut tx, id, "goal_done", json!({})).await?;
         sqlx::query(
             "UPDATE goal_groups SET state = 'carried' WHERE goal_id = ? AND state != 'done'",
         )

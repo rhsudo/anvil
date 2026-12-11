@@ -449,7 +449,7 @@ async fn read_projects_issues_and_docs() {
         .iter()
         .map(|c| c["name"].as_str().unwrap())
         .collect();
-    assert_eq!(columns, ["Backlog", "In progress", "Done"]);
+    assert_eq!(columns, ["Backlog", "In progress", "Done", "Canceled"]);
     assert_eq!(p["columns"][1]["stateType"], "started");
     assert_eq!(p["issues"][0]["identifier"], "ANV-12");
     assert_eq!(p["issues"][0]["columnId"], "11");
@@ -570,7 +570,7 @@ async fn comment_and_move() {
         .iter()
         .map(|c| c["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["Backlog", "In progress", "Done"], "{r}");
+    assert_eq!(names, ["Backlog", "In progress", "Done", "Canceled"], "{r}");
 
     // A comment and a move are made in itsaplan.
     let (status, r) = call(
@@ -1323,4 +1323,224 @@ async fn a_write_anvil_cannot_make_waits_with_its_reason() {
         "{g}"
     );
     assert!((4..=6).contains(&retry_in(&a, &goal).await));
+}
+
+/// The writes after the first `skip`, as `method path body` lines.
+fn wrote_after(itsaplan: &Fake, skip: usize) -> Vec<String> {
+    support::goals::wrote(itsaplan).split_off(skip)
+}
+
+#[tokio::test]
+async fn mirror_moves_subtasks_and_the_issue() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let (goal, _) = mirrored_goal(&a, &itsaplan).await;
+    a.outbox.check().await.unwrap();
+    let before = support::goals::wrote(&itsaplan).len();
+    queue(
+        &a,
+        &goal,
+        &[
+            ("subtask_done", json!({ "n": 1 })),
+            ("subtask_canceled", json!({ "n": 2 })),
+            // A group whose subtask was never made: nothing to move.
+            ("subtask_done", json!({ "n": 9 })),
+            ("goal_done", json!({})),
+        ],
+    )
+    .await;
+    a.outbox.check().await.unwrap();
+    assert_eq!(
+        wrote_after(&itsaplan, before),
+        [
+            r#"PATCH /issues/40 {"columnId":12}"#,
+            r#"PATCH /issues/41 {"columnId":13}"#,
+            r#"PATCH /issues/12 {"columnId":12}"#,
+        ]
+    );
+    let g = support::goals::get_goal(&a, &goal).await;
+    assert_eq!(
+        (&g["itsaplan"]["waiting"], &g["itsaplan"]["changed"]),
+        (&json!(null), &json!(null)),
+        "{g}"
+    );
+}
+
+/// Sets group `n` of `goal` closed, as Close leaves it, with `pr` if it has one.
+async fn closed(a: &support::goals::Anvil, goal: &str, n: i64, pr: Option<i64>) {
+    sqlx::query(
+        "UPDATE goal_groups SET state = 'closed', pr_number = ? WHERE goal_id = ? AND n = ?",
+    )
+    .bind(pr)
+    .bind(goal)
+    .bind(n)
+    .execute(&a.pool().await)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_done_group_moves_its_subtask() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let (goal, _) = mirrored_goal(&a, &itsaplan).await;
+    a.outbox.check().await.unwrap();
+    let before = support::goals::wrote(&itsaplan).len();
+
+    // Marked done by the reader: its subtask goes to Done.
+    closed(&a, &goal, 1, None).await;
+    a.ok("GoalService/GroupDone", json!({ "goalId": goal, "n": 1 }))
+        .await;
+    a.outbox.check().await.unwrap();
+    assert_eq!(
+        wrote_after(&itsaplan, before),
+        [r#"PATCH /issues/40 {"columnId":12}"#]
+    );
+
+    // Done by its PR's merge on Forgejo: the same.
+    let (forge, shared) = support::start().await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": forge } }),
+    )
+    .await;
+    a.ok("AuthService/SetToken", json!({ "token": support::TOKEN }))
+        .await;
+    git(
+        a.work.path(),
+        &["remote", "add", "origin", &format!("{forge}/rh/anvil.git")],
+    );
+    let mut pr = support::pr(
+        &forge,
+        "rh/anvil",
+        7,
+        support::LOGIN,
+        "2026-12-01T10:00:00Z",
+        "b",
+    );
+    pr["merged"] = json!(true);
+    pr["state"] = json!("closed");
+    shared.lock().unwrap().prs.push(pr);
+    closed(&a, &goal, 2, Some(7)).await;
+    let g = support::goals::get_goal(&a, &goal).await;
+    assert_eq!(g["groups"][1]["doneBy"], "merge", "{g}");
+    a.outbox.check().await.unwrap();
+    let moves: Vec<String> = wrote_after(&itsaplan, before)
+        .into_iter()
+        .filter(|w| w.starts_with("PATCH /issues/4"))
+        .collect();
+    assert_eq!(
+        moves,
+        [
+            r#"PATCH /issues/40 {"columnId":12}"#,
+            r#"PATCH /issues/41 {"columnId":12}"#
+        ]
+    );
+}
+
+#[tokio::test]
+async fn ending_a_goal_moves_its_issue_and_subtasks() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let (goal, _) = mirrored_goal(&a, &itsaplan).await;
+    a.outbox.check().await.unwrap();
+    let before = support::goals::wrote(&itsaplan).len();
+
+    // Ended with group 1 done: group 2's subtask is canceled, and the issue is done.
+    closed(&a, &goal, 1, None).await;
+    a.ok("GoalService/GroupDone", json!({ "goalId": goal, "n": 1 }))
+        .await;
+    a.ok(
+        "GoalService/EndGoal",
+        json!({ "id": goal, "reason": "scope changed" }),
+    )
+    .await;
+    a.outbox.check().await.unwrap();
+    assert_eq!(
+        wrote_after(&itsaplan, before),
+        [
+            r#"PATCH /issues/40 {"columnId":12}"#,
+            r#"PATCH /issues/41 {"columnId":13}"#,
+            r#"PATCH /issues/12 {"columnId":12}"#,
+        ]
+    );
+    let g = support::goals::get_goal(&a, &goal).await;
+    assert_eq!(g["itsaplan"]["changed"], json!(null), "{g}");
+}
+
+#[tokio::test]
+async fn ending_a_goal_moves_its_issue_and_subtasks_when_its_last_group_is_done() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let (goal, _) = mirrored_goal(&a, &itsaplan).await;
+    a.outbox.check().await.unwrap();
+    let before = support::goals::wrote(&itsaplan).len();
+    for n in [1, 2] {
+        closed(&a, &goal, n, None).await;
+        a.ok("GoalService/GroupDone", json!({ "goalId": goal, "n": n }))
+            .await;
+    }
+    a.outbox.check().await.unwrap();
+    assert_eq!(
+        wrote_after(&itsaplan, before),
+        [
+            r#"PATCH /issues/40 {"columnId":12}"#,
+            r#"PATCH /issues/41 {"columnId":12}"#,
+            r#"PATCH /issues/12 {"columnId":12}"#,
+        ]
+    );
+    let g = support::goals::get_goal(&a, &goal).await;
+    assert_eq!(
+        (&g["goal"]["progress"], &g["itsaplan"]["changed"]),
+        (&json!("done"), &json!(null)),
+        "{g}"
+    );
+}
+
+#[tokio::test]
+async fn ending_a_goal_after_an_unseen_merge_moves_that_subtask_to_done() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let (goal, _) = mirrored_goal(&a, &itsaplan).await;
+    a.outbox.check().await.unwrap();
+    let before = support::goals::wrote(&itsaplan).len();
+    let (forge, shared) = support::start().await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": forge } }),
+    )
+    .await;
+    a.ok("AuthService/SetToken", json!({ "token": support::TOKEN }))
+        .await;
+    git(
+        a.work.path(),
+        &["remote", "add", "origin", &format!("{forge}/rh/anvil.git")],
+    );
+    let mut pr = support::pr(
+        &forge,
+        "rh/anvil",
+        7,
+        support::LOGIN,
+        "2026-12-01T10:00:00Z",
+        "b",
+    );
+    pr["merged"] = json!(true);
+    pr["state"] = json!("closed");
+    shared.lock().unwrap().prs.push(pr);
+    // Group 1's PR merged on Forgejo, and nothing has read the goal since: ending it still counts group 1 done.
+    closed(&a, &goal, 1, Some(7)).await;
+    a.ok(
+        "GoalService/EndGoal",
+        json!({ "id": goal, "reason": "scope changed" }),
+    )
+    .await;
+    a.outbox.check().await.unwrap();
+    assert_eq!(
+        wrote_after(&itsaplan, before),
+        [
+            r#"PATCH /issues/40 {"columnId":12}"#,
+            r#"PATCH /issues/41 {"columnId":13}"#,
+            r#"PATCH /issues/12 {"columnId":12}"#,
+        ]
+    );
 }

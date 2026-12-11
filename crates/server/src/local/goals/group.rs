@@ -1113,6 +1113,7 @@ impl GoalsServer {
             json!({ "state": "done", "by": "reader" }),
         );
         ledger::record(&mut tx, &Actor::Reader, change).await?;
+        crate::itsaplan::mirror::enqueue(&mut tx, goal, "subtask_done", json!({ "n": n })).await?;
         goal_done(&mut tx, &Actor::Reader, goal).await?;
         self.ledger.commit(tx).await?;
         let (worktree, cwd): (String, String) = sqlx::query_as(
@@ -1244,6 +1245,7 @@ async fn goal_done(
             to: json!({ "progress": "done" }),
         };
         ledger::record(tx, actor, change).await?;
+        crate::itsaplan::mirror::enqueue(tx, goal, "goal_done", json!({})).await?;
         close_issue(tx, actor, goal).await?;
     }
     Ok(())
@@ -1388,6 +1390,8 @@ async fn check_merged(
                 json!({ "state": "done", "by": "merge", "pr": number }),
             );
             ledger::record(&mut tx, &forgejo, change).await?;
+            crate::itsaplan::mirror::enqueue(&mut tx, &goal, "subtask_done", json!({ "n": n }))
+                .await?;
             goal_done(&mut tx, &forgejo, &goal).await?;
         }
         ledger.commit(tx).await?;
@@ -1782,6 +1786,8 @@ async fn adopt_group(
         json!({ "state": "done", "by": "adopted", "pr": number }),
     );
     ledger::record(&mut tx, &actor, change).await?;
+    crate::itsaplan::mirror::enqueue(&mut tx, &m.goal_id, "subtask_done", json!({ "n": m.n }))
+        .await?;
     ledger.commit(tx).await?;
     // Linked as Close links its PR; then the goal may be done, closing its issue with the PR as evidence.
     store_pr(
