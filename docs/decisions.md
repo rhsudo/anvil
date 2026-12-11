@@ -587,6 +587,13 @@ workspace is `vscode-remote`.
     `WorkbenchService.StartWorkbench`, which also starts the server and says why it could not.
   - **In the app:** the `workbench_open`/`workbench_send`/`workbench_close` commands, the same frames as a terminal
     view, with no token (only the app's own page reaches them). `workbench_send` is sync, so bytes keep their order.
+- **Webview host in the app** (decided 2026-12-11, ANVI-130: an exception to "no TCP port"). Webviews (Markdown
+  Preview, an extension's page) need a service worker, and WebKit runs none on the window's `tauri://` origin; a Unix
+  socket can't help, as the frame is loaded by URL. So the app opens a loopback listener (`anvil_server::webview_host`,
+  started by the `webview_host` command the first time a workbench asks) serving only the UI build's static assets,
+  VS Code's webview host among them: no API, no WebSocket, no data, and only to a loopback `Host`. The workbench
+  points the host files there (`packages/workbench/src/platform/monaco/webview.ts`, ported from Chase). In a browser
+  they stay on Anvil's own origin. The phone site (ANVI-39) will need a local HTTP server too.
 - **Extension files by URL** (icons, themes, grammars; decided 2026-12-11, ANVI-136). VS Code turns a file on the
   server into a URL through `resourceUriProvider`. The server's own `/vscode-remote-resource` would serve any file the
   reader can read, so Anvil serves these itself, read from disk, and only from the server's extension folders (its

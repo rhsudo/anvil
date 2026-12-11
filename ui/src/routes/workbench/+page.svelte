@@ -9,6 +9,7 @@
 	import { Code, ConnectError } from '@connectrpc/connect';
 	import type { UserData, UserDataError } from '@anvil/workbench';
 	import { workbench } from '#lib/api.ts';
+	import { invoke } from '@tauri-apps/api/core';
 	import { inTauri, IpcSocket } from '#lib/ipc.ts';
 
 	let host: HTMLDivElement;
@@ -71,6 +72,8 @@
 				});
 				await startWorkbench(host, {
 					folder,
+					// The app's window runs no service worker on its own origin: webviews load from its loopback host.
+					webviewOrigin: inTauri() ? await invoke<string>('webview_host') : undefined,
 					userData: userData(UserDataError),
 					resources: inTauri() ? 'anvil-resource://localhost/' : `${location.origin}/workbench/resource`,
 					relay: { token, ipc: inTauri() ? (query) => new IpcSocket(query, undefined, undefined, 'workbench') : undefined }

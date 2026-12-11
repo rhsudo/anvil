@@ -342,6 +342,51 @@ pub fn app(actors: &Actors) -> Router {
         .layer(middleware::from_fn(loopback_only))
 }
 
+/// The app's webview host (docs/decisions.md, "Webview host in the app"): the UI build's static assets only, among
+/// them VS Code's webview host (`index.html`, `fake.html`, its service worker), on a loopback port. The app's window is
+/// on `tauri://`, where WebKit runs no service worker, so webviews (Markdown Preview, an extension's page) load their
+/// frame from here. No API, no WebSocket, no data: only files that ship in the app.
+pub fn webview_host() -> Router {
+    Router::new()
+        .route(
+            "/_app/immutable/assets/{file}",
+            get(|UrlPath(file): UrlPath<String>| async move {
+                let path = format!("_app/immutable/assets/{file}");
+                match Ui::get(&path) {
+                    Some(f) => {
+                        let mime = mime_guess::from_path(&path).first_or_octet_stream();
+                        ([(header::CONTENT_TYPE, mime.as_ref().to_owned())], f.data).into_response()
+                    }
+                    None => StatusCode::NOT_FOUND.into_response(),
+                }
+            }),
+        )
+        .layer(middleware::from_fn(loopback_only))
+}
+
+/// The app's webview host, started the first time a workbench asks for it (no port is open before).
+#[derive(Default)]
+pub struct WebviewHost(tokio::sync::OnceCell<String>);
+
+impl WebviewHost {
+    /// Its origin, starting it if it is not running.
+    pub async fn origin(&self) -> std::io::Result<String> {
+        self.0.get_or_try_init(start_webview_host).await.cloned()
+    }
+}
+
+/// Starts `webview_host` on a free loopback port; its origin (`http://127.0.0.1:<port>`).
+pub async fn start_webview_host() -> std::io::Result<String> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, webview_host()).await {
+            eprintln!("anvil: the webview host stopped: {e}");
+        }
+    });
+    Ok(origin)
+}
+
 /// Refuses requests whose `Host` is not a loopback name, so a DNS-rebinding page cannot reach the API.
 async fn loopback_only(request: Request, next: Next) -> Response {
     let host = request

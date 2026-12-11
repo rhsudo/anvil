@@ -6,6 +6,7 @@ import type { IEditorOverrideServices } from '@codingame/monaco-vscode-api';
 import { getExtensionGalleryServiceOverride } from './extension-gallery.ts';
 import { getSignServiceOverride } from './sign.ts';
 import { getEditTelemetryServiceOverride } from './edit-telemetry.ts';
+import { getWebviewServiceOverride } from './webview.ts';
 
 export async function initUserConfiguration(configurationJson: string): Promise<void> {
 	const { initUserConfiguration: init } = await import('@codingame/monaco-vscode-configuration-service-override');
@@ -13,7 +14,8 @@ export async function initUserConfiguration(configurationJson: string): Promise<
 }
 
 /** Merges the service overrides; literal imports keep each one code-split by Vite. */
-export async function buildServiceOverrides(): Promise<IEditorOverrideServices> {
+/** `webviewOrigin`: where webviews load their host files (the app's webview host); none in a browser. */
+export async function buildServiceOverrides(webviewOrigin?: string): Promise<IEditorOverrideServices> {
 	const overrides = await Promise.all([
 		import('@codingame/monaco-vscode-log-service-override').then((m) => m.default()),
 		import('@codingame/monaco-vscode-extensions-service-override').then((m) =>
@@ -37,8 +39,7 @@ export async function buildServiceOverrides(): Promise<IEditorOverrideServices> 
 		import('@codingame/monaco-vscode-view-banner-service-override').then((m) => m.default()),
 		import('@codingame/monaco-vscode-view-status-bar-service-override').then((m) => m.default()),
 		import('@codingame/monaco-vscode-view-title-bar-service-override').then((m) => m.default()),
-		// shortcut: webviews use view-common's default host assets; Live Preview (group 3) ports Chase's webview.ts.
-		import('@codingame/monaco-vscode-view-common-service-override').then((m) => m.default()),
+		getWebviewServiceOverride(webviewOrigin),
 		import('@codingame/monaco-vscode-snippets-service-override').then((m) => m.default()),
 		import('@codingame/monaco-vscode-output-service-override').then((m) => m.default()),
 		import('@codingame/monaco-vscode-terminal-service-override').then((m) => m.default()),

@@ -23,10 +23,12 @@ export type WorkbenchOptions = {
 	/** Where the page loads an extension's files by URL (`?path=` is added): Anvil's `/workbench/resource` in a browser,
 	 * the app's `anvil-resource:` scheme in its window. */
 	resources: string;
+	/** The app's webview host (`webview_host`), where webviews load their frame; none in a browser. */
+	webviewOrigin?: string;
 };
 
 /** Starts VS Code's workbench in `container` on `folder`. Once per page: the services cannot start twice. */
-export async function startWorkbench(container: HTMLElement, { folder, relay, userData, resources }: WorkbenchOptions): Promise<void> {
+export async function startWorkbench(container: HTMLElement, { folder, relay, userData, resources, webviewOrigin }: WorkbenchOptions): Promise<void> {
 	setupWorkers();
 	await registerUserData(userData);
 	// Written only when there is no settings file yet: after that, the reader's own.
@@ -41,7 +43,7 @@ export async function startWorkbench(container: HTMLElement, { folder, relay, us
 	);
 	const [{ initialize }, services] = await Promise.all([
 		import('@codingame/monaco-vscode-api'),
-		hideUnsupportedCustomEditors().then(buildServiceOverrides),
+		hideUnsupportedCustomEditors().then(() => buildServiceOverrides(webviewOrigin)),
 		import('@codingame/monaco-vscode-theme-defaults-default-extension'),
 		import('@codingame/monaco-vscode-theme-seti-default-extension'),
 		import('@codingame/monaco-vscode-all-language-default-extensions')
