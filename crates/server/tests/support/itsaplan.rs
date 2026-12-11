@@ -110,7 +110,7 @@ fn wrote(h: &HeaderMap, s: &Shared, what: String, body: Value) -> Option<Respons
         return Some(r);
     }
     if let Some(c) = body.get("columnId").and_then(Value::as_i64)
-        && !(10..=12).contains(&c)
+        && !(10..=13).contains(&c)
     {
         return Some(
             (
@@ -169,7 +169,8 @@ pub async fn fake() -> Fake {
                     "columns": [
                         {"id": 10, "projectId": 3, "name": "Backlog", "stateType": "backlog", "color": "#888", "position": 0},
                         {"id": 11, "projectId": 3, "name": "In progress", "stateType": "started", "color": "#08f", "position": 1},
-                        {"id": 12, "projectId": 3, "name": "Done", "stateType": "completed", "color": "#0a0", "position": 2}],
+                        {"id": 12, "projectId": 3, "name": "Done", "stateType": "completed", "color": "#0a0", "position": 2},
+                        {"id": 13, "projectId": 3, "name": "Canceled", "stateType": "canceled", "color": "#999", "position": 3}],
                     "issueTypes": [{"id": 1, "projectId": 3, "name": "Feature", "icon": "star"},
                                    {"id": 2, "projectId": 3, "name": "Bug", "icon": "bug"},
                                    {"id": 3, "projectId": 3, "name": "Task", "icon": "check"}],
