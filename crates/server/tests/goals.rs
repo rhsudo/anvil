@@ -578,10 +578,15 @@ fn repository(a: &Anvil) -> String {
 
 /// A goal with GROUPS, ready, in a repository: its id and slug.
 async fn ready_groups(a: &Anvil) -> (String, String) {
+    ready_with(a, GROUPS).await
+}
+
+/// A goal with `plan`, ready, in a repository: its id and slug.
+async fn ready_with(a: &Anvil, plan: &str) -> (String, String) {
     repository(a);
     let issue = issue(a, true).await;
     let (goal, session) = start_setup(a, &issue).await;
-    through_plan_with(a, &session, "DECISION_APPROVE", GROUPS).await;
+    through_plan_with(a, &session, "DECISION_APPROVE", plan).await;
     session_until(&a.base, &session, |s| s["canClose"] == true).await;
     a.ok("TerminalService/CloseSession", json!({ "id": session }))
         .await;
@@ -3730,4 +3735,51 @@ async fn ending_a_goal_removes_its_closed_groups_worktree() {
         "nothing removes a carried group's worktree later"
     );
     assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "carried");
+}
+
+#[tokio::test]
+async fn while_a_steps_verify_runs_the_page_says_so_and_the_reader_cannot_tick_it() {
+    let a = setup().await;
+    let plan = "# Plan: one wait\n\n## Group 1: Wait\n\nFacts: 1\n\n\
+                - [ ] Wait for go — verify: `while [ ! -f go ]; do sleep 0.1; done`\n\n\
+                ## Group 2: After\n\nFacts: 2\n\n- [ ] Look — verify: manual\n";
+    let (goal, _slug) = ready_with(&a, plan).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    let checking = {
+        let (socket, token, session) = (a.socket(), a.token(), session.clone());
+        tokio::spawn(async move {
+            mcp(
+                &socket,
+                &token,
+                &session,
+                "complete_step",
+                json!({ "id": "1.1" }),
+            )
+            .await
+        })
+    };
+
+    // The goal page and the panel beside the terminal both say which step is being checked.
+    let s = session_until(&a.base, &session, |s| s["verifying"] == "1.1").await;
+    assert_eq!(s["verifying"], "1.1");
+    assert_eq!(group(&get_goal(&a, &goal).await, 1)["verifying"], "1.1");
+    let r = a
+        .refused(
+            "GoalService/TickStep",
+            json!({ "goalId": goal, "stepId": "1.1", "reason": "Is it stuck?" }),
+        )
+        .await;
+    assert!(r.contains("running step 1.1's verify now"), "{r}");
+
+    std::fs::write(wt.join("go"), "").unwrap();
+    let r = checking.await.unwrap();
+    assert!(r.starts_with("passed"), "{r}");
+    let got = get_goal(&a, &goal).await;
+    assert!(group(&got, 1)["verifying"].is_null(), "{got}");
+    assert!(
+        group(&got, 1)["steps"][0]["tickedReason"].is_null(),
+        "{got}"
+    );
+    session_until(&a.base, &session, |s| s["verifying"].is_null()).await;
 }

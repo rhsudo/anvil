@@ -1031,16 +1031,22 @@ impl GoalsServer {
     /// (a command wrong for the platform), with their reason, which the PR shows instead of "verify passed".
     async fn tick_step(&self, goal: &str, step: &str, reason: &str) -> Result<(), AppError> {
         let reason = reason.trim();
-        let n: Option<i64> =
-            sqlx::query_scalar("SELECT n FROM goal_groups WHERE goal_id = ? AND state = 'running'")
-                .bind(goal)
-                .fetch_optional(self.pool())
-                .await?;
-        let Some(n) = n else {
+        let running: Option<(i64, String)> = sqlx::query_as(
+            "SELECT n, verifying FROM goal_groups WHERE goal_id = ? AND state = 'running'",
+        )
+        .bind(goal)
+        .fetch_optional(self.pool())
+        .await?;
+        let Some((n, checking)) = running else {
             return Err(AppError::Precondition(
                 "No group of this goal is running.".into(),
             ));
         };
+        if checking == step {
+            return Err(AppError::Precondition(format!(
+                "The agent is running step {step}'s verify now: wait for its result."
+            )));
+        }
         match self.next_step(goal, n).await? {
             Some((id, _)) if id != step => {
                 return Err(AppError::Precondition(format!(
@@ -2058,6 +2064,11 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
             self.ledger.clone(),
             m.id.trim().to_owned(),
         );
+        // The page says "Checking…" on this step meanwhile, and the reader can't tick it.
+        if let Err(e) = verifying(&pool, &r.goal, r.n, &id).await {
+            self.busy.remove(&r.goal);
+            return Reply::now(Err(e.into()));
+        }
         let actor = Actor::Session(m.session.clone());
         Reply::then(async move {
             let (passed, output) = run_verify(&r.worktree, &verify, VERIFY_LIMIT).await;
@@ -2087,6 +2098,9 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
                 ledger.commit(tx).await
             }
             .await;
+            if let Err(e) = verifying(&pool, &r.goal, r.n, "").await {
+                eprintln!("anvil: clearing a step's verify mark failed: {e:?}");
+            }
             move |s: &mut GoalsServer| {
                 s.busy.remove(&r.goal);
                 written.map(|_| (passed, output))
@@ -2239,6 +2253,17 @@ impl HandleCall<goal::CancelGroup> for GoalsServer {
         let (pool, ledger, data) = (self.pool.clone(), self.ledger.clone(), self.data_dir());
         Reply::off(cancel(r, pool, ledger, data))
     }
+}
+
+/// Marks `step` as the group's step whose verify runs now ('' when none).
+async fn verifying(pool: &SqlitePool, goal: &str, n: i64, step: &str) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE goal_groups SET verifying = ? WHERE goal_id = ? AND n = ?")
+        .bind(step)
+        .bind(goal)
+        .bind(n)
+        .execute(pool)
+        .await
+        .map(|_| ())
 }
 
 #[cfg(test)]

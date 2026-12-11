@@ -302,6 +302,11 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, Close
 		// A verify that fails returns its output; the work makes it pass.
 		await say(page, 'step 1.1');
 		await expect(screen(page)).toContainText('answer: failed');
+		// Ticking past a verify says what it does before it asks for the reason.
+		await steps.getByRole('button', { name: 'Tick with a reason…' }).click();
+		await expect(steps).toContainText('Mark this step done without its verify');
+		await expect(steps).toContainText('your reason goes in the pull request');
+		await steps.getByRole('button', { name: 'Cancel' }).click();
 		await say(page, 'make made.txt');
 		await say(page, 'commit Add made.txt');
 		await expect(screen(page)).toContainText('committed');

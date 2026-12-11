@@ -924,6 +924,11 @@ impl GenServer for GoalsServer {
             ledger.commit(tx).await
         };
         ended.await.map_err(|e| format!("{e:?}"))?;
+        // A verify that was running when this server stopped ended with it.
+        sqlx::query("UPDATE goal_groups SET verifying = '' WHERE verifying != ''")
+            .execute(&pool)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
         Ok(Self {
             pool,
             ledger,
@@ -2184,10 +2189,11 @@ impl GoalsServer {
             String,
             String,
             String,
+            String,
         );
         let groups: Vec<GroupRow> = sqlx::query_as(
             "SELECT n, title, summary, state, pr_url, session_id, branch, patch_path, notes, done_by, \
-             finishing, finished_head, base_fails, skips FROM goal_groups WHERE goal_id = ? ORDER BY n",
+             finishing, finished_head, base_fails, skips, verifying FROM goal_groups WHERE goal_id = ? ORDER BY n",
         )
         .bind(id)
         .fetch_all(self.pool())
@@ -2218,10 +2224,12 @@ impl GoalsServer {
                     head,
                     fails,
                     skips,
+                    verifying,
                 )| {
                     let (finishing, finished, skippable, skips) =
                         group::finish::shown((finishing, head, fails, skips));
                     GoalGroup {
+                        verifying,
                         finishing,
                         finished,
                         skippable,

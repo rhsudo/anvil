@@ -111,6 +111,8 @@ message GoalGroup {
   repeated string skippable = 15;
   // The reader's skips: "<command> — <reason>".
   repeated string skips = 16;
+  // The step whose verify the agent is running now; empty when none.
+  string verifying = 17;
 }
 
 message GoalCorrection {
