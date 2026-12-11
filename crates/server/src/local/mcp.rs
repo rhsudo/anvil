@@ -43,6 +43,8 @@ pub struct Mcp {
     pr: Handle<PrActor>,
     /// The AI reviews: read for the review tools; finish_group starts (and Stop ends) a group's review.
     ai: AiReviews,
+    /// The repositories' code indexes, for code_search.
+    code_index: crate::local::code_index::CodeIndex,
     /// The terminal session this connection named in its hello.
     session: String,
 }
@@ -73,15 +75,7 @@ pub fn socket_path(db: &Path) -> PathBuf {
 
 /// Serves the MCP server and the Stop hook on `path` for as long as Anvil runs. A file left there by an Anvil that
 /// stopped is replaced; the lock on the database means no other Anvil is using it.
-pub fn serve(
-    path: &Path,
-    issues: Issues,
-    goals: Goals,
-    terminals: Terminals,
-    pr: Handle<PrActor>,
-    ai: AiReviews,
-    itsaplan: crate::itsaplan::Itsaplan,
-) -> std::io::Result<()> {
+pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
         _ => {}
@@ -89,14 +83,15 @@ pub fn serve(
     let listener = UnixListener::bind(path)?;
     // Only the reader's own processes: the token is the second lock.
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    let token = terminals.cli().token().clone();
+    let token = actors.terminals.cli().token().clone();
     let mcp = Mcp {
-        issues,
-        itsaplan,
-        goals,
-        terminals,
-        pr,
-        ai,
+        issues: actors.issues.clone(),
+        itsaplan: crate::itsaplan::Itsaplan::new(actors.pool.clone()),
+        goals: actors.goals.clone(),
+        terminals: actors.terminals.clone(),
+        pr: actors.pr.clone(),
+        ai: actors.ai_reviews.clone(),
+        code_index: actors.code_index.clone(),
         session: String::new(),
     };
     tokio::spawn(async move {
@@ -581,6 +576,21 @@ fn group_tools() -> Vec<Tool> {
 fn ledger_tools() -> Vec<Tool> {
     vec![
         tool(
+            "code_search",
+            "Search a repository's files by keywords, ranked by BM25 (SQLite FTS5, porter stemming; no embeddings). \
+             Gitignored, binary and over-1 MiB files are left out. The index is built on a repository's first search \
+             and kept current as files change. Each hit is one line: path:line: the line's text.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Keywords; every term must appear in the hit's 80-line window." },
+                    "repository": { "type": "string", "description": "A folder in the Git repository (or worktree) to search; this session's folder when left out." },
+                    "limit": { "type": "integer", "description": "At most this many hits (default 20, at most 100)." }
+                },
+                "required": ["query"]
+            }),
+        ),
+        tool(
             "issue_create",
             "Record an idea, a bug, a plan correction or a piece of work as an Anvil issue, saved and open. This is \
              the only way to record one: never write it to a file. Anvil notes this session's goal and group. A \
@@ -841,6 +851,7 @@ impl Mcp {
                 | "review_status"
                 | "review_findings"
                 | "goal_status"
+                | "code_search"
         ) {
             let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
             return match self.call_ledger_tool(&name, &args, &session).await {
@@ -1333,6 +1344,28 @@ impl Mcp {
                 Ok("linked.".into())
             }
             "issue_history" => Ok(self.issues.get(&field("id")).await?.markdown),
+            "code_search" => {
+                let query = field("query");
+                if query.is_empty() {
+                    return Err(AppError::Invalid("code_search needs a query.".into()));
+                }
+                // A relative folder is the session's; only a Git repository's top level is ever indexed.
+                let folder = Path::new(&cwd).join(field("repository"));
+                let root = crate::local::top_level(&folder.to_string_lossy()).await?;
+                let limit = args["limit"].as_u64().unwrap_or(20).clamp(1, 100) as u32;
+                let hits = self
+                    .code_index
+                    .search(Path::new(&root), &query, limit)
+                    .await?;
+                if hits.is_empty() {
+                    return Ok(format!("none: nothing in {root} matches {query}."));
+                }
+                Ok(hits
+                    .iter()
+                    .map(|h| format!("{}:{}: {}", h.path, h.line, h.snippet))
+                    .collect::<Vec<_>>()
+                    .join("\n"))
+            }
             "goal_status" => {
                 let all = self.goals.list().await?;
                 let (goal, issue) = (field("goal"), field("issue"));

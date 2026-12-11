@@ -77,6 +77,8 @@ pub struct Actors {
     pub session_tools: local::session_tools::SessionTools,
     pub notify: local::notify::Notify,
     pub outbox: itsaplan::mirror::Outbox,
+    /// The repositories' code indexes, for the agents' code_search.
+    pub code_index: local::code_index::CodeIndex,
     /// The workbench's server, beside the database; started on first use and stopped with Anvil.
     pub workbench: workbench::Workbench,
 }
@@ -123,6 +125,14 @@ pub async fn start_actors_with(
     let goals = local::goals::Goals::new(board.clone(), ledger.clone());
     let notify = local::notify::Notify::default();
     let outbox = itsaplan::mirror::Outbox::default();
+    let code_index = local::code_index::CodeIndex::default();
+    // Beside the database, as the workbench's data is.
+    let data_dir = pool
+        .connect_options()
+        .get_filename()
+        .parent()
+        .unwrap_or(Path::new("."))
+        .to_path_buf();
     let agent = ai::agent::Agent::new(ai::agent::PiConfig::new(
         &dirs::data_dir().unwrap_or_default().join("anvil"),
     ));
@@ -175,6 +185,7 @@ pub async fn start_actors_with(
             ),
             // Every 5 s in the app (a twelfth of the sync interval), so a waiting write goes soon after itsaplan is back.
             outbox.child_spec(itsaplan::Itsaplan::new(pool.clone()), sync_every / 12),
+            code_index.child_spec(data_dir.join("code-index")),
         ],
     )
     .await?;
@@ -206,13 +217,8 @@ pub async fn start_actors_with(
         agent,
         queue,
         bus,
-        workbench: workbench::Workbench::new(
-            pool.connect_options()
-                .get_filename()
-                .parent()
-                .unwrap_or(Path::new(".")),
-            workbench::default_server(),
-        ),
+        code_index,
+        workbench: workbench::Workbench::new(&data_dir, workbench::default_server()),
     })
 }
 

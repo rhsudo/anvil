@@ -665,16 +665,7 @@ pub async fn serve_with(
     }
     // The agent CLIs' socket, as `startup::start` serves it.
     let socket = anvil_server::local::mcp::socket_path(db);
-    anvil_server::local::mcp::serve(
-        &socket,
-        actors.issues.clone(),
-        actors.goals.clone(),
-        actors.terminals.clone(),
-        actors.pr.clone(),
-        actors.ai_reviews.clone(),
-        anvil_server::itsaplan::Itsaplan::new(actors.pool.clone()),
-    )
-    .unwrap();
+    anvil_server::local::mcp::serve(&socket, &actors).unwrap();
     actors.terminals.cli().write(&socket).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
