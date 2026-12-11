@@ -644,11 +644,17 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// The reader ticks a manual step.
-    pub async fn tick_step(&self, goal_id: &str, step_id: &str) -> Result<(), AppError> {
+    /// The reader ticks the next step: a manual one, or one whose verify can't pass, with a reason.
+    pub async fn tick_step(
+        &self,
+        goal_id: &str,
+        step_id: &str,
+        reason: &str,
+    ) -> Result<(), AppError> {
         let msg = goal::TickStep {
             goal_id: goal_id.to_owned(),
             step_id: step_id.to_owned(),
+            reason: reason.to_owned(),
         };
         self.server.send(msg).await.map_err(down)?
     }
@@ -832,6 +838,8 @@ pub mod goal {
     pub struct TickStep {
         pub goal_id: String,
         pub step_id: String,
+        /// Required when the step has a verify command.
+        pub reason: String,
     }
     pub struct GroupDone {
         pub goal_id: String,
@@ -1067,7 +1075,15 @@ type Row = (
     i64,
 );
 /// A step: group, id, text, verify, done, output.
-type StepRow = (i64, String, String, Option<String>, Option<i64>, String);
+type StepRow = (
+    i64,
+    String,
+    String,
+    Option<String>,
+    Option<i64>,
+    String,
+    String,
+);
 
 const COLUMNS: &str = "id, issue_id, continues_id, session_id, slug, title, cwd, kind, progress, ended_reason, \
                        created_ms, updated_ms";
@@ -2177,7 +2193,7 @@ impl GoalsServer {
         .fetch_all(self.pool())
         .await?;
         let steps: Vec<StepRow> = sqlx::query_as(
-            "SELECT group_n, id, text, verify, done_ms, output FROM goal_steps WHERE goal_id = ? \
+            "SELECT group_n, id, text, verify, done_ms, output, ticked_reason FROM goal_steps WHERE goal_id = ? \
              ORDER BY group_n, CAST(substr(id, instr(id, '.') + 1) AS INTEGER)",
         )
         .bind(id)
@@ -2231,6 +2247,7 @@ impl GoalsServer {
                                 verify: s.3.clone().unwrap_or_default(),
                                 done_ms: s.4.unwrap_or_default(),
                                 output: s.5.clone(),
+                                ticked_reason: s.6.clone(),
                                 ..Default::default()
                             })
                             .collect(),

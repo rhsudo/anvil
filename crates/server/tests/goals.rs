@@ -711,8 +711,8 @@ async fn groups_start_in_order_in_their_own_worktree_and_each_step_needs_its_ver
         )
         .await;
     assert!(
-        r.contains("verify command proves it"),
-        "the reader cannot tick a checked step: {r}"
+        r.contains("only with a reason"),
+        "the reader cannot tick a checked step without a reason: {r}"
     );
     let r = tool("complete_step", json!({ "id": "1.1" })).await;
     assert!(r.starts_with("failed"), "a.txt is missing: {r}");
@@ -1390,6 +1390,73 @@ async fn finish_group_with_a_clean_review_is_ready_to_close() {
     )
     .await;
     assert!(r.contains("found nothing"), "{r}");
+}
+
+/// A step whose verify can't pass (a command wrong for the platform) blocks nothing for good: the reader ticks it
+/// with a reason, and the PR says it was ticked, never that its verify passed.
+#[tokio::test]
+async fn the_reader_ticks_a_step_past_its_verify_only_with_a_reason_and_the_pr_says_so() {
+    let a = setup().await;
+    let (goal, _slug, shared) = ready_groups_on_forgejo(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    std::fs::write(wt.join("b.txt"), "b\n").unwrap();
+    git(&wt, &["add", "b.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add b"]);
+
+    // 1.1's verify (`test -f a.txt`) fails: no reason, no tick.
+    let r = a
+        .refused(
+            "GoalService/TickStep",
+            json!({ "goalId": goal, "stepId": "1.1", "reason": "  " }),
+        )
+        .await;
+    assert!(r.contains("only with a reason"), "{r}");
+    a.ok(
+        "GoalService/TickStep",
+        json!({ "goalId": goal, "stepId": "1.1", "reason": "BSD wc pads its count" }),
+    )
+    .await;
+    let got = get_goal(&a, &goal).await;
+    let step = &group(&got, 1)["steps"][0];
+    assert_eq!(
+        (step["id"].as_str(), step["tickedReason"].as_str()),
+        (Some("1.1"), Some("BSD wc pads its count")),
+        "{got}"
+    );
+    assert!(step["doneMs"].as_str().is_some_and(|d| d != "0"), "{step}");
+    a.ok(
+        "GoalService/TickStep",
+        json!({ "goalId": goal, "stepId": "1.2" }),
+    )
+    .await;
+
+    let token = a.token();
+    let r = mcp(
+        &a.socket(),
+        &token,
+        &session,
+        "finish_group",
+        json!({ "notes": "Adds b.txt." }),
+    )
+    .await;
+    assert!(r.starts_with("finished"), "{r}");
+    a.ok("TerminalService/CloseSession", json!({ "id": session }))
+        .await;
+    let body = shared
+        .lock()
+        .unwrap()
+        .writes
+        .iter()
+        .find(|(c, _)| c.ends_with("/pulls"))
+        .map(|(_, b)| b["body"].as_str().unwrap_or_default().to_owned())
+        .unwrap();
+    assert!(
+        body.contains(
+            "ticked by the reader instead of its verify (`test -f a.txt`, not run): BSD wc pads its count"
+        ) && !body.contains("verify passed: `test -f a.txt`"),
+        "{body}"
+    );
 }
 
 #[tokio::test]

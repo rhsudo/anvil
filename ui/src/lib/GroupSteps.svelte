@@ -1,10 +1,12 @@
 <!--
 	A group's steps (goals/group-sessions): ✓ once its verify command passed or the reader ticked it, the next step as a
 	checkbox while the group runs when it is manual (the reader checks it; Anvil decides), and each verify's last output.
+	A next step with a verify command can be ticked too, only with a reason (its verify can't pass); the PR says so.
 	On the goal page and beside a group session's terminal.
 -->
 <script lang="ts">
 	import { ConnectError } from '@connectrpc/connect';
+	import { Button, btn, input } from '@anvil/design-system';
 	import { goal } from './api.ts';
 	import type { GoalStep } from '../client/anvil/v1/goal_pb.ts';
 
@@ -13,12 +15,17 @@
 	const next = $derived(steps.find((s) => !s.doneMs)?.id);
 	let error = $state('');
 	let ticking = $state(false);
+	/** The step being ticked past its verify, and the reader's reason. */
+	let past = $state<string>();
+	let reason = $state('');
 
-	async function tick(stepId: string) {
+	async function tick(stepId: string, why = '') {
 		ticking = true;
 		error = '';
 		try {
-			await goal.tickStep({ goalId, stepId });
+			await goal.tickStep({ goalId, stepId, reason: why });
+			past = undefined;
+			reason = '';
 			ontick?.();
 		} catch (e) {
 			error = ConnectError.from(e).rawMessage;
@@ -39,7 +46,24 @@
 					{st.id} {st.text}
 				{/if}
 				<span class="text-muted-foreground">— {st.manual ? 'manual' : st.verify}</span>
+				{#if running && !st.manual && st.id === next && past !== st.id}
+					<button type="button" class={btn('ghost')} onclick={() => (past = st.id)}>Tick with a reason…</button>
+				{/if}
 			</span>
+			{#if past === st.id}
+				<form
+					class="flex items-center gap-1.5"
+					onsubmit={(e) => {
+						e.preventDefault();
+						void tick(st.id, reason);
+					}}
+				>
+					<input class="{input} flex-1" aria-label="Why its verify can't pass" placeholder="Why its verify can't pass" bind:value={reason} />
+					<Button type="submit" disabled={ticking || !reason.trim()}>Tick</Button>
+					<Button type="button" variant="ghost" onclick={() => ((past = undefined), (reason = ''))}>Cancel</Button>
+				</form>
+			{/if}
+			{#if st.tickedReason}<span class="text-muted-foreground">Ticked by you: {st.tickedReason}</span>{/if}
 			{#if st.output}
 				<details>
 					<summary class="cursor-pointer text-muted-foreground">Output</summary>

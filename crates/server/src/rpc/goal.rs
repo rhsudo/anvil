@@ -103,7 +103,7 @@ impl GoalService for GoalSvc {
     ) -> ServiceResult<TickStepResponse> {
         let r = request.to_owned_message();
         self.goals
-            .tick_step(&r.goal_id, &r.step_id)
+            .tick_step(&r.goal_id, &r.step_id, &r.reason)
             .await
             .map_err(app_error)?;
         Response::ok(TickStepResponse::default())

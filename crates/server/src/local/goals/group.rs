@@ -538,6 +538,11 @@ fn pr_text(
         for s in &g.steps {
             let check = if s.verify.is_empty() {
                 "ticked by the reader".to_owned()
+            } else if !s.ticked_reason.is_empty() {
+                format!(
+                    "ticked by the reader instead of its verify (`{}`, not run): {}",
+                    s.verify, s.ticked_reason
+                )
             } else {
                 format!("verify passed: `{}`", s.verify)
             };
@@ -1022,8 +1027,10 @@ impl GoalsServer {
         Ok(())
     }
 
-    /// The reader ticks the running group's next step, when it is manual.
-    async fn tick_step(&self, goal: &str, step: &str) -> Result<(), AppError> {
+    /// The reader ticks the running group's next step: a manual one, or one with a verify command that can't pass
+    /// (a command wrong for the platform), with their reason, which the PR shows instead of "verify passed".
+    async fn tick_step(&self, goal: &str, step: &str, reason: &str) -> Result<(), AppError> {
+        let reason = reason.trim();
         let n: Option<i64> =
             sqlx::query_scalar("SELECT n FROM goal_groups WHERE goal_id = ? AND state = 'running'")
                 .bind(goal)
@@ -1035,33 +1042,37 @@ impl GoalsServer {
             ));
         };
         match self.next_step(goal, n).await? {
-            Some((id, None)) if id == step => {}
-            Some((id, None)) => {
+            Some((id, _)) if id != step => {
                 return Err(AppError::Precondition(format!(
                     "Step {id} is next: tick that one first."
                 )));
             }
-            Some((id, Some(_))) => {
-                return Err(AppError::Precondition(format!(
-                    "Step {id} is next, and its verify command proves it: the agent completes it."
+            Some((id, Some(_))) if reason.is_empty() => {
+                return Err(AppError::Invalid(format!(
+                    "Step {id} has a verify command, which proves it: the agent completes it. Tick it yourself \
+                     only with a reason (its verify can't pass)."
                 )));
             }
+            Some(_) => {}
             None => return Err(AppError::Precondition("Every step is done.".into())),
         }
         let mut tx = self.pool().begin().await?;
-        sqlx::query("UPDATE goal_steps SET done_ms = ? WHERE goal_id = ? AND id = ?")
-            .bind(now_ms())
-            .bind(goal)
-            .bind(step)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE goal_steps SET done_ms = ?, ticked_reason = ? WHERE goal_id = ? AND id = ?",
+        )
+        .bind(now_ms())
+        .bind(reason)
+        .bind(goal)
+        .bind(step)
+        .execute(&mut *tx)
+        .await?;
         crate::itsaplan::mirror::enqueue(&mut tx, goal, "tick", json!({ "step": step })).await?;
         let change = group_change(
             goal,
             n,
             "step",
             Value::Null,
-            json!({ "step": step, "done": true }),
+            json!({ "step": step, "done": true, "reason": reason }),
         );
         ledger::record(&mut tx, &Actor::Reader, change).await?;
         self.ledger.commit(tx).await
@@ -2100,7 +2111,7 @@ impl HandleCall<goal::TickStep> for GoalsServer {
         m: goal::TickStep,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::TickStep> {
-        Reply::now(self.tick_step(&m.goal_id, &m.step_id).await)
+        Reply::now(self.tick_step(&m.goal_id, &m.step_id, &m.reason).await)
     }
 }
 
