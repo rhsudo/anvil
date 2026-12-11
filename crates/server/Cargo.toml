@@ -40,6 +40,8 @@ tokio-stream = { version = "0.1.19", features = ["sync"] }
 tower = { version = "0.5", features = ["util"] }
 url = "2.5.9"
 zstd = "0.14.5"
+ignore = "0.4.35"
+notify = "9.0.0"
 
 [build-dependencies]
 connectrpc-build = "0.9"

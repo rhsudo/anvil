@@ -1,7 +1,8 @@
-//! Code structure: syntax scopes, symbol outlines and trees, imports, semantic noise and moved symbols.
+//! Code structure: syntax scopes, symbol outlines and trees, imports, semantic noise, moved symbols and the code index.
 
 pub mod import_nodes;
 pub mod import_noise;
+pub mod index;
 pub mod intelligence;
 pub mod moved_marks;
 pub mod moved_symbols;

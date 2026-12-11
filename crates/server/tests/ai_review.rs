@@ -650,16 +650,7 @@ async fn a_terminal_agent_reads_its_folders_ai_review() {
     let t = setup(&[("FAKE_PI_DELAY_MS", "1500".into())]).await;
     let socket = t.dir.path().join("anvil.sock");
     let actors = &t.a.actors;
-    anvil_server::local::mcp::serve(
-        &socket,
-        actors.issues.clone(),
-        actors.goals.clone(),
-        actors.terminals.clone(),
-        actors.pr.clone(),
-        actors.ai_reviews.clone(),
-        anvil_server::itsaplan::Itsaplan::new(actors.pool.clone()),
-    )
-    .unwrap();
+    anvil_server::local::mcp::serve(&socket, actors).unwrap();
     actors.terminals.cli().write(&socket).unwrap();
     t.a.call(
         "SettingsService/UpdateSettings",
