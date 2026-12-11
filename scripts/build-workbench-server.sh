@@ -69,3 +69,7 @@ done
 jq '.extensionsGallery = {serviceUrl: "https://open-vsx.org/vscode/gallery", itemUrl: "https://open-vsx.org/vscode/item", resourceUrlTemplate: "https://open-vsx.org/vscode/unpkg/{publisher}/{name}/{version}/{path}"}' \
   "$reh/product.json" >"$reh/product.json.new" && mv "$reh/product.json.new" "$reh/product.json"
 tar czf "${OUT:-$cache}/vscode-reh-$platform-$version.tar.gz" -C "$(dirname "$reh")" "vscode-reh-$platform"
+# The source (about 7 GB with its node_modules) and the unpacked server are needed only for this build: the tarball
+# is all that's kept. The next version bump clones again.
+cd /
+rm -rf "$src" "$reh"
