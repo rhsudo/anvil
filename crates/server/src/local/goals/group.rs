@@ -132,6 +132,11 @@ fn verify_command(cwd: &str, verify: &str) -> tokio::process::Command {
     ] {
         cmd.env_remove(v);
     }
+    // Its own Playwright server port (playwright.config.ts), so two groups finishing at once don't collide on 7880.
+    // No free port found: the config's 7880.
+    if let Ok(port) = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()) {
+        cmd.env("ANVIL_E2E_PORT", port.port().to_string());
+    }
     cmd
 }
 
@@ -2308,6 +2313,23 @@ mod tests {
                 .body
                 .contains("ANV")
         );
+    }
+
+    #[tokio::test]
+    async fn each_command_gets_its_own_e2e_port() {
+        let port = || async {
+            let (passed, out) = run_verify(
+                "/",
+                "echo $ANVIL_E2E_PORT",
+                std::time::Duration::from_secs(10),
+            )
+            .await;
+            assert!(passed, "{out}");
+            out.trim().parse::<u16>().unwrap()
+        };
+        let (a, b) = (port().await, port().await);
+        assert!(a > 0 && b > 0);
+        assert_ne!(a, b, "two runs, one port");
     }
 
     #[test]
