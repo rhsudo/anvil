@@ -23,6 +23,32 @@ fn run() -> std::io::Result<()> {
         let listener = tokio::net::TcpListener::bind(&addr).await?;
         println!("Anvil: http://{addr}  (db: {})", db.display());
         // `started` holds the database lock for as long as this serves.
-        axum::serve(listener, anvil_server::app(&started.actors)).await
+        axum::serve(listener, anvil_server::app(&started.actors))
+            .with_graceful_shutdown(stopped())
+            .await?;
+        // The workbench server runs in its own process group: stop it, or it outlives Anvil. Terminal sessions are
+        // meant to outlive it (the helper keeps them), so they stay.
+        started.actors.workbench.stop().await;
+        Ok(())
     })
+}
+
+/// Resolves on SIGTERM (`kill`, Playwright's teardown) or SIGINT (Ctrl-C).
+async fn stopped() {
+    use tokio::signal::unix::{SignalKind, signal};
+    match signal(SignalKind::terminate()) {
+        Ok(mut term) => {
+            tokio::select! {
+                _ = term.recv() => {}
+                r = tokio::signal::ctrl_c() => if let Err(e) = r { eprintln!("anvil: Ctrl-C can't be caught: {e}") },
+            }
+        }
+        Err(e) => {
+            eprintln!("anvil: SIGTERM can't be caught: {e}");
+            if let Err(e) = tokio::signal::ctrl_c().await {
+                eprintln!("anvil: Ctrl-C can't be caught: {e}");
+                std::future::pending::<()>().await;
+            }
+        }
+    }
 }

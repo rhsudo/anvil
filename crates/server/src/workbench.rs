@@ -180,6 +180,19 @@ impl Workbench {
         &self.inner.token
     }
 
+    /// Stops the server and everything it started, as Anvil exits: a signal ends the process without destructors,
+    /// and the server's own process group would outlive it.
+    pub async fn stop(&self) {
+        if let Some(mut child) = self.inner.child.lock().await.take() {
+            if let Some(pid) = child.id() {
+                kill_group(pid);
+            }
+            if let Err(e) = child.wait().await {
+                eprintln!("anvil: waiting for the workbench server to stop failed: {e}");
+            }
+        }
+    }
+
     /// The server's pid, while it runs.
     pub async fn pid(&self) -> Option<u32> {
         self.inner.child.lock().await.as_ref().and_then(Child::id)

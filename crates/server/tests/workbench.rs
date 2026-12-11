@@ -627,3 +627,66 @@ async fn the_webview_host_serves_only_the_built_assets() {
         assert_eq!(get(path, None).await, 404, "{path}");
     }
 }
+
+#[tokio::test]
+async fn a_signal_to_anvil_stops_the_workbench_server_too() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let addr = {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap().to_string()
+    };
+    let mut anvil = tokio::process::Command::new(env!("CARGO_BIN_EXE_anvil"))
+        .env("ANVIL_DB", dir.path().join("anvil.db"))
+        .env("ANVIL_ADDR", &addr)
+        .env("ANVIL_SESSION_TOOLS", "off")
+        .env("ANVIL_WORKBENCH_SERVER", server())
+        .env_remove("ANVIL_SESSION")
+        .env_remove("ANVIL_MCP_TOKEN")
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let base = format!("http://{addr}");
+    let mut started = None;
+    for _ in 0..600 {
+        if let Ok(r) = reqwest::Client::new()
+            .post(format!(
+                "{base}/api/anvil.v1.WorkbenchService/StartWorkbench"
+            ))
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+        {
+            started = Some(r.status());
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(started.map(|s| s.as_u16()), Some(200));
+    let pid: u32 = std::fs::read_to_string(dir.path().join("workbench/server.pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(alive(pid));
+
+    let term = Command::new("kill")
+        .args(["-TERM", &anvil.id().unwrap().to_string()])
+        .status()
+        .unwrap();
+    assert!(term.success());
+    let exit = tokio::time::timeout(Duration::from_secs(10), anvil.wait())
+        .await
+        .expect("Anvil exits on SIGTERM")
+        .unwrap();
+    assert!(exit.success(), "{exit:?}");
+    let stopped = gone(pid).await;
+    if !stopped {
+        // Leave nothing behind for the next test, then fail.
+        Command::new("kill")
+            .args(["-9", &format!("-{pid}")])
+            .status()
+            .unwrap();
+    }
+    assert!(stopped, "the workbench server outlived Anvil");
+}

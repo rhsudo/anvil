@@ -33,6 +33,8 @@ export default defineConfig({
 		url: `http://${addr}/api/health`,
 		timeout: 300_000,
 		reuseExistingServer: false,
+		// SIGTERM, so Anvil stops its workbench server (its own process group) before it exits.
+		gracefulShutdown: { signal: 'SIGTERM', timeout: 10_000 },
 		// pi is the fake (tests/fake-pi), never the real one, with the sample models.json in a temporary config dir.
 		// No session tool installs: they fetch from the network, and the sessions here run a fake CLI.
 		env: { ANVIL_SESSION_TOOLS: 'off', ANVIL_ADDR: addr, ANVIL_DB: join(data, 'anvil.db'), ANVIL_PI: join(import.meta.dirname, 'tests/fake-pi/fake-pi.mjs'), ANVIL_PI_DIR: piDir, ANVIL_WORKBENCH_SERVER: join(import.meta.dirname, 'target/workbench-server', pin.vscode.version) }
