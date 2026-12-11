@@ -57,7 +57,7 @@ cargo test -p anvil-core -p anvil-server
 
 # Browser flows run on PRs too, so a PR cannot merge green and break main.
 npm ci
-npx playwright install --with-deps chromium
+npx playwright install --with-deps chromium webkit
 # A port per run: concurrent runs share the runner's network (playwright.config.ts).
 ANVIL_E2E_PORT="${ANVIL_E2E_PORT:-$((20000 + RANDOM % 20000))}" npx playwright test
 

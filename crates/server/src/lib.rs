@@ -342,10 +342,10 @@ pub fn app(actors: &Actors) -> Router {
         .layer(middleware::from_fn(loopback_only))
 }
 
-/// The app's webview host (docs/decisions.md, "Webview host in the app"): the UI build's static assets only, among
-/// them VS Code's webview host (`index.html`, `fake.html`, its service worker), on a loopback port. The app's window is
-/// on `tauri://`, where WebKit runs no service worker, so webviews (Markdown Preview, an extension's page) load their
-/// frame from here. No API, no WebSocket, no data: only files that ship in the app.
+/// The workbench's webview host (docs/decisions.md, "Workbench on loopback HTTP"): the UI build's static assets only,
+/// among them VS Code's webview host (`index.html`, `fake.html`, its service worker), on a second loopback port. A
+/// webview (Markdown Preview, an extension's page) runs an extension's content, so it gets another origin than Anvil's
+/// pages; the same host, so WebKit still renders it. No API, no WebSocket, no data: only files that ship with Anvil.
 pub fn webview_host() -> Router {
     Router::new()
         .route(
@@ -364,7 +364,7 @@ pub fn webview_host() -> Router {
         .layer(middleware::from_fn(loopback_only))
 }
 
-/// The app's webview host, started the first time a workbench asks for it (no port is open before).
+/// The webview host, started the first time a workbench asks for it.
 #[derive(Default)]
 pub struct WebviewHost(tokio::sync::OnceCell<String>);
 
@@ -382,6 +382,25 @@ pub async fn start_webview_host() -> std::io::Result<String> {
     tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, webview_host()).await {
             eprintln!("anvil: the webview host stopped: {e}");
+        }
+    });
+    Ok(origin)
+}
+
+/// Serves Anvil (`app`) on `addr`, or on any free loopback port when that one is taken; its origin. The app's way to
+/// give the workbench an `http` origin. A fixed port when it can: the workbench keeps its open editors per origin.
+pub async fn serve_loopback(actors: &Actors, addr: &str) -> std::io::Result<String> {
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            tokio::net::TcpListener::bind("127.0.0.1:0").await?
+        }
+        bound => bound?,
+    };
+    let origin = format!("http://{}", listener.local_addr()?);
+    let app = app(actors);
+    tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, app).await {
+            eprintln!("anvil: the loopback server stopped: {e}");
         }
     });
     Ok(origin)
@@ -412,12 +431,15 @@ async fn loopback_only(request: Request, next: Next) -> Response {
 struct Ui;
 
 /// Serves the Svelte build; unknown paths get index.html so every screen has a URL. No other site may frame a page:
-/// a framed page is Anvil's own origin, so it would pass the Origin checks (the workbench would open any folder).
+/// a framed page is Anvil's own origin, so it would pass the Origin checks (the workbench would open any folder). The
+/// app's window (`tauri://localhost`, or the dev server in a debug build) frames the workbench from here.
 async fn ui(uri: Uri) -> impl IntoResponse {
-    (
-        [(header::CONTENT_SECURITY_POLICY, "frame-ancestors 'self'")],
-        page(uri),
-    )
+    const FRAMED_BY: &str = if cfg!(debug_assertions) {
+        "frame-ancestors 'self' tauri://localhost http://localhost:5173"
+    } else {
+        "frame-ancestors 'self' tauri://localhost"
+    };
+    ([(header::CONTENT_SECURITY_POLICY, FRAMED_BY)], page(uri))
 }
 
 fn page(uri: Uri) -> Response {

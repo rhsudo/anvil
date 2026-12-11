@@ -22,8 +22,9 @@ export function isBytes(message: unknown): message is ArrayBuffer {
 	return Object.prototype.toString.call(message) === '[object ArrayBuffer]';
 }
 
+/** The app's own window. Not a frame in it: the Workbench sub-tab's iframe is on loopback HTTP and uses HTTP. */
 export function inTauri(): boolean {
-	return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+	return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && window.top === window;
 }
 
 /**
@@ -91,8 +92,7 @@ let nextView = firstId();
 /**
  * A terminal view in the app (goals/tauri, group 4): the part of `WebSocket` that `Terminal.svelte` uses, over the
  * app's terminal commands instead of `/terminal/{id}`, so its reconnect logic stays the same. No token: only the app's
- * own page reaches these commands. With `kind` 'workbench', a connection to the workbench's server over its
- * `workbench_*` commands instead of `/workbench/socket`; `target` is then VS Code's query.
+ * own page reaches these commands.
  */
 export class IpcSocket {
 	readyState: number = WebSocket.CONNECTING;
@@ -102,11 +102,9 @@ export class IpcSocket {
 	onclose: (() => void) | null = null;
 	readonly #view = nextView++;
 	readonly #call: Invoke;
-	readonly #kind: 'terminal' | 'workbench';
 
-	constructor(target: string, call: Invoke = invoke, ChannelOf: NewChannel = Channel, kind: 'terminal' | 'workbench' = 'terminal') {
+	constructor(session: string, call: Invoke = invoke, ChannelOf: NewChannel = Channel) {
 		this.#call = call;
-		this.#kind = kind;
 		const channel = new ChannelOf();
 		channel.onmessage = (message) => {
 			if (this.readyState === WebSocket.CLOSED) return;
@@ -121,24 +119,21 @@ export class IpcSocket {
 				this.onclose?.();
 			}
 		};
-		const opened = kind === 'terminal' ? { session: target } : { query: target };
-		call(`${kind}_open`, { view: this.#view, ...opened, channel }).catch(() => {
+		call('terminal_open', { view: this.#view, session, channel }).catch(() => {
 			this.readyState = WebSocket.CLOSED;
 			this.onclose?.();
 		});
 	}
 
 	/** Keys as bytes; the view's size as its JSON text, as over the WebSocket. */
-	// shortcut: bytes cross IPC as a JSON number array; send a raw body (`invoke` with a Uint8Array) if the workbench's
-	// traffic makes it slow.
 	send(data: string | Uint8Array): void {
 		const input = typeof data === 'string' ? { text: data } : { bytes: [...data] };
-		this.#call(`${this.#kind}_send`, { view: this.#view, ...input }).catch(() => undefined);
+		this.#call('terminal_send', { view: this.#view, ...input }).catch(() => undefined);
 	}
 
 	close(): void {
 		this.readyState = WebSocket.CLOSED;
-		this.#call(`${this.#kind}_close`, { view: this.#view }).catch(() => undefined);
+		this.#call('terminal_close', { view: this.#view }).catch(() => undefined);
 	}
 }
 

@@ -1,7 +1,7 @@
 <!--
 	VS Code's workbench on one folder (?path), alone in its page: the Workbench sub-tab (WorkbenchPane) shows it in an
-	iframe and hears `ready` or `error` from it. Its server is reached over the app's IPC, or Anvil's HTTP relay with the
-	token from StartWorkbench.
+	iframe and hears `ready` or `error` from it. It is always on HTTP, in the app too (Anvil's loopback server), since
+	VS Code needs an `http` origin; its server is reached over Anvil's HTTP relay with the token from StartWorkbench.
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
@@ -9,15 +9,17 @@
 	import { Code, ConnectError } from '@connectrpc/connect';
 	import type { UserData, UserDataError } from '@anvil/workbench';
 	import { workbench } from '#lib/api.ts';
-	import { invoke } from '@tauri-apps/api/core';
-	import { inTauri, IpcSocket } from '#lib/ipc.ts';
 
 	let host: HTMLDivElement;
 
 	/** The app menu's items (app/src-tauri/src/main.rs) and the workbench commands they mean here. */
 	const MENU: Record<string, string> = { 'close-tab': 'workbench.action.closeActiveEditor', settings: 'workbench.action.openSettings' };
 
-	const tell = (message: { type: 'ready' } | { type: 'error'; message: string; detail?: string }) => parent.postMessage(message, location.origin);
+	/** The pane's origin: this one in a browser tab; the app's window (`tauri://localhost`) in the app. Only those may
+	 * frame this page (`frame-ancestors`, crates/server/src/lib.rs). Firefox has no `ancestorOrigins`; there it is a tab. */
+	const paneOrigin = location.ancestorOrigins?.[0] ?? location.origin;
+
+	const tell = (message: { type: 'ready' } | { type: 'error'; message: string; detail?: string }) => parent.postMessage(message, paneOrigin);
 
 	/** What failed, said plainly: errors can come from another frame (no `instanceof`), or carry no message at all. */
 	function describe(e: unknown): { message: string; detail?: string } {
@@ -56,15 +58,15 @@
 			try {
 				if (!folder) throw new Error('No folder to open');
 				// Starts the server (or says why it can't) and gives the browser's relay its token.
-				const { token } = await workbench.startWorkbench({});
+				const { token, webviewOrigin } = await workbench.startWorkbench({});
 				const { runWorkbenchCommand, saveWorkbenchState, startWorkbench, UserDataError } = await import('@anvil/workbench');
 				// The pane asks before it moves to another folder, so this folder's open editors come back.
 				addEventListener('message', (event: MessageEvent<{ type?: string; id?: string } | null>) => {
-					if (event.source !== parent || event.origin !== location.origin) return;
+					if (event.source !== parent || event.origin !== paneOrigin) return;
 					if (event.data?.type === 'save') {
 						void saveWorkbenchState()
 							.catch((e) => console.error('Anvil: the workbench did not save its state', e))
-							.finally(() => parent.postMessage({ type: 'saved' }, location.origin));
+							.finally(() => parent.postMessage({ type: 'saved' }, paneOrigin));
 					} else if (event.data?.type === 'menu' && event.data.id && MENU[event.data.id]) {
 						// The app's menu keys (⌘W, ⌘,), pressed while the workbench has focus: its own commands for them.
 						void runWorkbenchCommand(MENU[event.data.id]);
@@ -72,11 +74,11 @@
 				});
 				await startWorkbench(host, {
 					folder,
-					// The app's window runs no service worker on its own origin: webviews load from its loopback host.
-					webviewOrigin: inTauri() ? await invoke<string>('webview_host') : undefined,
+					// Webviews run an extension's content: another origin than Anvil's pages (the same host, so WebKit renders them).
+					webviewOrigin,
 					userData: userData(UserDataError),
-					resources: inTauri() ? 'anvil-resource://localhost/' : `${location.origin}/workbench/resource`,
-					relay: { token, ipc: inTauri() ? (query) => new IpcSocket(query, undefined, undefined, 'workbench') : undefined }
+					resources: `${location.origin}/workbench/resource`,
+					relay: { token }
 				});
 				tell({ type: 'ready' });
 			} catch (e) {

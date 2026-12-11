@@ -96,7 +96,7 @@ setup:
     cd packages/design-system && npm ci
     cd packages/workbench && npm ci
     npm ci
-    npx playwright install chromium
+    npx playwright install chromium webkit
 
 # Run a CI workflow locally in Docker with act: `just act` (PR, light) or `just act push` (main, full)
 act event="pull_request":

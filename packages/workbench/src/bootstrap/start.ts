@@ -20,11 +20,10 @@ export type WorkbenchOptions = {
 	relay: Relay;
 	/** Where settings, keybindings and snippets are kept: Anvil's disk, so a reload keeps them. */
 	userData: UserData;
-	/** Where the page loads an extension's files by URL (`?path=` is added): Anvil's `/workbench/resource` in a browser,
-	 * the app's `anvil-resource:` scheme in its window. */
+	/** Where the page loads an extension's files by URL (`?path=` is added): Anvil's `/workbench/resource`. */
 	resources: string;
-	/** The app's webview host (`webview_host`), where webviews load their frame; none in a browser. */
-	webviewOrigin?: string;
+	/** Anvil's webview host (`StartWorkbench`), where webviews load their frame. */
+	webviewOrigin: string;
 };
 
 /** Starts VS Code's workbench in `container` on `folder`. Once per page: the services cannot start twice. */

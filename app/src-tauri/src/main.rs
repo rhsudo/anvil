@@ -3,10 +3,11 @@
 
 //! Anvil's desktop app: the server runs in this process and the window loads `ui/`. The page reaches the API over IPC
 //! (`rpc_fetch`, `rpc_cancel` → `anvil_server::ipc`) and the agent sessions reach Anvil on its Unix socket
-//! (`anvil_server::local::mcp`): the app opens no TCP port.
+//! (`anvil_server::local::mcp`). The Workbench sub-tab's iframe is the exception: VS Code needs an `http` origin, so
+//! the app also serves Anvil on loopback (`anvil_server::serve_loopback`), as the command-line server does, and the iframe loads from it.
 
 use anvil_server::Actors;
-use anvil_server::ipc::{Frame, Ipc, Request, TerminalViews, WorkbenchViews};
+use anvil_server::ipc::{Frame, Ipc, Request, TerminalViews};
 use anvil_server::local::terminals::{self, Input};
 use anvil_server::startup::{self, Lock, Started};
 use serde::Deserialize;
@@ -45,13 +46,18 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let db = startup::db_path(std::env::var_os("ANVIL_DB"));
             match tauri::async_runtime::block_on(startup::start(&db, "the app")) {
                 Ok(Started { actors, lock }) => {
+                    let addr =
+                        std::env::var("ANVIL_ADDR").unwrap_or_else(|_| "127.0.0.1:7878".into());
+                    let http = tauri::async_runtime::block_on(anvil_server::serve_loopback(
+                        &actors, &addr,
+                    ))
+                    .map_err(|e| format!("Anvil's loopback server: {e}"));
                     app.manage(Backend {
                         ipc: Ipc::new(anvil_server::app(&actors)),
                         terminals: TerminalViews::new(actors.terminals.clone()),
-                        workbench: WorkbenchViews::new(actors.workbench.clone()),
-                        actors,
+                        _actors: actors,
                         _lock: lock,
-                        webview: Default::default(),
+                        http,
                     });
                 }
                 // Another Anvil on this database, or its socket can't be served: say so, then quit.
@@ -66,38 +72,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             Ok(())
         })
-        // An extension's file the workbench loads by URL (`anvil_server::workbench::resource`, the browser's way).
-        // The window's own page is the only one that can ask.
-        .register_asynchronous_uri_scheme_protocol("anvil-resource", |ctx, request, responder| {
-            let Some(backend) = ctx.app_handle().try_state::<Backend>() else {
-                return responder.respond(status(503));
-            };
-            let workbench = backend.actors.workbench.clone();
-            let path =
-                anvil_server::workbench::resource_path(request.uri().query().unwrap_or_default())
-                    .unwrap_or_default();
-            tauri::async_runtime::spawn(async move {
-                responder.respond(match workbench.resource(&path).await {
-                    Ok((bytes, mime)) => tauri::http::Response::builder()
-                        .header(tauri::http::header::CONTENT_TYPE, mime)
-                        // The window's page is on `tauri://localhost`, another origin than this scheme.
-                        .header(tauri::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                        .body(bytes)
-                        .unwrap_or_else(|_| status(500)),
-                    Err(code) => status(code.as_u16()),
-                });
-            });
-        })
         .invoke_handler(tauri::generate_handler![
             rpc_fetch,
             rpc_cancel,
             terminal_open,
             terminal_send,
             terminal_close,
-            workbench_open,
-            workbench_send,
-            workbench_close,
-            webview_host
+            http_origin
         ])
         .run(tauri::generate_context!())?;
     Ok(())
@@ -149,21 +130,17 @@ fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
 struct Backend {
     ipc: Ipc,
     terminals: TerminalViews,
-    workbench: WorkbenchViews,
-    actors: Actors,
+    _actors: Actors,
     _lock: Lock,
-    webview: anvil_server::WebviewHost,
+    /// `serve_loopback`'s origin, or why it could not serve.
+    http: Result<String, String>,
 }
 
-/// Where the workbench's webviews load their frame in the app (`anvil_server::webview_host`), started on first use.
+/// Where Anvil answers on loopback HTTP (`http://127.0.0.1:<port>`): the Workbench sub-tab's iframe loads from it.
 #[tauri::command]
-async fn webview_host(app: AppHandle) -> Result<String, String> {
+fn http_origin(app: AppHandle) -> Result<String, String> {
     let backend = app.try_state::<Backend>().ok_or("Anvil did not start")?;
-    backend
-        .webview
-        .origin()
-        .await
-        .map_err(|e| format!("the webview host: {e}"))
+    backend.http.clone()
 }
 
 #[derive(Deserialize)]
@@ -247,47 +224,10 @@ fn terminal_send(app: AppHandle, view: u64, bytes: Option<Vec<u8>>, text: Option
     }
 }
 
-/// A connection to the workbench's server (`IpcSocket` in `ui/src/lib/ipc.ts`, opened by the workbench's socket
-/// factory): the same frames as a terminal view. `query` is VS Code's; `Workbench::connect` keeps what it needs.
-#[tauri::command]
-async fn workbench_open(
-    app: AppHandle,
-    view: u64,
-    query: String,
-    channel: Channel<InvokeResponseBody>,
-) {
-    if let Some(backend) = app.try_state::<Backend>() {
-        backend.workbench.open(view, query, to(channel));
-    }
-}
-
-/// Bytes for the server. Not `async`, as `terminal_send`: they reach it in the order they were sent.
-#[tauri::command]
-fn workbench_send(app: AppHandle, view: u64, bytes: Option<Vec<u8>>) {
-    if let (Some(backend), Some(bytes)) = (app.try_state::<Backend>(), bytes) {
-        backend.workbench.send(view, bytes);
-    }
-}
-
-#[tauri::command]
-fn workbench_close(app: AppHandle, view: u64) {
-    if let Some(backend) = app.try_state::<Backend>() {
-        backend.workbench.close(view);
-    }
-}
-
 /// Ends a view; its session goes on.
 #[tauri::command]
 fn terminal_close(app: AppHandle, view: u64) {
     if let Some(backend) = app.try_state::<Backend>() {
         backend.terminals.close(view);
     }
-}
-
-/// An empty response with `code`.
-fn status(code: u16) -> tauri::http::Response<Vec<u8>> {
-    let mut res = tauri::http::Response::new(Vec::new());
-    *res.status_mut() = tauri::http::StatusCode::from_u16(code)
-        .unwrap_or(tauri::http::StatusCode::INTERNAL_SERVER_ERROR);
-    res
 }

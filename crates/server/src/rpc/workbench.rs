@@ -29,8 +29,14 @@ impl WorkbenchService for WorkbenchSvc {
             .socket()
             .await
             .map_err(ConnectError::unavailable)?;
+        let webview_origin = self
+            .workbench
+            .webview_origin()
+            .await
+            .map_err(|e| ConnectError::unavailable(format!("the webview host: {e}")))?;
         Response::ok(StartWorkbenchResponse {
             token: self.workbench.token().to_owned(),
+            webview_origin,
             ..Default::default()
         })
     }

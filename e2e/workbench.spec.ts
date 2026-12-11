@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, webkit, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { deflateSync, crc32 } from 'node:zlib';
@@ -391,7 +391,8 @@ function installTheme(): void {
 				})
 			),
 			'extension/themes/e2e.json': Buffer.from(JSON.stringify({ name: 'Anvil E2E Theme', type: 'dark', colors: { 'editor.background': '#123456' } })),
-			'extension/icon.png': png()
+			'extension/icon.png': png(),
+			'extension/README.md': Buffer.from('# About the E2E theme\n\nA theme for the tests.\n')
 		})
 	);
 	execFileSync(server, ['--server-data-dir', serverData, '--install-extension', vsix]);
@@ -443,4 +444,69 @@ test('webviews: Markdown Preview renders the file, in the theme rather than on a
 	await expect(preview.getByRole('heading', { name: 'Hello from the workbench' })).toBeVisible({ timeout: 30_000 });
 	// A frame whose colour scheme differs from its page's is painted white behind it.
 	expect(await frame.evaluate((f) => getComputedStyle(f).colorScheme)).toBe('normal');
+});
+
+// The app's arrangement (docs/decisions.md, "Workbench on loopback HTTP"), in WebKit, the app's engine: its window on
+// another site (`tauri://localhost`; `localhost` stands in), the workbench framed from 127.0.0.1, its webviews on a
+// second port. WebKit renders no webview whose host is another site than its page: #122's previews were blank.
+test('webviews in the app: WebKit renders them under a window on another site, on their own origin', async ({ baseURL }) => {
+	test.setTimeout(180_000);
+	const ours = new URL(baseURL ?? '');
+	const dir = repo();
+	const browser = await webkit.launch();
+	try {
+		const page = await browser.newPage({ viewport: { width: 1400, height: 800 } });
+		// Anvil's pages let only Anvil and `tauri://localhost` frame them; the stand-in window is neither.
+		await page.route(`${ours.origin}/**`, async (route) => {
+			const response = await route.fetch();
+			const headers = { ...response.headers() };
+			delete headers['content-security-policy'];
+			await route.fulfill({ response, headers });
+		});
+		await page.goto(`http://localhost:${ours.port}/api/health`);
+		await page.setContent(`<iframe id="wb" src="${ours.origin}/workbench?path=${encodeURIComponent(dir)}" style="width:1380px;height:780px;border:0"></iframe>`);
+		const wb = page.frameLocator('#wb');
+		await wb.getByRole('treeitem', { name: 'README.md' }).dblclick({ timeout: 120_000 });
+		await wb.locator('a.action-label[aria-label^="Open Preview to the Side"]').first().click({ timeout: 30_000 });
+		const preview = wb.frameLocator('iframe.webview').first().frameLocator('iframe#active-frame');
+		await expect(preview.getByRole('heading', { name: 'Hello from the workbench' })).toBeVisible({ timeout: 30_000 });
+		// Another origin than Anvil's pages (an extension's content can't reach them), on the same host.
+		const host = page.frames().find((f) => f.url().includes('/_app/immutable/assets/index.'));
+		const webviews = new URL(host?.url() ?? 'about:blank');
+		expect(webviews.hostname).toBe(ours.hostname);
+		expect(webviews.origin).not.toBe(ours.origin);
+	} finally {
+		await browser.close();
+	}
+});
+
+// WebKit under the app's `tauri://` window breaks a frame's service worker (docs/decisions.md, "Workbench on loopback
+// HTTP"): it sees no clients, takes no page, and its messages to pages are lost. CI can't have a `tauri://` window, so
+// VS Code's worker is broken that way before it runs (in Chromium: Playwright routes no worker script in WebKit), and
+// Anvil's workaround (ui/src/webview/) must still deliver a webview's files: Markdown Preview, and an extension's page.
+test("webviews in the app: they render with WebKit's tauri:// service-worker faults", async ({ page }) => {
+	test.setTimeout(240_000);
+	installTheme();
+	let faulted = 0;
+	await page.context().route('**/_app/immutable/assets/service-worker.*.js*', async (route) => {
+		faulted++;
+		const response = await route.fetch();
+		const faults = ['self.clients.matchAll = async () => [];', 'self.clients.claim = async () => {};', 'Client.prototype.postMessage = () => {};'].join('\n');
+		await route.fulfill({ response, body: `${faults}\n${await response.text()}` });
+	});
+	try {
+		await page.goto(`/workbench?path=${encodeURIComponent(repo())}`);
+		await page.getByRole('treeitem', { name: 'README.md' }).dblclick({ timeout: 120_000 });
+		await page.locator('a.action-label[aria-label^="Open Preview to the Side"]').first().click({ timeout: 30_000 });
+		const webview = page.frameLocator('iframe.webview').first().frameLocator('iframe#active-frame');
+		await expect(webview.getByRole('heading', { name: 'Hello from the workbench' })).toBeVisible({ timeout: 30_000 });
+		expect(faulted).toBeGreaterThan(0);
+
+		await page.getByRole('tab', { name: /^Extensions/ }).click();
+		await page.locator('.extension-list-item', { hasText: 'Anvil E2E Theme' }).first().click({ timeout: 30_000 });
+		const details = page.frameLocator('iframe.webview').last().frameLocator('iframe#active-frame');
+		await expect(details.getByRole('heading', { name: 'About the E2E theme' })).toBeVisible({ timeout: 30_000 });
+	} finally {
+		execFileSync(server, ['--server-data-dir', serverData, '--uninstall-extension', THEME]);
+	}
 });

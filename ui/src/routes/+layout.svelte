@@ -48,7 +48,7 @@
 		// The menu's keys reach this page even while the workbench has the keyboard: then they are the workbench's.
 		const focused = document.activeElement;
 		if (focused instanceof HTMLIFrameElement && focused.title === 'Workbench') {
-			focused.contentWindow?.postMessage({ type: 'menu', id }, location.origin);
+			focused.contentWindow?.postMessage({ type: 'menu', id }, new URL(focused.src).origin);
 			return;
 		}
 		if (id === 'close-tab' && showing) close(showing);
