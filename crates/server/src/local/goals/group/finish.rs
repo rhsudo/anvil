@@ -166,22 +166,37 @@ fn runs_at(command: &str, files: &[&str]) -> bool {
     })
 }
 
-/// Whether the review's last result is of `head`.
-fn reviewed_at(state: &crate::proto::anvil::v1::WatchAiReviewResponse, head: &str) -> bool {
+/// Whether the review's last result is of one of `heads` (see `heads_of`).
+fn reviewed_at(state: &crate::proto::anvil::v1::WatchAiReviewResponse, heads: &[String]) -> bool {
     state
         .result
         .as_option()
-        .is_some_and(|r| r.head_sha == head && !r.stale)
+        .is_some_and(|r| heads.contains(&r.head_sha))
 }
 
-/// The group's review at `head`, by its key: one already written for this head is kept and one running is joined
-/// (however it was started: a review the reader ran on the worktree counts); otherwise one starts.
+/// The heads a review of this worktree at this commit is stored under: the commit (a committed review), and the
+/// working tree's token (the Local page's default, All changes). The tree is clean here, and its token hashes the
+/// commit, so either names this commit's changes.
+async fn heads_of(worktree: &str, base: &str, head: &str) -> Result<Vec<String>, AppError> {
+    let all = crate::local::local_ref(&crate::proto::anvil::v1::LocalRef {
+        path: worktree.to_owned(),
+        mode: "all".into(),
+        base: base.to_owned(),
+        ..Default::default()
+    })?;
+    let all = crate::local::resolve(&all).await?;
+    Ok(vec![head.to_owned(), all.after])
+}
+
+/// The group's review at `heads`, by its key, and whether this call started it: one already written for these heads
+/// is kept and one running is joined (however it was started: a review the reader ran on the worktree counts);
+/// otherwise one starts.
 async fn review_at(
     ai: &AiReviews,
     worktree: &str,
     base: &str,
-    head: &str,
-) -> Result<String, AppError> {
+    heads: &[String],
+) -> Result<(String, bool), AppError> {
     let r = crate::proto::anvil::v1::LocalRef {
         path: worktree.to_owned(),
         mode: "committed".into(),
@@ -192,8 +207,8 @@ async fn review_at(
     let (_, rx) = ai.watch(&key, 0).await?;
     {
         let now = rx.borrow();
-        if now.state.is_some() || reviewed_at(&now, head) {
-            return Ok(key);
+        if now.state.is_some() || reviewed_at(&now, heads) {
+            return Ok((key, false));
         }
     }
     let setup = ai.setup(&key).await?;
@@ -219,7 +234,7 @@ async fn review_at(
         prompt: o.prompt,
     };
     ai.start(&key, 0, options).await?;
-    Ok(key)
+    Ok((key, true))
 }
 
 fn stopped() -> AppError {
@@ -308,9 +323,13 @@ pub async fn finish_group(
     let head = git_text(&worktree, &["rev-parse", "HEAD"]).await?;
     // The review runs while the tests do (pi on a model, the tests on this machine). Red tests or Stop end it with
     // the call: red tests check the base out in this worktree, which the review reads.
-    let key = match job.round {
-        Round::Review => Some(review_at(ai, &worktree, &base, &head).await?),
-        Round::Retest => None,
+    let heads = heads_of(&worktree, &base, &head).await?;
+    let (key, mut started) = match job.round {
+        Round::Review => {
+            let (key, started) = review_at(ai, &worktree, &base, &heads).await?;
+            (Some(key), started)
+        }
+        Round::Retest => (None, false),
     };
     if let Some(key) = &key {
         ending.review = Some((ai.clone(), key.clone()));
@@ -402,9 +421,10 @@ pub async fn finish_group(
     goals
         .finish_step(session, &job, Step::Phase("review"))
         .await?;
-    // A review joined while it ran may be of an older head: then it runs again, at this one.
-    for _ in 0..2 {
-        ending.review = Some((ai.clone(), key.clone()));
+    // A review joined while it ran may be of an older head: then one runs at this head, once. One this call started
+    // that ends without a result (stopped from the model queue) ends the call: nothing is left running unwatched.
+    ending.review = Some((ai.clone(), key.clone()));
+    loop {
         let (_, mut rx) = ai.watch(&key, 0).await?;
         loop {
             {
@@ -430,10 +450,17 @@ pub async fn finish_group(
                 .await?
                 .map_err(|_| AppError::Precondition("The review ended without a result.".into()))?;
         }
-        if reviewed_at(&rx.borrow(), &head) {
+        if reviewed_at(&rx.borrow(), &heads) {
             break;
         }
-        review_at(ai, &worktree, &base, &head).await?;
+        if started {
+            return Err(AppError::Precondition(
+                "The review ended without a result for this commit (stopped?). Call finish_group again to run it \
+                 again."
+                    .into(),
+            ));
+        }
+        (_, started) = review_at(ai, &worktree, &base, &heads).await?;
     }
     ending.review = None;
     let md = ai.markdown(&key, 0).await?;
