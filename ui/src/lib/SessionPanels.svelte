@@ -137,7 +137,7 @@
 					</button>
 				{/if}
 				{#if !shut}
-				<GroupSteps goalId={s.goalId} steps={s.steps} running={live} />
+				<GroupSteps goalId={s.goalId} steps={s.steps} running={live} verifying={s.verifying} />
 				{#if s.finishing}
 					<div class="flex items-center gap-2" data-testid="finishing">
 						<span class="text-[length:var(--type-control)]" role="status">finish_group: {finishing[s.finishing] ?? s.finishing}…</span>

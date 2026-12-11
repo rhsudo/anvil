@@ -59,6 +59,14 @@
 		return () => clearInterval(timer);
 	});
 
+	// A group running: read again every 5 s, so a step's verify (Checking…) and its result show as they happen.
+	const working = $derived(got?.groups.some((x) => x.state === 'running') ?? false);
+	$effect(() => {
+		if (!working) return;
+		const timer = setInterval(() => void act(async () => {}), 5_000);
+		return () => clearInterval(timer);
+	});
+
 	// Writes to itsaplan still waiting: read again every 5 s, as the outbox sends them.
 	const mirroring = $derived((got?.itsaplan?.waiting ?? 0) > 0);
 	$effect(() => {
@@ -205,7 +213,7 @@
 									<p class="m-0 {caption}">{x.locked}</p>
 								{/if}
 								{#if x.summary}<p class="m-0 text-[length:var(--type-control)] whitespace-pre-line text-muted-foreground">{x.summary}</p>{/if}
-								<GroupSteps goalId={id} steps={x.steps} running={x.state === 'running'} ontick={() => act(async () => {})} />
+								<GroupSteps goalId={id} steps={x.steps} running={x.state === 'running'} verifying={x.verifying} ontick={() => act(async () => {})} />
 								{#each approvedDraft(x.n) as approved (approved.n)}
 									<details class="border-y border-border/50" data-testid="approved-draft">
 										<summary class="cursor-pointer py-1.5 text-[length:var(--type-control)]">Approved plan</summary>

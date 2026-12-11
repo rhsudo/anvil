@@ -2,6 +2,7 @@
 	A group's steps (goals/group-sessions): ✓ once its verify command passed or the reader ticked it, the next step as a
 	checkbox while the group runs when it is manual (the reader checks it; Anvil decides), and each verify's last output.
 	A next step with a verify command can be ticked too, only with a reason (its verify can't pass); the PR says so.
+	While the agent runs a step's verify, that step says "Checking…" and can't be ticked.
 	On the goal page and beside a group session's terminal.
 -->
 <script lang="ts">
@@ -10,7 +11,13 @@
 	import { goal } from './api.ts';
 	import type { GoalStep } from '../client/anvil/v1/goal_pb.ts';
 
-	let { goalId, steps, running, ontick }: { goalId: string; steps: GoalStep[]; running: boolean; ontick?: () => void } = $props();
+	let {
+		goalId,
+		steps,
+		running,
+		verifying = '',
+		ontick
+	}: { goalId: string; steps: GoalStep[]; running: boolean; verifying?: string; ontick?: () => void } = $props();
 
 	const next = $derived(steps.find((s) => !s.doneMs)?.id);
 	let error = $state('');
@@ -46,11 +53,17 @@
 					{st.id} {st.text}
 				{/if}
 				<span class="text-muted-foreground">— {st.manual ? 'manual' : st.verify}</span>
-				{#if running && !st.manual && st.id === next && past !== st.id}
+				{#if running && st.id === verifying}
+					<span role="status" class="text-muted-foreground">Checking… the agent is running its verify.</span>
+				{:else if running && !st.manual && st.id === next && past !== st.id}
 					<button type="button" class={btn('ghost')} onclick={() => (past = st.id)}>Tick with a reason…</button>
 				{/if}
 			</span>
-			{#if past === st.id}
+			{#if past === st.id && st.id !== verifying}
+				<p class="m-0 text-muted-foreground">
+					Mark this step done without its verify. Use it only when the verify can't pass (wrong for this machine, say): your
+					reason goes in the pull request instead of "verify passed".
+				</p>
 				<form
 					class="flex items-center gap-1.5"
 					onsubmit={(e) => {

@@ -78,6 +78,8 @@ message TerminalSession {
   string worktree = 20;
   // Anvil types a line into it when its group's CI, AI review or PR changes (a repository session only).
   bool notify = 21;
+  // A group session: the step whose verify it is running now; empty when none.
+  string verifying = 22;
 }
 
 message WatchTerminalsRequest {}
