@@ -166,6 +166,62 @@ fn runs_at(command: &str, files: &[&str]) -> bool {
     })
 }
 
+/// Whether the review's last result is of `head`.
+fn reviewed_at(state: &crate::proto::anvil::v1::WatchAiReviewResponse, head: &str) -> bool {
+    state
+        .result
+        .as_option()
+        .is_some_and(|r| r.head_sha == head && !r.stale)
+}
+
+/// The group's review at `head`, by its key: one already written for this head is kept and one running is joined
+/// (however it was started: a review the reader ran on the worktree counts); otherwise one starts.
+async fn review_at(
+    ai: &AiReviews,
+    worktree: &str,
+    base: &str,
+    head: &str,
+) -> Result<String, AppError> {
+    let r = crate::proto::anvil::v1::LocalRef {
+        path: worktree.to_owned(),
+        mode: "committed".into(),
+        base: base.to_owned(),
+        ..Default::default()
+    };
+    let key = crate::local::local_ref(&r)?.key();
+    let (_, rx) = ai.watch(&key, 0).await?;
+    {
+        let now = rx.borrow();
+        if now.state.is_some() || reviewed_at(&now, head) {
+            return Ok(key);
+        }
+    }
+    let setup = ai.setup(&key).await?;
+    if !setup.unavailable.is_empty() {
+        return Err(AppError::Precondition(format!(
+            "The review cannot run: {}",
+            setup.unavailable
+        )));
+    }
+    let o = setup.options.as_option().cloned().unwrap_or_default();
+    let model = if o.model.is_empty() {
+        setup
+            .models
+            .first()
+            .map(|m| m.id.clone())
+            .unwrap_or_default()
+    } else {
+        o.model
+    };
+    let options = Options {
+        model,
+        thinking: o.thinking,
+        prompt: o.prompt,
+    };
+    ai.start(&key, 0, options).await?;
+    Ok(key)
+}
+
 fn stopped() -> AppError {
     AppError::Precondition(
         "Stopped by the reader: finish_group ended. Wait for the reader before calling it again."
@@ -249,6 +305,16 @@ pub async fn finish_group(
         review: None,
     };
     let (worktree, base) = (job.worktree.clone(), job.base.clone());
+    let head = git_text(&worktree, &["rev-parse", "HEAD"]).await?;
+    // The review runs while the tests do (pi on a model, the tests on this machine). Red tests or Stop end it with
+    // the call: red tests check the base out in this worktree, which the review reads.
+    let key = match job.round {
+        Round::Review => Some(review_at(ai, &worktree, &base, &head).await?),
+        Round::Retest => None,
+    };
+    if let Some(key) = &key {
+        ending.review = Some((ai.clone(), key.clone()));
+    }
     let commands = test_commands(&worktree, &base, &mut job.stop).await?;
     let mut red = vec![];
     let mut skipped = vec![];
@@ -263,6 +329,9 @@ pub async fn finish_group(
         }
     }
     if !red.is_empty() {
+        if let Some((ai, key)) = ending.review.take() {
+            ai.cancel(&key, 0).await?;
+        }
         goals
             .finish_step(session, &job, Step::Phase("base"))
             .await?;
@@ -321,8 +390,7 @@ pub async fn finish_group(
                 .join(", ")
         )
     };
-    let head = git_text(&worktree, &["rev-parse", "HEAD"]).await?;
-    if job.round == Round::Retest {
+    let Some(key) = key else {
         goals
             .finish_step(session, &job, Step::Ready { head })
             .await?;
@@ -330,65 +398,42 @@ pub async fn finish_group(
             "finished: the touched tests pass{skipped}. Stop here: the reader closes the session (a repository \
              session calls group_close)."
         ));
-    }
+    };
     goals
         .finish_step(session, &job, Step::Phase("review"))
         .await?;
-    let r = crate::proto::anvil::v1::LocalRef {
-        path: worktree.clone(),
-        mode: "committed".into(),
-        base: base.clone(),
-        ..Default::default()
-    };
-    let key = crate::local::local_ref(&r)?.key();
-    let setup = ai.setup(&key).await?;
-    if !setup.unavailable.is_empty() {
-        return Err(AppError::Precondition(format!(
-            "The review cannot run: {}",
-            setup.unavailable
-        )));
-    }
-    let o = setup.options.as_option().cloned().unwrap_or_default();
-    let model = if o.model.is_empty() {
-        setup
-            .models
-            .first()
-            .map(|m| m.id.clone())
-            .unwrap_or_default()
-    } else {
-        o.model
-    };
-    let options = Options {
-        model,
-        thinking: o.thinking,
-        prompt: o.prompt,
-    };
-    ai.start(&key, 0, options).await?;
-    ending.review = Some((ai.clone(), key.clone()));
-    let (_, mut rx) = ai.watch(&key, 0).await?;
-    loop {
-        {
-            use crate::proto::anvil::v1::watch_ai_review_response::State;
-            match &rx.borrow_and_update().state {
-                Some(State::Running(_)) => {}
-                Some(State::Failed(f)) => {
-                    // An answer Anvil couldn't read may still hold the findings (bug 3a68b908): the session reads
-                    // them here, as running it again replaces this run.
-                    let answer = match f.answer.trim() {
-                        "" => String::new(),
-                        a => format!("\n\nIts answer, which Anvil couldn't read:\n\n{a}"),
-                    };
-                    return Err(AppError::Precondition(format!(
-                        "The review failed: {}. Call finish_group again to run it again.{answer}",
-                        f.message
-                    )));
+    // A review joined while it ran may be of an older head: then it runs again, at this one.
+    for _ in 0..2 {
+        ending.review = Some((ai.clone(), key.clone()));
+        let (_, mut rx) = ai.watch(&key, 0).await?;
+        loop {
+            {
+                use crate::proto::anvil::v1::watch_ai_review_response::State;
+                match &rx.borrow_and_update().state {
+                    Some(State::Running(_)) => {}
+                    Some(State::Failed(f)) => {
+                        // An answer Anvil couldn't read may still hold the findings (bug 3a68b908): the session reads
+                        // them here, as running it again replaces this run.
+                        let answer = match f.answer.trim() {
+                            "" => String::new(),
+                            a => format!("\n\nIts answer, which Anvil couldn't read:\n\n{a}"),
+                        };
+                        return Err(AppError::Precondition(format!(
+                            "The review failed: {}. Call finish_group again to run it again.{answer}",
+                            f.message
+                        )));
+                    }
+                    None => break,
                 }
-                None => break,
             }
+            stoppable(&mut job.stop, rx.changed())
+                .await?
+                .map_err(|_| AppError::Precondition("The review ended without a result.".into()))?;
         }
-        stoppable(&mut job.stop, rx.changed())
-            .await?
-            .map_err(|_| AppError::Precondition("The review ended without a result.".into()))?;
+        if reviewed_at(&rx.borrow(), &head) {
+            break;
+        }
+        review_at(ai, &worktree, &base, &head).await?;
     }
     ending.review = None;
     let md = ai.markdown(&key, 0).await?;
