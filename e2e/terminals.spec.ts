@@ -99,6 +99,14 @@ test('an agent terminal runs in the dock, survives a reload and a second tab, an
 		await page.reload();
 		await expect(screen(page)).toContainText('you said: hello');
 
+		// Shift+Enter starts a new line in the prompt (ESC CR, as Claude Code and pi read it); Enter sends.
+		await page.getByTestId('terminal').click();
+		await page.keyboard.type('one');
+		await page.keyboard.press('Shift+Enter');
+		await page.keyboard.type('two');
+		await page.keyboard.press('Enter');
+		await expect(screen(page)).toContainText('you said: one⏎two');
+
 		// Expand gives it its own page; a second tab there shows the same session, and what one types, both see.
 		const expand = (await dock.getByRole('link', { name: 'Expand' }).getAttribute('href'))!;
 		const second = await context.newPage();

@@ -104,6 +104,13 @@
 		void connect(false);
 
 		const typed = term.onData((d) => send(encoder.encode(d)));
+		// xterm sends \r for Shift+Enter as for Enter. ESC CR (Option+Enter's bytes) is what Claude Code and pi read as a
+		// new line in the prompt; false stops xterm's own \r, on keypress and keyup too.
+		term.attachCustomKeyEventHandler((e) => {
+			if (e.key !== 'Enter' || !e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return true;
+			if (e.type === 'keydown') send(encoder.encode('\x1b\r'));
+			return false;
+		});
 		const binary = term.onBinary((d) => send(Uint8Array.from(d, (c) => c.charCodeAt(0))));
 		const sized = term.onResize(resize);
 		const observer = new ResizeObserver(fitNow);
