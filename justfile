@@ -29,10 +29,17 @@ app:
 
 # Anvil's terminals live in the detached helper, so this runs from a Shell session inside Anvil and outlives the restart.
 # Pull main, build the app, then quit the running app and open the new build
+# Installs a package's dependencies when its lockfile changed in the pull or it has none yet (a new package).
 update:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    before=$(git rev-parse HEAD)
     git pull --ff-only
+    for d in . ui packages/design-system packages/workbench; do
+      if [ ! -d "$d/node_modules" ] || ! git diff --quiet "$before" HEAD -- "$d/package-lock.json"; then (cd "$d" && npm ci); fi
+    done
     npx tauri build --bundles app
-    -osascript -e 'quit app "Anvil"'
+    osascript -e 'quit app "Anvil"' || true
     sleep 2
     open "${CARGO_TARGET_DIR:-target}/release/bundle/macos/Anvil.app"
 
