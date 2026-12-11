@@ -12,6 +12,9 @@
 
 	let host: HTMLDivElement;
 
+	/** The app menu's items (app/src-tauri/src/main.rs) and the workbench commands they mean here. */
+	const MENU: Record<string, string> = { 'close-tab': 'workbench.action.closeActiveEditor', settings: 'workbench.action.openSettings' };
+
 	const tell = (message: { type: 'ready' } | { type: 'error'; message: string; detail?: string }) => parent.postMessage(message, location.origin);
 
 	/** What failed, said plainly: errors can come from another frame (no `instanceof`), or carry no message at all. */
@@ -33,7 +36,19 @@
 				if (!folder) throw new Error('No folder to open');
 				// Starts the server (or says why it can't) and gives the browser's relay its token.
 				const { token } = await workbench.startWorkbench({});
-				const { startWorkbench } = await import('@anvil/workbench');
+				const { runWorkbenchCommand, saveWorkbenchState, startWorkbench } = await import('@anvil/workbench');
+				// The pane asks before it moves to another folder, so this folder's open editors come back.
+				addEventListener('message', (event: MessageEvent<{ type?: string; id?: string } | null>) => {
+					if (event.source !== parent || event.origin !== location.origin) return;
+					if (event.data?.type === 'save') {
+						void saveWorkbenchState()
+							.catch((e) => console.error('Anvil: the workbench did not save its state', e))
+							.finally(() => parent.postMessage({ type: 'saved' }, location.origin));
+					} else if (event.data?.type === 'menu' && event.data.id && MENU[event.data.id]) {
+						// The app's menu keys (⌘W, ⌘,), pressed while the workbench has focus: its own commands for them.
+						void runWorkbenchCommand(MENU[event.data.id]);
+					}
+				});
 				await startWorkbench(host, {
 					folder,
 					relay: { token, ipc: inTauri() ? (query) => new IpcSocket(query, undefined, undefined, 'workbench') : undefined }

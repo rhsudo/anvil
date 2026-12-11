@@ -7,10 +7,8 @@ import { buildServiceOverrides, initUserConfiguration } from '../platform/monaco
 import { hideUnsupportedCustomEditors } from '../platform/monaco/custom-editors.ts';
 import { relaySocketFactory, type Relay } from '../platform/socket.ts';
 import { DEFAULT_COLOR_THEME, WORKBENCH_CONFIGURATION_DEFAULTS } from '../shell/layout.ts';
+import { productConfiguration, SAFETY_DEFAULTS } from '../shell/product.ts';
 import pin from '../../server.json';
-
-/** The server's version and commit: the server refuses a client of another commit. */
-const VSCODE_PRODUCT = { version: pin.vscode.version, commit: pin.vscode.commit, quality: 'stable' };
 
 /** The name the workspace's `vscode-remote` URIs carry; the relay ignores it. */
 const REMOTE_AUTHORITY = 'anvil';
@@ -50,26 +48,14 @@ export async function startWorkbench(container: HTMLElement, { folder, relay }: 
 				open: () => Promise.resolve(false),
 				workspace: { folderUri: Uri.from({ scheme: 'vscode-remote', authority: REMOTE_AUTHORITY, path: folder }) }
 			},
-			productConfiguration: {
-				nameShort: 'Anvil',
-				nameLong: 'Anvil',
-				applicationName: 'anvil',
-				dataFolderName: '.anvil',
-				...VSCODE_PRODUCT,
-				extensionsGallery: {
-					serviceUrl: 'https://open-vsx.org/vscode/gallery',
-					resourceUrlTemplate: 'https://open-vsx.org/api/{publisher}/{name}/{version}/file/{path}',
-					extensionUrlTemplate: 'https://open-vsx.org/vscode/gallery/{publisher}/{name}/latest',
-					controlUrl: '',
-					nlsBaseUrl: ''
-				}
-			},
+			productConfiguration: productConfiguration(pin.vscode),
 			configurationDefaults: {
 				'window.title': '${rootName}${separator}${activeEditorShort}',
 				'workbench.sideBar.location': 'left',
 				'files.simpleDialog.enable': true,
 				'remote.extensionKind': { 'vscode.git-base': ['workspace'], 'vscode.theme-seti': ['ui'] },
-				...WORKBENCH_CONFIGURATION_DEFAULTS
+				...WORKBENCH_CONFIGURATION_DEFAULTS,
+				...SAFETY_DEFAULTS
 			},
 			remoteAuthority: REMOTE_AUTHORITY,
 			webSocketFactory: relaySocketFactory(relay),
@@ -79,4 +65,20 @@ export async function startWorkbench(container: HTMLElement, { folder, relay }: 
 		},
 		{ userHome: Uri.file(folder) }
 	);
+}
+
+/** Saves the workbench's state (its open editors, layout) now: the page is about to go, and VS Code's own save on
+ * shutdown is not waited for, so another folder's start would otherwise lose it. */
+export async function saveWorkbenchState(): Promise<void> {
+	const [{ getService, IStorageService }, { WillSaveStateReason }] = await Promise.all([
+		import('@codingame/monaco-vscode-api'),
+		import('@codingame/monaco-vscode-api/vscode/vs/platform/storage/common/storage')
+	]);
+	await (await getService(IStorageService)).flush(WillSaveStateReason.SHUTDOWN);
+}
+
+/** Runs one of the workbench's commands, as its own keybinding would. */
+export async function runWorkbenchCommand(id: string): Promise<void> {
+	const { getService, ICommandService } = await import('@codingame/monaco-vscode-api');
+	await (await getService(ICommandService)).executeCommand(id);
 }

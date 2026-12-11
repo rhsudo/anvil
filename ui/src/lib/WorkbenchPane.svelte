@@ -7,6 +7,7 @@
 <script lang="ts">
 	import { Skeleton, Spinner, btn } from '@anvil/design-system';
 	import { resolve } from '$app/paths';
+	import { untrack } from 'svelte';
 
 	let { folder }: { folder: string } = $props();
 
@@ -19,6 +20,29 @@
 	let frame = $state<HTMLIFrameElement>();
 
 	const src = $derived(`${resolve('/workbench')}?${new URLSearchParams({ path: folder })}`);
+	/** The page the iframe has: `src` once the folder before it has saved its state (its open editors). */
+	let shown = $state(untrack(() => src));
+	/** Answers the workbench's `saved`. */
+	let onSaved: (() => void) | undefined;
+
+	$effect(() => {
+		const next = src;
+		if (next === untrack(() => shown)) return;
+		const live = untrack(() => ready) && frame?.contentWindow;
+		if (!live) {
+			shown = next;
+			return;
+		}
+		// Ask the workbench to save, then swap; a workbench that never answers is not waited on for long.
+		const swap = () => {
+			clearTimeout(late);
+			onSaved = undefined;
+			if (src === next) shown = next;
+		};
+		const late = setTimeout(swap, 2000);
+		onSaved = swap;
+		live.postMessage({ type: 'save' }, location.origin);
+	});
 
 	$effect(() => {
 		// A new folder or a retry starts over.
@@ -37,6 +61,7 @@
 		// Only our own iframe: any other window could post.
 		if (event.origin !== location.origin || !frame || event.source !== frame.contentWindow) return;
 		if (event.data.type === 'ready') ready = true;
+		else if (event.data.type === 'saved') onSaved?.();
 		else if (event.data.type === 'error') {
 			error = event.data.message || 'no reason given';
 			detail = event.data.detail ?? '';
@@ -47,8 +72,8 @@
 <svelte:window onmessage={heard} />
 
 <div class="relative flex min-h-0 flex-1 flex-col" data-testid="workbench" data-folder={folder}>
-	{#key `${src}#${attempt}`}
-		<iframe bind:this={frame} {src} title="Workbench" class="min-h-0 w-full flex-1 border-0 {ready ? '' : 'invisible'}"></iframe>
+	{#key `${shown}#${attempt}`}
+		<iframe bind:this={frame} src={shown} title="Workbench" class="min-h-0 w-full flex-1 border-0 {ready ? '' : 'invisible'}"></iframe>
 	{/key}
 	{#if !ready}
 		<!-- The workbench's own layout while it starts: the activity bar on top, the explorer, the editor, the status bar. -->

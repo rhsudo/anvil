@@ -22,6 +22,8 @@ use tokio::sync::Mutex;
 /// The only variables the server gets from Anvil's environment; it sets its own (`VSCODE_*`) itself.
 const KEPT_ENV: [&str; 3] = ["PATH", "HOME", "LANG"];
 const START_WAIT: Duration = Duration::from_secs(30);
+/// The server's first settings: see `start`.
+const MACHINE_SETTINGS: &str = "{\n\t\"extensions.verifySignature\": false\n}\n";
 
 #[derive(Clone)]
 pub struct Workbench {
@@ -143,6 +145,16 @@ impl Workbench {
         std::fs::create_dir_all(data).map_err(|e| fail("its data directory", e))?;
         std::fs::set_permissions(data, std::fs::Permissions::from_mode(0o700))
             .map_err(|e| fail("its data directory", e))?;
+        // The server's own settings (the workbench's "Remote" tab), seeded once and then the reader's. Code - OSS has no
+        // signature verifier (Microsoft's vsce-sign is not open source), so the check could only fail every install
+        // with "Install Anyway"; VSCodium turns it off too. The publisher-trust dialog still comes first.
+        let machine = data.join("data/Machine");
+        let settings = machine.join("settings.json");
+        if !settings.exists() {
+            std::fs::create_dir_all(&machine)
+                .and_then(|()| std::fs::write(&settings, MACHINE_SETTINGS))
+                .map_err(|e| fail("its settings", e))?;
+        }
         match std::fs::remove_file(socket) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(fail("an old socket", e));

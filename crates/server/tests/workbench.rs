@@ -317,3 +317,25 @@ async fn no_other_site_frames_the_workbench_page() {
         "frame-ancestors 'self'"
     );
 }
+
+#[tokio::test]
+async fn the_server_skips_signature_checks_until_the_reader_says_otherwise() {
+    let _one = ONE_AT_A_TIME.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let workbench = Workbench::new(dir.path(), default_server());
+    workbench.socket().await.unwrap();
+    let settings = workbench.data_dir().join("data/Machine/settings.json");
+    let seeded: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+    assert_eq!(seeded["extensions.verifySignature"], false);
+    drop(workbench);
+
+    // The reader's own settings stay as they are.
+    std::fs::write(&settings, r#"{"extensions.verifySignature": true}"#).unwrap();
+    let again = Workbench::new(dir.path(), default_server());
+    again.socket().await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&settings).unwrap(),
+        r#"{"extensions.verifySignature": true}"#
+    );
+}
