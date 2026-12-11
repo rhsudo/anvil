@@ -1,6 +1,6 @@
-//! The workbench's extension-host server: Code - OSS's remote server (reh), pinned in `packages/workbench/server.json`
-//! and fetched by `scripts/fetch-workbench-server.sh` (docs/decisions.md, Workbench server). Started once, on demand,
-//! listening only on a Unix socket beside `anvil.sock` (mode 0600, no TCP port, no connection token: Anvil's relay does
+//! The workbench's extension-host server: Code - OSS's remote server (reh), pinned in `packages/workbench/server.json`,
+//! fetched by `scripts/fetch-workbench-server.sh` before a build and carried inside the app (docs/decisions.md,
+//! Workbench server). Started once, on demand, listening only on a Unix socket beside `anvil.sock` (mode 0600, no TCP port, no connection token: Anvil's relay does
 //! the checks), with a cleared environment so none of Anvil's tokens reach it or the extensions it runs. Stopped when
 //! the last handle drops, which is when Anvil stops.
 
@@ -76,18 +76,42 @@ fn stop_leftover(pgid: u32, server: &Path) {
     }
 }
 
-/// The pinned server's directory as the fetch script unpacks it: `ANVIL_WORKBENCH_SERVER` when set.
-// shortcut: the build tree's `target/`, not yet a bundled resource; the release bundle sets it (publish goal).
+/// The VS Code version the server is pinned at (`packages/workbench/server.json`).
+pub fn pinned_version() -> String {
+    let pin: serde_json::Value =
+        serde_json::from_str(include_str!("../../../packages/workbench/server.json"))
+            .expect("server.json is JSON");
+    pin["vscode"]["version"]
+        .as_str()
+        .expect("a pinned version")
+        .to_owned()
+}
+
+/// The pinned server: `ANVIL_WORKBENCH_SERVER` when set, else beside the running program ([`server_beside`]). Never
+/// a path from the build: the app carries its own copy.
 pub fn default_server() -> PathBuf {
     if let Some(dir) = std::env::var_os("ANVIL_WORKBENCH_SERVER") {
         return dir.into();
     }
-    let pin: serde_json::Value =
-        serde_json::from_str(include_str!("../../../packages/workbench/server.json"))
-            .expect("server.json is JSON");
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/workbench-server")
-        .join(pin["vscode"]["version"].as_str().expect("a pinned version"))
+    server_beside(
+        &std::env::current_exe().unwrap_or_default(),
+        &pinned_version(),
+    )
+}
+
+/// The server beside `exe`: the app bundle's `Contents/Resources/workbench-server/<version>` (the app's binary is
+/// `Contents/MacOS/…`), else a cargo build's `target/workbench-server/<version>` (the binary is `target/<profile>/…`),
+/// where `scripts/fetch-workbench-server.sh` unpacks it.
+pub fn server_beside(exe: &Path, version: &str) -> PathBuf {
+    let up = exe
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or(Path::new("."));
+    let bundled = up.join("Resources/workbench-server").join(version);
+    if bundled.join("product.json").is_file() {
+        return bundled;
+    }
+    up.join("workbench-server").join(version)
 }
 
 impl Workbench {
@@ -166,7 +190,8 @@ impl Workbench {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .ok_or_else(|| {
                 format!(
-                    "the workbench server is not at {} (run scripts/fetch-workbench-server.sh)",
+                    "the workbench server is not at {}: the app carries it, so this build was made without it \
+                     (scripts/fetch-workbench-server.sh fetches it before a build; ANVIL_WORKBENCH_SERVER points elsewhere)",
                     server.display()
                 )
             })?;

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use anvil_server::workbench::{Workbench, default_server};
+use anvil_server::workbench::{Workbench, pinned_version, server_beside};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::Mutex;
 
@@ -47,11 +47,39 @@ fn group(pid: u32) -> Vec<String> {
         .collect()
 }
 
+/// The server the fetch script unpacked into this checkout's `target/`: test code may know the checkout.
+fn server() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/workbench-server")
+        .join(pinned_version())
+}
+
+/// The app finds the server it carries, beside its own binary; a cargo build finds the one in `target/`. Neither
+/// depends on where the source was.
+#[test]
+fn the_server_is_found_beside_the_running_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let contents = dir.path().join("Anvil.app/Contents");
+    let bundled = contents.join("Resources/workbench-server/1.145.2");
+    std::fs::create_dir_all(&bundled).unwrap();
+    std::fs::write(bundled.join("product.json"), "{}").unwrap();
+    assert_eq!(
+        server_beside(&contents.join("MacOS/anvil-app"), "1.145.2"),
+        bundled
+    );
+
+    let target = dir.path().join("target");
+    assert_eq!(
+        server_beside(&target.join("debug/anvil"), "1.145.2"),
+        target.join("workbench-server/1.145.2")
+    );
+}
+
 #[tokio::test]
 async fn server_listens_on_a_private_socket() {
     let _one = ONE_AT_A_TIME.lock().await;
     let dir = tempfile::tempdir().unwrap();
-    let workbench = Workbench::new(dir.path(), default_server());
+    let workbench = Workbench::new(dir.path(), server());
     let socket = workbench.socket().await.unwrap();
     assert_eq!(socket, dir.path().join("workbench.sock"));
     let mode = std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777;
@@ -91,13 +119,13 @@ async fn server_listens_on_a_private_socket() {
 async fn a_server_left_by_a_dead_anvil_is_stopped() {
     let _one = ONE_AT_A_TIME.lock().await;
     let dir = tempfile::tempdir().unwrap();
-    let first = Workbench::new(dir.path(), default_server());
+    let first = Workbench::new(dir.path(), server());
     first.socket().await.unwrap();
     let left = first.pid().await.unwrap();
     // An Anvil killed by a signal runs no destructors.
     std::mem::forget(first);
 
-    let next = Workbench::new(dir.path(), default_server());
+    let next = Workbench::new(dir.path(), server());
     next.socket().await.unwrap();
     let stopped = gone(left).await;
     if !stopped {
@@ -174,7 +202,7 @@ async fn no_token_reaches_the_server() {
         unsafe { std::env::set_var(k, v) };
     }
     let dir = tempfile::tempdir().unwrap();
-    let workbench = Workbench::new(dir.path(), default_server());
+    let workbench = Workbench::new(dir.path(), server());
     workbench.socket().await.unwrap();
     let pid = workbench.pid().await.unwrap();
     // Let it settle, so a child started after listening is seen too.
@@ -322,7 +350,7 @@ async fn no_other_site_frames_the_workbench_page() {
 async fn the_server_skips_signature_checks_until_the_reader_says_otherwise() {
     let _one = ONE_AT_A_TIME.lock().await;
     let dir = tempfile::tempdir().unwrap();
-    let workbench = Workbench::new(dir.path(), default_server());
+    let workbench = Workbench::new(dir.path(), server());
     workbench.socket().await.unwrap();
     let settings = workbench.data_dir().join("data/Machine/settings.json");
     let seeded: serde_json::Value =
@@ -332,7 +360,7 @@ async fn the_server_skips_signature_checks_until_the_reader_says_otherwise() {
 
     // The reader's own settings stay as they are.
     std::fs::write(&settings, r#"{"extensions.verifySignature": true}"#).unwrap();
-    let again = Workbench::new(dir.path(), default_server());
+    let again = Workbench::new(dir.path(), server());
     again.socket().await.unwrap();
     assert_eq!(
         std::fs::read_to_string(&settings).unwrap(),
