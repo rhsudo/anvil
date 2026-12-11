@@ -147,6 +147,26 @@ async fn connection(stream: UnixStream, mut mcp: Mcp, token: Secret) {
     match hello.kind.as_str() {
         "stop" => {
             let answer = stop(&mcp.goals, &hello.session, &hello.input).await;
+            // The group logic let it stop: a message the inbox gave it goes first.
+            let answer = match answer.get("decision") {
+                Some(_) => answer,
+                None => match mcp.inbox.take(&hello.session).await {
+                    Ok(text) if !text.is_empty() => json!({ "decision": "block", "reason": text }),
+                    _ => answer,
+                },
+            };
+            write
+                .write_all(reply(answer).as_bytes())
+                .await
+                .unwrap_or_default();
+        }
+        // What the inbox gave this session: Claude Code's PostToolUse and Stop hooks (`anvil hook inbox`), pi's
+        // extension. `{text}`, empty when nothing waits.
+        "inbox" => {
+            let answer = match mcp.inbox.take(&hello.session).await {
+                Ok(text) => json!({ "text": text }),
+                Err(e) => json!({ "error": format!("{e:?}") }),
+            };
             write
                 .write_all(reply(answer).as_bytes())
                 .await
@@ -786,6 +806,12 @@ pub fn reply(answer: &Answer) -> String {
     }
 }
 
+/// What every session with Anvil's MCP server is told when it connects (pi's sessions get the same through Anvil's
+/// extension, `kit/pi/anvil-inbox.ts`).
+pub const INSTRUCTIONS: &str = "Anvil's inbox: bring anything that needs the reader (a question, a decision, a \
+     blocker, a finding to look at) to Anvil's inbox with inbox_send, and read threads with inbox_read. Messages for you \
+     arrive on their own.";
+
 impl ServerHandler for Mcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
@@ -795,6 +821,7 @@ impl ServerHandler for Mcp {
                 .enable_tool_list_changed()
                 .build(),
         )
+        .with_instructions(INSTRUCTIONS)
     }
 
     async fn list_tools(

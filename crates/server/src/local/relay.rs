@@ -30,6 +30,7 @@ pub fn subcommand(args: &[String]) -> Option<io::Result<()>> {
         ),
         (Some("mcp"), _) => Some(path(2, "anvil mcp <socket>").and_then(mcp)),
         (Some("hook"), Some("stop")) => Some(path(3, "anvil hook stop <socket>").map(stop)),
+        (Some("hook"), Some("inbox")) => Some(path(3, "anvil hook inbox <socket>").map(inbox)),
         (Some("hook"), Some("plan")) => Some(path(3, "anvil hook plan <socket>").map(plan)),
         // The socket is for symmetry with the other hooks: the guard needs nothing from Anvil.
         (Some("hook"), Some("git")) => Some(path(3, "anvil hook git <socket>").map(|_| git())),
@@ -234,6 +235,36 @@ fn stop(socket: &Path) {
         .filter(|answer| answer.get("error").is_none())
         .unwrap_or_else(|| json!({}));
     println!("{answer}");
+}
+
+/// `hook inbox <socket>`: Claude Code's `PostToolUse` or `Stop` hook. What Anvil's inbox gave this session goes to the
+/// agent: as context after a tool, or as the reason to go on instead of stopping. Nothing waiting, or Anvil
+/// unreachable: `{}`.
+fn inbox(socket: &Path) {
+    let input = io::read_to_string(io::stdin())
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or(Value::Null);
+    let answer = open(socket, &hello("inbox", Value::Null))
+        .ok()
+        .map(|(a, _)| a);
+    println!("{}", inbox_hook_output(&input, answer.as_ref()));
+}
+
+/// The inbox's text in the words of the Claude Code hook `input` names.
+fn inbox_hook_output(input: &Value, answer: Option<&Value>) -> Value {
+    let text = answer.and_then(|a| a["text"].as_str()).unwrap_or_default();
+    if text.is_empty() {
+        return json!({});
+    }
+    match input["hook_event_name"].as_str() {
+        Some("Stop") => json!({ "decision": "block", "reason": text }),
+        Some(event) => json!({ "hookSpecificOutput": {
+            "hookEventName": event,
+            "additionalContext": text,
+        } }),
+        None => json!({}),
+    }
 }
 
 /// `hook plan <socket>`: Claude Code's `PreToolUse` hook on `ExitPlanMode`. Anvil holds it until the reader decides on

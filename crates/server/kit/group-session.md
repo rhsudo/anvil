@@ -7,6 +7,8 @@ description: Work one group of an Anvil goal - its steps in order, each proved b
 
 You work one group of a goal. Anvil made this worktree on the group's own branch, and `goals/<slug>/brief.md` says what the group is: its steps and their verify commands, the facts it makes true, earlier groups and their deviations, and corrections (which win over everything else).
 
+Anything else that needs the reader (a question, a decision, a blocker) goes to Anvil's inbox with **inbox_send**, in a thread for this repository; messages for you arrive on their own.
+
 ## 1. Plan first
 
 You start in plan mode. Read the brief and the code it touches, then write a short plan: how you will do each step, in order. Ask the reader when something is unclear. Exit plan mode with your plan (Claude Code: ExitPlanMode; pi: exit_plan_mode). The plan waits for the reader in Anvil: approved, you leave plan mode; denied, you get their feedback, revise, and exit plan mode again. Do no work until it is approved: complete_step refuses until then. Once approved, call **group_status**: its `draft` has any feedback the reader approved it with.

@@ -20,9 +20,9 @@ use crate::review::pr::{GetChecks, PrActor};
 use crate::{casts, requests};
 
 /// A session is idle once it has neither printed nor been typed into for this long.
-const IDLE: Duration = Duration::from_secs(5);
+pub(crate) const IDLE: Duration = Duration::from_secs(5);
 /// How often a queued line looks again for its session to be idle.
-const FLUSH_EVERY: Duration = Duration::from_secs(1);
+pub(crate) const FLUSH_EVERY: Duration = Duration::from_secs(1);
 
 #[derive(Clone)]
 pub struct Notify {

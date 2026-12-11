@@ -679,3 +679,17 @@ workspace is `vscode-remote`.
   reader's own message lets what was held through. Either way the thread stops waiting for the reader.
 - **On the terminals stream.** The page gets the inbox on `WatchTerminals`, as it gets proposals: a browser allows six
   connections, and every stream keeps one. `InboxService.WatchInbox` serves the same thing.
+- **Delivery is pulled by the session, never typed** (group 2). The socket's `inbox` call hands a session what was
+  given to it and marks it delivered (a ledger `deliver` event each). Claude Code asks through `anvil hook inbox`
+  after each tool (PostToolUse: context) and at Stop (block, with the messages as the reason). A purpose session's Stop
+  stays `hook stop`: the group's open steps come first, then the inbox. pi asks through `anvil-inbox.ts` after each
+  tool and before settling. The message's text is never typed into a terminal.
+- **The idle wake line.** A tagged session idle at its prompt (5 s without output or input, as Notify) gets one fixed
+  line naming its threads: "A message waits for you in Anvil's inbox: thread <subject>" (one line for several, so
+  typed lines never run into each other). Its hook then hands the message over.
+  Queued in memory, so after a restart no one is woken: at most once per tag.
+- **Plannotator off in the reader's sessions.** Ordinary and repository Claude sessions load
+  `claude-repo-settings.json` (Plannotator's plugin off, the inbox hooks, the draft gate). Purpose sessions run Anvil's
+  own CLI directory, unchanged. pi can't turn a plugin off from outside, so its prompt asks the reader to.
+- **Agents are told.** Anvil's MCP server sends instructions on connect (bring what needs the reader to the inbox);
+  pi gets the same through its extension's system prompt; the group and setup skills say it too.

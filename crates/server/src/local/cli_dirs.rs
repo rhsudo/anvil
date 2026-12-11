@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::forgejo::host::Secret;
 
 /// The skills Anvil installs: New issue's, goal setup's and group sessions' (goals/group-sessions).
-const SKILLS: [(&str, &str); 3] = [
+pub const SKILLS: [(&str, &str); 3] = [
     ("new-issue", include_str!("../../kit/new-issue.md")),
     ("goal-setup", include_str!("../../kit/goal-setup.md")),
     ("group-session", include_str!("../../kit/group-session.md")),
@@ -40,12 +40,16 @@ fn command_parts(text: &str) -> (&str, &str) {
     }
 }
 
+/// The inbox's pi extension: in Anvil's pi directory, and loaded (`-e`) by ordinary and repository pi sessions.
+const PI_INBOX: &str = include_str!("../../kit/pi/anvil-inbox.ts");
+
 /// pi extensions Anvil installs in its pi directory (pi loads `extensions/*.ts`): plan mode for group sessions, the
-/// Stop gate and the branch guard.
-const PI_EXTENSIONS: [(&str, &str); 3] = [
+/// Stop gate, the branch guard and the inbox.
+const PI_EXTENSIONS: [(&str, &str); 4] = [
     ("anvil-plan.ts", include_str!("../../kit/pi/anvil-plan.ts")),
     ("anvil-git.ts", include_str!("../../kit/pi/anvil-git.ts")),
     ("anvil-stop.ts", include_str!("../../kit/pi/anvil-stop.ts")),
+    ("anvil-inbox.ts", PI_INBOX),
 ];
 
 /// Claude Code with no cloud features and nothing that spends tokens unasked (docs/decisions.md, "Agent sessions:
@@ -144,12 +148,23 @@ impl CliDirs {
     }
 
     /// What an ordinary Claude Code or pi session started by Anvil adds to its command: Anvil's MCP server for this
-    /// launch. A shell gets nothing.
+    /// launch, and the inbox (Claude Code's hooks with Plannotator off, pi's extension). A shell gets nothing.
     pub fn terminal_args(&self, kind: Kind) -> Vec<String> {
         let file = |name: &str| self.terminal().join(name).to_string_lossy().into_owned();
         match kind {
-            Kind::Claude => vec!["--mcp-config".to_owned(), file("claude-mcp.json")],
-            Kind::Pi => vec!["-e".to_owned(), file("anvil-mcp.ts")],
+            // Its settings turn Plannotator off and add the inbox's hooks (`write`).
+            Kind::Claude => vec![
+                "--mcp-config".to_owned(),
+                file("claude-mcp.json"),
+                "--settings".to_owned(),
+                file("claude-repo-settings.json"),
+            ],
+            Kind::Pi => vec![
+                "-e".to_owned(),
+                file("anvil-mcp.ts"),
+                "-e".to_owned(),
+                file("anvil-inbox.ts"),
+            ],
             Kind::Shell => vec![],
         }
     }
@@ -164,18 +179,13 @@ impl CliDirs {
     }
 
     /// A repository session runs the reader's own setup, like an ordinary one (their memories, conversations and
-    /// plugins), plus Anvil's MCP server and, for Claude Code, the draft gate on leaving plan mode. No Stop hook and no
-    /// branch guard: it orchestrates itself.
+    /// plugins), plus what an ordinary one gets (`terminal_args`: its settings carry the draft gate on leaving plan
+    /// mode) and the reader's commands. No group Stop gate and no branch guard: it orchestrates itself.
     pub fn repo_args(&self, kind: Kind) -> Vec<String> {
         let mut args = self.terminal_args(kind);
         let file = |name: &str| self.terminal().join(name).to_string_lossy().into_owned();
         match kind {
-            Kind::Claude => args.extend([
-                "--settings".to_owned(),
-                file("claude-repo-settings.json"),
-                "--plugin-dir".to_owned(),
-                file("anvil-repo-plugin"),
-            ]),
+            Kind::Claude => args.extend(["--plugin-dir".to_owned(), file("anvil-repo-plugin")]),
             Kind::Pi => args.extend(["-e".to_owned(), file("anvil-repo.ts")]),
             Kind::Shell => {}
         }
@@ -225,16 +235,25 @@ impl CliDirs {
                 self.terminal().join("claude-mcp.json"),
                 json!({ "mcpServers": { SERVER: claude_entry } }).to_string(),
             )?;
-            // A repository session's extra Claude Code settings, layered on the reader's own (`--settings`). Plannotator
-            // also hooks ExitPlanMode and would take the plan first: off in this session, so Anvil's gate is the one.
+            // A repository or ordinary session's extra Claude Code settings, layered on the reader's own (`--settings`).
+            // Plannotator also hooks ExitPlanMode and would take the plan first, and its inbox would compete with
+            // Anvil's: off in this session. The inbox hook hands the session what was given to it (`relay::inbox`).
+            let inbox_hook = json!([{ "hooks": [{
+                "type": "command",
+                "command": format!("{} hook inbox {}", quoted(&bin), quoted(&socket)),
+            }] }]);
             std::fs::write(
                 self.terminal().join("claude-repo-settings.json"),
                 json!({
-                    "hooks": { "PreToolUse": [{ "matcher": "ExitPlanMode", "hooks": [{
-                        "type": "command",
-                        "command": format!("{} hook plan {}", quoted(&bin), quoted(&socket)),
-                        "timeout": 86400,
-                    }] }] },
+                    "hooks": {
+                        "PreToolUse": [{ "matcher": "ExitPlanMode", "hooks": [{
+                            "type": "command",
+                            "command": format!("{} hook plan {}", quoted(&bin), quoted(&socket)),
+                            "timeout": 86400,
+                        }] }],
+                        "PostToolUse": inbox_hook,
+                        "Stop": inbox_hook,
+                    },
                     "enabledPlugins": { "plannotator@plannotator": false },
                 })
                 .to_string(),
@@ -286,6 +305,14 @@ impl CliDirs {
                 ),
             )
         }));
+        let with_socket =
+            |text: &str| text.replace("\"__ANVIL_SOCKET__\"", &json!(socket).to_string());
+        step(std::fs::create_dir_all(self.terminal()).and_then(|()| {
+            std::fs::write(
+                self.terminal().join("anvil-inbox.ts"),
+                with_socket(PI_INBOX),
+            )
+        }));
         for kind in [Kind::Claude, Kind::Pi] {
             for (name, text) in SKILLS {
                 let skill = self.dir(kind).join("skills").join(name);
@@ -297,12 +324,10 @@ impl CliDirs {
         }
         let extensions = self.dir(Kind::Pi).join("extensions");
         for (name, text) in PI_EXTENSIONS {
-            step(std::fs::create_dir_all(&extensions).and_then(|()| {
-                std::fs::write(
-                    extensions.join(name),
-                    text.replace("\"__ANVIL_SOCKET__\"", &json!(socket).to_string()),
-                )
-            }));
+            step(
+                std::fs::create_dir_all(&extensions)
+                    .and_then(|()| std::fs::write(extensions.join(name), with_socket(text))),
+            );
         }
         // Claude Code keeps its own state in `.claude.json` too: only `mcpServers.anvil` is ours.
         step(merge(
@@ -345,6 +370,16 @@ impl CliDirs {
             }] }, { "matcher": "Bash", "hooks": [{
                 "type": "command",
                 "command": format!("{} hook git {}", quoted(&bin), quoted(&socket)),
+            }] }]),
+        ));
+        // What the inbox gave the session, after each tool (`relay::inbox`). Its Stop is `hook stop` above, which hands
+        // it over too once the group lets the session stop.
+        step(merge(
+            &self.dir(Kind::Claude).join("settings.json"),
+            &["hooks", "PostToolUse"],
+            json!([{ "hooks": [{
+                "type": "command",
+                "command": format!("{} hook inbox {}", quoted(&bin), quoted(&socket)),
             }] }]),
         ));
         let settings = self.dir(Kind::Claude).join("settings.json");

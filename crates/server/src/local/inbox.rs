@@ -5,6 +5,7 @@
 //! The agent-to-agent cap: after [`CAP`] agent messages in a thread since the reader last wrote, the next agent
 //! message is held (shown, its tags not given to anyone) until the reader releases it.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use anvil_core::local::terminal::uuid_v4;
@@ -16,8 +17,9 @@ use tokio::sync::watch;
 
 use crate::actors::AppError;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
+use crate::local::notify::{FLUSH_EVERY, IDLE};
 use crate::local::terminals::Terminals;
-use crate::otp::{CallError, ChildSpec, Ctx, GenServer, Handle, HandleCall, Reply};
+use crate::otp::{CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, Reply};
 use crate::proto::anvil::v1::{
     InboxChoice, InboxMessage, InboxQuestion, InboxTag, InboxThread, WatchInboxResponse,
 };
@@ -62,6 +64,8 @@ pub struct Sent {
     pub message_id: String,
     /// Past the cap: it waits for the reader's OK.
     pub held: bool,
+    /// Held messages the reader's message let through.
+    pub released: Vec<String>,
 }
 
 /// The inbox: a cheap handle to the `inbox` server.
@@ -127,6 +131,15 @@ impl Inbox {
         self.server.send(m).await.map_err(down)?
     }
 
+    /// Hands a session what was given to it and not yet delivered, as one text (empty when nothing waits), and marks
+    /// it delivered: Claude Code's hooks and pi's extension give it to the agent (`anvil hook inbox`, `anvil-inbox.ts`).
+    pub async fn take(&self, session: &str) -> Result<String, AppError> {
+        self.server
+            .send(msg::Take(session.to_owned()))
+            .await
+            .map_err(down)?
+    }
+
     /// The reader lets a held message through.
     pub async fn release(&self, message_id: &str) -> Result<(), AppError> {
         let m = msg::Release(message_id.to_owned());
@@ -141,12 +154,14 @@ pub mod msg {
     pub struct Send(pub String, pub Message);
     pub struct Answer(pub String, pub Vec<(String, Vec<String>)>);
     pub struct Release(pub String);
+    pub struct Take(pub String);
 
     requests!(InboxServer, Call {
         Start => Result<Sent, AppError>;
         Send => Result<Sent, AppError>;
         Answer => Result<Sent, AppError>;
         Release => Result<(), AppError>;
+        Take => Result<String, AppError>;
     });
     casts!(InboxServer, Cast {});
 }
@@ -156,6 +171,14 @@ pub struct InboxServer {
     ledger: Ledger,
     terminals: Terminals,
     list: Arc<watch::Sender<WatchInboxResponse>>,
+    /// Tags to wake their session for once it is idle at its prompt: session → (message, thread subject). In memory:
+    /// after a restart no one is woken, so a tag wakes its session at most once.
+    waking: HashMap<String, Vec<(String, String)>>,
+}
+
+/// The inbox's own timer: look again for idle tagged sessions.
+pub enum Info {
+    Wake,
 }
 
 impl GenServer for InboxServer {
@@ -167,7 +190,7 @@ impl GenServer for InboxServer {
     );
     type Call = msg::Call;
     type Cast = msg::Cast;
-    type Info = ();
+    type Info = Info;
 
     async fn init(
         (pool, ledger, terminals, list): Self::Args,
@@ -178,10 +201,25 @@ impl GenServer for InboxServer {
             ledger,
             terminals,
             list,
+            waking: HashMap::new(),
         };
         me.publish().await.map_err(|e| format!("{e:?}"))?;
         Ok(me)
     }
+
+    async fn handle_info(&mut self, Info::Wake: Info, me: &Ctx<Self>) -> Flow {
+        self.wake(me).await;
+        Flow::Continue
+    }
+}
+
+/// A subject as one short line, safe to type: no control characters.
+fn one_line(subject: &str) -> String {
+    let line: String = subject
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    line.trim().chars().take(80).collect()
 }
 
 fn now_ms() -> i64 {
@@ -326,6 +364,7 @@ impl InboxServer {
             .bind(thread)
             .execute(&mut **tx)
             .await?;
+        let mut released = vec![];
         if author == "reader" {
             // The reader wrote here: that is their OK for what waited on it.
             let waiting: Vec<String> = sqlx::query_scalar(
@@ -344,6 +383,7 @@ impl InboxServer {
                 let to = json!({ "message": w, "by": "reply" });
                 ledger::record(tx, &m.actor, event(thread, "release", to)).await?;
             }
+            released = waiting;
         }
         let to = json!({ "message": id, "author": name, "body": body, "questions": m.questions, "held": held });
         ledger::record(tx, &m.actor, event(thread, "message", to)).await?;
@@ -363,6 +403,7 @@ impl InboxServer {
             thread_id: thread.to_owned(),
             message_id: id,
             held,
+            released,
         })
     }
 
@@ -526,6 +567,51 @@ impl InboxServer {
 
     /// Reads every thread and sends it to the watchers.
     /// shortcut: sends every thread on each change; page it when threads run into the hundreds.
+    async fn take(&self, session: &str) -> Result<String, AppError> {
+        let mut tx = self.pool.begin().await?;
+        // Held messages wait for the reader: their tags are given to no one yet.
+        let rows: Vec<(String, String, String, String, String, String)> = sqlx::query_as(
+            "SELECT m.id, t.id, t.subject, m.author, m.author_name, m.body FROM inbox_tags g \
+             JOIN inbox_messages m ON m.id = g.message_id JOIN inbox_threads t ON t.id = m.thread_id \
+             WHERE g.session_id = ? AND g.delivered_ms IS NULL AND m.held != ? ORDER BY m.at_ms, m.rowid",
+        )
+        .bind(session)
+        .bind(HELD)
+        .fetch_all(&mut *tx)
+        .await?;
+        if rows.is_empty() {
+            return Ok(String::new());
+        }
+        let now = now_ms();
+        let actor = Actor::Session(session.to_owned());
+        let mut text = String::from(
+            "Anvil's inbox: the messages below were given to you. Answer in their thread with inbox_send.\n",
+        );
+        for (message, thread, subject, author, name, body) in &rows {
+            sqlx::query(
+                "UPDATE inbox_tags SET delivered_ms = ? WHERE message_id = ? AND session_id = ?",
+            )
+            .bind(now)
+            .bind(message)
+            .bind(session)
+            .execute(&mut *tx)
+            .await?;
+            let to = json!({ "message": message, "session": session });
+            ledger::record(&mut tx, &actor, event(thread, "deliver", to)).await?;
+            let from = if author == "reader" {
+                "The reader"
+            } else {
+                name
+            };
+            text += &format!(
+                "\n## Thread \"{subject}\" (thread {thread})\n\n{from} wrote:\n\n{}\n",
+                body.trim()
+            );
+        }
+        self.ledger.commit(tx).await?;
+        Ok(text)
+    }
+
     async fn publish(&self) -> Result<(), AppError> {
         let threads: Vec<(String, String, String, i64)> = sqlx::query_as(
             "SELECT id, repo, subject, updated_ms FROM inbox_threads ORDER BY updated_ms DESC",
@@ -618,6 +704,84 @@ impl InboxServer {
     }
 
     /// Answers `r`, then sends the inbox again when it changed something.
+    /// Queues the wake line for `message`'s tags not yet handed over (a held message's wait for the reader).
+    async fn queue_wake(&mut self, message: &str, me: &Ctx<Self>) {
+        let tags: Result<Vec<(String, String)>, sqlx::Error> = sqlx::query_as(
+            "SELECT g.session_id, t.subject FROM inbox_tags g JOIN inbox_messages m ON m.id = g.message_id \
+             JOIN inbox_threads t ON t.id = m.thread_id WHERE g.message_id = ? AND g.delivered_ms IS NULL AND m.held != ?",
+        )
+        .bind(message)
+        .bind(HELD)
+        .fetch_all(&self.pool)
+        .await;
+        let tags = match tags {
+            Ok(tags) => tags,
+            Err(e) => return eprintln!("anvil: reading a message's tags failed: {e:?}"),
+        };
+        if tags.is_empty() {
+            return;
+        }
+        if self.waking.is_empty() {
+            me.send_after(FLUSH_EVERY, Info::Wake);
+        }
+        for (session, subject) in tags {
+            self.waking
+                .entry(session)
+                .or_default()
+                .push((message.to_owned(), subject));
+        }
+    }
+
+    /// Types the fixed wake line into each tagged session idle at its prompt, once per thread, for tags the hooks
+    /// haven't handed over meanwhile. Never the message: it reaches the agent only through its hooks.
+    async fn wake(&mut self, me: &Ctx<Self>) {
+        let now = now_ms();
+        let mut left = HashMap::new();
+        for (session, tags) in std::mem::take(&mut self.waking) {
+            // Ended: told nothing.
+            let Some(a) = self.terminals.activity(&session).await else {
+                continue;
+            };
+            let last = a.last_output.max(a.last_input).unwrap_or_default();
+            if now - last < IDLE.as_millis() as i64 {
+                left.insert(session, tags);
+                continue;
+            }
+            let mut subjects: Vec<String> = vec![];
+            for (message, subject) in tags {
+                let waiting: Result<Option<i64>, sqlx::Error> = sqlx::query_scalar(
+                    "SELECT 1 FROM inbox_tags WHERE message_id = ? AND session_id = ? AND delivered_ms IS NULL",
+                )
+                .bind(&message)
+                .bind(&session)
+                .fetch_optional(&self.pool)
+                .await;
+                if matches!(waiting, Ok(Some(_))) && !subjects.contains(&subject) {
+                    subjects.push(subject);
+                }
+            }
+            if subjects.is_empty() {
+                continue;
+            }
+            // One line, one Enter: typed lines in a row would run into each other before their Enters.
+            let threads: Vec<String> = subjects
+                .iter()
+                .map(|s| format!("thread {}", one_line(s)))
+                .collect();
+            let line = format!(
+                "A message waits for you in Anvil's inbox: {}",
+                threads.join("; ")
+            );
+            if !self.terminals.type_line(&session, &line).await {
+                eprintln!("anvil: waking session {session} failed");
+            }
+        }
+        if !left.is_empty() {
+            self.waking = left;
+            me.send_after(FLUSH_EVERY, Info::Wake);
+        }
+    }
+
     async fn done<T>(&self, r: Result<T, AppError>) -> Result<T, AppError> {
         if r.is_ok()
             && let Err(e) = self.publish().await
@@ -632,9 +796,14 @@ impl HandleCall<msg::Start> for InboxServer {
     async fn handle_call(
         &mut self,
         msg::Start(repo, subject, m): msg::Start,
-        _: &Ctx<Self>,
+        me: &Ctx<Self>,
     ) -> Reply<Self, msg::Start> {
         let r = self.start(repo, subject, m).await;
+        if let Ok(sent) = &r {
+            for message in std::iter::once(&sent.message_id).chain(&sent.released) {
+                self.queue_wake(message, me).await;
+            }
+        }
         Reply::now(self.done(r).await)
     }
 }
@@ -643,9 +812,14 @@ impl HandleCall<msg::Send> for InboxServer {
     async fn handle_call(
         &mut self,
         msg::Send(thread, m): msg::Send,
-        _: &Ctx<Self>,
+        me: &Ctx<Self>,
     ) -> Reply<Self, msg::Send> {
         let r = self.send(&thread, m).await;
+        if let Ok(sent) = &r {
+            for message in std::iter::once(&sent.message_id).chain(&sent.released) {
+                self.queue_wake(message, me).await;
+            }
+        }
         Reply::now(self.done(r).await)
     }
 }
@@ -654,9 +828,14 @@ impl HandleCall<msg::Answer> for InboxServer {
     async fn handle_call(
         &mut self,
         msg::Answer(message, answers): msg::Answer,
-        _: &Ctx<Self>,
+        me: &Ctx<Self>,
     ) -> Reply<Self, msg::Answer> {
         let r = self.answer(&message, answers).await;
+        if let Ok(sent) = &r {
+            for message in std::iter::once(&sent.message_id).chain(&sent.released) {
+                self.queue_wake(message, me).await;
+            }
+        }
         Reply::now(self.done(r).await)
     }
 }
@@ -665,9 +844,27 @@ impl HandleCall<msg::Release> for InboxServer {
     async fn handle_call(
         &mut self,
         msg::Release(message): msg::Release,
-        _: &Ctx<Self>,
+        me: &Ctx<Self>,
     ) -> Reply<Self, msg::Release> {
         let r = self.release(&message).await;
+        if r.is_ok() {
+            self.queue_wake(&message, me).await;
+        }
+        Reply::now(self.done(r).await)
+    }
+}
+
+impl HandleCall<msg::Take> for InboxServer {
+    async fn handle_call(
+        &mut self,
+        msg::Take(session): msg::Take,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, msg::Take> {
+        let r = self.take(&session).await;
+        // Nothing handed over: nothing changed, so nothing to publish (it runs after every tool call).
+        if r.as_ref().is_ok_and(String::is_empty) {
+            return Reply::now(r);
+        }
         Reply::now(self.done(r).await)
     }
 }

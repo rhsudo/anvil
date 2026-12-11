@@ -159,8 +159,11 @@ async fn an_agent_cli_gets_its_session_id_and_prompt_and_echoes_what_is_typed() 
         // Anvil's server for this launch, then the CLI's own arguments (terminal agents get Anvil's tools). The screen
         // wraps at 80 columns, wherever the (temporary) path puts it.
         out.replace("\r\n", "").contains(&format!(
-            "argv:--mcp-config|{}|--session-id|{id}|--|fix the bug|",
-            dir.path().join("cli/terminal/claude-mcp.json").display()
+            "argv:--mcp-config|{}|--settings|{}|--session-id|{id}|--|fix the bug|",
+            dir.path().join("cli/terminal/claude-mcp.json").display(),
+            dir.path()
+                .join("cli/terminal/claude-repo-settings.json")
+                .display()
         )),
         "{out:?}"
     );
@@ -450,8 +453,9 @@ async fn a_crashed_helper_ends_its_sessions_and_resume_reopens_the_conversation(
     let mut s = view(&base, &agent).await;
     let out = read_until(&mut s, "ready").await;
     assert!(
-        out.replace("\r\n", "")
-            .contains(&format!("/terminal/claude-mcp.json|--resume|{agent}|")),
+        out.replace("\r\n", "").contains(&format!(
+            "/terminal/claude-repo-settings.json|--resume|{agent}|"
+        )),
         "{out:?}"
     );
 }
@@ -877,7 +881,7 @@ async fn a_repository_session_runs_the_readers_own_setup_with_anvils_tools_and_m
         )),
         "{out:?}"
     );
-    // Only the draft gate is added: no Stop hook and no branch guard, it orchestrates itself.
+    // The draft gate and the inbox are added: no group Stop gate and no branch guard, it orchestrates itself.
     let settings = std::fs::read_to_string(terminal.join("claude-repo-settings.json")).unwrap();
     let parsed: Value = serde_json::from_str(&settings).unwrap();
     assert_eq!(
@@ -886,6 +890,7 @@ async fn a_repository_session_runs_the_readers_own_setup_with_anvils_tools_and_m
     );
     assert!(
         settings.contains("hook plan")
+            && settings.contains("hook inbox")
             && !settings.contains("hook stop")
             && !settings.contains("hook git"),
         "{settings}"
@@ -970,4 +975,74 @@ async fn a_repository_session_gets_the_commands() {
             "pi has /{name}: {ts}"
         );
     }
+}
+
+/// Plannotator's plugin is off in the Claude sessions the reader starts for a repository or as ordinary ones: its plan
+/// hooks would take the plan first and its inbox would compete with Anvil's. Purpose sessions run Anvil's own CLI
+/// directory, unchanged. A pi session's prompt asks the reader to turn Plannotator's inbox tool off.
+#[tokio::test]
+async fn plannotator_is_off_in_free_and_repository_sessions() {
+    let (dir, base) = setup().await;
+    let fake = r#"sh -c 'stty -echo; printf "argv:"; printf "%s|" "$@"; printf "\nready\n"; while IFS= read -r l; do printf "%s\n" "$l"; done' fake"#;
+    let (status, _) = call(
+        &base,
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "terminals": { "claudeCommand": fake, "piCommand": fake } } }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let terminal = dir.path().join("cli/terminal");
+    let argv = |kind: &'static str, purpose: &'static str| {
+        let (base, repo) = (base.clone(), repo.clone());
+        async move {
+            let (status, r) = call(
+                &base,
+                "TerminalService/StartTerminal",
+                json!({ "kind": kind, "cwd": repo, "purpose": purpose, "cols": 400, "rows": 30 }),
+            )
+            .await;
+            assert_eq!(status, 200, "{r}");
+            let mut s = view(&base, r["session"]["id"].as_str().unwrap()).await;
+            read_until(&mut s, "ready").await.replace("\r\n", "")
+        }
+    };
+    let off = format!(
+        "--settings|{}|",
+        terminal.join("claude-repo-settings.json").display()
+    );
+    for purpose in ["", "repo"] {
+        let out = argv("claude", purpose).await;
+        assert!(out.contains(&off), "{purpose:?}: {out:?}");
+    }
+    let settings: Value = serde_json::from_str(
+        &std::fs::read_to_string(terminal.join("claude-repo-settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        settings["enabledPlugins"]["plannotator@plannotator"], false,
+        "{settings}"
+    );
+    // A purpose session runs Anvil's own directory: no settings of the reader's are layered on.
+    let claude_dir: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("cli/claude/settings.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(claude_dir.get("enabledPlugins").is_none(), "{claude_dir}");
+
+    // pi: the inbox extension is loaded, and its prompt asks to turn Plannotator's inbox tool off.
+    let out = argv("pi", "").await;
+    let inbox = terminal.join("anvil-inbox.ts");
+    assert!(out.contains(&format!("-e|{}|", inbox.display())), "{out:?}");
+    let extension = std::fs::read_to_string(&inbox).unwrap();
+    assert!(extension.contains("Plannotator inbox tool"), "{extension}");
 }
