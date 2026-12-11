@@ -38,6 +38,8 @@ update:
     for d in . ui packages/design-system packages/workbench; do
       if [ ! -d "$d/node_modules" ] || ! git diff --quiet "$before" HEAD -- "$d/package-lock.json"; then (cd "$d" && npm ci); fi
     done
+    # The app reads the workbench server from target/ until the release bundle carries it; a no-op when present.
+    scripts/fetch-workbench-server.sh
     npx tauri build --bundles app
     osascript -e 'quit app "Anvil"' || true
     sleep 2
