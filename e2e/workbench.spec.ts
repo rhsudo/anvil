@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { deflateSync, crc32 } from 'node:zlib';
 import { basename, join } from 'node:path';
 import { scratch } from './scratch.ts';
 
@@ -273,4 +274,157 @@ test('keys: the app menu’s ⌘W and ⌘, act in the workbench when Anvil passe
 	await send('settings');
 	await expect(wb.getByText('Commonly Used', { exact: true }).locator('visible=true').first()).toBeVisible({ timeout: 30_000 });
 	await expect(page).toHaveURL(/\/local\/review/);
+});
+
+// The workbench gaps (ANVI-140): settings are kept on Anvil's disk, so a reload keeps them.
+
+const api = (page: Page, method: string, data: object) => page.request.post(`/api/anvil.v1.WorkbenchService/${method}`, { data });
+const settingsFile = { path: '/User/settings.json' };
+
+test('settings: a changed setting is on disk and still set after a reload', async ({ page }) => {
+	test.setTimeout(180_000);
+	const wb = await openWorkbench(page, repo());
+	const before = await (await api(page, 'ReadUserData', settingsFile)).json();
+	expect(before.content, 'the defaults were written to disk at start').toBeTruthy();
+	const send = (id: string) =>
+		page.locator('iframe[title="Workbench"]').evaluate((frame: HTMLIFrameElement, id) => frame.contentWindow!.postMessage({ type: 'menu', id }, location.origin), id);
+	const fontSize = async () => {
+		await send('settings');
+		// The settings editor focuses its search; after a reload it may come back with the last search in it.
+		await expect(wb.locator('.settings-editor')).toBeVisible({ timeout: 30_000 });
+		await page.keyboard.press('ControlOrMeta+A');
+		await page.keyboard.type('editor.fontSize');
+		return wb.locator('.setting-item-number', { hasText: 'Font Size' }).locator('input').first();
+	};
+	try {
+		const input = await fontSize();
+		await input.fill('17');
+		await input.press('Tab');
+		await expect
+			.poll(async () => atob((await (await api(page, 'ReadUserData', settingsFile)).json()).content ?? ''), { timeout: 30_000 })
+			.toMatch(/"editor\.fontSize":\s*17/);
+
+		await page.reload();
+		await expect(wb.getByRole('treeitem', { name: 'README.md' })).toBeVisible({ timeout: 90_000 });
+		await expect(await fontSize()).toHaveValue('17', { timeout: 30_000 });
+	} finally {
+		// The shared server's workbench settings, as they were.
+		await api(page, 'WriteUserData', { ...settingsFile, content: before.content });
+	}
+});
+
+// The workbench gaps (ANVI-136): an extension installed on the server loads its files by URL through Anvil.
+
+/** A one-colour 8×8 PNG. */
+function png(): Buffer {
+	const chunk = (type: string, data: Buffer) => {
+		const len = Buffer.alloc(4);
+		len.writeUInt32BE(data.length);
+		const crc = Buffer.alloc(4);
+		crc.writeUInt32BE(crc32(Buffer.concat([Buffer.from(type), data])));
+		return Buffer.concat([len, Buffer.from(type), data, crc]);
+	};
+	const header = Buffer.alloc(13);
+	header.writeUInt32BE(8, 0);
+	header.writeUInt32BE(8, 4);
+	header.set([8, 2, 0, 0, 0], 8);
+	const rows = Buffer.concat(Array.from({ length: 8 }, () => Buffer.from([0, ...Array(8).fill([255, 0, 0]).flat()])));
+	return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+/** A zip of `files` (name → bytes), stored uncompressed: a VSIX, without a `zip` command (CI has none). */
+function zip(files: Record<string, Buffer>): Buffer {
+	const local: Buffer[] = [];
+	const central: Buffer[] = [];
+	let offset = 0;
+	for (const [name, data] of Object.entries(files)) {
+		const header = (sig: number, size: number) => {
+			const b = Buffer.alloc(size);
+			b.writeUInt32LE(sig, 0);
+			return b;
+		};
+		const fields = (b: Buffer, at: number) => {
+			b.writeUInt16LE(20, at); // version needed
+			b.writeUInt32LE(crc32(data), at + 10);
+			b.writeUInt32LE(data.length, at + 14);
+			b.writeUInt32LE(data.length, at + 18);
+			b.writeUInt16LE(Buffer.byteLength(name), at + 22);
+		};
+		const l = header(0x04034b50, 30);
+		fields(l, 4);
+		const c = header(0x02014b50, 46);
+		fields(c, 6);
+		c.writeUInt32LE(offset, 42);
+		local.push(l, Buffer.from(name), data);
+		central.push(c, Buffer.from(name));
+		offset += 30 + Buffer.byteLength(name) + data.length;
+	}
+	const dir = Buffer.concat(central);
+	const end = Buffer.alloc(22);
+	end.writeUInt32LE(0x06054b50, 0);
+	end.writeUInt16LE(Object.keys(files).length, 8);
+	end.writeUInt16LE(Object.keys(files).length, 10);
+	end.writeUInt32LE(dir.length, 12);
+	end.writeUInt32LE(offset, 16);
+	return Buffer.concat([...local, dir, end]);
+}
+
+const THEME = 'anvil-test.e2e-theme';
+
+/** Installs a theme extension with an icon on the workbench's server, as its own command line does. */
+function installTheme(): void {
+	const dir = scratch('theme-');
+	const vsix = join(dir, 'e2e.vsix');
+	writeFileSync(
+		vsix,
+		zip({
+			'extension/package.json': Buffer.from(
+				JSON.stringify({
+					name: 'e2e-theme',
+					publisher: 'anvil-test',
+					version: '1.0.0',
+					displayName: 'Anvil E2E Theme',
+					icon: 'icon.png',
+					engines: { vscode: '^1.80.0' },
+					categories: ['Themes'],
+					contributes: { themes: [{ label: 'Anvil E2E Theme', uiTheme: 'vs-dark', path: './themes/e2e.json' }] }
+				})
+			),
+			'extension/themes/e2e.json': Buffer.from(JSON.stringify({ name: 'Anvil E2E Theme', type: 'dark', colors: { 'editor.background': '#123456' } })),
+			'extension/icon.png': png()
+		})
+	);
+	execFileSync(server, ['--server-data-dir', serverData, '--install-extension', vsix]);
+}
+
+const serverData = join(process.env.ANVIL_E2E_DATA ?? '', 'workbench');
+const pin = JSON.parse(readFileSync(join(import.meta.dirname, '../packages/workbench/server.json'), 'utf8')) as { vscode: { version: string } };
+/** The server the e2e Anvil runs (playwright.config.ts), whose command line installs extensions. */
+const server = join(import.meta.dirname, '../target/workbench-server', pin.vscode.version, 'bin/code-server-oss');
+
+test('extensions: a theme installed on the server applies its colours, and its icon shows', async ({ page }) => {
+	test.setTimeout(180_000);
+	installTheme();
+	// Started first, so its settings file is there to change.
+	const wb = await openWorkbench(page, repo());
+	const before = await (await api(page, 'ReadUserData', settingsFile)).json();
+	try {
+		const settings = JSON.parse(atob(before.content));
+		const content = btoa(JSON.stringify({ ...settings, 'workbench.colorTheme': 'Anvil E2E Theme' }));
+		expect((await api(page, 'WriteUserData', { ...settingsFile, content })).ok()).toBe(true);
+		await page.reload();
+		await expect(wb.getByRole('treeitem', { name: 'README.md' })).toBeVisible({ timeout: 90_000 });
+		// The theme's file comes from the server, by URL.
+		await expect
+			.poll(() => wb.locator('.monaco-workbench').evaluate((el) => getComputedStyle(el).getPropertyValue('--vscode-editor-background').trim()), { timeout: 30_000 })
+			.toBe('#123456');
+
+		await wb.getByRole('tab', { name: /^Extensions/ }).click();
+		const item = wb.locator('.extension-list-item', { hasText: 'Anvil E2E Theme' }).first();
+		await expect(item).toBeVisible({ timeout: 30_000 });
+		await expect.poll(() => item.locator('img.icon').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth), { timeout: 30_000 }).toBe(8);
+	} finally {
+		await api(page, 'WriteUserData', { ...settingsFile, content: before.content });
+		execFileSync(server, ['--server-data-dir', serverData, '--uninstall-extension', THEME]);
+	}
 });

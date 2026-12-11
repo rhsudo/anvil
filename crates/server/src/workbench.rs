@@ -132,6 +132,42 @@ impl Workbench {
         &self.inner.data
     }
 
+    /// An extension's file for the page to load by URL (an icon, a theme, a grammar): what VS Code's server would
+    /// serve at `/vscode-remote-resource`, which serves any file the reader can read. Only files inside the server's
+    /// extension folders (its built-in ones and the installed ones) are given, after symlinks are followed; they are
+    /// read straight from disk, as the server would. The file's bytes and its type.
+    pub async fn resource(&self, path: &str) -> Result<(Vec<u8>, String), StatusCode> {
+        let roots = [
+            self.inner.server.join("extensions"),
+            self.inner.data.join("extensions"),
+        ];
+        let file = tokio::fs::canonicalize(path)
+            .await
+            .map_err(|_| StatusCode::NOT_FOUND)?;
+        let mut allowed = false;
+        for root in roots {
+            if tokio::fs::canonicalize(&root)
+                .await
+                .is_ok_and(|root| file.starts_with(root))
+            {
+                allowed = true;
+            }
+        }
+        if !allowed {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let bytes = tokio::fs::read(&file)
+            .await
+            .map_err(|_| StatusCode::NOT_FOUND)?;
+        let mime = mime_guess::from_path(&file).first_or_octet_stream();
+        Ok((bytes, mime.to_string()))
+    }
+
+    /// Where the workbench's user data lives (`user_data`).
+    pub fn user_data_dir(&self) -> PathBuf {
+        self.inner.data.join("user")
+    }
+
     pub fn token(&self) -> &str {
         &self.inner.token
     }
@@ -299,6 +335,31 @@ impl Workbench {
     }
 }
 
+/// `GET /workbench/resource?path=…`: an extension's file (`Workbench::resource`), for the page in a browser; the app
+/// has its own scheme for it (`anvil-resource:`). An `<img>` can carry no token, and what it gets is no secret: the
+/// extension folders' files, which any program of the reader's can read. So the only guard is that no other site's
+/// page asks (`Sec-Fetch-Site`, which browsers send and pages cannot set).
+pub async fn resource(workbench: Workbench, query: &str, headers: HeaderMap) -> Response {
+    let site = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok());
+    if site.is_some_and(|s| s != "same-origin" && s != "none") {
+        return (StatusCode::FORBIDDEN, "Not from Anvil's page").into_response();
+    }
+    let Some(path) = resource_path(query) else {
+        return (StatusCode::BAD_REQUEST, "No path").into_response();
+    };
+    match workbench.resource(&path).await {
+        Ok((bytes, mime)) => ([(header::CONTENT_TYPE, mime)], bytes).into_response(),
+        Err(status) => status.into_response(),
+    }
+}
+
+/// The `path` a resource URL's query names (`?path=…`), for the browser's route and the app's scheme alike.
+pub fn resource_path(query: &str) -> Option<String> {
+    url::form_urlencoded::parse(query.as_bytes())
+        .find(|(k, _)| k == "path")
+        .map(|(_, v)| v.into_owned())
+}
+
 /// `GET /workbench/socket`: the page's connection to the server, relayed. Whoever reaches it can run code as the
 /// reader (the server runs extensions and a terminal), so it gets the terminal WebSocket's guards
 /// (`local::terminals::socket`): the Origin must be Anvil's own, and the token (from `StartWorkbench`, which a foreign
@@ -387,4 +448,139 @@ async fn listening(child: &mut Child, socket: &Path, data: &Path) -> Result<(), 
     // Only the reader's own processes may connect. Until now the umask's mode applied, without write for others.
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))
         .map_err(|e| format!("the workbench server: its socket: {e}"))
+}
+
+/// The workbench's user data (`vscode-userdata:`: settings, keybindings, snippets, profiles) on disk, in
+/// `<data>/workbench/user/` (ported in spirit from Chase's `HostDirectoryFileSystemProvider`, which kept it in the
+/// app's data folder). Each path is relative to that folder; one that would leave it is refused.
+pub mod user_data {
+    use std::io::{Error, ErrorKind, Result};
+    use std::path::{Component, Path, PathBuf};
+
+    /// A settings file is small; this only stops a runaway write.
+    const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
+
+    pub struct Stat {
+        pub folder: bool,
+        pub size: u64,
+        pub modified_ms: i64,
+    }
+
+    /// `rel` under `root`: `/`-separated, with no `..`, no root and no prefix. Empty (or `/`) is `root` itself.
+    pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf> {
+        let rel = Path::new(rel.trim_start_matches('/'));
+        if !rel.components().all(|c| matches!(c, Component::Normal(_))) {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                format!("{} is outside the workbench's user data", rel.display()),
+            ));
+        }
+        Ok(root.join(rel))
+    }
+
+    async fn ensure_root(root: &Path) -> Result<()> {
+        tokio::fs::create_dir_all(root).await
+    }
+
+    pub async fn stat(root: &Path, rel: &str) -> Result<Stat> {
+        ensure_root(root).await?;
+        let meta = tokio::fs::metadata(resolve(root, rel)?).await?;
+        let modified_ms = meta
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        Ok(Stat {
+            folder: meta.is_dir(),
+            size: meta.len(),
+            modified_ms,
+        })
+    }
+
+    pub async fn list(root: &Path, rel: &str) -> Result<Vec<(String, bool)>> {
+        ensure_root(root).await?;
+        let mut entries = tokio::fs::read_dir(resolve(root, rel)?).await?;
+        let mut out = Vec::new();
+        while let Some(e) = entries.next_entry().await? {
+            out.push((
+                e.file_name().to_string_lossy().into_owned(),
+                e.file_type().await?.is_dir(),
+            ));
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    pub async fn read(root: &Path, rel: &str) -> Result<Vec<u8>> {
+        let path = resolve(root, rel)?;
+        if tokio::fs::metadata(&path).await?.is_dir() {
+            return Err(Error::new(ErrorKind::IsADirectory, "a folder, not a file"));
+        }
+        tokio::fs::read(path).await
+    }
+
+    /// Written to a temporary file beside it, then renamed over it: a crash never leaves half a settings file.
+    pub async fn write(root: &Path, rel: &str, content: &[u8]) -> Result<()> {
+        if content.len() > MAX_FILE_BYTES {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "too large for user data",
+            ));
+        }
+        ensure_root(root).await?;
+        let path = resolve(root, rel)?;
+        let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(Error::new(ErrorKind::InvalidInput, "not a file's path"));
+        };
+        if !tokio::fs::metadata(dir).await?.is_dir() {
+            return Err(Error::new(ErrorKind::NotADirectory, "its folder is a file"));
+        }
+        let tmp = dir.join(format!(
+            ".{}.{}.tmp",
+            name.to_string_lossy(),
+            crate::local::terminals::random_hex(6)
+        ));
+        tokio::fs::write(&tmp, content).await?;
+        if let Err(e) = tokio::fs::rename(&tmp, &path).await {
+            // The rename failed: the temporary copy is all that's left of this write.
+            if let Err(cleanup) = tokio::fs::remove_file(&tmp).await {
+                eprintln!("anvil: removing {}: {cleanup}", tmp.display());
+            }
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    pub async fn make_folder(root: &Path, rel: &str) -> Result<()> {
+        ensure_root(root).await?;
+        tokio::fs::create_dir(resolve(root, rel)?).await
+    }
+
+    pub async fn delete(root: &Path, rel: &str, recursive: bool) -> Result<()> {
+        let path = resolve(root, rel)?;
+        if path == root {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "the user data folder itself",
+            ));
+        }
+        match (tokio::fs::metadata(&path).await?.is_dir(), recursive) {
+            (true, true) => tokio::fs::remove_dir_all(path).await,
+            (true, false) => tokio::fs::remove_dir(path).await,
+            (false, _) => tokio::fs::remove_file(path).await,
+        }
+    }
+
+    pub async fn rename(root: &Path, from: &str, to: &str, overwrite: bool) -> Result<()> {
+        let (from, to) = (resolve(root, from)?, resolve(root, to)?);
+        if from == root || to == root {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "the user data folder itself",
+            ));
+        }
+        if !overwrite && tokio::fs::try_exists(&to).await? {
+            return Err(Error::new(ErrorKind::AlreadyExists, "already there"));
+        }
+        tokio::fs::rename(from, to).await
+    }
 }

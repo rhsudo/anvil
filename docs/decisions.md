@@ -587,6 +587,18 @@ workspace is `vscode-remote`.
     `WorkbenchService.StartWorkbench`, which also starts the server and says why it could not.
   - **In the app:** the `workbench_open`/`workbench_send`/`workbench_close` commands, the same frames as a terminal
     view, with no token (only the app's own page reaches them). `workbench_send` is sync, so bytes keep their order.
+- **Extension files by URL** (icons, themes, grammars; decided 2026-12-11, ANVI-136). VS Code turns a file on the
+  server into a URL through `resourceUriProvider`. The server's own `/vscode-remote-resource` would serve any file the
+  reader can read, so Anvil serves these itself, read from disk, and only from the server's extension folders (its
+  built-in `extensions/` and the installed `<data>/workbench/extensions/`), after symlinks are followed
+  (`Workbench::resource`).
+  - **In a browser:** `GET /workbench/resource?path=`. An `<img>` can carry no token, and the files are no secret (any
+    program of the reader's can read them), so the guard is `Sec-Fetch-Site`: another site's page is refused.
+  - **In the app:** the `anvil-resource:` URI scheme, which only the window's page can reach. No TCP port.
+- **Settings on disk** (decided 2026-12-11, ANVI-140). The workbench's user data (`vscode-userdata:`: settings,
+  keybindings, snippets) is kept in `<data>/workbench/user/` through `WorkbenchService`'s user-data calls, every path
+  confined to that folder; the page's IndexedDB is not kept by the app's window. Anvil's defaults are written only
+  when there is no settings file. Ported in spirit from Chase's `HostDirectoryFileSystemProvider`.
 - **Its own page.** `monaco-vscode-api` starts its services once per page, and a plain editor created first (New
   issue, comments) would hold them. So the workbench runs in an iframe at `/workbench?path=`, from the same build.
   - The bundle carries one Monaco: Anvil's editors use the workbench's editor package (`@anvil/workbench/editor`).

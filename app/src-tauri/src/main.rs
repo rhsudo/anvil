@@ -49,7 +49,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         ipc: Ipc::new(anvil_server::app(&actors)),
                         terminals: TerminalViews::new(actors.terminals.clone()),
                         workbench: WorkbenchViews::new(actors.workbench.clone()),
-                        _actors: actors,
+                        actors,
                         _lock: lock,
                     });
                 }
@@ -64,6 +64,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             Ok(())
+        })
+        // An extension's file the workbench loads by URL (`anvil_server::workbench::resource`, the browser's way).
+        // The window's own page is the only one that can ask.
+        .register_asynchronous_uri_scheme_protocol("anvil-resource", |ctx, request, responder| {
+            let Some(backend) = ctx.app_handle().try_state::<Backend>() else {
+                return responder.respond(status(503));
+            };
+            let workbench = backend.actors.workbench.clone();
+            let path =
+                anvil_server::workbench::resource_path(request.uri().query().unwrap_or_default())
+                    .unwrap_or_default();
+            tauri::async_runtime::spawn(async move {
+                responder.respond(match workbench.resource(&path).await {
+                    Ok((bytes, mime)) => tauri::http::Response::builder()
+                        .header(tauri::http::header::CONTENT_TYPE, mime)
+                        // The window's page is on `tauri://localhost`, another origin than this scheme.
+                        .header(tauri::http::header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+                        .body(bytes)
+                        .unwrap_or_else(|_| status(500)),
+                    Err(code) => status(code.as_u16()),
+                });
+            });
         })
         .invoke_handler(tauri::generate_handler![
             rpc_fetch,
@@ -126,7 +148,7 @@ struct Backend {
     ipc: Ipc,
     terminals: TerminalViews,
     workbench: WorkbenchViews,
-    _actors: Actors,
+    actors: Actors,
     _lock: Lock,
 }
 
@@ -246,4 +268,12 @@ fn terminal_close(app: AppHandle, view: u64) {
     if let Some(backend) = app.try_state::<Backend>() {
         backend.terminals.close(view);
     }
+}
+
+/// An empty response with `code`.
+fn status(code: u16) -> tauri::http::Response<Vec<u8>> {
+    let mut res = tauri::http::Response::new(Vec::new());
+    *res.status_mut() = tauri::http::StatusCode::from_u16(code)
+        .unwrap_or(tauri::http::StatusCode::INTERNAL_SERVER_ERROR);
+    res
 }

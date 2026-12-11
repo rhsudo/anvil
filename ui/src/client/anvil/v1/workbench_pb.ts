@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/workbench.proto.
  */
 export const file_anvil_v1_workbench: GenFile = /*@__PURE__*/
-  fileDesc("ChhhbnZpbC92MS93b3JrYmVuY2gucHJvdG8SCGFudmlsLnYxIhcKFVN0YXJ0V29ya2JlbmNoUmVxdWVzdCInChZTdGFydFdvcmtiZW5jaFJlc3BvbnNlEg0KBXRva2VuGAEgASgJMmcKEFdvcmtiZW5jaFNlcnZpY2USUwoOU3RhcnRXb3JrYmVuY2gSHy5hbnZpbC52MS5TdGFydFdvcmtiZW5jaFJlcXVlc3QaIC5hbnZpbC52MS5TdGFydFdvcmtiZW5jaFJlc3BvbnNlYgZwcm90bzM");
+  fileDesc("ChhhbnZpbC92MS93b3JrYmVuY2gucHJvdG8SCGFudmlsLnYxIhcKFVN0YXJ0V29ya2JlbmNoUmVxdWVzdCInChZTdGFydFdvcmtiZW5jaFJlc3BvbnNlEg0KBXRva2VuGAEgASgJIiMKE1N0YXRVc2VyRGF0YVJlcXVlc3QSDAoEcGF0aBgBIAEoCSJJChRTdGF0VXNlckRhdGFSZXNwb25zZRIOCgZmb2xkZXIYASABKAgSDAoEc2l6ZRgCIAEoAxITCgttb2RpZmllZF9tcxgDIAEoAyIjChNMaXN0VXNlckRhdGFSZXF1ZXN0EgwKBHBhdGgYASABKAkiLQoNVXNlckRhdGFFbnRyeRIMCgRuYW1lGAEgASgJEg4KBmZvbGRlchgCIAEoCCJAChRMaXN0VXNlckRhdGFSZXNwb25zZRIoCgdlbnRyaWVzGAEgAygLMhcuYW52aWwudjEuVXNlckRhdGFFbnRyeSIjChNSZWFkVXNlckRhdGFSZXF1ZXN0EgwKBHBhdGgYASABKAkiJwoUUmVhZFVzZXJEYXRhUmVzcG9uc2USDwoHY29udGVudBgBIAEoDCI1ChRXcml0ZVVzZXJEYXRhUmVxdWVzdBIMCgRwYXRoGAEgASgJEg8KB2NvbnRlbnQYAiABKAwiFwoVV3JpdGVVc2VyRGF0YVJlc3BvbnNlIikKGU1ha2VVc2VyRGF0YUZvbGRlclJlcXVlc3QSDAoEcGF0aBgBIAEoCSIcChpNYWtlVXNlckRhdGFGb2xkZXJSZXNwb25zZSI4ChVEZWxldGVVc2VyRGF0YVJlcXVlc3QSDAoEcGF0aBgBIAEoCRIRCglyZWN1cnNpdmUYAiABKAgiGAoWRGVsZXRlVXNlckRhdGFSZXNwb25zZSJEChVSZW5hbWVVc2VyRGF0YVJlcXVlc3QSDAoEZnJvbRgBIAEoCRIKCgJ0bxgCIAEoCRIRCglvdmVyd3JpdGUYAyABKAgiGAoWUmVuYW1lVXNlckRhdGFSZXNwb25zZTKxBQoQV29ya2JlbmNoU2VydmljZRJTCg5TdGFydFdvcmtiZW5jaBIfLmFudmlsLnYxLlN0YXJ0V29ya2JlbmNoUmVxdWVzdBogLmFudmlsLnYxLlN0YXJ0V29ya2JlbmNoUmVzcG9uc2USTQoMU3RhdFVzZXJEYXRhEh0uYW52aWwudjEuU3RhdFVzZXJEYXRhUmVxdWVzdBoeLmFudmlsLnYxLlN0YXRVc2VyRGF0YVJlc3BvbnNlEk0KDExpc3RVc2VyRGF0YRIdLmFudmlsLnYxLkxpc3RVc2VyRGF0YVJlcXVlc3QaHi5hbnZpbC52MS5MaXN0VXNlckRhdGFSZXNwb25zZRJNCgxSZWFkVXNlckRhdGESHS5hbnZpbC52MS5SZWFkVXNlckRhdGFSZXF1ZXN0Gh4uYW52aWwudjEuUmVhZFVzZXJEYXRhUmVzcG9uc2USUAoNV3JpdGVVc2VyRGF0YRIeLmFudmlsLnYxLldyaXRlVXNlckRhdGFSZXF1ZXN0Gh8uYW52aWwudjEuV3JpdGVVc2VyRGF0YVJlc3BvbnNlEl8KEk1ha2VVc2VyRGF0YUZvbGRlchIjLmFudmlsLnYxLk1ha2VVc2VyRGF0YUZvbGRlclJlcXVlc3QaJC5hbnZpbC52MS5NYWtlVXNlckRhdGFGb2xkZXJSZXNwb25zZRJTCg5EZWxldGVVc2VyRGF0YRIfLmFudmlsLnYxLkRlbGV0ZVVzZXJEYXRhUmVxdWVzdBogLmFudmlsLnYxLkRlbGV0ZVVzZXJEYXRhUmVzcG9uc2USUwoOUmVuYW1lVXNlckRhdGESHy5hbnZpbC52MS5SZW5hbWVVc2VyRGF0YVJlcXVlc3QaIC5hbnZpbC52MS5SZW5hbWVVc2VyRGF0YVJlc3BvbnNlYgZwcm90bzM");
 
 /**
  * @generated from message anvil.v1.StartWorkbenchRequest
@@ -43,6 +43,284 @@ export const StartWorkbenchResponseSchema: GenMessage<StartWorkbenchResponse> = 
   messageDesc(file_anvil_v1_workbench, 1);
 
 /**
+ * @generated from message anvil.v1.StatUserDataRequest
+ */
+export type StatUserDataRequest = Message<"anvil.v1.StatUserDataRequest"> & {
+  /**
+   * @generated from field: string path = 1;
+   */
+  path: string;
+};
+
+/**
+ * Describes the message anvil.v1.StatUserDataRequest.
+ * Use `create(StatUserDataRequestSchema)` to create a new message.
+ */
+export const StatUserDataRequestSchema: GenMessage<StatUserDataRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_workbench, 2);
+
+/**
+ * @generated from message anvil.v1.StatUserDataResponse
+ */
+export type StatUserDataResponse = Message<"anvil.v1.StatUserDataResponse"> & {
+  /**
+   * @generated from field: bool folder = 1;
+   */
+  folder: boolean;
+
+  /**
+   * @generated from field: int64 size = 2;
+   */
+  size: bigint;
+
+  /**
+   * @generated from field: int64 modified_ms = 3;
+   */
+  modifiedMs: bigint;
+};
+
+/**
+ * Describes the message anvil.v1.StatUserDataResponse.
+ * Use `create(StatUserDataResponseSchema)` to create a new message.
+ */
+export const StatUserDataResponseSchema: GenMessage<StatUserDataResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_workbench, 3);
+
+/**
+ * @generated from message anvil.v1.ListUserDataRequest
+ */
+export type ListUserDataRequest = Message<"anvil.v1.ListUserDataRequest"> & {
+  /**
+   * @generated from field: string path = 1;
+   */
+  path: string;
+};
+
+/**
+ * Describes the message anvil.v1.ListUserDataRequest.
+ * Use `create(ListUserDataRequestSchema)` to create a new message.
+ */
+export const ListUserDataRequestSchema: GenMessage<ListUserDataRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_workbench, 4);
+
+/**
+ * @generated from message anvil.v1.UserDataEntry
+ */
+export type UserDataEntry = Message<"anvil.v1.UserDataEntry"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * @generated from field: bool folder = 2;
+   */
+  folder: boolean;
+};
+
+/**
+ * Describes the message anvil.v1.UserDataEntry.
+ * Use `create(UserDataEntrySchema)` to create a new message.
+ */
+export const UserDataEntrySchema: GenMessage<UserDataEntry> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_workbench, 5);
+
+/**
+ * @generated from message anvil.v1.ListUserDataResponse
+ */
+export type ListUserDataResponse = Message<"anvil.v1.ListUserDataResponse"> & {
+  /**
+   * @generated from field: repeated anvil.v1.UserDataEntry entries = 1;
+   */
+  entries: UserDataEntry[];
+};
+
+/**
+ * Describes the message anvil.v1.ListUserDataResponse.
+ * Use `create(ListUserDataResponseSchema)` to create a new message.
+ */
+export const ListUserDataResponseSchema: GenMessage<ListUserDataResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_workbench, 6);
+
+/**
+ * @generated from message anvil.v1.ReadUserDataRequest
+ */
+export type ReadUserDataRequest = Message<"anvil.v1.ReadUserDataRequest"> & {
+  /**
+   * @generated from field: string path = 1;
+   */
+  path: string;
+};
+
+/**
+ * Describes the message anvil.v1.ReadUserDataRequest.
+ * Use `create(ReadUserDataRequestSchema)` to create a new message.
+ */
+export const ReadUserDataRequestSchema: GenMessage<ReadUserDataRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_workbench, 7);
+
+/**
+ * @generated from message anvil.v1.ReadUserDataResponse
+ */
+export type ReadUserDataResponse = Message<"anvil.v1.ReadUserDataResponse"> & {
+  /**
+   * @generated from field: bytes content = 1;
+   */
+  content: Uint8Array;
+};
+
+/**
+ * Describes the message anvil.v1.ReadUserDataResponse.
+ * Use `create(ReadUserDataResponseSchema)` to create a new message.
+ */
+export const ReadUserDataResponseSchema: GenMessage<ReadUserDataResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_workbench, 8);
+
+/**
+ * @generated from message anvil.v1.WriteUserDataRequest
+ */
+export type WriteUserDataRequest = Message<"anvil.v1.WriteUserDataRequest"> & {
+  /**
+   * @generated from field: string path = 1;
+   */
+  path: string;
+
+  /**
+   * @generated from field: bytes content = 2;
+   */
+  content: Uint8Array;
+};
+
+/**
+ * Describes the message anvil.v1.WriteUserDataRequest.
+ * Use `create(WriteUserDataRequestSchema)` to create a new message.
+ */
+export const WriteUserDataRequestSchema: GenMessage<WriteUserDataRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_workbench, 9);
+
+/**
+ * @generated from message anvil.v1.WriteUserDataResponse
+ */
+export type WriteUserDataResponse = Message<"anvil.v1.WriteUserDataResponse"> & {
+};
+
+/**
+ * Describes the message anvil.v1.WriteUserDataResponse.
+ * Use `create(WriteUserDataResponseSchema)` to create a new message.
+ */
+export const WriteUserDataResponseSchema: GenMessage<WriteUserDataResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_workbench, 10);
+
+/**
+ * @generated from message anvil.v1.MakeUserDataFolderRequest
+ */
+export type MakeUserDataFolderRequest = Message<"anvil.v1.MakeUserDataFolderRequest"> & {
+  /**
+   * @generated from field: string path = 1;
+   */
+  path: string;
+};
+
+/**
+ * Describes the message anvil.v1.MakeUserDataFolderRequest.
+ * Use `create(MakeUserDataFolderRequestSchema)` to create a new message.
+ */
+export const MakeUserDataFolderRequestSchema: GenMessage<MakeUserDataFolderRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_workbench, 11);
+
+/**
+ * @generated from message anvil.v1.MakeUserDataFolderResponse
+ */
+export type MakeUserDataFolderResponse = Message<"anvil.v1.MakeUserDataFolderResponse"> & {
+};
+
+/**
+ * Describes the message anvil.v1.MakeUserDataFolderResponse.
+ * Use `create(MakeUserDataFolderResponseSchema)` to create a new message.
+ */
+export const MakeUserDataFolderResponseSchema: GenMessage<MakeUserDataFolderResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_workbench, 12);
+
+/**
+ * @generated from message anvil.v1.DeleteUserDataRequest
+ */
+export type DeleteUserDataRequest = Message<"anvil.v1.DeleteUserDataRequest"> & {
+  /**
+   * @generated from field: string path = 1;
+   */
+  path: string;
+
+  /**
+   * A folder with what is in it; without it, only an empty folder or a file.
+   *
+   * @generated from field: bool recursive = 2;
+   */
+  recursive: boolean;
+};
+
+/**
+ * Describes the message anvil.v1.DeleteUserDataRequest.
+ * Use `create(DeleteUserDataRequestSchema)` to create a new message.
+ */
+export const DeleteUserDataRequestSchema: GenMessage<DeleteUserDataRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_workbench, 13);
+
+/**
+ * @generated from message anvil.v1.DeleteUserDataResponse
+ */
+export type DeleteUserDataResponse = Message<"anvil.v1.DeleteUserDataResponse"> & {
+};
+
+/**
+ * Describes the message anvil.v1.DeleteUserDataResponse.
+ * Use `create(DeleteUserDataResponseSchema)` to create a new message.
+ */
+export const DeleteUserDataResponseSchema: GenMessage<DeleteUserDataResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_workbench, 14);
+
+/**
+ * @generated from message anvil.v1.RenameUserDataRequest
+ */
+export type RenameUserDataRequest = Message<"anvil.v1.RenameUserDataRequest"> & {
+  /**
+   * @generated from field: string from = 1;
+   */
+  from: string;
+
+  /**
+   * @generated from field: string to = 2;
+   */
+  to: string;
+
+  /**
+   * Replace what is at `to`; without it, a `to` that exists is ALREADY_EXISTS.
+   *
+   * @generated from field: bool overwrite = 3;
+   */
+  overwrite: boolean;
+};
+
+/**
+ * Describes the message anvil.v1.RenameUserDataRequest.
+ * Use `create(RenameUserDataRequestSchema)` to create a new message.
+ */
+export const RenameUserDataRequestSchema: GenMessage<RenameUserDataRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_workbench, 15);
+
+/**
+ * @generated from message anvil.v1.RenameUserDataResponse
+ */
+export type RenameUserDataResponse = Message<"anvil.v1.RenameUserDataResponse"> & {
+};
+
+/**
+ * Describes the message anvil.v1.RenameUserDataResponse.
+ * Use `create(RenameUserDataResponseSchema)` to create a new message.
+ */
+export const RenameUserDataResponseSchema: GenMessage<RenameUserDataResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_workbench, 16);
+
+/**
  * The Workbench sub-tab's server (docs/decisions.md, Workbench relay). The page reaches it over the WebSocket at
  * /workbench/socket, which takes the token from StartWorkbench as its subprotocol; the app relays it over IPC instead.
  *
@@ -59,6 +337,69 @@ export const WorkbenchService: GenService<{
     methodKind: "unary";
     input: typeof StartWorkbenchRequestSchema;
     output: typeof StartWorkbenchResponseSchema;
+  },
+  /**
+   * The workbench's user data (VS Code's `vscode-userdata:`: settings, keybindings, snippets, profiles), kept on disk
+   * in Anvil's data folder (`workbench/user/`) so it survives a reload. Each path is relative to that folder,
+   * '/'-separated; one that leaves it is refused. A missing file or folder is NOT_FOUND, one already there
+   * ALREADY_EXISTS.
+   *
+   * @generated from rpc anvil.v1.WorkbenchService.StatUserData
+   */
+  statUserData: {
+    methodKind: "unary";
+    input: typeof StatUserDataRequestSchema;
+    output: typeof StatUserDataResponseSchema;
+  },
+  /**
+   * @generated from rpc anvil.v1.WorkbenchService.ListUserData
+   */
+  listUserData: {
+    methodKind: "unary";
+    input: typeof ListUserDataRequestSchema;
+    output: typeof ListUserDataResponseSchema;
+  },
+  /**
+   * @generated from rpc anvil.v1.WorkbenchService.ReadUserData
+   */
+  readUserData: {
+    methodKind: "unary";
+    input: typeof ReadUserDataRequestSchema;
+    output: typeof ReadUserDataResponseSchema;
+  },
+  /**
+   * Creates the file, or replaces it whole; its folder must exist.
+   *
+   * @generated from rpc anvil.v1.WorkbenchService.WriteUserData
+   */
+  writeUserData: {
+    methodKind: "unary";
+    input: typeof WriteUserDataRequestSchema;
+    output: typeof WriteUserDataResponseSchema;
+  },
+  /**
+   * @generated from rpc anvil.v1.WorkbenchService.MakeUserDataFolder
+   */
+  makeUserDataFolder: {
+    methodKind: "unary";
+    input: typeof MakeUserDataFolderRequestSchema;
+    output: typeof MakeUserDataFolderResponseSchema;
+  },
+  /**
+   * @generated from rpc anvil.v1.WorkbenchService.DeleteUserData
+   */
+  deleteUserData: {
+    methodKind: "unary";
+    input: typeof DeleteUserDataRequestSchema;
+    output: typeof DeleteUserDataResponseSchema;
+  },
+  /**
+   * @generated from rpc anvil.v1.WorkbenchService.RenameUserData
+   */
+  renameUserData: {
+    methodKind: "unary";
+    input: typeof RenameUserDataRequestSchema;
+    output: typeof RenameUserDataResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_anvil_v1_workbench, 0);

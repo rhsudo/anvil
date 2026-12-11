@@ -6,7 +6,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
-	import { ConnectError } from '@connectrpc/connect';
+	import { Code, ConnectError } from '@connectrpc/connect';
+	import type { UserData, UserDataError } from '@anvil/workbench';
 	import { workbench } from '#lib/api.ts';
 	import { inTauri, IpcSocket } from '#lib/ipc.ts';
 
@@ -29,6 +30,25 @@
 		return { message: String(e) };
 	}
 
+	/** The workbench's settings on Anvil's disk (WorkbenchService's user-data calls), failures in the kinds VS Code
+	 * tells apart. */
+	function userData(Failure: typeof UserDataError): UserData {
+		const fail = (e: unknown): never => {
+			const c = ConnectError.from(e);
+			throw new Failure(c.rawMessage, c.code === Code.NotFound ? 'missing' : c.code === Code.AlreadyExists ? 'exists' : 'other');
+		};
+		return {
+			stat: (path) =>
+				workbench.statUserData({ path }).then((s) => ({ folder: s.folder, size: Number(s.size), modifiedMs: Number(s.modifiedMs) }), fail),
+			list: (path) => workbench.listUserData({ path }).then((r) => r.entries.map(({ name, folder }) => ({ name, folder })), fail),
+			read: (path) => workbench.readUserData({ path }).then((r) => r.content, fail),
+			write: (path, content) => workbench.writeUserData({ path, content }).then(() => undefined, fail),
+			makeFolder: (path) => workbench.makeUserDataFolder({ path }).then(() => undefined, fail),
+			delete: (path, recursive) => workbench.deleteUserData({ path, recursive }).then(() => undefined, fail),
+			rename: (from, to, overwrite) => workbench.renameUserData({ from, to, overwrite }).then(() => undefined, fail)
+		};
+	}
+
 	onMount(() => {
 		const folder = page.url.searchParams.get('path') ?? '';
 		void (async () => {
@@ -36,7 +56,7 @@
 				if (!folder) throw new Error('No folder to open');
 				// Starts the server (or says why it can't) and gives the browser's relay its token.
 				const { token } = await workbench.startWorkbench({});
-				const { runWorkbenchCommand, saveWorkbenchState, startWorkbench } = await import('@anvil/workbench');
+				const { runWorkbenchCommand, saveWorkbenchState, startWorkbench, UserDataError } = await import('@anvil/workbench');
 				// The pane asks before it moves to another folder, so this folder's open editors come back.
 				addEventListener('message', (event: MessageEvent<{ type?: string; id?: string } | null>) => {
 					if (event.source !== parent || event.origin !== location.origin) return;
@@ -51,6 +71,8 @@
 				});
 				await startWorkbench(host, {
 					folder,
+					userData: userData(UserDataError),
+					resources: inTauri() ? 'anvil-resource://localhost/' : `${location.origin}/workbench/resource`,
 					relay: { token, ipc: inTauri() ? (query) => new IpcSocket(query, undefined, undefined, 'workbench') : undefined }
 				});
 				tell({ type: 'ready' });

@@ -8,6 +8,19 @@ service WorkbenchService {
   // Starts the workbench's server if it is not running; fails with the reason it could not start. Returns the secret
   // the WebSocket requires, new each time Anvil starts.
   rpc StartWorkbench(StartWorkbenchRequest) returns (StartWorkbenchResponse);
+
+  // The workbench's user data (VS Code's `vscode-userdata:`: settings, keybindings, snippets, profiles), kept on disk
+  // in Anvil's data folder (`workbench/user/`) so it survives a reload. Each path is relative to that folder,
+  // '/'-separated; one that leaves it is refused. A missing file or folder is NOT_FOUND, one already there
+  // ALREADY_EXISTS.
+  rpc StatUserData(StatUserDataRequest) returns (StatUserDataResponse);
+  rpc ListUserData(ListUserDataRequest) returns (ListUserDataResponse);
+  rpc ReadUserData(ReadUserDataRequest) returns (ReadUserDataResponse);
+  // Creates the file, or replaces it whole; its folder must exist.
+  rpc WriteUserData(WriteUserDataRequest) returns (WriteUserDataResponse);
+  rpc MakeUserDataFolder(MakeUserDataFolderRequest) returns (MakeUserDataFolderResponse);
+  rpc DeleteUserData(DeleteUserDataRequest) returns (DeleteUserDataResponse);
+  rpc RenameUserData(RenameUserDataRequest) returns (RenameUserDataResponse);
 }
 
 message StartWorkbenchRequest {}
@@ -15,3 +28,64 @@ message StartWorkbenchRequest {}
 message StartWorkbenchResponse {
   string token = 1;
 }
+
+message StatUserDataRequest {
+  string path = 1;
+}
+
+message StatUserDataResponse {
+  bool folder = 1;
+  int64 size = 2;
+  int64 modified_ms = 3;
+}
+
+message ListUserDataRequest {
+  string path = 1;
+}
+
+message UserDataEntry {
+  string name = 1;
+  bool folder = 2;
+}
+
+message ListUserDataResponse {
+  repeated UserDataEntry entries = 1;
+}
+
+message ReadUserDataRequest {
+  string path = 1;
+}
+
+message ReadUserDataResponse {
+  bytes content = 1;
+}
+
+message WriteUserDataRequest {
+  string path = 1;
+  bytes content = 2;
+}
+
+message WriteUserDataResponse {}
+
+message MakeUserDataFolderRequest {
+  string path = 1;
+}
+
+message MakeUserDataFolderResponse {}
+
+message DeleteUserDataRequest {
+  string path = 1;
+  // A folder with what is in it; without it, only an empty folder or a file.
+  bool recursive = 2;
+}
+
+message DeleteUserDataResponse {}
+
+message RenameUserDataRequest {
+  string from = 1;
+  string to = 2;
+  // Replace what is at `to`; without it, a `to` that exists is ALREADY_EXISTS.
+  bool overwrite = 3;
+}
+
+message RenameUserDataResponse {}

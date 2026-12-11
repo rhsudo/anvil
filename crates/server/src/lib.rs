@@ -306,6 +306,7 @@ pub fn app(actors: &Actors) -> Router {
     .register(connect);
     let sessions = actors.terminals.clone();
     let workbench = actors.workbench.clone();
+    let resources = actors.workbench.clone();
     Router::new()
         .route("/api/health", get(|| async { "ok" }))
         .nest_service("/api", connect.into_axum_service())
@@ -316,6 +317,15 @@ pub fn app(actors: &Actors) -> Router {
                     local::terminals::socket(sessions.clone(), id, headers, ws)
                 },
             ),
+        )
+        .route(
+            "/workbench/resource",
+            get(move |uri: Uri, headers: HeaderMap| {
+                let resources = resources.clone();
+                async move {
+                    workbench::resource(resources, uri.query().unwrap_or_default(), headers).await
+                }
+            }),
         )
         .route(
             "/workbench/socket",
