@@ -2064,12 +2064,25 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
             self.ledger.clone(),
             m.id.trim().to_owned(),
         );
-        // The page says "Checking…" on this step meanwhile, and the reader can't tick it.
-        if let Err(e) = verifying(&pool, &r.goal, r.n, &id).await {
-            self.busy.remove(&r.goal);
-            return Reply::now(Err(e.into()));
-        }
         let actor = Actor::Session(m.session.clone());
+        // The page says "Checking…" on this step meanwhile, and the reader can't tick it.
+        let marked = async {
+            let mut tx = pool.begin().await?;
+            verifying(&mut tx, &r.goal, r.n, &id).await?;
+            let change = group_change(
+                &r.goal,
+                r.n,
+                "verifying",
+                Value::Null,
+                json!({ "step": id }),
+            );
+            ledger::record(&mut tx, &actor, change).await?;
+            ledger.commit(tx).await
+        };
+        if let Err(e) = marked.await {
+            self.busy.remove(&r.goal);
+            return Reply::now(Err(e));
+        }
         Reply::then(async move {
             let (passed, output) = run_verify(&r.worktree, &verify, VERIFY_LIMIT).await;
             let written = async {
@@ -2095,12 +2108,11 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
                     json!({ "step": id, "done": passed, "verified": true }),
                 );
                 ledger::record(&mut tx, &actor, change).await?;
+                // The result and the end of "Checking…" are one change.
+                verifying(&mut tx, &r.goal, r.n, "").await?;
                 ledger.commit(tx).await
             }
             .await;
-            if let Err(e) = verifying(&pool, &r.goal, r.n, "").await {
-                eprintln!("anvil: clearing a step's verify mark failed: {e:?}");
-            }
             move |s: &mut GoalsServer| {
                 s.busy.remove(&r.goal);
                 written.map(|_| (passed, output))
@@ -2255,13 +2267,19 @@ impl HandleCall<goal::CancelGroup> for GoalsServer {
     }
 }
 
-/// Marks `step` as the group's step whose verify runs now ('' when none).
-async fn verifying(pool: &SqlitePool, goal: &str, n: i64, step: &str) -> Result<(), sqlx::Error> {
+/// Marks `step` as the group's step whose verify runs now ('' when none), in the caller's transaction (it records the
+/// change).
+async fn verifying(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    goal: &str,
+    n: i64,
+    step: &str,
+) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE goal_groups SET verifying = ? WHERE goal_id = ? AND n = ?")
         .bind(step)
         .bind(goal)
         .bind(n)
-        .execute(pool)
+        .execute(&mut **tx)
         .await
         .map(|_| ())
 }
