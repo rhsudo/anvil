@@ -26,7 +26,7 @@ scripts/test-changed.sh                      # the tests a change touches (-n pr
 just perf                                    # the perf spec, on request only
 ```
 
-Run only what a change touches, once. The full suites take about 10 minutes; CI runs them.
+Run only what a change touches, once. The full suites take about 15 minutes; CI runs them.
 
 ## Tests
 
