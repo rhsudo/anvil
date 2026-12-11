@@ -526,3 +526,44 @@ async fn extension_files_are_served_and_nothing_else() {
     }
     assert_eq!(get(builtin.join("icon.svg"), "cross-site").await.0, 403);
 }
+
+/// The app's webview host serves the UI build's assets (VS Code's webview host among them) and nothing else: no API,
+/// no page, and not to a non-loopback `Host`.
+#[tokio::test]
+async fn the_webview_host_serves_only_the_built_assets() {
+    let origin = anvil_server::start_webview_host().await.unwrap();
+    assert!(origin.starts_with("http://127.0.0.1:"), "{origin}");
+    let get = |path: &str, host: Option<&str>| {
+        let mut req = reqwest::Client::new().get(format!("{origin}{path}"));
+        if let Some(h) = host {
+            req = req.header("host", h);
+        }
+        async move { req.send().await.unwrap().status().as_u16() }
+    };
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/build/_app/immutable/assets");
+    if let Some(asset) = std::fs::read_dir(&assets).ok().and_then(|mut d| d.next()) {
+        let name = asset.unwrap().file_name().into_string().unwrap();
+        assert_eq!(
+            get(&format!("/_app/immutable/assets/{name}"), None).await,
+            200
+        );
+        assert_eq!(
+            get(
+                &format!("/_app/immutable/assets/{name}"),
+                Some("evil.example")
+            )
+            .await,
+            403
+        );
+    }
+    for path in [
+        "/",
+        "/index.html",
+        "/api/health",
+        "/api/anvil.v1.WorkbenchService/StartWorkbench",
+        "/workbench/socket",
+        "/_app/immutable/assets/../../index.html",
+    ] {
+        assert_eq!(get(path, None).await, 404, "{path}");
+    }
+}

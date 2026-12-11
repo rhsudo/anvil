@@ -51,6 +51,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         workbench: WorkbenchViews::new(actors.workbench.clone()),
                         actors,
                         _lock: lock,
+                        webview: Default::default(),
                     });
                 }
                 // Another Anvil on this database, or its socket can't be served: say so, then quit.
@@ -95,7 +96,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             terminal_close,
             workbench_open,
             workbench_send,
-            workbench_close
+            workbench_close,
+            webview_host
         ])
         .run(tauri::generate_context!())?;
     Ok(())
@@ -150,6 +152,18 @@ struct Backend {
     workbench: WorkbenchViews,
     actors: Actors,
     _lock: Lock,
+    webview: anvil_server::WebviewHost,
+}
+
+/// Where the workbench's webviews load their frame in the app (`anvil_server::webview_host`), started on first use.
+#[tauri::command]
+async fn webview_host(app: AppHandle) -> Result<String, String> {
+    let backend = app.try_state::<Backend>().ok_or("Anvil did not start")?;
+    backend
+        .webview
+        .origin()
+        .await
+        .map_err(|e| format!("the webview host: {e}"))
 }
 
 #[derive(Deserialize)]

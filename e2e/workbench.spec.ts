@@ -428,3 +428,19 @@ test('extensions: a theme installed on the server applies its colours, and its i
 		execFileSync(server, ['--server-data-dir', serverData, '--uninstall-extension', THEME]);
 	}
 });
+
+// The workbench gaps (ANVI-130): webviews render.
+
+test('webviews: Markdown Preview renders the file, in the theme rather than on a white page', async ({ page }) => {
+	test.setTimeout(180_000);
+	const wb = await openWorkbench(page, repo());
+	await wb.getByRole('treeitem', { name: 'README.md' }).dblclick();
+	await command(page, wb, 'Markdown: Open Preview to the Side');
+	const frame = wb.locator('iframe.webview').first();
+	await expect(frame).toBeVisible({ timeout: 30_000 });
+	// The webview's content sits two frames down: its host, then the content frame.
+	const preview = wb.frameLocator('iframe.webview').first().frameLocator('iframe#active-frame');
+	await expect(preview.getByRole('heading', { name: 'Hello from the workbench' })).toBeVisible({ timeout: 30_000 });
+	// A frame whose colour scheme differs from its page's is painted white behind it.
+	expect(await frame.evaluate((f) => getComputedStyle(f).colorScheme)).toBe('normal');
+});
