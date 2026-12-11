@@ -87,9 +87,15 @@ process.stdin.on('data', (chunk) => {
 		if (ch === '\x03') process.exit(0);
 		// Ctrl+L repaints, as Claude Code's does (Anvil sends it when a view attaches): it is never part of the line.
 		if (ch === '\x0c') continue;
+		// ESC CR is a new line in the prompt, as in Claude Code and pi (Shift+Enter in Anvil's terminal): not a submit.
+		if (ch === '\r' && line.endsWith('\x1b')) {
+			line = `${line.slice(0, -1)}\n`;
+			process.stdout.write('⏎');
+			continue;
+		}
 		if (ch !== '\r') {
 			line += ch;
-			process.stdout.write(ch);
+			if (ch !== '\x1b') process.stdout.write(ch);
 			continue;
 		}
 		process.stdout.write('\r\n');
@@ -153,7 +159,7 @@ process.stdin.on('data', (chunk) => {
 		}
 		else {
 			transcript('user', line);
-			process.stdout.write(`you said: ${line}\r\n`);
+			process.stdout.write(`you said: ${line.replaceAll('\n', '⏎')}\r\n`);
 		}
 		line = '';
 	}
