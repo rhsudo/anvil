@@ -29,7 +29,10 @@ esac
 sha="$(get "$pin" "sha256['$platform']")"
 [ -n "$sha" ] && [ "$sha" != undefined ] || { echo "no sha256 pinned for $platform" >&2; exit 1; }
 dest="$root/target/workbench-server/$version"
+# The app bundles target/workbench-server whole: keep only the pinned version there (its tarball stays in the cache).
+prune() { find "$root/target/workbench-server" -mindepth 1 -maxdepth 1 ! -name "$version" -exec rm -rf {} +; }
 if [ "$(get "$dest/product.json" commit 2>/dev/null)" = "$commit" ]; then
+  prune
   echo "already at $dest"
   exit 0
 fi
@@ -53,4 +56,5 @@ rm -rf "$dest"
 mkdir -p "$(dirname "$dest")"
 mv "$tmp/vscode-reh-$platform" "$dest"
 rmdir "$tmp"
+prune
 echo "unpacked $dest"

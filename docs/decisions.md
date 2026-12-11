@@ -545,8 +545,18 @@ workspace is `vscode-remote`.
   Docker build uses bookworm, as CI's container is, so the native modules match its glibc, and clang 16, because
   gcc 12 cannot compile Electron's V8 headers.
   `scripts/fetch-workbench-server.sh` downloads one, checks its sha256 and unpacks it into
-  `target/workbench-server/<version>`, which CI's Rust cache keeps. The package needs a token to read: CI passes the
-  `PACKAGES_TOKEN` secret as `FORGEJO_TOKEN`. Release builds bundle the server (the publish goal).
+  `target/workbench-server/<version>`, which CI's Rust cache keeps, and keeps only that version there. The package
+  needs a token to read: CI passes the `PACKAGES_TOKEN` secret as `FORGEJO_TOKEN`; a machine whose cache
+  (`~/.cache/anvil`) already holds the tarball needs none.
+- **The app carries it** (corrected 2026-12-10). Tauri's `beforeBuildCommand` and `beforeDevCommand` run the fetch,
+  and `bundle.resources` copies `target/workbench-server/` into `Anvil.app/Contents/Resources/`. A build without it
+  fails rather than shipping. At run time `default_server()` looks beside the running program (`Resources/` in the
+  app, `target/` for a cargo build) or at `ANVIL_WORKBENCH_SERVER`. Never at the checkout: group 1 baked
+  `CARGO_MANIFEST_DIR` in as a shortcut and the built app worked only next to its source; CI now fails on that.
+- **No redistribution.** The tarball lives only in the owner's Forgejo package and inside the app; it is never
+  published on its own. A fork builds and hosts its own: set `package` in `server.json` to the fork's Forgejo generic
+  package, run `just workbench-server-build <platform>` (it uploads there and prints the sha256), paste the sums into
+  `server.json`, and give its CI a token to read the package.
 - **To bump:**
   1. Pick a `monaco-vscode-api` release.
   2. Set its `config.vscode` version and commit in `server.json`.

@@ -1,7 +1,10 @@
 import { defineConfig } from '@playwright/test';
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+// The workbench server the fetch script unpacked into this checkout (the app carries its own).
+const pin = JSON.parse(readFileSync(join(import.meta.dirname, 'packages/workbench/server.json'), 'utf8')) as { vscode: { version: string } };
 
 // CI sets ANVIL_E2E_PORT per run: runs share the runner's network, and two at once must not share a port.
 const addr = `127.0.0.1:${process.env.ANVIL_E2E_PORT ?? '7880'}`;
@@ -32,6 +35,6 @@ export default defineConfig({
 		reuseExistingServer: false,
 		// pi is the fake (tests/fake-pi), never the real one, with the sample models.json in a temporary config dir.
 		// No session tool installs: they fetch from the network, and the sessions here run a fake CLI.
-		env: { ANVIL_SESSION_TOOLS: 'off', ANVIL_ADDR: addr, ANVIL_DB: join(data, 'anvil.db'), ANVIL_PI: join(import.meta.dirname, 'tests/fake-pi/fake-pi.mjs'), ANVIL_PI_DIR: piDir }
+		env: { ANVIL_SESSION_TOOLS: 'off', ANVIL_ADDR: addr, ANVIL_DB: join(data, 'anvil.db'), ANVIL_PI: join(import.meta.dirname, 'tests/fake-pi/fake-pi.mjs'), ANVIL_PI_DIR: piDir, ANVIL_WORKBENCH_SERVER: join(import.meta.dirname, 'target/workbench-server', pin.vscode.version) }
 	}
 });

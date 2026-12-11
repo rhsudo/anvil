@@ -43,6 +43,11 @@ cargo fmt --all --check
 cargo clippy --workspace --exclude anvil-app --all-targets -- -D warnings
 # The workbench's server, for crates/server/tests/workbench.rs: unpacked into target/, so the Rust cache keeps it.
 scripts/fetch-workbench-server.sh
+# The built app runs away from its source: no runtime code may bake the checkout's path in.
+if git grep -n 'CARGO_MANIFEST_DIR' -- crates/core/src crates/server/src app/src-tauri/src; then
+  echo "runtime code above names the checkout (CARGO_MANIFEST_DIR); the app must not depend on it" >&2
+  exit 1
+fi
 cargo test -p anvil-core -p anvil-server
 
 (cd ui && npm run check && npm run lint && npm run test && npm run build)
