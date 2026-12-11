@@ -45,6 +45,12 @@
 		};
 	});
 	function menu(id: string) {
+		// The menu's keys reach this page even while the workbench has the keyboard: then they are the workbench's.
+		const focused = document.activeElement;
+		if (focused instanceof HTMLIFrameElement && focused.title === 'Workbench') {
+			focused.contentWindow?.postMessage({ type: 'menu', id }, location.origin);
+			return;
+		}
 		if (id === 'close-tab' && showing) close(showing);
 		else if (id === 'settings') void goto(resolve('/'));
 	}

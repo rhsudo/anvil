@@ -8,7 +8,8 @@
   },
   "scripts": {
     "check": "tsc --noEmit",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test": "f() { node --test --test-name-pattern=\"${1:-.}\" 'src/**/*.test.ts'; }; f"
   },
   "dependencies": {
     "@codingame/monaco-vscode-accessibility-service-override": "40.1.0",
@@ -60,6 +61,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.12",
     "eslint": "^10.15.0",
     "globals": "^17.14.0",
     "typescript": "^6.0.3",

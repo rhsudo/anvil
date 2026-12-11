@@ -587,3 +587,21 @@ workspace is `vscode-remote`.
   - The iframe also keeps VS Code's CSS and its keys inside its own page.
 - **The sub-tab** is leftmost and the default on a Local changes tab. It mounts on first view and stays mounted, so
   switching to Changes and back keeps the workbench.
+
+## Workbench extensions and keys (decided 2026-12-10; goal "Port Chase", group 3)
+
+- **Extensions are the reader's choice.** The gallery is Open VSX only (no Microsoft Marketplace, so no Copilot).
+  `extensions.autoUpdate` and `extensions.autoCheckUpdates` default to off, and nothing is preinstalled or
+  recommended (`packages/workbench/src/shell/product.ts`, checked by its unit test). VS Code's publisher-trust dialog
+  shows the publisher and whether it is verified before the first install from that publisher.
+- **No signature check.** Code - OSS has no signature verifier (Microsoft's `vsce-sign` is not open source). With the
+  check on, every install fails with "Install Anyway". Anvil seeds the server's machine settings
+  (`<data>/workbench/data/Machine/settings.json`, the workbench's "Remote" settings) with
+  `extensions.verifySignature: false` once, when the file doesn't exist yet. VSCodium does the same. The reader can
+  turn it back on there.
+- **Switching folders.** The one iframe moves to the new folder. First it asks the workbench to save its state, and
+  waits at most 2 s. VS Code's own save on shutdown is not waited for, so without this a folder's open editors were
+  lost.
+- **Keys.** The iframe gets the keys while it has focus, and Anvil gets them otherwise. The app's menu accelerators
+  (⌘W, ⌘,) reach Anvil's page even while the workbench has focus. Then Anvil passes them on: ⌘W closes the
+  workbench's editor and ⌘, opens its settings.
