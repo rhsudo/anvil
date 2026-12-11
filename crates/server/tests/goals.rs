@@ -1119,7 +1119,8 @@ async fn the_review_runs_beside_the_tests() {
     assert_eq!(a.pi_prompts().lines().count(), 1);
 }
 
-/// A review the reader already ran on the worktree at this head counts: pi isn't asked again.
+/// A review the reader already ran on the worktree at this head counts: pi isn't asked again. The Local page's
+/// default, All changes, stores the working tree's token as its head, not the commit.
 #[tokio::test]
 async fn a_review_already_written_at_the_head_is_kept() {
     let a = setup().await;
@@ -1128,7 +1129,7 @@ async fn a_review_already_written_at_the_head_is_kept() {
     group_one_done(&a, &goal, &session, "a\n").await;
     touched_tests(&a, &goal, &["true"]);
     let wt = worktree(&a, &goal, 1);
-    let local = json!({ "local": { "path": wt, "mode": "committed", "base": "origin/main" } });
+    let local = json!({ "local": { "path": wt, "mode": "", "base": "origin/main" } });
     let mut rx = stream(
         &a.base,
         "AiReviewService/WatchAiReview",
@@ -1155,6 +1156,38 @@ async fn a_review_already_written_at_the_head_is_kept() {
     .expect("the reader's review is written");
     finished(&a, &session).await;
     assert_eq!(a.pi_prompts().lines().count(), 1, "one review for one head");
+}
+
+/// A review finish_group started that is stopped from the model queue ends the call, and no other review starts.
+#[tokio::test]
+async fn a_review_stopped_from_the_queue_ends_finish_group_and_starts_no_other() {
+    let a = setup_with(&[("FAKE_PI_DELAY_MS", "500")]).await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    touched_tests(&a, &goal, &["true"]);
+    let wt = worktree(&a, &goal, 1);
+    let local = json!({ "local": { "path": wt, "mode": "committed", "base": "origin/main" } });
+    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    session_until(&a.base, &session, |s| s["finishing"] == "review").await;
+    a.ok("AiReviewService/CancelAiReview", json!({ "pr": local }))
+        .await;
+    let r = tokio::time::timeout(Duration::from_secs(10), call)
+        .await
+        .expect("the call ends with the review")
+        .unwrap();
+    assert!(r.contains("ended without a result"), "{r}");
+    // Nothing runs after the call: no second review was started.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let mut rx = stream(
+        &a.base,
+        "AiReviewService/WatchAiReview",
+        json!({ "pr": local }),
+    )
+    .await;
+    let now = rx.recv().await.unwrap();
+    assert!(now.get("running").is_none(), "{now}");
+    assert_eq!(a.pi_prompts().lines().count(), 1, "{}", a.pi_prompts());
 }
 
 /// Group `n`'s review stages on the goal: their JSON.
