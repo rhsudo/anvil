@@ -86,7 +86,7 @@ test('an agent terminal runs in the dock, survives a reload and a second tab, an
 		await page.getByRole('button', { name: 'Start' }).click();
 		const dock = page.getByTestId('repo-side-panel');
 		await expect(dock.getByRole('button', { name: 'Switch session' })).toContainText('fix the bug');
-		await expect(screen(page)).toContainText(/argv:--mcp-config\|\/[^|]*\/terminal\/claude-mcp\.json\|--session-id\|[0-9a-f-]{36}\|--\|fix the bug/);
+		await expect(screen(page)).toContainText(/argv:--mcp-config\|\/[^|]*\/terminal\/claude-mcp\.json\|--settings\|\/[^|]*\/terminal\/claude-repo-settings\.json\|--session-id\|[0-9a-f-]{36}\|--\|fix the bug/);
 		await say(page, 'hello');
 		await expect(screen(page)).toContainText('you said: hello');
 
@@ -243,7 +243,7 @@ test('New session resumes a conversation by its id', async ({ page }) => {
 		await page.getByLabel('Resume a conversation (optional)').fill('conv-42');
 		await expect(editor(page, 'First prompt')).toHaveCount(0);
 		await page.getByRole('button', { name: 'Start' }).click();
-		await expect(screen(page)).toContainText(/argv:--mcp-config\|\/[^|]*\/terminal\/claude-mcp\.json\|--resume\|conv-42ready/);
+		await expect(screen(page)).toContainText(/argv:--mcp-config\|\/[^|]*\/terminal\/claude-mcp\.json\|--settings\|\/[^|]*\/terminal\/claude-repo-settings\.json\|--resume\|conv-42ready/);
 		await stopAndDismiss(page);
 	} finally {
 		await setCommands(page, '');
@@ -290,7 +290,7 @@ test('after the terminal helper crashes, an agent session shows its last screen 
 		process.kill(await helperPid(), 'SIGKILL');
 		await expect(page.getByTestId('last-screen')).toContainText('you said: remember me');
 		await page.getByRole('button', { name: 'Resume' }).click();
-		await expect(screen(page)).toContainText(/argv:--mcp-config\|\/[^|]*\/terminal\/claude-mcp\.json\|--resume\|[0-9a-f-]{36}ready/);
+		await expect(screen(page)).toContainText(/argv:--mcp-config\|\/[^|]*\/terminal\/claude-mcp\.json\|--settings\|\/[^|]*\/terminal\/claude-repo-settings\.json\|--resume\|[0-9a-f-]{36}ready/);
 		await say(page, 'back again');
 		await expect(screen(page)).toContainText('you said: back again');
 

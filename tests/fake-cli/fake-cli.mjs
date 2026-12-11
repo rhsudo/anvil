@@ -115,6 +115,20 @@ process.stdin.on('data', (chunk) => {
 				process.stdout.write(`plan: ${h.permissionDecision ?? 'no gate'} ${(h.permissionDecisionReason ?? '').replaceAll('\n', ' ')}\r\n`);
 			});
 			process.stdout.write('plan waiting\r\n');
+		} else if (line === 'posttool') {
+			// Claude Code after a tool: the PostToolUse hook from its settings (`--settings` for an ordinary session,
+			// its config directory for a purpose one), whose context goes to the model; here, to the screen.
+			const given = process.argv.indexOf('--settings');
+			const file = given >= 0 ? process.argv[given + 1] : `${process.env.CLAUDE_CONFIG_DIR}/settings.json`;
+			const { command } = JSON.parse(readFileSync(file, 'utf8')).hooks.PostToolUse[0].hooks[0];
+			const hook = spawn('sh', ['-c', command]);
+			hook.stdin.end(JSON.stringify({ hook_event_name: 'PostToolUse', tool_name: 'Bash' }));
+			let out = '';
+			hook.stdout.on('data', (d) => (out += d));
+			hook.on('close', () => {
+				const context = JSON.parse(out || '{}').hookSpecificOutput?.additionalContext;
+				process.stdout.write(`context: ${context ? context.replaceAll('\n', ' ') : 'none'}\r\n`);
+			});
 		} else if (line.startsWith('make ')) {
 			writeFileSync(line.slice(5), 'made\n');
 			process.stdout.write('made\r\n');

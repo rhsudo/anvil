@@ -150,6 +150,14 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
         )
     );
     assert!(root.join("pi/extensions/anvil-git.ts").exists());
+    // The inbox's extension: for purpose sessions in Anvil's pi directory, for the others beside their MCP entry.
+    for at in ["pi/extensions/anvil-inbox.ts", "terminal/anvil-inbox.ts"] {
+        let inbox = std::fs::read_to_string(root.join(at)).unwrap();
+        assert!(
+            inbox.contains("const SOCKET = \"/data/Application Support/a.sock\";"),
+            "{at}: {inbox}"
+        );
+    }
     let pi_stop = std::fs::read_to_string(root.join("pi/extensions/anvil-stop.ts")).unwrap();
     assert!(
         pi_stop.contains("const SOCKET = \"/data/Application Support/a.sock\";")
@@ -297,6 +305,109 @@ fn commands_name_existing_tools() {
         assert!(
             tools.iter().any(|t| t == step),
             "{step} is not a tool: {tools:?}"
+        );
+    }
+}
+
+/// The inbox's pi extension (`kit/pi/anvil-inbox.ts`), as Anvil installs it, against a stand-in socket: what Anvil
+/// hands over reaches the agent after a tool and before pi settles, and its system prompt sends the agent to the inbox.
+#[test]
+fn pi_extension_delivers_inbox_messages() {
+    use std::io::{BufRead, BufReader, Write};
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("a.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    // Anvil: the first ask gets a message, the rest nothing.
+    let served = std::thread::spawn(move || {
+        let mut hellos = vec![];
+        for (n, stream) in listener.incoming().take(3).enumerate() {
+            let stream = stream.unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            hellos.push(serde_json::from_str::<Value>(&line).unwrap());
+            let text = if n == 1 { "MESSAGE FOR YOU" } else { "" };
+            writeln!(&stream, "{}", json!({ "text": text })).unwrap();
+        }
+        hellos
+    });
+    let extension = dir.path().join("anvil-inbox.ts");
+    let kit = include_str!("../kit/pi/anvil-inbox.ts");
+    std::fs::write(
+        &extension,
+        kit.replace("\"__ANVIL_SOCKET__\"", &json!(socket).to_string()),
+    )
+    .unwrap();
+    let script = r#"
+        const { default: install } = await import(process.argv[1]);
+        const on = {};
+        install({ on: (event, handler) => (on[event] = handler) });
+        const out = {};
+        out.start = await on.before_agent_start({ systemPrompt: "BASE" });
+        // Nothing waits after the first tool; a message after the second.
+        out.empty = (await on.tool_result({ content: [{ type: "text", text: "ls output" }] })) ?? null;
+        out.tool = await on.tool_result({ content: [{ type: "text", text: "ls output" }], structuredContent: { n: 1 } });
+        out.settle = (await on.agent_before_settle({ entries: [] })) ?? null;
+        console.log(JSON.stringify(out));
+    "#;
+    let out = std::process::Command::new("node")
+        .args(["--input-type=module", "-e", script])
+        .arg(&extension)
+        .env("ANVIL_MCP_TOKEN", "t0ken")
+        .env("ANVIL_SESSION", "s1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out: Value = serde_json::from_slice(&out.stdout).unwrap();
+
+    let prompt = out["start"]["systemPrompt"].as_str().unwrap();
+    assert!(
+        prompt.starts_with("BASE\n\n") && prompt.contains("inbox_send"),
+        "{prompt}"
+    );
+    assert_eq!(out["empty"], Value::Null, "nothing waits: the result stays");
+    assert_eq!(
+        out["tool"]["content"],
+        json!([{ "type": "text", "text": "ls output" }, { "type": "text", "text": "MESSAGE FOR YOU" }])
+    );
+    assert_eq!(out["tool"]["structuredContent"], json!({ "n": 1 }));
+    assert_eq!(
+        out["settle"],
+        Value::Null,
+        "handed over already: pi settles"
+    );
+    let hellos = served.join().unwrap();
+    for h in &hellos {
+        assert_eq!(
+            (
+                h["kind"].as_str(),
+                h["token"].as_str(),
+                h["session"].as_str()
+            ),
+            (Some("inbox"), Some("t0ken"), Some("s1"))
+        );
+    }
+}
+
+/// Agents are sent to Anvil's inbox for anything that needs the reader: by the MCP server's instructions every session
+/// gets when it connects, and by the group and setup skills.
+#[test]
+fn prompts_send_the_agent_to_the_inbox() {
+    let told = anvil_server::local::mcp::INSTRUCTIONS;
+    assert!(
+        told.contains("Anvil's inbox") && told.contains("inbox_send"),
+        "{told}"
+    );
+    for (name, text) in anvil_server::local::cli_dirs::SKILLS {
+        if name == "new-issue" {
+            continue;
+        }
+        assert!(
+            text.contains("Anvil's inbox with **inbox_send**"),
+            "{name}: no inbox line"
         );
     }
 }

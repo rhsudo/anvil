@@ -1,5 +1,6 @@
 //! The inbox (goals/sessions-message-each-other-through-anvi, group 1): threads where the reader and agent sessions
-//! write and tag running sessions, the agent-to-agent cap, questions, and the ledger behind it all.
+//! write and tag running sessions, the agent-to-agent cap, questions, and the ledger behind it all; group 2: delivery
+//! to the tagged sessions.
 
 mod support;
 
@@ -222,6 +223,23 @@ async fn agents_wait_for_the_reader_after_three_messages() {
     let a = setup().await;
     let repo = repo(&a);
     let (x, y) = (session(&a, &repo).await, session(&a, &repo).await);
+    // Connecting, a session is told to bring what needs the reader to the inbox.
+    let init = support::mcp_relay(
+        &a.socket(),
+        Some(&a.token()),
+        &x,
+        &json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": { "name": "test", "version": "1" } } }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        init["result"]["instructions"]
+            .as_str()
+            .is_some_and(|i| i.contains("inbox_send")),
+        "{init}"
+    );
     let first = tool(
         &a,
         &x,
@@ -425,4 +443,351 @@ async fn an_answer_goes_back_to_the_asking_session() {
         json!({ "messageId": asked, "answers": [{ "questionId": "q1", "optionIds": ["retry"] }] }),
     )
     .await;
+}
+
+/// What `anvil hook inbox` prints for `session` on Claude Code's `event`.
+async fn inbox_hook(a: &Anvil, session: &str, event: &str) -> Value {
+    let input = json!({ "hook_event_name": event, "stop_hook_active": false });
+    support::hook("inbox", &a.socket(), Some(&a.token()), session, &input).await
+}
+
+#[tokio::test]
+async fn post_tool_use_hands_over_waiting_messages() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let s = session(&a, &repo).await;
+    let other = session(&a, &repo).await;
+    let r = a
+        .ok(
+            "InboxService/StartThread",
+            json!({ "repo": repo, "subject": "Deploy order", "body": "Ship the **API** first.", "tags": [s] }),
+        )
+        .await;
+    let thread = r["threadId"].as_str().unwrap().to_owned();
+
+    // Nothing for a session no one tagged.
+    assert_eq!(inbox_hook(&a, &other, "PostToolUse").await, json!({}));
+
+    let out = inbox_hook(&a, &s, "PostToolUse").await;
+    assert_eq!(
+        out["hookSpecificOutput"]["hookEventName"], "PostToolUse",
+        "{out}"
+    );
+    let context = out["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    for part in [
+        "Deploy order",
+        thread.as_str(),
+        "The reader wrote",
+        "Ship the **API** first.",
+        "inbox_send",
+    ] {
+        assert!(context.contains(part), "{part:?} missing: {context}");
+    }
+    let inbox = inbox_until(&a, |i| {
+        messages(i, &thread)[0]["tags"][0]["delivered"] == true
+    })
+    .await;
+    assert_eq!(messages(&inbox, &thread)[0]["tags"][0]["sessionId"], s);
+    // Handed over once.
+    assert_eq!(inbox_hook(&a, &s, "PostToolUse").await, json!({}));
+
+    // A held message isn't handed over until the reader lets it through.
+    for n in 1..=3 {
+        tool(
+            &a,
+            &other,
+            "inbox_send",
+            json!({ "thread": thread, "body": format!("trade {n}") }),
+        )
+        .await;
+    }
+    let held = tool(
+        &a,
+        &other,
+        "inbox_send",
+        json!({ "thread": thread, "body": "held one", "tags": [s] }),
+    )
+    .await;
+    assert!(held.contains("waits"), "{held}");
+    assert_eq!(inbox_hook(&a, &s, "PostToolUse").await, json!({}));
+    let id = messages(
+        &inbox_until(&a, |i| messages(i, &thread).len() == 5).await,
+        &thread,
+    )[4]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    a.ok("InboxService/ReleaseMessage", json!({ "messageId": id }))
+        .await;
+    let out = inbox_hook(&a, &s, "PostToolUse").await;
+    assert!(
+        out["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .is_some_and(|c| c.contains("held one")),
+        "{out}"
+    );
+
+    // Each hand-over is in the ledger.
+    let pool = a.pool().await;
+    let delivered: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM events WHERE subject = 'thread' AND action = 'deliver' AND actor_ref = ?",
+    )
+    .bind(&s)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(delivered, 2);
+}
+
+#[tokio::test]
+async fn a_stop_continues_with_a_waiting_message() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let s = session(&a, &repo).await;
+    let tag = |to: String, body: &'static str| {
+        let (a, repo) = (&a, repo.clone());
+        async move {
+            a.ok(
+                "InboxService/StartThread",
+                json!({ "repo": repo, "subject": "Before you stop", "body": body, "tags": [to] }),
+            )
+            .await;
+        }
+    };
+
+    // An ordinary or repository session: its Stop hook is `hook inbox`.
+    assert_eq!(inbox_hook(&a, &s, "Stop").await, json!({}), "nothing waits");
+    tag(s.clone(), "Rebase on main first.").await;
+    let out = inbox_hook(&a, &s, "Stop").await;
+    assert_eq!(out["decision"], "block", "{out}");
+    assert!(
+        out["reason"]
+            .as_str()
+            .unwrap()
+            .contains("Rebase on main first."),
+        "{out}"
+    );
+    assert_eq!(
+        inbox_hook(&a, &s, "Stop").await,
+        json!({}),
+        "handed over once"
+    );
+
+    // A purpose session's Stop hook is `hook stop`: with no open steps to send it back to, the message goes.
+    let issue = support::goals::issue(&a, true).await;
+    let (_, setup_session) = support::goals::start_setup(&a, &issue).await;
+    tag(setup_session.clone(), "The facts need a badge.").await;
+    let input = json!({ "hook_event_name": "Stop", "stop_hook_active": false });
+    let out = support::stop_hook(&a.socket(), Some(&a.token()), &setup_session, &input).await;
+    assert_eq!(out["decision"], "block", "{out}");
+    assert!(
+        out["reason"]
+            .as_str()
+            .unwrap()
+            .contains("The facts need a badge."),
+        "{out}"
+    );
+    assert_eq!(
+        support::stop_hook(&a.socket(), Some(&a.token()), &setup_session, &input).await,
+        json!({})
+    );
+
+    // The hooks are in the settings each kind of session runs with.
+    let cli = a.dir.path().join("cli");
+    let read = |p: &str| -> Value {
+        serde_json::from_str(&std::fs::read_to_string(cli.join(p)).unwrap()).unwrap()
+    };
+    let command = |v: &Value| {
+        v[0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let free = read("terminal/claude-repo-settings.json");
+    assert!(
+        command(&free["hooks"]["PostToolUse"]).contains("hook inbox"),
+        "{free}"
+    );
+    assert!(
+        command(&free["hooks"]["Stop"]).contains("hook inbox"),
+        "{free}"
+    );
+    let purpose = read("claude/settings.json");
+    assert!(
+        command(&purpose["hooks"]["PostToolUse"]).contains("hook inbox"),
+        "{purpose}"
+    );
+    assert!(
+        command(&purpose["hooks"]["Stop"]).contains("hook stop"),
+        "{purpose}"
+    );
+}
+
+/// What a session prints, for `wait`, through the terminal WebSocket the page uses.
+async fn screen_for(a: &Anvil, session: &str, wait: Duration) -> String {
+    use futures::StreamExt;
+    use tokio_tungstenite::tungstenite::{Message as Ws, client::IntoClientRequest};
+    let token = a.ok("TerminalService/GetTerminalToken", json!({})).await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut req = format!("{}/terminal/{session}", a.base.replace("http://", "ws://"))
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert("origin", a.base.parse().unwrap());
+    req.headers_mut()
+        .insert("sec-websocket-protocol", token.parse().unwrap());
+    let mut s = tokio_tungstenite::connect_async(req).await.unwrap().0;
+    let mut seen = String::new();
+    let read = async {
+        while let Some(Ok(m)) = s.next().await {
+            if let Ws::Binary(b) = m {
+                seen.push_str(&String::from_utf8_lossy(&b));
+            }
+        }
+    };
+    tokio::time::timeout(wait, read).await.ok();
+    seen
+}
+
+#[tokio::test]
+async fn an_idle_session_gets_only_the_wake_line() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let s = session(&a, &repo).await;
+    // Idle at its prompt: nothing printed or typed for the idle wait.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let r = a
+        .ok(
+            "InboxService/StartThread",
+            json!({ "repo": repo, "subject": "Release notes", "body": "SECRET-BODY-TEXT", "tags": [s] }),
+        )
+        .await;
+    let thread = r["threadId"].as_str().unwrap().to_owned();
+    // A second tag in the same thread before the line is typed: still one line for the thread.
+    a.ok(
+        "InboxService/SendMessage",
+        json!({ "threadId": thread, "body": "SECRET-BODY-TWO", "tags": [s] }),
+    )
+    .await;
+    let out = screen_for(&a, &s, Duration::from_secs(8)).await;
+    let line = "A message waits for you in Anvil's inbox: thread Release notes";
+    // Typed once: the session here is `cat` in a terminal, so the terminal echoes the line and cat prints it back.
+    assert_eq!(out.matches(line).count(), 2, "{out:?}");
+    assert!(
+        !out.contains("SECRET-BODY"),
+        "the message was typed: {out:?}"
+    );
+    // Not handed over by typing: the hooks still give it.
+    let out = inbox_hook(&a, &s, "PostToolUse").await;
+    assert!(
+        out["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .is_some_and(|c| c.contains("SECRET-BODY-TEXT")),
+        "{out}"
+    );
+
+    // Handed over by a hook before the session was idle: no line.
+    let busy = session(&a, &repo).await;
+    a.ok(
+        "InboxService/StartThread",
+        json!({ "repo": repo, "subject": "Taken already", "body": "x", "tags": [busy] }),
+    )
+    .await;
+    inbox_hook(&a, &busy, "PostToolUse").await;
+    let out = screen_for(&a, &busy, Duration::from_secs(8)).await;
+    assert!(!out.contains("Anvil's inbox"), "{out:?}");
+}
+
+#[tokio::test]
+async fn a_session_tagged_in_two_threads_gets_one_line_naming_both() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let s = session(&a, &repo).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    for subject in ["Alpha", "Beta"] {
+        a.ok(
+            "InboxService/StartThread",
+            json!({ "repo": repo, "subject": subject, "body": "x", "tags": [s] }),
+        )
+        .await;
+    }
+    let out = screen_for(&a, &s, Duration::from_secs(8)).await;
+    let line = "A message waits for you in Anvil's inbox: thread Alpha; thread Beta";
+    // One typing (echoed by the terminal and printed back by cat): no line run into another.
+    assert_eq!(out.matches(line).count(), 2, "{out:?}");
+    assert_eq!(out.matches("A message waits").count(), 2, "{out:?}");
+}
+
+#[tokio::test]
+async fn a_held_message_the_reader_lets_through_by_replying_wakes_its_session() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let (s, other) = (session(&a, &repo).await, session(&a, &repo).await);
+    let r = a
+        .ok(
+            "InboxService/StartThread",
+            json!({ "repo": repo, "subject": "Held then freed", "body": "Talk among yourselves.", "tags": [] }),
+        )
+        .await;
+    let thread = r["threadId"].as_str().unwrap().to_owned();
+    for n in 1..=3 {
+        tool(
+            &a,
+            &other,
+            "inbox_send",
+            json!({ "thread": thread, "body": format!("trade {n}") }),
+        )
+        .await;
+    }
+    let held = tool(
+        &a,
+        &other,
+        "inbox_send",
+        json!({ "thread": thread, "body": "for s", "tags": [s] }),
+    )
+    .await;
+    assert!(held.contains("waits"), "{held}");
+    // Idle at its prompt; then the reader's reply lets the held message through.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    a.ok(
+        "InboxService/SendMessage",
+        json!({ "threadId": thread, "body": "Go ahead." }),
+    )
+    .await;
+    let out = screen_for(&a, &s, Duration::from_secs(8)).await;
+    assert!(
+        out.contains("A message waits for you in Anvil's inbox: thread Held then freed"),
+        "{out:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_empty_hand_over_publishes_nothing() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let s = session(&a, &repo).await;
+    let mut rx = support::stream(&a.base, "InboxService/WatchInbox", json!({})).await;
+    // The current inbox first.
+    tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    for _ in 0..3 {
+        assert_eq!(inbox_hook(&a, &s, "PostToolUse").await, json!({}));
+    }
+    let more = tokio::time::timeout(Duration::from_secs(1), rx.recv()).await;
+    assert!(more.is_err(), "the inbox was sent again: {more:?}");
+    // A change is still sent.
+    a.ok(
+        "InboxService/StartThread",
+        json!({ "repo": repo, "subject": "Still live", "body": "x", "tags": [] }),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("a change is sent")
+        .unwrap();
 }
