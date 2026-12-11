@@ -1086,10 +1086,6 @@ async fn finish_group_refuses_on_red_tests() {
         format!("{slug}-1"),
         "back on its branch after the base check"
     );
-    assert!(
-        a.pi_prompts().is_empty(),
-        "no review while the tests are red"
-    );
     let s = session_until(&a.base, &session, |s| s["state"] == "running").await;
     assert_ne!(s["canClose"], true, "{s}");
     let why = a
@@ -1104,6 +1100,61 @@ async fn finish_group_refuses_on_red_tests() {
     git(&wt, &["commit", "-q", "-m", "Fix"]);
     let r = finish(&a, &session, "Adds a.txt.").await;
     assert!(r.starts_with("finished"), "{r}");
+}
+
+/// The review runs while the tests do: here the touched test passes only once pi has been asked.
+#[tokio::test]
+async fn the_review_runs_beside_the_tests() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let prompts = a.dir.path().join("prompts.jsonl");
+    let waits = format!(
+        "for i in $(seq 100); do test -s {} && exit 0; sleep 0.1; done; exit 1",
+        prompts.display()
+    );
+    touched_tests(&a, &goal, &[&waits]);
+    finished(&a, &session).await;
+    assert_eq!(a.pi_prompts().lines().count(), 1);
+}
+
+/// A review the reader already ran on the worktree at this head counts: pi isn't asked again.
+#[tokio::test]
+async fn a_review_already_written_at_the_head_is_kept() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    touched_tests(&a, &goal, &["true"]);
+    let wt = worktree(&a, &goal, 1);
+    let local = json!({ "local": { "path": wt, "mode": "committed", "base": "origin/main" } });
+    let mut rx = stream(
+        &a.base,
+        "AiReviewService/WatchAiReview",
+        json!({ "pr": local }),
+    )
+    .await;
+    let setup = a
+        .ok("AiReviewService/GetAiReviewSetup", json!({ "pr": local }))
+        .await;
+    let model = setup["models"][0]["id"].clone();
+    a.ok(
+        "AiReviewService/StartAiReview",
+        json!({ "pr": local, "options": { "model": model } }),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(v) = rx.recv().await {
+            if v.get("running").is_none() && v.get("result").is_some() {
+                return;
+            }
+        }
+    })
+    .await
+    .expect("the reader's review is written");
+    finished(&a, &session).await;
+    assert_eq!(a.pi_prompts().lines().count(), 1, "one review for one head");
 }
 
 /// Group `n`'s review stages on the goal: their JSON.
