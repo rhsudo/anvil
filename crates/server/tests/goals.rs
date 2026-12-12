@@ -4473,3 +4473,40 @@ async fn after_a_group_done_without_its_worktree_the_next_starts_from_the_defaul
         "group 1's unmerged work isn't group 2's"
     );
 }
+
+/// A group whose work merged outside its Close (a PR opened by hand) is closed by the session running it, with
+/// group_adopt: no click. Another session's running group isn't its to adopt.
+#[tokio::test]
+async fn a_session_adopts_its_own_running_group_by_its_merged_pr() {
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    let repo = start(&a, a.work.path(), "repo").await;
+    let call = |name: &'static str, args: Value| {
+        let (socket, token, repo) = (a.socket(), a.token(), repo.clone());
+        async move { mcp(&socket, &token, &repo, name, args).await }
+    };
+    let r = call("group_start", json!({ "goal": goal, "n": 1 })).await;
+    assert!(r.starts_with("started group 1"), "{r}");
+    let url = "http://forge.test/rh/anvil/pulls/5";
+    let mut merged = support::pr(
+        "http://forge.test",
+        "rh/anvil",
+        5,
+        "me",
+        "2026-12-12T00:00:00Z",
+        "abc",
+    );
+    merged["merged"] = json!(true);
+    shared.lock().unwrap().prs.push(merged);
+    let r = call("group_adopt", json!({ "goal": goal, "n": 1, "pr": url })).await;
+    assert!(r.starts_with("adopted"), "{r}");
+    assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "done");
+
+    start_group(&a, &goal, 2).await;
+    let r = call("group_adopt", json!({ "goal": goal, "n": 2, "pr": url })).await;
+    assert!(
+        r.contains("can't be adopted"),
+        "another session's group: {r}"
+    );
+    assert_eq!(group(&get_goal(&a, &goal).await, 2)["state"], "running");
+}

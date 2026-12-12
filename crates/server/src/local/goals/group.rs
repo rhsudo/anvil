@@ -2070,20 +2070,29 @@ async fn adopt_group(
     let number = number as i64;
     let actor = Actor::Session(m.session.clone());
     let mut tx = crate::begin(&pool).await?;
+    let was: Option<String> =
+        sqlx::query_scalar("SELECT state FROM goal_groups WHERE goal_id = ? AND n = ?")
+            .bind(&m.goal_id)
+            .bind(m.n)
+            .fetch_optional(&mut *tx)
+            .await?;
+    // Not started, or this session's own running group whose work merged outside its Close (no finish running).
     let done = sqlx::query(
         "UPDATE goal_groups SET state = 'done', done_by = 'merge' \
-         WHERE goal_id = ? AND n = ? AND state = 'not_started' \
+         WHERE goal_id = ? AND n = ? \
+         AND (state = 'not_started' OR (state = 'running' AND session_id = ? AND finishing = '')) \
          AND EXISTS (SELECT 1 FROM goals WHERE id = ? AND progress = 'ready')",
     )
     .bind(&m.goal_id)
     .bind(m.n)
+    .bind(&m.session)
     .bind(&m.goal_id)
     .execute(&mut *tx)
     .await?;
     if done.rows_affected() == 0 {
         return Err(AppError::Precondition(format!(
             "Group {} of this goal can't be adopted: the goal must be ready (its plan approved and closed) and the \
-             group not started.",
+             group not started, or running in this session with no finish_group in flight.",
             m.n
         )));
     }
@@ -2091,7 +2100,7 @@ async fn adopt_group(
         &m.goal_id,
         m.n,
         "group",
-        json!({ "state": "not_started" }),
+        json!({ "state": was }),
         json!({ "state": "done", "by": "adopted", "pr": number }),
     );
     ledger::record(&mut tx, &actor, change).await?;

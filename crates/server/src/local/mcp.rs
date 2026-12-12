@@ -525,7 +525,8 @@ fn repo_tools() -> Vec<Tool> {
         ),
         tool(
             "group_adopt",
-            "Record group n of a ready goal as done outside the recorded flow, by its merged pull request.",
+            "Record group n of a ready goal as done outside the recorded flow, by its merged pull request: a group not \
+             started, or the one this session runs whose work merged outside its Close (no finish_group in flight).",
             json!({
                 "type": "object",
                 "properties": {
