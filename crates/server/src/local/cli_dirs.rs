@@ -433,15 +433,22 @@ impl CliDirs {
 
     /// What a purpose session (setup, group, New issue, review) adds to its command: Claude Code's memory is the
     /// reader's own for the repository (`autoMemoryDirectory`), so what the reader's sessions learned reaches it and
-    /// what it learns is kept. pi has no memory of this kind.
+    /// what it learns is kept; and the OS sandbox for its shell commands (`sandbox`). pi has neither.
     pub fn purpose_args(&self, kind: Kind, cwd: &Path) -> Vec<String> {
-        match (kind, reader_memory(cwd)) {
-            (Kind::Claude, Some(dir)) => vec![
-                "--settings".to_owned(),
-                json!({ "autoMemoryDirectory": dir }).to_string(),
-            ],
-            _ => vec![],
+        if kind != Kind::Claude {
+            return vec![];
         }
+        let mut settings = serde_json::Map::new();
+        if let Some(dir) = reader_memory(cwd) {
+            settings.insert("autoMemoryDirectory".into(), json!(dir));
+        }
+        if sandbox_available() {
+            settings.insert("sandbox".into(), sandbox(cwd));
+        }
+        if settings.is_empty() {
+            return vec![];
+        }
+        vec!["--settings".to_owned(), Value::Object(settings).to_string()]
     }
 
     /// What a New issue session's environment gets: its CLI directory, the MCP token and its own id.
@@ -508,6 +515,56 @@ fn repo_root(cwd: &Path) -> PathBuf {
     cwd.to_owned()
 }
 
+/// Claude Code's sandbox for a purpose session, as Factree's lanes run (MIT, factree-dev/factree at e00aed9,
+/// `runtime/claude.ts`): shell commands run unasked because the OS holds them to the session's folder, plus the
+/// repository's git directory (a worktree commits there) and the build tools' caches. Local ports stay open for tests;
+/// the package registries and the forge are reachable. Anything else asks the reader. Never unconfined by accident:
+/// without a sandbox the session doesn't start.
+fn sandbox(cwd: &Path) -> Value {
+    let home = dirs::home_dir().unwrap_or_default();
+    let mut writable = vec![repo_root(cwd).join(".git")];
+    writable.extend([".cargo", ".npm", ".cache", "Library/Caches"].map(|d| home.join(d)));
+    let mut domains: Vec<String> = [
+        "crates.io",
+        "index.crates.io",
+        "static.crates.io",
+        "registry.npmjs.org",
+        "ziglang.org",
+    ]
+    .map(str::to_owned)
+    .into();
+    domains.extend(forge_host(cwd));
+    json!({
+        "enabled": true,
+        "failIfUnavailable": true,
+        "autoAllowBashIfSandboxed": true,
+        "network": { "allowLocalBinding": true, "allowedDomains": domains },
+        "filesystem": { "allowWrite": writable },
+    })
+}
+
+/// Whether this machine can confine shell commands: built in on macOS, bubblewrap on Linux.
+fn sandbox_available() -> bool {
+    cfg!(target_os = "macos")
+        || (cfg!(target_os = "linux")
+            && std::env::var_os("PATH")
+                .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("bwrap").is_file())))
+}
+
+/// The host of the repository's `origin` (`git@host:o/r.git`, `ssh://git@host/…`, `https://host/…`).
+fn forge_host(cwd: &Path) -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(["config", "--get", "remote.origin.url"])
+        .current_dir(cwd)
+        .output()
+        .ok()?;
+    let url = String::from_utf8(out.stdout).ok()?;
+    let rest = url.trim().split_once("://").map_or(url.trim(), |(_, r)| r);
+    let host = rest.split(['/', ':']).next()?;
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    (!host.is_empty()).then(|| host.to_owned())
+}
+
 /// `text` as one shell word.
 fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
@@ -551,4 +608,35 @@ fn merge(path: &Path, keys: &[&str], entry: Value) -> std::io::Result<()> {
         serde_json::to_string_pretty(&doc).expect("JSON serializes"),
     )?;
     std::fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_forge_host_is_read_from_any_origin_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap()
+        };
+        git(&["init", "-q"]);
+        for url in [
+            "git@git.example.org:rh/anvil.git",
+            "ssh://git@git.example.org:2222/rh/anvil.git",
+            "https://git.example.org/rh/anvil.git",
+        ] {
+            git(&["remote", "remove", "origin"]);
+            git(&["remote", "add", "origin", url]);
+            assert_eq!(
+                forge_host(dir.path()).as_deref(),
+                Some("git.example.org"),
+                "{url}"
+            );
+        }
+    }
 }

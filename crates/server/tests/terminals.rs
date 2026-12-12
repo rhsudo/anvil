@@ -1073,7 +1073,7 @@ async fn plannotator_is_off_in_free_and_repository_sessions() {
 /// A purpose session started in a worktree gets the reader's Claude Code memory for the repository (named by its main
 /// checkout, as the reader's own sessions there have it), so what they learned reaches it.
 #[tokio::test]
-async fn a_purpose_session_gets_the_readers_memory_for_its_repository() {
+async fn a_purpose_session_gets_the_readers_memory_and_the_os_sandbox() {
     let (dir, base) = setup().await;
     let fake = r#"sh -c 'stty -echo; printf "argv:"; printf "%s|" "$@"; printf "\nready\n"; while IFS= read -r l; do printf "%s\n" "$l"; done' fake"#;
     let (status, _) = call(
@@ -1132,9 +1132,33 @@ async fn a_purpose_session_gets_the_readers_memory_for_its_repository() {
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
     let memory = config.join("projects").join(name).join("memory");
-    let want = format!(
-        "--settings|{}|",
-        json!({ "autoMemoryDirectory": memory.to_string_lossy() })
+    let settings: Value = out
+        .split('|')
+        .skip_while(|a| !a.ends_with("--settings"))
+        .nth(1)
+        .and_then(|j| serde_json::from_str(j).ok())
+        .unwrap_or_else(|| panic!("no --settings in {out:?}"));
+    assert_eq!(
+        settings["autoMemoryDirectory"],
+        memory.to_string_lossy().as_ref(),
+        "{settings}"
     );
-    assert!(out.contains(&want), "{out:?}\nwant {want}");
+    // Its shell commands run unasked in the OS sandbox: the worktree, plus the repository's .git to commit.
+    let sandbox = &settings["sandbox"];
+    assert_eq!(
+        (
+            &sandbox["enabled"],
+            &sandbox["autoAllowBashIfSandboxed"],
+            &sandbox["failIfUnavailable"]
+        ),
+        (&json!(true), &json!(true), &json!(true)),
+        "{settings}"
+    );
+    assert!(
+        sandbox["filesystem"]["allowWrite"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(repo.join(".git"))),
+        "{settings}"
+    );
 }

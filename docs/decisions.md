@@ -704,3 +704,17 @@ workspace is `vscode-remote`.
   a card with the step and a Tick, until it's ticked there or on the goal page (issue e2fd1e14). The badge counts
   waiting threads, proposals and those steps. Next, toward Plannotator's inbox: Mark read, Archive
   and sections, each item a card that carries its context.
+
+## Agent sessions run their shell commands in the OS sandbox (decided 2026-12-12)
+
+The Claude Code sessions Anvil starts for a purpose (group, New issue, goal setup) get Claude Code's own sandbox through
+their `--settings` (`cli_dirs.rs`, `sandbox`), as Factree's lanes do (MIT at 0.20.0, `THIRD_PARTY_NOTICES.md`):
+- **Unasked:** a shell command runs without a permission prompt because the OS holds it (`autoAllowBashIfSandboxed`).
+- **Writes:** the session's folder, the repository's `.git` (a worktree commits there) and the build caches
+  (`~/.cargo`, `~/.npm`, `~/.cache`, `~/Library/Caches`).
+- **Network:** local ports, the package registries and the forge's host. A new domain asks the reader.
+- **Never unconfined by accident:** `failIfUnavailable`; without Seatbelt (macOS) or bubblewrap (Linux) no sandbox is set.
+
+Not sandboxed: the repository session (it pushes and works across worktrees), ordinary terminals and shells, pi (it
+has no sandbox), and the AI review (pi, its own isolation). Asked for by the reader after a review ran `find /`;
+"not everything should be bound to sandbox".
