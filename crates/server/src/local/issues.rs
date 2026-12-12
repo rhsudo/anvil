@@ -1638,6 +1638,10 @@ impl Db {
             .execute(&mut *tx)
             .await?;
         }
+        // A deterministic close moves its itsaplan issue by itself; an agent's asks the reader first (issue_set_state).
+        if to == State::Closed && !matches!(actor, Actor::Session(_)) {
+            crate::itsaplan::mirror::enqueue_issue(&mut tx, id).await?;
+        }
         let mut after = json!({ "state": to.as_str() });
         if !reason.trim().is_empty() {
             after["reason"] = json!(reason.trim());

@@ -197,7 +197,11 @@ pub async fn start_actors_with(
                 sync_every,
             ),
             // Every 5 s in the app (a twelfth of the sync interval), so a waiting write goes soon after itsaplan is back.
-            outbox.child_spec(itsaplan::Itsaplan::new(pool.clone()), sync_every / 12),
+            outbox.child_spec(
+                itsaplan::Itsaplan::new(pool.clone()),
+                issues.clone(),
+                sync_every / 12,
+            ),
             code_index.child_spec(data_dir.join("code-index")),
         ],
     )
