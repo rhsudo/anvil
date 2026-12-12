@@ -2,9 +2,9 @@
 	The inbox (goals/sessions-message-each-other-through-anvi): threads per repository where the reader and Anvil's
 	agent sessions write. A thread waits for the reader when an agent wrote last, a question is open or a message is
 	held past the agent-to-agent cap. The reader writes, tags running sessions with @, answers questions and lets held
-	messages through. Above the threads, what already waits for the reader elsewhere: proposals (decided here with the
-	same panels as beside the terminal) and sessions that want them. Below the threads, what happened on goals' pull
-	requests (CI, AI review, merge): information, not waiting. Live from the terminals and inbox streams.
+	messages through. Above the threads, the proposals sessions wait on (decided here with the same panels as beside the
+	terminal). Only what the reader can act on: nothing guessed (an idle session), nothing that only links out of the
+	app. Live from the terminals stream.
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
@@ -33,23 +33,20 @@
 	// A row's repository is the filter's, or a folder inside it (a session started in a subfolder).
 	const inRepo = (path: string) => !repoFilter || path === repoFilter || path.startsWith(`${repoFilter}/`);
 	const sessionOf = (id: string) => sessions.list.find((s) => s.id === id);
-	// What waits for the reader outside the threads: each proposal, and each session wanting them without one.
+	// What waits for the reader outside the threads: each proposal.
 	const asked = $derived(
 		proposals.list.flatMap((p) => {
 			const s = sessionOf(p.sessionId);
 			return s ? [{ p, s }] : [];
 		})
 	);
-	const wanting = $derived(sessions.list.filter((s) => s.attention && !proposals.list.some((p) => p.sessionId === s.id)));
 	const repos = $derived(
-		[...new Set([...added.map((r) => r.path), ...inboxList.threads.map((t) => t.repo), ...asked.map((a) => a.s.repo), ...wanting.map((s) => s.repo), ...inboxList.events.map((e) => e.repo)])]
+		[...new Set([...added.map((r) => r.path), ...inboxList.threads.map((t) => t.repo), ...asked.map((a) => a.s.repo)])]
 			.filter(Boolean)
 			.sort((a, b) => folderName(a).localeCompare(folderName(b)))
 	);
 	const shown = $derived(inboxList.threads.filter((t) => inRepo(t.repo)));
 	const askedShown = $derived(asked.filter((a) => inRepo(a.s.repo)));
-	const wantingShown = $derived(wanting.filter((s) => inRepo(s.repo)));
-	const eventsShown = $derived(inboxList.events.filter((e) => inRepo(e.repo)));
 	const proposal = $derived(asked.find((a) => a.p.sessionId === opened));
 	const openedSession = $derived(opened ? sessionOf(opened) : undefined);
 	const KIND: Record<string, string> = { issue: 'Issue', interview: 'Interview', facts: 'Facts', plan: 'Plan', draft: 'Plan', itsaplan: 'itsaplan write' };
@@ -134,7 +131,7 @@
 			<a class={btn()} href="{resolve('/inbox')}?new">New thread</a>
 		</div>
 		<ul class="min-h-0 flex-1 overflow-auto">
-			{#if askedShown.length || wantingShown.length}
+			{#if askedShown.length}
 				<li class="px-3 pt-2 pb-1 font-mono text-[10.5px] tracking-wide text-muted-foreground uppercase">Waiting for you</li>
 				{#each askedShown as a (a.p.sessionId)}
 					<li>
@@ -149,21 +146,6 @@
 								<span class="truncate text-[13px] font-medium">{KIND[a.p.kind] ?? 'Proposal'}: {a.p.title || sessionName(a.s)}</span>
 							</span>
 							<span class="truncate font-mono text-[10.5px] text-muted-foreground">{folderName(a.s.repo)} · {sessionName(a.s)}</span>
-						</a>
-					</li>
-				{/each}
-				{#each wantingShown as s (s.id)}
-					<li>
-						<a
-							class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] px-3 py-2 hover:bg-accent"
-							href="{resolve('/local/terminal')}?id={encodeURIComponent(s.id)}"
-							data-testid="inbox-attention"
-						>
-							<span class="flex items-center gap-1.5">
-								<span class="size-[7px] flex-none rounded-full bg-[var(--ds-warning)]" title="Wants you"></span>
-								<span class="truncate text-[13px] font-medium">{sessionName(s)} wants you</span>
-							</span>
-							<span class="truncate font-mono text-[10.5px] text-muted-foreground">{folderName(s.repo)} · open its terminal</span>
 						</a>
 					</li>
 				{/each}
@@ -190,18 +172,6 @@
 			{:else}
 				<li class="p-3"><EmptyState title="No threads" text="Start one, or wait for a session to write." /></li>
 			{/each}
-			{#if eventsShown.length}
-				<li class="px-3 pt-2 pb-1 font-mono text-[10.5px] tracking-wide text-muted-foreground uppercase">Pull requests</li>
-				{#each eventsShown as e (e.id)}
-					<li>
-						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Forgejo's page, outside Anvil -->
-						<a class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] px-3 py-2 hover:bg-accent" href={e.prUrl} target="_blank" rel="noreferrer" data-testid="inbox-event">
-							<span class="truncate text-[13px]">{e.text}</span>
-							<span class="truncate font-mono text-[10.5px] text-muted-foreground">{folderName(e.repo)} · group {e.groupN} · {time(e.at)}</span>
-						</a>
-					</li>
-				{/each}
-			{/if}
 		</ul>
 	</aside>
 

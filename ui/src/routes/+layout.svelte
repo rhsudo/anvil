@@ -57,11 +57,8 @@
 	}
 
 
-	// The inbox first, its badge live: everything that waits for the reader there. Threads, proposals, and sessions that
-	// want the reader without a proposal (the inbox's rows; a pull request event only informs).
-	const waiting = $derived(
-		inboxList.waiting + proposals.list.length + sessions.list.filter((s) => s.attention && !proposals.list.some((p) => p.sessionId === s.id)).length
-	);
+	// The inbox first, its badge live: everything that waits for the reader there, threads and proposals.
+	const waiting = $derived(inboxList.waiting + proposals.list.length);
 	const work: NavGroupData = $derived({
 		caption: 'Work',
 		items: [

@@ -693,10 +693,9 @@ workspace is `vscode-remote`.
   own CLI directory, unchanged. pi can't turn a plugin off from outside, so its prompt asks the reader to.
 - **Agents are told.** Anvil's MCP server sends instructions on connect (bring what needs the reader to the inbox);
   pi gets the same through its extension's system prompt; the group and setup skills say it too.
-- **What already waits shows there too** (group 3). Proposals and sessions that want the reader are inbox rows,
-  drawn from the terminals stream the page already has (no new server state). A proposal is decided in the inbox with
-  the same panels as beside its terminal (`SessionPanels`); opening a session's terminal clears its row. A session's
-  `repo` (its goal's folder for a setup or group session) files its rows by repository.
-- **Pull request events inform, never wait.** The PR watcher's `pr_event`s (the latest 50) ride the inbox stream,
-  worded as on the goal page (`history_line`). The inbox actor sends again when the ledger records a newer one. The
-  badge counts waiting threads, proposals and sessions that want the reader, not events.
+- **Only what the reader can act on** (group 3, then issue 75beb231). Proposals are inbox rows, decided there with the
+  same panels as beside their terminal (`SessionPanels`), filed by the session's `repo`. Nothing guessed: a session
+  idle after its answer or ringing the bell is the dock's dot and the status bar's "wants you", never an inbox row
+  (finishing a turn looks the same as waiting for the reader). Nothing that only links out: goals' PR events stay on
+  the goal page. The badge counts waiting threads and proposals. Next, toward Plannotator's inbox: Mark read, Archive
+  and sections, each item a card that carries its context.

@@ -236,44 +236,7 @@ test('proposals: a waiting proposal is an inbox row, decided there or beside its
 	}
 });
 
-test('attention: a session that wants the reader is a row to its terminal, gone once opened', async ({ page }) => {
-	const dir = repo();
-	let session = '';
-	await setCommands(page, fake);
-	try {
-		expect((await api(page, 'LocalService/AddRepo', { path: dir })).ok()).toBe(true);
-		const r = await api(page, 'TerminalService/StartTerminal', { kind: 'claude', cwd: dir, prompt: 'inbox-bell', purpose: '' });
-		expect(r.ok()).toBe(true);
-		session = (await r.json()).session.id;
-		await page.goto(`/local/terminal?id=${encodeURIComponent(session)}`);
-		const screen = page.getByTestId('terminal').locator('.xterm-rows');
-		await expect(screen).toContainText('--session-id');
-		await page.getByTestId('terminal').click();
-		await page.keyboard.type('bell');
-		await page.keyboard.press('Enter');
-		await expect(screen).toContainText('rang');
-
-		await page.goto('/inbox');
-		const rows = page.getByTestId('inbox-attention');
-		await expect(rows).toHaveCount(1);
-		await expect(rows).toContainText('inbox-bell wants you');
-		await expect(rows).toContainText(basename(dir));
-		await rows.click();
-		await expect(page).toHaveURL(new RegExp(`/local/terminal\\?id=${session}`));
-		await expect(page.getByTestId('terminal').locator('.xterm-rows')).toContainText('rang');
-
-		await page.goto('/inbox');
-		await expect(page.getByText('Threads', { exact: true })).toBeHidden();
-		await expect(rows).toHaveCount(0);
-	} finally {
-		await api(page, 'TerminalService/StopAllTerminals', {});
-		if (session) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id: session })).ok()).toBe(true);
-		await api(page, 'LocalService/RemoveRepo', { path: dir });
-		await setCommands(page, '');
-	}
-});
-
-test('badge: the Inbox link counts waiting threads, proposals and sessions that want the reader, live', async ({ page }) => {
+test('badge: the Inbox link counts waiting threads and proposals, live; an idle or ringing session adds nothing', async ({ page }) => {
 	const dir = repo();
 	const sessions: string[] = [];
 	await setCommands(page, fake);
@@ -287,7 +250,7 @@ test('badge: the Inbox link counts waiting threads, proposals and sessions that 
 		expect(started.ok()).toBe(true);
 		const thread: string = (await started.json()).threadId;
 
-		// The session writes last in the thread (waiting), then rings the bell (wanting the reader).
+		// The session writes last in the thread (waiting), then rings the bell: a signal, not an inbox item.
 		await agentCalls(page, agent, 'inbox_send', { thread, body: 'Done.' }, 'answer: Sent');
 		await page.keyboard.type('bell');
 		await page.keyboard.press('Enter');
@@ -297,12 +260,15 @@ test('badge: the Inbox link counts waiting threads, proposals and sessions that 
 
 		await page.goto('/inbox');
 		const inboxLink = page.getByRole('link', { name: /^Inbox/ });
-		await expect(inboxLink).toContainText('3');
+		await expect(inboxLink).toContainText('2');
+		// The bell still shows where it did before the inbox (the status bar), and the inbox lists only the thread and
+		// the proposal.
+		await expect(page.getByTestId('attention')).toBeVisible();
+		await expect(page.getByTestId('inbox-proposal')).toHaveCount(1);
+		await expect(page.getByTestId('inbox-thread').filter({ hasText: 'Badge thread' })).toHaveCount(1);
+		await expect(page.getByRole('complementary', { name: 'Threads' }).getByText(/wants you/)).toHaveCount(0);
 		await page.getByTestId('inbox-proposal').click();
 		await page.getByRole('region', { name: 'Proposed issue' }).getByRole('button', { name: 'Approve', exact: true }).click();
-		await expect(inboxLink).toContainText('2');
-		await page.getByTestId('inbox-attention').click();
-		await expect(page.getByTestId('terminal').locator('.xterm-rows')).toContainText('rang');
 		await expect(inboxLink).toContainText('1');
 		await page.goto(`/inbox?thread=${encodeURIComponent(thread)}`);
 		await typeIn(page, page, 'Message', 'Thanks.');
