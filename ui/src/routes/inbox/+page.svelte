@@ -3,7 +3,7 @@
 	agent sessions write. A thread waits for the reader when an agent wrote last, a question is open or a message is
 	held past the agent-to-agent cap. The reader writes, tags running sessions with @, answers questions and lets held
 	messages through. Above the threads, the proposals sessions wait on (decided here with the same panels as beside the
-	terminal). Only what the reader can act on: nothing guessed (an idle session), nothing that only links out of the
+	terminal), and the manual steps group sessions stopped on (ticked here). Only what the reader can act on: nothing guessed (an idle session), nothing that only links out of the
 	app. Live from the terminals stream.
 -->
 <script lang="ts">
@@ -16,7 +16,7 @@
 	import Editor from '#lib/Editor.svelte';
 	import SessionPanels from '#lib/SessionPanels.svelte';
 	import { proposals } from '#lib/issues.svelte.ts';
-	import { inbox, local } from '#lib/api.ts';
+	import { goal, inbox, local } from '#lib/api.ts';
 	import { inboxList } from '#lib/inbox.svelte.ts';
 	import { folderName, sessionName, sessions } from '#lib/terminals.svelte.ts';
 	import type { InboxMessage, InboxQuestion } from '../../client/anvil/v1/inbox_pb.ts';
@@ -25,6 +25,11 @@
 	// A proposal opened from its row: the proposing session's id.
 	const opened = $derived(page.url.searchParams.get('proposal') ?? '');
 	const creating = $derived(page.url.searchParams.has('new'));
+	// A manual step opened from its row: `<goal id> <step id>`.
+	const stepKey = (s: { goalId: string; stepId: string }) => `${s.goalId} ${s.stepId}`;
+	const openedStep = $derived(page.url.searchParams.get('step') ?? '');
+	const step = $derived(inboxList.steps.find((s) => stepKey(s) === openedStep));
+	let stepNote = $state('');
 	let repoFilter = $state('');
 	let error = $state('');
 
@@ -33,6 +38,7 @@
 	// A row's repository is the filter's, or a folder inside it (a session started in a subfolder).
 	const inRepo = (path: string) => !repoFilter || path === repoFilter || path.startsWith(`${repoFilter}/`);
 	const sessionOf = (id: string) => sessions.list.find((s) => s.id === id);
+	const stepSession = $derived(step ? sessionOf(step.sessionId) : undefined);
 	// What waits for the reader outside the threads: each proposal.
 	const asked = $derived(
 		proposals.list.flatMap((p) => {
@@ -41,12 +47,13 @@
 		})
 	);
 	const repos = $derived(
-		[...new Set([...added.map((r) => r.path), ...inboxList.threads.map((t) => t.repo), ...asked.map((a) => a.s.repo)])]
+		[...new Set([...added.map((r) => r.path), ...inboxList.threads.map((t) => t.repo), ...asked.map((a) => a.s.repo), ...inboxList.steps.map((s) => s.repo)])]
 			.filter(Boolean)
 			.sort((a, b) => folderName(a).localeCompare(folderName(b)))
 	);
 	const shown = $derived(inboxList.threads.filter((t) => inRepo(t.repo)));
 	const askedShown = $derived(asked.filter((a) => inRepo(a.s.repo)));
+	const stepsShown = $derived(inboxList.steps.filter((s) => inRepo(s.repo)));
 	const proposal = $derived(asked.find((a) => a.p.sessionId === opened));
 	const openedSession = $derived(opened ? sessionOf(opened) : undefined);
 	const KIND: Record<string, string> = { issue: 'Issue', interview: 'Interview', facts: 'Facts', plan: 'Plan', draft: 'Plan', itsaplan: 'itsaplan write' };
@@ -131,7 +138,7 @@
 			<a class={btn()} href="{resolve('/inbox')}?new">New thread</a>
 		</div>
 		<ul class="min-h-0 flex-1 overflow-auto">
-			{#if askedShown.length}
+			{#if askedShown.length || stepsShown.length}
 				<li class="px-3 pt-2 pb-1 font-mono text-[10.5px] tracking-wide text-muted-foreground uppercase">Waiting for you</li>
 				{#each askedShown as a (a.p.sessionId)}
 					<li>
@@ -146,6 +153,22 @@
 								<span class="truncate text-[13px] font-medium">{KIND[a.p.kind] ?? 'Proposal'}: {a.p.title || sessionName(a.s)}</span>
 							</span>
 							<span class="truncate font-mono text-[10.5px] text-muted-foreground">{folderName(a.s.repo)} · {sessionName(a.s)}</span>
+						</a>
+					</li>
+				{/each}
+				{#each stepsShown as s (stepKey(s))}
+					<li>
+						<a
+							class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] px-3 py-2 hover:bg-accent aria-[current=page]:bg-accent"
+							href="{resolve('/inbox')}?step={encodeURIComponent(stepKey(s))}"
+							aria-current={stepKey(s) === openedStep ? 'page' : undefined}
+							data-testid="inbox-step"
+						>
+							<span class="flex items-center gap-1.5">
+								<span class="size-[7px] flex-none rounded-full bg-[var(--ds-warning)]" title="Waits for you"></span>
+								<span class="truncate text-[13px] font-medium">Check step {s.stepId}: {s.text}</span>
+							</span>
+							<span class="truncate font-mono text-[10.5px] text-muted-foreground">{folderName(s.repo)} · group {s.groupN} of {s.goalTitle}</span>
 						</a>
 					</li>
 				{/each}
@@ -175,9 +198,49 @@
 		</ul>
 	</aside>
 
-	<section class="flex min-h-0 flex-col overflow-auto" aria-label={proposalName ?? (opened ? 'Proposal' : creating ? 'New thread' : (thread?.subject ?? 'Thread'))}>
+	<section class="flex min-h-0 flex-col overflow-auto" aria-label={proposalName ?? (opened ? 'Proposal' : openedStep ? 'Manual step' : creating ? 'New thread' : (thread?.subject ?? 'Thread'))}>
 		{#if error}<p role="alert" class="m-3 text-[12.5px] text-[var(--ds-danger)]">{error}</p>{/if}
-		{#if proposal}
+		{#if step}
+			<!-- Shaped as a thread: the session's ask as its message, then the step to tick. -->
+			<header class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] p-3">
+				<h2 class="text-[15px] font-semibold">Check step {step.stepId}: {step.text}</h2>
+				<a class="font-mono text-[10.5px] text-muted-foreground underline-offset-2 hover:underline" href="{resolve('/local/goal')}?id={encodeURIComponent(step.goalId)}"
+					>{folderName(step.repo)} · group {step.groupN}: {step.groupTitle} · {step.goalTitle}</a
+				>
+			</header>
+			<ol class="flex flex-col gap-3 p-3">
+				<li class="flex flex-col gap-1.5 rounded-md border border-[var(--ds-line)] p-2.5" data-testid="inbox-message">
+					<div class="flex items-center gap-2 text-[12px]">
+						{#if stepSession}
+							<a class="font-medium underline-offset-2 hover:underline" href="{resolve('/local/terminal')}?id={encodeURIComponent(stepSession.id)}">{sessionName(stepSession)}</a>
+						{:else}
+							<span class="font-medium">Group {step.groupN}</span>
+						{/if}
+						<time class="font-mono text-[10.5px] text-muted-foreground" datetime={step.at}>{time(step.at)}</time>
+					</div>
+					<div class="anvil-markdown text-[13px]">
+						<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
+						{@html step.askHtml}
+					</div>
+					<fieldset class="flex flex-col gap-1.5 rounded-md bg-muted/40 p-2">
+						<legend class="text-[12.5px] font-medium">Step {step.stepId}: {step.text}</legend>
+						<textarea class={input} rows="2" aria-label="What you checked" placeholder="What you checked (optional, goes in the PR)" bind:value={stepNote}></textarea>
+						<div>
+							<button
+								class={btn('primary')}
+								disabled={busy}
+								onclick={async () => {
+									const s = step;
+									if (s && (await run(() => goal.tickStep({ goalId: s.goalId, stepId: s.stepId, reason: stepNote.trim() })))) stepNote = '';
+								}}>Tick</button
+							>
+						</div>
+					</fieldset>
+				</li>
+			</ol>
+		{:else if openedStep}
+			<p class="m-3 text-[12.5px] text-muted-foreground" data-testid="step-ticked">Ticked: that step no longer waits for you.</p>
+		{:else if proposal}
 			<header class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] p-3">
 				<h2 class="text-[15px] font-semibold">{proposalName}</h2>
 				<a class="font-mono text-[10.5px] text-muted-foreground underline-offset-2 hover:underline" href="{resolve('/local/terminal')}?id={encodeURIComponent(proposal.s.id)}"

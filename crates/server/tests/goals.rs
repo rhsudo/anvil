@@ -776,6 +776,94 @@ async fn groups_start_in_order_in_their_own_worktree_and_each_step_needs_its_ver
     .await;
 }
 
+/// The inbox once `ok` holds for it.
+async fn inbox_until(a: &Anvil, ok: impl Fn(&Value) -> bool) -> Value {
+    let mut rx = stream(&a.base, "InboxService/WatchInbox", json!({})).await;
+    let wait = async {
+        while let Some(m) = rx.recv().await {
+            if ok(&m) {
+                return m;
+            }
+        }
+        panic!("the inbox stream ended");
+    };
+    tokio::time::timeout(Duration::from_secs(10), wait)
+        .await
+        .expect("the inbox never got there")
+}
+
+/// A group session that stops on a manual step asks the reader, saying what to check: its ask is an inbox card until
+/// the step is ticked.
+#[tokio::test]
+async fn a_manual_step_the_session_stops_on_waits_in_the_inbox_until_ticked() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    std::fs::write(worktree(&a, &goal, 1).join("a.txt"), "a\n").unwrap();
+    let token = a.token();
+    let tool = |name: &'static str, args: Value| {
+        let (socket, token, session) = (a.socket(), token.clone(), session.clone());
+        async move { mcp(&socket, &token, &session, name, args).await }
+    };
+    let r = tool("complete_step", json!({ "id": "1.1" })).await;
+    assert!(r.starts_with("passed"), "{r}");
+    let none = inbox_until(&a, |_| true).await;
+    assert!(
+        none["steps"].as_array().is_none_or(Vec::is_empty),
+        "the next step being manual isn't a card until the session stops on it: {none}"
+    );
+
+    let r = tool("complete_step", json!({ "id": "1.2" })).await;
+    assert!(
+        r.contains("with `ask`"),
+        "without an ask, the session is told to write one: {r}"
+    );
+    let r = tool(
+        "complete_step",
+        json!({ "id": "1.2", "ask": "Open **a.txt** and read it." }),
+    )
+    .await;
+    assert!(r.contains("in the reader's inbox"), "{r}");
+    let inbox = inbox_until(&a, |m| m["steps"].as_array().is_some_and(|s| !s.is_empty())).await;
+    let step = &inbox["steps"][0];
+    assert_eq!(
+        (
+            step["goalId"].as_str(),
+            step["stepId"].as_str(),
+            step["groupN"].as_i64()
+        ),
+        (Some(goal.as_str()), Some("1.2"), Some(1)),
+        "{inbox}"
+    );
+    assert!(
+        !step["text"].as_str().unwrap_or_default().is_empty(),
+        "{inbox}"
+    );
+    assert_eq!(step["repo"], a.work.path().to_str().unwrap(), "{inbox}");
+    assert_eq!(step["ask"], "Open **a.txt** and read it.", "{inbox}");
+    assert!(
+        step["askHtml"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("<strong>a.txt</strong>"),
+        "{inbox}"
+    );
+    assert_eq!(step["sessionId"], session.as_str(), "{inbox}");
+
+    a.ok(
+        "GoalService/TickStep",
+        json!({ "goalId": goal, "stepId": "1.2", "reason": "Looked: it reads a" }),
+    )
+    .await;
+    inbox_until(&a, |m| m["steps"].as_array().is_none_or(Vec::is_empty)).await;
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(
+        group(&got, 1)["steps"][1]["tickedReason"],
+        "Looked: it reads a",
+        "the reader's note is kept, for the PR: {got}"
+    );
+}
+
 #[tokio::test]
 async fn close_checks_the_tree_and_the_commits_and_group_done_starts_the_next_from_its_branch() {
     let a = setup().await;

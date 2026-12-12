@@ -697,5 +697,7 @@ workspace is `vscode-remote`.
   same panels as beside their terminal (`SessionPanels`), filed by the session's `repo`. Nothing guessed: a session
   idle after its answer or ringing the bell is the dock's dot and the status bar's "wants you", never an inbox row
   (finishing a turn looks the same as waiting for the reader). Nothing that only links out: goals' PR events stay on
-  the goal page. The badge counts waiting threads and proposals. Next, toward Plannotator's inbox: Mark read, Archive
+  the goal page. A manual step a group session stopped on (`complete_step` told it to wait: `goal_steps.asked_ms`) is
+  a card with the step and a Tick, until it's ticked there or on the goal page (issue e2fd1e14). The badge counts
+  waiting threads, proposals and those steps. Next, toward Plannotator's inbox: Mark read, Archive
   and sections, each item a card that carries its context.

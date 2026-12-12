@@ -547,13 +547,15 @@ fn group_tools() -> Vec<Tool> {
             "complete_step",
             "Complete the next open step: Anvil runs its verify command in this worktree (up to 10 minutes) and ticks \
              the step only when it exits 0. A failing verify returns its output: fix the cause and call again. Only \
-             the next step is accepted. A manual step is ticked by the reader, or in a repository session by you, \
-             with `evidence`: what you checked and saw.",
+             the next step is accepted. A manual step is ticked by the reader: call with `ask`, what they should \
+             check and how, and it goes to their inbox as a card with a Tick. In a repository session you tick it \
+             yourself, with `evidence`: what you checked and saw.",
             json!({
                 "type": "object",
                 "properties": {
                     "id": { "type": "string", "description": "The step id, N.M." },
-                    "evidence": { "type": "string", "description": "A manual step, in a repository session: what you checked and saw." }
+                    "evidence": { "type": "string", "description": "A manual step, in a repository session: what you checked and saw." },
+                    "ask": { "type": "string", "description": "A manual step, in a group session: what the reader should check and how (markdown). It becomes their inbox card." }
                 },
                 "required": ["id"]
             }),
@@ -1308,7 +1310,7 @@ impl Mcp {
                 .map(|v| v.to_string()),
             "complete_step" => match self
                 .goals
-                .complete_step(&session, &field("id"), &field("evidence"))
+                .complete_step(&session, &field("id"), &field("evidence"), &field("ask"))
                 .await
             {
                 Ok((true, output)) => Ok(format!(

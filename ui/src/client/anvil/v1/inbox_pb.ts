@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/inbox.proto.
  */
 export const file_anvil_v1_inbox: GenFile = /*@__PURE__*/
-  fileDesc("ChRhbnZpbC92MS9pbmJveC5wcm90bxIIYW52aWwudjEiEwoRV2F0Y2hJbmJveFJlcXVlc3QidwoSV2F0Y2hJbmJveFJlc3BvbnNlEiYKB3RocmVhZHMYASADKAsyFS5hbnZpbC52MS5JbmJveFRocmVhZBIPCgd3YWl0aW5nGAIgASgFEigKBmV2ZW50cxgDIAMoCzIULmFudmlsLnYxLkluYm94RXZlbnRCAhgBInYKCkluYm94RXZlbnQSCgoCaWQYASABKAMSDAoEcmVwbxgCIAEoCRIPCgdnb2FsX2lkGAMgASgJEg8KB2dyb3VwX24YBCABKAUSDgoGcHJfdXJsGAUgASgJEgwKBHRleHQYBiABKAkSCgoCYXQYByABKAk6AhgBIocBCgtJbmJveFRocmVhZBIKCgJpZBgBIAEoCRIMCgRyZXBvGAIgASgJEg8KB3N1YmplY3QYAyABKAkSEgoKdXBkYXRlZF9hdBgEIAEoCRIoCghtZXNzYWdlcxgFIAMoCzIWLmFudmlsLnYxLkluYm94TWVzc2FnZRIPCgd3YWl0aW5nGAYgASgIItwBCgxJbmJveE1lc3NhZ2USCgoCaWQYASABKAkSCgoCYXQYAiABKAkSDgoGYXV0aG9yGAMgASgJEhIKCnNlc3Npb25faWQYBCABKAkSEwoLYXV0aG9yX25hbWUYBSABKAkSDAoEYm9keRgGIAEoCRIRCglib2R5X2h0bWwYByABKAkSKgoJcXVlc3Rpb25zGAggAygLMhcuYW52aWwudjEuSW5ib3hRdWVzdGlvbhIgCgR0YWdzGAkgAygLMhIuYW52aWwudjEuSW5ib3hUYWcSDAoEaGVsZBgKIAEoCCJ1Cg1JbmJveFF1ZXN0aW9uEgoKAmlkGAEgASgJEg4KBnByb21wdBgCIAEoCRImCgdvcHRpb25zGAMgAygLMhUuYW52aWwudjEuSW5ib3hDaG9pY2USEAoIbXVsdGlwbGUYBCABKAgSDgoGYW5zd2VyGAUgAygJIigKC0luYm94Q2hvaWNlEgoKAmlkGAEgASgJEg0KBWxhYmVsGAIgASgJIkcKCEluYm94VGFnEhIKCnNlc3Npb25faWQYASABKAkSFAoMc2Vzc2lvbl9uYW1lGAIgASgJEhEKCWRlbGl2ZXJlZBgDIAEoCCJPChJTdGFydFRocmVhZFJlcXVlc3QSDAoEcmVwbxgBIAEoCRIPCgdzdWJqZWN0GAIgASgJEgwKBGJvZHkYAyABKAkSDAoEdGFncxgEIAMoCSIoChNTdGFydFRocmVhZFJlc3BvbnNlEhEKCXRocmVhZF9pZBgBIAEoCSJDChJTZW5kTWVzc2FnZVJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEgwKBGJvZHkYAiABKAkSDAoEdGFncxgDIAMoCSIpChNTZW5kTWVzc2FnZVJlc3BvbnNlEhIKCm1lc3NhZ2VfaWQYASABKAkiVAoWQW5zd2VyUXVlc3Rpb25zUmVxdWVzdBISCgptZXNzYWdlX2lkGAEgASgJEiYKB2Fuc3dlcnMYAiADKAsyFS5hbnZpbC52MS5JbmJveEFuc3dlciI2CgtJbmJveEFuc3dlchITCgtxdWVzdGlvbl9pZBgBIAEoCRISCgpvcHRpb25faWRzGAIgAygJIhkKF0Fuc3dlclF1ZXN0aW9uc1Jlc3BvbnNlIisKFVJlbGVhc2VNZXNzYWdlUmVxdWVzdBISCgptZXNzYWdlX2lkGAEgASgJIhgKFlJlbGVhc2VNZXNzYWdlUmVzcG9uc2UyngMKDEluYm94U2VydmljZRJJCgpXYXRjaEluYm94EhsuYW52aWwudjEuV2F0Y2hJbmJveFJlcXVlc3QaHC5hbnZpbC52MS5XYXRjaEluYm94UmVzcG9uc2UwARJKCgtTdGFydFRocmVhZBIcLmFudmlsLnYxLlN0YXJ0VGhyZWFkUmVxdWVzdBodLmFudmlsLnYxLlN0YXJ0VGhyZWFkUmVzcG9uc2USSgoLU2VuZE1lc3NhZ2USHC5hbnZpbC52MS5TZW5kTWVzc2FnZVJlcXVlc3QaHS5hbnZpbC52MS5TZW5kTWVzc2FnZVJlc3BvbnNlElYKD0Fuc3dlclF1ZXN0aW9ucxIgLmFudmlsLnYxLkFuc3dlclF1ZXN0aW9uc1JlcXVlc3QaIS5hbnZpbC52MS5BbnN3ZXJRdWVzdGlvbnNSZXNwb25zZRJTCg5SZWxlYXNlTWVzc2FnZRIfLmFudmlsLnYxLlJlbGVhc2VNZXNzYWdlUmVxdWVzdBogLmFudmlsLnYxLlJlbGVhc2VNZXNzYWdlUmVzcG9uc2ViBnByb3RvMw");
+  fileDesc("ChRhbnZpbC92MS9pbmJveC5wcm90bxIIYW52aWwudjEiEwoRV2F0Y2hJbmJveFJlcXVlc3QimwEKEldhdGNoSW5ib3hSZXNwb25zZRImCgd0aHJlYWRzGAEgAygLMhUuYW52aWwudjEuSW5ib3hUaHJlYWQSDwoHd2FpdGluZxgCIAEoBRIoCgZldmVudHMYAyADKAsyFC5hbnZpbC52MS5JbmJveEV2ZW50QgIYARIiCgVzdGVwcxgEIAMoCzITLmFudmlsLnYxLkluYm94U3RlcCLCAQoJSW5ib3hTdGVwEg8KB2dvYWxfaWQYASABKAkSEgoKZ29hbF90aXRsZRgCIAEoCRIMCgRyZXBvGAMgASgJEg8KB2dyb3VwX24YBCABKAUSEwoLZ3JvdXBfdGl0bGUYBSABKAkSDwoHc3RlcF9pZBgGIAEoCRIMCgR0ZXh0GAcgASgJEgoKAmF0GAggASgJEgsKA2FzaxgJIAEoCRIQCghhc2tfaHRtbBgKIAEoCRISCgpzZXNzaW9uX2lkGAsgASgJInYKCkluYm94RXZlbnQSCgoCaWQYASABKAMSDAoEcmVwbxgCIAEoCRIPCgdnb2FsX2lkGAMgASgJEg8KB2dyb3VwX24YBCABKAUSDgoGcHJfdXJsGAUgASgJEgwKBHRleHQYBiABKAkSCgoCYXQYByABKAk6AhgBIocBCgtJbmJveFRocmVhZBIKCgJpZBgBIAEoCRIMCgRyZXBvGAIgASgJEg8KB3N1YmplY3QYAyABKAkSEgoKdXBkYXRlZF9hdBgEIAEoCRIoCghtZXNzYWdlcxgFIAMoCzIWLmFudmlsLnYxLkluYm94TWVzc2FnZRIPCgd3YWl0aW5nGAYgASgIItwBCgxJbmJveE1lc3NhZ2USCgoCaWQYASABKAkSCgoCYXQYAiABKAkSDgoGYXV0aG9yGAMgASgJEhIKCnNlc3Npb25faWQYBCABKAkSEwoLYXV0aG9yX25hbWUYBSABKAkSDAoEYm9keRgGIAEoCRIRCglib2R5X2h0bWwYByABKAkSKgoJcXVlc3Rpb25zGAggAygLMhcuYW52aWwudjEuSW5ib3hRdWVzdGlvbhIgCgR0YWdzGAkgAygLMhIuYW52aWwudjEuSW5ib3hUYWcSDAoEaGVsZBgKIAEoCCJ1Cg1JbmJveFF1ZXN0aW9uEgoKAmlkGAEgASgJEg4KBnByb21wdBgCIAEoCRImCgdvcHRpb25zGAMgAygLMhUuYW52aWwudjEuSW5ib3hDaG9pY2USEAoIbXVsdGlwbGUYBCABKAgSDgoGYW5zd2VyGAUgAygJIigKC0luYm94Q2hvaWNlEgoKAmlkGAEgASgJEg0KBWxhYmVsGAIgASgJIkcKCEluYm94VGFnEhIKCnNlc3Npb25faWQYASABKAkSFAoMc2Vzc2lvbl9uYW1lGAIgASgJEhEKCWRlbGl2ZXJlZBgDIAEoCCJPChJTdGFydFRocmVhZFJlcXVlc3QSDAoEcmVwbxgBIAEoCRIPCgdzdWJqZWN0GAIgASgJEgwKBGJvZHkYAyABKAkSDAoEdGFncxgEIAMoCSIoChNTdGFydFRocmVhZFJlc3BvbnNlEhEKCXRocmVhZF9pZBgBIAEoCSJDChJTZW5kTWVzc2FnZVJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEgwKBGJvZHkYAiABKAkSDAoEdGFncxgDIAMoCSIpChNTZW5kTWVzc2FnZVJlc3BvbnNlEhIKCm1lc3NhZ2VfaWQYASABKAkiVAoWQW5zd2VyUXVlc3Rpb25zUmVxdWVzdBISCgptZXNzYWdlX2lkGAEgASgJEiYKB2Fuc3dlcnMYAiADKAsyFS5hbnZpbC52MS5JbmJveEFuc3dlciI2CgtJbmJveEFuc3dlchITCgtxdWVzdGlvbl9pZBgBIAEoCRISCgpvcHRpb25faWRzGAIgAygJIhkKF0Fuc3dlclF1ZXN0aW9uc1Jlc3BvbnNlIisKFVJlbGVhc2VNZXNzYWdlUmVxdWVzdBISCgptZXNzYWdlX2lkGAEgASgJIhgKFlJlbGVhc2VNZXNzYWdlUmVzcG9uc2UyngMKDEluYm94U2VydmljZRJJCgpXYXRjaEluYm94EhsuYW52aWwudjEuV2F0Y2hJbmJveFJlcXVlc3QaHC5hbnZpbC52MS5XYXRjaEluYm94UmVzcG9uc2UwARJKCgtTdGFydFRocmVhZBIcLmFudmlsLnYxLlN0YXJ0VGhyZWFkUmVxdWVzdBodLmFudmlsLnYxLlN0YXJ0VGhyZWFkUmVzcG9uc2USSgoLU2VuZE1lc3NhZ2USHC5hbnZpbC52MS5TZW5kTWVzc2FnZVJlcXVlc3QaHS5hbnZpbC52MS5TZW5kTWVzc2FnZVJlc3BvbnNlElYKD0Fuc3dlclF1ZXN0aW9ucxIgLmFudmlsLnYxLkFuc3dlclF1ZXN0aW9uc1JlcXVlc3QaIS5hbnZpbC52MS5BbnN3ZXJRdWVzdGlvbnNSZXNwb25zZRJTCg5SZWxlYXNlTWVzc2FnZRIfLmFudmlsLnYxLlJlbGVhc2VNZXNzYWdlUmVxdWVzdBogLmFudmlsLnYxLlJlbGVhc2VNZXNzYWdlUmVzcG9uc2ViBnByb3RvMw");
 
 /**
  * @generated from message anvil.v1.WatchInboxRequest
@@ -51,6 +51,13 @@ export type WatchInboxResponse = Message<"anvil.v1.WatchInboxResponse"> & {
    * @deprecated
    */
   events: InboxEvent[];
+
+  /**
+   * Manual steps a group session stopped on, waiting for the reader to tick them: oldest first. Not in `waiting`.
+   *
+   * @generated from field: repeated anvil.v1.InboxStep steps = 4;
+   */
+  steps: InboxStep[];
 };
 
 /**
@@ -59,6 +66,85 @@ export type WatchInboxResponse = Message<"anvil.v1.WatchInboxResponse"> & {
  */
 export const WatchInboxResponseSchema: GenMessage<WatchInboxResponse> = /*@__PURE__*/
   messageDesc(file_anvil_v1_inbox, 1);
+
+/**
+ * A running group's manual step its session asked the reader to tick, with what to check (complete_step's `ask`).
+ *
+ * @generated from message anvil.v1.InboxStep
+ */
+export type InboxStep = Message<"anvil.v1.InboxStep"> & {
+  /**
+   * @generated from field: string goal_id = 1;
+   */
+  goalId: string;
+
+  /**
+   * @generated from field: string goal_title = 2;
+   */
+  goalTitle: string;
+
+  /**
+   * The goal's repository: its main checkout folder.
+   *
+   * @generated from field: string repo = 3;
+   */
+  repo: string;
+
+  /**
+   * @generated from field: int32 group_n = 4;
+   */
+  groupN: number;
+
+  /**
+   * @generated from field: string group_title = 5;
+   */
+  groupTitle: string;
+
+  /**
+   * N.M
+   *
+   * @generated from field: string step_id = 6;
+   */
+  stepId: string;
+
+  /**
+   * @generated from field: string text = 7;
+   */
+  text: string;
+
+  /**
+   * When the session asked.
+   *
+   * @generated from field: string at = 8;
+   */
+  at: string;
+
+  /**
+   * The session's ask: what to check and how (markdown), and as HTML.
+   *
+   * @generated from field: string ask = 9;
+   */
+  ask: string;
+
+  /**
+   * @generated from field: string ask_html = 10;
+   */
+  askHtml: string;
+
+  /**
+   * The group's session, the ask's author.
+   *
+   * @generated from field: string session_id = 11;
+   */
+  sessionId: string;
+};
+
+/**
+ * Describes the message anvil.v1.InboxStep.
+ * Use `create(InboxStepSchema)` to create a new message.
+ */
+export const InboxStepSchema: GenMessage<InboxStep> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_inbox, 2);
 
 /**
  * Unused (see `WatchInboxResponse.events`).
@@ -115,7 +201,7 @@ export type InboxEvent = Message<"anvil.v1.InboxEvent"> & {
  * @deprecated
  */
 export const InboxEventSchema: GenMessage<InboxEvent> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 2);
+  messageDesc(file_anvil_v1_inbox, 3);
 
 /**
  * @generated from message anvil.v1.InboxThread
@@ -165,7 +251,7 @@ export type InboxThread = Message<"anvil.v1.InboxThread"> & {
  * Use `create(InboxThreadSchema)` to create a new message.
  */
 export const InboxThreadSchema: GenMessage<InboxThread> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 3);
+  messageDesc(file_anvil_v1_inbox, 4);
 
 /**
  * @generated from message anvil.v1.InboxMessage
@@ -239,7 +325,7 @@ export type InboxMessage = Message<"anvil.v1.InboxMessage"> & {
  * Use `create(InboxMessageSchema)` to create a new message.
  */
 export const InboxMessageSchema: GenMessage<InboxMessage> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 4);
+  messageDesc(file_anvil_v1_inbox, 5);
 
 /**
  * @generated from message anvil.v1.InboxQuestion
@@ -278,7 +364,7 @@ export type InboxQuestion = Message<"anvil.v1.InboxQuestion"> & {
  * Use `create(InboxQuestionSchema)` to create a new message.
  */
 export const InboxQuestionSchema: GenMessage<InboxQuestion> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 5);
+  messageDesc(file_anvil_v1_inbox, 6);
 
 /**
  * @generated from message anvil.v1.InboxChoice
@@ -300,7 +386,7 @@ export type InboxChoice = Message<"anvil.v1.InboxChoice"> & {
  * Use `create(InboxChoiceSchema)` to create a new message.
  */
 export const InboxChoiceSchema: GenMessage<InboxChoice> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 6);
+  messageDesc(file_anvil_v1_inbox, 7);
 
 /**
  * @generated from message anvil.v1.InboxTag
@@ -331,7 +417,7 @@ export type InboxTag = Message<"anvil.v1.InboxTag"> & {
  * Use `create(InboxTagSchema)` to create a new message.
  */
 export const InboxTagSchema: GenMessage<InboxTag> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 7);
+  messageDesc(file_anvil_v1_inbox, 8);
 
 /**
  * @generated from message anvil.v1.StartThreadRequest
@@ -367,7 +453,7 @@ export type StartThreadRequest = Message<"anvil.v1.StartThreadRequest"> & {
  * Use `create(StartThreadRequestSchema)` to create a new message.
  */
 export const StartThreadRequestSchema: GenMessage<StartThreadRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 8);
+  messageDesc(file_anvil_v1_inbox, 9);
 
 /**
  * @generated from message anvil.v1.StartThreadResponse
@@ -384,7 +470,7 @@ export type StartThreadResponse = Message<"anvil.v1.StartThreadResponse"> & {
  * Use `create(StartThreadResponseSchema)` to create a new message.
  */
 export const StartThreadResponseSchema: GenMessage<StartThreadResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 9);
+  messageDesc(file_anvil_v1_inbox, 10);
 
 /**
  * @generated from message anvil.v1.SendMessageRequest
@@ -411,7 +497,7 @@ export type SendMessageRequest = Message<"anvil.v1.SendMessageRequest"> & {
  * Use `create(SendMessageRequestSchema)` to create a new message.
  */
 export const SendMessageRequestSchema: GenMessage<SendMessageRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 10);
+  messageDesc(file_anvil_v1_inbox, 11);
 
 /**
  * @generated from message anvil.v1.SendMessageResponse
@@ -428,7 +514,7 @@ export type SendMessageResponse = Message<"anvil.v1.SendMessageResponse"> & {
  * Use `create(SendMessageResponseSchema)` to create a new message.
  */
 export const SendMessageResponseSchema: GenMessage<SendMessageResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 11);
+  messageDesc(file_anvil_v1_inbox, 12);
 
 /**
  * @generated from message anvil.v1.AnswerQuestionsRequest
@@ -450,7 +536,7 @@ export type AnswerQuestionsRequest = Message<"anvil.v1.AnswerQuestionsRequest"> 
  * Use `create(AnswerQuestionsRequestSchema)` to create a new message.
  */
 export const AnswerQuestionsRequestSchema: GenMessage<AnswerQuestionsRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 12);
+  messageDesc(file_anvil_v1_inbox, 13);
 
 /**
  * @generated from message anvil.v1.InboxAnswer
@@ -472,7 +558,7 @@ export type InboxAnswer = Message<"anvil.v1.InboxAnswer"> & {
  * Use `create(InboxAnswerSchema)` to create a new message.
  */
 export const InboxAnswerSchema: GenMessage<InboxAnswer> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 13);
+  messageDesc(file_anvil_v1_inbox, 14);
 
 /**
  * @generated from message anvil.v1.AnswerQuestionsResponse
@@ -485,7 +571,7 @@ export type AnswerQuestionsResponse = Message<"anvil.v1.AnswerQuestionsResponse"
  * Use `create(AnswerQuestionsResponseSchema)` to create a new message.
  */
 export const AnswerQuestionsResponseSchema: GenMessage<AnswerQuestionsResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 14);
+  messageDesc(file_anvil_v1_inbox, 15);
 
 /**
  * @generated from message anvil.v1.ReleaseMessageRequest
@@ -502,7 +588,7 @@ export type ReleaseMessageRequest = Message<"anvil.v1.ReleaseMessageRequest"> & 
  * Use `create(ReleaseMessageRequestSchema)` to create a new message.
  */
 export const ReleaseMessageRequestSchema: GenMessage<ReleaseMessageRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 15);
+  messageDesc(file_anvil_v1_inbox, 16);
 
 /**
  * @generated from message anvil.v1.ReleaseMessageResponse
@@ -515,7 +601,7 @@ export type ReleaseMessageResponse = Message<"anvil.v1.ReleaseMessageResponse"> 
  * Use `create(ReleaseMessageResponseSchema)` to create a new message.
  */
 export const ReleaseMessageResponseSchema: GenMessage<ReleaseMessageResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 16);
+  messageDesc(file_anvil_v1_inbox, 17);
 
 /**
  * The inbox (goals/sessions-message-each-other-through-anvi): threads per repository where the reader and Anvil's

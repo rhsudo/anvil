@@ -57,8 +57,8 @@
 	}
 
 
-	// The inbox first, its badge live: everything that waits for the reader there, threads and proposals.
-	const waiting = $derived(inboxList.waiting + proposals.list.length);
+	// The inbox first, its badge live: everything that waits for the reader there: threads, proposals and manual steps.
+	const waiting = $derived(inboxList.waiting + proposals.list.length + inboxList.steps.length);
 	const work: NavGroupData = $derived({
 		caption: 'Work',
 		items: [
