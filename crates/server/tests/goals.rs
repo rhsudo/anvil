@@ -598,20 +598,12 @@ async fn ready_with(a: &Anvil, plan: &str) -> (String, String) {
 }
 
 /// Starts group `n` and approves its plan through the draft gate, as Claude Code leaving plan mode would.
+/// Starts group `n` of the goal's approved plan: no plan mode, its steps can be done at once.
 async fn start_group(a: &Anvil, goal: &str, n: i32) -> String {
-    let session = start_group_planning(a, goal, n).await;
-    let leaving = plan_hook(a, &session, "Do the steps in order.");
-    waiting(a, &session, "draft").await;
-    decide(a, &session, "DECISION_APPROVE", "", Value::Null).await;
-    let out = leaving.await.unwrap();
-    assert_eq!(
-        out["hookSpecificOutput"]["permissionDecision"], "allow",
-        "{out}"
-    );
-    session
+    start_group_planning(a, goal, n).await
 }
 
-/// Starts group `n`, still in plan mode.
+/// Starts group `n`; a session may still leave plan mode with a plan (`plan_hook`).
 async fn start_group_planning(a: &Anvil, goal: &str, n: i32) -> String {
     let r = a
         .ok(
@@ -741,12 +733,11 @@ async fn groups_start_in_order_in_their_own_worktree_and_each_step_needs_its_ver
     git(&wt, &["commit", "-q", "-m", "Add a"]);
     let r = tool("finish_group", json!({ "notes": "Adds a.txt." })).await;
     assert!(r.starts_with("finished"), "{r}");
-    session_until(&a.base, &session, |s| s["canClose"] == true).await;
     let got = get_goal(&a, &goal).await;
     let g1 = group(&got, 1);
     assert_eq!(
         (g1["state"].as_str(), g1["notes"].as_str()),
-        (Some("running"), Some("Adds a.txt."))
+        (Some("closed"), Some("Adds a.txt."))
     );
     assert!(
         got["markdown"]
@@ -956,9 +947,12 @@ async fn close_checks_the_tree_and_the_commits_and_the_next_starts_from_its_bran
             "Other <other@example.com>",
         ],
     );
-    finished(&a, &session).await;
-    let r = close().await;
-    assert!(r.contains("authored by other@example.com"), "{r}");
+    // A passing finish closes the group itself: here the close refuses, and says why.
+    let r = finish(&a, &session, "").await;
+    assert!(
+        r.contains("Close refused") && r.contains("authored by other@example.com"),
+        "{r}"
+    );
     git(
         &wt,
         &[
@@ -975,7 +969,6 @@ async fn close_checks_the_tree_and_the_commits_and_the_next_starts_from_its_bran
     git(&wt, &["commit", "-q", "--amend", "-m", "Add a"]);
     let r = close().await;
     assert!(r.contains("commits since finish_group passed"), "{r}");
-    finished(&a, &session).await;
     std::fs::write(wt.join("late.txt"), "late\n").unwrap();
     let r = close().await;
     assert!(
@@ -983,8 +976,7 @@ async fn close_checks_the_tree_and_the_commits_and_the_next_starts_from_its_bran
         "{r}"
     );
     std::fs::remove_file(wt.join("late.txt")).unwrap();
-    a.ok("TerminalService/CloseSession", json!({ "id": session }))
-        .await;
+    finished(&a, &session).await;
     // The worktree stays, on its branch, for a fix after Close.
     assert_eq!(
         git(&wt, &["branch", "--show-current"]),
@@ -1032,8 +1024,6 @@ async fn close_checks_the_tree_and_the_commits_and_the_next_starts_from_its_bran
     .await;
     assert!(r.starts_with("passed"), "{r}");
     finished(&a, &second).await;
-    a.ok("TerminalService/CloseSession", json!({ "id": second }))
-        .await;
     a.ok("GoalService/GroupDone", json!({ "goalId": goal, "n": 2 }))
         .await;
     assert_eq!(get_goal(&a, &goal).await["goal"]["progress"], "done");
@@ -1423,7 +1413,10 @@ async fn verdicts_then_a_second_finish_group_reruns_only_the_tests_and_close_fol
     git(&wt, &["commit", "-q", "-am", "Keep a.txt's first value"]);
 
     let r = finish(&a, &session, "Adds a.txt.").await;
-    assert!(r.starts_with("finished: the touched tests pass."), "{r}");
+    assert!(
+        r.starts_with("finished: the touched tests pass") && r.contains("the group is closed"),
+        "{r}"
+    );
     assert_eq!(
         std::fs::read_to_string(&runs).unwrap().lines().count(),
         2,
@@ -1441,9 +1434,8 @@ async fn verdicts_then_a_second_finish_group_reruns_only_the_tests_and_close_fol
         "{stage}"
     );
     assert_eq!(stage["fixed"], json!(["Keep a.txt's first value"]));
-    session_until(&a.base, &session, |s| s["canClose"] == true).await;
-    a.ok("TerminalService/CloseSession", json!({ "id": session }))
-        .await;
+    assert_eq!(group(&got, 1)["state"], "closed", "no Close click: {got}");
+    session_until(&a.base, &session, |s| s["state"] == "closed").await;
 }
 
 #[tokio::test]
@@ -1608,7 +1600,7 @@ async fn stop_cancels_finish_group() {
 }
 
 #[tokio::test]
-async fn finish_group_with_a_clean_review_is_ready_to_close() {
+async fn finish_group_with_a_clean_review_closes_the_group() {
     let a = setup().await;
     let (goal, _) = ready_groups(&a).await;
     let session = start_group(&a, &goal, 1).await;
@@ -1620,16 +1612,11 @@ async fn finish_group_with_a_clean_review_is_ready_to_close() {
     );
     let got = get_goal(&a, &goal).await;
     assert_eq!(review_stages(&got, 1)[0]["findings"], "");
-    session_until(&a.base, &session, |s| s["canClose"] == true).await;
-    let r = mcp(
-        &a.socket(),
-        &a.token(),
-        &session,
-        "record_verdicts",
-        json!({ "report": "x" }),
-    )
-    .await;
-    assert!(r.contains("found nothing"), "{r}");
+    assert_eq!(
+        group(&got, 1)["state"],
+        "closed",
+        "closed by the finish: {got}"
+    );
 }
 
 /// A step whose verify can't pass (a command wrong for the platform) blocks nothing for good: the reader ticks it
@@ -1681,8 +1668,6 @@ async fn the_reader_ticks_a_step_past_its_verify_only_with_a_reason_and_the_pr_s
     )
     .await;
     assert!(r.starts_with("finished"), "{r}");
-    a.ok("TerminalService/CloseSession", json!({ "id": session }))
-        .await;
     let body = shared
         .lock()
         .unwrap()
@@ -1743,8 +1728,6 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
     )
     .await;
     assert!(r.starts_with("finished"), "{r}");
-    a.ok("TerminalService/CloseSession", json!({ "id": session }))
-        .await;
 
     let branch = format!("{slug}-1");
     assert_eq!(
@@ -1816,8 +1799,6 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
     .await;
     assert!(r.starts_with("passed"), "{r}");
     finished(&a, &second).await;
-    a.ok("TerminalService/CloseSession", json!({ "id": second }))
-        .await;
     let got = get_goal(&a, &goal).await;
     assert_eq!(group(&got, 2)["state"], "closed", "{got}");
     assert!(group(&got, 2)["prUrl"].is_null(), "{got}");
@@ -1927,8 +1908,6 @@ async fn close_pr_carries_the_review() {
         "{html}"
     );
 
-    a.ok("TerminalService/CloseSession", json!({ "id": session }))
-        .await;
     let (_, body) = shared
         .lock()
         .unwrap()
@@ -1964,10 +1943,7 @@ async fn cancel_after_a_refused_close_clears_its_branch_on_origin_and_its_pr_so_
         .insert(call.clone(), (422, "no".into()));
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
-    finished(&a, &session).await;
-    let r = a
-        .refused("TerminalService/CloseSession", json!({ "id": session }))
-        .await;
+    let r = finish(&a, &session, "").await;
     assert!(r.contains("Forgejo refused the PR"), "{r}");
     assert!(
         !git(&bare, &["branch", "--list", &branch]).is_empty(),
@@ -1996,8 +1972,6 @@ async fn cancel_after_a_refused_close_clears_its_branch_on_origin_and_its_pr_so_
     let again = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &again, "a again\n").await;
     finished(&a, &again).await;
-    a.ok("TerminalService/CloseSession", json!({ "id": again }))
-        .await;
     let got = get_goal(&a, &goal).await;
     assert_eq!(group(&got, 1)["state"], "closed");
     assert_eq!(
@@ -2076,8 +2050,8 @@ async fn the_stop_hook_sends_a_group_session_with_open_steps_back_once() {
     );
 }
 
-/// The draft gate and the session tools (goals/workflow-in-app, groups 2 and 3): a group's plan waits for the reader in
-/// Anvil before any step counts, from Claude Code's hook or pi's extension; the agent records issues through Anvil,
+/// The draft and the session tools (goals/workflow-in-app, groups 2 and 3): a plan a group session leaves plan mode
+/// with waits for the reader in Anvil, from Claude Code's hook or pi's extension; the agent records issues through Anvil,
 /// each attributed to its session.
 #[tokio::test]
 async fn a_group_waits_for_its_plan_in_anvil_and_records_issues_through_its_tools() {
@@ -2087,10 +2061,7 @@ async fn a_group_waits_for_its_plan_in_anvil_and_records_issues_through_its_tool
     let (socket, token) = (a.socket(), a.token());
     let tool = |name: &'static str, args: Value| mcp(&socket, &token, &session, name, args);
 
-    let r = tool("complete_step", json!({ "id": "1.1" })).await;
-    assert!(r.contains("not approved in Anvil"), "{r}");
-
-    // Denied with feedback: Claude Code stays in plan mode and reads why.
+    // A session may still plan in plan mode (the goal's plan is approved, so no step waits on it). Denied with feedback: Claude Code stays in plan mode and reads why.
     let leaving = plan_hook(&a, &session, "First plan.");
     let p = waiting(&a, &session, "draft").await;
     assert_eq!(p["title"], "Draft: group 1");
@@ -2111,8 +2082,6 @@ async fn a_group_waits_for_its_plan_in_anvil_and_records_issues_through_its_tool
         .as_str()
         .unwrap();
     assert!(why.contains("Name the files."), "{why}");
-    let r = tool("complete_step", json!({ "id": "1.1" })).await;
-    assert!(r.contains("not approved in Anvil"), "a denied draft: {r}");
 
     // pi's extension asks the same socket; approved with feedback, the feedback is in group_status.
     let extension = a.dir.path().join("cli/pi/extensions/anvil-plan.ts");
@@ -2582,6 +2551,30 @@ async fn one_shot_worktree_is_new_on_its_branch_from_the_fetched_base_in_plan_mo
     session_until(&a.base, &session, |s| s["purpose"] == "group").await;
 }
 
+/// A group of the goal's approved plan starts working at once: no plan mode, and its first step counts.
+#[tokio::test]
+async fn a_planned_group_starts_without_plan_mode_and_its_steps_count_at_once() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let argv: String = sqlx::query_scalar("SELECT argv FROM terminals WHERE id = ?")
+        .bind(&session)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert!(!argv.contains("--permission-mode"), "{argv}");
+    std::fs::write(worktree(&a, &goal, 1).join("a.txt"), "a\n").unwrap();
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "complete_step",
+        json!({ "id": "1.1" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+}
+
 #[tokio::test]
 async fn one_shot_draft_step_lines_become_the_groups_steps() {
     let a = setup().await;
@@ -2799,8 +2792,6 @@ async fn one_shot_closed_on_forgejo(a: &Anvil) -> (String, String, String, suppo
             .unwrap()
             .starts_with("Opened when")
     );
-    a.ok("TerminalService/CloseSession", json!({ "id": session }))
-        .await;
     (goal, issue, slug, shared)
 }
 
@@ -3084,17 +3075,17 @@ async fn a_worktree_off_its_branch_can_neither_finish_nor_close() {
     let session = start_group(&a, &goal, 1).await;
     let wt = worktree(&a, &goal, 1);
     group_one_done(&a, &goal, &session, "a\n").await;
-    let r = finish(&a, &session, "Adds a.txt.").await;
-    assert!(r.starts_with("finished"), "{r}");
-    session_until(&a.base, &session, |s| s["canClose"] == true).await;
     // As a failed restore after the base comparison leaves it: detached, at the same commit.
     git(&wt, &["checkout", "-q", "--detach"]);
+    let r = finish(&a, &session, "").await;
+    assert!(r.contains("isn't on branch"), "{r}");
     let refused = a
         .refused("TerminalService/CloseSession", json!({ "id": session }))
         .await;
-    assert!(refused.contains("isn't on branch"), "{refused}");
-    let r = finish(&a, &session, "").await;
-    assert!(r.contains("isn't on branch"), "{r}");
+    assert!(
+        refused.contains("isn't on branch") || refused.contains("finish_group has not passed"),
+        "{refused}"
+    );
 }
 
 /// The tools this session lists.
@@ -3264,12 +3255,14 @@ async fn a_repository_session_sets_up_a_goal_and_works_on_its_group_itself() {
         !step["doneMs"].is_null() && step["output"] == "a.txt says a.",
         "{step}"
     );
-    // The session closes its own group, only once finish_group said finished.
+    // A passing finish_group closes the group itself (no group_close, no click) and points at the next group.
     let early = tool("group_close", json!({})).await;
     assert!(!early.starts_with("closed"), "{early}");
-    finished(&a, &repo).await;
-    let r = tool("group_close", json!({})).await;
-    assert!(r.starts_with("closed"), "{r}");
+    let r = finish(&a, &repo, "").await;
+    assert!(
+        r.starts_with("finished") && r.contains("the group is closed") && r.contains("group_start"),
+        "{r}"
+    );
     assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "closed");
     // A false field is left out of the JSON.
     let s = session_until(&a.base, &repo, |s| s["canClose"] != true).await;
@@ -3873,8 +3866,6 @@ async fn itsaplan_keys_in_branch_and_pr() {
 
     // Group 1 of 2: its PR refers to the issue; the last group's closes it (pr_text's unit test).
     finished(&a, &session).await;
-    a.ok("TerminalService/CloseSession", json!({ "id": session }))
-        .await;
     let (_, body) = shared
         .lock()
         .unwrap()
@@ -3895,8 +3886,6 @@ async fn a_pr_closed_without_a_merge_removes_its_worktree_and_keeps_its_branch()
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
     finished(&a, &session).await;
-    a.ok("TerminalService/CloseSession", json!({ "id": session }))
-        .await;
     let wt = worktree(&a, &goal, 1);
     assert!(wt.is_dir());
 
@@ -3919,8 +3908,6 @@ async fn uncommitted_work_in_a_removed_worktree_is_saved_as_a_patch_and_noted_on
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
     finished(&a, &session).await;
-    a.ok("TerminalService/CloseSession", json!({ "id": session }))
-        .await;
     let wt = worktree(&a, &goal, 1);
     std::fs::write(wt.join("wip.txt"), "not committed\n").unwrap();
 
@@ -3958,8 +3945,6 @@ async fn ending_a_goal_removes_its_closed_groups_worktree() {
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
     finished(&a, &session).await;
-    a.ok("TerminalService/CloseSession", json!({ "id": session }))
-        .await;
     let wt = worktree(&a, &goal, 1);
     assert!(wt.is_dir());
 

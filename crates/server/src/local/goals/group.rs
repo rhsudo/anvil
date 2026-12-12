@@ -206,6 +206,9 @@ struct StartJob {
     stages: Vec<(String, String)>,
     /// The repository session that works on the group itself; `None`: a group session is started for it.
     driver: Option<String>,
+    /// A one-shot's group has no steps yet: its plan, in plan mode, writes them and waits for the reader. A group of
+    /// the goal's approved plan starts working at once.
+    plan_mode: bool,
 }
 
 impl StartJob {
@@ -266,13 +269,14 @@ impl StartJob {
             .await?;
         }
         self.write_copy(&path).await?;
-        let flag = match self.kind {
-            Kind::Pi => "--plan",
-            _ => "--permission-mode plan",
+        let flag = match (self.plan_mode, self.kind) {
+            (false, _) => "",
+            (true, Kind::Pi) => " --plan",
+            (true, _) => " --permission-mode plan",
         };
         // Plan mode on the first start only: a restart resumes with the Settings command, after the plan.
         let command = format!(
-            "{} {flag}",
+            "{}{flag}",
             match self.command.trim() {
                 "" => self.kind.default_command(),
                 c => c,
@@ -856,6 +860,7 @@ impl GoalsServer {
             brief,
             stages,
             driver: m.driver.clone(),
+            plan_mode: group.steps.is_empty(),
         })
     }
 
@@ -2061,10 +2066,16 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
             Ok(r) => r,
             Err(e) => return Reply::now(Err(e)),
         };
-        // The draft gate: no step is done before the reader approves the group's plan in Anvil.
+        // The draft gate, for a one-shot only: its steps come from its plan, which the reader approves first. A group
+        // of the goal's approved plan has its steps already.
         match self.draft_decision(&r.goal, r.n).await {
             Err(e) => return Reply::now(Err(e)),
             Ok(Some((d, _))) if d.starts_with("approved") => {}
+            Ok(_)
+                if self
+                    .next_step(&r.goal, r.n)
+                    .await
+                    .is_ok_and(|s| s.is_some()) => {}
             Ok(_) => {
                 return Reply::now(Err(AppError::Precondition(
                     "The plan is not approved in Anvil yet: leave plan mode with your plan (ExitPlanMode, or \

@@ -467,8 +467,9 @@ fn repo_tools() -> Vec<Tool> {
         tool(
             "group_start",
             "Start group n of a ready goal of this repository and work on it yourself: Anvil makes its worktree and \
-             branch (no new session). Work in that worktree, as Anvil's group-session skill says: plan the group in plan \
-             mode (the reader approves it), complete_step each step, finish_group, then group_close.",
+             branch (no new session). Work in that worktree, as Anvil's group-session skill says: complete_step each \
+             step, then finish_group, which closes the group when it passes. The goal's approved plan is the group's \
+             plan: no plan mode, no approval.",
             json!({
                 "type": "object",
                 "properties": {
@@ -480,8 +481,8 @@ fn repo_tools() -> Vec<Tool> {
         ),
         tool(
             "group_close",
-            "Close the group this session works on, once finish_group said finished: Anvil checks the commits, pushes \
-             the branch and opens its pull request, which the reader reviews and merges.",
+            "Close the group this session works on, once finish_group said finished but didn't close it (a Close that \
+             refused, now fixed): Anvil checks the commits, pushes the branch and opens its pull request.",
             json!({ "type": "object", "properties": {} }),
         ),
         tool(
@@ -578,8 +579,8 @@ fn group_tools() -> Vec<Tool> {
              (scripts/test-changed.sh against the group's base) and, the first time, one AI review of the group's \
              commits, and waits for both. Red tests: their output, and whether each fails on the base too; fix and \
              call again. Findings: call record_verdicts, fix every Confirmed and Partly one with a test, then call \
-             finish_group again (tests only, no second review). `finished` means stop: the reader closes the \
-             session (a repository session calls group_close). Notes: short notes for the pull request (what changed, anything the reviewer should know).",
+             finish_group again (tests only, no second review). `finished`: the group is closed too (branch \
+             pushed, pull request opened); a group session then ends, a repository session starts the next group. Notes: short notes for the pull request (what changed, anything the reviewer should know).",
             json!({
                 "type": "object",
                 "properties": { "notes": { "type": "string" } },
@@ -1353,8 +1354,13 @@ impl Mcp {
                         .to_owned()
                 }),
             _ => {
-                crate::local::goals::finish_group(&self.goals, &self.ai, &session, &field("notes"))
-                    .await
+                let finished =
+                    crate::local::goals::finish_group(&self.goals, &self.ai, &session, &field("notes"))
+                        .await;
+                match finished {
+                    Ok(t) if t.starts_with("finished") => self.close_finished(&session, &t).await,
+                    other => other,
+                }
             }
         };
         match done {
@@ -1365,6 +1371,46 @@ impl Mcp {
             }
             Err(e) => Err(McpError::internal_error(format!("{e:?}"), None)),
         }
+    }
+
+    /// A finish that passed closes its group at once, as the reader's Close did: Anvil pushes the branch and opens the
+    /// pull request. A group session then ends (its group is its whole job); a repository session goes on to the next
+    /// group. A Close that refuses (a commit by another author, say) is the session's to fix.
+    async fn close_finished(&self, session: &str, finished: &str) -> Result<String, AppError> {
+        if let Err(e) = self.goals.close_group(session).await {
+            let why = match e {
+                AppError::Invalid(m) | AppError::Precondition(m) => m,
+                e => return Err(e),
+            };
+            return Err(AppError::Precondition(format!(
+                "finish_group passed, but the group's Close refused: {why}\nFix it, then call group_close (a group \
+                 session: the reader's Close)."
+            )));
+        }
+        let (summary, _) = finished.split_once(". Stop here").unwrap_or((finished, ""));
+        let repo = self
+            .terminals
+            .purpose_session(session, crate::local::terminals::REPO)
+            .await
+            .is_some();
+        if repo {
+            return Ok(format!(
+                "{summary}, and the group is closed: Anvil pushed its branch and opened its pull request. Start the \
+                 next group with group_start, or stop if this was the last."
+            ));
+        }
+        // The answer reaches the session before it ends.
+        let (terminals, id) = (self.terminals.clone(), session.to_owned());
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            if let Err(e) = terminals.end(&id, "closed").await {
+                eprintln!("anvil: ending group session {id} after its close failed: {e:?}");
+            }
+        });
+        Ok(format!(
+            "{summary}, and the group is closed: Anvil pushed its branch and opened its pull request. Your work is \
+             done: this session ends."
+        ))
     }
 }
 

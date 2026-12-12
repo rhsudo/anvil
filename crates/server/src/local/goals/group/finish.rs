@@ -266,10 +266,54 @@ struct Ending {
     restore: Option<(String, String)>,
     /// The review running, by its key.
     review: Option<(AiReviews, String)>,
+    /// Ended in the call: nothing left for the drop.
+    ended: bool,
+}
+
+impl Ending {
+    /// Ends the finish before the call returns, so what follows (the group's close) finds the goal free.
+    async fn end(mut self) {
+        self.ended = true;
+        end(
+            self.goals.clone(),
+            self.session.clone(),
+            self.goal.clone(),
+            self.n,
+            self.restore.take(),
+            self.review.take(),
+        )
+        .await;
+    }
+}
+
+/// What a finish leaves: the branch checked out again, its review stopped, the goal free.
+async fn end(
+    goals: Goals,
+    session: String,
+    goal: String,
+    n: i64,
+    restore: Option<(String, String)>,
+    review: Option<(AiReviews, String)>,
+) {
+    if let Some((worktree, branch)) = restore
+        && let Err(e) = crate::local::git(&worktree, &["checkout", "--quiet", &branch]).await
+    {
+        eprintln!("anvil: checking {branch} out again in {worktree} failed: {e:?}");
+    }
+    if let Some((ai, key)) = review
+        && let Err(e) = ai.cancel(&key, 0).await
+    {
+        eprintln!("anvil: stopping finish_group's review failed: {e:?}");
+    }
+    goals.finish_end(&session, &goal, n).await;
 }
 
 impl Drop for Ending {
+    // The call was dropped (the session went): end it off the loop.
     fn drop(&mut self) {
+        if self.ended {
+            return;
+        }
         let (goals, session, goal, n) = (
             self.goals.clone(),
             self.session.clone(),
@@ -277,20 +321,7 @@ impl Drop for Ending {
             self.n,
         );
         let (restore, review) = (self.restore.take(), self.review.take());
-        tokio::spawn(async move {
-            if let Some((worktree, branch)) = restore
-                && let Err(e) =
-                    crate::local::git(&worktree, &["checkout", "--quiet", &branch]).await
-            {
-                eprintln!("anvil: checking {branch} out again in {worktree} failed: {e:?}");
-            }
-            if let Some((ai, key)) = review
-                && let Err(e) = ai.cancel(&key, 0).await
-            {
-                eprintln!("anvil: stopping finish_group's review failed: {e:?}");
-            }
-            goals.finish_end(&session, &goal, n).await;
-        });
+        tokio::spawn(end(goals, session, goal, n, restore, review));
     }
 }
 
@@ -310,7 +341,7 @@ pub async fn finish_group(
     session: &str,
     notes: &str,
 ) -> Result<String, AppError> {
-    let mut job = goals.finish_begin(session, notes).await?;
+    let job = goals.finish_begin(session, notes).await?;
     let mut ending = Ending {
         goals: goals.clone(),
         session: session.to_owned(),
@@ -318,7 +349,20 @@ pub async fn finish_group(
         n: job.n,
         restore: None,
         review: None,
+        ended: false,
     };
+    let done = finish(goals, ai, session, job, &mut ending).await;
+    ending.end().await;
+    done
+}
+
+async fn finish(
+    goals: &Goals,
+    ai: &AiReviews,
+    session: &str,
+    mut job: Job,
+    ending: &mut Ending,
+) -> Result<String, AppError> {
     let (worktree, base) = (job.worktree.clone(), job.base.clone());
     let head = git_text(&worktree, &["rev-parse", "HEAD"]).await?;
     // No commits (the group's work landed elsewhere, or it had none): nothing to test or review.
