@@ -4,7 +4,7 @@
 //! write waits and is tried again, so itsaplan being down never stops a goal. The outbox also notices teammates'
 //! changes to the goal's issue, and only reports them.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use sqlx::{SqliteConnection, SqlitePool};
@@ -713,15 +713,38 @@ pub enum Info {
     Send,
 }
 
+/// How often the timer reads linked repositories' default branches.
+const READ_MAIN_EVERY: Duration = Duration::from_secs(60);
+
+/// The longest a pass waits for that read before it sends its writes.
+const READ_MAIN_WAIT: Duration = Duration::from_secs(5);
+
 pub struct OutboxServer {
     itsaplan: Itsaplan,
     issues: Issues,
     every: Duration,
+    read_main_at: Option<Instant>,
 }
 
 impl OutboxServer {
     /// One pass, each write it made noted in its Anvil issue's history.
-    async fn pass(&self, now: bool) -> Result<usize, AppError> {
+    async fn pass(&mut self, now: bool) -> Result<usize, AppError> {
+        // Main closes issues first, so their moves go in this pass. At most once a minute on the timer.
+        if now
+            || self
+                .read_main_at
+                .is_none_or(|t| t.elapsed() >= READ_MAIN_EVERY)
+        {
+            self.read_main_at = Some(Instant::now());
+            // A Forgejo that never answers doesn't hold up the writes: the read goes on alone, off the issues loop.
+            match tokio::time::timeout(READ_MAIN_WAIT, self.issues.read_main()).await {
+                Ok(Err(e)) => eprintln!("anvil: reading main for closed issues failed: {e:?}"),
+                Err(_) => {
+                    eprintln!("anvil: reading main for closed issues is slow; sending without it")
+                }
+                Ok(Ok(())) => {}
+            }
+        }
         let (sent, notes) = self.itsaplan.mirror_pass(now).await?;
         for (id, to) in notes {
             // The write stands either way; only its line in the Anvil issue's history is missing.
@@ -749,6 +772,7 @@ impl GenServer for OutboxServer {
             itsaplan,
             issues,
             every,
+            read_main_at: None,
         })
     }
 

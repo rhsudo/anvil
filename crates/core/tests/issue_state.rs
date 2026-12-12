@@ -1,4 +1,4 @@
-use anvil_core::local::issue::{Evidence, State, Type, transition};
+use anvil_core::local::issue::{Evidence, State, Type, title_keys, title_pr, transition};
 
 fn note(s: &str) -> Evidence {
     Evidence::Note(s.into())
@@ -72,4 +72,34 @@ fn a_closed_or_parked_issue_only_reopens() {
         Err("The issue is already open.".into())
     );
     assert!(transition(InProgress, InProgress, "", None).is_err());
+}
+
+#[test]
+fn title_keys_single_several_bare_pr_and_mixed() {
+    assert_eq!(title_keys("Sign in (ANVI-130)"), ["ANVI-130"]);
+    assert_eq!(
+        title_keys("Fix both (ANVI-130, ANVI-136)"),
+        ["ANVI-130", "ANVI-136"]
+    );
+    assert!(title_keys("ANVI-130 bare").is_empty());
+    assert!(title_keys("Squashed (#121)").is_empty());
+    assert!(title_keys("Mixed (see ANVI-1) (ANVI-1, #2) (anvi-3)").is_empty());
+    assert_eq!(
+        title_keys("Sign in (ANVI-130) (#121) (ANVI-130)"),
+        ["ANVI-130"]
+    );
+    assert_eq!(title_keys("Two (A1-2) and (B-3)"), ["A1-2", "B-3"]);
+}
+
+#[test]
+fn title_keys_pr_is_the_last_hash_group() {
+    assert_eq!(title_pr("Sign in (ANVI-130) (#121)"), Some(121));
+    assert_eq!(title_pr("Revert \"x (#3)\" (#9)"), Some(9));
+    assert_eq!(title_pr("No PR (ANVI-130) #4 (#x)"), None);
+}
+
+#[test]
+fn title_keys_none_for_a_revert() {
+    assert!(title_keys("Revert \"Sign in (ANVI-130) (#121)\" (#122)").is_empty());
+    assert!(title_keys("Revert \"Sign in (ANVI-130)\"").is_empty());
 }

@@ -75,14 +75,24 @@ pub struct Forge {
     pub moves_head: HashMap<String, (String, u64)>,
     /// `METHOD path` in `refuse` that is still carried out, as Forgejo would, before the refusal is answered.
     pub done_anyway: std::collections::HashSet<String>,
+    /// A branch's commits (`Commit` JSON, newest first) by `owner/name:branch`; `/commits?sha=&not=` answers those
+    /// before `not`.
+    pub branch_commits: HashMap<String, Vec<Value>>,
     /// How long an issue create takes to answer, in milliseconds (New issue: two Files at once).
     pub slow_issue_ms: u64,
+    /// How long a branch's commit list takes to answer, in milliseconds (a Forgejo that hangs).
+    pub slow_commits_ms: u64,
 }
 
 pub type Shared = Arc<Mutex<Forge>>;
 
 pub fn key(repo: &str, n: u64) -> String {
     format!("{repo}#{n}")
+}
+
+/// A commit on a branch as Forgejo's commit list returns it.
+pub fn commit(base: &str, repo: &str, sha: &str, message: &str) -> Value {
+    json!({"sha": sha, "html_url": format!("{base}/{repo}/commit/{sha}"), "commit": {"message": message}})
 }
 
 /// A Forgejo PR as the API returns it.
@@ -494,6 +504,23 @@ pub async fn start() -> (String, Shared) {
             "/api/v1/repos/{owner}/{name}/issues/{n}/timeline",
             get(|State(forge): State<Shared>, Path((o, r, n)): Path<(String, String, u64)>| async move {
                 list(forge.lock().unwrap().timeline.get(&key(&format!("{o}/{r}"), n)).cloned().unwrap_or_default())
+            }),
+        )
+        .route(
+            "/api/v1/repos/{owner}/{name}/commits",
+            get(|State(forge): State<Shared>, Path((o, r)): Path<(String, String)>, Query(q): Query<HashMap<String, String>>| async move {
+                let branch = q.get("sha").cloned().unwrap_or_else(|| "main".into());
+                let slow = forge.lock().unwrap().slow_commits_ms;
+                tokio::time::sleep(std::time::Duration::from_millis(slow)).await;
+                let all = forge.lock().unwrap().branch_commits.get(&format!("{o}/{r}:{branch}")).cloned().unwrap_or_default();
+                let sha = |c: &Value| c["sha"].as_str().unwrap_or_default().to_owned();
+                match q.get("not") {
+                    // A `not` Forgejo can't resolve: 404.
+                    Some(n) if !all.iter().any(|c| &sha(c) == n) => {
+                        (StatusCode::NOT_FOUND, Json(json!({"message": "object does not exist"}))).into_response()
+                    }
+                    not => list(all.into_iter().take_while(|c| Some(&sha(c)) != not).collect()),
+                }
             }),
         )
         .route(

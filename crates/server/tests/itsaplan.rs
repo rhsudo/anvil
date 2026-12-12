@@ -1783,3 +1783,241 @@ async fn a_close_move_replaced_before_the_reader_decides_says_so_on_the_issue() 
     asked.await.unwrap();
     assert!(support::goals::wrote(&itsaplan).is_empty());
 }
+
+#[tokio::test]
+async fn main_commits_are_read() {
+    use anvil_server::forgejo::host;
+    let (forge, shared) = support::start().await;
+    shared.lock().unwrap().branch_commits.insert(
+        "rh/anvil:main".into(),
+        vec![
+            support::commit(&forge, "rh/anvil", "c3", "Sign in (ANV-12) (#121)\n\nBody."),
+            support::commit(&forge, "rh/anvil", "c2", "Read the board"),
+            support::commit(&forge, "rh/anvil", "c1", "First"),
+        ],
+    );
+    let client = host::client(&forge, &host::Secret(support::TOKEN.into())).unwrap();
+    assert_eq!(
+        host::default_branch(&client, "rh/anvil").await.unwrap(),
+        "main"
+    );
+
+    // No cursor: the latest page, newest first, each with its title and page.
+    let all = host::branch_commits(&client, "rh/anvil", "main", None)
+        .await
+        .unwrap();
+    let shas: Vec<&str> = all.iter().map(|c| c.sha.as_str()).collect();
+    assert_eq!(shas, ["c3", "c2", "c1"]);
+    assert_eq!(
+        all[0],
+        host::BranchCommit {
+            sha: "c3".into(),
+            title: "Sign in (ANV-12) (#121)".into(),
+            url: format!("{forge}/rh/anvil/commit/c3"),
+        }
+    );
+    // From a cursor: only what came after it.
+    let new = host::branch_commits(&client, "rh/anvil", "main", Some("c2"))
+        .await
+        .unwrap();
+    assert_eq!(new.len(), 1);
+    assert_eq!(new[0].sha, "c3");
+}
+
+/// Signed in to a fake Forgejo whose `rh/anvil` is the work folder's origin: its address and state.
+async fn forge_origin(a: &support::goals::Anvil) -> (String, support::Shared) {
+    let (forge, shared) = support::start().await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": forge } }),
+    )
+    .await;
+    a.ok("AuthService/SetToken", json!({ "token": support::TOKEN }))
+        .await;
+    git(
+        a.work.path(),
+        &["remote", "add", "origin", &format!("{forge}/rh/anvil.git")],
+    );
+    (forge, shared)
+}
+
+/// Pushes commits to `rh/anvil`'s main, oldest first.
+fn push(forge: &str, shared: &support::Shared, commits: &[(&str, &str)]) {
+    let mut f = shared.lock().unwrap();
+    let main = f.branch_commits.entry("rh/anvil:main".into()).or_default();
+    for (sha, message) in commits {
+        main.insert(0, support::commit(forge, "rh/anvil", sha, message));
+    }
+}
+
+async fn get_issue(a: &support::goals::Anvil, id: &str) -> serde_json::Value {
+    a.ok("IssueService/GetIssue", json!({ "id": id })).await
+}
+
+#[tokio::test]
+async fn a_merged_pr_naming_a_key_closes_it() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let issue = support::goals::tracked_issue(&a, &itsaplan).await;
+    let (forge, shared) = forge_origin(&a).await;
+
+    // The first read only notes where main is, though its head names the key.
+    push(&forge, &shared, &[("c1", "Earlier (ANV-12) (#120)")]);
+    a.outbox.check().await.unwrap();
+    assert_eq!(get_issue(&a, &issue).await["issue"]["state"], "open");
+
+    // A squash merge naming the key: its PR is linked, and the issue closes with it; the move goes to itsaplan.
+    push(
+        &forge,
+        &shared,
+        &[("c2", "Sign in (ANV-12) (#121)\n\nBody.")],
+    );
+    a.outbox.check().await.unwrap();
+    let i = get_issue(&a, &issue).await;
+    let pr = format!("{forge}/rh/anvil/pulls/121");
+    assert_eq!(i["issue"]["state"], "closed", "{i}");
+    assert_eq!(i["links"][0]["url"], pr.as_str(), "{i}");
+    assert_eq!(
+        (&i["evidence"][0]["kind"], &i["evidence"][0]["reference"]),
+        (&json!("pr"), &json!(pr))
+    );
+    assert_eq!(
+        support::goals::wrote(&itsaplan),
+        [r#"PATCH /issues/12 {"columnId":12}"#]
+    );
+}
+
+#[tokio::test]
+async fn a_commit_on_main_naming_keys_closes_them() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let twelve = support::goals::tracked_issue(&a, &itsaplan).await;
+    let thirteen = a
+        .ok("ItsaplanService/TrackItsaplanIssue", json!({ "id": 13 }))
+        .await["issue"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let (forge, shared) = forge_origin(&a).await;
+    let state = |i: serde_json::Value| i["issue"]["state"].clone();
+
+    // First run: the cursor is set, and a commit already there closes nothing.
+    push(&forge, &shared, &[("c1", "Both (ANV-12, ANV-13)")]);
+    a.outbox.check().await.unwrap();
+    assert_eq!(state(get_issue(&a, &twelve).await), "open");
+    assert_eq!(state(get_issue(&a, &thirteen).await), "open");
+
+    // Pushed straight to main: both close with the commit as evidence, and both move in itsaplan.
+    push(
+        &forge,
+        &shared,
+        &[
+            ("c2", "Unrelated ANV-12"),
+            ("c3", "Fix both (ANV-12, ANV-13)"),
+        ],
+    );
+    a.outbox.check().await.unwrap();
+    let commit = format!("{forge}/rh/anvil/commit/c3");
+    for id in [&twelve, &thirteen] {
+        let i = get_issue(&a, id).await;
+        assert_eq!(i["issue"]["state"], "closed", "{i}");
+        assert_eq!(
+            (&i["evidence"][0]["kind"], &i["evidence"][0]["reference"]),
+            (&json!("commit"), &json!(commit))
+        );
+        assert_eq!(i["links"].as_array().map_or(0, Vec::len), 0, "{i}");
+    }
+    let mut wrote = support::goals::wrote(&itsaplan);
+    wrote.sort();
+    assert_eq!(
+        wrote,
+        [
+            r#"PATCH /issues/12 {"columnId":12}"#,
+            r#"PATCH /issues/13 {"columnId":12}"#
+        ]
+    );
+
+    // Reopened: the commit, seen already, doesn't close it again.
+    a.ok(
+        "IssueService/SetIssueState",
+        json!({ "id": twelve, "state": "open" }),
+    )
+    .await;
+    a.outbox.check().await.unwrap();
+    assert_eq!(state(get_issue(&a, &twelve).await), "open");
+}
+
+#[tokio::test]
+async fn a_cursor_gone_from_main_starts_afresh() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let issue = support::goals::tracked_issue(&a, &itsaplan).await;
+    let (forge, shared) = forge_origin(&a).await;
+    push(&forge, &shared, &[("c1", "First")]);
+    a.outbox.check().await.unwrap();
+
+    // Main rewritten: c1 is gone. The failed read forgets the cursor; the next read is a first read, closing nothing.
+    shared.lock().unwrap().branch_commits.clear();
+    push(&forge, &shared, &[("c9", "Rewritten (ANV-12)")]);
+    a.outbox.check().await.unwrap();
+    a.outbox.check().await.unwrap();
+    assert_eq!(get_issue(&a, &issue).await["issue"]["state"], "open");
+
+    // From there, a new commit closes as before.
+    push(&forge, &shared, &[("c10", "Fix (ANV-12)")]);
+    a.outbox.check().await.unwrap();
+    assert_eq!(get_issue(&a, &issue).await["issue"]["state"], "closed");
+}
+
+#[tokio::test]
+async fn a_commit_without_its_page_still_closes() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let issue = support::goals::tracked_issue(&a, &itsaplan).await;
+    let (forge, shared) = forge_origin(&a).await;
+    push(&forge, &shared, &[("c1", "First")]);
+    a.outbox.check().await.unwrap();
+
+    // No html_url: the evidence is the commit's address on Forgejo.
+    shared
+        .lock()
+        .unwrap()
+        .branch_commits
+        .get_mut("rh/anvil:main")
+        .unwrap()
+        .insert(
+            0,
+            json!({"sha": "c2", "commit": {"message": "Fix (ANV-12)"}}),
+        );
+    a.outbox.check().await.unwrap();
+    let i = get_issue(&a, &issue).await;
+    assert_eq!(i["issue"]["state"], "closed", "{i}");
+    assert_eq!(
+        i["evidence"][0]["reference"],
+        format!("{forge}/rh/anvil/commit/c2")
+    );
+}
+
+#[tokio::test]
+async fn a_hung_forgejo_does_not_hold_up_itsaplan_writes() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let issue = support::goals::tracked_issue(&a, &itsaplan).await;
+    let (_, shared) = forge_origin(&a).await;
+    shared.lock().unwrap().slow_commits_ms = 60_000;
+
+    // The reader's close queues a move; the pass gives up waiting on main and sends it.
+    a.ok(
+        "IssueService/SetIssueState",
+        json!({ "id": issue, "state": "closed", "evidenceKind": "note", "evidence": "Fixed." }),
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(15), a.outbox.check())
+        .await
+        .expect("the pass waited on Forgejo")
+        .unwrap();
+    assert_eq!(
+        support::goals::wrote(&itsaplan),
+        [r#"PATCH /issues/12 {"columnId":12}"#]
+    );
+}

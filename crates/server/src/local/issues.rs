@@ -238,6 +238,12 @@ impl Issues {
         self.server.send(msg).await.map_err(down)?
     }
 
+    /// Reads the default branch of each repository linked to an itsaplan project since it was last read: a commit
+    /// whose title names issue keys closes those issues, by Forgejo. Not signed in: nothing.
+    pub async fn read_main(&self) -> Result<(), AppError> {
+        self.server.send(issue::ReadMain).await.map_err(down)?
+    }
+
     /// Reads the issue's linked PRs on Forgejo: when every one has merged, the issue closes with the last as
     /// evidence, by Forgejo. Not signed in, or Forgejo unreachable: nothing changes.
     pub async fn check_links(&self, id: &str) -> Result<(), AppError> {
@@ -312,6 +318,7 @@ pub mod issue {
         pub url: String,
     }
     pub struct CheckLinks(pub String);
+    pub struct ReadMain;
     pub struct LinkUrl(pub Actor, pub String, pub String);
     pub struct Repo(pub String);
     pub struct Track(pub super::Tracked);
@@ -334,6 +341,7 @@ pub mod issue {
         Create => Result<Issue, AppError>, timeout = INFINITY;
         Link => Result<(), AppError>, timeout = INFINITY;
         CheckLinks => Result<(), AppError>, timeout = INFINITY;
+        ReadMain => Result<(), AppError>, timeout = INFINITY;
         LinkUrl => Result<(), AppError>, timeout = INFINITY;
         Repo => String, timeout = INFINITY;
         Track => Result<Issue, AppError>, timeout = INFINITY;
@@ -602,6 +610,18 @@ impl HandleCall<issue::CheckLinks> for IssuesServer {
         // Forgejo off the loop.
         let db = self.db.clone();
         Reply::off(async move { db.check_links(&id).await })
+    }
+}
+
+impl HandleCall<issue::ReadMain> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        _: issue::ReadMain,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::ReadMain> {
+        // Forgejo and git off the loop.
+        let db = self.db.clone();
+        Reply::off(async move { db.read_main().await })
     }
 }
 
@@ -1270,6 +1290,127 @@ impl Db {
         }
     }
 
+    async fn read_main(&self) -> Result<(), AppError> {
+        let paths: Vec<String> =
+            sqlx::query_scalar("SELECT path FROM itsaplan_links ORDER BY path")
+                .fetch_all(&self.pool)
+                .await?;
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let (Ok(forgejo), Some(base)) = (
+            crate::review::pr::client(&self.pool).await,
+            crate::actors::base(&self.pool).await?,
+        ) else {
+            return Ok(());
+        };
+        let mut repos = vec![];
+        for p in &paths {
+            let repo = repo_of(&self.pool, p).await;
+            if !repo.is_empty() && !repos.contains(&repo) {
+                repos.push(repo);
+            }
+        }
+        for repo in repos {
+            if let Err(e) = self.read_branch(&forgejo, &base, &repo).await {
+                eprintln!("anvil: reading {repo}'s default branch failed: {e:?}");
+            }
+        }
+        Ok(())
+    }
+
+    /// One repository's default branch since its cursor. The first read only sets the cursor.
+    async fn read_branch(
+        &self,
+        forgejo: &forgejo_api::Forgejo,
+        base: &str,
+        repo: &str,
+    ) -> Result<(), AppError> {
+        use crate::forgejo::host;
+        let failed = |e: anvil_core::host_access::HostFailure| {
+            AppError::Precondition(format!("Forgejo: {e:?}"))
+        };
+        let cursor: Option<String> =
+            sqlx::query_scalar("SELECT sha FROM main_cursors WHERE repo = ?")
+                .bind(repo)
+                .fetch_optional(&self.pool)
+                .await?;
+        let branch = host::default_branch(forgejo, repo).await.map_err(failed)?;
+        let commits = match host::branch_commits(forgejo, repo, &branch, cursor.as_deref()).await {
+            Ok(c) => c,
+            Err(e) => {
+                // The cursor may be gone from the branch (history rewritten): the next read starts afresh, closing
+                // nothing, as a first read does.
+                if cursor.is_some() {
+                    sqlx::query("DELETE FROM main_cursors WHERE repo = ?")
+                        .bind(repo)
+                        .execute(&self.pool)
+                        .await?;
+                }
+                return Err(failed(e));
+            }
+        };
+        let Some(head) = commits.first().map(|c| c.sha.clone()) else {
+            return Ok(());
+        };
+        if cursor.is_some() {
+            for c in commits.iter().rev() {
+                self.close_named(base, repo, c).await?;
+            }
+        }
+        sqlx::query("INSERT OR REPLACE INTO main_cursors (repo, sha) VALUES (?, ?)")
+            .bind(repo)
+            .bind(head)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Closes the open issues whose itsaplan keys `c`'s title names: with its PR (linked first) when it names one,
+    /// else with the commit.
+    async fn close_named(
+        &self,
+        base: &str,
+        repo: &str,
+        c: &crate::forgejo::host::BranchCommit,
+    ) -> Result<(), AppError> {
+        let forgejo = Actor::System("forgejo");
+        let pr = anvil_core::local::issue::title_pr(&c.title);
+        for key in anvil_core::local::issue::title_keys(&c.title) {
+            let id: Option<String> = sqlx::query_scalar(
+                "SELECT i.id FROM itsaplan_issues ii JOIN issues i ON i.id = ii.issue_id \
+                 WHERE ii.itsaplan_key = ? AND i.state IN ('open', 'in_progress')",
+            )
+            .bind(&key)
+            .fetch_optional(&self.pool)
+            .await?;
+            let Some(id) = id else { continue };
+            let evidence = match pr {
+                Some(n) => {
+                    let url = format!("{}/{repo}/pulls/{n}", base.trim_end_matches('/'));
+                    self.link(&forgejo, &id, repo, n as i64, &url).await?;
+                    Evidence::Pr(url)
+                }
+                // Forgejo sends the page; without it, its address, so the close has evidence.
+                None if c.url.is_empty() => Evidence::Commit(format!(
+                    "{}/{repo}/commit/{}",
+                    base.trim_end_matches('/'),
+                    c.sha
+                )),
+                None => Evidence::Commit(c.url.clone()),
+            };
+            match self
+                .set_state(&forgejo, &id, "closed", "", Some(&evidence))
+                .await
+            {
+                // Closed meanwhile: nothing to do.
+                Err(AppError::Precondition(_)) | Ok(_) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
     /// The session's transcript file in Anvil's CLI directory, if the CLI wrote one.
     fn transcript(&self, kind: &str, session: &str) -> Option<String> {
         let root = self.cli_root();
@@ -1625,7 +1766,7 @@ impl Db {
         if let (State::Closed, Some(e)) = (to, evidence) {
             let (reference, text) = match e {
                 Evidence::Note(t) => ("", t.trim()),
-                Evidence::Pr(u) | Evidence::Verify(u) => (u.trim(), ""),
+                Evidence::Pr(u) | Evidence::Verify(u) | Evidence::Commit(u) => (u.trim(), ""),
             };
             sqlx::query(
                 "INSERT INTO issue_evidence (issue_id, kind, ref, text, at_ms) VALUES (?, ?, ?, ?, ?)",

@@ -259,7 +259,19 @@ pub async fn fake() -> Fake {
             patch(|h: HeaderMap, State(s): State<Shared>, UrlPath(id): UrlPath<i64>, Json(b): Json<Value>| async move {
                 wrote(&h, &s, format!("PATCH /issues/{id}"), b).unwrap_or_else(|| Json(json!({"id": id})).into_response())
             })
-            .get(|h: HeaderMap, State(s): State<Shared>| async move { guarded(h, s.issue.lock().unwrap().clone()) })
+            .get(|h: HeaderMap, State(s): State<Shared>, UrlPath(id): UrlPath<i64>| async move {
+                let mut issue = s.issue.lock().unwrap().clone();
+                // ANV-13: ANV-12's shape under its own id.
+                if id == 13 {
+                    issue["id"] = json!(13);
+                    issue["sequenceNumber"] = json!(13);
+                    issue["identifier"] = json!("ANV-13");
+                    issue["title"] = json!("Read the board");
+                    issue["subtasks"] = json!([]);
+                    issue["checklists"] = json!([]);
+                }
+                guarded(h, issue)
+            })
         )
         .route(
             "/issues/{id}/comments",

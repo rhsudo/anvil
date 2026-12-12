@@ -71,6 +71,8 @@ pub enum Evidence {
     Pr(String),
     /// A plan step whose verify command passed, by its id.
     Verify(String),
+    /// A commit on a repository's default branch, by its url.
+    Commit(String),
 }
 
 impl Evidence {
@@ -79,13 +81,14 @@ impl Evidence {
             Evidence::Note(_) => "note",
             Evidence::Pr(_) => "pr",
             Evidence::Verify(_) => "verify",
+            Evidence::Commit(_) => "commit",
         }
     }
 
     /// The text or reference it carries.
     pub fn text(&self) -> &str {
         match self {
-            Evidence::Note(s) | Evidence::Pr(s) | Evidence::Verify(s) => s,
+            Evidence::Note(s) | Evidence::Pr(s) | Evidence::Verify(s) | Evidence::Commit(s) => s,
         }
     }
 }
@@ -121,4 +124,47 @@ pub fn transition(
         Parked if reason.trim().is_empty() => Err("Parking needs a reason.".into()),
         _ => Ok(()),
     }
+}
+
+/// The issue keys a commit or PR title names in parentheses: `(ANVI-130)`, `(ANVI-130, ANVI-136)`. A key outside
+/// parentheses, or a group holding anything else (`(#121)`, `(see ANVI-1)`), names none. A revert names none: it undoes
+/// the work it quotes.
+pub fn title_keys(title: &str) -> Vec<String> {
+    if title.starts_with("Revert ") {
+        return vec![];
+    }
+    let key = |s: &str| {
+        let (project, n) = s.split_once('-').unwrap_or_default();
+        project.starts_with(|c: char| c.is_ascii_uppercase())
+            && project
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            && !n.is_empty()
+            && n.chars().all(|c| c.is_ascii_digit())
+    };
+    let mut keys: Vec<String> = vec![];
+    for group in title
+        .split('(')
+        .skip(1)
+        .filter_map(|g| g.split_once(')').map(|(g, _)| g))
+    {
+        let parts: Vec<&str> = group.split(',').map(str::trim).collect();
+        if parts.iter().all(|p| key(p)) {
+            for p in parts {
+                if !keys.iter().any(|k| k == p) {
+                    keys.push(p.to_owned());
+                }
+            }
+        }
+    }
+    keys
+}
+
+/// The PR a squash merge's title names last, `(#121)`.
+pub fn title_pr(title: &str) -> Option<u64> {
+    title
+        .split("(#")
+        .skip(1)
+        .filter_map(|g| g.split_once(')')?.0.parse().ok())
+        .last()
 }
