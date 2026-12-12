@@ -693,3 +693,10 @@ workspace is `vscode-remote`.
   own CLI directory, unchanged. pi can't turn a plugin off from outside, so its prompt asks the reader to.
 - **Agents are told.** Anvil's MCP server sends instructions on connect (bring what needs the reader to the inbox);
   pi gets the same through its extension's system prompt; the group and setup skills say it too.
+- **What already waits shows there too** (group 3). Proposals and sessions that want the reader are inbox rows,
+  drawn from the terminals stream the page already has (no new server state). A proposal is decided in the inbox with
+  the same panels as beside its terminal (`SessionPanels`); opening a session's terminal clears its row. A session's
+  `repo` (its goal's folder for a setup or group session) files its rows by repository.
+- **Pull request events inform, never wait.** The PR watcher's `pr_event`s (the latest 50) ride the inbox stream,
+  worded as on the goal page (`history_line`). The inbox actor sends again when the ledger records a newer one. The
+  badge counts waiting threads, proposals and sessions that want the reader, not events.

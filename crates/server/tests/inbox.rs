@@ -791,3 +791,77 @@ async fn an_empty_hand_over_publishes_nothing() {
         .expect("a change is sent")
         .unwrap();
 }
+
+/// A group's pull request event (the watcher's `pr_event`) reaches the inbox stream as a row in the goal's
+/// repository, worded as the goal page words it, without touching the threads (group 3).
+#[tokio::test]
+async fn pr_events_are_inbox_rows() {
+    use support::{LOGIN, TOKEN, anvil, clock, idle, pr, start};
+    let dir = tempfile::tempdir().unwrap();
+    let (base, forge) = start().await;
+    let mut closed = pr(&base, "o/r", 1, LOGIN, "2026-11-16T10:00:00Z", "headinbox");
+    closed["state"] = json!("closed");
+    forge.lock().unwrap().prs = vec![closed];
+    let a = anvil(&dir.path().join("a.db"), clock(1_795_000_000_000).0).await;
+    a.call(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": base, "prInactivityDays": 30 } }),
+    )
+    .await;
+    a.call("AuthService/SetToken", json!({ "token": TOKEN }))
+        .await;
+    a.snapshot(|s| idle(s) && s["login"] == LOGIN).await;
+    let path = dir.path().join("repo");
+    std::fs::create_dir_all(&path).unwrap();
+    let origin = format!("{base}/o/r.git");
+    for args in [&["init", "-q"][..], &["remote", "add", "origin", &origin]] {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .current_dir(&path)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+    let repo = path.display().to_string();
+    let pool = &a.actors.pool;
+    sqlx::query(
+        "INSERT INTO goals (id, issue_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+         VALUES ('goal-inbox', 'i', 'inbox', 'Inbox', ?, 'claude', 'ready', 0, 0)",
+    )
+    .bind(&repo)
+    .execute(pool)
+    .await
+    .unwrap();
+    let url = format!("{base}/o/r/pulls/1");
+    sqlx::query(
+        "INSERT INTO goal_groups (goal_id, n, title, state, pr_url, pr_number) \
+         VALUES ('goal-inbox', 1, 'One', 'closed', ?, 1), ('goal-inbox', 2, 'Two', 'not_started', '', NULL)",
+    )
+    .bind(&url)
+    .execute(pool)
+    .await
+    .unwrap();
+
+    let mut rx = support::stream(&a.base, "InboxService/WatchInbox", json!({})).await;
+    let first = rx.recv().await.unwrap();
+    assert!(
+        first["events"].as_array().is_none_or(Vec::is_empty),
+        "{first}"
+    );
+    assert_eq!(a.actors.notify.check().await.unwrap(), 1);
+    let next = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("the event reaches the inbox stream")
+        .unwrap();
+    let e = &next["events"][0];
+    assert_eq!(e["repo"], repo.as_str(), "{next}");
+    assert_eq!(e["text"], "#1 closed without merging");
+    assert_eq!(e["groupN"], 1);
+    assert_eq!(e["prUrl"], url.as_str());
+    assert_eq!(e["goalId"], "goal-inbox");
+    assert!(
+        next["threads"].as_array().is_none_or(Vec::is_empty),
+        "{next}"
+    );
+}

@@ -22,6 +22,7 @@ export async function watchTerminals(signal: AbortSignal) {
 				proposals.list = r.proposals;
 				inboxList.threads = r.inbox?.threads ?? [];
 				inboxList.waiting = r.inbox?.waiting ?? 0;
+				inboxList.events = r.inbox?.events ?? [];
 			}
 		} catch {
 			if (signal.aborted) return;

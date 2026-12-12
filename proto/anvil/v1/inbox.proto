@@ -25,6 +25,23 @@ message WatchInboxResponse {
   repeated InboxThread threads = 1;
   // How many threads wait for the reader: the sidebar's badge.
   int32 waiting = 2;
+  // What happened on goals' pull requests (CI, AI review, merge, close), newest first: information, not counted in
+  // `waiting`.
+  repeated InboxEvent events = 3;
+}
+
+// One pull request event the PR watcher recorded (the ledger's `pr_event`), as the goal page's history says it.
+message InboxEvent {
+  // The ledger event's id.
+  int64 id = 1;
+  // The goal's repository: its main checkout folder.
+  string repo = 2;
+  string goal_id = 3;
+  int32 group_n = 4;
+  // The pull request's page.
+  string pr_url = 5;
+  string text = 6;
+  string at = 7;
 }
 
 message InboxThread {

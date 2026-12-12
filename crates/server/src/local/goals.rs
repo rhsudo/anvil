@@ -2351,7 +2351,7 @@ impl GoalsServer {
 }
 
 /// A watcher event as the goal page's history says it.
-fn history_line(e: &Value) -> String {
+pub(crate) fn history_line(e: &Value) -> String {
     let pr = e["pr"].as_i64().unwrap_or_default();
     let text = |k: &str| e[k].as_str().unwrap_or_default().to_owned();
     let ci = |what: &str| match (text("result").as_str(), text("check")) {

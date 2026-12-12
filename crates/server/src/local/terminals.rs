@@ -72,7 +72,7 @@ pub fn socket_path(db: &Path) -> PathBuf {
 }
 
 /// A session row: id, kind, cwd, prompt, agent session id, started, ended, exit code, last screen, purpose, state,
-/// can close.
+/// can close, title, notify, repository.
 type Row = (
     String,
     String,
@@ -88,6 +88,7 @@ type Row = (
     bool,
     String,
     bool,
+    String,
 );
 
 /// An ordinary session's name: its first prompt's first line, cut short.
@@ -938,7 +939,11 @@ impl TerminalsServer {
              END, CASE purpose WHEN 'issue' THEN 'New ' || COALESCE(NULLIF(issue_type, ''), 'issue') \
                WHEN 'setup' THEN 'Goal setup' WHEN 'group' THEN 'Group' \
                WHEN 'repo' THEN 'Repository: ' || replace(cwd, rtrim(cwd, replace(cwd, '/', '')), '') ELSE '' END) \
-             , notify FROM terminals ORDER BY started_ms DESC",
+             , notify, \
+             COALESCE((SELECT g.cwd FROM goals g WHERE g.session_id = terminals.id), \
+               (SELECT g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+                WHERE gg.session_id = terminals.id LIMIT 1), cwd) \
+             FROM terminals ORDER BY started_ms DESC",
         )
         .fetch_all(&self.shared.pool)
         .await
@@ -988,6 +993,7 @@ impl TerminalsServer {
                     can_close,
                     title,
                     notify,
+                    repo,
                 )| {
                     let activity = live.get(&id);
                     // Ended only once recorded: an open row not listed yet (a just-restarted Anvil, a helper from
@@ -1049,6 +1055,7 @@ impl TerminalsServer {
                         state: state.unwrap_or_default(),
                         can_close,
                         notify,
+                        repo,
                         ..Default::default()
                     }
                 },
