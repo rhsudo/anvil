@@ -2,7 +2,8 @@
 # Fetches the workbench server (Code - OSS's reh) pinned in packages/workbench/server.json for this platform: checks
 # the pair with monaco-vscode-api, downloads from Forgejo's generic packages, checks the sha256, unpacks into
 # target/workbench-server/<version>. `--check-pair` checks only the pair. VSCODE_VERSION overrides the pinned version
-# (a mismatched pair must fail). FORGEJO_TOKEN, when set, authenticates the download.
+# (a mismatched pair must fail). `--if-missing` does nothing, offline, when the pinned server is already unpacked
+# (scripts/test-changed.sh plans it before the tests that start it). FORGEJO_TOKEN, when set, authenticates the download.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 pin="$root/packages/workbench/server.json"
@@ -10,6 +11,11 @@ get() { node -p "require(process.argv[1]).$2" "$1"; }
 
 version="${VSCODE_VERSION:-$(get "$pin" vscode.version)}"
 commit="$(get "$pin" vscode.commit)"
+if [ "${1:-}" = --if-missing ] &&
+  [ "$(get "$root/target/workbench-server/$version/product.json" commit 2>/dev/null)" = "$commit" ]; then
+  echo "already at $root/target/workbench-server/$version"
+  exit 0
+fi
 mva="$(get "$root/packages/workbench/package.json" "dependencies['@codingame/monaco-vscode-api']")"
 [ "$mva" = "$(get "$pin" monacoVscodeApi)" ] ||
   { echo "monaco-vscode-api $mva in package.json is not $(get "$pin" monacoVscodeApi) in server.json" >&2; exit 1; }

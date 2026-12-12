@@ -97,6 +97,10 @@ uniq_words() { tr ' ' '\n' <<<"$1" | sed '/^$/d' | sort -u | tr '\n' ' '; }
 args() { for t in $(uniq_words "$1"); do printf -- '--test %s ' "$t"; done; }
 
 run=()
+# The workbench server the workbench tests start (CI fetches it too): a new worktree has none.
+case " $all_server$all_e2e $server $specs " in
+  *1* | *" workbench "* | *workbench.spec.ts*) run+=("scripts/fetch-workbench-server.sh --if-missing") ;;
+esac
 if [ -n "$all_core" ]; then run+=("cargo test -q -p anvil-core")
 elif [ -n "$core" ]; then run+=("cargo test -q -p anvil-core $(args "$core")"); fi
 if [ -n "$all_server" ]; then run+=("cargo test -q -p anvil-server")
