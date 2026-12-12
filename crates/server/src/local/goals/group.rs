@@ -284,7 +284,7 @@ impl StartJob {
             ),
         };
         let base = match (&shared, self.base.clone()) {
-            (Some(_), _) => self.merge_default(&path_s).await?,
+            (Some(_), _) => self.merge_default(&path_s, &branch).await?,
             (None, Some(b)) => b,
             (None, None) => fetched_default(&self.cwd).await?,
         };
@@ -389,12 +389,26 @@ impl StartJob {
     /// A later group starts on the goal's branch with the default branch merged in (a merge, not a rebase: the earlier
     /// groups' commits stay as they were pushed). A conflict is left to the session: the merge is undone and its brief
     /// says to merge, resolve and commit, or to ask the reader. The group's base is the commit it starts from.
-    async fn merge_default(&mut self, worktree: &str) -> Result<String, AppError> {
+    async fn merge_default(&mut self, worktree: &str, branch: &str) -> Result<String, AppError> {
         let main = fetched_default(&self.cwd).await?;
-        if crate::local::git(worktree, &["merge", "--no-edit", "--quiet", &main])
-            .await
-            .is_err()
+        let merged = crate::local::git(worktree, &["merge", "--no-edit", "--quiet", &main]).await;
+        // The branch's work already landed (its PR squash-merged): its tree is the default branch's, and only its old
+        // commits differ. It restarts at the default branch, so the goal's PR lists this group's commits alone.
+        if merged.is_ok()
+            && crate::local::git(worktree, &["diff", "--quiet", &main, "HEAD"])
+                .await
+                .is_ok()
+            && git_text(worktree, &["status", "--porcelain"])
+                .await?
+                .is_empty()
+            && !git_text(worktree, &["rev-list", &format!("{main}..HEAD")])
+                .await?
+                .is_empty()
         {
+            crate::local::git(worktree, &["reset", "--quiet", "--hard", &main]).await?;
+            rewind_remote(&self.cwd, branch, &main).await?;
+        }
+        if merged.is_err() {
             let files = git_text(worktree, &["diff", "--name-only", "--diff-filter=U"])
                 .await
                 .unwrap_or_default();
@@ -1811,26 +1825,38 @@ async fn close(
 /// so the restart's push would be refused. Origin's branch goes back to the base (the group's own push undone; the
 /// goal's PR stays open). The only force-push, with a lease on what origin holds.
 async fn rewind_origin(r: &Running) -> Result<(), AppError> {
-    if r.branch.is_empty()
-        || !git_text(&r.cwd, &["remote"])
+    rewind_remote(&r.cwd, &r.branch, &r.base).await
+}
+
+/// Origin's `branch` goes back to `to` when it holds commits `to` doesn't: a force-push with a lease on what origin
+/// holds, and only on a group's own branch.
+async fn rewind_remote(cwd: &str, branch: &str, to: &str) -> Result<(), AppError> {
+    if branch.is_empty()
+        || !git_text(cwd, &["remote"])
             .await?
             .lines()
             .any(|l| l == "origin")
     {
         return Ok(());
     }
-    let listed = git_text(&r.cwd, &["ls-remote", "--heads", "origin", &r.branch]).await?;
+    let listed = git_text(cwd, &["ls-remote", "--heads", "origin", branch]).await?;
     let Some(theirs) = listed.split_whitespace().next() else {
         return Ok(());
     };
-    let contained =
-        crate::local::git(&r.cwd, &["merge-base", "--is-ancestor", theirs, &r.base]).await;
+    // Origin's commit may not be here yet (pushed elsewhere): fetched first, so the ancestry check can read it.
+    if crate::local::git(cwd, &["cat-file", "-e", theirs])
+        .await
+        .is_err()
+    {
+        crate::local::git(cwd, &["fetch", "--quiet", "origin", branch]).await?;
+    }
+    let contained = crate::local::git(cwd, &["merge-base", "--is-ancestor", theirs, to]).await;
     if contained.is_ok() {
         return Ok(());
     }
-    let lease = format!("--force-with-lease=refs/heads/{}:{theirs}", r.branch);
-    let refspec = format!("{}:refs/heads/{}", r.base, r.branch);
-    crate::local::git(&r.cwd, &["push", "--quiet", &lease, "origin", &refspec]).await?;
+    let lease = format!("--force-with-lease=refs/heads/{branch}:{theirs}");
+    let refspec = format!("{to}:refs/heads/{branch}");
+    crate::local::git(cwd, &["push", "--quiet", &lease, "origin", &refspec]).await?;
     Ok(())
 }
 
