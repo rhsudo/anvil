@@ -863,7 +863,14 @@ impl TerminalsServer {
                 {
                     Default::default()
                 }
-                Ok(_) | Err(_) => return Ok(false),
+                Ok(_) => return Ok(false),
+                Err(e) => {
+                    // Sessions keep their last state meanwhile: a Stop isn't seen until a round answers.
+                    eprintln!(
+                        "anvil: the terminal helper's list failed, sessions keep their last state: {e}"
+                    );
+                    return Ok(false);
+                }
             }
         };
         for e in &listed.ended {

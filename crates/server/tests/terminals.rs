@@ -260,6 +260,25 @@ async fn several_sessions_run_side_by_side_and_stop_all_ends_them() {
 }
 
 #[tokio::test]
+async fn stop_ends_a_cli_that_ignores_the_hang_up() {
+    let (dir, base) = setup().await;
+    let deaf = r#"sh -c 'trap "" HUP; printf "ready\n"; while :; do sleep 1; done' deaf"#;
+    let (status, _) = call(
+        &base,
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "terminals": { "claudeCommand": deaf } } }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let id = start(&base, dir.path(), "").await;
+    list_until(&base, |l| l.len() == 1 && l[0]["running"] == true).await;
+
+    let (status, r) = call(&base, "TerminalService/StopTerminal", json!({ "id": id })).await;
+    assert_eq!(status, 200, "{r}");
+    list_until(&base, |l| l.len() == 1 && l[0]["endedAt"].is_string()).await;
+}
+
+#[tokio::test]
 async fn a_bad_start_is_refused() {
     let (dir, base) = setup().await;
     let (status, _) = call(
