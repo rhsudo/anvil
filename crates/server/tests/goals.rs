@@ -4564,3 +4564,45 @@ async fn a_corrections_comments_reach_the_page_and_the_brief() {
         "{brief}"
     );
 }
+
+/// A group whose work already landed on main as a squash (its PR merged) leaves the goal's branch with commits main
+/// doesn't hold but whose tree main has. The next group restarts the branch at main, here and on origin, so the goal's
+/// PR lists only its own commits.
+#[tokio::test]
+async fn a_landed_branch_restarts_at_main_so_the_pr_lists_only_new_commits() {
+    let a = setup().await;
+    let (goal, slug) = ready_groups(&a).await;
+    let work = a.work.path();
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let wt = worktree(&a, &goal, 1);
+    let branch = format!("{slug}-1");
+    git(
+        &wt,
+        &["push", "-q", "origin", &format!("HEAD:refs/heads/{branch}")],
+    );
+    // The squash: main gets the same change as one commit of its own.
+    std::fs::write(work.join("a.txt"), "a\n").unwrap();
+    git(work, &["add", "a.txt"]);
+    git(work, &["commit", "-q", "-m", "Group 1 (#1)"]);
+    git(work, &["push", "-q", "origin", "HEAD:main"]);
+    let main = git(work, &["rev-parse", "HEAD"]);
+    finished(&a, &session).await;
+    assert_eq!(
+        git(&wt, &["rev-parse", "HEAD"]),
+        main,
+        "the branch restarts at main"
+    );
+    let origin = git(&wt, &["ls-remote", "--heads", "origin", &branch]);
+    assert!(
+        origin.starts_with(&main),
+        "origin's branch follows: {origin}"
+    );
+    let base: String =
+        sqlx::query_scalar("SELECT base FROM goal_groups WHERE goal_id = ? AND n = 2")
+            .bind(&goal)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    assert_eq!(base, main);
+}
