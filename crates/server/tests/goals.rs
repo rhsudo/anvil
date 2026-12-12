@@ -1266,6 +1266,22 @@ async fn a_review_already_written_at_the_head_is_kept() {
     assert_eq!(a.pi_prompts().lines().count(), 1, "one review for one head");
 }
 
+/// A group with no commits since its base (its work landed elsewhere) finishes at once: no tests, no review.
+#[tokio::test]
+async fn finish_group_with_no_commits_runs_no_tests_and_no_review() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    touched_tests(&a, &goal, &["false"]);
+    let wt = worktree(&a, &goal, 1);
+    git(&wt, &["reset", "-q", "--hard", "origin/main"]);
+
+    let r = finish(&a, &session, "").await;
+    assert!(r.starts_with("finished: no commits"), "{r}");
+    assert_eq!(a.pi_prompts(), "", "no review started");
+}
+
 /// A review finish_group started that is stopped from the model queue ends the call, and no other review starts.
 #[tokio::test]
 async fn a_review_stopped_from_the_queue_ends_finish_group_and_starts_no_other() {

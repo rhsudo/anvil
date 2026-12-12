@@ -321,6 +321,20 @@ pub async fn finish_group(
     };
     let (worktree, base) = (job.worktree.clone(), job.base.clone());
     let head = git_text(&worktree, &["rev-parse", "HEAD"]).await?;
+    // No commits (the group's work landed elsewhere, or it had none): nothing to test or review.
+    if git_text(&worktree, &["rev-list", &format!("{base}..HEAD")])
+        .await?
+        .is_empty()
+    {
+        goals
+            .finish_step(session, &job, Step::Ready { head })
+            .await?;
+        return Ok(
+            "finished: no commits since the base, so nothing to test or review. Stop here: the reader closes the \
+             session (a repository session calls group_close)."
+                .into(),
+        );
+    }
     // The review runs while the tests do (pi on a model, the tests on this machine). Red tests or Stop end it with
     // the call: red tests check the base out in this worktree, which the review reads.
     let heads = heads_of(&worktree, &base, &head).await?;
