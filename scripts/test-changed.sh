@@ -97,10 +97,6 @@ uniq_words() { tr ' ' '\n' <<<"$1" | sed '/^$/d' | sort -u | tr '\n' ' '; }
 args() { for t in $(uniq_words "$1"); do printf -- '--test %s ' "$t"; done; }
 
 run=()
-# The workbench server the workbench tests start (CI fetches it too): a new worktree has none.
-case " $all_server$all_e2e $server $specs " in
-  *1* | *" workbench "* | *workbench.spec.ts*) run+=("scripts/fetch-workbench-server.sh --if-missing") ;;
-esac
 if [ -n "$all_core" ]; then run+=("cargo test -q -p anvil-core")
 elif [ -n "$core" ]; then run+=("cargo test -q -p anvil-core $(args "$core")"); fi
 if [ -n "$all_server" ]; then run+=("cargo test -q -p anvil-server")
@@ -115,6 +111,8 @@ elif [ -n "$specs" ]; then
   run+=("${perf}npx playwright test $(uniq_words "$specs")"); fi
 
 if [ ${#run[@]} -eq 0 ]; then echo "No tests for these changes."; exit 0; fi
+# What a fresh worktree lacks (node_modules, the workbench server), first: a no-op when it's there.
+run=("scripts/prepare-worktree.sh" "${run[@]}")
 printf 'Changed since %s: %s files. Running:\n' "$(git rev-parse --short "$base")" "$(wc -w <<<"$changed" | tr -d ' ')"
 printf '  %s\n' "${run[@]}"
 [ -n "$dry" ] && exit 0
