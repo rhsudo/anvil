@@ -1,6 +1,6 @@
 <!--
 	One goal (goals/group-sessions): its state and links, its groups with their steps and one button each (Start group,
-	Open session, Group done, or why it is locked; Anvil decides), what its finish_group runs and whether it passed, Skip
+	Open session or why it is locked, and Group done for any group not done; Anvil decides), what its finish_group runs and whether it passed, Skip
 	for a red test that fails on the base too, your corrections, End goal here and Continue as new goal, and each stage
 	(interview, facts, plan, a group's plan and its review before Close) as markdown. Copy as Markdown copies the
 	whole goal.
@@ -194,11 +194,13 @@
 								<span class="flex flex-none items-center gap-2" data-testid="group-action">
 									{#if x.state === 'running' && x.sessionId}
 										<button type="button" class={btn('primary')} onclick={() => openSession(x.sessionId)}>Open session</button>
-									{:else if x.state === 'closed'}
-										<button type="button" class={btn()} disabled={busy} onclick={() => act(() => goal.groupDone({ goalId: id, n: x.n }))}>Group done</button>
 									{:else if x.state === 'not_started' && !x.locked}
 										<button type="button" class={btn('primary')} disabled={busy} onclick={() => startGroup(x.n, 'claude')}>Start group with Claude Code</button>
 										<button type="button" class={btn()} disabled={busy} onclick={() => startGroup(x.n, 'pi')}>Start with pi</button>
+									{/if}
+									<!-- Any group not done yet: its work landed elsewhere, or it isn't needed. -->
+									{#if x.state !== 'done' && x.state !== 'carried'}
+										<button type="button" class={btn()} disabled={busy} onclick={() => act(() => goal.groupDone({ goalId: id, n: x.n }))}>Group done</button>
 									{/if}
 								</span>
 							</summary>

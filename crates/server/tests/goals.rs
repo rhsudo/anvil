@@ -865,6 +865,26 @@ async fn a_manual_step_the_session_stops_on_waits_in_the_inbox_until_ticked() {
 }
 
 #[tokio::test]
+async fn group_done_ends_a_running_group_and_its_session_and_the_next_can_start() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+
+    a.ok("GoalService/GroupDone", json!({ "goalId": goal, "n": 1 }))
+        .await;
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(group(&got, 1)["state"], "done", "{got}");
+    session_until(&a.base, &session, |s| s["state"] == "cancelled").await;
+    assert!(!wt.exists(), "Group done removes its worktree");
+    start_group(&a, &goal, 2).await;
+    let r = a
+        .refused("GoalService/GroupDone", json!({ "goalId": goal, "n": 1 }))
+        .await;
+    assert!(r.contains("already done"), "{r}");
+}
+
+#[tokio::test]
 async fn close_checks_the_tree_and_the_commits_and_group_done_starts_the_next_from_its_branch() {
     let a = setup().await;
     let (goal, slug) = ready_groups(&a).await;
