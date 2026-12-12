@@ -4510,3 +4510,57 @@ async fn a_session_adopts_its_own_running_group_by_its_merged_pr() {
     );
     assert_eq!(group(&get_goal(&a, &goal).await, 2)["state"], "running");
 }
+
+/// A correction revised by a later comment reaches the goal page and the next group's brief with the comment:
+/// otherwise a group builds the design the reader already replaced.
+#[tokio::test]
+async fn a_corrections_comments_reach_the_page_and_the_brief() {
+    let a = setup().await;
+    let (goal, slug) = ready_groups(&a).await;
+    let repo = start(&a, a.work.path(), "repo").await;
+    let call = |name: &'static str, args: Value| {
+        let (socket, token, repo) = (a.socket(), a.token(), repo.clone());
+        async move { mcp(&socket, &token, &repo, name, args).await }
+    };
+    let r = call(
+        "issue_create",
+        json!({ "type": "correction", "title": "Verifier", "body": "A subagent runs the tests.",
+                "replaces": "Fact 1", "goal": goal }),
+    )
+    .await;
+    let id = r
+        .strip_prefix("created: issue ")
+        .and_then(|r| r.split(' ').next())
+        .unwrap_or_else(|| panic!("{r}"))
+        .to_owned();
+    let r = call(
+        "issue_comment",
+        json!({ "id": id, "body": "Revised: it runs no code, it only reads." }),
+    )
+    .await;
+    assert!(r.starts_with("commented"), "{r}");
+    let got = get_goal(&a, &goal).await;
+    let text = got["corrections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|c| {
+            c["text"]
+                .as_str()
+                .filter(|t| t.starts_with("A subagent runs the tests."))
+        })
+        .unwrap_or_else(|| panic!("{got}"))
+        .to_owned();
+    assert!(
+        text.contains("Revised: it runs no code, it only reads."),
+        "{text}"
+    );
+    start_group(&a, &goal, 1).await;
+    let brief =
+        std::fs::read_to_string(worktree(&a, &goal, 1).join(format!("goals/{slug}/brief.md")))
+            .unwrap();
+    assert!(
+        brief.contains("Revised: it runs no code, it only reads."),
+        "{brief}"
+    );
+}

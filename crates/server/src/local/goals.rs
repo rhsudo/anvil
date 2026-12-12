@@ -2298,24 +2298,39 @@ impl GoalsServer {
             )
             .collect();
         // Correction issues, and the rows kept before corrections became issues.
-        let corrections: Vec<(i64, String, String)> = sqlx::query_as(
-            "SELECT created_ms, replaces, text FROM goal_corrections WHERE goal_id = ? \
-             UNION ALL SELECT created_ms, replaces, body FROM issues \
+        let rows: Vec<(i64, String, String, String)> = sqlx::query_as(
+            "SELECT created_ms, replaces, text, '' FROM goal_corrections WHERE goal_id = ? \
+             UNION ALL SELECT created_ms, replaces, body, id FROM issues \
              WHERE goal_id = ? AND type = 'correction' AND archived_ms IS NULL ORDER BY created_ms",
         )
         .bind(id)
         .bind(id)
         .fetch_all(self.pool())
         .await?;
-        let corrections = corrections
-            .into_iter()
-            .map(|(created_ms, replaces, text)| GoalCorrection {
+        let mut corrections = vec![];
+        for (created_ms, replaces, mut text, issue) in rows {
+            // A comment revises its correction (the reader's later words): the brief and the page carry it too.
+            let comments: Vec<(i64, String)> = sqlx::query_as(
+                "SELECT at_ms, COALESCE(json_extract(to_json, '$.body'), '') FROM events \
+                 WHERE subject = 'issue' AND subject_id = ? AND action = 'comment' ORDER BY at_ms, id",
+            )
+            .bind(&issue)
+            .fetch_all(self.pool())
+            .await?;
+            for (at, body) in comments {
+                text += &format!(
+                    "\n\n**Comment, {}:**\n\n{}",
+                    anvil_core::workbench::ms_iso(at),
+                    body.trim()
+                );
+            }
+            corrections.push(GoalCorrection {
                 created_ms,
                 replaces,
                 text,
                 ..Default::default()
-            })
-            .collect();
+            });
+        }
         let deviations: Vec<(i64, String, i64)> = sqlx::query_as(
             "SELECT group_n, text, created_ms FROM goal_deviations WHERE goal_id = ? ORDER BY created_ms",
         )
