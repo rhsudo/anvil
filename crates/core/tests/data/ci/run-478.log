@@ -1,0 +1,117 @@
+2026-12-12T05:34:33.2482024Z    Compiling anvil-server v0.1.0 (/workspace/rh/anvil/crates/server)
+2026-12-12T05:36:52.9343936Z     Finished `test` profile [unoptimized + debuginfo] target(s) in 2m 19s
+2026-12-12T05:36:52.9732424Z      Running unittests src/lib.rs (target/debug/deps/anvil_core-c375a732b4945d29)
+2026-12-12T05:36:52.9755577Z 
+2026-12-12T05:36:52.9755844Z running 3 tests
+2026-12-12T05:36:52.9759077Z test collate::tests::numeric_and_case_insensitive ... ok
+2026-12-12T05:36:52.9760781Z test local::transcript::tests::pis_words_only ... ok
+2026-12-12T05:36:52.9760912Z test local::transcript::tests::claude_codes_words_only ... ok
+2026-12-12T05:36:52.9760980Z 
+2026-12-12T05:36:52.9761052Z test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+2026-12-12T05:37:10.0000000Z running 59 tests
+2026-12-12T05:37:31.0000000Z test a_manual_step_waits ... ok
+2026-12-12T05:37:31.1000000Z 
+2026-12-12T05:37:31.1000000Z failures:
+2026-12-12T05:37:31.1000000Z 
+2026-12-12T05:37:31.1000000Z ---- a_review_stopped_from_the_queue_ends_finish_group_and_starts_no_other stdout ----
+2026-12-12T05:37:31.1000000Z 
+2026-12-12T05:37:31.1000000Z thread 'a_review_stopped_from_the_queue_ends_finish_group_and_starts_no_other' (94286313) panicked at crates/server/tests/support/goals.rs:182:10:
+2026-12-12T05:37:31.1000000Z the session never got there: Elapsed(())
+2026-12-12T05:37:31.1000000Z note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+2026-12-12T05:37:31.1000000Z 
+2026-12-12T05:37:31.1000000Z 
+2026-12-12T05:37:31.1000000Z failures:
+2026-12-12T05:37:31.1000000Z     a_review_stopped_from_the_queue_ends_finish_group_and_starts_no_other
+2026-12-12T05:37:31.1000000Z 
+2026-12-12T05:37:31.1000000Z test result: FAILED. 58 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.38s
+2026-12-12T05:41:50.0518501Z 
+2026-12-12T05:41:50.0519187Z Running 101 tests using 1 worker
+2026-12-12T05:44:48.9432908Z ·······················T··F·[WebServer] anvil: reading http://127.0.0.1:43539/rh/anvil/pulls/1's checks failed: Precondition("NotFound")
+2026-12-12T05:45:48.9629548Z ················[WebServer] anvil: reading http://127.0.0.1:43539/rh/anvil/pulls/1's checks failed: Precondition("NotFound")
+2026-12-12T05:47:18.9180853Z ···································F
+2026-12-12T05:47:48.9994850Z ·············[WebServer] anvil: reading [WebServer] http://127.0.0.1:43539/rh/anvil/pulls/1[WebServer] 's checks failed: [WebServer] Precondition("Network")
+2026-12-12T05:48:08.2639561Z ········
+2026-12-12T05:48:08.2645873Z 
+2026-12-12T05:48:08.2649280Z   1) e2e/inbox.spec.ts:39:1 › threads: the reader and a session write, tag, answer and release, filtered by repository 
+2026-12-12T05:48:08.2649501Z 
+2026-12-12T05:48:08.2649597Z     Test timeout of 30000ms exceeded.
+2026-12-12T05:48:08.2649663Z 
+2026-12-12T05:48:08.2649759Z     Error: apiRequestContext.post: Test timeout of 30000ms exceeded.
+2026-12-12T05:48:08.2649837Z 
+2026-12-12T05:48:08.2649893Z       10 |
+2026-12-12T05:48:08.2649981Z       11 | const fake = `node ${JSON.stringify(join(import.meta.dirname, '../tests/fake-cli/fake-cli.mjs'))}`;
+2026-12-12T05:48:08.2650083Z     > 12 | const api = (page: Page, method: string, data: object) => page.request.post(`/api/anvil.v1.${method}`, { data });
+2026-12-12T05:48:08.2650170Z          |                                                                        ^
+2026-12-12T05:48:08.2650234Z       13 |
+2026-12-12T05:48:08.2650302Z       14 | function repo(): string {
+2026-12-12T05:48:08.2650362Z       15 | 	const dir = scratch('inbox-');
+2026-12-12T05:48:08.2650437Z         at api (/workspace/rh/anvil/e2e/inbox.spec.ts:12:72)
+2026-12-12T05:48:08.2650495Z         at /workspace/rh/anvil/e2e/inbox.spec.ts:108:9
+2026-12-12T05:48:08.2650560Z 
+2026-12-12T05:48:08.2650621Z     Error Context: test-results/inbox-threads-the-reader-a-5a8f4-ease-filtered-by-repository/error-context.md
+2026-12-12T05:48:08.2650717Z 
+2026-12-12T05:48:08.2650828Z   2) e2e/inbox.spec.ts:239:1 › badge: the Inbox link counts waiting threads and proposals, live; an idle or ringing session adds nothing 
+2026-12-12T05:48:08.2650911Z 
+2026-12-12T05:48:08.2650966Z     Error: expect(locator).toContainText(expected) failed
+2026-12-12T05:48:08.2651039Z 
+2026-12-12T05:48:08.2651101Z     Locator: getByRole('link', { name: /^Inbox/ })
+2026-12-12T05:48:08.2651162Z     Expected substring: "2"
+2026-12-12T05:48:08.2651222Z     Received string:    " Inbox 3"
+2026-12-12T05:48:08.2651292Z     Timeout: 5000ms
+2026-12-12T05:48:08.2651362Z 
+2026-12-12T05:48:08.2651428Z     Call log:
+2026-12-12T05:48:08.2651487Z       - Expect "toContainText" getByRole('link', { name: /^Inbox/ }) with timeout 5000ms
+2026-12-12T05:48:08.2651568Z       - waiting for getByRole('link', { name: /^Inbox/ })
+2026-12-12T05:48:08.2651642Z         - locator resolved to <a href="/inbox" title="Inbox" aria-current="page" class="relative flex h-[30px] w-full items-center gap-2.5 rounded-[var(--ds-radius)] px-2 text-left font-sans text-[13px] leading-none text-foreground/85 transition-colors duration-[var(--ds-motion)] ease-[var(--ds-ease)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background before:absolute before:-left-1.5 before:bottom-[5px] before:top-[5px] before:w-0.5 before:b…>…</a>
+2026-12-12T05:48:08.2651782Z         - unexpected value " Inbox "
+2026-12-12T05:48:08.2651850Z         13 × locator resolved to <a href="/inbox" aria-current="page" title="3 waiting for you" class="relative flex h-[30px] w-full items-center gap-2.5 rounded-[var(--ds-radius)] px-2 text-left font-sans text-[13px] leading-none text-foreground/85 transition-colors duration-[var(--ds-motion)] ease-[var(--ds-ease)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background before:absolute before:-left-1.5 before:bottom-[5px] before:top-[5px] before:w-…>…</a>
+2026-12-12T05:48:08.2651945Z            - unexpected value " Inbox 3"
+2026-12-12T05:48:08.2652005Z 
+2026-12-12T05:48:08.2652059Z 
+2026-12-12T05:48:08.2652124Z       261 | 		await page.goto('/inbox');
+2026-12-12T05:48:08.2652190Z       262 | 		const inboxLink = page.getByRole('link', { name: /^Inbox/ });
+2026-12-12T05:48:08.2652261Z     > 263 | 		await expect(inboxLink).toContainText('2');
+2026-12-12T05:48:08.2652326Z           | 		                        ^
+2026-12-12T05:48:08.2652397Z       264 | 		// The bell still shows where it did before the inbox (the status bar), and the inbox lists only the thread and
+2026-12-12T05:48:08.2652473Z       265 | 		// the proposal.
+2026-12-12T05:48:08.2652529Z       266 | 		await expect(page.getByTestId('attention')).toBeVisible();
+2026-12-12T05:48:08.2652589Z         at /workspace/rh/anvil/e2e/inbox.spec.ts:263:27
+2026-12-12T05:48:08.2652642Z 
+2026-12-12T05:48:08.2652702Z     Error Context: test-results/inbox-badge-the-Inbox-link-21b6a-inging-session-adds-nothing/error-context.md
+2026-12-12T05:48:08.2652771Z 
+2026-12-12T05:48:08.2652837Z   3) e2e/terminals.spec.ts:70:1 › an agent terminal runs in the dock, survives a reload and a second tab, and stops 
+2026-12-12T05:48:08.2652902Z 
+2026-12-12T05:48:08.2652964Z     Error: expect(locator).toHaveCount(expected) failed
+2026-12-12T05:48:08.2653024Z 
+2026-12-12T05:48:08.2653081Z     Locator:  getByTestId('repo-side-panel').getByTestId('terminal-session')
+2026-12-12T05:48:08.2653143Z     Expected: 1
+2026-12-12T05:48:08.2653199Z     Received: 3
+2026-12-12T05:48:08.2653252Z     Timeout:  5000ms
+2026-12-12T05:48:08.2653309Z 
+2026-12-12T05:48:08.2653369Z     Call log:
+2026-12-12T05:48:08.2653438Z       - Expect "toHaveCount" getByTestId('repo-side-panel').getByTestId('terminal-session') with timeout 5000ms
+2026-12-12T05:48:08.2653519Z       - waiting for getByTestId('repo-side-panel').getByTestId('terminal-session')
+2026-12-12T05:48:08.2653578Z         - locator resolved to 4 elements
+2026-12-12T05:48:08.2653640Z         - unexpected value "4"
+2026-12-12T05:48:08.2653696Z         13 × locator resolved to 3 elements
+2026-12-12T05:48:08.2653750Z            - unexpected value "3"
+2026-12-12T05:48:08.2653807Z 
+2026-12-12T05:48:08.2653879Z 
+2026-12-12T05:48:08.2653939Z       150 | 		for (let n = 2; n > 0; n--) {
+2026-12-12T05:48:08.2653996Z       151 | 			await row.first().getByRole('button', { name: 'Dismiss' }).click();
+2026-12-12T05:48:08.2654056Z     > 152 | 			await expect(row).toHaveCount(n - 1);
+2026-12-12T05:48:08.2654113Z           | 			                  ^
+2026-12-12T05:48:08.2654180Z       153 | 		}
+2026-12-12T05:48:08.2654243Z       154 | 	} finally {
+2026-12-12T05:48:08.2654369Z       155 | 		await setCommands(page, '');
+2026-12-12T05:48:08.2654431Z         at /workspace/rh/anvil/e2e/terminals.spec.ts:152:22
+2026-12-12T05:48:08.2654488Z 
+2026-12-12T05:48:08.2654559Z     Error Context: test-results/terminals-an-agent-termina-4bc91--and-a-second-tab-and-stops/error-context.md
+2026-12-12T05:48:08.2654624Z 
+2026-12-12T05:48:08.2654721Z   3 failed
+2026-12-12T05:48:08.2654784Z     e2e/inbox.spec.ts:39:1 › threads: the reader and a session write, tag, answer and release, filtered by repository 
+2026-12-12T05:48:08.2654877Z     e2e/inbox.spec.ts:239:1 › badge: the Inbox link counts waiting threads and proposals, live; an idle or ringing session adds nothing 
+2026-12-12T05:48:08.2654950Z     e2e/terminals.spec.ts:70:1 › an agent terminal runs in the dock, survives a reload and a second tab, and stops 
+2026-12-12T05:48:08.2655019Z   98 passed (7.3m)
+2026-12-12T05:48:08.3209222Z ⚙️ [runner]: exitcode '1': failure
+
