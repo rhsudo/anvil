@@ -207,7 +207,7 @@
 							<div class="flex flex-col gap-2 px-6 py-3">
 								{#if x.state === 'closed'}
 									{#if x.prUrl}
-										<p class="m-0 {caption}">Waiting for its PR to merge (checked every minute). Group done without the merge: the next group starts from this group's branch.</p>
+										<p class="m-0 {caption}">Its PR waits for your merge (checked every minute). The next group can start now, from this group's branch.</p>
 									{:else}
 										<p class="m-0 text-[length:var(--type-control)] text-[var(--ds-warning)]">Nothing is merged: the next group starts from this group's branch.</p>
 									{/if}

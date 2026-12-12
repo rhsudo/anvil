@@ -539,7 +539,7 @@ test('with origin on Forgejo, Close pushes and opens the PR; its CI joins the gr
 		const review = page.getByTestId('stage').filter({ hasText: /review 1\s*group 1/ });
 		await review.locator('summary').click();
 		await expect(review).toContainText(VERDICTS);
-		await expect(groups.first()).toContainText('Waiting for its PR to merge');
+		await expect(groups.first()).toContainText('Its PR waits for your merge');
 
 		// Its CI finished: the watcher (every minute) records it, and the goal page lists it under the group.
 		await expect(groups.first().getByTestId('group-history')).toHaveCount(0);
