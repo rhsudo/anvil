@@ -24,6 +24,9 @@ A one-shot's brief lists no steps: you write them. Put each in your plan on its 
   - **failed:** read the output, fix the cause (not the check), commit, and call complete_step again.
   - **manual:** check it yourself and call **complete_step** with `evidence`: what you checked and saw. Only if you can't check it (it needs the reader's eyes or accounts), call it with `ask`: what they should check and how. That is a blocker in their inbox; call **group_status** until it shows done.
 - Call **group_status** whenever you lose track: every step, its verify, whether it is done, and the next one.
+- Claude Code: your shell commands run in the OS sandbox, unasked. They may write in this worktree, the repository's `.git`
+  and the build caches, listen on local ports, and reach the package registries and the forge. Asking to leave it
+  interrupts the reader: don't, to list or stop processes. Start servers as background tasks and stop them as tasks.
 
 ## 3. Deviations
 
