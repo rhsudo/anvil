@@ -1,6 +1,7 @@
 //! Domain logic ported from the donor app. No I/O.
 
 pub mod ai;
+pub mod ci;
 pub mod code;
 pub mod collate;
 pub mod diff;

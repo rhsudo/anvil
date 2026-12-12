@@ -13,6 +13,22 @@ Forgejo Actions runs `scripts/ci.sh`. The workflows in `.forgejo/workflows/` onl
 
 A pull request is tested merged with its base branch as the base is at that moment, not as the branch alone (`pr.yml`'s merge step), so a branch made before other PRs merged is tested with them. Main can still go red after a green PR through `buf breaking`, which compares against the previous commit and so runs on `main`, or when another PR merges after this one's run. Fix a red `main`, or revert the change that broke it, before merging anything else.
 
+## Draft pull requests: only what changed
+
+A PR whose title starts with `WIP:` (as Anvil opens a goal's PR) or `[WIP]` is a draft. For a draft, `scripts/ci-mode.sh` picks
+`changed` mode:
+- **The checks above run as usual:** the client diff, `buf lint`, fmt and clippy.
+- **Tests:** only the tests the change touches (`scripts/test-changed.sh` against the PR's base), plus the UI's
+  check and lint when `ui/` or `proto/` changed.
+
+The title reaches the script through the step's environment (`PR_TITLE`), never pasted into a shell line.
+
+Removing `WIP:` is an edit, and `pr.yml` runs on `edited`: the PR is then checked in full (`light`) before the reader
+approves it. A touched-tests run can miss a test the change breaks indirectly; the full run catches it.
+
+Forgejo also sends `edited` for a description edit, so while a PR is a draft each description edit starts a
+touched-tests run. A run is skipped only on a title edit that keeps `WIP:` once the workflow can tell the edits apart.
+
 ## The Tauri app
 
 `app/src-tauri` (`anvil-app`) is a workspace member, but it needs WebKit's development packages to compile on Linux. Light CI leaves it out (`cargo clippy --workspace --exclude anvil-app`), so pull requests don't pay for WebKit; full CI installs `libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev` (`main.yml`) and runs `cargo clippy -p anvil-app`. A change that breaks only the app therefore passes a PR and fails on `main`; run `cargo clippy -p anvil-app --all-targets -- -D warnings` locally (macOS has WebKit) when touching it. The `.app` bundle is built locally with `just app`, never in CI.

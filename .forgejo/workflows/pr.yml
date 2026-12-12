@@ -2,6 +2,8 @@
 name: Checks (light)
 on:
   pull_request:
+    # edited: removing a draft's `WIP:` runs the full checks (scripts/ci-mode.sh).
+    types: [opened, synchronize, reopened, edited]
 
 jobs:
   checks:
@@ -46,10 +48,13 @@ jobs:
           key: node-${{ hashFiles('package-lock.json', 'ui/package-lock.json', 'packages/design-system/package-lock.json') }}
           restore-keys: node-
       # The workbench's server is a Forgejo package that needs a token to read (packages: read).
+      # The title and base reach the script through the environment, never pasted into the shell line.
       - env:
           FORGEJO_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          BASE_REF: ${{ github.base_ref }}
         run: |
           apt-get update && apt-get install -y --no-install-recommends protobuf-compiler fonts-dejavu-core lsof
           [ -x "$HOME/.cargo/bin/rustup" ] || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
           export PATH="$HOME/.cargo/bin:$PATH"
-          scripts/ci.sh light
+          scripts/ci.sh "$(scripts/ci-mode.sh)"

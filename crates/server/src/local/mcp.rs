@@ -47,6 +47,8 @@ pub struct Mcp {
     code_index: crate::local::code_index::CodeIndex,
     /// The inbox: threads the reader and the sessions write in.
     inbox: crate::local::inbox::Inbox,
+    /// For the reader's Forgejo client: a branch's head, for the CI tools' `ref`.
+    pool: sqlx::SqlitePool,
     /// The terminal session this connection named in its hello.
     session: String,
 }
@@ -95,6 +97,7 @@ pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
         ai: actors.ai_reviews.clone(),
         code_index: actors.code_index.clone(),
         inbox: actors.inbox.clone(),
+        pool: actors.pool.clone(),
         session: String::new(),
     };
     tokio::spawn(async move {
@@ -723,23 +726,31 @@ fn ledger_tools() -> Vec<Tool> {
         ),
         tool(
             "ci_status",
-            "The checks on Forgejo for this session's branch head (pushed), or for a pull request: each job's name, \
-             state and job id. Anvil reads them on your behalf.",
+            "The checks on Forgejo for this session's branch head (pushed), a pull request, or any commit or branch \
+             (`ref`, like main): each job's name, state and job id. With `wait`, answers once nothing is pending or \
+             running, instead of polling. Anvil reads them on your behalf.",
             json!({
                 "type": "object",
-                "properties": { "pr": { "type": "integer", "description": "A pull request number in this repository; leave out for the branch head." } }
+                "properties": {
+                    "pr": { "type": "integer", "description": "A pull request number in this repository; leave out for the branch head." },
+                    "ref": { "type": "string", "description": "A full commit sha or a branch (main) to read instead of the branch head." },
+                    "wait": { "type": "boolean", "description": "Answer when the run has ended (checked every 5 s)." }
+                }
             }),
         ),
         tool(
             "job_log",
-            "One job's log from ci_status (or one step of it): Anvil's stored log, or read from Forgejo when it isn't \
-             stored yet.",
+            "One job's log from ci_status: its failing tests first (each with where and why), then the log's last 200 \
+             lines, or all of it with `full`; or one step of it. Anvil's stored log, or read from Forgejo when it \
+             isn't stored yet.",
             json!({
                 "type": "object",
                 "properties": {
                     "job": { "type": "integer", "description": "The job id from ci_status." },
                     "step": { "type": "integer", "description": "One step's number; leave out for every step." },
-                    "pr": { "type": "integer", "description": "The pull request ci_status read; leave out for the branch head." }
+                    "full": { "type": "boolean", "description": "The whole log after the failing tests, not its last 200 lines." },
+                    "pr": { "type": "integer", "description": "The pull request ci_status read; leave out for the branch head." },
+                    "ref": { "type": "string", "description": "The commit or branch ci_status read." }
                 },
                 "required": ["job"]
             }),
@@ -1529,12 +1540,38 @@ impl Mcp {
             }
             "ci_status" => {
                 let (repo, number, sha) = self.ci_head(&cwd, args).await?;
-                let got = self
-                    .pr
-                    .send(GetChecks { repo, number, sha })
-                    .await
-                    .map_err(|e| AppError::Precondition(format!("Anvil's PR server: {e:?}")))??;
-                let mut out = format!("head {}: {}\n", got.head_sha, got.summary);
+                let wait = args["wait"].as_bool().unwrap_or(false);
+                let began = std::time::Instant::now();
+                let mut got;
+                let mut gave_up = "";
+                loop {
+                    got = self
+                        .pr
+                        .send(GetChecks {
+                            repo: repo.clone(),
+                            number,
+                            sha: sha.clone(),
+                        })
+                        .await
+                        .map_err(|e| {
+                            AppError::Precondition(format!("Anvil's PR server: {e:?}"))
+                        })??;
+                    if !wait || (!got.checks.is_empty() && got.running == 0) {
+                        break;
+                    }
+                    // A run is listed as soon as Forgejo takes the push; none by then means none is coming (a branch
+                    // with no PR, a commit never pushed).
+                    if got.checks.is_empty() && began.elapsed() >= NO_RUN_GRACE {
+                        gave_up = "No CI run for this commit: nothing to wait for.\n";
+                        break;
+                    }
+                    if began.elapsed() >= WAIT_AT_MOST {
+                        gave_up = "Still running after 60 min: call again to keep waiting.\n";
+                        break;
+                    }
+                    tokio::time::sleep(CI_POLL).await;
+                }
+                let mut out = format!("{gave_up}head {}: {}\n", got.head_sha, got.summary);
                 for c in &got.checks {
                     let job = if c.job_id > 0 {
                         format!(" (job {})", c.job_id)
@@ -1568,16 +1605,35 @@ impl Mcp {
                 if !got.refused.is_empty() {
                     return Ok(format!("not stored: {}", got.refused));
                 }
-                if got.steps.is_empty() {
-                    return Ok(got.text);
+                // A log not split into steps yet (a live job, an older attempt) is answered whole.
+                if let Some(n) = step
+                    && !got.steps.is_empty()
+                {
+                    return Ok(got
+                        .steps
+                        .iter()
+                        .filter(|s| u64::from(s.number) == n)
+                        .map(|s| format!("## step {}\n\n{}\n", s.number, s.text))
+                        .collect());
                 }
-                let steps = got
-                    .steps
-                    .iter()
-                    .filter(|s| step.is_none_or(|n| u64::from(s.number) == n));
-                Ok(steps
-                    .map(|s| format!("## step {}\n\n{}\n", s.number, s.text))
-                    .collect())
+                let whole = if got.steps.is_empty() {
+                    got.text
+                } else {
+                    got.steps
+                        .iter()
+                        .map(|s| format!("## step {}\n\n{}\n", s.number, s.text))
+                        .collect()
+                };
+                let failing = anvil_core::ci::markdown(&anvil_core::ci::failures(&whole));
+                if args["full"].as_bool().unwrap_or(false) {
+                    return Ok(format!("{failing}\n## The whole log\n\n{whole}"));
+                }
+                let lines: Vec<&str> = whole.lines().collect();
+                let tail = lines[lines.len().saturating_sub(LOG_TAIL)..].join("\n");
+                Ok(format!(
+                    "{failing}\n## The log's last {LOG_TAIL} lines (of {}; `full` for all)\n\n{tail}\n",
+                    lines.len()
+                ))
             }
         }
     }
@@ -1622,10 +1678,34 @@ impl Mcp {
         if let Some(n) = pr_arg(args)? {
             return Ok((repo, n, String::new()));
         }
+        match args["ref"].as_str().map(str::trim).unwrap_or_default() {
+            "" => {}
+            sha if sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()) => {
+                return Ok((repo, 0, sha.to_owned()));
+            }
+            branch => {
+                let forgejo = crate::review::pr::client(&self.pool).await?;
+                let head = crate::forgejo::host::branch_head(&forgejo, &repo, branch)
+                    .await
+                    .map_err(|e| {
+                        AppError::Precondition(format!("Reading {branch} on Forgejo: {e:?}"))
+                    })?;
+                return Ok((repo, 0, head));
+            }
+        }
         let head = crate::local::git(cwd, &["rev-parse", "HEAD"]).await?;
         Ok((repo, 0, String::from_utf8_lossy(&head).trim().to_owned()))
     }
 }
+
+/// How often `ci_status` with `wait` reads the checks again.
+const CI_POLL: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long `wait` waits for a run to be listed before saying there is none.
+const NO_RUN_GRACE: std::time::Duration = std::time::Duration::from_secs(20);
+/// How long `wait` waits for a run to end before answering with it still running.
+const WAIT_AT_MOST: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+/// The lines of a job's log `job_log` gives after its failing tests, unless asked for all of it.
+const LOG_TAIL: usize = 200;
 
 /// The `pr` a tool names: absent means none; anything but a whole number is refused, so a `"95"` is not taken
 /// for no PR and answered about something else.
