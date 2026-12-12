@@ -162,3 +162,157 @@ test('delivery: a tagged working session gets the message through its hook and r
 		await setCommands(page, '');
 	}
 });
+
+/** Starts a New issue session in `dir` and has it propose `title`; resolves once the proposal waits. */
+async function proposing(page: Page, dir: string, title: string) {
+	const r = await api(page, 'TerminalService/StartTerminal', { kind: 'claude', cwd: dir, prompt: 'inbox-issue', purpose: 'issue', issueType: 'work' });
+	expect(r.ok()).toBe(true);
+	const id: string = (await r.json()).session.id;
+	await page.goto(`/local/terminal?id=${encodeURIComponent(id)}`);
+	const screen = page.getByTestId('terminal').locator('.xterm-rows');
+	await expect(screen).toContainText('ready');
+	await page.getByTestId('terminal').click();
+	await page.keyboard.type(`propose ${title}`);
+	await page.keyboard.press('Enter');
+	await expect(page.getByRole('region', { name: 'Proposed issue' }).getByTestId('proposal-title')).toHaveText(title);
+	return id;
+}
+
+test('proposals: a waiting proposal is an inbox row, decided there or beside its terminal', async ({ page }) => {
+	const [dir, other] = [repo(), repo()];
+	const sessions: string[] = [];
+	await setCommands(page, fake);
+	try {
+		for (const path of [dir, other]) expect((await api(page, 'LocalService/AddRepo', { path })).ok()).toBe(true);
+		sessions.push(await proposing(page, dir, 'Inbox first proposal'));
+
+		// The row waits in its repository, not in another's.
+		await page.goto('/inbox');
+		const rows = page.getByTestId('inbox-proposal');
+		await expect(rows).toHaveCount(1);
+		await expect(rows).toContainText('Issue: Inbox first proposal');
+		await expect(rows).toContainText(basename(dir));
+		const filter = page.getByLabel('Repository', { exact: true });
+		await filter.selectOption({ label: basename(other) });
+		await expect(rows).toHaveCount(0);
+		await filter.selectOption({ label: basename(dir) });
+		await expect(rows).toHaveCount(1);
+
+		// Decided from the row with the same panel as beside the terminal: the row goes, the session has its answer.
+		await rows.click();
+		await expect(page.getByRole('region', { name: 'Issue: Inbox first proposal', exact: true })).toBeVisible();
+		const review = page.getByRole('region', { name: 'Proposed issue' });
+		await expect(review.getByTestId('proposal-title')).toHaveText('Inbox first proposal');
+		// The panel fills the pane: nothing beside it to resize against.
+		const pane = page.getByRole('region', { name: 'Issue: Inbox first proposal', exact: true });
+		const panels = (await pane.getByTestId('session-panels').boundingBox())!;
+		expect(panels.width).toBeGreaterThan((await pane.boundingBox())!.width - 40);
+		await review.getByRole('button', { name: 'Approve', exact: true }).click();
+		await expect(rows).toHaveCount(0);
+		// The approved issue stays here for Save or File, as beside its terminal.
+		await expect(page.getByTestId('proposal-decided')).toBeVisible();
+		const approved = page.getByRole('complementary', { name: 'Approved issue' });
+		await approved.getByRole('button', { name: 'Save' }).click();
+		await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil, not filed.');
+		await page.goto(`/local/terminal?id=${encodeURIComponent(sessions[0])}`);
+		await expect(page.getByTestId('terminal').locator('.xterm-rows')).toContainText('answer: approved');
+
+		// Decided beside its terminal, a proposal leaves the inbox too.
+		sessions.push(await proposing(page, dir, 'Inbox second proposal'));
+		await page.goto('/inbox');
+		await expect(rows).toHaveCount(1);
+		await page.goto(`/local/terminal?id=${encodeURIComponent(sessions[1])}`);
+		await page.getByRole('region', { name: 'Proposed issue' }).getByRole('button', { name: 'Approve', exact: true }).click();
+		await page.goto('/inbox');
+		await expect(page.getByText('Waiting for you')).toBeHidden();
+		await expect(rows).toHaveCount(0);
+	} finally {
+		await page.getByLabel('Repository', { exact: true }).selectOption('').catch(() => {});
+		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
+		await api(page, 'TerminalService/StopAllTerminals', {});
+		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
+		for (const path of [dir, other]) await api(page, 'LocalService/RemoveRepo', { path });
+		await setCommands(page, '');
+	}
+});
+
+test('attention: a session that wants the reader is a row to its terminal, gone once opened', async ({ page }) => {
+	const dir = repo();
+	let session = '';
+	await setCommands(page, fake);
+	try {
+		expect((await api(page, 'LocalService/AddRepo', { path: dir })).ok()).toBe(true);
+		const r = await api(page, 'TerminalService/StartTerminal', { kind: 'claude', cwd: dir, prompt: 'inbox-bell', purpose: '' });
+		expect(r.ok()).toBe(true);
+		session = (await r.json()).session.id;
+		await page.goto(`/local/terminal?id=${encodeURIComponent(session)}`);
+		const screen = page.getByTestId('terminal').locator('.xterm-rows');
+		await expect(screen).toContainText('--session-id');
+		await page.getByTestId('terminal').click();
+		await page.keyboard.type('bell');
+		await page.keyboard.press('Enter');
+		await expect(screen).toContainText('rang');
+
+		await page.goto('/inbox');
+		const rows = page.getByTestId('inbox-attention');
+		await expect(rows).toHaveCount(1);
+		await expect(rows).toContainText('inbox-bell wants you');
+		await expect(rows).toContainText(basename(dir));
+		await rows.click();
+		await expect(page).toHaveURL(new RegExp(`/local/terminal\\?id=${session}`));
+		await expect(page.getByTestId('terminal').locator('.xterm-rows')).toContainText('rang');
+
+		await page.goto('/inbox');
+		await expect(page.getByText('Threads', { exact: true })).toBeHidden();
+		await expect(rows).toHaveCount(0);
+	} finally {
+		await api(page, 'TerminalService/StopAllTerminals', {});
+		if (session) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id: session })).ok()).toBe(true);
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await setCommands(page, '');
+	}
+});
+
+test('badge: the Inbox link counts waiting threads, proposals and sessions that want the reader, live', async ({ page }) => {
+	const dir = repo();
+	const sessions: string[] = [];
+	await setCommands(page, fake);
+	try {
+		expect((await api(page, 'LocalService/AddRepo', { path: dir })).ok()).toBe(true);
+		const r = await api(page, 'TerminalService/StartTerminal', { kind: 'claude', cwd: dir, prompt: 'inbox-badge', purpose: '' });
+		expect(r.ok()).toBe(true);
+		const agent: string = (await r.json()).session.id;
+		sessions.push(agent);
+		const started = await api(page, 'InboxService/StartThread', { repo: dir, subject: 'Badge thread', body: 'Report back.', tags: [] });
+		expect(started.ok()).toBe(true);
+		const thread: string = (await started.json()).threadId;
+
+		// The session writes last in the thread (waiting), then rings the bell (wanting the reader).
+		await agentCalls(page, agent, 'inbox_send', { thread, body: 'Done.' }, 'answer: Sent');
+		await page.keyboard.type('bell');
+		await page.keyboard.press('Enter');
+		await expect(page.getByTestId('terminal').locator('.xterm-rows')).toContainText('rang');
+		// Another session's proposal waits too.
+		sessions.push(await proposing(page, dir, 'Badge proposal'));
+
+		await page.goto('/inbox');
+		const inboxLink = page.getByRole('link', { name: /^Inbox/ });
+		await expect(inboxLink).toContainText('3');
+		await page.getByTestId('inbox-proposal').click();
+		await page.getByRole('region', { name: 'Proposed issue' }).getByRole('button', { name: 'Approve', exact: true }).click();
+		await expect(inboxLink).toContainText('2');
+		await page.getByTestId('inbox-attention').click();
+		await expect(page.getByTestId('terminal').locator('.xterm-rows')).toContainText('rang');
+		await expect(inboxLink).toContainText('1');
+		await page.goto(`/inbox?thread=${encodeURIComponent(thread)}`);
+		await typeIn(page, page, 'Message', 'Thanks.');
+		await page.getByRole('button', { name: 'Send' }).click();
+		await expect(inboxLink).not.toContainText(/\d/);
+	} finally {
+		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
+		await api(page, 'TerminalService/StopAllTerminals', {});
+		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await setCommands(page, '');
+	}
+});

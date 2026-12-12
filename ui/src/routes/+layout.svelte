@@ -57,7 +57,11 @@
 	}
 
 
-	// The inbox first, its badge live: how many threads wait for the reader.
+	// The inbox first, its badge live: everything that waits for the reader there. Threads, proposals, and sessions that
+	// want the reader without a proposal (the inbox's rows; a pull request event only informs).
+	const waiting = $derived(
+		inboxList.waiting + proposals.list.length + sessions.list.filter((s) => s.attention && !proposals.list.some((p) => p.sessionId === s.id)).length
+	);
 	const work: NavGroupData = $derived({
 		caption: 'Work',
 		items: [
@@ -66,9 +70,9 @@
 				label: 'Inbox',
 				icon: 'chat',
 				href: resolve('/inbox'),
-				badge: inboxList.waiting ? String(inboxList.waiting) : undefined,
-				hot: inboxList.waiting > 0,
-				title: inboxList.waiting ? `${inboxList.waiting} waiting for you` : undefined
+				badge: waiting ? String(waiting) : undefined,
+				hot: waiting > 0,
+				title: waiting ? `${waiting} waiting for you` : undefined
 			},
 			{ id: resolve('/overview'), label: 'Overview', icon: 'overview', href: resolve('/overview') },
 			{ id: resolve('/queue'), label: 'Pull requests', icon: 'queue', href: resolve('/queue') },

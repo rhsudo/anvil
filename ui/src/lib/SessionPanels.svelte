@@ -1,7 +1,8 @@
 <!--
 	What a session asks of the reader beside its terminal: a proposal (the interview, the facts, or an issue or plan to
 	review), a group's steps with what finish_group runs, or the issue just approved (Save or File). Beside the terminal on
-	the session's own page; below it in the dock, with a divider to drag and its own scroll.
+	the session's own page; below it in the dock, with a divider to drag and its own scroll; filling a pane of its own in
+	the inbox.
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
@@ -18,7 +19,17 @@
 	import type { Issue } from '../client/anvil/v1/issue_pb.ts';
 	import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 
-	let { id, s, below = false }: { id: string; s?: TerminalSession; /** In the dock: under the terminal. */ below?: boolean } = $props();
+	let {
+		id,
+		s,
+		below = false,
+		fill = false
+	}: {
+		id: string;
+		s?: TerminalSession;
+		/** In the dock: under the terminal. */ below?: boolean;
+		/** A pane of its own (the inbox): its full width, nothing beside it to resize against. */ fill?: boolean;
+	} = $props();
 
 	const proposal = $derived(proposals.list.find((p) => p.sessionId === id));
 	const live = $derived(s?.state === 'running' || s?.state === 'paused' || s?.state === 'crashing');
@@ -94,17 +105,19 @@
 {#if proposal || steps || approved}
 	<div
 		bind:this={box}
-		class={below
-			? `relative flex flex-none flex-col overflow-auto border-t border-border p-3 ${shut ? 'pt-0' : 'min-h-[120px]'}`
-			: 'relative flex min-h-0 shrink-0 flex-col border-l border-border bg-background p-2'}
+		class={fill
+			? 'relative flex min-h-0 flex-1 flex-col overflow-auto bg-background p-2'
+			: below
+				? `relative flex flex-none flex-col overflow-auto border-t border-border p-3 ${shut ? 'pt-0' : 'min-h-[120px]'}`
+				: 'relative flex min-h-0 shrink-0 flex-col border-l border-border bg-background p-2'}
 		style:height={below && !shut ? `${height}px` : undefined}
-		style:width={below ? undefined : shut ? 'auto' : `${width}px`}
+		style:width={below || fill ? undefined : shut ? 'auto' : `${width}px`}
 		style:max-height={below ? 'calc(100% - 180px)' : undefined}
 		data-testid="session-panels"
 	>
 		<!-- The divider to drag, with a grip so it can be found; none while the steps are folded. -->
-		{#if shut}
-			<!-- folded: nothing to resize -->
+		{#if shut || fill}
+			<!-- folded, or a pane of its own: nothing to resize -->
 		{:else if below}
 			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div class="group/h sticky -top-3 z-[1] -mx-3 -mt-3 mb-1 grid h-3 flex-none cursor-row-resize place-items-center bg-card hover:bg-muted/60" onpointerdown={resize} title="Drag to resize">

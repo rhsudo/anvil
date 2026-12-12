@@ -2,7 +2,9 @@
 	The inbox (goals/sessions-message-each-other-through-anvi): threads per repository where the reader and Anvil's
 	agent sessions write. A thread waits for the reader when an agent wrote last, a question is open or a message is
 	held past the agent-to-agent cap. The reader writes, tags running sessions with @, answers questions and lets held
-	messages through. Live from the terminals stream.
+	messages through. Above the threads, what already waits for the reader elsewhere: proposals (decided here with the
+	same panels as beside the terminal) and sessions that want them. Below the threads, what happened on goals' pull
+	requests (CI, AI review, merge): information, not waiting. Live from the terminals and inbox streams.
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
@@ -12,24 +14,50 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { btn, input, paneTitle, EmptyState } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
+	import SessionPanels from '#lib/SessionPanels.svelte';
+	import { proposals } from '#lib/issues.svelte.ts';
 	import { inbox, local } from '#lib/api.ts';
 	import { inboxList } from '#lib/inbox.svelte.ts';
 	import { folderName, sessionName, sessions } from '#lib/terminals.svelte.ts';
 	import type { InboxMessage, InboxQuestion } from '../../client/anvil/v1/inbox_pb.ts';
 
 	const selected = $derived(page.url.searchParams.get('thread') ?? '');
+	// A proposal opened from its row: the proposing session's id.
+	const opened = $derived(page.url.searchParams.get('proposal') ?? '');
 	const creating = $derived(page.url.searchParams.has('new'));
 	let repoFilter = $state('');
 	let error = $state('');
 
-	const repos = $derived([...new Set(inboxList.threads.map((t) => t.repo))].sort((a, b) => folderName(a).localeCompare(folderName(b))));
-	const shown = $derived(inboxList.threads.filter((t) => !repoFilter || t.repo === repoFilter));
+	// The added repositories, for a new thread and the filter.
+	let added = $state<{ path: string; name: string }[]>([]);
+	// A row's repository is the filter's, or a folder inside it (a session started in a subfolder).
+	const inRepo = (path: string) => !repoFilter || path === repoFilter || path.startsWith(`${repoFilter}/`);
+	const sessionOf = (id: string) => sessions.list.find((s) => s.id === id);
+	// What waits for the reader outside the threads: each proposal, and each session wanting them without one.
+	const asked = $derived(
+		proposals.list.flatMap((p) => {
+			const s = sessionOf(p.sessionId);
+			return s ? [{ p, s }] : [];
+		})
+	);
+	const wanting = $derived(sessions.list.filter((s) => s.attention && !proposals.list.some((p) => p.sessionId === s.id)));
+	const repos = $derived(
+		[...new Set([...added.map((r) => r.path), ...inboxList.threads.map((t) => t.repo), ...asked.map((a) => a.s.repo), ...wanting.map((s) => s.repo), ...inboxList.events.map((e) => e.repo)])]
+			.filter(Boolean)
+			.sort((a, b) => folderName(a).localeCompare(folderName(b)))
+	);
+	const shown = $derived(inboxList.threads.filter((t) => inRepo(t.repo)));
+	const askedShown = $derived(asked.filter((a) => inRepo(a.s.repo)));
+	const wantingShown = $derived(wanting.filter((s) => inRepo(s.repo)));
+	const eventsShown = $derived(inboxList.events.filter((e) => inRepo(e.repo)));
+	const proposal = $derived(asked.find((a) => a.p.sessionId === opened));
+	const openedSession = $derived(opened ? sessionOf(opened) : undefined);
+	const KIND: Record<string, string> = { issue: 'Issue', interview: 'Interview', facts: 'Facts', plan: 'Plan', draft: 'Plan', itsaplan: 'itsaplan write' };
+	const proposalName = $derived(proposal ? `${KIND[proposal.p.kind] ?? 'Proposal'}: ${proposal.p.title || sessionName(proposal.s)}` : undefined);
 	const thread = $derived(inboxList.threads.find((t) => t.id === selected));
 	// Only running agent sessions can be tagged.
 	const taggable = $derived(sessions.list.filter((s) => s.running && s.kind !== 'shell'));
 
-	// The added repositories, for a new thread.
-	let added = $state<{ path: string; name: string }[]>([]);
 	onMount(() => {
 		void local.getLocal({}).then(
 			(r) => (added = r.repos.map((x) => ({ path: x.path, name: x.name }))),
@@ -106,6 +134,41 @@
 			<a class={btn()} href="{resolve('/inbox')}?new">New thread</a>
 		</div>
 		<ul class="min-h-0 flex-1 overflow-auto">
+			{#if askedShown.length || wantingShown.length}
+				<li class="px-3 pt-2 pb-1 font-mono text-[10.5px] tracking-wide text-muted-foreground uppercase">Waiting for you</li>
+				{#each askedShown as a (a.p.sessionId)}
+					<li>
+						<a
+							class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] px-3 py-2 hover:bg-accent aria-[current=page]:bg-accent"
+							href="{resolve('/inbox')}?proposal={encodeURIComponent(a.p.sessionId)}"
+							aria-current={a.p.sessionId === opened ? 'page' : undefined}
+							data-testid="inbox-proposal"
+						>
+							<span class="flex items-center gap-1.5">
+								<span class="size-[7px] flex-none rounded-full bg-[var(--ds-warning)]" title="Waits for you"></span>
+								<span class="truncate text-[13px] font-medium">{KIND[a.p.kind] ?? 'Proposal'}: {a.p.title || sessionName(a.s)}</span>
+							</span>
+							<span class="truncate font-mono text-[10.5px] text-muted-foreground">{folderName(a.s.repo)} · {sessionName(a.s)}</span>
+						</a>
+					</li>
+				{/each}
+				{#each wantingShown as s (s.id)}
+					<li>
+						<a
+							class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] px-3 py-2 hover:bg-accent"
+							href="{resolve('/local/terminal')}?id={encodeURIComponent(s.id)}"
+							data-testid="inbox-attention"
+						>
+							<span class="flex items-center gap-1.5">
+								<span class="size-[7px] flex-none rounded-full bg-[var(--ds-warning)]" title="Wants you"></span>
+								<span class="truncate text-[13px] font-medium">{sessionName(s)} wants you</span>
+							</span>
+							<span class="truncate font-mono text-[10.5px] text-muted-foreground">{folderName(s.repo)} · open its terminal</span>
+						</a>
+					</li>
+				{/each}
+				<li class="px-3 pt-2 pb-1 font-mono text-[10.5px] tracking-wide text-muted-foreground uppercase">Threads</li>
+			{/if}
 			{#each shown as t (t.id)}
 				{@const last = t.messages.at(-1)}
 				<li>
@@ -127,12 +190,39 @@
 			{:else}
 				<li class="p-3"><EmptyState title="No threads" text="Start one, or wait for a session to write." /></li>
 			{/each}
+			{#if eventsShown.length}
+				<li class="px-3 pt-2 pb-1 font-mono text-[10.5px] tracking-wide text-muted-foreground uppercase">Pull requests</li>
+				{#each eventsShown as e (e.id)}
+					<li>
+						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Forgejo's page, outside Anvil -->
+						<a class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] px-3 py-2 hover:bg-accent" href={e.prUrl} target="_blank" rel="noreferrer" data-testid="inbox-event">
+							<span class="truncate text-[13px]">{e.text}</span>
+							<span class="truncate font-mono text-[10.5px] text-muted-foreground">{folderName(e.repo)} · group {e.groupN} · {time(e.at)}</span>
+						</a>
+					</li>
+				{/each}
+			{/if}
 		</ul>
 	</aside>
 
-	<section class="flex min-h-0 flex-col overflow-auto" aria-label={creating ? 'New thread' : (thread?.subject ?? 'Thread')}>
+	<section class="flex min-h-0 flex-col overflow-auto" aria-label={proposalName ?? (opened ? 'Proposal' : creating ? 'New thread' : (thread?.subject ?? 'Thread'))}>
 		{#if error}<p role="alert" class="m-3 text-[12.5px] text-[var(--ds-danger)]">{error}</p>{/if}
-		{#if creating}
+		{#if proposal}
+			<header class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] p-3">
+				<h2 class="text-[15px] font-semibold">{proposalName}</h2>
+				<a class="font-mono text-[10.5px] text-muted-foreground underline-offset-2 hover:underline" href="{resolve('/local/terminal')}?id={encodeURIComponent(proposal.s.id)}"
+					>{folderName(proposal.s.repo)} · {sessionName(proposal.s)}</a
+				>
+			</header>
+		{:else if opened}
+			<p class="m-3 text-[12.5px] text-muted-foreground" data-testid="proposal-decided">Decided: that proposal no longer waits for you.</p>
+		{/if}
+		<!-- Kept while the proposal is open, decided or not: after an approval it holds the issue's Save and File. -->
+		{#if openedSession}
+			<div class="flex min-h-0 flex-1 flex-col"><SessionPanels id={openedSession.id} s={openedSession} fill /></div>
+		{:else if opened}
+			<!-- the session is gone: nothing more to show -->
+		{:else if creating}
 			<div class="flex flex-col gap-2 p-3">
 				<h2 class="text-[15px] font-semibold">New thread</h2>
 				<select class="{input} w-auto" aria-label="New thread's repository" bind:value={newRepo}>

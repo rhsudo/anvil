@@ -81,6 +81,9 @@ message TerminalSession {
   bool notify = 21;
   // A group session: the step whose verify it is running now; empty when none.
   string verifying = 22;
+  // The repository the session works for: its goal's folder for a setup or group session (it works in a worktree),
+  // its own folder otherwise. The inbox files its rows by it.
+  string repo = 23;
 }
 
 message WatchTerminalsRequest {}

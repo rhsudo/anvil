@@ -21,7 +21,7 @@ use crate::local::notify::{FLUSH_EVERY, IDLE};
 use crate::local::terminals::Terminals;
 use crate::otp::{CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, Reply};
 use crate::proto::anvil::v1::{
-    InboxChoice, InboxMessage, InboxQuestion, InboxTag, InboxThread, WatchInboxResponse,
+    InboxChoice, InboxEvent, InboxMessage, InboxQuestion, InboxTag, InboxThread, WatchInboxResponse,
 };
 use crate::{casts, requests};
 
@@ -174,11 +174,23 @@ pub struct InboxServer {
     /// Tags to wake their session for once it is idle at its prompt: session → (message, thread subject). In memory:
     /// after a restart no one is woken, so a tag wakes its session at most once.
     waking: HashMap<String, Vec<(String, String)>>,
+    /// The newest `pr_event` published: a ledger change sends the inbox again only past it.
+    events_seen: i64,
 }
 
-/// The inbox's own timer: look again for idle tagged sessions.
+/// The inbox's own timer: look again for idle tagged sessions; and the ledger moved on (its watch handed back, to
+/// wait again).
 pub enum Info {
     Wake,
+    Ledger(Option<watch::Receiver<u64>>),
+}
+
+/// Waits for the ledger's next commit, then tells the inbox (a monitor: it dies with this run of the server).
+fn watch_ledger(mut rx: watch::Receiver<u64>, me: &Ctx<InboxServer>) {
+    me.monitor(
+        tokio::spawn(async move { rx.changed().await.ok().map(|()| rx) }),
+        |got| Info::Ledger(got.ok().flatten()),
+    );
 }
 
 impl GenServer for InboxServer {
@@ -194,24 +206,53 @@ impl GenServer for InboxServer {
 
     async fn init(
         (pool, ledger, terminals, list): Self::Args,
-        _: &Ctx<Self>,
+        ctx: &Ctx<Self>,
     ) -> Result<Self, String> {
-        let me = Self {
+        watch_ledger(ledger.watch(), ctx);
+        let mut me = Self {
             pool,
             ledger,
             terminals,
             list,
             waking: HashMap::new(),
+            events_seen: 0,
         };
         me.publish().await.map_err(|e| format!("{e:?}"))?;
         Ok(me)
     }
 
-    async fn handle_info(&mut self, Info::Wake: Info, me: &Ctx<Self>) -> Flow {
-        self.wake(me).await;
+    async fn handle_info(&mut self, info: Info, me: &Ctx<Self>) -> Flow {
+        match info {
+            Info::Wake => self.wake(me).await,
+            Info::Ledger(rx) => {
+                let newest: Result<Option<i64>, sqlx::Error> =
+                    sqlx::query_scalar("SELECT MAX(id) FROM events WHERE action = 'pr_event'")
+                        .fetch_one(&self.pool)
+                        .await;
+                match newest {
+                    Ok(n) if n.unwrap_or_default() > self.events_seen => {
+                        if let Err(e) = self.publish().await {
+                            eprintln!("anvil: sending the inbox failed: {e:?}");
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => eprintln!("anvil: reading pull request events failed: {e:?}"),
+                }
+                // A dropped ledger (Anvil stopping) ends the watch.
+                if let Some(rx) = rx {
+                    watch_ledger(rx, me);
+                }
+            }
+        }
         Flow::Continue
     }
 }
+
+/// The latest pull request events with their goal's repository and group's PR, newest first.
+const EVENTS: &str = "SELECT e.id, e.at_ms, e.subject_id, g.cwd, e.to_json, COALESCE(gg.n, 0), COALESCE(gg.pr_url, '') \
+     FROM events e JOIN goals g ON g.id = e.subject_id \
+     LEFT JOIN goal_groups gg ON gg.goal_id = g.id AND gg.n = json_extract(e.to_json, '$.group') \
+     WHERE e.subject = 'goal' AND e.action = 'pr_event' ORDER BY e.id DESC LIMIT 50";
 
 /// A subject as one short line, safe to type: no control characters.
 fn one_line(subject: &str) -> String {
@@ -612,7 +653,7 @@ impl InboxServer {
         Ok(text)
     }
 
-    async fn publish(&self) -> Result<(), AppError> {
+    async fn publish(&mut self) -> Result<(), AppError> {
         let threads: Vec<(String, String, String, i64)> = sqlx::query_as(
             "SELECT id, repo, subject, updated_ms FROM inbox_threads ORDER BY updated_ms DESC",
         )
@@ -699,6 +740,26 @@ impl InboxServer {
             out.waiting += i32::from(thread.waiting);
             out.threads.push(thread);
         }
+        // shortcut: the latest 50, page them when the inbox grows a history view.
+        let events: Vec<(i64, i64, String, String, String, i64, String)> =
+            sqlx::query_as(EVENTS).fetch_all(&self.pool).await?;
+        self.events_seen = events.first().map_or(self.events_seen, |e| e.0);
+        out.events = events
+            .into_iter()
+            .filter_map(|(id, at, goal, repo, to, n, url)| {
+                let e: Value = serde_json::from_str(&to).ok()?;
+                Some(InboxEvent {
+                    id,
+                    repo,
+                    goal_id: goal,
+                    group_n: n as i32,
+                    pr_url: url,
+                    text: crate::local::goals::history_line(&e),
+                    at: ms_iso(at),
+                    ..Default::default()
+                })
+            })
+            .collect();
         self.list.send_replace(out);
         Ok(())
     }
@@ -782,7 +843,7 @@ impl InboxServer {
         }
     }
 
-    async fn done<T>(&self, r: Result<T, AppError>) -> Result<T, AppError> {
+    async fn done<T>(&mut self, r: Result<T, AppError>) -> Result<T, AppError> {
         if r.is_ok()
             && let Err(e) = self.publish().await
         {
@@ -866,5 +927,23 @@ impl HandleCall<msg::Take> for InboxServer {
             return Reply::now(r);
         }
         Reply::now(self.done(r).await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The events read stops after the ones it shows: by index, with no sort of every goal event (review of #126).
+    #[tokio::test]
+    async fn the_latest_events_are_read_by_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_db(&dir.path().join("a.db")).await.unwrap();
+        let plan: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as(&format!("EXPLAIN QUERY PLAN {}", super::EVENTS))
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        let plan: Vec<&str> = plan.iter().map(|r| r.3.as_str()).collect();
+        assert!(plan.iter().any(|l| l.contains("events_action")), "{plan:?}");
+        assert!(!plan.iter().any(|l| l.contains("TEMP B-TREE")), "{plan:?}");
     }
 }
