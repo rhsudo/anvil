@@ -21,12 +21,20 @@ const piDir = join(data, 'pi');
 mkdirSync(piDir, { recursive: true });
 copyFileSync(join(import.meta.dirname, 'tests/fake-pi/models.json'), join(piDir, 'models.json'));
 
+// Quarantined specs (e2e/quarantine.txt, one path per line): flaky, skipped until their issue is fixed. A release runs
+// with none (scripts/ci.sh release). docs/continuous-integration.md, Quarantine.
+const quarantined = readFileSync(join(import.meta.dirname, 'e2e/quarantine.txt'), 'utf8')
+	.split('\n')
+	.map((l) => l.trim())
+	.filter((l) => l && !l.startsWith('#'))
+	.map((l) => join(import.meta.dirname, l));
+
 export default defineConfig({
 	testDir: 'e2e',
 	// All specs share one server and database: run them one at a time.
 	workers: 1,
 	// The perf spec runs only on request (ANVIL_PERF=1): it takes minutes and CI timing is noise. docs/continuous-integration.md, Performance.
-	testIgnore: process.env.ANVIL_PERF ? [] : ['**/perf.spec.ts'],
+	testIgnore: [...quarantined, ...(process.env.ANVIL_PERF ? [] : ['**/perf.spec.ts'])],
 	use: { baseURL: `http://${addr}` },
 	webServer: {
 		command: 'npm --prefix ui run build && cargo run -q -p anvil-server',

@@ -9,17 +9,33 @@ Forgejo Actions runs `scripts/ci.sh`. The workflows in `.forgejo/workflows/` onl
 | `clippy` on the Tauri app (`anvil-app`)            | No                             | Yes                                     |
 | `svelte-check`, eslint, UI build                   | Yes                            | Yes                                     |
 | `buf breaking` against the previous commit         | No                             | Yes                                     |
-| Playwright                                         | Yes                            | Yes                                     |
+| Playwright (quarantined specs skipped)             | No                             | Yes, blocking nothing                   |
 
 A pull request is tested merged with its base branch as the base is at that moment, not as the branch alone (`pr.yml`'s merge step), so a branch made before other PRs merged is tested with them. Main can still go red after a green PR through `buf breaking`, which compares against the previous commit and so runs on `main`, or when another PR merges after this one's run. Fix a red `main`, or revert the change that broke it, before merging anything else.
+
+## Playwright runs after merge
+
+A pull request never waits on Playwright. Its checks (above) are fast and give the same answer every time; the browser
+flows, with their waits on real processes, ran 7 min and failed a green change now and then (run 760 on #132: one
+stuck session, three red specs). Decided 2026-12-12 (correction ffa16c74 of goal a3dacb4d):
+- **On `main`, after merge:** the whole suite runs on every push and blocks nothing. A red run is a bug fixed on
+  `main`, or a flake quarantined.
+- **Locally:** a session writes a spec with its feature and runs only the specs it changed, once (`scripts/test-changed.sh`
+  plans no other). Never the whole suite.
+- **A release** runs `scripts/ci.sh release`: everything `full` runs, and it fails while any spec is quarantined.
+
+### Quarantine
+
+`e2e/quarantine.txt` lists flaky specs, one path per line with its issue on the line above. Playwright skips them
+(`playwright.config.ts`) until the cause is fixed and the line removed. A release needs the list empty.
 
 ## Draft pull requests: only what changed
 
 A PR whose title starts with `WIP:` (as Anvil opens a goal's PR) or `[WIP]` is a draft. For a draft, `scripts/ci-mode.sh` picks
 `changed` mode:
 - **The checks above run as usual:** the client diff, `buf lint`, fmt and clippy.
-- **Tests:** only the tests the change touches (`scripts/test-changed.sh` against the PR's base), plus the UI's
-  check and lint when `ui/` or `proto/` changed.
+- **Tests:** only the Rust tests the change touches (`scripts/test-changed.sh --no-e2e` against the PR's base),
+  plus the UI's check and lint when `ui/` or `proto/` changed.
 
 The title reaches the script through the step's environment (`PR_TITLE`), never pasted into a shell line.
 
