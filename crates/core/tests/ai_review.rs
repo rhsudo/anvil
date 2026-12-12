@@ -335,3 +335,25 @@ fn the_copy_ends_with_plannotator_s_suffix_or_is_its_approved_prompt() {
         "# Code Review\n\nCode review completed — no changes requested."
     );
 }
+
+/// A model quoting a word inside a finding's text ("recorded as "none"") wrote invalid JSON, and the whole review was
+/// lost. The block's syntax is repaired; its schema is still checked.
+#[test]
+fn an_unescaped_quote_in_a_finding_is_repaired_not_lost() {
+    let good = serde_json::to_string_pretty(&valid()).unwrap();
+    let field = "\"explanation\": \"";
+    let at = good.find(field).unwrap() + field.len();
+    let broken = format!(
+        "{}a run is recorded as \"none\" and {}",
+        &good[..at],
+        &good[at..]
+    );
+    assert!(serde_json::from_str::<serde_json::Value>(&broken).is_err());
+    let text = format!("Prose first.\n{}\n{broken}\n{}", open(), close());
+    let out = parse(&text, NONCE).unwrap();
+    assert!(
+        out.summary.explanation.contains("recorded as \"none\""),
+        "{:?}",
+        out.summary.explanation
+    );
+}

@@ -374,8 +374,10 @@ pub const SEVERITIES: [&str; 3] = ["important", "nit", "pre_existing"];
 
 const UNPARSEABLE: &str = "pi's review output was missing or unparseable (no valid marker JSON).";
 
-/// pi's answer read strictly: the last block under the run's nonce, its JSON and its schema. Anything else fails
-/// closed, as Plannotator's marker engines do; nothing is repaired.
+/// pi's answer: the last block under the run's nonce, its JSON and its schema. The markers and the schema are strict and
+/// anything else fails closed, as Plannotator's marker engines do. Only the block's JSON syntax is repaired when the
+/// strict parser rejects it (an unescaped quote in a finding's text lost a whole review): its fields still must
+/// validate.
 pub fn parse(text: &str, nonce: &str) -> Result<Output, String> {
     if nonce.is_empty() {
         return Err(UNPARSEABLE.into());
@@ -384,7 +386,9 @@ pub fn parse(text: &str, nonce: &str) -> Result<Output, String> {
     // The last opening tag must close: a complete block followed by a cut-off one is a failure, not the older block.
     let at = text.rfind(&open).ok_or(UNPARSEABLE)?;
     let inner = extract_tagged(&text[at..], TAG, nonce).ok_or(UNPARSEABLE)?;
-    let value: Value = serde_json::from_str(&inner).map_err(|_| UNPARSEABLE.to_string())?;
+    let value: Value = serde_json::from_str(&inner)
+        .or_else(|_| serde_json::from_str(&crate::ai::json_repair::repair_json(&inner)))
+        .map_err(|_| UNPARSEABLE.to_string())?;
     validate(&value).ok_or_else(|| UNPARSEABLE.into())
 }
 
