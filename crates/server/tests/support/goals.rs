@@ -335,6 +335,13 @@ pub async fn get_goal(a: &Anvil, id: &str) -> Value {
 /// Signed in to `itsaplan`, the work folder a repository linked to core.ANV, and a goal being set up from ANV-12
 /// there: the goal, its setup session, and its Anvil issue.
 pub async fn tracked_goal(a: &Anvil, itsaplan: &super::itsaplan::Fake) -> (String, String, String) {
+    let issue = tracked_issue(a, itsaplan).await;
+    let (goal, session) = start_setup(a, &issue).await;
+    (goal, session, issue)
+}
+
+/// Signed in to `itsaplan`, the work folder a repository linked to core.ANV, and ANV-12 tracked there: its Anvil issue.
+pub async fn tracked_issue(a: &Anvil, itsaplan: &super::itsaplan::Fake) -> String {
     a.ok(
         "ItsaplanService/SignIn",
         json!({ "url": itsaplan.url, "key": super::itsaplan::key() }),
@@ -354,14 +361,11 @@ pub async fn tracked_goal(a: &Anvil, itsaplan: &super::itsaplan::Fake) -> (Strin
         json!({ "path": added["path"], "project": "core.ANV" }),
     )
     .await;
-    let issue = a
-        .ok("ItsaplanService/TrackItsaplanIssue", json!({ "id": 12 }))
+    a.ok("ItsaplanService/TrackItsaplanIssue", json!({ "id": 12 }))
         .await["issue"]["id"]
         .as_str()
         .unwrap()
-        .to_owned();
-    let (goal, session) = start_setup(a, &issue).await;
-    (goal, session, issue)
+        .to_owned()
 }
 
 /// The itsaplan writes the fake took, as `method path body` lines.

@@ -1418,7 +1418,52 @@ impl Mcp {
                     .issues
                     .set_state(actor, &field("id"), &to, &field("reason"), evidence)
                     .await?;
-                Ok(format!("{}: issue {}.", i.state, i.id))
+                let done = format!("{}: issue {}.", i.state, i.id);
+                if i.state != "closed" || i.itsaplan_key.is_empty() {
+                    return Ok(done);
+                }
+                // An agent's close moves nothing in itsaplan by itself: the reader approves the move, as any
+                // propose_itsaplan write. The tool doesn't wait for them.
+                let ask = async {
+                    let column = self.itsaplan.completed_column(i.itsaplan_id).await?;
+                    self.itsaplan
+                        .ask(crate::itsaplan::Ask {
+                            action: "move".into(),
+                            issue: i.itsaplan_key.clone(),
+                            column,
+                            ..Default::default()
+                        })
+                        .await
+                };
+                Ok(match ask.await {
+                    Ok(write) => {
+                        let (title, _) = write.shown();
+                        let (issues, proposal) = (self.issues.clone(), write.proposal(session));
+                        let (id, note) = (
+                            i.id.clone(),
+                            format!(
+                                "Not moved in itsaplan: \"{title}\" was withdrawn or replaced before you decided. \
+                                 Move it there by hand, or reopen and close the issue here."
+                            ),
+                        );
+                        tokio::spawn(async move {
+                            // The session's one proposal slot can be taken by a later write: say so on the issue.
+                            if let Answer::Cancelled = issues.put(proposal).await
+                                && let Err(e) =
+                                    issues.comment(Actor::System("itsaplan"), &id, &note).await
+                            {
+                                eprintln!("anvil: noting a withdrawn itsaplan move failed: {e:?}");
+                            }
+                        });
+                        format!("{done} \"{title}\" in itsaplan waits for the reader's approval.")
+                    }
+                    Err(
+                        AppError::Invalid(m) | AppError::Precondition(m) | AppError::Host(m, _),
+                    ) => {
+                        format!("{done} Its move in itsaplan couldn't be proposed: {m}")
+                    }
+                    Err(e) => return Err(e),
+                })
             }
             "issue_link_pr" => {
                 self.issues

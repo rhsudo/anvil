@@ -988,6 +988,17 @@ async fn queue(a: &support::goals::Anvil, goal: &str, writes: &[(&str, serde_jso
     tx.commit().await.unwrap();
 }
 
+/// The issue's writes still waiting, and the first one's reason.
+async fn issue_waiting(a: &support::goals::Anvil, issue: &str) -> (i64, Option<String>) {
+    sqlx::query_as(
+        "SELECT COUNT(*), MIN(error) FROM itsaplan_outbox WHERE issue_id = ? AND sent_ms IS NULL",
+    )
+    .bind(issue)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap()
+}
+
 /// How long the goal's first waiting write waits before it is tried again, in seconds.
 async fn retry_in(a: &support::goals::Anvil, goal: &str) -> i64 {
     let next: i64 = sqlx::query_scalar(
@@ -1008,7 +1019,7 @@ async fn retry_in(a: &support::goals::Anvil, goal: &str) -> i64 {
 async fn outbox_waits_while_itsaplan_is_down_and_sends_in_order_after() {
     let a = support::goals::setup().await;
     let itsaplan = fake().await;
-    let (goal, _, _) = support::goals::tracked_goal(&a, &itsaplan).await;
+    let (goal, _, issue) = support::goals::tracked_goal(&a, &itsaplan).await;
     queue(
         &a,
         &goal,
@@ -1016,6 +1027,12 @@ async fn outbox_waits_while_itsaplan_is_down_and_sends_in_order_after() {
             ("move_started", json!({})),
             ("doc", json!({ "title": "Goal: sign in", "base": "# Plan" })),
         ],
+    )
+    .await;
+    // A write of no goal's: its issue closed.
+    a.ok(
+        "IssueService/SetIssueState",
+        json!({ "id": issue, "state": "closed", "evidenceKind": "note", "evidence": "Fixed." }),
     )
     .await;
 
@@ -1032,6 +1049,9 @@ async fn outbox_waits_while_itsaplan_is_down_and_sends_in_order_after() {
         "{g}"
     );
     assert!((4..=6).contains(&retry_in(&a, &goal).await));
+    let (n, why) = issue_waiting(&a, &issue).await;
+    assert_eq!(n, 1);
+    assert!(why.unwrap().contains("down for maintenance"));
     // Rate-limited: it waits as long as itsaplan asked.
     *itsaplan.down.lock().unwrap() = Some((429, Some(120)));
     a.outbox.check().await.unwrap();
@@ -1047,8 +1067,10 @@ async fn outbox_waits_while_itsaplan_is_down_and_sends_in_order_after() {
             r#"PATCH /issues/12 {"columnId":11}"#,
             r##"POST /projects/core.ANV/documents {"content":"# Plan","title":"Goal: sign in"}"##,
             r#"POST /projects/core.ANV/documents/50/issues {"issueId":12}"#,
+            r#"PATCH /issues/12 {"columnId":12}"#,
         ]
     );
+    assert_eq!(issue_waiting(&a, &issue).await.0, 0);
     let g = support::goals::get_goal(&a, &goal).await;
     assert_eq!(
         (&g["itsaplan"]["waiting"], &g["itsaplan"]["docId"]),
@@ -1543,4 +1565,221 @@ async fn ending_a_goal_after_an_unseen_merge_moves_that_subtask_to_done() {
             r#"PATCH /issues/12 {"columnId":12}"#,
         ]
     );
+}
+
+/// What the issue's history says of itsaplan: the line of each write made there, and who made it.
+async fn itsaplan_notes(a: &support::goals::Anvil, issue: &str) -> Vec<(String, String)> {
+    let got = a.ok("IssueService/GetIssue", json!({ "id": issue })).await;
+    got["events"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{got}"))
+        .iter()
+        .filter(|e| e["action"] == "itsaplan")
+        .map(|e| {
+            let to: serde_json::Value =
+                serde_json::from_str(e["toJson"].as_str().unwrap()).unwrap();
+            (
+                to["made"].as_str().unwrap_or_default().to_owned(),
+                e["actorRef"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect()
+}
+
+async fn outbox_rows(a: &support::goals::Anvil) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM itsaplan_outbox")
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn closing_a_filed_issue_moves_it() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let issue = support::goals::tracked_issue(&a, &itsaplan).await;
+
+    // An issue with no itsaplan issue: its close queues nothing.
+    let plain = a
+        .ok(
+            "IssueService/CreateIssue",
+            json!({ "cwd": a.work.path(), "type": "bug", "title": "Not on itsaplan", "body": "Only in Anvil." }),
+        )
+        .await["issue"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let close = |id: &str| json!({ "id": id, "state": "closed", "evidenceKind": "note", "evidence": "Fixed." });
+    a.ok("IssueService/SetIssueState", close(&plain)).await;
+    assert_eq!(outbox_rows(&a).await, 0);
+
+    // The reader's close: the move goes through the outbox, and the issue's history says it was made.
+    a.ok("IssueService/SetIssueState", close(&issue)).await;
+    assert_eq!(outbox_rows(&a).await, 1);
+    a.outbox.check().await.unwrap();
+    assert_eq!(
+        support::goals::wrote(&itsaplan),
+        [r#"PATCH /issues/12 {"columnId":12}"#]
+    );
+    assert_eq!(
+        itsaplan_notes(&a, &issue).await,
+        [("Moved ANV-12 to Done.".to_owned(), "itsaplan".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn a_merged_link_moves_the_issue() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let issue = support::goals::tracked_issue(&a, &itsaplan).await;
+    let (forge, shared) = support::start().await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": forge } }),
+    )
+    .await;
+    a.ok("AuthService/SetToken", json!({ "token": support::TOKEN }))
+        .await;
+    let mut pr = support::pr(&forge, "rh/anvil", 3, "rh", "2026-12-07T10:00:00Z", "h3");
+    pr["merged"] = json!(true);
+    shared.lock().unwrap().prs.push(pr);
+    a.ok(
+        "IssueService/LinkIssuePr",
+        json!({ "id": issue, "url": format!("{forge}/rh/anvil/pulls/3") }),
+    )
+    .await;
+
+    // Opening the issue's page reads the merge: Forgejo closes it, and the close queues the move.
+    let mut watch = stream(&a.base, "IssueService/WatchIssue", json!({ "id": issue })).await;
+    let closed = async {
+        while let Some(m) = watch.recv().await {
+            if m["issue"]["issue"]["state"] == "closed" {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), closed)
+        .await
+        .expect("the merge never closed the issue");
+    a.outbox.check().await.unwrap();
+    assert_eq!(
+        support::goals::wrote(&itsaplan),
+        [r#"PATCH /issues/12 {"columnId":12}"#]
+    );
+}
+
+#[tokio::test]
+async fn an_agents_close_asks_first() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let issue = support::goals::tracked_issue(&a, &itsaplan).await;
+    let (session, _work) = agent_session(&a.base, &itsaplan.url).await;
+
+    // The close stands at once; nothing is queued, and the move waits for the reader.
+    let said = a
+        .tool(
+            &session,
+            "issue_set_state",
+            json!({ "id": issue, "state": "closed", "evidence": "Fixed in #3." }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        said.starts_with("closed: ") && said.contains("\"Move ANV-12 to Done\" in itsaplan waits"),
+        "{said}"
+    );
+    assert_eq!(outbox_rows(&a).await, 0);
+    let p = waiting(&a.base, &session).await;
+    assert_eq!(p["title"], "Move ANV-12 to Done", "{p}");
+    assert!(support::goals::wrote(&itsaplan).is_empty());
+
+    // Approved: the move is made, and the issue's history says so.
+    a.ok(
+        "ItsaplanService/DecideItsaplanProposal",
+        json!({ "sessionId": session, "decision": "DECISION_APPROVE" }),
+    )
+    .await;
+    assert_eq!(
+        support::goals::wrote(&itsaplan),
+        [r#"PATCH /issues/12 {"columnId":12}"#]
+    );
+    assert_eq!(
+        itsaplan_notes(&a, &issue).await[0].0,
+        "Moved ANV-12 to Done."
+    );
+}
+
+#[tokio::test]
+async fn a_reopened_issue_is_not_moved_to_done() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let issue = support::goals::tracked_issue(&a, &itsaplan).await;
+
+    // Closed and reopened while itsaplan is down: when it is back, the waiting move is dropped, not made.
+    *itsaplan.down.lock().unwrap() = Some((503, None));
+    let close =
+        json!({ "id": issue, "state": "closed", "evidenceKind": "note", "evidence": "Fixed." });
+    a.ok("IssueService/SetIssueState", close).await;
+    a.outbox.check().await.unwrap();
+    a.ok(
+        "IssueService/SetIssueState",
+        json!({ "id": issue, "state": "open" }),
+    )
+    .await;
+    *itsaplan.down.lock().unwrap() = None;
+    a.outbox.check().await.unwrap();
+    assert!(support::goals::wrote(&itsaplan).is_empty());
+    assert_eq!(
+        issue_waiting(&a, &issue).await.0,
+        0,
+        "the move is done with"
+    );
+}
+
+#[tokio::test]
+async fn a_close_move_replaced_before_the_reader_decides_says_so_on_the_issue() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let issue = support::goals::tracked_issue(&a, &itsaplan).await;
+    let (session, _work) = agent_session(&a.base, &itsaplan.url).await;
+    a.tool(
+        &session,
+        "issue_set_state",
+        json!({ "id": issue, "state": "closed", "evidence": "Fixed in #3." }),
+    )
+    .await
+    .unwrap();
+    waiting(&a.base, &session).await;
+
+    // The session's next write takes the one proposal slot: the move is gone, and the issue says it wasn't made.
+    let asked = a.tool(
+        &session,
+        "propose_itsaplan",
+        json!({ "action": "comment", "issue": "ANV-12", "body": "Shipped." }),
+    );
+    let said = async {
+        loop {
+            let got = a.ok("IssueService/GetIssue", json!({ "id": issue })).await;
+            let note = got["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["action"] == "comment" && e["actorRef"] == "itsaplan");
+            if let Some(e) = note {
+                return e["toJson"].as_str().unwrap().to_owned();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let note = tokio::time::timeout(Duration::from_secs(10), said)
+        .await
+        .expect("the issue never said its move was dropped");
+    assert!(note.contains("Not moved in itsaplan"), "{note}");
+    a.ok(
+        "ItsaplanService/DecideItsaplanProposal",
+        json!({ "sessionId": session, "decision": "DECISION_DENY", "feedback": "No." }),
+    )
+    .await;
+    asked.await.unwrap();
+    assert!(support::goals::wrote(&itsaplan).is_empty());
 }

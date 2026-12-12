@@ -585,6 +585,7 @@ impl Itsaplan {
                 column,
             } => {
                 self.move_issue(*issue, *column_id).await?;
+                mirror::forget_seen(&self.pool, *issue).await?;
                 (
                     vec![(*issue, key.clone())],
                     format!("Moved {key} to {column}."),
@@ -678,6 +679,17 @@ impl Itsaplan {
     }
 
     /// Moves an issue to another column of its project.
+    /// The name of the first completed column of itsaplan issue `id`'s project.
+    pub async fn completed_column(&self, id: i64) -> Result<String, AppError> {
+        let (issue, done) = mirror::completed_column(&self.client().await?, id).await?;
+        done.map(|c| c.name).ok_or_else(|| {
+            AppError::Precondition(format!(
+                "{}'s project has no completed column.",
+                issue.identifier
+            ))
+        })
+    }
+
     pub async fn move_issue(&self, id: i64, column: i64) -> Result<(), AppError> {
         Ok(self.client().await?.move_issue(id, column).await?)
     }

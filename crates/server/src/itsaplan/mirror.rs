@@ -12,6 +12,8 @@ use sqlx::{SqliteConnection, SqlitePool};
 use super::host::{Client, Failure};
 use super::{Itsaplan, MAX_SCOPES};
 use crate::actors::AppError;
+use crate::local::issues::Issues;
+use crate::local::ledger::Actor;
 use crate::otp::{CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1::GoalItsaplan;
 use crate::{casts, requests};
@@ -65,6 +67,56 @@ pub async fn enqueue(
     .bind(now_ms())
     .execute(&mut *tx)
     .await?;
+    Ok(())
+}
+
+/// Queues the move of `issue`'s itsaplan issue to a completed column, in the close's own transaction; nothing when
+/// the issue isn't an itsaplan one. It belongs to no goal, so it needs no mirror.
+pub async fn enqueue_issue(tx: &mut SqliteConnection, issue: &str) -> Result<(), AppError> {
+    let id: Option<i64> =
+        sqlx::query_scalar("SELECT itsaplan_id FROM itsaplan_issues WHERE issue_id = ?")
+            .bind(issue)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(id) = id else {
+        return Ok(());
+    };
+    sqlx::query(
+        "INSERT INTO itsaplan_outbox (goal_id, issue_id, kind, payload, created_ms) VALUES ('', ?, 'issue_done', ?, ?)",
+    )
+    .bind(issue)
+    .bind(json!({ "id": id }).to_string())
+    .bind(now_ms())
+    .execute(&mut *tx)
+    .await?;
+    Ok(())
+}
+
+/// An itsaplan issue and its project's first completed column, if the project has one.
+pub(super) async fn completed_column(
+    c: &Client,
+    id: i64,
+) -> Result<(super::host::Issue, Option<super::host::Column>), Failure> {
+    let issue = c.issue(id).await?;
+    let project = c
+        .projects()
+        .await?
+        .into_iter()
+        .find(|p| p.id == issue.project_id);
+    let columns = match project {
+        Some(p) => c.project(&p.r#ref).await?.columns,
+        None => vec![],
+    };
+    let done = columns.into_iter().find(|c| c.state_type == "completed");
+    Ok((issue, done))
+}
+
+/// Anvil moved `id` itself: its goal's watch looks at it afresh instead of reporting a teammate's change.
+pub(super) async fn forget_seen(pool: &SqlitePool, id: i64) -> Result<(), AppError> {
+    sqlx::query("UPDATE itsaplan_mirror SET rev = NULL, seen = NULL WHERE itsaplan_id = ?")
+        .bind(id)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -263,8 +315,48 @@ impl Itsaplan {
         Ok(text)
     }
 
-    /// One queued write made. A write whose earlier write never happened (a tick before its checklist) is dropped.
-    async fn send(&self, c: &Client, goal: &str, kind: &str, p: &Value) -> Result<(), Failed> {
+    /// One queued write made: a line for its Anvil issue's history, if it has one. A write whose earlier write never
+    /// happened (a tick before its checklist) is dropped.
+    async fn send(
+        &self,
+        c: &Client,
+        goal: &str,
+        kind: &str,
+        p: &Value,
+    ) -> Result<Option<(i64, Value)>, Failed> {
+        if kind == "issue_done" {
+            // Reopened since its close: the move is no longer wanted.
+            let state: Option<Option<String>> = sqlx::query_scalar(
+                "SELECT i.state FROM itsaplan_issues ii JOIN issues i ON i.id = ii.issue_id \
+                 WHERE ii.itsaplan_id = ?",
+            )
+            .bind(p["id"].as_i64())
+            .fetch_optional(&self.pool)
+            .await?;
+            if state.flatten().is_some_and(|s| s != "closed") {
+                return Ok(None);
+            }
+            let (issue, done) = completed_column(c, p["id"].as_i64().unwrap_or_default()).await?;
+            let Some(col) = done else {
+                return Err(Failed::Refused(format!(
+                    "{}'s project has no completed column.",
+                    issue.identifier
+                )));
+            };
+            c.move_issue(issue.id, col.id).await?;
+            forget_seen(&self.pool, issue.id).await?;
+            let write = super::Write::Move {
+                issue: issue.id,
+                key: issue.identifier.clone(),
+                column_id: col.id,
+                column: col.name.clone(),
+            };
+            let made = format!("Moved {} to {}.", issue.identifier, col.name);
+            return Ok(Some((
+                issue.id,
+                json!({ "write": write, "key": issue.identifier, "made": made }),
+            )));
+        }
         let m = self.mirror(goal).await?;
         match kind {
             "doc" => {
@@ -294,10 +386,10 @@ impl Itsaplan {
                 let (Some(doc), Some(version), Some(base)) = (m.doc_id, m.doc_version, &m.doc_base)
                 else {
                     // Not published yet: the doc, when it is, has the correction already.
-                    return Ok(());
+                    return Ok(None);
                 };
                 if m.conflict {
-                    return Ok(());
+                    return Ok(None);
                 }
                 let r = self.project_ref(c, &m).await?;
                 let text = self.doc_text(goal, base).await?;
@@ -361,7 +453,7 @@ impl Itsaplan {
             }
             "subtask_done" | "subtask_canceled" => {
                 let Some(issue) = self.id_of(goal, &format!("group:{}", p["n"])).await? else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 let types: &[&str] = if kind == "subtask_canceled" {
                     &["canceled", "completed"]
@@ -376,7 +468,7 @@ impl Itsaplan {
             }
             "checklist" => {
                 let Some(issue) = self.id_of(goal, &format!("group:{}", p["n"])).await? else {
-                    return Ok(());
+                    return Ok(None);
                 };
                 let name = format!("checklist:{}", p["n"]);
                 let list = match self.id_of(goal, &name).await? {
@@ -403,7 +495,7 @@ impl Itsaplan {
                         .await?
                         .is_some()
                 {
-                    return Ok(());
+                    return Ok(None);
                 }
                 let texts: Vec<String> = steps.iter().map(|(_, t)| t.clone()).collect();
                 let items = c.add_items(list, &texts).await?;
@@ -419,27 +511,29 @@ impl Itsaplan {
             }
             other => eprintln!("anvil: an itsaplan write of an unknown kind ({other}) was dropped"),
         }
-        Ok(())
+        Ok(None)
     }
 
     /// Sends each goal's waiting writes in order, stopping at a goal's first failure, then looks for teammates'
-    /// changes: the number of writes made. A write waiting out its retry is sent only when `now` (a check).
-    pub async fn mirror_pass(&self, now: bool) -> Result<usize, AppError> {
+    /// changes: the number of writes made, and the lines for their Anvil issues' histories (itsaplan id, line). A
+    /// write that belongs to no goal is in order with its issue's. A write waiting out its retry is sent only when
+    /// `now` (a check).
+    pub async fn mirror_pass(&self, now: bool) -> Result<(usize, Vec<(i64, Value)>), AppError> {
         let waiting: Vec<(i64, String, String, String, i64, i64)> = sqlx::query_as(
-            "SELECT id, goal_id, kind, payload, attempts, next_ms FROM itsaplan_outbox \
-             WHERE sent_ms IS NULL ORDER BY goal_id, id",
+            "SELECT id, CASE goal_id WHEN '' THEN 'issue:' || issue_id ELSE goal_id END AS k, kind, payload, \
+             attempts, next_ms FROM itsaplan_outbox WHERE sent_ms IS NULL ORDER BY k, id",
         )
         .fetch_all(&self.pool)
         .await?;
         let mirrored: Vec<String> = sqlx::query_scalar(WATCHED).fetch_all(&self.pool).await?;
         if waiting.is_empty() && mirrored.is_empty() {
-            return Ok(0);
+            return Ok((0, vec![]));
         }
         // Signed out: the writes wait, and the goal page counts them.
         let Ok(c) = self.client().await else {
-            return Ok(0);
+            return Ok((0, vec![]));
         };
-        let (at, mut sent) = (now_ms(), 0);
+        let (at, mut sent, mut notes) = (now_ms(), 0, vec![]);
         let mut stopped: Option<String> = None;
         for (id, goal, kind, payload, attempts, next_ms) in waiting {
             if stopped.as_deref() == Some(goal.as_str()) {
@@ -451,7 +545,8 @@ impl Itsaplan {
             }
             let p: Value = serde_json::from_str(&payload).unwrap_or_default();
             match self.send(&c, &goal, &kind, &p).await {
-                Ok(()) => {
+                Ok(note) => {
+                    notes.extend(note);
                     sqlx::query(
                         "UPDATE itsaplan_outbox SET sent_ms = ?, error = NULL WHERE id = ?",
                     )
@@ -474,7 +569,7 @@ impl Itsaplan {
             }
         }
         self.watch_mirrored(&c).await?;
-        Ok(sent)
+        Ok((sent, notes))
     }
 
     /// A write that failed waits: as long as itsaplan asked (`Retry-After`), else 5 s doubling to 10 min; its reason is
@@ -593,8 +688,8 @@ fn down(e: CallError) -> AppError {
 }
 
 impl Outbox {
-    pub fn child_spec(&self, itsaplan: Itsaplan, every: Duration) -> ChildSpec {
-        ChildSpec::worker("itsaplan_outbox", &self.server, (itsaplan, every))
+    pub fn child_spec(&self, itsaplan: Itsaplan, issues: Issues, every: Duration) -> ChildSpec {
+        ChildSpec::worker("itsaplan_outbox", &self.server, (itsaplan, issues, every))
     }
 
     /// Sends now, as the timer would, without waiting out a failed write's retry: the writes made.
@@ -620,24 +715,47 @@ pub enum Info {
 
 pub struct OutboxServer {
     itsaplan: Itsaplan,
+    issues: Issues,
     every: Duration,
 }
 
+impl OutboxServer {
+    /// One pass, each write it made noted in its Anvil issue's history.
+    async fn pass(&self, now: bool) -> Result<usize, AppError> {
+        let (sent, notes) = self.itsaplan.mirror_pass(now).await?;
+        for (id, to) in notes {
+            // The write stands either way; only its line in the Anvil issue's history is missing.
+            if let Err(e) = self
+                .issues
+                .note_itsaplan(Actor::System("itsaplan"), id, to)
+                .await
+            {
+                eprintln!("anvil: noting an itsaplan write in its issue's history failed: {e:?}");
+            }
+        }
+        Ok(sent)
+    }
+}
+
 impl GenServer for OutboxServer {
-    type Args = (Itsaplan, Duration);
+    type Args = (Itsaplan, Issues, Duration);
     type Call = outbox::Call;
     type Cast = outbox::Cast;
     type Info = Info;
 
-    async fn init((itsaplan, every): Self::Args, me: &Ctx<Self>) -> Result<Self, String> {
+    async fn init((itsaplan, issues, every): Self::Args, me: &Ctx<Self>) -> Result<Self, String> {
         me.send_after(every, Info::Send);
-        Ok(Self { itsaplan, every })
+        Ok(Self {
+            itsaplan,
+            issues,
+            every,
+        })
     }
 
     async fn handle_info(&mut self, msg: Info, me: &Ctx<Self>) -> Flow {
         match msg {
             Info::Send => {
-                if let Err(e) = self.itsaplan.mirror_pass(false).await {
+                if let Err(e) = self.pass(false).await {
                     eprintln!("anvil: sending writes to itsaplan failed: {e:?}");
                 }
                 me.send_after(self.every, Info::Send);
@@ -649,7 +767,7 @@ impl GenServer for OutboxServer {
 
 impl HandleCall<outbox::Check> for OutboxServer {
     async fn handle_call(&mut self, _: outbox::Check, _: &Ctx<Self>) -> Reply<Self, outbox::Check> {
-        Reply::now(self.itsaplan.mirror_pass(true).await)
+        Reply::now(self.pass(true).await)
     }
 }
 
