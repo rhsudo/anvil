@@ -1162,6 +1162,15 @@ async fn a_purpose_session_gets_the_readers_memory_and_the_os_sandbox() {
         (&json!(true), &json!(true), &json!(true)),
         "{settings}"
     );
+    // Test sockets in the sandbox's temp folder only.
+    let sockets = sandbox["network"]["allowUnixSockets"].as_array().unwrap();
+    assert!(
+        !sockets.is_empty()
+            && sockets
+                .iter()
+                .all(|s| s.as_str().unwrap().contains("/tmp/claude-")),
+        "{settings}"
+    );
     assert!(
         sandbox["filesystem"]["allowWrite"]
             .as_array()
