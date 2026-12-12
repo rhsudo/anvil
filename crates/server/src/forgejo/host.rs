@@ -12,8 +12,9 @@ use forgejo_api::structs::{
     IssueGetCommentsAndTimelineQuery, IssueGetCommentsQuery, IssueSearchIssuesQuery,
     IssueSearchIssuesQueryState, IssueSearchIssuesQueryType, ListActionRunsQuery, PullRequest,
     PullReview, PullReviewComment, RepoDownloadPullDiffOrPatchQuery, RepoGetActionJobLogsQuery,
-    RepoGetPullRequestCommitsQuery, RepoGetRawFileQuery, RepoGetSingleCommitQuery,
-    RepoListPullRequestsQuery, RepoListPullRequestsQueryState, RepoListStatusesQuery, StateType,
+    RepoGetAllCommitsQuery, RepoGetPullRequestCommitsQuery, RepoGetRawFileQuery,
+    RepoGetSingleCommitQuery, RepoListPullRequestsQuery, RepoListPullRequestsQueryState,
+    RepoListStatusesQuery, StateType,
 };
 use forgejo_api::{ApiErrorKind, Auth, Forgejo, ForgejoError};
 use time::OffsetDateTime;
@@ -691,6 +692,55 @@ pub async fn searched_merges(
     .try_collect()
     .await?;
     Ok(pulls.into_iter().filter_map(merge_of).collect())
+}
+
+/// A repository's default branch.
+pub async fn default_branch(forgejo: &Forgejo, repo: &str) -> Result<String, HostFailure> {
+    let (owner, name) = split(repo);
+    let r = forgejo.repo_get(owner, name).await.map_err(classify)?;
+    Ok(r.default_branch.unwrap_or_else(|| "main".into()))
+}
+
+/// A commit on a branch: its sha, title (the message's first line) and page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchCommit {
+    pub sha: String,
+    pub title: String,
+    pub url: String,
+}
+
+/// `branch`'s commits, newest first: those `since` can't reach, or the latest page when it is `None`.
+// shortcut: one page (Forgejo's default size); more pushes than that between two reads lose the oldest. Page if it shows.
+pub async fn branch_commits(
+    forgejo: &Forgejo,
+    repo: &str,
+    branch: &str,
+    since: Option<&str>,
+) -> Result<Vec<BranchCommit>, HostFailure> {
+    let (owner, name) = split(repo);
+    let query = RepoGetAllCommitsQuery {
+        sha: Some(branch.to_owned()),
+        stat: Some(false),
+        verification: Some(false),
+        files: Some(false),
+        not: since.map(str::to_owned),
+        ..Default::default()
+    };
+    let (_, commits) = forgejo
+        .repo_get_all_commits(owner, name, query)
+        .await
+        .map_err(classify)?;
+    Ok(commits
+        .into_iter()
+        .filter_map(|c| {
+            let message = c.commit.and_then(|r| r.message).unwrap_or_default();
+            Some(BranchCommit {
+                sha: c.sha?,
+                title: message.lines().next().unwrap_or_default().to_owned(),
+                url: c.html_url.map(String::from).unwrap_or_default(),
+            })
+        })
+        .collect())
 }
 
 /// A branch's head commit.
