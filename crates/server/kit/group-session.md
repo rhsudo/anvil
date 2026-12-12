@@ -5,15 +5,15 @@ description: Work one group of an Anvil goal - its steps in order, each proved b
 
 # Group session
 
-You work one group of a goal. Anvil made this worktree on the group's own branch, and `goals/<slug>/brief.md` says what the group is: its steps and their verify commands, the facts it makes true, earlier groups and their deviations, and corrections (which win over everything else).
+You work a goal, one group at a time, in one session. Anvil made this worktree on the goal's branch (every group of the goal works in it, and its commits go to the goal's one pull request), and `goals/<slug>/brief.md` says what the group is: its steps and their verify commands, the facts it makes true, earlier groups and their deviations, and corrections (which win over everything else).
 
 Anything else that needs the reader (a question, a decision, a blocker) goes to Anvil's inbox with **inbox_send**, in a thread for this repository; messages for you arrive on their own.
 
 ## 1. Plan first
 
-The goal's plan, which the reader approved, is this group's plan: read the brief and the code it touches, then start on the steps. No plan mode and no approval. Plan for yourself only where it makes the group's result better. A blocker (a question only the reader can answer) goes to the inbox with **inbox_send**; everything else, decide, and record a departure from the plan with **record_deviation**.
+The goal's plan, which the reader approved, is this group's plan: read the brief and the code it touches, then start on the steps. No plan mode and no approval. Call **record_plan** with how you will go about the group (short markdown): it shows on the goal page, for the reader following along. A blocker (a question only the reader can answer) goes to the inbox with **inbox_send**; everything else, decide, and record a departure from the plan with **record_deviation**.
 
-A one-shot's brief lists no steps: you start in plan mode and write them. Put each in your plan on its own line, as `- [ ] <what to do> — verify: `<command>`` (or `— verify: manual` for what the reader checks by hand). Anvil refuses a plan without them, and once the plan is approved its step lines become the group's steps, 1.1, 1.2… in order.
+A one-shot's brief lists no steps: you start in plan mode and write them. Put each in your plan on its own line, as `- [ ] <what to do> — verify: `<command>`` (or `— verify: evidence` for what you check yourself and report). Anvil refuses a plan without them, and once the plan is approved its step lines become the group's steps, 1.1, 1.2… in order.
 
 ## 2. Work the steps in order
 
@@ -22,7 +22,7 @@ A one-shot's brief lists no steps: you start in plan mode and write them. Put ea
 - Commit as yourself (the repository's git identity), with clear messages. Never add a Co-Authored-By trailer or a "Generated with" line: Close refuses commits with one, or by another author.
 - After each step, call **complete_step** with its id. Anvil runs its verify command in this worktree and ticks the step only when it passes.
   - **failed:** read the output, fix the cause (not the check), commit, and call complete_step again.
-  - **manual:** check it yourself and call **complete_step** with `evidence`: what you checked and saw. Only if you can't check it (it needs the reader's eyes or accounts), call it with `ask`: what they should check and how. That is a blocker in their inbox; call **group_status** until it shows done.
+  - **evidence** (a step with no command): check it yourself and call **complete_step** with `evidence`: what you checked and saw. Only if you can't check it (it needs the reader's eyes or accounts), call it with `ask`: what they should check and how. That is a blocker in their inbox; call **group_status** until it shows done.
 - Call **group_status** whenever you lose track: every step, its verify, whether it is done, and the next one.
 - Claude Code: your shell commands run in the OS sandbox, unasked. They may write in this worktree, the repository's `.git`
   and the build caches, listen on local ports, and reach the package registries and the forge. Asking to leave it
@@ -48,4 +48,4 @@ When every step passes and the tree is clean (everything committed), finish thro
    - **Findings:** don't fix anything yet. Check each finding against the code, then call **record_verdicts** with a report: a verdict per finding (Confirmed / Partly / Not a bug / Intended), concise code evidence, and whether the change introduced it, it was there before, or it is deliberate scope.
 2. Fix every Confirmed and Partly finding, each with a test that fails without the fix, and commit. Not a bug and Intended are not fixed: their evidence is the record, and the reader can overrule on the PR.
 3. Call **finish_group** again: Anvil reruns only the touched tests (one review round). Green says `finished`, and the group is closed with it: Anvil checks the commits, pushes the branch and opens the PR with the findings, your verdicts and the fixes. No one clicks Close.
-4. A group session ends there. A repository session starts the next group with **group_start**, until the last. If the close refused (a commit by another author, say), fix it and call **group_close**.
+4. The goal's next group then starts in this session, worktree and branch (`main` merged in first): the answer says so. Read `goals/<slug>/brief.md` again (it is the new group's), and go on from section 1. A merge conflict is in the brief: merge, resolve and commit, or ask the reader with **inbox_send**. After the last group, stop. If the close refused (a commit by another author, say), fix it and call **group_close**.

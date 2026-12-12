@@ -565,6 +565,17 @@ fn group_tools() -> Vec<Tool> {
             }),
         ),
         tool(
+            "record_plan",
+            "Before the first step: your plan for this group (markdown), shown with the group on the goal page. No \
+             approval: the goal's approved plan is the group's, and this says how you go about it. Then complete_step \
+             each step.",
+            json!({
+                "type": "object",
+                "properties": { "plan": { "type": "string" } },
+                "required": ["plan"]
+            }),
+        ),
+        tool(
             "record_deviation",
             "Record where the work departs from the plan, and why. Kept with the goal and shown to later groups.",
             json!({
@@ -580,7 +591,8 @@ fn group_tools() -> Vec<Tool> {
              commits, and waits for both. Red tests: their output, and whether each fails on the base too; fix and \
              call again. Findings: call record_verdicts, fix every Confirmed and Partly one with a test, then call \
              finish_group again (tests only, no second review). `finished`: the group is closed too (branch \
-             pushed, pull request opened); a group session then ends, a repository session starts the next group. Notes: short notes for the pull request (what changed, anything the reviewer should know).",
+             pushed, the goal's pull request opened or updated), and the goal's next group has started in this \
+             session, worktree and branch: read its brief and go on. Notes: short notes for the pull request (what changed, anything the reviewer should know).",
             json!({
                 "type": "object",
                 "properties": { "notes": { "type": "string" } },
@@ -904,6 +916,7 @@ impl Mcp {
             "group_status"
                 | "complete_step"
                 | "record_deviation"
+                | "record_plan"
                 | "finish_group"
                 | "record_verdicts"
         ) {
@@ -1208,11 +1221,6 @@ impl Mcp {
                 .to_string()
         };
         match name {
-            "group_start" if kind == anvil_core::local::terminal::Kind::Pi => Err(AppError::Precondition(
-                "A pi repository session can't work on a group yet: pi has no plan gate there, and a step needs the \
-                 group's plan approved in Anvil. Start the group from the goal page, or use Claude Code."
-                    .into(),
-            )),
             "goal_create" => {
                 let goal = self
                     .goals
@@ -1339,6 +1347,11 @@ impl Mcp {
                 }
                 Err(e) => Err(e),
             },
+            "record_plan" => self
+                .goals
+                .record_plan(&session, &field("plan"))
+                .await
+                .map(|()| "recorded: it shows on the goal page. Now complete_step each step.".to_owned()),
             "record_deviation" => self
                 .goals
                 .record_deviation(&session, &field("text"))
@@ -1373,10 +1386,14 @@ impl Mcp {
         }
     }
 
-    /// A finish that passed closes its group at once, as the reader's Close did: Anvil pushes the branch and opens the
-    /// pull request. A group session then ends (its group is its whole job); a repository session goes on to the next
-    /// group. A Close that refuses (a commit by another author, say) is the session's to fix.
+    /// A finish that passed closes its group at once, as the reader's Close did: Anvil pushes the branch and opens or
+    /// updates the goal's pull request. The goal's next group then starts in this same session, worktree and branch:
+    /// the session is the goal's. With no group left, a group session ends; a repository session goes on. A Close that
+    /// refuses (a commit by another author, say) is the session's to fix.
     async fn close_finished(&self, session: &str, finished: &str) -> Result<String, AppError> {
+        let status = self.goals.group_status(session).await?;
+        let goal = status["goal"].as_str().unwrap_or_default().to_owned();
+        let n = status["group"].as_i64().unwrap_or_default();
         if let Err(e) = self.goals.close_group(session).await {
             let why = match e {
                 AppError::Invalid(m) | AppError::Precondition(m) => m,
@@ -1388,15 +1405,50 @@ impl Mcp {
             )));
         }
         let (summary, _) = finished.split_once(". Stop here").unwrap_or((finished, ""));
-        let repo = self
+        let closed = format!(
+            "{summary}, and group {n} is closed: Anvil pushed its branch and opened or updated the goal's pull request."
+        );
+        let driver = match self
             .terminals
             .purpose_session(session, crate::local::terminals::REPO)
             .await
-            .is_some();
-        if repo {
+        {
+            Some((kind, _)) => Some((kind, true)),
+            None => self
+                .terminals
+                .purpose_session(session, crate::local::terminals::GROUP)
+                .await
+                .map(|(kind, _)| (kind, false)),
+        };
+        let next = self
+            .goals
+            .get(&goal)
+            .await?
+            .groups
+            .iter()
+            .any(|g| i64::from(g.n) == n + 1 && g.state == "not_started");
+        if next && let Some((kind, _)) = driver {
+            return match self
+                .goals
+                .start_group_here(&goal, n + 1, kind.as_str(), session)
+                .await
+            {
+                Ok(status) => Ok(format!(
+                    "{closed}\n\nGroup {} has started in this session, worktree and branch: read \
+                     goals/<slug>/brief.md again (it is group {}'s now), call record_plan, then complete_step each \
+                     step and finish_group, as before.\n\n{status}",
+                    n + 1,
+                    n + 1
+                )),
+                Err(e) => Ok(format!(
+                    "{closed}\n\nGroup {} did not start: {e:?}. Stop here: the reader starts it from the goal page.",
+                    n + 1
+                )),
+            };
+        }
+        if matches!(driver, Some((_, true))) {
             return Ok(format!(
-                "{summary}, and the group is closed: Anvil pushed its branch and opened its pull request. Start the \
-                 next group with group_start, or stop if this was the last."
+                "{closed} That was the goal's last group: stop here."
             ));
         }
         // The answer reaches the session before it ends.
@@ -1408,8 +1460,7 @@ impl Mcp {
             }
         });
         Ok(format!(
-            "{summary}, and the group is closed: Anvil pushed its branch and opened its pull request. Your work is \
-             done: this session ends."
+            "{closed} That was the goal's last group: your work is done, and this session ends."
         ))
     }
 }
