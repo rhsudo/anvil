@@ -4606,3 +4606,57 @@ async fn a_landed_branch_restarts_at_main_so_the_pr_lists_only_new_commits() {
             .unwrap();
     assert_eq!(base, main);
 }
+
+/// A conflict at start leaves the merge of main to the session: finish_group then starts the group's range at the
+/// session's merge commit, so main's changes are neither tested nor reviewed as the group's.
+#[tokio::test]
+async fn a_merge_the_session_resolved_moves_the_groups_base() {
+    let b = setup().await;
+    let (goal, _) = ready_groups(&b).await;
+    let work = b.work.path();
+    let session = start_group(&b, &goal, 1).await;
+    group_one_done(&b, &goal, &session, "a\n").await;
+    std::fs::write(work.join("a.txt"), "main's a\n").unwrap();
+    std::fs::write(work.join("m.txt"), "m\n").unwrap();
+    git(work, &["add", "a.txt", "m.txt"]);
+    git(work, &["commit", "-q", "-m", "a.txt on main"]);
+    git(work, &["push", "-q", "origin", "HEAD:main"]);
+    let r = finish(&b, &session, "").await;
+    assert!(r.contains("Group 2 has started"), "{r}");
+    let wt = worktree(&b, &goal, 1);
+    // The session merges and resolves, then does group 2's work.
+    git(&wt, &["fetch", "-q", "origin"]);
+    let merge = std::process::Command::new("git")
+        .args(["merge", "-q", "origin/main"])
+        .current_dir(&wt)
+        .status()
+        .unwrap();
+    assert!(!merge.success(), "the merge conflicts");
+    std::fs::write(wt.join("a.txt"), "both\n").unwrap();
+    git(&wt, &["add", "a.txt"]);
+    git(&wt, &["commit", "-q", "--no-edit"]);
+    let merged = git(&wt, &["rev-parse", "HEAD"]);
+    std::fs::write(wt.join("b.txt"), "b\n").unwrap();
+    git(&wt, &["add", "b.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add b"]);
+    let r = mcp(
+        &b.socket(),
+        &b.token(),
+        &session,
+        "complete_step",
+        json!({ "id": "2.1" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    finish(&b, &session, "Adds b.txt.").await;
+    let base: String =
+        sqlx::query_scalar("SELECT base FROM goal_groups WHERE goal_id = ? AND n = 2")
+            .bind(&goal)
+            .fetch_one(&b.pool().await)
+            .await
+            .unwrap();
+    assert_eq!(
+        base, merged,
+        "the group's work starts after the session's merge"
+    );
+}

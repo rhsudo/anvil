@@ -177,6 +177,34 @@ fn reviewed_at(state: &crate::proto::anvil::v1::WatchAiReviewResponse, heads: &[
 /// The heads a review of this worktree at this commit is stored under: the commit (a committed review), and the
 /// working tree's token (the Local page's default, All changes). The tree is clean here, and its token hashes the
 /// commit, so either names this commit's changes.
+/// The newest merge of the default branch on the group's own line since `base`: a commit on the first-parent line
+/// whose second parent the default branch holds. None when the group made no such merge.
+async fn synced_base(worktree: &str, base: &str) -> Result<Option<String>, AppError> {
+    let Some(main) = crate::local::default_branch(worktree).await else {
+        return Ok(None);
+    };
+    let merges = git_text(
+        worktree,
+        &[
+            "rev-list",
+            "--first-parent",
+            "--merges",
+            &format!("{base}..HEAD"),
+        ],
+    )
+    .await?;
+    for m in merges.lines() {
+        let second = format!("{m}^2");
+        if crate::local::git(worktree, &["merge-base", "--is-ancestor", &second, &main])
+            .await
+            .is_ok()
+        {
+            return Ok(Some(m.to_owned()));
+        }
+    }
+    Ok(None)
+}
+
 async fn heads_of(worktree: &str, base: &str, head: &str) -> Result<Vec<String>, AppError> {
     let all = crate::local::local_ref(&crate::proto::anvil::v1::LocalRef {
         path: worktree.to_owned(),
@@ -632,6 +660,18 @@ impl GoalsServer {
             return Err(AppError::Precondition(format!(
                 "Commit or remove these first: finish_group tests and reviews the commits.\n\n{status}"
             )));
+        }
+        let mut r = r;
+        // A conflict at start left the merge of the default branch to the session: its merge commit, not the start,
+        // is where the group's own work begins, so what the default branch brought in is neither tested nor reviewed.
+        if let Some(merged) = synced_base(&r.worktree, &r.base).await? {
+            sqlx::query("UPDATE goal_groups SET base = ? WHERE goal_id = ? AND n = ?")
+                .bind(&merged)
+                .bind(&r.goal)
+                .bind(r.n)
+                .execute(self.pool())
+                .await?;
+            r.base = merged;
         }
         let round = match self.review_stage(&r.goal, r.n, session).await? {
             None => Round::Review,
