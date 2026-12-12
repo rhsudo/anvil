@@ -22,7 +22,7 @@ A one-shot's brief lists no steps: you write them. Put each in your plan on its 
 - Commit as yourself (the repository's git identity), with clear messages. Never add a Co-Authored-By trailer or a "Generated with" line: Close refuses commits with one, or by another author.
 - After each step, call **complete_step** with its id. Anvil runs its verify command in this worktree and ticks the step only when it passes.
   - **failed:** read the output, fix the cause (not the check), commit, and call complete_step again.
-  - **manual:** the reader ticks it on the goal page. Tell them what to check, then call **group_status** until it shows done. In a repository session, check it yourself and call **complete_step** with `evidence`: what you checked and saw.
+  - **manual:** call **complete_step**: it puts the step in the reader's inbox, and they tick it there or on the goal page. Tell them what to check, then call **group_status** until it shows done. In a repository session, check it yourself and call **complete_step** with `evidence`: what you checked and saw.
 - Call **group_status** whenever you lose track: every step, its verify, whether it is done, and the next one.
 
 ## 3. Deviations

@@ -541,7 +541,9 @@ fn pr_text(
     if let Some(g) = group {
         body += "\n## Steps\n\n";
         for s in &g.steps {
-            let check = if s.verify.is_empty() {
+            let check = if s.verify.is_empty() && !s.ticked_reason.is_empty() {
+                format!("ticked by the reader: {}", s.ticked_reason)
+            } else if s.verify.is_empty() {
                 "ticked by the reader".to_owned()
             } else if !s.ticked_reason.is_empty() {
                 format!(
@@ -997,6 +999,41 @@ impl GoalsServer {
             json!({ "text": text }),
         );
         ledger::record(&mut tx, &Actor::Session(session.to_owned()), change).await?;
+        self.ledger.commit(tx).await
+    }
+
+    /// A group session asks the reader to tick a manual step, saying what to check: the inbox shows it until it's
+    /// ticked. A later ask replaces the text and keeps the first time.
+    async fn ask_reader(
+        &self,
+        goal: &str,
+        n: i64,
+        step: &str,
+        ask: &str,
+        session: &str,
+    ) -> Result<(), AppError> {
+        let mut tx = self.pool().begin().await?;
+        let asked = sqlx::query(
+            "UPDATE goal_steps SET asked_ms = COALESCE(asked_ms, ?), ask = ? WHERE goal_id = ? AND id = ? \
+             AND ask != ?",
+        )
+        .bind(now_ms())
+        .bind(ask)
+        .bind(goal)
+        .bind(step)
+        .bind(ask)
+        .execute(&mut *tx)
+        .await?;
+        if asked.rows_affected() > 0 {
+            let change = group_change(
+                goal,
+                n,
+                "step",
+                Value::Null,
+                json!({ "step": step, "ask": ask }),
+            );
+            ledger::record(&mut tx, &Actor::Session(session.to_owned()), change).await?;
+        }
         self.ledger.commit(tx).await
     }
 
@@ -2055,8 +2092,19 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
                     true => {
                         "check it, then call complete_step again with `evidence`: what you checked and saw"
                     }
+                    false if m.ask.trim().is_empty() => {
+                        "the reader ticks it. Call complete_step again with `ask`: what they should check and how. It \
+                         goes to their inbox"
+                    }
                     false => {
-                        "the reader ticks it on the goal page. Wait for it (group_status shows when), then go on"
+                        if let Err(e) = self
+                            .ask_reader(&r.goal, r.n, &id, m.ask.trim(), &m.session)
+                            .await
+                        {
+                            return Reply::now(Err(e));
+                        }
+                        "it is in the reader's inbox with your ask. Wait for their tick (group_status shows when), \
+                         then go on"
                     }
                 };
                 return Reply::now(Err(AppError::Invalid(format!(

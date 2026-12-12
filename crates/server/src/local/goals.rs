@@ -632,11 +632,13 @@ impl Goals {
         session: &str,
         id: &str,
         evidence: &str,
+        ask: &str,
     ) -> Result<(bool, String), AppError> {
         let msg = goal::CompleteStep {
             session: session.to_owned(),
             id: id.to_owned(),
             evidence: evidence.to_owned(),
+            ask: ask.to_owned(),
         };
         self.server.send(msg).await.map_err(down)?
     }
@@ -805,6 +807,8 @@ pub mod goal {
         pub id: String,
         /// A manual step's evidence, from a repository session: what it checked and saw.
         pub evidence: String,
+        /// A manual step, from a group session: what the reader should check and how (their inbox card).
+        pub ask: String,
     }
     pub struct RecordDeviation {
         pub session: String,

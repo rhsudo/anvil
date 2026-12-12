@@ -314,9 +314,25 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, Close
 		await expect(screen(page)).toContainText('answer: passed');
 		await expect(steps.getByLabel('done')).toHaveCount(1);
 
-		// The manual step is the reader's; then the agent finishes and Close appears.
+		// The manual step is the reader's: the session asks, saying what to check, and its ask waits in the inbox
+		// (counted on its link), where the reader ticks it with what they checked. Then the agent finishes and Close
+		// appears.
 		await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeHidden();
-		await steps.getByRole('checkbox', { name: /1\.2 Look at it/ }).check();
+		const here = page.url();
+		await say(page, 'tool complete_step {"id":"1.2","ask":"Open made.txt and read it."}');
+		await expect(screen(page)).toContainText("reader's inbox");
+		const inboxLink = page.getByRole('link', { name: /^Inbox/ });
+		await expect(inboxLink).toContainText(/\d/);
+		await inboxLink.click();
+		await page.getByTestId('inbox-step').filter({ hasText: 'Look at it' }).click();
+		const card = page.getByRole('region', { name: 'Manual step' });
+		await expect(card).toContainText('group 1: The file');
+		await expect(card.getByTestId('inbox-message')).toContainText('Open made.txt and read it.');
+		await card.getByLabel('What you checked').fill('made.txt is there');
+		await card.getByRole('button', { name: 'Tick', exact: true }).click();
+		await expect(page.getByTestId('step-ticked')).toBeVisible();
+		await expect(page.getByTestId('inbox-step').filter({ hasText: 'Look at it' })).toHaveCount(0);
+		await page.goto(here);
 		await expect(steps.getByLabel('done')).toHaveCount(2);
 		await say(page, 'deviation The file holds one word');
 		await expect(screen(page)).toContainText('answer: recorded.');

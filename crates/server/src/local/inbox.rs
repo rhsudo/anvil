@@ -21,7 +21,7 @@ use crate::local::notify::{FLUSH_EVERY, IDLE};
 use crate::local::terminals::Terminals;
 use crate::otp::{CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, Reply};
 use crate::proto::anvil::v1::{
-    InboxChoice, InboxMessage, InboxQuestion, InboxTag, InboxThread, WatchInboxResponse,
+    InboxChoice, InboxMessage, InboxQuestion, InboxStep, InboxTag, InboxThread, WatchInboxResponse,
 };
 use crate::{casts, requests};
 
@@ -174,11 +174,70 @@ pub struct InboxServer {
     /// Tags to wake their session for once it is idle at its prompt: session → (message, thread subject). In memory:
     /// after a restart no one is woken, so a tag wakes its session at most once.
     waking: HashMap<String, Vec<(String, String)>>,
+    /// The manual steps waiting for the reader, as last published: a ledger change republishes only when they differ.
+    steps: Vec<InboxStep>,
 }
 
-/// The inbox's own timer: look again for idle tagged sessions.
+/// The inbox's own timer: look again for idle tagged sessions; and the ledger moved on (its watch handed back, to
+/// wait again).
 pub enum Info {
     Wake,
+    Ledger(Option<watch::Receiver<u64>>),
+}
+
+/// Waits for the ledger's next commit, then tells the inbox (a monitor: it dies with this run of the server).
+fn watch_ledger(mut rx: watch::Receiver<u64>, me: &Ctx<InboxServer>) {
+    me.monitor(
+        tokio::spawn(async move { rx.changed().await.ok().map(|()| rx) }),
+        |got| Info::Ledger(got.ok().flatten()),
+    );
+}
+
+/// goal, goal title, repo, group n, group title, step, text, asked ms, ask, the group's session.
+type StepRow = (
+    String,
+    String,
+    String,
+    i64,
+    String,
+    String,
+    String,
+    i64,
+    String,
+    Option<String>,
+);
+
+/// The manual steps group sessions asked the reader to tick, in running groups, oldest first.
+async fn asked_steps(pool: &SqlitePool) -> Result<Vec<InboxStep>, AppError> {
+    let rows: Vec<StepRow> = sqlx::query_as(
+        "SELECT s.goal_id, g.title, g.cwd, gg.n, gg.title, s.id, s.text, s.asked_ms, s.ask, gg.session_id \
+         FROM goal_steps s \
+         JOIN goal_groups gg ON gg.goal_id = s.goal_id AND gg.n = s.group_n AND gg.state = 'running' \
+         JOIN goals g ON g.id = s.goal_id WHERE s.asked_ms IS NOT NULL AND s.done_ms IS NULL ORDER BY s.asked_ms",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(goal_id, goal_title, repo, n, group_title, step_id, text, at, ask, session)| {
+                InboxStep {
+                    ask_html: anvil_core::markdown::render(&ask, &Default::default(), 3),
+                    ask,
+                    session_id: session.unwrap_or_default(),
+                    goal_id,
+                    goal_title,
+                    repo,
+                    group_n: i32::try_from(n).unwrap_or_default(),
+                    group_title,
+                    step_id,
+                    text,
+                    at: ms_iso(at),
+                    ..Default::default()
+                }
+            },
+        )
+        .collect())
 }
 
 impl GenServer for InboxServer {
@@ -194,21 +253,44 @@ impl GenServer for InboxServer {
 
     async fn init(
         (pool, ledger, terminals, list): Self::Args,
-        _: &Ctx<Self>,
+        ctx: &Ctx<Self>,
     ) -> Result<Self, String> {
+        watch_ledger(ledger.watch(), ctx);
+        let steps = asked_steps(&pool).await.map_err(|e| format!("{e:?}"))?;
         let me = Self {
             pool,
             ledger,
             terminals,
             list,
             waking: HashMap::new(),
+            steps,
         };
         me.publish().await.map_err(|e| format!("{e:?}"))?;
         Ok(me)
     }
 
-    async fn handle_info(&mut self, Info::Wake: Info, me: &Ctx<Self>) -> Flow {
-        self.wake(me).await;
+    async fn handle_info(&mut self, info: Info, me: &Ctx<Self>) -> Flow {
+        match info {
+            Info::Wake => self.wake(me).await,
+            Info::Ledger(rx) => {
+                match asked_steps(&self.pool).await {
+                    Ok(steps) if steps != self.steps => {
+                        self.steps = steps;
+                        if let Err(e) = self.publish().await {
+                            eprintln!("anvil: sending the inbox failed: {e:?}");
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        eprintln!("anvil: reading the steps waiting for the reader failed: {e:?}")
+                    }
+                }
+                // A dropped ledger (Anvil stopping) ends the watch.
+                if let Some(rx) = rx {
+                    watch_ledger(rx, me);
+                }
+            }
+        }
         Flow::Continue
     }
 }
@@ -629,7 +711,10 @@ impl InboxServer {
         )
         .fetch_all(&self.pool)
         .await?;
-        let mut out = WatchInboxResponse::default();
+        let mut out = WatchInboxResponse {
+            steps: self.steps.clone(),
+            ..Default::default()
+        };
         for (id, repo, subject, updated) in threads {
             let mut thread = InboxThread {
                 id: id.clone(),
