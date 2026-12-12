@@ -66,7 +66,7 @@ fn claude_settings() -> [(&'static str, Value); 7] {
         ("feedbackDrafts", json!("off")),
     ]
 }
-const CLAUDE_ENV: [(&str, &str); 14] = [
+const CLAUDE_ENV: [(&str, &str); 13] = [
     // Network and cloud: auto-updates, telemetry, error reporting, feedback and surveys in one.
     ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
     ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
@@ -81,8 +81,6 @@ const CLAUDE_ENV: [(&str, &str); 14] = [
     ("CLAUDE_CODE_DISABLE_ULTRATHINK", "1"),
     ("CLAUDE_CODE_FORK_SUBAGENT", "0"),
     ("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH", "1"),
-    // Anvil is the record: no memory of its own beside it.
-    ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
     ("CLAUDE_CODE_DISABLE_TERMINAL_TITLE", "1"),
     // ponytail's documented level setting, in the config too (sessions also get it in their environment).
     ("PONYTAIL_DEFAULT_MODE", PONYTAIL_MODE),
@@ -433,6 +431,19 @@ impl CliDirs {
         }
     }
 
+    /// What a purpose session (setup, group, New issue, review) adds to its command: Claude Code's memory is the
+    /// reader's own for the repository (`autoMemoryDirectory`), so what the reader's sessions learned reaches it and
+    /// what it learns is kept. pi has no memory of this kind.
+    pub fn purpose_args(&self, kind: Kind, cwd: &Path) -> Vec<String> {
+        match (kind, reader_memory(cwd)) {
+            (Kind::Claude, Some(dir)) => vec![
+                "--settings".to_owned(),
+                json!({ "autoMemoryDirectory": dir }).to_string(),
+            ],
+            _ => vec![],
+        }
+    }
+
     /// What a New issue session's environment gets: its CLI directory, the MCP token and its own id.
     pub fn env(&self, kind: Kind, session: &str) -> Vec<(String, String)> {
         let mut env = vec![
@@ -453,6 +464,48 @@ impl CliDirs {
         }
         env
     }
+}
+
+/// The reader's Claude Code memory for the repository holding `cwd`: `<their config>/projects/<repo>/memory`, where
+/// `<repo>` is the main checkout's path with every other character than a letter or digit as `-` (as Claude Code names
+/// it; a worktree's sessions share it).
+fn reader_memory(cwd: &Path) -> Option<String> {
+    let config = match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => dirs::home_dir()?.join(".claude"),
+    };
+    let repo = repo_root(cwd);
+    let name: String = repo
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    Some(
+        config
+            .join("projects")
+            .join(name)
+            .join("memory")
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
+/// The main checkout of the repository holding `cwd`: a worktree's `.git` file names `<main>/.git/worktrees/<name>`;
+/// a checkout's `.git` is a folder. Outside a repository, `cwd` itself.
+fn repo_root(cwd: &Path) -> PathBuf {
+    for dir in cwd.ancestors() {
+        let git = dir.join(".git");
+        if git.is_dir() {
+            return dir.to_owned();
+        }
+        if let Ok(text) = std::fs::read_to_string(&git)
+            && let Some(at) = text.trim().strip_prefix("gitdir: ")
+            && let Some((main, _)) = at.split_once("/.git/worktrees/")
+        {
+            return PathBuf::from(main);
+        }
+    }
+    cwd.to_owned()
 }
 
 /// `text` as one shell word.

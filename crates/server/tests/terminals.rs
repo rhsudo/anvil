@@ -610,12 +610,16 @@ async fn session_until(base: &str, id: &str, ok: impl Fn(&Value) -> bool) -> Val
 
 /// Waits until a view of `id` shows its CLI reopened with the resume flag; returns that view.
 async fn until_resumed(base: &str, id: &str) -> Socket {
-    let want = format!("argv:--resume|{id}|");
+    // After what Anvil adds for the launch (a purpose session's memory settings).
+    let want = format!("|--resume|{id}|");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     while tokio::time::Instant::now() < deadline {
         // Until the list notices the exit, a view may open on the gone process and close at once.
         if let Ok(mut s) = open(base, id, Some(base), Some(&token(base).await)).await
-            && read_until_or_closed(&mut s, "ready").await.contains(&want)
+            && read_until_or_closed(&mut s, "ready")
+                .await
+                .replace("\r\n", "")
+                .contains(&want)
         {
             return s;
         }
@@ -1045,4 +1049,73 @@ async fn plannotator_is_off_in_free_and_repository_sessions() {
     assert!(out.contains(&format!("-e|{}|", inbox.display())), "{out:?}");
     let extension = std::fs::read_to_string(&inbox).unwrap();
     assert!(extension.contains("Plannotator inbox tool"), "{extension}");
+}
+
+/// A purpose session started in a worktree gets the reader's Claude Code memory for the repository (named by its main
+/// checkout, as the reader's own sessions there have it), so what they learned reaches it.
+#[tokio::test]
+async fn a_purpose_session_gets_the_readers_memory_for_its_repository() {
+    let (dir, base) = setup().await;
+    let fake = r#"sh -c 'stty -echo; printf "argv:"; printf "%s|" "$@"; printf "\nready\n"; while IFS= read -r l; do printf "%s\n" "$l"; done' fake"#;
+    let (status, _) = call(
+        &base,
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "terminals": { "claudeCommand": fake } } }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let repo = dir.path().canonicalize().unwrap().join("my repo.x");
+    let tree = dir.path().join("trees/one");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        assert!(
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(cwd)
+                .status()
+                .unwrap()
+                .success(),
+            "git {args:?}"
+        );
+    };
+    git(&repo, &["init", "-q"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "one",
+        ],
+    );
+    git(&repo, &["worktree", "add", "-q", tree.to_str().unwrap()]);
+    let (status, r) = call(
+        &base,
+        "TerminalService/StartTerminal",
+        json!({ "kind": "claude", "cwd": tree, "purpose": "issue", "cols": 400, "rows": 30 }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    let mut s = view(&base, r["session"]["id"].as_str().unwrap()).await;
+    let out = read_until(&mut s, "ready").await.replace("\r\n", "");
+    let config = match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(d) if !d.is_empty() => std::path::PathBuf::from(d),
+        _ => dirs::home_dir().unwrap().join(".claude"),
+    };
+    let name: String = repo
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let memory = config.join("projects").join(name).join("memory");
+    let want = format!(
+        "--settings|{}|",
+        json!({ "autoMemoryDirectory": memory.to_string_lossy() })
+    );
+    assert!(out.contains(&want), "{out:?}\nwant {want}");
 }

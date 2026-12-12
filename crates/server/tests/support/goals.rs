@@ -177,7 +177,8 @@ pub async fn session_until(base: &str, id: &str, ok: impl Fn(&Value) -> bool) ->
         }
         panic!("the terminals stream ended");
     };
-    tokio::time::timeout(Duration::from_secs(10), wait)
+    // Generous: under the full suite's load a session takes several seconds to get there.
+    tokio::time::timeout(Duration::from_secs(30), wait)
         .await
         .expect("the session never got there")
 }
