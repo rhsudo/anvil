@@ -299,7 +299,7 @@ impl StartJob {
             }
         };
         let linked = async {
-            let mut tx = pool.begin().await?;
+            let mut tx = crate::begin(&pool).await?;
             sqlx::query(
                 "UPDATE goal_groups SET state = 'running', session_id = ?, branch = ?, worktree = ?, base = ?, \
                  patch_path = '', finished_head = '', finishing = '', base_fails = '[]', skips = '[]' \
@@ -981,7 +981,7 @@ impl GoalsServer {
                 "Say how the work departs from the plan.".into(),
             ));
         }
-        let mut tx = self.pool().begin().await?;
+        let mut tx = crate::begin(self.pool()).await?;
         sqlx::query(
             "INSERT INTO goal_deviations (goal_id, group_n, text, created_ms) VALUES (?, ?, ?, ?)",
         )
@@ -1012,7 +1012,7 @@ impl GoalsServer {
         ask: &str,
         session: &str,
     ) -> Result<(), AppError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = crate::begin(self.pool()).await?;
         let asked = sqlx::query(
             "UPDATE goal_steps SET asked_ms = COALESCE(asked_ms, ?), ask = ? WHERE goal_id = ? AND id = ? \
              AND ask != ?",
@@ -1046,7 +1046,7 @@ impl GoalsServer {
         evidence: &str,
         session: &str,
     ) -> Result<(), AppError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = crate::begin(self.pool()).await?;
         sqlx::query(
             "UPDATE goal_steps SET output = ?, done_ms = ? WHERE goal_id = ? AND id = ? AND done_ms IS NULL",
         )
@@ -1104,7 +1104,7 @@ impl GoalsServer {
             Some(_) => {}
             None => return Err(AppError::Precondition("Every step is done.".into())),
         }
-        let mut tx = self.pool().begin().await?;
+        let mut tx = crate::begin(self.pool()).await?;
         sqlx::query(
             "UPDATE goal_steps SET done_ms = ?, ticked_reason = ? WHERE goal_id = ? AND id = ?",
         )
@@ -1128,7 +1128,7 @@ impl GoalsServer {
 
     /// Group done: a closed group counts as done without a merge, and the next group starts from its branch.
     async fn group_done(&self, goal: &str, n: i64) -> Result<(), AppError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = crate::begin(self.pool()).await?;
         let done = sqlx::query(
             "UPDATE goal_groups SET state = 'done', done_by = 'reader' WHERE goal_id = ? AND n = ? \
              AND state = 'closed'",
@@ -1212,7 +1212,7 @@ pub(super) async fn remove_worktree(
         return;
     }
     let cleared = async {
-        let mut tx = pool.begin().await?;
+        let mut tx = crate::begin(pool).await?;
         sqlx::query(
             "UPDATE goal_groups SET worktree = '', patch_path = COALESCE(NULLIF(?, ''), patch_path) \
              WHERE goal_id = ? AND n = ?",
@@ -1409,7 +1409,7 @@ async fn check_merged(
             continue;
         }
         let forgejo = Actor::System("forgejo");
-        let mut tx = pool.begin().await?;
+        let mut tx = crate::begin(&pool).await?;
         let done = sqlx::query(
             "UPDATE goal_groups SET state = 'done', done_by = 'merge' WHERE goal_id = ? AND n = ? \
              AND state = 'closed'",
@@ -1462,7 +1462,7 @@ async fn store_pr(
     n: i64,
     (repo, number, url): (&str, i64, &str),
 ) -> Result<(), AppError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::begin(pool).await?;
     sqlx::query("UPDATE goal_groups SET pr_number = ?, pr_url = ? WHERE goal_id = ? AND n = ?")
         .bind(number)
         .bind(url)
@@ -1576,7 +1576,7 @@ async fn close(
         )
         .await?;
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::begin(&pool).await?;
     sqlx::query("UPDATE goal_groups SET state = 'closed' WHERE goal_id = ? AND n = ?")
         .bind(&r.goal)
         .bind(r.n)
@@ -1700,7 +1700,7 @@ async fn cancel(
             }
         }
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::begin(&pool).await?;
     sqlx::query(
         "UPDATE goal_groups SET state = 'not_started', patch_path = ?, worktree = ?, notes = '', \
          pr_number = NULL, pr_url = '', finished_head = '', finishing = '', base_fails = '[]', skips = '[]' \
@@ -1797,7 +1797,7 @@ async fn adopt_group(
     }
     let number = number as i64;
     let actor = Actor::Session(m.session.clone());
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::begin(&pool).await?;
     let done = sqlx::query(
         "UPDATE goal_groups SET state = 'done', done_by = 'merge' \
          WHERE goal_id = ? AND n = ? AND state = 'not_started' \
@@ -1836,7 +1836,7 @@ async fn adopt_group(
         (&repo, number, &m.pr_url),
     )
     .await?;
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::begin(&pool).await?;
     goal_done(&mut tx, &actor, &m.goal_id).await?;
     ledger.commit(tx).await
 }
@@ -2126,7 +2126,7 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
         let actor = Actor::Session(m.session.clone());
         // The page says "Checking…" on this step meanwhile, and the reader can't tick it.
         let marked = async {
-            let mut tx = pool.begin().await?;
+            let mut tx = crate::begin(&pool).await?;
             verifying(&mut tx, &r.goal, r.n, &id).await?;
             let change = group_change(
                 &r.goal,
@@ -2145,7 +2145,7 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
         Reply::then(async move {
             let (passed, output) = run_verify(&r.worktree, &verify, VERIFY_LIMIT).await;
             let written = async {
-                let mut tx = pool.begin().await?;
+                let mut tx = crate::begin(&pool).await?;
                 sqlx::query(
                     "UPDATE goal_steps SET output = ?, done_ms = ? WHERE goal_id = ? AND id = ? AND done_ms IS NULL",
                 )

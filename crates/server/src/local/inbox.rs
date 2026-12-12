@@ -507,7 +507,7 @@ impl InboxServer {
         }
         let tags = self.tags(&m.tags).await?;
         let (thread, now) = (new_id()?, now_ms());
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin(&self.pool).await?;
         sqlx::query(
             "INSERT INTO inbox_threads (id, repo, subject, created_ms, updated_ms) VALUES (?, ?, ?, ?, ?)",
         )
@@ -527,7 +527,7 @@ impl InboxServer {
 
     async fn send(&self, thread: &str, m: Message) -> Result<Sent, AppError> {
         let tags = self.tags(&m.tags).await?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin(&self.pool).await?;
         let found: Option<String> = sqlx::query_scalar("SELECT id FROM inbox_threads WHERE id = ?")
             .bind(thread)
             .fetch_optional(&mut *tx)
@@ -601,7 +601,7 @@ impl InboxServer {
             Some(_) => vec![(asker.clone(), self.name(&asker))],
             None => vec![],
         };
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin(&self.pool).await?;
         sqlx::query("UPDATE inbox_messages SET answers_json = ? WHERE id = ?")
             .bind(Value::Object(given.clone()).to_string())
             .bind(message)
@@ -621,7 +621,7 @@ impl InboxServer {
     }
 
     async fn release(&self, message: &str) -> Result<(), AppError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin(&self.pool).await?;
         let thread: Option<String> =
             sqlx::query_scalar("SELECT thread_id FROM inbox_messages WHERE id = ? AND held = ?")
                 .bind(message)
@@ -650,7 +650,7 @@ impl InboxServer {
     /// Reads every thread and sends it to the watchers.
     /// shortcut: sends every thread on each change; page it when threads run into the hundreds.
     async fn take(&self, session: &str) -> Result<String, AppError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin(&self.pool).await?;
         // Held messages wait for the reader: their tags are given to no one yet.
         let rows: Vec<(String, String, String, String, String, String)> = sqlx::query_as(
             "SELECT m.id, t.id, t.subject, m.author, m.author_name, m.body FROM inbox_tags g \

@@ -194,7 +194,7 @@ mod tests {
             to: json!("U"),
         };
 
-        let mut tx = pool.begin().await.unwrap();
+        let mut tx = crate::begin(&pool).await.unwrap();
         sqlx::query("UPDATE issues SET title = 'U' WHERE id = 'i'")
             .execute(&mut *tx)
             .await
@@ -228,7 +228,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let mut tx = pool.begin().await.unwrap();
+        let mut tx = crate::begin(&pool).await.unwrap();
         sqlx::query("UPDATE issues SET title = 'V' WHERE id = 'i'")
             .execute(&mut *tx)
             .await

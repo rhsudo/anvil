@@ -979,7 +979,7 @@ async fn an_approved_write_is_made_once_even_if_its_note_fails() {
 /// Mirror writes queued for `goal`, as a goal's change queues them.
 async fn queue(a: &support::goals::Anvil, goal: &str, writes: &[(&str, serde_json::Value)]) {
     let pool = a.pool().await;
-    let mut tx = pool.begin().await.unwrap();
+    let mut tx = anvil_server::begin(&pool).await.unwrap();
     for (kind, payload) in writes {
         anvil_server::itsaplan::mirror::enqueue(&mut tx, goal, kind, payload.clone())
             .await

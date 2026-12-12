@@ -40,6 +40,16 @@ use proto::anvil::v1::{
 use review::pr::PrActor;
 use review::queue::QueueActor;
 
+/// A write transaction. `BEGIN IMMEDIATE` takes the write lock up front: a deferred transaction that reads first, then
+/// writes, fails at once ("database is locked", SQLITE_BUSY_SNAPSHOT) when another connection committed in between, and
+/// the busy timeout doesn't retry it. Waiting for the lock instead is what the timeout does. `Pool::begin` is refused
+/// by clippy (`clippy.toml`).
+pub async fn begin(
+    pool: &SqlitePool,
+) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, sqlx::Error> {
+    pool.begin_with("BEGIN IMMEDIATE").await
+}
+
 /// Opens (creating if needed) the SQLite file and applies migrations.
 pub async fn open_db(path: &Path) -> Result<SqlitePool, sqlx::Error> {
     if let Some(dir) = path.parent() {
@@ -476,6 +486,42 @@ fn page(uri: Uri) -> Response {
 
 #[cfg(test)]
 mod tests {
+    /// A transaction that read, then writes after another connection wrote meanwhile: `begin` makes the other wait
+    /// for it, where a deferred one failed "database is locked" (EndGoal on CI, 2026-12-12).
+    #[tokio::test]
+    async fn a_write_transaction_that_read_first_still_writes_when_another_writes_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = super::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        sqlx::query("CREATE TABLE t (x INTEGER)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mut tx = super::begin(&pool).await.unwrap();
+        let n: i64 = sqlx::query_scalar("SELECT count(*) FROM t")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        let other = tokio::spawn({
+            let pool = pool.clone();
+            async move { sqlx::query("INSERT INTO t VALUES (2)").execute(&pool).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        sqlx::query("INSERT INTO t VALUES (1)")
+            .execute(&mut *tx)
+            .await
+            .expect("the transaction that read first can still write");
+        tx.commit().await.unwrap();
+        other
+            .await
+            .unwrap()
+            .expect("the other write waited, then went in");
+        let after: i64 = sqlx::query_scalar("SELECT count(*) FROM t")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!((n, after), (0, 2));
+    }
+
     #[tokio::test]
     async fn the_database_is_in_wal_mode() {
         let dir = tempfile::tempdir().unwrap();

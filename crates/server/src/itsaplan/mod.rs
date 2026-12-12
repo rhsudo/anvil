@@ -142,7 +142,7 @@ impl Itsaplan {
             }
             r => (url, r?),
         };
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin(&self.pool).await?;
         for (k, v) in [(URL, url.as_str()), (KEY, key.0.as_str())] {
             sqlx::query(
                 "INSERT INTO settings (key, value) VALUES (?, ?) \
