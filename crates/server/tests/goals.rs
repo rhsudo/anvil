@@ -914,7 +914,8 @@ async fn group_done_ends_a_running_group_and_its_session_and_the_next_can_start(
 }
 
 #[tokio::test]
-async fn close_checks_the_tree_and_the_commits_and_group_done_starts_the_next_from_its_branch() {
+async fn close_checks_the_tree_and_the_commits_and_the_next_starts_from_its_branch_before_the_merge()
+ {
     let a = setup().await;
     let (goal, slug) = ready_groups(&a).await;
     let session = start_group(&a, &goal, 1).await;
@@ -993,13 +994,17 @@ async fn close_checks_the_tree_and_the_commits_and_group_done_starts_the_next_fr
     let got = get_goal(&a, &goal).await;
     assert_eq!(group(&got, 1)["state"], "closed");
     assert!(
-        group(&got, 2)["locked"]
-            .as_str()
-            .unwrap()
-            .contains("Group 1 is closed"),
-        "{got}"
+        group(&got, 2)["locked"].is_null(),
+        "the next group needn't wait for the PR: {got}"
     );
 
+    let second = start_group(&a, &goal, 2).await;
+    let wt2 = worktree(&a, &goal, 2);
+    assert_eq!(
+        git(&wt2, &["rev-parse", "HEAD"]),
+        git(a.work.path(), &["rev-parse", &format!("{slug}-1")]),
+        "while group 1's PR is open, the next group starts from its branch"
+    );
     a.ok("GoalService/GroupDone", json!({ "goalId": goal, "n": 1 }))
         .await;
     let got = get_goal(&a, &goal).await;
@@ -1012,13 +1017,6 @@ async fn close_checks_the_tree_and_the_commits_and_group_done_starts_the_next_fr
     );
     assert!(!wt.exists(), "Group done removes its worktree");
     assert_eq!(get_goal(&a, &goal).await["goal"]["progress"], "ready");
-    let second = start_group(&a, &goal, 2).await;
-    let wt2 = worktree(&a, &goal, 2);
-    assert_eq!(
-        git(&wt2, &["rev-parse", "HEAD"]),
-        git(a.work.path(), &["rev-parse", &format!("{slug}-1")]),
-        "after Group done, the next group starts from its branch"
-    );
 
     // The last group done: the goal is done.
     std::fs::write(wt2.join("b.txt"), "b\n").unwrap();
@@ -1780,7 +1778,10 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
         group(&got, 1)["prUrl"],
         "http://forge.test/rh/anvil/pulls/1"
     );
-    assert!(!group(&got, 2)["locked"].is_null(), "{got}");
+    assert!(
+        group(&got, 2)["locked"].is_null(),
+        "the next group needn't wait for the merge: {got}"
+    );
     assert!(wt.is_dir(), "the worktree stays until the PR merges");
 
     // Merged on Forgejo: the next read finishes the group, removes its worktree, deletes its branch and unlocks the next.

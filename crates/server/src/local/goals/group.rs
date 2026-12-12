@@ -47,14 +47,16 @@ pub(super) fn locked(progress: &str, groups: &[(i64, String)], n: i64) -> String
         "done" => return "Done.".into(),
         other => return format!("{}.", other.replace('_', " ")),
     }
-    if let Some((m, s)) = groups
-        .iter()
-        .find(|(m, s)| *m != n && matches!(s.as_str(), "running" | "closed"))
-    {
+    if let Some((m, s)) = groups.iter().find(|(m, s)| *m != n && s == "running") {
         return format!("Group {m} is {s}: finish it first.");
     }
-    if n > 1 && !groups.iter().any(|(m, s)| *m == n - 1 && s == "done") {
-        return format!("Waiting for group {}: its PR merged, or Group done.", n - 1);
+    // A closed group's PR may still be open: the next starts from its branch, without waiting for the merge.
+    if n > 1
+        && !groups
+            .iter()
+            .any(|(m, s)| *m == n - 1 && matches!(s.as_str(), "done" | "closed"))
+    {
+        return format!("Waiting for group {}: close it, or Group done.", n - 1);
     }
     String::new()
 }
@@ -823,8 +825,10 @@ impl GoalsServer {
             return Err(AppError::Precondition(group.locked.clone()));
         }
         let previous = got.groups.iter().find(|g| i64::from(g.n) == m.n - 1);
+        // shortcut: a group started on an unmerged branch has its PR show the previous group's commits until that
+        // one merges (squash); merge main into it then. One PR per goal removes this.
         let base = previous
-            .filter(|p| p.done_by == "reader" && !p.branch.is_empty())
+            .filter(|p| (p.state == "closed" || p.done_by == "reader") && !p.branch.is_empty())
             .map(|p| p.branch.clone());
         let plan: Plan = self
             .latest(&m.goal_id, "groups")
@@ -2510,8 +2514,9 @@ mod tests {
         assert!(locked("setup", &g, 1).contains("setup"));
         let g = groups(&["running", "not_started"]);
         assert!(locked("ready", &g, 2).starts_with("Group 1 is running"));
+        // A closed group's PR needn't merge first.
         let g = groups(&["closed", "not_started"]);
-        assert!(locked("ready", &g, 2).starts_with("Group 1 is closed"));
+        assert_eq!(locked("ready", &g, 2), "");
         let g = groups(&["done", "not_started", "not_started"]);
         assert_eq!(locked("ready", &g, 2), "");
         assert!(locked("ready", &g, 3).starts_with("Waiting for group 2"));
