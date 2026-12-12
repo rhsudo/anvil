@@ -534,11 +534,24 @@ fn sandbox(cwd: &Path) -> Value {
     .map(str::to_owned)
     .into();
     domains.extend(forge_host(cwd));
+    // Test runners talk to themselves over a socket in the temp folder Claude Code gives sandboxed commands
+    // (`/tmp/claude-<uid>`, both spellings on macOS): only there, as Factree's lanes do. Not every socket: the
+    // ssh-agent's or Docker's would let a command out.
+    let sockets: Vec<String> = std::fs::metadata(&home)
+        .map(|m| std::os::unix::fs::MetadataExt::uid(&m))
+        .into_iter()
+        .flat_map(|uid| {
+            [
+                format!("/tmp/claude-{uid}"),
+                format!("/private/tmp/claude-{uid}"),
+            ]
+        })
+        .collect();
     json!({
         "enabled": true,
         "failIfUnavailable": true,
         "autoAllowBashIfSandboxed": true,
-        "network": { "allowLocalBinding": true, "allowedDomains": domains },
+        "network": { "allowLocalBinding": true, "allowedDomains": domains, "allowUnixSockets": sockets },
         "filesystem": { "allowWrite": writable },
     })
 }
