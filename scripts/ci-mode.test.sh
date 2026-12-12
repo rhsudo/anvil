@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks scripts/ci-mode.sh and its wiring in the PR workflow. Run: bash scripts/ci-mode.test.sh
+# Checks scripts/ci-mode.sh, its wiring in the PR workflow, and that a PR never waits on Playwright. Run: bash scripts/ci-mode.test.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 fail=0
@@ -25,4 +25,22 @@ grep -q 'scripts/ci.sh "$(scripts/ci-mode.sh)"' "$wf" || { echo "$wf: the mode i
 # The title is untrusted: it must never be pasted into a run line.
 if grep -n 'run:.*github.event.pull_request.title' "$wf"; then echo "$wf: title in a run line" >&2; fail=1; fi
 grep -q '"$mode" = changed' scripts/ci.sh || { echo "scripts/ci.sh: no changed mode" >&2; fail=1; }
+
+# A PR never waits on Playwright: a draft's changed mode passes --no-e2e, and light exits before the browser flows.
+grep -q 'test-changed.sh --no-e2e' scripts/ci.sh || { echo "scripts/ci.sh: changed mode runs Playwright" >&2; fail=1; }
+light=$(grep -n '"$mode" = light ] && exit 0' scripts/ci.sh | cut -d: -f1)
+pw=$(grep -n '^ANVIL_E2E_PORT=.*npx playwright test' scripts/ci.sh | cut -d: -f1)
+[ -n "$light" ] && [ -n "$pw" ] && [ "$light" -lt "$pw" ] || { echo "scripts/ci.sh: light mode reaches Playwright" >&2; fail=1; }
+
+# test-changed runs only changed specs, never the whole suite, and none with --no-e2e. Untracked files count as changed.
+probe_spec=e2e/zz-probe.spec.ts probe_shared=crates/server/src/rpc/zz_probe.rs
+trap 'rm -f "$probe_spec" "$probe_shared"' EXIT
+touch "$probe_shared"
+plan=$(scripts/test-changed.sh -n HEAD)
+grep -q 'cargo test -q -p anvil-server$' <<<"$plan" || { echo "a shared file: want every server test, got: $plan" >&2; fail=1; }
+if grep -q playwright <<<"$plan"; then echo "a shared file ran Playwright: $plan" >&2; fail=1; fi
+touch "$probe_spec"
+plan=$(scripts/test-changed.sh -n HEAD)
+grep -q "npx playwright test $probe_spec" <<<"$plan" || { echo "a changed spec: want it alone, got: $plan" >&2; fail=1; }
+if grep -q playwright <<<"$(scripts/test-changed.sh -n --no-e2e HEAD)"; then echo "--no-e2e ran Playwright" >&2; fail=1; fi
 exit $fail

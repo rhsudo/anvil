@@ -1,0 +1,2 @@
+# Flaky specs, skipped until their cause is fixed: one path per line (e2e/x.spec.ts), each with its issue on the line
+# above. A release needs this list empty (scripts/ci.sh release). docs/continuous-integration.md, Quarantine.

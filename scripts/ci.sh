@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # CI entry point, also runnable locally. `light` runs on pull requests ready for review; `changed` on a draft PR
-# (`WIP:`, scripts/ci-mode.sh): the same checks, then only the tests the change touches against $BASE_REF (main by
-# default); `full` on main and manual runs.
+# (`WIP:`, scripts/ci-mode.sh): the same checks, then only the Rust tests the change touches against $BASE_REF (main
+# by default); `full` on main and manual runs; `release` before a release. Playwright runs only in `full` (quarantined
+# specs skipped) and `release` (none may be quarantined): a PR never waits on it (docs/continuous-integration.md).
 set -euo pipefail
 mode="${1:-light}"
 cd "$(dirname "$0")/.."
@@ -56,11 +57,7 @@ if [ "$mode" = changed ]; then
   if git diff --name-only "$(git merge-base HEAD "$base")" | grep -qE '^(ui/|proto/)'; then
     (cd ui && npm run check && npm run lint)
   fi
-  if scripts/test-changed.sh -n "$base" | grep -q 'npx playwright test'; then
-    npm ci
-    npx playwright install --with-deps chromium webkit
-  fi
-  ANVIL_E2E_PORT="${ANVIL_E2E_PORT:-$((20000 + RANDOM % 20000))}" scripts/test-changed.sh "$base"
+  scripts/test-changed.sh --no-e2e "$base"
   exit 0
 fi
 
@@ -71,13 +68,18 @@ cargo test -p anvil-core -p anvil-server
 (cd packages/design-system && npm run check && npm run lint && npm test && npm run build)
 (cd packages/workbench && npm run check && npm run lint && npm test)
 
-# Browser flows run on PRs too, so a PR cannot merge green and break main.
+[ "$mode" = light ] && exit 0
+# Browser flows: after merge on main, blocking nothing; a release waits on them with nothing quarantined.
+if [ "$mode" = release ] && grep -qv '^\s*\(#\|$\)' e2e/quarantine.txt; then
+  echo "e2e/quarantine.txt lists specs: fix them before a release." >&2
+  exit 1
+fi
 npm ci
 npx playwright install --with-deps chromium webkit
 # A port per run: concurrent runs share the runner's network (playwright.config.ts).
 ANVIL_E2E_PORT="${ANVIL_E2E_PORT:-$((20000 + RANDOM % 20000))}" npx playwright test
 
-if [ "$mode" = full ]; then
+if [ "$mode" = full ] || [ "$mode" = release ]; then
   cargo clippy -p anvil-app --all-targets -- -D warnings
   if git rev-parse -q --verify HEAD~1 >/dev/null; then
     "$buf" breaking --against '.git#ref=HEAD~1'
