@@ -149,6 +149,7 @@ struct Pane {
     input: Mutex<Box<dyn Write + Send>>,
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    pid: Option<u32>,
     screen: std_mpsc::Sender<ScreenMsg>,
     activity: Arc<Mutex<Activity>>,
     /// Output arrived since the screen was last sent to Anvil.
@@ -345,6 +346,7 @@ fn spawn(
         input: Mutex::new(writer),
         master: Mutex::new(pair.master),
         killer: Mutex::new(child.clone_killer()),
+        pid: child.process_id(),
         screen,
         activity,
         dirty,
@@ -357,6 +359,22 @@ fn spawn(
         rt.block_on(ended(&state, id, code));
     });
     Ok(())
+}
+
+/// How long a hung-up CLI has to leave before it is killed.
+const HANG_UP_GRACE: Duration = Duration::from_secs(3);
+
+/// A CLI that ignores the hang-up (SIGHUP) is killed: Stop always ends it. Only while its pane is still listed, so
+/// the waiter has not reaped it and the pid is still its own.
+async fn kill_if_deaf(state: Shared, id: String, pane: Arc<Pane>) {
+    tokio::time::sleep(HANG_UP_GRACE).await;
+    let s = state.lock().unwrap();
+    if let (Some(pid), Some(listed)) = (pane.pid, s.panes.get(&id))
+        && Arc::ptr_eq(listed, &pane)
+    {
+        // SAFETY: kill(2) on our own unreaped child's pid.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+    }
 }
 
 /// The child exited: keep its last screen and code for Anvil, close its views, forget the pane.
@@ -459,6 +477,7 @@ async fn serve(
         Request::Kill { id } => match pane(&id) {
             Some(p) => {
                 p.kill();
+                tokio::spawn(kill_if_deaf(state.clone(), id, p));
                 Reply::default()
             }
             None => fail("That session is not running."),
