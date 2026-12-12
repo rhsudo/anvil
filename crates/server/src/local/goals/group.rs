@@ -1127,32 +1127,46 @@ impl GoalsServer {
     }
 
     /// Group done: a closed group counts as done without a merge, and the next group starts from its branch.
+    /// The reader's way past any group, in any state but done: its work landed elsewhere, or it isn't needed. A running
+    /// group's own session ends; a repository session working on it carries on.
     async fn group_done(&self, goal: &str, n: i64) -> Result<(), AppError> {
         let mut tx = crate::begin(self.pool()).await?;
-        let done = sqlx::query(
-            "UPDATE goal_groups SET state = 'done', done_by = 'reader' WHERE goal_id = ? AND n = ? \
-             AND state = 'closed'",
+        let was: Option<(String, Option<String>)> =
+            sqlx::query_as("SELECT state, session_id FROM goal_groups WHERE goal_id = ? AND n = ?")
+                .bind(goal)
+                .bind(n)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some((state, session)) = was.filter(|(s, _)| !matches!(s.as_str(), "done" | "carried"))
+        else {
+            return Err(AppError::Precondition("That group is already done.".into()));
+        };
+        sqlx::query(
+            "UPDATE goal_groups SET state = 'done', done_by = 'reader' WHERE goal_id = ? AND n = ?",
         )
         .bind(goal)
         .bind(n)
         .execute(&mut *tx)
         .await?;
-        if done.rows_affected() == 0 {
-            return Err(AppError::Precondition(
-                "Only a closed group can be marked done.".into(),
-            ));
-        }
         let change = group_change(
             goal,
             n,
             "group",
-            json!({ "state": "closed" }),
+            json!({ "state": state }),
             json!({ "state": "done", "by": "reader" }),
         );
         ledger::record(&mut tx, &Actor::Reader, change).await?;
         crate::itsaplan::mirror::enqueue(&mut tx, goal, "subtask_done", json!({ "n": n })).await?;
         goal_done(&mut tx, &Actor::Reader, goal).await?;
         self.ledger.commit(tx).await?;
+        if state == "running"
+            && let Some(session) = session
+            && let Ok(Some((purpose, _))) = self.terminals.purpose_state(&session).await
+            && purpose == GROUP
+            && let Err(e) = self.terminals.end(&session, "cancelled").await
+        {
+            eprintln!("anvil: ending group {n}'s session after Group done failed: {e:?}");
+        }
         let (worktree, cwd): (String, String) = sqlx::query_as(
             "SELECT gg.worktree, g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
              WHERE gg.goal_id = ? AND gg.n = ?",
