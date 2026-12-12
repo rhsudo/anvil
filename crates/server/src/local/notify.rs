@@ -198,7 +198,7 @@ impl NotifyServer {
             if found.is_empty() {
                 continue;
             }
-            let mut tx = self.pool.begin().await?;
+            let mut tx = crate::begin(&self.pool).await?;
             for f in &found {
                 let change = Change {
                     subject: Subject::Goal,

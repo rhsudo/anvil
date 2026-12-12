@@ -545,7 +545,7 @@ impl Work {
     ) -> Result<pb::AiReviewResult, AppError> {
         let run = nonce();
         let written = now_ms();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin(&self.pool).await?;
         sqlx::query("DELETE FROM review_drafts WHERE account = ? AND pr = ? AND ai_run != ''")
             .bind(account)
             .bind(&source.url)

@@ -184,7 +184,7 @@ pub(crate) async fn setup_failed(
     started: bool,
     why: &str,
 ) -> Result<(), AppError> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::begin(pool).await?;
     let from: String = sqlx::query_scalar("SELECT progress FROM goals WHERE id = ?")
         .bind(id)
         .fetch_one(&mut *tx)
@@ -910,7 +910,7 @@ impl GenServer for GoalsServer {
     ) -> Result<Self, String> {
         // A finish_group that was running when this server stopped ended with it.
         let ended = async {
-            let mut tx = pool.begin().await?;
+            let mut tx = crate::begin(&pool).await?;
             let rows: Vec<(String, i64)> =
                 sqlx::query_as("SELECT goal_id, n FROM goal_groups WHERE finishing != ''")
                     .fetch_all(&mut *tx)
@@ -1206,7 +1206,7 @@ impl GoalsServer {
             Setup::Driver { .. } => String::new(),
         };
         let slug = self.free_slug(cwd, &slugify(slug)).await?;
-        let mut tx = self.pool().begin().await?;
+        let mut tx = crate::begin(self.pool()).await?;
         let (id, started) = insert_goal(
             &mut tx,
             NewGoal {
@@ -1266,7 +1266,7 @@ impl GoalsServer {
     }
 
     async fn link_session(&self, id: &str, session: &str) -> Result<(), AppError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = crate::begin(self.pool()).await?;
         sqlx::query("UPDATE goals SET session_id = ? WHERE id = ?")
             .bind(session)
             .bind(id)
@@ -1414,7 +1414,7 @@ impl GoalsServer {
                 ..Default::default()
             }],
         };
-        let mut tx = self.pool().begin().await?;
+        let mut tx = crate::begin(self.pool()).await?;
         let (id, started) = insert_goal(
             &mut tx,
             NewGoal {
@@ -1451,7 +1451,7 @@ impl GoalsServer {
         markdown: &str,
         json: &Value,
     ) -> Result<i64, AppError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = crate::begin(self.pool()).await?;
         let n: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(n), 0) + 1 FROM goal_stages WHERE goal_id = ? AND stage = ?",
         )
@@ -1731,7 +1731,7 @@ impl GoalsServer {
             serde_json::from_str(result)
                 .map_err(|e| AppError::Invalid(format!("The answer is not JSON: {e}")))?
         };
-        let mut tx = self.pool().begin().await?;
+        let mut tx = crate::begin(self.pool()).await?;
         let old: Option<String> = sqlx::query_scalar(
             "SELECT json FROM goal_stages WHERE goal_id = ? AND stage = ? AND n = ?",
         )
@@ -1808,7 +1808,7 @@ impl GoalsServer {
             serde_json::from_value(record["proposal"]["plan"].clone()).map_err(|e| {
                 AppError::Precondition(format!("The approved plan could not be read: {e}"))
             })?;
-        let mut tx = self.pool().begin().await?;
+        let mut tx = crate::begin(self.pool()).await?;
         for g in &parsed.groups {
             sqlx::query("INSERT INTO goal_groups (goal_id, n, title, summary) VALUES (?, ?, ?, ?)")
                 .bind(&goal)
@@ -1912,7 +1912,7 @@ impl GoalsServer {
     /// moved to in progress is open again, as after a failed setup (`setup_failed`).
     async fn cancel_setup(&self, session: &str) -> Result<(), AppError> {
         // The row first: the session has ended, so a Cancel that failed after it could not be tried again.
-        let mut tx = self.pool().begin().await?;
+        let mut tx = crate::begin(self.pool()).await?;
         let ids: Vec<(String, String)> = sqlx::query_as(
             "SELECT id, issue_id FROM goals WHERE session_id = ? AND progress = 'setup'",
         )
@@ -1998,7 +1998,7 @@ impl GoalsServer {
         .bind(id)
         .fetch_all(self.pool())
         .await?;
-        let mut tx = self.pool().begin().await?;
+        let mut tx = crate::begin(self.pool()).await?;
         let open: Vec<i64> =
             sqlx::query_scalar("SELECT n FROM goal_groups WHERE goal_id = ? AND state != 'done'")
                 .bind(id)

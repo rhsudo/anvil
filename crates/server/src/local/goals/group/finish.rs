@@ -544,7 +544,7 @@ impl GoalsServer {
         n: i64,
         phase: &str,
     ) -> Result<(), AppError> {
-        let mut tx = self.pool().begin().await?;
+        let mut tx = crate::begin(self.pool()).await?;
         sqlx::query("UPDATE goal_groups SET finishing = ? WHERE goal_id = ? AND n = ?")
             .bind(phase)
             .bind(goal)
@@ -603,7 +603,7 @@ impl GoalsServer {
             ));
         }
         let written = async {
-            let mut tx = self.pool().begin().await?;
+            let mut tx = crate::begin(self.pool()).await?;
             // Each run starts with nothing to skip: a red run lists its base failures again. After the review the PR's
             // notes are the first round's, when it had any; the fixes list under "Fixed after the review" (bug
             // f0746de4). The event records the notes kept.
@@ -662,7 +662,7 @@ impl GoalsServer {
         match step {
             Step::Phase(p) => self.set_finishing(&actor, goal, n, p).await,
             Step::BaseFails(fails) => {
-                let mut tx = self.pool().begin().await?;
+                let mut tx = crate::begin(self.pool()).await?;
                 sqlx::query("UPDATE goal_groups SET base_fails = ? WHERE goal_id = ? AND n = ?")
                     .bind(json!(fails).to_string())
                     .bind(goal)
@@ -688,12 +688,12 @@ impl GoalsServer {
                 if !findings.is_empty() {
                     return Ok(());
                 }
-                let mut tx = self.pool().begin().await?;
+                let mut tx = crate::begin(self.pool()).await?;
                 self.ready(&mut tx, &actor, goal, n, &head).await?;
                 self.ledger.commit(tx).await
             }
             Step::Ready { head } => {
-                let mut tx = self.pool().begin().await?;
+                let mut tx = crate::begin(self.pool()).await?;
                 if let Some((stage, mut j)) = self.review_stage(goal, n, session).await?
                     && let Some(reviewed) = j["head"].as_str().filter(|h| !h.is_empty())
                 {
@@ -776,7 +776,7 @@ impl GoalsServer {
             ));
         }
         j["report"] = json!(report);
-        let mut tx = self.pool().begin().await?;
+        let mut tx = crate::begin(self.pool()).await?;
         self.set_review_stage(&mut tx, &r.goal, r.n, stage, &j)
             .await?;
         let change = group_change(
@@ -834,7 +834,7 @@ impl GoalsServer {
         let mut skips: Vec<Value> = serde_json::from_str(&skips).unwrap_or_default();
         skips.retain(|s| s["command"] != command);
         skips.push(json!({ "command": command, "reason": reason }));
-        let mut tx = self.pool().begin().await?;
+        let mut tx = crate::begin(self.pool()).await?;
         sqlx::query("UPDATE goal_groups SET skips = ? WHERE goal_id = ? AND n = ?")
             .bind(json!(skips).to_string())
             .bind(goal)

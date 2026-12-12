@@ -270,7 +270,7 @@ pub async fn write(
     remove: &[String],
     at: i64,
 ) -> Result<(), sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::begin(pool).await?;
     for key in add {
         sqlx::query(
             "INSERT OR IGNORE INTO viewed (account, pr_url, key, viewed_at) VALUES (?, ?, ?, ?)",

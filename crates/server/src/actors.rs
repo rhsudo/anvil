@@ -288,7 +288,7 @@ async fn update(pool: &SqlitePool, s: Settings) -> Result<Settings, AppError> {
             pr_inactivity::MAX_PR_INACTIVITY_DAYS
         )));
     }
-    let mut tx = pool.begin().await?;
+    let mut tx = crate::begin(pool).await?;
     let mut rows = vec![
         (WATCHED_REPOS, watched),
         (PR_INACTIVITY_DAYS, s.pr_inactivity_days.to_string()),

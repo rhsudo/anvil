@@ -641,7 +641,7 @@ impl Db {
             return Err(AppError::Invalid("The issue needs a title.".into()));
         }
         let now = now_ms();
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin(&self.pool).await?;
         let existing: Option<(String, String, String, Option<String>)> = sqlx::query_as(
             "SELECT id, title, progress, state FROM issues WHERE session_id = ? AND archived_ms IS NULL \
              ORDER BY created_ms DESC LIMIT 1",
@@ -764,7 +764,7 @@ impl IssuesServer {
         let p = &p;
         let record =
             json!({ "title": p.title, "body": p.body, "decision": word, "feedback": feedback });
-        let mut tx = self.db.pool.begin().await?;
+        let mut tx = crate::begin(&self.db.pool).await?;
         sqlx::query(
             "UPDATE issue_stages SET json = ? WHERE issue_id = ? AND stage = 'proposal' AND n = ?",
         )
@@ -806,7 +806,7 @@ impl IssuesServer {
     /// saved or filed one stays as it is). Nothing is deleted.
     async fn discard(&self, session: &str) -> Result<(), AppError> {
         // The rows first: the session has ended, so a Cancel that failed after them could not be tried again.
-        let mut tx = self.db.pool.begin().await?;
+        let mut tx = crate::begin(&self.db.pool).await?;
         let ids: Vec<String> = sqlx::query_scalar(
             "SELECT id FROM issues WHERE session_id = ? AND progress IN ('drafted', 'approved') \
              AND archived_ms IS NULL",
@@ -1101,7 +1101,7 @@ impl Db {
         if title.is_empty() {
             return Err(AppError::Invalid("The issue needs a title.".into()));
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin(&self.pool).await?;
         // The session's goal: the group it runs, or the goal it sets up.
         // A group session runs in a worktree that Close removes: its issues keep the goal's folder instead.
         // No session (the reader's own issue): nothing to look up, and a goal still starting has `session_id = ''`.
@@ -1192,7 +1192,7 @@ impl Db {
         number: i64,
         url: &str,
     ) -> Result<(), AppError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin(&self.pool).await?;
         let found: Option<String> = sqlx::query_scalar("SELECT id FROM issues WHERE id = ?")
             .bind(id)
             .fetch_optional(&mut *tx)
@@ -1334,7 +1334,7 @@ impl Db {
             .transcript(&r.3, &r.2)
             .map(|t| transcript::turns(&t))
             .filter(|t| !t.is_empty());
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin(&self.pool).await?;
         let mut conversation = false;
         if let Some(turns) = turns {
             let agent = if r.3 == "pi" { "pi" } else { "Claude Code" };
@@ -1424,7 +1424,7 @@ impl Db {
         )
         .await
         .map_err(AppError::Precondition)?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin(&self.pool).await?;
         sqlx::query(
             "UPDATE issues SET progress = 'filed', forgejo_url = ?, updated_ms = ? WHERE id = ?",
         )
@@ -1474,7 +1474,7 @@ impl Db {
                 replaces: String::new(),
             })
             .await?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin(&self.pool).await?;
         sqlx::query(
             "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES (?, ?, ?)",
         )
@@ -1512,7 +1512,7 @@ impl Db {
                 .fetch_optional(&self.pool)
                 .await?;
         let Some(id) = issue else { return Ok(()) };
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin(&self.pool).await?;
         let change = Change {
             subject: Subject::Issue,
             id: &id,
@@ -1538,7 +1538,7 @@ impl Db {
         let (made, key) = itsaplan
             .create(&saved.itsaplan_project, &saved.title, &saved.body, kind)
             .await?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin(&self.pool).await?;
         sqlx::query(
             "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES (?, ?, ?)",
         )
@@ -1599,7 +1599,7 @@ impl Db {
         evidence: Option<&Evidence>,
     ) -> Result<Issue, AppError> {
         let to = State::parse(to).ok_or_else(|| AppError::Invalid(format!("No state {to}.")))?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin(&self.pool).await?;
         let from: Option<Option<String>> =
             sqlx::query_scalar("SELECT state FROM issues WHERE id = ?")
                 .bind(id)
@@ -1662,7 +1662,7 @@ impl Db {
         if body.is_empty() {
             return Err(AppError::Invalid("Write the comment first.".into()));
         }
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin(&self.pool).await?;
         let found: Option<String> = sqlx::query_scalar("SELECT id FROM issues WHERE id = ?")
             .bind(id)
             .fetch_optional(&mut *tx)
@@ -1683,7 +1683,7 @@ impl Db {
 
     async fn set_type(&self, id: &str, to: &str) -> Result<Issue, AppError> {
         let to = Type::parse(to).ok_or_else(|| AppError::Invalid(format!("No type {to}.")))?;
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin(&self.pool).await?;
         let from: Option<String> = sqlx::query_scalar("SELECT type FROM issues WHERE id = ?")
             .bind(id)
             .fetch_optional(&mut *tx)
@@ -1712,7 +1712,7 @@ impl Db {
     }
 
     async fn archive(&self, id: &str) -> Result<Issue, AppError> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = crate::begin(&self.pool).await?;
         let done = sqlx::query(
             "UPDATE issues SET archived_ms = ?, updated_ms = ? WHERE id = ? AND archived_ms IS NULL",
         )

@@ -551,7 +551,7 @@ impl Store {
         stale.sort();
 
         for batch in vanished.chunks(WRITE_BATCH_FILES) {
-            let mut tx = self.pool.begin().await?;
+            let mut tx = crate::begin(&self.pool).await?;
             for rel in batch {
                 delete_file(&mut tx, rel).await?;
             }
@@ -573,7 +573,7 @@ impl Store {
             })
             .await
             .map_err(std::io::Error::other)??;
-            let mut tx = self.pool.begin().await?;
+            let mut tx = crate::begin(&self.pool).await?;
             for (rel, file) in &scanned {
                 match file {
                     Some(file) => write_file(&mut tx, file).await?,

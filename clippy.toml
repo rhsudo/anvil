@@ -1,0 +1,3 @@
+disallowed-methods = [
+  { path = "sqlx_core::pool::Pool::begin", reason = "use anvil_server::begin (BEGIN IMMEDIATE): a deferred write transaction fails \"database is locked\" when another write lands between its read and its write" },
+]

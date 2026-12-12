@@ -631,7 +631,7 @@ impl QueueActor {
             if account.is_empty() {
                 return Ok(());
             }
-            let mut tx = pool.begin().await?;
+            let mut tx = crate::begin(&pool).await?;
             for table in ["starred_prs", "muted_prs", "snoozed_prs", "snooze_backs"] {
                 sqlx::query(&format!("DELETE FROM {table} WHERE account = ?"))
                     .bind(&account)
@@ -704,7 +704,7 @@ impl QueueActor {
             })
             .collect();
         async move {
-            let mut tx = pool.begin().await?;
+            let mut tx = crate::begin(&pool).await?;
             sqlx::query("DELETE FROM pr_cache WHERE account = ?")
                 .bind(&account)
                 .execute(&mut *tx)
