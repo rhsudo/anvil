@@ -651,3 +651,15 @@ async fn a_server_calling_itself_fails_at_once_and_a_worker_may_call_it() {
     assert_eq!(h.send(CallSelf { from_worker: true }).await, Ok(Ok(4)));
     assert_eq!(h.send(Get).await, Ok(4));
 }
+
+/// A cast is named by its message (a call by the same macro pattern), for the log of a handler that holds up its
+/// mailbox.
+#[test]
+fn a_cast_is_named_by_its_message() {
+    use anvil_server::otp::Casts;
+    assert_eq!(Casts::<Probe>::name(&Cast::from(Add(1))), "Add");
+    assert_eq!(
+        Casts::<Probe>::name(&Cast::from(ReplyDeferred(1))),
+        "ReplyDeferred"
+    );
+}

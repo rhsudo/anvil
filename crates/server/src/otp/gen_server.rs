@@ -135,11 +135,15 @@ pub trait HandleCast<M>: GenServer {
 /// A server's `Call` enum, sending each variant to its handler. Written by [`requests!`](crate::requests), never by
 /// hand.
 pub trait Calls<S: GenServer>: Send + 'static {
+    /// The request's name, for the slow-handler log.
+    fn name(&self) -> &'static str;
     fn dispatch(self, server: &mut S, me: &Ctx<S>) -> impl Future<Output = Flow> + Send;
 }
 
 /// A server's `Cast` enum, sending each variant to its handler. Written by [`casts!`](crate::casts), never by hand.
 pub trait Casts<S: GenServer>: Send + 'static {
+    /// The cast's name, for the slow-handler log.
+    fn name(&self) -> &'static str;
     fn dispatch(self, server: &mut S, me: &Ctx<S>) -> impl Future<Output = Flow> + Send;
 }
 
@@ -256,6 +260,20 @@ pub(crate) enum Envelope<S: GenServer> {
     /// The in-loop step of a [`Reply::then`].
     Step(Step<S>),
 }
+
+impl<S: GenServer> Envelope<S> {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Call(m) => m.name(),
+            Self::Cast(m) => m.name(),
+            Self::Info(_) => "an info message",
+            Self::Step(_) => "a reply's step",
+        }
+    }
+}
+
+/// A handler this slow holds up every message queued behind it: it is logged.
+const SLOW: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Where a handle's messages go now.
 pub(crate) enum State<S: GenServer> {
@@ -535,6 +553,7 @@ async fn run<S: GenServer>(
         };
         // `me` holds a sender, so the mailbox never closes while this runs.
         let Some(env) = env else { break Reason::Normal };
+        let (name, began) = (env.name(), std::time::Instant::now());
         let flow = match env {
             Envelope::Call(msg) => msg.dispatch(&mut server, &me).await,
             Envelope::Cast(msg) => msg.dispatch(&mut server, &me).await,
@@ -544,6 +563,15 @@ async fn run<S: GenServer>(
                 Flow::Continue
             }
         };
+        // Everything behind it in the mailbox waited this long: name it, so a stalled caller can be traced.
+        let took = began.elapsed();
+        if took >= SLOW {
+            eprintln!(
+                "anvil: {} spent {:.1} s on {name}",
+                std::any::type_name::<S>(),
+                took.as_secs_f64()
+            );
+        }
         if let Flow::Stop(reason) = flow {
             break reason;
         }
