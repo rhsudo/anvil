@@ -85,6 +85,9 @@ macro_rules! requests {
     ($server:ty, $call:ident {}) => {
         pub enum $call {}
         impl $crate::otp::Calls<$server> for $call {
+            fn name(&self) -> &'static str {
+                match *self {}
+            }
             async fn dispatch(self, _: &mut $server, _: &$crate::otp::Ctx<$server>) -> $crate::otp::Flow {
                 match self {}
             }
@@ -103,6 +106,9 @@ macro_rules! requests {
             }
         )+
         impl $crate::otp::Calls<$server> for $call {
+            fn name(&self) -> &'static str {
+                match self { $( $call::$msg(..) => stringify!($msg), )+ }
+            }
             async fn dispatch(self, server: &mut $server, me: &$crate::otp::Ctx<$server>) -> $crate::otp::Flow {
                 match self {
                     $( $call::$msg(m, from) =>
@@ -122,6 +128,9 @@ macro_rules! casts {
     ($server:ty, $cast:ident {}) => {
         pub enum $cast {}
         impl $crate::otp::Casts<$server> for $cast {
+            fn name(&self) -> &'static str {
+                match *self {}
+            }
             async fn dispatch(self, _: &mut $server, _: &$crate::otp::Ctx<$server>) -> $crate::otp::Flow {
                 match self {}
             }
@@ -137,6 +146,9 @@ macro_rules! casts {
             }
         )+
         impl $crate::otp::Casts<$server> for $cast {
+            fn name(&self) -> &'static str {
+                match self { $( $cast::$msg(..) => stringify!($msg), )+ }
+            }
             async fn dispatch(self, server: &mut $server, me: &$crate::otp::Ctx<$server>) -> $crate::otp::Flow {
                 match self {
                     $( $cast::$msg(m) =>
