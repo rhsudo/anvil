@@ -1143,8 +1143,16 @@ async fn a_purpose_session_gets_the_readers_memory_and_the_os_sandbox() {
         memory.to_string_lossy().as_ref(),
         "{settings}"
     );
-    // Its shell commands run unasked in the OS sandbox: the worktree, plus the repository's .git to commit.
+    // Its shell commands run unasked in the OS sandbox: the worktree, plus the repository's .git to commit. Where the
+    // OS has none (Linux without bubblewrap, as CI), no sandbox is asked for: Claude Code would refuse to start.
     let sandbox = &settings["sandbox"];
+    let available = cfg!(target_os = "macos")
+        || std::env::var_os("PATH")
+            .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("bwrap").is_file()));
+    if !available {
+        assert!(sandbox.is_null(), "{settings}");
+        return;
+    }
     assert_eq!(
         (
             &sandbox["enabled"],

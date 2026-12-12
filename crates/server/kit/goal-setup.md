@@ -75,7 +75,7 @@ Explore the code. Find the path to each fact: the files and systems involved, th
 Facts: 1, 2
 
 - [ ] <what to do> — verify: `<command that proves it>`
-- [ ] <what to check by hand> — verify: manual
+- [ ] <what the session checks and reports> — verify: evidence
 
 ## Group 2: <title>
 
@@ -90,9 +90,9 @@ Facts: 3
 
 The rules Anvil checks:
 - Groups are numbered 1, 2, 3… with no gaps. Each has at least one step.
-- Every step is one line: `- [ ] <text> — verify: \`<command>\`` or `— verify: manual`.
+- Every step is one line: `- [ ] <text> — verify: \`<command>\`` or `— verify: evidence`.
   - A command runs in the repository and passes when it exits 0.
-  - A fact marked `automated` needs a real command; use `manual` only for what a person must see.
+  - A fact marked `automated` needs a real command; use `evidence` only where no command can check it: the session checks it itself and says what it saw. No step waits on the reader (`verify: manual` is refused).
 - `Facts:` names accepted fact ids only, and every accepted fact is in some group.
 - Code blocks are ignored, so examples are safe inside them.
 

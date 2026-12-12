@@ -15,7 +15,7 @@
 //! Facts: 1, 2
 //!
 //! - [ ] <what to do> — verify: `<command>`
-//! - [ ] <what to check by hand> — verify: manual
+//! - [ ] <what the session checks and reports> — verify: evidence
 //!
 //! ## Risks
 //! ```
@@ -27,7 +27,10 @@ use serde::{Deserialize, Serialize};
 
 pub const GROUP_LINE: &str = "## Group 1: <title>";
 pub const FACTS_LINE: &str = "Facts: 1, 2";
-pub const STEP_LINE: &str = "- [ ] <what to do> — verify: `<command>` (or `verify: manual`)";
+/// No step waits on the reader: one without a command is checked by the session, which says what it saw.
+const MANUAL: &str = "`verify: manual` is gone: no step waits on the reader. Give a command, or write `verify: evidence` \
+     for a step the session checks itself and reports what it saw.";
+pub const STEP_LINE: &str = "- [ ] <what to do> — verify: `<command>` (or `verify: evidence`)";
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,7 +55,7 @@ pub struct Step {
     /// `N.M`: group N, step M.
     pub id: String,
     pub text: String,
-    /// The command that proves it; `None` for `verify: manual`.
+    /// The command that proves it; `None` for `verify: evidence` (the session checks it and says what it saw).
     pub verify: Option<String>,
 }
 
@@ -69,7 +72,7 @@ static GROUP: LazyLock<Regex> =
 static FACTS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^Facts:\s*(.*?)\s*$").expect("valid"));
 static STEP: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^- \[ \] (\S.*?)\s+(?:—|–|--?)\s+verify:\s*(?:`([^`]+)`|(manual))\s*$")
+    Regex::new(r"^- \[ \] (\S.*?)\s+(?:—|–|--?)\s+verify:\s*(?:`([^`]+)`|(evidence|manual))\s*$")
         .expect("valid")
 });
 
@@ -204,6 +207,10 @@ pub fn parse(md: &str, fact_ids: &[String]) -> Result<Plan, Vec<Issue>> {
                 ));
                 continue;
             };
+            if c.get(3).is_some_and(|m| m.as_str() == "manual") {
+                issues.push(issue(line, format!("Group {}", g.n), MANUAL.to_owned()));
+                continue;
+            }
             g.steps.push(Step {
                 id: format!("{}.{}", g.n, g.steps.len() + 1),
                 text: c[1].to_owned(),
@@ -279,6 +286,11 @@ pub fn steps(md: &str, n: u32) -> Result<Vec<Step>, Vec<Issue>> {
             continue;
         }
         match STEP.captures(raw) {
+            Some(c) if c.get(3).is_some_and(|m| m.as_str() == "manual") => issues.push(Issue {
+                line: i + 1,
+                path: path.clone(),
+                message: MANUAL.to_owned(),
+            }),
             Some(c) => steps.push(Step {
                 id: format!("{n}.{}", steps.len() + 1),
                 text: c[1].to_owned(),

@@ -331,7 +331,7 @@ const AFTER_FINDINGS: &str = "Next, in this order:\n\
 (Confirmed / Partly / Not a bug / Intended), concise code evidence, and whether the change introduced it, it was \
 there before, or it is deliberate scope.\n\
 2. Fix every Confirmed and Partly finding, each with a test that fails without the fix. Commit.\n\
-3. Call finish_group again: Anvil reruns the touched tests (there is no second review), and then the reader can Close.";
+3. Call finish_group again: Anvil reruns the touched tests (there is no second review), and the group closes when they pass.";
 
 /// finish_group: the touched tests, then (first round) the review. Ok: what the session reads next; Err: what it
 /// must fix first, or why Anvil refused.

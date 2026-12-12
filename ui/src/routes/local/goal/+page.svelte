@@ -82,14 +82,15 @@
 		if (stage === 'review') return `group ${j.group}`;
 		return (j.decision ?? 'not decided').replaceAll('_', ' ');
 	}
-	/** Group `n`'s plan-mode plan, once approved in Anvil (the draft gate): its latest draft if approved, else none. */
+	/** Group `n`'s plan: the session's recorded one (record_plan), or a plan-mode plan once approved in Anvil. */
 	function approvedDraft(n: number) {
 		const latest = (got?.stages ?? [])
 			.filter((s) => s.stage === 'draft')
 			.map((s) => ({ s, j: JSON.parse(s.json || '{}') as { decision?: string; proposal?: { group?: number } } }))
 			.filter(({ j }) => j.proposal?.group === n)
 			.sort((a, b) => b.s.n - a.s.n)[0];
-		return latest?.j.decision?.startsWith('approved') ? [latest.s] : [];
+		const d = latest?.j.decision ?? '';
+		return latest && (d.startsWith('approved') || d === 'recorded') ? [{ ...latest.s, recorded: d === 'recorded' }] : [];
 	}
 
 	async function continueAs(kind: string) {
@@ -207,9 +208,9 @@
 							<div class="flex flex-col gap-2 px-6 py-3">
 								{#if x.state === 'closed'}
 									{#if x.prUrl}
-										<p class="m-0 {caption}">Its PR waits for your merge (checked every minute). The next group can start now, from this group's branch.</p>
+										<p class="m-0 {caption}">Its commits are on the goal's PR, which waits for your merge (checked every minute). The next group starts in the goal's session, on the same branch.</p>
 									{:else}
-										<p class="m-0 text-[length:var(--type-control)] text-[var(--ds-warning)]">Nothing is merged: the next group starts from this group's branch.</p>
+										<p class="m-0 text-[length:var(--type-control)] text-[var(--ds-warning)]">Nothing is merged: the next group starts on this group's branch.</p>
 									{/if}
 								{:else if x.state === 'not_started' && x.locked}
 									<p class="m-0 {caption}">{x.locked}</p>
@@ -218,7 +219,7 @@
 								<GroupSteps goalId={id} steps={x.steps} running={x.state === 'running'} verifying={x.verifying} ontick={() => act(async () => {})} />
 								{#each approvedDraft(x.n) as approved (approved.n)}
 									<details class="border-y border-border/50" data-testid="approved-draft">
-										<summary class="cursor-pointer py-1.5 text-[length:var(--type-control)]">Approved plan</summary>
+										<summary class="cursor-pointer py-1.5 text-[length:var(--type-control)]">{approved.recorded ? 'Group plan' : 'Approved plan'}</summary>
 										<div {@attach fences} class="anvil-markdown pb-2">
 											<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
 											{@html approved.html}

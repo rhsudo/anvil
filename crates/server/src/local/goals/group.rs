@@ -56,7 +56,10 @@ pub(super) fn locked(progress: &str, groups: &[(i64, String)], n: i64) -> String
             .iter()
             .any(|(m, s)| *m == n - 1 && matches!(s.as_str(), "done" | "closed"))
     {
-        return format!("Waiting for group {}: close it, or Group done.", n - 1);
+        return format!(
+            "Starts in the goal's session when group {} closes (or after its Group done).",
+            n - 1
+        );
     }
     String::new()
 }
@@ -197,6 +200,8 @@ struct StartJob {
     kind: Kind,
     cwd: String,
     slug: String,
+    /// The goal's title: its PR's, opened when group 1 starts.
+    title: String,
     data: PathBuf,
     /// The previous group's branch after a Group done; `None`: the default branch, fetched.
     base: Option<String>,
@@ -209,6 +214,39 @@ struct StartJob {
     /// A one-shot's group has no steps yet: its plan, in plan mode, writes them and waits for the reader. A group of
     /// the goal's approved plan starts working at once.
     plan_mode: bool,
+    /// The goal's worktree, branch and open PR from an earlier group: every group of a goal works in them.
+    shared: Option<Shared>,
+}
+
+/// What a goal's groups share: one worktree on one branch, and its PR while that is open.
+struct Shared {
+    worktree: String,
+    branch: String,
+    pr: Option<(i64, String)>,
+}
+
+/// The default branch to start from, fetched from origin first when there is one.
+async fn fetched_default(cwd: &str) -> Result<String, AppError> {
+    let remotes = git_text(cwd, &["remote"]).await?;
+    if remotes.lines().any(|r| r == "origin") {
+        crate::local::git(cwd, &["fetch", "--quiet", "origin"]).await?;
+    }
+    crate::local::default_branch(cwd).await.ok_or_else(|| {
+        AppError::Precondition(
+            "No default branch to start from (origin/HEAD, main, master…).".into(),
+        )
+    })
+}
+
+/// Another group of the goal is still to do: the goal's worktree and branch stay for it.
+async fn goal_continues(pool: &SqlitePool, goal: &str, n: i64) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND n != ? AND state NOT IN ('done', 'carried'))",
+    )
+    .bind(goal)
+    .bind(n)
+    .fetch_one(pool)
+    .await
 }
 
 impl StartJob {
@@ -226,35 +264,31 @@ impl StartJob {
 
     /// Makes (or reuses) the worktree, writes the goal's copy into it, and starts the group session.
     async fn run(
-        self,
+        mut self,
         pool: SqlitePool,
         ledger: Ledger,
         terminals: Terminals,
     ) -> Result<String, AppError> {
-        let path = self.path();
+        let shared = self.shared.take();
+        let path = shared
+            .as_ref()
+            .map_or_else(|| self.path(), |s| PathBuf::from(&s.worktree));
         let path_s = path.to_string_lossy().into_owned();
-        let branch = format!(
-            "{}{}-{}",
-            crate::itsaplan::mirror::branch_prefix(&pool, &self.goal).await?,
-            self.slug,
-            self.n
-        );
-        let base = match self.base.clone() {
-            Some(b) => b,
-            None => {
-                let remotes = git_text(&self.cwd, &["remote"]).await?;
-                if remotes.lines().any(|r| r == "origin") {
-                    crate::local::git(&self.cwd, &["fetch", "--quiet", "origin"]).await?;
-                }
-                crate::local::default_branch(&self.cwd)
-                    .await
-                    .ok_or_else(|| {
-                        AppError::Precondition(
-                            "No default branch to start from (origin/HEAD, main, master…).".into(),
-                        )
-                    })?
-            }
+        let branch = match &shared {
+            Some(s) => s.branch.clone(),
+            None => format!(
+                "{}{}-{}",
+                crate::itsaplan::mirror::branch_prefix(&pool, &self.goal).await?,
+                self.slug,
+                self.n
+            ),
         };
+        let base = match (&shared, self.base.clone()) {
+            (Some(_), _) => self.merge_default(&path_s).await?,
+            (None, Some(b)) => b,
+            (None, None) => fetched_default(&self.cwd).await?,
+        };
+        let pr = shared.and_then(|s| s.pr);
         // A worktree left by an earlier start (or a Cancel that kept it) is reused as it is.
         if !path.is_dir() {
             if let Some(parent) = path.parent() {
@@ -319,6 +353,15 @@ impl StartJob {
             .bind(self.n)
             .execute(&mut *tx)
             .await?;
+            if let Some((number, url)) = &pr {
+                sqlx::query("UPDATE goal_groups SET pr_number = ?, pr_url = ? WHERE goal_id = ? AND n = ?")
+                    .bind(number)
+                    .bind(url)
+                    .bind(&self.goal)
+                    .bind(self.n)
+                    .execute(&mut *tx)
+                    .await?;
+            }
             let change = group_change(
                 &self.goal,
                 self.n,
@@ -341,6 +384,33 @@ impl StartJob {
             return Err(e);
         }
         Ok(session)
+    }
+
+    /// A later group starts on the goal's branch with the default branch merged in (a merge, not a rebase: the earlier
+    /// groups' commits stay as they were pushed). A conflict is left to the session: the merge is undone and its brief
+    /// says to merge, resolve and commit, or to ask the reader. The group's base is the commit it starts from.
+    async fn merge_default(&mut self, worktree: &str) -> Result<String, AppError> {
+        let main = fetched_default(&self.cwd).await?;
+        if crate::local::git(worktree, &["merge", "--no-edit", "--quiet", &main])
+            .await
+            .is_err()
+        {
+            let files = git_text(worktree, &["diff", "--name-only", "--diff-filter=U"])
+                .await
+                .unwrap_or_default();
+            crate::local::git(worktree, &["merge", "--abort"]).await?;
+            let named = files
+                .lines()
+                .map(|f| format!("`{f}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.brief += &format!(
+                "\n## Before the steps: merge {main}\n\nMerging {main} into this branch conflicts in {named}. Run \
+                 `git merge {main}`, resolve it and commit. If you can't resolve it, send the reader an inbox thread \
+                 (`inbox_send`) naming the files, and wait for their answer.\n"
+            );
+        }
+        git_text(worktree, &["rev-parse", "HEAD"]).await
     }
 
     /// `goals/<slug>/` in the worktree: the brief and the setup stages, kept out of Git by the repository's exclude.
@@ -393,7 +463,8 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
     let title = mine.map(|g| g.title.as_str()).unwrap_or_default();
     let mut out = format!(
         "# Group {n} of {}: {title}\n\n## The goal\n\n{}\n\nThe goal is done when every group's steps pass. This \
-         group is done when every step below passes and the reader closes your session.\n",
+         group closes when every step below passes and finish_group passes; the goal's next group then starts in this \
+         session, worktree and branch, with its own brief.\n",
         goal.slug, goal.title
     );
     if let Some(g) = mine {
@@ -432,7 +503,7 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
         for s in steps {
             let check = match &s.verify {
                 Some(v) => format!("`{v}`"),
-                None => "manual (the reader ticks it)".into(),
+                None => "evidence (you check it and say what you saw)".into(),
             };
             out += &format!("- [ ] {} {} — verify: {check}\n", s.id, s.text);
         }
@@ -476,7 +547,8 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
                 (_, "reader") => format!(
                     "Group done, not merged{}",
                     if i64::from(g.n) == n - 1 {
-                        ": you start from its branch"
+                        ": you start from the goal's branch if its worktree is still there, else from the default \
+                         branch"
                     } else {
                         ""
                     }
@@ -663,7 +735,17 @@ async fn check_commits(worktree: &str, base: &str) -> Result<(), AppError> {
         ));
     }
     let range = format!("{base}..HEAD");
-    let log = git_text(worktree, &["log", "--format=%H%x1f%ae%x1f%B%x1e", &range]).await?;
+    // First parent: a merge of the default branch is checked, not the commits it brings in.
+    let log = git_text(
+        worktree,
+        &[
+            "log",
+            "--first-parent",
+            "--format=%H%x1f%ae%x1f%B%x1e",
+            &range,
+        ],
+    )
+    .await?;
     let mut problems = vec![];
     for record in log.split('\x1e').map(str::trim).filter(|r| !r.is_empty()) {
         let mut parts = record.splitn(3, '\x1f');
@@ -772,7 +854,7 @@ impl GoalsServer {
         let issue = issue_ref(&filed, &repo);
         let review = finish::pr_section(&got, n, session);
         let key = crate::itsaplan::mirror::issue_key(self.pool(), goal).await?;
-        Ok(pr_text(
+        let mut pr = pr_text(
             &got,
             &plan,
             &facts,
@@ -780,7 +862,20 @@ impl GoalsServer {
             &review,
             issue.as_deref(),
             key.as_deref(),
-        ))
+        );
+        // A goal of several groups has one PR: the goal's title, `WIP:` while a group is still to close.
+        if got.groups.len() > 1 {
+            let more = got.groups.iter().any(|g| {
+                i64::from(g.n) != n && !matches!(g.state.as_str(), "closed" | "done" | "carried")
+            });
+            let title = got
+                .goal
+                .as_option()
+                .map(|g| g.title.clone())
+                .unwrap_or_default();
+            pr.title = format!("{}{title}", if more { "WIP: " } else { "" });
+        }
+        Ok(pr)
     }
 
     /// The group's next open step: its id and verify command (`None`: manual).
@@ -829,10 +924,11 @@ impl GoalsServer {
             return Err(AppError::Precondition(group.locked.clone()));
         }
         let previous = got.groups.iter().find(|g| i64::from(g.n) == m.n - 1);
-        // shortcut: a group started on an unmerged branch has its PR show the previous group's commits until that
-        // one merges (squash); merge main into it then. One PR per goal removes this.
+        // Without the earlier group's worktree (removed by hand, or by an older build), the group starts a branch of
+        // its own: from that group's while its PR waits (closed), else from the default branch. A Group done branch
+        // may never have been pushed or reviewed, so neither its commits nor a PR into it are this group's.
         let base = previous
-            .filter(|p| (p.state == "closed" || p.done_by == "reader") && !p.branch.is_empty())
+            .filter(|p| p.state == "closed" && !p.branch.is_empty())
             .map(|p| p.branch.clone());
         let plan: Plan = self
             .latest(&m.goal_id, "groups")
@@ -848,12 +944,29 @@ impl GoalsServer {
                 None => stages.push((s.stage.clone(), s.markdown.clone())),
             }
         }
+        let earlier: Option<(String, String, String, Option<i64>, String)> = sqlx::query_as(
+            "SELECT worktree, branch, done_by, pr_number, pr_url FROM goal_groups WHERE goal_id = ? AND n < ? \
+             AND worktree != '' AND branch != '' AND state IN ('closed', 'done') ORDER BY n DESC LIMIT 1",
+        )
+        .bind(&m.goal_id)
+        .bind(m.n)
+        .fetch_optional(self.pool())
+        .await?;
+        let shared = earlier
+            .filter(|(worktree, ..)| Path::new(worktree).is_dir())
+            .map(|(worktree, branch, done_by, number, url)| Shared {
+                worktree,
+                branch,
+                // A merged PR is finished: the branch's next commits open a new one at Close.
+                pr: number.filter(|_| done_by != "merge").map(|n| (n, url)),
+            });
         Ok(StartJob {
             goal: m.goal_id.clone(),
             n: m.n,
             kind,
             cwd: goal.cwd,
             slug: goal.slug,
+            title: goal.title,
             data: self.data_dir(),
             base,
             command: self.terminals.command(kind).await?,
@@ -861,6 +974,7 @@ impl GoalsServer {
             stages,
             driver: m.driver.clone(),
             plan_mode: group.steps.is_empty(),
+            shared,
         })
     }
 
@@ -965,6 +1079,7 @@ impl GoalsServer {
         .await?;
         let next = steps.iter().find(|s| s.3.is_none()).map(|s| s.0.clone());
         Ok(json!({
+            "goal": r.goal,
             "group": r.n,
             "state": "running",
             "worktree": r.worktree,
@@ -1009,6 +1124,26 @@ impl GoalsServer {
         );
         ledger::record(&mut tx, &Actor::Session(session.to_owned()), change).await?;
         self.ledger.commit(tx).await
+    }
+
+    /// `record_plan`: the session's plan for its group, shown on the goal page with the group. No approval: the goal's
+    /// approved plan is the group's; this says how the session goes about it.
+    async fn record_plan(&self, session: &str, plan: &str) -> Result<(), AppError> {
+        let r = self.running(session).await?;
+        let plan = plan.trim();
+        if plan.is_empty() {
+            return Err(AppError::Invalid("The plan is empty: write it.".into()));
+        }
+        let md = format!("# Plan: group {}\n\n{plan}", r.n);
+        self.put_stage(
+            session,
+            &r.goal,
+            "draft",
+            &md,
+            &json!({ "proposal": { "markdown": plan, "group": r.n }, "decision": "recorded" }),
+        )
+        .await?;
+        Ok(())
     }
 
     /// A group session asks the reader to tick a manual step, saying what to check: the inbox shows it until it's
@@ -1139,6 +1274,13 @@ impl GoalsServer {
     /// The reader's way past any group, in any state but done: its work landed elsewhere, or it isn't needed. A running
     /// group's own session ends; a repository session working on it carries on.
     async fn group_done(&self, goal: &str, n: i64) -> Result<(), AppError> {
+        // A finish_group or a verify still works in the worktree, which Group done may remove.
+        if self.busy.contains(goal) {
+            return Err(AppError::Precondition(
+                "finish_group or a step's verify is running for this goal: Stop it (or let it end), then Group done."
+                    .into(),
+            ));
+        }
         let mut tx = crate::begin(self.pool()).await?;
         let was: Option<(String, Option<String>)> =
             sqlx::query_as("SELECT state, session_id FROM goal_groups WHERE goal_id = ? AND n = ?")
@@ -1175,6 +1317,9 @@ impl GoalsServer {
             && let Err(e) = self.terminals.end(&session, "cancelled").await
         {
             eprintln!("anvil: ending group {n}'s session after Group done failed: {e:?}");
+        }
+        if goal_continues(self.pool(), goal, n).await? {
+            return Ok(());
         }
         let (worktree, cwd): (String, String) = sqlx::query_as(
             "SELECT gg.worktree, g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
@@ -1417,8 +1562,23 @@ async fn check_merged(
             }
         };
         if !pr.merged {
-            // Closed without a merge: its worktree goes; the branch stays, as the group does, for the reader.
+            // Closed without a merge: no later group commits to it (one still running drops it, so its Close opens a new
+            // PR), and it is no longer watched; the group keeps its link. Its worktree goes once no group of the goal
+            // needs it; the branch stays, as the group does, for the reader.
             if pr.state == anvil_core::workbench::PrState::Closed {
+                sqlx::query(
+                    "UPDATE goal_groups SET pr_number = NULL, \
+                     pr_url = CASE WHEN state IN ('running', 'not_started') THEN '' ELSE pr_url END \
+                     WHERE goal_id = ? AND pr_number = ?",
+                )
+                .bind(&goal)
+                .bind(number)
+                .execute(&pool)
+                .await?;
+            }
+            if pr.state == anvil_core::workbench::PrState::Closed
+                && !goal_continues(&pool, &goal, n).await?
+            {
                 let forgejo = Actor::System("forgejo");
                 remove_worktree(
                     &pool,
@@ -1441,6 +1601,16 @@ async fn check_merged(
         .bind(n)
         .execute(&mut *tx)
         .await?;
+        // A group still on the goal's branch had this PR too: merged, it is finished, so that group's Close opens a
+        // new one.
+        sqlx::query(
+            "UPDATE goal_groups SET pr_number = NULL, pr_url = '' WHERE goal_id = ? AND pr_number = ? \
+             AND state IN ('running', 'not_started')",
+        )
+        .bind(&goal)
+        .bind(number)
+        .execute(&mut *tx)
+        .await?;
         if done.rows_affected() > 0 {
             let change = group_change(
                 &goal,
@@ -1455,6 +1625,10 @@ async fn check_merged(
             goal_done(&mut tx, &forgejo, &goal).await?;
         }
         ledger.commit(tx).await?;
+        // The goal's worktree and branch stay until its last group is done.
+        if goal_continues(&pool, &goal, n).await? {
+            continue;
+        }
         // The worktree first: git won't delete a branch a worktree has checked out.
         remove_worktree(
             &pool,
@@ -1579,7 +1753,24 @@ async fn close(
     }
     if publish && opened.is_none() {
         let forgejo = crate::review::pr::client(&pool).await?;
-        let base = r.base.strip_prefix("origin/").unwrap_or(&r.base);
+        // A group on the goal's branch has a commit as its base: its PR goes into the default branch.
+        let into = if git_text(
+            &r.cwd,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{}^{{commit}}", r.base),
+            ],
+        )
+        .await
+        .is_ok_and(|sha| sha == r.base)
+        {
+            fetched_default(&r.cwd).await?
+        } else {
+            r.base.clone()
+        };
+        let base = into.strip_prefix("origin/").unwrap_or(&into);
         let (number, url) = crate::forgejo::host::create_pull(
             &forgejo, &repo, &r.branch, base, &pr.title, &pr.body,
         )
@@ -1616,6 +1807,33 @@ async fn close(
     ledger.commit(tx).await
 }
 
+/// A cancelled group on the goal's branch whose Close pushed before it failed: origin holds commits its base doesn't,
+/// so the restart's push would be refused. Origin's branch goes back to the base (the group's own push undone; the
+/// goal's PR stays open). The only force-push, with a lease on what origin holds.
+async fn rewind_origin(r: &Running) -> Result<(), AppError> {
+    if r.branch.is_empty()
+        || !git_text(&r.cwd, &["remote"])
+            .await?
+            .lines()
+            .any(|l| l == "origin")
+    {
+        return Ok(());
+    }
+    let listed = git_text(&r.cwd, &["ls-remote", "--heads", "origin", &r.branch]).await?;
+    let Some(theirs) = listed.split_whitespace().next() else {
+        return Ok(());
+    };
+    let contained =
+        crate::local::git(&r.cwd, &["merge-base", "--is-ancestor", theirs, &r.base]).await;
+    if contained.is_ok() {
+        return Ok(());
+    }
+    let lease = format!("--force-with-lease=refs/heads/{}:{theirs}", r.branch);
+    let refspec = format!("{}:refs/heads/{}", r.base, r.branch);
+    crate::local::git(&r.cwd, &["push", "--quiet", &lease, "origin", &refspec]).await?;
+    Ok(())
+}
+
 /// Cancel off the loop: the work is saved as a patch, the worktree and branch go, and the group is not started
 /// again. Work that cannot be saved keeps its worktree; the group is reset either way, and what went wrong returned.
 async fn cancel(
@@ -1644,9 +1862,20 @@ async fn cancel(
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    // The goal's worktree, shared with its earlier groups: only this group's work goes (saved, then reset to where the
+    // group started); the worktree, the branch on origin and the goal's PR stay.
+    let shared: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND n != ? AND worktree = ?)",
+    )
+    .bind(&r.goal)
+    .bind(r.n)
+    .bind(&r.worktree)
+    .fetch_one(&pool)
+    .await?;
     // A Close that failed after its push left the branch on origin (and maybe a PR): a restart starts from the base
     // again, so the old branch would refuse its push.
-    if !r.branch.is_empty()
+    if !shared
+        && !r.branch.is_empty()
         && !crate::local::issues::repo_of(&pool, &r.cwd)
             .await
             .is_empty()
@@ -1676,7 +1905,7 @@ async fn cancel(
     .bind(r.n)
     .fetch_optional(&pool)
     .await?;
-    if let Some((number, url)) = opened {
+    if let Some((number, url)) = opened.filter(|_| !shared) {
         problems.push(format!(
             "PR #{number} lost its branch on origin, which Forgejo usually closes it for; if it is still open, close it \
              there ({url})"
@@ -1700,6 +1929,24 @@ async fn cancel(
         kept = r.worktree.clone();
     } else if Path::new(&r.worktree).is_dir() {
         match save_patch(&r, &data).await {
+            Ok(p) if shared => {
+                patch = p;
+                kept = r.worktree.clone();
+                for args in [
+                    &["reset", "--quiet", "--hard", r.base.as_str()][..],
+                    &["clean", "-fdq"],
+                ] {
+                    if let Err(e) = crate::local::git(&r.worktree, args).await {
+                        problems.push(format!("git {} failed: {e:?}", args.join(" ")));
+                    }
+                }
+                if let Err(e) = rewind_origin(&r).await {
+                    problems.push(format!(
+                        "putting branch {} on origin back failed: {e:?}",
+                        r.branch
+                    ));
+                }
+            }
             Ok(p) => {
                 patch = p;
                 let branch = on_branch;
@@ -1726,11 +1973,13 @@ async fn cancel(
     let mut tx = crate::begin(&pool).await?;
     sqlx::query(
         "UPDATE goal_groups SET state = 'not_started', patch_path = ?, worktree = ?, notes = '', \
-         pr_number = NULL, pr_url = '', finished_head = '', finishing = '', base_fails = '[]', skips = '[]' \
-         WHERE goal_id = ? AND n = ?",
+         pr_number = CASE WHEN ? THEN pr_number END, pr_url = CASE WHEN ? THEN pr_url ELSE '' END, \
+         finished_head = '', finishing = '', base_fails = '[]', skips = '[]' WHERE goal_id = ? AND n = ?",
     )
     .bind(&patch)
     .bind(&kept)
+    .bind(shared)
+    .bind(shared)
     .bind(&r.goal)
     .bind(r.n)
     .execute(&mut *tx)
@@ -1901,8 +2150,18 @@ impl HandleCall<goal::StartGroup> for GoalsServer {
             self.terminals.clone(),
             m.goal_id,
         );
+        let first = (m.n == 1).then(|| job.title.clone());
         Reply::then(async move {
-            let started = job.run(pool, ledger, terminals).await;
+            let started = job.run(pool.clone(), ledger.clone(), terminals).await;
+            // The goal's one PR, as `WIP:` until its last group: a failure only waits for Close to open it.
+            if started.is_ok()
+                && let Some(title) = first
+                && let Err(e) = open_goal_pr(&pool, &ledger, &goal, &title).await
+            {
+                eprintln!(
+                    "anvil: opening goal {goal}'s PR at its start failed, Close opens it: {e:?}"
+                );
+            }
             move |s: &mut GoalsServer| {
                 s.busy.remove(&goal);
                 started
@@ -1931,8 +2190,27 @@ async fn undo_start(cwd: &str, worktree: &Path, branch: &str, pushed: bool) {
 }
 
 /// The description of a PR opened at start, until Close writes the session's notes.
-const PLACEHOLDER: &str = "Opened when the one-shot session started; the group is still running, so this is a draft \
-     (`WIP:`). Close replaces this title and description with the group's.";
+const PLACEHOLDER: &str = "Opened when the goal's first group started; its groups are still running, so this is a \
+     draft (`WIP:`). Each group's Close replaces this description with its own.";
+
+/// When group 1 starts on a repository on Forgejo: the goal's PR, unless the group has one.
+async fn open_goal_pr(
+    pool: &SqlitePool,
+    ledger: &Ledger,
+    goal: &str,
+    title: &str,
+) -> Result<(), AppError> {
+    let (cwd, opened): (String, Option<i64>) = sqlx::query_as(
+        "SELECT g.cwd, gg.pr_number FROM goals g JOIN goal_groups gg ON gg.goal_id = g.id WHERE g.id = ? AND gg.n = 1",
+    )
+    .bind(goal)
+    .fetch_one(pool)
+    .await?;
+    if opened.is_some() || crate::local::issues::repo_of(pool, &cwd).await.is_empty() {
+        return Ok(());
+    }
+    open_pr_at_start(pool, ledger, goal, title).await
+}
 
 /// Open PR at start (One-shot): the new branch, with an empty start commit as the reader when it has none (Forgejo
 /// opens no PR without one), pushed and opened as a PR with the issue's title.
@@ -2203,6 +2481,16 @@ impl HandleCall<goal::RecordDeviation> for GoalsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::RecordDeviation> {
         Reply::now(self.record_deviation(&m.session, &m.text).await)
+    }
+}
+
+impl HandleCall<goal::RecordPlan> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::RecordPlan,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::RecordPlan> {
+        Reply::now(self.record_plan(&m.session, &m.plan).await)
     }
 }
 
@@ -2521,7 +2809,7 @@ mod tests {
     fn groups_start_one_at_a_time_in_order() {
         let g = groups(&["not_started", "not_started"]);
         assert_eq!(locked("ready", &g, 1), "");
-        assert!(locked("ready", &g, 2).starts_with("Waiting for group 1"));
+        assert!(locked("ready", &g, 2).contains("when group 1 closes"));
         assert!(locked("setup", &g, 1).contains("setup"));
         let g = groups(&["running", "not_started"]);
         assert!(locked("ready", &g, 2).starts_with("Group 1 is running"));
@@ -2530,6 +2818,6 @@ mod tests {
         assert_eq!(locked("ready", &g, 2), "");
         let g = groups(&["done", "not_started", "not_started"]);
         assert_eq!(locked("ready", &g, 2), "");
-        assert!(locked("ready", &g, 3).starts_with("Waiting for group 2"));
+        assert!(locked("ready", &g, 3).contains("when group 2 closes"));
     }
 }

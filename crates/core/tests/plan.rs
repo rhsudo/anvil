@@ -22,7 +22,7 @@ Adds the endpoint.
 Facts: 1, 2
 
 - [ ] Add the route — verify: `cargo test -p anvil-server --test api`
-- [ ] Check it by hand — verify: manual
+- [ ] Check it by hand — verify: evidence
 
 ## Group 2: UI
 
@@ -147,7 +147,7 @@ fn every_issue_comes_back_at_once_in_line_order() {
 
 #[test]
 fn a_one_shot_plan_gives_its_step_lines_in_order_and_refuses_unclear_ones() {
-    let md = "Approach.\n\n```\n- [ ] fenced — verify: `no`\n```\n\n- [ ] Add a — verify: `test -f a`\n- [ ] Look — verify: manual\n";
+    let md = "Approach.\n\n```\n- [ ] fenced — verify: `no`\n```\n\n- [ ] Add a — verify: `test -f a`\n- [ ] Look — verify: evidence\n";
     assert_eq!(
         steps(md, 1).unwrap(),
         [
@@ -168,4 +168,21 @@ fn a_one_shot_plan_gives_its_step_lines_in_order_and_refuses_unclear_ones() {
     assert!(bad[0].message.contains("unclear"));
     let none = steps("Just prose.", 1).unwrap_err();
     assert!(none[0].message.contains("no steps"));
+}
+
+/// No step waits on the reader: `verify: manual` is refused with the fix, in a goal's plan and a one-shot's.
+#[test]
+fn a_manual_step_is_refused_and_evidence_is_its_replacement() {
+    let md = "## Group 1: A\n\nFacts: 1\n\n- [ ] Look — verify: manual\n";
+    let issues = refused(md, &["1"]);
+    assert!(
+        issues
+            .iter()
+            .any(|i| i.message.contains("verify: evidence")),
+        "{issues:#?}"
+    );
+    let bad = steps("- [ ] Look — verify: manual\n", 1).unwrap_err();
+    assert!(bad[0].message.contains("verify: evidence"), "{bad:#?}");
+    let ok = steps("- [ ] Look — verify: evidence\n", 1).unwrap();
+    assert_eq!(ok[0].verify, None);
 }

@@ -643,6 +643,15 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
+    /// `record_plan`: the session's plan for its group, on the goal page.
+    pub async fn record_plan(&self, session: &str, plan: &str) -> Result<(), AppError> {
+        let msg = goal::RecordPlan {
+            session: session.to_owned(),
+            plan: plan.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
     pub async fn record_deviation(&self, session: &str, text: &str) -> Result<(), AppError> {
         let msg = goal::RecordDeviation {
             session: session.to_owned(),
@@ -814,6 +823,10 @@ pub mod goal {
         pub session: String,
         pub text: String,
     }
+    pub struct RecordPlan {
+        pub session: String,
+        pub plan: String,
+    }
     pub struct FinishBegin {
         pub session: String,
         pub notes: String,
@@ -884,6 +897,7 @@ pub mod goal {
         GroupStatus => Result<Value, AppError>, timeout = INFINITY;
         CompleteStep => Result<(bool, String), AppError>, timeout = INFINITY;
         RecordDeviation => Result<(), AppError>, timeout = INFINITY;
+        RecordPlan => Result<(), AppError>, timeout = INFINITY;
         FinishBegin => Result<super::group::finish::Job, AppError>, timeout = INFINITY;
         FinishStep => Result<(), AppError>, timeout = INFINITY;
         FinishEnd => (), timeout = INFINITY;

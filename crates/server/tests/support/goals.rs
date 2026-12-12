@@ -288,7 +288,7 @@ Facts: 1
 
 Facts: 2
 
-- [ ] Show a progress bar — verify: manual
+- [ ] Show a progress bar — verify: evidence
 
 ## Risks
 
