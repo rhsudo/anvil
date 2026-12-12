@@ -1194,7 +1194,7 @@ impl TerminalsServer {
         } else {
             resume_argv(kind, command, resume).map_err(AppError::Invalid)?
         };
-        let argv = self.with_anvil(kind, purpose, built);
+        let argv = self.with_anvil(kind, purpose, Path::new(cwd), built);
         {
             let env = self.env(kind, purpose, &id);
             self.spawn(&id, &argv, cwd, size, env).await?;
@@ -1291,6 +1291,7 @@ impl TerminalsServer {
         let argv = self.with_anvil(
             kind,
             &purpose,
+            Path::new(&cwd),
             resume_argv(kind, &command, &agent).map_err(AppError::Precondition)?,
         );
         let env = self.env(kind, &purpose, id);
@@ -1413,13 +1414,19 @@ impl TerminalsServer {
         }
     }
 
-    /// An ordinary or repository session's command gets Anvil's additions for this launch, before its own arguments
-    /// (a purpose session has them in Anvil's CLI directory).
-    fn with_anvil(&self, kind: Kind, purpose: &str, mut argv: Vec<String>) -> Vec<String> {
+    /// A session's command gets Anvil's additions for this launch, before its own arguments: an ordinary or repository
+    /// session's MCP server and settings; a purpose session (the rest is in Anvil's CLI directory) the reader's memory.
+    fn with_anvil(
+        &self,
+        kind: Kind,
+        purpose: &str,
+        cwd: &Path,
+        mut argv: Vec<String>,
+    ) -> Vec<String> {
         let added = match purpose {
             "" => self.shared.cli.terminal_args(kind),
             REPO => self.shared.cli.repo_args(kind),
-            _ => return argv,
+            _ => self.shared.cli.purpose_args(kind, cwd),
         };
         if !argv.is_empty() {
             let at = argv

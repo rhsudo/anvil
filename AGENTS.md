@@ -14,6 +14,28 @@ Plans and progress notes for each goal are local and not in this repository (`go
 6. AI runs only when the user asks, and every run can be seen and stopped: no hidden background model work.
 7. Never log, print or return the Forgejo token, the itsaplan API key or the MCP token. The itsaplan key never reaches a session (`docs/decisions.md`, itsaplan). The terminal WebSocket's token is the one returned, by `GetTerminalToken` only, and is never logged or printed (`docs/decisions.md`, Agent terminals). The MCP token reaches only the terminal agents Anvil starts (Claude Code or pi, any purpose; never a shell or a scripted agent), through their environment (`docs/decisions.md`, "Terminal agents get Anvil's tools").
 
+## What you may do without asking
+
+The rules above and below are the hard limits. Inside them, act; the reader follows along and says so when they
+disagree. Don't ask first, and don't explain why something is safe before doing it:
+
+- **Your branch:** commit, push, open its PR with `tea`, merge `origin/main` into it or rebase onto it.
+- **Red CI on a PR:** read the job log, fix it, push, then report. On a PR set to merge on success, a push that isn't
+  a CI fix needs the reader first.
+- **What the tests need:** `scripts/prepare-worktree.sh` (each package's `npm ci`, the workbench server), cargo builds,
+  Playwright on your own `ANVIL_E2E_PORT`, a demo on `127.0.0.1:7879` with a temp database. The downloads it makes are
+  pinned and checked.
+- **Reading:** any file in the repository; the reader's database with `sqlite3 -readonly`; Forgejo through `tea api`
+  (a sandbox instance: fixtures may be fetched from it); CI logs.
+- **Inside an approved plan:** implementation details are yours. A departure goes in `record_deviation` and the work
+  goes on; ask only when the plan's outcome would change.
+- **The bar is unit and integration tests.** Real-CLI and manual checks are deferred on purpose unless a step names
+  one.
+- **A bug outside your work:** fix it when it is small and in your way; otherwise `issue_create` and carry on.
+
+Still the reader's: approving a plan and a PR, merging (never yours), writes to the reader's services (itsaplan through
+`propose_itsaplan`; anything on the reader's own server), and deleting anything you didn't create.
+
 ## Commands
 
 ```sh

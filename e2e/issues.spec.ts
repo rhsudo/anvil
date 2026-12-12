@@ -331,7 +331,8 @@ test('a New issue session comes back after exit; Close saves its issue, Cancel d
 		await expect(page.getByRole('button', { name: 'Stop', exact: true })).toBeHidden();
 		await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeHidden();
 		await say(page, 'exit');
-		await expect(screen(page)).toContainText(`argv:--resume|${id}`);
+		// After the memory settings Anvil adds to a purpose session.
+		await expect(screen(page)).toContainText(`|--resume|${id}`);
 		await expect(screen(page)).toContainText('ready');
 
 		// Approved, Close appears; it saves the issue and ends the session.

@@ -106,13 +106,14 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
         ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
         ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
         ("CLAUDE_CODE_DISABLE_CRON", "1"),
-        ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
         ("CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH", "1"),
         ("PONYTAIL_DEFAULT_MODE", "ultra"),
     ] {
         assert_eq!(s["env"][key], value, "{key}");
     }
     assert!(s["env"]["CLAUDE_CODE_DISABLE_1M_CONTEXT"].is_null());
+    // Memory is on: a purpose session gets the reader's for its repository (`purpose_args`).
+    assert!(s["env"]["CLAUDE_CODE_DISABLE_AUTO_MEMORY"].is_null());
     // pi reads the reader's `~/.agents/skills` whatever its directory: excluded by absolute path.
     let pi_settings = || -> Value {
         serde_json::from_str(&std::fs::read_to_string(root.join("pi/settings.json")).unwrap())
