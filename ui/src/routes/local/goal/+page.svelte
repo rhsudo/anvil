@@ -228,7 +228,7 @@
 								{#if x.finishing}
 									<p class="m-0 text-[length:var(--type-control)]" role="status">finish_group: {finishing[x.finishing] ?? x.finishing}…</p>
 								{:else if x.finished && x.state === 'running'}
-									<p class="m-0 text-[length:var(--type-control)]" data-testid="finished">finish_group passed: the session can Close.</p>
+									<p class="m-0 text-[length:var(--type-control)]" data-testid="finished">finish_group passed, but its close refused (the session says why): fix it, then Close.</p>
 								{/if}
 								{#each x.skippable as command (command)}
 									<form

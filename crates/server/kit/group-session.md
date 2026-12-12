@@ -11,9 +11,9 @@ Anything else that needs the reader (a question, a decision, a blocker) goes to 
 
 ## 1. Plan first
 
-You start in plan mode. Read the brief and the code it touches, then write a short plan: how you will do each step, in order. Ask the reader when something is unclear. Exit plan mode with your plan (Claude Code: ExitPlanMode; pi: exit_plan_mode). The plan waits for the reader in Anvil: approved, you leave plan mode; denied, you get their feedback, revise, and exit plan mode again. Do no work until it is approved: complete_step refuses until then. Once approved, call **group_status**: its `draft` has any feedback the reader approved it with.
+The goal's plan, which the reader approved, is this group's plan: read the brief and the code it touches, then start on the steps. No plan mode and no approval. Plan for yourself only where it makes the group's result better. A blocker (a question only the reader can answer) goes to the inbox with **inbox_send**; everything else, decide, and record a departure from the plan with **record_deviation**.
 
-A one-shot's brief lists no steps: you write them. Put each in your plan on its own line, as `- [ ] <what to do> — verify: `<command>`` (or `— verify: manual` for what the reader checks by hand). Anvil refuses a plan without them, and once the plan is approved its step lines become the group's steps, 1.1, 1.2… in order.
+A one-shot's brief lists no steps: you start in plan mode and write them. Put each in your plan on its own line, as `- [ ] <what to do> — verify: `<command>`` (or `— verify: manual` for what the reader checks by hand). Anvil refuses a plan without them, and once the plan is approved its step lines become the group's steps, 1.1, 1.2… in order.
 
 ## 2. Work the steps in order
 
@@ -47,5 +47,5 @@ When every step passes and the tree is clean (everything committed), finish thro
    - **Red tests:** the output of each failing command, and whether it fails on the base too. Fix the cause, commit, and call finish_group again. A test that fails on the base too may be skipped only by the reader, with a reason, on the goal page.
    - **Findings:** don't fix anything yet. Check each finding against the code, then call **record_verdicts** with a report: a verdict per finding (Confirmed / Partly / Not a bug / Intended), concise code evidence, and whether the change introduced it, it was there before, or it is deliberate scope.
 2. Fix every Confirmed and Partly finding, each with a test that fails without the fix, and commit. Not a bug and Intended are not fixed: their evidence is the record, and the reader can overrule on the PR.
-3. Call **finish_group** again: Anvil reruns only the touched tests (one review round). Green says `finished`.
-4. Stop. The reader closes the session: Anvil checks the commits and opens the PR with the findings, your verdicts and the fixes. In a repository session, call **group_close** yourself: the reader's gate is the PR.
+3. Call **finish_group** again: Anvil reruns only the touched tests (one review round). Green says `finished`, and the group is closed with it: Anvil checks the commits, pushes the branch and opens the PR with the findings, your verdicts and the fixes. No one clicks Close.
+4. A group session ends there. A repository session starts the next group with **group_start**, until the last. If the close refused (a commit by another author, say), fix it and call **group_close**.

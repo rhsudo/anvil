@@ -220,6 +220,7 @@ async function finishThroughAnvil(page: Page) {
 	await expect(screen(page)).toContainText('answer: recorded.');
 	await say(page, 'finish Adds made.txt.');
 	await expect(screen(page)).toContainText('answer: finished');
+	await expect(screen(page)).toContainText('the group is closed');
 }
 
 async function setUpGoal(page: Page, dir: string, sessions: string[]) {
@@ -272,19 +273,19 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, Close
 		// Why a group can't start yet shows in its body, under the header's actions.
 		await expect(groups.nth(1)).toContainText('Waiting for group 1');
 
-		// Start group: a group session in plan mode, its steps beside the terminal.
+		// Start group: a group session working at once (the goal's plan is approved: no plan mode), its steps beside
+		// the terminal.
 		await groups.first().getByRole('button', { name: 'Start group with Claude Code' }).click();
 		await toSessionPage(page);
 		sessions.push(sessionId(page));
-		await expect(screen(page)).toContainText('--permission-mode|plan');
+		await expect(screen(page)).toContainText('Use the group-session skill');
+		await expect(screen(page)).not.toContainText('--permission-mode');
 		await expect(screen(page)).toContainText('Use the group-session skill');
 		const steps = page.getByRole('complementary', { name: 'Steps' });
 		await expect(steps.getByTestId('step')).toHaveCount(2);
 
-		// The draft gate: no step counts before the plan is approved in Anvil. Leaving plan mode puts it beside the
-		// terminal; a denial goes back with the feedback, an approval lets the session out of plan mode.
-		await say(page, 'step 1.1');
-		await expect(screen(page)).toContainText('not approved in Anvil');
+		// A session may still plan in plan mode: leaving it puts the plan beside the terminal; a denial goes back with
+		// the feedback, an approval lets the session out of plan mode.
 		await say(page, 'exitplan Make the file first.');
 		const draft = page.getByRole('region', { name: 'Proposed draft' });
 		await expect(draft.getByTestId('proposal-title')).toHaveText('Draft: group 1');
@@ -314,9 +315,9 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, Close
 		await expect(screen(page)).toContainText('answer: passed');
 		await expect(steps.getByLabel('done')).toHaveCount(1);
 
-		// The manual step is the reader's: the session asks, saying what to check, and its ask waits in the inbox
-		// (counted on its link), where the reader ticks it with what they checked. Then the agent finishes and Close
-		// appears.
+		// A manual step the session can't check: it asks, saying what to check, and its ask waits in the inbox (counted
+		// on its link), where the reader ticks it with what they checked. Then the agent finishes, which closes the
+		// group: no Close click.
 		await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeHidden();
 		const here = page.url();
 		await say(page, 'tool complete_step {"id":"1.2","ask":"Open made.txt and read it."}');
@@ -337,8 +338,8 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, Close
 		await say(page, 'deviation The file holds one word');
 		await expect(screen(page)).toContainText('answer: recorded.');
 		await finishThroughAnvil(page);
-		await page.getByRole('button', { name: 'Close', exact: true }).click();
-		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
+		// The session ends itself a few seconds after its answer.
+		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible({ timeout: 15_000 });
 
 		// Group done: nothing merged, and group 2 can start.
 		await page.getByRole('link', { name: 'Open the goal' }).click();
@@ -519,8 +520,8 @@ test('with origin on Forgejo, Close pushes and opens the PR; its CI joins the gr
 		const steps = page.getByRole('complementary', { name: 'Steps' });
 		await steps.getByRole('checkbox', { name: /1\.2 Look at it/ }).check();
 		await finishThroughAnvil(page);
-		await page.getByRole('button', { name: 'Close', exact: true }).click();
-		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
+		// The session ends itself a few seconds after its answer.
+		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible({ timeout: 15_000 });
 
 		// The branch is on origin and the PR is open on Forgejo, its description with the review and the verdicts.
 		expect(pulls).toHaveLength(1);

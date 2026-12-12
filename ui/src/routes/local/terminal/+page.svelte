@@ -5,7 +5,7 @@
 	issue is approved; Close saves it) instead of Stop, and restarts by itself when its CLI exits. A goal setup session
 	shows its interview, facts or plan beside the terminal; Close (once the plan is approved) stores the goal. A group
 	session shows its group's steps beside the terminal, live, and what its finish_group runs (the touched tests, the
-	review) with Stop; Close (once finish_group passed) checks the commits.
+	review) with Stop; a passing finish_group closes the group itself, and Close is there when that close refused.
 -->
 <script lang="ts">
 	import { page } from '$app/state';
