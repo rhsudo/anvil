@@ -2083,43 +2083,30 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
                 ))));
             }
             Ok(Some((id, None))) => {
-                // The reader decides the plan and the pull request; a repository session ticks a manual step itself,
-                // with what it checked as the step's output (the reader can still tick it, and reads it on the PR).
-                let repo: Option<String> =
-                    match sqlx::query_scalar("SELECT purpose FROM terminals WHERE id = ?")
-                        .bind(&m.session)
-                        .fetch_optional(self.pool())
-                        .await
-                    {
-                        Ok(p) => p,
-                        Err(e) => return Reply::now(Err(e.into())),
-                    };
+                // The reader decides the plan and the pull request; the session ticks a manual step itself, with what it
+                // checked as the step's output (the reader can still tick it, and reads it on the PR). Only what it
+                // can't check reaches the reader, as a blocker in their inbox.
                 let evidence = m.evidence.trim();
-                if repo.as_deref() == Some(crate::local::terminals::REPO) && !evidence.is_empty() {
+                if !evidence.is_empty() {
                     return Reply::now(
                         self.tick_manual(&r.goal, r.n, &id, evidence, &m.session)
                             .await
                             .map(|_| (true, evidence.to_owned())),
                     );
                 }
-                let how = match repo.as_deref() == Some(crate::local::terminals::REPO) {
-                    true => {
-                        "check it, then call complete_step again with `evidence`: what you checked and saw"
+                let how = if m.ask.trim().is_empty() {
+                    "check it yourself, then call complete_step again with `evidence`: what you checked and saw. Only \
+                     if you can't check it, call it with `ask` instead: what the reader should check and how, as a \
+                     blocker in their inbox"
+                } else {
+                    if let Err(e) = self
+                        .ask_reader(&r.goal, r.n, &id, m.ask.trim(), &m.session)
+                        .await
+                    {
+                        return Reply::now(Err(e));
                     }
-                    false if m.ask.trim().is_empty() => {
-                        "the reader ticks it. Call complete_step again with `ask`: what they should check and how. It \
-                         goes to their inbox"
-                    }
-                    false => {
-                        if let Err(e) = self
-                            .ask_reader(&r.goal, r.n, &id, m.ask.trim(), &m.session)
-                            .await
-                        {
-                            return Reply::now(Err(e));
-                        }
-                        "it is in the reader's inbox with your ask. Wait for their tick (group_status shows when), \
-                         then go on"
-                    }
+                    "it is in the reader's inbox with your ask. Wait for their tick (group_status shows when), then go \
+                     on"
                 };
                 return Reply::now(Err(AppError::Invalid(format!(
                     "Step {id} is manual: {how}."

@@ -792,8 +792,37 @@ async fn inbox_until(a: &Anvil, ok: impl Fn(&Value) -> bool) -> Value {
         .expect("the inbox never got there")
 }
 
-/// A group session that stops on a manual step asks the reader, saying what to check: its ask is an inbox card until
-/// the step is ticked.
+/// A group session ticks a manual step itself, with what it checked: nothing reaches the reader.
+#[tokio::test]
+async fn a_group_session_ticks_a_manual_step_with_its_evidence() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    std::fs::write(worktree(&a, &goal, 1).join("a.txt"), "a\n").unwrap();
+    let token = a.token();
+    let tool = |name: &'static str, args: Value| {
+        let (socket, token, session) = (a.socket(), token.clone(), session.clone());
+        async move { mcp(&socket, &token, &session, name, args).await }
+    };
+    let r = tool("complete_step", json!({ "id": "1.1" })).await;
+    assert!(r.starts_with("passed"), "{r}");
+    let r = tool(
+        "complete_step",
+        json!({ "id": "1.2", "evidence": "a.txt says a." }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    let step = group(&get_goal(&a, &goal).await, 1)["steps"][1].clone();
+    assert_eq!(step["output"], "a.txt says a.", "{step}");
+    let inbox = inbox_until(&a, |_| true).await;
+    assert!(
+        inbox["steps"].as_array().is_none_or(Vec::is_empty),
+        "{inbox}"
+    );
+}
+
+/// A group session that can't check a manual step asks the reader, saying what to check: its ask is an inbox card
+/// until the step is ticked.
 #[tokio::test]
 async fn a_manual_step_the_session_stops_on_waits_in_the_inbox_until_ticked() {
     let a = setup().await;
@@ -815,8 +844,8 @@ async fn a_manual_step_the_session_stops_on_waits_in_the_inbox_until_ticked() {
 
     let r = tool("complete_step", json!({ "id": "1.2" })).await;
     assert!(
-        r.contains("with `ask`"),
-        "without an ask, the session is told to write one: {r}"
+        r.contains("with `evidence`") && r.contains("with `ask`"),
+        "without either, the session is told to check it itself, or ask only if it can't: {r}"
     );
     let r = tool(
         "complete_step",
