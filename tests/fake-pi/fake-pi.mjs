@@ -3,7 +3,7 @@
 // (crates/core/tests/data/pi/) as each reply. Never the real pi. As pi does, it keeps the conversation in a session
 // file (`--session-dir`/`--session-id`), returns it from `get_messages`, and queues a message sent while it answers
 // (`streamingBehavior` "steer" or "followUp"), taking it in before the run settles. Environment:
-//   FAKE_PI_LOG         append {pid, argv, cwd} here on start
+//   FAKE_PI_LOG         append {pid, argv, cwd, deny (ANVIL_DENY_BASH)} here on start
 //   FAKE_PI_TRANSCRIPT  the transcript to replay (default: plain.jsonl)
 //   FAKE_PI_DELAY_MS    pause between replayed events (a slow reply, for Stop)
 //   FAKE_PI_START_FAIL  print this on stderr and exit 1 before answering
@@ -29,7 +29,7 @@ const arg = (name) => {
 	const i = argv.indexOf(name);
 	return i < 0 ? undefined : argv[i + 1];
 };
-if (process.env.FAKE_PI_LOG) appendFileSync(process.env.FAKE_PI_LOG, JSON.stringify({ pid: process.pid, argv, cwd: process.cwd() }) + '\n');
+if (process.env.FAKE_PI_LOG) appendFileSync(process.env.FAKE_PI_LOG, JSON.stringify({ pid: process.pid, argv, cwd: process.cwd(), deny: process.env.ANVIL_DENY_BASH ?? '' }) + '\n');
 if (argv.includes('--version')) {
 	console.log('1.7.0');
 	process.exit(0);

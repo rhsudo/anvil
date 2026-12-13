@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SandboxManager } from '@anthropic-ai/sandbox-runtime';
-import { confined, refusedTool, register, start, type Sandbox } from './anvil-sandbox.ts';
+import { confined, deniedCommand, refusedTool, register, start, type Sandbox } from './anvil-sandbox.ts';
 
 /** pi's local exec, as far as the test needs it: `bash -c`, output and exit code. */
 const local = {
@@ -133,4 +133,28 @@ test("if pi's bash can't be registered, bash is refused, and setup still refuses
 	assert.ok(await call('write'));
 	assert.ok(await call('edit'));
 	assert.equal(await call('read'), undefined);
+});
+
+// Claude Code's own rules for these, from cli_dirs.rs `disk_wide_search_patterns` (a sample).
+const DENY = ['find /', 'find / *', 'find * /', 'find * / *', 'ls -R ~', 'du * $HOME *', 'fd * ~/ *'];
+
+test('a search over the whole disk or home folder matches a deny rule, in any part of the command', () => {
+	for (const c of ['find / -name x', 'find -L /', 'cd x && find / -name y | head', 'ls -R ~', 'du -sh $HOME -d1', 'fd  -H  ~/  x'])
+		assert.notEqual(deniedCommand(c, DENY), null, c);
+	for (const c of ['find . -name x', 'find /Users/me/repo -name x', 'ls -R src', 'du -sh target', 'echo find /'])
+		assert.equal(deniedCommand(c, DENY), null, c);
+});
+
+test('without a sandbox (the AI review), ANVIL_DENY_BASH alone refuses disk-wide searches, and nothing else', async () => {
+	const handlers: ((e: { toolName: string; input?: { command: string } }) => Promise<unknown>)[] = [];
+	const pi = { on: (_: string, h: (typeof handlers)[number]) => handlers.push(h), registerTool: () => assert.fail('no bash of its own without a sandbox') };
+	process.env.ANVIL_DENY_BASH = JSON.stringify(DENY);
+	try {
+		await register(pi as never);
+	} finally {
+		delete process.env.ANVIL_DENY_BASH;
+	}
+	const call = async (command: string) => (await Promise.all(handlers.map((h) => h({ toolName: 'bash', input: { command } })))).find(Boolean);
+	assert.match(String(((await call('find / -name secrets')) as { reason?: string })?.reason), /whole disk or home folder/);
+	assert.equal(await call('find . -name x'), undefined);
 });

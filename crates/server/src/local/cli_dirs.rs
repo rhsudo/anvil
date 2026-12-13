@@ -503,6 +503,10 @@ impl CliDirs {
                 let sandbox = Sandbox::new(cwd, purpose == crate::local::terminals::SETUP);
                 env.push(("ANVIL_SANDBOX".to_owned(), sandbox.runtime().to_string()));
                 env.push(("ANVIL_PURPOSE".to_owned(), purpose.to_owned()));
+                env.push((
+                    "ANVIL_DENY_BASH".to_owned(),
+                    serde_json::Value::from(disk_wide_search_patterns()).to_string(),
+                ));
                 if let Some(temp) = sandbox.temp() {
                     env.push(("CLAUDE_CODE_TMPDIR".to_owned(), temp.to_owned()));
                 }
@@ -526,21 +530,27 @@ fn denied(setup: bool, sandboxed: bool) -> Vec<String> {
     deny
 }
 
-/// Bash deny rules for searches over the whole disk or home folder (find, ls -R, du, fd over / or ~), wherever the
-/// root sits among the arguments. shortcut: a spelled-out home path (/Users/me) passes, add one if sessions use it.
+/// Bash deny rules for searches over the whole disk or home folder, for Claude Code's settings.
 fn disk_wide_searches() -> Vec<String> {
-    let mut rules = vec![];
+    disk_wide_search_patterns()
+        .into_iter()
+        .map(|p| format!("Bash({p})"))
+        .collect()
+}
+
+/// The command patterns (`*` any text) of searches over the whole disk or home folder (find, ls -R, du, fd over / or
+/// ~), wherever the root sits among the arguments: Claude Code's deny rules, and pi's `anvil-sandbox.ts` refusals
+/// (`ANVIL_DENY_BASH`). shortcut: a spelled-out home path (/Users/me) passes, add one if sessions use it.
+pub(crate) fn disk_wide_search_patterns() -> Vec<String> {
+    let mut patterns = vec![];
     for cmd in ["find", "ls -R", "du", "fd"] {
         for root in ["/", "~", "~/", "$HOME"] {
             for at in ["{c} {r}", "{c} {r} *", "{c} * {r}", "{c} * {r} *"] {
-                rules.push(format!(
-                    "Bash({})",
-                    at.replace("{c}", cmd).replace("{r}", root)
-                ));
+                patterns.push(at.replace("{c}", cmd).replace("{r}", root));
             }
         }
     }
-    rules
+    patterns
 }
 
 /// The reader's Claude Code memory for the repository holding `cwd`: `<their config>/projects/<repo>/memory`, where
