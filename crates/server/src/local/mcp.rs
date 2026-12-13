@@ -756,6 +756,13 @@ fn ledger_tools() -> Vec<Tool> {
             json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }),
         ),
         tool(
+            "timings",
+            "An Anvil issue's times as JSON, for evals: each stretch in a state (started_ms, ended_ms; 0 while it \
+             lasts), each state's total ms, lead_ms (first state to closed) and cycle_ms (in progress to closed), 0 \
+             while not closed. `id` is its id, a prefix of it, or its itsaplan key (ANV-12).",
+            json!({ "type": "object", "properties": { "id": { "type": "string", "description": ID_DOC } }, "required": ["id"] }),
+        ),
+        tool(
             "issue_find",
             "Find Anvil issues by id prefix, itsaplan key (ANV-12) or title words (all of them, any order): each \
              with its id, title, type, state, itsaplan key, lane and priority.",
@@ -988,6 +995,7 @@ impl Mcp {
                 | "issue_set_lane"
                 | "issue_link_pr"
                 | "issue_history"
+                | "timings"
                 | "issue_find"
                 | "issue_list"
                 | "ci_status"
@@ -1749,6 +1757,24 @@ impl Mcp {
             "issue_history" => {
                 let id = self.resolve_issue(&field("id")).await?;
                 Ok(self.issues.get(&id).await?.markdown)
+            }
+            "timings" => {
+                let id = self.resolve_issue(&field("id")).await?;
+                let s = self
+                    .issues
+                    .get(&id)
+                    .await?
+                    .stats
+                    .into_option()
+                    .unwrap_or_default();
+                Ok(json!({
+                    "issue": id,
+                    "timeline": s.timeline.iter().map(|t| json!({ "state": t.state, "started_ms": t.started_ms, "ended_ms": t.ended_ms })).collect::<Vec<_>>(),
+                    "totals": s.totals.iter().map(|t| json!({ "state": t.state, "ms": t.ms })).collect::<Vec<_>>(),
+                    "lead_ms": s.lead_ms,
+                    "cycle_ms": s.cycle_ms,
+                })
+                .to_string())
             }
             "issue_list" => {
                 let all = self.issues.list().await?;

@@ -11,4 +11,5 @@ pub mod local;
 pub mod markdown;
 pub mod pr;
 pub mod queue;
+pub mod stats;
 pub mod workbench;

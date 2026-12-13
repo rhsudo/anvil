@@ -1216,7 +1216,9 @@ impl Db {
         let evidence = self.evidence(id).await?;
         let links = self.links(id).await?;
         let markdown = export(&issue, &stages, &evidence, &events);
+        let stats = issue_stats(&events, now_ms());
         Ok(GetIssueResponse {
+            stats: Some(stats).into(),
             body_html: anvil_core::markdown::render(&issue.body, &Default::default(), 3),
             issue: Some(issue).into(),
             stages,
@@ -2153,6 +2155,53 @@ pub fn comments(events: &[IssueEvent]) -> String {
 fn iso(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms)
         .map_or_else(String::new, |t| t.format("%Y-%m-%d %H:%M").to_string())
+}
+
+/// An issue's time in each state, from the `state` its history's changes set (created and saved set `open`).
+pub(crate) fn issue_stats(events: &[IssueEvent], now_ms: i64) -> crate::proto::anvil::v1::Stats {
+    let changes: Vec<(i64, String)> = events
+        .iter()
+        .filter_map(|e| {
+            let to: Value = serde_json::from_str(&e.to_json).ok()?;
+            Some((e.at_ms, to.get("state")?.as_str()?.to_string()))
+        })
+        .collect();
+    let changes: Vec<(i64, &str)> = changes.iter().map(|(at, s)| (*at, s.as_str())).collect();
+    stats_proto(anvil_core::stats::stats(
+        &changes,
+        now_ms,
+        &[State::InProgress.as_str()],
+        &[State::Closed.as_str()],
+    ))
+}
+
+/// The proto form of [`anvil_core::stats::Stats`]; a missing time is 0.
+pub(crate) fn stats_proto(s: anvil_core::stats::Stats) -> crate::proto::anvil::v1::Stats {
+    use crate::proto::anvil::v1::{StatsStretch, StatsTotal};
+    crate::proto::anvil::v1::Stats {
+        timeline: s
+            .timeline
+            .into_iter()
+            .map(|t| StatsStretch {
+                state: t.state,
+                started_ms: t.started_ms,
+                ended_ms: t.ended_ms.unwrap_or(0),
+                ..Default::default()
+            })
+            .collect(),
+        totals: s
+            .totals
+            .into_iter()
+            .map(|(state, ms)| StatsTotal {
+                state,
+                ms,
+                ..Default::default()
+            })
+            .collect(),
+        lead_ms: s.lead_ms.unwrap_or(0),
+        cycle_ms: s.cycle_ms.unwrap_or(0),
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]
