@@ -15,6 +15,7 @@
 	import IssueActions from '#lib/IssueActions.svelte';
 	import IssueState from '#lib/IssueState.svelte';
 	import Stats from '#lib/Stats.svelte';
+	import { compact } from '#lib/duration.ts';
 	import { btn, input, SplitButton, tag, toneText, Toolbar } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
 	import { fences } from '#lib/diagrams/fences.ts';
@@ -243,7 +244,7 @@
 					<a class="{tag} group/l min-w-0 hover:bg-accent" href="{resolve('/local/goal')}?id={encodeURIComponent(g.id)}" aria-label="Goal: {g.title}"
 						><span class="text-muted-foreground">Goal</span><span class="truncate text-[var(--ds-brand)] group-hover/l:underline">{g.title}</span><span class="text-muted-foreground"
 							>· {g.progress.replaceAll('_', ' ')}</span
-						><span class="text-[var(--ds-brand)]" aria-hidden="true">→</span></a
+						>{#if compact(g.stats, Date.now())}<span class="text-muted-foreground" data-testid="stats-line">· {compact(g.stats, Date.now())}</span>{/if}<span class="text-[var(--ds-brand)]" aria-hidden="true">→</span></a
 					>
 				{/each}
 			</div>

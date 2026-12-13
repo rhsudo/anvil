@@ -437,6 +437,7 @@ test('a saved issue is typed, parked, reopened, commented on and closed with evi
 		const listed = page.locator(`[id="${dir}"]`).getByTestId('board-card').filter({ hasText: 'Track every change' });
 		await expect(listed).toContainText('bug');
 		await expect(listed).toContainText('closed');
+		await expect(listed.getByTestId('stats-line')).toHaveText(/^Closed \d+s · lead \d+s$/);
 		await listed.getByRole('link', { name: 'Track every change' }).click();
 		await page.getByRole('button', { name: 'Archive' }).click();
 		await expect(page.getByText(/archived/).first()).toBeVisible();

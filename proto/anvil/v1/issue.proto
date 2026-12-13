@@ -79,6 +79,8 @@ message Issue {
   int64 itsaplan_lane_id = 21;
   string itsaplan_lane = 22;
   string itsaplan_priority = 23;
+  // The time in each state, set in lists (ListIssues) for their compact line.
+  Stats stats = 24;
 }
 
 // A pull request linked to an issue: a goal's group PR, or one the reader linked.

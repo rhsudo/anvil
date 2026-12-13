@@ -1667,6 +1667,16 @@ async fn an_issue_has_its_time_in_each_state_and_its_lead_and_cycle_time() {
         "{s}"
     );
     assert_eq!(s["totals"].as_array().unwrap().len(), 3, "{s}");
+    // Lists carry the same, for their compact line.
+    let (_, list) = call(&a.base, "IssueService/ListIssues", json!({})).await;
+    let listed = list["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(listed["stats"]["timeline"], s["timeline"], "{listed}");
+    assert_eq!(listed["stats"]["leadMs"], s["leadMs"], "{listed}");
 
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": { "name": "timings", "arguments": { "id": &id[..8] },

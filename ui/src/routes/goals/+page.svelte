@@ -16,9 +16,12 @@
 	import type { Lane } from '#lib/board.ts';
 	import { board, boardCards, cardHref, loadBoard, type Card } from '#lib/boardCards.svelte.ts';
 	import { folderName } from '#lib/terminals.svelte.ts';
+	import { compact } from '#lib/duration.ts';
 	import type { Issue } from '../../client/anvil/v1/issue_pb.ts';
 
 	onMount(() => void loadBoard());
+	/** When the board was read: each card's time in its state counts to here. */
+	const now = $derived(board.loaded ? Date.now() : 0);
 	const error = $derived(board.error);
 	const loaded = $derived(board.loaded);
 	// A link to a repository's lane (#its path) arrives before the cards: scroll to the lane once they are drawn.
@@ -130,6 +133,8 @@
 			{#if c.corrections}<span>{c.corrections} {c.corrections === 1 ? 'correction' : 'corrections'}</span>{/if}
 			{#if c.live}<span class="flex items-center gap-1"><i class="block size-[7px] rounded-full bg-[var(--ds-success)]"></i>session</span>{/if}
 		</div>
+		<!-- Its stats in one line: the goal's when it has one, else the issue's; the full section is a click away. -->
+		{#if compact(c.goal?.stats ?? c.issue?.stats, now)}<span class="font-mono text-[11px] text-muted-foreground" data-testid="stats-line" title="Time in its current state, lead and cycle time">{compact(c.goal?.stats ?? c.issue?.stats, now)}</span>{/if}
 		{#each c.groups.filter((g) => g.prUrl && g.state !== 'done') as g (g.n)}
 			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Forgejo's page, outside Anvil -->
 			<a class="truncate font-mono text-[11px] text-muted-foreground underline" href={g.prUrl} target="_blank" rel="noreferrer">PR · group {g.n}: {g.title}</a>
