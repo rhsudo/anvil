@@ -104,6 +104,7 @@ impl Pi {
     ) -> Result<Pi, String> {
         let mut command = Command::new(&config.bin);
         command.args(["--mode", "rpc", "--offline"]);
+        let mut guard = None;
         match profile {
             Profile::Isolated => {
                 command
@@ -115,9 +116,25 @@ impl Pi {
             Profile::Review { cwd } => {
                 // `--no-approve` is Plannotator's security requirement: without it pi trusts the checkout, and a
                 // reviewed repo's own `.pi/` settings, extensions and skills would load.
+                // Not sandboxed (docs/decisions.md), but never a search over the whole disk: Anvil's pi extension
+                // refuses those, as Claude Code's deny rules do. Written afresh, so the run uses this build's rules.
+                let path = config.agent_dir.join("anvil-sandbox.ts");
+                std::fs::write(&path, include_str!("../../../kit/pi/anvil-sandbox.ts")).map_err(
+                    |e| {
+                        format!(
+                            "pi's review guard could not be written ({}): {e}",
+                            path.display()
+                        )
+                    },
+                )?;
                 command
-                    .args(["--no-approve", "--exclude-tools", "edit,write"])
+                    .args(["--no-approve", "--exclude-tools", "edit,write", "-e"])
+                    .arg(&path)
                     .current_dir(cwd);
+                guard = Some(
+                    serde_json::Value::from(crate::local::cli_dirs::disk_wide_search_patterns())
+                        .to_string(),
+                );
             }
         }
         command
@@ -129,6 +146,7 @@ impl Pi {
                     .filter_map(|k| std::env::var_os(k).map(|v| (k, v))),
             )
             .envs(config.env.iter().cloned())
+            .envs(guard.map(|g| ("ANVIL_DENY_BASH", g)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             // Read continuously below: an undrained stderr pipe blocks the child once it fills.

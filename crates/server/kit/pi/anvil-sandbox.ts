@@ -2,7 +2,8 @@
 // theirs: each bash command runs under @anthropic-ai/sandbox-runtime (Seatbelt on macOS, bubblewrap on Linux) with the
 // rules Anvil gives the session in ANVIL_SANDBOX (cli_dirs.rs, `Sandbox::runtime`). No sandbox, no command: if
 // sandbox-runtime is missing or fails to start, every bash call is refused, never run unconfined. A setup session
-// (ANVIL_PURPOSE) also may not use write or edit. Without ANVIL_SANDBOX (an ordinary session) it does nothing.
+// (ANVIL_PURPOSE) also may not use write or edit. With ANVIL_DENY_BASH (purpose sessions and the AI review) it refuses
+// searches over the whole disk or home folder, as Claude Code's deny rules do. Without either it does nothing.
 // Installed by Anvil; edits are overwritten. pi's `!` commands are the reader's own and stay unconfined.
 import { mkdirSync } from "node:fs";
 import type { BashOperations, ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -50,6 +51,28 @@ export function confined(local: BashOperations, sandbox: Promise<Sandbox>): Bash
 	};
 }
 
+/** The Claude Code Bash rule patterns (`*` any text) Anvil denies, from ANVIL_DENY_BASH (cli_dirs.rs,
+ * `disk_wide_search_patterns`). */
+export function denyPatterns(raw: string | undefined): string[] {
+	try {
+		const v: unknown = JSON.parse(raw ?? "[]");
+		return Array.isArray(v) ? v.filter((p): p is string => typeof p === "string") : [];
+	} catch {
+		return [];
+	}
+}
+
+/** The pattern `command` matches, any of its parts (split at `&&`, `||`, `;`, `|`), whole, as Claude Code matches a
+ * rule; or null. */
+export function deniedCommand(command: string, patterns: string[]): string | null {
+	const parts = command.split(/&&|\|\||[;|\n]/).map((p) => p.trim().replace(/\s+/g, " "));
+	for (const pattern of patterns) {
+		const re = new RegExp(`^${pattern.split("*").map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
+		if (parts.some((p) => re.test(p))) return pattern;
+	}
+	return null;
+}
+
 /** Why `tool` is refused in a session for `purpose`: a setup session changes no files, as Claude Code's denies Edit and Write. */
 export function refusedTool(purpose: string | undefined, tool: string): string | null {
 	if (purpose === "setup" && (tool === "write" || tool === "edit"))
@@ -71,14 +94,25 @@ export async function register(
 	loadPi: () => Promise<PiTools> = () => import("@earendil-works/pi-coding-agent")
 ): Promise<void> {
 	const raw = process.env.ANVIL_SANDBOX;
-	if (!raw) return;
+	const deny = denyPatterns(process.env.ANVIL_DENY_BASH);
+	if (!raw && deny.length === 0) return;
 	const purpose = process.env.ANVIL_PURPOSE;
 	let broken: string | null = null;
 	pi.on("tool_call", async (event) => {
-		if (broken !== null && event.toolName === "bash") return { block: true, reason: REFUSED + broken };
+		if (event.toolName === "bash") {
+			const command = (event.input as { command?: unknown } | undefined)?.command;
+			const hit = deniedCommand(typeof command === "string" ? command : "", deny);
+			if (hit !== null)
+				return {
+					block: true,
+					reason: `Refused: a search over the whole disk or home folder (${hit}). Search the repository, or a folder you were given.`
+				};
+			if (broken !== null) return { block: true, reason: REFUSED + broken };
+		}
 		const reason = refusedTool(purpose, event.toolName);
 		if (reason !== null) return { block: true, reason };
 	});
+	if (!raw) return;
 	let config: unknown;
 	try {
 		config = JSON.parse(raw);

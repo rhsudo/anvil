@@ -757,3 +757,8 @@ extension also refuses pi's write and edit, as Claude Code's setup denies its fi
   sandbox-runtime is missing or fails to start in the session, the extension refuses every bash command. A pi command
   never runs unconfined. A domain outside the list is denied (pi has no prompt for it), not asked.
 - **Out of scope:** pi's `!` commands (the reader's own), as Claude Code's `!` commands.
+- **No disk-wide searches, in pi too:** `cli_dirs.rs` `disk_wide_search_patterns` is one list (find, ls -R, du and fd
+  over /, ~ or $HOME). Claude Code gets it as deny rules; pi's purpose sessions get it as `ANVIL_DENY_BASH`, which
+  `anvil-sandbox.ts` refuses. The AI review's pi stays unsandboxed, but it loads the same extension (`-e`, written into
+  Anvil's AI pi directory at each spawn) with the same list. A review's `find /` read every mounted disk and set off
+  macOS's prompts (ANVI-9).

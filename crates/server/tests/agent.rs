@@ -734,3 +734,37 @@ async fn each_model_has_its_own_slot() {
     );
     until_settled(&mut ra).await;
 }
+
+/// The AI review's pi isn't sandboxed, but loads Anvil's extension with the disk-wide searches it must refuse.
+#[tokio::test]
+async fn a_review_pi_loads_the_guard_against_disk_wide_searches() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path(), &[]);
+    let checkout = tempfile::tempdir().unwrap();
+    let review = anvil_server::ai::agent::Profile::Review {
+        cwd: checkout.path().to_path_buf(),
+    };
+    let pi = anvil_server::ai::agent::Pi::spawn(&config, &review, &[])
+        .await
+        .unwrap();
+    let log = dir.path().join("argv.jsonl");
+    let mut start = None;
+    for _ in 0..100 {
+        start = starts(&log).pop();
+        if start.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    drop(pi);
+    let start = start.expect("pi started");
+    let argv: Vec<String> = serde_json::from_value(start["argv"].clone()).unwrap();
+    let at = argv.iter().position(|a| a == "-e").expect("-e in argv");
+    let guard = std::fs::read_to_string(&argv[at + 1]).unwrap();
+    assert!(guard.contains("ANVIL_DENY_BASH"), "{}", argv[at + 1]);
+    let deny: Value = serde_json::from_str(start["deny"].as_str().unwrap()).unwrap();
+    assert!(
+        deny.as_array().unwrap().contains(&json!("find /")),
+        "{deny}"
+    );
+}

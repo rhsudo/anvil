@@ -427,6 +427,14 @@ fn a_pi_purpose_session_gets_its_sandbox_with_the_checkout_denied_only_in_setup(
                 .unwrap_or_else(|| panic!("{purpose}: no {name}"))
         };
         let sandbox: Value = serde_json::from_str(&var("ANVIL_SANDBOX")).unwrap();
+        // Searches over the whole disk are refused, as Claude Code's deny rules refuse them.
+        let deny: Value = serde_json::from_str(&var("ANVIL_DENY_BASH")).unwrap();
+        for p in ["find /", "find * / *", "ls -R ~", "du * $HOME"] {
+            assert!(
+                deny.as_array().unwrap().contains(&json!(p)),
+                "{purpose}: {deny}"
+            );
+        }
         (var("ANVIL_PURPOSE"), sandbox)
     };
     let checkout = json!(repo.path());
