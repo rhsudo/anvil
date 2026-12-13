@@ -2998,15 +2998,17 @@ async fn goal_status_shows_a_one_shot_goal_its_group_and_what_it_waits_on() {
         "{by_goal}"
     );
     assert_eq!(tool(json!({ "issue": issue })).await, by_goal);
+    // A prefix names the issue too, as in the issue tools.
+    assert_eq!(tool(json!({ "issue": &issue[..8] })).await, by_goal);
     let list = tool(json!({})).await;
     assert!(
         list.contains(&format!("goal {goal} (")) && list.contains(": ready: "),
         "{list}"
     );
+    let nope = tool(json!({ "issue": "nope" })).await;
     assert!(
-        tool(json!({ "issue": "nope" }))
-            .await
-            .contains("has no goal")
+        nope.contains("No issue") || nope.contains("no goal"),
+        "{nope}"
     );
     assert!(!tool(json!({ "goal": "nope" })).await.starts_with("goal "));
 

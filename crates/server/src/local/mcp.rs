@@ -908,7 +908,7 @@ fn ledger_tools() -> Vec<Tool> {
                 "type": "object",
                 "properties": {
                     "goal": { "type": "string", "description": "A goal id." },
-                    "issue": { "type": "string", "description": "An issue id: its live goal, else its latest." }
+                    "issue": { "type": "string", "description": "An issue (its id, a prefix of it, or its itsaplan key): its live goal, else its latest." }
                 }
             }),
         ),
@@ -2240,6 +2240,7 @@ impl Mcp {
                 let id = if !goal.is_empty() {
                     goal
                 } else if !issue.is_empty() {
+                    let issue = self.resolve_issue(&issue).await?;
                     let of_issue = || all.iter().filter(|g| g.issue_id == issue);
                     let Some(g) = of_issue().find(|g| live(g)).or_else(|| of_issue().next()) else {
                         return Err(AppError::Invalid(format!("Issue {issue} has no goal.")));
