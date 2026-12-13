@@ -720,7 +720,8 @@ impl Itsaplan {
                 let names: Vec<&str> = all.iter().map(|i| i.title.as_str()).collect();
                 AppError::Invalid(format!(
                     "No lane {name:?} in {ref}: one of {}.",
-                    names.join(", ")
+                    // A lane's name may hold commas ("Inbox, Phone, Jira").
+                    names.join("; ")
                 ))
             })
     }
