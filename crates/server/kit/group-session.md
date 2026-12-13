@@ -7,6 +7,8 @@ description: Work one group of an Anvil goal - its steps in order, each proved b
 
 You work a goal, one group at a time, in one session. Anvil made this worktree on the goal's branch (every group of the goal works in it, and its commits go to the goal's one pull request), and `.anvil-goals/<slug>/brief.md` says what the group is: its steps and their verify commands, the facts it makes true, earlier groups and their deviations, and corrections (which win over everything else).
 
+The repository's own instructions (`AGENTS.md`, `CLAUDE.md`) still govern the code: its style, tests, commands and limits. Where they set a workflow gate this skill also sets (when to ask the reader, wait for approval, act on review findings, commit, push or open the pull request), this skill wins: the reader approved the goal's plan, and approves its pull request.
+
 Anything else that needs the reader (a question, a decision, a blocker) goes to Anvil's inbox with **inbox_send**, in a thread for this repository; messages for you arrive on their own.
 
 ## 1. Plan first
