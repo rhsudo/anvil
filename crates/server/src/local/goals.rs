@@ -2583,6 +2583,15 @@ impl GoalsServer {
             verify_rounds: self.verify_rounds(id).await?,
             ..Default::default()
         };
+        let created = got.goal.as_option().map_or(0, |g| g.created_ms);
+        let stats = crate::local::spans::goal_stats(
+            self.pool(),
+            id,
+            created,
+            crate::local::spans::now_ms(),
+        )
+        .await?;
+        got.stats = Some(crate::local::issues::stats_proto(stats)).into();
         got.markdown = export(&got);
         Ok(got)
     }

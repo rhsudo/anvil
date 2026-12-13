@@ -249,6 +249,10 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, and i
 		await expect(groups.first()).toContainText('done');
 		await expect(groups.nth(1)).toContainText('running');
 		await expect(groups.nth(1).getByRole('button', { name: 'Open session' })).toBeVisible();
+		// Stats: setup, waiting for the reader, group 1's run, then group 2's (still running).
+		const stats = page.getByTestId('stats');
+		await expect(stats.getByTestId('stats-total')).toHaveText([/^Setup /, /^Waiting /, /^Group 1 /, /^Group 2 /]);
+		await expect(stats.getByTestId('stats-lead')).toHaveCount(0);
 		expect(errors).toEqual([]);
 	} finally {
 		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });

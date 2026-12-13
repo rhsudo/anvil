@@ -254,6 +254,11 @@ mentions it outside Anvil unless the reader files it.
   time (in progress → closed) are computed from the ledger's `state` changes (`anvil_core::stats`), not stored, so
   every past issue has them. GetIssue carries them, the issue page shows them (`Stats.svelte`, reusable for goals,
   PRs and branches), and the `timings` tool answers them as JSON for evals. They stay in Anvil's database.
+- **Spans** (issue 65c23407, phase 1b): a goal's work is timed as it runs, in `spans` (`local/spans.rs`, migration
+  0037): each group's run (start to close or cancel), each step's verify (with passed or failed), each finish round,
+  and its push, CI wait and review. A goal's stats are setup, each `group N`, `verify`, `waiting` between them, then
+  done, from the ledger's progress, the spans and the verifier rounds; the goal page shows them, and `timings` answers
+  an issue's goals with every span. A failed span write is logged, never fails the work it times.
 
 ## Session tools, PR links and the draft gate (goals/workflow-in-app, groups 2 and 3)
 

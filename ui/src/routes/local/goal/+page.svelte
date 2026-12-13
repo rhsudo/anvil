@@ -15,12 +15,23 @@
 	import { goal } from '#lib/api.ts';
 	import GroupSteps from '#lib/GroupSteps.svelte';
 	import VerifyRounds from '#lib/VerifyRounds.svelte';
+	import Stats from '#lib/Stats.svelte';
 	import { btn, fieldLabel, tag, toneText, Toolbar, type Tone } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
 	import type { GetGoalResponse } from '../../../client/anvil/v1/goal_pb.ts';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	let got = $state<GetGoalResponse>();
+	/** The goal's states' tones and words for its Stats: setup, each group, verify, waiting, done or ended. */
+	const statTones = $derived(
+		Object.fromEntries(
+			(got?.stats?.totals ?? []).map((t): [string, Tone] => [
+				t.state,
+				t.state.startsWith('group ') ? 'info' : t.state === 'verify' ? 'review' : t.state === 'setup' ? 'warn' : t.state === 'done' ? 'open' : 'muted'
+			])
+		)
+	);
+	const statWords = $derived(Object.fromEntries((got?.stats?.totals ?? []).map((t) => [t.state, t.state[0].toUpperCase() + t.state.slice(1)])));
 	let error = $state('');
 	let busy = $state(false);
 	let reason = $state('');
@@ -173,6 +184,9 @@
 					{#if m.conflict}<span class="{pill} {toneText('warn')}">A teammate edited the doc; Anvil didn't overwrite it</span>{/if}
 					{#if m.changed.length}<span class="{pill} {toneText('info')}">Changed in itsaplan: {m.changed.join('; ')}</span>{/if}
 				</div>
+			{/if}
+			{#if got.stats?.timeline.length}
+				<div class="border-b border-border"><Stats stats={got.stats} tones={statTones} words={statWords} /></div>
 			{/if}
 			{#if g.endedReason || g.progress === 'ready' || g.progress === 'ended' || g.progress === 'done'}
 				<div class="flex flex-col gap-2 border-b border-border px-6 py-3">

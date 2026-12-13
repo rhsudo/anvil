@@ -826,7 +826,9 @@ fn ledger_tools() -> Vec<Tool> {
             "timings",
             "An Anvil issue's times as JSON, for evals: each stretch in a state (started_ms, ended_ms; 0 while it \
              lasts), each state's total ms, lead_ms (first state to closed) and cycle_ms (in progress to closed), 0 \
-             while not closed. `id` is its id, a prefix of it, or its itsaplan key (ANV-12).",
+             while not closed. With each of its goals: the same for the goal (setup, group N, verify, waiting, done), \
+             and every span of its work (group runs, step verifies, finish rounds, pushes, CI waits, reviews). `id` \
+             is its id, a prefix of it, or its itsaplan key (ANV-12).",
             json!({ "type": "object", "properties": { "id": { "type": "string", "description": ID_DOC } }, "required": ["id"] }),
         ),
         tool(
@@ -2110,14 +2112,35 @@ impl Mcp {
                     .stats
                     .into_option()
                     .unwrap_or_default();
-                Ok(json!({
-                    "issue": id,
-                    "timeline": s.timeline.iter().map(|t| json!({ "state": t.state, "started_ms": t.started_ms, "ended_ms": t.ended_ms })).collect::<Vec<_>>(),
-                    "totals": s.totals.iter().map(|t| json!({ "state": t.state, "ms": t.ms })).collect::<Vec<_>>(),
-                    "lead_ms": s.lead_ms,
-                    "cycle_ms": s.cycle_ms,
-                })
-                .to_string())
+                let stats = |s: &crate::proto::anvil::v1::Stats| {
+                    json!({
+                        "timeline": s.timeline.iter().map(|t| json!({ "state": t.state, "started_ms": t.started_ms, "ended_ms": t.ended_ms })).collect::<Vec<_>>(),
+                        "totals": s.totals.iter().map(|t| json!({ "state": t.state, "ms": t.ms })).collect::<Vec<_>>(),
+                        "lead_ms": s.lead_ms,
+                        "cycle_ms": s.cycle_ms,
+                    })
+                };
+                let mut out = stats(&s);
+                out["issue"] = json!(id);
+                let goals: Vec<(String, i64)> = sqlx::query_as(
+                    "SELECT id, created_ms FROM goals WHERE issue_id = ? ORDER BY created_ms",
+                )
+                .bind(&id)
+                .fetch_all(&self.pool)
+                .await?;
+                let mut listed = vec![];
+                for (goal, created) in goals {
+                    let now = crate::local::spans::now_ms();
+                    let g = crate::local::issues::stats_proto(
+                        crate::local::spans::goal_stats(&self.pool, &goal, created, now).await?,
+                    );
+                    let mut one = stats(&g);
+                    one["goal"] = json!(goal);
+                    one["spans"] = json!(crate::local::spans::of_goal(&self.pool, &goal).await?);
+                    listed.push(one);
+                }
+                out["goals"] = json!(listed);
+                Ok(out.to_string())
             }
             "issue_list" => {
                 let all = self.issues.list().await?;
