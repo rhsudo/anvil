@@ -4981,3 +4981,45 @@ async fn a_correction_adds_steps_the_groups_finish_waits_for() {
         "the correction is kept, its step refused: {r}"
     );
 }
+
+/// A group session comments on its goal's PR through Anvil (pr_comment): posted on Forgejo with the reader's token,
+/// which the session never holds. A session on no goal with a PR is refused.
+#[tokio::test]
+async fn a_group_session_comments_on_its_goals_pr() {
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "pr_comment",
+        json!({ "body": "A note for the reader." }),
+    )
+    .await;
+    assert_eq!(r, "commented on rh/anvil#1.");
+    assert_eq!(report_written(&shared), "A note for the reader.");
+    let empty = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "pr_comment",
+        json!({ "body": " " }),
+    )
+    .await;
+    assert!(empty.contains("empty"), "{empty}");
+    // A session on no goal has no PR to comment on.
+    let other = tempfile::tempdir().unwrap();
+    let plain = start(&a, other.path(), "").await;
+    let none = mcp(
+        &a.socket(),
+        &a.token(),
+        &plain,
+        "pr_comment",
+        json!({ "body": "Hi." }),
+    )
+    .await;
+    assert!(none.contains("no goal with a pull request"), "{none}");
+}

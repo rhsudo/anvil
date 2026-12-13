@@ -830,6 +830,12 @@ fn ledger_tools() -> Vec<Tool> {
             json!({ "type": "object", "properties": { "id": { "type": "string", "description": ID_DOC } }, "required": ["id"] }),
         ),
         tool(
+            "pr_comment",
+            "Comment on your goal's pull request (markdown): Anvil posts it on Forgejo. No session edits a PR's title or \
+             description: Anvil writes those, and each group's report is its own comment.",
+            json!({ "type": "object", "properties": { "body": { "type": "string" } }, "required": ["body"] }),
+        ),
+        tool(
             "issue_find",
             "Find Anvil issues by id prefix, itsaplan key (ANV-12) or title words (all of them, any order): each \
              with its id, title, type, state, itsaplan key, lane and priority.",
@@ -1076,6 +1082,7 @@ impl Mcp {
                 | "issue_link_pr"
                 | "issue_history"
                 | "timings"
+                | "pr_comment"
                 | "issue_find"
                 | "issue_list"
                 | "ci_status"
@@ -2053,6 +2060,37 @@ impl Mcp {
                     }
                     Err(e) => return Err(e),
                 })
+            }
+            "pr_comment" => {
+                let body = field("body");
+                if body.trim().is_empty() {
+                    return Err(AppError::Invalid("The comment is empty.".into()));
+                }
+                // The goal this session builds (a group) or verifies, and that goal's PR.
+                let found: Option<(String, i64)> = sqlx::query_as(
+                    "SELECT g.cwd, gg.pr_number FROM goals g JOIN goal_groups gg ON gg.goal_id = g.id \
+                     WHERE gg.pr_number IS NOT NULL AND g.id IN (SELECT goal_id FROM goal_groups WHERE session_id = ?1 \
+                     UNION SELECT goal_id FROM verify_rounds WHERE session_id = ?1) ORDER BY gg.n DESC LIMIT 1",
+                )
+                .bind(&session)
+                .fetch_optional(&self.pool)
+                .await?;
+                let Some((cwd, number)) = found else {
+                    return Err(AppError::Precondition(
+                        "This session works on no goal with a pull request yet.".into(),
+                    ));
+                };
+                let repo = crate::local::issues::repo_of(&self.pool, &cwd).await;
+                let forgejo = crate::review::pr::client(&self.pool).await?;
+                crate::forgejo::host::write_pull(
+                    &forgejo,
+                    &repo,
+                    number as u64,
+                    crate::forgejo::host::PrWrite::Comment(body),
+                )
+                .await
+                .map_err(|e| AppError::Precondition(format!("Forgejo refused the comment: {e}")))?;
+                Ok(format!("commented on {repo}#{number}."))
             }
             "issue_link_pr" => {
                 let id = self.resolve_issue(&field("id")).await?;
