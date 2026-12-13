@@ -11,11 +11,12 @@ use serde_json::{Value, json};
 
 use crate::forgejo::host::Secret;
 
-/// The skills Anvil installs: New issue's, goal setup's and group sessions' (goals/group-sessions).
-pub const SKILLS: [(&str, &str); 3] = [
+/// The skills Anvil installs: New issue's, goal setup's, group sessions' (goals/group-sessions) and the verifier's.
+pub const SKILLS: [(&str, &str); 4] = [
     ("new-issue", include_str!("../../kit/new-issue.md")),
     ("goal-setup", include_str!("../../kit/goal-setup.md")),
     ("group-session", include_str!("../../kit/group-session.md")),
+    ("verifier", include_str!("../../kit/verifier.md")),
 ];
 
 /// A repository session's commands for the reader (`/issue`, `/goal`, `/group`, `/finish`): each names Anvil's tools in
@@ -448,7 +449,7 @@ impl CliDirs {
         if kind != Kind::Claude {
             return vec![];
         }
-        let setup = purpose == crate::local::terminals::SETUP;
+        let setup = read_only(purpose);
         let mut settings = serde_json::Map::new();
         if let Some(dir) = reader_memory(cwd) {
             settings.insert("autoMemoryDirectory".into(), json!(dir));
@@ -461,6 +462,11 @@ impl CliDirs {
             "permissions".into(),
             json!({ "deny": denied(setup, sandboxed) }),
         );
+        let out = build_out(purpose, &Sandbox::new(cwd, setup));
+        if !out.is_empty() {
+            let out: serde_json::Map<_, _> = out.into_iter().map(|(k, v)| (k, json!(v))).collect();
+            settings.insert("env".into(), Value::Object(out));
+        }
         vec!["--settings".to_owned(), Value::Object(settings).to_string()]
     }
 
@@ -500,7 +506,8 @@ impl CliDirs {
             }
             Kind::Pi => {
                 env.push(("PI_CODING_AGENT_DIR".to_owned(), dir));
-                let sandbox = Sandbox::new(cwd, purpose == crate::local::terminals::SETUP);
+                let sandbox = Sandbox::new(cwd, read_only(purpose));
+                env.extend(build_out(purpose, &sandbox));
                 env.push(("ANVIL_SANDBOX".to_owned(), sandbox.runtime().to_string()));
                 env.push(("ANVIL_PURPOSE".to_owned(), purpose.to_owned()));
                 env.push((
@@ -514,6 +521,28 @@ impl CliDirs {
             Kind::Shell => {}
         }
         env
+    }
+}
+
+/// A setup or verifier session changes no files: its file tools are denied and its sandbox may not write the checkout.
+fn read_only(purpose: &str) -> bool {
+    use crate::local::terminals::{SETUP, VERIFY};
+    matches!(purpose, SETUP | VERIFY)
+}
+
+/// A verifier's builds go to the sandbox's temp folder, never the checkout (which it may not write) nor the builder's
+/// `target/`: cargo's (`CARGO_TARGET_DIR`), and the UI build, Vite's cache and Playwright's results
+/// (`ANVIL_BUILD_OUT`, read by `ui/vite.config.ts`, `playwright.config.ts` and the server's UI). Other purposes: none.
+fn build_out(purpose: &str, sandbox: &Sandbox) -> Vec<(String, String)> {
+    match (purpose, sandbox.temp()) {
+        (crate::local::terminals::VERIFY, Some(temp)) => {
+            let out = format!("{temp}/anvil-verify");
+            vec![
+                ("CARGO_TARGET_DIR".to_owned(), format!("{out}/target")),
+                ("ANVIL_BUILD_OUT".to_owned(), out),
+            ]
+        }
+        _ => vec![],
     }
 }
 
@@ -640,16 +669,12 @@ impl Sandbox {
         domains.extend(forge_host(cwd));
         // Test runners talk to themselves over a socket in the temp folder: only there, as Factree's lanes do. Not
         // every socket: the ssh-agent's or Docker's would let a command out.
-        let temp = std::fs::metadata(&home)
-            .map(|m| std::os::unix::fs::MetadataExt::uid(&m))
-            .into_iter()
-            .flat_map(|uid| {
-                [
-                    format!("/tmp/claude-{uid}"),
-                    format!("/private/tmp/claude-{uid}"),
-                ]
-            })
-            .collect();
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        let temp = vec![
+            format!("/tmp/claude-{uid}"),
+            format!("/private/tmp/claude-{uid}"),
+        ];
         Self {
             folder: (!read_only).then(|| cwd.to_owned()),
             temp,

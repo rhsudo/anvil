@@ -31,6 +31,8 @@ const quarantined = readFileSync(join(import.meta.dirname, 'e2e/quarantine.txt')
 
 export default defineConfig({
 	testDir: 'e2e',
+	// A verifier session writes no file in the checkout (crates/server/src/local/cli_dirs.rs, ANVIL_BUILD_OUT).
+	...(process.env.ANVIL_BUILD_OUT && { outputDir: join(process.env.ANVIL_BUILD_OUT, 'test-results') }),
 	// All specs share one server and database: run them one at a time.
 	workers: 1,
 	// The perf spec runs only on request (ANVIL_PERF=1): it takes minutes and CI timing is noise. docs/continuous-integration.md, Performance.

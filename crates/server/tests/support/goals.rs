@@ -34,6 +34,8 @@ pub struct Anvil {
     pub base: String,
     pub work: tempfile::TempDir,
     pub outbox: anvil_server::itsaplan::mirror::Outbox,
+    /// The PR watcher, to look at the goals' PRs now.
+    pub notify: anvil_server::local::notify::Notify,
 }
 
 impl Anvil {
@@ -113,7 +115,7 @@ pub async fn setup_with(env: &[(&str, &str)]) -> Anvil {
         .collect(),
         timeout: Duration::from_secs(5),
     };
-    let (base, outbox) = serve_with(&dir.path().join("anvil.db"), Some(config)).await;
+    let (base, outbox, notify) = serve_with(&dir.path().join("anvil.db"), Some(config)).await;
     let (status, _) = call(
         &base,
         "SettingsService/UpdateSettings",
@@ -126,6 +128,7 @@ pub async fn setup_with(env: &[(&str, &str)]) -> Anvil {
         base,
         work: tempfile::tempdir().unwrap(),
         outbox,
+        notify,
     }
 }
 

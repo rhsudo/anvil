@@ -376,10 +376,10 @@ pub fn webview_host() -> Router {
             "/_app/immutable/assets/{file}",
             get(|UrlPath(file): UrlPath<String>| async move {
                 let path = format!("_app/immutable/assets/{file}");
-                match Ui::get(&path) {
-                    Some(f) => {
+                match ui_file(&path) {
+                    Some(data) => {
                         let mime = mime_guess::from_path(&path).first_or_octet_stream();
-                        ([(header::CONTENT_TYPE, mime.as_ref().to_owned())], f.data).into_response()
+                        ([(header::CONTENT_TYPE, mime.as_ref().to_owned())], data).into_response()
                     }
                     None => StatusCode::NOT_FOUND.into_response(),
                 }
@@ -466,12 +466,30 @@ async fn ui(uri: Uri) -> impl IntoResponse {
     ([(header::CONTENT_SECURITY_POLICY, FRAMED_BY)], page(uri))
 }
 
+/// A file of the UI build: the embedded one (`ui/build` at compile time), or, in a debug build with ANVIL_BUILD_OUT
+/// set, the one built there: a verifier's Playwright run may not write ui/build and builds into its temp folder
+/// (cli_dirs.rs). Every UI file Anvil serves (its pages and the webview host's assets) comes from here, so both serve
+/// one build. A path that is empty or climbs out of the build is none.
+fn ui_file(path: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
+    if path.is_empty() || path.split('/').any(|s| s == "..") {
+        return None;
+    }
+    if cfg!(debug_assertions)
+        && let Some(out) = std::env::var_os("ANVIL_BUILD_OUT")
+    {
+        return std::fs::read(std::path::Path::new(&out).join("ui").join(path))
+            .ok()
+            .map(std::borrow::Cow::Owned);
+    }
+    Ui::get(path).map(|f| f.data)
+}
+
 fn page(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
-    let (path, file) = match Ui::get(path) {
-        Some(f) => (path, f),
-        None => match Ui::get("index.html") {
-            Some(f) => ("index.html", f),
+    let (path, data) = match ui_file(path) {
+        Some(d) => (path, d),
+        None => match ui_file("index.html") {
+            Some(d) => ("index.html", d),
             None => {
                 return (
                     StatusCode::NOT_FOUND,
@@ -482,15 +500,54 @@ fn page(uri: Uri) -> Response {
         },
     };
     let mime = mime_guess::from_path(path).first_or_octet_stream();
-    (
-        [(header::CONTENT_TYPE, mime.as_ref().to_owned())],
-        file.data,
-    )
-        .into_response()
+    ([(header::CONTENT_TYPE, mime.as_ref().to_owned())], data).into_response()
 }
 
 #[cfg(test)]
 mod tests {
+    /// A verifier's UI comes from its ANVIL_BUILD_OUT, never from a path that climbs out of it: Anvil's pages and the
+    /// webview host's assets alike, so both serve one build.
+    #[tokio::test]
+    async fn a_verifier_build_is_served_from_its_temp_folder() {
+        use axum::body::to_bytes;
+        let out = tempfile::tempdir().unwrap();
+        std::fs::create_dir(out.path().join("ui")).unwrap();
+        std::fs::write(out.path().join("ui/index.html"), "index").unwrap();
+        std::fs::write(out.path().join("ui/app.js"), "app").unwrap();
+        std::fs::create_dir_all(out.path().join("ui/_app/immutable/assets")).unwrap();
+        std::fs::write(out.path().join("ui/_app/immutable/assets/index.css"), "css").unwrap();
+        std::fs::write(out.path().join("secret"), "secret").unwrap();
+        // SAFETY: no other test reads ANVIL_BUILD_OUT.
+        unsafe { std::env::set_var("ANVIL_BUILD_OUT", out.path()) };
+        let body = |uri: &'static str| async move {
+            let r = super::page(axum::http::Uri::from_static(uri));
+            String::from_utf8(to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap()
+        };
+        assert_eq!(body("/app.js").await, "app");
+        assert_eq!(body("/goals").await, "index");
+        assert_eq!(body("/../secret").await, "index");
+        let webview = |uri: &'static str| async move {
+            use tower::ServiceExt;
+            let request = axum::http::Request::get(uri)
+                .header(axum::http::header::HOST, "127.0.0.1")
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let r = super::webview_host().oneshot(request).await.unwrap();
+            let status = r.status();
+            (
+                status,
+                String::from_utf8(to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec())
+                    .unwrap(),
+            )
+        };
+        assert_eq!(webview("/_app/immutable/assets/index.css").await.1, "css");
+        assert_eq!(
+            webview("/_app/immutable/assets/missing.css").await.0,
+            axum::http::StatusCode::NOT_FOUND
+        );
+        unsafe { std::env::remove_var("ANVIL_BUILD_OUT") };
+    }
+
     /// A transaction that read, then writes after another connection wrote meanwhile: `begin` makes the other wait
     /// for it, where a deferred one failed "database is locked" (EndGoal on CI, 2026-12-12).
     #[tokio::test]

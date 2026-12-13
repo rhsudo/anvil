@@ -60,7 +60,7 @@ message TerminalSession {
   bool resumable = 11;
   // An ended session's last visible screen, as plain text; empty while it runs.
   string last_screen = 12;
-  // issue (New issue) | setup (goal setup) | group (a goal's group), else empty.
+  // issue (New issue) | setup (goal setup) | group (a goal's group) | verify (a goal's verifier) | repo, else empty.
   string purpose = 13;
   // A purpose session's state: running | paused | crashing (it kept exiting) | cancelled | closed. Empty for an
   // ordinary session, which has Stop instead. A running one whose CLI exits is restarted in the same conversation.

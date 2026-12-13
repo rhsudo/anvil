@@ -712,7 +712,11 @@ pub async fn serve(db: &std::path::Path) -> String {
 pub async fn serve_with(
     db: &std::path::Path,
     config: Option<anvil_server::ai::agent::PiConfig>,
-) -> (String, anvil_server::itsaplan::mirror::Outbox) {
+) -> (
+    String,
+    anvil_server::itsaplan::mirror::Outbox,
+    anvil_server::local::notify::Notify,
+) {
     // As `startup::start` does: a test run from Anvil (a verify) starts at its parent's limit.
     anvil_server::startup::raise_open_files();
     let mut actors = anvil_server::start_actors(
@@ -730,13 +734,13 @@ pub async fn serve_with(
     actors.terminals.cli().write(&socket).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let outbox = actors.outbox.clone();
+    let (outbox, notify) = (actors.outbox.clone(), actors.notify.clone());
     tokio::spawn(async move {
         axum::serve(listener, anvil_server::app(&actors))
             .await
             .unwrap()
     });
-    (base, outbox)
+    (base, outbox, notify)
 }
 
 pub async fn call(base: &str, method: &str, body: Value) -> (u16, Value) {

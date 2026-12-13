@@ -42,4 +42,5 @@ mod structure;
 mod summary;
 mod sync;
 mod terminals;
+mod verify;
 mod viewed;
