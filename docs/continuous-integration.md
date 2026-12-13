@@ -47,6 +47,12 @@ checked on runs 692–736). Each group's finish pushes, then edits the PR's desc
 while the title still starts with `WIP:` or `[WIP]`: the push already ran the checks. Removing `WIP:` still runs them,
 since the title then has none.
 
+Once the title has no `WIP:`, every description edit is an `edited` that reaches a runner, and Forgejo doesn't cancel
+older runs. So a run that passes saves a marker, `ci-passed-<mode>-<head sha>`, in the Actions cache. A later run of
+the same commit in the same mode finds it and skips every step. The mode is part of the key, so a commit checked only
+as a draft still gets its full run when `WIP:` goes. A marker ignores later changes to the base: `main`'s own full run
+after the merge covers those.
+
 ## The Tauri app
 
 `app/src-tauri` (`anvil-app`) is a workspace member, but it needs WebKit's development packages to compile on Linux. Light CI leaves it out (`cargo clippy --workspace --exclude anvil-app`), so pull requests don't pay for WebKit; full CI installs `libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev` (`main.yml`) and runs `cargo clippy -p anvil-app`. A change that breaks only the app therefore passes a PR and fails on `main`; run `cargo clippy -p anvil-app --all-targets -- -D warnings` locally (macOS has WebKit) when touching it. The `.app` bundle is built locally with `just app`, never in CI.
