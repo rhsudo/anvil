@@ -596,9 +596,10 @@ async fn a_setup_prompt_has_the_issues_id_and_comments() {
     check(s["prompt"].as_str().unwrap());
 }
 
-/// pi has no sandbox yet (b94fa35c): its setup session is told it writes nothing. Claude Code's needs no such line.
+/// pi's setup session is held to reading by its OS sandbox and Anvil's pi extension, not by its prompt: no prompt-only
+/// rule.
 #[tokio::test]
-async fn a_pi_setup_prompt_says_it_writes_nothing() {
+async fn a_pi_setup_prompt_has_no_prompt_only_rule() {
     let a = setup().await;
     let issue = issue(&a, true).await;
     let r = a
@@ -609,21 +610,7 @@ async fn a_pi_setup_prompt_says_it_writes_nothing() {
         .await;
     let s = session_until(&a.base, r["sessionId"].as_str().unwrap(), |_| true).await;
     let prompt = s["prompt"].as_str().unwrap();
-    assert!(
-        prompt.contains("You write no files and make no branches"),
-        "{prompt}"
-    );
-    a.ok(
-        "TerminalService/CancelSession",
-        json!({ "id": r["sessionId"] }),
-    )
-    .await;
-    let (_, session) = start_setup(&a, &issue).await;
-    let s = session_until(&a.base, &session, |_| true).await;
-    assert!(
-        !s["prompt"].as_str().unwrap().contains("You write no files"),
-        "{s}"
-    );
+    assert!(!prompt.contains("You write no files"), "{prompt}");
 }
 
 /// A plan's References (outside checkouts, docs) reach every group's brief, so its session reads them instead of

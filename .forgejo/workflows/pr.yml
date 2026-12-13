@@ -77,7 +77,7 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
           BASE_REF: ${{ github.base_ref }}
         run: |
-          apt-get update && apt-get install -y --no-install-recommends protobuf-compiler fonts-dejavu-core lsof
+          apt-get update && apt-get install -y --no-install-recommends protobuf-compiler fonts-dejavu-core lsof bubblewrap
           [ -x "$HOME/.cargo/bin/rustup" ] || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
           export PATH="$HOME/.cargo/bin:$PATH"
           scripts/ci.sh "$(scripts/ci-mode.sh)"

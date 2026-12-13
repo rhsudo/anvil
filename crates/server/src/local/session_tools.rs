@@ -79,6 +79,36 @@ const TOOLS: [Tool; 5] = [
     },
 ];
 
+/// sandbox-runtime, which Anvil's pi extension `anvil-sandbox.ts` runs a pi purpose session's commands under. npm
+/// installs it into Anvil's pi directory, whose `node_modules` the extensions in its `extensions/` resolve, at this pinned
+/// version (the root `package.json` pins the same one for the kit's tests; docs/decisions.md).
+pub const SANDBOX_RUNTIME: (&str, &str) = ("@anthropic-ai/sandbox-runtime", "0.0.83");
+
+/// The version of sandbox-runtime installed in the pi directory `dir`, if any.
+fn sandbox_runtime_version(dir: &Path) -> Option<String> {
+    let manifest = dir
+        .join("node_modules")
+        .join(SANDBOX_RUNTIME.0)
+        .join("package.json");
+    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(manifest).ok()?).ok()?;
+    Some(doc["version"].as_str()?.to_owned())
+}
+
+/// npm's command installing the pinned sandbox-runtime into the pi directory `dir`.
+fn sandbox_runtime_install(dir: &Path) -> Vec<String> {
+    let (name, version) = SANDBOX_RUNTIME;
+    vec![
+        "npm".into(),
+        "install".into(),
+        "--prefix".into(),
+        dir.to_string_lossy().into_owned(),
+        "--save-exact".into(),
+        "--no-audit".into(),
+        "--no-fund".into(),
+        format!("{name}@{version}"),
+    ]
+}
+
 /// Each CLI's documented list of what it has installed.
 fn list(kind: Kind) -> &'static [&'static str] {
     match kind {
@@ -101,9 +131,11 @@ impl Default for SessionTools {
     fn default() -> Self {
         let tools = TOOLS
             .iter()
-            .map(|t| SessionTool {
-                tool: t.name.to_owned(),
-                cli: t.kind.as_str().to_owned(),
+            .map(|t| (t.name, t.kind))
+            .chain([("sandbox-runtime", Kind::Pi)])
+            .map(|(name, kind)| SessionTool {
+                tool: name.to_owned(),
+                cli: kind.as_str().to_owned(),
                 state: "unknown".to_owned(),
                 ..Default::default()
             })
@@ -283,6 +315,22 @@ async fn run(
             set(i, if installed { "installed" } else { "failed" }, output);
         }
     }
+    // sandbox-runtime, last in the list: pinned, so an update installs only a missing or other version.
+    let (i, dir) = (TOOLS.len(), cli.dir(Kind::Pi));
+    if sandbox_runtime_version(&dir).as_deref() == Some(SANDBOX_RUNTIME.1) {
+        set(i, "installed", String::new());
+    } else {
+        set(i, "installing", String::new());
+        let argv = sandbox_runtime_install(&dir);
+        let (_, out) = login(&argv, &[]).await;
+        let installed = sandbox_runtime_version(&dir).as_deref() == Some(SANDBOX_RUNTIME.1);
+        let output = if installed {
+            String::new()
+        } else {
+            format!("$ {}\n{out}\n", argv.join(" "))
+        };
+        set(i, if installed { "installed" } else { "failed" }, output);
+    }
     Ok(())
 }
 
@@ -299,19 +347,28 @@ async fn exec(kind: Kind, command: &str, args: &[&str], dir: &Path) -> (bool, St
     let Some(argv) = shlex::split(command).filter(|a| !a.is_empty()) else {
         return (false, format!("Cannot read the command: {command}"));
     };
-    let shell = std::env::var("SHELL")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "/bin/sh".into());
     let var = match kind {
         Kind::Claude => "CLAUDE_CONFIG_DIR",
         _ => "PI_CODING_AGENT_DIR",
     };
+    let argv: Vec<String> = argv
+        .into_iter()
+        .chain(args.iter().map(|a| (*a).to_owned()))
+        .collect();
+    login(&argv, &[(var, dir)]).await
+}
+
+/// `argv` through the reader's login shell, with `env` added. Exit status, and the last lines of stdout and stderr
+/// together.
+async fn login(argv: &[String], env: &[(&str, &Path)]) -> (bool, String) {
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/bin/sh".into());
     let mut cmd = tokio::process::Command::new(shell);
     cmd.args(["-l", "-c", "exec 2>&1\nexec \"$@\"", "anvil"])
-        .args(&argv)
-        .args(args)
-        .env(var, dir)
+        .args(argv)
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .kill_on_drop(true);
     match tokio::time::timeout(LIMIT, cmd.output()).await {
@@ -331,4 +388,35 @@ async fn exec(kind: Kind, command: &str, args: &[&str], dir: &Path) -> (bool, St
 fn tail(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(40)..].join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_tools_find_sandbox_runtime_where_the_pi_extensions_resolve_it() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(sandbox_runtime_version(dir.path()), None);
+        let at = dir.path().join("node_modules").join(SANDBOX_RUNTIME.0);
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("package.json"), r#"{"version":"0.0.1"}"#).unwrap();
+        assert_eq!(
+            sandbox_runtime_version(dir.path()).as_deref(),
+            Some("0.0.1")
+        );
+        let argv = sandbox_runtime_install(dir.path());
+        assert_eq!(
+            &argv[..4],
+            ["npm", "install", "--prefix", &dir.path().to_string_lossy()]
+        );
+        assert_eq!(argv.last().unwrap(), "@anthropic-ai/sandbox-runtime@0.0.83");
+        // The kit's tests run the same version.
+        let root: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../package.json")).unwrap();
+        assert_eq!(
+            root["devDependencies"][SANDBOX_RUNTIME.0],
+            SANDBOX_RUNTIME.1
+        );
+    }
 }

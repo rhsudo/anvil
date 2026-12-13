@@ -6,6 +6,7 @@
     "e2e": "playwright test"
   },
   "devDependencies": {
+    "@anthropic-ai/sandbox-runtime": "0.0.83",
     "@playwright/test": "^1.65.1",
     "@tauri-apps/cli": "^2.13.0",
     "@types/node": "^26.6.12"

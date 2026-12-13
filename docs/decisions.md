@@ -741,6 +741,19 @@ their `--settings` (`cli_dirs.rs`, `sandbox`), as Factree's lanes do (MIT at 0.2
 - **Network:** local ports, the package registries and the forge's host. A new domain asks the reader.
 - **Never unconfined by accident:** `failIfUnavailable`; without Seatbelt (macOS) or bubblewrap (Linux) no sandbox is set.
 
-Not sandboxed: the repository session (it pushes and works across worktrees), ordinary terminals and shells, pi (it
-has no sandbox), and the AI review (pi, its own isolation). Asked for by the reader after a review ran `find /`;
-"not everything should be bound to sandbox".
+Not sandboxed: the repository session (it pushes and works across worktrees), ordinary terminals and shells, and the
+AI review (pi, its own isolation). Asked for by the reader after a review ran `find /`; "not everything should be bound
+to sandbox".
+
+*Amended 2026-12-13: pi's purpose sessions are sandboxed too.* pi has no sandbox of its own, so Anvil's pi extension
+`anvil-sandbox.ts` runs each of their bash commands under @anthropic-ai/sandbox-runtime (Seatbelt on macOS, bubblewrap
+on Linux), the library Claude Code's sandbox is built on, with the same rules: one `Sandbox` value in `cli_dirs.rs`,
+rendered for Claude Code's `--settings` and for sandbox-runtime's config (the session's `ANVIL_SANDBOX`). In setup the
+extension also refuses pi's write and edit, as Claude Code's setup denies its file tools.
+- **Pinned, installed by Anvil:** sandbox-runtime 0.0.83, npm-installed into Anvil's pi directory (its `node_modules`,
+  which the extensions in `extensions/` resolve) with the session tools (`session_tools.rs`, `SANDBOX_RUNTIME`), and
+  pinned to the same version in the root `package.json` for the kit's tests. A new version is a deliberate bump of both.
+- **No sandbox, no pi:** where the machine can't sandbox, Anvil refuses to start a pi purpose session and says why; if
+  sandbox-runtime is missing or fails to start in the session, the extension refuses every bash command. A pi command
+  never runs unconfined. A domain outside the list is denied (pi has no prompt for it), not asked.
+- **Out of scope:** pi's `!` commands (the reader's own), as Claude Code's `!` commands.

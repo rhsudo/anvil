@@ -1206,7 +1206,7 @@ impl TerminalsServer {
         };
         let argv = self.with_anvil(kind, purpose, Path::new(cwd), built);
         {
-            let env = self.env(kind, purpose, &id);
+            let env = self.env(kind, purpose, Path::new(cwd), &id)?;
             self.spawn(&id, &argv, cwd, size, env).await?;
             let agent_session = match (kind, resume) {
                 (Kind::Shell, _) => "",
@@ -1304,7 +1304,7 @@ impl TerminalsServer {
             Path::new(&cwd),
             resume_argv(kind, &command, &agent).map_err(AppError::Precondition)?,
         );
-        let env = self.env(kind, &purpose, id);
+        let env = self.env(kind, &purpose, Path::new(&cwd), id)?;
         self.spawn(id, &argv, &cwd, (0, 0), env).await?;
         sqlx::query(
             "UPDATE terminals SET ended_ms = NULL, exit_code = 0, argv = ?, started_ms = ? WHERE id = ?",
@@ -1414,14 +1414,27 @@ impl TerminalsServer {
         self.publish().await;
     }
 
-    /// The extra environment a session gets: a purpose session's CLI directory, MCP token and id.
-    fn env(&self, kind: Kind, purpose: &str, id: &str) -> Vec<(String, String)> {
-        match (kind, purpose) {
+    /// The extra environment a session gets: a purpose session's CLI directory, MCP token and id. A pi purpose session
+    /// where the machine can't sandbox is refused (`purpose_ready`).
+    fn env(
+        &self,
+        kind: Kind,
+        purpose: &str,
+        cwd: &Path,
+        id: &str,
+    ) -> Result<Vec<(String, String)>, AppError> {
+        Ok(match (kind, purpose) {
             (Kind::Shell, _) => vec![],
             (_, "") => self.shared.cli.terminal_env(id),
             (_, REPO) => self.shared.cli.repo_env(kind, id),
-            _ => self.shared.cli.env(kind, id),
-        }
+            _ => {
+                self.shared
+                    .cli
+                    .purpose_ready(kind)
+                    .map_err(AppError::Precondition)?;
+                self.shared.cli.env(kind, purpose, cwd, id)
+            }
+        })
     }
 
     /// A session's command gets Anvil's additions for this launch, before its own arguments: an ordinary or repository

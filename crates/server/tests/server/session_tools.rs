@@ -105,6 +105,15 @@ async fn setup() -> Anvil {
     )
     .await;
     assert_eq!(status, 200, "{r}");
+    // sandbox-runtime installed at its pinned version, so no test runs npm (its install command: the unit test).
+    let (name, version) = anvil_server::local::session_tools::SANDBOX_RUNTIME;
+    let srt = dir.path().join("cli/pi/node_modules").join(name);
+    std::fs::create_dir_all(&srt).unwrap();
+    std::fs::write(
+        srt.join("package.json"),
+        json!({ "version": version }).to_string(),
+    )
+    .unwrap();
     Anvil { dir, base }
 }
 
@@ -165,6 +174,7 @@ async fn missing_tools_are_installed_with_their_documented_commands_in_anvils_di
         ("i-have-adhd", "pi"),
         ("ponytail", "pi"),
         ("pi-subagents", "pi"),
+        ("sandbox-runtime", "pi"),
     ] {
         assert_eq!(row(last, tool, cli)["state"], "installed", "{tool} {cli}");
     }
