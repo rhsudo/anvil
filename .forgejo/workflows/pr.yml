@@ -7,6 +7,12 @@ on:
 
 jobs:
   checks:
+    # An edit of a draft (its title still starts with WIP:) runs nothing: each group's finish edits the description
+    # after its push, and the push already ran. Forgejo's payload doesn't say which field changed, so a draft's title
+    # edit is skipped too; removing WIP: still runs, since the title then has none.
+    if: >-
+      github.event.action != 'edited' || !(startsWith(github.event.pull_request.title, 'WIP:') ||
+      startsWith(github.event.pull_request.title, '[WIP]'))
     runs-on: self-hosted
     # JS actions (checkout, cache) need node in the job container; Rust comes from rustup below.
     container:

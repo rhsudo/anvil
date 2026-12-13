@@ -42,8 +42,10 @@ The title reaches the script through the step's environment (`PR_TITLE`), never 
 Removing `WIP:` is an edit, and `pr.yml` runs on `edited`: the PR is then checked in full (`light`) before the reader
 approves it. A touched-tests run can miss a test the change breaks indirectly; the full run catches it.
 
-Forgejo also sends `edited` for a description edit, so while a PR is a draft each description edit starts a
-touched-tests run. A run is skipped only on a title edit that keeps `WIP:` once the workflow can tell the edits apart.
+Forgejo also sends `edited` for a description edit, and its payload doesn't say which field changed (no `changes`,
+checked on runs 692–736). Each group's finish pushes, then edits the PR's description, so the job skips any `edited`
+while the title still starts with `WIP:` or `[WIP]`: the push already ran the checks. Removing `WIP:` still runs them,
+since the title then has none.
 
 ## The Tauri app
 
