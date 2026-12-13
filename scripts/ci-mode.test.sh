@@ -20,6 +20,7 @@ got=$(env -u PR_TITLE scripts/ci-mode.sh)
 
 wf=.forgejo/workflows/pr.yml
 grep -q 'types: \[opened, synchronize, reopened, edited\]' "$wf" || { echo "$wf: not run on edited" >&2; fail=1; }
+grep -q "github.event.action != 'edited' || !(startsWith(github.event.pull_request.title, 'WIP:')" "$wf" || { echo "$wf: a draft's edit runs the checks" >&2; fail=1; }
 grep -q 'PR_TITLE: ${{ github.event.pull_request.title }}' "$wf" || { echo "$wf: no PR_TITLE in env" >&2; fail=1; }
 grep -q 'scripts/ci.sh "$(scripts/ci-mode.sh)"' "$wf" || { echo "$wf: the mode isn't from ci-mode.sh" >&2; fail=1; }
 # The title is untrusted: it must never be pasted into a run line.
