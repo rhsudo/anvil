@@ -345,7 +345,9 @@ esac
 	await page.getByRole('link', { name: 'Session tools', exact: true }).click();
 	try {
 		const rows = page.getByRole('list', { name: 'Session tools' }).getByTestId('session-tool');
-		await expect(rows).toHaveCount(5);
+		// Five plugins, then pi's sandbox-runtime (pinned; Install missing npm-installs it into Anvil's pi directory).
+		await expect(rows).toHaveCount(6);
+		await expect(rows.last()).toContainText('sandbox-runtime');
 		await expect(rows.getByTestId('session-tool-state').first()).toHaveText('not checked yet');
 		await page.getByRole('button', { name: 'Install missing' }).click();
 		for (const row of await rows.all()) await expect(row.getByTestId('session-tool-state')).toHaveText('installed');

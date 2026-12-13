@@ -78,7 +78,14 @@ if [ "$mode" = release ] && grep -qv '^\s*\(#\|$\)' e2e/quarantine.txt; then
 fi
 npx playwright install --with-deps chromium webkit
 # A port per run: concurrent runs share the runner's network (playwright.config.ts).
-ANVIL_E2E_PORT="${ANVIL_E2E_PORT:-$((20000 + RANDOM % 20000))}" npx playwright test
+# A failure prints each failed test's page snapshot: CI keeps no artifacts, and a failure only CI's Linux shows is
+# otherwise a guess.
+ANVIL_E2E_PORT="${ANVIL_E2E_PORT:-$((20000 + RANDOM % 20000))}" npx playwright test || {
+  for f in test-results/*/error-context.md; do
+    [ -f "$f" ] && { echo "::group::$f"; cat "$f"; echo "::endgroup::"; }
+  done
+  exit 1
+}
 
 if [ "$mode" = full ] || [ "$mode" = release ]; then
   cargo clippy -p anvil-app --all-targets -- -D warnings
