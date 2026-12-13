@@ -235,6 +235,20 @@ pub async fn pull_with_base(
     Ok((member, merge_base))
 }
 
+/// The PR's title and description as Forgejo holds them.
+pub async fn pull_text(
+    forgejo: &Forgejo,
+    repo: &str,
+    number: u64,
+) -> Result<(String, String), HostFailure> {
+    let (owner, name) = split(repo);
+    let pr = forgejo
+        .repo_get_pull_request(owner, name, number as i64)
+        .await
+        .map_err(classify)?;
+    Ok((pr.title.unwrap_or_default(), pr.body.unwrap_or_default()))
+}
+
 /// The PR's whole diff as git writes it (`GET /pulls/{n}.diff`): Forgejo's files list carries no patches.
 pub async fn pull_diff(forgejo: &Forgejo, repo: &str, number: u64) -> Result<String, HostFailure> {
     let (owner, name) = split(repo);

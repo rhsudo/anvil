@@ -550,6 +550,11 @@ fn build_out(purpose: &str, sandbox: &Sandbox) -> Vec<(String, String)> {
 /// sandbox to keep its shell commands out of the checkout, the shell itself (it reads with Read, Grep and Glob).
 fn denied(setup: bool, sandboxed: bool) -> Vec<String> {
     let mut deny = disk_wide_searches();
+    // The file tools too: the sandbox holds only shell commands. `//` is an absolute path in a rule.
+    for p in credential_paths() {
+        let p = p.to_string_lossy();
+        deny.extend([format!("Read(/{p})"), format!("Read(/{p}/**)")]);
+    }
     if setup {
         deny.extend(["Edit", "Write", "NotebookEdit"].map(str::to_owned));
         if !sandboxed {
@@ -557,6 +562,28 @@ fn denied(setup: bool, sandboxed: bool) -> Vec<String> {
         }
     }
     deny
+}
+
+/// What no purpose session may read (issue 087b41f0): the reader's Forgejo token where tea and git keep it, gh's, and
+/// Anvil's database, which holds the Forgejo token and the itsaplan key. Anvil writes to Forgejo for its sessions.
+pub(crate) fn credential_paths() -> Vec<PathBuf> {
+    let home = dirs::home_dir().unwrap_or_default();
+    let db = crate::startup::db_path(std::env::var_os("ANVIL_DB"));
+    let mut paths: Vec<PathBuf> = [
+        ".config/tea",
+        ".config/gh",
+        ".netrc",
+        ".git-credentials",
+        ".config/git/credentials",
+    ]
+    .map(|p| home.join(p))
+    .into();
+    for suffix in ["", "-wal", "-shm"] {
+        let mut name = db.clone().into_os_string();
+        name.push(suffix);
+        paths.push(name.into());
+    }
+    paths
 }
 
 /// Bash deny rules for searches over the whole disk or home folder, for Claude Code's settings.
@@ -639,6 +666,8 @@ pub struct Sandbox {
     temp: Vec<String>,
     writable: Vec<PathBuf>,
     denied: Vec<PathBuf>,
+    /// Never read, by commands or file tools: the reader's credentials (`credential_paths`).
+    unreadable: Vec<PathBuf>,
     domains: Vec<String>,
 }
 
@@ -680,6 +709,7 @@ impl Sandbox {
             temp,
             writable,
             denied,
+            unreadable: credential_paths(),
             domains,
         }
     }
@@ -691,7 +721,7 @@ impl Sandbox {
             "failIfUnavailable": true,
             "autoAllowBashIfSandboxed": true,
             "network": { "allowLocalBinding": true, "allowedDomains": self.domains, "allowUnixSockets": self.temp },
-            "filesystem": { "allowWrite": self.writable, "denyWrite": self.denied },
+            "filesystem": { "allowWrite": self.writable, "denyWrite": self.denied, "denyRead": self.unreadable },
         })
     }
 
@@ -716,7 +746,7 @@ impl Sandbox {
                 "allowUnixSockets": self.temp,
                 "allowLocalBinding": true,
             },
-            "filesystem": { "denyRead": [], "allowWrite": writable, "denyWrite": self.denied },
+            "filesystem": { "denyRead": self.unreadable, "allowWrite": writable, "denyWrite": self.denied },
         })
     }
 

@@ -144,9 +144,9 @@ fn demoted(md: &str) -> String {
 
 /// The PR description's checkpoints: each group's last review stage, in order, its headings one level down under the
 /// PR's own.
-pub(super) fn checkpoints(got: &GetGoalResponse) -> String {
+pub(super) fn checkpoints(got: &GetGoalResponse, only: i64) -> String {
     let mut out = String::new();
-    for g in &got.groups {
+    for g in got.groups.iter().filter(|g| i64::from(g.n) == only) {
         let n = i64::from(g.n);
         let Some(j) = got
             .stages

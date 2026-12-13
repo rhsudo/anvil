@@ -611,16 +611,18 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
     out
 }
 
-/// The PR Close opens: its title and body.
+/// The goal's PR: its title, its description (the whole goal, written once: an edit would start CI again), and the
+/// group's report, posted as a comment when the group closes (issue 1c06f9e1).
 #[derive(Clone)]
 pub(super) struct Pr {
     pub(super) title: String,
     pub(super) body: String,
+    pub(super) report: String,
 }
 
-/// The PR's text: the reader's notes, the goal, the group's steps with their verifies, the facts it makes true,
-/// its deviations and the goal's corrections.
-/// `review`: every group's checkpoint, if any; the issue's `Closes` or `Part of` line stays last.
+/// The PR's text. Its description is the goal: its title, its groups, its facts, and the issue's `Closes` lines (the
+/// goal's one PR closes them when it merges). The report is group `n`'s: the reader's notes, its steps with their
+/// verifies, the facts it makes true, its deviations, the goal's corrections and its review checkpoint (`review`).
 fn pr_text(
     got: &GetGoalResponse,
     plan: &Plan,
@@ -633,20 +635,50 @@ fn pr_text(
     let goal = got.goal.as_option().cloned().unwrap_or_default();
     let group = got.groups.iter().find(|g| i64::from(g.n) == n);
     let title = group.map(|g| g.title.as_str()).unwrap_or_default();
-    let mut body = String::new();
+    let fact = |id: &str| {
+        facts
+            .iter()
+            .find(|f| f["id"] == id)
+            .and_then(|f| f["text"].as_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
+
+    let mut body = format!(
+        "The goal **{}** (`{}`), in {} group(s). Each group's report is a comment below.\n\n## Groups\n\n",
+        goal.title,
+        goal.slug,
+        got.groups.len()
+    );
+    for g in &got.groups {
+        body += &format!("{}. {}\n", g.n, g.title);
+    }
+    let ids: Vec<&str> = facts.iter().filter_map(|f| f["id"].as_str()).collect();
+    if !ids.is_empty() {
+        body += "\n## Facts\n\n";
+        for id in ids {
+            body += &format!("- {id}: {}\n", fact(id));
+        }
+    }
+    // Only the last group's text closes the issues: a PR merged before then (the reader may merge a group's) must not.
+    // The description changes once for it, in the edit that takes `WIP:` off (`sync_pr`).
+    let last = n == got.groups.len() as i64;
+    if let Some(issue) = issue {
+        body += &format!("\n{} {issue}\n", if last { "Closes" } else { "Part of" });
+    }
+    // itsaplan links the PR to its issue by the key.
+    if let Some(key) = itsaplan {
+        body += &format!("\n{} {key}\n", if last { "Closes" } else { "Refs" });
+    }
+
+    let mut report = format!("## Group {n} of {}: {title}\n\n", got.groups.len());
     if let Some(g) = group
         && !g.notes.trim().is_empty()
     {
-        body += &format!("{}\n\n", g.notes.trim());
+        report += &format!("{}\n", g.notes.trim());
     }
-    body += &format!(
-        "Group {n} of {} for the goal **{}** (`{}`).\n",
-        got.groups.len(),
-        goal.title,
-        goal.slug
-    );
     if let Some(g) = group {
-        body += "\n## Steps\n\n";
+        report += "\n### Steps\n\n";
         for s in &g.steps {
             let check = if s.verify.is_empty() && !s.ticked_reason.is_empty() {
                 format!("ticked by the reader: {}", s.ticked_reason)
@@ -660,20 +692,15 @@ fn pr_text(
             } else {
                 format!("verify passed: `{}`", s.verify)
             };
-            body += &format!("- [x] {} {} — {check}\n", s.id, s.text);
+            report += &format!("- [x] {} {} — {check}\n", s.id, s.text);
         }
     }
     if let Some(p) = plan.groups.iter().find(|g| i64::from(g.n) == n)
         && !p.facts.is_empty()
     {
-        body += "\n## Facts\n\n";
+        report += "\n### Facts\n\n";
         for id in &p.facts {
-            let text = facts
-                .iter()
-                .find(|f| f["id"] == id.as_str())
-                .and_then(|f| f["text"].as_str())
-                .unwrap_or_default();
-            body += &format!("- {id}: {text}\n");
+            report += &format!("- {id}: {}\n", fact(id));
         }
     }
     let deviations: Vec<_> = got
@@ -682,41 +709,24 @@ fn pr_text(
         .filter(|d| i64::from(d.group_n) == n)
         .collect();
     if !deviations.is_empty() {
-        body += "\n## Deviations\n\n";
+        report += "\n### Deviations\n\n";
         for d in deviations {
-            body += &format!("- {}\n", d.text);
+            report += &format!("- {}\n", d.text);
         }
     }
     if !got.corrections.is_empty() {
-        body += "\n## Corrections\n\n";
+        report += "\n### Corrections\n\n";
         for c in &got.corrections {
-            body += &format!("- {}\n", c.text);
+            report += &format!("- {}\n", c.text);
         }
     }
-    // The last group's merge closes the goal's Forgejo issue; earlier ones only refer to it.
     if !review.is_empty() {
-        body += &format!("\n{review}");
-    }
-    if let Some(issue) = issue {
-        let word = if n == got.groups.len() as i64 {
-            "Closes"
-        } else {
-            "Part of"
-        };
-        body += &format!("\n{word} {issue}\n");
-    }
-    // itsaplan links the PR to its issue by the key; the last group's closes it.
-    if let Some(key) = itsaplan {
-        let word = if n == got.groups.len() as i64 {
-            "Closes"
-        } else {
-            "Refs"
-        };
-        body += &format!("\n{word} {key}\n");
+        report += &format!("\n{review}");
     }
     Pr {
         title: format!("{} {n}: {title}", goal.slug),
         body,
+        report,
     }
 }
 
@@ -881,7 +891,7 @@ impl GoalsServer {
             .unwrap_or_default();
         let repo = crate::local::issues::repo_of(self.pool(), &cwd).await;
         let issue = issue_ref(&filed, &repo);
-        let review = finish::checkpoints(&got);
+        let review = finish::checkpoints(&got, n);
         let key = crate::itsaplan::mirror::issue_key(self.pool(), goal).await?;
         let mut pr = pr_text(
             &got,
@@ -1819,24 +1829,10 @@ async fn publish(
         .await?
         .is_empty();
     let publish = !repo.is_empty() && ahead;
-    // The goal's PR is updated, never a second one opened: its text before the push, so the PR's CI runs once, for
-    // the push (an edit runs it too, at the head Forgejo had).
+    // The goal's PR is updated, never a second one opened: its title before the push, only if it changed, so the PR's
+    // CI runs once, for the push. Its description stays the goal's.
     if publish && let Some(number) = opened {
-        let forgejo = crate::review::pr::client(pool).await?;
-        let edit = serde_json::from_value(json!({ "title": pr.title, "body": pr.body }))
-            .expect("an EditPullRequestOption");
-        crate::forgejo::host::write_pull(
-            &forgejo,
-            &repo,
-            number as u64,
-            crate::forgejo::host::PrWrite::Edit(Box::new(edit)),
-        )
-        .await
-        .map_err(|e| {
-            AppError::Precondition(format!(
-                "Forgejo refused the PR's new title and description: {e}"
-            ))
-        })?;
+        sync_pr(pool, &repo, number as u64, pr).await?;
     }
     if publish {
         // Anvil's git: the reader's pre-push hooks don't run.
@@ -1900,7 +1896,12 @@ async fn close(
             "There are commits since finish_group passed: the session calls finish_group again first.".into(),
         ));
     }
-    let publish = publish(&r, &pool, &ledger, &pr).await?.is_some();
+    let published = publish(&r, &pool, &ledger, &pr).await?;
+    let publish = published.is_some();
+    // The group's report, as a comment: a comment starts no CI run.
+    if let Some(repo) = published {
+        post_report(&pool, &r.goal, &repo, &pr.report).await?;
+    }
     let mut tx = crate::begin(&pool).await?;
     sqlx::query("UPDATE goal_groups SET state = 'closed' WHERE goal_id = ? AND n = ?")
         .bind(&r.goal)
@@ -2274,6 +2275,15 @@ impl HandleCall<goal::StartGroup> for GoalsServer {
             Ok(j) => j,
             Err(e) => return Reply::now(Err(e)),
         };
+        // The goal's description, written once when its PR opens.
+        let described = if m.n == 1 {
+            match self.pr_text(&m.goal_id, 1).await {
+                Ok(pr) => pr.body,
+                Err(e) => return Reply::now(Err(e)),
+            }
+        } else {
+            String::new()
+        };
         // Marked busy in the loop, so a second Start (or a Close) is refused while the worktree is made.
         self.busy.insert(m.goal_id.clone());
         let (pool, ledger, terminals, goal) = (
@@ -2282,13 +2292,13 @@ impl HandleCall<goal::StartGroup> for GoalsServer {
             self.terminals.clone(),
             m.goal_id,
         );
-        let first = (m.n == 1).then(|| job.title.clone());
+        let first = (m.n == 1).then(|| (job.title.clone(), described));
         Reply::then(async move {
             let started = job.run(pool.clone(), ledger.clone(), terminals).await;
             // The goal's one PR, as `WIP:` until its last group: a failure only waits for Close to open it.
             if started.is_ok()
-                && let Some(title) = first
-                && let Err(e) = open_goal_pr(&pool, &ledger, &goal, &title).await
+                && let Some((title, body)) = first
+                && let Err(e) = open_goal_pr(&pool, &ledger, &goal, &title, &body).await
             {
                 eprintln!(
                     "anvil: opening goal {goal}'s PR at its start failed, Close opens it: {e:?}"
@@ -2321,9 +2331,71 @@ async fn undo_start(cwd: &str, worktree: &Path, branch: &str, pushed: bool) {
     }
 }
 
-/// The description of a PR opened at start, until Close writes the session's notes.
+/// A closing group's report on the goal's PR, as a comment.
+async fn post_report(
+    pool: &SqlitePool,
+    goal: &str,
+    repo: &str,
+    report: &str,
+) -> Result<(), AppError> {
+    let number: Option<i64> = sqlx::query_scalar(
+        "SELECT pr_number FROM goal_groups WHERE goal_id = ? AND pr_number IS NOT NULL ORDER BY n DESC LIMIT 1",
+    )
+    .bind(goal)
+    .fetch_optional(pool)
+    .await?;
+    let Some(number) = number else {
+        return Ok(());
+    };
+    let forgejo = crate::review::pr::client(pool).await?;
+    crate::forgejo::host::write_pull(
+        &forgejo,
+        repo,
+        number as u64,
+        crate::forgejo::host::PrWrite::Comment(report.to_owned()),
+    )
+    .await
+    .map_err(|e| AppError::Precondition(format!("Forgejo refused the group's report: {e}")))
+}
+
+/// The description PRs opened at start had before the goal's own was written there (`sync_pr` replaces it once).
 const PLACEHOLDER: &str = "Opened when the goal's first group started; its groups are still running, so this is a \
      draft (`WIP:`). Each group's Close replaces this description with its own.";
+
+/// The goal's PR brought to `pr`'s title. Its description is written only along with a title change (taking `WIP:`
+/// off, when it gains its `Closes` lines) or while it has none of its own (empty, or an older PR's placeholder).
+/// Forgejo is read first and only what differs is written: every edit starts the PR's CI again (issue 1c06f9e1).
+/// Each group's report goes in a comment instead (`post_report`).
+pub(super) async fn sync_pr(
+    pool: &SqlitePool,
+    repo: &str,
+    number: u64,
+    pr: &Pr,
+) -> Result<(), AppError> {
+    let forgejo = crate::review::pr::client(pool).await?;
+    let (title, body) = crate::forgejo::host::pull_text(&forgejo, repo, number)
+        .await
+        .map_err(|e| AppError::Precondition(format!("Forgejo could not read the PR: {e:?}")))?;
+    let mut edit = serde_json::Map::new();
+    if title != pr.title {
+        edit.insert("title".into(), json!(pr.title));
+    }
+    if body != pr.body && (!edit.is_empty() || body.trim().is_empty() || body == PLACEHOLDER) {
+        edit.insert("body".into(), json!(pr.body));
+    }
+    if edit.is_empty() {
+        return Ok(());
+    }
+    let edit = serde_json::from_value(Value::Object(edit)).expect("an EditPullRequestOption");
+    crate::forgejo::host::write_pull(
+        &forgejo,
+        repo,
+        number,
+        crate::forgejo::host::PrWrite::Edit(Box::new(edit)),
+    )
+    .await
+    .map_err(|e| AppError::Precondition(format!("Forgejo refused the PR's title: {e}")))
+}
 
 /// When group 1 starts on a repository on Forgejo: the goal's PR, unless the group has one.
 async fn open_goal_pr(
@@ -2331,6 +2403,7 @@ async fn open_goal_pr(
     ledger: &Ledger,
     goal: &str,
     title: &str,
+    body: &str,
 ) -> Result<(), AppError> {
     let (cwd, opened): (String, Option<i64>) = sqlx::query_as(
         "SELECT g.cwd, gg.pr_number FROM goals g JOIN goal_groups gg ON gg.goal_id = g.id WHERE g.id = ? AND gg.n = 1",
@@ -2341,7 +2414,7 @@ async fn open_goal_pr(
     if opened.is_some() || crate::local::issues::repo_of(pool, &cwd).await.is_empty() {
         return Ok(());
     }
-    open_pr_at_start(pool, ledger, goal, title).await
+    open_pr_at_start(pool, ledger, goal, title, body).await
 }
 
 /// Open PR at start (One-shot): the new branch, with an empty start commit as the reader when it has none (Forgejo
@@ -2351,6 +2424,7 @@ async fn open_pr_at_start(
     ledger: &Ledger,
     goal: &str,
     title: &str,
+    body: &str,
 ) -> Result<(), AppError> {
     let (worktree, base, branch, cwd): (String, String, String, String) = sqlx::query_as(
         "SELECT gg.worktree, gg.base, gg.branch, g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
@@ -2376,7 +2450,7 @@ async fn open_pr_at_start(
     let into = base.strip_prefix("origin/").unwrap_or(&base);
     let (number, url) =
         // A draft until Close: Forgejo's `WIP:` prefix keeps the empty start commit from looking ready to merge.
-        crate::forgejo::host::create_pull(&forgejo, &repo, &branch, into, &format!("WIP: {title}"), PLACEHOLDER)
+        crate::forgejo::host::create_pull(&forgejo, &repo, &branch, into, &format!("WIP: {title}"), body)
             .await
             .map_err(|e| AppError::Precondition(format!("Forgejo refused the PR: {e}")))?;
     store_pr(pool, ledger, &Actor::Reader, goal, 1, (&repo, number, &url)).await
@@ -2408,6 +2482,13 @@ impl HandleCall<goal::OneShot> for GoalsServer {
                 return Reply::now(Err(e));
             }
         };
+        let described = match m.open_pr {
+            true => match self.pr_text(&id, 1).await {
+                Ok(pr) => pr.body,
+                Err(e) => return Reply::now(Err(e)),
+            },
+            false => String::new(),
+        };
         self.busy.insert(id.clone());
         let terminals = self.terminals.clone();
         let (cwd, worktree) = (job.cwd.clone(), job.path());
@@ -2425,7 +2506,7 @@ impl HandleCall<goal::OneShot> for GoalsServer {
             };
             let run = match started_run {
                 Ok(session) if open_pr => {
-                    match open_pr_at_start(&pool, &ledger, &id, &goal.title).await {
+                    match open_pr_at_start(&pool, &ledger, &id, &goal.title, &described).await {
                         Ok(()) => Ok(session),
                         Err(e) => {
                             if let Err(u) = terminals.end(&session, "cancelled").await {
@@ -2818,21 +2899,51 @@ async fn verifying(
 mod tests {
     use super::{issue_ref, locked, pr_text, run_verify, verify_command};
     use crate::proto::anvil::v1::{GetGoalResponse, GoalGroup};
+    use serde_json::json;
 
     #[test]
-    fn an_itsaplan_key_is_referred_to_and_closed_by_the_last_group() {
+    fn the_description_is_the_goal_and_the_same_for_every_group_and_the_report_is_the_groups() {
         let got = GetGoalResponse {
             groups: (1..=2)
                 .map(|n| GoalGroup {
                     n,
+                    title: format!("Part {n}"),
+                    notes: format!("Notes of {n}."),
                     ..Default::default()
                 })
                 .collect(),
             ..Default::default()
         };
-        let body = |n| pr_text(&got, &Default::default(), &[], n, "", None, Some("ANV-12")).body;
-        assert!(body(1).trim_end().ends_with("Refs ANV-12"), "{}", body(1));
-        assert!(body(2).trim_end().ends_with("Closes ANV-12"), "{}", body(2));
+        let facts = [json!({ "id": "f1", "text": "It works." })];
+        let text = |n| {
+            pr_text(
+                &got,
+                &Default::default(),
+                &facts,
+                n,
+                "",
+                None,
+                Some("ANV-12"),
+            )
+        };
+        let (one, two) = (text(1), text(2));
+        // The same for every group but the last's closing line: an edit would start CI again.
+        assert_eq!(one.body.replace("Refs ANV-12", "Closes ANV-12"), two.body);
+        assert!(one.body.contains("1. Part 1\n2. Part 2"), "{}", one.body);
+        assert!(one.body.contains("- f1: It works."), "{}", one.body);
+        assert!(one.body.trim_end().ends_with("Refs ANV-12"), "{}", one.body);
+        assert!(
+            two.body.trim_end().ends_with("Closes ANV-12"),
+            "{}",
+            two.body
+        );
+        assert!(!one.body.contains("Notes of"), "{}", one.body);
+        assert!(
+            two.report.starts_with("## Group 2 of 2: Part 2"),
+            "{}",
+            two.report
+        );
+        assert!(two.report.contains("Notes of 2.") && !two.report.contains("Notes of 1."));
         assert!(
             !pr_text(&got, &Default::default(), &[], 2, "", None, None)
                 .body

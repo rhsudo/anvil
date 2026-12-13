@@ -4,11 +4,11 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SandboxManager } from '@anthropic-ai/sandbox-runtime';
-import { confined, deniedCommand, refusedTool, register, start, type Sandbox } from './anvil-sandbox.ts';
+import { confined, deniedCommand, refusedTool, register, start, unreadablePath, type Sandbox } from './anvil-sandbox.ts';
 
 /** pi's local exec, as far as the test needs it: `bash -c`, output and exit code. */
 const local = {
@@ -160,4 +160,36 @@ test('without a sandbox (the AI review), ANVIL_DENY_BASH alone refuses disk-wide
 	const call = async (command: string) => (await Promise.all(handlers.map((h) => h({ toolName: 'bash', input: { command } })))).find(Boolean);
 	assert.match(String(((await call('find / -name secrets')) as { reason?: string })?.reason), /whole disk or home folder/);
 	assert.equal(await call('find . -name x'), undefined);
+});
+
+test("a denyRead path (the reader's credentials) can't be read by a sandboxed command", { skip }, async () => {
+	await SandboxManager.reset();
+	const secrets = join(root, 'tea');
+	mkdirSync(secrets, { recursive: true });
+	writeFileSync(join(secrets, 'config.yml'), 'token: s3cret');
+	const sandbox = start({ ...config([]), filesystem: { denyRead: [secrets], allowWrite: [allowed], denyWrite: [] } });
+	const got = await run(sandbox, `cat '${join(secrets, 'config.yml')}'`);
+	assert.notEqual(got.code, 0, got.out);
+	assert.doesNotMatch(got.out, /s3cret/);
+});
+
+test("pi's file tools are refused on a denyRead path, by absolute, relative or ~ path; other paths pass", async () => {
+	const denied = ['/home/me/.config/tea', '/data/anvil/anvil.db'];
+	assert.equal(unreadablePath('/home/me/.config/tea/config.yml', '/x', denied), '/home/me/.config/tea');
+	assert.equal(unreadablePath('../anvil/anvil.db', '/data/worktrees', denied), '/data/anvil/anvil.db');
+	assert.equal(unreadablePath('/data/anvil/anvil.db-wal', '/x', denied), null, 'a sibling is not inside the file');
+	assert.equal(unreadablePath('src/main.rs', '/home/me/repo', denied), null);
+
+	const handlers: ((e: { toolName: string; input?: { path?: string } }) => Promise<unknown>)[] = [];
+	const pi = { on: (_: string, h: (typeof handlers)[number]) => handlers.push(h), registerTool: () => {} };
+	process.env.ANVIL_SANDBOX = JSON.stringify({ filesystem: { denyRead: [join(root, 'tea')] } });
+	try {
+		await register(pi as never, () => Promise.reject(new Error('no pi here')));
+	} finally {
+		delete process.env.ANVIL_SANDBOX;
+	}
+	const call = async (toolName: string, path: string) => (await Promise.all(handlers.map((h) => h({ toolName, input: { path } })))).find(Boolean);
+	assert.match(String(((await call('read', join(root, 'tea', 'config.yml'))) as { reason?: string })?.reason), /credentials/);
+	assert.ok(await call('grep', join(root, 'tea')));
+	assert.equal(await call('read', join(root, 'allowed', 'x.txt')), undefined);
 });
