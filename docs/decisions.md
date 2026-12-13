@@ -259,6 +259,16 @@ mentions it outside Anvil unless the reader files it.
   and its push, CI wait and review. A goal's stats are setup, each `group N`, `verify`, `waiting` between them, then
   done, from the ledger's progress, the spans and the verifier rounds; the goal page shows them, and `timings` answers
   an issue's goals with every span. A failed span write is logged, never fails the work it times.
+- **PR and branch stats** (issue 65c23407, phase 2): a PR's Summary carries its stats, read from the timeline and
+  reviews the Summary already fetches (`anvil_core::pr::forgejo_timeline::states`): open, in review, changes
+  requested, approved, merged or closed. Lead time runs from opened to merged, cycle time from the first review state
+  to merged. The cached summary's open stretch is recounted on each read. Local changes' Commits tab shows the
+  branch's stats from its commit times: working from the first commit to the last, then idle. Queue rows show no
+  stats line: each would need its PR's timeline, one Forgejo read per row; they keep their age.
+- **States are types, never strings** (review of #139): each record's states are its own enum implementing
+  `anvil_core::stats::Phase` (`issue::State`, `GoalPhase`, `PrPhase`, the branch's `BranchPhase`), which says which
+  are work and which end it. Names exist only on the wire (`Phase::name`, the proto `Stats`). A goal's spans are a
+  `Span` enum with typed outcomes, and the database stores their names.
 
 ## Session tools, PR links and the draft gate (goals/workflow-in-app, groups 2 and 3)
 

@@ -155,3 +155,31 @@ async fn a_missing_pr_is_an_error() {
     let (status, body) = call(&a.base, "PrService/GetSummary", json!({"pr": pr_ref(2)})).await;
     assert_ne!(status, 200, "{body}");
 }
+
+/// Its stats (issue 65c23407): the capture's PR is opened, approved by bo's review, then merged; lead time is opened
+/// to merged, cycle time approved (its first review state) to merged, and the cached summary keeps them.
+#[tokio::test]
+async fn the_summary_carries_the_prs_time_in_each_state() {
+    let (base, forge) = start().await;
+    publish(&forge, &base, "2026-12-02T00:00:00Z");
+    let dir = tempfile::tempdir().unwrap();
+    let a = ready(&base, &dir.path().join("a.db")).await;
+    for _ in 0..2 {
+        let s = a
+            .call("PrService/GetSummary", json!({"pr": pr_ref(1)}))
+            .await;
+        let stats = &s["stats"];
+        let states: Vec<&str> = stats["timeline"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["state"].as_str().unwrap())
+            .collect();
+        assert_eq!(states, ["open", "approved", "merged"], "{stats}");
+        let ms = |v: &Value| v.as_str().unwrap().parse::<i64>().unwrap();
+        let started = |i: usize| ms(&stats["timeline"][i]["startedMs"]);
+        assert_eq!(ms(&stats["leadMs"]), started(2) - started(0), "{stats}");
+        assert_eq!(ms(&stats["cycleMs"]), started(2) - started(1), "{stats}");
+    }
+    assert_eq!(timeline_reads(&forge), 1, "the second read is the cache's");
+}

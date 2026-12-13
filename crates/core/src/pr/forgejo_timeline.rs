@@ -158,3 +158,182 @@ pub fn feedback(
     }
     (events, feedback_items(comments, review_items))
 }
+
+/// A PR's states, for its stats.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrPhase {
+    Open,
+    InReview,
+    ChangesRequested,
+    Approved,
+    Merged,
+    Closed,
+}
+
+impl crate::stats::Phase for PrPhase {
+    fn name(self) -> String {
+        match self {
+            PrPhase::Open => "open",
+            PrPhase::InReview => "in review",
+            PrPhase::ChangesRequested => "changes requested",
+            PrPhase::Approved => "approved",
+            PrPhase::Merged => "merged",
+            PrPhase::Closed => "closed",
+        }
+        .into()
+    }
+    fn working(self) -> bool {
+        matches!(
+            self,
+            PrPhase::InReview | PrPhase::ChangesRequested | PrPhase::Approved
+        )
+    }
+    fn done(self) -> bool {
+        matches!(self, PrPhase::Merged | PrPhase::Closed)
+    }
+}
+
+/// What moves a PR between states, read from its timeline and reviews.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    ReviewRequested,
+    Approved,
+    ChangesRequested,
+    Pushed,
+    Merged,
+    Closed,
+    Reopened,
+}
+
+impl Mark {
+    /// A timeline event's mark; `None` for events that move nothing.
+    fn of_event(e: &FeedbackEvent) -> Option<Mark> {
+        Some(match e.kind.as_str() {
+            "review-requested" => Mark::ReviewRequested,
+            "commit" | "force-push" => Mark::Pushed,
+            "merged" => Mark::Merged,
+            "closed" => Mark::Closed,
+            "reopened" => Mark::Reopened,
+            _ => return None,
+        })
+    }
+
+    /// A review's mark: approved or changes requested; a comment moves nothing.
+    fn of_review(i: &FeedbackItem) -> Option<Mark> {
+        match (i.kind.as_str(), i.verdict.as_str()) {
+            ("review", "APPROVED") => Some(Mark::Approved),
+            ("review", "CHANGES_REQUESTED") => Some(Mark::ChangesRequested),
+            _ => None,
+        }
+    }
+}
+
+/// The PR's states in order, for its stats: open from `opened_ms`; in review at a review request; approved or changes
+/// requested at a review's verdict; back in review at a push after changes were requested; merged, closed, or open
+/// again at a reopen. Times are ms; an entry whose time doesn't parse is left out.
+pub fn states(
+    opened_ms: i64,
+    events: &[FeedbackEvent],
+    items: &[FeedbackItem],
+) -> Vec<(i64, PrPhase)> {
+    let at = |s: &str| crate::workbench::iso_ms(s);
+    let mut marks: Vec<(i64, Mark)> = events
+        .iter()
+        .filter_map(|e| Some((at(&e.at)?, Mark::of_event(e)?)))
+        .chain(
+            items
+                .iter()
+                .filter_map(|i| Some((at(&i.at)?, Mark::of_review(i)?))),
+        )
+        .collect();
+    marks.sort_by_key(|(t, _)| *t);
+    let mut state = PrPhase::Open;
+    let mut out = vec![(opened_ms, state)];
+    for (t, mark) in marks {
+        let ended = matches!(state, PrPhase::Merged | PrPhase::Closed);
+        let next = match mark {
+            Mark::Merged => PrPhase::Merged,
+            Mark::Closed if !ended => PrPhase::Closed,
+            Mark::Reopened => PrPhase::Open,
+            _ if ended => continue,
+            Mark::ReviewRequested if state == PrPhase::Open => PrPhase::InReview,
+            Mark::Approved => PrPhase::Approved,
+            Mark::ChangesRequested => PrPhase::ChangesRequested,
+            Mark::Pushed if state == PrPhase::ChangesRequested => PrPhase::InReview,
+            _ => continue,
+        };
+        if next != state {
+            state = next;
+            out.push((t, state));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod states_tests {
+    use super::*;
+
+    fn event(kind: &str, at: &str) -> FeedbackEvent {
+        FeedbackEvent {
+            kind: kind.into(),
+            at: at.into(),
+            ..Default::default()
+        }
+    }
+
+    fn review(verdict: &str, at: &str) -> FeedbackItem {
+        FeedbackItem {
+            kind: "review".into(),
+            verdict: verdict.into(),
+            at: at.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_pr_goes_open_in_review_changes_back_in_review_approved_merged() {
+        let t = |h: u32| format!("2026-12-01T{h:02}:00:00Z");
+        let ms = |h: u32| crate::workbench::iso_ms(&t(h)).unwrap();
+        let events = [
+            event("review-requested", &t(1)),
+            event("commit", &t(3)),
+            event("merged", &t(5)),
+        ];
+        let items = [
+            review("CHANGES_REQUESTED", &t(2)),
+            review("COMMENTED", &t(3)),
+            review("APPROVED", &t(4)),
+        ];
+        let got = states(ms(0), &events, &items);
+        use PrPhase::*;
+        let want: Vec<(i64, PrPhase)> = [
+            (0, Open),
+            (1, InReview),
+            (2, ChangesRequested),
+            (3, InReview),
+            (4, Approved),
+            (5, Merged),
+        ]
+        .into_iter()
+        .map(|(h, s)| (ms(h), s))
+        .collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_closed_pr_stays_closed_until_reopened() {
+        let t = |h: u32| format!("2026-12-01T{h:02}:00:00Z");
+        let ms = |h: u32| crate::workbench::iso_ms(&t(h)).unwrap();
+        let events = [
+            event("closed", &t(1)),
+            event("review-requested", &t(2)),
+            event("reopened", &t(3)),
+        ];
+        let got: Vec<PrPhase> = states(ms(0), &events, &[])
+            .into_iter()
+            .map(|(_, s)| s)
+            .collect();
+        assert_eq!(got, [PrPhase::Open, PrPhase::Closed, PrPhase::Open]);
+    }
+}

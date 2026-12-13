@@ -224,6 +224,16 @@ async fn each_mode_lists_its_files_without_a_forgejo_sign_in() {
     let commits = c["commits"].as_array().unwrap();
     assert_eq!(commits.len(), 1);
     assert_eq!(commits[0]["subject"], "feature work");
+    // The branch's stats (issue 65c23407): working from its first commit to its last (one commit: no time), then
+    // idle since; a branch doesn't end, so no lead time.
+    let states: Vec<&str> = c["stats"]["timeline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["idle"], "one commit: its first is its last");
+    assert!(c["stats"].get("leadMs").is_none(), "{}", c["stats"]);
     let sha = commits[0]["sha"].as_str().unwrap();
     let one = l
         .ok(

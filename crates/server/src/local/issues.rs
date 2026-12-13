@@ -1137,7 +1137,7 @@ impl Db {
         )
         .fetch_all(&self.pool)
         .await?;
-        let mut states: HashMap<String, Vec<(i64, String)>> = HashMap::new();
+        let mut states: HashMap<String, Vec<(i64, State)>> = HashMap::new();
         for (id, at, to) in changes {
             if let Some(state) = state_of(&to) {
                 states.entry(id).or_default().push((at, state));
@@ -2176,7 +2176,7 @@ fn iso(ms: i64) -> String {
 
 /// An issue's time in each state, from the `state` its history's changes set (created and saved set `open`).
 pub(crate) fn issue_stats(events: &[IssueEvent], now_ms: i64) -> crate::proto::anvil::v1::Stats {
-    let changes: Vec<(i64, String)> = events
+    let changes: Vec<(i64, State)> = events
         .iter()
         .filter_map(|e| Some((e.at_ms, state_of(&e.to_json)?)))
         .collect();
@@ -2184,31 +2184,27 @@ pub(crate) fn issue_stats(events: &[IssueEvent], now_ms: i64) -> crate::proto::a
 }
 
 /// The `state` a ledger change's `to_json` sets, if any.
-fn state_of(to_json: &str) -> Option<String> {
+fn state_of(to_json: &str) -> Option<State> {
     let to: Value = serde_json::from_str(to_json).ok()?;
-    Some(to.get("state")?.as_str()?.to_owned())
+    State::parse(to.get("state")?.as_str()?)
 }
 
 /// An issue's stats from its `(at_ms, state)` changes, oldest first.
-fn stats_of(changes: &[(i64, String)], now_ms: i64) -> crate::proto::anvil::v1::Stats {
-    let changes: Vec<(i64, &str)> = changes.iter().map(|(at, s)| (*at, s.as_str())).collect();
-    stats_proto(anvil_core::stats::stats(
-        &changes,
-        now_ms,
-        &[State::InProgress.as_str()],
-        &[State::Closed.as_str()],
-    ))
+fn stats_of(changes: &[(i64, State)], now_ms: i64) -> crate::proto::anvil::v1::Stats {
+    stats_proto(anvil_core::stats::stats(changes, now_ms))
 }
 
-/// The proto form of [`anvil_core::stats::Stats`]; a missing time is 0.
-pub(crate) fn stats_proto(s: anvil_core::stats::Stats) -> crate::proto::anvil::v1::Stats {
+/// The proto form of [`anvil_core::stats::Stats`]: each state by its name; a missing time is 0.
+pub(crate) fn stats_proto<S: anvil_core::stats::Phase>(
+    s: anvil_core::stats::Stats<S>,
+) -> crate::proto::anvil::v1::Stats {
     use crate::proto::anvil::v1::{StatsStretch, StatsTotal};
     crate::proto::anvil::v1::Stats {
         timeline: s
             .timeline
             .into_iter()
             .map(|t| StatsStretch {
-                state: t.state,
+                state: t.state.name(),
                 started_ms: t.started_ms,
                 ended_ms: t.ended_ms.unwrap_or(0),
                 ..Default::default()
@@ -2218,7 +2214,7 @@ pub(crate) fn stats_proto(s: anvil_core::stats::Stats) -> crate::proto::anvil::v
             .totals
             .into_iter()
             .map(|(state, ms)| StatsTotal {
-                state,
+                state: state.name(),
                 ms,
                 ..Default::default()
             })

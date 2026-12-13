@@ -1,6 +1,7 @@
 //! Start and end times of a goal's work (migration 0037, issue 65c23407): written as each piece runs, read by the
 //! goal's stats and the `timings` tool. A failure to write one is reported, never fails the work it times.
 
+use anvil_core::stats::{GoalPhase, Phase};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
 
@@ -12,16 +13,98 @@ pub fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
-/// A piece of work that ran from `started_ms` until now.
+/// A finished piece of a goal's work, with how it went. Stored by its `kind` and `outcome` names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Span {
+    /// A `finish_group` round: answered, or refused with an error.
+    Finish {
+        refused: bool,
+    },
+    /// Its push: to origin, or kept local (no origin on Forgejo).
+    Push {
+        local: bool,
+    },
+    Review(Review),
+    Ci(Ci),
+    /// A step's verify command.
+    Verify {
+        passed: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Review {
+    Clean,
+    Findings,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ci {
+    Green,
+    Red,
+    /// No check ran at the head.
+    None,
+    /// The wait ended before CI did.
+    Waiting,
+}
+
+impl Span {
+    fn kind(self) -> &'static str {
+        match self {
+            Span::Finish { .. } => "finish",
+            Span::Push { .. } => "push",
+            Span::Review(_) => "review",
+            Span::Ci(_) => "ci",
+            Span::Verify { .. } => "verify",
+        }
+    }
+
+    fn outcome(self) -> &'static str {
+        match self {
+            Span::Finish { refused: false } => "answered",
+            Span::Finish { refused: true } => "refused",
+            Span::Push { local: false } => "pushed",
+            Span::Push { local: true } => "local",
+            Span::Review(Review::Clean) => "clean",
+            Span::Review(Review::Findings) => "findings",
+            Span::Review(Review::Failed) => "failed",
+            Span::Ci(Ci::Green) => "green",
+            Span::Ci(Ci::Red) => "red",
+            Span::Ci(Ci::None) => "none",
+            Span::Ci(Ci::Waiting) => "waiting",
+            Span::Verify { passed: true } => "passed",
+            Span::Verify { passed: false } => "failed",
+        }
+    }
+}
+
+/// How a group's run ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupEnd {
+    Closed,
+    Cancelled,
+}
+
+impl GroupEnd {
+    fn name(self) -> &'static str {
+        match self {
+            GroupEnd::Closed => "closed",
+            GroupEnd::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// Records `span` of group `n`, from `started_ms` to now; `reference` is its head sha or step id.
 pub async fn ran(
     pool: &SqlitePool,
-    kind: &str,
+    span: Span,
     goal: &str,
     n: i64,
     reference: &str,
     started_ms: i64,
-    outcome: &str,
 ) {
+    let kind = span.kind();
     let wrote = sqlx::query(
         "INSERT INTO spans (kind, goal_id, group_n, ref, started_ms, ended_ms, outcome) VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
@@ -31,7 +114,7 @@ pub async fn ran(
     .bind(reference)
     .bind(started_ms)
     .bind(now_ms())
-    .bind(outcome)
+    .bind(span.outcome())
     .execute(pool)
     .await;
     if let Err(e) = wrote {
@@ -39,7 +122,7 @@ pub async fn ran(
     }
 }
 
-/// A group's run begins: it ends with [`end_group`].
+/// Group `n` of `goal` starts running: its span stays open until [`end_group`].
 pub async fn begin_group(pool: &SqlitePool, goal: &str, n: i64) {
     let wrote = sqlx::query(
         "INSERT INTO spans (kind, goal_id, group_n, started_ms) VALUES ('group', ?, ?, ?)",
@@ -54,13 +137,13 @@ pub async fn begin_group(pool: &SqlitePool, goal: &str, n: i64) {
     }
 }
 
-/// A group's run ends (closed, cancelled): every run of it still open.
-pub async fn end_group(pool: &SqlitePool, goal: &str, n: i64, outcome: &str) {
+/// A group's run ends: every run of it still open.
+pub async fn end_group(pool: &SqlitePool, goal: &str, n: i64, end: GroupEnd) {
     let wrote = sqlx::query(
         "UPDATE spans SET ended_ms = ?, outcome = ? WHERE kind = 'group' AND goal_id = ? AND group_n = ? AND ended_ms IS NULL",
     )
     .bind(now_ms())
-    .bind(outcome)
+    .bind(end.name())
     .bind(goal)
     .bind(n)
     .execute(pool)
@@ -97,8 +180,9 @@ pub async fn goal_stats(
     goal: &str,
     created_ms: i64,
     now_ms: i64,
-) -> Result<anvil_core::stats::Stats, AppError> {
-    let mut changes: Vec<(i64, u8, String)> = vec![(created_ms, 1, "setup".into())];
+) -> Result<anvil_core::stats::Stats<GoalPhase>, AppError> {
+    // (at, order, phase): at one moment an end (0) sorts before a start (1), so the next run follows it.
+    let mut changes: Vec<(i64, u8, GoalPhase)> = vec![(created_ms, 1, GoalPhase::Setup)];
     let progress: Vec<(i64, String)> = sqlx::query_as(
         "SELECT at_ms, to_json FROM events WHERE subject = 'goal' AND subject_id = ? AND action = 'progress' ORDER BY at_ms, id",
     )
@@ -107,46 +191,45 @@ pub async fn goal_stats(
     .await?;
     for (at, to) in progress {
         let to: Value = serde_json::from_str(&to).unwrap_or_default();
-        match to["progress"].as_str() {
-            Some("ready") => changes.push((at, 0, "waiting".into())),
-            Some(p @ ("done" | "ended" | "setup_failed" | "setup_cancelled")) => {
-                changes.push((at, 1, if p == "done" { "done" } else { "ended" }.into()))
-            }
-            _ => {}
-        }
+        // The ledger's progress, as the goals table stores it.
+        let phase = match to["progress"].as_str() {
+            Some("ready") => (0, GoalPhase::Waiting),
+            Some("done") => (1, GoalPhase::Done),
+            Some("ended" | "setup_failed" | "setup_cancelled") => (1, GoalPhase::Ended),
+            _ => continue,
+        };
+        changes.push((at, phase.0, phase.1));
     }
-    let runs: Vec<(String, i64, i64, Option<i64>)> = sqlx::query_as(
-        "SELECT 'group ' || group_n, group_n, started_ms, ended_ms FROM spans WHERE goal_id = ?1 AND kind = 'group' \
-         UNION ALL SELECT 'verify', 0, started_ms, ended_ms FROM verify_rounds WHERE goal_id = ?1",
+    let groups: Vec<(i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT group_n, started_ms, ended_ms FROM spans WHERE goal_id = ? AND kind = 'group'",
     )
     .bind(goal)
     .fetch_all(pool)
     .await?;
-    for (state, _, started, ended) in runs {
-        changes.push((started, 1, state));
+    let rounds: Vec<(i64, Option<i64>)> =
+        sqlx::query_as("SELECT started_ms, ended_ms FROM verify_rounds WHERE goal_id = ?")
+            .bind(goal)
+            .fetch_all(pool)
+            .await?;
+    let runs = groups
+        .into_iter()
+        .map(|(n, started, ended)| (GoalPhase::Group(n), started, ended))
+        .chain(
+            rounds
+                .into_iter()
+                .map(|(started, ended)| (GoalPhase::Verify, started, ended)),
+        );
+    for (phase, started, ended) in runs {
+        changes.push((started, 1, phase));
         if let Some(ended) = ended {
-            // An end sorts before a start at the same moment: the next run follows it.
-            changes.push((ended, 0, "waiting".into()));
+            changes.push((ended, 0, GoalPhase::Waiting));
         }
     }
     changes.sort_by_key(|(at, order, _)| (*at, *order));
     // Nothing counts after the goal ended.
-    if let Some(end) = changes
-        .iter()
-        .position(|(_, _, s)| s == "done" || s == "ended")
-    {
+    if let Some(end) = changes.iter().position(|(_, _, p)| p.done()) {
         changes.truncate(end + 1);
     }
-    let working: Vec<&str> = changes
-        .iter()
-        .map(|(_, _, s)| s.as_str())
-        .filter(|s| s.starts_with("group ") || *s == "verify")
-        .collect();
-    let list: Vec<(i64, &str)> = changes.iter().map(|(at, _, s)| (*at, s.as_str())).collect();
-    Ok(anvil_core::stats::stats(
-        &list,
-        now_ms,
-        &working,
-        &["done", "ended"],
-    ))
+    let list: Vec<(i64, GoalPhase)> = changes.iter().map(|(at, _, p)| (*at, *p)).collect();
+    Ok(anvil_core::stats::stats(&list, now_ms))
 }

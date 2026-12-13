@@ -1918,7 +1918,7 @@ async fn close(
     );
     ledger::record(&mut tx, &Actor::Reader, change).await?;
     ledger.commit(tx).await?;
-    spans::end_group(&pool, &r.goal, r.n, "closed").await;
+    spans::end_group(&pool, &r.goal, r.n, spans::GroupEnd::Closed).await;
     Ok(())
 }
 
@@ -2127,7 +2127,7 @@ async fn cancel(
     );
     ledger::record(&mut tx, &Actor::Reader, change).await?;
     ledger.commit(tx).await?;
-    spans::end_group(&pool, &r.goal, r.n, "cancelled").await;
+    spans::end_group(&pool, &r.goal, r.n, spans::GroupEnd::Cancelled).await;
     if !problems.is_empty() {
         return Err(AppError::Precondition(format!(
             "The group is cancelled, but {}.",
@@ -2663,8 +2663,8 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
         Reply::then(async move {
             let ran_at = spans::now_ms();
             let (passed, output) = run_verify(&r.worktree, &verify, VERIFY_LIMIT).await;
-            let outcome = if passed { "passed" } else { "failed" };
-            spans::ran(&pool, "verify", &r.goal, r.n, &id, ran_at, outcome).await;
+            let span = spans::Span::Verify { passed };
+            spans::ran(&pool, span, &r.goal, r.n, &id, ran_at).await;
             let written = async {
                 let mut tx = crate::begin(&pool).await?;
                 sqlx::query(

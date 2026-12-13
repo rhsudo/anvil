@@ -5,6 +5,7 @@
 //! commit. Structure (breadcrumbs, Show whole function, show scope) parses the head text, and the old side at the
 //! merge base when a hunk only deletes, with tree-sitter off the actor's thread.
 
+use anvil_core::pr::forgejo_timeline::PrPhase;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -94,7 +95,8 @@ pub struct PrActor {
     /// The PR's moves by (repo, head sha, merge base).
     moves: HashMap<AtCommit, Arc<PrMoves>>,
     /// The Summary tab by (PR url, updated at, head sha): a comment moves `updated_at`, a push the head.
-    summaries: HashMap<AtCommit, Arc<pb::GetSummaryResponse>>,
+    /// Each PR's summary at its head, with its states for the stats recounted on each read.
+    summaries: HashMap<AtCommit, Summarized>,
     /// Commits by (repo, PR number, sha), each diffed against its first parent; apart from `diffs`, which holds PRs.
     /// Keyed by PR: an entry was checked against that PR's commits and carries its url (its Viewed marks).
     commits: HashMap<(String, u64, String), Arc<Loaded>>,
@@ -1826,6 +1828,8 @@ impl HandleCall<GetMoves> for PrActor {
     }
 }
 
+/// A PR's summary at one head, and its states (oldest first) for its stats.
+type Summarized = (Arc<pb::GetSummaryResponse>, Arc<Vec<(i64, PrPhase)>>);
 /// Reads the PR (cheap) to learn whether the cached summary is current; reads the timeline, reviews and commits
 /// only when it is not.
 impl HandleCall<GetSummary> for PrActor {
@@ -1850,6 +1854,15 @@ impl HandleCall<GetSummary> for PrActor {
                 .await
                 .map_err(host_error(&repo))?;
             let base = actors::base(&pool).await?.unwrap_or_default();
+            let (events, items) = anvil_core::pr::forgejo_timeline::feedback(
+                &sources.timeline,
+                &sources.reviews,
+                &sources.commits,
+            );
+            let opened = anvil_core::workbench::iso_ms(&member.created_at).unwrap_or_default();
+            let states = Arc::new(anvil_core::pr::forgejo_timeline::states(
+                opened, &events, &items,
+            ));
             let summary = summarize(SummaryInput {
                 description: member.description.clone(),
                 author: member.author.clone(),
@@ -1867,11 +1880,8 @@ impl HandleCall<GetSummary> for PrActor {
                 reviews: sources.reviews,
                 commits: sources.commits,
             });
-            Ok::<_, AppError>((
-                key,
-                Arc::new(convert::<pb::GetSummaryResponse>(&summary)),
-                true,
-            ))
+            let summary = Arc::new(convert::<pb::GetSummaryResponse>(&summary));
+            Ok::<_, AppError>((key, (summary, states), true))
         };
 
         Reply::then(async move {
@@ -1883,10 +1893,65 @@ impl HandleCall<GetSummary> for PrActor {
                     act.summaries.retain(|(url, _, _), _| *url != key.0);
                     act.summaries.insert(key, summary.clone());
                 }
-                Ok((*summary).clone())
+                // The stats count the current state to now: on each read, the cached one's too.
+                let (summary, states) = summary;
+                let mut summary = (*summary).clone();
+                summary.stats = Some(pr_stats(&states)).into();
+                Ok(summary)
             }
         })
     }
+}
+
+/// A PR's stats from its states (oldest first).
+fn pr_stats(states: &[(i64, PrPhase)]) -> crate::proto::anvil::v1::Stats {
+    crate::local::issues::stats_proto(anvil_core::stats::stats(
+        states,
+        crate::local::spans::now_ms(),
+    ))
+}
+
+/// A local branch's states: working from its first commit to its last, idle since. A branch doesn't end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BranchPhase {
+    Working,
+    Idle,
+}
+
+impl anvil_core::stats::Phase for BranchPhase {
+    fn name(self) -> String {
+        match self {
+            BranchPhase::Working => "working",
+            BranchPhase::Idle => "idle",
+        }
+        .into()
+    }
+    fn working(self) -> bool {
+        self == BranchPhase::Working
+    }
+    fn done(self) -> bool {
+        false
+    }
+}
+
+/// A local branch's stats from its commit times; one commit time is no stretch of work, only the time since.
+fn branch_stats(commits: &[PrCommit]) -> crate::proto::anvil::v1::Stats {
+    let mut times: Vec<i64> = commits
+        .iter()
+        .filter_map(|c| anvil_core::workbench::iso_ms(&c.committed_at))
+        .collect();
+    times.sort_unstable();
+    let changes = match (times.first(), times.last()) {
+        (Some(&first), Some(&last)) if first == last => vec![(last, BranchPhase::Idle)],
+        (Some(&first), Some(&last)) => {
+            vec![(first, BranchPhase::Working), (last, BranchPhase::Idle)]
+        }
+        _ => vec![],
+    };
+    crate::local::issues::stats_proto(anvil_core::stats::stats(
+        &changes,
+        crate::local::spans::now_ms(),
+    ))
 }
 
 /// Reads the PR (cheap) for its head; the list is read again only when the head moved.
@@ -1911,13 +1976,15 @@ impl HandleCall<GetCommits> for PrActor {
                 _ => commit_list(&f, &repo, number).await?,
             };
             let (_, marks) = marks_of(&queue, &pool, &member.url).await?;
-            Ok::<_, AppError>((member, list, marks))
+            let local = matches!(f, Src::Local(_));
+            Ok::<_, AppError>((member, list, marks, local))
         };
 
         Reply::then(async move {
             let result = job.await;
             move |act: &mut PrActor| -> Result<_, AppError> {
-                let (member, list, marks) = result?;
+                let (member, list, marks, local) = result?;
+                let stats = local.then(|| branch_stats(&list));
                 act.commit_lists
                     .insert(member.url.clone(), (member.head_sha.clone(), list.clone()));
                 Ok(pb::GetCommitsResponse {
@@ -1930,6 +1997,7 @@ impl HandleCall<GetCommits> for PrActor {
                             })
                         })
                         .collect(),
+                    stats: stats.into(),
                     ..Default::default()
                 })
             }
@@ -2313,5 +2381,31 @@ impl HandleCall<GetGuideSource> for PrActor {
                 })
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod branch_stats_tests {
+    use super::*;
+
+    fn at(committed_at: &str) -> PrCommit {
+        PrCommit {
+            committed_at: committed_at.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_branch_works_from_its_first_commit_to_its_last_then_idles() {
+        let s = branch_stats(&[
+            at("2026-12-01T05:00:00Z"),
+            at("2026-12-01T01:00:00Z"),
+            at("2026-12-01T03:00:00Z"),
+        ]);
+        let states: Vec<&str> = s.timeline.iter().map(|t| t.state.as_str()).collect();
+        assert_eq!(states, ["working", "idle"]);
+        assert_eq!(s.totals[0].ms, 4 * 3_600_000, "first to last commit");
+        assert_eq!(s.lead_ms, 0, "a branch doesn't end");
+        assert!(branch_stats(&[]).timeline.is_empty());
     }
 }
