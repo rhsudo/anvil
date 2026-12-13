@@ -1697,15 +1697,7 @@ async fn the_reader_ticks_a_step_past_its_verify_only_with_a_reason_and_the_pr_s
     )
     .await;
     assert!(r.starts_with("finished"), "{r}");
-    let body = shared
-        .lock()
-        .unwrap()
-        .writes
-        .iter()
-        .rev()
-        .find(|(c, _)| c.ends_with("/pulls") || (c.starts_with("PATCH ") && c.contains("/pulls/")))
-        .map(|(_, b)| b["body"].as_str().unwrap_or_default().to_owned())
-        .unwrap();
+    let body = report_written(&shared);
     assert!(
         body.contains(
             "ticked by the reader instead of its verify (`test -f a.txt`, not run): BSD wc pads its count"
@@ -1785,13 +1777,28 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
         body["title"], "WIP: Speed up reviews",
         "group 2 is still to do"
     );
+    // The description is the goal's; the group's notes, steps and verifies are its report, a comment.
     let text = body["body"].as_str().unwrap();
+    assert!(text.starts_with("The goal **Speed up reviews**"), "{text}");
+    let report = report_written(&shared);
     assert!(
-        text.starts_with("Adds a.txt.") && text.contains("1.1") && text.contains("`test -f a.txt`"),
-        "{text}"
+        report.starts_with("## Group 1 of 2")
+            && report.contains("Adds a.txt.")
+            && report.contains("1.1")
+            && report.contains("`test -f a.txt`"),
+        "{report}"
     );
     // Group 1 of 2 only refers to the goal's Forgejo issue: its merge mustn't close it.
     assert!(text.trim_end().ends_with("Part of #7"), "{text}");
+    // Nothing changed after it opened (title and description), so no edit: each would start the PR's CI again.
+    let edits = shared
+        .lock()
+        .unwrap()
+        .writes
+        .iter()
+        .filter(|(c, _)| c.starts_with("PATCH ") && c.contains("/pulls/"))
+        .count();
+    assert_eq!(edits, 0, "the finish and Close edit nothing");
     let got = get_goal(&a, &goal).await;
     assert_eq!(group(&got, 1)["state"], "closed");
     assert_eq!(
@@ -1947,19 +1954,11 @@ async fn close_pr_carries_the_review() {
         "{html}"
     );
 
-    let (_, body) = shared
-        .lock()
-        .unwrap()
-        .writes
-        .iter()
-        .rev()
-        .find(|(c, _)| c.ends_with("/pulls") || (c.starts_with("PATCH ") && c.contains("/pulls/")))
-        .cloned()
-        .unwrap();
-    let text = body["body"].as_str().unwrap();
+    // The group's report, a comment on the PR, carries the review.
+    let text = report_written(&shared);
     let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s:?} in {text}"));
-    assert!(text.starts_with("Adds a.txt."), "{text}");
-    assert!(at("## Steps") < at("## Checkpoints"), "{text}");
+    assert!(at("Adds a.txt.") < at("### Steps"), "{text}");
+    assert!(at("### Steps") < at("## Checkpoints"), "{text}");
     assert!(
         at("a.txt loses its first value.") < at("## Verdicts"),
         "{text}"
@@ -2864,7 +2863,9 @@ async fn one_shot_closed_on_forgejo(a: &Anvil) -> (String, String, String, suppo
         posts[0]["body"]
             .as_str()
             .unwrap()
-            .starts_with("Opened when")
+            .starts_with("The goal **Speed up reviews**"),
+        "the goal's description, from the start: {}",
+        posts[0]["body"]
     );
     (goal, issue, slug, shared)
 }
@@ -2926,13 +2927,17 @@ async fn one_shot_pr_opens_at_start_and_close_updates_it() {
         .rfind(|(c, _)| c == "PATCH /api/v1/repos/rh/anvil/pulls/1")
         .expect("Close updates the PR");
     assert_eq!(edit["title"], format!("{slug} 1: Speed up reviews"));
-    let body = edit["body"].as_str().unwrap();
-    assert!(
-        body.starts_with("Adds a.txt.") && body.contains("`test -f a.txt`"),
-        "{body}"
-    );
+    // The description was the goal's from the start, so Close writes the title alone; the report is a comment.
+    assert!(edit["body"].is_null(), "{edit}");
+    let body = f.prs[0]["body"].as_str().unwrap();
     // Its only group is the last: the merge closes the Forgejo issue.
     assert!(body.trim_end().ends_with("Closes #7"), "{body}");
+    drop(f);
+    let report = report_written(&shared);
+    assert!(
+        report.contains("Adds a.txt.") && report.contains("`test -f a.txt`"),
+        "{report}"
+    );
 }
 
 #[tokio::test]
@@ -3789,15 +3794,7 @@ async fn itsaplan_keys_in_branch_and_pr() {
 
     // Group 1 of 2: its PR refers to the issue; the last group's closes it (pr_text's unit test).
     finished(&a, &session).await;
-    let (_, body) = shared
-        .lock()
-        .unwrap()
-        .writes
-        .iter()
-        .rev()
-        .find(|(c, _)| c.ends_with("/pulls") || (c.starts_with("PATCH ") && c.contains("/pulls/")))
-        .cloned()
-        .unwrap();
+    let body = pr_written(&shared);
     let text = body["body"].as_str().unwrap();
     assert!(text.trim_end().ends_with("Refs ANV-12"), "{text}");
     let (_, opened) = shared
@@ -3965,6 +3962,19 @@ pub(crate) fn pr_written(shared: &support::Shared) -> Value {
         .find(|(c, _)| c.ends_with("/pulls") || (c.starts_with("PATCH ") && c.contains("/pulls/")))
         .map(|(_, b)| b.clone())
         .unwrap()
+}
+
+/// The last group report Anvil posted on the goal's PR, as a comment.
+pub(crate) fn report_written(shared: &support::Shared) -> String {
+    shared
+        .lock()
+        .unwrap()
+        .writes
+        .iter()
+        .rev()
+        .find(|(c, _)| c.starts_with("POST ") && c.ends_with("/comments"))
+        .and_then(|(_, b)| b["body"].as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 /// Where group `n` works, as Anvil recorded it.
@@ -4269,6 +4279,8 @@ async fn cancel_after_a_pushed_finish_on_the_goal_branch_lets_the_restart_push()
     );
     let start = git(&wt, &["rev-parse", "HEAD"]);
     let edit = "PATCH /api/v1/repos/rh/anvil/pulls/1".to_owned();
+    // Renamed on Forgejo, so group 2's finish edits the title back before its push (an unchanged one isn't written).
+    shared.lock().unwrap().prs[0]["title"] = json!("Renamed by hand");
     let group_two = |text: &'static str, session: String| {
         let (a, wt) = (&a, wt.clone());
         async move {
@@ -4702,16 +4714,35 @@ async fn each_group_is_a_checkpoint_on_the_page_and_the_pr() {
         assert!(md.contains(": green"), "{md}");
     }
 
-    let body = pr_written(&shared)["body"].as_str().unwrap().to_owned();
-    let at = |s: &str| body.find(s).unwrap_or_else(|| panic!("{s:?} in {body}"));
+    // Each group's report, a comment on the PR, carries its own checkpoint; the description carries none.
+    let reports: Vec<String> = shared
+        .lock()
+        .unwrap()
+        .writes
+        .iter()
+        .filter(|(c, _)| c.starts_with("POST ") && c.ends_with("/comments"))
+        .filter_map(|(_, b)| b["body"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(reports.len(), 2, "{reports:?}");
+    let (one, two) = (&reports[0], &reports[1]);
+    let at = |body: &str, s: &str| body.find(s).unwrap_or_else(|| panic!("{s:?} in {body}"));
     assert!(
-        at("## Checkpoints") < at("### Group 1: First file")
-            && at("### Group 1: First file") < at(report)
-            && at(report) < at("### Group 2: Second file")
-            && at("### Group 2: Second file") < at("- Add b"),
-        "{body}"
+        at(one, "## Checkpoints") < at(one, "### Group 1: First file")
+            && at(one, "### Group 1: First file") < at(one, report),
+        "{one}"
     );
-    at(&format!("CI at `{}`: green", &head[..10]));
+    assert!(!one.contains("### Group 2"), "{one}");
+    assert!(
+        at(two, "### Group 2: Second file") < at(two, "- Add b"),
+        "{two}"
+    );
+    at(two, &format!("CI at `{}`: green", &head[..10]));
+    assert!(
+        !pr_written(&shared)["body"]
+            .as_str()
+            .unwrap()
+            .contains("Checkpoints")
+    );
 }
 
 /// finish_group runs Close's commit checks before it pushes: a commit Close would refuse never reaches the goal's PR,

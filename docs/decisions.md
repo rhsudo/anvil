@@ -429,6 +429,11 @@ Supersedes the local tests, the base run and Skip above (goal anvil-does-the-upk
   group's under `## Checkpoints`.
 - *Start goal.* The goal page has no per-group Start: "Start goal with Claude Code" / "Start with pi" before any group
   ran, "Resume goal with Claude Code" / "Resume with pi" after, both for the next group that can start while none runs.
+- **The PR's description is the goal, written once** (issue 1c06f9e1, 2026-12-13): the goal, its groups, its facts and
+  the issue's line, from the PR's opening. Each group's report (notes, steps, facts, deviations, corrections, review
+  checkpoint) is a comment posted when it closes. Anvil reads the PR before writing and edits only what changed (the
+  title); the description changes once more, in the same edit that takes `WIP:` off, to `Closes` the issues. Every PR
+  edit starts its CI again, so a group's finish used to run it twice.
 
 ## One session per repository (decided 2026-12-08)
 
@@ -769,6 +774,10 @@ extension also refuses pi's write and edit, as Claude Code's setup denies its fi
   `anvil-sandbox.ts` refuses. The AI review's pi stays unsandboxed, but it loads the same extension (`-e`, written into
   Anvil's AI pi directory at each spawn) with the same list. A review's `find /` read every mounted disk and set off
   macOS's prompts (ANVI-9).
+- **No session reads the reader's credentials** (issue 087b41f0, 2026-12-13): tea's config, gh's, `~/.netrc`, git's
+  credentials and Anvil's database (it holds the Forgejo token and the itsaplan key) are in the sandbox's `denyRead`,
+  and Claude Code's file tools get `Read(...)` deny rules for them; pi's read, grep, find and ls refuse them
+  (`anvil-sandbox.ts`). Anvil writes to Forgejo for the sessions; no session can edit a PR as the reader.
 
 ## A verifier per goal (decided 2026-12-13; goal "A verifier agent per goal")
 

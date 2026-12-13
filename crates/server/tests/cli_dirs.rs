@@ -535,3 +535,45 @@ fn a_verifier_session_is_fenced_and_builds_in_a_temp_folder() {
             .all(|(k, _)| k != "CARGO_TARGET_DIR")
     );
 }
+
+/// No purpose session reads the reader's credentials (issue 087b41f0): tea's config, which holds the Forgejo token,
+/// and Anvil's database, for Claude Code's file tools (Read deny rules) and its sandboxed commands (denyRead), and for
+/// pi's sandbox. Every purpose, setup and group alike.
+#[test]
+fn no_purpose_session_reads_the_readers_credentials() {
+    let data = tempfile::tempdir().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let home = dirs::home_dir().unwrap();
+    let tea = home.join(".config/tea").to_string_lossy().into_owned();
+    let db = anvil_server::startup::db_path(std::env::var_os("ANVIL_DB"))
+        .to_string_lossy()
+        .into_owned();
+    for purpose in ["setup", "group", "verify", "issue"] {
+        let settings: Value =
+            serde_json::from_str(&cli.purpose_args(Kind::Claude, purpose, repo.path())[1]).unwrap();
+        let deny = settings["permissions"]["deny"].as_array().unwrap();
+        for rule in [format!("Read(/{tea}/**)"), format!("Read(/{db})")] {
+            assert!(deny.contains(&json!(rule)), "{purpose}: {rule}");
+        }
+        if cfg!(target_os = "macos") {
+            let unreadable = settings["sandbox"]["filesystem"]["denyRead"]
+                .as_array()
+                .unwrap();
+            assert!(
+                unreadable.contains(&json!(tea)) && unreadable.contains(&json!(db)),
+                "{purpose}"
+            );
+            let env = cli.env(Kind::Pi, purpose, repo.path(), "s1");
+            let raw = &env.iter().find(|(k, _)| k == "ANVIL_SANDBOX").unwrap().1;
+            let pi: Value = serde_json::from_str(raw).unwrap();
+            assert!(
+                pi["filesystem"]["denyRead"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(tea)),
+                "{purpose}"
+            );
+        }
+    }
+}

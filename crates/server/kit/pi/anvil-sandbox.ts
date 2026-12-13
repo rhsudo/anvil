@@ -6,6 +6,8 @@
 // searches over the whole disk or home folder, as Claude Code's deny rules do. Without either it does nothing.
 // Installed by Anvil; edits are overwritten. pi's `!` commands are the reader's own and stay unconfined.
 import { mkdirSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, resolve } from "node:path";
 import type { BashOperations, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 /** A started sandbox, or why there is none. */
@@ -82,6 +84,20 @@ export function refusedTool(purpose: string | undefined, tool: string): string |
 	return null;
 }
 
+/** The paths ANVIL_SANDBOX's `filesystem.denyRead` names (the reader's credentials, cli_dirs.rs `credential_paths`). */
+export function unreadable(config: unknown): string[] {
+	const v = (config as { filesystem?: { denyRead?: unknown } } | undefined)?.filesystem?.denyRead;
+	return Array.isArray(v) ? v.filter((p): p is string => typeof p === "string") : [];
+}
+
+/** The denied path a file tool's `path` (relative to `cwd`, or `~/…`) falls in, or null: pi's read, grep, find and ls
+ * run outside the sandbox, so they are held to its denyRead here. */
+export function unreadablePath(path: string, cwd: string, denied: string[]): string | null {
+	const home = path === "~" || path.startsWith("~/") ? homedir() + path.slice(1) : path;
+	const full = isAbsolute(home) ? resolve(home) : resolve(cwd, home);
+	return denied.find((d) => full === d || full.startsWith(d.endsWith("/") ? d : d + "/")) ?? null;
+}
+
 type PiTools = Pick<typeof import("@earendil-works/pi-coding-agent"), "createBashTool" | "createLocalBashOperations">;
 
 export default function (pi: ExtensionAPI) {
@@ -99,6 +115,13 @@ export async function register(
 	const deny = denyPatterns(process.env.ANVIL_DENY_BASH);
 	if (!raw && deny.length === 0) return;
 	const purpose = process.env.ANVIL_PURPOSE;
+	let config: unknown;
+	try {
+		config = raw ? JSON.parse(raw) : undefined;
+	} catch {
+		config = undefined;
+	}
+	const denied = unreadable(config);
 	let broken: string | null = null;
 	pi.on("tool_call", async (event) => {
 		if (event.toolName === "bash") {
@@ -111,16 +134,14 @@ export async function register(
 				};
 			if (broken !== null) return { block: true, reason: REFUSED + broken };
 		}
+		const path = (event.input as { path?: unknown } | undefined)?.path;
+		const secret = typeof path === "string" ? unreadablePath(path, process.cwd(), denied) : null;
+		if (secret !== null)
+			return { block: true, reason: `Refused: ${secret} holds the reader's credentials, which no session reads. Anvil writes to Forgejo for you.` };
 		const reason = refusedTool(purpose, event.toolName);
 		if (reason !== null) return { block: true, reason };
 	});
 	if (!raw) return;
-	let config: unknown;
-	try {
-		config = JSON.parse(raw);
-	} catch {
-		config = undefined;
-	}
 	const sandbox = config === undefined ? Promise.resolve<Sandbox>({ error: "ANVIL_SANDBOX is not JSON" }) : start(config);
 	try {
 		const { createBashTool, createLocalBashOperations } = await loadPi();

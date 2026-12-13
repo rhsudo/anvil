@@ -253,7 +253,7 @@ async fn write(
         }
         ("DELETE", Some("merge"), _) => scheduled = Some("pull_cancel_scheduled_merge"),
         ("PATCH", None, _) => {
-            for field in ["title", "state", "assignees"] {
+            for field in ["title", "body", "state", "assignees"] {
                 if !body[field].is_null() {
                     p[field] = if field == "assignees" {
                         Value::Array(

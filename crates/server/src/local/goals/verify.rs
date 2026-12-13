@@ -1067,19 +1067,8 @@ impl HandleCall<goal::ReadyPr> for GoalsServer {
         let (pool, ledger, goal) = (self.pool.clone(), self.ledger.clone(), m.goal_id);
         Reply::then(async move {
             let done = async {
-                let forgejo = crate::review::pr::client(&pool).await?;
-                let edit = serde_json::from_value(json!({ "title": pr.title, "body": pr.body }))
-                    .expect("an EditPullRequestOption");
-                crate::forgejo::host::write_pull(
-                    &forgejo,
-                    &repo,
-                    number as u64,
-                    crate::forgejo::host::PrWrite::Edit(Box::new(edit)),
-                )
-                .await
-                .map_err(|e| {
-                    AppError::Precondition(format!("Forgejo refused the PR's ready title: {e}"))
-                })?;
+                // The title only: the description stays the goal's.
+                super::group::sync_pr(&pool, &repo, number as u64, &pr).await?;
                 let mut tx = crate::begin(&pool).await?;
                 let to = json!({ "pr": number, "url": url, "title": pr.title });
                 ledger::record(
