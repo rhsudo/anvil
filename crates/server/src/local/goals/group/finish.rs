@@ -5,6 +5,7 @@
 //! and every finding has a verdict. The review runs because the reader started the group (invariant 6); the session
 //! page shows the phase and Stop ends it (`StopFinish`).
 
+use crate::local::spans;
 use tokio::sync::watch;
 
 use super::*;
@@ -393,6 +394,7 @@ pub async fn finish_group(
     notes: &str,
 ) -> Result<String, AppError> {
     let job = goals.finish_begin(session, notes).await?;
+    let (pool, goal, n, started) = (job.pool.clone(), job.goal.clone(), job.n, spans::now_ms());
     let mut ending = Ending {
         goals: goals.clone(),
         session: session.to_owned(),
@@ -403,6 +405,16 @@ pub async fn finish_group(
     };
     let done = finish(goals, ai, pr, session, job, &mut ending).await;
     ending.end().await;
+    // The round's outcome: the answer's first word (finished, failed, …), or `refused` on an error.
+    let outcome = match &done {
+        Ok(t) => t
+            .split([':', ' ', '.'])
+            .next()
+            .unwrap_or_default()
+            .to_owned(),
+        Err(_) => "refused".to_owned(),
+    };
+    spans::ran(&pool, "finish", &goal, n, "", started, &outcome).await;
     done
 }
 
@@ -477,9 +489,13 @@ async fn finish(
     // Close's commit checks first: a commit it would refuse never reaches origin, where its rewrite couldn't follow.
     check_commits(&worktree, &base).await?;
     // finish_begin set the phase: push.
+    let pushing = spans::now_ms();
     let repo = publish(&job.running, &job.pool, &job.ledger, &job.pr).await?;
+    let pushed = if repo.is_some() { "pushed" } else { "local" };
+    spans::ran(&job.pool, "push", &job.goal, job.n, &head, pushing, pushed).await;
     // The review runs while CI does (pi on a model, CI on Forgejo); Stop ends both with the call.
     let heads = heads_of(&worktree, &base, &head).await?;
+    let reviewing = spans::now_ms();
     let review = match job.round {
         Round::Review => {
             let (key, started) = review_at(ai, &worktree, &base, &heads, false).await?;
@@ -489,18 +505,35 @@ async fn finish(
         Round::Retest => None,
     };
     goals.finish_step(session, &job, Step::Phase("ci")).await?;
+    let (pool, goal, n) = (job.pool.clone(), job.goal.clone(), job.n);
     let reviewed = async {
-        match review {
+        let got = match review {
             Some((key, started)) => reviewed(ai, &worktree, &base, &heads, key, started, false)
                 .await
                 .map(|(md, _)| Some(md)),
-            None => Ok(None),
-        }
+            None => return Ok(None),
+        };
+        let outcome = match &got {
+            Ok(Some(md)) if md.is_empty() => "clean",
+            Ok(_) => "findings",
+            Err(_) => "failed",
+        };
+        spans::ran(&pool, "review", &goal, n, &head, reviewing, outcome).await;
+        got
     };
-    let (ci, findings) = stoppable(&mut job.stop, async {
-        tokio::join!(ci_at(pr, repo, &head), reviewed)
-    })
-    .await?;
+    let waited = async {
+        let waiting = spans::now_ms();
+        let got = ci_at(pr, repo, &head).await;
+        let outcome = match &got {
+            Ok((Ci::Green, _)) => "green",
+            Ok((Ci::Red, _)) => "red",
+            Ok((Ci::None, _)) => "none",
+            Err(_) => "waiting",
+        };
+        spans::ran(&pool, "ci", &goal, n, &head, waiting, outcome).await;
+        got
+    };
+    let (ci, findings) = stoppable(&mut job.stop, async { tokio::join!(waited, reviewed) }).await?;
     ending.review = None;
     let (ci, red) = ci?;
     let findings = findings?;

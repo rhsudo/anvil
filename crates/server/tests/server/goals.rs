@@ -5023,3 +5023,61 @@ async fn a_group_session_comments_on_its_goals_pr() {
     .await;
     assert!(none.contains("no goal with a pull request"), "{none}");
 }
+
+/// A goal's work is timed (issue 65c23407): its group's run, each step's verify, the finish round with its push, CI
+/// wait and review; GetGoal's stats go setup → waiting → group 1 → …, and `timings` answers all of it for evals.
+#[tokio::test]
+async fn a_goals_work_is_timed_for_its_stats_and_evals() {
+    let a = setup().await;
+    let (goal, _, _shared) = ready_groups_on_forgejo(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
+
+    let got = get_goal(&a, &goal).await;
+    let states: Vec<&str> = got["stats"]["timeline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(&states[..3], ["setup", "waiting", "group 1"], "{states:?}");
+
+    let issue = got["goal"]["issueId"].as_str().unwrap().to_owned();
+    let t: Value = serde_json::from_str(
+        &mcp(
+            &a.socket(),
+            &a.token(),
+            &session,
+            "timings",
+            json!({ "id": issue }),
+        )
+        .await,
+    )
+    .unwrap();
+    let spans = t["goals"][0]["spans"].as_array().unwrap();
+    let kinds: Vec<&str> = spans.iter().map(|s| s["kind"].as_str().unwrap()).collect();
+    for k in ["group", "verify", "finish", "push", "ci", "review"] {
+        assert!(kinds.contains(&k), "{k} in {kinds:?}");
+    }
+    let one = |k: &str| spans.iter().find(|s| s["kind"] == k).unwrap();
+    assert_eq!(one("verify")["ref"], "1.1");
+    assert_eq!(one("verify")["outcome"], "passed");
+    assert_eq!(one("ci")["outcome"], "green");
+    assert_eq!(one("group")["outcome"], "closed", "group 1 closed itself");
+    // Each ended span ends after it started; group 2, started by group 1's close, still runs (0).
+    for s in spans {
+        let ended = s["ended_ms"].as_i64().unwrap();
+        assert!(
+            ended == 0 && s["group"] == 2 || ended >= s["started_ms"].as_i64().unwrap(),
+            "{s}"
+        );
+    }
+    assert!(
+        t["goals"][0]["totals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["state"] == "group 1")
+    );
+}

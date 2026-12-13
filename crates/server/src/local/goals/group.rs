@@ -2,6 +2,7 @@
 //! `group` terminal session. The agent ticks steps through Anvil's MCP tools (Anvil runs each verify command), the
 //! reader ticks manual ones, Close checks the commits, and Group done unlocks the next group without a merge.
 
+use crate::local::spans;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -1916,7 +1917,9 @@ async fn close(
         json!({ "state": "closed", "pushed": publish }),
     );
     ledger::record(&mut tx, &Actor::Reader, change).await?;
-    ledger.commit(tx).await
+    ledger.commit(tx).await?;
+    spans::end_group(&pool, &r.goal, r.n, "closed").await;
+    Ok(())
 }
 
 /// A cancelled group on the goal's branch whose Close pushed before it failed: origin holds commits its base doesn't,
@@ -2124,6 +2127,7 @@ async fn cancel(
     );
     ledger::record(&mut tx, &Actor::Reader, change).await?;
     ledger.commit(tx).await?;
+    spans::end_group(&pool, &r.goal, r.n, "cancelled").await;
     if !problems.is_empty() {
         return Err(AppError::Precondition(format!(
             "The group is cancelled, but {}.",
@@ -2286,15 +2290,19 @@ impl HandleCall<goal::StartGroup> for GoalsServer {
         };
         // Marked busy in the loop, so a second Start (or a Close) is refused while the worktree is made.
         self.busy.insert(m.goal_id.clone());
+        let n = m.n;
         let (pool, ledger, terminals, goal) = (
             self.pool.clone(),
             self.ledger.clone(),
             self.terminals.clone(),
             m.goal_id,
         );
-        let first = (m.n == 1).then(|| (job.title.clone(), described));
+        let first = (n == 1).then(|| (job.title.clone(), described));
         Reply::then(async move {
             let started = job.run(pool.clone(), ledger.clone(), terminals).await;
+            if started.is_ok() {
+                spans::begin_group(&pool, &goal, n).await;
+            }
             // The goal's one PR, as `WIP:` until its last group: a failure only waits for Close to open it.
             if started.is_ok()
                 && let Some((title, body)) = first
@@ -2504,6 +2512,9 @@ impl HandleCall<goal::OneShot> for GoalsServer {
                 }
                 Err(e) => Err(e),
             };
+            if started_run.is_ok() {
+                spans::begin_group(&pool, &id, 1).await;
+            }
             let run = match started_run {
                 Ok(session) if open_pr => {
                     match open_pr_at_start(&pool, &ledger, &id, &goal.title, &described).await {
@@ -2650,7 +2661,10 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
             return Reply::now(Err(e));
         }
         Reply::then(async move {
+            let ran_at = spans::now_ms();
             let (passed, output) = run_verify(&r.worktree, &verify, VERIFY_LIMIT).await;
+            let outcome = if passed { "passed" } else { "failed" };
+            spans::ran(&pool, "verify", &r.goal, r.n, &id, ran_at, outcome).await;
             let written = async {
                 let mut tx = crate::begin(&pool).await?;
                 sqlx::query(

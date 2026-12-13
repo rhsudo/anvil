@@ -17,6 +17,7 @@ pub mod proposals;
 pub mod pty;
 pub mod relay;
 pub mod session_tools;
+pub mod spans;
 pub mod terminals;
 
 use std::path::{Component, Path};

@@ -181,6 +181,8 @@ message GetGoalResponse {
   GoalItsaplan itsaplan = 8;
   // The verifier's rounds after the last group closed, oldest first.
   repeated VerifyRound verify_rounds = 9;
+  // The time in each state: setup, each group, verify, waiting between them, done (crates/server/src/local/spans.rs).
+  Stats stats = 10;
 }
 
 // One verifier round: a fresh session proving the goal's facts at the PR's head.
