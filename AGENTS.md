@@ -13,6 +13,8 @@ Plans and progress notes for each goal are local and not in this repository (`/g
 5. The UI is styled with Tailwind v4 on the donor's design tokens (`ui/src/tokens.css`). Use utility classes; no component `<style>` blocks. The desktop design system lives in `packages/design-system` (Tailwind v4 only): its `src/classes.ts` is the class layer (`btn`, `input`, `toneText`, …). The app imports its components; `just design` serves its storybook on its own port (5174), apart from Anvil.
 6. AI runs only when the user asks, and every run can be seen and stopped: no hidden background model work.
 7. Never log, print or return the Forgejo token, the itsaplan API key or the MCP token. The itsaplan key never reaches a session (`docs/decisions.md`, itsaplan). The terminal WebSocket's token is the one returned, by `GetTerminalToken` only, and is never logged or printed (`docs/decisions.md`, Agent terminals). The MCP token reaches only the terminal agents Anvil starts (Claude Code or pi, any purpose; never a shell or a scripted agent), through their environment (`docs/decisions.md`, "Terminal agents get Anvil's tools").
+8. Every server component with state is an OTP `gen_server` (`docs/decisions.md`, OTP actors). Its tables are read and written only through its messages: never by another component's query, an MCP tool's query or a free function no actor owns.
+9. States, kinds and outcomes are enums in Rust, never strings. Parse text once where it enters (the database, the wire, a host's JSON) and keep the names in the enum's own `as_str`/`name`.
 
 ## What you may do without asking
 
@@ -64,7 +66,11 @@ you wrote or changed. Never the whole Playwright suite: it runs on `main` after 
 The repo is on Forgejo (`origin` = `git.example.com/rh/anvil`). You may commit, push and open PRs without asking.
 
 - `main` is unprotected and there is one contributor: a fix outside a goal's group, up to about 1,000 lines, may go
-  straight to `main` once `scripts/test-changed.sh` passes. Main's full CI reports afterwards; fix red at once.
+  straight to `main` once `scripts/test-changed.sh` passes. Main's full CI reports afterwards; fix red at once. A
+  change that adds state (a table, a column, an actor's field) goes through a PR, so a review sees it.
+- Before every push, read your diff against the Invariants: a table touched outside its owning actor, a state passed
+  as a string, a pattern copied from nearby code without checking the rules allow it. Tests, fmt and clippy catch none
+  of these.
 - A piece of planned work gets its own branch and PR, so light CI runs and the PR records it.
 - PRs merge by squash only, so a branch's history does not need tidying.
 - Open PRs with `tea` and the `drover` login:
