@@ -675,9 +675,13 @@ fn ledger_tools() -> Vec<Tool> {
     vec![
         tool(
             "inbox_read",
-            "Read Anvil's inbox, where the reader and Anvil's agent sessions write to each other in threads. Without \
-             `thread`: the threads of this session's repository (or `repository`), the threads anywhere that tag \
-             you, and the running sessions you can tag. With `thread`: its messages, oldest first.",
+            "Read Anvil's inbox: everything waiting for the reader, and the threads where the reader and Anvil's \
+             agent sessions write to each other. Without `thread`: this session's repository's inbox (or \
+             `repository`'s), oldest first: its open threads, the proposals waiting for the reader's decision (issue, \
+             interview, facts, plan, itsaplan write), the manual steps groups asked the reader to tick and red CI \
+             cards, each with its kind, its issue, PR or goal, when it arrived and what it waits on; then the threads \
+             elsewhere that tag you, the running sessions you can tag, and a last line counting what waits in other \
+             repositories. With `thread`: its messages, oldest first.",
             json!({
                 "type": "object",
                 "properties": {
@@ -956,8 +960,9 @@ pub fn reply(answer: &Answer) -> String {
 /// What every session with Anvil's MCP server is told when it connects (pi's sessions get the same through Anvil's
 /// extension, `kit/pi/anvil-inbox.ts`).
 pub const INSTRUCTIONS: &str = "Anvil's inbox: bring anything that needs the reader (a question, a decision, a \
-     blocker, a finding to look at) to Anvil's inbox with inbox_send, and read threads with inbox_read. Messages for you \
-     arrive on their own.";
+     blocker, a finding to look at) to Anvil's inbox with inbox_send. inbox_read shows the whole inbox: the threads, \
+     the proposals waiting for the reader, the manual steps asked of them and red CI, for this repository, and a count of \
+     what waits elsewhere; with a thread, its messages. Messages for you arrive on their own.";
 
 impl ServerHandler for Mcp {
     fn get_info(&self) -> ServerConfig {
@@ -2855,7 +2860,11 @@ impl Mcp {
                 let who = match m.author.as_str() {
                     "reader" => "the reader".to_owned(),
                     _ if m.session_id == session => "you".to_owned(),
-                    _ => format!("{} ({})", m.author_name, m.session_id),
+                    _ if m.goal_title.is_empty() => format!("{} ({})", m.sender, m.session_id),
+                    _ => format!(
+                        "{} · {} (goal {}) ({})",
+                        m.sender, m.goal_title, m.goal_id, m.session_id
+                    ),
                 };
                 out.push_str(&format!("\n[{}] {who}, {}", m.id, m.at));
                 if m.held {
@@ -2900,7 +2909,7 @@ impl Mcp {
                 .last()
                 .map_or(String::new(), |m| match m.author.as_str() {
                     "reader" => "the reader".to_owned(),
-                    _ => m.author_name.clone(),
+                    _ => m.sender.clone(),
                 });
             format!(
                 "- {} · {} · {} messages · last: {last}\n",
@@ -2909,12 +2918,21 @@ impl Mcp {
                 t.messages.len()
             )
         };
-        let mut out = format!("Threads in {repo}:\n");
-        let here: Vec<_> = inbox.threads.iter().filter(|t| t.repo == repo).collect();
+        let sessions = self.terminals.watch().borrow().sessions.clone();
+        let proposals = self.issues.watch().borrow().proposals.clone();
+        let items = inbox_items(&inbox, &proposals, &sessions);
+        let mut out =
+            format!("Inbox of {repo}: everything the Inbox page shows for it, oldest first.\n");
+        let here: Vec<_> = items.iter().filter(|i| i.repo == repo).collect();
         if here.is_empty() {
-            out.push_str("(none)\n");
+            out.push_str("(nothing)\n");
         }
-        here.iter().for_each(|t| out.push_str(&line(t)));
+        for i in &here {
+            out.push_str(&format!(
+                "- {} · {} · {} · arrived {} · waits on: {}\n",
+                i.kind, i.subject, i.what, i.at, i.waits
+            ));
+        }
         let tagged: Vec<_> = inbox
             .threads
             .iter()
@@ -2930,7 +2948,6 @@ impl Mcp {
             tagged.iter().for_each(|t| out.push_str(&line(t)));
         }
         out.push_str("\nRunning sessions you can tag:\n");
-        let sessions = self.terminals.watch().borrow().sessions.clone();
         for s in sessions
             .iter()
             .filter(|s| s.running && s.kind != "shell" && s.id != session)
@@ -2941,6 +2958,118 @@ impl Mcp {
             };
             out.push_str(&format!("- {}: {name}\n", s.id));
         }
+        let elsewhere = items.iter().filter(|i| i.repo != repo && i.waiting).count();
+        out.push_str(&format!(
+            "\n{elsewhere} waiting for the reader in other repositories (inbox_read with `repository` lists them).\n"
+        ));
         Ok(out)
     }
+}
+
+/// One row of the inbox as `inbox_read` lists it: what the Inbox page shows, never a body, a key or a token.
+struct InboxItem {
+    repo: String,
+    kind: &'static str,
+    /// Its issue, PR or goal.
+    subject: String,
+    what: String,
+    at: String,
+    waits: String,
+    /// It counts in the reader's badge.
+    waiting: bool,
+}
+
+/// Every row of the inbox, by repository: open threads, proposals waiting for the reader, manual steps asked of
+/// them and red CI cards, oldest first. A proposal's repository is its session's.
+fn inbox_items(
+    inbox: &crate::proto::anvil::v1::WatchInboxResponse,
+    proposals: &[crate::proto::anvil::v1::Proposal],
+    sessions: &[crate::proto::anvil::v1::TerminalSession],
+) -> Vec<InboxItem> {
+    let mut items = vec![];
+    for t in inbox.threads.iter().filter(|t| !t.closed) {
+        let goal = t.messages.iter().find(|m| !m.goal_id.is_empty());
+        let last = t.messages.last();
+        let by = last.map_or(String::new(), |m| match m.author.as_str() {
+            "reader" => "the reader".to_owned(),
+            _ => m.sender.clone(),
+        });
+        items.push(InboxItem {
+            repo: t.repo.clone(),
+            kind: "thread",
+            subject: goal.map_or("no goal".to_owned(), |m| {
+                format!("goal {} ({})", m.goal_title, m.goal_id)
+            }),
+            what: format!(
+                "{} · {} · {} messages · last: {by}",
+                t.id,
+                t.subject,
+                t.messages.len()
+            ),
+            at: last.map_or(t.updated_at.clone(), |m| m.at.clone()),
+            waits: match t.waiting {
+                true => "the reader's reply".to_owned(),
+                false => "no one: the reader wrote last".to_owned(),
+            },
+            waiting: t.waiting,
+        });
+    }
+    for p in proposals {
+        let Some(s) = sessions.iter().find(|s| s.id == p.session_id) else {
+            continue;
+        };
+        let (kind, subject) = match p.kind.as_str() {
+            "issue" => ("issue proposal", format!("issue {}", p.issue_id)),
+            "interview" => ("interview", format!("goal {}", p.goal_id)),
+            "facts" => ("facts proposal", format!("goal {}", p.goal_id)),
+            "plan" | "draft" => ("plan proposal", format!("goal {}", p.goal_id)),
+            "itsaplan" => ("itsaplan write", "itsaplan".to_owned()),
+            _ => ("proposal", format!("issue {}", p.issue_id)),
+        };
+        let from = match s.title.is_empty() {
+            true => s.id.clone(),
+            false => s.title.clone(),
+        };
+        items.push(InboxItem {
+            repo: s.repo.clone(),
+            kind,
+            subject,
+            what: format!("{} (from {from})", p.title),
+            at: p.at.clone(),
+            waits: "the reader's decision on the Inbox page".to_owned(),
+            waiting: true,
+        });
+    }
+    for st in &inbox.steps {
+        items.push(InboxItem {
+            repo: st.repo.clone(),
+            kind: "manual step",
+            subject: format!("goal {} ({})", st.goal_title, st.goal_id),
+            what: format!("step {} of group {}: {}", st.step_id, st.group_n, st.text),
+            at: st.at.clone(),
+            waits: "the reader to check it and tick it".to_owned(),
+            waiting: true,
+        });
+    }
+    for c in &inbox.ci {
+        let subject = match c.target.starts_with('#') {
+            true => format!("PR {} ({})", c.target, c.url),
+            false => format!("branch {} ({})", c.target, c.url),
+        };
+        let checks: Vec<&str> = c.failures.iter().map(|f| f.check.as_str()).collect();
+        items.push(InboxItem {
+            repo: c.repo.clone(),
+            kind: "red CI",
+            subject,
+            what: format!("{} failing: {}", c.failures.len(), checks.join(", ")),
+            at: c.at.clone(),
+            waits: match c.rerun {
+                true => "a Rerun: every failure is a known flake".to_owned(),
+                false => "a fix".to_owned(),
+            },
+            waiting: true,
+        });
+    }
+    items.sort_by(|a, b| a.at.cmp(&b.at));
+    items
 }

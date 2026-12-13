@@ -1,4 +1,4 @@
-import { typeIn } from './editor.ts';
+import { editorText, typeIn } from './editor.ts';
 import { expect, test, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -162,6 +162,199 @@ test('delivery: a tagged working session gets the message through its hook and r
 		await api(page, 'TerminalService/StopAllTerminals', {});
 		if (session) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id: session })).ok()).toBe(true);
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await setCommands(page, '');
+	}
+});
+
+test('composer: Send clears the text and the tags, a typed @name tags its session, and a sender shows by its short name', async ({ page }) => {
+	const dir = repo();
+	let session = '';
+	await setCommands(page, fake);
+	try {
+		expect((await api(page, 'LocalService/AddRepo', { path: dir })).ok()).toBe(true);
+		const r = await api(page, 'TerminalService/StartTerminal', { kind: 'claude', cwd: dir, prompt: '', purpose: 'repo' });
+		expect(r.ok()).toBe(true);
+		session = (await r.json()).session.id;
+		const name = `Repository: ${basename(dir)}`;
+		const tagging = page.getByRole('group', { name: 'Tag sessions' });
+		const tag = tagging.getByRole('button', { name: `@${name}` });
+
+		// A new thread: the tag typed, not set, still reaches the session; the composer is empty afterwards.
+		await page.goto('/inbox?new');
+		await page.getByLabel("New thread's repository").selectOption({ label: basename(dir) });
+		await page.getByLabel('Subject').fill('Typed tag');
+		await typeIn(page, page, 'Message', `@${name} did you get this?`);
+		await page.getByRole('button', { name: 'Start thread' }).click();
+		await expect(page).toHaveURL(/thread=/);
+		const thread = new URL(page.url()).searchParams.get('thread')!;
+		const messages = page.getByTestId('inbox-message');
+		await expect(messages.first()).toContainText(`@${name} (waiting)`);
+		expect(await editorText(page, 'Message')).toBe('');
+		await expect(tag).toHaveAttribute('aria-pressed', 'false');
+
+		// A reply with the tag set: Send clears the text and the tag.
+		await typeIn(page, page, 'Message', 'And this one.');
+		await tag.click();
+		await expect(tag).toHaveAttribute('aria-pressed', 'true');
+		await page.getByRole('button', { name: 'Send' }).click();
+		await expect(messages.nth(1)).toContainText('And this one.');
+		await expect.poll(() => editorText(page, 'Message')).toBe('');
+		await expect(tag).toHaveAttribute('aria-pressed', 'false');
+
+		// The session answers: its short name, linked to its terminal.
+		await agentCalls(page, session, 'inbox_send', { thread, body: 'Got both.' }, 'answer: Sent: message');
+		await page.goto(`/inbox?thread=${thread}`);
+		await expect(messages.nth(2).getByRole('link', { name })).toBeVisible();
+
+		// The reader writes last, so nothing is left waiting for the specs after this one.
+		await typeIn(page, page, 'Message', 'Thanks.');
+		await page.getByRole('button', { name: 'Send' }).click();
+		await expect(messages.last()).toContainText('Thanks.');
+	} finally {
+		// A repository session is a purpose session: Stop all leaves it running, Cancel ends it.
+		if (session) await api(page, 'TerminalService/CancelSession', { id: session });
+		if (session) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id: session })).ok()).toBe(true);
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await setCommands(page, '');
+	}
+});
+
+test('close: a closed thread leaves the list and the badge, the Closed filter shows it, and writing in it brings it back', async ({ page }) => {
+	const dir = repo();
+	let session = '';
+	await setCommands(page, fake);
+	try {
+		expect((await api(page, 'LocalService/AddRepo', { path: dir })).ok()).toBe(true);
+		const r = await api(page, 'TerminalService/StartTerminal', { kind: 'claude', cwd: dir, prompt: 'inbox-close', purpose: '' });
+		expect(r.ok()).toBe(true);
+		session = (await r.json()).session.id;
+		const started = await api(page, 'InboxService/StartThread', { repo: dir, subject: 'Done with this', body: 'Hi', tags: [] });
+		const thread: string = (await started.json()).threadId;
+		// The session answers last: the thread waits for the reader and counts in the badge.
+		await agentCalls(page, session, 'inbox_send', { thread, body: 'Over to you.' }, 'answer: Sent: message');
+		const inboxLink = page.getByRole('link', { name: /^Inbox/ });
+		await expect(inboxLink).toContainText('1');
+
+		await page.goto(`/inbox?thread=${thread}`);
+		const rows = page.getByTestId('inbox-thread').filter({ hasText: 'Done with this' });
+		await expect(rows).toHaveCount(1);
+		await page.getByRole('button', { name: 'Close', exact: true }).click();
+		await expect(rows).toHaveCount(0);
+		await expect(inboxLink).not.toContainText(/\d/);
+
+		// The Closed filter shows it.
+		const closedFilter = page.getByRole('button', { name: 'Closed', exact: true });
+		await closedFilter.click();
+		await expect(closedFilter).toHaveAttribute('aria-pressed', 'true');
+		await expect(rows).toHaveCount(1);
+		await closedFilter.click();
+		await expect(rows).toHaveCount(0);
+
+		// Someone writes in it: it is back in the list.
+		await typeIn(page, page, 'Message', 'One more thing.');
+		await page.getByRole('button', { name: 'Send' }).click();
+		await expect(rows).toHaveCount(1);
+		await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeVisible();
+	} finally {
+		await api(page, 'TerminalService/StopAllTerminals', {});
+		if (session) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id: session })).ok()).toBe(true);
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await setCommands(page, '');
+	}
+});
+
+test('@ list: typing @ offers the repository session, filtered as typed; arrows and Enter or a click tag it; Escape closes it', async ({ page }) => {
+	const [dir, other] = [repo(), repo()];
+	let session = '';
+	await setCommands(page, fake);
+	try {
+		for (const path of [dir, other]) expect((await api(page, 'LocalService/AddRepo', { path })).ok()).toBe(true);
+		const r = await api(page, 'TerminalService/StartTerminal', { kind: 'claude', cwd: dir, prompt: '', purpose: 'repo' });
+		expect(r.ok()).toBe(true);
+		session = (await r.json()).session.id;
+		const name = `Repository: ${basename(dir)}`;
+		const list = page.getByRole('listbox', { name: 'Sessions to tag' });
+		const option = list.getByRole('option', { name: `@${name}` });
+		const tag = page.getByRole('group', { name: 'Tag sessions' }).getByRole('button', { name: `@${name}` });
+
+		await page.goto('/inbox?new');
+		// Another repository's thread: its sessions only, so none here.
+		await page.getByLabel("New thread's repository").selectOption({ label: basename(other) });
+		await typeIn(page, page, 'Message', '@');
+		await expect(list).toHaveCount(0);
+
+		await page.getByLabel("New thread's repository").selectOption({ label: basename(dir) });
+		await typeIn(page, page, 'Message', 'Hi @');
+		await expect(option).toHaveAttribute('aria-selected', 'true');
+		// Typing filters it.
+		await page.keyboard.type('zzz');
+		await expect(list).toHaveCount(0);
+		for (let i = 0; i < 3; i++) await page.keyboard.press('Backspace');
+		await page.keyboard.type('repo');
+		await expect(option).toBeVisible();
+		// Escape closes it; a new @ opens it again.
+		await page.keyboard.press('Escape');
+		await expect(list).toHaveCount(0);
+		await page.keyboard.type(' @');
+		await expect(option).toBeVisible();
+		// The arrows move the pick, Enter takes it: the tag is set and its name written, no new line.
+		await page.keyboard.press('ArrowDown');
+		await expect(option).toHaveAttribute('aria-selected', 'true');
+		await page.keyboard.press('Enter');
+		await expect(list).toHaveCount(0);
+		await expect(tag).toHaveAttribute('aria-pressed', 'true');
+		await expect.poll(() => editorText(page, 'Message')).toBe(`Hi @repo @${name} `);
+
+		// A click picks too.
+		await tag.click();
+		await expect(tag).toHaveAttribute('aria-pressed', 'false');
+		await typeIn(page, page, 'Message', '@Rep');
+		await option.click();
+		await expect(tag).toHaveAttribute('aria-pressed', 'true');
+		await expect.poll(() => editorText(page, 'Message')).toBe(`@${name} `);
+		// A new @ where the picked one was (the text replaced, as after Send): the list opens again.
+		await typeIn(page, page, 'Message', '@');
+		await expect(option).toBeVisible();
+	} finally {
+		if (session) await api(page, 'TerminalService/CancelSession', { id: session });
+		if (session) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id: session })).ok()).toBe(true);
+		for (const path of [dir, other]) await api(page, 'LocalService/RemoveRepo', { path });
+		await setCommands(page, '');
+	}
+});
+
+test('@ list: the pick stays within the list when it shrinks under it (another repository chosen)', async ({ page }) => {
+	const [two, one] = [repo(), repo()];
+	const started: string[] = [];
+	await setCommands(page, fake);
+	try {
+		for (const path of [two, one]) expect((await api(page, 'LocalService/AddRepo', { path })).ok()).toBe(true);
+		// Two sessions in one repository (Claude Code's and pi's), one in the other.
+		for (const [kind, cwd] of [['claude', two], ['pi', two], ['claude', one]]) {
+			const r = await api(page, 'TerminalService/StartTerminal', { kind, cwd, prompt: '', purpose: 'repo' });
+			expect(r.ok()).toBe(true);
+			started.push((await r.json()).session.id);
+		}
+		const list = page.getByRole('listbox', { name: 'Sessions to tag' });
+		await page.goto('/inbox?new');
+		await page.getByLabel("New thread's repository").selectOption({ label: basename(two) });
+		await typeIn(page, page, 'Message', '@');
+		await expect(list.getByRole('option')).toHaveCount(2);
+		await page.keyboard.press('ArrowDown');
+		await expect(list.getByRole('option').nth(1)).toHaveAttribute('aria-selected', 'true');
+
+		await page.getByLabel("New thread's repository").selectOption({ label: basename(one) });
+		await expect(list.getByRole('option')).toHaveCount(1);
+		await expect(list.getByRole('option')).toHaveAttribute('aria-selected', 'true');
+		await page.getByTestId('editor').locator('.monaco-editor').click();
+		await page.keyboard.press('Enter');
+		const name = `Repository: ${basename(one)}`;
+		await expect(page.getByRole('group', { name: 'Tag sessions' }).getByRole('button', { name: `@${name}` })).toHaveAttribute('aria-pressed', 'true');
+		await expect.poll(() => editorText(page, 'Message')).toBe(`@${name} `);
+	} finally {
+		for (const id of started) await api(page, 'TerminalService/CancelSession', { id });
+		for (const id of started) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
+		for (const path of [two, one]) await api(page, 'LocalService/RemoveRepo', { path });
 		await setCommands(page, '');
 	}
 });

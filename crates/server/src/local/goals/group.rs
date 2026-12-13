@@ -1560,6 +1560,7 @@ async fn goal_done(
         ledger::record(tx, actor, change).await?;
         crate::itsaplan::mirror::enqueue(tx, goal, "goal_done", json!({})).await?;
         close_issue(tx, actor, goal).await?;
+        crate::local::inbox::close_goal_threads(tx, actor, goal).await?;
     }
     Ok(())
 }

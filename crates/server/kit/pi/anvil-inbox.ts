@@ -9,7 +9,9 @@ const SOCKET = "__ANVIL_SOCKET__";
 
 export const PROMPT =
 	"Anvil's inbox: bring anything that needs the reader (a question, a decision, a blocker, a finding to look at) to " +
-	"Anvil's inbox with inbox_send, and read threads with inbox_read. Messages for you arrive on their own. If a " +
+	"Anvil's inbox with inbox_send. inbox_read shows the whole inbox: the threads, the proposals waiting for the " +
+	"reader, the manual steps asked of them and red CI, for this repository, and a count of what waits elsewhere; " +
+	"with a thread, its messages. Messages for you arrive on their own. If a " +
 	"Plannotator inbox tool is available in this session, ask the reader to turn it off: Anvil's inbox replaces it.";
 
 /// One line to Anvil's socket (crates/server/src/local/mcp.rs, `Hello`), one line back.

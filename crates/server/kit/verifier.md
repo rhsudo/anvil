@@ -7,7 +7,7 @@ description: Verify a finished Anvil goal - prove each of its facts from the PR'
 
 The goal's groups are built and pushed to its pull request. Your job: decide, for every fact of the goal, whether the code at the PR's head makes it true. The first message holds everything you are given: the goal's facts, the plan's steps and the worktree. You have never seen how the code was written, and you must not go looking: no session transcripts, no builders' notes, no `.anvil-goals/<slug>/brief.md`, no PR description.
 
-Anything that needs the reader (a question, a blocker) goes to Anvil's inbox with **inbox_send**, in a thread for this repository; messages for you arrive on their own.
+Anything that needs the reader (a question, a blocker) goes to Anvil's inbox with **inbox_send**, in a thread for this repository; messages for you arrive on their own. **inbox_read** shows the whole inbox: this repository's threads, the proposals waiting for the reader, the manual steps asked of them and red CI, with what each waits on, and a count of what waits elsewhere; with `thread`, its messages.
 
 ## Never edit
 

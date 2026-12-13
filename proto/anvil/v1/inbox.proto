@@ -18,6 +18,8 @@ service InboxService {
   rpc ReleaseMessage(ReleaseMessageRequest) returns (ReleaseMessageResponse);
   // Rerun on a red CI card whose failures are all known flakes: its failing jobs run again.
   rpc RerunCi(RerunCiRequest) returns (RerunCiResponse);
+  // The reader closes a thread: it leaves the list and the badge until anyone writes in it again.
+  rpc CloseThread(CloseThreadRequest) returns (CloseThreadResponse);
 }
 
 message WatchInboxRequest {}
@@ -112,6 +114,8 @@ message InboxThread {
   repeated InboxMessage messages = 5;
   // It waits for the reader: an agent wrote last, a question is open or a message is held.
   bool waiting = 6;
+  // The reader closed it, or its goal is done. A message written in it reopens it. Not in `waiting`.
+  bool closed = 7;
 }
 
 message InboxMessage {
@@ -130,6 +134,12 @@ message InboxMessage {
   repeated InboxTag tags = 9;
   // Past the agent-to-agent cap: shown, but its tags wait for the reader's OK.
   bool held = 10;
+  // The session's short name when it wrote: "Setup session", "Group 1 session", "Verifier", "Repository: anvil";
+  // empty for the reader.
+  string sender = 11;
+  // The goal the writing session works on, and its title; empty for none.
+  string goal_id = 12;
+  string goal_title = 13;
 }
 
 message InboxQuestion {
@@ -194,6 +204,12 @@ message ReleaseMessageRequest {
 }
 
 message ReleaseMessageResponse {}
+
+message CloseThreadRequest {
+  string thread_id = 1;
+}
+
+message CloseThreadResponse {}
 
 message RerunCiRequest {
   // InboxCi.id

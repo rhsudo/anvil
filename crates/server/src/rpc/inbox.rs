@@ -97,6 +97,16 @@ impl InboxService for InboxSvc {
         Response::ok(ReleaseMessageResponse::default())
     }
 
+    async fn close_thread(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, CloseThreadRequest>,
+    ) -> ServiceResult<CloseThreadResponse> {
+        let r = request.to_owned_message();
+        self.inbox.close(&r.thread_id).await.map_err(app_error)?;
+        Response::ok(CloseThreadResponse::default())
+    }
+
     async fn rerun_ci(
         &self,
         _: RequestContext,

@@ -1,0 +1,48 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mentionAt, mentionCandidates, stillShut } from './mentions.ts';
+
+void test('an @ at the end of the text, at the start or after a space, with what follows it', () => {
+	assert.deepEqual(mentionAt('@'), { at: 0, query: '' });
+	assert.deepEqual(mentionAt('hi @Repo'), { at: 3, query: 'Repo' });
+	assert.deepEqual(mentionAt('hi @Repository: an'), { at: 3, query: 'Repository: an' });
+	assert.equal(mentionAt('mail me@example.com'), null);
+	assert.equal(mentionAt('@Repo\nnext line'), null);
+	assert.equal(mentionAt('no tag'), null);
+});
+
+void test('the running repository and goal sessions of the repository, filtered by the query, the repository first', () => {
+	const s = (id: string, purpose: string, repo = '/r', running = true, kind = 'claude') => ({ id, purpose, repo, running, kind, title: id });
+	const sessions = [
+		s('Group 1: Inbox', 'group'),
+		s('Repository: r', 'repo'),
+		s('Setup: Stats', 'setup'),
+		s('Verify: Inbox', 'verify'),
+		s('New issue', 'issue'),
+		s('Ordinary', ''),
+		s('Shell', 'repo', '/r', true, 'shell'),
+		s('Ended group', 'group', '/r', false),
+		s('Repository: other', 'repo', '/other')
+	];
+	const name = (x: { title: string }) => x.title;
+	const ids = (q: string, repo = '/r') => mentionCandidates(sessions, repo, q, name).map((x) => x.id);
+	assert.deepEqual(ids(''), ['Repository: r', 'Group 1: Inbox', 'Setup: Stats', 'Verify: Inbox']);
+	assert.deepEqual(ids('inbox'), ['Group 1: Inbox', 'Verify: Inbox']);
+	assert.deepEqual(ids('REPO'), ['Repository: r']);
+	assert.deepEqual(ids('', '/other'), ['Repository: other']);
+	assert.deepEqual(ids('nothing'), []);
+});
+
+void test('a closed list stays shut while typing goes on after its @, and opens for any other @', () => {
+	const picked = { at: 0, query: 'Repository: r ' };
+	assert.equal(stillShut(mentionAt('@Repository: r and more'), picked), true);
+	// The text sent, then a new @ at the same place: the list opens again.
+	assert.equal(stillShut(mentionAt('@'), picked), false);
+	assert.equal(stillShut(mentionAt('hi @'), picked), false);
+	assert.equal(stillShut(null, picked), false);
+	assert.equal(stillShut(mentionAt('@Rep'), null), false);
+	// Escape while typing "@Re": shut while it goes on, open when the @ is typed anew.
+	const escaped = { at: 0, query: 'Re' };
+	assert.equal(stillShut(mentionAt('@Rep'), escaped), true);
+	assert.equal(stillShut(mentionAt('@'), escaped), false);
+});

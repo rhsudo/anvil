@@ -13,12 +13,13 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
-	import { btn, input, paneTitle, EmptyState } from '@anvil/design-system';
+	import { btn, input, menuItem, paneTitle, EmptyState } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
 	import SessionPanels from '#lib/SessionPanels.svelte';
 	import { proposals } from '#lib/issues.svelte.ts';
 	import { goal, inbox, local } from '#lib/api.ts';
 	import { inboxList } from '#lib/inbox.svelte.ts';
+	import { mentionAt, mentionCandidates, stillShut } from '#lib/mentions.ts';
 	import { folderName, sessionName, sessions } from '#lib/terminals.svelte.ts';
 	import type { InboxMessage, InboxQuestion } from '../../client/anvil/v1/inbox_pb.ts';
 
@@ -36,6 +37,8 @@
 	let rerunHow = $state('');
 	let stepNote = $state('');
 	let repoFilter = $state('');
+	// The Closed filter: closed threads instead of open ones.
+	let showClosed = $state(false);
 	let error = $state('');
 
 	// The added repositories, for a new thread and the filter.
@@ -56,7 +59,7 @@
 			.filter(Boolean)
 			.sort((a, b) => folderName(a).localeCompare(folderName(b)))
 	);
-	const shown = $derived(inboxList.threads.filter((t) => inRepo(t.repo)));
+	const shown = $derived(inboxList.threads.filter((t) => inRepo(t.repo) && t.closed === showClosed));
 	const askedShown = $derived(asked.filter((a) => inRepo(a.s.repo)));
 	const stepsShown = $derived(inboxList.steps.filter((s) => inRepo(s.repo)));
 	const ciShown = $derived(inboxList.ci.filter((c) => inRepo(c.repo)));
@@ -82,6 +85,36 @@
 	let tags = $state<string[]>([]);
 	let busy = $state(false);
 	const toggle = (id: string) => (tags = tags.includes(id) ? tags.filter((t) => t !== id) : [...tags, id]);
+
+	// The @ list: typing @ offers the repository's running repository and goal sessions; a pick tags it.
+	const composeRepo = $derived(creating ? newRepo : (thread?.repo ?? ''));
+	const typing = $derived(mentionAt(body));
+	// The @ a pick or Escape closed (`stillShut`).
+	let shut = $state<{ at: number; query: string } | null>(null);
+	const choices = $derived(typing && !stillShut(typing, shut) ? mentionCandidates(sessions.list, composeRepo, typing.query, sessionName) : []);
+	let picked = $state(0);
+	$effect(() => {
+		void typing?.query;
+		picked = 0;
+	});
+	// Within the list: it can shrink under the pick (another repository chosen, a session ended).
+	const active = $derived(Math.min(picked, choices.length - 1));
+	function pickMention(s: (typeof sessions.list)[number]) {
+		if (!typing) return;
+		body = `${body.slice(0, typing.at)}@${sessionName(s)} `;
+		shut = { at: typing.at, query: `${sessionName(s)} ` };
+		if (!tags.includes(s.id)) tags = [...tags, s.id];
+	}
+	function mentionKey(e: KeyboardEvent) {
+		if (!choices.length || !typing) return false;
+		const n = choices.length;
+		if (e.key === 'ArrowDown') picked = (active + 1) % n;
+		else if (e.key === 'ArrowUp') picked = (active - 1 + n) % n;
+		else if (e.key === 'Enter' || e.key === 'Tab') pickMention(choices[active]);
+		else if (e.key === 'Escape') shut = typing;
+		else return false;
+		return true;
+	}
 
 	async function run(what: () => Promise<unknown>) {
 		busy = true;
@@ -130,7 +163,7 @@
 				answers: m.questions.filter((q) => !q.answer.length && picks[key(m, q)]?.length).map((q) => ({ questionId: q.id, optionIds: picks[key(m, q)] }))
 			})
 		);
-	const author = (m: InboxMessage) => (m.author === 'reader' ? 'You' : m.authorName);
+	const author = (m: InboxMessage) => (m.author === 'reader' ? 'You' : m.sender || m.authorName);
 	const time = (iso: string) => new Date(iso).toLocaleString();
 </script>
 
@@ -142,6 +175,7 @@
 				<option value="">All repositories</option>
 				{#each repos as r (r)}<option value={r}>{folderName(r)}</option>{/each}
 			</select>
+			<button type="button" class={btn('ghost')} aria-pressed={showClosed} onclick={() => (showClosed = !showClosed)}>Closed</button>
 			<a class={btn()} href="{resolve('/inbox')}?new">New thread</a>
 		</div>
 		<ul class="min-h-0 flex-1 overflow-auto">
@@ -216,7 +250,10 @@
 					</a>
 				</li>
 			{:else}
-				<li class="p-3"><EmptyState title="No threads" text="Start one, or wait for a session to write." /></li>
+				<li class="p-3">
+					{#if showClosed}<EmptyState title="No closed threads" text="A thread you close, or one whose goal is done, is here until someone writes in it." />
+					{:else}<EmptyState title="No threads" text="Start one, or wait for a session to write." />{/if}
+				</li>
 			{/each}
 		</ul>
 	</aside>
@@ -326,9 +363,15 @@
 				{@render composer('Start thread', start, !newRepo)}
 			</div>
 		{:else if thread}
-			<header class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] p-3">
-				<h2 class="text-[15px] font-semibold">{thread.subject}</h2>
-				<span class="font-mono text-[10.5px] text-muted-foreground">{folderName(thread.repo)}</span>
+			<header class="flex items-start gap-2 border-b border-[var(--ds-line)] p-3">
+				<div class="flex min-w-0 flex-1 flex-col gap-0.5">
+					<h2 class="text-[15px] font-semibold">{thread.subject}</h2>
+					<span class="font-mono text-[10.5px] text-muted-foreground">{folderName(thread.repo)}{thread.closed ? ' · closed: writing here reopens it' : ''}</span>
+				</div>
+				{#if !thread.closed}
+					{@const id = thread.id}
+					<button type="button" class={btn('ghost')} disabled={busy} onclick={() => run(() => inbox.closeThread({ threadId: id }))}>Close</button>
+				{/if}
 			</header>
 			<ol class="flex flex-col gap-3 p-3">
 				{#each thread.messages as m (m.id)}
@@ -337,7 +380,10 @@
 							{#if m.author === 'reader'}
 								<span class="font-medium">You</span>
 							{:else}
-								<a class="font-medium underline-offset-2 hover:underline" href="{resolve('/local/terminal')}?id={encodeURIComponent(m.sessionId)}">{m.authorName}</a>
+								<a class="font-medium underline-offset-2 hover:underline" href="{resolve('/local/terminal')}?id={encodeURIComponent(m.sessionId)}">{m.sender || m.authorName}</a>
+								{#if m.goalId}
+									<a class="text-muted-foreground underline-offset-2 hover:underline" href="{resolve('/local/goal')}?id={encodeURIComponent(m.goalId)}">{m.goalTitle}</a>
+								{/if}
 							{/if}
 							<time class="font-mono text-[10.5px] text-muted-foreground" datetime={m.at}>{time(m.at)}</time>
 						</div>
@@ -387,7 +433,19 @@
 
 {#snippet composer(label: string, go: () => Promise<void>, blocked: boolean)}
 	<div class="flex flex-col gap-2">
-		<Editor bind:value={body} label="Message" placeholder="Markdown. Link issues, PRs, goals and sessions." height={120} autofocus={false} />
+		<Editor bind:value={body} label="Message" placeholder="Markdown. Link issues, PRs, goals and sessions. @ tags a session." height={120} autofocus={false} onkey={mentionKey} />
+		{#if choices.length}
+			<ul class="flex flex-col rounded-[var(--ds-radius)] border border-border bg-popover p-1" role="listbox" aria-label="Sessions to tag">
+				{#each choices as s, i (s.id)}
+					<li role="option" aria-selected={i === active}>
+						<!-- mousedown: the editor keeps its focus, so typing goes on after the pick -->
+						<button type="button" tabindex="-1" class="{menuItem} {i === active ? 'bg-accent text-accent-foreground' : ''}" onmousedown={(e) => (e.preventDefault(), pickMention(s))}
+							>@{sessionName(s)}</button
+						>
+					</li>
+				{/each}
+			</ul>
+		{/if}
 		<div class="flex flex-wrap items-center gap-1" role="group" aria-label="Tag sessions">
 			{#each taggable as s (s.id)}
 				<button type="button" class={btn('ghost')} aria-pressed={tags.includes(s.id)} onclick={() => toggle(s.id)}>@{sessionName(s)}</button>
