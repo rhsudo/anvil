@@ -4,6 +4,9 @@
 
 #[path = "../support/mod.rs"]
 mod support;
+// Core's syntax-scope fixture, shared by the modules that read a PR's code: one copy in the binary.
+#[path = "../../../core/tests/support/syntax_scope_fixture.rs"]
+mod syntax_scope_fixture;
 
 mod ai_review;
 mod api;
