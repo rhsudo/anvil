@@ -194,6 +194,7 @@ pub async fn start_actors_with(
                 pr.clone(),
                 terminals.clone(),
                 goals.clone(),
+                issues.clone(),
                 sync_every,
             ),
             // Every 5 s in the app (a twelfth of the sync interval), so a waiting write goes soon after itsaplan is back.

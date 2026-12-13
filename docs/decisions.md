@@ -405,6 +405,25 @@ the review itself while it still has its context, and the reader decides at the 
 - *Open files.* Anvil raises its open-file soft limit to the hard limit at start: as a Mac app it starts at 256, and
   every verify and test command inherits it.
 
+## finish_group goes through the PR's CI; a group closes itself (decided 2026-12-12)
+
+Supersedes the local tests, the base run and Skip above (goal anvil-does-the-upkeep-the-repository-ses, group 4).
+- *No test runs on this machine.* `finish_group` writes the goal PR's text (opening it as `WIP: <goal title>` when the
+  goal has none), then pushes: the text first, so the PR's `edited` run is at the old head and the push's run is the
+  one waited for. The review runs while CI does; the answer holds the red checks (with job ids for `job_log`) and the
+  findings together. Without Forgejo, or with no run listed 20 s after the push, there is no CI and the review alone
+  decides. The second round pushes and waits for CI only.
+- *It closes itself* once every step is done, CI is green at its head (or there is none) and every finding has a
+  verdict: the passing `finish_group` closes it, and the session goes on to the next group. `record_verdicts` doesn't
+  close: a verdict report is free text, and Confirmed findings still need their fixes.
+- *The last close* writes the PR's title without `WIP:` (starting the full run), and the goal waits on the reader's
+  approval and merge.
+- *Checkpoints.* Each group's review stage is its checkpoint: commits (`base..head`, no merges), CI at its head, the
+  findings, the verdicts and the fixes. The goal page shows it as `checkpoint N`; the PR's description lists every
+  group's under `## Checkpoints`.
+- *Start goal.* The goal page has no per-group Start: "Start goal with Claude Code" / "Start with pi" before any group
+  ran, "Resume goal with Claude Code" / "Resume with pi" after, both for the next group that can start while none runs.
+
 ## One session per repository (decided 2026-12-08)
 
 Group agents spawned for each step had narrow context. Today's important review findings were where features
@@ -432,7 +451,7 @@ recorded as before; only "an agent per step" goes. Anvil issue `ae34ec31`, plan 
 - **Its own tools:** `goal_create` (Set up goal without starting a session), `group_start` (Start group without
   starting a session: the worktree and branch, and group_status with the worktree's path), `group_adopt` (a group
   done outside the flow, by its merged PR: `done_by = merge`), `group_close` (the reader's Close on its group, refused
-  until finish_group said finished), `skip_test`, `goal_end` and `goal_continue` (the goal page's Skip test, End
+  until finish_group said finished), `goal_end` and `goal_continue` (the goal page's End
   goal and Continue as new goal; the continuation is its own setup, and the ledger records the session, not the
   reader). Each refuses an issue or goal of another repository. Group done stays a button only: it marks a group done
   without a merged PR, which would skip the reader's PR gate.

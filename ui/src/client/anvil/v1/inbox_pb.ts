@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/inbox.proto.
  */
 export const file_anvil_v1_inbox: GenFile = /*@__PURE__*/
-  fileDesc("ChRhbnZpbC92MS9pbmJveC5wcm90bxIIYW52aWwudjEiEwoRV2F0Y2hJbmJveFJlcXVlc3QimwEKEldhdGNoSW5ib3hSZXNwb25zZRImCgd0aHJlYWRzGAEgAygLMhUuYW52aWwudjEuSW5ib3hUaHJlYWQSDwoHd2FpdGluZxgCIAEoBRIoCgZldmVudHMYAyADKAsyFC5hbnZpbC52MS5JbmJveEV2ZW50QgIYARIiCgVzdGVwcxgEIAMoCzITLmFudmlsLnYxLkluYm94U3RlcCLCAQoJSW5ib3hTdGVwEg8KB2dvYWxfaWQYASABKAkSEgoKZ29hbF90aXRsZRgCIAEoCRIMCgRyZXBvGAMgASgJEg8KB2dyb3VwX24YBCABKAUSEwoLZ3JvdXBfdGl0bGUYBSABKAkSDwoHc3RlcF9pZBgGIAEoCRIMCgR0ZXh0GAcgASgJEgoKAmF0GAggASgJEgsKA2FzaxgJIAEoCRIQCghhc2tfaHRtbBgKIAEoCRISCgpzZXNzaW9uX2lkGAsgASgJInYKCkluYm94RXZlbnQSCgoCaWQYASABKAMSDAoEcmVwbxgCIAEoCRIPCgdnb2FsX2lkGAMgASgJEg8KB2dyb3VwX24YBCABKAUSDgoGcHJfdXJsGAUgASgJEgwKBHRleHQYBiABKAkSCgoCYXQYByABKAk6AhgBIocBCgtJbmJveFRocmVhZBIKCgJpZBgBIAEoCRIMCgRyZXBvGAIgASgJEg8KB3N1YmplY3QYAyABKAkSEgoKdXBkYXRlZF9hdBgEIAEoCRIoCghtZXNzYWdlcxgFIAMoCzIWLmFudmlsLnYxLkluYm94TWVzc2FnZRIPCgd3YWl0aW5nGAYgASgIItwBCgxJbmJveE1lc3NhZ2USCgoCaWQYASABKAkSCgoCYXQYAiABKAkSDgoGYXV0aG9yGAMgASgJEhIKCnNlc3Npb25faWQYBCABKAkSEwoLYXV0aG9yX25hbWUYBSABKAkSDAoEYm9keRgGIAEoCRIRCglib2R5X2h0bWwYByABKAkSKgoJcXVlc3Rpb25zGAggAygLMhcuYW52aWwudjEuSW5ib3hRdWVzdGlvbhIgCgR0YWdzGAkgAygLMhIuYW52aWwudjEuSW5ib3hUYWcSDAoEaGVsZBgKIAEoCCJ1Cg1JbmJveFF1ZXN0aW9uEgoKAmlkGAEgASgJEg4KBnByb21wdBgCIAEoCRImCgdvcHRpb25zGAMgAygLMhUuYW52aWwudjEuSW5ib3hDaG9pY2USEAoIbXVsdGlwbGUYBCABKAgSDgoGYW5zd2VyGAUgAygJIigKC0luYm94Q2hvaWNlEgoKAmlkGAEgASgJEg0KBWxhYmVsGAIgASgJIkcKCEluYm94VGFnEhIKCnNlc3Npb25faWQYASABKAkSFAoMc2Vzc2lvbl9uYW1lGAIgASgJEhEKCWRlbGl2ZXJlZBgDIAEoCCJPChJTdGFydFRocmVhZFJlcXVlc3QSDAoEcmVwbxgBIAEoCRIPCgdzdWJqZWN0GAIgASgJEgwKBGJvZHkYAyABKAkSDAoEdGFncxgEIAMoCSIoChNTdGFydFRocmVhZFJlc3BvbnNlEhEKCXRocmVhZF9pZBgBIAEoCSJDChJTZW5kTWVzc2FnZVJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEgwKBGJvZHkYAiABKAkSDAoEdGFncxgDIAMoCSIpChNTZW5kTWVzc2FnZVJlc3BvbnNlEhIKCm1lc3NhZ2VfaWQYASABKAkiVAoWQW5zd2VyUXVlc3Rpb25zUmVxdWVzdBISCgptZXNzYWdlX2lkGAEgASgJEiYKB2Fuc3dlcnMYAiADKAsyFS5hbnZpbC52MS5JbmJveEFuc3dlciI2CgtJbmJveEFuc3dlchITCgtxdWVzdGlvbl9pZBgBIAEoCRISCgpvcHRpb25faWRzGAIgAygJIhkKF0Fuc3dlclF1ZXN0aW9uc1Jlc3BvbnNlIisKFVJlbGVhc2VNZXNzYWdlUmVxdWVzdBISCgptZXNzYWdlX2lkGAEgASgJIhgKFlJlbGVhc2VNZXNzYWdlUmVzcG9uc2UyngMKDEluYm94U2VydmljZRJJCgpXYXRjaEluYm94EhsuYW52aWwudjEuV2F0Y2hJbmJveFJlcXVlc3QaHC5hbnZpbC52MS5XYXRjaEluYm94UmVzcG9uc2UwARJKCgtTdGFydFRocmVhZBIcLmFudmlsLnYxLlN0YXJ0VGhyZWFkUmVxdWVzdBodLmFudmlsLnYxLlN0YXJ0VGhyZWFkUmVzcG9uc2USSgoLU2VuZE1lc3NhZ2USHC5hbnZpbC52MS5TZW5kTWVzc2FnZVJlcXVlc3QaHS5hbnZpbC52MS5TZW5kTWVzc2FnZVJlc3BvbnNlElYKD0Fuc3dlclF1ZXN0aW9ucxIgLmFudmlsLnYxLkFuc3dlclF1ZXN0aW9uc1JlcXVlc3QaIS5hbnZpbC52MS5BbnN3ZXJRdWVzdGlvbnNSZXNwb25zZRJTCg5SZWxlYXNlTWVzc2FnZRIfLmFudmlsLnYxLlJlbGVhc2VNZXNzYWdlUmVxdWVzdBogLmFudmlsLnYxLlJlbGVhc2VNZXNzYWdlUmVzcG9uc2ViBnByb3RvMw");
+  fileDesc("ChRhbnZpbC92MS9pbmJveC5wcm90bxIIYW52aWwudjEiEwoRV2F0Y2hJbmJveFJlcXVlc3QiugEKEldhdGNoSW5ib3hSZXNwb25zZRImCgd0aHJlYWRzGAEgAygLMhUuYW52aWwudjEuSW5ib3hUaHJlYWQSDwoHd2FpdGluZxgCIAEoBRIoCgZldmVudHMYAyADKAsyFC5hbnZpbC52MS5JbmJveEV2ZW50QgIYARIiCgVzdGVwcxgEIAMoCzITLmFudmlsLnYxLkluYm94U3RlcBIdCgJjaRgFIAMoCzIRLmFudmlsLnYxLkluYm94Q2kikgEKB0luYm94Q2kSCgoCaWQYASABKAkSDAoEcmVwbxgCIAEoCRIOCgZ0YXJnZXQYAyABKAkSCwoDdXJsGAQgASgJEgsKA3NoYRgFIAEoCRIKCgJhdBgGIAEoCRIoCghmYWlsdXJlcxgHIAMoCzIWLmFudmlsLnYxLkluYm94RmFpbHVyZRINCgVyZXJ1bhgIIAEoCCJ8CgxJbmJveEZhaWx1cmUSDQoFY2hlY2sYASABKAkSDAoEdGVzdBgCIAEoCRIQCghsb2NhdGlvbhgDIAEoCRINCgVlcnJvchgEIAEoCRIOCgZqb2JfaWQYBSABKAMSDAoEbWFyaxgGIAEoCRIQCghpc3N1ZV9pZBgHIAEoCSLCAQoJSW5ib3hTdGVwEg8KB2dvYWxfaWQYASABKAkSEgoKZ29hbF90aXRsZRgCIAEoCRIMCgRyZXBvGAMgASgJEg8KB2dyb3VwX24YBCABKAUSEwoLZ3JvdXBfdGl0bGUYBSABKAkSDwoHc3RlcF9pZBgGIAEoCRIMCgR0ZXh0GAcgASgJEgoKAmF0GAggASgJEgsKA2FzaxgJIAEoCRIQCghhc2tfaHRtbBgKIAEoCRISCgpzZXNzaW9uX2lkGAsgASgJInYKCkluYm94RXZlbnQSCgoCaWQYASABKAMSDAoEcmVwbxgCIAEoCRIPCgdnb2FsX2lkGAMgASgJEg8KB2dyb3VwX24YBCABKAUSDgoGcHJfdXJsGAUgASgJEgwKBHRleHQYBiABKAkSCgoCYXQYByABKAk6AhgBIocBCgtJbmJveFRocmVhZBIKCgJpZBgBIAEoCRIMCgRyZXBvGAIgASgJEg8KB3N1YmplY3QYAyABKAkSEgoKdXBkYXRlZF9hdBgEIAEoCRIoCghtZXNzYWdlcxgFIAMoCzIWLmFudmlsLnYxLkluYm94TWVzc2FnZRIPCgd3YWl0aW5nGAYgASgIItwBCgxJbmJveE1lc3NhZ2USCgoCaWQYASABKAkSCgoCYXQYAiABKAkSDgoGYXV0aG9yGAMgASgJEhIKCnNlc3Npb25faWQYBCABKAkSEwoLYXV0aG9yX25hbWUYBSABKAkSDAoEYm9keRgGIAEoCRIRCglib2R5X2h0bWwYByABKAkSKgoJcXVlc3Rpb25zGAggAygLMhcuYW52aWwudjEuSW5ib3hRdWVzdGlvbhIgCgR0YWdzGAkgAygLMhIuYW52aWwudjEuSW5ib3hUYWcSDAoEaGVsZBgKIAEoCCJ1Cg1JbmJveFF1ZXN0aW9uEgoKAmlkGAEgASgJEg4KBnByb21wdBgCIAEoCRImCgdvcHRpb25zGAMgAygLMhUuYW52aWwudjEuSW5ib3hDaG9pY2USEAoIbXVsdGlwbGUYBCABKAgSDgoGYW5zd2VyGAUgAygJIigKC0luYm94Q2hvaWNlEgoKAmlkGAEgASgJEg0KBWxhYmVsGAIgASgJIkcKCEluYm94VGFnEhIKCnNlc3Npb25faWQYASABKAkSFAoMc2Vzc2lvbl9uYW1lGAIgASgJEhEKCWRlbGl2ZXJlZBgDIAEoCCJPChJTdGFydFRocmVhZFJlcXVlc3QSDAoEcmVwbxgBIAEoCRIPCgdzdWJqZWN0GAIgASgJEgwKBGJvZHkYAyABKAkSDAoEdGFncxgEIAMoCSIoChNTdGFydFRocmVhZFJlc3BvbnNlEhEKCXRocmVhZF9pZBgBIAEoCSJDChJTZW5kTWVzc2FnZVJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEgwKBGJvZHkYAiABKAkSDAoEdGFncxgDIAMoCSIpChNTZW5kTWVzc2FnZVJlc3BvbnNlEhIKCm1lc3NhZ2VfaWQYASABKAkiVAoWQW5zd2VyUXVlc3Rpb25zUmVxdWVzdBISCgptZXNzYWdlX2lkGAEgASgJEiYKB2Fuc3dlcnMYAiADKAsyFS5hbnZpbC52MS5JbmJveEFuc3dlciI2CgtJbmJveEFuc3dlchITCgtxdWVzdGlvbl9pZBgBIAEoCRISCgpvcHRpb25faWRzGAIgAygJIhkKF0Fuc3dlclF1ZXN0aW9uc1Jlc3BvbnNlIisKFVJlbGVhc2VNZXNzYWdlUmVxdWVzdBISCgptZXNzYWdlX2lkGAEgASgJIhgKFlJlbGVhc2VNZXNzYWdlUmVzcG9uc2UiHAoOUmVydW5DaVJlcXVlc3QSCgoCaWQYASABKAkiHgoPUmVydW5DaVJlc3BvbnNlEgsKA2hvdxgBIAEoCTLeAwoMSW5ib3hTZXJ2aWNlEkkKCldhdGNoSW5ib3gSGy5hbnZpbC52MS5XYXRjaEluYm94UmVxdWVzdBocLmFudmlsLnYxLldhdGNoSW5ib3hSZXNwb25zZTABEkoKC1N0YXJ0VGhyZWFkEhwuYW52aWwudjEuU3RhcnRUaHJlYWRSZXF1ZXN0Gh0uYW52aWwudjEuU3RhcnRUaHJlYWRSZXNwb25zZRJKCgtTZW5kTWVzc2FnZRIcLmFudmlsLnYxLlNlbmRNZXNzYWdlUmVxdWVzdBodLmFudmlsLnYxLlNlbmRNZXNzYWdlUmVzcG9uc2USVgoPQW5zd2VyUXVlc3Rpb25zEiAuYW52aWwudjEuQW5zd2VyUXVlc3Rpb25zUmVxdWVzdBohLmFudmlsLnYxLkFuc3dlclF1ZXN0aW9uc1Jlc3BvbnNlElMKDlJlbGVhc2VNZXNzYWdlEh8uYW52aWwudjEuUmVsZWFzZU1lc3NhZ2VSZXF1ZXN0GiAuYW52aWwudjEuUmVsZWFzZU1lc3NhZ2VSZXNwb25zZRI+CgdSZXJ1bkNpEhguYW52aWwudjEuUmVydW5DaVJlcXVlc3QaGS5hbnZpbC52MS5SZXJ1bkNpUmVzcG9uc2ViBnByb3RvMw");
 
 /**
  * @generated from message anvil.v1.WatchInboxRequest
@@ -58,6 +58,14 @@ export type WatchInboxResponse = Message<"anvil.v1.WatchInboxResponse"> & {
    * @generated from field: repeated anvil.v1.InboxStep steps = 4;
    */
   steps: InboxStep[];
+
+  /**
+   * Red CI runs on a live goal's PR or on a goal repository's default branch, newest first: each until a green run
+   * there replaces it. Not in `waiting`.
+   *
+   * @generated from field: repeated anvil.v1.InboxCi ci = 5;
+   */
+  ci: InboxCi[];
 };
 
 /**
@@ -66,6 +74,125 @@ export type WatchInboxResponse = Message<"anvil.v1.WatchInboxResponse"> & {
  */
 export const WatchInboxResponseSchema: GenMessage<WatchInboxResponse> = /*@__PURE__*/
   messageDesc(file_anvil_v1_inbox, 1);
+
+/**
+ * A red CI run (goal anvil-does-the-upkeep-the-repository-ses, group 5): what failed, each failure triaged.
+ *
+ * @generated from message anvil.v1.InboxCi
+ */
+export type InboxCi = Message<"anvil.v1.InboxCi"> & {
+  /**
+   * The card: `<owner/name>:<target>` (o/r:#1, o/r:main), as RerunCi names it.
+   *
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * The repository's main checkout folder.
+   *
+   * @generated from field: string repo = 2;
+   */
+  repo: string;
+
+  /**
+   * "#<PR number>" or the default branch's name.
+   *
+   * @generated from field: string target = 3;
+   */
+  target: string;
+
+  /**
+   * The PR's page, or the run's commit on Forgejo.
+   *
+   * @generated from field: string url = 4;
+   */
+  url: string;
+
+  /**
+   * @generated from field: string sha = 5;
+   */
+  sha: string;
+
+  /**
+   * ISO-8601
+   *
+   * @generated from field: string at = 6;
+   */
+  at: string;
+
+  /**
+   * @generated from field: repeated anvil.v1.InboxFailure failures = 7;
+   */
+  failures: InboxFailure[];
+
+  /**
+   * Every failure is a known flake: Rerun is offered.
+   *
+   * @generated from field: bool rerun = 8;
+   */
+  rerun: boolean;
+};
+
+/**
+ * Describes the message anvil.v1.InboxCi.
+ * Use `create(InboxCiSchema)` to create a new message.
+ */
+export const InboxCiSchema: GenMessage<InboxCi> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_inbox, 2);
+
+/**
+ * @generated from message anvil.v1.InboxFailure
+ */
+export type InboxFailure = Message<"anvil.v1.InboxFailure"> & {
+  /**
+   * The failing check (job) and, when its log names them, the test and where it failed.
+   *
+   * @generated from field: string check = 1;
+   */
+  check: string;
+
+  /**
+   * @generated from field: string test = 2;
+   */
+  test: string;
+
+  /**
+   * @generated from field: string location = 3;
+   */
+  location: string;
+
+  /**
+   * @generated from field: string error = 4;
+   */
+  error: string;
+
+  /**
+   * @generated from field: int64 job_id = 5;
+   */
+  jobId: bigint;
+
+  /**
+   * touched (its test file is in the change) | flake (an open "Flaky …" issue names it) | empty
+   *
+   * @generated from field: string mark = 6;
+   */
+  mark: string;
+
+  /**
+   * The flaky issue, for a flake.
+   *
+   * @generated from field: string issue_id = 7;
+   */
+  issueId: string;
+};
+
+/**
+ * Describes the message anvil.v1.InboxFailure.
+ * Use `create(InboxFailureSchema)` to create a new message.
+ */
+export const InboxFailureSchema: GenMessage<InboxFailure> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_inbox, 3);
 
 /**
  * A running group's manual step its session asked the reader to tick, with what to check (complete_step's `ask`).
@@ -144,7 +271,7 @@ export type InboxStep = Message<"anvil.v1.InboxStep"> & {
  * Use `create(InboxStepSchema)` to create a new message.
  */
 export const InboxStepSchema: GenMessage<InboxStep> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 2);
+  messageDesc(file_anvil_v1_inbox, 4);
 
 /**
  * Unused (see `WatchInboxResponse.events`).
@@ -201,7 +328,7 @@ export type InboxEvent = Message<"anvil.v1.InboxEvent"> & {
  * @deprecated
  */
 export const InboxEventSchema: GenMessage<InboxEvent> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 3);
+  messageDesc(file_anvil_v1_inbox, 5);
 
 /**
  * @generated from message anvil.v1.InboxThread
@@ -251,7 +378,7 @@ export type InboxThread = Message<"anvil.v1.InboxThread"> & {
  * Use `create(InboxThreadSchema)` to create a new message.
  */
 export const InboxThreadSchema: GenMessage<InboxThread> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 4);
+  messageDesc(file_anvil_v1_inbox, 6);
 
 /**
  * @generated from message anvil.v1.InboxMessage
@@ -325,7 +452,7 @@ export type InboxMessage = Message<"anvil.v1.InboxMessage"> & {
  * Use `create(InboxMessageSchema)` to create a new message.
  */
 export const InboxMessageSchema: GenMessage<InboxMessage> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 5);
+  messageDesc(file_anvil_v1_inbox, 7);
 
 /**
  * @generated from message anvil.v1.InboxQuestion
@@ -364,7 +491,7 @@ export type InboxQuestion = Message<"anvil.v1.InboxQuestion"> & {
  * Use `create(InboxQuestionSchema)` to create a new message.
  */
 export const InboxQuestionSchema: GenMessage<InboxQuestion> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 6);
+  messageDesc(file_anvil_v1_inbox, 8);
 
 /**
  * @generated from message anvil.v1.InboxChoice
@@ -386,7 +513,7 @@ export type InboxChoice = Message<"anvil.v1.InboxChoice"> & {
  * Use `create(InboxChoiceSchema)` to create a new message.
  */
 export const InboxChoiceSchema: GenMessage<InboxChoice> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 7);
+  messageDesc(file_anvil_v1_inbox, 9);
 
 /**
  * @generated from message anvil.v1.InboxTag
@@ -417,7 +544,7 @@ export type InboxTag = Message<"anvil.v1.InboxTag"> & {
  * Use `create(InboxTagSchema)` to create a new message.
  */
 export const InboxTagSchema: GenMessage<InboxTag> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 8);
+  messageDesc(file_anvil_v1_inbox, 10);
 
 /**
  * @generated from message anvil.v1.StartThreadRequest
@@ -453,7 +580,7 @@ export type StartThreadRequest = Message<"anvil.v1.StartThreadRequest"> & {
  * Use `create(StartThreadRequestSchema)` to create a new message.
  */
 export const StartThreadRequestSchema: GenMessage<StartThreadRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 9);
+  messageDesc(file_anvil_v1_inbox, 11);
 
 /**
  * @generated from message anvil.v1.StartThreadResponse
@@ -470,7 +597,7 @@ export type StartThreadResponse = Message<"anvil.v1.StartThreadResponse"> & {
  * Use `create(StartThreadResponseSchema)` to create a new message.
  */
 export const StartThreadResponseSchema: GenMessage<StartThreadResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 10);
+  messageDesc(file_anvil_v1_inbox, 12);
 
 /**
  * @generated from message anvil.v1.SendMessageRequest
@@ -497,7 +624,7 @@ export type SendMessageRequest = Message<"anvil.v1.SendMessageRequest"> & {
  * Use `create(SendMessageRequestSchema)` to create a new message.
  */
 export const SendMessageRequestSchema: GenMessage<SendMessageRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 11);
+  messageDesc(file_anvil_v1_inbox, 13);
 
 /**
  * @generated from message anvil.v1.SendMessageResponse
@@ -514,7 +641,7 @@ export type SendMessageResponse = Message<"anvil.v1.SendMessageResponse"> & {
  * Use `create(SendMessageResponseSchema)` to create a new message.
  */
 export const SendMessageResponseSchema: GenMessage<SendMessageResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 12);
+  messageDesc(file_anvil_v1_inbox, 14);
 
 /**
  * @generated from message anvil.v1.AnswerQuestionsRequest
@@ -536,7 +663,7 @@ export type AnswerQuestionsRequest = Message<"anvil.v1.AnswerQuestionsRequest"> 
  * Use `create(AnswerQuestionsRequestSchema)` to create a new message.
  */
 export const AnswerQuestionsRequestSchema: GenMessage<AnswerQuestionsRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 13);
+  messageDesc(file_anvil_v1_inbox, 15);
 
 /**
  * @generated from message anvil.v1.InboxAnswer
@@ -558,7 +685,7 @@ export type InboxAnswer = Message<"anvil.v1.InboxAnswer"> & {
  * Use `create(InboxAnswerSchema)` to create a new message.
  */
 export const InboxAnswerSchema: GenMessage<InboxAnswer> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 14);
+  messageDesc(file_anvil_v1_inbox, 16);
 
 /**
  * @generated from message anvil.v1.AnswerQuestionsResponse
@@ -571,7 +698,7 @@ export type AnswerQuestionsResponse = Message<"anvil.v1.AnswerQuestionsResponse"
  * Use `create(AnswerQuestionsResponseSchema)` to create a new message.
  */
 export const AnswerQuestionsResponseSchema: GenMessage<AnswerQuestionsResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 15);
+  messageDesc(file_anvil_v1_inbox, 17);
 
 /**
  * @generated from message anvil.v1.ReleaseMessageRequest
@@ -588,7 +715,7 @@ export type ReleaseMessageRequest = Message<"anvil.v1.ReleaseMessageRequest"> & 
  * Use `create(ReleaseMessageRequestSchema)` to create a new message.
  */
 export const ReleaseMessageRequestSchema: GenMessage<ReleaseMessageRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 16);
+  messageDesc(file_anvil_v1_inbox, 18);
 
 /**
  * @generated from message anvil.v1.ReleaseMessageResponse
@@ -601,7 +728,45 @@ export type ReleaseMessageResponse = Message<"anvil.v1.ReleaseMessageResponse"> 
  * Use `create(ReleaseMessageResponseSchema)` to create a new message.
  */
 export const ReleaseMessageResponseSchema: GenMessage<ReleaseMessageResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 17);
+  messageDesc(file_anvil_v1_inbox, 19);
+
+/**
+ * @generated from message anvil.v1.RerunCiRequest
+ */
+export type RerunCiRequest = Message<"anvil.v1.RerunCiRequest"> & {
+  /**
+   * InboxCi.id
+   *
+   * @generated from field: string id = 1;
+   */
+  id: string;
+};
+
+/**
+ * Describes the message anvil.v1.RerunCiRequest.
+ * Use `create(RerunCiRequestSchema)` to create a new message.
+ */
+export const RerunCiRequestSchema: GenMessage<RerunCiRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_inbox, 20);
+
+/**
+ * @generated from message anvil.v1.RerunCiResponse
+ */
+export type RerunCiResponse = Message<"anvil.v1.RerunCiResponse"> & {
+  /**
+   * How it ran again: "rerun" (Forgejo reran the failing jobs) or "empty commit" (pushed to the PR's branch).
+   *
+   * @generated from field: string how = 1;
+   */
+  how: string;
+};
+
+/**
+ * Describes the message anvil.v1.RerunCiResponse.
+ * Use `create(RerunCiResponseSchema)` to create a new message.
+ */
+export const RerunCiResponseSchema: GenMessage<RerunCiResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_inbox, 21);
 
 /**
  * The inbox (goals/sessions-message-each-other-through-anvi): threads per repository where the reader and Anvil's
@@ -660,6 +825,16 @@ export const InboxService: GenService<{
     methodKind: "unary";
     input: typeof ReleaseMessageRequestSchema;
     output: typeof ReleaseMessageResponseSchema;
+  },
+  /**
+   * Rerun on a red CI card whose failures are all known flakes: its failing jobs run again.
+   *
+   * @generated from rpc anvil.v1.InboxService.RerunCi
+   */
+  rerunCi: {
+    methodKind: "unary";
+    input: typeof RerunCiRequestSchema;
+    output: typeof RerunCiResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_anvil_v1_inbox, 0);

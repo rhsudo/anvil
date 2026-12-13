@@ -1410,3 +1410,91 @@ async fn filed_on_itsaplan() {
     assert_eq!(r["issue"]["forgejoRepo"], "rh/anvil", "{r}");
     assert_eq!(r["issue"].get("itsaplanProject"), None, "{r}");
 }
+
+/// A session finds issues by id prefix, itsaplan key or title words, each with its id, title, type, state, key, lane
+/// and priority; issue_history takes a prefix or a key, and refuses a prefix that names several issues.
+#[tokio::test]
+async fn issue_find_by_prefix_title_or_key() {
+    let a = setup().await;
+    let work = tempfile::tempdir().unwrap();
+    let session = start(&a.base, "claude", work.path(), "").await;
+    let mut ids = vec![];
+    for (kind, title) in [("bug", "Board columns flicker"), ("work", "Read the board")] {
+        let (status, r) = call(
+            &a.base,
+            "IssueService/CreateIssue",
+            json!({ "cwd": work.path(), "type": kind, "title": title, "body": "B." }),
+        )
+        .await;
+        assert_eq!(status, 200, "{r}");
+        ids.push(r["issue"]["id"].as_str().unwrap().to_owned());
+    }
+    sqlx::query(
+        "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key, lane_id, lane, priority) \
+         VALUES (?, 12, 'ANV-12', 7, 'Workflow into Anvil', 'high')",
+    )
+    .bind(&ids[1])
+    .execute(&a.pool().await)
+    .await
+    .unwrap();
+    let tool = |name: &'static str, args: Value| {
+        let (socket, token, session) = (a.socket(), a.token(), session.clone());
+        async move {
+            let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": name, "arguments": args,
+                            "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                       "io.modelcontextprotocol/clientCapabilities": {} } } });
+            answer(&mcp(&socket, Some(&token), &session, body).await)
+        }
+    };
+    let read = format!(
+        "- {} \"Read the board\": work, open; itsaplan ANV-12, lane Workflow into Anvil, priority high",
+        ids[1]
+    );
+    // By key (any case), by an id prefix, and by title words in any order.
+    assert_eq!(tool("issue_find", json!({ "query": "anv-12" })).await, read);
+    assert_eq!(
+        tool("issue_find", json!({ "query": &ids[1][..8] })).await,
+        read
+    );
+    assert_eq!(
+        tool("issue_find", json!({ "query": "board read" })).await,
+        read
+    );
+    let both = tool("issue_find", json!({ "query": "Board" })).await;
+    assert_eq!(both.lines().count(), 2, "{both}");
+    assert!(
+        both.contains(&format!(
+            "- {} \"Board columns flicker\": bug, open; itsaplan none, lane none, priority none",
+            ids[0]
+        )),
+        "{both}"
+    );
+    assert!(
+        tool("issue_find", json!({ "query": "nothing like it" }))
+            .await
+            .starts_with("No issue")
+    );
+
+    // issue_history: a key or a prefix is enough.
+    for named in ["ANV-12", &ids[1][..8]] {
+        let md = tool("issue_history", json!({ "id": named })).await;
+        assert!(md.contains("Read the board"), "{named}: {md}");
+    }
+    // A prefix that fits several (here the empty one) is refused, each named.
+    let many = tool("issue_history", json!({ "id": "" })).await;
+    assert!(
+        many.contains("names 2 issues") && many.contains("Read the board"),
+        "{many}"
+    );
+    // An archived issue is still found by its key.
+    let (status, r) = call(
+        &a.base,
+        "IssueService/ArchiveIssue",
+        json!({ "id": &ids[1] }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    let md = tool("issue_history", json!({ "id": "anv-12" })).await;
+    assert!(md.contains("Read the board"), "{md}");
+}

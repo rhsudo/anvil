@@ -1,19 +1,19 @@
-//! finish_group (goals/before-close-a-group-finishes-through-an): before Close, Anvil runs the group's touched tests
-//! and one local review of its commits against the group's base. The session records its verdicts, fixes what they
-//! confirm and calls finish_group again, which reruns only the tests. Close needs HEAD to be the commit that passed.
-//! The tests and the review run because the reader started the group (invariant 6); the session page shows them and
-//! Stop ends them (`StopFinish`).
+//! finish_group: before a group closes, Anvil pushes its commits to the goal's PR, where CI runs, and runs one local
+//! review of its commits against the group's base meanwhile; it answers once both are done, with the red checks and
+//! the findings together. No test runs on this machine. The session records its verdicts, fixes what they confirm and
+//! calls finish_group again, which pushes and waits for CI only. The group closes itself once CI is green at its head
+//! and every finding has a verdict. The review runs because the reader started the group (invariant 6); the session
+//! page shows the phase and Stop ends it (`StopFinish`).
 
 use tokio::sync::watch;
 
 use super::*;
 use crate::ai::review::{AiReviews, Options};
+use crate::otp::Handle;
+use crate::review::pr::{GetChecks, PrActor};
 use anvil_core::ai::review::{REVIEW_APPROVED, REVIEW_DENIED_SUFFIX};
 
-/// How long one touched test command may run.
-const TEST_LIMIT: Duration = Duration::from_secs(30 * 60);
-
-/// What a finish_group call runs: the first, the tests and the review; after the verdicts, the tests only.
+/// What a finish_group call runs: the first, CI and the review; after the verdicts, CI only.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Round {
     Review,
@@ -26,31 +26,89 @@ pub struct Job {
     n: i64,
     worktree: String,
     base: String,
-    branch: String,
     round: Round,
-    /// The commands the reader skipped.
-    skips: Vec<String>,
+    /// What `publish` needs: the group, the PR's text (still `WIP:`), the store.
+    running: Running,
+    pr: Pr,
+    pool: SqlitePool,
+    ledger: Ledger,
     /// Turns true on Stop.
     stop: watch::Receiver<bool>,
 }
 
-/// What a finish_group call reports as it goes.
-pub enum Step {
-    /// What runs now, for the session page: tests | base | review.
-    Phase(&'static str),
-    /// The red commands that also fail on the base.
-    BaseFails(Vec<String>),
-    /// The first round's review, as markdown ('' when it found nothing: the group is ready at `head`).
-    Reviewed { head: String, findings: String },
-    /// The tests passed at `head` after the review: the group is ready.
-    Ready { head: String },
+/// CI at a group's head, as its checkpoint records it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ci {
+    /// No CI: origin isn't on Forgejo, or no run came for the commit.
+    None,
+    Green,
+    Red,
 }
 
-/// The review stage's markdown: the findings, the session's verdicts and what it fixed after.
+impl Ci {
+    fn as_str(self) -> &'static str {
+        match self {
+            Ci::None => "none",
+            Ci::Green => "green",
+            Ci::Red => "red",
+        }
+    }
+
+    /// The group may close on it.
+    fn passes(self) -> bool {
+        self != Ci::Red
+    }
+}
+
+/// What a finish_group call reports as it goes.
+pub enum Step {
+    /// What runs now, for the session page: push (set by finish_begin) | ci.
+    Phase(&'static str),
+    /// The first round's review, as markdown ('' when it found nothing), with CI at `head`.
+    Reviewed {
+        head: String,
+        findings: String,
+        ci: Ci,
+    },
+    /// CI passed at `head` after the review: the group is ready.
+    Ready { head: String, ci: Ci },
+}
+
+/// A group's checkpoint, from its review stage: its commits, CI at its head, the review's findings, the session's
+/// verdicts and what it fixed after. The goal page shows it as a stage; the PR's description lists every group's.
 fn stage_markdown(n: i64, j: &Value) -> String {
     let field = |k: &str| j[k].as_str().unwrap_or_default().trim().to_owned();
+    let list = |k: &str| -> Vec<String> {
+        j[k].as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|l| format!("- {l}\n"))
+            .collect()
+    };
+    let mut md = match field("title") {
+        t if t.is_empty() => format!("## Group {n}\n\n"),
+        t => format!("## Group {n}: {t}\n\n"),
+    };
+    let commits = list("commits");
+    if !commits.is_empty() {
+        md += &format!("Commits:\n\n{}\n", commits.concat());
+    }
+    // The checkpoint's commit: where CI last passed (`at`), else the reviewed one.
+    let head: String = match field("at") {
+        at if at.is_empty() => field("head"),
+        at => at,
+    }
+    .chars()
+    .take(10)
+    .collect();
+    md += &match field("ci").as_str() {
+        "" => String::new(),
+        "none" => format!("CI at `{head}`: none (no CI for this commit)\n\n"),
+        ci => format!("CI at `{head}`: {ci}\n\n"),
+    };
+    md += "### Review\n\n";
     let findings = field("findings");
-    let mut md = format!("## Group {n}: review before Close\n\n");
     if findings.is_empty() {
         md += "The review found nothing.\n";
         return md;
@@ -58,40 +116,54 @@ fn stage_markdown(n: i64, j: &Value) -> String {
     md += &format!("{findings}\n");
     let report = field("report");
     if !report.is_empty() {
-        md += &format!("\n## Verdicts\n\n{report}\n");
+        md += &format!("\n### Verdicts\n\n{report}\n");
     }
-    let fixed: Vec<&str> = j["fixed"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
+    let fixed = list("fixed");
     if !fixed.is_empty() {
-        md += "\n## Fixed after the review\n\n";
-        for f in fixed {
-            md += &format!("- {f}\n");
-        }
+        md += &format!("\n### Fixed after the review\n\n{}", fixed.concat());
     }
     md
 }
 
-/// The PR description's review section for group `n`: the last review stage of its session, if any.
-pub(super) fn pr_section(got: &GetGoalResponse, n: i64, session: &str) -> String {
-    let Some(j) = got
-        .stages
-        .iter()
-        .filter(|s| s.stage == "review")
-        .filter_map(|s| serde_json::from_str::<Value>(&s.json).ok())
-        .rfind(|j| j["group"] == n && j["session"] == session)
-    else {
-        return String::new();
-    };
-    // Its headings one level down, under the PR's own.
-    stage_markdown(n, &j).replacen(
-        &format!("## Group {n}: review before Close"),
-        "## Review before Close",
-        1,
-    )
+/// `md` with its headings one level down; a fenced code block's lines (a shell comment) are kept as they are.
+fn demoted(md: &str) -> String {
+    let mut fenced = false;
+    md.lines()
+        .map(|l| {
+            if l.trim_start().starts_with("```") {
+                fenced = !fenced;
+            }
+            if !fenced && l.starts_with('#') {
+                format!("#{l}\n")
+            } else {
+                format!("{l}\n")
+            }
+        })
+        .collect()
+}
+
+/// The PR description's checkpoints: each group's last review stage, in order, its headings one level down under the
+/// PR's own.
+pub(super) fn checkpoints(got: &GetGoalResponse) -> String {
+    let mut out = String::new();
+    for g in &got.groups {
+        let n = i64::from(g.n);
+        let Some(j) = got
+            .stages
+            .iter()
+            .filter(|s| s.stage == "review")
+            .filter_map(|s| serde_json::from_str::<Value>(&s.json).ok())
+            .rfind(|j| j["group"] == n)
+        else {
+            continue;
+        };
+        out += &demoted(&stage_markdown(n, &j));
+        out.push('\n');
+    }
+    if out.is_empty() {
+        return out;
+    }
+    format!("## Checkpoints\n\n{out}")
 }
 
 /// A group's finish state as the goal page shows it, from its `finishing, finished_head, base_fails, skips`
@@ -116,56 +188,6 @@ pub(in crate::local::goals) fn shown(
     )
 }
 
-/// The touched tests' commands: `scripts/test-changed.sh -n <base>`'s plan. No script, no tests.
-async fn test_commands(
-    worktree: &str,
-    base: &str,
-    stop: &mut watch::Receiver<bool>,
-) -> Result<Vec<String>, AppError> {
-    let script = Path::new(worktree).join("scripts/test-changed.sh");
-    if !script.is_file() {
-        return Ok(vec![]);
-    }
-    let base = shlex::try_quote(base).map_err(|e| {
-        AppError::Invalid(format!("The group's base {base:?} can't be quoted: {e}"))
-    })?;
-    let plan = format!("scripts/test-changed.sh -n {base}");
-    let (ok, out) = stoppable(stop, run_verify(worktree, &plan, TEST_LIMIT)).await?;
-    if !ok {
-        return Err(AppError::Precondition(format!(
-            "scripts/test-changed.sh could not list the touched tests:\n\n{out}"
-        )));
-    }
-    // Its plan: the commands, two spaces in, after a line ending in "Running:".
-    Ok(out
-        .lines()
-        .skip_while(|l| !l.ends_with("Running:"))
-        .skip(1)
-        .filter_map(|l| l.strip_prefix("  "))
-        .map(str::to_owned)
-        .collect())
-}
-
-/// Whether a test command can run on a tree with these files: each test file it names (`--test <name>`, a
-/// `….rs` or `….spec.ts` path) is there.
-fn runs_at(command: &str, files: &[&str]) -> bool {
-    let words = shlex::split(command).unwrap_or_default();
-    let named = words
-        .windows(2)
-        .filter(|w| w[0] == "--test")
-        .map(|w| format!("/tests/{}.rs", w[1]));
-    let paths = words
-        .iter()
-        .filter(|w| w.ends_with(".rs") || w.ends_with(".spec.ts"))
-        .cloned();
-    let mut wanted = named.map(|t| (t, true)).chain(paths.map(|p| (p, false)));
-    wanted.all(|(t, suffix)| {
-        files
-            .iter()
-            .any(|f| if suffix { f.ends_with(&t) } else { *f == t })
-    })
-}
-
 /// Whether the review's last result is of one of `heads` (see `heads_of`).
 fn reviewed_at(state: &crate::proto::anvil::v1::WatchAiReviewResponse, heads: &[String]) -> bool {
     state
@@ -177,32 +199,36 @@ fn reviewed_at(state: &crate::proto::anvil::v1::WatchAiReviewResponse, heads: &[
 /// The heads a review of this worktree at this commit is stored under: the commit (a committed review), and the
 /// working tree's token (the Local page's default, All changes). The tree is clean here, and its token hashes the
 /// commit, so either names this commit's changes.
-/// The newest merge of the default branch on the group's own line since `base`: a commit on the first-parent line
-/// whose second parent the default branch holds. None when the group made no such merge.
+/// The last of the merges of the default branch that open the group's own line since `base` (a conflict at start left
+/// them to the session): the group's work starts after it. None when its line doesn't open with one, so a merge of
+/// main after the group's own commits never moves the base past them.
 async fn synced_base(worktree: &str, base: &str) -> Result<Option<String>, AppError> {
     let Some(main) = crate::local::default_branch(worktree).await else {
         return Ok(None);
     };
-    let merges = git_text(
+    let line = git_text(
         worktree,
         &[
             "rev-list",
             "--first-parent",
-            "--merges",
+            "--reverse",
             &format!("{base}..HEAD"),
         ],
     )
     .await?;
-    for m in merges.lines() {
-        let second = format!("{m}^2");
+    let mut found = None;
+    for c in line.lines() {
+        // `c^2` fails for a commit that isn't a merge: the group's own work begins there.
+        let second = format!("{c}^2");
         if crate::local::git(worktree, &["merge-base", "--is-ancestor", &second, &main])
             .await
-            .is_ok()
+            .is_err()
         {
-            return Ok(Some(m.to_owned()));
+            break;
         }
+        found = Some(c.to_owned());
     }
-    Ok(None)
+    Ok(found)
 }
 
 async fn heads_of(worktree: &str, base: &str, head: &str) -> Result<Vec<String>, AppError> {
@@ -284,14 +310,12 @@ async fn stoppable<T>(
 }
 
 /// Undoes what a finish_group call leaves behind however it ends (done, refused, stopped, or the agent's call
-/// dropped): the goal stops being busy, the worktree is back on its branch, and a review it started is stopped.
+/// dropped): the goal stops being busy, and a review it started is stopped.
 struct Ending {
     goals: Goals,
     session: String,
     goal: String,
     n: i64,
-    /// The worktree and its branch, while the base is checked out.
-    restore: Option<(String, String)>,
     /// The review running, by its key.
     review: Option<(AiReviews, String)>,
     /// Ended in the call: nothing left for the drop.
@@ -307,27 +331,20 @@ impl Ending {
             self.session.clone(),
             self.goal.clone(),
             self.n,
-            self.restore.take(),
             self.review.take(),
         )
         .await;
     }
 }
 
-/// What a finish leaves: the branch checked out again, its review stopped, the goal free.
+/// What a finish leaves: its review stopped, the goal free.
 async fn end(
     goals: Goals,
     session: String,
     goal: String,
     n: i64,
-    restore: Option<(String, String)>,
     review: Option<(AiReviews, String)>,
 ) {
-    if let Some((worktree, branch)) = restore
-        && let Err(e) = crate::local::git(&worktree, &["checkout", "--quiet", &branch]).await
-    {
-        eprintln!("anvil: checking {branch} out again in {worktree} failed: {e:?}");
-    }
     if let Some((ai, key)) = review
         && let Err(e) = ai.cancel(&key, 0).await
     {
@@ -348,8 +365,7 @@ impl Drop for Ending {
             self.goal.clone(),
             self.n,
         );
-        let (restore, review) = (self.restore.take(), self.review.take());
-        tokio::spawn(end(goals, session, goal, n, restore, review));
+        tokio::spawn(end(goals, session, goal, n, self.review.take()));
     }
 }
 
@@ -358,14 +374,16 @@ const AFTER_FINDINGS: &str = "Next, in this order:\n\
 1. Check every finding above against the code. Call record_verdicts with a report giving each finding a verdict \
 (Confirmed / Partly / Not a bug / Intended), concise code evidence, and whether the change introduced it, it was \
 there before, or it is deliberate scope.\n\
-2. Fix every Confirmed and Partly finding, each with a test that fails without the fix. Commit.\n\
-3. Call finish_group again: Anvil reruns the touched tests (there is no second review), and the group closes when they pass.";
+2. Fix every Confirmed and Partly finding (and red CI), each with a test that fails without the fix. Commit.\n\
+3. Call finish_group again: Anvil pushes and waits for CI (there is no second review), and the group closes when it is \
+green.";
 
-/// finish_group: the touched tests, then (first round) the review. Ok: what the session reads next; Err: what it
-/// must fix first, or why Anvil refused.
+/// finish_group: the push, then CI and (first round) the review together. Ok: what the session reads next; Err: what
+/// it must fix first, or why Anvil refused.
 pub async fn finish_group(
     goals: &Goals,
     ai: &AiReviews,
+    pr: &Handle<PrActor>,
     session: &str,
     notes: &str,
 ) -> Result<String, AppError> {
@@ -375,31 +393,75 @@ pub async fn finish_group(
         session: session.to_owned(),
         goal: job.goal.clone(),
         n: job.n,
-        restore: None,
         review: None,
         ended: false,
     };
-    let done = finish(goals, ai, session, job, &mut ending).await;
+    let done = finish(goals, ai, pr, session, job, &mut ending).await;
     ending.end().await;
     done
+}
+
+/// CI at `head` on `repo` (none without one), and its failing checks as lines for the session.
+async fn ci_at(
+    pr: &Handle<PrActor>,
+    repo: Option<String>,
+    head: &str,
+) -> Result<(Ci, String), AppError> {
+    let Some(repo) = repo else {
+        return Ok((Ci::None, String::new()));
+    };
+    let msg = GetChecks {
+        repo,
+        number: 0,
+        sha: head.to_owned(),
+    };
+    let (got, gave_up) = crate::review::pr::wait_checks(pr, msg, true).await?;
+    if got.checks.is_empty() {
+        return Ok((Ci::None, String::new()));
+    }
+    if got.running > 0 {
+        return Err(AppError::Precondition(format!(
+            "{gave_up}CI at {head}: {}. Call finish_group again to keep waiting.",
+            got.summary
+        )));
+    }
+    let red: Vec<String> = got
+        .checks
+        .iter()
+        .filter(|c| c.group == "attention")
+        .map(|c| {
+            let job = if c.job_id > 0 {
+                format!(" (job_log job {})", c.job_id)
+            } else {
+                String::new()
+            };
+            format!("- {}: {}{job}\n", c.name, c.label)
+        })
+        .collect();
+    Ok(if red.is_empty() {
+        (Ci::Green, String::new())
+    } else {
+        (Ci::Red, red.concat())
+    })
 }
 
 async fn finish(
     goals: &Goals,
     ai: &AiReviews,
+    pr: &Handle<PrActor>,
     session: &str,
     mut job: Job,
     ending: &mut Ending,
 ) -> Result<String, AppError> {
     let (worktree, base) = (job.worktree.clone(), job.base.clone());
     let head = git_text(&worktree, &["rev-parse", "HEAD"]).await?;
-    // No commits (the group's work landed elsewhere, or it had none): nothing to test or review.
+    // No commits (the group's work landed elsewhere, or it had none): nothing to push, test or review.
     if git_text(&worktree, &["rev-list", &format!("{base}..HEAD")])
         .await?
         .is_empty()
     {
         goals
-            .finish_step(session, &job, Step::Ready { head })
+            .finish_step(session, &job, Step::Ready { head, ci: Ci::None })
             .await?;
         return Ok(
             "finished: no commits since the base, so nothing to test or review. Stop here: the reader closes the \
@@ -407,109 +469,106 @@ async fn finish(
                 .into(),
         );
     }
-    // The review runs while the tests do (pi on a model, the tests on this machine). Red tests or Stop end it with
-    // the call: red tests check the base out in this worktree, which the review reads.
+    // Close's commit checks first: a commit it would refuse never reaches origin, where its rewrite couldn't follow.
+    check_commits(&worktree, &base).await?;
+    // finish_begin set the phase: push.
+    let repo = publish(&job.running, &job.pool, &job.ledger, &job.pr).await?;
+    // The review runs while CI does (pi on a model, CI on Forgejo); Stop ends both with the call.
     let heads = heads_of(&worktree, &base, &head).await?;
-    let (key, mut started) = match job.round {
+    let review = match job.round {
         Round::Review => {
             let (key, started) = review_at(ai, &worktree, &base, &heads).await?;
-            (Some(key), started)
+            ending.review = Some((ai.clone(), key.clone()));
+            Some((key, started))
         }
-        Round::Retest => (None, false),
+        Round::Retest => None,
     };
-    if let Some(key) = &key {
-        ending.review = Some((ai.clone(), key.clone()));
-    }
-    let commands = test_commands(&worktree, &base, &mut job.stop).await?;
-    let mut red = vec![];
-    let mut skipped = vec![];
-    for c in &commands {
-        if job.skips.contains(c) {
-            skipped.push(c.clone());
-            continue;
+    goals.finish_step(session, &job, Step::Phase("ci")).await?;
+    let reviewed = async {
+        match review {
+            Some((key, started)) => reviewed(ai, &worktree, &base, &heads, key, started)
+                .await
+                .map(Some),
+            None => Ok(None),
         }
-        let (ok, out) = stoppable(&mut job.stop, run_verify(&worktree, c, TEST_LIMIT)).await?;
-        if !ok {
-            red.push((c.clone(), out));
-        }
-    }
-    if !red.is_empty() {
-        if let Some((ai, key)) = ending.review.take() {
-            ai.cancel(&key, 0).await?;
-        }
-        goals
-            .finish_step(session, &job, Step::Phase("base"))
-            .await?;
-        // The tree is clean (finish_begin checked) and the session waits on this call: the base can be checked out
-        // here, with this worktree's builds, and `ending` puts the branch back however this ends.
-        // A command whose test file this change adds can't run on the base: it isn't compared, nor skippable.
-        let at_base = git_text(&worktree, &["ls-tree", "-r", "--name-only", &base]).await?;
-        let at_base: Vec<&str> = at_base.lines().collect();
-        ending.restore = Some((worktree.clone(), job.branch.clone()));
-        crate::local::git(&worktree, &["checkout", "--quiet", "--detach", &base]).await?;
-        let mut base_fails = vec![];
-        let mut base_out = std::collections::HashMap::new();
-        let mut new_here = vec![];
-        for (c, _) in &red {
-            if !runs_at(c, &at_base) {
-                new_here.push(c.clone());
-                continue;
-            }
-            let (ok, out) = stoppable(&mut job.stop, run_verify(&worktree, c, TEST_LIMIT)).await?;
-            if !ok {
-                base_fails.push(c.clone());
-                base_out.insert(c.clone(), out);
-            }
-        }
-        crate::local::git(&worktree, &["checkout", "--quiet", &job.branch]).await?;
-        ending.restore = None;
-        goals
-            .finish_step(session, &job, Step::BaseFails(base_fails.clone()))
-            .await?;
-        let mut out = String::from(
-            "failed: the touched tests are red. Fix the cause, commit, and call finish_group again.\n",
-        );
-        for (c, output) in &red {
-            let on_base = if let Some(base) = base_out.get(c) {
-                format!(
-                    "it fails on the base too: the reader may skip it on the goal page, with a reason. On the base:\n\n{base}\n"
-                )
-            } else if new_here.contains(c) {
-                "its test is new in this change, so it can't run on the base: this change must make it pass".into()
-            } else {
-                "it passes on the base: this change broke it".into()
-            };
-            out += &format!("\n## `{c}` ({on_base})\n\n{output}\n");
-        }
-        return Err(AppError::Precondition(out));
-    }
-    let skipped = if skipped.is_empty() {
-        String::new()
-    } else {
+    };
+    let (ci, findings) = stoppable(&mut job.stop, async {
+        tokio::join!(ci_at(pr, repo, &head), reviewed)
+    })
+    .await?;
+    ending.review = None;
+    let (ci, red) = ci?;
+    let findings = findings?;
+    let red = if ci == Ci::Red {
         format!(
-            " (skipped: {})",
-            skipped
-                .iter()
-                .map(|c| format!("`{c}`"))
-                .collect::<Vec<_>>()
-                .join(", ")
+            "CI is red at {head}:\n{red}\nRead each failing job with job_log, fix the cause, commit, and call \
+             finish_group again."
         )
+    } else {
+        String::new()
     };
-    let Some(key) = key else {
+    let Some(findings) = findings else {
+        if !red.is_empty() {
+            return Err(AppError::Precondition(format!("failed: {red}")));
+        }
         goals
-            .finish_step(session, &job, Step::Ready { head })
+            .finish_step(session, &job, Step::Ready { head, ci })
             .await?;
         return Ok(format!(
-            "finished: the touched tests pass{skipped}. Stop here: the reader closes the session (a repository \
-             session calls group_close)."
+            "finished: {}. Stop here: the reader closes the session (a repository session calls group_close).",
+            passed(ci)
         ));
     };
     goals
-        .finish_step(session, &job, Step::Phase("review"))
+        .finish_step(
+            session,
+            &job,
+            Step::Reviewed {
+                head,
+                findings: findings.clone(),
+                ci,
+            },
+        )
         .await?;
-    // A review joined while it ran may be of an older head: then one runs at this head, once. One this call started
-    // that ends without a result (stopped from the model queue) ends the call: nothing is left running unwatched.
-    ending.review = Some((ai.clone(), key.clone()));
+    match (findings.is_empty(), red.is_empty()) {
+        (true, true) => Ok(format!(
+            "finished: {} and the review found nothing. Stop here: the reader closes the session (a repository \
+             session calls group_close).",
+            passed(ci)
+        )),
+        (true, false) => Err(AppError::Precondition(format!(
+            "failed: {red}\n\nThe review found nothing."
+        ))),
+        (false, _) => Ok(format!(
+            "{}\n\nThe review found:\n\n{findings}\n\n---\n\n{AFTER_FINDINGS}",
+            if red.is_empty() {
+                format!("{}.", passed(ci))
+            } else {
+                red
+            }
+        )),
+    }
+}
+
+/// What a passing CI says.
+fn passed(ci: Ci) -> &'static str {
+    match ci {
+        Ci::Green => "CI is green at the head",
+        _ => "there is no CI for this commit",
+    }
+}
+
+/// The review at `heads` once it has written, as findings ('' when it found nothing). A review joined while it ran
+/// may be of an older head: then one runs at this head, once. One this call started that ends without a result
+/// (stopped from the model queue) ends the call: nothing is left running unwatched.
+async fn reviewed(
+    ai: &AiReviews,
+    worktree: &str,
+    base: &str,
+    heads: &[String],
+    key: String,
+    mut started: bool,
+) -> Result<String, AppError> {
     loop {
         let (_, mut rx) = ai.watch(&key, 0).await?;
         loop {
@@ -532,11 +591,11 @@ async fn finish(
                     None => break,
                 }
             }
-            stoppable(&mut job.stop, rx.changed())
-                .await?
+            rx.changed()
+                .await
                 .map_err(|_| AppError::Precondition("The review ended without a result.".into()))?;
         }
-        if reviewed_at(&rx.borrow(), &heads) {
+        if reviewed_at(&rx.borrow(), heads) {
             break;
         }
         if started {
@@ -546,38 +605,16 @@ async fn finish(
                     .into(),
             ));
         }
-        (_, started) = review_at(ai, &worktree, &base, &heads).await?;
+        (_, started) = review_at(ai, worktree, base, heads).await?;
     }
-    ending.review = None;
     let md = ai.markdown(&key, 0).await?;
-    let findings = if md == REVIEW_APPROVED {
+    Ok(if md == REVIEW_APPROVED {
         String::new()
     } else {
         md.strip_suffix(REVIEW_DENIED_SUFFIX)
             .unwrap_or(&md)
             .trim()
             .to_owned()
-    };
-    let none = findings.is_empty();
-    goals
-        .finish_step(
-            session,
-            &job,
-            Step::Reviewed {
-                head,
-                findings: findings.clone(),
-            },
-        )
-        .await?;
-    Ok(if none {
-        format!(
-            "finished: the touched tests pass{skipped} and the review found nothing. Stop here: the reader closes \
-             the session (a repository session calls group_close)."
-        )
-    } else {
-        format!(
-            "The touched tests pass{skipped}. The review found:\n\n{findings}\n\n---\n\n{AFTER_FINDINGS}"
-        )
     })
 }
 
@@ -599,6 +636,29 @@ impl GoalsServer {
         .fetch_optional(self.pool())
         .await?;
         Ok(row.map(|(n, j)| (n, serde_json::from_str(&j).unwrap_or_default())))
+    }
+
+    /// A checkpoint's group title and commits (their subjects, oldest first; merges of the default branch left out).
+    async fn checkpoint_of(
+        &self,
+        goal: &str,
+        n: i64,
+        head: &str,
+    ) -> Result<(String, Vec<String>), AppError> {
+        let (title, worktree, base): (String, String, String) = sqlx::query_as(
+            "SELECT title, worktree, base FROM goal_groups WHERE goal_id = ? AND n = ?",
+        )
+        .bind(goal)
+        .bind(n)
+        .fetch_one(self.pool())
+        .await?;
+        let range = format!("{base}..{head}");
+        let log = git_text(
+            &worktree,
+            &["log", "--no-merges", "--reverse", "--format=%s", &range],
+        )
+        .await?;
+        Ok((title, log.lines().map(str::to_owned).collect()))
     }
 
     /// Writes the review stage in the caller's transaction (its caller records the change).
@@ -640,6 +700,16 @@ impl GoalsServer {
         let change = group_change(goal, n, "finishing", Value::Null, json!({ "phase": phase }));
         ledger::record(&mut tx, actor, change).await?;
         self.ledger.commit(tx).await
+    }
+
+    /// The goal's PR text while group `n` finishes: `WIP:` until its close (one group's goal too: its PR opened as
+    /// `WIP:`, and only the last close may take that off).
+    async fn wip_pr_text(&self, goal: &str, n: i64) -> Result<Pr, AppError> {
+        let mut pr = self.pr_text(goal, n).await?;
+        if !pr.title.starts_with("WIP: ") {
+            pr.title = format!("WIP: {}", pr.title);
+        }
+        Ok(pr)
     }
 
     async fn finish_begin(&mut self, session: &str, notes: &str) -> Result<Job, AppError> {
@@ -687,13 +757,6 @@ impl GoalsServer {
             }
             Some(_) => Round::Retest,
         };
-        let skips: String =
-            sqlx::query_scalar("SELECT skips FROM goal_groups WHERE goal_id = ? AND n = ?")
-                .bind(&r.goal)
-                .bind(r.n)
-                .fetch_one(self.pool())
-                .await?;
-        let skips: Vec<Value> = serde_json::from_str(&skips).unwrap_or_default();
         if !self.busy.insert(r.goal.clone()) {
             return Err(AppError::Precondition(
                 "This goal's group is busy (a verify, a start or a finish_group): wait for it."
@@ -706,7 +769,7 @@ impl GoalsServer {
             // notes are the first round's, when it had any; the fixes list under "Fixed after the review" (bug
             // f0746de4). The event records the notes kept.
             let stored: String = sqlx::query_scalar(
-                "UPDATE goal_groups SET finishing = 'tests', finished_head = '', base_fails = '[]', \
+                "UPDATE goal_groups SET finishing = 'push', finished_head = '', base_fails = '[]', \
                  notes = CASE WHEN ? = '' OR (? AND notes != '') THEN notes ELSE ? END WHERE goal_id = ? AND n = ? \
                  RETURNING notes",
             )
@@ -722,29 +785,42 @@ impl GoalsServer {
             } else {
                 "retest"
             };
-            let to = json!({ "phase": "tests", "round": round, "notes": stored });
+            let to = json!({ "phase": "push", "round": round, "notes": stored });
             let change = group_change(&r.goal, r.n, "finishing", Value::Null, to);
             ledger::record(&mut tx, &Actor::Session(session.to_owned()), change).await?;
             self.ledger.commit(tx).await
         }
         .await;
-        if let Err(e) = written {
-            self.busy.remove(&r.goal);
-            return Err(e);
-        }
+        // The PR's text at the push, with the notes just kept: still `WIP:`, as the goal isn't done until this group
+        // closes.
+        let pr = match written {
+            Ok(()) => self.wip_pr_text(&r.goal, r.n).await,
+            Err(e) => Err(e),
+        };
+        let pr = match pr {
+            Ok(pr) => pr,
+            Err(e) => {
+                self.busy.remove(&r.goal);
+                // The phase written above ends with the call: the pages don't show a push that never runs.
+                let actor = Actor::Session(session.to_owned());
+                if let Err(u) = self.set_finishing(&actor, &r.goal, r.n, "").await {
+                    eprintln!("anvil: clearing finish_group's state failed: {u:?}");
+                }
+                return Err(e);
+            }
+        };
         let (tx, stop) = watch::channel(false);
         self.stops.insert(r.goal.clone(), tx);
         Ok(Job {
-            goal: r.goal,
+            goal: r.goal.clone(),
             n: r.n,
-            worktree: r.worktree,
-            base: r.base,
-            branch: r.branch,
+            worktree: r.worktree.clone(),
+            base: r.base.clone(),
             round,
-            skips: skips
-                .iter()
-                .filter_map(|s| s["command"].as_str().map(str::to_owned))
-                .collect(),
+            running: r,
+            pr,
+            pool: self.pool.clone(),
+            ledger: self.ledger.clone(),
             stop,
         })
     }
@@ -759,42 +835,33 @@ impl GoalsServer {
         let actor = Actor::Session(session.to_owned());
         match step {
             Step::Phase(p) => self.set_finishing(&actor, goal, n, p).await,
-            Step::BaseFails(fails) => {
-                let mut tx = crate::begin(self.pool()).await?;
-                sqlx::query("UPDATE goal_groups SET base_fails = ? WHERE goal_id = ? AND n = ?")
-                    .bind(json!(fails).to_string())
-                    .bind(goal)
-                    .bind(n)
-                    .execute(&mut *tx)
-                    .await?;
-                let change = group_change(
-                    goal,
-                    n,
-                    "tests_red",
-                    Value::Null,
-                    json!({ "base_fails": fails }),
-                );
-                ledger::record(&mut tx, &actor, change).await?;
-                self.ledger.commit(tx).await
-            }
-            Step::Reviewed { head, findings } => {
+            Step::Reviewed { head, findings, ci } => {
+                let (title, commits) = self.checkpoint_of(goal, n, &head).await?;
                 let j = json!({
                     "group": n, "session": session, "head": head, "findings": findings, "report": "",
+                    "ci": ci.as_str(), "title": title, "commits": commits,
                 });
                 self.put_stage(session, goal, "review", &stage_markdown(n, &j), &j)
                     .await?;
-                if !findings.is_empty() {
+                if !findings.is_empty() || !ci.passes() {
                     return Ok(());
                 }
                 let mut tx = crate::begin(self.pool()).await?;
                 self.ready(&mut tx, &actor, goal, n, &head).await?;
                 self.ledger.commit(tx).await
             }
-            Step::Ready { head } => {
+            Step::Ready { head, ci } => {
                 let mut tx = crate::begin(self.pool()).await?;
                 if let Some((stage, mut j)) = self.review_stage(goal, n, session).await?
-                    && let Some(reviewed) = j["head"].as_str().filter(|h| !h.is_empty())
+                    && let Some(reviewed) = j["head"]
+                        .as_str()
+                        .filter(|h| !h.is_empty())
+                        .map(str::to_owned)
                 {
+                    j["ci"] = json!(ci.as_str());
+                    // `head` stays the reviewed commit, which the fixes count from.
+                    j["at"] = json!(head);
+                    j["commits"] = json!(self.checkpoint_of(goal, n, &head).await?.1);
                     let worktree: String = sqlx::query_scalar(
                         "SELECT worktree FROM goal_groups WHERE goal_id = ? AND n = ?",
                     )
@@ -1098,5 +1165,14 @@ mod tests {
                 && at("- Fix a") > 0
         );
         assert!(stage_markdown(1, &json!({ "findings": "" })).contains("found nothing"));
+    }
+
+    #[test]
+    fn a_checkpoint_in_the_pr_demotes_headings_but_not_code() {
+        let md = "## Group 1\n\n```sh\n# a comment\n```\n### Review\n";
+        assert_eq!(
+            demoted(md),
+            "### Group 1\n\n```sh\n# a comment\n```\n#### Review\n"
+        );
     }
 }

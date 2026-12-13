@@ -274,6 +274,20 @@ pub async fn fake() -> Fake {
             })
         )
         .route(
+            "/initiatives/{id}",
+            // 7 is in the project's list; 150 only by id (past the list's first page); 30 is another project's.
+            get(|h: HeaderMap, UrlPath(id): UrlPath<i64>| async move {
+                let (project, title) = match id {
+                    7 => (3, "Workflow into Anvil"),
+                    150 => (3, "Past the first page"),
+                    30 => (4, "Operations"),
+                    _ => return (StatusCode::NOT_FOUND, Json(json!({"error": "Initiative not found"}))).into_response(),
+                };
+                guarded(h, json!({"id": id, "projectId": project, "title": title, "description": "", "status": "active",
+                                  "ownerUserId": null, "priority": null, "startDate": null}))
+            }),
+        )
+        .route(
             "/issues/{id}/comments",
             post(|h: HeaderMap, State(s): State<Shared>, UrlPath(id): UrlPath<i64>, Json(b): Json<Value>| async move {
                 wrote(&h, &s, format!("POST /issues/{id}/comments"), b)

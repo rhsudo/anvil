@@ -694,6 +694,15 @@ pub async fn searched_merges(
     Ok(pulls.into_iter().filter_map(merge_of).collect())
 }
 
+/// Runs an Actions job (and the jobs that depend on it) again. NotFound: this Forgejo has no rerun, or not the job.
+pub async fn rerun_job(forgejo: &Forgejo, repo: &str, job_id: i64) -> Result<(), HostFailure> {
+    let (owner, name) = split(repo);
+    forgejo
+        .repo_rerun_action_job(owner, name, job_id)
+        .await
+        .map_err(classify)
+}
+
 /// A repository's default branch.
 pub async fn default_branch(forgejo: &Forgejo, repo: &str) -> Result<String, HostFailure> {
     let (owner, name) = split(repo);

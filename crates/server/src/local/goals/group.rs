@@ -68,6 +68,7 @@ pub(super) fn locked(progress: &str, groups: &[(i64, String)], n: i64) -> String
 type StatusRow = (String, String, Option<String>, Option<i64>, String);
 
 /// The running group a session works on.
+#[derive(Clone)]
 struct Running {
     goal: String,
     n: i64,
@@ -591,13 +592,14 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
             4. Call record_deviation when the work departs from the plan. Record a bug, an idea or a correction \
             with issue_create, never in a file.\n\
             5. When every step passes and everything is committed, call finish_group with short notes for the pull \
-            request: Anvil runs the touched tests and one review. Red tests: fix and call it again. Findings: call \
-            record_verdicts first, then fix every Confirmed and Partly one with a test, then call finish_group again \
-            (tests only). When it says finished, stop: the reader closes the session.\n";
+            request: Anvil pushes to the goal's PR and waits for its CI and one review. Red CI: fix and call it again. \
+            Findings: call record_verdicts first, then fix every Confirmed and Partly one with a test, then call \
+            finish_group again (CI only). When it says finished, stop: the reader closes the session.\n";
     out
 }
 
 /// The PR Close opens: its title and body.
+#[derive(Clone)]
 struct Pr {
     title: String,
     body: String,
@@ -605,7 +607,7 @@ struct Pr {
 
 /// The PR's text: the reader's notes, the goal, the group's steps with their verifies, the facts it makes true,
 /// its deviations and the goal's corrections.
-/// `review`: finish_group's section, if any; the issue's `Closes` or `Part of` line stays last.
+/// `review`: every group's checkpoint, if any; the issue's `Closes` or `Part of` line stays last.
 fn pr_text(
     got: &GetGoalResponse,
     plan: &Plan,
@@ -844,7 +846,7 @@ impl GoalsServer {
         })
     }
 
-    async fn pr_text(&self, goal: &str, n: i64, session: &str) -> Result<Pr, AppError> {
+    async fn pr_text(&self, goal: &str, n: i64) -> Result<Pr, AppError> {
         let got = self.get(goal).await?;
         let plan: Plan = self
             .latest(goal, "groups")
@@ -866,7 +868,7 @@ impl GoalsServer {
             .unwrap_or_default();
         let repo = crate::local::issues::repo_of(self.pool(), &cwd).await;
         let issue = issue_ref(&filed, &repo);
-        let review = finish::pr_section(&got, n, session);
+        let review = finish::checkpoints(&got);
         let key = crate::itsaplan::mirror::issue_key(self.pool(), goal).await?;
         let mut pr = pr_text(
             &got,
@@ -1715,41 +1717,31 @@ async fn store_pr(
     ledger.commit(tx).await
 }
 
-/// Close off the loop: the checks; when origin is on the configured Forgejo, the push and the PR. The worktree stays,
-/// with its build, so a CI fix is made there; it goes when the group is done or its PR is closed (`remove_worktree`).
-async fn close(
-    r: Running,
-    pool: SqlitePool,
-    ledger: Ledger,
-    pr: Pr,
-    finished: String,
-) -> Result<(), AppError> {
-    on_branch(&r.worktree, &r.branch).await?;
-    check_commits(&r.worktree, &r.base).await?;
-    if git_text(&r.worktree, &["rev-parse", "HEAD"]).await? != finished {
-        return Err(AppError::Precondition(
-            "There are commits since finish_group passed: the session calls finish_group again first.".into(),
-        ));
-    }
-    let repo = crate::local::issues::repo_of(&pool, &r.cwd).await;
+/// The group's commits on the goal's PR: its text written (the PR opened when the goal has none, into the default
+/// branch for a group on the goal's branch), then its branch pushed. Nothing when origin isn't on the configured
+/// Forgejo or there is nothing to push. The repository it published to.
+async fn publish(
+    r: &Running,
+    pool: &SqlitePool,
+    ledger: &Ledger,
+    pr: &Pr,
+) -> Result<Option<String>, AppError> {
+    let repo = crate::local::issues::repo_of(pool, &r.cwd).await;
     let opened: Option<i64> =
         sqlx::query_scalar("SELECT pr_number FROM goal_groups WHERE goal_id = ? AND n = ?")
             .bind(&r.goal)
             .bind(r.n)
-            .fetch_one(&pool)
+            .fetch_one(pool)
             .await?;
     // No commits since the base (a group of manual steps): nothing to push or review; it closes as without Forgejo.
     let ahead = !git_text(&r.worktree, &["rev-list", &format!("{}..HEAD", r.base)])
         .await?
         .is_empty();
     let publish = !repo.is_empty() && ahead;
-    if publish {
-        // Anvil's git: the reader's pre-push hooks don't run.
-        crate::local::git(&r.worktree, &["push", "--quiet", "-u", "origin", &r.branch]).await?;
-    }
-    // A PR opened at start (One-shot) is updated: never a second PR.
+    // The goal's PR is updated, never a second one opened: its text before the push, so the PR's CI runs once, for
+    // the push (an edit runs it too, at the head Forgejo had).
     if publish && let Some(number) = opened {
-        let forgejo = crate::review::pr::client(&pool).await?;
+        let forgejo = crate::review::pr::client(pool).await?;
         let edit = serde_json::from_value(json!({ "title": pr.title, "body": pr.body }))
             .expect("an EditPullRequestOption");
         crate::forgejo::host::write_pull(
@@ -1761,12 +1753,16 @@ async fn close(
         .await
         .map_err(|e| {
             AppError::Precondition(format!(
-                "The branch is pushed, but Forgejo refused the PR's new title and description: {e}"
+                "Forgejo refused the PR's new title and description: {e}"
             ))
         })?;
     }
+    if publish {
+        // Anvil's git: the reader's pre-push hooks don't run.
+        crate::local::git(&r.worktree, &["push", "--quiet", "-u", "origin", &r.branch]).await?;
+    }
     if publish && opened.is_none() {
-        let forgejo = crate::review::pr::client(&pool).await?;
+        let forgejo = crate::review::pr::client(pool).await?;
         // A group on the goal's branch has a commit as its base: its PR goes into the default branch.
         let into = if git_text(
             &r.cwd,
@@ -1795,8 +1791,8 @@ async fn close(
             ))
         })?;
         store_pr(
-            &pool,
-            &ledger,
+            pool,
+            ledger,
             &Actor::Reader,
             &r.goal,
             r.n,
@@ -1804,6 +1800,26 @@ async fn close(
         )
         .await?;
     }
+    Ok(publish.then_some(repo))
+}
+
+/// Close off the loop: the checks; when origin is on the configured Forgejo, the push and the PR. The worktree stays,
+/// with its build, so a CI fix is made there; it goes when the group is done or its PR is closed (`remove_worktree`).
+async fn close(
+    r: Running,
+    pool: SqlitePool,
+    ledger: Ledger,
+    pr: Pr,
+    finished: String,
+) -> Result<(), AppError> {
+    on_branch(&r.worktree, &r.branch).await?;
+    check_commits(&r.worktree, &r.base).await?;
+    if git_text(&r.worktree, &["rev-parse", "HEAD"]).await? != finished {
+        return Err(AppError::Precondition(
+            "There are commits since finish_group passed: the session calls finish_group again first.".into(),
+        ));
+    }
+    let publish = publish(&r, &pool, &ledger, &pr).await?.is_some();
     let mut tx = crate::begin(&pool).await?;
     sqlx::query("UPDATE goal_groups SET state = 'closed' WHERE goal_id = ? AND n = ?")
         .bind(&r.goal)
@@ -2620,14 +2636,13 @@ impl HandleCall<goal::CloseGroup> for GoalsServer {
             Err(e) => return Reply::now(Err(e.into())),
             Ok(h) if h.is_empty() => {
                 return Reply::now(Err(AppError::Precondition(
-                    "finish_group has not passed: the session runs it after its last step (the touched tests and \
-                     a review), then Close."
+                    "finish_group has not passed: the session runs it after its last step (CI and a review), then Close."
                         .into(),
                 )));
             }
             Ok(h) => h,
         };
-        let pr = match self.pr_text(&r.goal, r.n, &m.session).await {
+        let pr = match self.pr_text(&r.goal, r.n).await {
             Ok(pr) => pr,
             Err(e) => return Reply::now(Err(e)),
         };

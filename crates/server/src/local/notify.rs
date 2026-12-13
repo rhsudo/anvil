@@ -13,11 +13,15 @@ use sqlx::SqlitePool;
 
 use crate::actors::AppError;
 use crate::local::goals::Goals;
+use crate::local::issues::Issues;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 use crate::local::terminals::{REPO, Terminals};
 use crate::otp::{CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, INFINITY, Reply};
+use crate::proto::anvil::v1::GetChecksResponse;
 use crate::review::pr::{GetChecks, PrActor};
 use crate::{casts, requests};
+
+pub(crate) mod cards;
 
 /// A session is idle once it has neither printed nor been typed into for this long.
 pub(crate) const IDLE: Duration = Duration::from_secs(5);
@@ -43,6 +47,7 @@ fn down(e: CallError) -> AppError {
 
 impl Notify {
     /// Looks at every group's pull request every `every`.
+    #[allow(clippy::too_many_arguments)]
     pub fn child_spec(
         &self,
         pool: SqlitePool,
@@ -50,12 +55,13 @@ impl Notify {
         pr: Handle<PrActor>,
         terminals: Terminals,
         goals: Goals,
+        issues: Issues,
         every: Duration,
     ) -> ChildSpec {
         ChildSpec::worker(
             "notify",
             &self.server,
-            (pool, ledger, pr, terminals, goals, every),
+            (pool, ledger, pr, terminals, goals, issues, every),
         )
     }
 
@@ -87,9 +93,13 @@ pub struct NotifyServer {
     pr: Handle<PrActor>,
     terminals: Terminals,
     goals: Goals,
+    /// For a known flake's occurrence, commented on its issue.
+    issues: Issues,
     every: Duration,
     /// What each session is still to be told, waiting for it to be idle.
     pending: HashMap<String, Vec<String>>,
+    /// The checks this check read, by repository and PR number: the cards read no PR twice.
+    read: HashMap<(String, u64), GetChecksResponse>,
 }
 
 impl GenServer for NotifyServer {
@@ -99,6 +109,7 @@ impl GenServer for NotifyServer {
         Handle<PrActor>,
         Terminals,
         Goals,
+        Issues,
         Duration,
     );
     type Call = watch::Call;
@@ -106,7 +117,7 @@ impl GenServer for NotifyServer {
     type Info = Info;
 
     async fn init(
-        (pool, ledger, pr, terminals, goals, every): Self::Args,
+        (pool, ledger, pr, terminals, goals, issues, every): Self::Args,
         me: &Ctx<Self>,
     ) -> Result<Self, String> {
         // Once now: what changed while Anvil was stopped.
@@ -117,8 +128,10 @@ impl GenServer for NotifyServer {
             pr,
             terminals,
             goals,
+            issues,
             every,
             pending: HashMap::new(),
+            read: HashMap::new(),
         })
     }
 
@@ -182,6 +195,7 @@ impl NotifyServer {
         .fetch_all(&self.pool)
         .await?;
         let mut recorded = 0;
+        self.read.clear();
         for g in groups {
             let seen = self.seen(&g).await?;
             if seen.ended {
@@ -224,6 +238,10 @@ impl NotifyServer {
                 q.extend(found.into_iter().map(|f| f.said));
                 me.send_after(Duration::ZERO, Info::Flush);
             }
+        }
+        // Red CI as inbox cards (not counted: `recorded` is the PRs' history); a failure here leaves that history.
+        if let Err(e) = self.cards().await {
+            eprintln!("anvil: reading CI for the inbox failed: {e:?}");
         }
         Ok(recorded)
     }
@@ -268,7 +286,7 @@ impl NotifyServer {
     }
 
     /// What changed since `seen`: the PR's state, its CI, its AI review.
-    async fn look(&self, g: &Watched, seen: &Seen) -> Result<Vec<Found>, AppError> {
+    async fn look(&mut self, g: &Watched, seen: &Seen) -> Result<Vec<Found>, AppError> {
         let mut found = vec![];
         let n = g.pr_number;
         let base = json!({ "group": g.n, "pr": n });
@@ -302,13 +320,14 @@ impl NotifyServer {
         let got = self
             .pr
             .send(GetChecks {
-                repo,
+                repo: repo.clone(),
                 number: n as u64,
                 // The head `pull` just read: GetChecks would read the PR again for an empty sha.
                 sha: pr.head_sha.clone(),
             })
             .await
             .map_err(|e| AppError::Precondition(format!("Anvil's PR server: {e:?}")))??;
+        self.read.insert((repo, n as u64), got.clone());
         if got.running == 0 && !got.checks.is_empty() {
             let mut parts: Vec<String> = got
                 .checks

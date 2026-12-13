@@ -2021,3 +2021,139 @@ async fn a_hung_forgejo_does_not_hold_up_itsaplan_writes() {
         [r#"PATCH /issues/12 {"columnId":12}"#]
     );
 }
+
+/// Filing on itsaplan sets the lane (one of the project's initiatives) and the priority in the same create call, and
+/// the Anvil issue keeps both; an initiative the project lacks, or a priority itsaplan lacks, is refused before
+/// anything is written.
+#[tokio::test]
+async fn filing_sets_the_lane_and_priority() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    support::goals::tracked_issue(&a, &itsaplan).await;
+    let id = a
+        .ok(
+            "IssueService/CreateIssue",
+            json!({ "cwd": a.work.path(), "type": "work", "title": "Read the board", "body": "Columns." }),
+        )
+        .await["issue"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (initiative, priority, said) in [
+        (8, "high", "No initiative 8"),
+        // Another project's initiative is not this project's lane.
+        (30, "high", "No initiative 30"),
+        (7, "soon", "No priority"),
+    ] {
+        let refused = a
+            .refused(
+                "IssueService/FileIssue",
+                json!({ "id": id, "initiativeId": initiative, "priority": priority }),
+            )
+            .await;
+        assert!(refused.contains(said), "{refused}");
+    }
+    assert!(support::goals::wrote(&itsaplan).is_empty());
+    let r = a
+        .ok(
+            "IssueService/FileIssue",
+            // An initiative past the first page of the project's list is found by its id.
+            json!({ "id": id, "initiativeId": 150, "priority": "High" }),
+        )
+        .await;
+    let (_, body) = itsaplan.writes.lock().unwrap()[0].clone();
+    assert_eq!(
+        (&body["initiativeId"], &body["priority"]),
+        (&json!(150), &json!("high")),
+        "{body}"
+    );
+    let issue = &r["issue"];
+    assert_eq!(
+        (
+            &issue["itsaplanKey"],
+            &issue["itsaplanLaneId"],
+            &issue["itsaplanLane"],
+            &issue["itsaplanPriority"]
+        ),
+        (
+            &json!("ANV-40"),
+            &json!("150"),
+            &json!("Past the first page"),
+            &json!("high")
+        ),
+        "{r}"
+    );
+}
+
+/// A filed issue's lane and priority change from Anvil (written to itsaplan, not read back as a teammate's), and a
+/// change made on itsaplan shows in Anvil, with a line in the issue's history.
+#[tokio::test]
+async fn lane_and_priority_follow_both_ways() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let issue = support::goals::tracked_issue(&a, &itsaplan).await;
+    let lane = |r: &serde_json::Value| {
+        (
+            r["issue"]["itsaplanLane"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            r["issue"]["itsaplanPriority"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    };
+    // Anvil's first read takes the lane as itsaplan has it, and notes no change.
+    {
+        let mut i = itsaplan.issue.lock().unwrap();
+        i["initiative"] = json!({ "id": 7, "title": "Workflow into Anvil", "status": "active" });
+        i["priority"] = json!("medium");
+    }
+    a.outbox.check().await.unwrap();
+    let got = a.ok("IssueService/GetIssue", json!({ "id": issue })).await;
+    assert_eq!(lane(&got), ("Workflow into Anvil".into(), "medium".into()));
+    assert!(!got.to_string().contains("is in lane"), "{got}");
+
+    // The reader sets them on the card: written to itsaplan, then kept.
+    let r = a
+        .ok(
+            "IssueService/SetIssueLane",
+            json!({ "id": issue, "initiativeId": 7, "priority": "urgent" }),
+        )
+        .await;
+    assert_eq!(lane(&r), ("Workflow into Anvil".into(), "urgent".into()));
+    assert_eq!(
+        support::goals::wrote(&itsaplan),
+        [r#"PATCH /issues/12 {"initiativeId":7,"priority":"urgent"}"#]
+    );
+    // itsaplan has the change now; its marker is where Anvil last read it, so nothing is read back.
+    {
+        let mut i = itsaplan.issue.lock().unwrap();
+        i["initiative"] = json!({ "id": 7, "title": "Workflow into Anvil", "status": "active" });
+        i["priority"] = json!("urgent");
+    }
+    a.outbox.check().await.unwrap();
+    let got = a.ok("IssueService/GetIssue", json!({ "id": issue })).await;
+    assert_eq!(lane(&got), ("Workflow into Anvil".into(), "urgent".into()));
+
+    // A teammate takes it out of the lane and lowers it on itsaplan: Anvil follows, and says so.
+    {
+        let mut i = itsaplan.issue.lock().unwrap();
+        i["initiative"] = json!(null);
+        i["priority"] = json!("low");
+    }
+    itsaplan
+        .revs
+        .lock()
+        .unwrap()
+        .insert("issue:12".into(), "2".into());
+    a.outbox.check().await.unwrap();
+    let got = a.ok("IssueService/GetIssue", json!({ "id": issue })).await;
+    assert_eq!(lane(&got), ("".into(), "low".into()));
+    assert!(
+        got.to_string()
+            .contains("ANV-12 is in lane none with priority low (was Workflow into Anvil, urgent)"),
+        "{got}"
+    );
+}

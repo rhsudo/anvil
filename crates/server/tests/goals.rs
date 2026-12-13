@@ -951,7 +951,7 @@ async fn close_checks_the_tree_and_the_commits_and_the_next_group_goes_on_in_the
             "Other <other@example.com>",
         ],
     );
-    // A passing finish closes the group itself: here the close refuses, and says why.
+    // finish_group checks the commits as Close does, before anything is pushed, and says why it refuses.
     let r = finish(&a, &session, "").await;
     assert!(
         r.contains("Close refused") && r.contains("authored by other@example.com"),
@@ -968,15 +968,15 @@ async fn close_checks_the_tree_and_the_commits_and_the_next_group_goes_on_in_the
             "Add a\n\nCo-Authored-By: Bot <bot@example.com>",
         ],
     );
-    let r = close().await;
+    let r = finish(&a, &session, "").await;
     assert!(r.contains("Co-Authored-By"), "{r}");
     git(&wt, &["commit", "-q", "--amend", "-m", "Add a"]);
     let r = close().await;
-    assert!(r.contains("commits since finish_group passed"), "{r}");
+    assert!(r.contains("finish_group has not passed"), "{r}");
     std::fs::write(wt.join("late.txt"), "late\n").unwrap();
-    let r = close().await;
+    let r = finish(&a, &session, "").await;
     assert!(
-        r.contains("commit or remove") && r.contains("late.txt"),
+        r.contains("Commit or remove") && r.contains("late.txt"),
         "{r}"
     );
     std::fs::remove_file(wt.join("late.txt")).unwrap();
@@ -1104,6 +1104,7 @@ async fn cancel_saves_committed_and_uncommitted_work_as_a_patch_and_resets_the_g
 /// go to the bare repository beside it.
 async fn ready_groups_on_forgejo(a: &Anvil) -> (String, String, support::Shared) {
     let (forge, shared) = support::start().await;
+    shared.lock().unwrap().green = true;
     a.ok(
         "SettingsService/UpdateSettings",
         json!({ "settings": { "forgejoBaseUrl": forge } }),
@@ -1144,21 +1145,6 @@ async fn group_one_done(a: &Anvil, goal: &str, session: &str, file: &str) {
     .await;
 }
 
-/// A fake `scripts/test-changed.sh` in group 1's worktree, committed: its plan runs `commands`.
-fn touched_tests(a: &Anvil, goal: &str, commands: &[&str]) {
-    let wt = worktree(a, goal, 1);
-    std::fs::create_dir_all(wt.join("scripts")).unwrap();
-    let mut script = String::from("#!/bin/sh\necho \"Changed since $2: 1 files. Running:\"\n");
-    for c in commands {
-        script += &format!("echo '  {c}'\n");
-    }
-    let path = wt.join("scripts/test-changed.sh");
-    std::fs::write(&path, script).unwrap();
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    git(&wt, &["add", "scripts"]);
-    git(&wt, &["commit", "-q", "-m", "Touched tests"]);
-}
-
 async fn finish(a: &Anvil, session: &str, notes: &str) -> String {
     mcp(
         &a.socket(),
@@ -1176,80 +1162,6 @@ async fn finished(a: &Anvil, session: &str) {
     assert!(r.starts_with("finished"), "{r}");
 }
 
-#[tokio::test]
-async fn finish_group_refuses_on_red_tests() {
-    let a = setup().await;
-    let (goal, slug) = ready_groups(&a).await;
-    let session = start_group(&a, &goal, 1).await;
-    let wt = worktree(&a, &goal, 1);
-    let r = finish(&a, &session, "Adds a.txt.").await;
-    assert!(r.contains("Step 1.1 is still open"), "{r}");
-    group_one_done(&a, &goal, &session, "a\n").await;
-    // `test -f fixed.txt` fails here and on the base; `test ! -f broken.txt` only here.
-    touched_tests(
-        &a,
-        &goal,
-        &[
-            "test -f README",
-            "test -f fixed.txt",
-            "test ! -f broken.txt",
-        ],
-    );
-    std::fs::write(wt.join("broken.txt"), "x\n").unwrap();
-    let r = finish(&a, &session, "Adds a.txt.").await;
-    assert!(
-        r.contains("Commit or remove") && r.contains("broken.txt"),
-        "{r}"
-    );
-    git(&wt, &["add", "broken.txt"]);
-    git(&wt, &["commit", "-q", "-m", "Break"]);
-
-    let r = finish(&a, &session, "Adds a.txt.").await;
-    assert!(r.starts_with("failed: the touched tests are red"), "{r}");
-    assert!(
-        r.contains("`test -f fixed.txt` (it fails on the base too")
-            && r.contains("`test ! -f broken.txt` (it passes on the base")
-            && !r.contains("`test -f README`"),
-        "{r}"
-    );
-    assert_eq!(
-        git(&wt, &["branch", "--show-current"]),
-        format!("{slug}-1"),
-        "back on its branch after the base check"
-    );
-    let s = session_until(&a.base, &session, |s| s["state"] == "running").await;
-    assert_ne!(s["canClose"], true, "{s}");
-    let why = a
-        .refused("TerminalService/CloseSession", json!({ "id": session }))
-        .await;
-    assert!(why.contains("finish_group has not passed"), "{why}");
-
-    // Fixed: the tests pass and the review runs.
-    std::fs::write(wt.join("fixed.txt"), "x\n").unwrap();
-    git(&wt, &["add", "fixed.txt"]);
-    git(&wt, &["rm", "-q", "broken.txt"]);
-    git(&wt, &["commit", "-q", "-m", "Fix"]);
-    let r = finish(&a, &session, "Adds a.txt.").await;
-    assert!(r.starts_with("finished"), "{r}");
-}
-
-/// The review runs while the tests do: here the touched test passes only once pi has been asked.
-#[tokio::test]
-async fn the_review_runs_beside_the_tests() {
-    let a = setup().await;
-    let (goal, _) = ready_groups(&a).await;
-    let session = start_group(&a, &goal, 1).await;
-    group_one_done(&a, &goal, &session, "a\n").await;
-    let prompts = a.dir.path().join("prompts.jsonl");
-    let waits = format!(
-        "for i in $(seq 100); do test -s {} && exit 0; sleep 0.1; done; exit 1",
-        prompts.display()
-    );
-    touched_tests(&a, &goal, &[&waits]);
-    finished(&a, &session).await;
-    assert_eq!(a.pi_prompts().lines().count(), 1);
-}
-
 /// A review the reader already ran on the worktree at this head counts: pi isn't asked again. The Local page's
 /// default, All changes, stores the working tree's token as its head, not the commit.
 #[tokio::test]
@@ -1258,7 +1170,6 @@ async fn a_review_already_written_at_the_head_is_kept() {
     let (goal, _) = ready_groups(&a).await;
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
-    touched_tests(&a, &goal, &["true"]);
     let wt = worktree(&a, &goal, 1);
     let local = json!({ "local": { "path": wt, "mode": "", "base": "origin/main" } });
     let mut rx = stream(
@@ -1289,14 +1200,13 @@ async fn a_review_already_written_at_the_head_is_kept() {
     assert_eq!(a.pi_prompts().lines().count(), 1, "one review for one head");
 }
 
-/// A group with no commits since its base (its work landed elsewhere) finishes at once: no tests, no review.
+/// A group with no commits since its base (its work landed elsewhere) finishes at once: no push, no review.
 #[tokio::test]
-async fn finish_group_with_no_commits_runs_no_tests_and_no_review() {
+async fn finish_group_with_no_commits_pushes_nothing_and_runs_no_review() {
     let a = setup().await;
     let (goal, _) = ready_groups(&a).await;
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
-    touched_tests(&a, &goal, &["false"]);
     let wt = worktree(&a, &goal, 1);
     git(&wt, &["reset", "-q", "--hard", "origin/main"]);
 
@@ -1312,11 +1222,10 @@ async fn a_review_stopped_from_the_queue_ends_finish_group_and_starts_no_other()
     let (goal, _) = ready_groups(&a).await;
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
-    touched_tests(&a, &goal, &["true"]);
     let wt = worktree(&a, &goal, 1);
     let local = json!({ "local": { "path": wt, "mode": "committed", "base": "origin/main" } });
     let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
-    session_until(&a.base, &session, |s| s["finishing"] == "review").await;
+    session_until(&a.base, &session, |s| s["finishing"] == "ci").await;
     a.ok("AiReviewService/CancelAiReview", json!({ "pr": local }))
         .await;
     let r = tokio::time::timeout(Duration::from_secs(10), call)
@@ -1390,15 +1299,13 @@ async fn finish_group_reviews_against_the_group_base() {
 }
 
 #[tokio::test]
-async fn verdicts_then_a_second_finish_group_reruns_only_the_tests_and_close_follows() {
+async fn verdicts_then_a_second_finish_group_waits_for_ci_only_and_close_follows() {
     let a = setup().await;
     let (goal, _) = ready_groups(&a).await;
     a.review_reply(FINDING);
     let session = start_group(&a, &goal, 1).await;
     let wt = worktree(&a, &goal, 1);
-    let runs = a.dir.path().join("runs.log");
     group_one_done(&a, &goal, &session, "a\n").await;
-    touched_tests(&a, &goal, &[&format!("echo run >> {}", runs.display())]);
     let tool = |name: &'static str, args: Value| {
         let (socket, token, session) = (a.socket(), a.token(), session.clone());
         async move { mcp(&socket, &token, &session, name, args).await }
@@ -1420,18 +1327,13 @@ async fn verdicts_then_a_second_finish_group_reruns_only_the_tests_and_close_fol
 
     let r = finish(&a, &session, "Adds a.txt.").await;
     assert!(
-        r.starts_with("finished: the touched tests pass") && r.contains("group 1 is closed"),
+        r.starts_with("finished: there is no CI") && r.contains("group 1 is closed"),
         "{r}"
-    );
-    assert_eq!(
-        std::fs::read_to_string(&runs).unwrap().lines().count(),
-        2,
-        "the tests ran each round"
     );
     assert_eq!(
         a.pi_prompts().lines().count(),
         1,
-        "one review round: the second finish_group reruns only the tests"
+        "one review round: the second finish_group waits for CI only"
     );
     let got = get_goal(&a, &goal).await;
     let stage = &review_stages(&got, 1)[0];
@@ -1449,62 +1351,6 @@ async fn verdicts_then_a_second_finish_group_reruns_only_the_tests_and_close_fol
 }
 
 #[tokio::test]
-async fn skip_a_test_that_fails_on_the_base() {
-    let a = setup().await;
-    let (goal, _) = ready_groups(&a).await;
-    let session = start_group(&a, &goal, 1).await;
-    let wt = worktree(&a, &goal, 1);
-    group_one_done(&a, &goal, &session, "a\n").await;
-    let (both, here) = ("test -f fixed.txt", "test ! -f broken.txt");
-    touched_tests(&a, &goal, &[both, here]);
-    std::fs::write(wt.join("broken.txt"), "x\n").unwrap();
-    git(&wt, &["add", "broken.txt"]);
-    git(&wt, &["commit", "-q", "-m", "Break"]);
-    let r = finish(&a, &session, "").await;
-    assert!(r.starts_with("failed"), "{r}");
-    assert_eq!(
-        group(&get_goal(&a, &goal).await, 1)["skippable"],
-        json!([both])
-    );
-
-    let skip = |command: &str, reason: &str| json!({ "goalId": goal, "n": 1, "command": command, "reason": reason });
-    let why = a.refused("GoalService/SkipTest", skip(here, "flaky")).await;
-    assert!(why.contains("did not fail on the base"), "{why}");
-    let why = a.refused("GoalService/SkipTest", skip(both, " ")).await;
-    assert!(why.contains("Say why"), "{why}");
-    a.ok(
-        "GoalService/SkipTest",
-        skip(both, "fixed.txt is missing on main too"),
-    )
-    .await;
-    let g1 = group(&get_goal(&a, &goal).await, 1);
-    assert!(g1["skippable"].is_null(), "{g1}");
-    assert_eq!(
-        g1["skips"],
-        json!([format!("{both} — fixed.txt is missing on main too")])
-    );
-
-    git(&wt, &["rm", "-q", "broken.txt"]);
-    git(&wt, &["commit", "-q", "-m", "Fix"]);
-    let r = finish(&a, &session, "").await;
-    assert!(
-        r.starts_with("finished") && r.contains(&format!("skipped: `{both}`")),
-        "{r}"
-    );
-    let events: Vec<String> = sqlx::query_scalar(
-        "SELECT to_json FROM events WHERE subject_id = ? AND action = 'skipped' AND actor = 'reader'",
-    )
-    .bind(&goal)
-    .fetch_all(&a.pool().await)
-    .await
-    .unwrap();
-    assert!(
-        events[0].contains("fixed.txt is missing on main too"),
-        "{events:?}"
-    );
-}
-
-#[tokio::test]
 async fn stop_cancels_finish_group() {
     // A slow review, to stop while it runs.
     let a = setup_with(&[("FAKE_PI_DELAY_MS", "500")]).await;
@@ -1517,54 +1363,9 @@ async fn stop_cancels_finish_group() {
         .await;
     assert!(refused.contains("not running"), "{refused}");
 
-    // Stopped while a test runs: the command and what it started are killed, and the tool says so.
-    let pid = a.dir.path().join("test.pid");
-    // `\$\$`: the inner sh's pid, not the login shell's (which Stop kills either way).
-    let slow = format!(
-        "sh -c \"echo \\$\\$ > {}; exec sleep 60\"; true",
-        pid.display()
-    );
-    touched_tests(&a, &goal, &[&slow]);
-    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
-    session_until(&a.base, &session, |s| s["finishing"] == "tests").await;
-    let got = get_goal(&a, &goal).await;
-    assert_eq!(group(&got, 1)["finishing"], "tests");
-    a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
-        .await;
-    let r = tokio::time::timeout(Duration::from_secs(10), call)
-        .await
-        .expect("Stop ends the call at once")
-        .unwrap();
-    assert!(r.contains("Stopped by the reader"), "{r}");
-    session_until(&a.base, &session, |s| s["finishing"].is_null()).await;
-    let pid = std::fs::read_to_string(&pid).unwrap();
-    // Dead includes a zombie: in CI's container PID 1 never reaps the killed process, and `kill -0` still finds it.
-    let alive = || {
-        let out = std::process::Command::new("ps")
-            .args(["-o", "stat=", "-p", pid.trim()])
-            .output()
-            .unwrap();
-        let stat = String::from_utf8_lossy(&out.stdout);
-        !stat.trim().is_empty() && !stat.trim().starts_with('Z')
-    };
-    for _ in 0..50 {
-        if !alive() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    if alive() {
-        std::process::Command::new("kill")
-            .arg(pid.trim())
-            .status()
-            .unwrap();
-        panic!("the test's own process {pid} outlived Stop");
-    }
-
     // Stopped while the review runs: the review ends, nothing is stored, and the next call reviews again.
-    touched_tests(&a, &goal, &["true"]);
     let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
-    session_until(&a.base, &session, |s| s["finishing"] == "review").await;
+    session_until(&a.base, &session, |s| s["finishing"] == "ci").await;
     a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
         .await;
     let r = tokio::time::timeout(Duration::from_secs(10), call)
@@ -1595,9 +1396,8 @@ async fn stop_cancels_finish_group() {
     assert!(state.get("result").is_none(), "{state}");
 
     // Cancel while finish_group runs stops it too.
-    touched_tests(&a, &goal, &["sleep 60"]);
     let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
-    session_until(&a.base, &session, |s| s["finishing"] == "tests").await;
+    session_until(&a.base, &session, |s| s["finishing"] == "ci").await;
     a.ok("TerminalService/CancelSession", json!({ "id": session }))
         .await;
     let r = tokio::time::timeout(Duration::from_secs(10), call)
@@ -1940,7 +1740,7 @@ async fn close_pr_carries_the_review() {
     let text = body["body"].as_str().unwrap();
     let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s:?} in {text}"));
     assert!(text.starts_with("Adds a.txt."), "{text}");
-    assert!(at("## Steps") < at("## Review before Close"), "{text}");
+    assert!(at("## Steps") < at("## Checkpoints"), "{text}");
     assert!(
         at("a.txt loses its first value.") < at("## Verdicts"),
         "{text}"
@@ -2744,6 +2544,7 @@ async fn one_shot_with_open_pr_refuses_a_missing_sign_in_before_anything_exists(
 /// Signed in against the Forgejo mock, `a.work`'s origin naming `rh/anvil` there (pushes go to the bare repository).
 async fn on_forgejo(a: &Anvil) -> support::Shared {
     let (forge, shared) = support::start().await;
+    shared.lock().unwrap().green = true;
     a.ok(
         "SettingsService/UpdateSettings",
         json!({ "settings": { "forgejoBaseUrl": forge } }),
@@ -2884,10 +2685,25 @@ async fn one_shot_pr_opens_at_start_and_close_updates_it() {
         .filter(|(c, _)| c.ends_with("/pulls"))
         .count();
     assert_eq!(posts, 1, "Close opens no second PR");
+    // finish_group's push keeps the one group's PR `WIP:`: only its close takes it off.
+    let titles: Vec<&str> = f
+        .writes
+        .iter()
+        .filter(|(c, _)| c == "PATCH /api/v1/repos/rh/anvil/pulls/1")
+        .filter_map(|(_, b)| b["title"].as_str())
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            format!("WIP: {slug} 1: Speed up reviews"),
+            format!("{slug} 1: Speed up reviews")
+        ],
+        "{titles:?}"
+    );
     let (_, edit) = f
         .writes
         .iter()
-        .find(|(c, _)| c == "PATCH /api/v1/repos/rh/anvil/pulls/1")
+        .rfind(|(c, _)| c == "PATCH /api/v1/repos/rh/anvil/pulls/1")
         .expect("Close updates the PR");
     assert_eq!(edit["title"], format!("{slug} 1: Speed up reviews"));
     let body = edit["body"].as_str().unwrap();
@@ -2929,115 +2745,6 @@ async fn one_shot_merged_pr_closes_the_issue_and_finishes_the_goal() {
         (Some(goal.as_str()), Some("done")),
         "{list}"
     );
-}
-
-#[tokio::test]
-async fn cancel_while_the_base_runs_saves_the_groups_work_not_the_bases() {
-    let a = setup().await;
-    let (goal, slug) = ready_groups(&a).await;
-    let session = start_group(&a, &goal, 1).await;
-    group_one_done(&a, &goal, &session, "a\n").await;
-    // Red on the branch at once; slow on the base, where the worktree is detached.
-    touched_tests(
-        &a,
-        &goal,
-        &["git symbolic-ref -q HEAD >/dev/null && exit 1; sleep 20; exit 1"],
-    );
-    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
-    session_until(&a.base, &session, |s| s["finishing"] == "base").await;
-    a.ok("TerminalService/CancelSession", json!({ "id": session }))
-        .await;
-    let mut g1 = Value::Null;
-    for _ in 0..100 {
-        g1 = group(&get_goal(&a, &goal).await, 1);
-        if g1["state"] == "not_started" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert_eq!(g1["state"], "not_started", "{g1}");
-    let patch = std::fs::read_to_string(g1["patchPath"].as_str().expect("a patch")).unwrap();
-    assert!(
-        patch.contains("a.txt"),
-        "the group's work, not the base's: {patch}"
-    );
-    let branch = format!("{slug}-1");
-    assert!(
-        git(a.work.path(), &["branch", "--list", &branch]).is_empty(),
-        "the branch went, so the group can start again"
-    );
-    call.abort();
-}
-
-#[tokio::test]
-async fn stop_ends_finish_group_while_it_lists_the_touched_tests() {
-    let a = setup().await;
-    let (goal, _) = ready_groups(&a).await;
-    let session = start_group(&a, &goal, 1).await;
-    let wt = worktree(&a, &goal, 1);
-    group_one_done(&a, &goal, &session, "a\n").await;
-    std::fs::create_dir_all(wt.join("scripts")).unwrap();
-    let path = wt.join("scripts/test-changed.sh");
-    std::fs::write(
-        &path,
-        "#!/bin/sh\nsleep 30\necho \"Changed since $2: 1 files. Running:\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    git(&wt, &["add", "scripts"]);
-    git(&wt, &["commit", "-q", "-m", "A slow plan"]);
-    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
-    session_until(&a.base, &session, |s| s["finishing"] == "tests").await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
-        .await;
-    let r = tokio::time::timeout(Duration::from_secs(10), call)
-        .await
-        .expect("Stop ends the call while the plan is listed")
-        .unwrap();
-    assert!(r.contains("Stopped by the reader"), "{r}");
-}
-
-#[tokio::test]
-async fn a_test_new_in_this_change_is_not_skippable_and_a_base_failure_shows_its_output() {
-    let a = setup().await;
-    let (goal, _) = ready_groups(&a).await;
-    let session = start_group(&a, &goal, 1).await;
-    let wt = worktree(&a, &goal, 1);
-    group_one_done(&a, &goal, &session, "a\n").await;
-    // `new_one` isn't a test file on the base; `old` fails there and says so.
-    std::fs::create_dir_all(wt.join("crates/x/tests")).unwrap();
-    std::fs::write(wt.join("crates/x/tests/new_one.rs"), "\n").unwrap();
-    git(&wt, &["add", "crates"]);
-    git(&wt, &["commit", "-q", "-m", "A new test"]);
-    let (new, old) = (
-        "false --test new_one",
-        "echo base-says-no; test -f fixed.txt",
-    );
-    touched_tests(&a, &goal, &[new, old]);
-    let r = finish(&a, &session, "").await;
-    assert!(r.contains("its test is new in this change"), "{r}");
-    assert!(
-        r.contains("On the base:") && r.contains("base-says-no"),
-        "{r}"
-    );
-    assert_eq!(
-        group(&get_goal(&a, &goal).await, 1)["skippable"],
-        json!([old])
-    );
-
-    // Green again: nothing is left to skip.
-    std::fs::write(wt.join("fixed.txt"), "x\n").unwrap();
-    git(&wt, &["add", "fixed.txt"]);
-    git(&wt, &["commit", "-q", "-m", "Fix"]);
-    touched_tests(&a, &goal, &["test -f fixed.txt"]);
-    let r = finish(&a, &session, "").await;
-    assert!(
-        !r.starts_with("failed") && !r.contains("Commit or remove"),
-        "{r}"
-    );
-    let g1 = group(&get_goal(&a, &goal).await, 1);
-    assert!(g1["skippable"].is_null(), "{g1}");
 }
 
 #[tokio::test]
@@ -3098,27 +2805,6 @@ async fn goal_status_shows_a_one_shot_goal_its_group_and_what_it_waits_on() {
         after.ends_with("waits on: group 1's session: step 1.1 Write a.txt\n"),
         "{after}"
     );
-}
-
-#[tokio::test]
-async fn cancel_after_a_red_finish_leaves_nothing_to_skip() {
-    let a = setup().await;
-    let (goal, _) = ready_groups(&a).await;
-    let session = start_group(&a, &goal, 1).await;
-    group_one_done(&a, &goal, &session, "a\n").await;
-    let fails = "test -f fixed.txt";
-    touched_tests(&a, &goal, &[fails]);
-    let r = finish(&a, &session, "").await;
-    assert!(r.starts_with("failed"), "{r}");
-    assert_eq!(
-        group(&get_goal(&a, &goal).await, 1)["skippable"],
-        json!([fails])
-    );
-    a.ok("TerminalService/CancelSession", json!({ "id": session }))
-        .await;
-    let g1 = group(&get_goal(&a, &goal).await, 1);
-    assert_eq!(g1["state"], "not_started", "{g1}");
-    assert!(g1["skippable"].is_null(), "{g1}");
 }
 
 #[tokio::test]
@@ -3500,43 +3186,6 @@ async fn last_actor(a: &Anvil, subject_id: &str, action: &str) -> (String, Strin
 }
 
 #[tokio::test]
-async fn a_repository_session_skips_a_test_that_fails_on_the_base_as_the_reader_would() {
-    let a = setup().await;
-    let (goal, _) = ready_groups(&a).await;
-    let session = start_group(&a, &goal, 1).await;
-    let wt = worktree(&a, &goal, 1);
-    group_one_done(&a, &goal, &session, "a\n").await;
-    let (both, here) = ("test -f fixed.txt", "test ! -f broken.txt");
-    touched_tests(&a, &goal, &[both, here]);
-    std::fs::write(wt.join("broken.txt"), "x\n").unwrap();
-    git(&wt, &["add", "broken.txt"]);
-    git(&wt, &["commit", "-q", "-m", "Break"]);
-    let r = finish(&a, &session, "").await;
-    assert!(r.starts_with("failed"), "{r}");
-
-    let repo = start(&a, a.work.path(), "repo").await;
-    let skip = |command: &'static str| {
-        let (socket, token, repo, goal) = (a.socket(), a.token(), repo.clone(), goal.clone());
-        async move {
-            let args = json!({ "goal": goal, "n": 1, "command": command, "reason": "missing on main too" });
-            mcp(&socket, &token, &repo, "skip_test", args).await
-        }
-    };
-    let r = skip(here).await;
-    assert!(r.contains("did not fail on the base"), "{r}");
-    let r = skip(both).await;
-    assert!(r.starts_with("skipped"), "{r}");
-    assert_eq!(
-        group(&get_goal(&a, &goal).await, 1)["skips"],
-        json!([format!("{both} — missing on main too")])
-    );
-    assert_eq!(
-        last_actor(&a, &goal, "skipped").await,
-        ("session".to_owned(), repo.clone())
-    );
-}
-
-#[tokio::test]
 async fn a_repository_session_ends_a_goal_and_sets_up_its_continuation_itself() {
     let a = setup().await;
     repository(&a);
@@ -3640,7 +3289,7 @@ async fn the_notes_after_the_review_keep_the_first_rounds() {
     assert_eq!(notes, "Adds a.txt, with its tests.");
     let to: String = sqlx::query_scalar(
         "SELECT to_json FROM events WHERE subject_id = ? AND action = 'finishing' \
-         AND json_extract(to_json, '$.phase') = 'tests' ORDER BY id DESC LIMIT 1",
+         AND json_extract(to_json, '$.phase') = 'push' ORDER BY id DESC LIMIT 1",
     )
     .bind(&goal)
     .fetch_one(&a.pool().await)
@@ -3681,7 +3330,7 @@ async fn notes_first_given_after_the_review_are_kept_and_recorded_as_kept() {
     assert_eq!(notes, "Adds a.txt.");
     let to: String = sqlx::query_scalar(
         "SELECT to_json FROM events WHERE subject_id = ? AND action = 'finishing' \
-         AND json_extract(to_json, '$.phase') = 'tests' ORDER BY id DESC LIMIT 1",
+         AND json_extract(to_json, '$.phase') = 'push' ORDER BY id DESC LIMIT 1",
     )
     .bind(&goal)
     .fetch_one(&pool)
@@ -4301,6 +3950,11 @@ async fn a_closed_goal_pr_is_dropped_and_the_next_close_opens_one_into_the_defau
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
     finished(&a, &session).await;
+    assert_eq!(
+        group(&get_goal(&a, &goal).await, 1)["prOpen"],
+        true,
+        "open while it waits"
+    );
     shared.lock().unwrap().prs[0]["state"] = json!("closed");
     let got = get_goal(&a, &goal).await;
     assert!(
@@ -4312,6 +3966,8 @@ async fn a_closed_goal_pr_is_dropped_and_the_next_close_opens_one_into_the_defau
         "http://forge.test/rh/anvil/pulls/1",
         "group 1 keeps its link"
     );
+    // ...but its PR isn't open: nothing waits on its merge, and only Group done ends it.
+    assert_ne!(group(&got, 1)["prOpen"], true, "{got}");
 
     let wt = worktree(&a, &goal, 1);
     std::fs::write(wt.join("b.txt"), "b\n").unwrap();
@@ -4350,7 +4006,7 @@ async fn group_done_is_refused_while_finish_group_runs() {
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
     let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
-    session_until(&a.base, &session, |s| s["finishing"] == "review").await;
+    session_until(&a.base, &session, |s| s["finishing"] == "ci").await;
     let r = a
         .refused("GoalService/GroupDone", json!({ "goalId": goal, "n": 1 }))
         .await;
@@ -4376,10 +4032,11 @@ async fn the_brief_names_a_step_without_a_command_evidence() {
     );
 }
 
-/// A Close on the goal's branch that pushed, then failed (Forgejo refused the PR edit): Cancel puts origin's branch
-/// back where the group started, so the restart's Close can push.
+/// A finish_group on the goal's branch that pushed, then failed (CI red at its head): Cancel puts origin's branch
+/// back where the group started, so the restart's push goes through. A refused PR edit pushes nothing: the text is
+/// written before the push.
 #[tokio::test]
-async fn cancel_after_a_pushed_close_on_the_goal_branch_lets_the_restart_push() {
+async fn cancel_after_a_pushed_finish_on_the_goal_branch_lets_the_restart_push() {
     let a = setup().await;
     let (goal, slug, shared) = ready_groups_on_forgejo(&a).await;
     let session = start_group(&a, &goal, 1).await;
@@ -4392,11 +4049,6 @@ async fn cancel_after_a_pushed_close_on_the_goal_branch_lets_the_restart_push() 
     );
     let start = git(&wt, &["rev-parse", "HEAD"]);
     let edit = "PATCH /api/v1/repos/rh/anvil/pulls/1".to_owned();
-    shared
-        .lock()
-        .unwrap()
-        .refuse
-        .insert(edit.clone(), (422, "no".into()));
     let group_two = |text: &'static str, session: String| {
         let (a, wt) = (&a, wt.clone());
         async move {
@@ -4415,13 +4067,27 @@ async fn cancel_after_a_pushed_close_on_the_goal_branch_lets_the_restart_push() 
             finish(a, &session, "").await
         }
     };
+    shared
+        .lock()
+        .unwrap()
+        .refuse
+        .insert(edit.clone(), (422, "no".into()));
     let r = group_two("b\n", session.clone()).await;
     assert!(r.contains("Forgejo refused"), "{r}");
-    assert_ne!(
-        git(&bare, &["rev-parse", &branch]),
-        start,
-        "pushed before the refusal"
+    assert_eq!(git(&bare, &["rev-parse", &branch]), start, "nothing pushed");
+    shared.lock().unwrap().refuse.remove(&edit);
+
+    // CI red at the pushed head.
+    std::fs::write(wt.join("b.txt"), "b, red\n").unwrap();
+    git(&wt, &["commit", "-q", "-am", "Red b"]);
+    let red = git(&wt, &["rev-parse", "HEAD"]);
+    shared.lock().unwrap().statuses.insert(
+        red.clone(),
+        vec![support::status(&red, "checks", "failure")],
     );
+    let r = finish(&a, &session, "").await;
+    assert!(r.contains("CI is red"), "{r}");
+    assert_eq!(git(&bare, &["rev-parse", &branch]), red, "pushed before CI");
 
     a.ok("TerminalService/CancelSession", json!({ "id": session }))
         .await;
@@ -4430,7 +4096,6 @@ async fn cancel_after_a_pushed_close_on_the_goal_branch_lets_the_restart_push() 
         start,
         "origin is back where group 2 started"
     );
-    shared.lock().unwrap().refuse.remove(&edit);
     let again = start_group(&a, &goal, 2).await;
     let r = group_two("b again\n", again).await;
     assert!(
@@ -4565,6 +4230,308 @@ async fn a_corrections_comments_reach_the_page_and_the_brief() {
     );
 }
 
+/// finish_group runs no test here: it opens the goal's PR as `WIP:`, pushes, and answers once CI at the head and the
+/// review are both done, with the red checks and the findings together. CI is still pending when the review starts.
+#[tokio::test]
+async fn finish_group_answers_with_ci_and_the_review_together() {
+    let a = setup().await;
+    let (goal, slug, shared) = ready_groups_on_forgejo(&a).await;
+    a.review_reply(FINDING);
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    let ran = a.dir.path().join("ran");
+    std::fs::create_dir_all(wt.join("scripts")).unwrap();
+    let script = wt.join("scripts/test-changed.sh");
+    std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", ran.display())).unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    git(&wt, &["add", "scripts"]);
+    git(&wt, &["commit", "-q", "-m", "Touched tests"]);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    shared.lock().unwrap().statuses.insert(
+        head.clone(),
+        vec![support::status(&head, "checks", "pending")],
+    );
+    // CI ends red only once pi has been asked: the review runs while CI does.
+    let (forge, prompts) = (shared.clone(), a.dir.path().join("prompts.jsonl"));
+    let red = head.clone();
+    tokio::spawn(async move {
+        while std::fs::metadata(&prompts).map_or(true, |m| m.len() == 0) {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        forge.lock().unwrap().statuses.insert(
+            red.clone(),
+            vec![support::status(&red, "checks", "failure")],
+        );
+    });
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(
+        r.contains(&format!("CI is red at {head}"))
+            && r.contains("- checks: ")
+            && r.contains("a.txt loses its first value.")
+            && r.contains("record_verdicts"),
+        "{r}"
+    );
+    assert!(!ran.exists(), "no test runs on this machine");
+    let bare = a.dir.path().join("origin.git");
+    assert_eq!(git(&bare, &["rev-parse", &format!("{slug}-1")]), head);
+    let opened = pr_written(&shared);
+    assert_eq!(opened["title"], "WIP: Speed up reviews", "{opened}");
+    let stage = &review_stages(&get_goal(&a, &goal).await, 1)[0];
+    assert_eq!(stage["ci"], "red", "{stage}");
+    let g1 = group(&get_goal(&a, &goal).await, 1);
+    assert_eq!(g1["state"], "running", "red CI: not closed");
+}
+
+/// A group closes itself, with no Close click, once every step is done, CI is green at its head and every finding
+/// has a verdict; the session goes straight on to the next group. Red CI, or findings without verdicts, keep it open.
+#[tokio::test]
+async fn a_group_closes_itself_when_its_preconditions_hold() {
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    a.review_reply(FINDING);
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    shared.lock().unwrap().statuses.insert(
+        head.clone(),
+        vec![support::status(&head, "checks", "failure")],
+    );
+    let state = |n| {
+        let (a, goal) = (&a, goal.clone());
+        async move { group(&get_goal(a, &goal).await, n)["state"].clone() }
+    };
+
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(
+        r.contains("CI is red") && r.contains("The review found"),
+        "{r}"
+    );
+    assert_eq!(state(1).await, "running", "red CI and findings");
+    let r = finish(&a, &session, "").await;
+    assert!(r.contains("Record your verdicts first"), "{r}");
+    let r = a
+        .tool(
+            &session,
+            "record_verdicts",
+            json!({ "report": "1. Confirmed, introduced here." }),
+        )
+        .await
+        .unwrap();
+    assert!(r.starts_with("recorded"), "{r}");
+    assert_eq!(state(1).await, "running", "CI is still red at the head");
+
+    std::fs::write(wt.join("a.txt"), "first\na\n").unwrap();
+    git(&wt, &["commit", "-q", "-am", "Keep a.txt's first value"]);
+    let r = finish(&a, &session, "").await;
+    assert!(
+        r.starts_with("finished: CI is green at the head")
+            && r.contains("group 1 is closed")
+            && r.contains("Group 2 has started in this session"),
+        "{r}"
+    );
+    assert_eq!(state(1).await, "closed", "no Close click");
+    assert_eq!(state(2).await, "running", "the session went on");
+    assert_eq!(a.pi_prompts().lines().count(), 1, "one review");
+}
+
+/// The last group's close takes `WIP:` off the goal's PR, which every earlier push kept; the goal then waits on the
+/// reader's approval and merge of that PR.
+#[tokio::test]
+async fn the_last_group_takes_the_pr_out_of_wip() {
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(r.contains("Group 2 has started"), "{r}");
+    let titles = |shared: &support::Shared| -> Vec<String> {
+        shared
+            .lock()
+            .unwrap()
+            .writes
+            .iter()
+            .filter_map(|(_, b)| b["title"].as_str().map(str::to_owned))
+            .collect()
+    };
+    let before = titles(&shared);
+    assert!(
+        !before.is_empty() && before.iter().all(|t| t == "WIP: Speed up reviews"),
+        "{before:?}"
+    );
+    let status = |a: &Anvil| {
+        let (socket, token, session, goal) = (a.socket(), a.token(), session.clone(), goal.clone());
+        async move {
+            mcp(
+                &socket,
+                &token,
+                &session,
+                "goal_status",
+                json!({ "goal": goal }),
+            )
+            .await
+        }
+    };
+    assert!(
+        status(&a).await.contains("waits on: group 2's session"),
+        "an earlier group's close leaves the PR WIP"
+    );
+
+    std::fs::write(wt.join("b.txt"), "b\n").unwrap();
+    git(&wt, &["add", "b.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add b"]);
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "complete_step",
+        json!({ "id": "2.1" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    let r = finish(&a, &session, "Adds b.txt.").await;
+    assert!(
+        r.contains("group 2 is closed") && r.contains("last group"),
+        "{r}"
+    );
+    let after = titles(&shared);
+    assert_eq!(after.last().unwrap(), "Speed up reviews", "{after:?}");
+    assert!(
+        after[..after.len() - 1]
+            .iter()
+            .all(|t| t.starts_with("WIP: ")),
+        "only the last close takes WIP off: {after:?}"
+    );
+    let s = status(&a).await;
+    assert!(
+        s.ends_with("waits on: the reader's approval and merge of the goal's PR: http://forge.test/rh/anvil/pulls/1\n"),
+        "{s}"
+    );
+}
+
+/// Each group is a checkpoint, on the goal page (its review stage) and in the goal PR's description: its commits, CI
+/// at its head, and its review with the verdicts and the fixes.
+#[tokio::test]
+async fn each_group_is_a_checkpoint_on_the_page_and_the_pr() {
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    a.review_reply(FINDING);
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(r.contains("The review found"), "{r}");
+    let report = "1. a.txt loses its first value: Confirmed, introduced here (a.txt:1).";
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "record_verdicts",
+        json!({ "report": report }),
+    )
+    .await;
+    assert!(r.starts_with("recorded"), "{r}");
+    std::fs::write(wt.join("a.txt"), "first\na\n").unwrap();
+    git(&wt, &["commit", "-q", "-am", "Keep a.txt's first value"]);
+    let r = finish(&a, &session, "").await;
+    assert!(r.contains("Group 2 has started"), "{r}");
+
+    a.review_reply(CLEAN);
+    std::fs::write(wt.join("b.txt"), "b\n").unwrap();
+    git(&wt, &["add", "b.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add b"]);
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "complete_step",
+        json!({ "id": "2.1" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    let r = finish(&a, &session, "Adds b.txt.").await;
+    assert!(r.contains("group 2 is closed"), "{r}");
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+
+    let got = get_goal(&a, &goal).await;
+    let page: Vec<String> = got["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["stage"] == "review")
+        .map(|s| s["markdown"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(page.len(), 2, "{page:?}");
+    for (md, want) in page.iter().zip([
+        [
+            "## Group 1: First file",
+            "- Add a\n",
+            "- Keep a.txt's first value\n",
+            report,
+        ],
+        [
+            "## Group 2: Second file",
+            "- Add b\n",
+            "CI at `",
+            "The review found nothing.",
+        ],
+    ]) {
+        for w in want {
+            assert!(md.contains(w), "{w:?} in {md}");
+        }
+        assert!(md.contains(": green"), "{md}");
+    }
+
+    let body = pr_written(&shared)["body"].as_str().unwrap().to_owned();
+    let at = |s: &str| body.find(s).unwrap_or_else(|| panic!("{s:?} in {body}"));
+    assert!(
+        at("## Checkpoints") < at("### Group 1: First file")
+            && at("### Group 1: First file") < at(report)
+            && at(report) < at("### Group 2: Second file")
+            && at("### Group 2: Second file") < at("- Add b"),
+        "{body}"
+    );
+    at(&format!("CI at `{}`: green", &head[..10]));
+}
+
+/// finish_group runs Close's commit checks before it pushes: a commit Close would refuse never reaches the goal's PR,
+/// so its rewrite pushes as any commit does.
+#[tokio::test]
+async fn finish_group_pushes_no_commit_close_would_refuse() {
+    let a = setup().await;
+    let (goal, slug, _shared) = ready_groups_on_forgejo(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    git(
+        &wt,
+        &[
+            "commit",
+            "-q",
+            "--amend",
+            "-m",
+            "Add a\n\nCo-Authored-By: Bot <bot@example.com>",
+        ],
+    );
+    let bare = a.dir.path().join("origin.git");
+    let pushed = || git(&bare, &["rev-parse", &format!("{slug}-1")]);
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(r.contains("Co-Authored-By trailer"), "{r}");
+    assert_ne!(pushed(), git(&wt, &["rev-parse", "HEAD"]), "not pushed");
+    let g1 = group(&get_goal(&a, &goal).await, 1);
+    assert!(g1["finishing"].is_null(), "{g1}");
+
+    git(&wt, &["commit", "-q", "--amend", "-m", "Add a"]);
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(
+        r.starts_with("finished") && r.contains("group 1 is closed"),
+        "{r}"
+    );
+    assert_eq!(pushed(), git(&wt, &["rev-parse", "HEAD"]));
+}
+
 /// A group whose work already landed on main as a squash (its PR merged) leaves the goal's branch with commits main
 /// doesn't hold but whose tree main has. The next group restarts the branch at main, here and on origin, so the goal's
 /// PR lists only its own commits.
@@ -4605,6 +4572,53 @@ async fn a_landed_branch_restarts_at_main_so_the_pr_lists_only_new_commits() {
             .await
             .unwrap();
     assert_eq!(base, main);
+}
+
+/// A merge of main after the group's own commits (catching up) leaves the base at the group's start: its own commits
+/// stay in the range that is pushed, tested and reviewed.
+#[tokio::test]
+async fn a_merge_of_main_after_the_groups_work_keeps_its_base() {
+    let b = setup().await;
+    let (goal, _) = ready_groups(&b).await;
+    let work = b.work.path();
+    let session = start_group(&b, &goal, 1).await;
+    group_one_done(&b, &goal, &session, "a\n").await;
+    let r = finish(&b, &session, "").await;
+    assert!(r.contains("Group 2 has started"), "{r}");
+    let base_of = || async {
+        sqlx::query_scalar::<_, String>("SELECT base FROM goal_groups WHERE goal_id = ? AND n = 2")
+            .bind(&goal)
+            .fetch_one(&b.pool().await)
+            .await
+            .unwrap()
+    };
+    let start = base_of().await;
+    let wt = worktree(&b, &goal, 1);
+    std::fs::write(wt.join("b.txt"), "b\n").unwrap();
+    git(&wt, &["add", "b.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add b"]);
+    // main moves on; the session catches up with a clean merge.
+    std::fs::write(work.join("m.txt"), "m\n").unwrap();
+    git(work, &["add", "m.txt"]);
+    git(work, &["commit", "-q", "-m", "m.txt on main"]);
+    git(work, &["push", "-q", "origin", "HEAD:main"]);
+    git(&wt, &["fetch", "-q", "origin"]);
+    git(&wt, &["merge", "-q", "--no-edit", "origin/main"]);
+    let r = mcp(
+        &b.socket(),
+        &b.token(),
+        &session,
+        "complete_step",
+        json!({ "id": "2.1" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    finish(&b, &session, "Adds b.txt.").await;
+    assert_eq!(
+        base_of().await,
+        start,
+        "the group's own commit stays in its range"
+    );
 }
 
 /// A conflict at start leaves the merge of main to the session: finish_group then starts the group's range at the

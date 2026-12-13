@@ -791,3 +791,449 @@ async fn an_empty_hand_over_publishes_nothing() {
         .expect("a change is sent")
         .unwrap();
 }
+
+/// Red CI as inbox cards (goal anvil-does-the-upkeep-the-repository-ses, group 5): a goal's PR #1 on the mock Forgejo
+/// (`o/r`), its repository's `main` at `mainsha`, and the CI watcher run by hand.
+struct Ci {
+    a: support::Anvil,
+    forge: support::Shared,
+    base: String,
+    repo: std::path::PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+const PR_HEAD: &str = "headci";
+/// A failing Rust test as `cargo test` prints it, with Forgejo's timestamps.
+const RED_LOG: &str = "2026-12-12T05:48:08.2649280Z ---- tests::adds_up stdout ----\n\
+2026-12-12T05:48:08.2649280Z \n\
+2026-12-12T05:48:08.2649280Z thread 'tests::adds_up' panicked at crates/core/tests/sum.rs:12:5:\n\
+2026-12-12T05:48:08.2649280Z assertion `left == right` failed\n\
+2026-12-12T05:48:08.2649280Z \n";
+
+fn git_in(dir: &std::path::Path, args: &[&str]) {
+    let ok = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .status()
+        .unwrap();
+    assert!(ok.success(), "git {args:?}");
+}
+
+async fn ci_setup() -> Ci {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, forge) = support::start().await;
+    forge.lock().unwrap().prs = vec![support::pr(
+        &base,
+        "o/r",
+        1,
+        support::LOGIN,
+        "2026-12-12T00:00:00Z",
+        PR_HEAD,
+    )];
+    forge.lock().unwrap().branches.insert(
+        "o/r:main".into(),
+        json!({ "name": "main", "commit": { "id": "mainsha" } }),
+    );
+    let (now, _) = support::clock(1_795_000_000_000);
+    let a = support::anvil(&dir.path().join("a.db"), now).await;
+    a.call(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": base } }),
+    )
+    .await;
+    a.call("AuthService/SetToken", json!({ "token": support::TOKEN }))
+        .await;
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git_in(&repo, &["init", "-q"]);
+    git_in(
+        &repo,
+        &["remote", "add", "origin", &format!("{base}/o/r.git")],
+    );
+    let pool = &a.actors.pool;
+    sqlx::query(
+        "INSERT INTO goals (id, issue_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+         VALUES ('g', 'i', 'ci', 'CI', ?, 'claude', 'ready', 0, 0)",
+    )
+    .bind(repo.to_str().unwrap())
+    .execute(pool)
+    .await
+    .unwrap();
+    // Two groups on the goal's one PR: one card for it.
+    sqlx::query(
+        "INSERT INTO goal_groups (goal_id, n, title, state, pr_url, pr_number) \
+         VALUES ('g', 1, 'One', 'closed', ?, 1), ('g', 2, 'Two', 'running', ?, 1)",
+    )
+    .bind(format!("{base}/o/r/pulls/1"))
+    .bind(format!("{base}/o/r/pulls/1"))
+    .execute(pool)
+    .await
+    .unwrap();
+    Ci {
+        a,
+        forge,
+        base,
+        repo,
+        _dir: dir,
+    }
+}
+
+impl Ci {
+    /// Run `run` at `sha` ended: its one job `test` (id run*10) `status` on `attempt`, with `log` when it failed.
+    fn run(&self, sha: &str, run: i64, status: &str, attempt: i64, log: &str) {
+        let mut f = self.forge.lock().unwrap();
+        f.runs.insert(
+            sha.into(),
+            vec![json!({"id": run, "index_in_repo": run, "workflow_id": "pr.yml", "event": "pull_request",
+                        "title": "Change", "commit_sha": sha})],
+        );
+        f.jobs.insert(
+            run,
+            vec![json!({"id": run * 10, "run_id": run, "name": "test", "status": status, "attempt": attempt,
+                        "steps": []})],
+        );
+        f.job_logs
+            .insert(format!("{}:{attempt}", run * 10), log.into());
+    }
+
+    /// Runs the watcher: the card events it recorded.
+    async fn check(&self) -> i64 {
+        let count = || async {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM events WHERE subject = 'ci'")
+                .fetch_one(&self.a.actors.pool)
+                .await
+                .unwrap()
+        };
+        let before = count().await;
+        self.a.actors.notify.check().await.unwrap();
+        count().await - before
+    }
+
+    async fn cards(&self) -> Vec<Value> {
+        let mut rx = support::stream(&self.a.base, "InboxService/WatchInbox", json!({})).await;
+        let got = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        got["ci"].as_array().cloned().unwrap_or_default()
+    }
+
+    /// The inbox's cards once `ok` holds for them.
+    async fn cards_until(&self, ok: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+        for _ in 0..100 {
+            let c = self.cards().await;
+            if ok(&c) {
+                return c;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the cards never got there: {:?}", self.cards().await);
+    }
+}
+
+/// A red run on a goal's PR or on main is an inbox card naming each failing test with its error, once per run; a
+/// green run there clears it.
+#[tokio::test]
+async fn a_red_ci_run_is_an_inbox_card_until_green() {
+    let t = ci_setup().await;
+    assert!(t.cards().await.is_empty());
+    t.run(PR_HEAD, 7, "failure", 1, RED_LOG);
+    t.run("mainsha", 8, "failure", 1, RED_LOG);
+    t.check().await;
+    let cards = t.cards_until(|c| c.len() == 2).await;
+    let pr = cards
+        .iter()
+        .find(|c| c["target"] == "#1")
+        .expect("the PR's card");
+    assert_eq!(pr["id"], "o/r:#1");
+    assert_eq!(pr["sha"], PR_HEAD);
+    assert!(
+        pr["url"].as_str().unwrap().ends_with("/o/r/pulls/1"),
+        "{pr}"
+    );
+    assert_eq!(pr["repo"], t.repo.to_str().unwrap());
+    let f = &pr["failures"][0];
+    assert_eq!(
+        (
+            f["check"].as_str(),
+            f["test"].as_str(),
+            f["location"].as_str(),
+            f["jobId"].as_str()
+        ),
+        (
+            Some("test"),
+            Some("tests::adds_up"),
+            Some("crates/core/tests/sum.rs:12:5"),
+            Some("70")
+        ),
+        "{pr}"
+    );
+    assert!(
+        f["error"]
+            .as_str()
+            .unwrap()
+            .contains("assertion `left == right` failed"),
+        "{f}"
+    );
+    let main = cards
+        .iter()
+        .find(|c| c["target"] == "main")
+        .expect("main's card");
+    assert!(
+        main["url"]
+            .as_str()
+            .unwrap()
+            .ends_with("/o/r/commit/mainsha"),
+        "{main}"
+    );
+
+    // Once per run: nothing new, nothing recorded.
+    assert_eq!(t.check().await, 0);
+
+    // Green on the PR clears its card; main's stays red.
+    t.run(PR_HEAD, 7, "success", 2, "");
+    assert_eq!(t.check().await, 1);
+    let cards = t.cards_until(|c| c.len() == 1).await;
+    assert_eq!(cards[0]["target"], "main");
+}
+
+/// Each failure on a card is marked: touched when its test file (or the module it tests) is in the change, a known
+/// flake when an open "Flaky …" issue of the repository names it, whose occurrence is then commented there once.
+#[tokio::test]
+async fn each_failure_is_touched_or_a_known_flake() {
+    let t = ci_setup().await;
+    t.forge.lock().unwrap().diffs.insert(
+        "o/r#1".into(),
+        "diff --git a/crates/core/src/sum.rs b/crates/core/src/sum.rs\n--- a/crates/core/src/sum.rs\n".into(),
+    );
+    let pool = &t.a.actors.pool;
+    for (id, title, state) in [
+        ("flaky1", "Flaky tests::sometimes", "open"),
+        ("flaky2", "Flaky tests::other", "closed"),
+        // A longer name doesn't name tests::other.
+        ("flaky3", "Flaky tests::other_slow", "open"),
+    ] {
+        sqlx::query(
+            "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms, type, state) \
+             VALUES (?, ?, '', 'claude', ?, '', 'saved', 0, 0, 'bug', ?)",
+        )
+        .bind(id)
+        .bind(t.repo.to_str().unwrap())
+        .bind(title)
+        .bind(state)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+    let failing = |name: &str, at: &str| {
+        format!("---- {name} stdout ----\n\nthread '{name}' panicked at {at}:\nit broke\n\n")
+    };
+    let log = [
+        failing("tests::adds_up", "crates/core/tests/sum.rs:12:5"),
+        failing("tests::sometimes", "crates/server/tests/inbox.rs:40:5"),
+        failing("tests::other", "crates/server/tests/inbox.rs:80:5"),
+    ]
+    .concat();
+    t.run(PR_HEAD, 7, "failure", 1, &log);
+    t.check().await;
+    let cards = t.cards_until(|c| !c.is_empty()).await;
+    let marks: Vec<(String, String, String)> = cards[0]["failures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            let s = |k: &str| f[k].as_str().unwrap_or_default().to_owned();
+            (s("test"), s("mark"), s("issueId"))
+        })
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            ("tests::adds_up".into(), "touched".into(), "".into()),
+            ("tests::sometimes".into(), "flake".into(), "flaky1".into()),
+            // A closed flaky issue is no longer known.
+            ("tests::other".into(), "".into(), "".into()),
+        ]
+    );
+    assert_ne!(cards[0]["rerun"], true, "not all flakes");
+    let comments = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT to_json FROM events WHERE subject = 'issue' AND subject_id = 'flaky1' AND action = 'comment'",
+        )
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    };
+    let said = comments().await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("Failed again on #1") && said[0].contains(PR_HEAD),
+        "{said:?}"
+    );
+    t.check().await;
+    assert_eq!(comments().await.len(), 1, "once per run");
+}
+
+/// Rerun on a card of known flakes alone runs its failing jobs again on Forgejo; on a Forgejo without rerun, a PR's
+/// card pushes an empty commit to the goal's branch instead. A card with other failures has no Rerun.
+#[tokio::test]
+async fn rerun_runs_the_ci_again() {
+    let t = ci_setup().await;
+    sqlx::query(
+        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms, type, state) \
+         VALUES ('flaky1', ?, '', 'claude', 'Flaky tests::sometimes', '', 'saved', 0, 0, 'bug', 'open')",
+    )
+    .bind(t.repo.to_str().unwrap())
+    .execute(&t.a.actors.pool)
+    .await
+    .unwrap();
+    let flaky = "---- tests::sometimes stdout ----\n\nthread 'tests::sometimes' panicked at x.rs:1:1:\nit broke\n\n";
+    t.run(PR_HEAD, 7, "failure", 1, flaky);
+    t.run("mainsha", 8, "failure", 1, RED_LOG);
+    t.check().await;
+    let cards = t.cards_until(|c| c.len() == 2).await;
+    let card = |target: &str| {
+        cards
+            .iter()
+            .find(|c| c["target"] == target)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(card("#1")["rerun"], true, "{cards:?}");
+    assert_ne!(card("main")["rerun"], true, "{cards:?}");
+
+    let refused =
+        t.a.refused("InboxService/RerunCi", json!({ "id": "o/r:main" }))
+            .await;
+    assert!(refused.contains("all known flakes"), "{refused}");
+
+    let r =
+        t.a.call("InboxService/RerunCi", json!({ "id": "o/r:#1" }))
+            .await;
+    assert_eq!(r["how"], "rerun", "{r}");
+    let rerun = "POST /api/v1/repos/o/r/actions/jobs/70/rerun".to_owned();
+    assert!(
+        t.forge
+            .lock()
+            .unwrap()
+            .writes
+            .iter()
+            .any(|(c, _)| *c == rerun),
+        "Forgejo reran the job"
+    );
+
+    // A Forgejo without rerun: an empty commit on the goal's branch, pushed.
+    let bare = t._dir.path().join("origin.git");
+    git_in(
+        t._dir.path(),
+        &["init", "-q", "--bare", bare.to_str().unwrap()],
+    );
+    let url = format!("{}/o/r.git", t.base);
+    git_in(
+        &t.repo,
+        &["config", &format!("url.{}.insteadOf", bare.display()), &url],
+    );
+    git_in(&t.repo, &["config", "user.email", "me@example.com"]);
+    git_in(&t.repo, &["config", "user.name", "Me"]);
+    git_in(&t.repo, &["commit", "-q", "--allow-empty", "-m", "Start"]);
+    git_in(&t.repo, &["checkout", "-q", "-b", "ci-1"]);
+    git_in(&t.repo, &["push", "-q", "origin", "ci-1"]);
+    sqlx::query("UPDATE goal_groups SET worktree = ?, branch = 'ci-1' WHERE n = 2")
+        .bind(t.repo.to_str().unwrap())
+        .execute(&t.a.actors.pool)
+        .await
+        .unwrap();
+    t.forge
+        .lock()
+        .unwrap()
+        .refuse
+        .insert(rerun, (404, "not found".into()));
+    // A session's staged work isn't swept into the empty commit: Rerun waits for it.
+    std::fs::write(t.repo.join("wip.txt"), "wip\n").unwrap();
+    git_in(&t.repo, &["add", "wip.txt"]);
+    let refused =
+        t.a.refused("InboxService/RerunCi", json!({ "id": "o/r:#1" }))
+            .await;
+    assert!(refused.contains("staged changes"), "{refused}");
+    let pushed = std::process::Command::new("git")
+        .args(["log", "-1", "--format=%s", "ci-1"])
+        .current_dir(&bare)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&pushed.stdout).trim(), "Start");
+    git_in(&t.repo, &["reset", "-q", "wip.txt"]);
+    let r =
+        t.a.call("InboxService/RerunCi", json!({ "id": "o/r:#1" }))
+            .await;
+    assert_eq!(r["how"], "empty commit", "{r}");
+    let head = std::process::Command::new("git")
+        .args(["log", "-1", "--format=%s", "ci-1"])
+        .current_dir(&bare)
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&head.stdout).trim(),
+        "Run CI again (known flakes)"
+    );
+}
+
+/// A goal repository Forgejo can't read (renamed or deleted there) is skipped: the other repositories still get their
+/// cards.
+#[tokio::test]
+async fn an_unreadable_repository_holds_up_no_other_card() {
+    let t = ci_setup().await;
+    let gone = t._dir.path().join("gone");
+    std::fs::create_dir_all(&gone).unwrap();
+    git_in(&gone, &["init", "-q"]);
+    git_in(
+        &gone,
+        &["remote", "add", "origin", &format!("{}/o/gone.git", t.base)],
+    );
+    sqlx::query(
+        "INSERT INTO goals (id, issue_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+         VALUES ('g2', 'i2', 'gone', 'Gone', ?, 'claude', 'ready', 0, 0)",
+    )
+    .bind(gone.to_str().unwrap())
+    .execute(&t.a.actors.pool)
+    .await
+    .unwrap();
+    // Not a repository Forgejo would describe: reading it fails.
+    t.forge
+        .lock()
+        .unwrap()
+        .repos
+        .insert("o/gone".into(), json!("gone"));
+    t.run("mainsha", 8, "failure", 1, RED_LOG);
+    t.check().await;
+    let cards = t.cards_until(|c| !c.is_empty()).await;
+    assert_eq!(cards[0]["id"], "o/r:main", "{cards:?}");
+}
+
+/// Rerun on a card whose known flakes are commit statuses (no Actions job) is refused on a default branch, not
+/// reported as done.
+#[tokio::test]
+async fn rerun_without_a_job_is_refused_on_main() {
+    let t = ci_setup().await;
+    sqlx::query(
+        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms, type, state) \
+         VALUES ('flaky1', ?, '', 'claude', 'Flaky lint', '', 'saved', 0, 0, 'bug', 'open')",
+    )
+    .bind(t.repo.to_str().unwrap())
+    .execute(&t.a.actors.pool)
+    .await
+    .unwrap();
+    t.forge.lock().unwrap().statuses.insert(
+        "mainsha".into(),
+        vec![support::status("mainsha", "lint", "failure")],
+    );
+    t.check().await;
+    let cards = t
+        .cards_until(|c| c.iter().any(|c| c["target"] == "main"))
+        .await;
+    let main = cards.iter().find(|c| c["target"] == "main").unwrap();
+    assert_eq!(main["rerun"], true, "{main}");
+    let refused =
+        t.a.refused("InboxService/RerunCi", json!({ "id": "o/r:main" }))
+            .await;
+    assert!(refused.contains("Nothing to rerun"), "{refused}");
+}

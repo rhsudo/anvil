@@ -28,7 +28,7 @@ use crate::local::issues::{Answer, Issues};
 use crate::local::ledger::Actor;
 use crate::local::terminals::Terminals;
 use crate::otp::Handle;
-use crate::proto::anvil::v1::Decision;
+use crate::proto::anvil::v1::{Decision, Issue};
 use crate::review::pr::{GetChecks, GetJobLog, PrActor};
 use anvil_core::local::issue::Evidence;
 
@@ -486,21 +486,6 @@ fn repo_tools() -> Vec<Tool> {
             json!({ "type": "object", "properties": {} }),
         ),
         tool(
-            "skip_test",
-            "Skip a touched test for group n's finish_group, as the reader's Skip test on the goal page: only a test \
-             that also failed on the base in the last finish_group, with the reason, which goes into the pull request.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "goal": { "type": "string", "description": "The goal's id." },
-                    "n": { "type": "integer", "description": "The group's number." },
-                    "command": { "type": "string", "description": "The test command, as finish_group named it." },
-                    "reason": { "type": "string", "description": "Why it may be skipped." }
-                },
-                "required": ["goal", "n", "command", "reason"]
-            }),
-        ),
-        tool(
             "goal_end",
             "End a goal here, as the goal page's End goal: between groups only; the groups not done are carried \
              forward, for goal_continue.",
@@ -587,11 +572,12 @@ fn group_tools() -> Vec<Tool> {
         ),
         tool(
             "finish_group",
-            "Once every step passes and everything is committed: Anvil runs the touched tests \
-             (scripts/test-changed.sh against the group's base) and, the first time, one AI review of the group's \
-             commits, and waits for both. Red tests: their output, and whether each fails on the base too; fix and \
-             call again. Findings: call record_verdicts, fix every Confirmed and Partly one with a test, then call \
-             finish_group again (tests only, no second review). `finished`: the group is closed too (branch \
+            "Once every step passes and everything is committed: Anvil pushes the group's commits to the goal's \
+             pull request (opened as `WIP: <goal title>` when the goal has none) and, the first time, runs one AI \
+             review of them while CI runs there; it answers once both are done. No test runs on this machine. Red \
+             CI: the failing checks with their job ids (read them with job_log); fix and call again. Findings: call \
+             record_verdicts, fix every Confirmed and Partly one with a test, then call finish_group again (CI only, \
+             no second review). `finished`: the group is closed too (branch \
              pushed, the goal's pull request opened or updated), and the goal's next group has started in this \
              session, worktree and branch: read its brief and go on. Notes: short notes for the pull request (what changed, anything the reviewer should know).",
             json!({
@@ -735,8 +721,15 @@ fn ledger_tools() -> Vec<Tool> {
         tool(
             "issue_history",
             "An Anvil issue's whole record as markdown: the issue, its type and state, evidence, each proposal and \
-             decision, the conversation it came from, and every change and comment with who made it.",
+             decision, the conversation it came from, and every change and comment with who made it. `id` is its id, \
+             a prefix of it, or its itsaplan key (ANV-12).",
             json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }),
+        ),
+        tool(
+            "issue_find",
+            "Find Anvil issues by id prefix, itsaplan key (ANV-12) or title words (all of them, any order): each \
+             with its id, title, type, state, itsaplan key, lane and priority.",
+            json!({ "type": "object", "properties": { "query": { "type": "string" } }, "required": ["query"] }),
         ),
         tool(
             "ci_status",
@@ -929,7 +922,6 @@ impl Mcp {
                 | "group_start"
                 | "group_adopt"
                 | "group_close"
-                | "skip_test"
                 | "goal_end"
                 | "goal_continue"
         ) {
@@ -950,6 +942,7 @@ impl Mcp {
                 | "issue_set_state"
                 | "issue_link_pr"
                 | "issue_history"
+                | "issue_find"
                 | "ci_status"
                 | "job_log"
                 | "review_status"
@@ -1246,21 +1239,6 @@ impl Mcp {
                     skill("group-session")
                 ))
             }
-            "skip_test" => {
-                self.goals
-                    .skip_test(
-                        &field("goal"),
-                        n,
-                        &field("command"),
-                        &field("reason"),
-                        Some(session),
-                    )
-                    .await?;
-                Ok(format!(
-                    "skipped: `{}` for group {n}. Call finish_group again.",
-                    field("command")
-                ))
-            }
             "goal_end" => {
                 let goal = self
                     .goals
@@ -1369,7 +1347,13 @@ impl Mcp {
                 }),
             _ => {
                 let finished =
-                    crate::local::goals::finish_group(&self.goals, &self.ai, &session, &field("notes"))
+                    crate::local::goals::finish_group(
+                        &self.goals,
+                        &self.ai,
+                        &self.pr,
+                        &session,
+                        &field("notes"),
+                    )
                         .await;
                 match finished {
                     Ok(t) if t.starts_with("finished") => self.close_finished(&session, &t).await,
@@ -1580,7 +1564,28 @@ impl Mcp {
                     .await?;
                 Ok("linked.".into())
             }
-            "issue_history" => Ok(self.issues.get(&field("id")).await?.markdown),
+            "issue_history" => {
+                let id = self.resolve_issue(&field("id")).await?;
+                Ok(self.issues.get(&id).await?.markdown)
+            }
+            "issue_find" => {
+                let query = field("query");
+                if query.trim().is_empty() {
+                    return Err(AppError::Invalid(
+                        "issue_find needs a query: an id prefix, a key or title words.".into(),
+                    ));
+                }
+                let all = self.issues.list().await?;
+                let found = find_issues(&all, &query);
+                if found.is_empty() {
+                    return Ok(format!("No issue matches {query:?}."));
+                }
+                Ok(found
+                    .iter()
+                    .map(|i| issue_line(i))
+                    .collect::<Vec<_>>()
+                    .join("\n"))
+            }
             "code_search" => {
                 let query = field("query");
                 if query.is_empty() {
@@ -1639,36 +1644,8 @@ impl Mcp {
             "ci_status" => {
                 let (repo, number, sha) = self.ci_head(&cwd, args).await?;
                 let wait = args["wait"].as_bool().unwrap_or(false);
-                let began = std::time::Instant::now();
-                let mut got;
-                let mut gave_up = "";
-                loop {
-                    got = self
-                        .pr
-                        .send(GetChecks {
-                            repo: repo.clone(),
-                            number,
-                            sha: sha.clone(),
-                        })
-                        .await
-                        .map_err(|e| {
-                            AppError::Precondition(format!("Anvil's PR server: {e:?}"))
-                        })??;
-                    if !wait || (!got.checks.is_empty() && got.running == 0) {
-                        break;
-                    }
-                    // A run is listed as soon as Forgejo takes the push; none by then means none is coming (a branch
-                    // with no PR, a commit never pushed).
-                    if got.checks.is_empty() && began.elapsed() >= NO_RUN_GRACE {
-                        gave_up = "No CI run for this commit: nothing to wait for.\n";
-                        break;
-                    }
-                    if began.elapsed() >= WAIT_AT_MOST {
-                        gave_up = "Still running after 60 min: call again to keep waiting.\n";
-                        break;
-                    }
-                    tokio::time::sleep(CI_POLL).await;
-                }
+                let msg = GetChecks { repo, number, sha };
+                let (got, gave_up) = crate::review::pr::wait_checks(&self.pr, msg, wait).await?;
                 let mut out = format!("{gave_up}head {}: {}\n", got.head_sha, got.summary);
                 for c in &got.checks {
                     let job = if c.job_id > 0 {
@@ -1796,12 +1773,6 @@ impl Mcp {
     }
 }
 
-/// How often `ci_status` with `wait` reads the checks again.
-const CI_POLL: std::time::Duration = std::time::Duration::from_secs(5);
-/// How long `wait` waits for a run to be listed before saying there is none.
-const NO_RUN_GRACE: std::time::Duration = std::time::Duration::from_secs(20);
-/// How long `wait` waits for a run to end before answering with it still running.
-const WAIT_AT_MOST: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 /// The lines of a job's log `job_log` gives after its failing tests, unless asked for all of it.
 const LOG_TAIL: usize = 200;
 
@@ -1836,6 +1807,11 @@ fn goal_status(got: &crate::proto::anvil::v1::GetGoalResponse, waiting: &[String
         out += &format!("issue {}: {}\n", g.issue_id, g.issue_title);
     }
     let mut next = None;
+    // The goal's PR waits on the reader once no group is left to run: its last close took `WIP:` off.
+    let left = got
+        .groups
+        .iter()
+        .any(|g| matches!(g.state.as_str(), "not_started" | "running"));
     for gr in &got.groups {
         out += &format!("group {} \"{}\": {}", gr.n, gr.title, gr.state);
         for (label, v) in [
@@ -1864,10 +1840,15 @@ fn goal_status(got: &crate::proto::anvil::v1::GetGoalResponse, waiting: &[String
             )),
             ("running", None) => Some(format!("the reader to close group {}", gr.n)),
             // Closed without a PR (no commits, or not on Forgejo): only the reader's Group done ends it.
-            ("closed", _) if gr.pr_url.is_empty() => {
+            // Closed without an open PR (no commits, not on Forgejo, or its PR closed unmerged): only the reader's
+            // Group done ends it.
+            ("closed", _) if !gr.pr_open => {
                 Some(format!("the reader's Group done for group {}", gr.n))
             }
-            ("closed", _) => Some(format!("group {}'s PR to merge: {}", gr.n, gr.pr_url)),
+            ("closed", _) if !left => Some(format!(
+                "the reader's approval and merge of the goal's PR: {}",
+                gr.pr_url
+            )),
             _ => None,
         });
     }
@@ -1921,6 +1902,82 @@ fn review_status(s: &crate::proto::anvil::v1::WatchAiReviewResponse) -> String {
     out
 }
 
+impl Mcp {
+    /// An issue's id from its id, a prefix of it, or its itsaplan key; several matches are refused, with each named.
+    async fn resolve_issue(&self, named: &str) -> Result<String, AppError> {
+        let q = named.trim();
+        // A key names one issue, archived or not (the list leaves archived ones out).
+        let keyed: Option<String> = sqlx::query_scalar(
+            "SELECT issue_id FROM itsaplan_issues WHERE itsaplan_key = ? COLLATE NOCASE",
+        )
+        .bind(q)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(id) = keyed {
+            return Ok(id);
+        }
+        let all = self.issues.list().await?;
+        let found: Vec<&Issue> = all
+            .iter()
+            .filter(|i| {
+                i.id.starts_with(q)
+                    || (!i.itsaplan_key.is_empty() && i.itsaplan_key.eq_ignore_ascii_case(q))
+            })
+            .collect();
+        match found.as_slice() {
+            // An exact id, or none matched: the id as given (an archived issue is not in the list).
+            [] => Ok(q.to_owned()),
+            [one] => Ok(one.id.clone()),
+            many if many.iter().any(|i| i.id == q) => Ok(q.to_owned()),
+            many => Err(AppError::Invalid(format!(
+                "{q:?} names {} issues; give more of the id:\n{}",
+                many.len(),
+                many.iter()
+                    .map(|i| issue_line(i))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ))),
+        }
+    }
+}
+
+/// The issues `query` names: its id prefix, its itsaplan key, or every word of it in the title (any case).
+fn find_issues<'a>(all: &'a [Issue], query: &str) -> Vec<&'a Issue> {
+    let q = query.trim().to_lowercase();
+    let words: Vec<&str> = q.split_whitespace().collect();
+    all.iter()
+        .filter(|i| {
+            i.id.starts_with(&q)
+                || (!i.itsaplan_key.is_empty() && i.itsaplan_key.eq_ignore_ascii_case(&q))
+                || {
+                    let title = i.title.to_lowercase();
+                    words.iter().all(|w| title.contains(w))
+                }
+        })
+        .collect()
+}
+
+/// One found issue: id, title, type, state, itsaplan key, lane and priority.
+fn issue_line(i: &Issue) -> String {
+    let or_none = |s: &str| {
+        if s.is_empty() {
+            "none".to_owned()
+        } else {
+            s.to_owned()
+        }
+    };
+    format!(
+        "- {} \"{}\": {}, {}; itsaplan {}, lane {}, priority {}",
+        i.id,
+        i.title,
+        i.r#type,
+        or_none(&i.state),
+        or_none(&i.itsaplan_key),
+        or_none(&i.itsaplan_lane),
+        or_none(&i.itsaplan_priority)
+    )
+}
+
 #[cfg(test)]
 mod goal_status_tests {
     use super::goal_status;
@@ -1959,6 +2016,7 @@ mod goal_status_tests {
             title: "One".into(),
             state: "closed".into(),
             pr_url: "https://f/pulls/9".into(),
+            pr_open: true,
             steps: vec![step("1.1", true)],
             ..Default::default()
         };
@@ -1984,9 +2042,9 @@ mod goal_status_tests {
             out.contains("group 2 \"Two\": running; session t2; branch s-2; steps 1/2 done\n"),
             "{out}"
         );
-        // The first group that waits on something decides.
+        // The goal's PR waits on the reader only once no group is left to run: the running group decides.
         assert!(
-            out.ends_with("waits on: group 1's PR to merge: https://f/pulls/9\n"),
+            out.ends_with("waits on: group 2's session: step 2.2 do 2.2\n"),
             "{out}"
         );
 
@@ -2016,12 +2074,33 @@ mod goal_status_tests {
             out.ends_with("waits on: group 2's session: step 2.2 do 2.2\n"),
             "{out}"
         );
-        let no_pr = GoalGroup {
-            pr_url: String::new(),
+        let on_pr = GoalGroup {
             state: "closed".into(),
             ..done.clone()
         };
+        let out = goal_status(&goal(vec![on_pr.clone()]), &[]);
+        assert!(
+            out.ends_with(
+                "waits on: the reader's approval and merge of the goal's PR: https://f/pulls/9\n"
+            ),
+            "{out}"
+        );
+        let no_pr = GoalGroup {
+            pr_url: String::new(),
+            pr_open: false,
+            ..on_pr.clone()
+        };
         let out = goal_status(&goal(vec![no_pr]), &[]);
+        assert!(
+            out.ends_with("waits on: the reader's Group done for group 1\n"),
+            "{out}"
+        );
+        // Its PR closed unmerged: the link stays, but nothing will merge it.
+        let pr_closed = GoalGroup {
+            pr_open: false,
+            ..on_pr
+        };
+        let out = goal_status(&goal(vec![pr_closed]), &[]);
         assert!(
             out.ends_with("waits on: the reader's Group done for group 1\n"),
             "{out}"
