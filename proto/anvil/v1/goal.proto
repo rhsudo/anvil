@@ -60,6 +60,8 @@ message Goal {
   string ended_reason = 12;
   int64 created_ms = 13;
   int64 updated_ms = 14;
+  // The time in each state, set in lists (ListGoals) for their compact line.
+  Stats stats = 15;
 }
 
 message GoalStage {

@@ -6,3 +6,19 @@ export function short(ms: number): string {
 	if (s >= 60) return `${Math.floor(s / 60)}m`;
 	return `${s}s`;
 }
+
+/** A state as words: `in_progress` → In progress, `group 1` → Group 1. */
+export const stateWord = (state: string) => (state[0]?.toUpperCase() ?? '') + state.slice(1).replaceAll('_', ' ');
+
+type StatsLike = { timeline: { state: string; startedMs: bigint }[]; leadMs: bigint; cycleMs: bigint };
+
+/** A record's stats in one line, for lists and cards: its current state and how long it has been in it, then lead and
+ * cycle time once set. Empty with no timeline. */
+export function compact(stats: StatsLike | undefined, now: number): string {
+	const last = stats?.timeline.at(-1);
+	if (!stats || !last) return '';
+	const parts = [`${stateWord(last.state)} ${short(now - Number(last.startedMs))}`];
+	if (stats.leadMs) parts.push(`lead ${short(Number(stats.leadMs))}`);
+	if (stats.cycleMs) parts.push(`cycle ${short(Number(stats.cycleMs))}`);
+	return parts.join(' · ');
+}

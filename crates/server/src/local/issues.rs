@@ -1130,6 +1130,20 @@ impl Db {
         .fetch_all(&self.pool)
         .await?;
         let mut repos: HashMap<String, (String, String)> = HashMap::new();
+        // Every issue's state changes in one read, for each one's stats.
+        let changes: Vec<(String, i64, String)> = sqlx::query_as(
+            "SELECT subject_id, at_ms, to_json FROM events WHERE subject = 'issue' AND to_json LIKE '%\"state\"%' \
+             ORDER BY at_ms, id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut states: HashMap<String, Vec<(i64, String)>> = HashMap::new();
+        for (id, at, to) in changes {
+            if let Some(state) = state_of(&to) {
+                states.entry(id).or_default().push((at, state));
+            }
+        }
+        let now = now_ms();
         let mut out = vec![];
         for r in rows {
             if !repos.contains_key(&r.1) {
@@ -1138,7 +1152,10 @@ impl Db {
                 repos.insert(r.1.clone(), (repo, project));
             }
             let (repo, project) = repos[&r.1].clone();
-            out.push(self.with_itsaplan(issue_of(r, repo), project).await?);
+            let mut issue = self.with_itsaplan(issue_of(r, repo), project).await?;
+            let mine = states.get(&issue.id).map(Vec::as_slice).unwrap_or_default();
+            issue.stats = Some(stats_of(mine, now)).into();
+            out.push(issue);
         }
         Ok(out)
     }
@@ -2161,11 +2178,19 @@ fn iso(ms: i64) -> String {
 pub(crate) fn issue_stats(events: &[IssueEvent], now_ms: i64) -> crate::proto::anvil::v1::Stats {
     let changes: Vec<(i64, String)> = events
         .iter()
-        .filter_map(|e| {
-            let to: Value = serde_json::from_str(&e.to_json).ok()?;
-            Some((e.at_ms, to.get("state")?.as_str()?.to_string()))
-        })
+        .filter_map(|e| Some((e.at_ms, state_of(&e.to_json)?)))
         .collect();
+    stats_of(&changes, now_ms)
+}
+
+/// The `state` a ledger change's `to_json` sets, if any.
+fn state_of(to_json: &str) -> Option<String> {
+    let to: Value = serde_json::from_str(to_json).ok()?;
+    Some(to.get("state")?.as_str()?.to_owned())
+}
+
+/// An issue's stats from its `(at_ms, state)` changes, oldest first.
+fn stats_of(changes: &[(i64, String)], now_ms: i64) -> crate::proto::anvil::v1::Stats {
     let changes: Vec<(i64, &str)> = changes.iter().map(|(at, s)| (*at, s.as_str())).collect();
     stats_proto(anvil_core::stats::stats(
         &changes,

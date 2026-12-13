@@ -2380,8 +2380,14 @@ impl GoalsServer {
         .fetch_all(self.pool())
         .await?;
         let mut out = vec![];
+        let now = crate::local::spans::now_ms();
         for r in rows {
-            out.push(self.goal_of(r).await?);
+            let mut goal = self.goal_of(r).await?;
+            let stats =
+                crate::local::spans::goal_stats(self.pool(), &goal.id, goal.created_ms, now)
+                    .await?;
+            goal.stats = Some(crate::local::issues::stats_proto(stats)).into();
+            out.push(goal);
         }
         Ok(out)
     }
