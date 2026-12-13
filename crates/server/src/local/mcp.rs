@@ -59,6 +59,8 @@ const HELLO_MAX: u64 = 64 * 1024;
 /// 30 minutes), and finish_group's tests and review, a long verify or the reader's decision can take longer.
 const PROGRESS_EVERY: Duration = Duration::from_secs(30);
 const HELLO_WAIT: Duration = Duration::from_secs(10);
+/// How an issue tool's `id` may name an issue (`Mcp::resolve_issue`).
+const ID_DOC: &str = "Its id, a prefix of it, or its itsaplan key (ANV-12).";
 
 /// The first line of every connection (`relay` writes it).
 #[derive(Serialize, Deserialize)]
@@ -702,7 +704,7 @@ fn ledger_tools() -> Vec<Tool> {
             json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string" },
+                    "id": { "type": "string", "description": ID_DOC },
                     "lane": { "type": "string" },
                     "priority": { "type": "string", "enum": ["urgent", "high", "medium", "low", ""] }
                 },
@@ -714,7 +716,7 @@ fn ledger_tools() -> Vec<Tool> {
             "Comment on an Anvil issue; kept in its history.",
             json!({
                 "type": "object",
-                "properties": { "id": { "type": "string" }, "body": { "type": "string", "description": "Markdown." } },
+                "properties": { "id": { "type": "string", "description": ID_DOC }, "body": { "type": "string", "description": "Markdown." } },
                 "required": ["id", "body"]
             }),
         ),
@@ -725,7 +727,7 @@ fn ledger_tools() -> Vec<Tool> {
             json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string" },
+                    "id": { "type": "string", "description": ID_DOC },
                     "state": { "type": "string", "enum": ["open", "in_progress", "closed", "parked"] },
                     "reason": { "type": "string", "description": "Why it is parked." },
                     "evidence": { "type": "string", "description": "What closed it: a note, or the PR's url." }
@@ -740,7 +742,7 @@ fn ledger_tools() -> Vec<Tool> {
             json!({
                 "type": "object",
                 "properties": {
-                    "id": { "type": "string" },
+                    "id": { "type": "string", "description": ID_DOC },
                     "url": { "type": "string", "description": "The PR's page on the configured Forgejo: https://<forgejo>/owner/name/pulls/1." }
                 },
                 "required": ["id", "url"]
@@ -1668,11 +1670,13 @@ impl Mcp {
                     ))),
                 }
             }
-            "issue_set_lane" => self.lane_by_name(actor, &field("id"), args).await,
+            "issue_set_lane" => {
+                let id = self.resolve_issue(&field("id")).await?;
+                self.lane_by_name(actor, &id, args).await
+            }
             "issue_comment" => {
-                self.issues
-                    .comment(actor, &field("id"), &field("body"))
-                    .await?;
+                let id = self.resolve_issue(&field("id")).await?;
+                self.issues.comment(actor, &id, &field("body")).await?;
                 Ok("commented.".into())
             }
             "issue_set_state" => {
@@ -1685,9 +1689,10 @@ impl Mcp {
                     }
                 });
                 let to = field("state");
+                let id = self.resolve_issue(&field("id")).await?;
                 let i = self
                     .issues
-                    .set_state(actor, &field("id"), &to, &field("reason"), evidence)
+                    .set_state(actor, &id, &to, &field("reason"), evidence)
                     .await?;
                 let done = format!("{}: issue {}.", i.state, i.id);
                 if i.state != "closed" || i.itsaplan_key.is_empty() {
@@ -1737,9 +1742,8 @@ impl Mcp {
                 })
             }
             "issue_link_pr" => {
-                self.issues
-                    .link_url(actor, &field("id"), &field("url"))
-                    .await?;
+                let id = self.resolve_issue(&field("id")).await?;
+                self.issues.link_url(actor, &id, &field("url")).await?;
                 Ok("linked.".into())
             }
             "issue_history" => {
