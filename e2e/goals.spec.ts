@@ -336,11 +336,17 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, and i
 		await expect(page.getByTestId('inbox-step').filter({ hasText: 'Look at it' })).toHaveCount(0);
 		await page.goto(here);
 		await expect(steps.getByLabel('done')).toHaveCount(2);
+		// A step with no command is checked with evidence, not by hand.
+		await expect(steps.getByTestId('step').nth(1)).toContainText('— evidence');
 		await say(page, 'deviation The file holds one word');
 		await expect(screen(page)).toContainText('answer: recorded.');
 		await finishThroughAnvil(page);
 		// The goal is the session: group 2 starts here at once.
 		await expect(screen(page)).toContainText('Group 2 has started');
+		// The session's steps are group 2's now, none of group 1's done ones.
+		await expect(steps.getByLabel('done')).toHaveCount(0);
+		await expect(steps.getByTestId('step')).toHaveCount(1);
+		await expect(steps.getByTestId('step').first()).toContainText('Show a progress bar');
 
 		// Group done on group 1: nothing merged; group 2 goes on.
 		await page.getByRole('link', { name: 'Open the goal' }).click();

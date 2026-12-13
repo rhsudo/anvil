@@ -52,7 +52,7 @@
 					<span aria-label={st.doneMs ? 'done' : 'open'}>{st.doneMs ? '✓' : '○'}</span>
 					{st.id} {st.text}
 				{/if}
-				<span class="text-muted-foreground">— {st.manual ? 'manual' : st.verify}</span>
+				<span class="text-muted-foreground">— {st.manual ? 'evidence' : st.verify}</span>
 				{#if running && st.id === verifying}
 					<span role="status" class="text-muted-foreground">Checking… the agent is running its verify.</span>
 				{:else if running && !st.manual && st.id === next && past !== st.id}
