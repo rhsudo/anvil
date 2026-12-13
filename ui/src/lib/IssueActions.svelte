@@ -15,7 +15,9 @@
 	import type { ItsaplanInitiative } from '../client/anvil/v1/itsaplan_pb.ts';
 	import type { Issue } from '../client/anvil/v1/issue_pb.ts';
 
-	let { issue, onchange = () => {} }: { issue: Issue; onchange?: (issue: Issue) => void } = $props();
+	// onchange takes the issue each action returns: the page's copy waits for the push otherwise, and a second pick made
+	// before it lands would send the stale lane.
+	let { issue, onchange }: { issue: Issue; onchange: (issue: Issue) => void } = $props();
 
 	const types = ['bug', 'idea', 'correction', 'work'].map((t) => ({ id: t, label: t[0].toUpperCase() + t.slice(1) }));
 
