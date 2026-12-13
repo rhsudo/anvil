@@ -416,7 +416,10 @@ impl Client {
 
     /// Items appended to a checklist, all or none: their ids, in order.
     pub async fn add_items(&self, checklist: i64, items: &[String]) -> Result<Vec<i64>> {
-        let items: Vec<Value> = items.iter().map(|c| json!({ "content": c })).collect();
+        let items: Vec<Value> = items
+            .iter()
+            .map(|c| json!({ "content": clip(c, ITEM_MAX) }))
+            .collect();
         Ok(self
             .write::<Vec<Id>>(
                 Method::POST,
@@ -712,4 +715,33 @@ pub struct Repository {
 #[derive(Deserialize)]
 struct Revs {
     revs: HashMap<String, String>,
+}
+
+/// The longest checklist item itsaplan takes: a longer one is refused (400, "Expected string length less or equal to
+/// 500"), and the whole write waits.
+const ITEM_MAX: usize = 500;
+
+/// `text` cut to at most `max` characters, ending with `…` when cut: a step's full text stays on the goal page.
+fn clip(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(max - 1).collect();
+    out.push('…');
+    out
+}
+
+#[cfg(test)]
+mod clip_tests {
+    use super::{ITEM_MAX, clip};
+
+    #[test]
+    fn a_long_step_is_cut_to_itsaplans_limit_and_a_short_one_kept() {
+        let long = "é".repeat(ITEM_MAX + 20);
+        let cut = clip(&long, ITEM_MAX);
+        assert_eq!(cut.chars().count(), ITEM_MAX);
+        assert!(cut.ends_with('…'));
+        assert_eq!(clip("1.1 Short", ITEM_MAX), "1.1 Short");
+        assert_eq!(clip(&"a".repeat(ITEM_MAX), ITEM_MAX).len(), ITEM_MAX);
+    }
 }
