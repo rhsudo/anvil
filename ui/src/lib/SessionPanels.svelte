@@ -53,7 +53,7 @@
 			error = ConnectError.from(e).rawMessage;
 		}
 	}
-	const finishing: Record<string, string> = { tests: 'Running the touched tests', base: 'Running the red tests on the base', review: 'Reviewing the commits' };
+	const finishing: Record<string, string> = { push: "Pushing to the goal's PR", ci: 'Waiting for CI and the review' };
 
 	// Below the terminal: its height, dragged on the divider and kept in the browser; the terminal keeps the rest.
 	const KEY = 'anvil.dock.panelHeight';

@@ -1,6 +1,9 @@
 import { typeIn } from './editor.ts';
 import { expect, test, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { basename, join } from 'node:path';
 import { scratch } from './scratch.ts';
 
@@ -279,6 +282,132 @@ test('badge: the Inbox link counts waiting threads and proposals, live; an idle 
 		await api(page, 'TerminalService/StopAllTerminals', {});
 		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await setCommands(page, '');
+	}
+});
+
+// Red CI (goals/anvil-does-the-upkeep-the-repository-ses group 5): a red run on a live goal's repository's default
+// branch is an inbox card naming each failing test, marked touched (its file is in the change) or a known flake (an open
+// "Flaky …" issue names it); Rerun shows only when every failure is a known flake. A stand-in Forgejo serves the run.
+const TOKEN = 'e2e-inbox-ci-token-41a9';
+const stamp = '2026-12-12T05:48:08.2649280Z ';
+const failing = (test: string, file: string) =>
+	[`---- ${test} stdout ----`, '', `thread '${test}' panicked at ${file}:12:5:`, 'assertion `left == right` failed', ''].map((l) => stamp + l).join('\n');
+const ci = {
+	head: 'main1',
+	// Per head: the failing tests' log of its one run, and the files its commit changes.
+	logs: { main1: failing('tests::adds_up', 'crates/core/tests/sum.rs') + '\n' + failing('tests::slow_one', 'crates/core/tests/net.rs'), main2: failing('tests::slow_one', 'crates/core/tests/net.rs') } as Record<string, string>,
+	diffs: { main1: 'crates/core/tests/sum.rs', main2: 'README.md' } as Record<string, string>,
+	reruns: [] as string[]
+};
+let forgejo: Server;
+let forge = '';
+
+test.beforeAll(async () => {
+	forgejo = createServer((req, res) => {
+		const [path, query] = (req.url ?? '').split('?');
+		const json = (body: unknown, status = 200) => {
+			res.statusCode = status;
+			res.setHeader('content-type', 'application/json');
+			if (Array.isArray(body)) res.setHeader('x-total-count', String(body.length));
+			res.end(JSON.stringify(body));
+		};
+		const run = Number(ci.head.slice(-1));
+		const job = { id: run * 10, run_id: run, name: 'test', status: 'failure', attempt: 1, steps: [] };
+		const at = '/api/v1/repos/rh/anvil';
+		if (path === '/api/v1/version') return json({ version: '15.0.11' });
+		if (req.headers.authorization !== `token ${TOKEN}`) return json({ message: 'user does not exist' }, 401);
+		if (path === '/api/v1/user') return json({ login: 'me' });
+		if (path === '/api/v1/repos/issues/search') return json([]);
+		if (path === at) return json({ full_name: 'rh/anvil', name: 'anvil', owner: { login: 'me' }, archived: false, default_branch: 'main' });
+		if (path === `${at}/branches/main`) return json({ name: 'main', commit: { id: ci.head } });
+		if (path.startsWith(`${at}/statuses/`) || path.endsWith('/status')) return json([]);
+		if (path === `${at}/actions/runs`) {
+			const runs = new URLSearchParams(query).get('head_sha') === ci.head ? [{ id: run, index_in_repo: run, workflow_id: 'ci.yml', event: 'push', title: 'Change', commit_sha: ci.head }] : [];
+			return json({ total_count: runs.length, workflow_runs: runs });
+		}
+		if (path === `${at}/actions/runs/${run}/jobs`) return json([job]);
+		if (path === `${at}/actions/jobs/${job.id}`) return json(job);
+		if (path === `${at}/actions/jobs/${job.id}/logs`) return res.end(ci.logs[ci.head]);
+		if (req.method === 'POST' && path === `${at}/actions/jobs/${job.id}/rerun`) {
+			ci.reruns.push(path);
+			res.statusCode = 204;
+			return res.end();
+		}
+		if (path === `${at}/git/commits/${ci.head}.diff`) {
+			const file = ci.diffs[ci.head];
+			return res.end(`diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1 +1 @@\n-a\n+b\n`);
+		}
+		json({ message: 'not found' }, 404);
+	});
+	await new Promise<void>((resolve) => forgejo.listen(0, '127.0.0.1', resolve));
+	forge = `http://127.0.0.1:${(forgejo.address() as AddressInfo).port}`;
+});
+
+test.afterAll(() => forgejo.close());
+
+test('red CI on a live goal\'s main is a card: each failure with its mark, and Rerun once all are known flakes', async ({ page }) => {
+	test.setTimeout(300_000);
+	await setCommands(page, fake);
+	await page.goto('/?section=connection');
+	await page.getByLabel('Forgejo base URL').fill(forge);
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await page.getByLabel(/access token/).fill(TOKEN);
+	await page.getByRole('button', { name: 'Sign in' }).click();
+	await expect(page.getByTestId('auth')).toContainText('Signed in as me');
+	const dir = scratch('inbox-ci-');
+	const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd: dir });
+	git('init', '-q');
+	writeFileSync(join(dir, 'a.txt'), 'a\n');
+	git('add', '.');
+	git('commit', '-qm', 'base');
+	// origin names the Forgejo repository; fetches and pushes go to a bare repository.
+	const bare = scratch('inbox-ci-origin-');
+	execFileSync('git', ['init', '-q', '--bare', '-b', 'main'], { cwd: bare });
+	git('remote', 'add', 'origin', `${forge}/rh/anvil.git`);
+	git('config', `url.${bare}.insteadOf`, `${forge}/rh/anvil.git`);
+	git('push', '-q', '-u', 'origin', 'main');
+	git('remote', 'set-head', 'origin', 'main');
+	const sessions: string[] = [];
+	try {
+		expect((await api(page, 'LocalService/AddRepo', { path: dir })).ok()).toBe(true);
+		const issue = async (title: string, body: string) => (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title, body })).json()).issue.id as string;
+		const flaky = await issue('Flaky: tests::slow_one', 'It times out now and then.');
+		// A live goal in the repository: a One-shot of a saved issue.
+		const shot = await api(page, 'GoalService/OneShot', { issueId: await issue('Write the readme', 'The readme is missing.'), kind: 'claude', openPr: false });
+		expect(shot.ok(), await shot.text()).toBe(true);
+		sessions.push((await shot.json()).sessionId);
+
+		// The watcher (every minute) makes the card: one failure touched by main's change, one a known flake; no Rerun.
+		const row = page.getByTestId('inbox-ci');
+		await expect(async () => {
+			await page.goto('/inbox');
+			await expect(row).toContainText('CI red on main: 2 failures', { timeout: 1000 });
+		}).toPass({ timeout: 120_000 });
+		await row.click();
+		const failures = page.getByTestId('ci-failure');
+		await expect(failures.filter({ hasText: 'tests::adds_up' }).getByTestId('ci-mark')).toHaveText('touched by the change');
+		await expect(failures.filter({ hasText: 'tests::slow_one' }).getByTestId('ci-mark')).toHaveText('known flake');
+		await expect(failures.first()).toContainText('assertion `left == right` failed');
+		await expect(page.getByRole('button', { name: 'Rerun' })).toHaveCount(0);
+		await expect(page.getByText('Not every failure is a known flake')).toBeVisible();
+		// The flake's issue has the occurrence.
+		const history = await (await api(page, 'IssueService/GetIssue', { id: flaky })).json();
+		expect(JSON.stringify(history)).toContain('Failed again on main at `main1`');
+
+		// main moves on and only the flake fails: Rerun runs the failing job again.
+		ci.head = 'main2';
+		await expect(failures).toHaveCount(1, { timeout: 120_000 });
+		await expect(failures.getByTestId('ci-mark')).toHaveText('known flake');
+		await page.getByRole('button', { name: 'Rerun' }).click();
+		await expect(page.getByRole('status').filter({ hasText: 'CI runs again' })).toBeVisible();
+		expect(ci.reruns).toEqual(['/api/v1/repos/rh/anvil/actions/jobs/20/rerun']);
+	} finally {
+		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
+		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await api(page, 'AuthService/ClearToken', {});
 		await setCommands(page, '');
 	}
 });

@@ -77,8 +77,29 @@ impl IssueService for IssueSvc {
         request: ServiceRequest<'_, FileIssueRequest>,
     ) -> ServiceResult<FileIssueResponse> {
         let r = request.to_owned_message();
-        let issue = self.issues.file(&r.id).await.map_err(app_error)?;
+        let issue = self
+            .issues
+            .file(&r.id, r.initiative_id, &r.priority)
+            .await
+            .map_err(app_error)?;
         Response::ok(FileIssueResponse {
+            issue: Some(issue).into(),
+            ..Default::default()
+        })
+    }
+
+    async fn set_issue_lane(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetIssueLaneRequest>,
+    ) -> ServiceResult<SetIssueLaneResponse> {
+        let r = request.to_owned_message();
+        let issue = self
+            .issues
+            .set_lane(&r.id, r.initiative_id, &r.priority)
+            .await
+            .map_err(app_error)?;
+        Response::ok(SetIssueLaneResponse {
             issue: Some(issue).into(),
             ..Default::default()
         })

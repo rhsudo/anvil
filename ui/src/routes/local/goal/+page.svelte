@@ -1,8 +1,9 @@
 <!--
-	One goal (goals/group-sessions): its state and links, its groups with their steps and one button each (Start group,
-	Open session or why it is locked, and Group done for any group not done; Anvil decides), what its finish_group runs and whether it passed, Skip
+	One goal (goals/group-sessions): its state and links, Start goal (Resume goal once a group has run) for its next
+	group while none runs, its groups with their steps (Open session or why it is locked, and Group done for any group
+	not done and not waiting on an open PR; Anvil decides), "All groups complete" with the PR once every group is in, what its finish_group runs and whether it passed, Skip
 	for a red test that fails on the base too, your corrections, End goal here and Continue as new goal, and each stage
-	(interview, facts, plan, a group's plan and its review before Close) as markdown. Copy as Markdown copies the
+	(interview, facts, plan, a group's plan and its checkpoint: commits, CI, review and verdicts) as markdown. Copy as Markdown copies the
 	whole goal.
 -->
 <script lang="ts">
@@ -34,7 +35,7 @@
 	const pill = 'inline-flex h-[18px] flex-none items-center rounded-[var(--ds-radius)] border border-current/40 px-1.5 font-sans text-[11px] leading-none';
 	/** The reason typed for skipping each red test command, by group and command. */
 	let skipReason = $state<Record<string, string>>({});
-	const finishing: Record<string, string> = { tests: 'running the touched tests', base: 'running the red tests on the base', review: 'reviewing the commits' };
+	const finishing: Record<string, string> = { push: "pushing to the goal's PR", ci: 'waiting for CI and the review' };
 
 	async function act(work: () => Promise<unknown>) {
 		busy = true;
@@ -76,6 +77,14 @@
 	});
 
 	const g = $derived(got?.goal);
+	// The group Start goal / Resume goal starts: the first that can start, while none runs.
+	const next = $derived(working ? undefined : got?.groups.find((x) => x.state === 'not_started' && !x.locked));
+	// Every group's work is in: the goal's open PR (a closed group's) waits for the reader's review.
+	const ready = $derived(
+		got?.groups.length && got.groups.every((x) => x.state === 'closed' || x.state === 'done' || x.state === 'carried')
+			? got.groups.findLast((x) => x.state === 'closed' && x.prOpen)
+			: undefined,
+	);
 	const goalLink = (other: string) => `${resolve('/local/goal')}?id=${encodeURIComponent(other)}`;
 	function decision(stage: string, json: string) {
 		const j = JSON.parse(json || '{}') as { decision?: string; group?: number };
@@ -181,6 +190,24 @@
 				</div>
 			{/if}
 
+			{#if ready}
+				<div class="border-b border-border px-6 py-3" data-testid="goal-ready">
+					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the goal's PR on Forgejo -->
+					<p class="m-0">All groups complete: <a class="text-[var(--ds-brand)] underline" href={ready.prUrl} target="_blank" rel="noreferrer">PR #{ready.prUrl.split('/').at(-1)}</a> is ready for your review.</p>
+				</div>
+			{/if}
+			{#if next}
+				<!-- The goal starts (or resumes) at its next group; each group that closes starts the next in the same session. -->
+				<div class="flex flex-wrap gap-2 border-b border-border px-6 py-3" data-testid="goal-start">
+					{#if got.groups.every((x) => x.state === 'not_started')}
+						<button type="button" class={btn('primary')} disabled={busy} onclick={() => startGroup(next.n, 'claude')}>Start goal with Claude Code</button>
+						<button type="button" class={btn()} disabled={busy} onclick={() => startGroup(next.n, 'pi')}>Start with pi</button>
+					{:else}
+						<button type="button" class={btn('primary')} disabled={busy} onclick={() => startGroup(next.n, 'claude')}>Resume goal with Claude Code</button>
+						<button type="button" class={btn()} disabled={busy} onclick={() => startGroup(next.n, 'pi')}>Resume with pi</button>
+					{/if}
+				</div>
+			{/if}
 			{#if got.groups.length}
 				<div aria-label="Groups" role="group">
 					{#each got.groups as x (x.n)}
@@ -195,20 +222,20 @@
 								<span class="flex flex-none items-center gap-2" data-testid="group-action">
 									{#if x.state === 'running' && x.sessionId}
 										<button type="button" class={btn('primary')} onclick={() => openSession(x.sessionId)}>Open session</button>
-									{:else if x.state === 'not_started' && !x.locked}
-										<button type="button" class={btn('primary')} disabled={busy} onclick={() => startGroup(x.n, 'claude')}>Start group with Claude Code</button>
-										<button type="button" class={btn()} disabled={busy} onclick={() => startGroup(x.n, 'pi')}>Start with pi</button>
 									{/if}
-									<!-- Any group not done yet: its work landed elsewhere, or it isn't needed. -->
-									{#if x.state !== 'done' && x.state !== 'carried'}
+									<!-- Any group not done yet: its work landed elsewhere, or it isn't needed. A closed group on an open PR
+									     is done by that PR's merge, so it has nothing to click. -->
+									{#if x.state !== 'done' && x.state !== 'carried' && !(x.state === 'closed' && x.prOpen)}
 										<button type="button" class={btn()} disabled={busy} onclick={() => act(() => goal.groupDone({ goalId: id, n: x.n }))}>Group done</button>
 									{/if}
 								</span>
 							</summary>
 							<div class="flex flex-col gap-2 px-6 py-3">
 								{#if x.state === 'closed'}
-									{#if x.prUrl}
-										<p class="m-0 {caption}">Its commits are on the goal's PR, which waits for your merge (checked every minute). The next group starts in the goal's session, on the same branch.</p>
+									{#if x.prUrl && !x.prOpen}
+										<p class="m-0 text-[length:var(--type-control)] text-[var(--ds-warning)]">Its PR was closed without a merge: Group done ends the group.</p>
+									{:else if x.prUrl}
+										<p class="m-0 {caption}">Its commits are on the goal's PR, waiting for your merge (checked every minute){ready ? '.' : '. The next group starts in the goal\'s session, on the same branch.'}</p>
 									{:else}
 										<p class="m-0 text-[length:var(--type-control)] text-[var(--ds-warning)]">Nothing is merged: the next group starts on this group's branch.</p>
 									{/if}
@@ -317,7 +344,7 @@
 				<details class="group/s border-b border-border/50" data-testid="stage">
 					<summary class={bar}>
 						<svg class="size-3.5 flex-none -rotate-90 text-muted-foreground group-open/s:rotate-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
-						<span class="min-w-0 flex-1 truncate text-[15px] font-semibold text-foreground/70">{s.stage} {s.n}</span>
+						<span class="min-w-0 flex-1 truncate text-[15px] font-semibold text-foreground/70">{s.stage === 'review' ? 'checkpoint' : s.stage} {s.n}</span>
 						<span class={tag}>{decision(s.stage, s.json)}</span>
 					</summary>
 					<div {@attach fences} class="anvil-markdown px-6 py-3">

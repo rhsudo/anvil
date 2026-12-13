@@ -21,7 +21,8 @@ use crate::local::notify::{FLUSH_EVERY, IDLE};
 use crate::local::terminals::Terminals;
 use crate::otp::{CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, Reply};
 use crate::proto::anvil::v1::{
-    InboxChoice, InboxMessage, InboxQuestion, InboxStep, InboxTag, InboxThread, WatchInboxResponse,
+    InboxChoice, InboxCi, InboxFailure, InboxMessage, InboxQuestion, InboxStep, InboxTag,
+    InboxThread, WatchInboxResponse,
 };
 use crate::{casts, requests};
 
@@ -145,6 +146,12 @@ impl Inbox {
         let m = msg::Release(message_id.to_owned());
         self.server.send(m).await.map_err(down)?
     }
+
+    /// Rerun on a red CI card of known flakes alone: how it ran again.
+    pub async fn rerun_ci(&self, id: &str) -> Result<String, AppError> {
+        let m = msg::RerunCi(id.to_owned());
+        self.server.send(m).await.map_err(down)?
+    }
 }
 
 pub mod msg {
@@ -155,6 +162,7 @@ pub mod msg {
     pub struct Answer(pub String, pub Vec<(String, Vec<String>)>);
     pub struct Release(pub String);
     pub struct Take(pub String);
+    pub struct RerunCi(pub String);
 
     requests!(InboxServer, Call {
         Start => Result<Sent, AppError>;
@@ -162,6 +170,7 @@ pub mod msg {
         Answer => Result<Sent, AppError>;
         Release => Result<(), AppError>;
         Take => Result<String, AppError>;
+        RerunCi => Result<String, AppError>;
     });
     casts!(InboxServer, Cast {});
 }
@@ -176,6 +185,8 @@ pub struct InboxServer {
     waking: HashMap<String, Vec<(String, String)>>,
     /// The manual steps waiting for the reader, as last published: a ledger change republishes only when they differ.
     steps: Vec<InboxStep>,
+    /// The red CI cards, as last published (the same).
+    ci: Vec<InboxCi>,
 }
 
 /// The inbox's own timer: look again for idle tagged sessions; and the ledger moved on (its watch handed back, to
@@ -240,6 +251,50 @@ async fn asked_steps(pool: &SqlitePool) -> Result<Vec<InboxStep>, AppError> {
         .collect())
 }
 
+/// Each CI target's last run while it is red (`local::notify::cards`), newest first.
+async fn ci_cards(pool: &SqlitePool) -> Result<Vec<InboxCi>, AppError> {
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT subject_id, to_json, at_ms FROM events e WHERE subject = 'ci' AND action = 'ci_card' \
+         AND id = (SELECT MAX(id) FROM events WHERE subject = 'ci' AND action = 'ci_card' AND subject_id = e.subject_id) \
+         ORDER BY id DESC",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, j, at)| {
+            let j: Value = serde_json::from_str(&j).ok()?;
+            (j["result"] == "failed").then_some(())?;
+            let text = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_owned();
+            Some(InboxCi {
+                id,
+                repo: text(&j, "repo"),
+                target: text(&j, "target"),
+                url: text(&j, "url"),
+                sha: text(&j, "sha"),
+                at: ms_iso(at),
+                rerun: j["rerun"].as_bool().unwrap_or_default(),
+                failures: j["failures"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|f| InboxFailure {
+                        check: text(f, "check"),
+                        test: text(f, "test"),
+                        location: text(f, "location"),
+                        error: text(f, "error"),
+                        job_id: f["job_id"].as_i64().unwrap_or_default(),
+                        mark: text(f, "mark"),
+                        issue_id: text(f, "issue_id"),
+                        ..Default::default()
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+        })
+        .collect())
+}
+
 impl GenServer for InboxServer {
     type Args = (
         SqlitePool,
@@ -257,6 +312,7 @@ impl GenServer for InboxServer {
     ) -> Result<Self, String> {
         watch_ledger(ledger.watch(), ctx);
         let steps = asked_steps(&pool).await.map_err(|e| format!("{e:?}"))?;
+        let ci = ci_cards(&pool).await.map_err(|e| format!("{e:?}"))?;
         let me = Self {
             pool,
             ledger,
@@ -264,6 +320,7 @@ impl GenServer for InboxServer {
             list,
             waking: HashMap::new(),
             steps,
+            ci,
         };
         me.publish().await.map_err(|e| format!("{e:?}"))?;
         Ok(me)
@@ -273,16 +330,16 @@ impl GenServer for InboxServer {
         match info {
             Info::Wake => self.wake(me).await,
             Info::Ledger(rx) => {
-                match asked_steps(&self.pool).await {
-                    Ok(steps) if steps != self.steps => {
-                        self.steps = steps;
+                match tokio::try_join!(asked_steps(&self.pool), ci_cards(&self.pool)) {
+                    Ok((steps, ci)) if steps != self.steps || ci != self.ci => {
+                        (self.steps, self.ci) = (steps, ci);
                         if let Err(e) = self.publish().await {
                             eprintln!("anvil: sending the inbox failed: {e:?}");
                         }
                     }
                     Ok(_) => {}
                     Err(e) => {
-                        eprintln!("anvil: reading the steps waiting for the reader failed: {e:?}")
+                        eprintln!("anvil: reading what waits for the reader failed: {e:?}")
                     }
                 }
                 // A dropped ledger (Anvil stopping) ends the watch.
@@ -713,6 +770,7 @@ impl InboxServer {
         .await?;
         let mut out = WatchInboxResponse {
             steps: self.steps.clone(),
+            ci: self.ci.clone(),
             ..Default::default()
         };
         for (id, repo, subject, updated) in threads {
@@ -922,6 +980,18 @@ impl HandleCall<msg::Answer> for InboxServer {
             }
         }
         Reply::now(self.done(r).await)
+    }
+}
+
+impl HandleCall<msg::RerunCi> for InboxServer {
+    async fn handle_call(
+        &mut self,
+        msg::RerunCi(id): msg::RerunCi,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, msg::RerunCi> {
+        // Off the loop: Forgejo, or a push, takes a while.
+        let (pool, ledger) = (self.pool.clone(), self.ledger.clone());
+        Reply::off(async move { crate::local::notify::cards::rerun(&pool, &ledger, &id).await })
     }
 }
 

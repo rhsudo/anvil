@@ -204,9 +204,9 @@ Facts: 2
 /** A saved issue set up as a goal (facts accepted, plan approved, Close): the goal page. */
 const VERDICTS = 'Each finding: Not a bug, the sample review names files this change never touched.';
 
-// The end of a group (goals/before-close-a-group-finishes-through-an): finish_group runs the touched tests (none in
-// these repositories) and the review, whose findings come from the fake pi; the verdicts are recorded, and the second
-// finish_group reruns only the tests. Close shows only then.
+// The end of a group: finish_group runs no test here. It pushes to the goal's PR when origin is on Forgejo, then waits
+// for CI there and the review, whose findings come from the fake pi. The verdicts are recorded, and the next
+// finish_group waits for CI only, then closes the group itself: Close never shows.
 async function finishThroughAnvil(page: Page) {
 	await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeHidden();
 	await say(page, 'finish Adds made.txt.');
@@ -221,6 +221,7 @@ async function finishThroughAnvil(page: Page) {
 	await say(page, 'finish Adds made.txt.');
 	await expect(screen(page)).toContainText('answer: finished');
 	await expect(screen(page)).toContainText('group 1 is closed');
+	await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeHidden();
 }
 
 async function setUpGoal(page: Page, dir: string, sessions: string[]) {
@@ -275,7 +276,7 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, and i
 
 		// Start group: a group session working at once (the goal's plan is approved: no plan mode), its steps beside
 		// the terminal.
-		await groups.first().getByRole('button', { name: 'Start group with Claude Code' }).click();
+		await page.getByRole('button', { name: 'Start goal with Claude Code' }).click();
 		await toSessionPage(page);
 		sessions.push(sessionId(page));
 		await expect(screen(page)).toContainText('Use the group-session skill');
@@ -479,6 +480,11 @@ test.beforeAll(async () => {
 		}
 		if (path === '/api/v1/repos/rh/anvil/pulls/1') return json(pr());
 		if (path === '/api/v1/repos/rh/anvil/statuses/head-sha') return json([]);
+		// CI is green at every commit finish_group pushes.
+		if (path.startsWith('/api/v1/repos/rh/anvil/statuses/')) {
+			const sha = path.split('/').at(-1);
+			return json([{ id: 1, context: 'checks', status: 'success', state: 'success', sha, target_url: '', description: '', created_at: '2026-12-12T00:00:00Z', updated_at: '2026-12-12T00:00:00Z' }]);
+		}
 		if (path === '/api/v1/repos/rh/anvil/actions/runs') {
 			const runs = ciFailed ? [{ id: 9, index_in_repo: 9, workflow_id: 'pr.yml', event: 'pull_request', title: 'Change', commit_sha: 'head-sha' }] : [];
 			return json({ total_count: runs.length, workflow_runs: runs });
@@ -517,7 +523,7 @@ test('with origin on Forgejo, one PR and one session run both groups, each with 
 	try {
 		await setUpGoal(page, dir, sessions);
 		const groups = page.getByTestId('group');
-		await groups.first().getByRole('button', { name: 'Start group with Claude Code' }).click();
+		await page.getByRole('button', { name: 'Start goal with Claude Code' }).click();
 		await toSessionPage(page);
 		sessions.push(sessionId(page));
 		await expect(screen(page)).toContainText('ready');
@@ -532,30 +538,35 @@ test('with origin on Forgejo, one PR and one session run both groups, each with 
 		const steps = page.getByRole('complementary', { name: 'Steps' });
 		await steps.getByRole('checkbox', { name: /1\.2 Look at it/ }).check();
 		await finishThroughAnvil(page);
+		await expect(screen(page)).toContainText('CI is green at the head');
 		// The goal is the session: group 2 starts here at once, and records its plan (no approval).
 		await expect(screen(page)).toContainText('Group 2 has started');
 		await say(page, 'tool record_plan {"plan":"Write b.txt beside made.txt."}');
 		await expect(screen(page)).toContainText('answer: recorded');
 
-		// One PR for the goal, opened when group 1 started (`WIP:` while group 2 runs); Close wrote group 1's text in.
+		// One PR for the goal, opened when group 1 started (`WIP:` while group 2 runs); its close wrote group 1's checkpoint in.
 		expect(pulls).toHaveLength(1);
 		expect(String(pulls[0].title)).toBe('WIP: Add the file');
 		const branch = String(pulls[0].head);
 		expect(pulls[0].base).toBe('main');
 		const body = String(pulls[0].body);
 		expect(body).toContain('Adds made.txt.');
-		expect(body).toContain('## Review before Close');
+		expect(body).toContain('## Checkpoints');
+		expect(body).toContain('### Group 1: The file');
 		expect(body).toContain('## Verdicts');
 		expect(body).toContain(VERDICTS);
 		expect(git(bare, 'rev-parse', branch)).toBe(git(dir, 'rev-parse', branch));
 		await page.getByRole('link', { name: 'Open the goal' }).click();
 		await expect(groups.first()).toContainText('closed');
 		await expect(groups.first().getByRole('link', { name: 'PR' })).toHaveAttribute('href', `${forge}/rh/anvil/pulls/1`);
-		// A stage's header: its name and number, then what was decided as a tag.
-		const review = page.getByTestId('stage').filter({ hasText: /review 1\s*group 1/ });
+		// A checkpoint's header: its number, then its group as a tag.
+		const review = page.getByTestId('stage').filter({ hasText: /checkpoint 1\s*group 1/ });
 		await review.locator('summary').click();
 		await expect(review).toContainText(VERDICTS);
 		await expect(groups.first()).toContainText("Its commits are on the goal's PR");
+		// Closed on an open PR: its merge makes it done, so there is nothing to click; group 2 still runs.
+		await expect(groups.first().getByRole('button', { name: 'Group done' })).toHaveCount(0);
+		await expect(page.getByTestId('goal-ready')).toHaveCount(0);
 		// Group 2: the same PR and the same session, and each group's plan on the page.
 		await expect(groups.nth(1)).toContainText('running');
 		await expect(groups.nth(1).getByRole('link', { name: 'PR' })).toHaveAttribute('href', `${forge}/rh/anvil/pulls/1`);
@@ -573,11 +584,20 @@ test('with origin on Forgejo, one PR and one session run both groups, each with 
 			await expect(groups.first().getByTestId('group-history')).toContainText('CI failed on #1: test', { timeout: 1000 });
 		}).toPass({ timeout: 90_000 });
 
-		// Merged: the next read shows group 1 done; group 2 goes on in the goal's session.
+		// Group 2's work lands elsewhere (Group done): every group is in, so the goal's PR is ready for review, and the
+		// closed group on it has nothing to click.
+		await groups.nth(1).getByRole('button', { name: 'Group done' }).click();
+		await expect(groups.nth(1)).toContainText('done');
+		await expect(page.getByTestId('goal-ready')).toContainText('All groups complete: PR #1 is ready for your review.');
+		await expect(page.getByTestId('goal-ready').getByRole('link', { name: 'PR #1' })).toHaveAttribute('href', `${forge}/rh/anvil/pulls/1`);
+		await expect(groups.first()).not.toContainText('The next group starts');
+		await expect(groups.first().getByRole('button', { name: 'Group done' })).toHaveCount(0);
+
+		// Merged: the next read shows group 1 done, and nothing waits on the PR.
 		merged = true;
 		await page.reload();
 		await expect(groups.first()).toContainText('done');
-		await expect(groups.nth(1)).toContainText('running');
+		await expect(page.getByTestId('goal-ready')).toHaveCount(0);
 	} finally {
 		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
 		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);

@@ -343,13 +343,15 @@ impl Itsaplan {
     }
 
     /// A new issue in the project's first backlog column (else its first unstarted one, else its first): its id and key.
-    /// `kind` names an issue type (Bug, Task…); one the project lacks leaves the issue without a type.
+    /// `kind` names an issue type (Bug, Task…); one the project lacks leaves the issue without a type. `lane` is set
+    /// in the same call (see `lane`).
     pub async fn create(
         &self,
         r#ref: &str,
         title: &str,
         body: &str,
         kind: &str,
+        lane: &host::Lane,
     ) -> Result<(i64, String), AppError> {
         let c = self.client().await?;
         let project = c.project(r#ref).await?;
@@ -367,7 +369,7 @@ impl Itsaplan {
                 AppError::Precondition(format!("itsaplan project {ref} has no columns."))
             })?;
         let made = c
-            .create_issue(r#ref, title, body, column.id, type_id)
+            .create_issue(r#ref, title, body, column.id, type_id, lane)
             .await?;
         Ok((made.id, made.identifier))
     }
@@ -477,9 +479,7 @@ impl Itsaplan {
                         "bulk needs an initiative or a priority to set.".into(),
                     ));
                 }
-                if !priority.is_empty()
-                    && !["urgent", "high", "medium", "low"].contains(&priority.as_str())
-                {
+                if !priority.is_empty() && !PRIORITIES.contains(&priority.as_str()) {
                     return Err(AppError::Invalid(format!(
                         "No priority {priority:?}: urgent, high, medium or low."
                     )));
@@ -570,7 +570,9 @@ impl Itsaplan {
                 title,
                 body,
             } => {
-                let (id, key) = self.create(project, title, body, "").await?;
+                let (id, key) = self
+                    .create(project, title, body, "", &host::Lane::default())
+                    .await?;
                 let made = format!("Created {key} in {project}.");
                 (vec![(id, key)], made)
             }
@@ -676,6 +678,51 @@ impl Itsaplan {
             return Err(AppError::Invalid("Write a comment first.".into()));
         }
         Ok(self.client().await?.comment(id, body).await?)
+    }
+
+    /// A lane for project `ref`: initiative `id` (0: none) with its title, checked to be the project's, and `priority`
+    /// (empty: none), checked to be one of itsaplan's.
+    pub async fn lane(&self, r#ref: &str, id: i64, priority: &str) -> Result<host::Lane, AppError> {
+        let priority = priority.trim().to_lowercase();
+        if !priority.is_empty() && !PRIORITIES.contains(&priority.as_str()) {
+            return Err(AppError::Invalid(format!(
+                "No priority {priority:?}: urgent, high, medium or low."
+            )));
+        }
+        let title = if id == 0 {
+            String::new()
+        } else {
+            // By id, not from the project's list, which itsaplan pages.
+            let c = self.client().await?;
+            let (found, project) = tokio::join!(c.initiative(id), c.project(r#ref));
+            let project = project?.project.id;
+            match found {
+                Ok(i) if i.project_id == project => i.title,
+                Err(f) if f.kind != HostFailure::NotFound => return Err(f.into()),
+                _ => return Err(AppError::Invalid(format!("No initiative {id} in {ref}."))),
+            }
+        };
+        Ok(host::Lane {
+            id,
+            title,
+            priority,
+        })
+    }
+
+    /// Sets an issue's lane and priority on itsaplan: its marker after the write, so the mirror doesn't read Anvil's
+    /// own change back as a teammate's.
+    pub async fn set_lane(
+        &self,
+        issue: i64,
+        lane: &host::Lane,
+    ) -> Result<Option<String>, AppError> {
+        let c = self.client().await?;
+        c.set_lane(issue, lane).await?;
+        let scope = format!("issue:{issue}");
+        Ok(c.revs(std::slice::from_ref(&scope))
+            .await
+            .ok()
+            .and_then(|mut r| r.remove(&scope)))
     }
 
     /// Moves an issue to another column of its project.
@@ -862,6 +909,9 @@ pub async fn reference(pool: &SqlitePool, issue: &str) -> Result<Option<(i64, St
             .await?,
     )
 }
+
+/// itsaplan's priorities, most pressing first.
+pub const PRIORITIES: [&str; 4] = ["urgent", "high", "medium", "low"];
 
 /// An agent's request to write to itsaplan, as `propose_itsaplan` takes it.
 #[derive(Default)]

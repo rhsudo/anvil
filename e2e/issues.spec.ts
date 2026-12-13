@@ -531,3 +531,100 @@ test('Save as written keeps the reader’s own issue and opens it', async ({ pag
 		await cleanup(page, dir);
 	}
 });
+
+// Lane and priority (goals/anvil-does-the-upkeep-the-repository-ses group 6): in a repository linked to an itsaplan
+// project, the reader files with a lane (one of the project's initiatives) and a priority, set in the same create, then
+// changes the lane on the issue. Against a small fake itsaplan; the Anvil server calls it, not the browser.
+const ITSAPLAN_KEY = ['itsaplan-', 'e2e-lane-', '4'.repeat(10)].join('');
+const lanes = { initiative: null as null | { id: number; title: string }, priority: null as null | string, writes: [] as string[] };
+const initiatives = [
+	{ id: 7, title: 'Workflow into Anvil', status: 'active' },
+	{ id: 9, title: 'Upkeep', status: 'active' }
+];
+let laneServer: Server;
+let laneUrl = '';
+
+test.beforeAll(async () => {
+	const project = { id: 3, teamId: 1, teamName: 'Core', teamRef: 'core', key: 'ANV', ref: 'core.ANV', name: 'Anvil', description: '' };
+	const answer = (path: string, query: URLSearchParams): unknown => {
+		if (path === '/me') return { authenticated: true, user: { id: 'u-1', name: 'Rae Holt', email: 'rae@example.test', timezone: 'UTC', isAgent: false } };
+		if (path === '/projects') return [project];
+		if (path === '/projects/core.ANV')
+			return { project, columns: [{ id: 10, name: 'Backlog', stateType: 'backlog' }], issueTypes: [{ id: 3, name: 'Task' }], assignees: [] };
+		if (path === '/projects/core.ANV/issues' || path === '/projects/core.ANV/cycles' || path === '/projects/core.ANV/documents') return [];
+		if (path === '/projects/core.ANV/initiatives') return { items: initiatives, total: initiatives.length, page: 1, pageSize: 100 };
+		const one = initiatives.find((i) => path === `/initiatives/${i.id}`);
+		if (one) return { ...one, projectId: 3, description: '', ownerUserId: null, priority: null, startDate: null };
+		if (path === '/issues/40')
+			return { id: 40, projectId: 3, identifier: 'ANV-40', title: 'Tidy the board', description: '', columnId: 10, assigneeUserId: null, subtasks: [], checklists: [], ...lanes };
+		if (path === '/sync/rev') return { revs: Object.fromEntries((query.get('scopes') ?? '').split(',').map((s) => [s, String(lanes.writes.length)])) };
+		return undefined;
+	};
+	laneServer = createServer((req, res) => {
+		const u = new URL(req.url ?? '/', 'http://fake');
+		res.setHeader('content-type', 'application/json');
+		if (req.headers['x-api-key'] !== ITSAPLAN_KEY) {
+			res.statusCode = 401;
+			return res.end('{"error":"Invalid API key"}');
+		}
+		if (req.method !== 'GET') {
+			let sent = '';
+			req.on('data', (c) => (sent += c));
+			req.on('end', () => {
+				lanes.writes.push(`${req.method} ${u.pathname} ${sent}`);
+				// Made as itsaplan makes it, so the issue reads back the same.
+				const b = JSON.parse(sent || '{}');
+				if ('initiativeId' in b) lanes.initiative = initiatives.find((i) => i.id === b.initiativeId) ?? null;
+				if ('priority' in b) lanes.priority = b.priority;
+				res.statusCode = req.method === 'POST' ? 201 : 200;
+				res.end(JSON.stringify(req.method === 'POST' ? { id: 40, identifier: 'ANV-40' } : { id: 40 }));
+			});
+			return;
+		}
+		const body = answer(u.pathname, u.searchParams);
+		res.statusCode = body === undefined ? 404 : 200;
+		res.end(JSON.stringify(body ?? { error: 'Not found' }));
+	});
+	await new Promise<void>((resolve) => laneServer.listen(0, '127.0.0.1', resolve));
+	laneUrl = `http://127.0.0.1:${(laneServer.address() as AddressInfo).port}`;
+});
+
+test.afterAll(() => laneServer.close());
+
+test('an issue is filed on itsaplan with a lane and a priority, and its lane changes on the issue', async ({ page }) => {
+	const dir = repo();
+	expect((await api(page, 'ItsaplanService/SignIn', { url: laneUrl, key: ITSAPLAN_KEY })).ok()).toBe(true);
+	try {
+		const added = await (await api(page, 'LocalService/AddRepo', { path: dir })).json();
+		expect((await api(page, 'ItsaplanService/LinkRepository', { path: added.path, project: 'core.ANV' })).ok()).toBe(true);
+		const made = await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type: 'work', title: 'Tidy the board', body: 'Old cards.' })).json();
+		await page.goto(`/local/issue?id=${made.issue.id}`);
+
+		// Picked beside File on itsaplan, and set in the same create.
+		const laneRow = page.getByTestId('issue-lane');
+		await expect(laneRow.getByLabel('Lane').getByRole('option', { name: 'Upkeep' })).toBeAttached();
+		await laneRow.getByLabel('Lane').selectOption({ label: 'Workflow into Anvil' });
+		await laneRow.getByLabel('Priority').selectOption({ label: 'High' });
+		await page.getByRole('button', { name: 'File on itsaplan' }).click();
+		await expect(page.getByTestId('itsaplan-key')).toHaveText('ANV-40');
+		expect(lanes.writes[0]).toContain('POST /projects/core.ANV/issues');
+		expect(JSON.parse(lanes.writes[0].split(' ').slice(2).join(' '))).toMatchObject({ initiativeId: 7, priority: 'high' });
+		await expect(laneRow.getByLabel('Lane')).toHaveValue('7');
+		await expect(laneRow.getByLabel('Priority')).toHaveValue('high');
+
+		// Changed on the issue: written to itsaplan, and the issue shows it.
+		await laneRow.getByLabel('Lane').selectOption({ label: 'Upkeep' });
+		await expect.poll(() => lanes.writes.at(-1)).toBe('PATCH /issues/40 {"initiativeId":9,"priority":"high"}');
+		await expect(laneRow.getByLabel('Lane')).toHaveValue('9');
+		await expect(page.getByTestId('timeline-entry').filter({ hasText: 'Upkeep' })).toBeVisible();
+
+		// Signed out, the repository still linked: the issue page shows no lanes to offer, and no alert.
+		await api(page, 'ItsaplanService/SignOut', {});
+		await page.reload();
+		await expect(page.getByTestId('itsaplan-key')).toHaveText('ANV-40');
+		await expect(page.getByRole('alert')).toHaveCount(0);
+	} finally {
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await api(page, 'ItsaplanService/SignOut', {});
+	}
+});

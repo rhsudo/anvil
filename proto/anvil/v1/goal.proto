@@ -113,6 +113,9 @@ message GoalGroup {
   repeated string skips = 16;
   // The step whose verify the agent is running now; empty when none.
   string verifying = 17;
+  // Its PR is open and watched: its merge makes the group done. False once the PR merged or was closed unmerged
+  // (pr_url stays, as the group's link).
+  bool pr_open = 18;
 }
 
 message GoalCorrection {

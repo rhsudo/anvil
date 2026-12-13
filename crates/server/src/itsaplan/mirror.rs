@@ -22,6 +22,10 @@ use crate::{casts, requests};
 const WATCHED: &str = "SELECT m.goal_id FROM itsaplan_mirror m JOIN goals g ON g.id = m.goal_id \
      WHERE g.progress = 'ready'";
 
+/// The itsaplan issues of open Anvil issues, whose lane and priority follow itsaplan: id, lane, priority and marker.
+const LANES: &str = "SELECT ii.itsaplan_id, ii.lane_id, ii.lane, ii.priority, ii.rev FROM itsaplan_issues ii \
+     JOIN issues i ON i.id = ii.issue_id WHERE i.state IN ('open', 'in_progress') AND i.archived_ms IS NULL";
+
 /// The longest a failed write waits before it is tried again.
 const MAX_WAIT_MS: i64 = 10 * 60 * 1000;
 
@@ -526,7 +530,9 @@ impl Itsaplan {
         .fetch_all(&self.pool)
         .await?;
         let mirrored: Vec<String> = sqlx::query_scalar(WATCHED).fetch_all(&self.pool).await?;
-        if waiting.is_empty() && mirrored.is_empty() {
+        let lanes: Vec<(i64, i64, String, String, Option<String>)> =
+            sqlx::query_as(LANES).fetch_all(&self.pool).await?;
+        if waiting.is_empty() && mirrored.is_empty() && lanes.is_empty() {
             return Ok((0, vec![]));
         }
         // Signed out: the writes wait, and the goal page counts them.
@@ -569,6 +575,7 @@ impl Itsaplan {
             }
         }
         self.watch_mirrored(&c).await?;
+        notes.extend(self.watch_lanes(&c, &lanes).await?);
         Ok((sent, notes))
     }
 
@@ -594,6 +601,65 @@ impl Itsaplan {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// The open Anvil issues' itsaplan issues whose marker moved since Anvil last read them: their lane and priority
+    /// as itsaplan has them now, kept, and a line for the Anvil issue's history when either changed.
+    async fn watch_lanes(
+        &self,
+        c: &Client,
+        lanes: &[(i64, i64, String, String, Option<String>)],
+    ) -> Result<Vec<(i64, Value)>, AppError> {
+        let mut notes = vec![];
+        for chunk in lanes.chunks(MAX_SCOPES) {
+            let scopes: Vec<String> = chunk.iter().map(|l| format!("issue:{}", l.0)).collect();
+            let Ok(revs) = c.revs(&scopes).await else {
+                continue;
+            };
+            for ((id, lane_id, lane, priority, seen), scope) in chunk.iter().zip(&scopes) {
+                let rev = revs.get(scope).cloned();
+                if rev.is_none() || rev == *seen {
+                    continue;
+                }
+                let Ok(issue) = c.issue(*id).await else {
+                    continue;
+                };
+                let now = issue.lane();
+                sqlx::query(
+                    "UPDATE itsaplan_issues SET lane_id = ?, lane = ?, priority = ?, rev = ? WHERE itsaplan_id = ?",
+                )
+                .bind(now.id)
+                .bind(&now.title)
+                .bind(&now.priority)
+                .bind(&rev)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+                // A first read (no marker kept yet) is where the lane stands, not a change made on itsaplan.
+                if seen.is_some() && (now.id, &now.priority) != (*lane_id, priority) {
+                    let said = |t: &str| {
+                        if t.is_empty() {
+                            "none".to_owned()
+                        } else {
+                            t.to_owned()
+                        }
+                    };
+                    let made = format!(
+                        "{} is in lane {} with priority {} (was {}, {})",
+                        issue.identifier,
+                        said(&now.title),
+                        said(&now.priority),
+                        said(lane),
+                        said(priority)
+                    );
+                    notes.push((
+                        *id,
+                        json!({ "made": made, "lane": now.title, "priority": now.priority }),
+                    ));
+                }
+            }
+        }
+        Ok(notes)
     }
 
     /// Teammates' changes to the mirrored goals' issues: their title, description and column, compared with what

@@ -3,7 +3,8 @@
 	agent sessions write. A thread waits for the reader when an agent wrote last, a question is open or a message is
 	held past the agent-to-agent cap. The reader writes, tags running sessions with @, answers questions and lets held
 	messages through. Above the threads, the proposals sessions wait on (decided here with the same panels as beside the
-	terminal), and the manual steps group sessions stopped on (ticked here). Only what the reader can act on: nothing guessed (an idle session), nothing that only links out of the
+	terminal), the manual steps group sessions stopped on (ticked here), and red CI on a goal's PR or main (each failure
+	marked touched or a known flake; Rerun when all are flakes). Only what the reader can act on: nothing guessed (an idle session), nothing that only links out of the
 	app. Live from the terminals stream.
 -->
 <script lang="ts">
@@ -29,6 +30,10 @@
 	const stepKey = (s: { goalId: string; stepId: string }) => `${s.goalId} ${s.stepId}`;
 	const openedStep = $derived(page.url.searchParams.get('step') ?? '');
 	const step = $derived(inboxList.steps.find((s) => stepKey(s) === openedStep));
+	// A red CI card opened from its row: its id.
+	const openedCi = $derived(page.url.searchParams.get('ci') ?? '');
+	const ci = $derived(inboxList.ci.find((c) => c.id === openedCi));
+	let rerunHow = $state('');
 	let stepNote = $state('');
 	let repoFilter = $state('');
 	let error = $state('');
@@ -47,13 +52,15 @@
 		})
 	);
 	const repos = $derived(
-		[...new Set([...added.map((r) => r.path), ...inboxList.threads.map((t) => t.repo), ...asked.map((a) => a.s.repo), ...inboxList.steps.map((s) => s.repo)])]
+		[...new Set([...added.map((r) => r.path), ...inboxList.threads.map((t) => t.repo), ...asked.map((a) => a.s.repo), ...inboxList.steps.map((s) => s.repo), ...inboxList.ci.map((c) => c.repo)])]
 			.filter(Boolean)
 			.sort((a, b) => folderName(a).localeCompare(folderName(b)))
 	);
 	const shown = $derived(inboxList.threads.filter((t) => inRepo(t.repo)));
 	const askedShown = $derived(asked.filter((a) => inRepo(a.s.repo)));
 	const stepsShown = $derived(inboxList.steps.filter((s) => inRepo(s.repo)));
+	const ciShown = $derived(inboxList.ci.filter((c) => inRepo(c.repo)));
+	const MARK: Record<string, string> = { touched: 'touched by the change', flake: 'known flake' };
 	const proposal = $derived(asked.find((a) => a.p.sessionId === opened));
 	const openedSession = $derived(opened ? sessionOf(opened) : undefined);
 	const KIND: Record<string, string> = { issue: 'Issue', interview: 'Interview', facts: 'Facts', plan: 'Plan', draft: 'Plan', itsaplan: 'itsaplan write' };
@@ -138,7 +145,7 @@
 			<a class={btn()} href="{resolve('/inbox')}?new">New thread</a>
 		</div>
 		<ul class="min-h-0 flex-1 overflow-auto">
-			{#if askedShown.length || stepsShown.length}
+			{#if askedShown.length || stepsShown.length || ciShown.length}
 				<li class="px-3 pt-2 pb-1 font-mono text-[10.5px] tracking-wide text-muted-foreground uppercase">Waiting for you</li>
 				{#each askedShown as a (a.p.sessionId)}
 					<li>
@@ -172,6 +179,22 @@
 						</a>
 					</li>
 				{/each}
+				{#each ciShown as c (c.id)}
+					<li>
+						<a
+							class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] px-3 py-2 hover:bg-accent aria-[current=page]:bg-accent"
+							href="{resolve('/inbox')}?ci={encodeURIComponent(c.id)}"
+							aria-current={c.id === openedCi ? 'page' : undefined}
+							data-testid="inbox-ci"
+						>
+							<span class="flex items-center gap-1.5">
+								<span class="size-[7px] flex-none rounded-full bg-[var(--ds-danger)]" title="CI is red"></span>
+								<span class="truncate text-[13px] font-medium">CI red on {c.target}: {c.failures.length} {c.failures.length === 1 ? 'failure' : 'failures'}</span>
+							</span>
+							<span class="truncate font-mono text-[10.5px] text-muted-foreground">{folderName(c.repo)} · {c.sha.slice(0, 10)}</span>
+						</a>
+					</li>
+				{/each}
 				<li class="px-3 pt-2 pb-1 font-mono text-[10.5px] tracking-wide text-muted-foreground uppercase">Threads</li>
 			{/if}
 			{#each shown as t (t.id)}
@@ -198,9 +221,46 @@
 		</ul>
 	</aside>
 
-	<section class="flex min-h-0 flex-col overflow-auto" aria-label={proposalName ?? (opened ? 'Proposal' : openedStep ? 'Manual step' : creating ? 'New thread' : (thread?.subject ?? 'Thread'))}>
+	<section class="flex min-h-0 flex-col overflow-auto" aria-label={proposalName ?? (opened ? 'Proposal' : openedStep ? 'Manual step' : openedCi ? 'Red CI' : creating ? 'New thread' : (thread?.subject ?? 'Thread'))}>
 		{#if error}<p role="alert" class="m-3 text-[12.5px] text-[var(--ds-danger)]">{error}</p>{/if}
-		{#if step}
+		{#if ci}
+			<header class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] p-3">
+				<h2 class="text-[15px] font-semibold">CI red on {ci.target}</h2>
+				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the PR or commit on Forgejo -->
+				<a class="font-mono text-[10.5px] text-muted-foreground underline-offset-2 hover:underline" href={ci.url} target="_blank" rel="noreferrer"
+					>{folderName(ci.repo)} · {ci.sha.slice(0, 10)} · {time(ci.at)} ↗</a
+				>
+			</header>
+			<ol class="flex flex-col gap-2 p-3">
+				{#each ci.failures as f, i (i)}
+					<li class="flex flex-col gap-1 rounded-md border border-[var(--ds-line)] p-2.5" data-testid="ci-failure">
+						<div class="flex flex-wrap items-center gap-2 text-[12.5px]">
+							<span class="font-mono font-medium">{f.test || f.check}</span>
+							{#if f.mark}<span class="rounded bg-muted px-1.5 font-mono text-[10.5px]" data-testid="ci-mark">{MARK[f.mark] ?? f.mark}</span>{/if}
+							{#if f.location}<span class="font-mono text-[10.5px] text-muted-foreground">{f.location}</span>{/if}
+						</div>
+						{#if f.error}<pre class="m-0 overflow-auto text-[11.5px] whitespace-pre-wrap">{f.error}</pre>{/if}
+					</li>
+				{/each}
+			</ol>
+			<div class="flex items-center gap-2 px-3">
+				{#if ci.rerun}
+					<button
+						class={btn('primary')}
+						disabled={busy}
+						onclick={async () => {
+							const id = ci.id;
+							await run(async () => (rerunHow = (await inbox.rerunCi({ id })).how));
+						}}>Rerun</button
+					>
+				{:else}
+					<p class="m-0 text-[12.5px] text-muted-foreground">Not every failure is a known flake: fix the cause, or file it as "Flaky …" with the test's name.</p>
+				{/if}
+				{#if rerunHow}<p class="m-0 text-[12.5px]" role="status">CI runs again ({rerunHow}): the card goes when it passes.</p>{/if}
+			</div>
+		{:else if openedCi}
+			<p class="m-3 text-[12.5px] text-muted-foreground" data-testid="ci-green">CI is green there again: nothing waits for you.</p>
+		{:else if step}
 			<!-- Shaped as a thread: the session's ask as its message, then the step to tick. -->
 			<header class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] p-3">
 				<h2 class="text-[15px] font-semibold">Check step {step.stepId}: {step.text}</h2>

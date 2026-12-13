@@ -1,0 +1,515 @@
+//! Red CI as inbox cards (goal anvil-does-the-upkeep-the-repository-ses, group 5). Each live goal's PR and each goal
+//! repository's default branch is a CI target. A finished run whose checks changed is one `ci_card` event (subject
+//! `ci`, id `<owner/name>:<target>`): red, with each failing test from its job's log, marked as touched by the change
+//! or as a known flake; or green, which clears the card. A target no longer watched (its PR merged or closed) is
+//! cleared too. The inbox shows each target's last event while it is red.
+
+use std::path::Path;
+
+use anvil_core::ci::Failure;
+use anvil_core::host_access::HostFailure;
+
+use super::*;
+use crate::review::pr::GetJobLog;
+
+/// One target's last run, as the card shows it.
+struct Target {
+    cwd: String,
+    repo: String,
+    /// The PR's number; 0 for the default branch.
+    number: u64,
+    /// "#<n>" or the branch's name.
+    name: String,
+    /// The PR's page; for the branch, its commit's page (with the head once read).
+    url: String,
+    /// The branch, for its head (empty for a PR).
+    branch: String,
+}
+
+impl Target {
+    fn id(&self) -> String {
+        format!("{}:{}", self.repo, self.name)
+    }
+}
+
+/// Whether a failure at `location` is in the change: its file changed, or a source file of the same name in its crate
+/// did (`scripts/test-changed.sh` runs a module's test of the same name).
+fn touched(location: &str, changed: &[String]) -> bool {
+    let file = location.split(':').next().unwrap_or_default();
+    if file.is_empty() {
+        return false;
+    }
+    if changed.iter().any(|c| c == file) {
+        return true;
+    }
+    let stem = |p: &str| {
+        Path::new(p)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+    };
+    let krate = |p: &str| {
+        p.split_once("/src/")
+            .or(p.split_once("/tests/"))
+            .map(|(k, _)| k.to_owned())
+    };
+    file.contains("/tests/")
+        && changed
+            .iter()
+            .any(|c| c.contains("/src/") && stem(c) == stem(file) && krate(c) == krate(file))
+}
+
+impl NotifyServer {
+    /// Records each target's finished run once: the events recorded.
+    pub(super) async fn cards(&self) -> Result<usize, AppError> {
+        let (targets, unread) = self.targets().await?;
+        let mut recorded = 0;
+        for t in &targets {
+            match self.card(t).await {
+                Ok(true) => recorded += 1,
+                Ok(false) => {}
+                // One unreadable target (Forgejo down, a renamed repository) doesn't hold up the others.
+                Err(e) => eprintln!("anvil: reading CI on {} failed: {e:?}", t.id()),
+            }
+        }
+        // A red card whose target isn't watched any more (its PR merged or closed) goes.
+        let ids: Vec<String> = targets.iter().map(Target::id).collect();
+        for (id, last) in self.last_cards().await? {
+            // A repository Forgejo didn't answer for this time keeps its card.
+            let repo = id.split_once(':').map_or(id.as_str(), |(r, _)| r);
+            if last["result"] == "failed" && !ids.contains(&id) && !unread.iter().any(|u| u == repo)
+            {
+                let to = json!({ "result": "gone", "key": "", "target": last["target"] });
+                self.record_card(&id, to).await?;
+                recorded += 1;
+            }
+        }
+        Ok(recorded)
+    }
+
+    /// Every live goal's PR (once, however many groups share it), and each goal repository's default branch; and the
+    /// repositories whose default branch Forgejo didn't give (skipped, so the others still get their cards).
+    async fn targets(&self) -> Result<(Vec<Target>, Vec<String>), AppError> {
+        let live = "g.progress NOT IN ('done', 'ended', 'setup', 'setup_failed')";
+        let prs: Vec<(String, i64, String)> = sqlx::query_as(&format!(
+            "SELECT DISTINCT g.cwd, gg.pr_number, gg.pr_url FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+             WHERE gg.pr_number IS NOT NULL AND gg.state IN ('running', 'closed') AND {live}"
+        ))
+        .fetch_all(&self.pool)
+        .await?;
+        let cwds: Vec<String> =
+            sqlx::query_scalar(&format!("SELECT DISTINCT g.cwd FROM goals g WHERE {live}"))
+                .fetch_all(&self.pool)
+                .await?;
+        let mut out = vec![];
+        for (cwd, number, url) in prs {
+            let repo = crate::local::issues::repo_of(&self.pool, &cwd).await;
+            if !repo.is_empty() {
+                out.push(Target {
+                    cwd,
+                    repo,
+                    number: number as u64,
+                    name: format!("#{number}"),
+                    url,
+                    branch: String::new(),
+                });
+            }
+        }
+        let mut unread = vec![];
+        if cwds.is_empty() {
+            return Ok((out, unread));
+        }
+        let forgejo = crate::review::pr::client(&self.pool).await?;
+        let base = crate::actors::load(&self.pool).await?.forgejo_base_url;
+        for cwd in cwds {
+            let repo = crate::local::issues::repo_of(&self.pool, &cwd).await;
+            if repo.is_empty() || out.iter().any(|t| t.repo == repo && t.number == 0) {
+                continue;
+            }
+            let branch = match crate::forgejo::host::default_branch(&forgejo, &repo).await {
+                Ok(b) => b,
+                Err(e) => {
+                    eprintln!("anvil: reading {repo}'s default branch failed: {e:?}");
+                    unread.push(repo);
+                    continue;
+                }
+            };
+            out.push(Target {
+                cwd,
+                url: format!("{}/{repo}/commit/", base.trim_end_matches('/')),
+                repo,
+                number: 0,
+                name: branch.clone(),
+                branch,
+            });
+        }
+        Ok((out, unread))
+    }
+
+    /// Each target's last card event: its id and JSON.
+    async fn last_cards(&self) -> Result<Vec<(String, Value)>, AppError> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "SELECT subject_id, to_json FROM events e WHERE subject = 'ci' AND action = 'ci_card' \
+             AND id = (SELECT MAX(id) FROM events WHERE subject = 'ci' AND action = 'ci_card' AND subject_id = e.subject_id)",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, j)| (id, serde_json::from_str(&j).unwrap_or_default()))
+            .collect())
+    }
+
+    async fn record_card(&self, id: &str, to: Value) -> Result<(), AppError> {
+        let mut tx = crate::begin(&self.pool).await?;
+        let change = Change {
+            subject: Subject::Ci,
+            id,
+            action: "ci_card",
+            from: Value::Null,
+            to,
+        };
+        ledger::record(&mut tx, &Actor::System("forgejo"), change).await?;
+        self.ledger.commit(tx).await
+    }
+
+    /// The target's run, recorded if it finished and isn't recorded yet: whether it was.
+    async fn card(&self, t: &Target) -> Result<bool, AppError> {
+        let sha = if t.branch.is_empty() {
+            String::new()
+        } else {
+            let forgejo = crate::review::pr::client(&self.pool).await?;
+            crate::forgejo::host::branch_head(&forgejo, &t.repo, &t.branch)
+                .await
+                .map_err(|e| AppError::Precondition(format!("{e:?}")))?
+        };
+        let got = match self.read.get(&(t.repo.clone(), t.number)) {
+            Some(got) if t.number > 0 => got.clone(),
+            _ => self
+                .pr
+                .send(GetChecks {
+                    repo: t.repo.clone(),
+                    number: t.number,
+                    sha,
+                })
+                .await
+                .map_err(|e| AppError::Precondition(format!("Anvil's PR server: {e:?}")))??,
+        };
+        if got.running > 0 || got.checks.is_empty() {
+            return Ok(false);
+        }
+        let mut parts: Vec<String> = got
+            .checks
+            .iter()
+            .map(|c| format!("{}:{}:{}", c.id, c.attempt, c.group))
+            .collect();
+        parts.sort();
+        let key = format!("{}|{}", got.head_sha, parts.join(","));
+        let id = t.id();
+        let last = self
+            .last_cards()
+            .await?
+            .into_iter()
+            .find(|(i, _)| *i == id)
+            .map(|(_, j)| j);
+        if last.as_ref().is_some_and(|j| j["key"] == key.as_str()) {
+            return Ok(false);
+        }
+        let url = if t.number == 0 {
+            format!("{}{}", t.url, got.head_sha)
+        } else {
+            t.url.clone()
+        };
+        let mut to = json!({
+            "repo": t.cwd, "target": t.name, "url": url, "sha": got.head_sha, "key": key, "number": t.number,
+        });
+        if got.attention == 0 {
+            to["result"] = json!("passed");
+            // A green first run is nothing to clear.
+            if last.is_none() {
+                return Ok(false);
+            }
+            self.record_card(&id, to).await?;
+            return Ok(true);
+        }
+        let mut failures = vec![];
+        for c in got.checks.iter().filter(|c| c.group == "attention") {
+            let parsed = if c.job_id > 0 {
+                self.failures(t, c.job_id, &got.head_sha).await
+            } else {
+                vec![]
+            };
+            if parsed.is_empty() {
+                failures.push(json!({ "check": c.name, "error": c.label, "job_id": c.job_id }));
+            }
+            for f in parsed {
+                failures.push(json!({
+                    "check": c.name, "test": f.test, "location": f.location, "error": f.error, "job_id": c.job_id,
+                }));
+            }
+        }
+        self.triage(t, &got.head_sha, &url, &mut failures).await;
+        to["result"] = json!("failed");
+        to["rerun"] = json!(failures.iter().all(|f| f["mark"] == "flake"));
+        to["failures"] = json!(failures);
+        self.record_card(&id, to).await?;
+        Ok(true)
+    }
+
+    /// The failing tests a job's log names (none when it can't be read).
+    async fn failures(&self, t: &Target, job_id: i64, sha: &str) -> Vec<Failure> {
+        let got = self
+            .pr
+            .send(GetJobLog {
+                repo: t.repo.clone(),
+                number: t.number,
+                job_id,
+                attempt: 0,
+                checked: false,
+                skip: vec![],
+                sha: sha.to_owned(),
+            })
+            .await;
+        let got = match got {
+            Ok(Ok(g)) => g,
+            Ok(Err(e)) => {
+                eprintln!("anvil: reading job {job_id}'s log failed: {e:?}");
+                return vec![];
+            }
+            Err(e) => {
+                eprintln!("anvil: reading job {job_id}'s log failed: {e:?}");
+                return vec![];
+            }
+        };
+        let whole: String = if got.steps.is_empty() {
+            got.text
+        } else {
+            got.steps.iter().map(|s| format!("{}\n", s.text)).collect()
+        };
+        anvil_core::ci::failures(&whole)
+    }
+
+    /// Marks each failure: `touched` when its test's file is in the change, else `flake` when an open "Flaky …" issue
+    /// of the repository names its test (the occurrence is commented there).
+    async fn triage(&self, t: &Target, sha: &str, url: &str, failures: &mut [Value]) {
+        let changed = changed_files(&self.pool, t, sha).await;
+        let flaky: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT id, title, body FROM issues WHERE cwd = ? AND state IN ('open', 'in_progress') \
+             AND lower(title) LIKE 'flaky%'",
+        )
+        .bind(&t.cwd)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        for f in failures.iter_mut() {
+            let field = |k: &str| f[k].as_str().unwrap_or_default().to_owned();
+            let (location, test, check, error) = (
+                field("location"),
+                field("test"),
+                field("check"),
+                field("error"),
+            );
+            if touched(&location, &changed) {
+                f["mark"] = json!("touched");
+                continue;
+            }
+            let name = if test.is_empty() { check } else { test };
+            let Some((issue, _, _)) = flaky
+                .iter()
+                .find(|(_, title, body)| names(title, &name) || names(body, &name))
+            else {
+                continue;
+            };
+            f["mark"] = json!("flake");
+            f["issue_id"] = json!(issue);
+            let body = format!(
+                "Failed again on {} at `{sha}` ({url}): `{name}` at `{}`.\n\n```\n{}\n```",
+                t.name, location, error
+            );
+            if let Err(e) = self.issues.comment(Actor::System("ci"), issue, &body).await {
+                eprintln!("anvil: commenting flaky issue {issue} failed: {e:?}");
+            }
+        }
+    }
+}
+
+/// Rerun on a card of known flakes alone: its failing jobs run again on Forgejo; a PR's, on a Forgejo without rerun,
+/// by an empty commit pushed to the goal's branch. Recorded as `ci_rerun`; the card stays until the new run ends.
+pub(crate) async fn rerun(
+    pool: &SqlitePool,
+    ledger: &Ledger,
+    id: &str,
+) -> Result<String, AppError> {
+    let last: Option<String> = sqlx::query_scalar(
+        "SELECT to_json FROM events WHERE subject = 'ci' AND action = 'ci_card' AND subject_id = ? \
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    let card: Value = last
+        .and_then(|j| serde_json::from_str(&j).ok())
+        .unwrap_or_default();
+    if card["result"] != "failed" {
+        return Err(AppError::Precondition(
+            "This CI card is not red any more.".into(),
+        ));
+    }
+    if card["rerun"] != true {
+        return Err(AppError::Precondition(
+            "Rerun is for a card whose failures are all known flakes: fix the others.".into(),
+        ));
+    }
+    let repo = id.split_once(':').map_or(id, |(r, _)| r);
+    let mut jobs: Vec<i64> = card["failures"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f["job_id"].as_i64())
+        .filter(|j| *j > 0)
+        .collect();
+    jobs.dedup();
+    let pr_card = card["number"].as_u64().unwrap_or_default() > 0;
+    let forgejo = crate::review::pr::client(pool).await?;
+    let mut how = "rerun";
+    // Failures from commit statuses have no Actions job to run again: a PR's CI runs again on a new commit.
+    if jobs.is_empty() {
+        if !pr_card {
+            return Err(AppError::Precondition(
+                "Nothing to rerun: these failures aren't Forgejo Actions jobs. Run that CI again where it runs.".into(),
+            ));
+        }
+        empty_commit(pool, &card).await?;
+        how = "empty commit";
+    }
+    for job in &jobs {
+        match crate::forgejo::host::rerun_job(&forgejo, repo, *job).await {
+            Ok(()) => {}
+            Err(HostFailure::NotFound) if pr_card => {
+                empty_commit(pool, &card).await?;
+                how = "empty commit";
+                break;
+            }
+            Err(e) => {
+                return Err(AppError::Precondition(format!(
+                    "Forgejo refused to run job {job} again: {e:?}"
+                )));
+            }
+        }
+    }
+    let mut tx = crate::begin(pool).await?;
+    let change = Change {
+        subject: Subject::Ci,
+        id,
+        action: "ci_rerun",
+        from: Value::Null,
+        to: json!({ "how": how, "jobs": jobs, "sha": card["sha"] }),
+    };
+    ledger::record(&mut tx, &Actor::Reader, change).await?;
+    ledger.commit(tx).await?;
+    Ok(how.to_owned())
+}
+
+/// Whether `text` names `name` on its own: not as part of a longer name (`tests::slow` in `tests::slow_one`).
+fn names(text: &str, name: &str) -> bool {
+    let part = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == ':');
+    !name.is_empty()
+        && text.match_indices(name).any(|(at, _)| {
+            !part(text[..at].chars().next_back()) && !part(text[at + name.len()..].chars().next())
+        })
+}
+
+/// An empty commit on the goal's branch, pushed: the PR's CI runs again. In the goal's worktree, as the reader.
+async fn empty_commit(pool: &SqlitePool, card: &Value) -> Result<(), AppError> {
+    let found: Option<(String, String)> = sqlx::query_as(
+        "SELECT gg.worktree, gg.branch FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+         WHERE gg.pr_number = ? AND g.cwd = ? AND gg.worktree != '' AND gg.branch != '' ORDER BY gg.n DESC LIMIT 1",
+    )
+    .bind(card["number"].as_i64())
+    .bind(card["repo"].as_str())
+    .fetch_optional(pool)
+    .await?;
+    let Some((worktree, branch)) = found.filter(|(w, _)| Path::new(w).is_dir()) else {
+        return Err(AppError::Precondition(
+            "This Forgejo can't rerun a job, and the PR's worktree is gone: push to it to run CI again.".into(),
+        ));
+    };
+    // `--allow-empty` still commits the index: a session's staged work would be pushed under this message.
+    if crate::local::git(&worktree, &["diff", "--cached", "--quiet"])
+        .await
+        .is_err()
+    {
+        return Err(AppError::Precondition(
+            "A session has staged changes in the PR's worktree: rerun once it has committed them."
+                .into(),
+        ));
+    }
+    crate::local::git(
+        &worktree,
+        &[
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "Run CI again (known flakes)",
+        ],
+    )
+    .await?;
+    crate::local::git(&worktree, &["push", "--quiet", "origin", &branch]).await?;
+    Ok(())
+}
+
+/// The files the run's change touches, from Forgejo's diff (no git here: the watcher must not wait on a fetch): the
+/// PR's whole diff, or the branch head's commit. None when Forgejo can't say.
+async fn changed_files(pool: &SqlitePool, t: &Target, sha: &str) -> Vec<String> {
+    let diff = async {
+        let forgejo = crate::review::pr::client(pool).await?;
+        let got = if t.number == 0 {
+            crate::forgejo::host::commit_diff(&forgejo, &t.repo, sha).await
+        } else {
+            crate::forgejo::host::pull_diff(&forgejo, &t.repo, t.number).await
+        };
+        got.map_err(|e| AppError::Precondition(format!("{e:?}")))
+    };
+    match diff.await {
+        Ok(d) => diff_files(&d),
+        Err(e) => {
+            eprintln!("anvil: listing {}'s changed files failed: {e:?}", t.id());
+            vec![]
+        }
+    }
+}
+
+/// The files a unified diff changes (their new paths).
+fn diff_files(diff: &str) -> Vec<String> {
+    diff.lines()
+        .filter_map(|l| l.strip_prefix("diff --git a/"))
+        .filter_map(|l| l.rsplit_once(" b/").map(|(_, b)| b.to_owned()))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_is_touched_by_its_file_or_its_module() {
+        let changed = vec![
+            "crates/core/src/ci.rs".to_owned(),
+            "e2e/inbox.spec.ts".to_owned(),
+        ];
+        assert!(touched("e2e/inbox.spec.ts:39:1", &changed));
+        assert!(touched("crates/core/tests/ci.rs:12:5", &changed));
+        assert!(
+            !touched("crates/server/tests/ci.rs:12:5", &changed),
+            "another crate"
+        );
+        assert!(!touched("crates/core/tests/queue.rs:1:1", &changed));
+        assert!(!touched("", &changed));
+    }
+
+    #[test]
+    fn a_diff_names_its_files() {
+        let d = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\ndiff --git a/old.rs b/new.rs\n";
+        assert_eq!(diff_files(d), ["src/a.rs", "new.rs"]);
+    }
+}

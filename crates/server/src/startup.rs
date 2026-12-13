@@ -130,7 +130,17 @@ mod tests {
         // Another database is its own.
         lock(&dir.path().join("other.db"), "the app").unwrap();
         drop(first);
-        lock(&db, "the app").unwrap();
+        // A child another test spawns at this moment can hold the lock's descriptor until its exec closes it: the
+        // lock is free once it does.
+        let mut again = lock(&db, "the app");
+        for _ in 0..50 {
+            if again.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            again = lock(&db, "the app");
+        }
+        again.unwrap();
     }
 }
 

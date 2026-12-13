@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use forgejo_api::Forgejo;
 use sqlx::SqlitePool;
@@ -967,6 +968,48 @@ pub struct GetChecks {
     pub number: u64,
     /// A commit to read instead of the PR's head (an agent's branch with no PR yet); empty: the PR's head.
     pub sha: String,
+}
+
+/// How often `wait_checks` reads the checks again.
+const CI_POLL: Duration = Duration::from_secs(5);
+/// How long `wait_checks` waits for a run to be listed before saying there is none.
+const NO_RUN_GRACE: Duration = Duration::from_secs(20);
+/// How long `wait_checks` waits for a run to end before answering with it still running.
+const WAIT_AT_MOST: Duration = Duration::from_secs(60 * 60);
+
+/// The checks at `sha` (or the PR's head) once none runs: with `wait`, read again until every check ended, no run
+/// came within the grace (`gave_up` says so), or an hour passed. Without `wait`, read once.
+pub async fn wait_checks(
+    pr: &Handle<PrActor>,
+    msg: GetChecks,
+    wait: bool,
+) -> Result<(pb::GetChecksResponse, &'static str), AppError> {
+    let began = std::time::Instant::now();
+    loop {
+        let got = pr
+            .send(GetChecks {
+                repo: msg.repo.clone(),
+                number: msg.number,
+                sha: msg.sha.clone(),
+            })
+            .await
+            .map_err(|e| AppError::Precondition(format!("Anvil's PR server: {e:?}")))??;
+        if !wait || (!got.checks.is_empty() && got.running == 0) {
+            return Ok((got, ""));
+        }
+        // A run is listed as soon as Forgejo takes the push; none by then means none is coming (a branch with no PR,
+        // a commit never pushed).
+        if got.checks.is_empty() && began.elapsed() >= NO_RUN_GRACE {
+            return Ok((got, "No CI run for this commit: nothing to wait for.\n"));
+        }
+        if began.elapsed() >= WAIT_AT_MOST {
+            return Ok((
+                got,
+                "Still running after 60 min: call again to keep waiting.\n",
+            ));
+        }
+        tokio::time::sleep(CI_POLL).await;
+    }
 }
 
 pub struct GetJobLog {

@@ -96,4 +96,17 @@ impl InboxService for InboxSvc {
         self.inbox.release(&r.message_id).await.map_err(app_error)?;
         Response::ok(ReleaseMessageResponse::default())
     }
+
+    async fn rerun_ci(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, RerunCiRequest>,
+    ) -> ServiceResult<RerunCiResponse> {
+        let r = request.to_owned_message();
+        let how = self.inbox.rerun_ci(&r.id).await.map_err(app_error)?;
+        Response::ok(RerunCiResponse {
+            how,
+            ..Default::default()
+        })
+    }
 }

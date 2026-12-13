@@ -35,7 +35,7 @@ When the work has to depart from the plan (a step is wrong, something is missing
 ## 4. Issues and CI
 
 - Something worth keeping that isn't this group's work (a bug you found, an idea, a correction to the plan or a fact): call **issue_create** with its type. Never write it to a file. A correction names the wording it replaces in `replaces`; the plan itself is never edited.
-- **issue_history**, **issue_comment** and **issue_set_state** read and change an Anvil issue by its id. Closing needs evidence; parking needs a reason.
+- **issue_find** finds Anvil issues by id prefix, itsaplan key or title words, with each one's id, type, state, key, lane and priority. **issue_history** (by id, prefix or key), **issue_comment** and **issue_set_state** read and change one. Closing needs evidence; parking needs a reason.
 - **issue_link_pr** links a pull request to an issue. Link every PR that does part of an issue's work, not only this group's (Close links that one): the issue closes when all its linked PRs have merged.
 - **ci_status** shows the checks on Forgejo for your pushed branch head (or a PR number), and **job_log** one job's log, or one step of it. Anvil reads them for you.
 - **review_status** shows a PR's AI review (or this folder's local review) and whether it ran on the current head; **review_findings** its findings as markdown. Read only: the reader starts reviews.
@@ -43,9 +43,9 @@ When the work has to depart from the plan (a step is wrong, something is missing
 ## 5. Finish
 
 When every step passes and the tree is clean (everything committed), finish through Anvil before Close:
-1. Call **finish_group** with short notes for the pull request: what changed, and anything a reviewer should know. Anvil runs the touched tests (`scripts/test-changed.sh` against the group's base) and, the first time, one AI review of the group's commits, and waits for both.
-   - **Red tests:** the output of each failing command, and whether it fails on the base too. Fix the cause, commit, and call finish_group again. A test that fails on the base too may be skipped only by the reader, with a reason, on the goal page.
+1. Call **finish_group** with short notes for the pull request: what changed, and anything a reviewer should know. Anvil runs no test on this machine: it pushes the group's commits to the goal's PR (opening it as `WIP: <goal title>` when the goal has none), runs, the first time, one AI review of the group's commits while CI runs on the PR, and answers once both are done.
+   - **Red CI:** the failing checks with their job ids. Read each with **job_log**, fix the cause, commit, and call finish_group again.
    - **Findings:** don't fix anything yet. Check each finding against the code, then call **record_verdicts** with a report: a verdict per finding (Confirmed / Partly / Not a bug / Intended), concise code evidence, and whether the change introduced it, it was there before, or it is deliberate scope.
 2. Fix every Confirmed and Partly finding, each with a test that fails without the fix, and commit. Not a bug and Intended are not fixed: their evidence is the record, and the reader can overrule on the PR.
-3. Call **finish_group** again: Anvil reruns only the touched tests (one review round). Green says `finished`, and the group is closed with it: Anvil checks the commits, pushes the branch and opens the PR with the findings, your verdicts and the fixes. No one clicks Close.
+3. Call **finish_group** again: Anvil pushes and waits for CI only (one review round). Green says `finished`, and the group is closed with it: Anvil checks the commits and updates the PR with the findings, your verdicts and the fixes. No one clicks Close.
 4. The goal's next group then starts in this session, worktree and branch (`main` merged in first): the answer says so. Read `goals/<slug>/brief.md` again (it is the new group's), and go on from section 1. A merge conflict is in the brief: merge, resolve and commit, or ask the reader with **inbox_send**. After the last group, stop. If the close refused (a commit by another author, say), fix it and call **group_close**.

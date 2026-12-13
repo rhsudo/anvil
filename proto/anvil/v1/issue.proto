@@ -19,6 +19,8 @@ service IssueService {
   // Saves it, then creates it on Forgejo with Anvil's token (only when the repository's origin is on the configured
   // Forgejo). A refusal leaves it saved, to file again.
   rpc FileIssue(FileIssueRequest) returns (FileIssueResponse);
+  // A filed itsaplan issue's lane and priority, changed on itsaplan and kept.
+  rpc SetIssueLane(SetIssueLaneRequest) returns (SetIssueLaneResponse);
   // The ledger (goals/workflow-in-app): a saved issue's state. A close needs evidence, a park a reason; a refusal is
   // the reader's message.
   rpc SetIssueState(SetIssueStateRequest) returns (SetIssueStateResponse);
@@ -72,6 +74,11 @@ message Issue {
   // The itsaplan issue it was filed as or made from; 0 and empty when none.
   int64 itsaplan_id = 19;
   string itsaplan_key = 20;
+  // The itsaplan issue's lane (its initiative: id and title) and priority (urgent | high | medium | low), as Anvil set
+  // or last read them; 0 and empty when none.
+  int64 itsaplan_lane_id = 21;
+  string itsaplan_lane = 22;
+  string itsaplan_priority = 23;
 }
 
 // A pull request linked to an issue: a goal's group PR, or one the reader linked.
@@ -152,6 +159,21 @@ message SaveIssueResponse {
 
 message FileIssueRequest {
   string id = 1;
+  // Filing on itsaplan: the lane (an initiative of the project, from ItsaplanService/GetProject; 0 for none) and the
+  // priority (urgent | high | medium | low, or empty), set on the new itsaplan issue as it is made.
+  int64 initiative_id = 2;
+  string priority = 3;
+}
+
+message SetIssueLaneRequest {
+  string id = 1;
+  // The initiative of the itsaplan project (0: none) and the priority (empty: none), as on FileIssueRequest.
+  int64 initiative_id = 2;
+  string priority = 3;
+}
+
+message SetIssueLaneResponse {
+  Issue issue = 1;
 }
 
 message FileIssueResponse {

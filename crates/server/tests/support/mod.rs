@@ -33,6 +33,8 @@ pub struct Forge {
     pub commit_diffs: HashMap<String, String>,
     /// Commit statuses by head SHA.
     pub statuses: HashMap<String, Vec<Value>>,
+    /// A commit with no statuses has one passing check (a goal's PR whose CI is green).
+    pub green: bool,
     /// Actions runs (`ActionRun` JSON) by head SHA; their jobs (`ActionRunJob` JSON, with `steps`) by run id.
     pub runs: HashMap<String, Vec<Value>>,
     pub jobs: HashMap<i64, Vec<Value>>,
@@ -85,6 +87,24 @@ pub struct Forge {
 }
 
 pub type Shared = Arc<Mutex<Forge>>;
+
+impl Forge {
+    /// The statuses at `sha`: with `green` and none set, one passing check.
+    pub fn statuses_at(&self, sha: &str) -> Vec<Value> {
+        match self.statuses.get(sha) {
+            Some(s) => s.clone(),
+            None if self.green => vec![status(sha, "ci", "success")],
+            None => vec![],
+        }
+    }
+}
+
+/// A commit status as Forgejo lists it.
+pub fn status(sha: &str, context: &str, state: &str) -> Value {
+    json!({"id": 1, "context": context, "status": state, "state": state, "sha": sha,
+           "description": "", "target_url": "", "created_at": "2026-12-12T00:00:00Z",
+           "updated_at": "2026-12-12T00:00:00Z"})
+}
 
 pub fn key(repo: &str, n: u64) -> String {
     format!("{repo}#{n}")
@@ -539,7 +559,7 @@ pub async fn start() -> (String, Shared) {
         .route(
             "/api/v1/repos/{owner}/{name}/statuses/{sha}",
             get(|State(forge): State<Shared>, Path((_, _, sha)): Path<(String, String, String)>| async move {
-                list(forge.lock().unwrap().statuses.get(&sha).cloned().unwrap_or_default())
+                list(forge.lock().unwrap().statuses_at(&sha))
             }),
         )
         .route(
@@ -569,6 +589,20 @@ pub async fn start() -> (String, Shared) {
             }),
         )
         .route(
+            "/api/v1/repos/{owner}/{name}/actions/jobs/{job}/rerun",
+            post(|State(forge): State<Shared>, uri: Uri| async move {
+                let call = format!("POST {}", uri.path());
+                let mut f = forge.lock().unwrap();
+                f.writes.push((call.clone(), Value::Null));
+                match f.refuse.get(&call).cloned() {
+                    Some((status, message)) => {
+                        (StatusCode::from_u16(status).unwrap(), Json(json!({"message": message}))).into_response()
+                    }
+                    None => StatusCode::NO_CONTENT.into_response(),
+                }
+            }),
+        )
+        .route(
             "/api/v1/repos/{owner}/{name}/actions/jobs/{job}/logs",
             get(|State(forge): State<Shared>, Path((_, _, job)): Path<(String, String, i64)>, Query(q): Query<HashMap<String, String>>| async move {
                 let forge = forge.lock().unwrap();
@@ -592,7 +626,7 @@ pub async fn start() -> (String, Shared) {
         .route(
             "/api/v1/repos/{owner}/{name}/commits/{sha}/status",
             get(|State(forge): State<Shared>, Path((_, _, sha)): Path<(String, String, String)>| async move {
-                let statuses = forge.lock().unwrap().statuses.get(&sha).cloned().unwrap_or_default();
+                let statuses = forge.lock().unwrap().statuses_at(&sha);
                 let count = statuses.len().to_string();
                 ([("x-total-count", count)], Json(json!({"sha": sha, "statuses": statuses}))).into_response()
             }),

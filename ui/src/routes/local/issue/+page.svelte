@@ -82,6 +82,8 @@
 				return { text: 'filed it on Forgejo', body: text(to.url) };
 			case 'itsaplan':
 				return { text: `on itsaplan: ${text(to.made)}`, body: '' };
+			case 'lane':
+				return { text: `lane ${text(from.lane) || 'none'}, priority ${text(from.priority) || 'none'} → lane ${text(to.lane) || 'none'}, priority ${text(to.priority) || 'none'}`, body: '' };
 			case 'conversation':
 				return { text: 'read the conversation again', body: '' };
 			case 'archived':

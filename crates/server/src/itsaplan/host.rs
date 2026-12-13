@@ -233,6 +233,11 @@ impl Client {
             .items)
     }
 
+    /// One initiative by id, from any project the key can read.
+    pub async fn initiative(&self, id: i64) -> Result<InitiativeDetail> {
+        self.get(&format!("/initiatives/{id}"), &[]).await
+    }
+
     pub async fn cycles(&self, r#ref: &str) -> Result<Vec<Cycle>> {
         self.get(&format!("/projects/{}/cycles", seg(r#ref)), &[])
             .await
@@ -243,7 +248,8 @@ impl Client {
             .await
     }
 
-    /// A new issue in a project's column, of one of its types if given; itsaplan answers its id and key.
+    /// A new issue in a project's column, of one of its types if given, in a lane (initiative) and with a priority if
+    /// given; itsaplan answers its id and key.
     pub async fn create_issue(
         &self,
         r#ref: &str,
@@ -251,8 +257,15 @@ impl Client {
         description: &str,
         column: i64,
         type_id: Option<i64>,
+        lane: &Lane,
     ) -> Result<Created> {
-        let body = json!({ "title": title, "description": description, "columnId": column, "typeId": type_id });
+        let mut body = json!({ "title": title, "description": description, "columnId": column, "typeId": type_id });
+        if lane.id > 0 {
+            body["initiativeId"] = json!(lane.id);
+        }
+        if !lane.priority.is_empty() {
+            body["priority"] = json!(lane.priority);
+        }
         self.write(
             Method::POST,
             &format!("/projects/{}/issues", seg(r#ref)),
@@ -294,6 +307,17 @@ impl Client {
         )
         .await
         .map(drop)
+    }
+
+    /// The issue's lane (initiative, or none) and priority (or none).
+    pub async fn set_lane(&self, issue: i64, lane: &Lane) -> Result<()> {
+        let patch = json!({
+            "initiativeId": (lane.id > 0).then_some(lane.id),
+            "priority": (!lane.priority.is_empty()).then_some(&lane.priority),
+        });
+        self.write::<Value>(Method::PATCH, &format!("/issues/{issue}"), patch)
+            .await
+            .map(drop)
     }
 
     /// The issue moved to another column of its project.
@@ -525,6 +549,39 @@ pub struct Issue {
     pub assignee_user_id: Option<String>,
     pub subtasks: Vec<IssueRef>,
     pub checklists: Vec<Checklist>,
+    #[serde(default)]
+    pub initiative: Option<IssueInitiative>,
+    #[serde(default)]
+    pub priority: Option<String>,
+}
+
+/// An issue's initiative, as itsaplan gives it with the issue.
+#[derive(Deserialize)]
+pub struct IssueInitiative {
+    pub id: i64,
+    pub title: String,
+}
+
+/// An issue's lane (its initiative's id and title; 0 and empty for none) and priority (empty for none).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lane {
+    pub id: i64,
+    pub title: String,
+    pub priority: String,
+}
+
+impl Issue {
+    pub fn lane(&self) -> Lane {
+        let (id, title) = self
+            .initiative
+            .as_ref()
+            .map_or((0, String::new()), |i| (i.id, i.title.clone()));
+        Lane {
+            id,
+            title,
+            priority: self.priority.clone().unwrap_or_default(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -610,6 +667,14 @@ pub struct IssueDocument {
 #[derive(Deserialize)]
 struct Page<T> {
     items: Vec<T>,
+}
+
+/// An initiative as `/initiatives/{id}` answers it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InitiativeDetail {
+    pub project_id: i64,
+    pub title: String,
 }
 
 #[derive(Deserialize)]

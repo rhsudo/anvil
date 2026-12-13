@@ -16,6 +16,8 @@ service InboxService {
   rpc AnswerQuestions(AnswerQuestionsRequest) returns (AnswerQuestionsResponse);
   // The reader lets a held agent message (past the agent-to-agent cap) through.
   rpc ReleaseMessage(ReleaseMessageRequest) returns (ReleaseMessageResponse);
+  // Rerun on a red CI card whose failures are all known flakes: its failing jobs run again.
+  rpc RerunCi(RerunCiRequest) returns (RerunCiResponse);
 }
 
 message WatchInboxRequest {}
@@ -30,6 +32,39 @@ message WatchInboxResponse {
   repeated InboxEvent events = 3 [deprecated = true];
   // Manual steps a group session stopped on, waiting for the reader to tick them: oldest first. Not in `waiting`.
   repeated InboxStep steps = 4;
+  // Red CI runs on a live goal's PR or on a goal repository's default branch, newest first: each until a green run
+  // there replaces it. Not in `waiting`.
+  repeated InboxCi ci = 5;
+}
+
+// A red CI run (goal anvil-does-the-upkeep-the-repository-ses, group 5): what failed, each failure triaged.
+message InboxCi {
+  // The card: `<owner/name>:<target>` (o/r:#1, o/r:main), as RerunCi names it.
+  string id = 1;
+  // The repository's main checkout folder.
+  string repo = 2;
+  // "#<PR number>" or the default branch's name.
+  string target = 3;
+  // The PR's page, or the run's commit on Forgejo.
+  string url = 4;
+  string sha = 5;
+  string at = 6; // ISO-8601
+  repeated InboxFailure failures = 7;
+  // Every failure is a known flake: Rerun is offered.
+  bool rerun = 8;
+}
+
+message InboxFailure {
+  // The failing check (job) and, when its log names them, the test and where it failed.
+  string check = 1;
+  string test = 2;
+  string location = 3;
+  string error = 4;
+  int64 job_id = 5;
+  // touched (its test file is in the change) | flake (an open "Flaky …" issue names it) | empty
+  string mark = 6;
+  // The flaky issue, for a flake.
+  string issue_id = 7;
 }
 
 // A running group's manual step its session asked the reader to tick, with what to check (complete_step's `ask`).
@@ -159,3 +194,13 @@ message ReleaseMessageRequest {
 }
 
 message ReleaseMessageResponse {}
+
+message RerunCiRequest {
+  // InboxCi.id
+  string id = 1;
+}
+
+message RerunCiResponse {
+  // How it ran again: "rerun" (Forgejo reran the failing jobs) or "empty commit" (pushed to the PR's branch).
+  string how = 1;
+}

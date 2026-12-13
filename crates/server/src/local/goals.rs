@@ -2223,10 +2223,12 @@ impl GoalsServer {
             String,
             String,
             String,
+            bool,
         );
         let groups: Vec<GroupRow> = sqlx::query_as(
             "SELECT n, title, summary, state, pr_url, session_id, branch, patch_path, notes, done_by, \
-             finishing, finished_head, base_fails, skips, verifying FROM goal_groups WHERE goal_id = ? ORDER BY n",
+             finishing, finished_head, base_fails, skips, verifying, pr_number IS NOT NULL FROM goal_groups \
+             WHERE goal_id = ? ORDER BY n",
         )
         .bind(id)
         .fetch_all(self.pool())
@@ -2258,11 +2260,13 @@ impl GoalsServer {
                     fails,
                     skips,
                     verifying,
+                    pr_open,
                 )| {
                     let (finishing, finished, skippable, skips) =
                         group::finish::shown((finishing, head, fails, skips));
                     GoalGroup {
                         verifying,
+                        pr_open,
                         finishing,
                         finished,
                         skippable,

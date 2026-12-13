@@ -147,9 +147,21 @@ impl Issues {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// Saves the issue, then creates it on Forgejo once. A refusal is Forgejo's words, and the issue stays saved.
-    pub async fn file(&self, id: &str) -> Result<Issue, AppError> {
-        let msg = issue::File(id.to_owned());
+    /// Saves the issue, then creates it on Forgejo (or its itsaplan project, in lane `initiative` with `priority`)
+    /// once. A refusal is the host's words, and the issue stays saved.
+    pub async fn file(&self, id: &str, initiative: i64, priority: &str) -> Result<Issue, AppError> {
+        let msg = issue::File(id.to_owned(), initiative, priority.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// A filed itsaplan issue's lane (initiative, 0 for none) and priority (empty for none): set on itsaplan, then kept.
+    pub async fn set_lane(
+        &self,
+        id: &str,
+        initiative: i64,
+        priority: &str,
+    ) -> Result<Issue, AppError> {
+        let msg = issue::SetLane(id.to_owned(), initiative, priority.to_owned());
         self.server.send(msg).await.map_err(down)?
     }
 
@@ -294,7 +306,8 @@ pub mod issue {
     pub struct List;
     pub struct Get(pub String);
     pub struct Save(pub String);
-    pub struct File(pub String);
+    pub struct File(pub String, pub i64, pub String);
+    pub struct SetLane(pub String, pub i64, pub String);
     pub struct SetState {
         pub actor: Actor,
         pub id: String,
@@ -334,6 +347,7 @@ pub mod issue {
         Get => Result<GetIssueResponse, AppError>, timeout = INFINITY;
         Save => Result<Issue, AppError>, timeout = INFINITY;
         File => Result<Issue, AppError>, timeout = INFINITY;
+        SetLane => Result<Issue, AppError>, timeout = INFINITY;
         SetState => Result<Issue, AppError>, timeout = INFINITY;
         Comment => Result<(), AppError>, timeout = INFINITY;
         SetType => Result<Issue, AppError>, timeout = INFINITY;
@@ -440,7 +454,7 @@ impl HandleCall<issue::Save> for IssuesServer {
 impl HandleCall<issue::File> for IssuesServer {
     async fn handle_call(
         &mut self,
-        issue::File(id): issue::File,
+        issue::File(id, initiative, priority): issue::File,
         _: &Ctx<Self>,
     ) -> Reply<Self, issue::File> {
         if !self.filing.insert(id.clone()) {
@@ -450,12 +464,23 @@ impl HandleCall<issue::File> for IssuesServer {
         }
         let db = self.db.clone();
         Reply::then(async move {
-            let filed = db.file_once(&id).await;
+            let filed = db.file_once(&id, initiative, &priority).await;
             move |s: &mut IssuesServer| {
                 s.filing.remove(&id);
                 filed
             }
         })
+    }
+}
+
+impl HandleCall<issue::SetLane> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::SetLane(id, initiative, priority): issue::SetLane,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::SetLane> {
+        let db = self.db.clone();
+        Reply::off(async move { db.set_lane(&id, initiative, &priority).await })
     }
 }
 
@@ -979,10 +1004,75 @@ impl Db {
             issue.forgejo_repo.clear();
         }
         issue.itsaplan_project = project;
-        if let Some((id, key)) = crate::itsaplan::reference(&self.pool, &issue.id).await? {
+        let found: Option<(i64, String, i64, String, String)> = sqlx::query_as(
+            "SELECT itsaplan_id, itsaplan_key, lane_id, lane, priority FROM itsaplan_issues WHERE issue_id = ?",
+        )
+        .bind(&issue.id)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some((id, key, lane_id, lane, priority)) = found {
             (issue.itsaplan_id, issue.itsaplan_key) = (id, key);
+            (
+                issue.itsaplan_lane_id,
+                issue.itsaplan_lane,
+                issue.itsaplan_priority,
+            ) = (lane_id, lane, priority);
         }
         Ok(issue)
+    }
+
+    /// Sets a filed itsaplan issue's lane and priority on itsaplan, keeps them, and records the change.
+    async fn set_lane(&self, id: &str, initiative: i64, priority: &str) -> Result<Issue, AppError> {
+        let issue = self.issue(id).await?;
+        if issue.itsaplan_id == 0 || issue.itsaplan_project.is_empty() {
+            return Err(AppError::Precondition(
+                "Only an issue filed on itsaplan has a lane and a priority.".into(),
+            ));
+        }
+        let itsaplan = crate::itsaplan::Itsaplan::new(self.pool.clone());
+        let lane = itsaplan
+            .lane(&issue.itsaplan_project, initiative, priority)
+            .await?;
+        let rev = itsaplan.set_lane(issue.itsaplan_id, &lane).await?;
+        sqlx::query("UPDATE itsaplan_issues SET rev = ? WHERE issue_id = ?")
+            .bind(rev)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        self.keep_lane(&Actor::Reader, id, &issue, &lane).await?;
+        self.issue(id).await
+    }
+
+    /// Keeps an itsaplan issue's lane and priority, and records the change on the Anvil issue when there is one.
+    async fn keep_lane(
+        &self,
+        actor: &Actor,
+        id: &str,
+        was: &Issue,
+        lane: &crate::itsaplan::host::Lane,
+    ) -> Result<(), AppError> {
+        if (was.itsaplan_lane_id, &was.itsaplan_priority) == (lane.id, &lane.priority) {
+            return Ok(());
+        }
+        let mut tx = crate::begin(&self.pool).await?;
+        sqlx::query(
+            "UPDATE itsaplan_issues SET lane_id = ?, lane = ?, priority = ? WHERE issue_id = ?",
+        )
+        .bind(lane.id)
+        .bind(&lane.title)
+        .bind(&lane.priority)
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        let change = Change {
+            subject: Subject::Issue,
+            id,
+            action: "lane",
+            from: json!({ "lane": was.itsaplan_lane, "priority": was.itsaplan_priority }),
+            to: json!({ "lane": lane.title, "priority": lane.priority }),
+        };
+        ledger::record(&mut tx, actor, change).await?;
+        self.ledger.commit(tx).await
     }
 
     /// Issues past a proposal, newest first.
@@ -1543,13 +1633,18 @@ impl Db {
         self.issue(id).await
     }
 
-    async fn file_once(&self, id: &str) -> Result<Issue, AppError> {
+    async fn file_once(
+        &self,
+        id: &str,
+        initiative: i64,
+        priority: &str,
+    ) -> Result<Issue, AppError> {
         let saved = self.save(id).await?;
         if saved.progress == "filed" {
             return Ok(saved);
         }
         if !saved.itsaplan_project.is_empty() {
-            return self.file_on_itsaplan(saved).await;
+            return self.file_on_itsaplan(saved, initiative, priority).await;
         }
         if saved.forgejo_repo.is_empty() {
             return Err(AppError::Precondition(
@@ -1668,8 +1763,16 @@ impl Db {
     /// Files a saved issue in its repository's itsaplan project, as the itsaplan type closest to its own; Anvil keeps
     /// the new issue's id and key. Its comments follow, oldest first, once the link is kept: a refused comment never
     /// files the issue twice.
-    async fn file_on_itsaplan(&self, saved: Issue) -> Result<Issue, AppError> {
+    async fn file_on_itsaplan(
+        &self,
+        saved: Issue,
+        initiative: i64,
+        priority: &str,
+    ) -> Result<Issue, AppError> {
         let itsaplan = crate::itsaplan::Itsaplan::new(self.pool.clone());
+        let lane = itsaplan
+            .lane(&saved.itsaplan_project, initiative, priority)
+            .await?;
         let kind = match saved.r#type.as_str() {
             "bug" => "Bug",
             "idea" => "Feature",
@@ -1677,15 +1780,25 @@ impl Db {
             _ => "",
         };
         let (made, key) = itsaplan
-            .create(&saved.itsaplan_project, &saved.title, &saved.body, kind)
+            .create(
+                &saved.itsaplan_project,
+                &saved.title,
+                &saved.body,
+                kind,
+                &lane,
+            )
             .await?;
         let mut tx = crate::begin(&self.pool).await?;
         sqlx::query(
-            "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES (?, ?, ?)",
+            "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key, lane_id, lane, priority) \
+             VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(&saved.id)
         .bind(made)
         .bind(&key)
+        .bind(lane.id)
+        .bind(&lane.title)
+        .bind(&lane.priority)
         .execute(&mut *tx)
         .await?;
         sqlx::query("UPDATE issues SET progress = 'filed', updated_ms = ? WHERE id = ?")
@@ -1698,7 +1811,8 @@ impl Db {
             id: &saved.id,
             action: "filed",
             from: json!({ "progress": saved.progress }),
-            to: json!({ "progress": "filed", "itsaplan": key, "itsaplanId": made }),
+            to: json!({ "progress": "filed", "itsaplan": key, "itsaplanId": made, "lane": lane.title,
+                        "priority": lane.priority }),
         };
         ledger::record(&mut tx, &Actor::Reader, change).await?;
         self.ledger.commit(tx).await?;

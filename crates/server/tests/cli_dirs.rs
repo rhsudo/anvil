@@ -298,7 +298,6 @@ fn commands_name_existing_tools() {
         "complete_step",
         "finish_group",
         "record_verdicts",
-        "skip_test",
         "group_close",
         "goal_end",
         "goal_continue",
