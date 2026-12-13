@@ -415,7 +415,16 @@ fn prompts_send_the_agent_to_the_inbox() {
             text.contains("Anvil's inbox with **inbox_send**"),
             "{name}: no inbox line"
         );
+        // inbox_read shows the whole inbox, not only threads.
+        assert!(
+            text.contains("**inbox_read** shows the whole inbox"),
+            "{name}: no inbox_read line"
+        );
     }
+    assert!(told.contains("inbox_read shows the whole inbox"), "{told}");
+    // pi's sessions get the same through the inbox extension's system prompt.
+    let pi = include_str!("../kit/pi/anvil-inbox.ts");
+    assert!(pi.contains("inbox_read shows the whole inbox"), "{pi}");
 }
 
 #[test]

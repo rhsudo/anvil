@@ -145,9 +145,14 @@ impl BoardServer {
 impl HandleCall<board::Put> for BoardServer {
     async fn handle_call(
         &mut self,
-        board::Put(p): board::Put,
+        board::Put(mut p): board::Put,
         _: &Ctx<Self>,
     ) -> Reply<Self, board::Put> {
+        p.at = anvil_core::workbench::ms_iso(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as i64),
+        );
         Reply::hold(move |s: &mut BoardServer, from| {
             if let Some((_, old)) = s.pending.insert(p.session_id.clone(), (p, from)) {
                 old.reply(Answer::Cancelled);

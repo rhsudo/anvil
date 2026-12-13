@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/inbox.proto.
  */
 export const file_anvil_v1_inbox: GenFile = /*@__PURE__*/
-  fileDesc("ChRhbnZpbC92MS9pbmJveC5wcm90bxIIYW52aWwudjEiEwoRV2F0Y2hJbmJveFJlcXVlc3QiugEKEldhdGNoSW5ib3hSZXNwb25zZRImCgd0aHJlYWRzGAEgAygLMhUuYW52aWwudjEuSW5ib3hUaHJlYWQSDwoHd2FpdGluZxgCIAEoBRIoCgZldmVudHMYAyADKAsyFC5hbnZpbC52MS5JbmJveEV2ZW50QgIYARIiCgVzdGVwcxgEIAMoCzITLmFudmlsLnYxLkluYm94U3RlcBIdCgJjaRgFIAMoCzIRLmFudmlsLnYxLkluYm94Q2kikgEKB0luYm94Q2kSCgoCaWQYASABKAkSDAoEcmVwbxgCIAEoCRIOCgZ0YXJnZXQYAyABKAkSCwoDdXJsGAQgASgJEgsKA3NoYRgFIAEoCRIKCgJhdBgGIAEoCRIoCghmYWlsdXJlcxgHIAMoCzIWLmFudmlsLnYxLkluYm94RmFpbHVyZRINCgVyZXJ1bhgIIAEoCCJ8CgxJbmJveEZhaWx1cmUSDQoFY2hlY2sYASABKAkSDAoEdGVzdBgCIAEoCRIQCghsb2NhdGlvbhgDIAEoCRINCgVlcnJvchgEIAEoCRIOCgZqb2JfaWQYBSABKAMSDAoEbWFyaxgGIAEoCRIQCghpc3N1ZV9pZBgHIAEoCSLCAQoJSW5ib3hTdGVwEg8KB2dvYWxfaWQYASABKAkSEgoKZ29hbF90aXRsZRgCIAEoCRIMCgRyZXBvGAMgASgJEg8KB2dyb3VwX24YBCABKAUSEwoLZ3JvdXBfdGl0bGUYBSABKAkSDwoHc3RlcF9pZBgGIAEoCRIMCgR0ZXh0GAcgASgJEgoKAmF0GAggASgJEgsKA2FzaxgJIAEoCRIQCghhc2tfaHRtbBgKIAEoCRISCgpzZXNzaW9uX2lkGAsgASgJInYKCkluYm94RXZlbnQSCgoCaWQYASABKAMSDAoEcmVwbxgCIAEoCRIPCgdnb2FsX2lkGAMgASgJEg8KB2dyb3VwX24YBCABKAUSDgoGcHJfdXJsGAUgASgJEgwKBHRleHQYBiABKAkSCgoCYXQYByABKAk6AhgBIocBCgtJbmJveFRocmVhZBIKCgJpZBgBIAEoCRIMCgRyZXBvGAIgASgJEg8KB3N1YmplY3QYAyABKAkSEgoKdXBkYXRlZF9hdBgEIAEoCRIoCghtZXNzYWdlcxgFIAMoCzIWLmFudmlsLnYxLkluYm94TWVzc2FnZRIPCgd3YWl0aW5nGAYgASgIItwBCgxJbmJveE1lc3NhZ2USCgoCaWQYASABKAkSCgoCYXQYAiABKAkSDgoGYXV0aG9yGAMgASgJEhIKCnNlc3Npb25faWQYBCABKAkSEwoLYXV0aG9yX25hbWUYBSABKAkSDAoEYm9keRgGIAEoCRIRCglib2R5X2h0bWwYByABKAkSKgoJcXVlc3Rpb25zGAggAygLMhcuYW52aWwudjEuSW5ib3hRdWVzdGlvbhIgCgR0YWdzGAkgAygLMhIuYW52aWwudjEuSW5ib3hUYWcSDAoEaGVsZBgKIAEoCCJ1Cg1JbmJveFF1ZXN0aW9uEgoKAmlkGAEgASgJEg4KBnByb21wdBgCIAEoCRImCgdvcHRpb25zGAMgAygLMhUuYW52aWwudjEuSW5ib3hDaG9pY2USEAoIbXVsdGlwbGUYBCABKAgSDgoGYW5zd2VyGAUgAygJIigKC0luYm94Q2hvaWNlEgoKAmlkGAEgASgJEg0KBWxhYmVsGAIgASgJIkcKCEluYm94VGFnEhIKCnNlc3Npb25faWQYASABKAkSFAoMc2Vzc2lvbl9uYW1lGAIgASgJEhEKCWRlbGl2ZXJlZBgDIAEoCCJPChJTdGFydFRocmVhZFJlcXVlc3QSDAoEcmVwbxgBIAEoCRIPCgdzdWJqZWN0GAIgASgJEgwKBGJvZHkYAyABKAkSDAoEdGFncxgEIAMoCSIoChNTdGFydFRocmVhZFJlc3BvbnNlEhEKCXRocmVhZF9pZBgBIAEoCSJDChJTZW5kTWVzc2FnZVJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEgwKBGJvZHkYAiABKAkSDAoEdGFncxgDIAMoCSIpChNTZW5kTWVzc2FnZVJlc3BvbnNlEhIKCm1lc3NhZ2VfaWQYASABKAkiVAoWQW5zd2VyUXVlc3Rpb25zUmVxdWVzdBISCgptZXNzYWdlX2lkGAEgASgJEiYKB2Fuc3dlcnMYAiADKAsyFS5hbnZpbC52MS5JbmJveEFuc3dlciI2CgtJbmJveEFuc3dlchITCgtxdWVzdGlvbl9pZBgBIAEoCRISCgpvcHRpb25faWRzGAIgAygJIhkKF0Fuc3dlclF1ZXN0aW9uc1Jlc3BvbnNlIisKFVJlbGVhc2VNZXNzYWdlUmVxdWVzdBISCgptZXNzYWdlX2lkGAEgASgJIhgKFlJlbGVhc2VNZXNzYWdlUmVzcG9uc2UiHAoOUmVydW5DaVJlcXVlc3QSCgoCaWQYASABKAkiHgoPUmVydW5DaVJlc3BvbnNlEgsKA2hvdxgBIAEoCTLeAwoMSW5ib3hTZXJ2aWNlEkkKCldhdGNoSW5ib3gSGy5hbnZpbC52MS5XYXRjaEluYm94UmVxdWVzdBocLmFudmlsLnYxLldhdGNoSW5ib3hSZXNwb25zZTABEkoKC1N0YXJ0VGhyZWFkEhwuYW52aWwudjEuU3RhcnRUaHJlYWRSZXF1ZXN0Gh0uYW52aWwudjEuU3RhcnRUaHJlYWRSZXNwb25zZRJKCgtTZW5kTWVzc2FnZRIcLmFudmlsLnYxLlNlbmRNZXNzYWdlUmVxdWVzdBodLmFudmlsLnYxLlNlbmRNZXNzYWdlUmVzcG9uc2USVgoPQW5zd2VyUXVlc3Rpb25zEiAuYW52aWwudjEuQW5zd2VyUXVlc3Rpb25zUmVxdWVzdBohLmFudmlsLnYxLkFuc3dlclF1ZXN0aW9uc1Jlc3BvbnNlElMKDlJlbGVhc2VNZXNzYWdlEh8uYW52aWwudjEuUmVsZWFzZU1lc3NhZ2VSZXF1ZXN0GiAuYW52aWwudjEuUmVsZWFzZU1lc3NhZ2VSZXNwb25zZRI+CgdSZXJ1bkNpEhguYW52aWwudjEuUmVydW5DaVJlcXVlc3QaGS5hbnZpbC52MS5SZXJ1bkNpUmVzcG9uc2ViBnByb3RvMw");
+  fileDesc("ChRhbnZpbC92MS9pbmJveC5wcm90bxIIYW52aWwudjEiEwoRV2F0Y2hJbmJveFJlcXVlc3QiugEKEldhdGNoSW5ib3hSZXNwb25zZRImCgd0aHJlYWRzGAEgAygLMhUuYW52aWwudjEuSW5ib3hUaHJlYWQSDwoHd2FpdGluZxgCIAEoBRIoCgZldmVudHMYAyADKAsyFC5hbnZpbC52MS5JbmJveEV2ZW50QgIYARIiCgVzdGVwcxgEIAMoCzITLmFudmlsLnYxLkluYm94U3RlcBIdCgJjaRgFIAMoCzIRLmFudmlsLnYxLkluYm94Q2kikgEKB0luYm94Q2kSCgoCaWQYASABKAkSDAoEcmVwbxgCIAEoCRIOCgZ0YXJnZXQYAyABKAkSCwoDdXJsGAQgASgJEgsKA3NoYRgFIAEoCRIKCgJhdBgGIAEoCRIoCghmYWlsdXJlcxgHIAMoCzIWLmFudmlsLnYxLkluYm94RmFpbHVyZRINCgVyZXJ1bhgIIAEoCCJ8CgxJbmJveEZhaWx1cmUSDQoFY2hlY2sYASABKAkSDAoEdGVzdBgCIAEoCRIQCghsb2NhdGlvbhgDIAEoCRINCgVlcnJvchgEIAEoCRIOCgZqb2JfaWQYBSABKAMSDAoEbWFyaxgGIAEoCRIQCghpc3N1ZV9pZBgHIAEoCSLCAQoJSW5ib3hTdGVwEg8KB2dvYWxfaWQYASABKAkSEgoKZ29hbF90aXRsZRgCIAEoCRIMCgRyZXBvGAMgASgJEg8KB2dyb3VwX24YBCABKAUSEwoLZ3JvdXBfdGl0bGUYBSABKAkSDwoHc3RlcF9pZBgGIAEoCRIMCgR0ZXh0GAcgASgJEgoKAmF0GAggASgJEgsKA2FzaxgJIAEoCRIQCghhc2tfaHRtbBgKIAEoCRISCgpzZXNzaW9uX2lkGAsgASgJInYKCkluYm94RXZlbnQSCgoCaWQYASABKAMSDAoEcmVwbxgCIAEoCRIPCgdnb2FsX2lkGAMgASgJEg8KB2dyb3VwX24YBCABKAUSDgoGcHJfdXJsGAUgASgJEgwKBHRleHQYBiABKAkSCgoCYXQYByABKAk6AhgBIpcBCgtJbmJveFRocmVhZBIKCgJpZBgBIAEoCRIMCgRyZXBvGAIgASgJEg8KB3N1YmplY3QYAyABKAkSEgoKdXBkYXRlZF9hdBgEIAEoCRIoCghtZXNzYWdlcxgFIAMoCzIWLmFudmlsLnYxLkluYm94TWVzc2FnZRIPCgd3YWl0aW5nGAYgASgIEg4KBmNsb3NlZBgHIAEoCCKRAgoMSW5ib3hNZXNzYWdlEgoKAmlkGAEgASgJEgoKAmF0GAIgASgJEg4KBmF1dGhvchgDIAEoCRISCgpzZXNzaW9uX2lkGAQgASgJEhMKC2F1dGhvcl9uYW1lGAUgASgJEgwKBGJvZHkYBiABKAkSEQoJYm9keV9odG1sGAcgASgJEioKCXF1ZXN0aW9ucxgIIAMoCzIXLmFudmlsLnYxLkluYm94UXVlc3Rpb24SIAoEdGFncxgJIAMoCzISLmFudmlsLnYxLkluYm94VGFnEgwKBGhlbGQYCiABKAgSDgoGc2VuZGVyGAsgASgJEg8KB2dvYWxfaWQYDCABKAkSEgoKZ29hbF90aXRsZRgNIAEoCSJ1Cg1JbmJveFF1ZXN0aW9uEgoKAmlkGAEgASgJEg4KBnByb21wdBgCIAEoCRImCgdvcHRpb25zGAMgAygLMhUuYW52aWwudjEuSW5ib3hDaG9pY2USEAoIbXVsdGlwbGUYBCABKAgSDgoGYW5zd2VyGAUgAygJIigKC0luYm94Q2hvaWNlEgoKAmlkGAEgASgJEg0KBWxhYmVsGAIgASgJIkcKCEluYm94VGFnEhIKCnNlc3Npb25faWQYASABKAkSFAoMc2Vzc2lvbl9uYW1lGAIgASgJEhEKCWRlbGl2ZXJlZBgDIAEoCCJPChJTdGFydFRocmVhZFJlcXVlc3QSDAoEcmVwbxgBIAEoCRIPCgdzdWJqZWN0GAIgASgJEgwKBGJvZHkYAyABKAkSDAoEdGFncxgEIAMoCSIoChNTdGFydFRocmVhZFJlc3BvbnNlEhEKCXRocmVhZF9pZBgBIAEoCSJDChJTZW5kTWVzc2FnZVJlcXVlc3QSEQoJdGhyZWFkX2lkGAEgASgJEgwKBGJvZHkYAiABKAkSDAoEdGFncxgDIAMoCSIpChNTZW5kTWVzc2FnZVJlc3BvbnNlEhIKCm1lc3NhZ2VfaWQYASABKAkiVAoWQW5zd2VyUXVlc3Rpb25zUmVxdWVzdBISCgptZXNzYWdlX2lkGAEgASgJEiYKB2Fuc3dlcnMYAiADKAsyFS5hbnZpbC52MS5JbmJveEFuc3dlciI2CgtJbmJveEFuc3dlchITCgtxdWVzdGlvbl9pZBgBIAEoCRISCgpvcHRpb25faWRzGAIgAygJIhkKF0Fuc3dlclF1ZXN0aW9uc1Jlc3BvbnNlIisKFVJlbGVhc2VNZXNzYWdlUmVxdWVzdBISCgptZXNzYWdlX2lkGAEgASgJIhgKFlJlbGVhc2VNZXNzYWdlUmVzcG9uc2UiJwoSQ2xvc2VUaHJlYWRSZXF1ZXN0EhEKCXRocmVhZF9pZBgBIAEoCSIVChNDbG9zZVRocmVhZFJlc3BvbnNlIhwKDlJlcnVuQ2lSZXF1ZXN0EgoKAmlkGAEgASgJIh4KD1JlcnVuQ2lSZXNwb25zZRILCgNob3cYASABKAkyqgQKDEluYm94U2VydmljZRJJCgpXYXRjaEluYm94EhsuYW52aWwudjEuV2F0Y2hJbmJveFJlcXVlc3QaHC5hbnZpbC52MS5XYXRjaEluYm94UmVzcG9uc2UwARJKCgtTdGFydFRocmVhZBIcLmFudmlsLnYxLlN0YXJ0VGhyZWFkUmVxdWVzdBodLmFudmlsLnYxLlN0YXJ0VGhyZWFkUmVzcG9uc2USSgoLU2VuZE1lc3NhZ2USHC5hbnZpbC52MS5TZW5kTWVzc2FnZVJlcXVlc3QaHS5hbnZpbC52MS5TZW5kTWVzc2FnZVJlc3BvbnNlElYKD0Fuc3dlclF1ZXN0aW9ucxIgLmFudmlsLnYxLkFuc3dlclF1ZXN0aW9uc1JlcXVlc3QaIS5hbnZpbC52MS5BbnN3ZXJRdWVzdGlvbnNSZXNwb25zZRJTCg5SZWxlYXNlTWVzc2FnZRIfLmFudmlsLnYxLlJlbGVhc2VNZXNzYWdlUmVxdWVzdBogLmFudmlsLnYxLlJlbGVhc2VNZXNzYWdlUmVzcG9uc2USPgoHUmVydW5DaRIYLmFudmlsLnYxLlJlcnVuQ2lSZXF1ZXN0GhkuYW52aWwudjEuUmVydW5DaVJlc3BvbnNlEkoKC0Nsb3NlVGhyZWFkEhwuYW52aWwudjEuQ2xvc2VUaHJlYWRSZXF1ZXN0Gh0uYW52aWwudjEuQ2xvc2VUaHJlYWRSZXNwb25zZWIGcHJvdG8z");
 
 /**
  * @generated from message anvil.v1.WatchInboxRequest
@@ -371,6 +371,13 @@ export type InboxThread = Message<"anvil.v1.InboxThread"> & {
    * @generated from field: bool waiting = 6;
    */
   waiting: boolean;
+
+  /**
+   * The reader closed it, or its goal is done. A message written in it reopens it. Not in `waiting`.
+   *
+   * @generated from field: bool closed = 7;
+   */
+  closed: boolean;
 };
 
 /**
@@ -445,6 +452,26 @@ export type InboxMessage = Message<"anvil.v1.InboxMessage"> & {
    * @generated from field: bool held = 10;
    */
   held: boolean;
+
+  /**
+   * The session's short name when it wrote: "Setup session", "Group 1 session", "Verifier", "Repository: anvil";
+   * empty for the reader.
+   *
+   * @generated from field: string sender = 11;
+   */
+  sender: string;
+
+  /**
+   * The goal the writing session works on, and its title; empty for none.
+   *
+   * @generated from field: string goal_id = 12;
+   */
+  goalId: string;
+
+  /**
+   * @generated from field: string goal_title = 13;
+   */
+  goalTitle: string;
 };
 
 /**
@@ -731,6 +758,36 @@ export const ReleaseMessageResponseSchema: GenMessage<ReleaseMessageResponse> = 
   messageDesc(file_anvil_v1_inbox, 19);
 
 /**
+ * @generated from message anvil.v1.CloseThreadRequest
+ */
+export type CloseThreadRequest = Message<"anvil.v1.CloseThreadRequest"> & {
+  /**
+   * @generated from field: string thread_id = 1;
+   */
+  threadId: string;
+};
+
+/**
+ * Describes the message anvil.v1.CloseThreadRequest.
+ * Use `create(CloseThreadRequestSchema)` to create a new message.
+ */
+export const CloseThreadRequestSchema: GenMessage<CloseThreadRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_inbox, 20);
+
+/**
+ * @generated from message anvil.v1.CloseThreadResponse
+ */
+export type CloseThreadResponse = Message<"anvil.v1.CloseThreadResponse"> & {
+};
+
+/**
+ * Describes the message anvil.v1.CloseThreadResponse.
+ * Use `create(CloseThreadResponseSchema)` to create a new message.
+ */
+export const CloseThreadResponseSchema: GenMessage<CloseThreadResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_inbox, 21);
+
+/**
  * @generated from message anvil.v1.RerunCiRequest
  */
 export type RerunCiRequest = Message<"anvil.v1.RerunCiRequest"> & {
@@ -747,7 +804,7 @@ export type RerunCiRequest = Message<"anvil.v1.RerunCiRequest"> & {
  * Use `create(RerunCiRequestSchema)` to create a new message.
  */
 export const RerunCiRequestSchema: GenMessage<RerunCiRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 20);
+  messageDesc(file_anvil_v1_inbox, 22);
 
 /**
  * @generated from message anvil.v1.RerunCiResponse
@@ -766,7 +823,7 @@ export type RerunCiResponse = Message<"anvil.v1.RerunCiResponse"> & {
  * Use `create(RerunCiResponseSchema)` to create a new message.
  */
 export const RerunCiResponseSchema: GenMessage<RerunCiResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_inbox, 21);
+  messageDesc(file_anvil_v1_inbox, 23);
 
 /**
  * The inbox (goals/sessions-message-each-other-through-anvi): threads per repository where the reader and Anvil's
@@ -835,6 +892,16 @@ export const InboxService: GenService<{
     methodKind: "unary";
     input: typeof RerunCiRequestSchema;
     output: typeof RerunCiResponseSchema;
+  },
+  /**
+   * The reader closes a thread: it leaves the list and the badge until anyone writes in it again.
+   *
+   * @generated from rpc anvil.v1.InboxService.CloseThread
+   */
+  closeThread: {
+    methodKind: "unary";
+    input: typeof CloseThreadRequestSchema;
+    output: typeof CloseThreadResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_anvil_v1_inbox, 0);

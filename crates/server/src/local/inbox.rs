@@ -147,6 +147,12 @@ impl Inbox {
         self.server.send(m).await.map_err(down)?
     }
 
+    /// The reader closes a thread (already closed: nothing changes).
+    pub async fn close(&self, thread_id: &str) -> Result<(), AppError> {
+        let m = msg::Close(thread_id.to_owned());
+        self.server.send(m).await.map_err(down)?
+    }
+
     /// Rerun on a red CI card of known flakes alone: how it ran again.
     pub async fn rerun_ci(&self, id: &str) -> Result<String, AppError> {
         let m = msg::RerunCi(id.to_owned());
@@ -163,8 +169,10 @@ pub mod msg {
     pub struct Release(pub String);
     pub struct Take(pub String);
     pub struct RerunCi(pub String);
+    pub struct Close(pub String);
 
     requests!(InboxServer, Call {
+        Close => Result<(), AppError>;
         Start => Result<Sent, AppError>;
         Send => Result<Sent, AppError>;
         Answer => Result<Sent, AppError>;
@@ -187,6 +195,8 @@ pub struct InboxServer {
     steps: Vec<InboxStep>,
     /// The red CI cards, as last published (the same).
     ci: Vec<InboxCi>,
+    /// The closed threads, as last published (`closed_threads`).
+    closed: String,
 }
 
 /// The inbox's own timer: look again for idle tagged sessions; and the ledger moved on (its watch handed back, to
@@ -327,6 +337,7 @@ impl GenServer for InboxServer {
         watch_ledger(ledger.watch(), ctx);
         let steps = asked_steps(&pool).await.map_err(|e| format!("{e:?}"))?;
         let ci = ci_cards(&pool).await.map_err(|e| format!("{e:?}"))?;
+        let closed = closed_threads(&pool).await.map_err(|e| format!("{e:?}"))?;
         let me = Self {
             pool,
             ledger,
@@ -335,6 +346,7 @@ impl GenServer for InboxServer {
             waking: HashMap::new(),
             steps,
             ci,
+            closed,
         };
         me.publish().await.map_err(|e| format!("{e:?}"))?;
         Ok(me)
@@ -344,9 +356,15 @@ impl GenServer for InboxServer {
         match info {
             Info::Wake => self.wake(me).await,
             Info::Ledger(rx) => {
-                match tokio::try_join!(asked_steps(&self.pool), ci_cards(&self.pool)) {
-                    Ok((steps, ci)) if steps != self.steps || ci != self.ci => {
-                        (self.steps, self.ci) = (steps, ci);
+                match tokio::try_join!(
+                    asked_steps(&self.pool),
+                    ci_cards(&self.pool),
+                    closed_threads(&self.pool)
+                ) {
+                    Ok((steps, ci, closed))
+                        if steps != self.steps || ci != self.ci || closed != self.closed =>
+                    {
+                        (self.steps, self.ci, self.closed) = (steps, ci, closed);
                         if let Err(e) = self.publish().await {
                             eprintln!("anvil: sending the inbox failed: {e:?}");
                         }
@@ -364,6 +382,149 @@ impl GenServer for InboxServer {
         }
         Flow::Continue
     }
+}
+
+/// Closes `thread` inside `tx`, with its ledger event.
+async fn close_thread(
+    tx: &mut Transaction<'_, Sqlite>,
+    actor: &Actor,
+    thread: &str,
+) -> Result<(), AppError> {
+    sqlx::query("UPDATE inbox_threads SET closed_ms = ? WHERE id = ?")
+        .bind(now_ms())
+        .bind(thread)
+        .execute(&mut **tx)
+        .await?;
+    ledger::record(tx, actor, event(thread, "close", json!({ "closed": true }))).await?;
+    Ok(())
+}
+
+/// The goal is done: the open threads its sessions started close, inside the goal's transaction.
+pub async fn close_goal_threads(
+    tx: &mut Transaction<'_, Sqlite>,
+    actor: &Actor,
+    goal: &str,
+) -> Result<(), AppError> {
+    let open: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM inbox_threads WHERE goal_id = ? AND closed_ms IS NULL")
+            .bind(goal)
+            .fetch_all(&mut **tx)
+            .await?;
+    for thread in open {
+        close_thread(tx, actor, &thread).await?;
+    }
+    Ok(())
+}
+
+/// The closed threads' ids, in one string: a ledger commit that changes it (a goal done) republishes the inbox.
+async fn closed_threads(pool: &SqlitePool) -> Result<String, AppError> {
+    let ids: Option<String> = sqlx::query_scalar(
+        "SELECT group_concat(id) FROM (SELECT id FROM inbox_threads WHERE closed_ms IS NOT NULL ORDER BY id)",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(ids.unwrap_or_default())
+}
+
+/// A session's short sender name and the goal it works on, by its purpose: "Setup session", "Group 1 session" (the
+/// group it runs now), "Verifier", "New issue session", a repository session's "Repository: anvil"; an ordinary one's
+/// `name`.
+async fn sender(
+    conn: &mut sqlx::SqliteConnection,
+    session: &str,
+    name: &str,
+) -> Result<(String, String), AppError> {
+    let purpose: String = sqlx::query_scalar("SELECT purpose FROM terminals WHERE id = ?")
+        .bind(session)
+        .fetch_optional(&mut *conn)
+        .await?
+        .unwrap_or_default();
+    let goal = |sql: &'static str| sqlx::query_scalar::<_, String>(sql).bind(session);
+    Ok(match purpose.as_str() {
+        crate::local::terminals::SETUP => {
+            let id = goal("SELECT id FROM goals WHERE session_id = ? LIMIT 1")
+                .fetch_optional(&mut *conn)
+                .await?;
+            ("Setup session".into(), id.unwrap_or_default())
+        }
+        crate::local::terminals::GROUP => {
+            let row: Option<(String, i64)> = sqlx::query_as(
+                "SELECT goal_id, n FROM goal_groups WHERE session_id = ? \
+                 ORDER BY state = 'running' DESC, n DESC LIMIT 1",
+            )
+            .bind(session)
+            .fetch_optional(&mut *conn)
+            .await?;
+            match row {
+                Some((id, n)) => (format!("Group {n} session"), id),
+                None => ("Group session".into(), String::new()),
+            }
+        }
+        crate::local::terminals::VERIFY => {
+            let id = goal(
+                "SELECT goal_id FROM verify_rounds WHERE session_id = ? ORDER BY n DESC LIMIT 1",
+            )
+            .fetch_optional(&mut *conn)
+            .await?;
+            ("Verifier".into(), id.unwrap_or_default())
+        }
+        crate::local::terminals::ISSUE => ("New issue session".into(), String::new()),
+        // A repository session may drive a goal itself: the group it runs (group_start), else the goal it sets up
+        // (goal_create, continue_here).
+        _ => {
+            let mut id = goal(
+                "SELECT goal_id FROM goal_groups WHERE session_id = ? AND state = 'running' ORDER BY n DESC LIMIT 1",
+            )
+            .fetch_optional(&mut *conn)
+            .await?;
+            if id.is_none() {
+                id = goal(
+                    "SELECT id FROM goals WHERE session_id = ? AND progress IN ('setup', 'ready') \
+                     ORDER BY created_ms DESC LIMIT 1",
+                )
+                .fetch_optional(&mut *conn)
+                .await?;
+            }
+            (name.to_owned(), id.unwrap_or_default())
+        }
+    })
+}
+
+/// The sessions `body` names as `@<name>`, from `(session, its names)`. At each `@` only the longest name that matches
+/// there counts (`@Setup: Fix the login page` is not `Setup: Fix the login`), and a name two sessions share (two goals'
+/// "Group 1 session") names neither.
+fn mentioned(body: &str, names: &[(String, Vec<String>)]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for (i, _) in body.match_indices('@') {
+        let rest = &body[i + 1..];
+        let mut best: Vec<(&str, usize)> = vec![];
+        for (id, n) in names
+            .iter()
+            .flat_map(|(id, ns)| ns.iter().map(move |n| (id, n)))
+        {
+            let whole = rest.strip_prefix(n.as_str()).is_some_and(|after| {
+                after
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '/')))
+            });
+            if n.is_empty() || !whole {
+                continue;
+            }
+            match best.first().map(|b| b.1) {
+                Some(len) if len > n.len() => {}
+                Some(len) if len == n.len() => best.push((id, n.len())),
+                _ => best = vec![(id, n.len())],
+            }
+        }
+        best.dedup_by_key(|b| b.0);
+        if let [(id, _)] = best[..]
+            && !out.iter().any(|o| o == id)
+        {
+            out.push(id.to_owned());
+        }
+    }
+    out
 }
 
 /// A subject as one short line, safe to type: no control characters.
@@ -414,6 +575,9 @@ type MessageRow = (
     String,
     String,
     i64,
+    String,
+    String,
+    String,
 );
 
 impl InboxServer {
@@ -440,10 +604,52 @@ impl InboxServer {
         format!("{cli} · {folder}")
     }
 
-    /// The tags as `(session id, name)`, each a running agent session; refused, naming the first that isn't.
-    async fn tags(&self, tags: &[String]) -> Result<Vec<(String, String)>, AppError> {
+    /// The tags as `(session id, name)`, each a running agent session; refused, naming the first that isn't. An
+    /// `@<name>` in `body` of a running agent session tags it too: the reader's two lost messages of 2026-12-13 typed
+    /// `@Repository: anvil` and set no tag, so they reached no one.
+    async fn tags(
+        &self,
+        tags: &[String],
+        body: &str,
+        author: &Actor,
+    ) -> Result<Vec<(String, String)>, AppError> {
         let mut out: Vec<(String, String)> = vec![];
-        for id in tags.iter().map(|t| t.trim()).filter(|t| !t.is_empty()) {
+        let running: Vec<String> = {
+            let list = self.terminals.watch();
+            let list = list.borrow();
+            list.sessions
+                .iter()
+                .filter(|s| s.running)
+                .map(|s| s.id.clone())
+                .collect()
+        };
+        // Each running agent session but the writer's own, by both names the reader sees: its title (the tag
+        // button) and its short sender (a message's header).
+        let mut names = vec![];
+        if body.contains('@') {
+            // Checked before taking a connection: the terminals actor may need the pool itself.
+            let mut agents = vec![];
+            for id in running {
+                if !matches!(author, Actor::Session(me) if *me == id)
+                    && self.terminals.agent_session(&id).await.is_some()
+                {
+                    agents.push(id);
+                }
+            }
+            let mut conn = self.pool.acquire().await?;
+            for id in agents {
+                let title = self.name(&id);
+                let (short, _) = sender(&mut conn, &id, &title).await?;
+                names.push((id, vec![title, short]));
+            }
+        }
+        let mentioned = mentioned(body, &names);
+        for id in tags
+            .iter()
+            .map(|t| t.trim())
+            .filter(|t| !t.is_empty())
+            .chain(mentioned.iter().map(String::as_str))
+        {
             if out.iter().any(|(t, _)| t == id) {
                 continue;
             }
@@ -483,6 +689,10 @@ impl InboxServer {
             Actor::Session(id) => ("session", id.clone(), self.name(id)),
             _ => ("reader", String::new(), String::new()),
         };
+        let (sender, goal) = match author {
+            "session" => sender(tx, &session, &name).await?,
+            _ => (String::new(), String::new()),
+        };
         let held = author == "session"
             && {
                 let since: i64 = sqlx::query_scalar(
@@ -498,8 +708,8 @@ impl InboxServer {
         let (id, now) = (new_id()?, now_ms());
         let questions = serde_json::to_string(&m.questions).map_err(json_error)?;
         sqlx::query(
-            "INSERT INTO inbox_messages (id, thread_id, at_ms, author, author_session, author_name, body, \
-             questions_json, answers_json, held) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)",
+            "INSERT INTO inbox_messages (id, thread_id, at_ms, author, author_session, author_name, sender, goal_id, \
+             body, questions_json, answers_json, held) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)",
         )
         .bind(&id)
         .bind(thread)
@@ -507,6 +717,8 @@ impl InboxServer {
         .bind(author)
         .bind(&session)
         .bind(&name)
+        .bind(&sender)
+        .bind(&goal)
         .bind(body)
         .bind(&questions)
         .bind(if held { HELD } else { 0 })
@@ -517,6 +729,17 @@ impl InboxServer {
             .bind(thread)
             .execute(&mut **tx)
             .await?;
+        // Anyone writing in a closed thread reopens it.
+        let reopened = sqlx::query(
+            "UPDATE inbox_threads SET closed_ms = NULL WHERE id = ? AND closed_ms IS NOT NULL",
+        )
+        .bind(thread)
+        .execute(&mut **tx)
+        .await?;
+        if reopened.rows_affected() > 0 {
+            let to = json!({ "closed": false });
+            ledger::record(tx, &m.actor, event(thread, "reopen", to)).await?;
+        }
         let mut released = vec![];
         if author == "reader" {
             // The reader wrote here: that is their OK for what waited on it.
@@ -576,17 +799,23 @@ impl InboxServer {
         if subject.is_empty() {
             return Err(AppError::Invalid("The message needs some text.".into()));
         }
-        let tags = self.tags(&m.tags).await?;
+        let tags = self.tags(&m.tags, &m.body, &m.actor).await?;
         let (thread, now) = (new_id()?, now_ms());
         let mut tx = crate::begin(&self.pool).await?;
+        // A thread a goal's session starts is the goal's: it closes when the goal is done.
+        let goal = match &m.actor {
+            Actor::Session(id) => sender(&mut tx, id, "").await?.1,
+            _ => String::new(),
+        };
         sqlx::query(
-            "INSERT INTO inbox_threads (id, repo, subject, created_ms, updated_ms) VALUES (?, ?, ?, ?, ?)",
+            "INSERT INTO inbox_threads (id, repo, subject, created_ms, updated_ms, goal_id) VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(&thread)
         .bind(&repo)
         .bind(&subject)
         .bind(now)
         .bind(now)
+        .bind(&goal)
         .execute(&mut *tx)
         .await?;
         let to = json!({ "repo": repo, "subject": subject });
@@ -597,7 +826,7 @@ impl InboxServer {
     }
 
     async fn send(&self, thread: &str, m: Message) -> Result<Sent, AppError> {
-        let tags = self.tags(&m.tags).await?;
+        let tags = self.tags(&m.tags, &m.body, &m.actor).await?;
         let mut tx = crate::begin(&self.pool).await?;
         let found: Option<String> = sqlx::query_scalar("SELECT id FROM inbox_threads WHERE id = ?")
             .bind(thread)
@@ -691,6 +920,24 @@ impl InboxServer {
         Ok(sent)
     }
 
+    async fn close(&mut self, thread: &str) -> Result<(), AppError> {
+        let mut tx = crate::begin(&self.pool).await?;
+        let found: Option<Option<i64>> =
+            sqlx::query_scalar("SELECT closed_ms FROM inbox_threads WHERE id = ?")
+                .bind(thread)
+                .fetch_optional(&mut *tx)
+                .await?;
+        match found {
+            None => return Err(AppError::Invalid(format!("No thread {thread}."))),
+            Some(Some(_)) => return Ok(()),
+            Some(None) => {}
+        }
+        close_thread(&mut tx, &Actor::Reader, thread).await?;
+        self.ledger.commit(tx).await?;
+        self.closed = closed_threads(&self.pool).await?;
+        Ok(())
+    }
+
     async fn release(&self, message: &str) -> Result<(), AppError> {
         let mut tx = crate::begin(&self.pool).await?;
         let thread: Option<String> =
@@ -724,7 +971,8 @@ impl InboxServer {
         let mut tx = crate::begin(&self.pool).await?;
         // Held messages wait for the reader: their tags are given to no one yet.
         let rows: Vec<(String, String, String, String, String, String)> = sqlx::query_as(
-            "SELECT m.id, t.id, t.subject, m.author, m.author_name, m.body FROM inbox_tags g \
+            "SELECT m.id, t.id, t.subject, m.author, COALESCE(NULLIF(m.sender, ''), m.author_name), m.body \
+             FROM inbox_tags g \
              JOIN inbox_messages m ON m.id = g.message_id JOIN inbox_threads t ON t.id = m.thread_id \
              WHERE g.session_id = ? AND g.delivered_ms IS NULL AND m.held != ? ORDER BY m.at_ms, m.rowid",
         )
@@ -766,14 +1014,15 @@ impl InboxServer {
     }
 
     async fn publish(&self) -> Result<(), AppError> {
-        let threads: Vec<(String, String, String, i64)> = sqlx::query_as(
-            "SELECT id, repo, subject, updated_ms FROM inbox_threads ORDER BY updated_ms DESC",
+        let threads: Vec<(String, String, String, i64, bool)> = sqlx::query_as(
+            "SELECT id, repo, subject, updated_ms, closed_ms IS NOT NULL FROM inbox_threads ORDER BY updated_ms DESC",
         )
         .fetch_all(&self.pool)
         .await?;
         let messages: Vec<MessageRow> = sqlx::query_as(
-            "SELECT id, thread_id, at_ms, author, author_session, author_name, body, questions_json, answers_json, \
-             held FROM inbox_messages ORDER BY at_ms, rowid",
+            "SELECT m.id, m.thread_id, m.at_ms, m.author, m.author_session, m.author_name, m.body, m.questions_json, \
+             m.answers_json, m.held, m.sender, m.goal_id, COALESCE(g.title, '') FROM inbox_messages m \
+             LEFT JOIN goals g ON g.id = m.goal_id ORDER BY m.at_ms, m.rowid",
         )
         .fetch_all(&self.pool)
         .await?;
@@ -787,7 +1036,7 @@ impl InboxServer {
             ci: self.ci.clone(),
             ..Default::default()
         };
-        for (id, repo, subject, updated) in threads {
+        for (id, repo, subject, updated, closed) in threads {
             let mut thread = InboxThread {
                 id: id.clone(),
                 repo,
@@ -795,8 +1044,21 @@ impl InboxServer {
                 updated_at: ms_iso(updated),
                 ..Default::default()
             };
-            for (mid, _, at, author, session, name, body, questions, answers, held) in
-                messages.iter().filter(|m| m.1 == id)
+            for (
+                mid,
+                _,
+                at,
+                author,
+                session,
+                name,
+                body,
+                questions,
+                answers,
+                held,
+                sender,
+                goal,
+                title,
+            ) in messages.iter().filter(|m| m.1 == id)
             {
                 let questions: Vec<Question> = serde_json::from_str(questions).unwrap_or_default();
                 let answers: serde_json::Map<String, Value> =
@@ -807,6 +1069,10 @@ impl InboxServer {
                     author: author.clone(),
                     session_id: session.clone(),
                     author_name: name.clone(),
+                    // Written before senders were kept: its name then.
+                    sender: if sender.is_empty() { name } else { sender }.clone(),
+                    goal_id: goal.clone(),
+                    goal_title: title.clone(),
                     body: body.clone(),
                     body_html: anvil_core::markdown::render(body, &Default::default(), 3),
                     questions: questions
@@ -848,11 +1114,14 @@ impl InboxServer {
             let ms = &thread.messages;
             // The last message that isn't held: an agent's waits for the reader, unless the reader released it.
             let last = messages.iter().rfind(|m| m.1 == id && m.9 != HELD);
-            thread.waiting = ms.iter().any(|m| m.held)
-                || ms
-                    .iter()
-                    .any(|m| m.questions.iter().any(|q| q.answer.is_empty()))
-                || last.is_some_and(|m| m.3 == "session" && m.9 != RELEASED);
+            // Closed, it waits for no one until someone writes in it.
+            thread.closed = closed;
+            thread.waiting = !closed
+                && (ms.iter().any(|m| m.held)
+                    || ms
+                        .iter()
+                        .any(|m| m.questions.iter().any(|q| q.answer.is_empty()))
+                    || last.is_some_and(|m| m.3 == "session" && m.9 != RELEASED));
             out.waiting += i32::from(thread.waiting);
             out.threads.push(thread);
         }
@@ -1023,6 +1292,17 @@ impl HandleCall<msg::Release> for InboxServer {
     }
 }
 
+impl HandleCall<msg::Close> for InboxServer {
+    async fn handle_call(
+        &mut self,
+        msg::Close(thread): msg::Close,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, msg::Close> {
+        let r = self.close(&thread).await;
+        Reply::now(self.done(r).await)
+    }
+}
+
 impl HandleCall<msg::Take> for InboxServer {
     async fn handle_call(
         &mut self,
@@ -1035,5 +1315,47 @@ impl HandleCall<msg::Take> for InboxServer {
             return Reply::now(r);
         }
         Reply::now(self.done(r).await)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn mentioned_takes_the_longest_unshared_name() {
+        let names = |v: &[(&str, &[&str])]| -> Vec<(String, Vec<String>)> {
+            v.iter()
+                .map(|(id, ns)| (id.to_string(), ns.iter().map(|n| n.to_string()).collect()))
+                .collect()
+        };
+        let repo = names(&[("r", &["Repository: anvil"])]);
+        assert_eq!(super::mentioned("@Repository: anvil hi", &repo), ["r"]);
+        assert_eq!(super::mentioned("hi @Repository: anvil, see", &repo), ["r"]);
+        assert!(super::mentioned("@Repository: anvil-x hi", &repo).is_empty());
+        assert!(super::mentioned("Repository: anvil", &repo).is_empty());
+        // A name that is the start of another, up to a space: only the longer one.
+        let setups = names(&[
+            ("a", &["Setup: Fix the login"]),
+            ("b", &["Setup: Fix the login page"]),
+        ]);
+        assert_eq!(
+            super::mentioned("@Setup: Fix the login page hi", &setups),
+            ["b"]
+        );
+        assert_eq!(super::mentioned("@Setup: Fix the login hi", &setups), ["a"]);
+        // The short sender works when only one session has it; shared, it names no one.
+        let groups = names(&[
+            ("g1", &["Group 1: Inbox", "Group 1 session"]),
+            ("v", &["Verify: Inbox", "Verifier"]),
+        ]);
+        assert_eq!(super::mentioned("@Group 1 session look", &groups), ["g1"]);
+        assert_eq!(
+            super::mentioned("@Verifier and @Group 1: Inbox", &groups),
+            ["v", "g1"]
+        );
+        let two = names(&[
+            ("g1", &["Group 1: Inbox", "Group 1 session"]),
+            ("g2", &["Group 1: Stats", "Group 1 session"]),
+        ]);
+        assert!(super::mentioned("@Group 1 session look", &two).is_empty());
     }
 }

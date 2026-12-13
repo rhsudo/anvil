@@ -289,6 +289,8 @@ message Proposal {
   // interview: {"questions": [...]}; facts: {"facts": [...], "previous": [...]} (the facts of the goal it continues);
   // plan: the parsed plan, {"groups": [...]}. Empty for an issue.
   string json = 9;
+  // When it was put up for the reader (ISO-8601).
+  string at = 10;
 }
 
 message WatchProposalsRequest {}

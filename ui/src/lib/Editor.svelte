@@ -27,7 +27,8 @@
 		onsave,
 		oncancel,
 		autofocus = true,
-		enterSends = false
+		enterSends = false,
+		onkey
 	}: {
 		value?: string;
 		label: string;
@@ -42,6 +43,8 @@
 		autofocus?: boolean;
 		/** A chat's box: Enter is onsave too, Shift+Enter a new line. */
 		enterSends?: boolean;
+		/** A key before the editor takes it: true when the caller handled it (an open @ list's arrows, Enter, Escape). */
+		onkey?: (e: KeyboardEvent) => boolean;
 	} = $props();
 
 	let host: HTMLDivElement;
@@ -51,6 +54,16 @@
 	$effect(() => {
 		const text = placeholder;
 		editor?.updateOptions({ placeholder: text });
+	});
+
+	// A value set from outside (a composer cleared after Send) reaches the editor; its own edits already match.
+	$effect(() => {
+		const text = value;
+		if (!editor || editor.getValue() === text) return;
+		editor.setValue(text);
+		// The cursor after the text, where typing goes on (setValue puts it at the start).
+		const end = editor.getModel()?.getFullModelRange().getEndPosition();
+		if (end) editor.setPosition(end);
 	});
 
 	onMount(() => {
@@ -78,6 +91,12 @@
 					ariaLabel: label
 				});
 				editor.onDidChangeModelContent(() => (value = editor?.getValue() ?? ''));
+				editor.onKeyDown((e) => {
+					if (onkey?.(e.browserEvent)) {
+						e.preventDefault();
+						e.stopPropagation();
+					}
+				});
 				if (onsave) editor.addCommand(m.KeyMod.CtrlCmd | m.KeyCode.Enter, onsave);
 				if (onsave && enterSends) editor.addCommand(m.KeyCode.Enter, onsave, '!suggestWidgetVisible');
 				if (oncancel) editor.addCommand(m.KeyCode.Escape, oncancel, '!suggestWidgetVisible');
