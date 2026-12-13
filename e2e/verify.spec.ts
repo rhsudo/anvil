@@ -5,8 +5,8 @@ import { api, fake, finishThroughAnvil, repo, say, screen, setCommands, setUpGoa
 
 // A goal's verifier (goals/a-verifier-agent-per-goal-it-proves-each): its one group's close starts a verifier round in
 // the goal's worktree; the fake CLI, as the verifier, records its verdicts through /mcp and concludes; the goal page
-// shows the round (head, CI, fact and finding verdicts, conclusion), and Verify again starts the next one, which Stop
-// ends.
+// shows the round (head, CI, fact verdicts, conclusion), and Verify again starts the next one, which Stop ends. The dock
+// follows the verifier from the group's session, which handed the goal over.
 
 const ONE = `# Plan: one file
 
@@ -44,19 +44,20 @@ test("the goal page shows a verifier round's verdicts, and Verify again starts t
 		await finishThroughAnvil(page);
 		await expect(screen(page)).toContainText('A verifier session now proves');
 
-		// The verifier, through /mcp: the round's review and CI, a verdict on every finding and fact, then its conclusion.
+		// The verifier, through /mcp: the round's CI (no review: the group had its own), a verdict on every fact, then
+		// its conclusion. The dock showed the group's session: it shows the verifier now.
 		await expect.poll(async () => (await rounds())[0]?.sessionId ?? '').not.toBe('');
 		const verifier = (await rounds())[0].sessionId;
 		sessions.push(verifier);
+		await page.goto(goalUrl);
+		const expand = page.getByTestId('repo-side-panel').getByRole('link', { name: 'Expand' });
+		await expect(expand).toHaveAttribute('href', new RegExp(`id=${verifier}$`));
 		await page.goto(`/local/terminal?id=${verifier}`);
 		await expect(screen(page)).toContainText('ready');
 		await say(page, 'tool verify_status {}');
-		// Its answer outruns the terminal's rows: the round's record says when the review and CI are in.
+		// Its answer outruns the terminal's rows: the round's record says when CI is in.
 		await expect.poll(async () => (await rounds())[0].ci ?? '').toBe('none');
-		const total = (await rounds())[0].findingsTotal ?? 0;
-		expect(total).toBeGreaterThan(0);
-		const verdicts = Array.from({ length: total }, (_, i) => ({ finding: i + 1, verdict: 'Not a bug', evidence: `finding ${i + 1} names a file this goal never touched` }));
-		await say(page, `tool record_finding_verdicts ${JSON.stringify({ verdicts })}`);
+		expect((await rounds())[0].findingsTotal ?? 0).toBe(0);
 		await say(page, 'tool record_fact {"id":"1","verdict":"APPROVE","evidence":"made.txt is there"}');
 		await say(page, 'tool record_fact {"id":"2","verdict":"APPROVE","evidence":"the bar shows"}');
 		await say(page, 'tool verify_conclude {}');
@@ -76,9 +77,7 @@ test("the goal page shows a verifier round's verdicts, and Verify again starts t
 		await expect(round.getByTestId('fact-verdict')).toHaveCount(2);
 		await expect(round.getByTestId('fact-verdict').first()).toContainText('APPROVE');
 		await expect(round.getByTestId('fact-verdict').first()).toContainText('made.txt is there');
-		await round.getByText(`Review: ${total} finding`).click();
-		await expect(round.getByTestId('finding-verdict')).toHaveCount(total);
-		await expect(round.getByTestId('finding-verdict').first()).toContainText('Not a bug');
+		await expect(round.getByText(/Review: /)).toHaveCount(0);
 
 		// Verify again: round 2 runs, its session in the dock; Stop ends it.
 		await section.getByRole('button', { name: 'Verify again' }).click();

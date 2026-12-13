@@ -72,7 +72,7 @@ pub fn socket_path(db: &Path) -> PathBuf {
 }
 
 /// A session row: id, kind, cwd, prompt, agent session id, started, ended, exit code, last screen, purpose, state,
-/// can close, title, notify, repository.
+/// can close, title, notify, repository, and a verifier's goal ('' for any other session).
 type Row = (
     String,
     String,
@@ -88,6 +88,7 @@ type Row = (
     bool,
     String,
     bool,
+    String,
     String,
 );
 
@@ -957,7 +958,8 @@ impl TerminalsServer {
                (SELECT g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
                 WHERE gg.session_id = terminals.id LIMIT 1), \
                (SELECT g.cwd FROM verify_rounds vr JOIN goals g ON g.id = vr.goal_id \
-                WHERE vr.session_id = terminals.id LIMIT 1), cwd) \
+                WHERE vr.session_id = terminals.id LIMIT 1), cwd), \
+             COALESCE((SELECT vr.goal_id FROM verify_rounds vr WHERE vr.session_id = terminals.id LIMIT 1), '') \
              FROM terminals ORDER BY started_ms DESC",
         )
         .fetch_all(&self.shared.pool)
@@ -1012,6 +1014,7 @@ impl TerminalsServer {
                     title,
                     notify,
                     repo,
+                    verified,
                 )| {
                     let activity = live.get(&id);
                     // Ended only once recorded: an open row not listed yet (a just-restarted Anvil, a helper from
@@ -1020,7 +1023,7 @@ impl TerminalsServer {
                     let parsed = Kind::parse(&kind).unwrap_or(Kind::Shell);
                     let folder_gone = !Path::new(&cwd).is_dir();
                     let mine = || steps.iter().filter(|st| st.0 == id);
-                    let goal_id = mine().next().map(|st| st.1.clone()).unwrap_or_default();
+                    let goal_id = mine().next().map(|st| st.1.clone()).unwrap_or(verified);
                     let finishing = mine().next().map(|st| st.7.clone()).unwrap_or_default();
                     let verifying = mine().next().map(|st| st.9.clone()).unwrap_or_default();
                     // A repository session works in its group's worktree, not in its own folder.

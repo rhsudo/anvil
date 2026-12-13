@@ -614,14 +614,8 @@ impl Work {
         ))
     }
 
-    /// The review's drafts as Plannotator's Markdown export, and how many it lists: every draft (the reader's and
-    /// the AI's), or with `ai_only` the AI run's alone.
-    async fn markdown(
-        &self,
-        repo: &str,
-        number: u64,
-        ai_only: bool,
-    ) -> Result<(String, usize), AppError> {
+    /// The review's drafts (the reader's and the AI's) as Plannotator's Markdown export.
+    async fn markdown(&self, repo: &str, number: u64) -> Result<String, AppError> {
         let account = self.account(repo).await?;
         let src = source(&self.pool, repo).await?;
         let loaded = load(&src, repo, number, None).await?;
@@ -631,7 +625,6 @@ impl Work {
         let notes: Vec<Note> = drafts(&self.pool, &account, &m.url)
             .await?
             .into_iter()
-            .filter(|d| !ai_only || d.ai)
             .map(|d| {
                 let side = if d.side == "before" {
                     Side::Before
@@ -669,7 +662,7 @@ impl Work {
                 url: m.url.clone(),
             },
         };
-        Ok((ai_review::handoff(&header, &notes), notes.len()))
+        Ok(ai_review::handoff(&header, &notes))
     }
 }
 
@@ -787,18 +780,7 @@ impl AiReviews {
 
     /// Every draft of the review (the reader's and the AI's) as Plannotator's Markdown export.
     pub async fn markdown(&self, repo: &str, number: u64) -> Result<String, AppError> {
-        Ok(self.work.markdown(repo, number, false).await?.0)
-    }
-
-    /// The export and how many drafts it lists: every draft, or with `ai_only` the AI run's alone (none of the
-    /// reader's).
-    pub async fn findings(
-        &self,
-        repo: &str,
-        number: u64,
-        ai_only: bool,
-    ) -> Result<(String, usize), AppError> {
-        self.work.markdown(repo, number, ai_only).await
+        self.work.markdown(repo, number).await
     }
 }
 

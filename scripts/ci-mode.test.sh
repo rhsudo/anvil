@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks scripts/ci-mode.sh, its wiring in the PR workflow, and that a PR never waits on Playwright. Run: bash scripts/ci-mode.test.sh
+# Checks scripts/ci-mode.sh, its wiring in the PR workflow, and that a PR runs only the Playwright specs it touches. Run: bash scripts/ci-mode.test.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 fail=0
@@ -33,8 +33,10 @@ grep -q 'scripts/ci.sh "$(scripts/ci-mode.sh)"' "$wf" || { echo "$wf: the mode i
 if grep -n 'run:.*github.event.pull_request.title' "$wf"; then echo "$wf: title in a run line" >&2; fail=1; fi
 grep -q '"$mode" = changed' scripts/ci.sh || { echo "scripts/ci.sh: no changed mode" >&2; fail=1; }
 
-# A PR never waits on Playwright: a draft's changed mode passes --no-e2e, and light exits before the browser flows.
-grep -q 'test-changed.sh --no-e2e' scripts/ci.sh || { echo "scripts/ci.sh: changed mode runs Playwright" >&2; fail=1; }
+# A draft runs the specs it touches (the verifier's evidence), never the whole suite; light exits before the browser
+# flows.
+grep -q 'scripts/test-changed.sh "$base"' scripts/ci.sh || { echo "scripts/ci.sh: changed mode skips its touched specs" >&2; fail=1; }
+if grep -q 'test-changed.sh --no-e2e' scripts/ci.sh; then echo "scripts/ci.sh: changed mode passes --no-e2e" >&2; fail=1; fi
 light=$(grep -n '"$mode" = light ] && exit 0' scripts/ci.sh | cut -d: -f1)
 pw=$(grep -n '^npx playwright test' scripts/ci.sh | cut -d: -f1)
 [ -n "$light" ] && [ -n "$pw" ] && [ "$light" -lt "$pw" ] || { echo "scripts/ci.sh: light mode reaches Playwright" >&2; fail=1; }

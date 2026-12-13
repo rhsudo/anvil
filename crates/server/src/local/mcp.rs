@@ -588,7 +588,9 @@ fn group_tools() -> Vec<Tool> {
              record_verdicts, fix every Confirmed and Partly one with a test, then call finish_group again (CI only, \
              no second review). `finished`: the group is closed too (branch \
              pushed, the goal's pull request opened or updated), and the goal's next group has started in this \
-             session, worktree and branch: read its brief and go on. Notes: short notes for the pull request (what changed, anything the reviewer should know).",
+             session, worktree and branch: read its brief and go on. After a verifier rejected the goal: once your fix is \
+             committed, Anvil pushes it and starts the next verifier round (no review, no CI wait). Notes: short notes for the \
+             pull request (what changed, anything the reviewer should know).",
             json!({
                 "type": "object",
                 "properties": { "notes": { "type": "string" } },
@@ -614,9 +616,8 @@ pub fn verify_tools() -> Vec<Tool> {
     vec![
         tool(
             "verify_status",
-            "The round: the PR's head, its CI there, the AI review of the whole PR (the default branch to the head), \
-             every fact of the goal with your verdict so far, and what is still to record. The first call runs the \
-             round's review and waits for CI at the head (minutes); later calls answer at once.",
+            "The round: the PR's head, its CI there, every fact of the goal with your verdict so far, and what is \
+             still to record. The first call waits for CI at the head (minutes); later calls answer at once.",
             json!({ "type": "object", "properties": {} }),
         ),
         tool(
@@ -637,34 +638,10 @@ pub fn verify_tools() -> Vec<Tool> {
             }),
         ),
         tool(
-            "record_finding_verdicts",
-            "After verify_status shows the review's findings: your verdict on each, by its number (1 to N, in the \
-             order the review lists them): Confirmed / Partly / Not a bug / Intended, with concise code evidence. \
-             A later verdict on the same finding replaces it. You fix nothing.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "verdicts": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "finding": { "type": "integer", "description": "Its number, 1 to N." },
-                                "verdict": { "type": "string", "enum": ["Confirmed", "Partly", "Not a bug", "Intended"] },
-                                "evidence": { "type": "string" }
-                            },
-                            "required": ["finding", "verdict", "evidence"]
-                        }
-                    }
-                },
-                "required": ["verdicts"]
-            }),
-        ),
-        tool(
             "verify_conclude",
-            "Once every fact and every finding has a verdict and CI is known at the head: Anvil ends the round. \
-             Approved only when every fact is APPROVE, CI is green or there is none, and no finding is Confirmed or \
-             Partly; otherwise rejected, with what failed. Refused, listing what is missing, before that.",
+            "Once every fact has a verdict and CI is known at the head: Anvil ends the round. Approved only when \
+             every fact is APPROVE and CI is green or there is none; otherwise rejected, with what failed. Refused, \
+             listing what is missing, before that.",
             json!({ "type": "object", "properties": {} }),
         ),
     ]
@@ -1050,7 +1027,7 @@ impl Mcp {
         }
         if matches!(
             name.as_str(),
-            "verify_status" | "record_fact" | "record_finding_verdicts" | "verify_conclude"
+            "verify_status" | "record_fact" | "verify_conclude"
         ) {
             let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
             return match self.call_verify_tool(&name, &args, &session).await {
@@ -1496,7 +1473,23 @@ impl Mcp {
                      commit, then call finish_group again."
                         .to_owned()
                 }),
-            _ => {
+            _ => match crate::local::goals::fix_round(&self.goals, &session).await {
+                // A group session's work is done with its fix pushed; a repository session goes on.
+                Ok(Some(t)) => {
+                    if self
+                        .terminals
+                        .purpose_session(&session, crate::local::terminals::REPO)
+                        .await
+                        .is_none()
+                    {
+                        self.end_after_answer(&session);
+                        Ok(format!("{t} Stop here: this session ends."))
+                    } else {
+                        Ok(format!("{t} Stop here."))
+                    }
+                }
+                Err(e) => Err(e),
+                Ok(None) => {
                 let finished =
                     crate::local::goals::finish_group(
                         &self.goals,
@@ -1510,7 +1503,8 @@ impl Mcp {
                     Ok(t) if t.starts_with("finished") => self.close_finished(&session, &t).await,
                     other => other,
                 }
-            }
+                }
+            },
         };
         match done {
             Ok(t) => text(t),
@@ -1539,16 +1533,11 @@ impl Mcp {
         }
         match name {
             "verify_status" => {
-                crate::local::goals::verify_status(&self.goals, &self.ai, &self.pr, session).await
+                crate::local::goals::verify_status(&self.goals, &self.pr, session).await
             }
             "record_fact" => self
                 .goals
                 .record_fact(session, args)
-                .await
-                .map(|()| "recorded.".to_owned()),
-            "record_finding_verdicts" => self
-                .goals
-                .record_finding_verdicts(session, &args["verdicts"])
                 .await
                 .map(|()| "recorded.".to_owned()),
             _ => {
@@ -1572,8 +1561,9 @@ impl Mcp {
         });
     }
 
-    /// Backward: the round failed. The goal's last group runs again: its session resumed (same conversation and
-    /// worktree) and handed the failures through the inbox, where the reader sees them too. The verifier session ends.
+    /// Backward: the round failed. The goal's last group stays closed; its session is resumed (same conversation and
+    /// worktree) and handed the failures through the inbox, where the reader sees them too: it fixes them and its
+    /// finish_group pushes the fix and starts the next round. The verifier session ends.
     async fn backward(
         &self,
         session: &str,
@@ -1592,21 +1582,13 @@ impl Mcp {
             .map(|f| format!("- {f}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let review = if done.review.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "\n\n## The review (findings numbered in order)\n\n{}",
-                done.review
-            )
-        };
         if let Some(why) = &done.held {
             let message = crate::local::inbox::Message {
                 actor: crate::local::ledger::Actor::Session(session.to_owned()),
                 body: format!(
                     "Verifier round {} rejected **{title}**, and the loop stops: {why}. No session starts. What \
-                     should happen next: reopen the last group with your guidance, change the goal's facts, or take \
-                     the work over?\n\n## What failed\n\n{failed}{review}",
+                     should happen next: hand the failures to the last group's session with your guidance, change the \
+                     goal's facts, or take the work over?\n\n## What failed\n\n{failed}",
                     done.n
                 ),
                 tags: vec![],
@@ -1622,51 +1604,49 @@ impl Mcp {
                 done.n
             ));
         }
-        let reopened = self.goals.reopen(&done.goal, session).await;
-        let resumed = match &reopened {
-            Ok(r) => self.resumed(&r.session).await,
+        let fixer = self.goals.fixer(&done.goal).await;
+        let resumed = match &fixer {
+            Ok(f) => self.resumed(&f.session).await,
             Err(_) => Ok(()),
         };
-        let (body, tags, said) = match (reopened, resumed) {
-            (Ok(r), Err(e)) => {
+        let (body, tags, said) = match (fixer, resumed) {
+            (Ok(f), Err(e)) => {
                 let why = message_of(e);
                 (
                     format!(
-                        "Verifier round {} rejected **{title}**. Group {} runs again, but its session did not resume: \
+                        "Verifier round {} rejected **{title}**. Group {}'s session fixes it, but did not resume: \
                          {why}. Resume it from the goal page; these failures are its brief.\n\n## What \
-                         failed\n\n{failed}{review}",
-                        done.n, r.n
+                         failed\n\n{failed}",
+                        done.n, f.n
                     ),
                     vec![],
                     format!(
-                        "Group {} runs again, but its session did not resume ({why}); the reader is told.",
-                        r.n
+                        "Group {}'s session did not resume to fix it ({why}); the reader is told.",
+                        f.n
                     ),
                 )
             }
-            (Ok(r), Ok(())) => (
+            (Ok(f), Ok(())) => (
                 format!(
-                    "Verifier round {} rejected **{title}**. Group {} runs again in this session and worktree: fix \
-                     each failure below at its cause, commit, then call finish_group (CI only, no new review). Its \
-                     close starts the next verifier round.\n\n## What failed\n\n{failed}{review}",
-                    done.n, r.n
+                    "Verifier round {} rejected **{title}**. Group {} stays closed; its session fixes the failures \
+                     below in the same worktree: fix each at its cause, commit, then call finish_group. Anvil pushes \
+                     the fix and starts the next verifier round, with no review and no CI wait.\n\n## What \
+                     failed\n\n{failed}",
+                    done.n, f.n
                 ),
-                vec![r.session],
-                format!(
-                    "Anvil reopened group {} and handed its session the failures.",
-                    r.n
-                ),
+                vec![f.session],
+                format!("Anvil handed group {}'s session the failures to fix.", f.n),
             ),
             (Err(e), _) => {
                 let why = message_of(e);
                 (
                     format!(
-                        "Verifier round {} rejected **{title}**, and no group was reopened: {why}\n\n## What \
-                         failed\n\n{failed}{review}",
+                        "Verifier round {} rejected **{title}**, and no session fixes it: {why}\n\n## What \
+                         failed\n\n{failed}",
                         done.n
                     ),
                     vec![],
-                    format!("No group was reopened ({why}); the reader is told."),
+                    format!("No session fixes it ({why}); the reader is told."),
                 )
             }
         };
@@ -1690,7 +1670,7 @@ impl Mcp {
         ))
     }
 
-    /// The reopened group's session runs: resumed when it ended (a repository session driving the group still runs).
+    /// The fixing group's session runs: resumed when it ended (a repository session driving the group still runs).
     async fn resumed(&self, id: &str) -> Result<(), AppError> {
         if self.terminals.agent_session(id).await.is_some() {
             return Ok(());
@@ -1709,8 +1689,8 @@ impl Mcp {
             .unwrap_or_default();
         let (body, said) = match self.goals.ready_pr(goal).await {
             Ok(Some(url)) => (
-                format!("The verifier approved every fact of **{title}** (round {n}), with CI green and no open \
-                         finding: {url} is ready to merge."),
+                format!("The verifier approved every fact of **{title}** (round {n}), with CI green: {url} is \
+                         ready to merge."),
                 "Anvil took WIP: off the goal's pull request and told the reader it is ready to merge.".to_owned(),
             ),
             Ok(None) => (

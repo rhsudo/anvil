@@ -232,11 +232,7 @@ async fn synced_base(worktree: &str, base: &str) -> Result<Option<String>, AppEr
     Ok(found)
 }
 
-pub(in crate::local::goals) async fn heads_of(
-    worktree: &str,
-    base: &str,
-    head: &str,
-) -> Result<Vec<String>, AppError> {
+async fn heads_of(worktree: &str, base: &str, head: &str) -> Result<Vec<String>, AppError> {
     let all = crate::local::local_ref(&crate::proto::anvil::v1::LocalRef {
         path: worktree.to_owned(),
         mode: "all".into(),
@@ -248,14 +244,13 @@ pub(in crate::local::goals) async fn heads_of(
 }
 
 /// The group's review at `heads`, by its key, and whether this call started it: one already written for these heads
-/// is kept (unless `fresh`: a verifier round reviews anew) and one running is joined (however it was started: a
+/// is kept and one running is joined (however it was started: a
 /// review the reader ran on the worktree counts); otherwise one starts.
-pub(in crate::local::goals) async fn review_at(
+async fn review_at(
     ai: &AiReviews,
     worktree: &str,
     base: &str,
     heads: &[String],
-    fresh: bool,
 ) -> Result<(String, bool), AppError> {
     let r = crate::proto::anvil::v1::LocalRef {
         path: worktree.to_owned(),
@@ -267,7 +262,7 @@ pub(in crate::local::goals) async fn review_at(
     let (_, rx) = ai.watch(&key, 0).await?;
     {
         let now = rx.borrow();
-        if now.state.is_some() || !fresh && reviewed_at(&now, heads) {
+        if now.state.is_some() || reviewed_at(&now, heads) {
             return Ok((key, false));
         }
     }
@@ -412,6 +407,52 @@ pub async fn finish_group(
     done
 }
 
+/// A rejected verifier round's fix, made by the goal's last group session: its group stays closed (its work was
+/// finished and reviewed), so the fix is pushed with no review, no CI wait and no Close, and the next round starts.
+pub struct Fix {
+    running: Running,
+    pr: Pr,
+    pool: SqlitePool,
+    ledger: Ledger,
+    /// The CLI the verifier runs: the group session's.
+    kind: String,
+    /// The rejected round's head: a fix is a commit after it.
+    round_head: String,
+}
+
+/// finish_group from the session a rejected round handed its failures: the fix is pushed and the next verifier round
+/// starts, which reads CI at the new head itself. `None` when the session runs a group (finish_group proper).
+pub async fn fix_round(goals: &Goals, session: &str) -> Result<Option<String>, AppError> {
+    let Some(fix) = goals.fix_begin(session).await? else {
+        return Ok(None);
+    };
+    let r = &fix.running;
+    let head = git_text(&r.worktree, &["rev-parse", "HEAD"]).await?;
+    if head == fix.round_head {
+        return Err(AppError::Precondition(
+            "No commit since the rejected round: fix each failure at its cause, commit, then call finish_group.".into(),
+        ));
+    }
+    on_branch(&r.worktree, &r.branch).await?;
+    check_commits(&r.worktree, &r.base).await?;
+    let pushing = spans::now_ms();
+    let repo = publish(r, &fix.pool, &fix.ledger, &fix.pr).await?;
+    let span = spans::Span::Push {
+        local: repo.is_none(),
+    };
+    spans::ran(&fix.pool, span, &r.goal, r.n, &head, pushing).await;
+    let started = match goals.start_verify(&r.goal, &fix.kind).await {
+        Ok(_) => "The next verifier round has started at it.".to_owned(),
+        Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
+            format!("The next verifier round did not start: {m}")
+        }
+        Err(e) => return Err(e),
+    };
+    Ok(Some(format!(
+        "pushed: Anvil pushed the fix ({head}) to the goal's pull request, with no review and no CI wait. {started}"
+    )))
+}
+
 /// CI at `head` on `repo` (none without one), and its failing checks as lines for the session.
 pub(in crate::local::goals) async fn ci_at(
     pr: &Handle<PrActor>,
@@ -494,7 +535,7 @@ async fn finish(
     let reviewing = spans::now_ms();
     let review = match job.round {
         Round::Review => {
-            let (key, started) = review_at(ai, &worktree, &base, &heads, false).await?;
+            let (key, started) = review_at(ai, &worktree, &base, &heads).await?;
             ending.review = Some((ai.clone(), key.clone()));
             Some((key, started))
         }
@@ -504,9 +545,9 @@ async fn finish(
     let (pool, goal, n) = (job.pool.clone(), job.goal.clone(), job.n);
     let reviewed = async {
         let got = match review {
-            Some((key, started)) => reviewed(ai, &worktree, &base, &heads, key, started, false)
+            Some((key, started)) => reviewed(ai, &worktree, &base, &heads, key, started)
                 .await
-                .map(|(md, _)| Some(md)),
+                .map(Some),
             None => return Ok(None),
         };
         let outcome = match &got {
@@ -593,19 +634,17 @@ fn passed(ci: Ci) -> &'static str {
     }
 }
 
-/// The review at `heads` once it has written, as findings ('' when it found nothing) and how many it lists: every
-/// draft, or with `ai_only` the AI run's alone (a verifier numbers them). A review joined while it ran
+/// The review at `heads` once it has written, as findings ('' when it found nothing). A review joined while it ran
 /// may be of an older head: then one runs at this head, once. One this call started that ends without a result
 /// (stopped from the model queue) ends the call: nothing is left running unwatched.
-pub(in crate::local::goals) async fn reviewed(
+async fn reviewed(
     ai: &AiReviews,
     worktree: &str,
     base: &str,
     heads: &[String],
     key: String,
     mut started: bool,
-    ai_only: bool,
-) -> Result<(String, usize), AppError> {
+) -> Result<String, AppError> {
     loop {
         let (_, mut rx) = ai.watch(&key, 0).await?;
         loop {
@@ -642,14 +681,16 @@ pub(in crate::local::goals) async fn reviewed(
                     .into(),
             ));
         }
-        (_, started) = review_at(ai, worktree, base, heads, false).await?;
+        (_, started) = review_at(ai, worktree, base, heads).await?;
     }
-    let (md, count) = ai.findings(&key, 0, ai_only).await?;
+    let md = ai.markdown(&key, 0).await?;
     Ok(if md == REVIEW_APPROVED {
-        (String::new(), 0)
+        String::new()
     } else {
-        let md = md.strip_suffix(REVIEW_DENIED_SUFFIX).unwrap_or(&md).trim();
-        (md.to_owned(), count)
+        md.strip_suffix(REVIEW_DENIED_SUFFIX)
+            .unwrap_or(&md)
+            .trim()
+            .to_owned()
     })
 }
 
@@ -1118,7 +1159,70 @@ impl HandleCall<goal::SkipTest> for GoalsServer {
     }
 }
 
+impl HandleCall<goal::FixBegin> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::FixBegin,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::FixBegin> {
+        Reply::now(self.fix_begin(&m.session).await)
+    }
+}
+
+impl GoalsServer {
+    /// The fix `session` makes for its goal's rejected round: the goal's last group is the session's, closed, and the
+    /// goal's latest round rejected it. `None` when the session runs a group; refused when it does neither.
+    async fn fix_begin(&self, session: &str) -> Result<Option<Fix>, AppError> {
+        if self.running(session).await.is_ok() {
+            return Ok(None);
+        }
+        let row: Option<(String, i64, String, String, String, String, String)> = sqlx::query_as(
+            "SELECT gg.goal_id, gg.n, gg.worktree, gg.base, gg.branch, g.cwd, vr.head FROM goal_groups gg \
+             JOIN goals g ON g.id = gg.goal_id JOIN verify_rounds vr ON vr.goal_id = gg.goal_id \
+             WHERE gg.session_id = ? AND gg.state = 'closed' \
+             AND gg.n = (SELECT MAX(n) FROM goal_groups WHERE goal_id = gg.goal_id AND state != 'carried') \
+             AND vr.n = (SELECT MAX(n) FROM verify_rounds WHERE goal_id = gg.goal_id) \
+             AND vr.conclusion = 'rejected' ORDER BY vr.ended_ms DESC LIMIT 1",
+        )
+        .bind(session)
+        .fetch_optional(self.pool())
+        .await?;
+        let Some((goal, n, worktree, base, branch, cwd, round_head)) = row else {
+            return Err(AppError::Precondition(
+                "This session works on no running group.".into(),
+            ));
+        };
+        let kind: String = sqlx::query_scalar("SELECT kind FROM terminals WHERE id = ?")
+            .bind(session)
+            .fetch_one(self.pool())
+            .await?;
+        let pr = self.wip_pr_text(&goal, n).await?;
+        Ok(Some(Fix {
+            running: Running {
+                goal,
+                n,
+                worktree,
+                base,
+                branch,
+                cwd,
+            },
+            pr,
+            pool: self.pool.clone(),
+            ledger: self.ledger.clone(),
+            kind,
+            round_head,
+        }))
+    }
+}
+
 impl Goals {
+    async fn fix_begin(&self, session: &str) -> Result<Option<Fix>, AppError> {
+        let msg = goal::FixBegin {
+            session: session.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
     async fn finish_begin(&self, session: &str, notes: &str) -> Result<Job, AppError> {
         let msg = goal::FinishBegin {
             session: session.to_owned(),

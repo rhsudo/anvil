@@ -59,7 +59,17 @@ if [ "$mode" = changed ]; then
   if git diff --name-only "$(git merge-base HEAD "$base")" | grep -qE '^(ui/|proto/)'; then
     (cd ui && npm run check && npm run lint)
   fi
-  scripts/test-changed.sh --no-e2e "$base"
+  # The Playwright specs the draft touches run too: its checks are the verifier's evidence, and a sandboxed verifier
+  # can't start a browser. The whole suite still runs on main after merge.
+  if scripts/test-changed.sh -n "$base" | grep -q 'npx playwright test'; then
+    npx playwright install --with-deps chromium webkit
+  fi
+  scripts/test-changed.sh "$base" || {
+    for f in test-results/*/error-context.md; do
+      [ -f "$f" ] && { echo "::group::$f"; cat "$f"; echo "::endgroup::"; }
+    done
+    exit 1
+  }
   exit 0
 fi
 
