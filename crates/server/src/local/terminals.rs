@@ -961,13 +961,16 @@ impl TerminalsServer {
                 return;
             }
         };
-        // Each group session's goal and steps, for the aside beside its terminal.
+        // Each group session's goal and steps, for the aside beside its terminal: its latest group's only, since one
+        // session runs every group of a goal.
         let steps: Vec<GroupStepRow> = match sqlx::query_as(
                 "SELECT gg.session_id, gg.goal_id, st.id, st.text, st.verify, st.done_ms, st.output, gg.finishing, \
                  COALESCE(gg.worktree, ''), gg.verifying \
                  FROM goal_groups gg JOIN goal_steps st ON st.goal_id = gg.goal_id AND st.group_n = gg.n \
                  WHERE gg.session_id IS NOT NULL AND (gg.state = 'running' OR NOT EXISTS (\
                    SELECT 1 FROM terminals t WHERE t.id = gg.session_id AND t.purpose = 'repo')) \
+                 AND gg.n = (SELECT MAX(g2.n) FROM goal_groups g2 \
+                   WHERE g2.goal_id = gg.goal_id AND g2.session_id = gg.session_id) \
                  ORDER BY CAST(substr(st.id, instr(st.id, '.') + 1) AS INTEGER)",
             )
             .fetch_all(&self.shared.pool)
