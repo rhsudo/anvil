@@ -2,7 +2,7 @@
 //! proposes an interview, the facts and the plan through Anvil's MCP server, each waiting for the reader. Close stores the
 //! plan's groups; End, Continue and corrections work on the stored goal. JSON-RPC through `anvil mcp`, as a CLI sends it.
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 use std::time::Duration;

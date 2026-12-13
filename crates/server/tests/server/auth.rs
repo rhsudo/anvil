@@ -20,7 +20,7 @@ async fn mock_forgejo() -> (String, Arc<AtomicBool>) {
     let user = move |h: HeaderMap| async move {
         match h.get("authorization").and_then(|v| v.to_str().ok()) {
             Some(a) if a == format!("token {GOOD}") && !flag.load(Ordering::SeqCst) => {
-                (StatusCode::OK, include_str!("data/user.json").to_owned())
+                (StatusCode::OK, include_str!("../data/user.json").to_owned())
             }
             Some(a) if a == format!("token {NO_SCOPE}") => (
                 StatusCode::FORBIDDEN,
@@ -35,7 +35,7 @@ async fn mock_forgejo() -> (String, Arc<AtomicBool>) {
     };
     let router = Router::new().route("/api/v1/user", get(user)).route(
         "/api/v1/version",
-        get(|| async { include_str!("data/version.json") }),
+        get(|| async { include_str!("../data/version.json") }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());

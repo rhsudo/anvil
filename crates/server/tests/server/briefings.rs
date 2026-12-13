@@ -3,7 +3,7 @@
 //! provider pauses and deferrals; Anvil briefs only when asked, so these cases follow the user's design instead:
 //! Brief all briefs what is missing or out of date, then writes the daily briefing.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

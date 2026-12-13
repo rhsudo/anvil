@@ -2,7 +2,7 @@
 //! reader would), in the real `anvil pty` helper (one per test: its socket sits beside the test's database), viewed
 //! over the WebSocket the page uses.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

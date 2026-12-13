@@ -1,0 +1,42 @@
+//! The server's integration tests in one binary: one link and one copy of every dependency, not one per file. A
+//! test that changes the process's environment (HOME, ANVIL_PI, tokens) keeps a binary of its own: `agent`, `cli_dirs`
+//! and `workbench` beside this folder.
+
+#[path = "../support/mod.rs"]
+mod support;
+
+mod ai_review;
+mod api;
+mod auth;
+mod base_ci;
+mod briefings;
+mod checks;
+mod ci;
+mod code_search;
+mod comments;
+mod commits;
+mod goals;
+mod guide;
+mod illustration_check;
+mod illustrations;
+mod inbox;
+mod ipc;
+mod issues;
+mod itsaplan;
+mod live;
+mod local;
+mod notify;
+mod otp;
+mod overview;
+mod pr;
+mod pr_actions;
+mod queue;
+mod quiet_moves;
+mod repositories;
+mod session_tools;
+mod socket;
+mod structure;
+mod summary;
+mod sync;
+mod terminals;
+mod viewed;

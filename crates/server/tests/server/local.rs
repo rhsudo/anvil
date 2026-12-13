@@ -7,7 +7,7 @@
 //! renames in `each_mode_lists_its_files_without_a_forgejo_sign_in`. Left out: the pinned list, its eviction and "the
 //! worktree moved" (the donor's renderer cache; Anvil reads Git on each request).
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

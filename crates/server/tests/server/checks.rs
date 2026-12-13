@@ -2,7 +2,7 @@
 //! statuses, superseded runs, and job logs stored in SQLite (plan.md G5): fetched once, kept per attempt across a
 //! rerun, never stored while running, refused over the configured cap, pruned only when limits are set.
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::*;

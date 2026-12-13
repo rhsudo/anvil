@@ -1,6 +1,6 @@
 //! Tauri group 2: `anvil_server::ipc`, the app's in-memory way to the API, without Tauri.
 
-mod support;
+use crate::support;
 
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -247,7 +247,7 @@ async fn refuses_everything_but_the_api_and_logs_nothing() {
         );
     }
     // No request or response, tokens included, is ever written out by the dispatch.
-    let source = include_str!("../src/ipc.rs");
+    let source = include_str!("../../src/ipc.rs");
     for writer in ["println!", "eprintln!", "log::", "tracing::", "dbg!"] {
         assert!(!source.contains(writer), "ipc.rs uses {writer}");
     }

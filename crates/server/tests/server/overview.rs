@@ -1,7 +1,7 @@
 //! The Overview lanes through Anvil's API against the mock Forgejo: each lane gets its PR, snoozed and muted PRs leave,
 //! and the queue groups and filters by lane. The lane rules themselves are tested in crates/core/tests/overview.rs.
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::*;

@@ -2,7 +2,7 @@
 //! the reader's essentials"): detected with each CLI's list, installed or updated with each project's documented
 //! commands, in Anvil's directories only, against a fake `claude` and `pi` that log every call.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

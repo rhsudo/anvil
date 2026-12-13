@@ -2,7 +2,7 @@
 //! and parts read at that commit, its Viewed marks kept apart from the PR's (even for the very same change), the
 //! commit marked when all its files are, the initial commit, and a sha that is not one of the PR's refused.
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::*;

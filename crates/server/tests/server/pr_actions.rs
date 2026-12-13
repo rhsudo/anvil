@@ -1,7 +1,7 @@
 //! PR actions (G11) through Anvil's API against the mock Forgejo: each write is the one Forgejo takes, pinned to the
 //! head the page showed, sent once, refused with Forgejo's words, and answered with the PR as it is after.
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::*;

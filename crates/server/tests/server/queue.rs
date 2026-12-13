@@ -10,7 +10,7 @@
 //!   ended while stopped comes back with its time);
 //! - pr-inactivity.test.ts:68/131 (old PRs leave, starred old PRs stay, 0 keeps all) — see also tests/sync.rs.
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::*;

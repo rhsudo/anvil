@@ -34,7 +34,7 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    `forgejo-api`'s `.all()` needs an `x-total-count` header on every page or it fails.
 2. **State** lives in a `gen_server` (`crates/server/src/otp`, `docs/decisions.md` "OTP actors"): `init` loads it
    from SQLite (a restart reloads it), handlers stay short, and a long wait is a deferred reply or a monitored task.
-   `crates/server/tests/otp.rs` shows a whole server; `SettingsActor` (`actors.rs`) a small real one. Messages are
+   `crates/server/tests/server/otp.rs` shows a whole server; `SettingsActor` (`actors.rs`) a small real one. Messages are
    plain structs listed in `requests!` (with their reply types) and `casts!`; each gets its own
    `impl HandleCall<M>` / `impl HandleCast<M>`, and callers write `handle.send(GetSettings).await`. A read that goes
    to Forgejo or Git returns `Reply::then(work)`: the work runs off the loop and ends in a step that updates the state
@@ -146,7 +146,7 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    keep fixed steps in code. A tool that waits on the reader records its proposal, then waits on the board (`Board::put`,
    a held call), and also ends on `context.ct` and when the session stops (see `propose_issue`). CLIs reach it through
    `anvil mcp <socket>`, the entry `cli_dirs` writes into Anvil's own CLI directories. Server tests call it through
-   that relay (`support::mcp_relay`) with a stateless `tools/call` carrying `_meta` (`tests/issues.rs`).
+   that relay (`support::mcp_relay`) with a stateless `tools/call` carrying `_meta` (`tests/server/issues.rs`).
 16. **pi profiles** (G14b): `agent::Profile` says how pi starts. `Isolated` (the default: chats, the Guide, `quick`)
    runs pi under Anvil's own `--agent-dir` with no tools, skills or extensions, in that dir. `Review { cwd }` (the AI
    review only) is Plannotator's pi invocation: the user's own pi setup, cwd a checkout, every tool except
@@ -179,8 +179,13 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 
 ## 4. Tests
 
+- **Where a server test goes**: a module of the one test binary, `crates/server/tests/server/<name>.rs` with a `mod
+  <name>;` line in its `main.rs` (one link and one copy of every dependency; 38 binaries were 5.8 GB per build). Run it
+  with `cargo test -p anvil-server --test server -- <name>::`. A test that changes the process's environment (`HOME`,
+  `ANVIL_PI`, a token) gets a binary of its own beside the folder, as `agent.rs`, `cli_dirs.rs` and `workbench.rs` do:
+  in the shared binary it would leak into tests running at the same time.
 - **Fixtures must match what Forgejo reports**: a direct review request names the user in `requested_reviewers`; a
-  PR's checks drive its merge state. `crates/server/tests/overview.rs` has a fixture with one PR per Overview lane.
+  PR's checks drive its merge state. `crates/server/tests/server/overview.rs` has a fixture with one PR per Overview lane.
 - **Server against a mock Forgejo**: `crates/server/tests/support/mod.rs`. `start()` (`:96`) is a stateful axum
   Forgejo that records every path; `anvil()` (`:234`) starts Anvil with a test clock; `Anvil::snapshot` (`:251`)
   waits for an event as the UI would get it; `Anvil::call` posts to the ConnectRPC JSON API. Restart survival:
@@ -194,7 +199,7 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
   `Forge.diffs` and `Forge.files` hold the bodies. `e2e/pr.spec.ts` serves the frozen `tests/fixtures/diff-gaps.ts`.
 - **Code structure in mocks**: `GetFileParts` with `structure: true` reads the head text (and the old side at the PR's
   `merge_base` for a delete-only hunk); give the mock PR a `merge_base` and serve `raw` at it. `Forge.reads` records
-  each raw read as `sha:path`. `crates/server/tests/structure.rs` reuses the core syntax-scope fixture.
+  each raw read as `sha:path`. `crates/server/tests/server/structure.rs` reuses the core syntax-scope fixture.
 - **Comments in mocks**: `Forge.review_comments` (by review id) serves `/pulls/{n}/reviews/{id}/comments`; a
   review lists only reviews with `comments_count` > 0. `POST /pulls/{n}/reviews` records into `Forge.posts` and adds
   the review and its comments, as Forgejo would. Sync reads code comments for the reader's own open PRs only.
@@ -203,7 +208,7 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
   `tests/data/forgejo-timeline.json` and `forgejo-pr-commits.json` are a real capture of this repository's PR #9
   (pushes, a force push, the merge; a push's `body` is `{"is_force_push":…,"commit_ids":[…]}`); a one-person repo
   has no reviews, so tests add review items in the same shape.
-- **Viewed in mocks**: `crates/server/tests/viewed.rs` ticks through `PrService/SetViewed` and reads marks back with
+- **Viewed in mocks**: `crates/server/tests/server/viewed.rs` ticks through `PrService/SetViewed` and reads marks back with
   `GetPr`; a restart is a second `anvil()` on the same database. Symbol ticks need the file's structure first
   (`GetFileParts` with `structure: true`), as the UI does. In Playwright, wait for a tick's response before a reload:
   the browser drops a request still queued behind the structure requests.
