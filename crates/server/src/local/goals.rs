@@ -2620,7 +2620,7 @@ pub fn reply(kind: &str, answer: &Answer) -> String {
         ),
         ("plan", Decision::DECISION_APPROVE) => {
             "approved: the reader approved the plan. In a repository session the goal is ready now: go on with \
-             group_start. In a setup session Anvil started, stop here; the reader closes it to store the plan."
+             group_start. In a setup session Anvil started, you're done: Anvil stored the plan and ends this session."
                 .into()
         }
         ("plan", Decision::DECISION_APPROVE_WITH_FEEDBACK) => with_feedback(
