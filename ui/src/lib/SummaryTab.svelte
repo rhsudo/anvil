@@ -6,8 +6,10 @@
 	// are not ported.
 	import { ConnectError } from '@connectrpc/connect';
 	import { pr } from '#lib/api.ts';
-	import { btn } from '@anvil/design-system';
+	import { btn, type Tone } from '@anvil/design-system';
 	import ThreadView from '#lib/ThreadView.svelte';
+	import Stats from '#lib/Stats.svelte';
+	import { stateWord } from '#lib/duration.ts';
 	import { comments } from '#lib/comments.svelte.ts';
 	import type { ReviewThread } from '../client/anvil/v1/pr_pb.ts';
 	import type { GetSummaryResponse, TimelineCommit, TimelineEntry, TimelineItem } from '../client/anvil/v1/pr_pb.ts';
@@ -27,6 +29,9 @@
 	} = $props();
 
 	let summary = $state<GetSummaryResponse>();
+	/** A PR's states' tones for its Stats. */
+	const statTones: Record<string, Tone> = { open: 'open', 'in review': 'review', 'changes requested': 'warn', approved: 'info', merged: 'merged', closed: 'muted' };
+	const statWords = $derived(Object.fromEntries((summary?.stats?.totals ?? []).map((t) => [t.state, stateWord(t.state)])));
 	let error = $state('');
 
 	$effect(() => {
@@ -273,6 +278,9 @@
 			{/if}
 		</section>
 
+		{#if summary.stats?.timeline.length}
+			<div class="mb-6 max-w-[960px] rounded-md border border-border"><Stats stats={summary.stats} tones={statTones} words={statWords} /></div>
+		{/if}
 		<div bind:this={timeline} class="mb-4 flex h-11 max-w-[960px] scroll-mt-2 items-center gap-3 rounded-md border border-border bg-[color-mix(in_oklab,var(--card)_85%,var(--muted))] px-4">
 			<h2 class="m-0 text-[length:var(--type-section-title)] font-semibold">Timeline</h2>
 			<span class="text-[length:var(--type-control)] text-muted-foreground">{events} {events === 1 ? 'event' : 'events'}</span>

@@ -2,6 +2,7 @@ syntax = "proto3";
 
 package anvil.v1;
 
+import "anvil/v1/issue.proto";
 import "anvil/v1/queue.proto";
 
 // One pull request: its metadata and its diff. The server reads the PR's whole diff from Forgejo, splits it into
@@ -318,6 +319,9 @@ message GetSummaryResponse {
   uint32 commits = 7;
   repeated TimelineEntry entries = 8;
   string url = 9; // the PR on Forgejo
+  // Its time in each state (open, in review, changes requested, approved, merged or closed), from Forgejo's
+  // timeline and reviews; lead time is opened to merged, cycle time first review request to merged.
+  Stats stats = 10;
 }
 
 // One row of the Summary timeline. Consecutive pushes by one author are one `commits` row; consecutive comments
@@ -410,6 +414,8 @@ message GetCommitsRequest {
 
 message GetCommitsResponse {
   repeated PrCommit commits = 1;
+  // Local changes only: the branch's time working (its first commit to its last) and since its last commit.
+  Stats stats = 2;
 }
 
 message GetCommitRequest {

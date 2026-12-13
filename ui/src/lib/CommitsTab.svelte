@@ -10,6 +10,8 @@
 	import { startRequest } from '#lib/optimistic.ts';
 	import { btn } from '@anvil/design-system';
 	import type { GetCommitResponse, PrCommit } from '../client/anvil/v1/pr_pb.ts';
+	import type { Stats as StatsData } from '../client/anvil/v1/issue_pb.ts';
+	import Stats from '#lib/Stats.svelte';
 	import type { Place, PrRef } from '#lib/review.svelte.ts';
 
 	let {
@@ -34,6 +36,8 @@
 	} = $props();
 
 	let commits = $state<PrCommit[]>();
+	/** Local changes' branch stats (working, then idle since the last commit); unset for a PR. */
+	let stats = $state<StatsData>();
 	let listError = $state('');
 	$effect(() => {
 		const ref = prRef;
@@ -44,6 +48,7 @@
 			.then((r) => {
 				if (!current) return;
 				commits = r.commits;
+				stats = r.stats;
 				count = r.commits.length;
 			})
 			.catch((e) => current && (listError = ConnectError.from(e).rawMessage));
@@ -134,6 +139,9 @@
 
 <div class="grid min-h-0 flex-1 grid-cols-[16rem_minmax(0,1fr)] gap-4">
 	<aside class="min-h-0 overflow-y-auto border-r [scrollbar-gutter:stable]" aria-label="Commits">
+		{#if stats?.timeline.length}
+			<div class="border-b border-border"><Stats {stats} tones={{ working: 'info', idle: 'muted' }} words={{ working: 'Working', idle: 'Since last commit' }} /></div>
+		{/if}
 		{#if listError}
 			<p role="alert" class="p-3 text-[length:var(--type-caption)] text-[var(--ds-danger)]">{listError}</p>
 		{:else if !commits}

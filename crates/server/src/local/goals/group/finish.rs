@@ -405,16 +405,10 @@ pub async fn finish_group(
     };
     let done = finish(goals, ai, pr, session, job, &mut ending).await;
     ending.end().await;
-    // The round's outcome: the answer's first word (finished, failed, …), or `refused` on an error.
-    let outcome = match &done {
-        Ok(t) => t
-            .split([':', ' ', '.'])
-            .next()
-            .unwrap_or_default()
-            .to_owned(),
-        Err(_) => "refused".to_owned(),
+    let span = spans::Span::Finish {
+        refused: done.is_err(),
     };
-    spans::ran(&pool, "finish", &goal, n, "", started, &outcome).await;
+    spans::ran(&pool, span, &goal, n, "", started).await;
     done
 }
 
@@ -491,8 +485,10 @@ async fn finish(
     // finish_begin set the phase: push.
     let pushing = spans::now_ms();
     let repo = publish(&job.running, &job.pool, &job.ledger, &job.pr).await?;
-    let pushed = if repo.is_some() { "pushed" } else { "local" };
-    spans::ran(&job.pool, "push", &job.goal, job.n, &head, pushing, pushed).await;
+    let span = spans::Span::Push {
+        local: repo.is_none(),
+    };
+    spans::ran(&job.pool, span, &job.goal, job.n, &head, pushing).await;
     // The review runs while CI does (pi on a model, CI on Forgejo); Stop ends both with the call.
     let heads = heads_of(&worktree, &base, &head).await?;
     let reviewing = spans::now_ms();
@@ -514,23 +510,24 @@ async fn finish(
             None => return Ok(None),
         };
         let outcome = match &got {
-            Ok(Some(md)) if md.is_empty() => "clean",
-            Ok(_) => "findings",
-            Err(_) => "failed",
+            Ok(Some(md)) if md.is_empty() => spans::Review::Clean,
+            Ok(_) => spans::Review::Findings,
+            Err(_) => spans::Review::Failed,
         };
-        spans::ran(&pool, "review", &goal, n, &head, reviewing, outcome).await;
+        let span = spans::Span::Review(outcome);
+        spans::ran(&pool, span, &goal, n, &head, reviewing).await;
         got
     };
     let waited = async {
         let waiting = spans::now_ms();
         let got = ci_at(pr, repo, &head).await;
         let outcome = match &got {
-            Ok((Ci::Green, _)) => "green",
-            Ok((Ci::Red, _)) => "red",
-            Ok((Ci::None, _)) => "none",
-            Err(_) => "waiting",
+            Ok((Ci::Green, _)) => spans::Ci::Green,
+            Ok((Ci::Red, _)) => spans::Ci::Red,
+            Ok((Ci::None, _)) => spans::Ci::None,
+            Err(_) => spans::Ci::Waiting,
         };
-        spans::ran(&pool, "ci", &goal, n, &head, waiting, outcome).await;
+        spans::ran(&pool, spans::Span::Ci(outcome), &goal, n, &head, waiting).await;
         got
     };
     let (ci, findings) = stoppable(&mut job.stop, async { tokio::join!(waited, reviewed) }).await?;

@@ -122,6 +122,10 @@ async fn commits_list_newest_first_and_a_commit_reads_at_its_sha() {
         ]
     );
     assert_eq!(list["commits"][1]["body"], "Three is right.");
+    assert!(
+        list.get("stats").is_none(),
+        "a PR's stats are its Summary's"
+    );
     assert_eq!(list["commits"][1]["parents"], json!([sha(1)]));
 
     let c = a

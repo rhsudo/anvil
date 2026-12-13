@@ -140,6 +140,11 @@ test('a PR opens on Summary: its description rendered safely, then its timeline'
 	await expect(rail).toContainText('G4b review: v marks files, not symbols');
 	await expect(rail.getByText('Approved', { exact: true })).toBeVisible();
 	await expect(rail).toContainText('Looks right.');
+	// Its stats: opened, then merged, with its lead time.
+	const totals = page.getByTestId('stats').getByTestId('stats-total');
+	await expect(totals.first()).toHaveText(/^Open /);
+	await expect(totals.last()).toHaveText(/^Merged /);
+	await expect(page.getByTestId('stats-lead')).toBeVisible();
 
 	// Changes shows the diff; back on Summary the page is as it was.
 	await page.getByRole('link', { name: /^Changes/ }).click();
