@@ -2072,7 +2072,7 @@ impl Mcp {
                      WHERE gg.pr_number IS NOT NULL AND g.id IN (SELECT goal_id FROM goal_groups WHERE session_id = ?1 \
                      UNION SELECT goal_id FROM verify_rounds WHERE session_id = ?1) ORDER BY gg.n DESC LIMIT 1",
                 )
-                .bind(&session)
+                .bind(session)
                 .fetch_optional(&self.pool)
                 .await?;
                 let Some((cwd, number)) = found else {
