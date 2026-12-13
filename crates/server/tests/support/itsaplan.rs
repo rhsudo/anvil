@@ -233,6 +233,10 @@ pub async fn fake() -> Fake {
                 if let Some(no) = wrote(&h, &s, format!("POST /checklists/{id}/items/batch"), b.clone()) {
                     return no;
                 }
+                // As itsaplan answers an item over its limit.
+                if b["items"].as_array().unwrap().iter().any(|it| it["content"].as_str().unwrap_or_default().chars().count() > 500) {
+                    return (StatusCode::BAD_REQUEST, Json(json!({"error": "Expected string length less or equal to 500"}))).into_response();
+                }
                 let items: Vec<Value> = b["items"].as_array().unwrap().iter().enumerate()
                     .map(|(i, it)| json!({"id": id * 100 + i as i64, "content": it["content"], "done": false, "position": i}))
                     .collect();
