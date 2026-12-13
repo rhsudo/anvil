@@ -96,7 +96,7 @@ impl IssueService for IssueSvc {
         let r = request.to_owned_message();
         let issue = self
             .issues
-            .set_lane(&r.id, r.initiative_id, &r.priority)
+            .set_lane(Actor::Reader, &r.id, r.initiative_id, &r.priority)
             .await
             .map_err(app_error)?;
         Response::ok(SetIssueLaneResponse {

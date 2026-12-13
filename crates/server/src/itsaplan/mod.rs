@@ -709,6 +709,22 @@ impl Itsaplan {
         })
     }
 
+    /// The project's initiative (lane) named `name`, case aside: its id. An unknown name lists the project's lanes.
+    pub async fn initiative_named(&self, r#ref: &str, name: &str) -> Result<i64, AppError> {
+        let all = self.client().await?.initiatives(r#ref).await?;
+        let name = name.trim();
+        all.iter()
+            .find(|i| i.title.trim().eq_ignore_ascii_case(name))
+            .map(|i| i.id)
+            .ok_or_else(|| {
+                let names: Vec<&str> = all.iter().map(|i| i.title.as_str()).collect();
+                AppError::Invalid(format!(
+                    "No lane {name:?} in {ref}: one of {}.",
+                    names.join(", ")
+                ))
+            })
+    }
+
     /// Sets an issue's lane and priority on itsaplan: its marker after the write, so the mirror doesn't read Anvil's
     /// own change back as a teammate's.
     pub async fn set_lane(

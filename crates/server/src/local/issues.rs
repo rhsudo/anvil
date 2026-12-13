@@ -154,14 +154,16 @@ impl Issues {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// A filed itsaplan issue's lane (initiative, 0 for none) and priority (empty for none): set on itsaplan, then kept.
+    /// An issue's lane (initiative, 0 for none) and priority (empty for none), by `actor`: a filed itsaplan issue's are
+    /// set on itsaplan, then kept; an issue not filed yet keeps them for its filing.
     pub async fn set_lane(
         &self,
+        actor: Actor,
         id: &str,
         initiative: i64,
         priority: &str,
     ) -> Result<Issue, AppError> {
-        let msg = issue::SetLane(id.to_owned(), initiative, priority.to_owned());
+        let msg = issue::SetLane(actor, id.to_owned(), initiative, priority.to_owned());
         self.server.send(msg).await.map_err(down)?
     }
 
@@ -307,7 +309,7 @@ pub mod issue {
     pub struct Get(pub String);
     pub struct Save(pub String);
     pub struct File(pub String, pub i64, pub String);
-    pub struct SetLane(pub String, pub i64, pub String);
+    pub struct SetLane(pub Actor, pub String, pub i64, pub String);
     pub struct SetState {
         pub actor: Actor,
         pub id: String,
@@ -476,11 +478,11 @@ impl HandleCall<issue::File> for IssuesServer {
 impl HandleCall<issue::SetLane> for IssuesServer {
     async fn handle_call(
         &mut self,
-        issue::SetLane(id, initiative, priority): issue::SetLane,
+        issue::SetLane(actor, id, initiative, priority): issue::SetLane,
         _: &Ctx<Self>,
     ) -> Reply<Self, issue::SetLane> {
         let db = self.db.clone();
-        Reply::off(async move { db.set_lane(&id, initiative, &priority).await })
+        Reply::off(async move { db.set_lane(&actor, &id, initiative, &priority).await })
     }
 }
 
@@ -1017,29 +1019,74 @@ impl Db {
                 issue.itsaplan_lane,
                 issue.itsaplan_priority,
             ) = (lane_id, lane, priority);
+        } else if let Some((lane_id, lane, priority)) = sqlx::query_as::<_, (i64, String, String)>(
+            "SELECT lane_id, lane, priority FROM issue_lanes WHERE issue_id = ?",
+        )
+        .bind(&issue.id)
+        .fetch_optional(&self.pool)
+        .await?
+        {
+            // Not filed yet: the lane and priority it files with.
+            (
+                issue.itsaplan_lane_id,
+                issue.itsaplan_lane,
+                issue.itsaplan_priority,
+            ) = (lane_id, lane, priority);
         }
         Ok(issue)
     }
 
     /// Sets a filed itsaplan issue's lane and priority on itsaplan, keeps them, and records the change.
-    async fn set_lane(&self, id: &str, initiative: i64, priority: &str) -> Result<Issue, AppError> {
+    async fn set_lane(
+        &self,
+        actor: &Actor,
+        id: &str,
+        initiative: i64,
+        priority: &str,
+    ) -> Result<Issue, AppError> {
         let issue = self.issue(id).await?;
-        if issue.itsaplan_id == 0 || issue.itsaplan_project.is_empty() {
+        if issue.itsaplan_project.is_empty() {
             return Err(AppError::Precondition(
-                "Only an issue filed on itsaplan has a lane and a priority.".into(),
+                "Only an issue of a repository linked to itsaplan has a lane and a priority."
+                    .into(),
             ));
         }
         let itsaplan = crate::itsaplan::Itsaplan::new(self.pool.clone());
         let lane = itsaplan
             .lane(&issue.itsaplan_project, initiative, priority)
             .await?;
+        // Not filed yet: kept for its filing, which sets them on the new itsaplan issue.
+        if issue.itsaplan_id == 0 {
+            let mut tx = crate::begin(&self.pool).await?;
+            sqlx::query(
+                "INSERT INTO issue_lanes (issue_id, lane_id, lane, priority) VALUES (?, ?, ?, ?) \
+                 ON CONFLICT (issue_id) DO UPDATE SET lane_id = excluded.lane_id, lane = excluded.lane, \
+                 priority = excluded.priority",
+            )
+            .bind(id)
+            .bind(lane.id)
+            .bind(&lane.title)
+            .bind(&lane.priority)
+            .execute(&mut *tx)
+            .await?;
+            let change = Change {
+                subject: Subject::Issue,
+                id,
+                action: "lane",
+                from: json!({ "lane": issue.itsaplan_lane, "priority": issue.itsaplan_priority }),
+                to: json!({ "lane": lane.title, "priority": lane.priority }),
+            };
+            ledger::record(&mut tx, actor, change).await?;
+            self.ledger.commit(tx).await?;
+            return self.issue(id).await;
+        }
         let rev = itsaplan.set_lane(issue.itsaplan_id, &lane).await?;
         sqlx::query("UPDATE itsaplan_issues SET rev = ? WHERE issue_id = ?")
             .bind(rev)
             .bind(id)
             .execute(&self.pool)
             .await?;
-        self.keep_lane(&Actor::Reader, id, &issue, &lane).await?;
+        self.keep_lane(actor, id, &issue, &lane).await?;
         self.issue(id).await
     }
 
@@ -1770,6 +1817,12 @@ impl Db {
         priority: &str,
     ) -> Result<Issue, AppError> {
         let itsaplan = crate::itsaplan::Itsaplan::new(self.pool.clone());
+        // Nothing picked at filing (File all): the lane and priority set on the issue before.
+        let (initiative, priority) = if initiative == 0 && priority.trim().is_empty() {
+            (saved.itsaplan_lane_id, saved.itsaplan_priority.as_str())
+        } else {
+            (initiative, priority)
+        };
         let lane = itsaplan
             .lane(&saved.itsaplan_project, initiative, priority)
             .await?;

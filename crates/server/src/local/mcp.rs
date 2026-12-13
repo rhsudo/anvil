@@ -678,6 +678,8 @@ fn ledger_tools() -> Vec<Tool> {
                     "replaces": { "type": "string", "description": "A correction: the plan's or a fact's wording it replaces (required for a correction)." },
                     "goal": { "type": "string", "description": "A correction to another goal than this session's: its id." },
                     "group": { "type": "integer", "description": "A correction that adds work: the group (not started or running) its steps join." },
+                    "lane": { "type": "string", "description": "Its itsaplan lane (an initiative of the linked project, by name), for its filing." },
+                    "priority": { "type": "string", "enum": ["urgent", "high", "medium", "low"], "description": "Its itsaplan priority, for its filing." },
                     "steps": {
                         "type": "array",
                         "description": "A correction that adds work: its steps, added to `group` after the group's own, so the group's finish waits for them. Leave out verify for a step checked with evidence.",
@@ -689,6 +691,21 @@ fn ledger_tools() -> Vec<Tool> {
                     }
                 },
                 "required": ["type", "title", "body"]
+            }),
+        ),
+        tool(
+            "issue_set_lane",
+            "Set an Anvil issue's itsaplan lane (an initiative of the linked project, by name) and priority. Not filed \
+             yet: kept, and its filing (File on itsaplan, or File all) sets them on the new itsaplan issue. Filed: set \
+             on itsaplan at once. A field left out keeps its value; an empty lane clears it.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string" },
+                    "lane": { "type": "string" },
+                    "priority": { "type": "string", "enum": ["urgent", "high", "medium", "low", ""] }
+                },
+                "required": ["id"]
             }),
         ),
         tool(
@@ -950,6 +967,7 @@ impl Mcp {
             "issue_create"
                 | "issue_comment"
                 | "issue_set_state"
+                | "issue_set_lane"
                 | "issue_link_pr"
                 | "issue_history"
                 | "issue_find"
@@ -1460,7 +1478,76 @@ impl Mcp {
     }
 }
 
+/// An error's words for an answer that goes on after it.
+fn message_of(e: AppError) -> String {
+    match e {
+        AppError::Invalid(m) | AppError::Precondition(m) | AppError::Host(m, _) => m,
+        AppError::Db(d) => d.to_string(),
+    }
+}
+
+fn actor_of(session: &str) -> Actor {
+    Actor::Session(session.to_owned())
+}
+
 impl Mcp {
+    /// `issue_set_lane`, and `issue_create`'s lane: the lane by its name in the issue's itsaplan project, and the
+    /// priority; a field left out keeps the issue's.
+    async fn lane_by_name(
+        &self,
+        actor: Actor,
+        id: &str,
+        args: &serde_json::Value,
+    ) -> Result<String, AppError> {
+        let issue = self
+            .issues
+            .get(id)
+            .await?
+            .issue
+            .into_option()
+            .unwrap_or_default();
+        if issue.itsaplan_project.is_empty() {
+            return Err(AppError::Precondition(
+                "This issue's repository isn't linked to an itsaplan project: it has no lane."
+                    .into(),
+            ));
+        }
+        let initiative = match args["lane"].as_str().map(str::trim) {
+            None => issue.itsaplan_lane_id,
+            Some("") => 0,
+            Some(name) => {
+                self.itsaplan
+                    .initiative_named(&issue.itsaplan_project, name)
+                    .await?
+            }
+        };
+        let priority = args["priority"]
+            .as_str()
+            .map_or(issue.itsaplan_priority.clone(), |p| p.trim().to_owned());
+        let set = self
+            .issues
+            .set_lane(actor, id, initiative, &priority)
+            .await?;
+        let lane = if set.itsaplan_lane.is_empty() {
+            "none"
+        } else {
+            &set.itsaplan_lane
+        };
+        let priority = if set.itsaplan_priority.is_empty() {
+            "none"
+        } else {
+            &set.itsaplan_priority
+        };
+        Ok(if set.itsaplan_key.is_empty() {
+            format!("Lane {lane}, priority {priority}: kept for its filing.")
+        } else {
+            format!(
+                "Lane {lane}, priority {priority}: set on {}.",
+                set.itsaplan_key
+            )
+        })
+    }
+
     /// The issue and CI tools, for any session Anvil started for an agent. Every change is the session's.
     async fn call_ledger_tool(
         &self,
@@ -1534,7 +1621,18 @@ impl Mcp {
                     replaces: field("replaces"),
                 };
                 let i = self.issues.create(new).await?;
-                let created = format!("created: issue {} ({}, open).", i.id, i.r#type);
+                let mut created = format!("created: issue {} ({}, open).", i.id, i.r#type);
+                if args.get("lane").is_some() || args.get("priority").is_some() {
+                    match self.lane_by_name(actor_of(session), &i.id, args).await {
+                        Ok(set) => created += &format!(" {set}"),
+                        Err(e) => {
+                            return Err(AppError::Precondition(format!(
+                                "{created} Its lane wasn't set: {}",
+                                message_of(e)
+                            )));
+                        }
+                    }
+                }
                 let Some(n) = group.filter(|_| !steps.is_empty()) else {
                     return Ok(created);
                 };
@@ -1549,15 +1647,11 @@ impl Mcp {
                     )),
                     Err(e) => Err(AppError::Precondition(format!(
                         "{created} Its steps weren't added: {}",
-                        match e {
-                            AppError::Invalid(m)
-                            | AppError::Precondition(m)
-                            | AppError::Host(m, _) => m,
-                            AppError::Db(d) => d.to_string(),
-                        }
+                        message_of(e)
                     ))),
                 }
             }
+            "issue_set_lane" => self.lane_by_name(actor, &field("id"), args).await,
             "issue_comment" => {
                 self.issues
                     .comment(actor, &field("id"), &field("body"))

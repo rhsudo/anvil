@@ -495,6 +495,12 @@ from the server, like Forgejo: rendering what itsaplan holds is a fixed step, so
   the ledger) and keeps its own records and UI, so the reader never needs itsaplan's web app. Teammates reading
   itsaplan see as much as the reader sees in Anvil; the reader acts in Anvil, and Anvil's code writes to itsaplan
   (groups 2 and 3). Local and Forgejo issues work as before.
+- **Lane and priority before filing.** An issue of a repository linked to a project keeps a lane (one of the project's
+  initiatives) and a priority before it is filed (`issue_lanes`; once filed, `itsaplan_issues` holds them). The issue
+  page's pickers set them (`SetIssueLane`, which validates the lane by id against the project), and so do agents:
+  `issue_create`'s `lane` and `priority`, and `issue_set_lane`, take the lane by its name (case aside, every page of
+  the project's initiatives) and refuse an unknown one, naming the lanes there are. A filing that picks none (File all
+  on the Goals board) files with them, so the reader can leave sorting to an agent and file everything in one go.
 - **The key.** Settings → itsaplan takes its URL and an API key (`x-api-key`). `SignIn` asks `GET /me` first and stores
   both (`itsaplan_url`, `itsaplan_key` in `settings`) only if itsaplan accepts the key. itsaplan serves its API under
   `/api`, so when `{url}/me` does not answer as the API (a redirect, or a page) `SignIn` tries `{url}/api/me` and stores
