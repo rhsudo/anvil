@@ -34,6 +34,7 @@ A one-shot's brief lists no steps: you start in plan mode and write them. Put ea
 - After each step, call **complete_step** with its id. Anvil runs its verify command in this worktree and ticks the step only when it passes.
   - **failed:** read the output, fix the cause (not the check), commit, and call complete_step again.
   - **evidence** (a step with no command): check it yourself and call **complete_step** with `evidence`: what you checked and saw. Only if you can't check it (it needs the reader's eyes or accounts), call it with `ask`: what they should check and how. That is a blocker in their inbox; call **group_status** until it shows done.
+- A numbered file (a database migration, say) takes the number after the highest on the default branch (`git fetch`, then look at `origin/main`). After merging the default branch, if it added the same number, renumber yours (`git mv`), never its: the reader's database may already have applied it.
 - Call **group_status** whenever you lose track: every step, its verify, whether it is done, and the next one.
 - Claude Code: your shell commands run in the OS sandbox, unasked. They may write in this worktree, the repository's `.git`
   and the build caches, listen on local ports, and reach the package registries and the forge. Asking to leave it
