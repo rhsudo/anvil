@@ -555,8 +555,8 @@ test.beforeAll(async () => {
 		if (path === '/projects/core.ANV/initiatives') return { items: initiatives, total: initiatives.length, page: 1, pageSize: 100 };
 		const one = initiatives.find((i) => path === `/initiatives/${i.id}`);
 		if (one) return { ...one, projectId: 3, description: '', ownerUserId: null, priority: null, startDate: null };
-		if (path === '/issues/40')
-			return { id: 40, projectId: 3, identifier: 'ANV-40', title: 'Tidy the board', description: '', columnId: 10, assigneeUserId: null, subtasks: [], checklists: [], ...lanes };
+		if (path === '/issues/41')
+			return { id: 41, projectId: 3, identifier: 'ANV-41', title: 'Tidy the board', description: '', columnId: 10, assigneeUserId: null, subtasks: [], checklists: [], ...lanes };
 		if (path === '/sync/rev') return { revs: Object.fromEntries((query.get('scopes') ?? '').split(',').map((s) => [s, String(lanes.writes.length)])) };
 		return undefined;
 	};
@@ -577,7 +577,7 @@ test.beforeAll(async () => {
 				if ('initiativeId' in b) lanes.initiative = initiatives.find((i) => i.id === b.initiativeId) ?? null;
 				if ('priority' in b) lanes.priority = b.priority;
 				res.statusCode = req.method === 'POST' ? 201 : 200;
-				res.end(JSON.stringify(req.method === 'POST' ? { id: 40, identifier: 'ANV-40' } : { id: 40 }));
+				res.end(JSON.stringify(req.method === 'POST' ? { id: 41, identifier: 'ANV-41' } : { id: 41 }));
 			});
 			return;
 		}
@@ -594,11 +594,13 @@ test.afterAll(() => laneServer.close());
 test('an issue is filed on itsaplan with a lane and a priority, and its lane changes on the issue', async ({ page }) => {
 	const dir = repo();
 	expect((await api(page, 'ItsaplanService/SignIn', { url: laneUrl, key: ITSAPLAN_KEY })).ok()).toBe(true);
+	let issue = '';
 	try {
 		const added = await (await api(page, 'LocalService/AddRepo', { path: dir })).json();
 		expect((await api(page, 'ItsaplanService/LinkRepository', { path: added.path, project: 'core.ANV' })).ok()).toBe(true);
 		const made = await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type: 'work', title: 'Tidy the board', body: 'Old cards.' })).json();
-		await page.goto(`/local/issue?id=${made.issue.id}`);
+		issue = made.issue.id;
+		await page.goto(`/local/issue?id=${issue}`);
 
 		// Picked beside File on itsaplan, and set in the same create.
 		const laneRow = page.getByTestId('issue-lane');
@@ -606,7 +608,7 @@ test('an issue is filed on itsaplan with a lane and a priority, and its lane cha
 		await laneRow.getByLabel('Lane').selectOption({ label: 'Workflow into Anvil' });
 		await laneRow.getByLabel('Priority').selectOption({ label: 'High' });
 		await page.getByRole('button', { name: 'File on itsaplan' }).click();
-		await expect(page.getByTestId('itsaplan-key')).toHaveText('ANV-40');
+		await expect(page.getByTestId('itsaplan-key')).toHaveText('ANV-41');
 		expect(lanes.writes[0]).toContain('POST /projects/core.ANV/issues');
 		expect(JSON.parse(lanes.writes[0].split(' ').slice(2).join(' '))).toMatchObject({ initiativeId: 7, priority: 'high' });
 		await expect(laneRow.getByLabel('Lane')).toHaveValue('7');
@@ -614,16 +616,18 @@ test('an issue is filed on itsaplan with a lane and a priority, and its lane cha
 
 		// Changed on the issue: written to itsaplan, and the issue shows it.
 		await laneRow.getByLabel('Lane').selectOption({ label: 'Upkeep' });
-		await expect.poll(() => lanes.writes.at(-1)).toBe('PATCH /issues/40 {"initiativeId":9,"priority":"high"}');
+		await expect.poll(() => lanes.writes.at(-1)).toBe('PATCH /issues/41 {"initiativeId":9,"priority":"high"}');
 		await expect(laneRow.getByLabel('Lane')).toHaveValue('9');
 		await expect(page.getByTestId('timeline-entry').filter({ hasText: 'Upkeep' })).toBeVisible();
 
 		// Signed out, the repository still linked: the issue page shows no lanes to offer, and no alert.
 		await api(page, 'ItsaplanService/SignOut', {});
 		await page.reload();
-		await expect(page.getByTestId('itsaplan-key')).toHaveText('ANV-40');
+		await expect(page.getByTestId('itsaplan-key')).toHaveText('ANV-41');
 		await expect(page.getByRole('alert')).toHaveCount(0);
 	} finally {
+		// Filed as ANV-41 (the itsaplan spec files its own ANV-40), it would show on the itsaplan spec's board.
+		if (issue) await api(page, 'IssueService/ArchiveIssue', { id: issue });
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
 		await api(page, 'ItsaplanService/SignOut', {});
 	}
