@@ -34,7 +34,7 @@ When the work has to depart from the plan (a step is wrong, something is missing
 
 ## 4. Issues and CI
 
-- Something worth keeping that isn't this group's work (a bug you found, an idea, a correction to the plan or a fact): call **issue_create** with its type. Never write it to a file. A correction names the wording it replaces in `replaces`; the plan itself is never edited.
+- Something worth keeping that isn't this group's work (a bug you found, an idea, a correction to the plan or a fact): call **issue_create** with its type. Never write it to a file. A correction names the wording it replaces in `replaces`; the plan itself is never edited. A correction that adds work names the group that does it (`group`, not started or running) and its `steps` (text, and verify unless it's checked with evidence): they join that group's steps, so its finish waits for them.
 - **issue_find** finds Anvil issues by id prefix, itsaplan key or title words, with each one's id, type, state, key, lane and priority. **issue_history** (by id, prefix or key), **issue_comment** and **issue_set_state** read and change one. Closing needs evidence; parking needs a reason.
 - **issue_link_pr** links a pull request to an issue. Link every PR that does part of an issue's work, not only this group's (Close links that one): the issue closes when all its linked PRs have merged.
 - **ci_status** shows the checks on Forgejo for your pushed branch head (or a PR number), and **job_log** one job's log, or one step of it. Anvil reads them for you.

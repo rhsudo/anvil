@@ -4674,3 +4674,61 @@ async fn a_merge_the_session_resolved_moves_the_groups_base() {
         "the group's work starts after the session's merge"
     );
 }
+
+/// A correction that adds work adds its steps to a group: the group's finish waits for them, so the work can't be
+/// skipped (group 5 closed without a correction's view). A group already closed or done takes none.
+#[tokio::test]
+async fn a_correction_adds_steps_the_groups_finish_waits_for() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let correct = |group: i64, steps: Value| {
+        let (socket, token, session) = (a.socket(), a.token(), session.clone());
+        let args = json!({ "type": "correction", "title": "Also c.txt", "body": "Add c.txt too.",
+                           "replaces": "Group 1", "group": group, "steps": steps });
+        async move { mcp(&socket, &token, &session, "issue_create", args).await }
+    };
+    let r = correct(
+        1,
+        json!([{ "text": "c.txt is there", "verify": "test -f c.txt" }]),
+    )
+    .await;
+    assert!(r.contains("Group 1 has new steps 1.3"), "{r}");
+    let r = correct(2, json!([{ "text": "Look at c.txt" }])).await;
+    assert!(r.contains("Group 2 has new steps 2.2"), "{r}");
+    let got = get_goal(&a, &goal).await;
+    let added = &group(&got, 2)["steps"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        (added["id"].as_str(), added["manual"].as_bool()),
+        (Some("2.2"), Some(true)),
+        "no verify: an evidence step: {got}"
+    );
+
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let r = finish(&a, &session, "").await;
+    assert!(r.contains("Step 1.3 is still open"), "{r}");
+    let wt = worktree(&a, &goal, 1);
+    std::fs::write(wt.join("c.txt"), "c\n").unwrap();
+    git(&wt, &["add", "c.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add c"]);
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "complete_step",
+        json!({ "id": "1.3" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    finished(&a, &session).await;
+    let r = correct(1, json!([{ "text": "Too late" }])).await;
+    assert!(
+        r.contains("created: issue") && r.contains("Group 1 is closed"),
+        "the correction is kept, its step refused: {r}"
+    );
+}

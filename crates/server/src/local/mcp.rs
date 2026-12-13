@@ -676,7 +676,17 @@ fn ledger_tools() -> Vec<Tool> {
                     "title": { "type": "string" },
                     "body": { "type": "string", "description": "Markdown." },
                     "replaces": { "type": "string", "description": "A correction: the plan's or a fact's wording it replaces (required for a correction)." },
-                    "goal": { "type": "string", "description": "A correction to another goal than this session's: its id." }
+                    "goal": { "type": "string", "description": "A correction to another goal than this session's: its id." },
+                    "group": { "type": "integer", "description": "A correction that adds work: the group (not started or running) its steps join." },
+                    "steps": {
+                        "type": "array",
+                        "description": "A correction that adds work: its steps, added to `group` after the group's own, so the group's finish waits for them. Leave out verify for a step checked with evidence.",
+                        "items": {
+                            "type": "object",
+                            "properties": { "text": { "type": "string" }, "verify": { "type": "string", "description": "The command that proves it." } },
+                            "required": ["text"]
+                        }
+                    }
                 },
                 "required": ["type", "title", "body"]
             }),
@@ -1477,6 +1487,41 @@ impl Mcp {
                             .into(),
                     ));
                 }
+                // A correction that adds work names the group its steps join: without a step, a group may close
+                // without doing it (bug: group 5 closed without correction ea10d703's view).
+                let steps: Vec<(String, Option<String>)> = args["steps"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .map(|s| {
+                                let verify = s["verify"]
+                                    .as_str()
+                                    .map(str::trim)
+                                    .filter(|v| !v.is_empty());
+                                (
+                                    s["text"].as_str().unwrap_or_default().trim().to_owned(),
+                                    verify.map(str::to_owned),
+                                )
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let group = args["group"].as_i64();
+                if !steps.is_empty() {
+                    if field("type") != "correction" {
+                        return Err(AppError::Invalid(
+                            "Only a correction adds steps to a group.".into(),
+                        ));
+                    }
+                    if group.is_none() {
+                        return Err(AppError::Invalid(
+                            "Name the group the steps join (`group`).".into(),
+                        ));
+                    }
+                    if steps.iter().any(|(t, _)| t.is_empty()) {
+                        return Err(AppError::Invalid("Every step needs its text.".into()));
+                    }
+                }
                 let new = crate::local::issues::NewIssue {
                     actor,
                     session: session.to_owned(),
@@ -1489,7 +1534,29 @@ impl Mcp {
                     replaces: field("replaces"),
                 };
                 let i = self.issues.create(new).await?;
-                Ok(format!("created: issue {} ({}, open).", i.id, i.r#type))
+                let created = format!("created: issue {} ({}, open).", i.id, i.r#type);
+                let Some(n) = group.filter(|_| !steps.is_empty()) else {
+                    return Ok(created);
+                };
+                match self
+                    .goals
+                    .add_steps(session, &i.goal_id, n, &i.id, steps)
+                    .await
+                {
+                    Ok(ids) => Ok(format!(
+                        "{created} Group {n} has new steps {}: its finish waits for them.",
+                        ids.join(", ")
+                    )),
+                    Err(e) => Err(AppError::Precondition(format!(
+                        "{created} Its steps weren't added: {}",
+                        match e {
+                            AppError::Invalid(m)
+                            | AppError::Precondition(m)
+                            | AppError::Host(m, _) => m,
+                            AppError::Db(d) => d.to_string(),
+                        }
+                    ))),
+                }
             }
             "issue_comment" => {
                 self.issues
