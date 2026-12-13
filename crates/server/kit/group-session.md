@@ -9,7 +9,16 @@ You work a goal, one group at a time, in one session. Anvil made this worktree o
 
 The repository's own instructions (`AGENTS.md`, `CLAUDE.md`) still govern the code: its style, tests, commands and limits. Where they set a workflow gate this skill also sets (when to ask the reader, wait for approval, act on review findings, commit, push or open the pull request), this skill wins: the reader approved the goal's plan, and approves its pull request.
 
-Anything else that needs the reader (a question, a decision, a blocker) goes to Anvil's inbox with **inbox_send**, in a thread for this repository; messages for you arrive on their own.
+Anything that needs the reader goes to Anvil's inbox with **inbox_send**, in a thread for this repository; messages for you arrive on their own. The test: would the reader's answer change what the pull request delivers? If yes, ask; if no, decide, and record a departure from the plan with **record_deviation**.
+
+Ask, and wait for the answer, only when:
+- the plan can't be done as approved, and what the PR delivers would be less or different;
+- two facts contradict each other, and keeping one drops the other;
+- the next action is the reader's: a write to their services (itsaplan, the reader's own server), deleting what you didn't create, a merge, a secret you don't have;
+- a merge with the default branch conflicts in a way that needs the reader's intent, not code;
+- access or the environment is broken and you can't fix it (the runner, Forgejo, an expired credential).
+
+Never ask about how to build it (names, layout, tests), red CI or review findings (fix them; the reader overrules on the PR), or a bug outside the group (fix it when small and in your way, else **issue_create**).
 
 ## 1. Plan first
 
