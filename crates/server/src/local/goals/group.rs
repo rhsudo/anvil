@@ -1162,6 +1162,68 @@ impl GoalsServer {
         Ok(())
     }
 
+    /// A correction's steps join group `n`'s, numbered after its last, while the group can still do them (not started
+    /// or running): the group's finish refuses until they pass, as for its planned steps.
+    async fn add_steps(&self, m: goal::AddSteps) -> Result<Vec<String>, AppError> {
+        let mut tx = crate::begin(self.pool()).await?;
+        let state: Option<String> =
+            sqlx::query_scalar("SELECT state FROM goal_groups WHERE goal_id = ? AND n = ?")
+                .bind(&m.goal)
+                .bind(m.n)
+                .fetch_optional(&mut *tx)
+                .await?;
+        match state.as_deref() {
+            None => {
+                return Err(AppError::Invalid(format!(
+                    "This goal has no group {}.",
+                    m.n
+                )));
+            }
+            Some("not_started" | "running") => {}
+            Some(s) => {
+                return Err(AppError::Precondition(format!(
+                    "Group {} is {s}: a correction adds steps only to a group not started or running. Name a later \
+                     group, or record the work as an issue of its own.",
+                    m.n
+                )));
+            }
+        }
+        let ids: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM goal_steps WHERE goal_id = ? AND group_n = ?")
+                .bind(&m.goal)
+                .bind(m.n)
+                .fetch_all(&mut *tx)
+                .await?;
+        let last = ids
+            .iter()
+            .filter_map(|id| id.rsplit_once('.').and_then(|(_, k)| k.parse::<i64>().ok()))
+            .max()
+            .unwrap_or(0);
+        let mut added = vec![];
+        for (k, (text, verify)) in m.steps.iter().enumerate() {
+            let id = format!("{}.{}", m.n, last + 1 + k as i64);
+            sqlx::query("INSERT INTO goal_steps (goal_id, group_n, id, text, verify) VALUES (?, ?, ?, ?, ?)")
+                .bind(&m.goal)
+                .bind(m.n)
+                .bind(&id)
+                .bind(text)
+                .bind(verify)
+                .execute(&mut *tx)
+                .await?;
+            added.push(id);
+        }
+        let change = group_change(
+            &m.goal,
+            m.n,
+            "steps",
+            Value::Null,
+            json!({ "steps": added, "correction": m.issue }),
+        );
+        ledger::record(&mut tx, &Actor::Session(m.session.clone()), change).await?;
+        self.ledger.commit(tx).await?;
+        Ok(added)
+    }
+
     /// A group session asks the reader to tick a manual step, saying what to check: the inbox shows it until it's
     /// ticked. A later ask replaces the text and keeps the first time.
     async fn ask_reader(
@@ -2532,6 +2594,16 @@ impl HandleCall<goal::RecordDeviation> for GoalsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::RecordDeviation> {
         Reply::now(self.record_deviation(&m.session, &m.text).await)
+    }
+}
+
+impl HandleCall<goal::AddSteps> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::AddSteps,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::AddSteps> {
+        Reply::now(self.add_steps(m).await)
     }
 }
 

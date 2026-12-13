@@ -652,6 +652,25 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
+    /// A correction's steps, added to group `n` after its own: `finish_group` refuses until they pass. The new ids.
+    pub async fn add_steps(
+        &self,
+        session: &str,
+        goal: &str,
+        n: i64,
+        issue: &str,
+        steps: Vec<(String, Option<String>)>,
+    ) -> Result<Vec<String>, AppError> {
+        let msg = goal::AddSteps {
+            session: session.to_owned(),
+            goal: goal.to_owned(),
+            n,
+            issue: issue.to_owned(),
+            steps,
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
     pub async fn record_deviation(&self, session: &str, text: &str) -> Result<(), AppError> {
         let msg = goal::RecordDeviation {
             session: session.to_owned(),
@@ -827,6 +846,14 @@ pub mod goal {
         pub session: String,
         pub plan: String,
     }
+    pub struct AddSteps {
+        pub session: String,
+        pub goal: String,
+        pub n: i64,
+        pub issue: String,
+        /// Text and verify command (None: evidence).
+        pub steps: Vec<(String, Option<String>)>,
+    }
     pub struct FinishBegin {
         pub session: String,
         pub notes: String,
@@ -898,6 +925,7 @@ pub mod goal {
         CompleteStep => Result<(bool, String), AppError>, timeout = INFINITY;
         RecordDeviation => Result<(), AppError>, timeout = INFINITY;
         RecordPlan => Result<(), AppError>, timeout = INFINITY;
+        AddSteps => Result<Vec<String>, AppError>, timeout = INFINITY;
         FinishBegin => Result<super::group::finish::Job, AppError>, timeout = INFINITY;
         FinishStep => Result<(), AppError>, timeout = INFINITY;
         FinishEnd => (), timeout = INFINITY;
