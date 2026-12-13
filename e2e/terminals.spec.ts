@@ -136,6 +136,21 @@ test('an agent terminal runs in the dock, survives a reload and a second tab, an
 		await expect(dock.getByRole('button', { name: 'Switch session' })).toContainText('Shell');
 		await expect(page.getByTestId('terminal-count')).toHaveText('terminals 2');
 
+		// Tabs reach each running session in one click; Split pins the shown one and shows another beside it.
+		const tabsRow = dock.getByRole('tablist', { name: 'Running sessions' });
+		await expect(tabsRow.getByRole('tab')).toHaveCount(2);
+		await tabsRow.getByRole('tab', { name: 'fix the bug' }).click();
+		await expect(dock.getByRole('button', { name: 'Switch session' })).toContainText('fix the bug');
+		await dock.getByRole('button', { name: 'Split the dock' }).click();
+		await tabsRow.getByRole('tab', { name: 'Shell' }).click();
+		const split = dock.getByTestId('dock-split');
+		await expect(split.getByTestId('terminal')).toHaveCount(2);
+		await expect(split.getByRole('region', { name: 'fix the bug' })).toBeVisible();
+		await expect(tabsRow.getByRole('tab', { name: 'fix the bug' })).toContainText('⇆');
+		await dock.getByRole('button', { name: 'Unsplit the dock' }).click();
+		await expect(split).toHaveCount(0);
+		await expect(dock.getByTestId('terminal')).toHaveCount(1);
+
 		// The status bar's terminals menu shows any running session in the dock.
 		await page.getByTestId('terminal-count').click();
 		await page.getByRole('menuitem', { name: 'fix the bug' }).click();
