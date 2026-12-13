@@ -2,7 +2,7 @@
 //! token in its environment, and its agent proposes the issue through `propose_issue`, which waits for the reader's
 //! decision. JSON-RPC through `anvil mcp` to Anvil's socket, as a CLI sends it.
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 use std::time::Duration;

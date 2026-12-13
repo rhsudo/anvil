@@ -1,6 +1,6 @@
 //! The socket the agent CLIs reach Anvil on (goals/tauri, group 5): the reader's alone, and the only way in.
 
-mod support;
+use crate::support;
 
 use std::os::unix::fs::PermissionsExt;
 

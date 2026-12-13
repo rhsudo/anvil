@@ -1,7 +1,7 @@
 //! G14b: the AI code review against the fake pi, on a local review (real temporary Git repositories) and on a Forgejo
 //! PR (the mock Forgejo), with and without a local checkout of the PR's repository.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

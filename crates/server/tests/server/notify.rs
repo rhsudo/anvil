@@ -2,7 +2,7 @@
 //! group 4): the watcher records each CI run, rerun, AI review, merge or close once, types one fixed line into a live
 //! repository session with its toggle on while it is idle, and the goal page lists them as history.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

@@ -4,9 +4,9 @@
 //! saved before it is shown (355). The diff cases follow the donor's data flow: the patch alone until the first
 //! reveal, the file's text read once per commit, and one reload when the text disagrees with the diff.
 
-#[path = "../../core/tests/support/diff_gaps_fixture.rs"]
+#[path = "../../../core/tests/support/diff_gaps_fixture.rs"]
 mod fixture;
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::*;

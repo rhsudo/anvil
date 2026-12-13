@@ -2,7 +2,7 @@
 //! projects, issues and docs, and follow change markers. Against a fake itsaplan whose shapes follow itsaplan's
 //! `apps/api/src/modules/*/model.ts`; never a real instance.
 
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

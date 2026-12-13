@@ -2,7 +2,7 @@
 //! timeline from a real Forgejo capture (this repository's PR #9: pushes, a force push, the merge), a review joined
 //! to its verdict, the cache, and a missing PR.
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::*;

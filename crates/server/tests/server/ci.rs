@@ -1,7 +1,7 @@
 //! The CI tools for any commit or branch, and waiting for a run's end (goal a3dacb4d, group 1): a session reads CI
 //! with one call instead of polling Forgejo itself.
 
-mod support;
+use crate::support;
 
 use std::process::Command;
 use std::time::{Duration, Instant};

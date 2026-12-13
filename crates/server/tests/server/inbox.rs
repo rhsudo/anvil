@@ -2,7 +2,7 @@
 //! write and tag running sessions, the agent-to-agent cap, questions, and the ledger behind it all; group 2: delivery
 //! to the tagged sessions.
 
-mod support;
+use crate::support;
 
 use std::time::Duration;
 

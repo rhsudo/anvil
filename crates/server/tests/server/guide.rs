@@ -1,8 +1,8 @@
 //! G7: guides against the mock Forgejo and the fake pi (`tests/fake-pi/fake-pi.mjs` with scripted answers).
 
-#[path = "../../core/tests/support/syntax_scope_fixture.rs"]
+#[path = "../../../core/tests/support/syntax_scope_fixture.rs"]
 mod fixture;
-mod support;
+use crate::support;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

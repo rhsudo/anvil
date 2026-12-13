@@ -23,9 +23,17 @@ done
 base=$(git merge-base HEAD "${1:-main}")
 changed=$({ git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sort -u)
 
-core="" server="" specs="" all_core="" all_server="" ui_unit="" design="" workbench=""
+core="" server="" server_mods="" specs="" all_core="" all_server="" ui_unit="" design="" workbench=""
 add_core() { for t; do [ -f "crates/core/tests/$t.rs" ] && core="$core $t"; done; return 0; }
-add_server() { for t; do [ -f "crates/server/tests/$t.rs" ] && server="$server $t"; done; return 0; }
+# The server's tests are modules of one binary (tests/server/), except the few with a binary of their own (tests/*.rs).
+add_server() {
+  for t; do
+    if [ -f "crates/server/tests/server/$t.rs" ]; then server_mods="$server_mods $t"
+    elif [ -f "crates/server/tests/$t.rs" ]; then server="$server $t"; fi
+  done
+  return 0
+}
+has_server() { [ -f "crates/server/tests/server/$1.rs" ] || [ -f "crates/server/tests/$1.rs" ]; }
 add_spec() { for t; do [ -f "e2e/$t.spec.ts" ] && specs="$specs e2e/$t.spec.ts"; done; return 0; }
 everything() { all_core=1 all_server=1; }
 
@@ -54,7 +62,7 @@ for f in $changed; do
       while [ -n "$rel" ] && [ -z "$found" ]; do
         up=${rel%/*}; [ "$up" = "$rel" ] && up=
         for t in "${rel##*/}" "${up##*/}_${rel##*/}"; do
-          [ -z "$found" ] && [ -f "crates/server/tests/$t.rs" ] && found=$t
+          [ -z "$found" ] && has_server "$t" && found=$t
         done
         rel=$up
       done
@@ -63,6 +71,8 @@ for f in $changed; do
     crates/server/kit/*)
       add_server cli_dirs goals
       case "$f" in *.ts) ui_unit=1 ;; esac ;;
+    crates/server/tests/server/main.rs) all_server=1 ;;
+    crates/server/tests/server/*.rs) add_server "$stem" ;;
     crates/server/tests/*/*) all_server=1 ;;
     crates/server/tests/*.rs) add_server "$stem" ;;
     e2e/*.spec.ts) add_spec "${stem}" ;;
@@ -81,7 +91,11 @@ run=()
 if [ -n "$all_core" ]; then run+=("cargo test -q -p anvil-core")
 elif [ -n "$core" ]; then run+=("cargo test -q -p anvil-core $(args "$core")"); fi
 if [ -n "$all_server" ]; then run+=("cargo test -q -p anvil-server")
-elif [ -n "$server" ]; then run+=("cargo test -q -p anvil-server $(args "$server")"); fi
+else
+  [ -n "$server" ] && run+=("cargo test -q -p anvil-server $(args "$server")")
+  # A module's tests by its path prefix (`goals::`); a prefix inside another name (ci:: in base_ci::) runs those too.
+  [ -n "$server_mods" ] && run+=("cargo test -q -p anvil-server --test server -- $(for t in $(uniq_words "$server_mods"); do printf '%s:: ' "$t"; done)")
+fi
 [ -n "$ui_unit" ] && run+=("(cd ui && npm run -s test)")
 [ -n "$workbench" ] && run+=("(cd packages/workbench && npm run -s check && npm run -s lint && npm test -s)")
 [ -n "$design" ] && run+=("(cd packages/design-system && npm run -s check && npm run -s lint)")

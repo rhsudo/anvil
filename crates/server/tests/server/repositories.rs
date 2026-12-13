@@ -1,7 +1,7 @@
 //! ResolveRepository: the added repository a page is about, for its repository session (goal "One session per
 //! repository", group 2).
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 use std::process::Command;

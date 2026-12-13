@@ -1,6 +1,6 @@
 //! The agents' code_search: a BM25 index per repository, kept current by a watcher, behind an MCP tool.
 
-mod support;
+use crate::support;
 
 use std::path::Path;
 

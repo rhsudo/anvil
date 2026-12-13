@@ -501,7 +501,7 @@ from the server, like Forgejo: rendering what itsaplan holds is a fixed step, so
   the base that answered. itsaplan calls never follow redirects: a redirect is "not itsaplan", and the key never goes
   to a redirect target. Like the Forgejo token: no
   response carries it, it lives in `Secret` (no `Display`, redacted `Debug`), it is never logged, and it never reaches
-  a session's environment (`tests/itsaplan.rs`, `the_key_never_leaves`, runs the real binary and reads its output).
+  a session's environment (`tests/server/itsaplan.rs`, `the_key_never_leaves`, runs the real binary and reads its output).
   Sign out forgets the key and keeps the URL.
 - **The link.** A repository on Local is linked to one itsaplan project (`itsaplan_links`, by the project's id and
   `ref`, `<team>.<KEY>`, which itsaplan's routes take). itsaplan has no lookup from a repository URL, so `SuggestLink`

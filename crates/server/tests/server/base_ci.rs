@@ -2,7 +2,7 @@
 //! user merged into `main`, then `main`'s head status. Failing: a Fix row on the Overview, linking to the failing job,
 //! and a status line on the merged PR's page. Pending: no row until a later sync reads it failing. Passing: nothing.
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::*;

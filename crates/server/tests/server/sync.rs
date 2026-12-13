@@ -6,7 +6,7 @@
 //! caching across instances, rate limits, read priorities and the PR read riding along (the donor host's transport; Anvil reads
 //! Forgejo's REST per PR), held fork runs, and the comment totals and recent authors (no Forgejo field Anvil reads).
 
-mod support;
+use crate::support;
 
 use std::collections::{HashMap, HashSet};
 

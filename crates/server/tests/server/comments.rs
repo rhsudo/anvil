@@ -2,7 +2,7 @@
 //! a review sending every draft in one write, the refusals that keep drafts, a comment posted now and a reply on its
 //! thread's line, threads resolved in Anvil only, and threads placed on the current diff.
 
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use support::*;
