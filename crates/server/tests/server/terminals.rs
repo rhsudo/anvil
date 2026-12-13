@@ -1074,6 +1074,126 @@ async fn plannotator_is_off_in_free_and_repository_sessions() {
 /// checkout, as the reader's own sessions there have it), so what they learned reaches it.
 #[tokio::test]
 async fn a_purpose_session_gets_the_readers_memory_and_the_os_sandbox() {
+    let (_dir, repo, _tree, settings) = purpose_settings("issue").await;
+    let config = match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(d) if !d.is_empty() => std::path::PathBuf::from(d),
+        _ => dirs::home_dir().unwrap().join(".claude"),
+    };
+    let name: String = repo
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let memory = config.join("projects").join(name).join("memory");
+    assert_eq!(
+        settings["autoMemoryDirectory"],
+        memory.to_string_lossy().as_ref(),
+        "{settings}"
+    );
+    // Its shell commands run unasked in the OS sandbox: the worktree, plus the repository's .git to commit. Where the
+    // OS has none (Linux without bubblewrap, as CI), no sandbox is asked for: Claude Code would refuse to start.
+    let sandbox = &settings["sandbox"];
+    let available = cfg!(target_os = "macos")
+        || std::env::var_os("PATH")
+            .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("bwrap").is_file()));
+    if !available {
+        assert!(sandbox.is_null(), "{settings}");
+        return;
+    }
+    assert_eq!(
+        (
+            &sandbox["enabled"],
+            &sandbox["autoAllowBashIfSandboxed"],
+            &sandbox["failIfUnavailable"]
+        ),
+        (&json!(true), &json!(true), &json!(true)),
+        "{settings}"
+    );
+    // Test sockets in the sandbox's temp folder only.
+    let sockets = sandbox["network"]["allowUnixSockets"].as_array().unwrap();
+    assert!(
+        !sockets.is_empty()
+            && sockets
+                .iter()
+                .all(|s| s.as_str().unwrap().contains("/tmp/claude-")),
+        "{settings}"
+    );
+    assert!(
+        sandbox["filesystem"]["allowWrite"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(repo.join(".git"))),
+        "{settings}"
+    );
+}
+
+/// A setup session plans and writes nothing: Claude Code's file tools are denied, and its shell commands may write the
+/// temp folders and the caches but not the checkout or its .git. Other purpose sessions keep their file tools.
+#[tokio::test]
+async fn a_setup_session_can_change_no_files() {
+    let (_dir, repo, tree, settings) = purpose_settings("setup").await;
+    let deny = settings["permissions"]["deny"].as_array().unwrap();
+    for tool in ["Edit", "Write", "NotebookEdit"] {
+        assert!(deny.contains(&json!(tool)), "{settings}");
+    }
+    let (_d, _r, _t, issue) = purpose_settings("issue").await;
+    assert!(
+        !issue["permissions"]["deny"]
+            .as_array()
+            .is_some_and(|d| d.contains(&json!("Edit"))),
+        "{issue}"
+    );
+    let sandbox = &settings["sandbox"];
+    if sandbox.is_null() {
+        return; // no OS sandbox here (Linux without bubblewrap): the shell asks the reader instead.
+    }
+    let fs = &sandbox["filesystem"];
+    assert!(
+        !fs["allowWrite"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(repo.join(".git"))),
+        "{settings}"
+    );
+    let denied = fs["denyWrite"].as_array().unwrap();
+    assert!(
+        denied.contains(&json!(tree)) && denied.contains(&json!(repo)),
+        "{settings}"
+    );
+}
+
+/// Every purpose session Claude Code runs is refused searches over the whole disk or home folder.
+#[tokio::test]
+async fn a_purpose_session_is_refused_disk_wide_searches() {
+    // A group session takes the same path (`with_anvil`), but starts only from its goal's page.
+    for purpose in ["setup", "issue"] {
+        let (_dir, _repo, _tree, settings) = purpose_settings(purpose).await;
+        let deny = settings["permissions"]["deny"].as_array().unwrap();
+        for rule in [
+            "Bash(find / *)",
+            "Bash(find ~ *)",
+            "Bash(ls -R /)",
+            "Bash(du * ~)",
+            "Bash(fd * /)",
+        ] {
+            assert!(
+                deny.contains(&json!(rule)),
+                "{purpose}: {rule} in {settings}"
+            );
+        }
+    }
+}
+
+/// A Claude Code session of `purpose` started in a worktree of a fresh repository (its folder's name has a space and a
+/// dot), its command a fake that prints its arguments: the folder, the repository, the worktree and the `--settings` it got.
+async fn purpose_settings(
+    purpose: &str,
+) -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    Value,
+) {
     let (dir, base) = setup().await;
     let fake = r#"sh -c 'stty -echo; printf "argv:"; printf "%s|" "$@"; printf "\nready\n"; while IFS= read -r l; do printf "%s\n" "$l"; done' fake"#;
     let (status, _) = call(
@@ -1116,66 +1236,17 @@ async fn a_purpose_session_gets_the_readers_memory_and_the_os_sandbox() {
     let (status, r) = call(
         &base,
         "TerminalService/StartTerminal",
-        json!({ "kind": "claude", "cwd": tree, "purpose": "issue", "cols": 400, "rows": 30 }),
+        json!({ "kind": "claude", "cwd": tree, "purpose": purpose, "cols": 400, "rows": 30 }),
     )
     .await;
     assert_eq!(status, 200, "{r}");
     let mut s = view(&base, r["session"]["id"].as_str().unwrap()).await;
     let out = read_until(&mut s, "ready").await.replace("\r\n", "");
-    let config = match std::env::var_os("CLAUDE_CONFIG_DIR") {
-        Some(d) if !d.is_empty() => std::path::PathBuf::from(d),
-        _ => dirs::home_dir().unwrap().join(".claude"),
-    };
-    let name: String = repo
-        .to_string_lossy()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    let memory = config.join("projects").join(name).join("memory");
     let settings: Value = out
         .split('|')
         .skip_while(|a| !a.ends_with("--settings"))
         .nth(1)
         .and_then(|j| serde_json::from_str(j).ok())
         .unwrap_or_else(|| panic!("no --settings in {out:?}"));
-    assert_eq!(
-        settings["autoMemoryDirectory"],
-        memory.to_string_lossy().as_ref(),
-        "{settings}"
-    );
-    // Its shell commands run unasked in the OS sandbox: the worktree, plus the repository's .git to commit. Where the
-    // OS has none (Linux without bubblewrap, as CI), no sandbox is asked for: Claude Code would refuse to start.
-    let sandbox = &settings["sandbox"];
-    let available = cfg!(target_os = "macos")
-        || std::env::var_os("PATH")
-            .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("bwrap").is_file()));
-    if !available {
-        assert!(sandbox.is_null(), "{settings}");
-        return;
-    }
-    assert_eq!(
-        (
-            &sandbox["enabled"],
-            &sandbox["autoAllowBashIfSandboxed"],
-            &sandbox["failIfUnavailable"]
-        ),
-        (&json!(true), &json!(true), &json!(true)),
-        "{settings}"
-    );
-    // Test sockets in the sandbox's temp folder only.
-    let sockets = sandbox["network"]["allowUnixSockets"].as_array().unwrap();
-    assert!(
-        !sockets.is_empty()
-            && sockets
-                .iter()
-                .all(|s| s.as_str().unwrap().contains("/tmp/claude-")),
-        "{settings}"
-    );
-    assert!(
-        sandbox["filesystem"]["allowWrite"]
-            .as_array()
-            .unwrap()
-            .contains(&json!(repo.join(".git"))),
-        "{settings}"
-    );
+    (dir, repo, tree, settings)
 }

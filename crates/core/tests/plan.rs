@@ -1,6 +1,6 @@
 //! The plan parser (goals/group-sessions): a valid plan, and each refusal with its line.
 
-use anvil_core::local::plan::{Issue, Step, parse, steps};
+use anvil_core::local::plan::{Issue, Step, missing_paths, parse, steps};
 
 fn facts(ids: &[&str]) -> Vec<String> {
     ids.iter().map(|s| (*s).to_owned()).collect()
@@ -185,4 +185,49 @@ fn a_manual_step_is_refused_and_evidence_is_its_replacement() {
     assert!(bad[0].message.contains("verify: evidence"), "{bad:#?}");
     let ok = steps("- [ ] Look — verify: evidence\n", 1).unwrap();
     assert_eq!(ok[0].verify, None);
+}
+
+#[test]
+fn a_plan_keeps_its_references() {
+    let md = VALID.replace(
+        "## Risks",
+        "## References\n\n- ../itsaplan at 1a2b3c4\n\n```\n## not a heading\n```\n\n## Risks",
+    );
+    let plan = parse(&md, &facts(&["1", "2", "3"])).unwrap();
+    assert_eq!(
+        plan.references,
+        "- ../itsaplan at 1a2b3c4\n\n```\n## not a heading\n```"
+    );
+    assert_eq!(plan.groups.len(), 2);
+    assert_eq!(
+        parse(VALID, &facts(&["1", "2", "3"])).unwrap().references,
+        ""
+    );
+}
+
+#[test]
+fn a_cited_path_is_checked_with_route_characters_and_a_ref_is_not_a_path() {
+    let have = ["src", "src/lib.rs", "ui"];
+    let exists = |p: &str| have.contains(&p);
+    let cited = |text: &str| {
+        missing_paths(
+            &format!("## Group 1: A\n\n- [ ] {text} — verify: `true`\n"),
+            exists,
+        )
+        .into_iter()
+        .map(|i| i.message)
+        .collect::<Vec<_>>()
+    };
+    // A SvelteKit route and a scoped package are paths too.
+    let route = cited("Edit `ui/src/routes/[id]/+page.svelte` and `packages/@scope/x/a.ts`");
+    assert_eq!(route.len(), 2, "{route:?}");
+    assert!(
+        route[0].contains("`ui/src/routes/[id]/+page.svelte`"),
+        "{route:?}"
+    );
+    // A ref or a repository name is not, unless its first folder is the repository's.
+    assert!(cited("Rebase onto `origin/main` for `rh/anvil`").is_empty());
+    let folder = cited("Split `src/missing` out of `src/lib.rs`");
+    assert_eq!(folder.len(), 1, "{folder:?}");
+    assert!(folder[0].contains("`src/missing`"), "{folder:?}");
 }

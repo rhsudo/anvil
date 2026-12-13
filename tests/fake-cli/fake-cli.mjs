@@ -69,7 +69,12 @@ const propose = (title) =>
 	call('propose_issue', { title, body: 'Reviews of big PRs are slow on the Changes tab.\n\nDone when a 2,000 line diff scrolls smoothly.' });
 const interview = () =>
 	call('propose_interview', {
-		questions: [{ id: 'scope', prompt: 'Which diffs?', options: [{ id: 'big', label: 'Big ones only' }, { id: 'all', label: 'All of them' }], recommended: ['big'] }]
+		// Four questions: past three, the last says why the code can't answer it.
+		questions: [
+			{ id: 'scope', prompt: 'Which diffs?', options: [{ id: 'big', label: 'Big ones only' }, { id: 'all', label: 'All of them' }], recommended: ['big'] },
+			...['Which tab?', 'How fast?'].map((prompt, i) => ({ id: `q${i + 2}`, prompt, options: [{ id: 'yes', label: 'Yes' }], recommended: ['yes'] })),
+			{ id: 'q4', prompt: 'Which teams?', options: [{ id: 'all', label: 'All' }], recommended: ['all'], reason: 'Only the reader knows who reviews big diffs.' }
+		]
 	});
 const facts = () =>
 	call('propose_facts', {

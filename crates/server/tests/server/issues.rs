@@ -1411,6 +1411,98 @@ async fn filed_on_itsaplan() {
     assert_eq!(r["issue"].get("itsaplanProject"), None, "{r}");
 }
 
+/// issue_list lists this repository's issues from Anvil's records, filtered by lane name, state, type, filed and goal:
+/// each with its id, key, title, type, state, lane and priority. Another folder's issues are never listed.
+#[tokio::test]
+async fn issue_list_filters_by_lane_state_type_filed_and_goal() {
+    let a = setup().await;
+    let (work, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let session = start(&a.base, "claude", work.path(), "").await;
+    let mut ids = vec![];
+    for (cwd, kind, title) in [
+        (work.path(), "bug", "Board columns flicker"),
+        (work.path(), "work", "Read the board"),
+        (work.path(), "idea", "Board themes"),
+        (other.path(), "bug", "Elsewhere"),
+    ] {
+        let (status, r) = call(
+            &a.base,
+            "IssueService/CreateIssue",
+            json!({ "cwd": cwd, "type": kind, "title": title, "body": "B." }),
+        )
+        .await;
+        assert_eq!(status, 200, "{r}");
+        ids.push(r["issue"]["id"].as_str().unwrap().to_owned());
+    }
+    let pool = a.pool().await;
+    sqlx::query(
+        "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key, lane_id, lane, priority) \
+         VALUES (?, 12, 'ANV-12', 7, 'Workflow into Anvil', 'high')",
+    )
+    .bind(&ids[1])
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (sql, id) in [
+        ("UPDATE issues SET progress = 'filed' WHERE id = ?", &ids[1]),
+        ("UPDATE issues SET state = 'parked' WHERE id = ?", &ids[2]),
+        (
+            "UPDATE issues SET goal_id = 'goal-abc123' WHERE id = ?",
+            &ids[0],
+        ),
+    ] {
+        sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
+    }
+    let list = |args: Value| {
+        let (socket, token, session) = (a.socket(), a.token(), session.clone());
+        async move {
+            let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "issue_list", "arguments": args,
+                            "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                       "io.modelcontextprotocol/clientCapabilities": {} } } });
+            answer(&mcp(&socket, Some(&token), &session, body).await)
+        }
+    };
+    let ids_of = |text: String| -> Vec<String> {
+        ids.iter()
+            .filter(|id| text.contains(id.as_str()))
+            .cloned()
+            .collect()
+    };
+    let all = list(json!({})).await;
+    assert_eq!(ids_of(all.clone()), ids[..3], "this repository only: {all}");
+    assert!(
+        all.contains(&format!(
+            "- {} \"Read the board\": work, open; itsaplan ANV-12, lane Workflow into Anvil, priority high",
+            ids[1]
+        )),
+        "{all}"
+    );
+    let by = |args: Value| async { ids_of(list(args).await) };
+    assert_eq!(
+        by(json!({ "lane": "workflow into anvil" })).await,
+        [ids[1].clone()]
+    );
+    assert_eq!(by(json!({ "state": "parked" })).await, [ids[2].clone()]);
+    assert_eq!(by(json!({ "type": "bug" })).await, [ids[0].clone()]);
+    assert_eq!(by(json!({ "filed": true })).await, [ids[1].clone()]);
+    assert_eq!(
+        by(json!({ "filed": false })).await,
+        [ids[0].clone(), ids[2].clone()]
+    );
+    assert_eq!(by(json!({ "goal": "goal-abc" })).await, [ids[0].clone()]);
+    assert!(
+        list(json!({ "type": "bug", "state": "parked" }))
+            .await
+            .starts_with("No issue"),
+    );
+    // A wrong state or type is refused, naming the right ones, never answered with "no issue".
+    let got = list(json!({ "state": "Open" })).await;
+    assert!(got.starts_with("No state Open: open, in_progress"), "{got}");
+    let got = list(json!({ "type": "Bug" })).await;
+    assert!(got.starts_with("No type Bug: bug, "), "{got}");
+}
+
 /// A session finds issues by id prefix, itsaplan key or title words, each with its id, title, type, state, key, lane
 /// and priority; issue_history takes a prefix or a key, and refuses a prefix that names several issues.
 #[tokio::test]

@@ -171,7 +171,7 @@ async fn an_interview_with_a_repeated_question_or_option_id_is_refused() {
     let a = setup().await;
     let issue_id = issue(&a, true).await;
     let (_, session) = start_setup(&a, &issue_id).await;
-    let q = |id: &str, options: Value| json!({ "id": id, "prompt": "Which?", "options": options });
+    let q = |id: &str, options: Value| json!({ "id": id, "prompt": "Which?", "options": options, "recommended": ["a"] });
     let opts = json!([{ "id": "a", "label": "A" }, { "id": "b", "label": "B" }]);
     let got = a
         .tool(
@@ -192,6 +192,69 @@ async fn an_interview_with_a_repeated_question_or_option_id_is_refused() {
         .await
         .unwrap();
     assert!(got.contains("own id"), "{got}");
+}
+
+/// Every question carries a recommendation the reader can accept; past three, each says why the code can't answer
+/// it. Anvil sends a question missing either back to the session, naming it; a reason reaches the goal page.
+#[tokio::test]
+async fn the_interview_needs_recommendations_and_reasons_past_three() {
+    let a = setup().await;
+    let issue_id = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &issue_id).await;
+    let q = |id: &str| {
+        json!({ "id": id, "prompt": format!("Which {id}?"), "recommended": ["a"],
+                "options": [{ "id": "a", "label": "A" }, { "id": "b", "label": "B" }] })
+    };
+    let ask = |questions: Value| {
+        a.tool(
+            &session,
+            "propose_interview",
+            json!({ "questions": questions }),
+        )
+    };
+
+    let mut bare = q("q2");
+    bare.as_object_mut().unwrap().remove("recommended");
+    let got = ask(json!([q("q1"), bare])).await.unwrap();
+    assert!(got.contains("\"q2\" needs a recommended answer"), "{got}");
+    let mut unknown = q("q1");
+    unknown["recommended"] = json!(["z"]);
+    let got = ask(json!([unknown])).await.unwrap();
+    assert!(got.contains("\"q1\" needs a recommended answer"), "{got}");
+
+    let got = ask(json!([q("q1"), q("q2"), q("q3"), q("q4")]))
+        .await
+        .unwrap();
+    assert!(got.contains("\"q4\" is past the 3-question limit"), "{got}");
+
+    let mut fourth = q("q4");
+    fourth["reason"] = json!("Only you know which teams review big diffs.");
+    let asked = ask(json!([q("q1"), q("q2"), q("q3"), fourth]));
+    let shown = waiting(&a, &session, "interview").await;
+    assert!(
+        shown["json"]
+            .as_str()
+            .unwrap()
+            .contains("Only you know which teams review big diffs."),
+        "{shown}"
+    );
+    let page = get_goal(&a, &goal).await;
+    let stage = page["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["stage"] == "interview")
+        .unwrap();
+    assert!(
+        stage["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("## Which q4?\n\n_Why ask: Only you know which teams review big diffs._"),
+        "{stage}"
+    );
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    let _ = asked.await;
 }
 
 async fn goal_progress(a: &Anvil, id: &str) -> String {
@@ -470,6 +533,177 @@ async fn end_waits_for_groups_to_stop_and_continue_links_the_goals_and_seeds_the
         )
         .await;
     assert_eq!(r["goal"]["continuesId"], new.as_str());
+}
+
+/// The issue's comments carry decisions: the setup prompt names the issue's id and lists them after the body, oldest
+/// first, each with its date and author, for a new goal and for one that continues another.
+#[tokio::test]
+async fn a_setup_prompt_has_the_issues_id_and_comments() {
+    let a = setup().await;
+    let issue = issue(&a, true).await;
+    a.ok(
+        "IssueService/AddIssueComment",
+        json!({ "id": issue, "body": "Decided: keep the old endpoint." }),
+    )
+    .await;
+    let other = start(&a, a.work.path(), "issue").await;
+    let said = a
+        .tool(
+            &other,
+            "issue_comment",
+            json!({ "id": issue, "body": "Measured: 4s per review." }),
+        )
+        .await
+        .unwrap();
+    assert!(said.contains("commented"), "{said}");
+    let check = |prompt: &str| {
+        assert!(prompt.contains(&issue), "the issue's id: {prompt}");
+        let (reader, session) = (
+            prompt
+                .find("the reader\n\nDecided: keep the old endpoint.")
+                .expect(prompt),
+            prompt
+                .find(&format!("session {other}\n\nMeasured: 4s per review."))
+                .expect(prompt),
+        );
+        assert!(
+            prompt.find("Reviews are slow.").unwrap() < reader && reader < session,
+            "after the body, oldest first: {prompt}"
+        );
+        assert!(
+            regex_like_date(&prompt[..reader]),
+            "each with its date: {prompt}"
+        );
+    };
+    let (goal, session) = start_setup(&a, &issue).await;
+    let s = session_until(&a.base, &session, |_| true).await;
+    check(s["prompt"].as_str().unwrap());
+
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    sqlx::query("UPDATE goals SET progress = 'ended', ended_reason = 'scope changed' WHERE id = ?")
+        .bind(&goal)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    let r = a
+        .ok(
+            "GoalService/ContinueGoal",
+            json!({ "id": goal, "kind": "claude" }),
+        )
+        .await;
+    let s = session_until(&a.base, r["sessionId"].as_str().unwrap(), |_| true).await;
+    check(s["prompt"].as_str().unwrap());
+}
+
+/// pi has no sandbox yet (b94fa35c): its setup session is told it writes nothing. Claude Code's needs no such line.
+#[tokio::test]
+async fn a_pi_setup_prompt_says_it_writes_nothing() {
+    let a = setup().await;
+    let issue = issue(&a, true).await;
+    let r = a
+        .ok(
+            "GoalService/StartSetup",
+            json!({ "issueId": issue, "kind": "pi" }),
+        )
+        .await;
+    let s = session_until(&a.base, r["sessionId"].as_str().unwrap(), |_| true).await;
+    let prompt = s["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("You write no files and make no branches"),
+        "{prompt}"
+    );
+    a.ok(
+        "TerminalService/CancelSession",
+        json!({ "id": r["sessionId"] }),
+    )
+    .await;
+    let (_, session) = start_setup(&a, &issue).await;
+    let s = session_until(&a.base, &session, |_| true).await;
+    assert!(
+        !s["prompt"].as_str().unwrap().contains("You write no files"),
+        "{s}"
+    );
+}
+
+/// A plan's References (outside checkouts, docs) reach every group's brief, so its session reads them instead of
+/// searching the disk.
+#[tokio::test]
+async fn every_brief_repeats_the_plans_references() {
+    let a = setup().await;
+    let plan = format!(
+        "{GROUPS}\n## References\n\n- ../itsaplan at 1a2b3c4: the lanes API\n- docs/lanes.md\n\n## Risks\n\n- none\n"
+    );
+    let (goal, slug) = ready_with(&a, &plan).await;
+    start_group(&a, &goal, 1).await;
+    let brief =
+        std::fs::read_to_string(worktree(&a, &goal, 1).join(format!("goals/{slug}/brief.md")))
+            .unwrap();
+    assert!(
+        brief.contains(
+            "## References\n\n- ../itsaplan at 1a2b3c4: the lanes API\n- docs/lanes.md\n"
+        ) && !brief.contains("- none"),
+        "{brief}"
+    );
+}
+
+/// A step that cites a path the repository doesn't have is refused, naming its line and the path, unless the step
+/// says it makes it; a path that exists passes, quoted or not, with or without a line number.
+#[tokio::test]
+async fn a_step_citing_a_missing_file_is_refused() {
+    let a = setup().await;
+    repository(&a);
+    std::fs::create_dir_all(a.work.path().join("src")).unwrap();
+    std::fs::write(a.work.path().join("src/lib.rs"), "").unwrap();
+    let issue = issue(&a, true).await;
+    let (_, session) = start_setup(&a, &issue).await;
+    let f = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
+    waiting(&a, &session, "facts").await;
+    decide(&a, &session, "DECISION_APPROVE", "", accepted()).await;
+    f.await.unwrap();
+    let plan = |step: &str| {
+        format!(
+            "# Plan: p\n\n## Group 1: One\n\nFacts: 1, 2\n\n- [ ] Edit `src/lib.rs:3` and src/lib.rs — verify: `true`\n\
+             - [ ] {step} — verify: `test -f src/missing.rs`\n"
+        )
+    };
+    let got = a
+        .tool(
+            &session,
+            "propose_plan",
+            json!({ "markdown": plan("Fill `src/missing.rs` and docs/gone.md") }),
+        )
+        .await
+        .unwrap();
+    assert!(got.starts_with("refused"), "{got}");
+    assert!(
+        got.contains("line 8 (Group 1): This step cites `src/missing.rs`")
+            && got.contains("line 8 (Group 1): This step cites `docs/gone.md`")
+            && !got.contains("src/lib.rs"),
+        "{got}"
+    );
+    let p = a.tool(
+        &session,
+        "propose_plan",
+        json!({ "markdown": plan("Create `src/missing.rs`, a new module") }),
+    );
+    waiting(&a, &session, "plan").await;
+    decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
+    let got = p.await.unwrap();
+    assert!(got.starts_with("approved"), "{got}");
+}
+
+/// A `YYYY-MM-DD HH:MM` date just before the end of `text` (the comment heading's).
+fn regex_like_date(text: &str) -> bool {
+    let line = text.lines().last().unwrap_or_default();
+    let date = line.trim_start_matches("### ");
+    date.len() > 16
+        && date[..16].chars().enumerate().all(|(i, c)| match i {
+            4 | 7 => c == '-',
+            10 => c == ' ',
+            13 => c == ':',
+            _ => c.is_ascii_digit(),
+        })
 }
 
 #[tokio::test]

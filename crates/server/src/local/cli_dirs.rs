@@ -433,21 +433,25 @@ impl CliDirs {
 
     /// What a purpose session (setup, group, New issue, review) adds to its command: Claude Code's memory is the
     /// reader's own for the repository (`autoMemoryDirectory`), so what the reader's sessions learned reaches it and
-    /// what it learns is kept; and the OS sandbox for its shell commands (`sandbox`). pi has neither.
-    pub fn purpose_args(&self, kind: Kind, cwd: &Path) -> Vec<String> {
+    /// what it learns is kept; and the OS sandbox for its shell commands (`sandbox`). pi has neither. A setup session
+    /// changes no files: its file tools are denied and its sandbox may not write the checkout.
+    pub fn purpose_args(&self, kind: Kind, purpose: &str, cwd: &Path) -> Vec<String> {
         if kind != Kind::Claude {
             return vec![];
         }
+        let setup = purpose == crate::local::terminals::SETUP;
         let mut settings = serde_json::Map::new();
         if let Some(dir) = reader_memory(cwd) {
             settings.insert("autoMemoryDirectory".into(), json!(dir));
         }
-        if sandbox_available() {
-            settings.insert("sandbox".into(), sandbox(cwd));
+        let sandboxed = sandbox_available();
+        if sandboxed {
+            settings.insert("sandbox".into(), sandbox(cwd, setup));
         }
-        if settings.is_empty() {
-            return vec![];
-        }
+        settings.insert(
+            "permissions".into(),
+            json!({ "deny": denied(setup, sandboxed) }),
+        );
         vec!["--settings".to_owned(), Value::Object(settings).to_string()]
     }
 
@@ -471,6 +475,36 @@ impl CliDirs {
         }
         env
     }
+}
+
+/// A purpose session's denied tools: disk-wide searches always; a setup session's file tools too, and, with no OS
+/// sandbox to keep its shell commands out of the checkout, the shell itself (it reads with Read, Grep and Glob).
+fn denied(setup: bool, sandboxed: bool) -> Vec<String> {
+    let mut deny = disk_wide_searches();
+    if setup {
+        deny.extend(["Edit", "Write", "NotebookEdit"].map(str::to_owned));
+        if !sandboxed {
+            deny.push("Bash".to_owned());
+        }
+    }
+    deny
+}
+
+/// Bash deny rules for searches over the whole disk or home folder (find, ls -R, du, fd over / or ~), wherever the
+/// root sits among the arguments. shortcut: a spelled-out home path (/Users/me) passes, add one if sessions use it.
+fn disk_wide_searches() -> Vec<String> {
+    let mut rules = vec![];
+    for cmd in ["find", "ls -R", "du", "fd"] {
+        for root in ["/", "~", "~/", "$HOME"] {
+            for at in ["{c} {r}", "{c} {r} *", "{c} * {r}", "{c} * {r} *"] {
+                rules.push(format!(
+                    "Bash({})",
+                    at.replace("{c}", cmd).replace("{r}", root)
+                ));
+            }
+        }
+    }
+    rules
 }
 
 /// The reader's Claude Code memory for the repository holding `cwd`: `<their config>/projects/<repo>/memory`, where
@@ -519,11 +553,22 @@ fn repo_root(cwd: &Path) -> PathBuf {
 /// `runtime/claude.ts`): shell commands run unasked because the OS holds them to the session's folder, plus the
 /// repository's git directory (a worktree commits there) and the build tools' caches. Local ports stay open for tests;
 /// the package registries and the forge are reachable. Anything else asks the reader. Never unconfined by accident:
-/// without a sandbox the session doesn't start.
-fn sandbox(cwd: &Path) -> Value {
+/// without a sandbox the session doesn't start. A setup session (`read_only`) writes neither the checkout nor .git:
+/// only the temp folders and the caches.
+fn sandbox(cwd: &Path, read_only: bool) -> Value {
     let home = dirs::home_dir().unwrap_or_default();
-    let mut writable = vec![repo_root(cwd).join(".git")];
+    let root = repo_root(cwd);
+    let mut writable = if read_only {
+        vec![]
+    } else {
+        vec![root.join(".git")]
+    };
     writable.extend([".cargo", ".npm", ".cache", "Library/Caches"].map(|d| home.join(d)));
+    let denied = if read_only {
+        vec![cwd.to_owned(), root]
+    } else {
+        vec![]
+    };
     let mut domains: Vec<String> = [
         "crates.io",
         "index.crates.io",
@@ -552,7 +597,7 @@ fn sandbox(cwd: &Path) -> Value {
         "failIfUnavailable": true,
         "autoAllowBashIfSandboxed": true,
         "network": { "allowLocalBinding": true, "allowedDomains": domains, "allowUnixSockets": sockets },
-        "filesystem": { "allowWrite": writable },
+        "filesystem": { "allowWrite": writable, "denyWrite": denied },
     })
 }
 
@@ -626,6 +671,19 @@ fn merge(path: &Path, keys: &[&str], entry: Value) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_setup_session_without_a_sandbox_has_no_shell() {
+        let has = |setup, sandboxed| denied(setup, sandboxed).contains(&"Bash".to_owned());
+        assert!(
+            has(true, false),
+            "no sandbox: setup can't write through the shell"
+        );
+        assert!(
+            !has(true, true) && !has(false, false),
+            "sandboxed, or not setup: the shell stays"
+        );
+    }
 
     #[test]
     fn the_forge_host_is_read_from_any_origin_form() {

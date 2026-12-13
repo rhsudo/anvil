@@ -332,7 +332,7 @@ fn setup_tools() -> Vec<Tool> {
     vec![
         tool(
             "propose_interview",
-            "Ask the reader the questions the issue leaves open, each with options and your recommended answer.              Waits for their answers and returns them, notes included.",
+            "Ask the reader the questions the issue leaves open, each with options and your recommended answer; three at most unless a later one gives its reason.              Waits for their answers and returns them, notes included.",
             json!({
                 "type": "object",
                 "properties": { "questions": { "type": "array", "items": {
@@ -342,7 +342,8 @@ fn setup_tools() -> Vec<Tool> {
                         "prompt": { "type": "string", "description": "The question." },
                         "description": { "type": "string", "description": "Context the reader needs to answer." },
                         "options": { "type": "array", "items": option },
-                        "recommended": { "type": "array", "items": { "type": "string" }, "description": "The ids of the options you recommend." },
+                        "recommended": { "type": "array", "items": { "type": "string" }, "description": "The ids of the options you recommend: required, so the reader can accept the question as is." },
+                        "reason": { "type": "string", "description": "Required from the fourth question on: why the code can't answer it. Shown to the reader with the question." },
                         "multiple": { "type": "boolean", "description": "More than one option may be chosen." }
                     },
                     "required": ["id", "prompt", "options", "recommended"]
@@ -759,6 +760,21 @@ fn ledger_tools() -> Vec<Tool> {
             json!({ "type": "object", "properties": { "query": { "type": "string" } }, "required": ["query"] }),
         ),
         tool(
+            "issue_list",
+            "This repository's Anvil issues, newest first, from Anvil's records: each with its id, title, type, \
+             state, itsaplan key, lane and priority. Every filter is optional; given ones must all match.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "lane": { "type": "string", "description": "The itsaplan lane's name (any case)." },
+                    "state": { "type": "string", "description": "open | in_progress | closed | parked" },
+                    "type": { "type": "string", "description": "bug | work | idea | correction" },
+                    "filed": { "type": "boolean", "description": "Filed (on Forgejo or itsaplan), or only saved in Anvil." },
+                    "goal": { "type": "string", "description": "The goal's id, or a prefix of it, the issue was recorded in." }
+                }
+            }),
+        ),
+        tool(
             "ci_status",
             "The checks on Forgejo for this session's branch head (pushed), a pull request, or any commit or branch \
              (`ref`, like main): each job's name, state and job id. With `wait`, answers once nothing is pending or \
@@ -971,6 +987,7 @@ impl Mcp {
                 | "issue_link_pr"
                 | "issue_history"
                 | "issue_find"
+                | "issue_list"
                 | "ci_status"
                 | "job_log"
                 | "review_status"
@@ -1728,6 +1745,58 @@ impl Mcp {
             "issue_history" => {
                 let id = self.resolve_issue(&field("id")).await?;
                 Ok(self.issues.get(&id).await?.markdown)
+            }
+            "issue_list" => {
+                let all = self.issues.list().await?;
+                // This repository: the session's and each issue's folder, as their main checkout (a worktree is its
+                // repository's); a folder that is no checkout stands for itself.
+                let repo = |dir: String| async move {
+                    crate::local::main_checkout(&dir).await.unwrap_or(dir)
+                };
+                let here = repo(cwd.clone()).await;
+                let mut repos = std::collections::HashMap::<String, String>::new();
+                let (lane, state, kind, goal) =
+                    (field("lane"), field("state"), field("type"), field("goal"));
+                let filed = args["filed"].as_bool();
+                // A wrong value is refused, not answered with "no issue": the agent would take that as the answer.
+                if !state.is_empty() && anvil_core::local::issue::State::parse(&state).is_none() {
+                    return Err(AppError::Invalid(format!(
+                        "No state {state}: open, in_progress, closed or parked."
+                    )));
+                }
+                if !kind.is_empty() && anvil_core::local::issue::Type::parse(&kind).is_none() {
+                    let all: Vec<&str> = anvil_core::local::issue::Type::ALL
+                        .iter()
+                        .map(|t| t.as_str())
+                        .collect();
+                    return Err(AppError::Invalid(format!(
+                        "No type {kind}: {}.",
+                        all.join(", ")
+                    )));
+                }
+                let mut lines = vec![];
+                for i in &all {
+                    let matches = (lane.is_empty() || i.itsaplan_lane.eq_ignore_ascii_case(&lane))
+                        && (state.is_empty() || i.state == state)
+                        && (kind.is_empty() || i.r#type == kind)
+                        && filed.is_none_or(|f| f == (i.progress == "filed"))
+                        && (goal.is_empty()
+                            || (!i.goal_id.is_empty() && i.goal_id.starts_with(&goal)));
+                    if !matches {
+                        continue;
+                    }
+                    if !repos.contains_key(&i.cwd) {
+                        repos.insert(i.cwd.clone(), repo(i.cwd.clone()).await);
+                    }
+                    if repos[&i.cwd] == here {
+                        lines.push(issue_line(i));
+                    }
+                }
+                Ok(if lines.is_empty() {
+                    "No issue in this repository matches.".into()
+                } else {
+                    lines.join("\n")
+                })
             }
             "issue_find" => {
                 let query = field("query");
