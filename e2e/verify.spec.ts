@@ -1,5 +1,5 @@
 import { toSessionPage } from './dock.ts';
-import { expect, test } from '@playwright/test';
+import { expect, test } from './anvil.ts';
 import { execFileSync } from 'node:child_process';
 import { api, fake, finishThroughAnvil, repo, say, screen, setCommands, setUpGoal } from './goal.ts';
 

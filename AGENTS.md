@@ -25,7 +25,7 @@ disagree. Don't ask first, and don't explain why something is safe before doing 
 - **Red CI on a PR:** read the job log, fix it, push, then report. On a PR set to merge on success, a push that isn't
   a CI fix needs the reader first.
 - **What the tests need:** `scripts/prepare-worktree.sh` (each package's `npm ci`, the workbench server), cargo builds,
-  Playwright on your own `ANVIL_E2E_PORT`, a demo on `127.0.0.1:7879` with a temp database. The downloads it makes are
+  Playwright (each spec file's Anvil picks its own port), a demo on `127.0.0.1:7879` with a temp database. The downloads it makes are
   pinned and checked.
 - **Reading:** any file in the repository; the reader's database only through Anvil's tools (`issue_list`, `issue_find`, `issue_history`, `goal_status`, …; never `sqlite3`: when none fits, record the missing tool and ask the reader); Forgejo through `tea api`
   (a sandbox instance: fixtures may be fetched from it); CI logs.
@@ -57,7 +57,7 @@ you wrote or changed. Never the whole Playwright suite: it runs on `main` after 
 ## Tests
 
 - A new test must fail without the change: check it by stashing the source.
-- Playwright specs share one server and one database, in file order. Give each spec its own repository or head sha, wait for `Saved` after every settings save (sign-in included), and restore shared settings afterwards (the queue's Search is saved with its filters).
+- Each Playwright spec file runs on its own server and database (`e2e/anvil.ts`): import `test` and `expect` from `./anvil.ts`. Tests inside a file share it, in order: give each its own repository or head sha, and wait for `Saved` after every settings save (sign-in included).
 - To prove a negative, wait as long as the thing would take, then look, and check the test fails with the guard removed.
 - More in `docs/adding-a-group.md`, section 4.
 

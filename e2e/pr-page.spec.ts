@@ -3,7 +3,8 @@
 // scrolls the page sideways) and moved-files (a pure rename shows no diff). Donor file names: docs/parity.md, Donor
 // tests. Left out: queue-row state icons (Anvil's rows have none) and the badge turning in place without a reload
 // (covered for merges by pr-actions.spec "a scheduled merge shows as merged…"; a close made elsewhere shows on reload).
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from './anvil.ts';
+import type { Page } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 

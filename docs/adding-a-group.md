@@ -191,8 +191,8 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
   waits for an event as the UI would get it; `Anvil::call` posts to the ConnectRPC JSON API. Restart survival:
   start a second `anvil()` on the same database file.
 - **Playwright**: a `node:http` mock Forgejo in the spec (`e2e/queue.spec.ts:35`); strip the `?` forgejo-api appends
-  and send `x-total-count` on lists. Specs share one server and database (`workers: 1`), so each signs in itself.
-  Run the suite once per change.
+  and send `x-total-count` on lists. Each spec file starts on its own server and database (`e2e/anvil.ts`), so each
+  signs in itself.
 - **Diffs in mocks**: the server reads hunks from `GET /repos/{o}/{r}/pulls/{n}.diff` and file text from
   `GET /repos/{o}/{r}/raw/{path}?ref={sha}` (forgejo-api sends `/` in `path` as `%2F`; Forgejo accepts it). The
   axum mock takes `{n}` as a string and branches on `.diff` (`/pulls/{n}` and `/pulls/{n}.diff` clash otherwise);
@@ -214,15 +214,16 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
   the browser drops a request still queued behind the structure requests.
 - **Pierre renders in a shadow root**: Playwright's `locator('[data-line]')` pierces it, but a failure's
   `error-context.md` snapshot leaves it out, so debug with `el.shadowRoot` in `evaluate`. `pre[data-diff-type="split" | "single"]` tells the layout.
-- **Specs share one server and one database** (`workers: 1`), in file order, so one spec's state is the next one's
-  start (found in G16b):
-  - Give each spec its own repository or head sha. Anvil keeps a PR's diff until its head moves, so two specs with
+- **One server per spec file** (`e2e/anvil.ts`, issue ee9eb70d): import `test` and `expect` from `./anvil.ts`, never
+  from `@playwright/test`. A file's first test starts a fresh Anvil (its own port, database and data folder:
+  `ANVIL_E2E_DATA`), and the next file gets another, so nothing a file leaves behind reaches the next. After a failed
+  test Playwright restarts its worker, which starts a fresh server too. Tests inside one file still share their
+  server, in order:
+  - Give each test its own repository or head sha. Anvil keeps a PR's diff until its head moves, so two tests with
     `team/app` #1 at `head1` read each other's diff.
   - Wait for `Saved` after every settings save, sign-in included: the token is checked against the base URL the server
-    holds, which is the previous spec's closed fake until the save lands.
-  - Restore a shared setting (inactivity days, the AI model) in `finally`, and clear what the UI keeps (the queue's
-    Search is saved with its filters).
-  - Run touched specs together once (`npx playwright test e2e/a.spec.ts e2e/b.spec.ts`) when they share data.
+    holds, which is the previous test's closed fake until the save lands.
+  - The UI and the server are built once, in global setup (`e2e/build.ts`).
 - **Prove a negative**: wait as long as the thing would take, then look (`waitForTimeout` before `toHaveCount(0)`), and
   check the test fails with the guard removed. A route that never matches, or an element that is never on the page,
   passes silently.

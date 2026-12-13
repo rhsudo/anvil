@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from './anvil.ts';
+import type { Page } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 // The donor's frozen fixture, used as is: `src/gaps.ts` (two hunks, three gaps) and `zz/huge.ts` (3,000 added lines).

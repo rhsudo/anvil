@@ -1,5 +1,5 @@
 import { choose } from './combobox.ts';
-import { expect, test } from '@playwright/test';
+import { expect, test } from './anvil.ts';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
