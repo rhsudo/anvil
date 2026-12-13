@@ -1083,9 +1083,8 @@ async fn outbox_waits_while_itsaplan_is_down_and_sends_in_order_after() {
 async fn mirrored_goal(a: &support::goals::Anvil, itsaplan: &Fake) -> (String, String) {
     let (goal, session, issue) = support::goals::tracked_goal(a, itsaplan).await;
     support::goals::through_plan(a, &session, "DECISION_APPROVE").await;
-    support::goals::session_until(&a.base, &session, |s| s["canClose"] == true).await;
-    a.ok("TerminalService/CloseSession", json!({ "id": session }))
-        .await;
+    // Approved, the setup session ends itself: no Close.
+    support::goals::session_until(&a.base, &session, |s| s["state"] == "closed").await;
     (goal, issue)
 }
 

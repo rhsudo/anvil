@@ -156,11 +156,10 @@ test('a saved issue is set up as a goal: interview, facts and plan beside the te
 		await expect(plan.getByRole('region', { name: 'Parsed groups' })).toContainText('1.1 Render only the visible rows');
 		await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeHidden();
 		await plan.getByRole('button', { name: 'Approve', exact: true }).click();
-		await expect(screen(page)).toContainText('answer: approved');
 
-		// Close stores the goal.
-		await page.getByRole('button', { name: 'Close', exact: true }).click();
+		// Approved, the goal is stored and the setup session ends itself: no Close.
 		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
+		await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeHidden();
 		await page.getByRole('link', { name: 'Open the goal' }).click();
 		await expect(page.getByRole('heading', { name: 'Speed up reviews', level: 1 })).toBeVisible();
 		await expect(page.getByTestId('goal-state')).toHaveText('ready');
@@ -258,8 +257,8 @@ async function setUpGoal(page: Page, dir: string, sessions: string[]) {
 	await expect(screen(page)).toContainText('answer: accepted');
 	await say(page, 'plan plan.md');
 	await page.getByRole('region', { name: 'Proposed plan' }).getByRole('button', { name: 'Approve', exact: true }).click();
-	await expect(screen(page)).toContainText('answer: approved');
-	await page.getByRole('button', { name: 'Close', exact: true }).click();
+	// Approved, the setup session ends itself.
+	await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
 	await page.getByRole('link', { name: 'Open the goal' }).click();
 	await expect(page.getByTestId('goal-state')).toHaveText('ready');
 }

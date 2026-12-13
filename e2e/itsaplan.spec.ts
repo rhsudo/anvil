@@ -371,13 +371,11 @@ test('mirror: a goal on an itsaplan issue publishes its plan there, and its page
 		await facts.getByRole('button', { name: 'Accept facts' }).click();
 		await expect(screen).toContainText('answer: accepted');
 		await say('plan plan.md');
-		await page.getByRole('region', { name: 'Proposed plan' }).getByRole('button', { name: 'Approve', exact: true }).click();
-		await expect(screen).toContainText('answer: approved');
-
 		// itsaplan down when the plan is approved: the goal is ready all the same, and its page says what waits and why.
 		fake.down = true;
 		const before = fake.writes.length;
-		await page.getByRole('button', { name: 'Close', exact: true }).click();
+		await page.getByRole('region', { name: 'Proposed plan' }).getByRole('button', { name: 'Approve', exact: true }).click();
+		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
 		await page.getByRole('link', { name: 'Open the goal' }).click();
 		await expect(page.getByTestId('goal-state')).toHaveText('ready');
 		const line = page.getByTestId('goal-itsaplan');

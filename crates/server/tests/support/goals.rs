@@ -323,9 +323,8 @@ pub async fn ready_goal(a: &Anvil) -> (String, String) {
     let issue = issue(a, true).await;
     let (goal, session) = start_setup(a, &issue).await;
     through_plan(a, &session, "DECISION_APPROVE").await;
-    session_until(&a.base, &session, |s| s["canClose"] == true).await;
-    a.ok("TerminalService/CloseSession", json!({ "id": session }))
-        .await;
+    // Approved, the setup session ends itself: no Close.
+    session_until(&a.base, &session, |s| s["state"] == "closed").await;
     (goal, issue)
 }
 
