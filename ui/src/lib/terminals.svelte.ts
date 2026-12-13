@@ -65,6 +65,7 @@ const saved = (key: string) => globalThis.sessionStorage?.getItem(`${PICK}.${key
 const savePick = () => {
 	sessionStorage.setItem(`${PICK}.shown`, dock.shown);
 	sessionStorage.setItem(`${PICK}.for`, dock.pickedFor);
+	sessionStorage.setItem(`${PICK}.split`, dock.split);
 };
 /** The terminal dock, the right panel on every page: open or not, and the session the reader picked in it. */
 export const dock = $state({
@@ -76,8 +77,16 @@ export const dock = $state({
 	/** The repository the dock is about (the page's, else the last). */
 	repo: '',
 	/** The dock shows every session, ended ones too, in place of a terminal. */
-	all: false
+	all: false,
+	/** A second session pinned beside the shown one (Split); empty: one session. */
+	split: saved('split')
 });
+
+/** Pins `id` beside the session the dock shows, or (empty) ends the split. */
+export function splitDock(id: string) {
+	dock.split = id;
+	savePick();
+}
 
 export function setDockOpen(open: boolean) {
 	dock.open = open;

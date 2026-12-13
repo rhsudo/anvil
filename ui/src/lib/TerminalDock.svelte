@@ -4,18 +4,20 @@
 	With nothing picked it shows the repository's session (goal "One session per repository"): one per CLI (Claude
 	Code, pi), a picker when both run. The layout says which repository the page is about; pages without one keep the
 	last, with a picker. No session: Start (Claude Code or pi). Ended: Resume. A PR whose repository isn't added: Add
-	repository. Proposals and the full controls open on the session's own page (Expand).
+	repository. Proposals and the full controls open on the session's own page (Expand). Tabs under the header reach every
+	running session in one click; Split pins the shown session and shows another beside it (side by side in a wide dock,
+	stacked in a narrow one).
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
-	import { btn, Menu, SelectField, type MenuItemData } from '@anvil/design-system';
+	import { btn, Menu, SelectField, tabItem, tabs, type MenuItemData } from '@anvil/design-system';
 	import { local, terminal } from './api.ts';
 	import Terminal from './Terminal.svelte';
 	import SessionPanels from './SessionPanels.svelte';
 	import NewTerminal from './NewTerminal.svelte';
 	import SidePanel from './SidePanel.svelte';
-	import { dock, folderName, kindLabel, sessionName, sessions, showAllSessions, showInDock } from './terminals.svelte.ts';
+	import { dock, folderName, kindLabel, sessionName, sessions, showAllSessions, showInDock, splitDock } from './terminals.svelte.ts';
 	import TerminalList from './TerminalList.svelte';
 	import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 
@@ -77,6 +79,14 @@
 		onselect: () => pick(s.id)
 	});
 	const others = $derived(sessions.list.filter((s) => s.running && !mine.includes(s)));
+	// The tabs: the repository's live session first (id ''), then this page's other running sessions, then the rest.
+	const tabbed = $derived([
+		...(repoLive ? [{ id: '', s: repoLive, name: 'Repository' }] : []),
+		...[...others.filter(here), ...others.filter((s) => !here(s))].map((s) => ({ id: s.id, s, name: sessionName(s) }))
+	]);
+	const shownTab = $derived(adding || dock.all ? undefined : picked ? picked.id : '');
+	// The session pinned beside the shown one, while it runs and isn't the one shown.
+	const pinned = $derived(sessions.list.find((s) => s.id === dock.split && s.running && s.id !== current?.id));
 	const items = $derived<MenuItemData[]>([
 		{ caption: path ? `This repository · ${folderName(path)}` : 'This page' },
 		{
@@ -138,9 +148,25 @@
 			<span class="ml-auto flex-none text-muted-foreground" aria-hidden="true">▾</span>
 		</button>
 		<Menu bind:open={listing} anchor={switcher} align="start" matchWidth {items} />
+		{#if pinned}
+			<button type="button" class={btn('ghost')} aria-pressed="true" aria-label="Unsplit the dock" title="Show one session" onclick={() => splitDock('')}>Unsplit</button>
+		{:else if current}
+			<button type="button" class={btn('ghost')} aria-label="Split the dock" title="Pin this session, and pick another to show beside it" onclick={() => splitDock(current.id)}>Split</button>
+		{/if}
 		<button type="button" class={btn('ghost')} aria-label="New session" title="New session" aria-pressed={adding} onclick={() => (adding = !adding)}>+</button>
 	{/snippet}
 	{#snippet header()}
+		{#if tabbed.length > 1}
+			<div class="{tabs} -mx-2 overflow-x-auto" role="tablist" aria-label="Running sessions">
+				{#each tabbed as t (t.id)}
+					<button type="button" class={tabItem} role="tab" aria-selected={shownTab === t.id} title={`${t.name} · ${PURPOSE[t.s.purpose] ?? kindLabel(t.s.kind)}`} onclick={() => pick(t.id)}>
+						{#if t.s.attention}<span class="size-[7px] flex-none rounded-full bg-[var(--ds-warning)]" title="Wants you"></span>{/if}
+						<span class="max-w-[14ch] truncate">{t.name}</span>
+						{#if t.s.id === pinned?.id}<span class="text-muted-foreground" title="Pinned beside">⇆</span>{/if}
+					</button>
+				{/each}
+			</div>
+		{/if}
 		{#if !adding && !picked && !dock.all}
 			{#if repos.length > 1 || !path}
 				<div class="flex items-center gap-2 text-[length:var(--type-control)]">
@@ -201,6 +227,23 @@
 			{:else}
 				<p class="text-[length:var(--type-control)] text-muted-foreground">Choose a repository first: a new session starts in its folder.</p>
 			{/if}
+		{:else if current?.running && pinned}
+			<!-- Split: side by side once the dock is wide enough for two terminals, else one above the other. -->
+			<div class="@container flex min-h-0 flex-1 flex-col">
+				<div class="flex min-h-0 flex-1 flex-col gap-2 @[760px]:flex-row" data-testid="dock-split">
+					{#each [pinned, current] as s (s.id)}
+						<section class="flex min-h-0 min-w-0 flex-1 flex-col border-border not-first:border-t @[760px]:not-first:border-t-0 @[760px]:not-first:border-l" aria-label={sessionName(s)}>
+							<div class="flex h-[25px] items-center gap-2 px-2 text-[length:var(--type-control)]">
+								<span class="min-w-0 truncate font-semibold">{sessionName(s)}</span>
+								<span class="font-mono text-[11px] text-muted-foreground">{PURPOSE[s.purpose] ?? kindLabel(s.kind)}</span>
+								<a class="{btn('ghost')} ml-auto" href="{resolve('/local/terminal')}?id={encodeURIComponent(s.id)}">Expand</a>
+							</div>
+							{#key s.id}<Terminal id={s.id} flush />{/key}
+							<SessionPanels id={s.id} {s} below />
+						</section>
+					{/each}
+				</div>
+			</div>
 		{:else if current?.running}
 			{#key current.id}<Terminal id={current.id} flush />{/key}
 			<SessionPanels id={current.id} s={current} below />
