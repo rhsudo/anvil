@@ -333,6 +333,8 @@ let merged = false;
 let ciFailed = false;
 const job = { id: 90, run_id: 9, name: 'test', status: 'failure', attempt: 1, steps: [] };
 const pulls: Record<string, unknown>[] = [];
+/** The comments posted on the goal's PR: each group's report at its close. */
+const comments: string[] = [];
 
 test.beforeAll(async () => {
 	forgejo = createServer((req, res) => {
@@ -379,6 +381,16 @@ test.beforeAll(async () => {
 			return;
 		}
 		if (path === '/api/v1/repos/rh/anvil/pulls/1') return json(pr());
+		if (req.method === 'POST' && path === '/api/v1/repos/rh/anvil/issues/1/comments') {
+			let raw = '';
+			req.on('data', (c) => (raw += c));
+			req.on('end', () => {
+				const { body } = JSON.parse(raw) as { body: string };
+				comments.push(body);
+				json({ id: comments.length, body, user: { login: 'me' }, created_at: '2026-12-13T00:00:00Z', updated_at: '2026-12-13T00:00:00Z' }, 201);
+			});
+			return;
+		}
 		if (path === '/api/v1/repos/rh/anvil/statuses/head-sha') return json([]);
 		// CI is green at every commit finish_group pushes.
 		if (path.startsWith('/api/v1/repos/rh/anvil/statuses/')) {
@@ -444,17 +456,19 @@ test('with origin on Forgejo, one PR and one session run both groups, each with 
 		await say(page, 'tool record_plan {"plan":"Write b.txt beside made.txt."}');
 		await expect(screen(page)).toContainText('answer: recorded');
 
-		// One PR for the goal, opened when group 1 started (`WIP:` while group 2 runs); its close wrote group 1's checkpoint in.
+		// One PR for the goal, opened when group 1 started (`WIP:` while group 2 runs). Its description is the goal;
+		// group 1's close posted its report (checkpoint and verdicts) as a comment.
 		expect(pulls).toHaveLength(1);
 		expect(String(pulls[0].title)).toBe('WIP: Add the file');
 		const branch = String(pulls[0].head);
 		expect(pulls[0].base).toBe('main');
-		const body = String(pulls[0].body);
-		expect(body).toContain('Adds made.txt.');
-		expect(body).toContain('## Checkpoints');
-		expect(body).toContain('### Group 1: The file');
-		expect(body).toContain('## Verdicts');
-		expect(body).toContain(VERDICTS);
+		expect(String(pulls[0].body)).not.toContain('## Checkpoints');
+		expect(comments).toHaveLength(1);
+		const report = comments[0];
+		expect(report).toContain('Adds made.txt.');
+		expect(report).toContain('### Group 1: The file');
+		expect(report).toContain('## Verdicts');
+		expect(report).toContain(VERDICTS);
 		expect(git(bare, 'rev-parse', branch)).toBe(git(dir, 'rev-parse', branch));
 		await page.getByRole('link', { name: 'Open the goal' }).click();
 		await expect(groups.first()).toContainText('closed');
