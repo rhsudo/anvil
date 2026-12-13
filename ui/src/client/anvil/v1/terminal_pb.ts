@@ -105,7 +105,7 @@ export type TerminalSession = Message<"anvil.v1.TerminalSession"> & {
   lastScreen: string;
 
   /**
-   * issue (New issue) | setup (goal setup) | group (a goal's group), else empty.
+   * issue (New issue) | setup (goal setup) | group (a goal's group) | verify (a goal's verifier) | repo, else empty.
    *
    * @generated from field: string purpose = 13;
    */

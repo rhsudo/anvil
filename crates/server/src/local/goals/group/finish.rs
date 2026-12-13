@@ -46,7 +46,7 @@ pub enum Ci {
 }
 
 impl Ci {
-    fn as_str(self) -> &'static str {
+    pub(in crate::local::goals) fn as_str(self) -> &'static str {
         match self {
             Ci::None => "none",
             Ci::Green => "green",
@@ -231,7 +231,11 @@ async fn synced_base(worktree: &str, base: &str) -> Result<Option<String>, AppEr
     Ok(found)
 }
 
-async fn heads_of(worktree: &str, base: &str, head: &str) -> Result<Vec<String>, AppError> {
+pub(in crate::local::goals) async fn heads_of(
+    worktree: &str,
+    base: &str,
+    head: &str,
+) -> Result<Vec<String>, AppError> {
     let all = crate::local::local_ref(&crate::proto::anvil::v1::LocalRef {
         path: worktree.to_owned(),
         mode: "all".into(),
@@ -243,13 +247,14 @@ async fn heads_of(worktree: &str, base: &str, head: &str) -> Result<Vec<String>,
 }
 
 /// The group's review at `heads`, by its key, and whether this call started it: one already written for these heads
-/// is kept and one running is joined (however it was started: a review the reader ran on the worktree counts);
-/// otherwise one starts.
-async fn review_at(
+/// is kept (unless `fresh`: a verifier round reviews anew) and one running is joined (however it was started: a
+/// review the reader ran on the worktree counts); otherwise one starts.
+pub(in crate::local::goals) async fn review_at(
     ai: &AiReviews,
     worktree: &str,
     base: &str,
     heads: &[String],
+    fresh: bool,
 ) -> Result<(String, bool), AppError> {
     let r = crate::proto::anvil::v1::LocalRef {
         path: worktree.to_owned(),
@@ -261,7 +266,7 @@ async fn review_at(
     let (_, rx) = ai.watch(&key, 0).await?;
     {
         let now = rx.borrow();
-        if now.state.is_some() || reviewed_at(&now, heads) {
+        if now.state.is_some() || !fresh && reviewed_at(&now, heads) {
             return Ok((key, false));
         }
     }
@@ -402,7 +407,7 @@ pub async fn finish_group(
 }
 
 /// CI at `head` on `repo` (none without one), and its failing checks as lines for the session.
-async fn ci_at(
+pub(in crate::local::goals) async fn ci_at(
     pr: &Handle<PrActor>,
     repo: Option<String>,
     head: &str,
@@ -477,7 +482,7 @@ async fn finish(
     let heads = heads_of(&worktree, &base, &head).await?;
     let review = match job.round {
         Round::Review => {
-            let (key, started) = review_at(ai, &worktree, &base, &heads).await?;
+            let (key, started) = review_at(ai, &worktree, &base, &heads, false).await?;
             ending.review = Some((ai.clone(), key.clone()));
             Some((key, started))
         }
@@ -486,9 +491,9 @@ async fn finish(
     goals.finish_step(session, &job, Step::Phase("ci")).await?;
     let reviewed = async {
         match review {
-            Some((key, started)) => reviewed(ai, &worktree, &base, &heads, key, started)
+            Some((key, started)) => reviewed(ai, &worktree, &base, &heads, key, started, false)
                 .await
-                .map(Some),
+                .map(|(md, _)| Some(md)),
             None => Ok(None),
         }
     };
@@ -558,17 +563,19 @@ fn passed(ci: Ci) -> &'static str {
     }
 }
 
-/// The review at `heads` once it has written, as findings ('' when it found nothing). A review joined while it ran
+/// The review at `heads` once it has written, as findings ('' when it found nothing) and how many it lists: every
+/// draft, or with `ai_only` the AI run's alone (a verifier numbers them). A review joined while it ran
 /// may be of an older head: then one runs at this head, once. One this call started that ends without a result
 /// (stopped from the model queue) ends the call: nothing is left running unwatched.
-async fn reviewed(
+pub(in crate::local::goals) async fn reviewed(
     ai: &AiReviews,
     worktree: &str,
     base: &str,
     heads: &[String],
     key: String,
     mut started: bool,
-) -> Result<String, AppError> {
+    ai_only: bool,
+) -> Result<(String, usize), AppError> {
     loop {
         let (_, mut rx) = ai.watch(&key, 0).await?;
         loop {
@@ -605,16 +612,14 @@ async fn reviewed(
                     .into(),
             ));
         }
-        (_, started) = review_at(ai, worktree, base, heads).await?;
+        (_, started) = review_at(ai, worktree, base, heads, false).await?;
     }
-    let md = ai.markdown(&key, 0).await?;
+    let (md, count) = ai.findings(&key, 0, ai_only).await?;
     Ok(if md == REVIEW_APPROVED {
-        String::new()
+        (String::new(), 0)
     } else {
-        md.strip_suffix(REVIEW_DENIED_SUFFIX)
-            .unwrap_or(&md)
-            .trim()
-            .to_owned()
+        let md = md.strip_suffix(REVIEW_DENIED_SUFFIX).unwrap_or(&md).trim();
+        (md.to_owned(), count)
     })
 }
 

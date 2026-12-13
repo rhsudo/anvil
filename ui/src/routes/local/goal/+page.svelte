@@ -14,6 +14,7 @@
 	import { fences } from '#lib/diagrams/fences.ts';
 	import { goal } from '#lib/api.ts';
 	import GroupSteps from '#lib/GroupSteps.svelte';
+	import VerifyRounds from '#lib/VerifyRounds.svelte';
 	import { btn, fieldLabel, tag, toneText, Toolbar, type Tone } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
 	import type { GetGoalResponse } from '../../../client/anvil/v1/goal_pb.ts';
@@ -64,6 +65,14 @@
 	const working = $derived(got?.groups.some((x) => x.state === 'running') ?? false);
 	$effect(() => {
 		if (!working) return;
+		const timer = setInterval(() => void act(async () => {}), 5_000);
+		return () => clearInterval(timer);
+	});
+
+	// A verifier round running: read again every 5 s, so its verdicts and conclusion show as they come.
+	const verifying = $derived(got?.verifyRounds.some((r) => !r.endedMs) ?? false);
+	$effect(() => {
+		if (!verifying) return;
 		const timer = setInterval(() => void act(async () => {}), 5_000);
 		return () => clearInterval(timer);
 	});
@@ -293,6 +302,16 @@
 						</details>
 					{/each}
 				</div>
+			{/if}
+
+			{#if got.verifyRounds.length || ready}
+				<VerifyRounds
+					rounds={got.verifyRounds}
+					{busy}
+					canVerify={!working}
+					onverify={() => act(async () => showInDock((await goal.verifyAgain({ goalId: id })).sessionId))}
+					onstop={() => act(() => goal.stopVerify({ goalId: id }))}
+				/>
 			{/if}
 
 			<section aria-label="Corrections" class="border-b border-border/50">

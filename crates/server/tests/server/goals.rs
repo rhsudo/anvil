@@ -754,7 +754,7 @@ Facts: 2
 
 const ME: &str = "me@example.com";
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
     let out = std::process::Command::new("git")
         .current_dir(dir)
         .args(args)
@@ -770,7 +770,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 /// `a.work` as a repository with one commit on main, pushed to a bare `origin` beside it.
-fn repository(a: &Anvil) -> String {
+pub(crate) fn repository(a: &Anvil) -> String {
     let work = a.work.path();
     let origin = a.dir.path().join("origin.git");
     git(
@@ -797,12 +797,12 @@ fn repository(a: &Anvil) -> String {
 }
 
 /// A goal with GROUPS, ready, in a repository: its id and slug.
-async fn ready_groups(a: &Anvil) -> (String, String) {
+pub(crate) async fn ready_groups(a: &Anvil) -> (String, String) {
     ready_with(a, GROUPS).await
 }
 
 /// A goal with `plan`, ready, in a repository: its id and slug.
-async fn ready_with(a: &Anvil, plan: &str) -> (String, String) {
+pub(crate) async fn ready_with(a: &Anvil, plan: &str) -> (String, String) {
     repository(a);
     let issue = issue(a, true).await;
     let (goal, session) = start_setup(a, &issue).await;
@@ -818,12 +818,12 @@ async fn ready_with(a: &Anvil, plan: &str) -> (String, String) {
 
 /// Starts group `n` and approves its plan through the draft gate, as Claude Code leaving plan mode would.
 /// Starts group `n` of the goal's approved plan: no plan mode, its steps can be done at once.
-async fn start_group(a: &Anvil, goal: &str, n: i32) -> String {
+pub(crate) async fn start_group(a: &Anvil, goal: &str, n: i32) -> String {
     start_group_planning(a, goal, n).await
 }
 
 /// Starts group `n`; a session may still leave plan mode with a plan (`plan_hook`).
-async fn start_group_planning(a: &Anvil, goal: &str, n: i32) -> String {
+pub(crate) async fn start_group_planning(a: &Anvil, goal: &str, n: i32) -> String {
     let r = a
         .ok(
             "GoalService/StartGroup",
@@ -842,7 +842,7 @@ fn plan_hook(a: &Anvil, session: &str, plan: &str) -> tokio::task::JoinHandle<Va
     )
 }
 
-fn group(got: &Value, n: i64) -> Value {
+pub(crate) fn group(got: &Value, n: i64) -> Value {
     got["groups"]
         .as_array()
         .unwrap()
@@ -852,7 +852,7 @@ fn group(got: &Value, n: i64) -> Value {
         .clone()
 }
 
-fn worktree(a: &Anvil, goal: &str, n: u32) -> std::path::PathBuf {
+pub(crate) fn worktree(a: &Anvil, goal: &str, n: u32) -> std::path::PathBuf {
     let name = a.work.path().file_name().unwrap().to_owned();
     a.dir
         .path()
@@ -1321,7 +1321,7 @@ async fn cancel_saves_committed_and_uncommitted_work_as_a_patch_and_resets_the_g
 
 /// Signed in against the Forgejo mock, a goal ready to run whose origin names `rh/anvil` there; fetches and pushes
 /// go to the bare repository beside it.
-async fn ready_groups_on_forgejo(a: &Anvil) -> (String, String, support::Shared) {
+pub(crate) async fn ready_groups_on_forgejo(a: &Anvil) -> (String, String, support::Shared) {
     let (forge, shared) = support::start().await;
     shared.lock().unwrap().green = true;
     a.ok(
@@ -1343,7 +1343,7 @@ async fn ready_groups_on_forgejo(a: &Anvil) -> (String, String, support::Shared)
 }
 
 /// Group 1's work committed and its steps done, from `session`.
-async fn group_one_done(a: &Anvil, goal: &str, session: &str, file: &str) {
+pub(crate) async fn group_one_done(a: &Anvil, goal: &str, session: &str, file: &str) {
     let wt = worktree(a, goal, 1);
     std::fs::write(wt.join("a.txt"), file).unwrap();
     git(&wt, &["add", "a.txt"]);
@@ -1364,7 +1364,7 @@ async fn group_one_done(a: &Anvil, goal: &str, session: &str, file: &str) {
     .await;
 }
 
-async fn finish(a: &Anvil, session: &str, notes: &str) -> String {
+pub(crate) async fn finish(a: &Anvil, session: &str, notes: &str) -> String {
     mcp(
         &a.socket(),
         &a.token(),
@@ -1376,7 +1376,7 @@ async fn finish(a: &Anvil, session: &str, notes: &str) -> String {
 }
 
 /// finish_group passes (the clean review): Close may follow.
-async fn finished(a: &Anvil, session: &str) {
+pub(crate) async fn finished(a: &Anvil, session: &str) {
     let r = finish(a, session, "").await;
     assert!(r.starts_with("finished"), "{r}");
 }
@@ -3048,7 +3048,7 @@ async fn a_worktree_off_its_branch_can_neither_finish_nor_close() {
 }
 
 /// The tools this session lists.
-async fn tool_names(a: &Anvil, session: &str) -> Vec<String> {
+pub(crate) async fn tool_names(a: &Anvil, session: &str) -> Vec<String> {
     let meta = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28",
                        "io.modelcontextprotocol/clientCapabilities": {} });
     let list = support::mcp_relay(
@@ -3955,7 +3955,7 @@ async fn while_a_steps_verify_runs_the_page_says_so_and_the_reader_cannot_tick_i
 }
 
 /// The PR's latest title and body as Anvil wrote them: Close's edit, or the opening POST.
-fn pr_written(shared: &support::Shared) -> Value {
+pub(crate) fn pr_written(shared: &support::Shared) -> Value {
     shared
         .lock()
         .unwrap()
@@ -3980,7 +3980,7 @@ async fn group_worktree(a: &Anvil, goal: &str, n: i64) -> std::path::PathBuf {
 }
 
 /// The goal is the session: group 1's start opens the goal's one PR as `WIP:`, and a passing finish_group goes on to
-/// group 2 in the same session, worktree, branch and PR; the last group's close takes `WIP:` off the title.
+/// group 2 in the same session, worktree, branch and PR; the title stays `WIP:` past the last close, for the verifier.
 #[tokio::test]
 async fn one_worktree_session_and_wip_pr_run_every_group() {
     let a = setup().await;
@@ -4044,8 +4044,8 @@ async fn one_worktree_session_and_wip_pr_run_every_group() {
     );
     assert_eq!(
         pr_written(&shared)["title"],
-        "Speed up reviews",
-        "the last group: no WIP"
+        "WIP: Speed up reviews",
+        "the last group: WIP until the verifier approves"
     );
     assert_eq!(posts(&shared), 1, "one PR for the goal");
     session_until(&a.base, &session, |s| s["state"] == "closed").await;
@@ -4557,10 +4557,10 @@ async fn a_group_closes_itself_when_its_preconditions_hold() {
     assert_eq!(a.pi_prompts().lines().count(), 1, "one review");
 }
 
-/// The last group's close takes `WIP:` off the goal's PR, which every earlier push kept; the goal then waits on the
-/// reader's approval and merge of that PR.
+/// The last group's close keeps `WIP:` on the goal's PR, as every earlier push did: only the verifier's approval takes it
+/// off (goals/a-verifier-agent-per-goal-it-proves-each). The goal then waits on the reader's approval and merge of it.
 #[tokio::test]
-async fn the_last_group_takes_the_pr_out_of_wip() {
+async fn the_last_group_leaves_the_pr_wip_for_the_verifier() {
     let a = setup().await;
     let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
     let session = start_group(&a, &goal, 1).await;
@@ -4618,12 +4618,9 @@ async fn the_last_group_takes_the_pr_out_of_wip() {
         "{r}"
     );
     let after = titles(&shared);
-    assert_eq!(after.last().unwrap(), "Speed up reviews", "{after:?}");
     assert!(
-        after[..after.len() - 1]
-            .iter()
-            .all(|t| t.starts_with("WIP: ")),
-        "only the last close takes WIP off: {after:?}"
+        after.iter().all(|t| t == "WIP: Speed up reviews"),
+        "no close takes WIP off: {after:?}"
     );
     let s = status(&a).await;
     assert!(

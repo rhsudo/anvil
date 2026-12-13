@@ -422,7 +422,8 @@ Supersedes the local tests, the base run and Skip above (goal anvil-does-the-upk
   verdict: the passing `finish_group` closes it, and the session goes on to the next group. `record_verdicts` doesn't
   close: a verdict report is free text, and Confirmed findings still need their fixes.
 - *The last close* writes the PR's title without `WIP:` (starting the full run), and the goal waits on the reader's
-  approval and merge.
+  approval and merge. *Superseded 2026-12-13 for goals with facts:* the last close hands over to the goal's verifier,
+  and only its approval takes `WIP:` off (A verifier per goal, below).
 - *Checkpoints.* Each group's review stage is its checkpoint: commits (`base..head`, no merges), CI at its head, the
   findings, the verdicts and the fixes. The goal page shows it as `checkpoint N`; the PR's description lists every
   group's under `## Checkpoints`.
@@ -768,3 +769,42 @@ extension also refuses pi's write and edit, as Claude Code's setup denies its fi
   `anvil-sandbox.ts` refuses. The AI review's pi stays unsandboxed, but it loads the same extension (`-e`, written into
   Anvil's AI pi directory at each spawn) with the same list. A review's `find /` read every mounted disk and set off
   macOS's prompts (ANVI-9).
+
+## A verifier per goal (decided 2026-12-13; goal "A verifier agent per goal")
+
+A builder that checks its own work passes it. So when a goal's last group closes, Anvil hands the goal to a fresh,
+fenced verifier session that proves each accepted fact, and the builder only builds. Ports the likeness of Factree's
+verifier (e00aed9, MIT). Absorbs ANVI-176, ANVI-181 and ANVI-185 (parts).
+- **When.** The close of a goal's last group (every other group closed, done or carried) starts a `verify` session in
+  the goal's worktree, with the CLI that group ran, filed in the goal's terminal as `Verify: <goal title>`. A goal with
+  no accepted facts (a one-shot) has nothing to verify and closes as before. The goal's PR stays `WIP:` until a round
+  approves.
+- **Fresh and fenced.** Its brief holds only the goal's facts, the plan's steps and the worktree: no builder's notes,
+  deviations, brief or transcript. Its file-editing tools are denied (Claude Code's settings; pi's `anvil-sandbox.ts`),
+  and its sandbox writes only temp folders and build caches: its UI build, Vite cache and Playwright results go to
+  `ANVIL_BUILD_OUT` in its temp folder, and the debug server serves that build. Its tools are the verifier's and the
+  ledger's only (`verify_status`, `record_fact`, `record_finding_verdicts`, `verify_conclude`).
+- **A round** (`verify_rounds`, one row each, ended and never deleted; every write records its ledger event in the same
+  transaction). `verify_status` runs the AI review of the whole PR (the default branch to the head; the AI run's
+  findings only, numbered as listed) and waits for CI at that head, together, recording each as soon as it is done.
+  The verifier records a verdict per fact (APPROVE, REJECT with expected and got, INCOMPLETE) and per finding
+  (Confirmed, Partly, Not a bug, Intended), each with evidence. It runs only the Playwright specs the goal changed: CI
+  runs those only on main.
+- **The guard uses no model.** `verify_conclude` is refused until every fact and finding has a verdict, no id is
+  unknown and CI at the head is known. Approved only with every fact APPROVE, CI green (or none) and no Confirmed or
+  Partly finding; anything else is rejected.
+- **Forward:** the PR loses `WIP:`, the verifier writes "Ready to merge" to the reader's inbox, and its session ends.
+- **Backward:** the last group goes from closed to running and its session is resumed (same conversation and
+  worktree). The round's failures reach it as an inbox thread from the verifier that tags it (the reader sees the same
+  thread). Its `finish_group` is a retest (CI only) and its close starts the next round. A PR merged or closed meanwhile
+  reopens nothing; the reader is told.
+- **The next round.** The PR watcher hands each CI result it records to the goal: a new head, or red CI once approved,
+  starts a fresh round when none runs and the last group is closed. CI seen in the same look as the PR's merge or close
+  starts none.
+- **The limit.** A fact INCOMPLETE again on the rerun after its backward round, or a third rejected round in a row,
+  ends the round `held`: nothing reopens, no session starts, and an inbox item asks the reader what to do. An approval
+  or an earlier hold resets the count.
+- **The reader.** The goal page lists each round (head, CI and its red jobs, fact and finding verdicts, the review, the
+  conclusion) with Verify again (`VerifyAgain`, refused while a group or a round runs) and, for a running round, Open
+  session and Stop (`StopVerify`: it ends `stopped` and its session is cancelled; so does the terminal's Cancel or
+  Close).

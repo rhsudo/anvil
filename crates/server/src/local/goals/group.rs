@@ -12,7 +12,13 @@ use crate::local::terminals::{GROUP, StartSession};
 pub(super) mod finish;
 
 /// A change to a goal's group `n`, for the ledger.
-fn group_change<'a>(goal: &'a str, n: i64, action: &'a str, from: Value, to: Value) -> Change<'a> {
+pub(super) fn group_change<'a>(
+    goal: &'a str,
+    n: i64,
+    action: &'a str,
+    from: Value,
+    to: Value,
+) -> Change<'a> {
     let mut to = to;
     to["group"] = json!(n);
     Change {
@@ -607,9 +613,9 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
 
 /// The PR Close opens: its title and body.
 #[derive(Clone)]
-struct Pr {
-    title: String,
-    body: String,
+pub(super) struct Pr {
+    pub(super) title: String,
+    pub(super) body: String,
 }
 
 /// The PR's text: the reader's notes, the goal, the group's steps with their verifies, the facts it makes true,
@@ -853,7 +859,7 @@ impl GoalsServer {
         })
     }
 
-    async fn pr_text(&self, goal: &str, n: i64) -> Result<Pr, AppError> {
+    pub(super) async fn pr_text(&self, goal: &str, n: i64) -> Result<Pr, AppError> {
         let got = self.get(goal).await?;
         let plan: Plan = self
             .latest(goal, "groups")
@@ -886,17 +892,23 @@ impl GoalsServer {
             issue.as_deref(),
             key.as_deref(),
         );
-        // A goal of several groups has one PR: the goal's title, `WIP:` while a group is still to close.
+        // A goal of several groups has one PR: the goal's title, `WIP:` while a group is still to close, and after
+        // that until its verifier approves the goal's facts.
+        let unverified = self.unverified(goal).await?;
         if got.groups.len() > 1 {
-            let more = got.groups.iter().any(|g| {
-                i64::from(g.n) != n && !matches!(g.state.as_str(), "closed" | "done" | "carried")
-            });
+            let more = unverified
+                || got.groups.iter().any(|g| {
+                    i64::from(g.n) != n
+                        && !matches!(g.state.as_str(), "closed" | "done" | "carried")
+                });
             let title = got
                 .goal
                 .as_option()
                 .map(|g| g.title.clone())
                 .unwrap_or_default();
             pr.title = format!("{}{title}", if more { "WIP: " } else { "" });
+        } else if unverified {
+            pr.title = format!("WIP: {}", pr.title);
         }
         Ok(pr)
     }
@@ -2730,9 +2742,35 @@ impl HandleCall<goal::CloseGroup> for GoalsServer {
                 "This goal's group is busy (a verify or a start): try again in a moment.".into(),
             )));
         }
+        // The goal's last group: no other is still to close. Its verifier runs the CLI this group ran.
+        let last: Result<Option<String>, sqlx::Error> = async {
+            let more: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND n != ? \
+                 AND state NOT IN ('closed', 'done', 'carried'))",
+            )
+            .bind(&r.goal)
+            .bind(r.n)
+            .fetch_one(self.pool())
+            .await?;
+            if more {
+                return Ok(None);
+            }
+            sqlx::query_scalar("SELECT kind FROM terminals WHERE id = ?")
+                .bind(&m.session)
+                .fetch_optional(self.pool())
+                .await
+        }
+        .await;
+        let last = match last {
+            Ok(k) => k.map(|kind| (r.goal.clone(), kind)),
+            Err(e) => {
+                self.busy.remove(&r.goal);
+                return Reply::now(Err(e.into()));
+            }
+        };
         let (pool, ledger, goal) = (self.pool.clone(), self.ledger.clone(), r.goal.clone());
         Reply::then(async move {
-            let closed = close(r, pool, ledger, pr, finished).await;
+            let closed = close(r, pool, ledger, pr, finished).await.map(|()| last);
             move |s: &mut GoalsServer| {
                 s.busy.remove(&goal);
                 closed

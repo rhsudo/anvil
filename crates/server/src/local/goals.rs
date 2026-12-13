@@ -3,6 +3,9 @@
 //! reader, and every proposal and decision is kept as a stage. Close stores the approved plan's groups and steps.
 
 mod group;
+mod verify;
+
+pub use verify::{Concluded, verify_status};
 
 pub use group::finish::finish_group;
 
@@ -16,7 +19,7 @@ use crate::local::terminals::{SETUP, StartSession, Terminals};
 use crate::otp::{CallError, ChildSpec, Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1::{
     Decision, GetGoalResponse, Goal, GoalCorrection, GoalDeviation, GoalGroup, GoalHistoryLine,
-    GoalStage, GoalStep, Proposal,
+    GoalStage, GoalStep, Proposal, VerifyRound,
 };
 use crate::{casts, requests};
 use anvil_core::local::plan::{self, Plan};
@@ -604,6 +607,15 @@ impl Goals {
         self.group_status(session).await
     }
 
+    /// After the goal's last group closes: a verifier session in the goal's worktree, run by `kind`. Its id.
+    pub async fn start_verify(&self, goal_id: &str, kind: &str) -> Result<String, AppError> {
+        let msg = goal::StartVerify {
+            goal_id: goal_id.to_owned(),
+            kind: kind.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
     /// group_adopt: a group done outside the recorded flow, with its merged PR.
     pub async fn adopt_group(
         &self,
@@ -707,11 +719,25 @@ impl Goals {
     }
 
     /// Close on a group session: every step passed, a clean tree and the reader's own commits; the worktree stays.
-    pub async fn close_group(&self, session: &str) -> Result<(), AppError> {
+    /// Closes `session`'s group (every close path: finish_group's, group_close, the reader's Close). When that was
+    /// the goal's last group, a verifier starts with the CLI that ran it; the answer says so (empty: no verifier, a
+    /// goal with no facts or not its last group).
+    pub async fn close_group(&self, session: &str) -> Result<String, AppError> {
         let msg = goal::CloseGroup {
             session: session.to_owned(),
         };
-        self.server.send(msg).await.map_err(down)?
+        let Some((goal, kind)) = self.server.send(msg).await.map_err(down)?? else {
+            return Ok(String::new());
+        };
+        Ok(match self.start_verify(&goal, &kind).await {
+            Ok(_) => "A verifier session now proves the goal's facts in its worktree.".to_owned(),
+            // A goal with no facts has nothing to verify.
+            Err(AppError::Precondition(m)) if m.contains("no facts") => String::new(),
+            Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
+                format!("The verifier did not start: {m}")
+            }
+            Err(e) => format!("The verifier did not start: {e:?}"),
+        })
     }
 
     /// Cancel on a group session: its work is saved as a patch and the group is not started again.
@@ -903,6 +929,65 @@ pub mod goal {
     pub struct CancelGroup {
         pub session: String,
     }
+    /// A verifier round for the goal, in its worktree, run by `kind`.
+    pub struct StartVerify {
+        pub goal_id: String,
+        pub kind: String,
+    }
+    pub struct VerifyRound {
+        pub session: String,
+    }
+    pub struct StopRound {
+        pub session: String,
+        pub why: String,
+    }
+    /// A round's review at `head`, or its CI there.
+    pub struct RecordRound {
+        pub session: String,
+        pub goal: String,
+        pub n: i64,
+        pub head: String,
+        /// The review's markdown and how many findings it listed.
+        pub review: Option<(String, i64)>,
+        pub ci: Option<Value>,
+    }
+    pub struct VerifyReport {
+        pub session: String,
+    }
+    pub struct RecordFact {
+        pub session: String,
+        pub fact: Value,
+    }
+    pub struct RecordFindingVerdicts {
+        pub session: String,
+        /// One entry per finding: finding (its number), verdict, evidence.
+        pub verdicts: Value,
+    }
+    pub struct Conclude {
+        pub session: String,
+    }
+    pub struct ReadyPr {
+        pub goal_id: String,
+    }
+    /// The PR watcher saw CI finish at `head` (`red` when it failed): whether a fresh round starts, and its CLI.
+    pub struct Again {
+        pub goal_id: String,
+        pub head: String,
+        pub red: bool,
+    }
+    /// The reader's Verify again: the CLI a fresh round runs with, refused while a group or a round runs.
+    pub struct ReaderVerify {
+        pub goal_id: String,
+    }
+    /// The reader's Stop: the running round's session, which then ends.
+    pub struct StopVerify {
+        pub goal_id: String,
+    }
+    /// Backward: the goal's last group, closed, runs again for the verifier `session`'s rejected round.
+    pub struct Reopen {
+        pub goal_id: String,
+        pub session: String,
+    }
 
     // Infinity: Set up and Continue start a CLI through the terminals server, and every call may queue behind one.
     requests!(GoalsServer, Call {
@@ -937,8 +1022,21 @@ pub mod goal {
         SkipTest => Result<(), AppError>, timeout = INFINITY;
         TickStep => Result<(), AppError>, timeout = INFINITY;
         GroupDone => Result<(), AppError>, timeout = INFINITY;
-        CloseGroup => Result<(), AppError>, timeout = INFINITY;
+        CloseGroup => Result<Option<(String, String)>, AppError>, timeout = INFINITY;
         CancelGroup => Result<(), AppError>, timeout = INFINITY;
+        StartVerify => Result<String, AppError>, timeout = INFINITY;
+        VerifyRound => Result<super::verify::Round, AppError>, timeout = INFINITY;
+        RecordRound => Result<(), AppError>, timeout = INFINITY;
+        StopRound => Result<(), AppError>, timeout = INFINITY;
+        VerifyReport => Result<String, AppError>, timeout = INFINITY;
+        RecordFact => Result<(), AppError>, timeout = INFINITY;
+        RecordFindingVerdicts => Result<(), AppError>, timeout = INFINITY;
+        Conclude => Result<super::verify::Concluded, AppError>, timeout = INFINITY;
+        ReadyPr => Result<Option<String>, AppError>, timeout = INFINITY;
+        Reopen => Result<verify::Reopened, AppError>;
+        Again => Result<Option<String>, AppError>;
+        ReaderVerify => Result<String, AppError>;
+        StopVerify => Result<String, AppError>;
     });
     casts!(GoalsServer, Cast {});
 }
@@ -975,6 +1073,30 @@ impl GenServer for GoalsServer {
                 };
                 ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
             }
+            // A verifier round whose session was still starting when this server stopped never got one: it ends.
+            let unstarted: Vec<(String, i64)> = sqlx::query_as(
+                "SELECT goal_id, n FROM verify_rounds WHERE session_id = '' AND ended_ms IS NULL",
+            )
+            .fetch_all(&mut *tx)
+            .await?;
+            for (goal, n) in &unstarted {
+                sqlx::query(
+                    "UPDATE verify_rounds SET ended_ms = ?, conclusion = 'stopped' WHERE goal_id = ? AND n = ?",
+                )
+                .bind(now_ms())
+                .bind(goal)
+                .bind(n)
+                .execute(&mut *tx)
+                .await?;
+                let change = Change {
+                    subject: Subject::Goal,
+                    id: goal,
+                    action: "verify_end",
+                    from: Value::Null,
+                    to: json!({ "round": n, "conclusion": "stopped", "why": "Anvil stopped before its session started" }),
+                };
+                ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
+            }
             ledger.commit(tx).await
         };
         ended.await.map_err(|e| format!("{e:?}"))?;
@@ -983,6 +1105,7 @@ impl GenServer for GoalsServer {
             .execute(&pool)
             .await
             .map_err(|e| format!("{e:?}"))?;
+
         Ok(Self {
             pool,
             ledger,
@@ -2457,6 +2580,7 @@ impl GoalsServer {
             itsaplan: crate::itsaplan::mirror::state(self.pool(), id)
                 .await?
                 .into(),
+            verify_rounds: self.verify_rounds(id).await?,
             ..Default::default()
         };
         got.markdown = export(&got);

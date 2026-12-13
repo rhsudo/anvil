@@ -2,11 +2,11 @@ import { toSessionPage } from './dock.ts';
 import { editor, typeIn } from './editor.ts';
 import { expect, test, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { basename, join } from 'node:path';
+import { basename } from 'node:path';
 import { scratch } from './scratch.ts';
+import { api, fake, finishThroughAnvil, repo, say, screen, sessionId, setCommands, setUpGoal, VERDICTS } from './goal.ts';
 
 // Goal setup (goals/group-sessions PR 2): a saved issue's page sets up a goal; the fake CLI proposes an interview, the
 // facts and a plan through Anvil's /mcp as a real one would; each waits beside the terminal for the reader. Close
@@ -20,59 +20,6 @@ import { scratch } from './scratch.ts';
 // group done and group 2 can start.
 
 // Quoted: the server splits the command like a shell, and the checkout's path may hold a space.
-const fake = `node ${JSON.stringify(join(import.meta.dirname, '../tests/fake-cli/fake-cli.mjs'))}`;
-
-const PLAN = `# Plan: faster reviews
-
-Virtualise the diff.
-
-## Group 1: Virtual list
-
-Facts: 1
-
-- [ ] Render only the visible rows — verify: \`true\`
-
-## Group 2: Progress
-
-Facts: 2
-
-- [ ] Show a progress bar — verify: evidence
-`;
-
-function repo(plan = PLAN): string {
-	const dir = scratch('goal-');
-	const git = (...args: string[]) =>
-		execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'init.defaultBranch=main', ...args], { cwd: dir });
-	git('init', '-q');
-	git('config', 'core.excludesFile', '/dev/null');
-	writeFileSync(join(dir, 'a.txt'), 'a\n');
-	git('add', '.');
-	git('commit', '-qm', 'base');
-	// The group's commits are checked against the repository's identity.
-	git('config', 'user.email', 't@example.com');
-	git('config', 'user.name', 'T');
-	writeFileSync(join(dir, 'plan.md'), plan);
-	return dir;
-}
-
-async function setCommands(page: Page, command: string) {
-	await page.goto('/?section=terminals');
-	await page.getByLabel('Claude Code command').fill(command);
-	await page.getByLabel('pi command').fill(command);
-	await page.getByRole('button', { name: 'Save' }).click();
-	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
-}
-
-const screen = (page: Page) => page.getByTestId('terminal').locator('.xterm-rows');
-
-async function say(page: Page, text: string) {
-	await page.getByTestId('terminal').click();
-	await page.keyboard.type(text);
-	await page.keyboard.press('Enter');
-}
-
-const api = (page: Page, method: string, data: object) => page.request.post(`/api/anvil.v1.${method}`, { data });
-const sessionId = (page: Page) => new URL(page.url()).searchParams.get('id')!;
 
 test('a saved issue is set up as a goal: interview, facts and plan beside the terminal, then Close stores it', async ({ page }) => {
 	test.setTimeout(120_000);
@@ -203,65 +150,6 @@ Facts: 2
 - [ ] Show a progress bar — verify: evidence
 `;
 
-/** A saved issue set up as a goal (facts accepted, plan approved, Close): the goal page. */
-const VERDICTS = 'Each finding: Not a bug, the sample review names files this change never touched.';
-
-// The end of a group: finish_group runs no test here. It pushes to the goal's PR when origin is on Forgejo, then waits
-// for CI there and the review, whose findings come from the fake pi. The verdicts are recorded, and the next
-// finish_group waits for CI only, then closes the group itself: Close never shows.
-async function finishThroughAnvil(page: Page) {
-	await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeHidden();
-	await say(page, 'finish Adds made.txt.');
-	// The findings, then what to do (the answer's end: its start has scrolled off).
-	await expect(screen(page)).toContainText('a.txt loses its first value.');
-	await expect(screen(page)).toContainText('there is no second review');
-	await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeHidden();
-	await say(page, 'finish Adds made.txt.');
-	await expect(screen(page)).toContainText('Record your verdicts first');
-	await say(page, `verdicts ${VERDICTS}`);
-	await expect(screen(page)).toContainText('answer: recorded.');
-	await say(page, 'finish Adds made.txt.');
-	await expect(screen(page)).toContainText('answer: finished');
-	await expect(screen(page)).toContainText('group 1 is closed');
-	await expect(page.getByRole('button', { name: 'Close', exact: true })).toBeHidden();
-}
-
-async function setUpGoal(page: Page, dir: string, sessions: string[]) {
-	await page.goto('/local');
-	await page.getByRole('button', { name: '+ Repository' }).click();
-	await page.getByLabel('Repository folder').fill(dir);
-	await page.getByRole('button', { name: 'Add', exact: true }).click();
-	await expect(page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('worktree')).toBeVisible();
-	await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: `New issue in ${basename(dir)}` }).click();
-	await page.getByTestId('editor').locator('.monaco-editor').click();
-	await page.keyboard.type('One file is missing');
-	await page.getByRole('button', { name: 'Start with Claude Code' }).click();
-	await toSessionPage(page);
-	sessions.push(sessionId(page));
-	await expect(screen(page)).toContainText('ready');
-	await say(page, 'propose Add the file');
-	await page.getByRole('region', { name: 'Proposed issue' }).getByRole('button', { name: 'Approve', exact: true }).click();
-	const approved = page.getByRole('complementary', { name: 'Approved issue' });
-	await approved.getByRole('button', { name: 'Save' }).click();
-	await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil, not filed.');
-	await approved.getByRole('link', { name: 'Open the issue' }).click();
-	await page.getByRole('button', { name: 'Set up goal with Claude Code' }).click();
-	await toSessionPage(page);
-	sessions.push(sessionId(page));
-	await expect(screen(page)).toContainText('ready');
-	await say(page, 'facts');
-	const facts = page.getByRole('region', { name: 'Facts' });
-	await expect(facts.getByTestId('fact')).toHaveCount(2);
-	await facts.getByRole('button', { name: 'Accept all' }).click();
-	await facts.getByRole('button', { name: 'Accept facts' }).click();
-	await expect(screen(page)).toContainText('answer: accepted');
-	await say(page, 'plan plan.md');
-	await page.getByRole('region', { name: 'Proposed plan' }).getByRole('button', { name: 'Approve', exact: true }).click();
-	// Approved, the setup session ends itself.
-	await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
-	await page.getByRole('link', { name: 'Open the goal' }).click();
-	await expect(page.getByTestId('goal-state')).toHaveText('ready');
-}
 
 test('a group runs in its own worktree: steps through /mcp, a manual tick, and its finish goes on to group 2 in the same session', async ({ page }) => {
 	test.setTimeout(150_000);

@@ -110,6 +110,9 @@ pub const ISSUE: &str = "issue";
 pub const SETUP: &str = "setup";
 /// A goal's group session (goals/group-sessions): in the group's worktree, with the group-session skill and tools.
 pub const GROUP: &str = "group";
+/// A goal's verifier (goals/a-verifier-agent-per-goal-it-proves-each): after its last group, in the goal's worktree,
+/// fenced like setup (it changes no files), proving the goal's facts.
+pub const VERIFY: &str = "verify";
 /// A repository's session: one per CLI per repository, started by the reader, driving goals and groups itself.
 pub const REPO: &str = "repo";
 
@@ -315,13 +318,14 @@ impl Terminals {
             return None;
         }
         let row: Option<(String, String, String)> = sqlx::query_as(
-            "SELECT purpose, kind, cwd FROM terminals WHERE id = ? AND purpose IN ('', ?, ?, ?, ?) AND kind != 'shell' \
+            "SELECT purpose, kind, cwd FROM terminals WHERE id = ? AND purpose IN ('', ?, ?, ?, ?, ?) AND kind != 'shell' \
              AND ended_ms IS NULL",
         )
         .bind(id)
         .bind(ISSUE)
         .bind(SETUP)
         .bind(GROUP)
+        .bind(VERIFY)
         .bind(REPO)
         .fetch_optional(&self.shared.pool)
         .await
@@ -943,13 +947,17 @@ impl TerminalsServer {
                WHEN 'group' THEN (SELECT CASE WHEN gg.title = g.title THEN 'Group ' || gg.n \
                  ELSE g.title || ' · group ' || gg.n END || ': ' || gg.title \
                  FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id WHERE gg.session_id = terminals.id LIMIT 1) \
+               WHEN 'verify' THEN (SELECT 'Verify: ' || g.title \
+                 FROM verify_rounds vr JOIN goals g ON g.id = vr.goal_id WHERE vr.session_id = terminals.id LIMIT 1) \
              END, CASE purpose WHEN 'issue' THEN 'New ' || COALESCE(NULLIF(issue_type, ''), 'issue') \
-               WHEN 'setup' THEN 'Goal setup' WHEN 'group' THEN 'Group' \
+               WHEN 'setup' THEN 'Goal setup' WHEN 'group' THEN 'Group' WHEN 'verify' THEN 'Verifier' \
                WHEN 'repo' THEN 'Repository: ' || replace(cwd, rtrim(cwd, replace(cwd, '/', '')), '') ELSE '' END) \
              , notify, \
              COALESCE((SELECT g.cwd FROM goals g WHERE g.session_id = terminals.id), \
                (SELECT g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
-                WHERE gg.session_id = terminals.id LIMIT 1), cwd) \
+                WHERE gg.session_id = terminals.id LIMIT 1), \
+               (SELECT g.cwd FROM verify_rounds vr JOIN goals g ON g.id = vr.goal_id \
+                WHERE vr.session_id = terminals.id LIMIT 1), cwd) \
              FROM terminals ORDER BY started_ms DESC",
         )
         .fetch_all(&self.shared.pool)
@@ -1109,15 +1117,16 @@ impl TerminalsServer {
             .ok_or_else(|| AppError::Invalid(format!("Unknown terminal kind: {kind}")))?;
         let purpose = match purpose {
             "" => "",
-            ISSUE | SETUP | GROUP | REPO if kind == Kind::Shell => {
+            ISSUE | SETUP | GROUP | VERIFY | REPO if kind == Kind::Shell => {
                 return Err(AppError::Invalid(
-                    "A shell cannot run a New issue, goal setup, group or repository session."
+                    "A shell cannot run a New issue, goal setup, group, verifier or repository session."
                         .into(),
                 ));
             }
             ISSUE => ISSUE,
             SETUP => SETUP,
             GROUP => GROUP,
+            VERIFY => VERIFY,
             REPO => REPO,
             other => return Err(AppError::Invalid(format!("Unknown purpose: {other}"))),
         };
