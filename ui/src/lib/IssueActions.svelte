@@ -3,8 +3,9 @@
 	(only when the repository's origin is on the configured Forgejo) saves it and creates it there with Anvil's token.
 	A refusal is shown and the issue stays saved, to file again. Its type (bug, idea, correction, work) can be set
 	before or after saving (goals/workflow-in-app). In a repository linked to an itsaplan project, filing goes there
-	instead (File on itsaplan), in the lane (one of the project's initiatives) and with the priority picked beside it; the
-	filed issue's key opens it in Anvil's itsaplan pages, and its lane and priority change here (and follow itsaplan).
+	instead (File on itsaplan), in the lane (one of the project's initiatives) and with the priority picked beside it,
+	kept on the issue before it's filed (so File all on the Goals board files with them too); the filed issue's key opens
+	it in Anvil's itsaplan pages, and its lane and priority change here (and follow itsaplan).
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
@@ -33,14 +34,11 @@
 			.catch(() => (lanes = []));
 	});
 	const priorities = ['urgent', 'high', 'medium', 'low'];
-	// Before filing, what the reader picked; once filed, the issue's own.
-	let pickedLane = $state(0n);
-	let pickedPriority = $state('');
+	// The issue's own, filed or not: Anvil keeps them before filing, and filing uses them.
 	const filed = $derived(!!issue.itsaplanKey);
-	const lane = $derived(filed ? issue.itsaplanLaneId : pickedLane);
-	const priority = $derived(filed ? issue.itsaplanPriority : pickedPriority);
+	const lane = $derived(issue.itsaplanLaneId);
+	const priority = $derived(issue.itsaplanPriority);
 	function setLane(to: bigint, p: string) {
-		if (!filed) return void ((pickedLane = to), (pickedPriority = p));
 		void act('Setting', () => issues.setIssueLane({ id: issue.id, initiativeId: to, priority: p }));
 	}
 
@@ -89,7 +87,7 @@
 					<button type="button" class={btn('primary')} disabled={!!busy} onclick={() => act('Saving', () => issues.saveIssue({ id: issue.id }))}>Save</button>
 				{/if}
 				{#if issue.itsaplanProject}
-					<button type="button" class={btn()} disabled={!!busy} onclick={() => act('Filing', () => issues.fileIssue({ id: issue.id, initiativeId: pickedLane, priority: pickedPriority }))}
+					<button type="button" class={btn()} disabled={!!busy} onclick={() => act('Filing', () => issues.fileIssue({ id: issue.id }))}
 						>File on itsaplan</button
 					>
 				{:else if issue.forgejoRepo}
@@ -108,7 +106,7 @@
 			<div class="flex flex-wrap items-center gap-2" data-testid="issue-lane">
 				<select class="{input} w-auto" aria-label="Lane" value={String(lane)} disabled={!!busy} onchange={(e) => setLane(BigInt(e.currentTarget.value), priority)}>
 					<option value="0">No lane</option>
-					{#if filed && issue.itsaplanLaneId && !lanes.some((l) => l.id === issue.itsaplanLaneId)}<option value={String(issue.itsaplanLaneId)}>{issue.itsaplanLane}</option>{/if}
+					{#if issue.itsaplanLaneId && !lanes.some((l) => l.id === issue.itsaplanLaneId)}<option value={String(issue.itsaplanLaneId)}>{issue.itsaplanLane}</option>{/if}
 					{#each lanes as l (l.id)}<option value={String(l.id)}>{l.name}</option>{/each}
 				</select>
 				<select class="{input} w-auto" aria-label="Priority" value={priority} disabled={!!busy} onchange={(e) => setLane(lane, e.currentTarget.value)}>

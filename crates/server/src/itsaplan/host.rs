@@ -223,14 +223,24 @@ impl Client {
         .await
     }
 
+    /// Every page of the project's initiatives: a lane found by name may be past the first.
     pub async fn initiatives(&self, r#ref: &str) -> Result<Vec<Initiative>> {
-        Ok(self
-            .get::<Page<Initiative>>(
-                &format!("/projects/{}/initiatives", seg(r#ref)),
-                &[("pageSize", "100".into())],
-            )
-            .await?
-            .items)
+        let mut all = vec![];
+        for page in 1.. {
+            let got = self
+                .get::<Page<Initiative>>(
+                    &format!("/projects/{}/initiatives", seg(r#ref)),
+                    &[("pageSize", "100".into()), ("page", page.to_string())],
+                )
+                .await?;
+            let last = got.items.len() < 100
+                || got.total.is_some_and(|t| all.len() + got.items.len() >= t);
+            all.extend(got.items);
+            if last {
+                break;
+            }
+        }
+        Ok(all)
     }
 
     /// One initiative by id, from any project the key can read.
@@ -667,6 +677,7 @@ pub struct IssueDocument {
 #[derive(Deserialize)]
 struct Page<T> {
     items: Vec<T>,
+    total: Option<usize>,
 }
 
 /// An initiative as `/initiatives/{id}` answers it.

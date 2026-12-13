@@ -7,7 +7,7 @@ use crate::support;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use support::itsaplan::{Fake, fake, key};
 use support::{call, serve, stream};
 
@@ -2155,5 +2155,63 @@ async fn lane_and_priority_follow_both_ways() {
         got.to_string()
             .contains("ANV-12 is in lane none with priority low (was Workflow into Anvil, urgent)"),
         "{got}"
+    );
+}
+
+/// An agent sets an issue's lane (by its name) and priority before it's filed: Anvil keeps them, and a filing that picks
+/// none (File all) sets them on the new itsaplan issue. A lane the project hasn't is refused, naming the ones it has.
+#[tokio::test]
+async fn a_lane_set_before_filing_is_the_one_it_files_with() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    support::goals::tracked_issue(&a, &itsaplan).await;
+    let session = support::goals::start(&a, a.work.path(), "repo").await;
+    let tool = |name: &'static str, args: Value| {
+        let (socket, token, session) = (a.socket(), a.token(), session.clone());
+        async move { support::goals::mcp(&socket, &token, &session, name, args).await }
+    };
+    let r = tool(
+        "issue_create",
+        json!({ "type": "work", "title": "Read the board", "body": "Columns.", "lane": "nowhere" }),
+    )
+    .await;
+    assert!(
+        r.contains("created: issue")
+            && r.contains("No lane \"nowhere\"")
+            && r.contains("Workflow into Anvil"),
+        "{r}"
+    );
+    let r = tool(
+        "issue_create",
+        json!({ "type": "work", "title": "Sort the board", "body": "Lanes.", "lane": "workflow into anvil",
+                "priority": "high" }),
+    )
+    .await;
+    assert!(
+        r.contains("Lane Workflow into Anvil, priority high: kept for its filing."),
+        "{r}"
+    );
+    let id = r
+        .strip_prefix("created: issue ")
+        .and_then(|r| r.split(' ').next())
+        .unwrap_or_else(|| panic!("{r}"))
+        .to_owned();
+    // The priority alone: the lane stays.
+    let r = tool("issue_set_lane", json!({ "id": id, "priority": "medium" })).await;
+    assert!(
+        r.contains("Lane Workflow into Anvil, priority medium"),
+        "{r}"
+    );
+    assert!(
+        support::goals::wrote(&itsaplan).is_empty(),
+        "nothing on itsaplan before the filing"
+    );
+
+    a.ok("IssueService/FileIssue", json!({ "id": id })).await;
+    let (_, body) = itsaplan.writes.lock().unwrap()[0].clone();
+    assert_eq!(
+        (&body["title"], &body["initiativeId"], &body["priority"]),
+        (&json!("Sort the board"), &json!(7), &json!("medium")),
+        "{body}"
     );
 }
