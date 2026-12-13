@@ -71,7 +71,9 @@ The repo is on Forgejo (`origin` = `git.example.com/rh/anvil`). You may commit, 
   `tea pr create --login drover --repo rh/anvil --base main --head <branch> --title "…" --description "…"`
 - CI: `Checks (light)` on PRs, `Checks (full)` on pushes to `main`. A branch push alone runs nothing.
 - Never merge a PR; the user merges.
-- Review findings: give a verdict on each (Confirmed / Partly / Not a bug / Intended, with code evidence) and change no code until the user says to fix.
+- Review findings: give a verdict on each (Confirmed / Partly / Not a bug / Intended, with code evidence). In a goal's
+  group, record them with `record_verdicts` and fix the Confirmed and Partly ones without waiting (the group-session
+  skill); the reader overrules on the PR. Anywhere else, change no code until the user says to fix.
 
 ## Running Anvil locally
 
