@@ -22,24 +22,25 @@ function repo(): string {
 	return dir;
 }
 
-const review = (dir: string, query = '') => `/local/review?path=${encodeURIComponent(dir)}${query}`;
+// The Workbench tab by default here: Changes is the page's own default (the first test).
+const review = (dir: string, query = '&tab=workbench') => `/local/review?path=${encodeURIComponent(dir)}${query}`;
 const subTabs = (page: Page) => page.getByRole('navigation', { name: 'Local review' }).getByRole('link');
 
-test('sub-tab: Workbench is leftmost and the default; Changes, Commits, Guide and Review follow', async ({ page }) => {
+test('sub-tab: Changes is leftmost and the default; Commits, Guide, Review and the Workbench follow', async ({ page }) => {
 	const dir = repo();
-	await page.goto(review(dir));
-	await expect(subTabs(page)).toHaveText(['Workbench', /^Changes/, /^Commits/, /^Guide/, /^Review/]);
+	await page.goto(review(dir, ''));
+	await expect(subTabs(page)).toHaveText([/^Changes/, /^Commits/, /^Guide/, /^Review/, 'Workbench']);
 	await expect(subTabs(page).first()).toHaveAttribute('aria-current', 'page');
-	await expect(page.getByTestId('workbench')).toBeVisible();
+	await expect(page.getByTestId('workbench')).toHaveCount(0);
 
-	// Changes is a click away, in the address, and back again.
-	await subTabs(page).nth(1).click();
-	await expect(page).toHaveURL(/tab=changes/);
-	await expect(subTabs(page).nth(1)).toHaveAttribute('aria-current', 'page');
-	await expect(page.getByTestId('workbench')).toBeHidden();
+	// The Workbench is a click away, in the address, and back again.
+	await subTabs(page).last().click();
+	await expect(page).toHaveURL(/tab=workbench/);
+	await expect(subTabs(page).last()).toHaveAttribute('aria-current', 'page');
+	await expect(page.getByTestId('workbench')).toBeVisible();
 	await subTabs(page).first().click();
 	await expect(page).not.toHaveURL(/tab=/);
-	await expect(page.getByTestId('workbench')).toBeVisible();
+	await expect(page.getByTestId('workbench')).toBeHidden();
 });
 
 test('loading: a skeleton and a status line while it starts; a failed start shows its error and a Retry', async ({ page }) => {

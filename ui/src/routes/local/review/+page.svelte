@@ -116,10 +116,11 @@
 	});
 	const changedOnDisk = $derived(!!readAt && !!seen && seen !== readAt);
 
-	// The Workbench is the default (goal port-chase, fact 1): no `tab`, or one this page doesn't know.
+	// Changes is the default (the reader, 2026-12-13; it was the Workbench, goal port-chase fact 1): no `tab`, or one
+	// this page doesn't know.
 	const tab = $derived.by(() => {
 		const t = q.get('tab');
-		return t === 'changes' || t === 'commits' || t === 'guide' || t === 'review' ? t : 'workbench';
+		return t === 'workbench' || t === 'commits' || t === 'guide' || t === 'review' ? t : 'changes';
 	});
 	/** The workbench mounts on first view and then stays, hidden: leaving the sub-tab must not reload it. */
 	let workbenchShown = $state(false);
@@ -208,11 +209,11 @@
 					label="Local review"
 					value={tab}
 					items={[
-						{ id: 'workbench', label: 'Workbench', href: href({ tab: '' }) },
-						{ id: 'changes', label: 'Changes', count: files.length, href: href({ tab: 'changes' }) },
+						{ id: 'changes', label: 'Changes', count: files.length, href: href({ tab: '' }) },
 						{ id: 'commits', label: 'Commits', count: commitCount || '', href: href({ tab: 'commits' }) },
 						{ id: 'guide', label: 'Guide', href: href({ tab: 'guide' }), ...guideMark },
-						{ id: 'review', label: 'Review', href: href({ tab: 'review' }), ...reviewMark }
+						{ id: 'review', label: 'Review', href: href({ tab: 'review' }), ...reviewMark },
+						{ id: 'workbench', label: 'Workbench', href: href({ tab: 'workbench' }) }
 					]}
 				/>
 			</div>

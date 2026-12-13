@@ -50,8 +50,8 @@ test('a local checkout is reviewed without Forgejo, mode by mode', async ({ page
 	await row.click();
 
 	await expect(page.getByTestId('local-title')).toHaveText('feature vs main');
-	// The Workbench opens first: Changes is a sub-tab away.
-	await page.getByRole('link', { name: /^Changes/ }).click();
+	// Changes opens first.
+	await expect(page.getByRole('link', { name: /^Changes/ })).toHaveAttribute('aria-current', 'page');
 	const files = page.getByTestId('diff-scroller').locator('section');
 	await expect(files).toHaveCount(4);
 	for (const f of ['a.txt', 'b.txt', 'u.txt', '.env']) await expect(page.getByRole('region', { name: f, exact: true })).toBeVisible();
