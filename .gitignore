@@ -1,3 +1,7 @@
+# Goal packages and notes kept beside the code, never committed (AGENTS.md). Anchored: crates/server/src/local/goals/
+# is source.
+/goals/
+/.ai/
 /target/
 /ui/build/
 /ui/.svelte-kit/

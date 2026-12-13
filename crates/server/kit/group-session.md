@@ -5,7 +5,7 @@ description: Work one group of an Anvil goal - its steps in order, each proved b
 
 # Group session
 
-You work a goal, one group at a time, in one session. Anvil made this worktree on the goal's branch (every group of the goal works in it, and its commits go to the goal's one pull request), and `goals/<slug>/brief.md` says what the group is: its steps and their verify commands, the facts it makes true, earlier groups and their deviations, and corrections (which win over everything else).
+You work a goal, one group at a time, in one session. Anvil made this worktree on the goal's branch (every group of the goal works in it, and its commits go to the goal's one pull request), and `.anvil-goals/<slug>/brief.md` says what the group is: its steps and their verify commands, the facts it makes true, earlier groups and their deviations, and corrections (which win over everything else).
 
 Anything else that needs the reader (a question, a decision, a blocker) goes to Anvil's inbox with **inbox_send**, in a thread for this repository; messages for you arrive on their own.
 
@@ -48,4 +48,4 @@ When every step passes and the tree is clean (everything committed), finish thro
    - **Findings:** don't fix anything yet. Check each finding against the code, then call **record_verdicts** with a report: a verdict per finding (Confirmed / Partly / Not a bug / Intended), concise code evidence, and whether the change introduced it, it was there before, or it is deliberate scope.
 2. Fix every Confirmed and Partly finding, each with a test that fails without the fix, and commit. Not a bug and Intended are not fixed: their evidence is the record, and the reader can overrule on the PR.
 3. Call **finish_group** again: Anvil pushes and waits for CI only (one review round). Green says `finished`, and the group is closed with it: Anvil checks the commits and updates the PR with the findings, your verdicts and the fixes. No one clicks Close.
-4. The goal's next group then starts in this session, worktree and branch (`main` merged in first): the answer says so. Read `goals/<slug>/brief.md` again (it is the new group's), and go on from section 1. A merge conflict is in the brief: merge, resolve and commit, or ask the reader with **inbox_send**. After the last group, stop. If the close refused (a commit by another author, say), fix it and call **group_close**.
+4. The goal's next group then starts in this session, worktree and branch (`main` merged in first): the answer says so. Read `.anvil-goals/<slug>/brief.md` again (it is the new group's), and go on from section 1. A merge conflict is in the brief: merge, resolve and commit, or ask the reader with **inbox_send**. After the last group, stop. If the close refused (a commit by another author, say), fix it and call **group_close**.

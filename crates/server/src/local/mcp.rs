@@ -1281,7 +1281,7 @@ impl Mcp {
                     .start_group_here(&field("goal"), n, kind.as_str(), session)
                     .await?;
                 Ok(format!(
-                    "started group {n}: work in its worktree (below), reading goals/<slug>/brief.md there first, and \
+                    "started group {n}: work in its worktree (below), reading .anvil-goals/<slug>/brief.md there first, and \
                      follow {}.\n\n{status}",
                     skill("group-session")
                 ))
@@ -1467,7 +1467,7 @@ impl Mcp {
             {
                 Ok(status) => Ok(format!(
                     "{closed}\n\nGroup {} has started in this session, worktree and branch: read \
-                     goals/<slug>/brief.md again (it is group {}'s now), call record_plan, then complete_step each \
+                     .anvil-goals/<slug>/brief.md again (it is group {}'s now), call record_plan, then complete_step each \
                      step and finish_group, as before.\n\n{status}",
                     n + 1,
                     n + 1

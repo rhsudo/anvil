@@ -318,7 +318,7 @@ impl StartJob {
             }
         );
         let prompt = format!(
-            "Use the group-session skill. You're on group {} of {}. Read goals/{}/brief.md first.",
+            "Use the group-session skill. You're on group {} of {}. Read .anvil-goals/{}/brief.md first.",
             self.n, self.slug, self.slug
         );
         let session = match &self.driver {
@@ -428,9 +428,10 @@ impl StartJob {
         git_text(worktree, &["rev-parse", "HEAD"]).await
     }
 
-    /// `goals/<slug>/` in the worktree: the brief and the setup stages, kept out of Git by the repository's exclude.
+    /// `.anvil-goals/<slug>/` in the worktree: the brief and the setup stages, kept out of Git by the repository's
+    /// exclude, never by a global rule (a global `goals` once hid a source folder of that name).
     async fn write_copy(&self, worktree: &Path) -> Result<(), AppError> {
-        let dir = worktree.join("goals").join(&self.slug);
+        let dir = worktree.join(BRIEFS).join(&self.slug);
         let fail = |e: std::io::Error| {
             AppError::Precondition(format!("Cannot write {}: {e}", dir.display()))
         };
@@ -450,7 +451,7 @@ impl StartJob {
         )
         .await?;
         let exclude = Path::new(&common).join("info").join("exclude");
-        let line = format!("goals/{}/", self.slug);
+        let line = format!("/{BRIEFS}/");
         let old = tokio::fs::read_to_string(&exclude)
             .await
             .unwrap_or_default();
@@ -470,6 +471,9 @@ impl StartJob {
         Ok(())
     }
 }
+
+/// The worktree folder holding each goal's brief and setup stages, excluded from Git by Anvil itself.
+pub(crate) const BRIEFS: &str = ".anvil-goals";
 
 /// `brief.md`: what the group session reads first (grill decision 8).
 fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String {

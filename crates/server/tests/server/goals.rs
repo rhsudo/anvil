@@ -621,9 +621,10 @@ async fn every_brief_repeats_the_plans_references() {
     );
     let (goal, slug) = ready_with(&a, &plan).await;
     start_group(&a, &goal, 1).await;
-    let brief =
-        std::fs::read_to_string(worktree(&a, &goal, 1).join(format!("goals/{slug}/brief.md")))
-            .unwrap();
+    let brief = std::fs::read_to_string(
+        worktree(&a, &goal, 1).join(format!(".anvil-goals/{slug}/brief.md")),
+    )
+    .unwrap();
     assert!(
         brief.contains(
             "## References\n\n- ../itsaplan at 1a2b3c4: the lanes API\n- docs/lanes.md\n"
@@ -883,12 +884,12 @@ async fn groups_start_in_order_in_their_own_worktree_and_each_step_needs_its_ver
         git(a.work.path(), &["rev-parse", "origin/main"]),
         "from the fetched default branch"
     );
-    let brief = std::fs::read_to_string(wt.join(format!("goals/{slug}/brief.md"))).unwrap();
+    let brief = std::fs::read_to_string(wt.join(format!(".anvil-goals/{slug}/brief.md"))).unwrap();
     assert!(
         brief.contains("1.1 Write a.txt — verify: `test -f a.txt`"),
         "{brief}"
     );
-    assert!(wt.join(format!("goals/{slug}/plan.md")).exists());
+    assert!(wt.join(format!(".anvil-goals/{slug}/plan.md")).exists());
     assert_eq!(
         git(&wt, &["status", "--porcelain"]),
         "",
@@ -2571,7 +2572,7 @@ async fn one_shot_worktree_is_new_on_its_branch_from_the_fetched_base_in_plan_mo
         git(&wt, &["rev-parse", "HEAD"]),
         git(a.work.path(), &["rev-parse", "main"])
     );
-    let brief = std::fs::read_to_string(wt.join(format!("goals/{slug}/brief.md"))).unwrap();
+    let brief = std::fs::read_to_string(wt.join(format!(".anvil-goals/{slug}/brief.md"))).unwrap();
     assert!(
         brief.contains("Reviews are slow.") && brief.contains("None yet (a one-shot)"),
         "{brief}"
@@ -2722,9 +2723,10 @@ async fn one_shot_draft_step_lines_become_the_groups_steps() {
         .as_str()
         .unwrap()
         .to_owned();
-    let brief =
-        std::fs::read_to_string(worktree(&a, &goal, 1).join(format!("goals/{slug}/brief.md")))
-            .unwrap();
+    let brief = std::fs::read_to_string(
+        worktree(&a, &goal, 1).join(format!(".anvil-goals/{slug}/brief.md")),
+    )
+    .unwrap();
     assert!(
         brief.contains("1.1 Write a.txt") && !brief.contains("None yet"),
         "{brief}"
@@ -4098,7 +4100,7 @@ async fn a_group_starts_rebased_and_a_conflict_reaches_the_inbox() {
         "",
         "the merge is undone"
     );
-    let brief = std::fs::read_to_string(wt.join(format!("goals/{slug}/brief.md"))).unwrap();
+    let brief = std::fs::read_to_string(wt.join(format!(".anvil-goals/{slug}/brief.md"))).unwrap();
     assert!(
         brief.contains("Before the steps: merge")
             && brief.contains("`a.txt`")
@@ -4240,9 +4242,10 @@ async fn the_brief_names_a_step_without_a_command_evidence() {
     let a = setup().await;
     let (goal, slug) = ready_groups(&a).await;
     start_group(&a, &goal, 1).await;
-    let brief =
-        std::fs::read_to_string(worktree(&a, &goal, 1).join(format!("goals/{slug}/brief.md")))
-            .unwrap();
+    let brief = std::fs::read_to_string(
+        worktree(&a, &goal, 1).join(format!(".anvil-goals/{slug}/brief.md")),
+    )
+    .unwrap();
     assert!(
         brief.contains("1.2 Look at it — verify: evidence (you check it and say what you saw)"),
         "{brief}"
@@ -4438,9 +4441,10 @@ async fn a_corrections_comments_reach_the_page_and_the_brief() {
         "{text}"
     );
     start_group(&a, &goal, 1).await;
-    let brief =
-        std::fs::read_to_string(worktree(&a, &goal, 1).join(format!("goals/{slug}/brief.md")))
-            .unwrap();
+    let brief = std::fs::read_to_string(
+        worktree(&a, &goal, 1).join(format!(".anvil-goals/{slug}/brief.md")),
+    )
+    .unwrap();
     assert!(
         brief.contains("Revised: it runs no code, it only reads."),
         "{brief}"
