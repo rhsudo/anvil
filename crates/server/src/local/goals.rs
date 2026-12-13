@@ -1858,16 +1858,21 @@ impl GoalsServer {
                 "No goal proposal is waiting in that session.".into(),
             ));
         }
-        // The reader decides the plan and the pull request, nothing in between: a setup a repository session drives is
-        // done once its plan is approved, with no Close. A spawned setup session keeps its Close, which also ends it.
+        // The reader decides the plan and the pull request, nothing in between: a setup is done once its plan is
+        // approved, with no Close. A repository session goes on; a setup session has nothing left to do, so it ends.
         if p.kind == "plan" && w.starts_with("approved") {
             let purpose: Option<String> =
                 sqlx::query_scalar("SELECT purpose FROM terminals WHERE id = ?")
                     .bind(session)
                     .fetch_optional(self.pool())
                     .await?;
-            if purpose.as_deref() == Some(super::terminals::REPO) {
-                self.close_setup(session).await?;
+            match purpose.as_deref() {
+                Some(super::terminals::REPO) => self.close_setup(session).await?,
+                Some(SETUP) => {
+                    self.close_setup(session).await?;
+                    self.terminals.end(session, "closed").await?;
+                }
+                _ => {}
             }
         }
         Ok(())

@@ -402,9 +402,7 @@ async fn interview_facts_and_plan_wait_for_the_reader_and_close_stores_the_group
 
     let got = through_plan(&a, &session, "DECISION_APPROVE").await;
     assert!(got.starts_with("approved"), "{got}");
-    session_until(&a.base, &session, |s| s["canClose"] == true).await;
-    a.ok("TerminalService/CloseSession", json!({ "id": session }))
-        .await;
+    // Approved, the setup session ends itself: no Close.
     session_until(&a.base, &session, |s| s["state"] == "closed").await;
 
     let g = get_goal(&a, &goal).await;
@@ -808,9 +806,8 @@ async fn ready_with(a: &Anvil, plan: &str) -> (String, String) {
     let issue = issue(a, true).await;
     let (goal, session) = start_setup(a, &issue).await;
     through_plan_with(a, &session, "DECISION_APPROVE", plan).await;
-    session_until(&a.base, &session, |s| s["canClose"] == true).await;
-    a.ok("TerminalService/CloseSession", json!({ "id": session }))
-        .await;
+    // Approved, the setup session ends itself: no Close.
+    session_until(&a.base, &session, |s| s["state"] == "closed").await;
     let slug = get_goal(a, &goal).await["goal"]["slug"]
         .as_str()
         .unwrap()
@@ -3745,9 +3742,8 @@ async fn itsaplan_keys_in_branch_and_pr() {
     let itsaplan = support::itsaplan::fake().await;
     let (goal, session, _) = tracked_goal(&a, &itsaplan).await;
     through_plan_with(&a, &session, "DECISION_APPROVE", GROUPS).await;
-    session_until(&a.base, &session, |s| s["canClose"] == true).await;
-    a.ok("TerminalService/CloseSession", json!({ "id": session }))
-        .await;
+    // Approved, the setup session ends itself: no Close.
+    session_until(&a.base, &session, |s| s["state"] == "closed").await;
     let bare = a.dir.path().join("origin.git");
     let url = format!("{forge}/rh/anvil.git");
     git(a.work.path(), &["remote", "set-url", "origin", &url]);
