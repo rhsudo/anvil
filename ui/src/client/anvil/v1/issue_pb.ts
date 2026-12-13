@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/issue.proto.
  */
 export const file_anvil_v1_issue: GenFile = /*@__PURE__*/
-  fileDesc("ChRhbnZpbC92MS9pc3N1ZS5wcm90bxIIYW52aWwudjEiuwMKBUlzc3VlEgoKAmlkGAEgASgJEgsKA2N3ZBgCIAEoCRISCgpzZXNzaW9uX2lkGAMgASgJEgwKBGtpbmQYBCABKAkSDQoFdGl0bGUYBSABKAkSDAoEYm9keRgGIAEoCRIQCghwcm9ncmVzcxgHIAEoCRITCgtmb3JnZWpvX3VybBgIIAEoCRISCgpjcmVhdGVkX21zGAkgASgDEhIKCnVwZGF0ZWRfbXMYCiABKAMSFAoMZm9yZ2Vqb19yZXBvGAsgASgJEgwKBHR5cGUYDCABKAkSDQoFc3RhdGUYDSABKAkSEwoLYXJjaGl2ZWRfbXMYDiABKAMSDwoHZ29hbF9pZBgPIAEoCRIPCgdncm91cF9uGBAgASgFEhAKCHJlcGxhY2VzGBEgASgJEhgKEGl0c2FwbGFuX3Byb2plY3QYEiABKAkSEwoLaXRzYXBsYW5faWQYEyABKAMSFAoMaXRzYXBsYW5fa2V5GBQgASgJEhgKEGl0c2FwbGFuX2xhbmVfaWQYFSABKAMSFQoNaXRzYXBsYW5fbGFuZRgWIAEoCRIZChFpdHNhcGxhbl9wcmlvcml0eRgXIAEoCSJICglJc3N1ZUxpbmsSDAoEcmVwbxgBIAEoCRIOCgZudW1iZXIYAiABKAMSCwoDdXJsGAMgASgJEhAKCGFkZGVkX21zGAQgASgDInEKCklzc3VlRXZlbnQSDQoFYXRfbXMYASABKAMSDQoFYWN0b3IYAiABKAkSEQoJYWN0b3JfcmVmGAMgASgJEg4KBmFjdGlvbhgEIAEoCRIRCglmcm9tX2pzb24YBSABKAkSDwoHdG9fanNvbhgGIAEoCSJNCg1Jc3N1ZUV2aWRlbmNlEgwKBGtpbmQYASABKAkSEQoJcmVmZXJlbmNlGAIgASgJEgwKBHRleHQYAyABKAkSDQoFYXRfbXMYBCABKAMiaAoKSXNzdWVTdGFnZRINCgVzdGFnZRgBIAEoCRIJCgFuGAIgASgFEhAKCG1hcmtkb3duGAMgASgJEgwKBGpzb24YBCABKAkSEgoKY3JlYXRlZF9tcxgFIAEoAxIMCgRodG1sGAYgASgJIhMKEUxpc3RJc3N1ZXNSZXF1ZXN0IjUKEkxpc3RJc3N1ZXNSZXNwb25zZRIfCgZpc3N1ZXMYASADKAsyDy5hbnZpbC52MS5Jc3N1ZSIdCg9HZXRJc3N1ZVJlcXVlc3QSCgoCaWQYASABKAki8gEKEEdldElzc3VlUmVzcG9uc2USHgoFaXNzdWUYASABKAsyDy5hbnZpbC52MS5Jc3N1ZRIkCgZzdGFnZXMYAiADKAsyFC5hbnZpbC52MS5Jc3N1ZVN0YWdlEhAKCG1hcmtkb3duGAMgASgJEiQKBmV2ZW50cxgEIAMoCzIULmFudmlsLnYxLklzc3VlRXZlbnQSKQoIZXZpZGVuY2UYBSADKAsyFy5hbnZpbC52MS5Jc3N1ZUV2aWRlbmNlEiIKBWxpbmtzGAYgAygLMhMuYW52aWwudjEuSXNzdWVMaW5rEhEKCWJvZHlfaHRtbBgHIAEoCSIeChBTYXZlSXNzdWVSZXF1ZXN0EgoKAmlkGAEgASgJIjMKEVNhdmVJc3N1ZVJlc3BvbnNlEh4KBWlzc3VlGAEgASgLMg8uYW52aWwudjEuSXNzdWUiRwoQRmlsZUlzc3VlUmVxdWVzdBIKCgJpZBgBIAEoCRIVCg1pbml0aWF0aXZlX2lkGAIgASgDEhAKCHByaW9yaXR5GAMgASgJIkoKE1NldElzc3VlTGFuZVJlcXVlc3QSCgoCaWQYASABKAkSFQoNaW5pdGlhdGl2ZV9pZBgCIAEoAxIQCghwcmlvcml0eRgDIAEoCSI2ChRTZXRJc3N1ZUxhbmVSZXNwb25zZRIeCgVpc3N1ZRgBIAEoCzIPLmFudmlsLnYxLklzc3VlIjMKEUZpbGVJc3N1ZVJlc3BvbnNlEh4KBWlzc3VlGAEgASgLMg8uYW52aWwudjEuSXNzdWUiagoUU2V0SXNzdWVTdGF0ZVJlcXVlc3QSCgoCaWQYASABKAkSDQoFc3RhdGUYAiABKAkSDgoGcmVhc29uGAMgASgJEhUKDWV2aWRlbmNlX2tpbmQYBCABKAkSEAoIZXZpZGVuY2UYBSABKAkiNwoVU2V0SXNzdWVTdGF0ZVJlc3BvbnNlEh4KBWlzc3VlGAEgASgLMg8uYW52aWwudjEuSXNzdWUiMgoWQWRkSXNzdWVDb21tZW50UmVxdWVzdBIKCgJpZBgBIAEoCRIMCgRib2R5GAIgASgJIhkKF0FkZElzc3VlQ29tbWVudFJlc3BvbnNlIi8KE1NldElzc3VlVHlwZVJlcXVlc3QSCgoCaWQYASABKAkSDAoEdHlwZRgCIAEoCSI2ChRTZXRJc3N1ZVR5cGVSZXNwb25zZRIeCgVpc3N1ZRgBIAEoCzIPLmFudmlsLnYxLklzc3VlIkwKEkNyZWF0ZUlzc3VlUmVxdWVzdBILCgNjd2QYASABKAkSDAoEdHlwZRgCIAEoCRINCgV0aXRsZRgDIAEoCRIMCgRib2R5GAQgASgJIjUKE0NyZWF0ZUlzc3VlUmVzcG9uc2USHgoFaXNzdWUYASABKAsyDy5hbnZpbC52MS5Jc3N1ZSIhChNBcmNoaXZlSXNzdWVSZXF1ZXN0EgoKAmlkGAEgASgJIjYKFEFyY2hpdmVJc3N1ZVJlc3BvbnNlEh4KBWlzc3VlGAEgASgLMg8uYW52aWwudjEuSXNzdWUiHwoRV2F0Y2hJc3N1ZVJlcXVlc3QSCgoCaWQYASABKAkiPwoSV2F0Y2hJc3N1ZVJlc3BvbnNlEikKBWlzc3VlGAEgASgLMhouYW52aWwudjEuR2V0SXNzdWVSZXNwb25zZSKYAQoIUHJvcG9zYWwSEgoKc2Vzc2lvbl9pZBgBIAEoCRIQCghpc3N1ZV9pZBgCIAEoCRIJCgFuGAMgASgFEg0KBXRpdGxlGAQgASgJEgwKBGJvZHkYBSABKAkSEQoJYm9keV9odG1sGAYgASgJEgwKBGtpbmQYByABKAkSDwoHZ29hbF9pZBgIIAEoCRIMCgRqc29uGAkgASgJIhcKFVdhdGNoUHJvcG9zYWxzUmVxdWVzdCI/ChZXYXRjaFByb3Bvc2Fsc1Jlc3BvbnNlEiUKCXByb3Bvc2FscxgBIAMoCzISLmFudmlsLnYxLlByb3Bvc2FsImMKFURlY2lkZVByb3Bvc2FsUmVxdWVzdBISCgpzZXNzaW9uX2lkGAEgASgJEiQKCGRlY2lzaW9uGAIgASgOMhIuYW52aWwudjEuRGVjaXNpb24SEAoIZmVlZGJhY2sYAyABKAkiGAoWRGVjaWRlUHJvcG9zYWxSZXNwb25zZSItChJMaW5rSXNzdWVQclJlcXVlc3QSCgoCaWQYASABKAkSCwoDdXJsGAIgASgJIhUKE0xpbmtJc3N1ZVByUmVzcG9uc2UqcQoIRGVjaXNpb24SGAoUREVDSVNJT05fVU5TUEVDSUZJRUQQABIUChBERUNJU0lPTl9BUFBST1ZFEAESIgoeREVDSVNJT05fQVBQUk9WRV9XSVRIX0ZFRURCQUNLEAISEQoNREVDSVNJT05fREVOWRADMswICgxJc3N1ZVNlcnZpY2USVQoOV2F0Y2hQcm9wb3NhbHMSHy5hbnZpbC52MS5XYXRjaFByb3Bvc2Fsc1JlcXVlc3QaIC5hbnZpbC52MS5XYXRjaFByb3Bvc2Fsc1Jlc3BvbnNlMAESUwoORGVjaWRlUHJvcG9zYWwSHy5hbnZpbC52MS5EZWNpZGVQcm9wb3NhbFJlcXVlc3QaIC5hbnZpbC52MS5EZWNpZGVQcm9wb3NhbFJlc3BvbnNlEkcKCkxpc3RJc3N1ZXMSGy5hbnZpbC52MS5MaXN0SXNzdWVzUmVxdWVzdBocLmFudmlsLnYxLkxpc3RJc3N1ZXNSZXNwb25zZRJBCghHZXRJc3N1ZRIZLmFudmlsLnYxLkdldElzc3VlUmVxdWVzdBoaLmFudmlsLnYxLkdldElzc3VlUmVzcG9uc2USRAoJU2F2ZUlzc3VlEhouYW52aWwudjEuU2F2ZUlzc3VlUmVxdWVzdBobLmFudmlsLnYxLlNhdmVJc3N1ZVJlc3BvbnNlEkQKCUZpbGVJc3N1ZRIaLmFudmlsLnYxLkZpbGVJc3N1ZVJlcXVlc3QaGy5hbnZpbC52MS5GaWxlSXNzdWVSZXNwb25zZRJNCgxTZXRJc3N1ZUxhbmUSHS5hbnZpbC52MS5TZXRJc3N1ZUxhbmVSZXF1ZXN0Gh4uYW52aWwudjEuU2V0SXNzdWVMYW5lUmVzcG9uc2USUAoNU2V0SXNzdWVTdGF0ZRIeLmFudmlsLnYxLlNldElzc3VlU3RhdGVSZXF1ZXN0Gh8uYW52aWwudjEuU2V0SXNzdWVTdGF0ZVJlc3BvbnNlElYKD0FkZElzc3VlQ29tbWVudBIgLmFudmlsLnYxLkFkZElzc3VlQ29tbWVudFJlcXVlc3QaIS5hbnZpbC52MS5BZGRJc3N1ZUNvbW1lbnRSZXNwb25zZRJNCgxTZXRJc3N1ZVR5cGUSHS5hbnZpbC52MS5TZXRJc3N1ZVR5cGVSZXF1ZXN0Gh4uYW52aWwudjEuU2V0SXNzdWVUeXBlUmVzcG9uc2USSgoLQ3JlYXRlSXNzdWUSHC5hbnZpbC52MS5DcmVhdGVJc3N1ZVJlcXVlc3QaHS5hbnZpbC52MS5DcmVhdGVJc3N1ZVJlc3BvbnNlEk0KDEFyY2hpdmVJc3N1ZRIdLmFudmlsLnYxLkFyY2hpdmVJc3N1ZVJlcXVlc3QaHi5hbnZpbC52MS5BcmNoaXZlSXNzdWVSZXNwb25zZRJJCgpXYXRjaElzc3VlEhsuYW52aWwudjEuV2F0Y2hJc3N1ZVJlcXVlc3QaHC5hbnZpbC52MS5XYXRjaElzc3VlUmVzcG9uc2UwARJKCgtMaW5rSXNzdWVQchIcLmFudmlsLnYxLkxpbmtJc3N1ZVByUmVxdWVzdBodLmFudmlsLnYxLkxpbmtJc3N1ZVByUmVzcG9uc2ViBnByb3RvMw");
+  fileDesc("ChRhbnZpbC92MS9pc3N1ZS5wcm90bxIIYW52aWwudjEiuwMKBUlzc3VlEgoKAmlkGAEgASgJEgsKA2N3ZBgCIAEoCRISCgpzZXNzaW9uX2lkGAMgASgJEgwKBGtpbmQYBCABKAkSDQoFdGl0bGUYBSABKAkSDAoEYm9keRgGIAEoCRIQCghwcm9ncmVzcxgHIAEoCRITCgtmb3JnZWpvX3VybBgIIAEoCRISCgpjcmVhdGVkX21zGAkgASgDEhIKCnVwZGF0ZWRfbXMYCiABKAMSFAoMZm9yZ2Vqb19yZXBvGAsgASgJEgwKBHR5cGUYDCABKAkSDQoFc3RhdGUYDSABKAkSEwoLYXJjaGl2ZWRfbXMYDiABKAMSDwoHZ29hbF9pZBgPIAEoCRIPCgdncm91cF9uGBAgASgFEhAKCHJlcGxhY2VzGBEgASgJEhgKEGl0c2FwbGFuX3Byb2plY3QYEiABKAkSEwoLaXRzYXBsYW5faWQYEyABKAMSFAoMaXRzYXBsYW5fa2V5GBQgASgJEhgKEGl0c2FwbGFuX2xhbmVfaWQYFSABKAMSFQoNaXRzYXBsYW5fbGFuZRgWIAEoCRIZChFpdHNhcGxhbl9wcmlvcml0eRgXIAEoCSJICglJc3N1ZUxpbmsSDAoEcmVwbxgBIAEoCRIOCgZudW1iZXIYAiABKAMSCwoDdXJsGAMgASgJEhAKCGFkZGVkX21zGAQgASgDInEKCklzc3VlRXZlbnQSDQoFYXRfbXMYASABKAMSDQoFYWN0b3IYAiABKAkSEQoJYWN0b3JfcmVmGAMgASgJEg4KBmFjdGlvbhgEIAEoCRIRCglmcm9tX2pzb24YBSABKAkSDwoHdG9fanNvbhgGIAEoCSJNCg1Jc3N1ZUV2aWRlbmNlEgwKBGtpbmQYASABKAkSEQoJcmVmZXJlbmNlGAIgASgJEgwKBHRleHQYAyABKAkSDQoFYXRfbXMYBCABKAMiaAoKSXNzdWVTdGFnZRINCgVzdGFnZRgBIAEoCRIJCgFuGAIgASgFEhAKCG1hcmtkb3duGAMgASgJEgwKBGpzb24YBCABKAkSEgoKY3JlYXRlZF9tcxgFIAEoAxIMCgRodG1sGAYgASgJIhMKEUxpc3RJc3N1ZXNSZXF1ZXN0IjUKEkxpc3RJc3N1ZXNSZXNwb25zZRIfCgZpc3N1ZXMYASADKAsyDy5hbnZpbC52MS5Jc3N1ZSIdCg9HZXRJc3N1ZVJlcXVlc3QSCgoCaWQYASABKAkikgIKEEdldElzc3VlUmVzcG9uc2USHgoFaXNzdWUYASABKAsyDy5hbnZpbC52MS5Jc3N1ZRIkCgZzdGFnZXMYAiADKAsyFC5hbnZpbC52MS5Jc3N1ZVN0YWdlEhAKCG1hcmtkb3duGAMgASgJEiQKBmV2ZW50cxgEIAMoCzIULmFudmlsLnYxLklzc3VlRXZlbnQSKQoIZXZpZGVuY2UYBSADKAsyFy5hbnZpbC52MS5Jc3N1ZUV2aWRlbmNlEiIKBWxpbmtzGAYgAygLMhMuYW52aWwudjEuSXNzdWVMaW5rEhEKCWJvZHlfaHRtbBgHIAEoCRIeCgVzdGF0cxgIIAEoCzIPLmFudmlsLnYxLlN0YXRzInoKBVN0YXRzEigKCHRpbWVsaW5lGAEgAygLMhYuYW52aWwudjEuU3RhdHNTdHJldGNoEiQKBnRvdGFscxgCIAMoCzIULmFudmlsLnYxLlN0YXRzVG90YWwSDwoHbGVhZF9tcxgDIAEoAxIQCghjeWNsZV9tcxgEIAEoAyJDCgxTdGF0c1N0cmV0Y2gSDQoFc3RhdGUYASABKAkSEgoKc3RhcnRlZF9tcxgCIAEoAxIQCghlbmRlZF9tcxgDIAEoAyInCgpTdGF0c1RvdGFsEg0KBXN0YXRlGAEgASgJEgoKAm1zGAIgASgDIh4KEFNhdmVJc3N1ZVJlcXVlc3QSCgoCaWQYASABKAkiMwoRU2F2ZUlzc3VlUmVzcG9uc2USHgoFaXNzdWUYASABKAsyDy5hbnZpbC52MS5Jc3N1ZSJHChBGaWxlSXNzdWVSZXF1ZXN0EgoKAmlkGAEgASgJEhUKDWluaXRpYXRpdmVfaWQYAiABKAMSEAoIcHJpb3JpdHkYAyABKAkiSgoTU2V0SXNzdWVMYW5lUmVxdWVzdBIKCgJpZBgBIAEoCRIVCg1pbml0aWF0aXZlX2lkGAIgASgDEhAKCHByaW9yaXR5GAMgASgJIjYKFFNldElzc3VlTGFuZVJlc3BvbnNlEh4KBWlzc3VlGAEgASgLMg8uYW52aWwudjEuSXNzdWUiMwoRRmlsZUlzc3VlUmVzcG9uc2USHgoFaXNzdWUYASABKAsyDy5hbnZpbC52MS5Jc3N1ZSJqChRTZXRJc3N1ZVN0YXRlUmVxdWVzdBIKCgJpZBgBIAEoCRINCgVzdGF0ZRgCIAEoCRIOCgZyZWFzb24YAyABKAkSFQoNZXZpZGVuY2Vfa2luZBgEIAEoCRIQCghldmlkZW5jZRgFIAEoCSI3ChVTZXRJc3N1ZVN0YXRlUmVzcG9uc2USHgoFaXNzdWUYASABKAsyDy5hbnZpbC52MS5Jc3N1ZSIyChZBZGRJc3N1ZUNvbW1lbnRSZXF1ZXN0EgoKAmlkGAEgASgJEgwKBGJvZHkYAiABKAkiGQoXQWRkSXNzdWVDb21tZW50UmVzcG9uc2UiLwoTU2V0SXNzdWVUeXBlUmVxdWVzdBIKCgJpZBgBIAEoCRIMCgR0eXBlGAIgASgJIjYKFFNldElzc3VlVHlwZVJlc3BvbnNlEh4KBWlzc3VlGAEgASgLMg8uYW52aWwudjEuSXNzdWUiTAoSQ3JlYXRlSXNzdWVSZXF1ZXN0EgsKA2N3ZBgBIAEoCRIMCgR0eXBlGAIgASgJEg0KBXRpdGxlGAMgASgJEgwKBGJvZHkYBCABKAkiNQoTQ3JlYXRlSXNzdWVSZXNwb25zZRIeCgVpc3N1ZRgBIAEoCzIPLmFudmlsLnYxLklzc3VlIiEKE0FyY2hpdmVJc3N1ZVJlcXVlc3QSCgoCaWQYASABKAkiNgoUQXJjaGl2ZUlzc3VlUmVzcG9uc2USHgoFaXNzdWUYASABKAsyDy5hbnZpbC52MS5Jc3N1ZSIfChFXYXRjaElzc3VlUmVxdWVzdBIKCgJpZBgBIAEoCSI/ChJXYXRjaElzc3VlUmVzcG9uc2USKQoFaXNzdWUYASABKAsyGi5hbnZpbC52MS5HZXRJc3N1ZVJlc3BvbnNlIpgBCghQcm9wb3NhbBISCgpzZXNzaW9uX2lkGAEgASgJEhAKCGlzc3VlX2lkGAIgASgJEgkKAW4YAyABKAUSDQoFdGl0bGUYBCABKAkSDAoEYm9keRgFIAEoCRIRCglib2R5X2h0bWwYBiABKAkSDAoEa2luZBgHIAEoCRIPCgdnb2FsX2lkGAggASgJEgwKBGpzb24YCSABKAkiFwoVV2F0Y2hQcm9wb3NhbHNSZXF1ZXN0Ij8KFldhdGNoUHJvcG9zYWxzUmVzcG9uc2USJQoJcHJvcG9zYWxzGAEgAygLMhIuYW52aWwudjEuUHJvcG9zYWwiYwoVRGVjaWRlUHJvcG9zYWxSZXF1ZXN0EhIKCnNlc3Npb25faWQYASABKAkSJAoIZGVjaXNpb24YAiABKA4yEi5hbnZpbC52MS5EZWNpc2lvbhIQCghmZWVkYmFjaxgDIAEoCSIYChZEZWNpZGVQcm9wb3NhbFJlc3BvbnNlIi0KEkxpbmtJc3N1ZVByUmVxdWVzdBIKCgJpZBgBIAEoCRILCgN1cmwYAiABKAkiFQoTTGlua0lzc3VlUHJSZXNwb25zZSpxCghEZWNpc2lvbhIYChRERUNJU0lPTl9VTlNQRUNJRklFRBAAEhQKEERFQ0lTSU9OX0FQUFJPVkUQARIiCh5ERUNJU0lPTl9BUFBST1ZFX1dJVEhfRkVFREJBQ0sQAhIRCg1ERUNJU0lPTl9ERU5ZEAMyzAgKDElzc3VlU2VydmljZRJVCg5XYXRjaFByb3Bvc2FscxIfLmFudmlsLnYxLldhdGNoUHJvcG9zYWxzUmVxdWVzdBogLmFudmlsLnYxLldhdGNoUHJvcG9zYWxzUmVzcG9uc2UwARJTCg5EZWNpZGVQcm9wb3NhbBIfLmFudmlsLnYxLkRlY2lkZVByb3Bvc2FsUmVxdWVzdBogLmFudmlsLnYxLkRlY2lkZVByb3Bvc2FsUmVzcG9uc2USRwoKTGlzdElzc3VlcxIbLmFudmlsLnYxLkxpc3RJc3N1ZXNSZXF1ZXN0GhwuYW52aWwudjEuTGlzdElzc3Vlc1Jlc3BvbnNlEkEKCEdldElzc3VlEhkuYW52aWwudjEuR2V0SXNzdWVSZXF1ZXN0GhouYW52aWwudjEuR2V0SXNzdWVSZXNwb25zZRJECglTYXZlSXNzdWUSGi5hbnZpbC52MS5TYXZlSXNzdWVSZXF1ZXN0GhsuYW52aWwudjEuU2F2ZUlzc3VlUmVzcG9uc2USRAoJRmlsZUlzc3VlEhouYW52aWwudjEuRmlsZUlzc3VlUmVxdWVzdBobLmFudmlsLnYxLkZpbGVJc3N1ZVJlc3BvbnNlEk0KDFNldElzc3VlTGFuZRIdLmFudmlsLnYxLlNldElzc3VlTGFuZVJlcXVlc3QaHi5hbnZpbC52MS5TZXRJc3N1ZUxhbmVSZXNwb25zZRJQCg1TZXRJc3N1ZVN0YXRlEh4uYW52aWwudjEuU2V0SXNzdWVTdGF0ZVJlcXVlc3QaHy5hbnZpbC52MS5TZXRJc3N1ZVN0YXRlUmVzcG9uc2USVgoPQWRkSXNzdWVDb21tZW50EiAuYW52aWwudjEuQWRkSXNzdWVDb21tZW50UmVxdWVzdBohLmFudmlsLnYxLkFkZElzc3VlQ29tbWVudFJlc3BvbnNlEk0KDFNldElzc3VlVHlwZRIdLmFudmlsLnYxLlNldElzc3VlVHlwZVJlcXVlc3QaHi5hbnZpbC52MS5TZXRJc3N1ZVR5cGVSZXNwb25zZRJKCgtDcmVhdGVJc3N1ZRIcLmFudmlsLnYxLkNyZWF0ZUlzc3VlUmVxdWVzdBodLmFudmlsLnYxLkNyZWF0ZUlzc3VlUmVzcG9uc2USTQoMQXJjaGl2ZUlzc3VlEh0uYW52aWwudjEuQXJjaGl2ZUlzc3VlUmVxdWVzdBoeLmFudmlsLnYxLkFyY2hpdmVJc3N1ZVJlc3BvbnNlEkkKCldhdGNoSXNzdWUSGy5hbnZpbC52MS5XYXRjaElzc3VlUmVxdWVzdBocLmFudmlsLnYxLldhdGNoSXNzdWVSZXNwb25zZTABEkoKC0xpbmtJc3N1ZVByEhwuYW52aWwudjEuTGlua0lzc3VlUHJSZXF1ZXN0Gh0uYW52aWwudjEuTGlua0lzc3VlUHJSZXNwb25zZWIGcHJvdG8z");
 
 /**
  * @generated from message anvil.v1.Issue
@@ -434,6 +434,13 @@ export type GetIssueResponse = Message<"anvil.v1.GetIssueResponse"> & {
    * @generated from field: string body_html = 7;
    */
   bodyHtml: string;
+
+  /**
+   * The time in each state, from its history.
+   *
+   * @generated from field: anvil.v1.Stats stats = 8;
+   */
+  stats?: Stats | undefined;
 };
 
 /**
@@ -442,6 +449,99 @@ export type GetIssueResponse = Message<"anvil.v1.GetIssueResponse"> & {
  */
 export const GetIssueResponseSchema: GenMessage<GetIssueResponse> = /*@__PURE__*/
   messageDesc(file_anvil_v1_issue, 8);
+
+/**
+ * Time in each state, and lead and cycle time (anvil_core::stats). Kept locally, never sent anywhere.
+ *
+ * @generated from message anvil.v1.Stats
+ */
+export type Stats = Message<"anvil.v1.Stats"> & {
+  /**
+   * Oldest first.
+   *
+   * @generated from field: repeated anvil.v1.StatsStretch timeline = 1;
+   */
+  timeline: StatsStretch[];
+
+  /**
+   * Each state once, in order of first entry, with its total time (the current one up to now).
+   *
+   * @generated from field: repeated anvil.v1.StatsTotal totals = 2;
+   */
+  totals: StatsTotal[];
+
+  /**
+   * From the first stretch to the end, when it ended done; 0 while it hasn't.
+   *
+   * @generated from field: int64 lead_ms = 3;
+   */
+  leadMs: bigint;
+
+  /**
+   * From the first working state to the end; 0 without either.
+   *
+   * @generated from field: int64 cycle_ms = 4;
+   */
+  cycleMs: bigint;
+};
+
+/**
+ * Describes the message anvil.v1.Stats.
+ * Use `create(StatsSchema)` to create a new message.
+ */
+export const StatsSchema: GenMessage<Stats> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_issue, 9);
+
+/**
+ * @generated from message anvil.v1.StatsStretch
+ */
+export type StatsStretch = Message<"anvil.v1.StatsStretch"> & {
+  /**
+   * @generated from field: string state = 1;
+   */
+  state: string;
+
+  /**
+   * @generated from field: int64 started_ms = 2;
+   */
+  startedMs: bigint;
+
+  /**
+   * 0 while it lasts.
+   *
+   * @generated from field: int64 ended_ms = 3;
+   */
+  endedMs: bigint;
+};
+
+/**
+ * Describes the message anvil.v1.StatsStretch.
+ * Use `create(StatsStretchSchema)` to create a new message.
+ */
+export const StatsStretchSchema: GenMessage<StatsStretch> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_issue, 10);
+
+/**
+ * @generated from message anvil.v1.StatsTotal
+ */
+export type StatsTotal = Message<"anvil.v1.StatsTotal"> & {
+  /**
+   * @generated from field: string state = 1;
+   */
+  state: string;
+
+  /**
+   * @generated from field: int64 ms = 2;
+   */
+  ms: bigint;
+};
+
+/**
+ * Describes the message anvil.v1.StatsTotal.
+ * Use `create(StatsTotalSchema)` to create a new message.
+ */
+export const StatsTotalSchema: GenMessage<StatsTotal> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_issue, 11);
 
 /**
  * @generated from message anvil.v1.SaveIssueRequest
@@ -458,7 +558,7 @@ export type SaveIssueRequest = Message<"anvil.v1.SaveIssueRequest"> & {
  * Use `create(SaveIssueRequestSchema)` to create a new message.
  */
 export const SaveIssueRequestSchema: GenMessage<SaveIssueRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 9);
+  messageDesc(file_anvil_v1_issue, 12);
 
 /**
  * @generated from message anvil.v1.SaveIssueResponse
@@ -475,7 +575,7 @@ export type SaveIssueResponse = Message<"anvil.v1.SaveIssueResponse"> & {
  * Use `create(SaveIssueResponseSchema)` to create a new message.
  */
 export const SaveIssueResponseSchema: GenMessage<SaveIssueResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 10);
+  messageDesc(file_anvil_v1_issue, 13);
 
 /**
  * @generated from message anvil.v1.FileIssueRequest
@@ -505,7 +605,7 @@ export type FileIssueRequest = Message<"anvil.v1.FileIssueRequest"> & {
  * Use `create(FileIssueRequestSchema)` to create a new message.
  */
 export const FileIssueRequestSchema: GenMessage<FileIssueRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 11);
+  messageDesc(file_anvil_v1_issue, 14);
 
 /**
  * @generated from message anvil.v1.SetIssueLaneRequest
@@ -534,7 +634,7 @@ export type SetIssueLaneRequest = Message<"anvil.v1.SetIssueLaneRequest"> & {
  * Use `create(SetIssueLaneRequestSchema)` to create a new message.
  */
 export const SetIssueLaneRequestSchema: GenMessage<SetIssueLaneRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 12);
+  messageDesc(file_anvil_v1_issue, 15);
 
 /**
  * @generated from message anvil.v1.SetIssueLaneResponse
@@ -551,7 +651,7 @@ export type SetIssueLaneResponse = Message<"anvil.v1.SetIssueLaneResponse"> & {
  * Use `create(SetIssueLaneResponseSchema)` to create a new message.
  */
 export const SetIssueLaneResponseSchema: GenMessage<SetIssueLaneResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 13);
+  messageDesc(file_anvil_v1_issue, 16);
 
 /**
  * @generated from message anvil.v1.FileIssueResponse
@@ -568,7 +668,7 @@ export type FileIssueResponse = Message<"anvil.v1.FileIssueResponse"> & {
  * Use `create(FileIssueResponseSchema)` to create a new message.
  */
 export const FileIssueResponseSchema: GenMessage<FileIssueResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 14);
+  messageDesc(file_anvil_v1_issue, 17);
 
 /**
  * @generated from message anvil.v1.SetIssueStateRequest
@@ -611,7 +711,7 @@ export type SetIssueStateRequest = Message<"anvil.v1.SetIssueStateRequest"> & {
  * Use `create(SetIssueStateRequestSchema)` to create a new message.
  */
 export const SetIssueStateRequestSchema: GenMessage<SetIssueStateRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 15);
+  messageDesc(file_anvil_v1_issue, 18);
 
 /**
  * @generated from message anvil.v1.SetIssueStateResponse
@@ -628,7 +728,7 @@ export type SetIssueStateResponse = Message<"anvil.v1.SetIssueStateResponse"> & 
  * Use `create(SetIssueStateResponseSchema)` to create a new message.
  */
 export const SetIssueStateResponseSchema: GenMessage<SetIssueStateResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 16);
+  messageDesc(file_anvil_v1_issue, 19);
 
 /**
  * @generated from message anvil.v1.AddIssueCommentRequest
@@ -652,7 +752,7 @@ export type AddIssueCommentRequest = Message<"anvil.v1.AddIssueCommentRequest"> 
  * Use `create(AddIssueCommentRequestSchema)` to create a new message.
  */
 export const AddIssueCommentRequestSchema: GenMessage<AddIssueCommentRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 17);
+  messageDesc(file_anvil_v1_issue, 20);
 
 /**
  * @generated from message anvil.v1.AddIssueCommentResponse
@@ -665,7 +765,7 @@ export type AddIssueCommentResponse = Message<"anvil.v1.AddIssueCommentResponse"
  * Use `create(AddIssueCommentResponseSchema)` to create a new message.
  */
 export const AddIssueCommentResponseSchema: GenMessage<AddIssueCommentResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 18);
+  messageDesc(file_anvil_v1_issue, 21);
 
 /**
  * @generated from message anvil.v1.SetIssueTypeRequest
@@ -689,7 +789,7 @@ export type SetIssueTypeRequest = Message<"anvil.v1.SetIssueTypeRequest"> & {
  * Use `create(SetIssueTypeRequestSchema)` to create a new message.
  */
 export const SetIssueTypeRequestSchema: GenMessage<SetIssueTypeRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 19);
+  messageDesc(file_anvil_v1_issue, 22);
 
 /**
  * @generated from message anvil.v1.SetIssueTypeResponse
@@ -706,7 +806,7 @@ export type SetIssueTypeResponse = Message<"anvil.v1.SetIssueTypeResponse"> & {
  * Use `create(SetIssueTypeResponseSchema)` to create a new message.
  */
 export const SetIssueTypeResponseSchema: GenMessage<SetIssueTypeResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 20);
+  messageDesc(file_anvil_v1_issue, 23);
 
 /**
  * @generated from message anvil.v1.CreateIssueRequest
@@ -744,7 +844,7 @@ export type CreateIssueRequest = Message<"anvil.v1.CreateIssueRequest"> & {
  * Use `create(CreateIssueRequestSchema)` to create a new message.
  */
 export const CreateIssueRequestSchema: GenMessage<CreateIssueRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 21);
+  messageDesc(file_anvil_v1_issue, 24);
 
 /**
  * @generated from message anvil.v1.CreateIssueResponse
@@ -761,7 +861,7 @@ export type CreateIssueResponse = Message<"anvil.v1.CreateIssueResponse"> & {
  * Use `create(CreateIssueResponseSchema)` to create a new message.
  */
 export const CreateIssueResponseSchema: GenMessage<CreateIssueResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 22);
+  messageDesc(file_anvil_v1_issue, 25);
 
 /**
  * @generated from message anvil.v1.ArchiveIssueRequest
@@ -778,7 +878,7 @@ export type ArchiveIssueRequest = Message<"anvil.v1.ArchiveIssueRequest"> & {
  * Use `create(ArchiveIssueRequestSchema)` to create a new message.
  */
 export const ArchiveIssueRequestSchema: GenMessage<ArchiveIssueRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 23);
+  messageDesc(file_anvil_v1_issue, 26);
 
 /**
  * @generated from message anvil.v1.ArchiveIssueResponse
@@ -795,7 +895,7 @@ export type ArchiveIssueResponse = Message<"anvil.v1.ArchiveIssueResponse"> & {
  * Use `create(ArchiveIssueResponseSchema)` to create a new message.
  */
 export const ArchiveIssueResponseSchema: GenMessage<ArchiveIssueResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 24);
+  messageDesc(file_anvil_v1_issue, 27);
 
 /**
  * @generated from message anvil.v1.WatchIssueRequest
@@ -812,7 +912,7 @@ export type WatchIssueRequest = Message<"anvil.v1.WatchIssueRequest"> & {
  * Use `create(WatchIssueRequestSchema)` to create a new message.
  */
 export const WatchIssueRequestSchema: GenMessage<WatchIssueRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 25);
+  messageDesc(file_anvil_v1_issue, 28);
 
 /**
  * @generated from message anvil.v1.WatchIssueResponse
@@ -829,7 +929,7 @@ export type WatchIssueResponse = Message<"anvil.v1.WatchIssueResponse"> & {
  * Use `create(WatchIssueResponseSchema)` to create a new message.
  */
 export const WatchIssueResponseSchema: GenMessage<WatchIssueResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 26);
+  messageDesc(file_anvil_v1_issue, 29);
 
 /**
  * @generated from message anvil.v1.Proposal
@@ -901,7 +1001,7 @@ export type Proposal = Message<"anvil.v1.Proposal"> & {
  * Use `create(ProposalSchema)` to create a new message.
  */
 export const ProposalSchema: GenMessage<Proposal> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 27);
+  messageDesc(file_anvil_v1_issue, 30);
 
 /**
  * @generated from message anvil.v1.WatchProposalsRequest
@@ -914,7 +1014,7 @@ export type WatchProposalsRequest = Message<"anvil.v1.WatchProposalsRequest"> & 
  * Use `create(WatchProposalsRequestSchema)` to create a new message.
  */
 export const WatchProposalsRequestSchema: GenMessage<WatchProposalsRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 28);
+  messageDesc(file_anvil_v1_issue, 31);
 
 /**
  * @generated from message anvil.v1.WatchProposalsResponse
@@ -931,7 +1031,7 @@ export type WatchProposalsResponse = Message<"anvil.v1.WatchProposalsResponse"> 
  * Use `create(WatchProposalsResponseSchema)` to create a new message.
  */
 export const WatchProposalsResponseSchema: GenMessage<WatchProposalsResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 29);
+  messageDesc(file_anvil_v1_issue, 32);
 
 /**
  * @generated from message anvil.v1.DecideProposalRequest
@@ -960,7 +1060,7 @@ export type DecideProposalRequest = Message<"anvil.v1.DecideProposalRequest"> & 
  * Use `create(DecideProposalRequestSchema)` to create a new message.
  */
 export const DecideProposalRequestSchema: GenMessage<DecideProposalRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 30);
+  messageDesc(file_anvil_v1_issue, 33);
 
 /**
  * @generated from message anvil.v1.DecideProposalResponse
@@ -973,7 +1073,7 @@ export type DecideProposalResponse = Message<"anvil.v1.DecideProposalResponse"> 
  * Use `create(DecideProposalResponseSchema)` to create a new message.
  */
 export const DecideProposalResponseSchema: GenMessage<DecideProposalResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 31);
+  messageDesc(file_anvil_v1_issue, 34);
 
 /**
  * @generated from message anvil.v1.LinkIssuePrRequest
@@ -997,7 +1097,7 @@ export type LinkIssuePrRequest = Message<"anvil.v1.LinkIssuePrRequest"> & {
  * Use `create(LinkIssuePrRequestSchema)` to create a new message.
  */
 export const LinkIssuePrRequestSchema: GenMessage<LinkIssuePrRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 32);
+  messageDesc(file_anvil_v1_issue, 35);
 
 /**
  * @generated from message anvil.v1.LinkIssuePrResponse
@@ -1010,7 +1110,7 @@ export type LinkIssuePrResponse = Message<"anvil.v1.LinkIssuePrResponse"> & {
  * Use `create(LinkIssuePrResponseSchema)` to create a new message.
  */
 export const LinkIssuePrResponseSchema: GenMessage<LinkIssuePrResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_issue, 33);
+  messageDesc(file_anvil_v1_issue, 36);
 
 /**
  * @generated from enum anvil.v1.Decision

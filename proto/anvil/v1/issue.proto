@@ -147,6 +147,32 @@ message GetIssueResponse {
   repeated IssueLink links = 6;
   // The issue's body as sanitized HTML.
   string body_html = 7;
+  // The time in each state, from its history.
+  Stats stats = 8;
+}
+
+// Time in each state, and lead and cycle time (anvil_core::stats). Kept locally, never sent anywhere.
+message Stats {
+  // Oldest first.
+  repeated StatsStretch timeline = 1;
+  // Each state once, in order of first entry, with its total time (the current one up to now).
+  repeated StatsTotal totals = 2;
+  // From the first stretch to the end, when it ended done; 0 while it hasn't.
+  int64 lead_ms = 3;
+  // From the first working state to the end; 0 without either.
+  int64 cycle_ms = 4;
+}
+
+message StatsStretch {
+  string state = 1;
+  int64 started_ms = 2;
+  // 0 while it lasts.
+  int64 ended_ms = 3;
+}
+
+message StatsTotal {
+  string state = 1;
+  int64 ms = 2;
 }
 
 message SaveIssueRequest {

@@ -250,6 +250,10 @@ mentions it outside Anvil unless the reader files it.
   recorded a change; `WatchIssue` reads the issue again on each move. The revision is in memory: a page that reconnects
   after a restart reads the whole issue again, so nothing is missed.
 - Goal events are recorded, not yet shown on the goal page.
+- **Stats** (issue 65c23407, 2026-12-13): an issue's time in each state, lead time (first state → closed) and cycle
+  time (in progress → closed) are computed from the ledger's `state` changes (`anvil_core::stats`), not stored, so
+  every past issue has them. GetIssue carries them, the issue page shows them (`Stats.svelte`, reusable for goals,
+  PRs and branches), and the `timings` tool answers them as JSON for evals. They stay in Anvil's database.
 
 ## Session tools, PR links and the draft gate (goals/workflow-in-app, groups 2 and 3)
 

@@ -1600,3 +1600,87 @@ async fn issue_find_by_prefix_title_or_key() {
     let md = tool("issue_history", json!({ "id": "anv-12" })).await;
     assert!(md.contains("Read the board"), "{md}");
 }
+
+/// An issue's stats come from its history: each stretch in a state, each state's total, and lead and cycle time once
+/// closed; GetIssue carries them and the `timings` tool answers them as JSON.
+#[tokio::test]
+async fn an_issue_has_its_time_in_each_state_and_its_lead_and_cycle_time() {
+    let a = setup().await;
+    let work = tempfile::tempdir().unwrap();
+    let session = start(&a.base, "claude", work.path(), "").await;
+    let (_, r) = call(
+        &a.base,
+        "IssueService/CreateIssue",
+        json!({ "cwd": work.path(), "type": "work", "title": "Time it", "body": "B." }),
+    )
+    .await;
+    let id = r["issue"]["id"].as_str().unwrap().to_owned();
+    let set = |state: &'static str| {
+        let (base, id) = (a.base.clone(), id.clone());
+        async move {
+            let (status, r) = call(
+                &base,
+                "IssueService/SetIssueState",
+                json!({ "id": id, "state": state, "evidenceKind": "note", "evidence": "Done." }),
+            )
+            .await;
+            assert_eq!(status, 200, "{r}");
+        }
+    };
+    let stats = || {
+        let (base, id) = (a.base.clone(), id.clone());
+        async move {
+            call(&base, "IssueService/GetIssue", json!({ "id": id }))
+                .await
+                .1["stats"]
+                .clone()
+        }
+    };
+    let open = stats().await;
+    assert_eq!(open["timeline"][0]["state"], "open", "{open}");
+    assert!(
+        open.get("leadMs").is_none(),
+        "not closed: no lead time: {open}"
+    );
+
+    set("in_progress").await;
+    set("closed").await;
+    let s = stats().await;
+    let states: Vec<&str> = s["timeline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(states, ["open", "in_progress", "closed"], "{s}");
+    let at = |i: usize, k: &str| {
+        s["timeline"][i][k]
+            .as_str()
+            .map_or(0, |v| v.parse::<i64>().unwrap())
+    };
+    assert_eq!(at(0, "endedMs"), at(1, "startedMs"), "{s}");
+    assert_eq!(at(2, "endedMs"), 0, "the current state lasts: {s}");
+    let ms = |k: &str| s[k].as_str().map_or(0, |v| v.parse::<i64>().unwrap());
+    assert_eq!(
+        ms("cycleMs"),
+        at(2, "startedMs") - at(1, "startedMs"),
+        "{s}"
+    );
+    assert_eq!(s["totals"].as_array().unwrap().len(), 3, "{s}");
+
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "timings", "arguments": { "id": &id[..8] },
+                    "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                               "io.modelcontextprotocol/clientCapabilities": {} } } });
+    let got: Value = serde_json::from_str(&answer(
+        &mcp(&a.socket(), Some(&a.token()), &session, body).await,
+    ))
+    .unwrap();
+    assert_eq!(got["issue"], id.as_str());
+    assert_eq!(got["timeline"][1]["state"], "in_progress", "{got}");
+    assert_eq!(
+        got["lead_ms"].as_i64().unwrap(),
+        at(2, "startedMs") - at(0, "startedMs"),
+        "{got}"
+    );
+}

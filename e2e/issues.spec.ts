@@ -424,6 +424,13 @@ test('a saved issue is typed, parked, reopened, commented on and closed with evi
 		await expect(timeline.filter({ hasText: 'open → parked' })).toContainText('Reason: After the redesign.');
 		await expect(timeline.filter({ hasText: 'parked → open' })).toHaveCount(1);
 		await expect(timeline.filter({ hasText: 'open → closed' })).toContainText('Evidence (note): Fixed by hand.');
+		// Stats: each state's time, in order of first entry, and a lead time once closed (no cycle: never in progress).
+		const stats = page.getByTestId('stats');
+		await expect(stats.getByTestId('stats-total')).toHaveText([/^Open \d+s$/, /^Parked \d+s$/, /^Closed \d+s$/]);
+		await expect(stats.getByTestId('stats-lead')).toHaveText(/^Lead time \d+s$/);
+		await expect(stats.getByTestId('stats-cycle')).toHaveCount(0);
+		await stats.getByRole('button', { name: 'Timeline' }).click();
+		await expect(stats.getByRole('list', { name: 'Stats timeline' }).getByRole('listitem')).toHaveCount(4);
 
 		// Goals shows it in its repository's lane as a closed bug; archived, it leaves the board.
 		await page.goto('/goals');

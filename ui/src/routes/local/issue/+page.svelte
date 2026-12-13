@@ -14,6 +14,7 @@
 	import type { Goal } from '../../../client/anvil/v1/goal_pb.ts';
 	import IssueActions from '#lib/IssueActions.svelte';
 	import IssueState from '#lib/IssueState.svelte';
+	import Stats from '#lib/Stats.svelte';
 	import { btn, input, SplitButton, tag, toneText, Toolbar } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
 	import { fences } from '#lib/diagrams/fences.ts';
@@ -288,6 +289,9 @@
 						</div>
 					{/if}
 				</div>
+				{#if got.stats?.timeline.length}
+					<Stats stats={got.stats} tones={{ open: 'muted', in_progress: 'warn', closed: 'open', parked: 'draft' }} words={{ open: 'Open', in_progress: 'In progress', closed: 'Closed', parked: 'Parked' }} />
+				{/if}
 			</section>
 
 			<section aria-label="Issue" class="border-b border-border/50">
