@@ -990,6 +990,25 @@ async fn a_red_ci_run_is_an_inbox_card_until_green() {
     // Once per run: nothing new, nothing recorded.
     assert_eq!(t.check().await, 0);
 
+    // Its goal done (the PR merged): the PR's card goes at once, before the watcher's next pass; main's stays.
+    let pool = &t.a.actors.pool;
+    sqlx::query("UPDATE goals SET progress = 'done' WHERE id = 'g'")
+        .execute(pool)
+        .await
+        .unwrap();
+    // Anvil records a goal done in its ledger, which the inbox follows; a thread's ledger event stands in for it.
+    let repo = t.repo.to_str().unwrap();
+    let nudge = json!({ "repo": repo, "subject": "Nudge", "body": "Hi", "tags": [] });
+    t.a.call("InboxService/StartThread", nudge.clone()).await;
+    let cards = t.cards_until(|c| c.len() == 1).await;
+    assert_eq!(cards[0]["target"], "main");
+    sqlx::query("UPDATE goals SET progress = 'ready' WHERE id = 'g'")
+        .execute(pool)
+        .await
+        .unwrap();
+    t.a.call("InboxService/StartThread", nudge).await;
+    t.cards_until(|c| c.len() == 2).await;
+
     // Green on the PR clears its card; main's stays red.
     t.run(PR_HEAD, 7, "success", 2, "");
     assert_eq!(t.check().await, 1);

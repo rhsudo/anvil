@@ -251,8 +251,17 @@ async fn asked_steps(pool: &SqlitePool) -> Result<Vec<InboxStep>, AppError> {
         .collect())
 }
 
-/// Each CI target's last run while it is red (`local::notify::cards`), newest first.
+/// Each CI target's last run while it is red (`local::notify::cards`), newest first. A PR's card shows only while a
+/// live goal has that PR: once it merges or closes the card goes at once, not at the watcher's next pass (which also
+/// can't run signed out).
 async fn ci_cards(pool: &SqlitePool) -> Result<Vec<InboxCi>, AppError> {
+    let live_prs: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT gg.pr_url FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+         WHERE gg.pr_url IS NOT NULL AND gg.state IN ('running', 'closed') \
+         AND g.progress NOT IN ('done', 'ended', 'setup', 'setup_failed')",
+    )
+    .fetch_all(pool)
+    .await?;
     let rows: Vec<(String, String, i64)> = sqlx::query_as(
         "SELECT subject_id, to_json, at_ms FROM events e WHERE subject = 'ci' AND action = 'ci_card' \
          AND id = (SELECT MAX(id) FROM events WHERE subject = 'ci' AND action = 'ci_card' AND subject_id = e.subject_id) \
@@ -265,6 +274,11 @@ async fn ci_cards(pool: &SqlitePool) -> Result<Vec<InboxCi>, AppError> {
         .filter_map(|(id, j, at)| {
             let j: Value = serde_json::from_str(&j).ok()?;
             (j["result"] == "failed").then_some(())?;
+            let pr_gone = j["target"].as_str().is_some_and(|t| t.starts_with('#'))
+                && !live_prs
+                    .iter()
+                    .any(|u| j["url"].as_str() == Some(u.as_str()));
+            (!pr_gone).then_some(())?;
             let text = |v: &Value, k: &str| v[k].as_str().unwrap_or_default().to_owned();
             Some(InboxCi {
                 id,
