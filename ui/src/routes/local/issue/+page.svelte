@@ -17,7 +17,7 @@
 	import { btn, input, SplitButton, tag, toneText, Toolbar } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
 	import { fences } from '#lib/diagrams/fences.ts';
-	import type { GetIssueResponse, IssueEvent } from '../../../client/anvil/v1/issue_pb.ts';
+	import type { GetIssueResponse, Issue, IssueEvent } from '../../../client/anvil/v1/issue_pb.ts';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	let got = $state<GetIssueResponse>();
@@ -250,7 +250,7 @@
 			<section aria-label="Status" class="border-b border-border/50">
 				<div class={bar}><h2 class={heading}>Status</h2></div>
 				<div class="flex flex-col gap-2.5 px-6 py-3.5">
-					<IssueActions issue={i} />
+					<IssueActions issue={i} onchange={(x: Issue) => { if (got) got.issue = x; }} />
 					{#if i.state}<IssueState issue={i} />{/if}
 					<!-- The PRs that close the issue when all have merged; + Link PR opens its field below, as Close… does. -->
 					<div class="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-4" aria-label="Pull requests" role="group">
