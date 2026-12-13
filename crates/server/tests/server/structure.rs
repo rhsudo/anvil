@@ -5,9 +5,8 @@
 //! The files are the donor's `src/scope.ts` and `src/store.rs` from its syntax-scope fixture
 //! (`crates/core/tests/support/syntax_scope_fixture.rs`); the expected crumbs are the ones its unit test asserts.
 
-#[path = "../../../core/tests/support/syntax_scope_fixture.rs"]
-mod fixture;
 use crate::support;
+use crate::syntax_scope_fixture as fixture;
 
 use serde_json::{Value, json};
 use support::*;

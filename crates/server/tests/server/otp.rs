@@ -29,7 +29,7 @@ struct Then(i64);
 /// Replies `n` from a worker; with `None`, the worker panics.
 struct Off(Option<i64>);
 /// Calls `Get` on its own handle, from the handler or from a worker.
-struct CallSelf {
+struct Reenter {
     from_worker: bool,
 }
 
@@ -42,7 +42,7 @@ anvil_server::requests!(Probe, Call {
     Stop => i64;
     Then => i64;
     Off => i64;
-    CallSelf => Result<i64, CallError>, timeout = INFINITY;
+    Reenter => Result<i64, CallError>, timeout = INFINITY;
 });
 
 struct Add(i64);
@@ -139,12 +139,12 @@ impl HandleCall<Off> for Probe {
     }
 }
 
-impl HandleCall<CallSelf> for Probe {
+impl HandleCall<Reenter> for Probe {
     async fn handle_call(
         &mut self,
-        CallSelf { from_worker }: CallSelf,
+        Reenter { from_worker }: Reenter,
         me: &Ctx<Self>,
-    ) -> Reply<Self, CallSelf> {
+    ) -> Reply<Self, Reenter> {
         let me = me.handle();
         if from_worker {
             Reply::off(async move { me.send(Get).await })
@@ -640,7 +640,7 @@ async fn a_server_calling_itself_fails_at_once_and_a_worker_may_call_it() {
     // Even with no timeout: the server's own task would be the one to answer.
     let Ok(own) = tokio::time::timeout(
         Duration::from_secs(2),
-        h.send(CallSelf { from_worker: false }),
+        h.send(Reenter { from_worker: false }),
     )
     .await
     else {
@@ -648,7 +648,7 @@ async fn a_server_calling_itself_fails_at_once_and_a_worker_may_call_it() {
     };
     assert_eq!(own, Ok(Err(CallError::Deadlock)));
     // A worker is another task: its call queues like anyone's.
-    assert_eq!(h.send(CallSelf { from_worker: true }).await, Ok(Ok(4)));
+    assert_eq!(h.send(Reenter { from_worker: true }).await, Ok(Ok(4)));
     assert_eq!(h.send(Get).await, Ok(4));
 }
 

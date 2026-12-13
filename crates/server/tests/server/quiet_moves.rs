@@ -3,9 +3,8 @@
 //! moved between two files gets a note at each end and its old copy jumps to the new; a rename with unchanged contents
 //! is flagged from the diff and shows whole on request.
 
-#[path = "../../../core/tests/support/syntax_scope_fixture.rs"]
-mod fixture;
 use crate::support;
+use crate::syntax_scope_fixture as fixture;
 
 use serde_json::{Value, json};
 use support::*;

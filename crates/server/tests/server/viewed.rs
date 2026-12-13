@@ -5,9 +5,8 @@
 //! The files are the donor's syntax-scope fixture (`crates/core/tests/support/syntax_scope_fixture.rs`), as in
 //! `tests/structure.rs`.
 
-#[path = "../../../core/tests/support/syntax_scope_fixture.rs"]
-mod fixture;
 use crate::support;
+use crate::syntax_scope_fixture as fixture;
 
 use serde_json::{Value, json};
 use support::*;
