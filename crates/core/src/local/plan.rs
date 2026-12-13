@@ -17,6 +17,8 @@
 //! - [ ] <what to do> — verify: `<command>`
 //! - [ ] <what the session checks and reports> — verify: evidence
 //!
+//! ## References (optional: outside checkouts with their path and commit, the docs to read; every brief repeats it)
+//!
 //! ## Risks
 //! ```
 
@@ -36,6 +38,9 @@ pub const STEP_LINE: &str = "- [ ] <what to do> — verify: `<command>` (or `ver
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
     pub groups: Vec<Group>,
+    /// The `## References` section's text, as written; empty without one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub references: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -118,6 +123,8 @@ pub fn parse(md: &str, fact_ids: &[String]) -> Result<Plan, Vec<Issue>> {
     // not the parser's.
     let mut in_group = false;
     let mut in_other = false;
+    let mut in_refs = false;
+    let mut references = String::new();
     let issue = |line: usize, path: String, message: String| Issue {
         line,
         path,
@@ -125,6 +132,11 @@ pub fn parse(md: &str, fact_ids: &[String]) -> Result<Plan, Vec<Issue>> {
     };
     for (i, raw) in lines.iter().enumerate() {
         let line = i + 1;
+        if in_refs && (mask[i] || !raw.starts_with("## ")) {
+            references.push_str(raw);
+            references.push('\n');
+            continue;
+        }
         if mask[i] {
             if let Some((_, g)) = groups.last_mut().filter(|_| in_group) {
                 g.summary.push_str(raw);
@@ -133,6 +145,7 @@ pub fn parse(md: &str, fact_ids: &[String]) -> Result<Plan, Vec<Issue>> {
             continue;
         }
         if raw.starts_with("## ") {
+            in_refs = raw.trim_end() == "## References";
             if let Some(c) = GROUP.captures(raw) {
                 let n = c[1].parse().unwrap_or(0);
                 groups.push((
@@ -271,6 +284,7 @@ pub fn parse(md: &str, fact_ids: &[String]) -> Result<Plan, Vec<Issue>> {
                 g
             })
             .collect(),
+        references: references.trim().to_owned(),
     })
 }
 
@@ -315,6 +329,82 @@ pub fn steps(md: &str, n: u32) -> Result<Vec<Step>, Vec<Issue>> {
     } else {
         Err(issues)
     }
+}
+
+/// A token that names a repository path: relative, of path characters only (a SvelteKit route's `[id]/+page` and a
+/// scoped package's `@` too), with a `/` or a file extension. A bare token needs both: prose has slashes and dots of its
+/// own. A quoted one with a `/` but no extension (`origin/main`, `rh/anvil`) is a path only when its first folder is
+/// in the repository (`dir`).
+fn path_like(token: &str, quoted: bool, dir: impl Fn(&str) -> bool) -> bool {
+    static EXT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\.[A-Za-z][A-Za-z0-9]{0,4}$").expect("valid"));
+    let allowed = if quoted { "_./-+[]()@" } else { "_./-+[]@" };
+    let chars = token
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || allowed.contains(c));
+    let relative = !token.starts_with(['/', '-', '.']) || token.starts_with("./");
+    let (slash, ext) = (token.contains('/'), EXT.is_match(token));
+    let kind = match (quoted, slash, ext) {
+        (_, true, true) | (true, false, true) => true,
+        (true, true, false) => token.split('/').next().is_some_and(&dir),
+        _ => false,
+    };
+    chars && relative && !token.contains("..") && kind
+}
+
+/// Every step that cites a repository path `exists` says is missing, unless the step says it makes it ("new",
+/// "create"): one issue each, naming the line and the path. Paths are read from the step's text, not its verify.
+pub fn missing_paths(md: &str, exists: impl Fn(&str) -> bool) -> Vec<Issue> {
+    static MAKES: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b(new|creat\w*)\b").expect("valid"));
+    static QUOTED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`([^`\s]+)`").expect("valid"));
+    let lines: Vec<&str> = md.lines().map(|l| l.trim_end_matches('\r')).collect();
+    let mask = fenced(&lines);
+    let (mut issues, mut group) = (vec![], "plan".to_owned());
+    for (i, raw) in lines.iter().enumerate() {
+        if mask[i] {
+            continue;
+        }
+        if let Some(c) = GROUP.captures(raw) {
+            group = format!("Group {}", &c[1]);
+        }
+        let Some(c) = STEP.captures(raw) else {
+            continue;
+        };
+        let text = &c[1];
+        if MAKES.is_match(text) {
+            continue;
+        }
+        let quoted = QUOTED
+            .captures_iter(text)
+            .map(|q| (q.get(1).expect("group").as_str(), true));
+        let bare = QUOTED
+            .replace_all(text, " ")
+            .split_whitespace()
+            .map(|w| {
+                w.trim_end_matches([',', ';', ':', ')', '.'])
+                    .trim_start_matches('(')
+                    .to_owned()
+            })
+            .collect::<Vec<_>>();
+        let mut seen = vec![];
+        for (token, q) in quoted.chain(bare.iter().map(|w| (w.as_str(), false))) {
+            // A line number after the path (`src/a.rs:42`) is not part of it.
+            let path = token.split(':').next().unwrap_or_default();
+            if path_like(path, q, &exists) && !seen.contains(&path) && !exists(path) {
+                seen.push(path);
+                issues.push(Issue {
+                    line: i + 1,
+                    path: group.clone(),
+                    message: format!(
+                        "This step cites `{path}`, which is not in the repository. Fix the path, or say the step \
+                         creates it (\"new\", \"create\")."
+                    ),
+                });
+            }
+        }
+    }
+    issues
 }
 
 /// The issues as the agent reads them: one per line, with where it is.

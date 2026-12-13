@@ -118,6 +118,9 @@ test('a saved issue is set up as a goal: interview, facts and plan beside the te
 		await interview.getByRole('button', { name: '+ Note' }).click();
 		await typeIn(page, interview, 'Note', 'Only on the Changes tab');
 		await interview.getByRole('button', { name: 'Save', exact: true }).click();
+		// A fourth question shows the agent's reason for asking it.
+		await interview.getByRole('button', { name: 'Which teams?' }).click();
+		await expect(interview.getByTestId('reason')).toHaveText('Why ask: Only the reader knows who reviews big diffs.');
 		await interview.getByRole('button', { name: 'Send answers' }).click();
 		await expect(screen(page)).toContainText('answer: answered');
 		await expect(screen(page)).toContainText('Note: Only on the Changes tab');

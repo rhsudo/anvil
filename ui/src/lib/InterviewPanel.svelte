@@ -15,7 +15,7 @@
 	let { proposal }: { proposal: Proposal } = $props();
 
 	type Option = { id: string; label: string; description?: string };
-	type Question = { id: string; prompt: string; description?: string; options?: Option[]; recommended?: string[]; multiple?: boolean };
+	type Question = { id: string; prompt: string; description?: string; reason?: string; options?: Option[]; recommended?: string[]; multiple?: boolean };
 	type Answer = { selected: string[]; custom: string; note: string; skipped: boolean };
 
 	const questions = $derived<Question[]>((JSON.parse(proposal.json || '{}') as { questions?: Question[] }).questions ?? []);
@@ -130,6 +130,7 @@
 				</button>
 				{#if open}
 					<div class="px-3 pt-1 pb-3">
+						{#if q.reason}<p class="m-0 mb-2.5 text-[12.5px] leading-snug text-[var(--ds-warning)]" data-testid="reason">Why ask: {q.reason}</p>{/if}
 						{#if q.description}<p class="m-0 mb-2.5 text-[12.5px] leading-snug text-muted-foreground">{q.description}</p>{/if}
 						{#if q.recommended?.length && !complete}
 							<div class="mb-2.5 flex items-start gap-2.5 rounded-md bg-muted/40 px-3 py-2" data-testid="recommendation">

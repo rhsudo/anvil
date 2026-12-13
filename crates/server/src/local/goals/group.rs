@@ -553,6 +553,9 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
             );
         }
     }
+    if !plan.references.is_empty() {
+        out += &format!("\n## References\n\n{}\n", plan.references);
+    }
     let earlier: Vec<&GoalGroup> = got.groups.iter().filter(|g| i64::from(g.n) < n).collect();
     if !earlier.is_empty() {
         out += "\n## Earlier groups\n\n";

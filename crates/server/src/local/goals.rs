@@ -24,6 +24,9 @@ use anvil_core::local::terminal::{Kind, uuid_v4};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
 
+/// Interview questions a setup may ask without a reason (each later one names why the code can't answer it).
+const INTERVIEW_LIMIT: usize = 3;
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1270,7 +1273,15 @@ impl GoalsServer {
                 .start_session(StartSession {
                     kind: kind.to_owned(),
                     cwd: cwd.to_owned(),
-                    prompt: prompt.to_owned(),
+                    // shortcut: pi has no sandbox, so only its prompt holds it to reading; drop once b94fa35c lands.
+                    prompt: if parsed == Kind::Pi {
+                        format!(
+                            "{prompt}\n\nYou write no files and make no branches: read the code, and propose \
+                             through Anvil's tools only."
+                        )
+                    } else {
+                        prompt.to_owned()
+                    },
                     command,
                     size: (0, 0),
                     purpose: SETUP.to_owned(),
@@ -1360,9 +1371,11 @@ impl GoalsServer {
             })
             .unwrap_or_default();
         let prompt = format!(
-            "Use the goal-setup skill. Set up a goal for this issue.\n\n# {}\n\n{}{feedback}",
+            "Use the goal-setup skill. Set up a goal for this issue ({issue_id}; issue_history reads its whole \
+             record).\n\n# {}\n\n{}{feedback}{}",
             issue.title,
-            issue.body.trim()
+            issue.body.trim(),
+            crate::local::issues::comments(&got.events)
         );
         let setup = match driver {
             Some(session) => Setup::Driver { kind, session },
@@ -1455,6 +1468,7 @@ impl GoalsServer {
                 summary: issue.body.trim().to_owned(),
                 ..Default::default()
             }],
+            ..Default::default()
         };
         let mut tx = crate::begin(self.pool()).await?;
         let (id, started) = insert_goal(
@@ -1588,7 +1602,7 @@ impl GoalsServer {
             })?;
         let mut md = String::from("# Interview\n");
         let mut ids = std::collections::HashSet::new();
-        for q in list {
+        for (i, q) in list.iter().enumerate() {
             let prompt = q["prompt"].as_str().unwrap_or_default();
             let id = q["id"].as_str().unwrap_or_default();
             if id.is_empty() || prompt.is_empty() {
@@ -1611,7 +1625,30 @@ impl GoalsServer {
                     )));
                 }
             }
+            // The reader can accept every question as is; past three, the agent says why the code can't answer it.
+            let recommended: Vec<&str> = q["recommended"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            if recommended.is_empty() || !recommended.iter().all(|r| options.contains(r)) {
+                return Err(AppError::Invalid(format!(
+                    "Question {id:?} needs a recommended answer: put the ids of the options you recommend in \
+                     `recommended`."
+                )));
+            }
+            let reason = q["reason"].as_str().unwrap_or_default().trim();
+            if i >= INTERVIEW_LIMIT && reason.is_empty() {
+                return Err(AppError::Invalid(format!(
+                    "Question {id:?} is past the {INTERVIEW_LIMIT}-question limit: give it a `reason` saying why the \
+                     code can't answer it, or drop it."
+                )));
+            }
             md += &format!("\n## {prompt}\n");
+            if !reason.is_empty() {
+                md += &format!("\n_Why ask: {reason}_\n");
+            }
             if let Some(d) = q["description"].as_str() {
                 md += &format!("\n{d}\n");
             }
@@ -1717,13 +1754,25 @@ impl GoalsServer {
             .iter()
             .filter_map(|f| f["id"].as_str().map(str::to_owned))
             .collect();
-        let parsed = plan::parse(markdown, &ids).map_err(|issues| {
-            AppError::Invalid(format!(
-                "refused: the plan has {} issue(s). Fix every one and call propose_plan again.\n\n{}",
-                issues.len(),
-                plan::issues_text(&issues)
-            ))
-        })?;
+        let cwd: String = sqlx::query_scalar("SELECT cwd FROM goals WHERE id = ?")
+            .bind(&goal)
+            .fetch_one(self.pool())
+            .await?;
+        let root = std::path::Path::new(&cwd);
+        let missing = plan::missing_paths(markdown, |p| root.join(p).exists());
+        let parsed = match (plan::parse(markdown, &ids), missing.is_empty()) {
+            (Ok(parsed), true) => parsed,
+            (parsed, _) => {
+                let mut issues = parsed.err().unwrap_or_default();
+                issues.extend(missing);
+                issues.sort_by_key(|i| i.line);
+                return Err(AppError::Invalid(format!(
+                    "refused: the plan has {} issue(s). Fix every one and call propose_plan again.\n\n{}",
+                    issues.len(),
+                    plan::issues_text(&issues)
+                )));
+            }
+        };
         let n = self
             .put_stage(
                 session,
@@ -2097,10 +2146,11 @@ impl GoalsServer {
                 "Only an ended or done goal can be continued.".into(),
             ));
         }
-        let issue = self.issues.get(&g.issue_id).await?;
-        let issue = issue.issue.as_option().cloned().unwrap_or_default();
+        let got = self.issues.get(&g.issue_id).await?;
+        let issue = got.issue.as_option().cloned().unwrap_or_default();
         let mut prompt = format!(
-            "Use the goal-setup skill. Set up a goal that continues the goal \"{}\" ({}{}).\n\n# The issue: {}\n\n{}\n",
+            "Use the goal-setup skill. Set up a goal that continues the goal \"{}\" ({}{}).\n\n# The issue: {} ({}; \
+             issue_history reads its whole record)\n\n{}{}\n",
             g.title,
             g.progress,
             if g.ended_reason.is_empty() {
@@ -2109,7 +2159,9 @@ impl GoalsServer {
                 format!(": {}", g.ended_reason)
             },
             issue.title,
-            issue.body.trim()
+            g.issue_id,
+            issue.body.trim(),
+            crate::local::issues::comments(&got.events)
         );
         let list = |state: &str| -> String {
             old.groups

@@ -1436,7 +1436,7 @@ impl TerminalsServer {
         let added = match purpose {
             "" => self.shared.cli.terminal_args(kind),
             REPO => self.shared.cli.repo_args(kind),
-            _ => self.shared.cli.purpose_args(kind, cwd),
+            _ => self.shared.cli.purpose_args(kind, purpose, cwd),
         };
         if !argv.is_empty() {
             let at = argv

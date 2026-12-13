@@ -13,6 +13,10 @@ You propose each through Anvil's tools. Anvil shows it beside this terminal and 
 
 Anything else that needs the reader (a question, a decision, a blocker) goes to Anvil's inbox with **inbox_send**, in a thread for this repository; messages for you arrive on their own.
 
+**Read the whole record.** The first message has the issue's title, body and comments, oldest first; decisions made after the issue was written are in the comments and win over the body. Call **issue_history** with the issue's id for the rest of its record (its stages, evidence and changes).
+
+**Stay in bounds.** Read only this repository and what the plan's References name. Never search the disk (`find`, `ls -R`, `du` or `fd` over `/` or `~`) and never look for credentials, keys or tokens. When a tool or a path you need is missing, ask the reader with **inbox_send**: say what you need and why, and go on with what you have.
+
 ## 1. Restate
 
 Say back what the goal is in two or three sentences. If the issue is vague, explore the code briefly first to ground it. Wait for the reader to confirm or correct you.
@@ -34,7 +38,8 @@ Say back what the goal is in two or three sentences. If the issue is vague, expl
 The issue's own interview already asked most of what matters. Call `propose_interview` only when the issue, the conversation so far and the code leave questions only the reader can answer. For a small goal, go straight to facts.
 
 When you do:
-- Send few, high-leverage questions. Each has options, and the ids of the options you recommend in `recommended`.
+- Send few, high-leverage questions. Each has options, and the ids of the options you recommend in `recommended`: a recommendation the reader can accept as is. Anvil refuses a question without one.
+- Three questions is the limit. A fourth or later question needs a `reason` saying why the code can't answer it; the reader sees it with the question, and Anvil refuses the question without one.
 - Never ask what you can infer or find in the code.
 - Areas that usually matter:
   - what changes, and for whom;
@@ -83,6 +88,11 @@ Facts: 3
 
 - [ ] <what to do> — verify: `<command>`
 
+## References
+
+- <an outside checkout the work reads: its path and commit>
+- <a doc to read: its path or URL>
+
 ## Risks
 
 - <what could go wrong, and what you will do then>
@@ -93,8 +103,10 @@ The rules Anvil checks:
 - Every step is one line: `- [ ] <text> — verify: \`<command>\`` or `— verify: evidence`.
   - A command runs in the repository and passes when it exits 0.
   - A fact marked `automated` needs a real command; use `evidence` only where no command can check it: the session checks it itself and says what it saw. No step waits on the reader (`verify: manual` is refused).
+- A path a step cites (`src/x.rs`, or a bare path with a `/` and an extension) exists in the repository, unless the step says it makes it ("new", "create").
 - `Facts:` names accepted fact ids only, and every accepted fact is in some group.
 - Code blocks are ignored, so examples are safe inside them.
+- `## References` is optional: name each outside checkout (path and commit) and doc the groups need. Every group's brief repeats it, so a group session reads it instead of searching.
 
 The tool's answer:
 - **refused**: every issue with its line. Fix all of them and call `propose_plan` again. The reader never saw that plan.

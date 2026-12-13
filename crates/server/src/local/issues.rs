@@ -2109,15 +2109,45 @@ pub fn export(
     if !events.is_empty() {
         out += "\n## History\n\n";
         for e in events {
-            let who = match e.actor.as_str() {
-                "reader" => "the reader".to_owned(),
-                "session" => format!("session {}", e.actor_ref),
-                _ => e.actor_ref.clone(),
-            };
-            out += &format!("- {} · {who} · {}: {}\n", iso(e.at_ms), e.action, e.to_json);
+            out += &format!(
+                "- {} · {} · {}: {}\n",
+                iso(e.at_ms),
+                who(e),
+                e.action,
+                e.to_json
+            );
         }
     }
     out
+}
+
+fn who(e: &IssueEvent) -> String {
+    match e.actor.as_str() {
+        "reader" => "the reader".to_owned(),
+        "session" => format!("session {}", e.actor_ref),
+        _ => e.actor_ref.clone(),
+    }
+}
+
+/// The issue's comments, oldest first (as `events` are), each with its date and author: a setup prompt's "## Comments"
+/// section, empty when there are none.
+pub fn comments(events: &[IssueEvent]) -> String {
+    let list: String = events
+        .iter()
+        .filter(|e| e.action == "comment")
+        .map(|e| {
+            let body = serde_json::from_str::<serde_json::Value>(&e.to_json)
+                .ok()
+                .and_then(|j| j["body"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            format!("### {}, {}\n\n{}\n\n", iso(e.at_ms), who(e), body.trim())
+        })
+        .collect();
+    if list.is_empty() {
+        String::new()
+    } else {
+        format!("\n\n## Comments, oldest first\n\n{}", list.trim_end())
+    }
 }
 
 fn iso(ms: i64) -> String {
