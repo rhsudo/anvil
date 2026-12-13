@@ -673,8 +673,10 @@ workspace is `vscode-remote`.
   - It tells the sub-tab `ready` or `error`. Until then the sub-tab shows a skeleton and "Starting the workbench…";
     an error shows with a Retry.
   - The iframe also keeps VS Code's CSS and its keys inside its own page.
-- **The sub-tab** is leftmost and the default on a Local changes tab. It mounts on first view and stays mounted, so
-  switching to Changes and back keeps the workbench.
+- **The sub-tab** is the last on a Local changes tab (`?tab=workbench`), after Changes, Commits, Guide and Review.
+  *Amended 2026-12-13:* it was leftmost and the default; the reader made Changes the default, and the four review tabs
+  keep a PR page's order. It mounts on first view and stays mounted, so switching to Changes and back keeps the
+  workbench.
 
 ## Workbench extensions and keys (decided 2026-12-10; goal "Port Chase", group 3)
 
