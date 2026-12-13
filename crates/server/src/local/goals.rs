@@ -7,7 +7,7 @@ mod verify;
 
 pub use verify::{Concluded, verify_status};
 
-pub use group::finish::finish_group;
+pub use group::finish::{finish_group, fix_round};
 
 use std::collections::{HashMap, HashSet};
 
@@ -887,6 +887,10 @@ pub mod goal {
         pub session: String,
         pub notes: String,
     }
+    /// finish_group from a session whose goal's last round was rejected: its fix (`None`: it runs a group).
+    pub struct FixBegin {
+        pub session: String,
+    }
     pub struct FinishStep {
         pub session: String,
         pub goal: String,
@@ -947,9 +951,8 @@ pub mod goal {
         pub goal: String,
         pub n: i64,
         pub head: String,
-        /// The review's markdown and how many findings it listed.
-        pub review: Option<(String, i64)>,
-        pub ci: Option<Value>,
+        /// CI's state there (green, red, none) and its red jobs.
+        pub ci: Value,
     }
     pub struct VerifyReport {
         pub session: String,
@@ -957,11 +960,6 @@ pub mod goal {
     pub struct RecordFact {
         pub session: String,
         pub fact: Value,
-    }
-    pub struct RecordFindingVerdicts {
-        pub session: String,
-        /// One entry per finding: finding (its number), verdict, evidence.
-        pub verdicts: Value,
     }
     pub struct Conclude {
         pub session: String,
@@ -983,10 +981,9 @@ pub mod goal {
     pub struct StopVerify {
         pub goal_id: String,
     }
-    /// Backward: the goal's last group, closed, runs again for the verifier `session`'s rejected round.
-    pub struct Reopen {
+    /// Backward: the goal's last group, which stays closed while its session fixes a rejected round.
+    pub struct Fixer {
         pub goal_id: String,
-        pub session: String,
     }
 
     // Infinity: Set up and Continue start a CLI through the terminals server, and every call may queue behind one.
@@ -1015,6 +1012,7 @@ pub mod goal {
         RecordPlan => Result<(), AppError>, timeout = INFINITY;
         AddSteps => Result<Vec<String>, AppError>, timeout = INFINITY;
         FinishBegin => Result<super::group::finish::Job, AppError>, timeout = INFINITY;
+        FixBegin => Result<Option<super::group::finish::Fix>, AppError>, timeout = INFINITY;
         FinishStep => Result<(), AppError>, timeout = INFINITY;
         FinishEnd => (), timeout = INFINITY;
         RecordVerdicts => Result<(), AppError>, timeout = INFINITY;
@@ -1030,10 +1028,9 @@ pub mod goal {
         StopRound => Result<(), AppError>, timeout = INFINITY;
         VerifyReport => Result<String, AppError>, timeout = INFINITY;
         RecordFact => Result<(), AppError>, timeout = INFINITY;
-        RecordFindingVerdicts => Result<(), AppError>, timeout = INFINITY;
         Conclude => Result<super::verify::Concluded, AppError>, timeout = INFINITY;
         ReadyPr => Result<Option<String>, AppError>, timeout = INFINITY;
-        Reopen => Result<verify::Reopened, AppError>;
+        Fixer => Result<verify::Fixer, AppError>;
         Again => Result<Option<String>, AppError>;
         ReaderVerify => Result<String, AppError>;
         StopVerify => Result<String, AppError>;

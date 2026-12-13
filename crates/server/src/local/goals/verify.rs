@@ -195,7 +195,7 @@ impl HandleCall<goal::StartVerify> for GoalsServer {
 const VERDICTS: [&str; 3] = ["APPROVE", "REJECT", "INCOMPLETE"];
 
 /// What a round needs from the store: its goal and number, the worktree, the repository on Forgejo (empty without
-/// one), the head its review was recorded at (empty: not yet) and whether its CI there is recorded.
+/// one), the head its CI was recorded at (empty: not yet) and whether that CI is recorded.
 pub struct Round {
     goal: String,
     n: i64,
@@ -205,64 +205,32 @@ pub struct Round {
     ci_known: bool,
 }
 
-/// verify_status: the round's review of the whole PR (the default branch to its head) and its CI at that head, run by
-/// Anvil together, each recorded as soon as it is done: a call that returns while CI still runs keeps the review, so
-/// the next call waits for CI only. Then the round as the verifier reads it.
+/// verify_status: the round's CI at the PR's head, waited for and recorded once (the round runs no review: each group
+/// had its own). Then the round as the verifier reads it.
 pub async fn verify_status(
     goals: &Goals,
-    ai: &crate::ai::review::AiReviews,
     pr: &crate::otp::Handle<crate::review::pr::PrActor>,
     session: &str,
 ) -> Result<String, AppError> {
-    use super::group::finish;
     let round = goals.verify_round(session).await?;
     if !round.ci_known {
-        let wt = round.worktree.as_str();
         let head = match round.head.as_str() {
-            "" => crate::local::git_text(wt, &["rev-parse", "HEAD"]).await?,
+            "" => crate::local::git_text(&round.worktree, &["rev-parse", "HEAD"]).await?,
             h => h.to_owned(),
         };
-        let review = async {
-            if !round.head.is_empty() {
-                return Ok(());
-            }
-            let main = crate::local::default_branch(wt).await.ok_or_else(|| {
-                AppError::Precondition("The worktree has no default branch to review from.".into())
-            })?;
-            let base = crate::local::git_text(wt, &["merge-base", &main, "HEAD"]).await?;
-            let heads = finish::heads_of(wt, &base, &head).await?;
-            let (key, started) = finish::review_at(ai, wt, &base, &heads, true).await?;
-            // The AI run's findings alone, numbered as listed: a reader's own draft on the same review is not one.
-            let (review, total) =
-                finish::reviewed(ai, wt, &base, &heads, key, started, true).await?;
-            let total = total as i64;
-            goals
-                .record_round(
-                    session,
-                    &round.goal,
-                    round.n,
-                    &head,
-                    Some((review, total)),
-                    None,
-                )
-                .await
-        };
         let repo = (!round.repo.is_empty()).then(|| round.repo.clone());
-        let (ci, reviewed) = tokio::join!(finish::ci_at(pr, repo, &head), review);
-        let again = |e: AppError| match e {
-            AppError::Precondition(m) => {
-                AppError::Precondition(m.replace("finish_group", "verify_status").replace(
-                    "Call verify_status again to run it again.",
-                    "Call verify_status again.",
-                ))
-            }
-            e => e,
-        };
-        reviewed.map_err(again)?;
-        let (ci, red) = ci.map_err(again)?;
+        let (ci, red) =
+            super::group::finish::ci_at(pr, repo, &head)
+                .await
+                .map_err(|e| match e {
+                    AppError::Precondition(m) => {
+                        AppError::Precondition(m.replace("finish_group", "verify_status"))
+                    }
+                    e => e,
+                })?;
         let ci = json!({ "state": ci.as_str(), "red": red });
         goals
-            .record_round(session, &round.goal, round.n, &head, None, Some(ci))
+            .record_round(session, &round.goal, round.n, &head, ci)
             .await?;
     }
     goals.verify_report(session).await
@@ -276,22 +244,20 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// The round's review at `head`, or its CI there: whichever is given.
+    /// The round's CI at `head`.
     async fn record_round(
         &self,
         session: &str,
         goal: &str,
         n: i64,
         head: &str,
-        review: Option<(String, i64)>,
-        ci: Option<Value>,
+        ci: Value,
     ) -> Result<(), AppError> {
         let msg = goal::RecordRound {
             session: session.to_owned(),
             goal: goal.to_owned(),
             n,
             head: head.to_owned(),
-            review,
             ci,
         };
         self.server.send(msg).await.map_err(down)?
@@ -323,19 +289,6 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// record_finding_verdicts: the verifier's verdict on each of the round's review findings.
-    pub async fn record_finding_verdicts(
-        &self,
-        session: &str,
-        verdicts: &Value,
-    ) -> Result<(), AppError> {
-        let msg = goal::RecordFindingVerdicts {
-            session: session.to_owned(),
-            verdicts: verdicts.clone(),
-        };
-        self.server.send(msg).await.map_err(down)?
-    }
-
     /// Forward: the goal's PR gets its approved text (no `WIP:`). Its URL; `None` when the goal has no PR.
     pub async fn ready_pr(&self, goal_id: &str) -> Result<Option<String>, AppError> {
         let msg = goal::ReadyPr {
@@ -344,18 +297,18 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// Backward: the goal's last group runs again in its session (refused once its PR merged or closed).
-    pub async fn reopen(&self, goal_id: &str, session: &str) -> Result<Reopened, AppError> {
-        let msg = goal::Reopen {
+    /// Backward: the goal's last group and its session, which fixes the round's failures (refused once the PR merged
+    /// or closed).
+    pub async fn fixer(&self, goal_id: &str) -> Result<Fixer, AppError> {
+        let msg = goal::Fixer {
             goal_id: goal_id.to_owned(),
-            session: session.to_owned(),
         };
         self.server.send(msg).await.map_err(down)?
     }
 
     /// The PR watcher saw CI finish at `head`: a fresh round starts when the goal is being verified, no round runs,
-    /// its last group is closed (a reopened one starts the next round at its own close), and either `head` is one the
-    /// last round did not verify or CI went red after an approval. True when one started.
+    /// its last group is closed, the last round was not rejected (its fix starts the next round), and either `head` is
+    /// one the last round did not verify or CI went red after an approval. True when one started.
     pub async fn verify_on_ci(
         &self,
         goal_id: &str,
@@ -408,20 +361,13 @@ struct RoundRow {
     head: String,
     /// JSON: state (green, red, none) and the red jobs; empty until recorded.
     ci: String,
-    review: String,
     /// JSON: fact id → verdict, evidence, expected, got.
     facts: String,
-    /// JSON: finding number → verdict, evidence.
-    findings: String,
-    findings_total: i64,
 }
 
-/// The finding verdicts a verifier gives (record_finding_verdicts); Confirmed and Partly are open: the builder fixes them.
-const FINDING_VERDICTS: [&str; 4] = ["Confirmed", "Partly", "Not a bug", "Intended"];
-
 /// What a round's record says, by the guard (no model): what is still missing for a conclusion, ids that are not the
-/// goal's, and, once nothing is missing, whether it goes forward (every fact APPROVE, CI green or none, no open
-/// finding) and the failures that send it back.
+/// goal's, and, once nothing is missing, whether it goes forward (every fact APPROVE, CI green or none) and the
+/// failures that send it back.
 #[derive(Debug, Default, PartialEq)]
 struct Assessment {
     missing: Vec<String>,
@@ -433,7 +379,6 @@ struct Assessment {
 /// The guard over a round: `facts` the goal's accepted facts (id, text), the rest as stored on the round.
 fn assess(facts: &[Value], round: &RoundRow) -> Assessment {
     let verdicts: Value = serde_json::from_str(&round.facts).unwrap_or_else(|_| json!({}));
-    let findings: Value = serde_json::from_str(&round.findings).unwrap_or_else(|_| json!({}));
     let ci: Value = serde_json::from_str(&round.ci).unwrap_or_default();
     let mut a = Assessment::default();
     let ids: Vec<&str> = facts.iter().filter_map(|f| f["id"].as_str()).collect();
@@ -470,25 +415,6 @@ fn assess(facts: &[Value], round: &RoundRow) -> Assessment {
         )),
         Some(_) => {}
     }
-    for (k, _) in findings.as_object().into_iter().flatten() {
-        if !k
-            .parse::<i64>()
-            .is_ok_and(|f| (1..=round.findings_total).contains(&f))
-        {
-            a.unknown.push(format!("finding {k}"));
-        }
-    }
-    for f in 1..=round.findings_total {
-        let v = &findings[f.to_string()];
-        match v["verdict"].as_str() {
-            None => a.missing.push(format!("finding {f}")),
-            Some(verdict @ ("Confirmed" | "Partly")) => a.failures.push(format!(
-                "Finding {f} of the review is {verdict}: {}",
-                v["evidence"].as_str().unwrap_or_default()
-            )),
-            Some(_) => {}
-        }
-    }
     a.forward = a.missing.is_empty() && a.unknown.is_empty() && a.failures.is_empty();
     a
 }
@@ -497,8 +423,7 @@ impl GoalsServer {
     /// The running round `session` verifies.
     async fn round_of(&self, session: &str) -> Result<RoundRow, AppError> {
         sqlx::query_as(
-            "SELECT goal_id, n, head, ci, review, facts, findings, findings_total FROM verify_rounds \
-             WHERE session_id = ? AND ended_ms IS NULL",
+            "SELECT goal_id, n, head, ci, facts FROM verify_rounds WHERE session_id = ? AND ended_ms IS NULL",
         )
         .bind(session)
         .fetch_optional(self.pool())
@@ -713,45 +638,24 @@ impl HandleCall<goal::RecordRound> for GoalsServer {
         m: goal::RecordRound,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::RecordRound> {
-        // Each part is written once: a second call that raced the first changes nothing and records nothing.
+        // Written once: a second call that raced the first changes nothing and records nothing.
         let done = async {
             let mut tx = crate::begin(self.pool()).await?;
-            let (written, action, to) = match (&m.review, &m.ci) {
-                (Some((review, total)), _) => (
-                    sqlx::query(
-                        "UPDATE verify_rounds SET head = ?, review = ?, findings_total = ? \
-                         WHERE goal_id = ? AND n = ? AND head = ''",
-                    )
-                    .bind(&m.head)
-                    .bind(review)
-                    .bind(total)
-                    .bind(&m.goal)
-                    .bind(m.n)
-                    .execute(&mut *tx)
-                    .await?,
-                    "verify_review",
-                    json!({ "round": m.n, "head": m.head, "review": review, "findings": total }),
-                ),
-                (None, Some(ci)) => (
-                    sqlx::query(
-                        "UPDATE verify_rounds SET ci = ? WHERE goal_id = ? AND n = ? AND head = ? AND ci = ''",
-                    )
-                    .bind(ci.to_string())
-                    .bind(&m.goal)
-                    .bind(m.n)
-                    .bind(&m.head)
-                    .execute(&mut *tx)
-                    .await?,
-                    "verify_ci",
-                    json!({ "round": m.n, "head": m.head, "ci": ci }),
-                ),
-                (None, None) => return Ok(()),
-            };
+            let written = sqlx::query(
+                "UPDATE verify_rounds SET head = ?, ci = ? WHERE goal_id = ? AND n = ? AND ci = ''",
+            )
+            .bind(&m.head)
+            .bind(m.ci.to_string())
+            .bind(&m.goal)
+            .bind(m.n)
+            .execute(&mut *tx)
+            .await?;
             if written.rows_affected() == 0 {
                 return Ok(());
             }
+            let to = json!({ "round": m.n, "head": m.head, "ci": m.ci });
             let actor = Actor::Session(m.session.clone());
-            ledger::record(&mut tx, &actor, round_change(&m.goal, action, to)).await?;
+            ledger::record(&mut tx, &actor, round_change(&m.goal, "verify_ci", to)).await?;
             self.ledger.commit(tx).await
         };
         Reply::now(done.await)
@@ -820,79 +724,6 @@ impl HandleCall<goal::RecordFact> for GoalsServer {
     }
 }
 
-impl HandleCall<goal::RecordFindingVerdicts> for GoalsServer {
-    async fn handle_call(
-        &mut self,
-        m: goal::RecordFindingVerdicts,
-        _: &Ctx<Self>,
-    ) -> Reply<Self, goal::RecordFindingVerdicts> {
-        let done = async {
-            let round = self.round_of(&m.session).await?;
-            if round.head.is_empty() {
-                return Err(AppError::Precondition(
-                    "The round's review has not run yet: call verify_status first.".into(),
-                ));
-            }
-            if round.findings_total == 0 {
-                return Err(AppError::Precondition(
-                    "The review found nothing: there are no findings to judge.".into(),
-                ));
-            }
-            let given = m
-                .verdicts
-                .as_array()
-                .filter(|v| !v.is_empty())
-                .ok_or_else(|| {
-                    AppError::Invalid(
-                        "Give `verdicts`: one entry per finding (finding, verdict, evidence)."
-                            .into(),
-                    )
-                })?;
-            let mut findings: Value =
-                serde_json::from_str(&round.findings).unwrap_or_else(|_| json!({}));
-            for v in given {
-                let finding = v["finding"].as_i64().unwrap_or_default();
-                if !(1..=round.findings_total).contains(&finding) {
-                    return Err(AppError::Invalid(format!(
-                        "No finding {} in this round's review: its findings are 1 to {}, in the order it lists them.",
-                        v["finding"], round.findings_total
-                    )));
-                }
-                let verdict = v["verdict"].as_str().unwrap_or_default();
-                if !FINDING_VERDICTS.contains(&verdict) {
-                    return Err(AppError::Invalid(format!(
-                        "Finding {finding}: a verdict is Confirmed, Partly, Not a bug or Intended, not {verdict:?}."
-                    )));
-                }
-                let evidence = v["evidence"].as_str().unwrap_or_default().trim();
-                if evidence.is_empty() {
-                    return Err(AppError::Invalid(format!(
-                        "Finding {finding}: a verdict needs its evidence."
-                    )));
-                }
-                findings[finding.to_string()] = json!({ "verdict": verdict, "evidence": evidence });
-            }
-            let mut tx = crate::begin(self.pool()).await?;
-            sqlx::query("UPDATE verify_rounds SET findings = ? WHERE goal_id = ? AND n = ?")
-                .bind(findings.to_string())
-                .bind(&round.goal_id)
-                .bind(round.n)
-                .execute(&mut *tx)
-                .await?;
-            let to = json!({ "round": round.n, "verdicts": given });
-            let actor = Actor::Session(m.session.clone());
-            ledger::record(
-                &mut tx,
-                &actor,
-                round_change(&round.goal_id, "verify_findings", to),
-            )
-            .await?;
-            self.ledger.commit(tx).await
-        };
-        Reply::now(done.await)
-    }
-}
-
 impl HandleCall<goal::VerifyReport> for GoalsServer {
     async fn handle_call(
         &mut self,
@@ -904,8 +735,6 @@ impl HandleCall<goal::VerifyReport> for GoalsServer {
             let facts = self.accepted_facts(&round.goal_id).await?;
             let ci: Value = serde_json::from_str(&round.ci).unwrap_or_default();
             let verdicts: Value = serde_json::from_str(&round.facts).unwrap_or_else(|_| json!({}));
-            let findings: Value =
-                serde_json::from_str(&round.findings).unwrap_or_else(|_| json!({}));
             let mut out = format!(
                 "Round {} at {}.\n\nCI: {}\n",
                 round.n,
@@ -930,30 +759,9 @@ impl HandleCall<goal::VerifyReport> for GoalsServer {
                     ),
                 };
             }
-            out += "\n## Review of the whole PR\n\n";
-            if round.findings_total == 0 {
-                out += "It found nothing.\n";
-            } else {
-                out += &format!(
-                    "{}\n\nIts {} finding(s) are numbered 1 to {} in the order listed above.\n\n### Your verdicts\n\n",
-                    round.review, round.findings_total, round.findings_total
-                );
-                for f in 1..=round.findings_total {
-                    let v = &findings[f.to_string()];
-                    out += &match v["verdict"].as_str() {
-                        Some(verdict) => format!(
-                            "{f}. {verdict} — {}\n",
-                            v["evidence"].as_str().unwrap_or_default()
-                        ),
-                        None => format!("{f}. no verdict yet\n"),
-                    };
-                }
-            }
             let a = assess(&facts, &round);
             out += &match (a.missing.as_slice(), a.unknown.as_slice()) {
-                ([], []) => {
-                    "\nEvery fact and finding has a verdict: call verify_conclude.".to_owned()
-                }
+                ([], []) => "\nEvery fact has a verdict: call verify_conclude.".to_owned(),
                 (missing, unknown) => {
                     let mut left = vec![];
                     if !missing.is_empty() {
@@ -1028,11 +836,6 @@ impl HandleCall<goal::Conclude> for GoalsServer {
                 n: round.n,
                 forward: a.forward,
                 held,
-                review: if a.failures.iter().any(|f| f.starts_with("Finding ")) {
-                    round.review
-                } else {
-                    String::new()
-                },
                 failures: a.failures,
             })
         };
@@ -1094,12 +897,10 @@ pub struct Concluded {
     /// The loop's limit stopped it (why): no group reopens and no session starts; the reader decides.
     pub held: Option<String>,
     pub failures: Vec<String>,
-    /// The round's review when a Confirmed or Partly finding failed it ('' otherwise): its findings, numbered in order.
-    pub review: String,
 }
 
-/// The group a rejected round reopened: it runs again, in its session.
-pub struct Reopened {
+/// Who fixes a rejected round: the goal's last group (it stays closed) and its session.
+pub struct Fixer {
     pub n: i64,
     pub session: String,
 }
@@ -1165,6 +966,10 @@ impl HandleCall<goal::Again> for GoalsServer {
                 return Ok(None);
             };
             if head == m.head && !(m.red && conclusion == "approved") {
+                return Ok(None);
+            }
+            // A rejected round's fix starts the next round itself, with its finish_group.
+            if conclusion == "rejected" {
                 return Ok(None);
             }
             // The last group's CLI, as at its close.
@@ -1263,8 +1068,8 @@ impl HandleCall<goal::StopVerify> for GoalsServer {
     }
 }
 
-impl HandleCall<goal::Reopen> for GoalsServer {
-    async fn handle_call(&mut self, m: goal::Reopen, _: &Ctx<Self>) -> Reply<Self, goal::Reopen> {
+impl HandleCall<goal::Fixer> for GoalsServer {
+    async fn handle_call(&mut self, m: goal::Fixer, _: &Ctx<Self>) -> Reply<Self, goal::Fixer> {
         let done = async {
             // The last group: every other one is closed, done or carried once a verifier runs.
             let last: Option<(i64, String, String, Option<i64>, String)> = sqlx::query_as(
@@ -1276,45 +1081,26 @@ impl HandleCall<goal::Reopen> for GoalsServer {
             .await?;
             let Some((n, state, session, number, url)) = last else {
                 return Err(AppError::Precondition(
-                    "The goal has no group to reopen.".into(),
+                    "The goal has no group to fix.".into(),
                 ));
             };
             // A merged PR made the group done; a PR closed without a merge lost its number but kept its url.
             if state == "done" {
                 return Err(AppError::Precondition(format!(
-                    "The goal's pull request has merged: group {n} is done and is not reopened."
+                    "The goal's pull request has merged: group {n} is done and is not fixed."
                 )));
             }
             if number.is_none() && !url.is_empty() {
                 return Err(AppError::Precondition(format!(
-                    "The goal's pull request {url} was closed without a merge: group {n} is not reopened."
+                    "The goal's pull request {url} was closed without a merge: group {n} is not fixed."
                 )));
             }
             if state != "closed" {
                 return Err(AppError::Precondition(format!(
-                    "Group {n} is {state}, not closed: there is nothing to reopen."
+                    "Group {n} is {state}, not closed: there is nothing to fix after it."
                 )));
             }
-            // finish_group runs again before its Close (its review is kept, so the run is a retest: CI only).
-            let mut tx = crate::begin(self.pool()).await?;
-            sqlx::query(
-                "UPDATE goal_groups SET state = 'running', finished_head = '', finishing = '' \
-                 WHERE goal_id = ? AND n = ? AND state = 'closed'",
-            )
-            .bind(&m.goal_id)
-            .bind(n)
-            .execute(&mut *tx)
-            .await?;
-            let change = super::group::group_change(
-                &m.goal_id,
-                n,
-                "group",
-                json!({ "state": "closed" }),
-                json!({ "state": "running", "by": "verifier" }),
-            );
-            ledger::record(&mut tx, &Actor::Session(m.session.clone()), change).await?;
-            self.ledger.commit(tx).await?;
-            Ok(Reopened { n, session })
+            Ok(Fixer { n, session })
         };
         Reply::now(done.await)
     }
@@ -1324,7 +1110,7 @@ impl HandleCall<goal::Reopen> for GoalsServer {
 mod tests {
     use super::*;
 
-    fn round(facts: Value, ci: &str, total: i64, findings: Value) -> RoundRow {
+    fn round(facts: Value, ci: &str) -> RoundRow {
         RoundRow {
             goal_id: "g".into(),
             n: 1,
@@ -1334,46 +1120,40 @@ mod tests {
             } else {
                 json!({ "state": ci, "red": "- ci: failed (job_log job 7)\n" }).to_string()
             },
-            review: String::new(),
             facts: facts.to_string(),
-            findings: findings.to_string(),
-            findings_total: total,
         }
     }
 
-    /// A verdict on a fact the goal no longer has (its facts changed), or on a finding the review didn't list, is
-    /// named, and the round cannot conclude on it.
+    /// A verdict on a fact the goal no longer has (its facts changed) is named, and the round cannot conclude on it.
     #[test]
-    fn verdicts_on_ids_the_goal_or_review_lacks_are_named() {
+    fn verdicts_on_ids_the_goal_lacks_are_named() {
         let facts = vec![json!({ "id": "1" })];
         let a = assess(
             &facts,
             &round(
                 json!({ "1": { "verdict": "APPROVE" }, "7": { "verdict": "APPROVE" } }),
                 "green",
-                1,
-                json!({ "1": { "verdict": "Intended" }, "3": { "verdict": "Intended" } }),
             ),
         );
-        assert_eq!(a.unknown, ["fact 7", "finding 3"]);
+        assert_eq!(a.unknown, ["fact 7"]);
         assert!(a.missing.is_empty() && !a.forward);
     }
 
-    /// Forward only on every fact APPROVE, CI green or none, and no open finding; an INCOMPLETE or red CI is a failure.
+    /// Forward only on every fact APPROVE and CI green or none; an INCOMPLETE or red CI is a failure.
     #[test]
-    fn forward_needs_every_fact_approved_ci_not_red_and_no_open_finding() {
+    fn forward_needs_every_fact_approved_and_ci_not_red() {
         let facts = vec![json!({ "id": "1" }), json!({ "id": "2" })];
         let approved = json!({ "1": { "verdict": "APPROVE" }, "2": { "verdict": "APPROVE" } });
-        assert!(assess(&facts, &round(approved.clone(), "none", 0, json!({}))).forward);
-        let red = assess(&facts, &round(approved.clone(), "red", 0, json!({})));
+        assert!(assess(&facts, &round(approved.clone(), "none")).forward);
+        let red = assess(&facts, &round(approved.clone(), "red"));
         assert_eq!(
             red.failures,
             ["CI is red at abc:\n- ci: failed (job_log job 7)"]
         );
         let incomplete = json!({ "1": { "verdict": "APPROVE" }, "2": { "verdict": "INCOMPLETE", "evidence": "no spec" } });
-        let a = assess(&facts, &round(incomplete, "green", 0, json!({})));
+        let a = assess(&facts, &round(incomplete, "green"));
         assert_eq!(a.failures, ["Fact 2 is INCOMPLETE: no spec"]);
-        let unknown_ci = assess(&facts, &round(approved, "", 0, json!({})));
+        let unknown_ci = assess(&facts, &round(approved, ""));
         assert_eq!(unknown_ci.missing, ["CI at the round's head"]);
     }
 }

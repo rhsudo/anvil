@@ -127,7 +127,7 @@ export type TerminalSession = Message<"anvil.v1.TerminalSession"> & {
   canClose: boolean;
 
   /**
-   * A group session's goal and its group's steps, live.
+   * A group or verifier session's goal; a group session's steps, live.
    *
    * @generated from field: string goal_id = 16;
    */

@@ -67,7 +67,7 @@ message TerminalSession {
   string state = 14;
   // Close is allowed now (New issue: the issue is approved). Decided by Anvil.
   bool can_close = 15;
-  // A group session's goal and its group's steps, live.
+  // A group or verifier session's goal; a group session's steps, live.
   string goal_id = 16;
   repeated GoalStep steps = 17;
   // A group session's running finish_group: tests | base | review; empty when none. Stop is StopFinish.

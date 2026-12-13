@@ -807,28 +807,30 @@ verifier (e00aed9, MIT). Absorbs ANVI-176, ANVI-181 and ANVI-185 (parts).
   deviations, brief or transcript. Its file-editing tools are denied (Claude Code's settings; pi's `anvil-sandbox.ts`),
   and its sandbox writes only temp folders and build caches: its UI build, Vite cache and Playwright results go to
   `ANVIL_BUILD_OUT` in its temp folder, and the debug server serves that build. Its tools are the verifier's and the
-  ledger's only (`verify_status`, `record_fact`, `record_finding_verdicts`, `verify_conclude`).
+  ledger's only (`verify_status`, `record_fact`, `verify_conclude`).
 - **A round** (`verify_rounds`, one row each, ended and never deleted; every write records its ledger event in the same
-  transaction). `verify_status` runs the AI review of the whole PR (the default branch to the head; the AI run's
-  findings only, numbered as listed) and waits for CI at that head, together, recording each as soon as it is done.
-  The verifier records a verdict per fact (APPROVE, REJECT with expected and got, INCOMPLETE) and per finding
-  (Confirmed, Partly, Not a bug, Intended), each with evidence. It runs only the Playwright specs the goal changed: CI
-  runs those only on main.
-- **The guard uses no model.** `verify_conclude` is refused until every fact and finding has a verdict, no id is
-  unknown and CI at the head is known. Approved only with every fact APPROVE, CI green (or none) and no Confirmed or
-  Partly finding; anything else is rejected.
+  transaction). `verify_status` waits for CI at the PR's head and records it. The verifier records a verdict per
+  fact (APPROVE, REJECT with expected and got, INCOMPLETE), each with evidence, proved from CI, the code and its tests.
+  It runs no test itself: its sandbox can't start a browser (Chromium registers a Mach port name, which no sandbox
+  setting allows), so a draft PR's CI runs the Playwright specs it touches (continuous-integration.md).
+  *Changed 2026-12-13:* a round ran an AI review of the whole PR, with a verdict per finding; each group's own review
+  already covered the work, so the round's was dropped as redundant.
+- **The guard uses no model.** `verify_conclude` is refused until every fact has a verdict, no id is unknown and CI
+  at the head is known. Approved only with every fact APPROVE and CI green (or none); anything else is rejected.
 - **Forward:** the PR loses `WIP:`, the verifier writes "Ready to merge" to the reader's inbox, and its session ends.
-- **Backward:** the last group goes from closed to running and its session is resumed (same conversation and
-  worktree). The round's failures reach it as an inbox thread from the verifier that tags it (the reader sees the same
-  thread). Its `finish_group` is a retest (CI only) and its close starts the next round. A PR merged or closed meanwhile
-  reopens nothing; the reader is told.
+- **Backward:** the last group stays closed (its work was finished and reviewed) and its session is resumed (same
+  conversation and worktree). The round's failures reach it as an inbox thread from the verifier that tags it (the
+  reader sees the same thread). Once its fix is committed, its `finish_group` pushes it, with no review, no CI wait and
+  no Close, and starts the next round, which reads CI at the new head; a group session then ends. A PR merged or
+  closed meanwhile gets no fix; the reader is told. *Changed 2026-12-13:* the group went back to running and its
+  `finish_group` ran again (CI wait, then Close) before the next round.
 - **The next round.** The PR watcher hands each CI result it records to the goal: a new head, or red CI once approved,
-  starts a fresh round when none runs and the last group is closed. CI seen in the same look as the PR's merge or close
-  starts none.
+  starts a fresh round when none runs, the last group is closed and the last round was not rejected (its fix starts
+  the next). CI seen in the same look as the PR's merge or close starts none.
 - **The limit.** A fact INCOMPLETE again on the rerun after its backward round, or a third rejected round in a row,
-  ends the round `held`: nothing reopens, no session starts, and an inbox item asks the reader what to do. An approval
+  ends the round `held`: no session is handed the failures, and an inbox item asks the reader what to do. An approval
   or an earlier hold resets the count.
-- **The reader.** The goal page lists each round (head, CI and its red jobs, fact and finding verdicts, the review, the
-  conclusion) with Verify again (`VerifyAgain`, refused while a group or a round runs) and, for a running round, Open
+- **The reader.** The goal page lists each round (head, CI and its red jobs, fact verdicts, the conclusion; an older
+  round's review and finding verdicts too) with Verify again (`VerifyAgain`, refused while a group or a round runs) and, for a running round, Open
   session and Stop (`StopVerify`: it ends `stopped` and its session is cancelled; so does the terminal's Cancel or
   Close).

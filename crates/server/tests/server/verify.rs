@@ -246,10 +246,10 @@ mod round {
             .collect()
     }
 
-    /// The first verify_status runs the PR-wide review and waits for CI at the head; the verifier then records a
-    /// verdict per fact and per finding, each kept with the round and in the ledger.
+    /// The first verify_status waits for CI at the head and runs no review (each group had its own); the verifier
+    /// then records a verdict per fact, each kept with the round and in the ledger.
     #[tokio::test]
-    async fn runs_the_review_and_ci_then_records_fact_and_finding_verdicts() {
+    async fn waits_for_ci_runs_no_review_then_records_fact_verdicts() {
         let a = setup().await;
         let (goal, _, _, wt, _) = last_close(&a).await;
         let (_, verifier) = rounds(&a, &goal).await.remove(0);
@@ -262,29 +262,22 @@ mod round {
         let s = call("verify_status", json!({})).await;
         assert!(s.starts_with(&format!("Round 1 at {head}.")), "{s}");
         assert!(s.contains("CI: green"), "{s}");
-        assert!(s.contains("a.txt loses its first value."), "{s}");
+        assert!(
+            !s.contains("a.txt loses its first value.") && !s.contains("Review"),
+            "{s}"
+        );
         assert!(
             s.contains("- 1: no verdict yet") && s.contains("- 2: no verdict yet"),
             "{s}"
         );
-        assert!(
-            s.contains("Still to record: fact 1, fact 2, finding 1."),
-            "{s}"
-        );
-        // A fresh review of the whole PR: the diff from the default branch, not from the last group's base.
-        let main = git(&wt, &["rev-parse", "--short", "origin/main"]);
-        let prompts = a.pi_prompts();
+        assert!(s.contains("Still to record: fact 1, fact 2."), "{s}");
         assert_eq!(
-            prompts.lines().count(),
-            3,
-            "one review per group, then the round's"
+            a.pi_prompts().lines().count(),
+            2,
+            "one review per group, none for the round"
         );
-        let last = prompts.lines().last().unwrap();
-        assert!(last.contains(&format!("against base '{main}'")), "{last}");
-        let review = events(&a, &goal, "verify_review").await;
         let ci = events(&a, &goal, "verify_ci").await;
-        assert_eq!((review.len(), ci.len()), (1, 1), "{review:?} {ci:?}");
-        assert_eq!(review[0]["head"], head.as_str());
+        assert_eq!(ci.len(), 1, "{ci:?}");
         assert_eq!(
             (ci[0]["head"].as_str(), ci[0]["ci"]["state"].as_str()),
             (Some(head.as_str()), Some("green"))
@@ -295,7 +288,6 @@ mod round {
                 .await
                 .starts_with("Round 1")
         );
-        assert_eq!(events(&a, &goal, "verify_review").await.len(), 1);
         assert_eq!(events(&a, &goal, "verify_ci").await.len(), 1);
 
         for (args, why) in [
@@ -331,18 +323,11 @@ mod round {
         )
         .await;
         assert_eq!(r, "recorded.");
-        let r = call(
-            "record_finding_verdicts",
-            json!({ "verdicts": [{ "finding": 1, "verdict": "Not a bug", "evidence": "a.txt has one value." }] }),
-        )
-        .await;
-        assert_eq!(r, "recorded.");
         let s = call("verify_status", json!({})).await;
         assert!(
             s.contains("- 1: APPROVE — a.txt, CI green")
                 && s.contains("- 2: REJECT — b.txt")
-                && s.contains("1. Not a bug — a.txt has one value.")
-                && s.ends_with("Every fact and finding has a verdict: call verify_conclude."),
+                && s.ends_with("Every fact has a verdict: call verify_conclude."),
             "{s}"
         );
         let facts = events(&a, &goal, "verify_fact").await;
@@ -351,7 +336,6 @@ mod round {
             (facts[1]["fact"].as_str(), facts[1]["expected"].as_str()),
             (Some("2"), Some("a bar"))
         );
-        assert_eq!(events(&a, &goal, "verify_findings").await.len(), 1);
         // The goal page has the round.
         let got = get_goal(&a, &goal).await;
         let r = &got["verifyRounds"][0];
@@ -360,13 +344,7 @@ mod round {
             (Some(1), Some(head.as_str()), Some("green")),
             "{got}"
         );
-        assert!(
-            r["review"]
-                .as_str()
-                .unwrap()
-                .contains("a.txt loses its first value."),
-            "{r}"
-        );
+        assert_eq!(r["review"].as_str().unwrap_or_default(), "", "{r}");
         assert_eq!(r["facts"][1]["factId"], "2", "{r}");
         assert_eq!(
             (
@@ -375,78 +353,7 @@ mod round {
             ),
             (Some("REJECT"), Some("no bar"))
         );
-        assert_eq!(r["findingsTotal"], 1, "{r}");
-        assert_eq!(
-            (
-                r["findingVerdicts"][0]["finding"].as_i64(),
-                r["findingVerdicts"][0]["verdict"].as_str()
-            ),
-            (Some(1), Some("Not a bug")),
-            "{r}"
-        );
-    }
-
-    /// A verify_status that ends while CI still runs (its call dropped) keeps the round's review: the next call waits
-    /// for CI only, and the model is not asked again.
-    #[tokio::test]
-    async fn a_retry_while_ci_runs_keeps_the_review() {
-        let a = setup().await;
-        let (goal, _, _, wt, shared) = last_close(&a).await;
-        let (_, verifier) = rounds(&a, &goal).await.remove(0);
-        a.review_reply(FINDING);
-        let head = git(&wt, &["rev-parse", "HEAD"]);
-        shared
-            .lock()
-            .unwrap()
-            .statuses
-            .insert(head.clone(), vec![support::status(&head, "ci", "pending")]);
-        let (socket, token, v) = (a.socket(), a.token(), verifier.clone());
-        let first =
-            tokio::spawn(async move { mcp(&socket, &token, &v, "verify_status", json!({})).await });
-        let pool = a.pool().await;
-        let mut waited = 0;
-        loop {
-            let review: String =
-                sqlx::query_scalar("SELECT review FROM verify_rounds WHERE goal_id = ?")
-                    .bind(&goal)
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
-            if !review.is_empty() {
-                break;
-            }
-            waited += 1;
-            assert!(waited < 300, "the round's review was never recorded");
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-        first.abort();
-        let asked = a.pi_prompts().lines().count();
-        shared
-            .lock()
-            .unwrap()
-            .statuses
-            .insert(head.clone(), vec![support::status(&head, "ci", "success")]);
-        let s = mcp(
-            &a.socket(),
-            &a.token(),
-            &verifier,
-            "verify_status",
-            json!({}),
-        )
-        .await;
-        assert!(
-            s.contains("CI: green") && s.contains("a.txt loses its first value."),
-            "{s}"
-        );
-        assert_eq!(a.pi_prompts().lines().count(), asked, "no second review");
-        let reviews: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM events WHERE subject_id = ? AND action = 'verify_review'",
-        )
-        .bind(&goal)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(reviews, 1);
+        assert_eq!(r["findingsTotal"].as_i64().unwrap_or_default(), 0, "{r}");
     }
 
     /// The verifier's tools are a verify session's only, and it gets no builder's or setup's tools.
@@ -460,7 +367,6 @@ mod round {
         for t in [
             "verify_status",
             "record_fact",
-            "record_finding_verdicts",
             "verify_conclude",
             "ci_status",
             "job_log",
@@ -468,6 +374,7 @@ mod round {
             assert!(names.contains(&t.to_owned()), "{t}: {names:?}");
         }
         for t in [
+            "record_finding_verdicts",
             "complete_step",
             "finish_group",
             "propose_plan",
@@ -508,15 +415,13 @@ mod conclude {
             .clone()
     }
 
-    /// verify_conclude is refused, naming what is missing, until every fact and finding has a verdict and CI is known;
-    /// a verdict on a finding the review doesn't have is refused. With all APPROVE, green CI and no open finding, the
-    /// round is approved.
+    /// verify_conclude is refused, naming what is missing, until every fact has a verdict and CI is known. With all
+    /// APPROVE and green CI, the round is approved.
     #[tokio::test]
     async fn the_guard_lists_what_is_missing_and_approves_only_a_clean_round() {
         let a = setup().await;
         let (goal, ..) = last_close(&a).await;
         let (_, v) = rounds(&a, &goal).await.remove(0);
-        a.review_reply(FINDING);
         let r = call(&a, &v, "verify_conclude", json!({})).await;
         assert!(
             r.contains("refused") && r.contains("fact 1, fact 2, CI at the round's head"),
@@ -532,38 +437,12 @@ mod conclude {
         .await;
         assert_eq!(r, "recorded.");
         let r = call(&a, &v, "verify_conclude", json!({})).await;
-        assert!(r.contains("still to record: fact 2, finding 1"), "{r}");
-        let r = call(
-            &a,
-            &v,
-            "record_finding_verdicts",
-            json!({ "verdicts": [{ "finding": 2, "verdict": "Not a bug", "evidence": "x" }] }),
-        )
-        .await;
-        assert!(r.contains("No finding 2") && r.contains("1 to 1"), "{r}");
-        let r = call(
-            &a,
-            &v,
-            "record_finding_verdicts",
-            json!({ "verdicts": [{ "finding": 1, "verdict": "Fine", "evidence": "x" }] }),
-        )
-        .await;
-        assert!(
-            r.contains("Confirmed, Partly, Not a bug or Intended"),
-            "{r}"
-        );
+        assert!(r.contains("still to record: fact 2)"), "{r}");
         call(
             &a,
             &v,
             "record_fact",
             json!({ "id": "2", "verdict": "APPROVE", "evidence": "the bar" }),
-        )
-        .await;
-        call(
-            &a,
-            &v,
-            "record_finding_verdicts",
-            json!({ "verdicts": [{ "finding": 1, "verdict": "Intended", "evidence": "one value by design" }] }),
         )
         .await;
         assert_eq!(
@@ -585,15 +464,13 @@ mod conclude {
         assert!(r.contains("verifies no running round"), "{r}");
     }
 
-    /// Anything short of every fact APPROVE, CI green or none, and no Confirmed or Partly finding rejects the round,
-    /// with what failed.
+    /// Anything short of every fact APPROVE and CI green or none rejects the round, with what failed.
     #[tokio::test]
-    async fn a_rejected_fact_red_ci_or_an_open_finding_rejects_the_round() {
-        for case in ["fact", "ci", "finding"] {
+    async fn a_rejected_fact_or_red_ci_rejects_the_round() {
+        for case in ["fact", "ci"] {
             let a = setup().await;
             let (goal, _, _, wt, shared) = last_close(&a).await;
             let (_, v) = rounds(&a, &goal).await.remove(0);
-            a.review_reply(FINDING);
             if case == "ci" {
                 let head = git(&wt, &["rev-parse", "HEAD"]);
                 shared
@@ -617,23 +494,10 @@ mod conclude {
             )
             .await;
             call(&a, &v, "record_fact", fact2).await;
-            let finding = if case == "finding" {
-                "Partly"
-            } else {
-                "Not a bug"
-            };
-            call(
-                &a,
-                &v,
-                "record_finding_verdicts",
-                json!({ "verdicts": [{ "finding": 1, "verdict": finding, "evidence": "traced it" }] }),
-            )
-            .await;
             let r = call(&a, &v, "verify_conclude", json!({})).await;
             let said = match case {
                 "fact" => "Fact 2 is rejected: expected a bar; got no bar.",
-                "ci" => "CI is red at",
-                _ => "Finding 1 of the review is Partly: traced it",
+                _ => "CI is red at",
             };
             assert!(r.starts_with("rejected") && r.contains(said), "{case}: {r}");
             assert_eq!(round(&a, &goal).await["conclusion"], "rejected", "{case}");
@@ -644,7 +508,7 @@ mod conclude {
 mod forward {
     use super::*;
 
-    /// A round with every fact APPROVE, green CI and no open finding goes forward: the PR loses `WIP:`, the reader
+    /// A round with every fact APPROVE and green CI goes forward: the PR loses `WIP:`, the reader
     /// gets an inbox item that it is ready to merge, and the verifier session closes.
     #[tokio::test]
     async fn an_approved_round_makes_the_pr_ready_tells_the_reader_and_ends_the_verifier() {
@@ -656,7 +520,7 @@ mod forward {
             async move { mcp(&a.socket(), &a.token(), &v, name, args).await }
         };
         let s = call("verify_status", json!({})).await;
-        assert!(s.contains("It found nothing."), "{s}");
+        assert!(s.contains("CI: green"), "{s}");
         for id in ["1", "2"] {
             call(
                 "record_fact",
@@ -775,12 +639,13 @@ mod backward {
             .unwrap()
     }
 
-    /// Backward: the last group runs again, its ended session resumed in the same conversation and handed the round's
-    /// failures through the inbox; its finish_group is a retest (CI only) and its close starts the next round.
+    /// Backward: the last group stays closed; its ended session is resumed in the same conversation and handed the
+    /// round's failures through the inbox. Its finish_group pushes the fix with no review and no CI wait, starts the
+    /// next round, and ends the session.
     #[tokio::test]
-    async fn a_rejected_round_resumes_the_last_groups_session_with_the_failures() {
+    async fn a_rejected_round_hands_the_failures_to_the_last_groups_session() {
         let a = setup().await;
-        let (goal, session, _, wt, _shared) = last_close(&a).await;
+        let (goal, session, _, wt, _) = last_close(&a).await;
         session_until(&a.base, &session, |s| {
             s["state"] == "closed" && s["running"] != true
         })
@@ -788,17 +653,15 @@ mod backward {
         let (_, v) = rounds(&a, &goal).await.remove(0);
         let r = reject(&a, &v).await;
         assert!(
-            r.starts_with("rejected") && r.contains("reopened group 2"),
+            r.starts_with("rejected") && r.contains("handed group 2's session the failures"),
             "{r}"
         );
         assert!(
             r.contains("expected b.txt holds c; got b.txt holds b"),
             "{r}"
         );
-        assert_eq!(
-            group_state(&a, &goal).await,
-            ("running".into(), String::new())
-        );
+        let closed = group_state(&a, &goal).await;
+        assert_eq!(closed.0, "closed", "the group is not reopened");
         session_until(&a.base, &session, |s| {
             s["state"] == "running" && s["running"] == true
         })
@@ -819,26 +682,41 @@ mod backward {
         assert_eq!(tags, vec![session.clone()], "handed to the group's session");
         session_until(&a.base, &v, |s| s["state"] == "closed").await;
 
-        // The fix, then finish_group: CI only, and the close starts round 2.
+        // finish_group before a fix commit is refused.
+        let r = finish(&a, &session, "").await;
+        assert!(r.contains("No commit since the rejected round"), "{r}");
+        // The fix, then finish_group: pushed, no review, and round 2 starts at it.
+        let prompts = a.pi_prompts().lines().count();
         std::fs::write(wt.join("b.txt"), "c\n").unwrap();
         git(&wt, &["commit", "-qam", "b holds c"]);
+        let head = git(&wt, &["rev-parse", "HEAD"]);
         let r = finish(&a, &session, "").await;
         assert!(
-            r.starts_with("finished") && r.contains("A verifier session now proves"),
+            r.starts_with("pushed") && r.contains("The next verifier round has started"),
             "{r}"
         );
-        let retest: i64 = sqlx::query_scalar(
+        assert_eq!(a.pi_prompts().lines().count(), prompts, "no review");
+        let rounds = rounds(&a, &goal).await;
+        assert_eq!(rounds.len(), 2, "{rounds:?}");
+        assert_eq!(group_state(&a, &goal).await, closed, "still closed");
+        let finishing: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM events WHERE subject_id = ? AND action = 'finishing' \
-             AND json_extract(to_json, '$.round') = 'retest' AND json_extract(to_json, '$.group') = 2",
+             AND json_extract(to_json, '$.group') = 2 AND id > (SELECT MAX(id) FROM events \
+             WHERE subject_id = ? AND action = 'verify_end')",
         )
+        .bind(&goal)
         .bind(&goal)
         .fetch_one(&a.pool().await)
         .await
         .unwrap();
-        assert_eq!(retest, 1, "the rerun is a retest");
-        let rounds = rounds(&a, &goal).await;
-        assert_eq!(rounds.len(), 2, "{rounds:?}");
-        assert_eq!(group_state(&a, &goal).await.0, "closed");
+        assert_eq!(finishing, 0, "no group finish runs for a fix");
+        let branch = git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]);
+        assert_eq!(
+            git(&wt, &["rev-parse", &format!("origin/{branch}")]),
+            head,
+            "the fix is pushed"
+        );
+        session_until(&a.base, &session, |s| s["state"] == "closed").await;
     }
 
     /// A PR merged or closed meanwhile has nothing to go back to: no group reopens, no session resumes, and the reader
@@ -864,7 +742,7 @@ mod backward {
                 "was closed without a merge"
             };
             assert!(
-                r.starts_with("rejected") && r.contains("No group was reopened") && r.contains(why),
+                r.starts_with("rejected") && r.contains("No session fixes it") && r.contains(why),
                 "{r}"
             );
             let (subject, body, tags) = last_thread(&a).await;
@@ -977,9 +855,9 @@ mod new_head {
         assert_eq!(rounds(&a, &goal).await.len(), 2);
     }
 
-    /// A reopened group starts the next round at its own close: CI on its new head starts none meanwhile.
+    /// A rejected round's fix starts the next round with its finish_group: CI on a new head starts none meanwhile.
     #[tokio::test]
-    async fn a_reopened_group_is_left_to_its_close() {
+    async fn a_rejected_round_is_left_to_its_fix() {
         let a = setup().await;
         let (goal, session, _, wt, shared) = last_close(&a).await;
         session_until(&a.base, &session, |s| {
@@ -999,7 +877,7 @@ mod new_head {
         let fact = json!({ "id": "2", "verdict": "INCOMPLETE", "evidence": "no test" });
         mcp(&a.socket(), &a.token(), &v, "record_fact", fact).await;
         let r = mcp(&a.socket(), &a.token(), &v, "verify_conclude", json!({})).await;
-        assert!(r.contains("reopened group 2"), "{r}");
+        assert!(r.contains("handed group 2's session the failures"), "{r}");
         std::fs::write(wt.join("b.txt"), "c\n").unwrap();
         git(&wt, &["commit", "-qam", "b holds c"]);
         pr_at(&shared, &git(&wt, &["rev-parse", "HEAD"]));
@@ -1032,12 +910,12 @@ mod limit {
         )
     }
 
-    /// The reopened group's fix, `text` in b.txt, and its finish_group: the close starts the next round.
+    /// The fix, `text` in b.txt, and its finish_group: it pushes and starts the next round.
     async fn fix(a: &Anvil, session: &str, wt: &std::path::Path, text: &str) {
         std::fs::write(wt.join("b.txt"), text).unwrap();
         git(wt, &["commit", "-qam", "fix"]);
         let r = finish(a, session, "").await;
-        assert!(r.contains("A verifier session now proves"), "{r}");
+        assert!(r.contains("The next verifier round has started"), "{r}");
         session_until(&a.base, session, |s| {
             s["state"] == "closed" && s["running"] != true
         })
@@ -1101,7 +979,7 @@ mod limit {
         let incomplete =
             json!({ "id": "2", "verdict": "INCOMPLETE", "evidence": "no test proves it" });
         let (_, r) = conclude_with(&a, &goal, incomplete.clone()).await;
-        assert!(r.contains("reopened group 2"), "{r}");
+        assert!(r.contains("handed group 2's session the failures"), "{r}");
         fix(&a, &session, &wt, "c\n").await;
         let (v, r) = conclude_with(&a, &goal, incomplete).await;
         stopped(
@@ -1128,7 +1006,7 @@ mod limit {
         let reject = json!({ "id": "2", "verdict": "REJECT", "evidence": "b.txt", "expected": "z", "got": "b" });
         for text in ["c\n", "d\n"] {
             let (_, r) = conclude_with(&a, &goal, reject.clone()).await;
-            assert!(r.contains("reopened group 2"), "{r}");
+            assert!(r.contains("handed group 2's session the failures"), "{r}");
             fix(&a, &session, &wt, text).await;
         }
         let (v, r) = conclude_with(&a, &goal, reject).await;
@@ -1146,28 +1024,6 @@ mod limit {
             ["rejected", "rejected", "held"]
         );
     }
-}
-
-/// The verifier's review is the AI run's: a draft of the reader's own on the same local review is neither listed nor
-/// numbered as a finding, so each verdict lands on the finding it names.
-#[tokio::test]
-async fn a_readers_own_draft_on_the_review_is_not_a_finding() {
-    let a = setup().await;
-    let (goal, _, _, wt, _) = last_close(&a).await;
-    let (_, v) = rounds(&a, &goal).await.remove(0);
-    a.review_reply(FINDING);
-    let base = git(&wt, &["merge-base", "origin/main", "HEAD"]);
-    let local = json!({ "local": { "path": wt, "mode": "committed", "base": base } });
-    a.ok(
-        "PrService/SaveDraft",
-        json!({ "pr": local, "draft": { "path": "b.txt", "side": "after", "line": 1, "body": "READER-NOTE" } }),
-    )
-    .await;
-    let s = mcp(&a.socket(), &a.token(), &v, "verify_status", json!({})).await;
-    assert!(
-        s.contains("numbered 1 to 1") && !s.contains("READER-NOTE"),
-        "{s}"
-    );
 }
 
 mod again {
