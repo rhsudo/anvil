@@ -1573,6 +1573,16 @@ async fn issue_find_by_prefix_title_or_key() {
         let md = tool("issue_history", json!({ "id": named })).await;
         assert!(md.contains("Read the board"), "{named}: {md}");
     }
+    // So for the tools that change an issue: issue_comment by key, then by prefix.
+    for (named, body) in [("anv-12", "By its key."), (&ids[1][..8], "By a prefix.")] {
+        let r = tool("issue_comment", json!({ "id": named, "body": body })).await;
+        assert_eq!(r, "commented.", "{named}");
+    }
+    let md = tool("issue_history", json!({ "id": &ids[1] })).await;
+    assert!(
+        md.contains("By its key.") && md.contains("By a prefix."),
+        "{md}"
+    );
     // A prefix that fits several (here the empty one) is refused, each named.
     let many = tool("issue_history", json!({ "id": "" })).await;
     assert!(
