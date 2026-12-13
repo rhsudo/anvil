@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './anvil.ts';
 import { choose, combobox } from './combobox.ts';
 
 test('page talks to the service: unary call, event stream, saved setting', async ({ page }) => {

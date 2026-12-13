@@ -1,0 +1,105 @@
+// One Anvil per spec file (issue ee9eb70d): each file starts on a fresh server, database and data folder, so nothing a
+// file leaves behind (sessions, threads, goals, settings) reaches the next. Playwright restarts its worker after a
+// failure; the new worker starts a fresh server too, so a timed-out test can't leak into the rest of its file either.
+// Specs import `test` and `expect` from here, not from '@playwright/test'.
+import { test as base, expect } from '@playwright/test';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const root = join(import.meta.dirname, '..');
+const pin = JSON.parse(readFileSync(join(root, 'packages/workbench/server.json'), 'utf8')) as { vscode: { version: string } };
+const binary = join(process.env.CARGO_TARGET_DIR ?? join(root, 'target'), 'debug/anvil');
+
+type Server = { file: string; url: string; data: string; process: ChildProcess };
+let current: Server | undefined;
+
+/** A port no one listens on now: the OS picks it. */
+function freePort(): Promise<number> {
+	return new Promise((resolve, reject) => {
+		const s = createServer();
+		s.once('error', reject);
+		s.listen(0, '127.0.0.1', () => {
+			const { port } = s.address() as { port: number };
+			s.close(() => resolve(port));
+		});
+	});
+}
+
+async function start(file: string): Promise<Server> {
+	const data = mkdtempSync(join(tmpdir(), 'anvil-e2e-'));
+	// Scratch repositories, the pty socket and the workbench's data live here, removed with the server.
+	process.env.ANVIL_E2E_DATA = data;
+	const pi = join(data, 'pi');
+	mkdirSync(pi, { recursive: true });
+	copyFileSync(join(root, 'tests/fake-pi/models.json'), join(pi, 'models.json'));
+	const addr = `127.0.0.1:${await freePort()}`;
+	const log = openSync(join(data, 'server.log'), 'a');
+	const child = spawn(binary, [], {
+		stdio: ['ignore', log, log],
+		// pi is the fake (tests/fake-pi), never the real one. No session tool installs: they fetch from the network,
+		// and the sessions here run a fake CLI.
+		env: {
+			...process.env,
+			ANVIL_SESSION_TOOLS: 'off',
+			ANVIL_ADDR: addr,
+			ANVIL_DB: join(data, 'anvil.db'),
+			ANVIL_PI: join(root, 'tests/fake-pi/fake-pi.mjs'),
+			ANVIL_PI_DIR: pi,
+			ANVIL_WORKBENCH_SERVER: join(root, 'target/workbench-server', pin.vscode.version)
+		}
+	});
+	const url = `http://${addr}`;
+	const until = Date.now() + 60_000;
+	for (;;) {
+		if (child.exitCode !== null) throw new Error(`Anvil exited (${child.exitCode}) before it was ready: ${readFileSync(join(data, 'server.log'), 'utf8').slice(-2000)}`);
+		if (Date.now() > until) throw new Error('Anvil was not ready within 60s');
+		if (await fetch(`${url}/api/health`).then((r) => r.ok, () => false)) break;
+		await new Promise((r) => setTimeout(r, 50));
+	}
+	return { file, url, data, process: child };
+}
+
+/** SIGTERM, so Anvil stops its workbench server (its own process group) before it exits; SIGKILL after 10s. */
+async function stop(s: Server) {
+	if (s.process.exitCode === null) {
+		const exited = new Promise((r) => s.process.once('exit', r));
+		s.process.kill('SIGTERM');
+		const killed = setTimeout(() => s.process.kill('SIGKILL'), 10_000);
+		await exited;
+		clearTimeout(killed);
+	}
+	rmSync(s.data, { recursive: true, force: true });
+}
+
+// A worker killed outright still takes its server with it.
+process.on('exit', () => current?.process.kill('SIGKILL'));
+
+export const test = base.extend<{ anvil: string }, { anvilWorker: void }>({
+	// The worker's last server stops with the worker.
+	anvilWorker: [
+		async ({}, use) => {
+			await use();
+			if (current) await stop(current);
+			current = undefined;
+		},
+		{ scope: 'worker', auto: true }
+	],
+	// This file's server, started by its first test.
+	anvil: [
+		async ({}, use, info) => {
+			if (current?.file !== info.file) {
+				if (current) await stop(current);
+				current = undefined;
+				current = await start(info.file);
+			}
+			await use(current.url);
+		},
+		{ auto: true, timeout: 90_000 }
+	],
+	baseURL: async ({ anvil }, use) => use(anvil)
+});
+
+export { expect };

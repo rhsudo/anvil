@@ -1,6 +1,7 @@
 import { toSessionPage } from './dock.ts';
 import { editor, typeIn } from './editor.ts';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from './anvil.ts';
+import type { Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';

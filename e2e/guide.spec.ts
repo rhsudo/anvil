@@ -1,5 +1,6 @@
 import { choose, combobox } from './combobox.ts';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test } from './anvil.ts';
+import type { Locator, Page } from '@playwright/test';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 

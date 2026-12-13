@@ -3,7 +3,8 @@
 // optimistic-actions (star and mute revert on failure), response-filter. Names of the donor files are in docs/parity.md, Donor tests.
 // Left out: label Any/All (Anvil's queue picks one label or none), the sync line ageing (its text comes from the server),
 // group collapse (Anvil has none), snooze Undo (Anvil has no Undo; the UndoSnooze call is unused).
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from './anvil.ts';
+import type { Page } from '@playwright/test';
 import { pick } from './filters.ts';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';

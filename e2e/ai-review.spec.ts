@@ -1,6 +1,7 @@
 import { typeIn } from './editor.ts';
 import { choose } from './combobox.ts';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test } from './anvil.ts';
+import type { Locator, Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';

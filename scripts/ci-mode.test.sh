@@ -36,7 +36,7 @@ grep -q '"$mode" = changed' scripts/ci.sh || { echo "scripts/ci.sh: no changed m
 # A PR never waits on Playwright: a draft's changed mode passes --no-e2e, and light exits before the browser flows.
 grep -q 'test-changed.sh --no-e2e' scripts/ci.sh || { echo "scripts/ci.sh: changed mode runs Playwright" >&2; fail=1; }
 light=$(grep -n '"$mode" = light ] && exit 0' scripts/ci.sh | cut -d: -f1)
-pw=$(grep -n '^ANVIL_E2E_PORT=.*npx playwright test' scripts/ci.sh | cut -d: -f1)
+pw=$(grep -n '^npx playwright test' scripts/ci.sh | cut -d: -f1)
 [ -n "$light" ] && [ -n "$pw" ] && [ "$light" -lt "$pw" ] || { echo "scripts/ci.sh: light mode reaches Playwright" >&2; fail=1; }
 
 # test-changed runs only changed specs, never the whole suite, and none with --no-e2e. Untracked files count as changed.

@@ -1,4 +1,5 @@
-import { expect, test, webkit, type Page } from '@playwright/test';
+import { expect, test } from './anvil.ts';
+import { webkit, type Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { deflateSync, crc32 } from 'node:zlib';
@@ -396,10 +397,11 @@ function installTheme(): void {
 			'extension/README.md': Buffer.from('# About the E2E theme\n\nA theme for the tests.\n')
 		})
 	);
-	execFileSync(server, ['--server-data-dir', serverData, '--install-extension', vsix]);
+	execFileSync(server, ['--server-data-dir', serverData(), '--install-extension', vsix]);
 }
 
-const serverData = join(process.env.ANVIL_E2E_DATA ?? '', 'workbench');
+/** The workbench server's data, in this file's Anvil data folder (e2e/anvil.ts), set once its server has started. */
+const serverData = () => join(process.env.ANVIL_E2E_DATA ?? '', 'workbench');
 const pin = JSON.parse(readFileSync(join(import.meta.dirname, '../packages/workbench/server.json'), 'utf8')) as { vscode: { version: string } };
 /** The server the e2e Anvil runs (playwright.config.ts), whose command line installs extensions. */
 const server = join(import.meta.dirname, '../target/workbench-server', pin.vscode.version, 'bin/code-server-oss');
@@ -427,7 +429,7 @@ test('extensions: a theme installed on the server applies its colours, and its i
 		await expect.poll(() => item.locator('img.icon').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth), { timeout: 30_000 }).toBe(8);
 	} finally {
 		await api(page, 'WriteUserData', { ...settingsFile, content: before.content });
-		execFileSync(server, ['--server-data-dir', serverData, '--uninstall-extension', THEME]);
+		execFileSync(server, ['--server-data-dir', serverData(), '--uninstall-extension', THEME]);
 	}
 });
 
@@ -508,6 +510,6 @@ test("webviews in the app: they render with WebKit's tauri:// service-worker fau
 		const details = page.frameLocator('iframe.webview').last().frameLocator('iframe#active-frame');
 		await expect(details.getByRole('heading', { name: 'About the E2E theme' })).toBeVisible({ timeout: 30_000 });
 	} finally {
-		execFileSync(server, ['--server-data-dir', serverData, '--uninstall-extension', THEME]);
+		execFileSync(server, ['--server-data-dir', serverData(), '--uninstall-extension', THEME]);
 	}
 });

@@ -1,4 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test } from './anvil.ts';
+import type { Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { basename, join } from 'node:path';
 import { scratch } from './scratch.ts';
