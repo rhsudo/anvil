@@ -11,6 +11,8 @@ cd "$(dirname "$0")/.."
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 buf=ui/node_modules/.bin/buf
 
+# The root's too: the kit's pi extension tests (run by the UI's) resolve sandbox-runtime from it.
+npm ci
 (cd ui && npm ci)
 (cd packages/design-system && npm ci)
 # The workbench: its own dependencies (monaco-vscode-api), which the UI's build reads from there.
@@ -74,7 +76,6 @@ if [ "$mode" = release ] && grep -qv '^\s*\(#\|$\)' e2e/quarantine.txt; then
   echo "e2e/quarantine.txt lists specs: fix them before a release." >&2
   exit 1
 fi
-npm ci
 npx playwright install --with-deps chromium webkit
 # A port per run: concurrent runs share the runner's network (playwright.config.ts).
 ANVIL_E2E_PORT="${ANVIL_E2E_PORT:-$((20000 + RANDOM % 20000))}" npx playwright test

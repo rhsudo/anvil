@@ -44,9 +44,14 @@ fn command_parts(text: &str) -> (&str, &str) {
 const PI_INBOX: &str = include_str!("../../kit/pi/anvil-inbox.ts");
 
 /// pi extensions Anvil installs in its pi directory (pi loads `extensions/*.ts`): plan mode for group sessions, the
-/// Stop gate, the branch guard and the inbox.
-const PI_EXTENSIONS: [(&str, &str); 4] = [
+/// Stop gate, the branch guard, the inbox, and the OS sandbox for purpose sessions (it resolves sandbox-runtime from
+/// the directory's `node_modules`, `session_tools::SANDBOX_RUNTIME`).
+const PI_EXTENSIONS: [(&str, &str); 5] = [
     ("anvil-plan.ts", include_str!("../../kit/pi/anvil-plan.ts")),
+    (
+        "anvil-sandbox.ts",
+        include_str!("../../kit/pi/anvil-sandbox.ts"),
+    ),
     ("anvil-git.ts", include_str!("../../kit/pi/anvil-git.ts")),
     ("anvil-stop.ts", include_str!("../../kit/pi/anvil-stop.ts")),
     ("anvil-inbox.ts", PI_INBOX),
@@ -100,6 +105,8 @@ const WAIT_S: u64 = 24 * 60 * 60;
 pub struct CliDirs {
     root: PathBuf,
     token: Secret,
+    /// Whether this machine can sandbox (`sandbox_available`); a test swaps it.
+    can_sandbox: fn() -> Result<(), String>,
 }
 
 impl CliDirs {
@@ -127,6 +134,7 @@ impl CliDirs {
         Ok(Self {
             root,
             token: Secret(token),
+            can_sandbox: sandbox_available,
         })
     }
 
@@ -433,8 +441,9 @@ impl CliDirs {
 
     /// What a purpose session (setup, group, New issue, review) adds to its command: Claude Code's memory is the
     /// reader's own for the repository (`autoMemoryDirectory`), so what the reader's sessions learned reaches it and
-    /// what it learns is kept; and the OS sandbox for its shell commands (`sandbox`). pi has neither. A setup session
-    /// changes no files: its file tools are denied and its sandbox may not write the checkout.
+    /// what it learns is kept; and the OS sandbox for its shell commands (`sandbox`). pi gets nothing here: its sandbox
+    /// comes through its environment (`env`, `anvil-sandbox.ts`). A setup session changes no files: its file tools are
+    /// denied and its sandbox may not write the checkout.
     pub fn purpose_args(&self, kind: Kind, purpose: &str, cwd: &Path) -> Vec<String> {
         if kind != Kind::Claude {
             return vec![];
@@ -444,9 +453,9 @@ impl CliDirs {
         if let Some(dir) = reader_memory(cwd) {
             settings.insert("autoMemoryDirectory".into(), json!(dir));
         }
-        let sandboxed = sandbox_available();
+        let sandboxed = sandbox_available().is_ok();
         if sandboxed {
-            settings.insert("sandbox".into(), sandbox(cwd, setup));
+            settings.insert("sandbox".into(), Sandbox::new(cwd, setup).claude());
         }
         settings.insert(
             "permissions".into(),
@@ -455,8 +464,27 @@ impl CliDirs {
         vec!["--settings".to_owned(), Value::Object(settings).to_string()]
     }
 
-    /// What a New issue session's environment gets: its CLI directory, the MCP token and its own id.
-    pub fn env(&self, kind: Kind, session: &str) -> Vec<(String, String)> {
+    /// No sandbox, no pi: a pi purpose session's commands run only under sandbox-runtime, so where the machine can't
+    /// sandbox it doesn't start, and the error says why. Claude Code's refuses itself (`failIfUnavailable`).
+    pub fn purpose_ready(&self, kind: Kind) -> Result<(), String> {
+        if kind != Kind::Pi {
+            return Ok(());
+        }
+        (self.can_sandbox)().map_err(|why| {
+            format!("A pi session for Anvil runs its commands in an OS sandbox, and this machine has none: {why}.")
+        })
+    }
+
+    /// What a purpose session's environment gets: its CLI directory, the MCP token and its own id. pi's also gets its
+    /// sandbox (`ANVIL_SANDBOX`, sandbox-runtime's config) and purpose (`ANVIL_PURPOSE`) for `anvil-sandbox.ts`, and
+    /// the temp folder its commands use (`CLAUDE_CODE_TMPDIR`, which sandbox-runtime reads).
+    pub fn env(
+        &self,
+        kind: Kind,
+        purpose: &str,
+        cwd: &Path,
+        session: &str,
+    ) -> Vec<(String, String)> {
         let mut env = vec![
             ("ANVIL_MCP_TOKEN".to_owned(), self.token.0.clone()),
             ("ANVIL_SESSION".to_owned(), session.to_owned()),
@@ -470,7 +498,15 @@ impl CliDirs {
                 env.push(("CLAUDE_CONFIG_DIR".to_owned(), dir));
                 env.push(("MCP_TOOL_TIMEOUT".to_owned(), (WAIT_S * 1000).to_string()));
             }
-            Kind::Pi => env.push(("PI_CODING_AGENT_DIR".to_owned(), dir)),
+            Kind::Pi => {
+                env.push(("PI_CODING_AGENT_DIR".to_owned(), dir));
+                let sandbox = Sandbox::new(cwd, purpose == crate::local::terminals::SETUP);
+                env.push(("ANVIL_SANDBOX".to_owned(), sandbox.runtime().to_string()));
+                env.push(("ANVIL_PURPOSE".to_owned(), purpose.to_owned()));
+                if let Some(temp) = sandbox.temp() {
+                    env.push(("CLAUDE_CODE_TMPDIR".to_owned(), temp.to_owned()));
+                }
+            }
             Kind::Shell => {}
         }
         env
@@ -549,64 +585,127 @@ fn repo_root(cwd: &Path) -> PathBuf {
     cwd.to_owned()
 }
 
-/// Claude Code's sandbox for a purpose session, as Factree's lanes run (MIT, factree-dev/factree at e00aed9,
-/// `runtime/claude.ts`): shell commands run unasked because the OS holds them to the session's folder, plus the
-/// repository's git directory (a worktree commits there) and the build tools' caches. Local ports stay open for tests;
-/// the package registries and the forge are reachable. Anything else asks the reader. Never unconfined by accident:
-/// without a sandbox the session doesn't start. A setup session (`read_only`) writes neither the checkout nor .git:
-/// only the temp folders and the caches.
-fn sandbox(cwd: &Path, read_only: bool) -> Value {
-    let home = dirs::home_dir().unwrap_or_default();
-    let root = repo_root(cwd);
-    let mut writable = if read_only {
-        vec![]
-    } else {
-        vec![root.join(".git")]
-    };
-    writable.extend([".cargo", ".npm", ".cache", "Library/Caches"].map(|d| home.join(d)));
-    let denied = if read_only {
-        vec![cwd.to_owned(), root]
-    } else {
-        vec![]
-    };
-    let mut domains: Vec<String> = [
-        "crates.io",
-        "index.crates.io",
-        "static.crates.io",
-        "registry.npmjs.org",
-        "ziglang.org",
-    ]
-    .map(str::to_owned)
-    .into();
-    domains.extend(forge_host(cwd));
-    // Test runners talk to themselves over a socket in the temp folder Claude Code gives sandboxed commands
-    // (`/tmp/claude-<uid>`, both spellings on macOS): only there, as Factree's lanes do. Not every socket: the
-    // ssh-agent's or Docker's would let a command out.
-    let sockets: Vec<String> = std::fs::metadata(&home)
-        .map(|m| std::os::unix::fs::MetadataExt::uid(&m))
-        .into_iter()
-        .flat_map(|uid| {
-            [
-                format!("/tmp/claude-{uid}"),
-                format!("/private/tmp/claude-{uid}"),
-            ]
-        })
-        .collect();
-    json!({
-        "enabled": true,
-        "failIfUnavailable": true,
-        "autoAllowBashIfSandboxed": true,
-        "network": { "allowLocalBinding": true, "allowedDomains": domains, "allowUnixSockets": sockets },
-        "filesystem": { "allowWrite": writable, "denyWrite": denied },
-    })
+/// A purpose session's sandbox, as Factree's lanes run (MIT, factree-dev/factree at e00aed9, `runtime/claude.ts`):
+/// shell commands run unasked because the OS holds them to the session's folder, plus the repository's git directory
+/// (a worktree commits there) and the build tools' caches. Local ports stay open for tests; the package registries and
+/// the forge are reachable. Never unconfined by accident: without a sandbox the session doesn't start. A setup session
+/// (`read_only`) writes neither the checkout nor .git: only the temp folder and the caches. One value, rendered for
+/// Claude Code's `--settings` (`claude`) and for sandbox-runtime, which runs pi's commands (`runtime`).
+#[derive(Debug)]
+pub struct Sandbox {
+    /// The session's folder, writable outside setup: Claude Code adds it itself, sandbox-runtime is told.
+    folder: Option<PathBuf>,
+    /// The temp folder sandboxed commands get (`/tmp/claude-<uid>`, both spellings on macOS): writable, and its
+    /// sockets the only ones allowed. Claude Code makes it; pi's commands get it as `CLAUDE_CODE_TMPDIR`.
+    temp: Vec<String>,
+    writable: Vec<PathBuf>,
+    denied: Vec<PathBuf>,
+    domains: Vec<String>,
 }
 
-/// Whether this machine can confine shell commands: built in on macOS, bubblewrap on Linux.
-fn sandbox_available() -> bool {
-    cfg!(target_os = "macos")
-        || (cfg!(target_os = "linux")
-            && std::env::var_os("PATH")
-                .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("bwrap").is_file())))
+impl Sandbox {
+    pub fn new(cwd: &Path, read_only: bool) -> Self {
+        let home = dirs::home_dir().unwrap_or_default();
+        let root = repo_root(cwd);
+        let mut writable = if read_only {
+            vec![]
+        } else {
+            vec![root.join(".git")]
+        };
+        writable.extend([".cargo", ".npm", ".cache", "Library/Caches"].map(|d| home.join(d)));
+        let denied = if read_only {
+            vec![cwd.to_owned(), root]
+        } else {
+            vec![]
+        };
+        let mut domains: Vec<String> = [
+            "crates.io",
+            "index.crates.io",
+            "static.crates.io",
+            "registry.npmjs.org",
+            "ziglang.org",
+        ]
+        .map(str::to_owned)
+        .into();
+        domains.extend(forge_host(cwd));
+        // Test runners talk to themselves over a socket in the temp folder: only there, as Factree's lanes do. Not
+        // every socket: the ssh-agent's or Docker's would let a command out.
+        let temp = std::fs::metadata(&home)
+            .map(|m| std::os::unix::fs::MetadataExt::uid(&m))
+            .into_iter()
+            .flat_map(|uid| {
+                [
+                    format!("/tmp/claude-{uid}"),
+                    format!("/private/tmp/claude-{uid}"),
+                ]
+            })
+            .collect();
+        Self {
+            folder: (!read_only).then(|| cwd.to_owned()),
+            temp,
+            writable,
+            denied,
+            domains,
+        }
+    }
+
+    /// Claude Code's `sandbox` setting: it adds the session's folder and its temp folder to the writable paths itself.
+    fn claude(&self) -> Value {
+        json!({
+            "enabled": true,
+            "failIfUnavailable": true,
+            "autoAllowBashIfSandboxed": true,
+            "network": { "allowLocalBinding": true, "allowedDomains": self.domains, "allowUnixSockets": self.temp },
+            "filesystem": { "allowWrite": self.writable, "denyWrite": self.denied },
+        })
+    }
+
+    /// sandbox-runtime's config (`SandboxManager.initialize`), which pi's `anvil-sandbox.ts` reads from `ANVIL_SANDBOX`:
+    /// the same rules, with the session's folder and the temp folder written out.
+    pub fn runtime(&self) -> Value {
+        let mut writable: Vec<String> = self
+            .folder
+            .iter()
+            .map(|f| f.to_string_lossy().into_owned())
+            .collect();
+        writable.extend(self.temp.iter().cloned());
+        writable.extend(
+            self.writable
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned()),
+        );
+        json!({
+            "network": {
+                "allowedDomains": self.domains,
+                "deniedDomains": [],
+                "allowUnixSockets": self.temp,
+                "allowLocalBinding": true,
+            },
+            "filesystem": { "denyRead": [], "allowWrite": writable, "denyWrite": self.denied },
+        })
+    }
+
+    /// The temp folder pi's sandboxed commands get.
+    pub fn temp(&self) -> Option<&str> {
+        self.temp.first().map(String::as_str)
+    }
+}
+
+/// Whether this machine can confine shell commands: built in on macOS, bubblewrap on Linux. If not, why.
+fn sandbox_available() -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    if !cfg!(target_os = "linux") {
+        return Err("only macOS and Linux have one".into());
+    }
+    let bwrap = std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("bwrap").is_file()));
+    if bwrap {
+        Ok(())
+    } else {
+        Err("bubblewrap (bwrap) is not installed".into())
+    }
 }
 
 /// The host of the repository's `origin` (`git@host:o/r.git`, `ssh://git@host/…`, `https://host/…`).
@@ -683,6 +782,61 @@ mod tests {
             !has(true, true) && !has(false, false),
             "sandboxed, or not setup: the shell stays"
         );
+    }
+
+    #[test]
+    fn pi_purpose_session_needs_a_sandbox() {
+        let data = tempfile::tempdir().unwrap();
+        let mut cli = CliDirs::open(data.path()).unwrap();
+        cli.can_sandbox = || Err("bubblewrap (bwrap) is not installed".into());
+        let refused = cli.purpose_ready(Kind::Pi).unwrap_err();
+        assert!(refused.contains("bwrap"), "{refused}");
+        assert_eq!(
+            cli.purpose_ready(Kind::Claude),
+            Ok(()),
+            "Claude Code refuses itself"
+        );
+        cli.can_sandbox = || Ok(());
+        assert_eq!(cli.purpose_ready(Kind::Pi), Ok(()));
+    }
+
+    #[test]
+    fn claude_code_and_sandbox_runtime_get_the_same_sandbox() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".git")).unwrap();
+        let cwd = dir.path().to_string_lossy().into_owned();
+        for setup in [true, false] {
+            let s = Sandbox::new(dir.path(), setup);
+            let (claude, runtime) = (s.claude(), s.runtime());
+            for key in ["allowedDomains", "allowUnixSockets", "allowLocalBinding"] {
+                assert_eq!(claude["network"][key], runtime["network"][key], "{key}");
+            }
+            assert_eq!(
+                claude["filesystem"]["denyWrite"],
+                runtime["filesystem"]["denyWrite"]
+            );
+            assert!(claude["network"]["allowUnixSockets"][0].is_string());
+            // sandbox-runtime adds nothing by itself: the folder (outside setup) and the temp folder are written out.
+            let mut expected: Vec<Value> = if setup { vec![] } else { vec![json!(cwd)] };
+            expected.extend(
+                claude["network"]["allowUnixSockets"]
+                    .as_array()
+                    .unwrap()
+                    .clone(),
+            );
+            expected.extend(
+                claude["filesystem"]["allowWrite"]
+                    .as_array()
+                    .unwrap()
+                    .clone(),
+            );
+            assert_eq!(runtime["filesystem"]["allowWrite"], json!(expected));
+            let denied = claude["filesystem"]["denyWrite"].as_array().unwrap();
+            let git = json!(dir.path().join(".git"));
+            assert_eq!(denied.contains(&json!(cwd)), setup, "setup={setup}");
+            let writes = claude["filesystem"]["allowWrite"].as_array().unwrap();
+            assert_eq!(writes.contains(&git), !setup, "setup={setup}");
+        }
     }
 
     #[test]

@@ -1,0 +1,99 @@
+// Anvil's OS sandbox for a pi purpose session (setup, group, New issue, review), as Claude Code's own sandbox holds
+// theirs: each bash command runs under @anthropic-ai/sandbox-runtime (Seatbelt on macOS, bubblewrap on Linux) with the
+// rules Anvil gives the session in ANVIL_SANDBOX (cli_dirs.rs, `Sandbox::runtime`). No sandbox, no command: if
+// sandbox-runtime is missing or fails to start, every bash call is refused, never run unconfined. A setup session
+// (ANVIL_PURPOSE) also may not use write or edit. Without ANVIL_SANDBOX (an ordinary session) it does nothing.
+// Installed by Anvil; edits are overwritten. pi's `!` commands are the reader's own and stay unconfined.
+import { mkdirSync } from "node:fs";
+import type { BashOperations, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+/** A started sandbox, or why there is none. */
+export type Sandbox = { wrap(command: string): Promise<string> } | { error: string };
+
+type Runtime = {
+	SandboxManager: {
+		isSupportedPlatform(): boolean;
+		initialize(config: unknown): Promise<void>;
+		wrapWithSandbox(command: string): Promise<string>;
+	};
+};
+
+const REFUSED = "Refused: this session runs its commands only in Anvil's OS sandbox, and it could not start: ";
+
+/** Starts sandbox-runtime with `config` (`load` imports it; a test swaps it). Any failure is the reason, never thrown. */
+export async function start(
+	config: unknown,
+	load: () => Promise<Runtime> = () => import("@anthropic-ai/sandbox-runtime") as Promise<Runtime>
+): Promise<Sandbox> {
+	try {
+		// The temp folder sandbox-runtime hands commands as TMPDIR (Anvil's CLAUDE_CODE_TMPDIR): Claude Code makes it
+		// for its own sessions, so on a machine that never ran one it may not exist.
+		const temp = process.env.CLAUDE_CODE_TMPDIR;
+		if (temp) mkdirSync(temp, { recursive: true, mode: 0o700 });
+		const { SandboxManager } = await load();
+		if (!SandboxManager.isSupportedPlatform()) return { error: "sandbox-runtime does not support this platform" };
+		await SandboxManager.initialize(config);
+		return { wrap: (command) => SandboxManager.wrapWithSandbox(command) };
+	} catch (e) {
+		return { error: e instanceof Error ? e.message : String(e) };
+	}
+}
+
+/** `local`'s exec with each command wrapped in `sandbox`; with none, refused before anything runs. */
+export function confined(local: BashOperations, sandbox: Promise<Sandbox>): BashOperations {
+	return {
+		exec: async (command, cwd, options) => {
+			const s = await sandbox;
+			if ("error" in s) throw new Error(REFUSED + s.error);
+			return local.exec(await s.wrap(command), cwd, options);
+		}
+	};
+}
+
+/** Why `tool` is refused in a session for `purpose`: a setup session changes no files, as Claude Code's denies Edit and Write. */
+export function refusedTool(purpose: string | undefined, tool: string): string | null {
+	if (purpose === "setup" && (tool === "write" || tool === "edit"))
+		return "A goal setup session changes no files: write and edit are refused. Propose through Anvil's tools instead.";
+	return null;
+}
+
+type PiTools = Pick<typeof import("@earendil-works/pi-coding-agent"), "createBashTool" | "createLocalBashOperations">;
+
+export default function (pi: ExtensionAPI) {
+	return register(pi);
+}
+
+/** The extension, with pi's tool module imported by `loadPi` (a test swaps it). Never throws: pi would drop the whole
+ * extension, its refusals with it, and run its own bash unconfined. If the sandboxed bash can't be registered, bash
+ * is refused instead. */
+export async function register(
+	pi: ExtensionAPI,
+	loadPi: () => Promise<PiTools> = () => import("@earendil-works/pi-coding-agent")
+): Promise<void> {
+	const raw = process.env.ANVIL_SANDBOX;
+	if (!raw) return;
+	const purpose = process.env.ANVIL_PURPOSE;
+	let broken: string | null = null;
+	pi.on("tool_call", async (event) => {
+		if (broken !== null && event.toolName === "bash") return { block: true, reason: REFUSED + broken };
+		const reason = refusedTool(purpose, event.toolName);
+		if (reason !== null) return { block: true, reason };
+	});
+	let config: unknown;
+	try {
+		config = JSON.parse(raw);
+	} catch {
+		config = undefined;
+	}
+	const sandbox = config === undefined ? Promise.resolve<Sandbox>({ error: "ANVIL_SANDBOX is not JSON" }) : start(config);
+	try {
+		const { createBashTool, createLocalBashOperations } = await loadPi();
+		const bash = createBashTool(process.cwd(), { operations: confined(createLocalBashOperations(), sandbox) });
+		pi.registerTool({
+			...bash,
+			execute: async (id, params, signal, onUpdate, ctx) => bash.execute(id, params, signal, onUpdate, ctx)
+		});
+	} catch (e) {
+		broken = `its bash tool could not be registered (${e instanceof Error ? e.message : String(e)})`;
+	}
+}

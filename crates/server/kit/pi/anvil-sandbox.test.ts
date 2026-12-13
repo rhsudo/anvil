@@ -1,0 +1,136 @@
+// The sandbox extension's confinement, through real writes (run by `cd ui && npm test`; not installed with the
+// extension). The write cases need an OS sandbox: macOS, or Linux with bubblewrap; elsewhere they are skipped and the
+// refusal cases still run.
+import { test, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { SandboxManager } from '@anthropic-ai/sandbox-runtime';
+import { confined, refusedTool, register, start, type Sandbox } from './anvil-sandbox.ts';
+
+/** pi's local exec, as far as the test needs it: `bash -c`, output and exit code. */
+const local = {
+	exec: (command: string, cwd: string, options: { onData: (d: Buffer) => void }) =>
+		new Promise<{ exitCode: number | null }>((resolve, reject) => {
+			const child = spawn('bash', ['-c', command], { cwd });
+			child.stdout.on('data', options.onData);
+			child.stderr.on('data', options.onData);
+			child.on('error', reject);
+			child.on('close', (exitCode) => resolve({ exitCode }));
+		})
+};
+
+async function run(sandbox: Promise<Sandbox>, command: string): Promise<{ code: number | null; out: string }> {
+	let out = '';
+	const { exitCode } = await confined(local as never, sandbox).exec(command, tmpdir(), {
+		onData: (d: Buffer) => (out += d.toString())
+	});
+	return { code: exitCode, out };
+}
+
+/** Whether bubblewrap runs here: installed, and allowed its namespaces (a container may refuse them). */
+const bwrap = (() => {
+	try {
+		execFileSync('bwrap', ['--ro-bind', '/', '/', '--dev', '/dev', '--unshare-net', 'true'], { stdio: 'ignore' });
+		return true;
+	} catch {
+		return false;
+	}
+})();
+const skip =
+	process.platform === 'darwin' || (process.platform === 'linux' && bwrap) ? false : 'no OS sandbox here (macOS, or Linux with a working bwrap)';
+
+const root = mkdtempSync(join(tmpdir(), 'anvil-sandbox-'));
+const allowed = join(root, 'allowed');
+const outside = join(root, 'outside');
+const checkout = join(allowed, 'checkout');
+for (const d of [allowed, outside, checkout]) mkdirSync(d, { recursive: true });
+const config = (denied: string[]) => ({
+	network: { allowedDomains: [], deniedDomains: [], allowUnixSockets: [], allowLocalBinding: true },
+	filesystem: { denyRead: [], allowWrite: [allowed], denyWrite: denied }
+});
+after(async () => {
+	await SandboxManager.reset();
+	rmSync(root, { recursive: true, force: true });
+});
+
+test('a write inside the allowed folder succeeds, one outside it fails with a denial', { skip }, async () => {
+	await SandboxManager.reset();
+	const sandbox = start(config([]));
+	const inside = await run(sandbox, `echo hi > '${join(allowed, 'in.txt')}'`);
+	assert.equal(inside.code, 0, inside.out);
+	assert.ok(existsSync(join(allowed, 'in.txt')));
+	const out = await run(sandbox, `echo hi > '${join(outside, 'out.txt')}'`);
+	assert.notEqual(out.code, 0, 'unconfined: the write outside went through');
+	assert.match(out.out, /not permitted|denied|read-only/i);
+	assert.ok(!existsSync(join(outside, 'out.txt')));
+});
+
+test("under a setup config the checkout can't be written, even inside an allowed folder", { skip }, async () => {
+	await SandboxManager.reset();
+	const sandbox = start(config([checkout]));
+	const beside = await run(sandbox, `echo hi > '${join(allowed, 'beside.txt')}'`);
+	assert.equal(beside.code, 0, `the sandbox runs commands: ${beside.out}`);
+	const r = await run(sandbox, `echo hi > '${join(checkout, 'f.txt')}'`);
+	assert.notEqual(r.code, 0, 'unconfined: the checkout was written');
+	assert.ok(!existsSync(join(checkout, 'f.txt')));
+});
+
+test('no sandbox-runtime, or one that fails to start: every command is refused, nothing runs', async () => {
+	const marker = join(outside, 'ran.txt');
+	for (const sandbox of [
+		start({}, () => Promise.reject(new Error("Cannot find package '@anthropic-ai/sandbox-runtime'"))),
+		start({}, async () => ({
+			SandboxManager: {
+				isSupportedPlatform: () => true,
+				initialize: () => Promise.reject(new Error('bwrap failed')),
+				wrapWithSandbox: async (c: string) => c
+			}
+		}))
+	]) {
+		await assert.rejects(run(sandbox, `touch '${marker}'`), /Refused: .*(sandbox-runtime|bwrap failed)/);
+		assert.ok(!existsSync(marker), 'ran unconfined');
+	}
+});
+
+test('a setup session refuses write and edit; other sessions and tools pass', () => {
+	assert.notEqual(refusedTool('setup', 'write'), null);
+	assert.notEqual(refusedTool('setup', 'edit'), null);
+	assert.equal(refusedTool('setup', 'bash'), null);
+	assert.equal(refusedTool('setup', 'read'), null);
+	assert.equal(refusedTool('group', 'write'), null);
+	assert.equal(refusedTool(undefined, 'edit'), null);
+});
+
+test("the temp folder commands get exists, even where Claude Code never made it", { skip }, async () => {
+	const temp = join(allowed, 'never-made');
+	process.env.CLAUDE_CODE_TMPDIR = temp;
+	try {
+		await SandboxManager.reset();
+		const r = await run(start(config([])), 'touch "$TMPDIR/x"');
+		assert.equal(r.code, 0, r.out);
+		assert.ok(existsSync(join(temp, 'x')));
+	} finally {
+		delete process.env.CLAUDE_CODE_TMPDIR;
+	}
+});
+
+test("if pi's bash can't be registered, bash is refused, and setup still refuses write and edit", async () => {
+	const handlers: ((e: { toolName: string }) => Promise<unknown>)[] = [];
+	const pi = { on: (_: string, h: (typeof handlers)[number]) => handlers.push(h), registerTool: () => {} };
+	process.env.ANVIL_SANDBOX = JSON.stringify(config([]));
+	process.env.ANVIL_PURPOSE = 'setup';
+	try {
+		await register(pi as never, () => Promise.reject(new Error('createBashTool is not exported')));
+	} finally {
+		delete process.env.ANVIL_SANDBOX;
+		delete process.env.ANVIL_PURPOSE;
+	}
+	const call = async (toolName: string) => (await Promise.all(handlers.map((h) => h({ toolName })))).find(Boolean);
+	assert.match(String((await call('bash') as { reason?: string })?.reason), /Refused: .*createBashTool/);
+	assert.ok(await call('write'));
+	assert.ok(await call('edit'));
+	assert.equal(await call('read'), undefined);
+});

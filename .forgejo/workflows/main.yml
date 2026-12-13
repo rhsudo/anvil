@@ -43,7 +43,7 @@ jobs:
       - env:
           FORGEJO_TOKEN: ${{ secrets.PACKAGES_TOKEN }}
         run: |
-          apt-get update && apt-get install -y --no-install-recommends protobuf-compiler fonts-dejavu-core lsof libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev
+          apt-get update && apt-get install -y --no-install-recommends protobuf-compiler fonts-dejavu-core lsof bubblewrap libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev
           [ -x "$HOME/.cargo/bin/rustup" ] || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
           export PATH="$HOME/.cargo/bin:$PATH"
           scripts/ci.sh full

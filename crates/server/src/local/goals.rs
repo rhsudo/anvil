@@ -1273,15 +1273,7 @@ impl GoalsServer {
                 .start_session(StartSession {
                     kind: kind.to_owned(),
                     cwd: cwd.to_owned(),
-                    // shortcut: pi has no sandbox, so only its prompt holds it to reading; drop once b94fa35c lands.
-                    prompt: if parsed == Kind::Pi {
-                        format!(
-                            "{prompt}\n\nYou write no files and make no branches: read the code, and propose \
-                             through Anvil's tools only."
-                        )
-                    } else {
-                        prompt.to_owned()
-                    },
+                    prompt: prompt.to_owned(),
                     command,
                     size: (0, 0),
                     purpose: SETUP.to_owned(),

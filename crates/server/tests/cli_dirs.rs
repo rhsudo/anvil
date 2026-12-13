@@ -411,3 +411,42 @@ fn prompts_send_the_agent_to_the_inbox() {
         );
     }
 }
+
+#[test]
+fn a_pi_purpose_session_gets_its_sandbox_with_the_checkout_denied_only_in_setup() {
+    let data = tempfile::tempdir().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::create_dir(repo.path().join(".git")).unwrap();
+    let get = |purpose: &str| {
+        let env = cli.env(Kind::Pi, purpose, repo.path(), "s1");
+        let var = |name: &str| {
+            env.iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_else(|| panic!("{purpose}: no {name}"))
+        };
+        let sandbox: Value = serde_json::from_str(&var("ANVIL_SANDBOX")).unwrap();
+        (var("ANVIL_PURPOSE"), sandbox)
+    };
+    let checkout = json!(repo.path());
+    for (purpose, setup) in [("setup", true), ("group", false)] {
+        let (named, sandbox) = get(purpose);
+        assert_eq!(named, purpose);
+        let denied = sandbox["filesystem"]["denyWrite"].as_array().unwrap();
+        let writable = sandbox["filesystem"]["allowWrite"].as_array().unwrap();
+        assert_eq!(denied.contains(&checkout), setup, "{purpose}: {sandbox}");
+        assert_eq!(writable.contains(&checkout), !setup, "{purpose}: {sandbox}");
+        assert!(
+            sandbox["network"]["allowedDomains"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("registry.npmjs.org")),
+            "{sandbox}"
+        );
+        assert_eq!(sandbox["network"]["allowLocalBinding"], true);
+    }
+    // Claude Code gets its sandbox in its settings, not its environment.
+    let claude = cli.env(Kind::Claude, "group", repo.path(), "s1");
+    assert!(!claude.iter().any(|(k, _)| k == "ANVIL_SANDBOX"));
+}
