@@ -7,12 +7,17 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-# Every debug build, local or CI: file:line in panics and backtraces without full debug symbols, which made each of the
-# ~80 test binaries several times larger (target/ reached 129 GB). Not only in CI's env (.forgejo/workflows).
+# Every debug build, local or CI: no debug info. A panic still prints its file:line (built into the program); only a
+# backtrace's line numbers (RUST_BACKTRACE) and a debugger need it, and neither is used. Full debug info made target/ reach
+# 129 GB; line tables alone still left every crate's object files beside the binaries on macOS (35.7 GB in one worktree).
 # Panics must unwind in every profile (never `panic = "abort"`): an OTP supervisor (crates/server/src/otp) restarts a
 # server whose handler panicked, and an abort would take the whole process down instead.
 [profile.dev]
-debug = "line-tables-only"
+debug = false
+
+# `debug = false` makes Cargo strip debuginfo too, and macOS 27 can't load a stripped proc macro (as in release, below).
+[profile.dev.build-override]
+strip = false
 
 # Release builds (`just app`) strip debuginfo by default, and on macOS 27 the stripped proc-macro dylibs fail to load
 # ("mis-aligned LINKEDIT string pool", seen with sqlx-macros). Proc macros and build scripts run only at build time, so
