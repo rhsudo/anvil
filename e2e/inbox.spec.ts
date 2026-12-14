@@ -108,11 +108,13 @@ test('threads: the reader and a session write, tag, answer and release, filtered
 		await expect(messages.last()).toContainText('Thanks.');
 		await expect(inboxLink).not.toContainText(/\d/);
 	} finally {
-		await page.getByLabel('Repository', { exact: true }).selectOption('').catch(() => {});
 		await api(page, 'TerminalService/StopAllTerminals', {});
 		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);
 		for (const path of [dir, other]) await api(page, 'LocalService/RemoveRepo', { path });
 		await setCommands(page, '');
+		// Last, and not swallowed: a filter that can't be reset is a failure with its own reason (ANVI-204).
+		await page.goto('/inbox');
+		await page.getByLabel('Repository', { exact: true }).selectOption('');
 	}
 });
 
