@@ -91,6 +91,63 @@ fn tail(s: &str) -> String {
     lines[lines.len().saturating_sub(OUTPUT_LINES)..].join("\n")
 }
 
+/// What a new worktree starts with from the main checkout at `main`, as a branch there would: each ignored `node_modules`
+/// and the debug build (`target/debug`, the build scripts' downloads and output included), copied on write (APFS
+/// clones on macOS, reflinks where the filesystem has them), so nothing is installed, downloaded or rebuilt again.
+/// Only the build is copied, never `target` itself: a debug build reads `ui/build` from the path it was built at.
+async fn seed(main: &str, worktree: &Path) -> Result<(), AppError> {
+    let ignored = git_text(
+        main,
+        &[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+        ],
+    )
+    .await?;
+    for dir in ignored.lines().map(|l| l.trim_end_matches('/')) {
+        let from = match Path::new(dir).file_name().and_then(|n| n.to_str()) {
+            Some("node_modules") => dir.to_owned(),
+            Some("target") => format!("{dir}/debug"),
+            _ => continue,
+        };
+        let (src, dst) = (Path::new(main).join(&from), worktree.join(&from));
+        if !src.is_dir() || dst.exists() {
+            continue;
+        }
+        if let Some(parent) = dst.parent() {
+            tokio::fs::create_dir_all(parent).await.map_err(|e| {
+                AppError::Precondition(format!("Cannot make {}: {e}", parent.display()))
+            })?;
+        }
+        let copy = if cfg!(target_os = "macos") {
+            "-cR"
+        } else {
+            "-R"
+        };
+        let mut cp = tokio::process::Command::new("cp");
+        cp.arg(copy);
+        if !cfg!(target_os = "macos") {
+            cp.arg("--reflink=auto");
+        }
+        let out = cp
+            .arg(&src)
+            .arg(&dst)
+            .output()
+            .await
+            .map_err(|e| AppError::Precondition(format!("cp {from}: {e}")))?;
+        if !out.status.success() {
+            return Err(AppError::Precondition(format!(
+                "cp {from}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+    }
+    Ok(())
+}
+
 async fn git_text(cwd: &str, args: &[&str]) -> Result<String, AppError> {
     Ok(
         String::from_utf8_lossy(&crate::local::git(cwd, args).await?)
@@ -306,6 +363,10 @@ impl StartJob {
                 &["worktree", "add", "--quiet", "-b", &branch, &path_s, &base],
             )
             .await?;
+            // A slower first build is all a failed seed costs: the start goes on.
+            if let Err(e) = seed(&self.cwd, &path).await {
+                eprintln!("anvil: seeding worktree {path_s} from {}: {e:?}", self.cwd);
+            }
         }
         self.write_copy(&path).await?;
         let flag = match (self.plan_mode, self.kind) {
