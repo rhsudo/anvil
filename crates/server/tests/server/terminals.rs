@@ -19,6 +19,49 @@ const FAKE: &str = r#"sh -c 'stty -echo; printf "argv:"; printf "%s|" "$@"; prin
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+/// Whether this process may open a PTY. A Claude Code session's sandbox denies `openpty` (EPERM) and has no setting
+/// to allow it, so there the terminal tests skip, saying so; CI and the reader's terminal run them, and pi's sandbox
+/// allows PTYs (`allowPty`). Any other failure, or EPERM in CI, fails the test: a skip there would hide a broken PTY.
+fn may_open_pty() -> bool {
+    let (mut master, mut slave) = (0, 0);
+    // SAFETY: openpty writes two descriptors into the given ints; the null name, termios and winsize are allowed.
+    let r = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if r == 0 {
+        // SAFETY: both descriptors were just opened and are closed once.
+        unsafe {
+            libc::close(master);
+            libc::close(slave);
+        }
+        return true;
+    }
+    let err = std::io::Error::last_os_error();
+    assert!(
+        err.raw_os_error() == Some(libc::EPERM) && std::env::var_os("CI").is_none(),
+        "openpty failed: {err}"
+    );
+    eprintln!(
+        "skipped: this sandbox denies openpty (a Claude Code session's has no setting to allow it); CI runs the terminal tests"
+    );
+    false
+}
+
+/// Returns from a test that opens terminals where no PTY may be opened (`may_open_pty`).
+macro_rules! pty_or_skip {
+    () => {
+        if !may_open_pty() {
+            return;
+        }
+    };
+}
+
 async fn setup() -> (tempfile::TempDir, String) {
     anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
     let dir = tempfile::tempdir().unwrap();
@@ -130,6 +173,7 @@ fn refused(r: Result<Socket, tungstenite::Error>) -> u16 {
 
 #[tokio::test]
 async fn the_socket_refuses_a_foreign_origin_and_a_missing_or_wrong_token() {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     let id = start(&base, dir.path(), "").await;
     let token = token(&base).await;
@@ -151,6 +195,7 @@ async fn the_socket_refuses_a_foreign_origin_and_a_missing_or_wrong_token() {
 
 #[tokio::test]
 async fn an_agent_cli_gets_its_session_id_and_prompt_and_echoes_what_is_typed() {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     let id = start(&base, dir.path(), "fix the bug").await;
     let mut s = view(&base, &id).await;
@@ -173,6 +218,7 @@ async fn an_agent_cli_gets_its_session_id_and_prompt_and_echoes_what_is_typed() 
 
 #[tokio::test]
 async fn a_new_view_redraws_the_screen_and_two_views_both_see_output() {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     let id = start(&base, dir.path(), "").await;
     let mut first = view(&base, &id).await;
@@ -200,6 +246,7 @@ async fn a_new_view_redraws_the_screen_and_two_views_both_see_output() {
 
 #[tokio::test]
 async fn a_bell_wants_the_reader_until_they_look() {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     let id = start(&base, dir.path(), "").await;
     let mut s = view(&base, &id).await;
@@ -218,6 +265,7 @@ async fn a_bell_wants_the_reader_until_they_look() {
 
 #[tokio::test]
 async fn a_removed_folder_is_marked_and_the_session_keeps_running() {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     let folder = dir.path().join("worktree");
     std::fs::create_dir(&folder).unwrap();
@@ -233,6 +281,7 @@ async fn a_removed_folder_is_marked_and_the_session_keeps_running() {
 
 #[tokio::test]
 async fn several_sessions_run_side_by_side_and_stop_all_ends_them() {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     let a = start(&base, dir.path(), "").await;
     let b = start(&base, dir.path(), "").await;
@@ -261,6 +310,7 @@ async fn several_sessions_run_side_by_side_and_stop_all_ends_them() {
 
 #[tokio::test]
 async fn stop_ends_a_cli_that_ignores_the_hang_up() {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     let deaf = r#"sh -c 'trap "" HUP; printf "ready\n"; while :; do sleep 1; done' deaf"#;
     let (status, _) = call(
@@ -306,6 +356,7 @@ async fn a_bad_start_is_refused() {
 
 #[tokio::test]
 async fn an_ended_session_keeps_only_its_visible_screen() {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     let id = start(&base, dir.path(), "").await;
     let mut s = view(&base, &id).await;
@@ -367,6 +418,7 @@ async fn until(what: &str, ok: impl Fn() -> bool) {
 
 #[tokio::test]
 async fn a_session_outlives_an_anvil_restart_and_redraws_in_the_new_one() {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     let id = start(&base, dir.path(), "").await;
     let mut s = view(&base, &id).await;
@@ -394,6 +446,7 @@ async fn a_session_outlives_an_anvil_restart_and_redraws_in_the_new_one() {
 
 #[tokio::test]
 async fn the_helper_leaves_when_no_session_is_left() {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     let id = start(&base, dir.path(), "").await;
     let pid = helper_pid(dir.path()).await;
@@ -412,6 +465,7 @@ async fn the_helper_leaves_when_no_session_is_left() {
 
 #[tokio::test]
 async fn a_crashed_helper_ends_its_sessions_and_resume_reopens_the_conversation() {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     let agent = start(&base, dir.path(), "first").await;
     let (_, r) = call(
@@ -481,6 +535,7 @@ async fn a_crashed_helper_ends_its_sessions_and_resume_reopens_the_conversation(
 
 #[tokio::test]
 async fn a_helper_from_another_version_waits_for_the_reader_to_restart_it() {
+    pty_or_skip!();
     anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("pty.sock");
@@ -672,6 +727,7 @@ async fn exit(s: &mut Socket) {
 
 #[tokio::test]
 async fn an_issue_session_that_exits_is_restarted_in_the_same_conversation() {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     let id = start_issue(&base, dir.path()).await;
     let mut s = view(&base, &id).await;
@@ -686,6 +742,7 @@ async fn an_issue_session_that_exits_is_restarted_in_the_same_conversation() {
 
 #[tokio::test]
 async fn an_ordinary_session_that_exits_is_not_restarted() {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     let id = start(&base, dir.path(), "").await;
     let mut s = view(&base, &id).await;
@@ -702,6 +759,7 @@ async fn an_ordinary_session_that_exits_is_not_restarted() {
 
 #[tokio::test]
 async fn three_quick_exits_leave_the_session_crashing() {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     let id = start_issue(&base, dir.path()).await;
     let mut s = view(&base, &id).await;
@@ -725,6 +783,7 @@ async fn three_quick_exits_leave_the_session_crashing() {
 
 #[tokio::test]
 async fn cancelling_while_a_restart_is_in_flight_leaves_the_session_ended() {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     let id = start_issue(&base, dir.path()).await;
     let mut s = view(&base, &id).await;
@@ -743,6 +802,7 @@ async fn cancelling_while_a_restart_is_in_flight_leaves_the_session_ended() {
 
 #[tokio::test]
 async fn a_paused_session_stays_stopped_until_resumed() {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     let id = start_issue(&base, dir.path()).await;
     let mut s = view(&base, &id).await;
@@ -780,6 +840,7 @@ async fn a_paused_session_stays_stopped_until_resumed() {
 
 #[tokio::test]
 async fn stop_stop_all_and_an_early_close_leave_an_issue_session_running() {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     let id = start_issue(&base, dir.path()).await;
     let mut s = view(&base, &id).await;
@@ -805,6 +866,7 @@ async fn stop_stop_all_and_an_early_close_leave_an_issue_session_running() {
 
 #[tokio::test]
 async fn a_new_anvil_resumes_a_running_issue_session_and_leaves_a_paused_one() {
+    pty_or_skip!();
     anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("anvil.db");
@@ -841,6 +903,7 @@ async fn a_new_anvil_resumes_a_running_issue_session_and_leaves_a_paused_one() {
 
 #[tokio::test]
 async fn a_session_is_named_by_what_it_is_for() {
+    pty_or_skip!();
     let (_dir, base) = setup().await;
     let work = tempfile::tempdir().unwrap();
     // An ordinary session: its first prompt's first line, cut short.
@@ -866,6 +929,7 @@ async fn a_session_is_named_by_what_it_is_for() {
 #[tokio::test]
 async fn a_repository_session_runs_the_readers_own_setup_with_anvils_tools_and_may_reopen_a_conversation()
  {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     // Prints which config directory and tool timeout it got, then its arguments.
     let fake = r#"sh -c 'stty -echo; printf "cfg:%s|timeout:%s|argv:" "${CLAUDE_CONFIG_DIR:-mine}" "${MCP_TOOL_TIMEOUT:-none}"; printf "%s|" "$@"; printf "\nready\n"; while IFS= read -r l; do printf "%s\n" "$l"; done' fake"#;
@@ -930,6 +994,7 @@ async fn a_repository_session_runs_the_readers_own_setup_with_anvils_tools_and_m
 
 #[tokio::test]
 async fn a_repository_session_gets_the_commands() {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     // Prints its arguments.
     let fake = r#"sh -c 'stty -echo; printf "argv:"; printf "%s|" "$@"; printf "\nready\n"; while IFS= read -r l; do printf "%s\n" "$l"; done' fake"#;
@@ -1005,6 +1070,7 @@ async fn a_repository_session_gets_the_commands() {
 /// directory, unchanged. A pi session's prompt asks the reader to turn Plannotator's inbox tool off.
 #[tokio::test]
 async fn plannotator_is_off_in_free_and_repository_sessions() {
+    pty_or_skip!();
     let (dir, base) = setup().await;
     let fake = r#"sh -c 'stty -echo; printf "argv:"; printf "%s|" "$@"; printf "\nready\n"; while IFS= read -r l; do printf "%s\n" "$l"; done' fake"#;
     let (status, _) = call(
@@ -1074,6 +1140,7 @@ async fn plannotator_is_off_in_free_and_repository_sessions() {
 /// checkout, as the reader's own sessions there have it), so what they learned reaches it.
 #[tokio::test]
 async fn a_purpose_session_gets_the_readers_memory_and_the_os_sandbox() {
+    pty_or_skip!();
     let (_dir, repo, _tree, settings) = purpose_settings("issue").await;
     let config = match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(d) if !d.is_empty() => std::path::PathBuf::from(d),
@@ -1131,6 +1198,7 @@ async fn a_purpose_session_gets_the_readers_memory_and_the_os_sandbox() {
 /// temp folders and the caches but not the checkout or its .git. Other purpose sessions keep their file tools.
 #[tokio::test]
 async fn a_setup_session_can_change_no_files() {
+    pty_or_skip!();
     let (_dir, repo, tree, settings) = purpose_settings("setup").await;
     let deny = settings["permissions"]["deny"].as_array().unwrap();
     for tool in ["Edit", "Write", "NotebookEdit"] {
@@ -1165,6 +1233,7 @@ async fn a_setup_session_can_change_no_files() {
 /// Every purpose session Claude Code runs is refused searches over the whole disk or home folder.
 #[tokio::test]
 async fn a_purpose_session_is_refused_disk_wide_searches() {
+    pty_or_skip!();
     // A group session takes the same path (`with_anvil`), but starts only from its goal's page.
     for purpose in ["setup", "issue"] {
         let (_dir, _repo, _tree, settings) = purpose_settings(purpose).await;
