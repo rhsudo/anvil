@@ -10,6 +10,8 @@ node_modules/
 *.db
 *.db-*
 /test-results/
+# An agent's scratch scripts and logs (AGENTS.md, Scripts).
+/.scratch/
 /playwright-report/
 
 # Agent instructions are tracked here (the global gitignore ignores AGENTS.md).
