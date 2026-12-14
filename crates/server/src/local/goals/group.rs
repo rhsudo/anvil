@@ -2002,6 +2002,22 @@ async fn rewind_remote(cwd: &str, branch: &str, to: &str) -> Result<(), AppError
     Ok(())
 }
 
+/// Closes PR `number` of the repository at `cwd` on Forgejo; closing a closed PR is no change.
+async fn close_pr(pool: &SqlitePool, cwd: &str, number: i64) -> Result<(), String> {
+    let repo = crate::local::issues::repo_of(pool, cwd).await;
+    let forgejo = crate::review::pr::client(pool)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let edit = serde_json::from_value(json!({ "state": "closed" })).map_err(|e| e.to_string())?;
+    crate::forgejo::host::write_pull(
+        &forgejo,
+        &repo,
+        number as u64,
+        crate::forgejo::host::PrWrite::Edit(Box::new(edit)),
+    )
+    .await
+}
+
 /// Cancel off the loop: the work is saved as a patch, the worktree and branch go, and the group is not started
 /// again. Work that cannot be saved keeps its worktree; the group is reset either way, and what went wrong returned.
 async fn cancel(
@@ -2073,10 +2089,12 @@ async fn cancel(
     .bind(r.n)
     .fetch_optional(&pool)
     .await?;
-    if let Some((number, url)) = opened.filter(|_| !shared) {
+    // Its branch is gone from origin, so the PR has nothing left to merge: Anvil closes it (Forgejo may have already).
+    if let Some((number, url)) = opened.filter(|_| !shared)
+        && let Err(e) = close_pr(&pool, &r.cwd, number).await
+    {
         problems.push(format!(
-            "PR #{number} lost its branch on origin, which Forgejo usually closes it for; if it is still open, close it \
-             there ({url})"
+            "closing PR #{number} failed ({e}); close it on Forgejo ({url})"
         ));
     }
     let mut patch = String::new();

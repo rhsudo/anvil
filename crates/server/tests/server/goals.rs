@@ -2023,7 +2023,7 @@ async fn close_pr_carries_the_review() {
 }
 
 #[tokio::test]
-async fn cancel_after_a_refused_close_clears_its_branch_on_origin_and_its_pr_so_a_restart_can_close()
+async fn cancel_after_a_refused_close_clears_its_branch_on_origin_and_closes_its_pr_so_a_restart_can_close()
  {
     let a = setup().await;
     let (goal, slug, shared) = ready_groups_on_forgejo(&a).await;
@@ -2044,15 +2044,29 @@ async fn cancel_after_a_refused_close_clears_its_branch_on_origin_and_its_pr_so_
         "pushed"
     );
     // As if an earlier Close had opened a PR before failing.
+    shared.lock().unwrap().prs.push(support::pr(
+        "http://forge.test",
+        "rh/anvil",
+        5,
+        "me",
+        "2026-12-08T00:00:00Z",
+        "abc",
+    ));
     sqlx::query("UPDATE goal_groups SET pr_number = 5, pr_url = 'http://forge.test/rh/anvil/pulls/5' WHERE goal_id = ? AND n = 1")
         .bind(&goal)
         .execute(&a.pool().await)
         .await
         .unwrap();
-    let r = a
-        .refused("TerminalService/CancelSession", json!({ "id": session }))
+    // Its branch goes, so Anvil closes the PR itself: nothing is left for the reader to do.
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
         .await;
-    assert!(r.contains("PR #5 lost its branch on origin"), "{r}");
+    let closed = shared
+        .lock()
+        .unwrap()
+        .writes
+        .iter()
+        .any(|(c, b)| c == "PATCH /api/v1/repos/rh/anvil/pulls/5" && b["state"] == "closed");
+    assert!(closed, "PR #5 closed on Forgejo");
     assert_eq!(
         git(&bare, &["branch", "--list", &branch]),
         "",
@@ -2068,9 +2082,10 @@ async fn cancel_after_a_refused_close_clears_its_branch_on_origin_and_its_pr_so_
     finished(&a, &again).await;
     let got = get_goal(&a, &goal).await;
     assert_eq!(group(&got, 1)["state"], "closed");
+    // The stand-in numbers a new PR after the one it already holds (#5).
     assert_eq!(
         group(&got, 1)["prUrl"],
-        "http://forge.test/rh/anvil/pulls/1"
+        "http://forge.test/rh/anvil/pulls/2"
     );
     assert_eq!(
         git(&bare, &["rev-parse", &branch]),
