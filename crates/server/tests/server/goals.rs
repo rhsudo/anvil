@@ -2758,6 +2758,11 @@ async fn one_shot_draft_step_lines_become_the_groups_steps() {
         out["hookSpecificOutput"]["permissionDecision"], "allow",
         "{out}"
     );
+    // The plan goes back as `updatedInput`: without it Claude Code still asks the reader to proceed.
+    assert_eq!(
+        out["hookSpecificOutput"]["updatedInput"]["plan"], draft,
+        "{out}"
+    );
 
     let token = a.token();
     let tool = |name: &'static str, args: Value| {
