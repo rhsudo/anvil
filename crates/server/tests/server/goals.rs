@@ -4673,6 +4673,21 @@ async fn a_corrections_comments_reach_the_page_and_the_brief() {
         text.contains("Revised: it runs no code, it only reads."),
         "{text}"
     );
+    // The page shows the comment's label rendered, not as literal `**`.
+    let html = got["corrections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|c| {
+            c["html"]
+                .as_str()
+                .filter(|h| h.contains("A subagent runs the tests."))
+        })
+        .unwrap_or_else(|| panic!("{got}"));
+    assert!(
+        html.contains("<strong>Comment") && !html.contains("**"),
+        "{html}"
+    );
     start_group(&a, &goal, 1).await;
     let brief = std::fs::read_to_string(
         worktree(&a, &goal, 1).join(format!(".anvil-goals/{slug}/brief.md")),
