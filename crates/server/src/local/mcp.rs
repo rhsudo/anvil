@@ -2552,8 +2552,10 @@ fn goal_line(g: &crate::proto::anvil::v1::Goal) -> String {
 
 /// A goal for the agent: its line and issue, a line per group, then the one thing it waits on.
 /// The inbox thread a goal waits on: one waiting for an answer whose last session message is one of the goal's
-/// sessions' (setup, a group, a verifier round).
-fn waiting_thread<'a>(
+/// sessions' (setup, a group, a verifier round), and that is still open for the goal: a choice question unanswered,
+/// a message held, or nobody else (the reader, another session) has written since the goal's first message in it.
+/// An agent's thank-you after the answer doesn't hold the goal.
+pub(crate) fn waiting_thread<'a>(
     got: &crate::proto::anvil::v1::GetGoalResponse,
     threads: &'a [crate::proto::anvil::v1::InboxThread],
 ) -> Option<&'a crate::proto::anvil::v1::InboxThread> {
@@ -2565,8 +2567,17 @@ fn waiting_thread<'a>(
                 || got.verify_rounds.iter().any(|x| x.session_id == id))
     };
     threads.iter().find(|t| {
+        let ms = &t.messages;
+        let open = ms
+            .iter()
+            .any(|m| m.held || m.questions.iter().any(|q| q.answer.is_empty()));
+        let answered = ms
+            .iter()
+            .skip_while(|m| !ours(&m.session_id))
+            .any(|m| !ours(&m.session_id));
         t.waiting
-            && t.messages
+            && (open || !answered)
+            && ms
                 .iter()
                 .rev()
                 .find(|m| !m.session_id.is_empty())
@@ -3205,6 +3216,38 @@ mod goal_status_tests {
             "{out}"
         );
         assert!(super::waiting_thread(&asked, &threads[..1]).is_none());
+        // Once someone else answered, the goal session's thank-you doesn't hold the goal.
+        let msg = |session: &str| InboxMessage {
+            session_id: session.into(),
+            ..Default::default()
+        };
+        let talk = |ms: Vec<InboxMessage>| InboxThread {
+            id: "t2".into(),
+            waiting: true,
+            messages: ms,
+            ..Default::default()
+        };
+        for answerer in ["", "poc"] {
+            let thanked = [talk(vec![msg("s1"), msg(answerer), msg("s1")])];
+            assert!(
+                super::waiting_thread(&asked, &thanked).is_none(),
+                "{answerer:?}"
+            );
+        }
+        // An unanswered choice question still holds it, answered or not.
+        use crate::proto::anvil::v1::InboxQuestion;
+        let mut ask = msg("s1");
+        ask.questions = vec![InboxQuestion {
+            id: "q".into(),
+            ..Default::default()
+        }];
+        let open = [talk(vec![msg("s1"), msg(""), ask])];
+        assert!(super::waiting_thread(&asked, &open).is_some());
+        // So does a held message.
+        let mut held = msg("s1");
+        held.held = true;
+        let open = [talk(vec![msg("s1"), msg(""), held])];
+        assert!(super::waiting_thread(&asked, &open).is_some());
     }
 }
 
