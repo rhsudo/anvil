@@ -594,3 +594,25 @@ fn no_purpose_session_reads_the_readers_credentials() {
         }
     }
 }
+
+/// An unattended Claude session (setup, group, verifier) can't open Claude Code's own question dialog: its questions go
+/// through Anvil's inbox, where the point of contact or the reader answers. A New issue session, the reader's own
+/// conversation, keeps it.
+#[test]
+fn unattended_sessions_ask_through_the_inbox_not_a_terminal_dialog() {
+    let data = tempfile::tempdir().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let denies = |purpose: &str| {
+        let settings: Value =
+            serde_json::from_str(&cli.purpose_args(Kind::Claude, purpose, repo.path())[1]).unwrap();
+        settings["permissions"]["deny"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("AskUserQuestion"))
+    };
+    for purpose in ["setup", "group", "verify"] {
+        assert!(denies(purpose), "{purpose}");
+    }
+    assert!(!denies("issue"));
+}

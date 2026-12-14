@@ -458,10 +458,14 @@ impl CliDirs {
         if sandboxed {
             settings.insert("sandbox".into(), Sandbox::new(cwd, setup).claude());
         }
-        settings.insert(
-            "permissions".into(),
-            json!({ "deny": denied(setup, sandboxed) }),
-        );
+        let mut deny = denied(setup, sandboxed);
+        // An unattended session asks through Anvil's inbox (inbox_send), where the point of contact or the reader
+        // answers: Claude Code's own question dialog waits in a terminal no one may be watching. New issue is the
+        // reader's own conversation, so it keeps it.
+        if purpose != crate::local::terminals::ISSUE {
+            deny.push("AskUserQuestion".to_owned());
+        }
+        settings.insert("permissions".into(), json!({ "deny": deny }));
         let out = build_out(purpose, &Sandbox::new(cwd, setup));
         if !out.is_empty() {
             let out: serde_json::Map<_, _> = out.into_iter().map(|(k, v)| (k, json!(v))).collect();
