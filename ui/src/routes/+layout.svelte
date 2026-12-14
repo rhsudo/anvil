@@ -74,7 +74,8 @@
 			{ id: resolve('/overview'), label: 'Overview', icon: 'overview', href: resolve('/overview') },
 			{ id: resolve('/queue'), label: 'Pull requests', icon: 'queue', href: resolve('/queue') },
 			{ id: resolve('/local'), label: 'Local', icon: 'folder', href: resolve('/local') },
-			{ id: resolve('/goals'), label: 'Goals', icon: 'target', href: resolve('/goals') }
+			{ id: resolve('/goals'), label: 'Goals', icon: 'target', href: resolve('/goals') },
+			{ id: resolve('/work'), label: 'Work queue', icon: 'play', href: resolve('/work') }
 		]
 	});
 	// itsaplan's section, only while signed in to it.

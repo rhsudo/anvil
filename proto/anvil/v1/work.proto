@@ -1,0 +1,79 @@
+syntax = "proto3";
+
+package anvil.v1;
+
+// The work queue: issues the reader queued, per repository, in order. The order is the priority; queuing an issue is
+// the go-ahead for an agent to take it (the runner). The goals server keeps it.
+service WorkService {
+  // Every repository's queue, then again on every change.
+  rpc WatchWork(WatchWorkRequest) returns (stream WatchWorkResponse);
+  // Queues a saved, open issue in its repository: at the end, or `next` (right after the one running).
+  rpc AddWork(AddWorkRequest) returns (AddWorkResponse);
+  // Moves a queued issue to index `to` among its repository's queued issues (0 is next).
+  rpc MoveWork(MoveWorkRequest) returns (MoveWorkResponse);
+  // Takes a queued issue out of the queue. One that is running stays until its goal is done or ended.
+  rpc RemoveWork(RemoveWorkRequest) returns (RemoveWorkResponse);
+  // Starts a New issue session for a goal's repository: its saved issue joins the head of that repository's queue,
+  // as its own goal and pull request.
+  rpc FollowUp(FollowUpRequest) returns (FollowUpResponse);
+}
+
+enum WorkState {
+  WORK_STATE_UNSPECIFIED = 0;
+  WORK_STATE_QUEUED = 1;
+  // An agent works on its goal.
+  WORK_STATE_RUNNING = 2;
+  WORK_STATE_DONE = 3;
+}
+
+message WorkItem {
+  string issue_id = 1;
+  string title = 2;
+  // Its itsaplan key (ANVI-40), when it is filed there.
+  string key = 3;
+  WorkState state = 4;
+  // The goal working on it, once the runner started one.
+  string goal_id = 5;
+}
+
+// One repository's queue: running first, then queued, in order.
+message WorkRepository {
+  string cwd = 1;
+  string name = 2;
+  repeated WorkItem items = 3;
+}
+
+message WatchWorkRequest {}
+
+message WatchWorkResponse {
+  repeated WorkRepository repositories = 1;
+}
+
+message AddWorkRequest {
+  string issue_id = 1;
+  bool next = 2;
+}
+
+message AddWorkResponse {}
+
+message MoveWorkRequest {
+  string issue_id = 1;
+  uint32 to = 2;
+}
+
+message MoveWorkResponse {}
+
+message RemoveWorkRequest {
+  string issue_id = 1;
+}
+
+message RemoveWorkResponse {}
+
+message FollowUpRequest {
+  string goal_id = 1;
+}
+
+message FollowUpResponse {
+  // The New issue session, for the dock.
+  string session_id = 1;
+}

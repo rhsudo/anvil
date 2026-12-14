@@ -66,6 +66,8 @@ When this goal continues another, the first message lists the old facts with the
 
 ## 4. Plan
 
+When the goal's work also settles other saved issues (a duplicate, a smaller part of this one), call `goal_covers` with their ids (from `issue_find` or `issue_list`). They close with the goal's own issue when its pull request merges. Name only issues this goal really finishes.
+
 Explore the code. Find the path to each fact: the files and systems involved, the order of work, the risks. Then write the plan in exactly this template and call `propose_plan` with the whole markdown:
 
 ```markdown

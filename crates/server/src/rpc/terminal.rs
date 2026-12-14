@@ -95,6 +95,7 @@ impl TerminalService for TerminalSvc {
                 cwd: r.cwd,
                 prompt: r.prompt,
                 command,
+                model: String::new(),
                 size,
                 purpose: r.purpose,
                 issue_type: r.issue_type,

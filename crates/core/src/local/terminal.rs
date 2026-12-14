@@ -42,11 +42,13 @@ impl Kind {
 /// The argv a session starts with.
 ///
 /// `command` is the Settings field (shell-style quoting, empty for the default); `shell` is `$SHELL`, which Shell
-/// sessions run as a login shell. Claude Code and pi get `--session-id <id>` so a later resume can name the
-/// conversation, and the first prompt after `--` so one starting with a dash stays a prompt.
+/// sessions run as a login shell. Claude Code and pi get `--model <model>` when one is set (an agent's, Settings ›
+/// Agents), `--session-id <id>` so a later resume can name the conversation, and the first prompt after `--` so one
+/// starting with a dash stays a prompt.
 pub fn argv(
     kind: Kind,
     command: &str,
+    model: &str,
     shell: &str,
     session_id: &str,
     prompt: &str,
@@ -64,6 +66,10 @@ pub fn argv(
     if argv.is_empty() {
         return Err("The command is empty.".to_owned());
     }
+    let model = model.trim();
+    if !model.is_empty() {
+        argv.extend(["--model".to_owned(), model.to_owned()]);
+    }
     argv.extend(["--session-id".to_owned(), session_id.to_owned()]);
     let prompt = prompt.trim();
     if !prompt.is_empty() {
@@ -74,7 +80,12 @@ pub fn argv(
 
 /// The argv that reopens an agent CLI's conversation after its process died (a helper crash, a reboot): Claude Code
 /// `--resume <id>`, pi `--session-id <id>` (which opens the folder's session with that id). A shell has none.
-pub fn resume_argv(kind: Kind, command: &str, session_id: &str) -> Result<Vec<String>, String> {
+pub fn resume_argv(
+    kind: Kind,
+    command: &str,
+    model: &str,
+    session_id: &str,
+) -> Result<Vec<String>, String> {
     let flag = match kind {
         Kind::Claude => "--resume",
         Kind::Pi => "--session-id",
@@ -83,7 +94,7 @@ pub fn resume_argv(kind: Kind, command: &str, session_id: &str) -> Result<Vec<St
     if session_id.is_empty() {
         return Err("This session has no conversation to resume.".to_owned());
     }
-    let mut argv = argv(kind, command, "", session_id, "")?;
+    let mut argv = argv(kind, command, model, "", session_id, "")?;
     argv.truncate(argv.len() - 2);
     argv.extend([flag.to_owned(), session_id.to_owned()]);
     Ok(argv)
@@ -131,4 +142,33 @@ pub fn uuid_v4(mut b: [u8; 16]) -> String {
         &h[16..20],
         &h[20..32]
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agents_model_follows_the_command_and_survives_a_resume() {
+        assert_eq!(
+            argv(Kind::Pi, "", " rhcr/qwen ", "", "id-1", "go").unwrap(),
+            [
+                "pi",
+                "--model",
+                "rhcr/qwen",
+                "--session-id",
+                "id-1",
+                "--",
+                "go"
+            ]
+        );
+        assert_eq!(
+            resume_argv(Kind::Claude, "", "opus", "id-2").unwrap(),
+            ["claude", "--model", "opus", "--resume", "id-2"]
+        );
+        assert_eq!(
+            resume_argv(Kind::Pi, "", "rhcr/deepseek", "id-3").unwrap(),
+            ["pi", "--model", "rhcr/deepseek", "--session-id", "id-3"]
+        );
+    }
 }

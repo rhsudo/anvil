@@ -4,7 +4,7 @@ use anvil_server::otp::{ChildSpec, Ctx, Flags, Flow, GenServer, Handle, Root};
 use anvil_server::{
     actors::{GetSettings, UpdateSettings},
     app, open_db,
-    proto::anvil::v1::{CodeIntelligence, ModelCalls, Settings},
+    proto::anvil::v1::{Agent, AgentKind, Agents, CodeIntelligence, ModelCalls, Settings},
     start_actors,
 };
 use futures::StreamExt;
@@ -77,6 +77,48 @@ async fn settings_survive_reopening_the_database() {
 }
 
 #[tokio::test]
+async fn settings_keep_the_agents_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.db");
+    let agent = |kind: AgentKind, model: &str| Agent {
+        kind: kind.into(),
+        model: model.into(),
+        ..Default::default()
+    };
+    let list = vec![
+        agent(AgentKind::AGENT_KIND_CLAUDE, "opus"),
+        agent(AgentKind::AGENT_KIND_PI, "rhcr/deepseek"),
+        agent(AgentKind::AGENT_KIND_CLAUDE, ""),
+        agent(AgentKind::AGENT_KIND_PI, "rhcr/qwen"),
+    ];
+    let with = |agents: Vec<Agent>| Settings {
+        agents: Agents {
+            agents,
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
+    };
+    let first = start_actors(open_db(&path).await.unwrap(), Duration::from_secs(60))
+        .await
+        .unwrap();
+    let update = |s: Settings| first.settings.send(UpdateSettings(Box::new(s)));
+    update(with(list.clone())).await.unwrap().unwrap();
+    // A form that leaves the agents out keeps them.
+    update(Settings::default()).await.unwrap().unwrap();
+    let refused = update(with(vec![agent(AgentKind::AGENT_KIND_UNSPECIFIED, "x")]))
+        .await
+        .unwrap();
+    assert!(refused.is_err(), "an agent with no CLI is refused");
+
+    let second = start_actors(open_db(&path).await.unwrap(), Duration::from_secs(60))
+        .await
+        .unwrap();
+    let got = second.settings.send(GetSettings).await.unwrap().unwrap();
+    assert_eq!(got.agents.as_option().map(|a| a.agents.clone()), Some(list));
+}
+
+#[tokio::test]
 async fn health_and_settings_over_http() {
     let (base, _dir) = serve().await;
     assert_eq!(
@@ -102,7 +144,8 @@ async fn health_and_settings_over_http() {
         "ai": {},
         "briefings": {},
         "modelCalls": {"atOnce": 1},
-        "terminals": {}
+        "terminals": {},
+        "agents": {}
     }});
     assert_eq!(
         call(&base, "SettingsService/UpdateSettings", set).await,

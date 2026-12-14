@@ -834,3 +834,35 @@ verifier (e00aed9, MIT). Absorbs ANVI-176, ANVI-181 and ANVI-185 (parts).
   round's review and finding verdicts too) with Verify again (`VerifyAgain`, refused while a group or a round runs) and, for a running round, Open
   session and Stop (`StopVerify`: it ends `stopped` and its session is cancelled; so does the terminal's Cancel or
   Close).
+
+## The work queue (decided 2026-12-13; goal "A work queue that repository sessions take their next task from")
+
+The reader queues issues and answers the inbox; agents do the rest. It replaces a side session that watched the workflow.
+
+- **Agents** (Settings › Terminals › Agents): an ordered list, each a CLI (`AgentKind`: Claude Code or pi) and a model,
+  kept as JSON in settings. A goal keeps its agent's model (`goals.model`), and its setup, group and verifier sessions
+  start with `--model` when they run the goal's own CLI; a terminal row keeps it for a resume.
+- **The queue** (`work_queue`, the Work queue page, Queue and Queue next on an issue's page): per repository, in order.
+  Queuing is the go-ahead: it pre-approves everything up to the plan. The goals server owns it (`local/goals/work.rs`),
+  and its state is an enum (`Stage`).
+- **The runner** runs on the goals server after every queue change, ledger revision and terminals list change:
+  - A repository runs one goal at a time: no running item, and no goal in setup or ready without a verifier approval
+    (a goal set up by hand counts too). Repositories run side by side, one goal per agent.
+  - Its head issue starts its setup with the next free agent, from the stored turn (`work_turn`), wrapping around.
+  - A queued goal's approved plan starts group 1 with no click; one set up from its issue page still waits for Start.
+  - An item is done when the verifier approves its goal (the PR is ready for the reader), or the goal is done, ended
+    or cancelled.
+- **Skips.** An agent can't run when its CLI's program isn't found, its pi model's provider host (in Anvil's pi
+  `models.json`) doesn't accept a connection within 3 s, its session doesn't start, or its setup session keeps exiting
+  (`crashing`). The check runs off the goals loop and holds 60 s. The next agent takes the issue, the inbox says why
+  once ("Agent N skipped"), and the skipped agent gets the next turn. Only the issue's own refusal (closed, a goal
+  already) takes it out of the queue.
+- **Nothing waits unseen.** A queued goal's group or verifier round whose session crashed or ended early, and a group 1
+  or a verifier round that didn't start, get an inbox thread from Anvil with what the reader can do (Resume, Start again, Verify again or
+  End the goal). Group 1 isn't started again on its own.
+- **Follow-ups** (the goal page's Follow-up): a New issue session for the goal's repository
+  (`work_follow_ups`); its saved issue joins the head of that repository's queue, as its own goal and PR.
+- **Covered issues** (`goal_covers`): a setup (or group) session names the other issues its goal finishes; they close
+  with its own issue when its PR merges.
+- **Later:** pacing by usage limits (ANVI-108). A usage limit only shows today as a session that exits soon after it
+  starts, or one that stops: both reach the inbox.

@@ -371,6 +371,17 @@ fn setup_tools() -> Vec<Tool> {
             }),
         ),
         tool(
+            "goal_covers",
+            "Name the other issues this goal's work covers besides its own (from issue_find or issue_list): when its \
+             pull request merges, they close with its own issue. Call it while setting up the goal (or working on its \
+             group); naming one again is harmless.",
+            json!({
+                "type": "object",
+                "properties": { "issues": { "type": "array", "items": { "type": "string" }, "description": ID_DOC } },
+                "required": ["issues"]
+            }),
+        ),
+        tool(
             "propose_plan",
             "Propose plan.md, written from the goal-setup skill's template. Anvil checks it first and refuses it at              once with every issue and its line; a valid plan waits for the reader's decision: approved, approved              with feedback, or denied with feedback (revise and propose again).",
             json!({
@@ -1032,6 +1043,17 @@ impl Mcp {
             let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
             return match self.call_verify_tool(&name, &args, &session).await {
                 Ok(t) => text(t),
+                Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
+                    Ok(CallToolResult::error(vec![ContentBlock::text(m)]).into())
+                }
+                Err(e) => Err(McpError::internal_error(format!("{e:?}"), None)),
+            };
+        }
+        if name == "goal_covers" {
+            let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
+            return match self.goal_covers(&args, &session).await {
+                Ok(t) => text(t),
+                // What the agent must fix is its tool result, not a protocol error.
                 Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
                     Ok(CallToolResult::error(vec![ContentBlock::text(m)]).into())
                 }
@@ -2515,6 +2537,29 @@ fn review_status(s: &crate::proto::anvil::v1::WatchAiReviewResponse) -> String {
 }
 
 impl Mcp {
+    /// `goal_covers`: each named issue resolved, then recorded on the goal this session drives.
+    async fn goal_covers(
+        &self,
+        args: &serde_json::Value,
+        session: &str,
+    ) -> Result<String, AppError> {
+        let named: Vec<&str> = args["issues"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        if named.is_empty() {
+            return Err(AppError::Invalid("Name at least one issue.".into()));
+        }
+        let mut ids = vec![];
+        for n in named {
+            ids.push(self.resolve_issue(n).await?);
+        }
+        let recorded = self.goals.cover(session, ids).await?;
+        Ok(format!(
+            "recorded {recorded} more: they close with the goal's own issue when its pull request merges."
+        ))
+    }
+
     /// An issue's id from its id, a prefix of it, or its itsaplan key; several matches are refused, with each named.
     async fn resolve_issue(&self, named: &str) -> Result<String, AppError> {
         let q = named.trim();

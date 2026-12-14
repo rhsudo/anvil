@@ -35,7 +35,8 @@ use otp::{ChildSpec, Flags, Handle, Root, Strategy, Supervisor};
 use proto::anvil::v1::{
     AgentServiceExt, AiReviewServiceExt, AuthServiceExt, GoalServiceExt, GuideServiceExt,
     HealthServiceExt, InboxServiceExt, IssueServiceExt, ItsaplanServiceExt, LocalServiceExt,
-    PrServiceExt, QueueServiceExt, SettingsServiceExt, TerminalServiceExt, WorkbenchServiceExt,
+    PrServiceExt, QueueServiceExt, SettingsServiceExt, TerminalServiceExt, WorkServiceExt,
+    WorkbenchServiceExt,
 };
 use review::pr::PrActor;
 use review::queue::QueueActor;
@@ -185,7 +186,12 @@ pub async fn start_actors_with(
             board.child_spec(),
             terminals.child_spec(),
             issues.child_spec(pool.clone()),
-            goals.child_spec(pool.clone(), terminals.clone(), issues.clone()),
+            goals.child_spec(
+                pool.clone(),
+                terminals.clone(),
+                issues.clone(),
+                inbox.clone(),
+            ),
             session_tools.child_spec(pool.clone(), terminals.cli().clone()),
             inbox.child_spec(pool.clone(), ledger.clone(), terminals.clone()),
             notify.child_spec(
@@ -318,6 +324,10 @@ pub fn app(actors: &Actors) -> Router {
     .register(connect);
     let connect = Arc::new(rpc::InboxSvc {
         inbox: actors.inbox.clone(),
+    })
+    .register(connect);
+    let connect = Arc::new(rpc::WorkSvc {
+        goals: actors.goals.clone(),
     })
     .register(connect);
     let connect = Arc::new(rpc::IssueSvc {

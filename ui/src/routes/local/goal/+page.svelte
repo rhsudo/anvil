@@ -12,7 +12,7 @@
 	import { openSession, showInDock } from '#lib/terminals.svelte.ts';
 	import { ConnectError } from '@connectrpc/connect';
 	import { fences } from '#lib/diagrams/fences.ts';
-	import { goal } from '#lib/api.ts';
+	import { goal, work } from '#lib/api.ts';
 	import GroupSteps from '#lib/GroupSteps.svelte';
 	import VerifyRounds from '#lib/VerifyRounds.svelte';
 	import Stats from '#lib/Stats.svelte';
@@ -129,6 +129,11 @@
 		});
 	}
 
+	/** A follow-up from review: its own issue, queued next in this repository, as its own goal and PR. */
+	async function followUp() {
+		await act(async () => showInDock((await work.followUp({ goalId: id })).sessionId));
+	}
+
 	async function startGroup(n: number, kind: string) {
 		await act(async () => {
 			const r = await goal.startGroup({ goalId: id, n, kind });
@@ -155,6 +160,9 @@
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
 	<Toolbar title={g?.title ?? 'Goal'}>
 		{#snippet lead()}<a class="whitespace-nowrap font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground hover:text-foreground" href={resolve('/goals')}>← Goals</a>{/snippet}
+		{#if g?.progress === 'ready' || g?.progress === 'done'}
+			<button type="button" class={btn()} disabled={busy} title="A New issue session; its saved issue goes next in this repository's work queue" onclick={followUp}>Follow-up</button>
+		{/if}
 		{#if got && g}<button type="button" class={btn()} onclick={copyMarkdown}>{copied ? 'Copied' : 'Copy as Markdown'}</button>{/if}
 	</Toolbar>
 	<div class="min-h-0 overflow-y-auto">
@@ -183,6 +191,14 @@
 					{#if m.waiting}<span class="{pill} {toneText('warn')}" title={m.error}>{m.waiting} {m.waiting === 1 ? 'write' : 'writes'} waiting{m.error ? `: ${m.error}` : ''}</span>{/if}
 					{#if m.conflict}<span class="{pill} {toneText('warn')}">A teammate edited the doc; Anvil didn't overwrite it</span>{/if}
 					{#if m.changed.length}<span class="{pill} {toneText('info')}">Changed in itsaplan: {m.changed.join('; ')}</span>{/if}
+				</div>
+			{/if}
+			{#if got.covers.length}
+				<div class="flex flex-wrap items-center gap-2 border-b border-border px-6 py-2" data-testid="covers">
+					<span class="text-muted-foreground">Also closes on merge</span>
+					{#each got.covers as c (c.id)}
+						<a class="{tag} hover:bg-accent hover:underline" href="{resolve('/local/issue')}?id={c.id}" title={c.state}>{c.title}</a>
+					{/each}
 				</div>
 			{/if}
 			{#if got.stats?.timeline.length}

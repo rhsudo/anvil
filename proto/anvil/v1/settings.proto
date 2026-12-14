@@ -31,6 +31,25 @@ message Settings {
   ModelCalls model_calls = 8;
   // The commands terminal sessions start (agent terminals). Unset in an update: left as it is.
   Terminals terminals = 9;
+  // The agents that take queued work, in turn. Unset in an update: left as it is.
+  Agents agents = 10;
+}
+
+// The ordered agent list: each queued goal is run by the next agent in turn.
+message Agents {
+  repeated Agent agents = 1;
+}
+
+// An agent: a CLI, run with a model (`--model`); an empty model runs the CLI's own default.
+message Agent {
+  AgentKind kind = 1;
+  string model = 2;
+}
+
+enum AgentKind {
+  AGENT_KIND_UNSPECIFIED = 0;
+  AGENT_KIND_CLAUDE = 1;
+  AGENT_KIND_PI = 2;
 }
 
 // What a Claude Code or pi terminal session runs: a command line (shell-style quoting); empty runs `claude` or `pi`

@@ -13,7 +13,7 @@ impl GoalService for GoalSvc {
         let r = request.to_owned_message();
         let (goal, session_id) = self
             .goals
-            .start_setup(&r.issue_id, &r.kind)
+            .start_setup(&r.issue_id, &r.kind, &r.model)
             .await
             .map_err(app_error)?;
         Response::ok(StartSetupResponse {

@@ -14,6 +14,7 @@ import { PrService } from '../client/anvil/v1/pr_pb.ts';
 import { QueueService } from '../client/anvil/v1/queue_pb.ts';
 import { SettingsService } from '../client/anvil/v1/settings_pb.ts';
 import { TerminalService } from '../client/anvil/v1/terminal_pb.ts';
+import { WorkService } from '../client/anvil/v1/work_pb.ts';
 import { WorkbenchService } from '../client/anvil/v1/workbench_pb.ts';
 import { inTauri, ipcFetch } from './ipc.ts';
 
@@ -35,3 +36,4 @@ export const inbox = createClient(InboxService, transport);
 export const goal = createClient(GoalService, transport);
 export const itsaplan = createClient(ItsaplanService, transport);
 export const workbench = createClient(WorkbenchService, transport);
+export const work = createClient(WorkService, transport);

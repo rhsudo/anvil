@@ -237,8 +237,11 @@ impl Terminals {
             .unwrap_or(false)
     }
 
-    /// A running session's last input and output, as the helper's last list said; `None` when it isn't running.
+    /// A running session's last input and output, from a list asked of the helper now; `None` when it isn't running.
+    /// Never the last regular list: it may be 2 s old, and a line typed into a session judged idle from it lands in
+    /// what the reader typed since (ANVI-204).
     pub async fn activity(&self, id: &str) -> Option<Activity> {
+        self.sync().await;
         self.server
             .send(ActivityOf(id.to_owned()))
             .await
@@ -431,6 +434,8 @@ pub struct StartSession {
     pub cwd: String,
     pub prompt: String,
     pub command: String,
+    /// The agent's model (`--model`); empty for the CLI's default.
+    pub model: String,
     pub size: (u16, u16),
     pub purpose: String,
     pub issue_type: String,
@@ -1102,6 +1107,7 @@ impl TerminalsServer {
             cwd,
             prompt,
             command,
+            model,
             size,
             purpose,
             issue_type,
@@ -1212,9 +1218,9 @@ impl TerminalsServer {
             ));
         }
         let built = if resume.is_empty() {
-            argv(kind, command, &shell, &id, &first).map_err(AppError::Invalid)?
+            argv(kind, command, &model, &shell, &id, &first).map_err(AppError::Invalid)?
         } else {
-            resume_argv(kind, command, resume).map_err(AppError::Invalid)?
+            resume_argv(kind, command, &model, resume).map_err(AppError::Invalid)?
         };
         let argv = self.with_anvil(kind, purpose, Path::new(cwd), built);
         {
@@ -1227,7 +1233,7 @@ impl TerminalsServer {
             };
             sqlx::query(
                 "INSERT INTO terminals (id, kind, cwd, argv, prompt, agent_session_id, started_ms, purpose, state, \
-                 issue_type) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 issue_type, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             )
             .bind(&id)
             .bind(kind.as_str())
@@ -1239,6 +1245,7 @@ impl TerminalsServer {
             .bind(purpose)
             .bind((!purpose.is_empty()).then_some("running"))
             .bind(issue_type)
+            .bind(model.trim())
             .execute(&self.shared.pool)
             .await?;
         }
@@ -1293,13 +1300,13 @@ impl TerminalsServer {
 
     /// Reopens an ended Claude Code or pi session's conversation in a new process, in the same row.
     async fn respawn(&mut self, id: &str) -> Result<(), AppError> {
-        let row: Option<(String, String, String, Option<i64>, String)> = sqlx::query_as(
-            "SELECT kind, cwd, agent_session_id, ended_ms, purpose FROM terminals WHERE id = ?",
+        let row: Option<(String, String, String, Option<i64>, String, String)> = sqlx::query_as(
+            "SELECT kind, cwd, agent_session_id, ended_ms, purpose, model FROM terminals WHERE id = ?",
         )
         .bind(id)
         .fetch_optional(&self.shared.pool)
         .await?;
-        let Some((kind, cwd, agent, ended, purpose)) = row else {
+        let Some((kind, cwd, agent, ended, purpose, model)) = row else {
             return Err(AppError::Invalid("No such session.".into()));
         };
         if ended.is_none() || self.live.contains_key(id) {
@@ -1314,7 +1321,7 @@ impl TerminalsServer {
             kind,
             &purpose,
             Path::new(&cwd),
-            resume_argv(kind, &command, &agent).map_err(AppError::Precondition)?,
+            resume_argv(kind, &command, &model, &agent).map_err(AppError::Precondition)?,
         );
         let env = self.env(kind, &purpose, Path::new(&cwd), id)?;
         self.spawn(id, &argv, &cwd, (0, 0), env).await?;
