@@ -2716,6 +2716,43 @@ async fn a_group_starts_at_once_and_its_plan_shows_on_the_goal_page() {
     assert!(r.starts_with("passed"), "{r}");
 }
 
+/// A new group worktree starts with the main checkout's installed packages and debug build, as a branch there would:
+/// nothing to install, download or rebuild. Nothing else ignored comes along, nor the release build.
+#[tokio::test]
+async fn a_new_worktree_starts_with_the_main_checkouts_packages_and_debug_build() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let work = a.work.path();
+    std::fs::write(
+        work.join(".git/info/exclude"),
+        "node_modules/\ntarget/\nsecret.env\n",
+    )
+    .unwrap();
+    for (file, text) in [
+        ("ui/node_modules/pkg/index.js", "installed"),
+        ("target/debug/build/out/ghostty", "built"),
+        ("target/release/big", "release"),
+        ("secret.env", "TOKEN=x"),
+    ] {
+        let path = work.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    let read = |f: &str| std::fs::read_to_string(wt.join(f)).ok();
+    assert_eq!(
+        read("ui/node_modules/pkg/index.js").as_deref(),
+        Some("installed")
+    );
+    assert_eq!(
+        read("target/debug/build/out/ghostty").as_deref(),
+        Some("built")
+    );
+    assert_eq!(read("target/release/big"), None);
+    assert_eq!(read("secret.env"), None);
+}
+
 #[tokio::test]
 async fn one_shot_draft_step_lines_become_the_groups_steps() {
     let a = setup().await;
