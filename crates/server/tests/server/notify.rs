@@ -405,3 +405,61 @@ async fn the_point_of_contact_is_told_what_waits_on_the_reader() {
     assert!(!again.contains("[Anvil]"), "{again:?}");
     proposing.abort();
 }
+
+/// b8edd650: an orchestrator is typed one fixed line when Orchestrate goes on, and again when an issue leaves its
+/// repository's queue (here the reader takes one out), within the contact's 5 s, whatever its own toggle says.
+#[tokio::test]
+async fn an_orchestrator_is_told_when_the_switch_goes_on_and_when_an_issue_leaves_its_queue() {
+    let t = setup(false).await;
+    t.a.call(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": t.base, "prInactivityDays": 30,
+                              "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true } } }),
+    )
+    .await;
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+    let repo = t._dir.path().join("repo");
+    let r =
+        t.a.call(
+            "WorkService/SetOrchestration",
+            json!({ "cwd": repo, "on": true }),
+        )
+        .await;
+    assert_eq!(r["sessionId"], t.session.as_str(), "its repository session");
+    let out = told(&mut s, "Orchestrate is on").await;
+    assert!(
+        out.contains("0 queued or running, 6 of your budget left"),
+        "{out:?}"
+    );
+
+    sqlx::query(
+        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, state, created_ms, updated_ms) \
+         VALUES ('q', ?, 'n', 'claude', 'T', 'B', 'saved', 'open', 0, 0)",
+    )
+    .bind(repo.to_str().unwrap())
+    .execute(&t.a.actors.pool)
+    .await
+    .unwrap();
+    t.a.call("WorkService/AddWork", json!({ "issueId": "q" }))
+        .await;
+    // Seen queued at the next look (every 5 s), as a real item is: it runs for minutes.
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    t.a.call("WorkService/RemoveWork", json!({ "issueId": "q" }))
+        .await;
+    let out = told(&mut s, "left the work queue").await;
+    assert!(out.contains("fill it to 3"), "{out:?}");
+}
+
+/// What the session was typed until it shows `want`, within 20 s.
+async fn told(s: &mut Socket, want: &str) -> String {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let mut out = String::new();
+        while !out.contains(want) {
+            out += &read_for(s, Duration::from_secs(1)).await;
+        }
+        out
+    })
+    .await
+    .unwrap_or_else(|_| panic!("never told {want:?}"))
+}

@@ -27,6 +27,9 @@ pub(crate) mod cards;
 pub(crate) const IDLE: Duration = Duration::from_secs(5);
 /// How often a queued line looks again for its session to be idle.
 pub(crate) const FLUSH_EVERY: Duration = Duration::from_secs(1);
+/// How often the point of contact and the orchestrators are looked at: a waiting plan reaches them within this, not
+/// within the pull requests' minute.
+pub(crate) const CONTACT_EVERY: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct Notify {
@@ -85,6 +88,8 @@ pub mod watch {
 pub enum Info {
     Watch,
     Flush,
+    /// The point of contact and the orchestrators: what waits on them.
+    Contact,
 }
 
 pub struct NotifyServer {
@@ -102,6 +107,8 @@ pub struct NotifyServer {
     contacts: HashSet<String>,
     /// The proposals (`session:n`) a point of contact was told of: each once.
     told_proposals: HashSet<String>,
+    /// What each orchestrating session last saw of its repository's queue: the issues queued or running.
+    orchestrated: HashMap<String, HashSet<String>>,
     /// The checks this check read, by repository and PR number: the cards read no PR twice.
     read: HashMap<(String, u64), GetChecksResponse>,
 }
@@ -126,6 +133,7 @@ impl GenServer for NotifyServer {
     ) -> Result<Self, String> {
         // Once now: what changed while Anvil was stopped.
         me.send_after(Duration::ZERO, Info::Watch);
+        me.send_after(Duration::ZERO, Info::Contact);
         Ok(Self {
             pool,
             ledger,
@@ -137,6 +145,7 @@ impl GenServer for NotifyServer {
             pending: HashMap::new(),
             contacts: HashSet::new(),
             told_proposals: HashSet::new(),
+            orchestrated: HashMap::new(),
             read: HashMap::new(),
         })
     }
@@ -150,6 +159,13 @@ impl GenServer for NotifyServer {
                 me.send_after(self.every, Info::Watch);
             }
             Info::Flush => self.flush(me).await,
+            Info::Contact => {
+                if let Err(e) = self.tell_contact(me).await {
+                    eprintln!("anvil: telling the point of contact failed: {e:?}");
+                }
+                self.tell_orchestrators(me);
+                me.send_after(CONTACT_EVERY, Info::Contact);
+            }
         }
         Flow::Continue
     }
@@ -313,6 +329,71 @@ impl NotifyServer {
             me.send_after(Duration::ZERO, Info::Flush);
         }
         Ok(())
+    }
+
+    /// Each orchestrating session (Orchestrate switch on), told one fixed line when its turn comes: first when the switch
+    /// goes on, then whenever an issue leaves its queue. Its own queueing wakes it for nothing.
+    fn tell_orchestrators(&mut self, me: &Ctx<Self>) {
+        let list = self.goals.watch_work().borrow().clone();
+        let sessions = self.terminals.watch().borrow().sessions.clone();
+        let on: HashSet<&str> = list
+            .orchestrations
+            .iter()
+            .map(|o| o.session_id.as_str())
+            .collect();
+        self.orchestrated.retain(|s, _| on.contains(s.as_str()));
+        for o in &list.orchestrations {
+            let Some(kind) = sessions
+                .iter()
+                .find(|s| s.id == o.session_id)
+                .and_then(|s| anvil_core::local::terminal::Kind::parse(&s.kind))
+            else {
+                continue;
+            };
+            let now: HashSet<String> = list
+                .repositories
+                .iter()
+                .filter(|r| crate::local::terminals::same_folder(&r.cwd, &o.cwd))
+                .flat_map(|r| r.items.iter().map(|i| i.issue_id.clone()))
+                .collect();
+            let left = o.budget.saturating_sub(o.queued);
+            let said = match self.orchestrated.insert(o.session_id.clone(), now.clone()) {
+                None => format!(
+                    "Orchestrate is on: you keep this repository's work queue filled and field its questions, as {}                      says. {} queued or running, {left} of your budget left",
+                    self.terminals
+                        .cli()
+                        .skill_file(kind, "orchestrator")
+                        .display(),
+                    now.len()
+                ),
+                Some(before) => {
+                    let gone = before.difference(&now).count();
+                    if gone == 0 {
+                        continue;
+                    }
+                    match (now.len() < 3, left) {
+                        (true, 0) => format!(
+                            "{gone} issue(s) left the work queue, {} queued or running; your budget is spent: queue                              nothing more and say so in the Orchestration thread",
+                            now.len()
+                        ),
+                        (true, _) => format!(
+                            "{gone} issue(s) left the work queue, {} queued or running: fill it to 3 (queue_list, then                              queue_add), {left} of your budget left",
+                            now.len()
+                        ),
+                        (false, _) => format!(
+                            "{gone} issue(s) left the work queue, {} queued or running",
+                            now.len()
+                        ),
+                    }
+                }
+            };
+            self.contacts.insert(o.session_id.clone());
+            self.pending
+                .entry(o.session_id.clone())
+                .or_default()
+                .push(said);
+            me.send_after(Duration::ZERO, Info::Flush);
+        }
     }
 
     /// A live repository session with its toggle on.

@@ -84,3 +84,28 @@ test('Queue as one-shot on the issue page: the queue says so', async ({ page }) 
 	await expect(page.getByTestId('queued')).toHaveText('Queued: next in its repository, as a one-shot');
 	await api(page, 'WorkService/RemoveWork', { issueId: id });
 });
+
+test('Orchestrate on the Goals page: refused with no point of contact, then on and off for its repository', async ({ page }) => {
+	test.setTimeout(120_000);
+	await setCommands(page, fake);
+	const dir = repo();
+	await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Tidy the board', body: 'x' });
+	await page.goto('/goals');
+	const lane = page.getByTestId('swimlane').filter({ hasText: basename(dir) });
+	await lane.getByRole('button', { name: 'Orchestrate', exact: true }).click();
+	await expect(page.getByRole('alert')).toContainText('point of contact');
+
+	// Through the Settings page, which keeps the fake CLI commands (no real CLI starts).
+	await page.goto('/?section=terminals');
+	await page.getByRole('combobox', { name: 'Point of contact' }).click();
+	await page.getByRole('option', { name: 'Claude Code' }).click();
+	await page.getByRole('switch', { name: 'Point of contact answers everything' }).check();
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await page.goto('/goals');
+	await lane.getByRole('button', { name: 'Orchestrate', exact: true }).click();
+	await expect(lane.getByTestId('orchestrating')).toHaveText('Orchestrating · 0 of 6 queued');
+	await lane.getByRole('button', { name: 'Stop orchestrating' }).click();
+	await expect(lane.getByRole('button', { name: 'Orchestrate', exact: true })).toBeVisible();
+	await expect(lane.getByTestId('orchestrating')).toHaveCount(0);
+});

@@ -472,7 +472,43 @@ pub fn repo_tool_names() -> Vec<String> {
 }
 
 fn repo_tools() -> Vec<Tool> {
+    let issue = json!({ "type": "string", "description": ID_DOC });
     vec![
+        tool(
+            "queue_list",
+            "For the orchestrator (Orchestrate switch on): this repository's work queue, running first, then queued in \
+             order, and what's left of your budget.",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        tool(
+            "queue_add",
+            "For the orchestrator: queue an open issue of this repository at the end, as a one-shot (one group, no \
+             interview, facts or verifier) or a goal. Counts against your budget. Check first that main hasn't done \
+             it already.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "issue": issue,
+                    "one_shot": { "type": "boolean", "description": "A one-shot rather than a goal." }
+                },
+                "required": ["issue", "one_shot"]
+            }),
+        ),
+        tool(
+            "queue_move",
+            "For the orchestrator: move a queued issue of this repository to index `to` among the queued ones (0 is \
+             next).",
+            json!({
+                "type": "object",
+                "properties": { "issue": issue, "to": { "type": "integer", "minimum": 0 } },
+                "required": ["issue", "to"]
+            }),
+        ),
+        tool(
+            "queue_remove",
+            "For the orchestrator: take a queued issue of this repository out of the queue (a running one stays).",
+            json!({ "type": "object", "properties": { "issue": issue }, "required": ["issue"] }),
+        ),
         tool(
             "decide",
             "For the point of contact that answers everything (Settings › Terminals): decide a proposal that waits on \
@@ -1087,6 +1123,16 @@ impl Mcp {
         ) {
             let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
             return match self.call_verify_tool(&name, &args, &session).await {
+                Ok(t) => text(t),
+                Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
+                    Ok(CallToolResult::error(vec![ContentBlock::text(m)]).into())
+                }
+                Err(e) => Err(McpError::internal_error(format!("{e:?}"), None)),
+            };
+        }
+        if name.starts_with("queue_") {
+            let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
+            return match self.queue_tool(&name, &args, &session).await {
                 Ok(t) => text(t),
                 Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
                     Ok(CallToolResult::error(vec![ContentBlock::text(m)]).into())
@@ -2811,6 +2857,96 @@ impl Mcp {
                     args["decision"]
                 ))
             }
+        }
+    }
+
+    /// The orchestrator's queue tools: only the session orchestrating its repository, while the switch is on.
+    async fn queue_tool(
+        &self,
+        name: &str,
+        args: &serde_json::Value,
+        session: &str,
+    ) -> Result<String, AppError> {
+        use crate::proto::anvil::v1::WorkState;
+        let list = self.goals.watch_work().borrow().clone();
+        let Some(o) = list.orchestrations.iter().find(|o| o.session_id == session) else {
+            return Err(AppError::Precondition(
+                "Only the orchestrating session uses the queue tools, while its repository's Orchestrate switch is \
+                 on."
+                    .into(),
+            ));
+        };
+        let items: Vec<_> = list
+            .repositories
+            .iter()
+            .filter(|r| same_folder(&r.cwd, &o.cwd))
+            .flat_map(|r| r.items.iter())
+            .collect();
+        let mine = |id: &str| {
+            items
+                .iter()
+                .find(|i| {
+                    i.issue_id == id
+                        && i.state.as_known().unwrap_or_default() == WorkState::WORK_STATE_QUEUED
+                })
+                .map(|i| i.issue_id.clone())
+                .ok_or_else(|| {
+                    AppError::Invalid(
+                        "That issue isn't queued in this repository: queue_list shows what is."
+                            .into(),
+                    )
+                })
+        };
+        match name {
+            "queue_list" => {
+                let mut out = format!(
+                    "Work queue of {}: {} of your budget of {} left.\n",
+                    o.cwd,
+                    o.budget.saturating_sub(o.queued),
+                    o.budget
+                );
+                if items.is_empty() {
+                    out += "(empty)\n";
+                }
+                for i in &items {
+                    let state = match i.state.as_known().unwrap_or_default() {
+                        WorkState::WORK_STATE_RUNNING => "running",
+                        _ => "queued",
+                    };
+                    let how = if i.one_shot { "one-shot" } else { "goal" };
+                    out += &format!("- {state} · {how} · {} \"{}\"\n", i.issue_id, i.title);
+                }
+                Ok(out)
+            }
+            "queue_add" => {
+                let id = self
+                    .resolve_issue(args["issue"].as_str().unwrap_or_default())
+                    .await?;
+                let one_shot = args["one_shot"].as_bool().unwrap_or(false);
+                self.goals.orchestrator_add(session, &id, one_shot).await
+            }
+            "queue_move" => {
+                let id = mine(
+                    &self
+                        .resolve_issue(args["issue"].as_str().unwrap_or_default())
+                        .await?,
+                )?;
+                let to = args["to"].as_u64().unwrap_or_default();
+                self.goals
+                    .move_work(&id, usize::try_from(to).unwrap_or(usize::MAX))
+                    .await?;
+                Ok("moved.".into())
+            }
+            "queue_remove" => {
+                let id = mine(
+                    &self
+                        .resolve_issue(args["issue"].as_str().unwrap_or_default())
+                        .await?,
+                )?;
+                self.goals.remove_work(&id).await?;
+                Ok("removed from the queue.".into())
+            }
+            _ => Err(AppError::Invalid(format!("No tool named {name}"))),
         }
     }
 
