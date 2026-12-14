@@ -2595,7 +2595,7 @@ async fn one_shot_creates_nothing_live_when_its_start_fails_and_waits_for_a_setu
 }
 
 #[tokio::test]
-async fn one_shot_worktree_is_new_on_its_branch_from_the_fetched_base_in_plan_mode() {
+async fn one_shot_worktree_is_new_on_its_branch_from_the_fetched_base_without_plan_mode() {
     let a = setup().await;
     repository(&a);
     // origin moves on after the clone: the group starts from the fetched base, not the local main.
@@ -2652,12 +2652,45 @@ async fn one_shot_worktree_is_new_on_its_branch_from_the_fetched_base_in_plan_mo
         .await
         .unwrap();
     let argv: Vec<String> = serde_json::from_str(&argv).unwrap();
-    assert!(
-        argv.windows(2)
-            .any(|w| w[0] == "--permission-mode" && w[1] == "plan"),
-        "{argv:?}"
-    );
+    // No Claude Code plan mode: it proposes its plan with propose_steps and keeps the Settings command's mode.
+    assert!(!argv.iter().any(|w| w == "--permission-mode"), "{argv:?}");
+    assert!(brief.contains("propose_steps"), "{brief}");
     session_until(&a.base, &session, |s| s["purpose"] == "group").await;
+}
+
+/// A Claude one-shot proposes its plan with propose_steps: a plan with no step lines is refused at once; a valid one
+/// waits for the reader; approved, its step lines are the group's steps.
+#[tokio::test]
+async fn a_one_shot_proposes_its_steps_and_they_become_the_groups() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let (goal, session) = one_shot(&a, &issue, false).await;
+    session_until(&a.base, &session, |s| s["purpose"] == "group").await;
+    let propose = |md: &'static str| {
+        let (socket, token, session) = (a.socket(), a.token(), session.clone());
+        tokio::spawn(async move {
+            mcp(
+                &socket,
+                &token,
+                &session,
+                "propose_steps",
+                json!({ "markdown": md }),
+            )
+            .await
+        })
+    };
+    let refused = propose("Just prose.").await.unwrap();
+    assert!(refused.contains("no steps"), "{refused}");
+    let waiting_on = propose(
+        "Write a file.\n\n- [ ] Write a.txt — verify: `test -f a.txt`\n- [ ] Read it — verify: evidence\n",
+    );
+    waiting(&a, &session, "draft").await;
+    decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
+    let got = waiting_on.await.unwrap();
+    assert!(got.starts_with("approved: your plan's step lines"), "{got}");
+    let steps = group(&get_goal(&a, &goal).await, 1)["steps"].clone();
+    assert_eq!(steps.as_array().map(Vec::len), Some(2), "{steps}");
 }
 
 /// A group of the goal's approved plan starts working at once: no plan mode, and its first step counts. The session's
