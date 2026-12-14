@@ -19,8 +19,7 @@ got=$(env -u PR_TITLE scripts/ci-mode.sh)
 [ "$got" = light ] || { echo "no title: want light, got $got" >&2; fail=1; }
 
 wf=.forgejo/workflows/pr.yml
-grep -q 'types: \[opened, synchronize, reopened, edited\]' "$wf" || { echo "$wf: not run on edited" >&2; fail=1; }
-grep -q "github.event.action != 'edited' || !(startsWith(github.event.pull_request.title, 'WIP:')" "$wf" || { echo "$wf: a draft's edit runs the checks" >&2; fail=1; }
+grep -q 'types: \[opened, synchronize, reopened\]' "$wf" || { echo "$wf: a title or description edit starts a run" >&2; fail=1; }
 # A commit checked once in a mode isn't checked again (a ready PR's description edit): every step after the lookup
 # waits on it, and the marker's key holds the mode, so removing WIP: still runs the full checks.
 grep -q 'key: ci-passed-${{ steps.mode.outputs.mode }}-${{ github.event.pull_request.head.sha }}' "$wf" || { echo "$wf: no per-mode passed marker" >&2; fail=1; }
