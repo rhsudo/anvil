@@ -57,6 +57,8 @@ packages/design-system/  the desktop design system: Tailwind v4 components, its 
 app/src-tauri/    the Tauri app: the server in-process, the window loads ui/ (IPC instead of HTTP)
 tests/fixtures/   frozen fixtures from the donor app (MANIFEST.sha256 guards them)
 e2e/              Playwright
+scripts/          kept scripts: CI, tests, worktree setup; agents improve them in place
+.scratch/         an agent's scratch scripts and logs in its worktree (gitignored)
 ```
 
 ## Third-party notices

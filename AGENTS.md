@@ -35,6 +35,16 @@ disagree. Don't ask first, and don't explain why something is safe before doing 
   one.
 - **A bug outside your work:** fix it when it is small and in your way; otherwise `issue_create` and carry on.
 
+## Scripts
+
+The reader reads what you ran, so keep it where they can (issue 4a8599e4 is the full goal):
+
+- **Scratch:** a script or log you write while working goes in the worktree's `.scratch/` (gitignored), never in
+  `/tmp`. It goes with the worktree.
+- **Kept:** a script you need a second time moves to `scripts/`, committed, with a line on what it does; improve it in
+  place, as you would a doc, instead of writing a new one. When it needs Anvil's data, record the missing tool
+  (`issue_create`) instead. A tool that fails you gets fixed or recorded, never worked around.
+
 Still the reader's: approving a plan and a PR, merging (never yours), writes to the reader's services (itsaplan through
 `propose_itsaplan`; anything on the reader's own server), and deleting anything you didn't create.
 
