@@ -332,7 +332,9 @@ async fn agents_read_write_and_tag_but_cannot_act() {
                     "subject",
                     "body",
                     "tags",
-                    "questions"
+                    "questions",
+                    // Reads a waiting proposal (the point of contact); deciding is `decide`, not the inbox's.
+                    "proposal"
                 ]
                 .contains(&p.as_str()),
                 "{name} takes {p}"
