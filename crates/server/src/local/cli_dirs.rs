@@ -470,14 +470,13 @@ impl CliDirs {
         vec!["--settings".to_owned(), Value::Object(settings).to_string()]
     }
 
-    /// No sandbox, no pi: a pi purpose session's commands run only under sandbox-runtime, so where the machine can't
-    /// sandbox it doesn't start, and the error says why. Claude Code's refuses itself (`failIfUnavailable`).
-    pub fn purpose_ready(&self, kind: Kind) -> Result<(), String> {
-        if kind != Kind::Pi {
-            return Ok(());
-        }
+    /// No sandbox, no purpose session: its commands run only in an OS sandbox (pi's under sandbox-runtime, Claude
+    /// Code's under its `sandbox` setting, which `purpose_args` can't give without one), so where the machine can't
+    /// sandbox it doesn't start, and the error says why. Otherwise its shell would run unconfined and read the reader's
+    /// credentials.
+    pub fn purpose_ready(&self, _kind: Kind) -> Result<(), String> {
         (self.can_sandbox)().map_err(|why| {
-            format!("A pi session for Anvil runs its commands in an OS sandbox, and this machine has none: {why}.")
+            format!("A session for Anvil runs its commands in an OS sandbox, and this machine has none: {why}.")
         })
     }
 
@@ -720,6 +719,8 @@ impl Sandbox {
             "enabled": true,
             "failIfUnavailable": true,
             "autoAllowBashIfSandboxed": true,
+            // No escape: a command that may leave the sandbox could read the credentials denyRead hides.
+            "allowUnsandboxedCommands": false,
             "network": { "allowLocalBinding": true, "allowedDomains": self.domains, "allowUnixSockets": self.temp },
             "filesystem": { "allowWrite": self.writable, "denyWrite": self.denied, "denyRead": self.unreadable },
         })
@@ -740,6 +741,8 @@ impl Sandbox {
                 .map(|p| p.to_string_lossy().into_owned()),
         );
         json!({
+            // A terminal's tests open PTYs; what runs on one stays in the sandbox. Claude Code's settings have no such key.
+            "allowPty": true,
             "network": {
                 "allowedDomains": self.domains,
                 "deniedDomains": [],
@@ -850,19 +853,17 @@ mod tests {
     }
 
     #[test]
-    fn pi_purpose_session_needs_a_sandbox() {
+    fn a_purpose_session_needs_a_sandbox() {
         let data = tempfile::tempdir().unwrap();
         let mut cli = CliDirs::open(data.path()).unwrap();
         cli.can_sandbox = || Err("bubblewrap (bwrap) is not installed".into());
-        let refused = cli.purpose_ready(Kind::Pi).unwrap_err();
-        assert!(refused.contains("bwrap"), "{refused}");
-        assert_eq!(
-            cli.purpose_ready(Kind::Claude),
-            Ok(()),
-            "Claude Code refuses itself"
-        );
+        for kind in [Kind::Pi, Kind::Claude] {
+            let refused = cli.purpose_ready(kind).unwrap_err();
+            assert!(refused.contains("bwrap"), "{refused}");
+        }
         cli.can_sandbox = || Ok(());
         assert_eq!(cli.purpose_ready(Kind::Pi), Ok(()));
+        assert_eq!(cli.purpose_ready(Kind::Claude), Ok(()));
     }
 
     #[test]
@@ -880,6 +881,32 @@ mod tests {
                 claude["filesystem"]["denyWrite"],
                 runtime["filesystem"]["denyWrite"]
             );
+            assert_eq!(runtime["allowPty"], json!(true));
+            // Claude Code's settings schema (schemastore claude-code-settings.json) allows no other `sandbox` key.
+            let documented = [
+                "allowAppleEvents",
+                "allowUnsandboxedCommands",
+                "autoAllowBashIfSandboxed",
+                "bwrapPath",
+                "credentials",
+                "enableWeakerNestedSandbox",
+                "enableWeakerNetworkIsolation",
+                "enabled",
+                "enabledPlatforms",
+                "excludedCommands",
+                "failIfUnavailable",
+                "filesystem",
+                "ignoreViolations",
+                "network",
+                "ripgrep",
+                "socatPath",
+            ];
+            for key in claude.as_object().unwrap().keys() {
+                assert!(
+                    documented.contains(&key.as_str()),
+                    "undocumented sandbox key {key}"
+                );
+            }
             assert!(claude["network"]["allowUnixSockets"][0].is_string());
             // sandbox-runtime adds nothing by itself: the folder (outside setup) and the temp folder are written out.
             let mut expected: Vec<Value> = if setup { vec![] } else { vec![json!(cwd)] };

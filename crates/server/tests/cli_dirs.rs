@@ -562,6 +562,14 @@ fn no_purpose_session_reads_the_readers_credentials() {
         let settings: Value =
             serde_json::from_str(&cli.purpose_args(Kind::Claude, purpose, repo.path())[1]).unwrap();
         let deny = settings["permissions"]["deny"].as_array().unwrap();
+        // Where a purpose session may start at all (`purpose_ready`: an OS sandbox), it has no escape from it.
+        if cli.purpose_ready(Kind::Claude).is_ok() {
+            assert_eq!(
+                settings["sandbox"]["allowUnsandboxedCommands"],
+                json!(false),
+                "{purpose}"
+            );
+        }
         for rule in [format!("Read(/{tea}/**)"), format!("Read(/{db})")] {
             assert!(deny.contains(&json!(rule)), "{purpose}: {rule}");
         }

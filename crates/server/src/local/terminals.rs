@@ -1433,7 +1433,7 @@ impl TerminalsServer {
         self.publish().await;
     }
 
-    /// The extra environment a session gets: a purpose session's CLI directory, MCP token and id. A pi purpose session
+    /// The extra environment a session gets: a purpose session's CLI directory, MCP token and id. A purpose session
     /// where the machine can't sandbox is refused (`purpose_ready`).
     fn env(
         &self,

@@ -793,6 +793,14 @@ extension also refuses pi's write and edit, as Claude Code's setup denies its fi
   credentials and Anvil's database (it holds the Forgejo token and the itsaplan key) are in the sandbox's `denyRead`,
   and Claude Code's file tools get `Read(...)` deny rules for them; pi's read, grep, find and ls refuse them
   (`anvil-sandbox.ts`). Anvil writes to Forgejo for the sessions; no session can edit a PR as the reader.
+  Sessions have no unsandboxed escape: Claude Code's sandbox settings set `allowUnsandboxedCommands` to false for
+  every purpose, verify included, so a command can't be retried outside the sandbox to read what `denyRead` hides. pi's
+  sandbox allows PTYs (sandbox-runtime's `allowPty`), so a pi session runs the terminal tests without leaving it; what
+  runs on a PTY stays in the sandbox. Claude Code's settings have no such key (its schema allows no extra `sandbox`
+  keys), so a Claude Code session can't open a PTY and leaves the terminal tests to CI: there they skip, saying so
+  (`may_open_pty`); in CI, or on any other openpty failure, they fail, so a skip never hides a broken PTY.
+  With no OS sandbox (Linux without bwrap) no purpose session starts, Claude Code's included (`purpose_ready`): it
+  would get no `sandbox` setting and its shell would run unconfined.
 
 ## A verifier per goal (decided 2026-12-13; goal "A verifier agent per goal")
 
