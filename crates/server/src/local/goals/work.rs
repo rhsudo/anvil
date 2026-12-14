@@ -487,12 +487,16 @@ pub(super) fn watch_sessions(
 
 /// A goal `g` the queue is finished with, though it may not be merged: the verifier approved it, or held it at its
 /// limit (it waits on the reader, not the repository), or it has no facts (a one-shot) and every group closed (its PR
-/// waits on the reader).
+/// waits on the reader), or the reader cancelled its group and none runs (its group went back to `not_started`: the
+/// queue doesn't start it again; the reader does, or ends the goal).
 const FINISHED: &str = "(EXISTS (SELECT 1 FROM verify_rounds v WHERE v.goal_id = g.id AND v.conclusion = 'approved') \
      OR COALESCE((SELECT conclusion FROM verify_rounds v WHERE v.goal_id = g.id ORDER BY n DESC LIMIT 1), '') = 'held' \
      OR (NOT EXISTS (SELECT 1 FROM goal_stages s WHERE s.goal_id = g.id AND s.stage = 'facts') \
          AND EXISTS (SELECT 1 FROM goal_groups x WHERE x.goal_id = g.id) \
-         AND NOT EXISTS (SELECT 1 FROM goal_groups x WHERE x.goal_id = g.id AND x.state IN ('not_started', 'running'))))";
+         AND NOT EXISTS (SELECT 1 FROM goal_groups x WHERE x.goal_id = g.id AND x.state IN ('not_started', 'running'))) \
+     OR (NOT EXISTS (SELECT 1 FROM goal_groups x WHERE x.goal_id = g.id AND x.state = 'running') \
+         AND COALESCE((SELECT json_extract(e.to_json, '$.cancelled') FROM events e WHERE e.subject = 'goal' \
+           AND e.subject_id = g.id AND e.action = 'group' ORDER BY e.at_ms DESC, e.id DESC LIMIT 1), 0) = 1))";
 
 /// One row of the queue as the page shows it.
 #[derive(sqlx::FromRow)]

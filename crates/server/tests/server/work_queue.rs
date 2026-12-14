@@ -555,6 +555,42 @@ async fn a_one_shot_runs_its_group_and_lets_the_next_issue_start_once_it_closes(
     );
 }
 
+/// A queued one-shot whose group session the reader cancels leaves the queue: the queue doesn't start its group again
+/// (it went back to `not_started`), and the repository's next issue starts.
+#[tokio::test]
+async fn a_queued_group_the_reader_cancels_leaves_the_queue() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    let [first, second] = [issue(&a, true).await, issue(&a, true).await];
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": first, "oneShot": true }),
+    )
+    .await;
+    queue(&a, &second).await;
+    let (_, goal, _) = item_until(&a, &first, |i| i.0 == "running").await;
+    let mut started = group_one(&a, &goal).await;
+    for _ in 0..300 {
+        if started.0 == "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        started = group_one(&a, &goal).await;
+    }
+    assert_eq!(started.0, "running", "{started:?}");
+    a.ok("TerminalService/CancelSession", json!({ "id": started.1 }))
+        .await;
+    assert_eq!(item_until(&a, &first, |i| i.0 == "done").await.0, "done");
+    assert_eq!(
+        item_until(&a, &second, |i| i.0 == "running").await.0,
+        "running"
+    );
+    // Waited out a few runner ticks: still not started again.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(group_one(&a, &goal).await.0, "not_started");
+}
+
 async fn commands(a: &Anvil, claude: &str, pi: &str) {
     a.ok(
         "SettingsService/UpdateSettings",
