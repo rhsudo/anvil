@@ -17,6 +17,8 @@ keeps a record of every decision along the way.
 > Playwright specs), and it is incomplete and rough in places. Today it connects to Forgejo and an
 > optional planning board (itsaplan); GitHub, Jira-like trackers and Slack-like chat are the next integrations.
 
+![A group session and the repository session settling a blocker in the inbox, with a Claude Code session in the dock](docs/screenshots/inbox.png)
+
 ## Principles
 
 - **AI runs only when you ask, and every run can be seen and stopped.** No hidden background model work. Every agent
@@ -46,6 +48,12 @@ keeps a record of every decision along the way.
 - **Chat:** talk to an agent about the PR, with its context attached.
 - **Local work** gets the same Guide and review before it's a PR, and never sends a secret file to a model.
 
+![Overview: an AI briefing, what needs you, running sessions and the PR lanes](docs/screenshots/overview.png)
+
+![A PR's AI review: the verdict and a finding with its fix and reasoning](docs/screenshots/review.png)
+
+![A PR's Guide: the change walked through section by section, with a diagram](docs/screenshots/guide.png)
+
 ### From an issue to a merged PR
 
 - **Issues:** an issue ledger in Anvil (bugs, ideas, work) with lanes, comments and full history. A **New issue**
@@ -67,6 +75,8 @@ keeps a record of every decision along the way.
 - **Goal page:** each goal's stages, groups, steps, verify output, corrections, deviations, CI and review history, and
   the time spent in each state.
 
+![A goal page: its timeline, a group's steps with their verify commands, the verifier and its stages](docs/screenshots/goal.png)
+
 ### Agent sessions
 
 - **Real terminals:** Claude Code, pi or your shell, in a terminal dock beside every page, split two side by side. The
@@ -86,6 +96,8 @@ keeps a record of every decision along the way.
 - **itsaplan:** an optional mirror of issues and documents to a shared planning board, so remote agents can propose
   work. Every write waits for your approval.
 - **Health:** each dependency (forge, models, sandbox, helper processes) reports its state in the header.
+
+![The VS Code workbench on a local branch](docs/screenshots/workbench.png)
 
 ## Architecture
 
