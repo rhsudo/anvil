@@ -1937,3 +1937,109 @@ async fn a_repository_session_setting_a_goal_up_starts_the_goals_threads() {
         .unwrap();
     assert_eq!(of, goal);
 }
+
+/// Starts the repository session of the fake Claude Code in `repo`.
+async fn repo_session(a: &Anvil, repo: &str) -> String {
+    let r = a
+        .ok(
+            "TerminalService/StartTerminal",
+            json!({ "kind": "claude", "cwd": repo, "prompt": "", "purpose": "repo" }),
+        )
+        .await;
+    r["session"]["id"].as_str().unwrap().to_owned()
+}
+
+async fn set_contact(a: &Anvil, kind: &str) {
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "agents": { "contact": kind } } }),
+    )
+    .await;
+}
+
+/// 28e7c740: with a point of contact set, a session's message reaches the contact's repository session, which answers
+/// in the reader's place: its replies are never held, and they reset the agent-to-agent count as the reader's do.
+#[tokio::test]
+async fn a_sessions_message_reaches_the_point_of_contact_whose_replies_are_never_held() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let x = session(&a, &repo).await;
+    set_contact(&a, "AGENT_KIND_CLAUDE").await;
+    // Set, but its session isn't running: the reader answers, and the session is told.
+    let first = tool(
+        &a,
+        &x,
+        "inbox_send",
+        json!({ "subject": "Which way?", "body": "A or B?" }),
+    )
+    .await;
+    assert!(first.contains("the reader answers"), "{first}");
+    let thread = thread_of(&first);
+    let contact = repo_session(&a, &repo).await;
+    let send = |s: &str, body: &str| {
+        let (s, body, thread) = (s.to_owned(), body.to_owned(), thread.clone());
+        let a = &a;
+        async move {
+            tool(
+                a,
+                &s,
+                "inbox_send",
+                json!({ "thread": thread, "body": body }),
+            )
+            .await
+        }
+    };
+    let asked = send(&x, "A or B, really?").await;
+    assert!(!asked.contains("the reader answers"), "{asked}");
+    let inbox = inbox_until(&a, |i| messages(i, &thread).len() == 2).await;
+    let tags = &messages(&inbox, &thread)[1]["tags"];
+    assert_eq!(tags[0]["sessionId"], contact.as_str(), "{inbox}");
+    // Back and forth past the cap: the contact's replies count as the reader's.
+    for n in 0..3 {
+        let reply = send(&contact, &format!("B ({n})")).await;
+        assert!(!reply.contains("waits"), "{reply}");
+        let again = send(&x, &format!("Why B? ({n})")).await;
+        assert!(!again.contains("waits"), "{again}");
+    }
+    // Its own messages don't tag itself.
+    let inbox = inbox_until(&a, |i| messages(i, &thread).len() == 8).await;
+    assert!(
+        messages(&inbox, &thread)[2]["tags"]
+            .as_array()
+            .is_none_or(|t| t.iter().all(|t| t["sessionId"] != contact.as_str())),
+        "{inbox}"
+    );
+}
+
+/// Without a contact, the cap holds as before.
+#[tokio::test]
+async fn without_a_contact_a_repository_sessions_replies_count_toward_the_cap() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let x = session(&a, &repo).await;
+    let r = repo_session(&a, &repo).await;
+    let first = tool(
+        &a,
+        &x,
+        "inbox_send",
+        json!({ "subject": "Which way?", "body": "1" }),
+    )
+    .await;
+    let thread = thread_of(&first);
+    let send = |s: &str, body: &str| {
+        let (s, body, thread) = (s.to_owned(), body.to_owned(), thread.clone());
+        let a = &a;
+        async move {
+            tool(
+                a,
+                &s,
+                "inbox_send",
+                json!({ "thread": thread, "body": body }),
+            )
+            .await
+        }
+    };
+    assert!(!send(&r, "2").await.contains("waits"));
+    assert!(!send(&x, "3").await.contains("waits"));
+    assert!(send(&r, "4").await.contains("waits"));
+}

@@ -42,6 +42,10 @@
 		{ value: String(AgentKind.CLAUDE), label: 'Claude Code' },
 		{ value: String(AgentKind.PI), label: 'pi' }
 	];
+	/** The point of contact: the repository session that answers in the reader's place (UNSPECIFIED: none). */
+	let contact = $state<AgentKind>(AgentKind.UNSPECIFIED);
+	let contactDecides = $state(false);
+	const contactOptions = [{ value: String(AgentKind.UNSPECIFIED), label: 'None: I answer' }, ...cliOptions];
 	function moveAgent(i: number, by: number) {
 		const next = [...agents];
 		[next[i], next[i + by]] = [next[i + by], next[i]];
@@ -146,7 +150,7 @@
 		'Job logs': [logDays, logMb],
 		AI: [aiModel, aiThinking, modelCalls],
 		Briefings: [briefModel, briefThinking],
-		Terminals: [claudeCommand, piCommand, JSON.stringify(agents)]
+		Terminals: [claudeCommand, piCommand, JSON.stringify(agents), String(contact), String(contactDecides)]
 	});
 	const snapshot = () => Object.fromEntries(Object.entries(fields()).map(([k, v]) => [k, JSON.stringify(v)]));
 	let baseline = $state<Record<string, string>>({});
@@ -226,6 +230,8 @@
 		claudeCommand = s?.terminals?.claudeCommand ?? '';
 		piCommand = s?.terminals?.piCommand ?? '';
 		agents = (s?.agents?.agents ?? []).map((a) => ({ kind: a.kind, model: a.model }));
+		contact = s?.agents?.contact ?? AgentKind.UNSPECIFIED;
+		contactDecides = s?.agents?.contactDecides ?? false;
 		baseline = snapshot();
 	}
 
@@ -265,7 +271,7 @@
 					briefings: { model: briefModel, thinking: !briefLevels.length || briefLevels.includes(briefThinking) ? briefThinking : '' },
 					modelCalls: { atOnce: Number(modelCalls) || 1 },
 					terminals: { claudeCommand, piCommand },
-					agents: { agents }
+					agents: { agents, contact, contactDecides: contact !== AgentKind.UNSPECIFIED && contactDecides }
 				}
 			});
 			show(r.settings);
@@ -388,6 +394,28 @@
 					{/each}
 					<button type="button" class={btn()} disabled={!loaded} onclick={() => (agents = [...agents, { kind: AgentKind.CLAUDE, model: '' }])}>Add agent</button>
 				</div>
+				<SelectField
+					layout="row"
+					id="contact"
+					label="Point of contact"
+					help="This CLI's repository session answers sessions' questions in your place. You read every answer in its thread."
+					value={String(contact)}
+					options={contactOptions}
+					onchange={(v) => {
+						contact = Number(v);
+						// None turns answering everything off with it: picking a CLI again starts from off.
+						if (contact === AgentKind.UNSPECIFIED) contactDecides = false;
+					}}
+					disabled={!loaded}
+				/>
+				<CheckboxField
+					layout="row"
+					label="Point of contact answers everything"
+					help="It also decides what waits on you: interviews, facts, plans, manual steps, corrections. It stops only for something a person must fix. Merging stays yours."
+					checked={contact !== AgentKind.UNSPECIFIED && contactDecides}
+					disabled={!loaded || contact === AgentKind.UNSPECIFIED}
+					onchange={() => (contactDecides = !contactDecides)}
+				/>
 			{:else if section.title === 'Session tools'}
 				<ul class="m-0 grid list-none gap-1 p-0 py-3.5 font-sans text-[13px]" aria-label="Session tools">
 					{#each tools?.tools ?? [] as t (`${t.cli}/${t.tool}`)}

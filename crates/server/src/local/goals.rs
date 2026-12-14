@@ -405,11 +405,17 @@ impl Goals {
         self.work.subscribe()
     }
 
-    /// Queues a saved, open issue in its repository: at the end, or `next`.
-    pub async fn add_work(&self, issue_id: &str, next: bool) -> Result<(), AppError> {
+    /// Queues a saved, open issue in its repository: at the end, or `next`; as a goal, or a `one_shot`.
+    pub async fn add_work(
+        &self,
+        issue_id: &str,
+        next: bool,
+        one_shot: bool,
+    ) -> Result<(), AppError> {
         let msg = goal::AddWork {
             issue_id: issue_id.to_owned(),
             next,
+            one_shot,
         };
         self.server.send(msg).await.map_err(down)?
     }
@@ -583,13 +589,15 @@ impl Goals {
             .map_err(down)?
     }
 
-    /// The reader's decision on a setup session's waiting proposal: recorded with its stage, and sent to the agent.
+    /// The reader's decision on a setup session's waiting proposal (or the point of contact's, in their place: `by`):
+    /// recorded with its stage, and sent to the agent.
     pub async fn decide(
         &self,
         session: &str,
         decision: Decision,
         feedback: &str,
         result: &str,
+        by: Actor,
     ) -> Result<(), AppError> {
         self.server
             .send(goal::Decide {
@@ -597,6 +605,7 @@ impl Goals {
                 decision,
                 feedback: feedback.to_owned(),
                 result: result.to_owned(),
+                by,
             })
             .await
             .map_err(down)?
@@ -808,6 +817,22 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
+    /// Accepts a correction of `goal` (the reader's, or the point of contact's in their place: `by`): its text
+    /// replaces the fact its `replaces` names, for the verifier.
+    pub async fn accept_correction(
+        &self,
+        goal: &str,
+        issue: &str,
+        by: Actor,
+    ) -> Result<(), AppError> {
+        let msg = goal::AcceptCorrection {
+            goal: goal.to_owned(),
+            issue: issue.to_owned(),
+            by,
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
     /// The reader ticks the next step: a manual one, or one whose verify can't pass, with a reason.
     pub async fn tick_step(
         &self,
@@ -928,6 +953,7 @@ pub mod goal {
         pub decision: Decision,
         pub feedback: String,
         pub result: String,
+        pub by: Actor,
     }
     pub struct CloseSetup {
         pub session: String,
@@ -1033,6 +1059,11 @@ pub mod goal {
         /// The repository session that skips it; none: the reader.
         pub session: Option<String>,
     }
+    pub struct AcceptCorrection {
+        pub goal: String,
+        pub issue: String,
+        pub by: Actor,
+    }
     pub struct TickStep {
         pub goal_id: String,
         pub step_id: String,
@@ -1104,6 +1135,7 @@ pub mod goal {
     pub struct AddWork {
         pub issue_id: String,
         pub next: bool,
+        pub one_shot: bool,
     }
     pub struct MoveWork {
         pub issue_id: String,
@@ -1153,6 +1185,7 @@ pub mod goal {
         StopFinish => Result<(), AppError>, timeout = INFINITY;
         SkipTest => Result<(), AppError>, timeout = INFINITY;
         TickStep => Result<(), AppError>, timeout = INFINITY;
+        AcceptCorrection => Result<(), AppError>;
         GroupDone => Result<(), AppError>, timeout = INFINITY;
         CloseGroup => Result<Option<(String, String)>, AppError>, timeout = INFINITY;
         CancelGroup => Result<(), AppError>, timeout = INFINITY;
@@ -1354,10 +1387,20 @@ impl HandleCall<goal::ProposePlan> for GoalsServer {
     }
 }
 
+impl HandleCall<goal::AcceptCorrection> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::AcceptCorrection,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::AcceptCorrection> {
+        Reply::now(self.accept_correction(&m.goal, &m.issue, &m.by).await)
+    }
+}
+
 impl HandleCall<goal::Decide> for GoalsServer {
     async fn handle_call(&mut self, m: goal::Decide, _: &Ctx<Self>) -> Reply<Self, goal::Decide> {
         Reply::now(
-            self.decide(&m.session, m.decision, &m.feedback, &m.result)
+            self.decide(&m.session, m.decision, &m.feedback, &m.result, &m.by)
                 .await,
         )
     }
@@ -1697,19 +1740,13 @@ impl GoalsServer {
         .await
     }
 
-    /// An issue a goal can start on (Set up goal, One-shot): saved, open or in progress, with no goal in setup or
+    /// An issue a goal can start on (Set up goal, One-shot): [`GoalsServer::workable`], with no goal in setup or
     /// ready.
     async fn startable(
         &self,
         issue_id: &str,
     ) -> Result<crate::proto::anvil::v1::GetIssueResponse, AppError> {
-        let got = self.issues.get(issue_id).await?;
-        let issue = got.issue.as_option().cloned().unwrap_or_default();
-        if !matches!(issue.progress.as_str(), "saved" | "filed") {
-            return Err(AppError::Precondition(
-                "Save the issue before setting up a goal.".into(),
-            ));
-        }
+        let got = self.workable(issue_id).await?;
         let live: Option<String> = sqlx::query_scalar(
             "SELECT id FROM goals WHERE issue_id = ? AND progress IN ('setup', 'ready') LIMIT 1",
         )
@@ -1719,6 +1756,21 @@ impl GoalsServer {
         if live.is_some() {
             return Err(AppError::Precondition(
                 "This issue already has a goal being set up or worked on.".into(),
+            ));
+        }
+        Ok(got)
+    }
+
+    /// An issue that can be worked on: saved, and open or in progress.
+    async fn workable(
+        &self,
+        issue_id: &str,
+    ) -> Result<crate::proto::anvil::v1::GetIssueResponse, AppError> {
+        let got = self.issues.get(issue_id).await?;
+        let issue = got.issue.as_option().cloned().unwrap_or_default();
+        if !matches!(issue.progress.as_str(), "saved" | "filed") {
+            return Err(AppError::Precondition(
+                "Save the issue before setting up a goal.".into(),
             ));
         }
         // A goal works an open issue (to in progress, then closed by its last merge), or one whose last goal ended
@@ -1853,8 +1905,82 @@ impl GoalsServer {
         Ok(row.map(|(n, j)| (n, serde_json::from_str(&j).unwrap_or_default())))
     }
 
-    /// The facts the reader last accepted for `goal`: `[{id, text, automated}]`.
+    /// The goal's corrections: its correction issues (each revised by its comments, the reader's later words), and
+    /// the rows kept before corrections became issues.
+    async fn corrections(&self, goal: &str) -> Result<Vec<GoalCorrection>, AppError> {
+        let rows: Vec<(i64, String, String, String, bool)> = sqlx::query_as(
+            "SELECT created_ms, replaces, text, '', 0 FROM goal_corrections WHERE goal_id = ? \
+             UNION ALL SELECT i.created_ms, i.replaces, i.body, i.id, EXISTS (SELECT 1 FROM events e \
+               WHERE e.subject = 'issue' AND e.subject_id = i.id AND e.action = 'accepted') FROM issues i \
+             WHERE i.goal_id = ? AND i.type = 'correction' AND i.archived_ms IS NULL ORDER BY 1",
+        )
+        .bind(goal)
+        .bind(goal)
+        .fetch_all(self.pool())
+        .await?;
+        let mut corrections = vec![];
+        for (created_ms, replaces, mut text, issue, accepted) in rows {
+            let comments: Vec<(i64, String)> = sqlx::query_as(
+                "SELECT at_ms, COALESCE(json_extract(to_json, '$.body'), '') FROM events \
+                 WHERE subject = 'issue' AND subject_id = ? AND action = 'comment' ORDER BY at_ms, id",
+            )
+            .bind(&issue)
+            .fetch_all(self.pool())
+            .await?;
+            for (at, body) in comments {
+                text += &format!(
+                    "\n\n**Comment, {}:**\n\n{}",
+                    anvil_core::workbench::ms_iso(at),
+                    body.trim()
+                );
+            }
+            corrections.push(GoalCorrection {
+                created_ms,
+                replaces,
+                text,
+                issue_id: issue,
+                accepted,
+                ..Default::default()
+            });
+        }
+        Ok(corrections)
+    }
+
+    async fn accept_correction(&self, goal: &str, issue: &str, by: &Actor) -> Result<(), AppError> {
+        let found = self
+            .corrections(goal)
+            .await?
+            .into_iter()
+            .find(|c| !issue.is_empty() && c.issue_id == issue);
+        let Some(c) = found else {
+            return Err(AppError::Invalid(format!(
+                "No correction {issue} of this goal."
+            )));
+        };
+        if c.accepted {
+            return Ok(());
+        }
+        let mut tx = crate::begin(self.pool()).await?;
+        let change = Change {
+            subject: Subject::Issue,
+            id: issue,
+            action: "accepted",
+            from: Value::Null,
+            to: json!({ "goal": goal, "replaces": c.replaces }),
+        };
+        ledger::record(&mut tx, by, change).await?;
+        self.ledger.commit(tx).await
+    }
+
+    /// The facts the reader last accepted for `goal`: `[{id, text, automated}]`, each worded as its accepted
+    /// correction says when one replaces its text.
     async fn accepted_facts(&self, goal: &str) -> Result<Vec<Value>, AppError> {
+        let corrected: Vec<GoalCorrection> = self
+            .corrections(goal)
+            .await?
+            .into_iter()
+            .filter(|c| c.accepted && !c.replaces.trim().is_empty())
+            .collect();
         let rows: Vec<String> = sqlx::query_scalar(
             "SELECT json FROM goal_stages WHERE goal_id = ? AND stage = 'facts' \
              AND json_extract(json, '$.decision') = 'approved' ORDER BY n DESC LIMIT 1",
@@ -1873,7 +1999,14 @@ impl GoalsServer {
             .into_iter()
             .flatten()
             .filter(|f| f["accepted"] == true && f["removed"] != true)
-            .map(|f| json!({ "id": f["id"], "text": f["text"], "automated": f["automated"] == true }))
+            .map(|f| {
+                let text = f["text"].as_str().unwrap_or_default();
+                let text = corrected
+                    .iter()
+                    .rfind(|c| c.replaces.trim() == text.trim())
+                    .map_or(text, |c| c.text.as_str());
+                json!({ "id": f["id"], "text": text, "automated": f["automated"] == true })
+            })
             .collect())
     }
 
@@ -2107,6 +2240,7 @@ impl GoalsServer {
         decision: Decision,
         feedback: &str,
         result: &str,
+        by: &Actor,
     ) -> Result<(), AppError> {
         let w = word(decision).ok_or_else(|| AppError::Invalid("Choose a decision.".into()))?;
         let Some(p) = self
@@ -2154,7 +2288,7 @@ impl GoalsServer {
             from: json!({ "stage": p.kind, "n": p.n }),
             to: json!({ "decision": w, "feedback": feedback.trim() }),
         };
-        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        ledger::record(&mut tx, by, change).await?;
         if p.kind == "draft" && w.starts_with("approved") {
             approve_steps(&mut tx, &p.goal_id, &record["proposal"]).await?;
         }
@@ -2696,40 +2830,7 @@ impl GoalsServer {
                 },
             )
             .collect();
-        // Correction issues, and the rows kept before corrections became issues.
-        let rows: Vec<(i64, String, String, String)> = sqlx::query_as(
-            "SELECT created_ms, replaces, text, '' FROM goal_corrections WHERE goal_id = ? \
-             UNION ALL SELECT created_ms, replaces, body, id FROM issues \
-             WHERE goal_id = ? AND type = 'correction' AND archived_ms IS NULL ORDER BY created_ms",
-        )
-        .bind(id)
-        .bind(id)
-        .fetch_all(self.pool())
-        .await?;
-        let mut corrections = vec![];
-        for (created_ms, replaces, mut text, issue) in rows {
-            // A comment revises its correction (the reader's later words): the brief and the page carry it too.
-            let comments: Vec<(i64, String)> = sqlx::query_as(
-                "SELECT at_ms, COALESCE(json_extract(to_json, '$.body'), '') FROM events \
-                 WHERE subject = 'issue' AND subject_id = ? AND action = 'comment' ORDER BY at_ms, id",
-            )
-            .bind(&issue)
-            .fetch_all(self.pool())
-            .await?;
-            for (at, body) in comments {
-                text += &format!(
-                    "\n\n**Comment, {}:**\n\n{}",
-                    anvil_core::workbench::ms_iso(at),
-                    body.trim()
-                );
-            }
-            corrections.push(GoalCorrection {
-                created_ms,
-                replaces,
-                text,
-                ..Default::default()
-            });
-        }
+        let corrections = self.corrections(id).await?;
         let deviations: Vec<(i64, String, i64)> = sqlx::query_as(
             "SELECT group_n, text, created_ms FROM goal_deviations WHERE goal_id = ? ORDER BY created_ms",
         )

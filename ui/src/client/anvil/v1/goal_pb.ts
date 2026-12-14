@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/goal.proto.
  */
 export const file_anvil_v1_goal: GenFile = /*@__PURE__*/
-  fileDesc("ChNhbnZpbC92MS9nb2FsLnByb3RvEghhbnZpbC52MSKkAgoER29hbBIKCgJpZBgBIAEoCRIQCghpc3N1ZV9pZBgCIAEoCRITCgtpc3N1ZV90aXRsZRgDIAEoCRIUCgxjb250aW51ZXNfaWQYBCABKAkSFwoPY29udGludWVkX2J5X2lkGAUgASgJEhIKCnNlc3Npb25faWQYBiABKAkSDAoEc2x1ZxgHIAEoCRINCgV0aXRsZRgIIAEoCRILCgNjd2QYCSABKAkSDAoEa2luZBgKIAEoCRIQCghwcm9ncmVzcxgLIAEoCRIUCgxlbmRlZF9yZWFzb24YDCABKAkSEgoKY3JlYXRlZF9tcxgNIAEoAxISCgp1cGRhdGVkX21zGA4gASgDEh4KBXN0YXRzGA8gASgLMg8uYW52aWwudjEuU3RhdHMiZwoJR29hbFN0YWdlEg0KBXN0YWdlGAEgASgJEgkKAW4YAiABKAUSEAoIbWFya2Rvd24YAyABKAkSDAoEaHRtbBgEIAEoCRIMCgRqc29uGAUgASgJEhIKCmNyZWF0ZWRfbXMYBiABKAMifAoIR29hbFN0ZXASCgoCaWQYASABKAkSDAoEdGV4dBgCIAEoCRIOCgZ2ZXJpZnkYAyABKAkSDgoGbWFudWFsGAQgASgIEg8KB2RvbmVfbXMYBSABKAMSDgoGb3V0cHV0GAYgASgJEhUKDXRpY2tlZF9yZWFzb24YByABKAkiywIKCUdvYWxHcm91cBIJCgFuGAEgASgFEg0KBXRpdGxlGAIgASgJEg8KB3N1bW1hcnkYAyABKAkSDQoFc3RhdGUYBCABKAkSDgoGcHJfdXJsGAUgASgJEiEKBXN0ZXBzGAYgAygLMhIuYW52aWwudjEuR29hbFN0ZXASDgoGbG9ja2VkGAcgASgJEhIKCnNlc3Npb25faWQYCCABKAkSDgoGYnJhbmNoGAkgASgJEhIKCnBhdGNoX3BhdGgYCiABKAkSDQoFbm90ZXMYCyABKAkSDwoHZG9uZV9ieRgMIAEoCRIRCglmaW5pc2hpbmcYDSABKAkSEAoIZmluaXNoZWQYDiABKAgSEQoJc2tpcHBhYmxlGA8gAygJEg0KBXNraXBzGBAgAygJEhEKCXZlcmlmeWluZxgRIAEoCRIPCgdwcl9vcGVuGBIgASgIIkQKDkdvYWxDb3JyZWN0aW9uEhIKCmNyZWF0ZWRfbXMYASABKAMSEAoIcmVwbGFjZXMYAiABKAkSDAoEdGV4dBgDIAEoCSJCCg1Hb2FsRGV2aWF0aW9uEg8KB2dyb3VwX24YASABKAUSDAoEdGV4dBgCIAEoCRISCgpjcmVhdGVkX21zGAMgASgDIkIKEVN0YXJ0U2V0dXBSZXF1ZXN0EhAKCGlzc3VlX2lkGAEgASgJEgwKBGtpbmQYAiABKAkSDQoFbW9kZWwYAyABKAkiRgoSU3RhcnRTZXR1cFJlc3BvbnNlEhwKBGdvYWwYASABKAsyDi5hbnZpbC52MS5Hb2FsEhIKCnNlc3Npb25faWQYAiABKAkidQoZRGVjaWRlR29hbFByb3Bvc2FsUmVxdWVzdBISCgpzZXNzaW9uX2lkGAEgASgJEiQKCGRlY2lzaW9uGAIgASgOMhIuYW52aWwudjEuRGVjaXNpb24SEAoIZmVlZGJhY2sYAyABKAkSDAoEanNvbhgEIAEoCSIcChpEZWNpZGVHb2FsUHJvcG9zYWxSZXNwb25zZSISChBMaXN0R29hbHNSZXF1ZXN0IjIKEUxpc3RHb2Fsc1Jlc3BvbnNlEh0KBWdvYWxzGAEgAygLMg4uYW52aWwudjEuR29hbCIcCg5HZXRHb2FsUmVxdWVzdBIKCgJpZBgBIAEoCSKzAwoPR2V0R29hbFJlc3BvbnNlEhwKBGdvYWwYASABKAsyDi5hbnZpbC52MS5Hb2FsEiMKBnN0YWdlcxgCIAMoCzITLmFudmlsLnYxLkdvYWxTdGFnZRIjCgZncm91cHMYAyADKAsyEy5hbnZpbC52MS5Hb2FsR3JvdXASLQoLY29ycmVjdGlvbnMYBCADKAsyGC5hbnZpbC52MS5Hb2FsQ29ycmVjdGlvbhIrCgpkZXZpYXRpb25zGAUgAygLMhcuYW52aWwudjEuR29hbERldmlhdGlvbhIQCghtYXJrZG93bhgGIAEoCRIqCgdoaXN0b3J5GAcgAygLMhkuYW52aWwudjEuR29hbEhpc3RvcnlMaW5lEigKCGl0c2FwbGFuGAggASgLMhYuYW52aWwudjEuR29hbEl0c2FwbGFuEiwKDXZlcmlmeV9yb3VuZHMYCSADKAsyFS5hbnZpbC52MS5WZXJpZnlSb3VuZBIeCgVzdGF0cxgKIAEoCzIPLmFudmlsLnYxLlN0YXRzEiYKBmNvdmVycxgLIAMoCzIWLmFudmlsLnYxLkNvdmVyZWRJc3N1ZSI4CgxDb3ZlcmVkSXNzdWUSCgoCaWQYASABKAkSDQoFdGl0bGUYAiABKAkSDQoFc3RhdGUYAyABKAkikgIKC1ZlcmlmeVJvdW5kEgkKAW4YASABKAUSEgoKc2Vzc2lvbl9pZBgCIAEoCRIMCgRoZWFkGAMgASgJEgoKAmNpGAQgASgJEg4KBmNpX3JlZBgFIAEoCRIOCgZyZXZpZXcYBiABKAkSJAoFZmFjdHMYByADKAsyFS5hbnZpbC52MS5GYWN0VmVyZGljdBIyChBmaW5kaW5nX3ZlcmRpY3RzGAggAygLMhguYW52aWwudjEuRmluZGluZ1ZlcmRpY3QSEgoKc3RhcnRlZF9tcxgJIAEoAxIQCghlbmRlZF9tcxgKIAEoAxISCgpjb25jbHVzaW9uGAsgASgJEhYKDmZpbmRpbmdzX3RvdGFsGAwgASgNIkQKDkZpbmRpbmdWZXJkaWN0Eg8KB2ZpbmRpbmcYASABKA0SDwoHdmVyZGljdBgCIAEoCRIQCghldmlkZW5jZRgDIAEoCSJgCgtGYWN0VmVyZGljdBIPCgdmYWN0X2lkGAEgASgJEg8KB3ZlcmRpY3QYAiABKAkSEAoIZXZpZGVuY2UYAyABKAkSEAoIZXhwZWN0ZWQYBCABKAkSCwoDZ290GAUgASgJIpUBCgxHb2FsSXRzYXBsYW4SEAoIaXNzdWVfaWQYASABKAMSCwoDa2V5GAIgASgJEg4KBmRvY19pZBgDIAEoAxITCgtwcm9qZWN0X3JlZhgEIAEoCRIPCgd3YWl0aW5nGAUgASgFEg0KBWVycm9yGAYgASgJEhAKCGNvbmZsaWN0GAcgASgIEg8KB2NoYW5nZWQYCCADKAkiPwoPR29hbEhpc3RvcnlMaW5lEg0KBWF0X21zGAEgASgDEg8KB2dyb3VwX24YAiABKAUSDAoEdGV4dBgDIAEoCSIsCg5FbmRHb2FsUmVxdWVzdBIKCgJpZBgBIAEoCRIOCgZyZWFzb24YAiABKAkiLwoPRW5kR29hbFJlc3BvbnNlEhwKBGdvYWwYASABKAsyDi5hbnZpbC52MS5Hb2FsIi8KE0NvbnRpbnVlR29hbFJlcXVlc3QSCgoCaWQYASABKAkSDAoEa2luZBgCIAEoCSJIChRDb250aW51ZUdvYWxSZXNwb25zZRIcCgRnb2FsGAEgASgLMg4uYW52aWwudjEuR29hbBISCgpzZXNzaW9uX2lkGAIgASgJIkIKFEFkZENvcnJlY3Rpb25SZXF1ZXN0EgoKAmlkGAEgASgJEgwKBHRleHQYAiABKAkSEAoIcmVwbGFjZXMYAyABKAkiFwoVQWRkQ29ycmVjdGlvblJlc3BvbnNlIj0KEVN0YXJ0R3JvdXBSZXF1ZXN0Eg8KB2dvYWxfaWQYASABKAkSCQoBbhgCIAEoBRIMCgRraW5kGAMgASgJIigKElN0YXJ0R3JvdXBSZXNwb25zZRISCgpzZXNzaW9uX2lkGAEgASgJIkMKD1RpY2tTdGVwUmVxdWVzdBIPCgdnb2FsX2lkGAEgASgJEg8KB3N0ZXBfaWQYAiABKAkSDgoGcmVhc29uGAMgASgJIhIKEFRpY2tTdGVwUmVzcG9uc2UiLgoQR3JvdXBEb25lUmVxdWVzdBIPCgdnb2FsX2lkGAEgASgJEgkKAW4YAiABKAUiEwoRR3JvdXBEb25lUmVzcG9uc2UiTgoPU2tpcFRlc3RSZXF1ZXN0Eg8KB2dvYWxfaWQYASABKAkSCQoBbhgCIAEoBRIPCgdjb21tYW5kGAMgASgJEg4KBnJlYXNvbhgEIAEoCSISChBTa2lwVGVzdFJlc3BvbnNlIiQKEVN0b3BGaW5pc2hSZXF1ZXN0Eg8KB2dvYWxfaWQYASABKAkiFAoSU3RvcEZpbmlzaFJlc3BvbnNlIiUKElZlcmlmeUFnYWluUmVxdWVzdBIPCgdnb2FsX2lkGAEgASgJIikKE1ZlcmlmeUFnYWluUmVzcG9uc2USEgoKc2Vzc2lvbl9pZBgBIAEoCSIkChFTdG9wVmVyaWZ5UmVxdWVzdBIPCgdnb2FsX2lkGAEgASgJIhQKElN0b3BWZXJpZnlSZXNwb25zZSJBCg5PbmVTaG90UmVxdWVzdBIQCghpc3N1ZV9pZBgBIAEoCRIMCgRraW5kGAIgASgJEg8KB29wZW5fcHIYAyABKAgiQwoPT25lU2hvdFJlc3BvbnNlEhwKBGdvYWwYASABKAsyDi5hbnZpbC52MS5Hb2FsEhIKCnNlc3Npb25faWQYAiABKAky0QgKC0dvYWxTZXJ2aWNlEkcKClN0YXJ0U2V0dXASGy5hbnZpbC52MS5TdGFydFNldHVwUmVxdWVzdBocLmFudmlsLnYxLlN0YXJ0U2V0dXBSZXNwb25zZRJfChJEZWNpZGVHb2FsUHJvcG9zYWwSIy5hbnZpbC52MS5EZWNpZGVHb2FsUHJvcG9zYWxSZXF1ZXN0GiQuYW52aWwudjEuRGVjaWRlR29hbFByb3Bvc2FsUmVzcG9uc2USRAoJTGlzdEdvYWxzEhouYW52aWwudjEuTGlzdEdvYWxzUmVxdWVzdBobLmFudmlsLnYxLkxpc3RHb2Fsc1Jlc3BvbnNlEj4KB0dldEdvYWwSGC5hbnZpbC52MS5HZXRHb2FsUmVxdWVzdBoZLmFudmlsLnYxLkdldEdvYWxSZXNwb25zZRI+CgdFbmRHb2FsEhguYW52aWwudjEuRW5kR29hbFJlcXVlc3QaGS5hbnZpbC52MS5FbmRHb2FsUmVzcG9uc2USTQoMQ29udGludWVHb2FsEh0uYW52aWwudjEuQ29udGludWVHb2FsUmVxdWVzdBoeLmFudmlsLnYxLkNvbnRpbnVlR29hbFJlc3BvbnNlElAKDUFkZENvcnJlY3Rpb24SHi5hbnZpbC52MS5BZGRDb3JyZWN0aW9uUmVxdWVzdBofLmFudmlsLnYxLkFkZENvcnJlY3Rpb25SZXNwb25zZRJHCgpTdGFydEdyb3VwEhsuYW52aWwudjEuU3RhcnRHcm91cFJlcXVlc3QaHC5hbnZpbC52MS5TdGFydEdyb3VwUmVzcG9uc2USQQoIVGlja1N0ZXASGS5hbnZpbC52MS5UaWNrU3RlcFJlcXVlc3QaGi5hbnZpbC52MS5UaWNrU3RlcFJlc3BvbnNlEkQKCUdyb3VwRG9uZRIaLmFudmlsLnYxLkdyb3VwRG9uZVJlcXVlc3QaGy5hbnZpbC52MS5Hcm91cERvbmVSZXNwb25zZRJBCghTa2lwVGVzdBIZLmFudmlsLnYxLlNraXBUZXN0UmVxdWVzdBoaLmFudmlsLnYxLlNraXBUZXN0UmVzcG9uc2USRwoKU3RvcEZpbmlzaBIbLmFudmlsLnYxLlN0b3BGaW5pc2hSZXF1ZXN0GhwuYW52aWwudjEuU3RvcEZpbmlzaFJlc3BvbnNlEj4KB09uZVNob3QSGC5hbnZpbC52MS5PbmVTaG90UmVxdWVzdBoZLmFudmlsLnYxLk9uZVNob3RSZXNwb25zZRJKCgtWZXJpZnlBZ2FpbhIcLmFudmlsLnYxLlZlcmlmeUFnYWluUmVxdWVzdBodLmFudmlsLnYxLlZlcmlmeUFnYWluUmVzcG9uc2USRwoKU3RvcFZlcmlmeRIbLmFudmlsLnYxLlN0b3BWZXJpZnlSZXF1ZXN0GhwuYW52aWwudjEuU3RvcFZlcmlmeVJlc3BvbnNlYgZwcm90bzM", [file_anvil_v1_issue]);
+  fileDesc("ChNhbnZpbC92MS9nb2FsLnByb3RvEghhbnZpbC52MSKkAgoER29hbBIKCgJpZBgBIAEoCRIQCghpc3N1ZV9pZBgCIAEoCRITCgtpc3N1ZV90aXRsZRgDIAEoCRIUCgxjb250aW51ZXNfaWQYBCABKAkSFwoPY29udGludWVkX2J5X2lkGAUgASgJEhIKCnNlc3Npb25faWQYBiABKAkSDAoEc2x1ZxgHIAEoCRINCgV0aXRsZRgIIAEoCRILCgNjd2QYCSABKAkSDAoEa2luZBgKIAEoCRIQCghwcm9ncmVzcxgLIAEoCRIUCgxlbmRlZF9yZWFzb24YDCABKAkSEgoKY3JlYXRlZF9tcxgNIAEoAxISCgp1cGRhdGVkX21zGA4gASgDEh4KBXN0YXRzGA8gASgLMg8uYW52aWwudjEuU3RhdHMiZwoJR29hbFN0YWdlEg0KBXN0YWdlGAEgASgJEgkKAW4YAiABKAUSEAoIbWFya2Rvd24YAyABKAkSDAoEaHRtbBgEIAEoCRIMCgRqc29uGAUgASgJEhIKCmNyZWF0ZWRfbXMYBiABKAMifAoIR29hbFN0ZXASCgoCaWQYASABKAkSDAoEdGV4dBgCIAEoCRIOCgZ2ZXJpZnkYAyABKAkSDgoGbWFudWFsGAQgASgIEg8KB2RvbmVfbXMYBSABKAMSDgoGb3V0cHV0GAYgASgJEhUKDXRpY2tlZF9yZWFzb24YByABKAkiywIKCUdvYWxHcm91cBIJCgFuGAEgASgFEg0KBXRpdGxlGAIgASgJEg8KB3N1bW1hcnkYAyABKAkSDQoFc3RhdGUYBCABKAkSDgoGcHJfdXJsGAUgASgJEiEKBXN0ZXBzGAYgAygLMhIuYW52aWwudjEuR29hbFN0ZXASDgoGbG9ja2VkGAcgASgJEhIKCnNlc3Npb25faWQYCCABKAkSDgoGYnJhbmNoGAkgASgJEhIKCnBhdGNoX3BhdGgYCiABKAkSDQoFbm90ZXMYCyABKAkSDwoHZG9uZV9ieRgMIAEoCRIRCglmaW5pc2hpbmcYDSABKAkSEAoIZmluaXNoZWQYDiABKAgSEQoJc2tpcHBhYmxlGA8gAygJEg0KBXNraXBzGBAgAygJEhEKCXZlcmlmeWluZxgRIAEoCRIPCgdwcl9vcGVuGBIgASgIImgKDkdvYWxDb3JyZWN0aW9uEhIKCmNyZWF0ZWRfbXMYASABKAMSEAoIcmVwbGFjZXMYAiABKAkSDAoEdGV4dBgDIAEoCRIQCghpc3N1ZV9pZBgEIAEoCRIQCghhY2NlcHRlZBgFIAEoCCJCCg1Hb2FsRGV2aWF0aW9uEg8KB2dyb3VwX24YASABKAUSDAoEdGV4dBgCIAEoCRISCgpjcmVhdGVkX21zGAMgASgDIkIKEVN0YXJ0U2V0dXBSZXF1ZXN0EhAKCGlzc3VlX2lkGAEgASgJEgwKBGtpbmQYAiABKAkSDQoFbW9kZWwYAyABKAkiRgoSU3RhcnRTZXR1cFJlc3BvbnNlEhwKBGdvYWwYASABKAsyDi5hbnZpbC52MS5Hb2FsEhIKCnNlc3Npb25faWQYAiABKAkidQoZRGVjaWRlR29hbFByb3Bvc2FsUmVxdWVzdBISCgpzZXNzaW9uX2lkGAEgASgJEiQKCGRlY2lzaW9uGAIgASgOMhIuYW52aWwudjEuRGVjaXNpb24SEAoIZmVlZGJhY2sYAyABKAkSDAoEanNvbhgEIAEoCSIcChpEZWNpZGVHb2FsUHJvcG9zYWxSZXNwb25zZSISChBMaXN0R29hbHNSZXF1ZXN0IjIKEUxpc3RHb2Fsc1Jlc3BvbnNlEh0KBWdvYWxzGAEgAygLMg4uYW52aWwudjEuR29hbCIcCg5HZXRHb2FsUmVxdWVzdBIKCgJpZBgBIAEoCSKzAwoPR2V0R29hbFJlc3BvbnNlEhwKBGdvYWwYASABKAsyDi5hbnZpbC52MS5Hb2FsEiMKBnN0YWdlcxgCIAMoCzITLmFudmlsLnYxLkdvYWxTdGFnZRIjCgZncm91cHMYAyADKAsyEy5hbnZpbC52MS5Hb2FsR3JvdXASLQoLY29ycmVjdGlvbnMYBCADKAsyGC5hbnZpbC52MS5Hb2FsQ29ycmVjdGlvbhIrCgpkZXZpYXRpb25zGAUgAygLMhcuYW52aWwudjEuR29hbERldmlhdGlvbhIQCghtYXJrZG93bhgGIAEoCRIqCgdoaXN0b3J5GAcgAygLMhkuYW52aWwudjEuR29hbEhpc3RvcnlMaW5lEigKCGl0c2FwbGFuGAggASgLMhYuYW52aWwudjEuR29hbEl0c2FwbGFuEiwKDXZlcmlmeV9yb3VuZHMYCSADKAsyFS5hbnZpbC52MS5WZXJpZnlSb3VuZBIeCgVzdGF0cxgKIAEoCzIPLmFudmlsLnYxLlN0YXRzEiYKBmNvdmVycxgLIAMoCzIWLmFudmlsLnYxLkNvdmVyZWRJc3N1ZSI4CgxDb3ZlcmVkSXNzdWUSCgoCaWQYASABKAkSDQoFdGl0bGUYAiABKAkSDQoFc3RhdGUYAyABKAkikgIKC1ZlcmlmeVJvdW5kEgkKAW4YASABKAUSEgoKc2Vzc2lvbl9pZBgCIAEoCRIMCgRoZWFkGAMgASgJEgoKAmNpGAQgASgJEg4KBmNpX3JlZBgFIAEoCRIOCgZyZXZpZXcYBiABKAkSJAoFZmFjdHMYByADKAsyFS5hbnZpbC52MS5GYWN0VmVyZGljdBIyChBmaW5kaW5nX3ZlcmRpY3RzGAggAygLMhguYW52aWwudjEuRmluZGluZ1ZlcmRpY3QSEgoKc3RhcnRlZF9tcxgJIAEoAxIQCghlbmRlZF9tcxgKIAEoAxISCgpjb25jbHVzaW9uGAsgASgJEhYKDmZpbmRpbmdzX3RvdGFsGAwgASgNIkQKDkZpbmRpbmdWZXJkaWN0Eg8KB2ZpbmRpbmcYASABKA0SDwoHdmVyZGljdBgCIAEoCRIQCghldmlkZW5jZRgDIAEoCSJgCgtGYWN0VmVyZGljdBIPCgdmYWN0X2lkGAEgASgJEg8KB3ZlcmRpY3QYAiABKAkSEAoIZXZpZGVuY2UYAyABKAkSEAoIZXhwZWN0ZWQYBCABKAkSCwoDZ290GAUgASgJIpUBCgxHb2FsSXRzYXBsYW4SEAoIaXNzdWVfaWQYASABKAMSCwoDa2V5GAIgASgJEg4KBmRvY19pZBgDIAEoAxITCgtwcm9qZWN0X3JlZhgEIAEoCRIPCgd3YWl0aW5nGAUgASgFEg0KBWVycm9yGAYgASgJEhAKCGNvbmZsaWN0GAcgASgIEg8KB2NoYW5nZWQYCCADKAkiPwoPR29hbEhpc3RvcnlMaW5lEg0KBWF0X21zGAEgASgDEg8KB2dyb3VwX24YAiABKAUSDAoEdGV4dBgDIAEoCSIsCg5FbmRHb2FsUmVxdWVzdBIKCgJpZBgBIAEoCRIOCgZyZWFzb24YAiABKAkiLwoPRW5kR29hbFJlc3BvbnNlEhwKBGdvYWwYASABKAsyDi5hbnZpbC52MS5Hb2FsIi8KE0NvbnRpbnVlR29hbFJlcXVlc3QSCgoCaWQYASABKAkSDAoEa2luZBgCIAEoCSJIChRDb250aW51ZUdvYWxSZXNwb25zZRIcCgRnb2FsGAEgASgLMg4uYW52aWwudjEuR29hbBISCgpzZXNzaW9uX2lkGAIgASgJIkIKFEFkZENvcnJlY3Rpb25SZXF1ZXN0EgoKAmlkGAEgASgJEgwKBHRleHQYAiABKAkSEAoIcmVwbGFjZXMYAyABKAkiFwoVQWRkQ29ycmVjdGlvblJlc3BvbnNlIj0KEVN0YXJ0R3JvdXBSZXF1ZXN0Eg8KB2dvYWxfaWQYASABKAkSCQoBbhgCIAEoBRIMCgRraW5kGAMgASgJIigKElN0YXJ0R3JvdXBSZXNwb25zZRISCgpzZXNzaW9uX2lkGAEgASgJIjwKF0FjY2VwdENvcnJlY3Rpb25SZXF1ZXN0Eg8KB2dvYWxfaWQYASABKAkSEAoIaXNzdWVfaWQYAiABKAkiGgoYQWNjZXB0Q29ycmVjdGlvblJlc3BvbnNlIkMKD1RpY2tTdGVwUmVxdWVzdBIPCgdnb2FsX2lkGAEgASgJEg8KB3N0ZXBfaWQYAiABKAkSDgoGcmVhc29uGAMgASgJIhIKEFRpY2tTdGVwUmVzcG9uc2UiLgoQR3JvdXBEb25lUmVxdWVzdBIPCgdnb2FsX2lkGAEgASgJEgkKAW4YAiABKAUiEwoRR3JvdXBEb25lUmVzcG9uc2UiTgoPU2tpcFRlc3RSZXF1ZXN0Eg8KB2dvYWxfaWQYASABKAkSCQoBbhgCIAEoBRIPCgdjb21tYW5kGAMgASgJEg4KBnJlYXNvbhgEIAEoCSISChBTa2lwVGVzdFJlc3BvbnNlIiQKEVN0b3BGaW5pc2hSZXF1ZXN0Eg8KB2dvYWxfaWQYASABKAkiFAoSU3RvcEZpbmlzaFJlc3BvbnNlIiUKElZlcmlmeUFnYWluUmVxdWVzdBIPCgdnb2FsX2lkGAEgASgJIikKE1ZlcmlmeUFnYWluUmVzcG9uc2USEgoKc2Vzc2lvbl9pZBgBIAEoCSIkChFTdG9wVmVyaWZ5UmVxdWVzdBIPCgdnb2FsX2lkGAEgASgJIhQKElN0b3BWZXJpZnlSZXNwb25zZSJBCg5PbmVTaG90UmVxdWVzdBIQCghpc3N1ZV9pZBgBIAEoCRIMCgRraW5kGAIgASgJEg8KB29wZW5fcHIYAyABKAgiQwoPT25lU2hvdFJlc3BvbnNlEhwKBGdvYWwYASABKAsyDi5hbnZpbC52MS5Hb2FsEhIKCnNlc3Npb25faWQYAiABKAkyrAkKC0dvYWxTZXJ2aWNlEkcKClN0YXJ0U2V0dXASGy5hbnZpbC52MS5TdGFydFNldHVwUmVxdWVzdBocLmFudmlsLnYxLlN0YXJ0U2V0dXBSZXNwb25zZRJfChJEZWNpZGVHb2FsUHJvcG9zYWwSIy5hbnZpbC52MS5EZWNpZGVHb2FsUHJvcG9zYWxSZXF1ZXN0GiQuYW52aWwudjEuRGVjaWRlR29hbFByb3Bvc2FsUmVzcG9uc2USRAoJTGlzdEdvYWxzEhouYW52aWwudjEuTGlzdEdvYWxzUmVxdWVzdBobLmFudmlsLnYxLkxpc3RHb2Fsc1Jlc3BvbnNlEj4KB0dldEdvYWwSGC5hbnZpbC52MS5HZXRHb2FsUmVxdWVzdBoZLmFudmlsLnYxLkdldEdvYWxSZXNwb25zZRI+CgdFbmRHb2FsEhguYW52aWwudjEuRW5kR29hbFJlcXVlc3QaGS5hbnZpbC52MS5FbmRHb2FsUmVzcG9uc2USTQoMQ29udGludWVHb2FsEh0uYW52aWwudjEuQ29udGludWVHb2FsUmVxdWVzdBoeLmFudmlsLnYxLkNvbnRpbnVlR29hbFJlc3BvbnNlElAKDUFkZENvcnJlY3Rpb24SHi5hbnZpbC52MS5BZGRDb3JyZWN0aW9uUmVxdWVzdBofLmFudmlsLnYxLkFkZENvcnJlY3Rpb25SZXNwb25zZRJHCgpTdGFydEdyb3VwEhsuYW52aWwudjEuU3RhcnRHcm91cFJlcXVlc3QaHC5hbnZpbC52MS5TdGFydEdyb3VwUmVzcG9uc2USQQoIVGlja1N0ZXASGS5hbnZpbC52MS5UaWNrU3RlcFJlcXVlc3QaGi5hbnZpbC52MS5UaWNrU3RlcFJlc3BvbnNlElkKEEFjY2VwdENvcnJlY3Rpb24SIS5hbnZpbC52MS5BY2NlcHRDb3JyZWN0aW9uUmVxdWVzdBoiLmFudmlsLnYxLkFjY2VwdENvcnJlY3Rpb25SZXNwb25zZRJECglHcm91cERvbmUSGi5hbnZpbC52MS5Hcm91cERvbmVSZXF1ZXN0GhsuYW52aWwudjEuR3JvdXBEb25lUmVzcG9uc2USQQoIU2tpcFRlc3QSGS5hbnZpbC52MS5Ta2lwVGVzdFJlcXVlc3QaGi5hbnZpbC52MS5Ta2lwVGVzdFJlc3BvbnNlEkcKClN0b3BGaW5pc2gSGy5hbnZpbC52MS5TdG9wRmluaXNoUmVxdWVzdBocLmFudmlsLnYxLlN0b3BGaW5pc2hSZXNwb25zZRI+CgdPbmVTaG90EhguYW52aWwudjEuT25lU2hvdFJlcXVlc3QaGS5hbnZpbC52MS5PbmVTaG90UmVzcG9uc2USSgoLVmVyaWZ5QWdhaW4SHC5hbnZpbC52MS5WZXJpZnlBZ2FpblJlcXVlc3QaHS5hbnZpbC52MS5WZXJpZnlBZ2FpblJlc3BvbnNlEkcKClN0b3BWZXJpZnkSGy5hbnZpbC52MS5TdG9wVmVyaWZ5UmVxdWVzdBocLmFudmlsLnYxLlN0b3BWZXJpZnlSZXNwb25zZWIGcHJvdG8z", [file_anvil_v1_issue]);
 
 /**
  * @generated from message anvil.v1.Goal
@@ -363,6 +363,21 @@ export type GoalCorrection = Message<"anvil.v1.GoalCorrection"> & {
    * @generated from field: string text = 3;
    */
   text: string;
+
+  /**
+   * Its issue (empty for one kept before corrections became issues).
+   *
+   * @generated from field: string issue_id = 4;
+   */
+  issueId: string;
+
+  /**
+   * Accepted (by the reader, or the point of contact in their place): its text replaces the fact whose wording is
+   * `replaces`, for the verifier.
+   *
+   * @generated from field: bool accepted = 5;
+   */
+  accepted: boolean;
 };
 
 /**
@@ -792,7 +807,7 @@ export type FactVerdict = Message<"anvil.v1.FactVerdict"> & {
   factId: string;
 
   /**
-   * APPROVE | REJECT | INCOMPLETE
+   * APPROVE | REJECT | INCOMPLETE | LIMIT (a known limit: nothing here can prove it, for a reason outside the code)
    *
    * @generated from field: string verdict = 2;
    */
@@ -1082,6 +1097,43 @@ export const StartGroupResponseSchema: GenMessage<StartGroupResponse> = /*@__PUR
   messageDesc(file_anvil_v1_goal, 27);
 
 /**
+ * @generated from message anvil.v1.AcceptCorrectionRequest
+ */
+export type AcceptCorrectionRequest = Message<"anvil.v1.AcceptCorrectionRequest"> & {
+  /**
+   * @generated from field: string goal_id = 1;
+   */
+  goalId: string;
+
+  /**
+   * The correction's issue.
+   *
+   * @generated from field: string issue_id = 2;
+   */
+  issueId: string;
+};
+
+/**
+ * Describes the message anvil.v1.AcceptCorrectionRequest.
+ * Use `create(AcceptCorrectionRequestSchema)` to create a new message.
+ */
+export const AcceptCorrectionRequestSchema: GenMessage<AcceptCorrectionRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_goal, 28);
+
+/**
+ * @generated from message anvil.v1.AcceptCorrectionResponse
+ */
+export type AcceptCorrectionResponse = Message<"anvil.v1.AcceptCorrectionResponse"> & {
+};
+
+/**
+ * Describes the message anvil.v1.AcceptCorrectionResponse.
+ * Use `create(AcceptCorrectionResponseSchema)` to create a new message.
+ */
+export const AcceptCorrectionResponseSchema: GenMessage<AcceptCorrectionResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_goal, 29);
+
+/**
  * @generated from message anvil.v1.TickStepRequest
  */
 export type TickStepRequest = Message<"anvil.v1.TickStepRequest"> & {
@@ -1111,7 +1163,7 @@ export type TickStepRequest = Message<"anvil.v1.TickStepRequest"> & {
  * Use `create(TickStepRequestSchema)` to create a new message.
  */
 export const TickStepRequestSchema: GenMessage<TickStepRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_goal, 28);
+  messageDesc(file_anvil_v1_goal, 30);
 
 /**
  * @generated from message anvil.v1.TickStepResponse
@@ -1124,7 +1176,7 @@ export type TickStepResponse = Message<"anvil.v1.TickStepResponse"> & {
  * Use `create(TickStepResponseSchema)` to create a new message.
  */
 export const TickStepResponseSchema: GenMessage<TickStepResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_goal, 29);
+  messageDesc(file_anvil_v1_goal, 31);
 
 /**
  * @generated from message anvil.v1.GroupDoneRequest
@@ -1146,7 +1198,7 @@ export type GroupDoneRequest = Message<"anvil.v1.GroupDoneRequest"> & {
  * Use `create(GroupDoneRequestSchema)` to create a new message.
  */
 export const GroupDoneRequestSchema: GenMessage<GroupDoneRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_goal, 30);
+  messageDesc(file_anvil_v1_goal, 32);
 
 /**
  * @generated from message anvil.v1.GroupDoneResponse
@@ -1159,7 +1211,7 @@ export type GroupDoneResponse = Message<"anvil.v1.GroupDoneResponse"> & {
  * Use `create(GroupDoneResponseSchema)` to create a new message.
  */
 export const GroupDoneResponseSchema: GenMessage<GroupDoneResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_goal, 31);
+  messageDesc(file_anvil_v1_goal, 33);
 
 /**
  * @generated from message anvil.v1.SkipTestRequest
@@ -1191,7 +1243,7 @@ export type SkipTestRequest = Message<"anvil.v1.SkipTestRequest"> & {
  * Use `create(SkipTestRequestSchema)` to create a new message.
  */
 export const SkipTestRequestSchema: GenMessage<SkipTestRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_goal, 32);
+  messageDesc(file_anvil_v1_goal, 34);
 
 /**
  * @generated from message anvil.v1.SkipTestResponse
@@ -1204,7 +1256,7 @@ export type SkipTestResponse = Message<"anvil.v1.SkipTestResponse"> & {
  * Use `create(SkipTestResponseSchema)` to create a new message.
  */
 export const SkipTestResponseSchema: GenMessage<SkipTestResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_goal, 33);
+  messageDesc(file_anvil_v1_goal, 35);
 
 /**
  * @generated from message anvil.v1.StopFinishRequest
@@ -1221,7 +1273,7 @@ export type StopFinishRequest = Message<"anvil.v1.StopFinishRequest"> & {
  * Use `create(StopFinishRequestSchema)` to create a new message.
  */
 export const StopFinishRequestSchema: GenMessage<StopFinishRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_goal, 34);
+  messageDesc(file_anvil_v1_goal, 36);
 
 /**
  * @generated from message anvil.v1.StopFinishResponse
@@ -1234,7 +1286,7 @@ export type StopFinishResponse = Message<"anvil.v1.StopFinishResponse"> & {
  * Use `create(StopFinishResponseSchema)` to create a new message.
  */
 export const StopFinishResponseSchema: GenMessage<StopFinishResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_goal, 35);
+  messageDesc(file_anvil_v1_goal, 37);
 
 /**
  * @generated from message anvil.v1.VerifyAgainRequest
@@ -1251,7 +1303,7 @@ export type VerifyAgainRequest = Message<"anvil.v1.VerifyAgainRequest"> & {
  * Use `create(VerifyAgainRequestSchema)` to create a new message.
  */
 export const VerifyAgainRequestSchema: GenMessage<VerifyAgainRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_goal, 36);
+  messageDesc(file_anvil_v1_goal, 38);
 
 /**
  * @generated from message anvil.v1.VerifyAgainResponse
@@ -1270,7 +1322,7 @@ export type VerifyAgainResponse = Message<"anvil.v1.VerifyAgainResponse"> & {
  * Use `create(VerifyAgainResponseSchema)` to create a new message.
  */
 export const VerifyAgainResponseSchema: GenMessage<VerifyAgainResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_goal, 37);
+  messageDesc(file_anvil_v1_goal, 39);
 
 /**
  * @generated from message anvil.v1.StopVerifyRequest
@@ -1287,7 +1339,7 @@ export type StopVerifyRequest = Message<"anvil.v1.StopVerifyRequest"> & {
  * Use `create(StopVerifyRequestSchema)` to create a new message.
  */
 export const StopVerifyRequestSchema: GenMessage<StopVerifyRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_goal, 38);
+  messageDesc(file_anvil_v1_goal, 40);
 
 /**
  * @generated from message anvil.v1.StopVerifyResponse
@@ -1300,7 +1352,7 @@ export type StopVerifyResponse = Message<"anvil.v1.StopVerifyResponse"> & {
  * Use `create(StopVerifyResponseSchema)` to create a new message.
  */
 export const StopVerifyResponseSchema: GenMessage<StopVerifyResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_goal, 39);
+  messageDesc(file_anvil_v1_goal, 41);
 
 /**
  * @generated from message anvil.v1.OneShotRequest
@@ -1331,7 +1383,7 @@ export type OneShotRequest = Message<"anvil.v1.OneShotRequest"> & {
  * Use `create(OneShotRequestSchema)` to create a new message.
  */
 export const OneShotRequestSchema: GenMessage<OneShotRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_goal, 40);
+  messageDesc(file_anvil_v1_goal, 42);
 
 /**
  * @generated from message anvil.v1.OneShotResponse
@@ -1355,7 +1407,7 @@ export type OneShotResponse = Message<"anvil.v1.OneShotResponse"> & {
  * Use `create(OneShotResponseSchema)` to create a new message.
  */
 export const OneShotResponseSchema: GenMessage<OneShotResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_goal, 41);
+  messageDesc(file_anvil_v1_goal, 43);
 
 /**
  * Goals (goals/group-sessions): a saved issue set up as a goal in a setup session (interview, facts and plan, each
@@ -1451,6 +1503,16 @@ export const GoalService: GenService<{
     methodKind: "unary";
     input: typeof TickStepRequestSchema;
     output: typeof TickStepResponseSchema;
+  },
+  /**
+   * Accepts a correction: its text replaces the fact it names (`replaces`) wherever the goal's facts are checked.
+   *
+   * @generated from rpc anvil.v1.GoalService.AcceptCorrection
+   */
+  acceptCorrection: {
+    methodKind: "unary";
+    input: typeof AcceptCorrectionRequestSchema;
+    output: typeof AcceptCorrectionResponseSchema;
   },
   /**
    * Marks a closed group done without a merge: the next group starts from its branch.

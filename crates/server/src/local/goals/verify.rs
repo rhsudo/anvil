@@ -197,7 +197,7 @@ impl HandleCall<goal::StartVerify> for GoalsServer {
 }
 
 /// A fact's verdict, as the verifier records it.
-const VERDICTS: [&str; 3] = ["APPROVE", "REJECT", "INCOMPLETE"];
+const VERDICTS: [&str; 4] = ["APPROVE", "REJECT", "INCOMPLETE", "LIMIT"];
 
 /// What a round needs from the store: its goal and number, the worktree, the repository on Forgejo (empty without
 /// one), the head its CI was recorded at (empty: not yet) and whether that CI is recorded.
@@ -371,14 +371,15 @@ struct RoundRow {
 }
 
 /// What a round's record says, by the guard (no model): what is still missing for a conclusion, ids that are not the
-/// goal's, and, once nothing is missing, whether it goes forward (every fact APPROVE, CI green or none) and the
-/// failures that send it back.
+/// goal's, and, once nothing is missing, whether it goes forward (every fact APPROVE or a known LIMIT, CI green or
+/// none), the failures that send it back and the known limits the PR lists.
 #[derive(Debug, Default, PartialEq)]
 struct Assessment {
     missing: Vec<String>,
     unknown: Vec<String>,
     forward: bool,
     failures: Vec<String>,
+    limits: Vec<String>,
 }
 
 /// The guard over a round: `facts` the goal's accepted facts (id, text), the rest as stored on the round.
@@ -394,6 +395,10 @@ fn assess(facts: &[Value], round: &RoundRow) -> Assessment {
         }
         match v["verdict"].as_str().unwrap_or_default() {
             "APPROVE" => {}
+            "LIMIT" => a.limits.push(format!(
+                "Fact {id}: {}",
+                v["evidence"].as_str().unwrap_or_default()
+            )),
             "REJECT" => a.failures.push(format!(
                 "Fact {id} is rejected: expected {}; got {}. Evidence: {}",
                 v["expected"].as_str().unwrap_or_default(),
@@ -696,7 +701,7 @@ impl HandleCall<goal::RecordFact> for GoalsServer {
             }
             if !VERDICTS.contains(&verdict.as_str()) {
                 return Err(AppError::Invalid(format!(
-                    "A verdict is APPROVE, REJECT or INCOMPLETE, not {verdict:?}."
+                    "A verdict is APPROVE, REJECT, INCOMPLETE or LIMIT, not {verdict:?}."
                 )));
             }
             if evidence.is_empty() {
@@ -827,7 +832,8 @@ impl HandleCall<goal::Conclude> for GoalsServer {
             .bind(round.n)
             .execute(&mut *tx)
             .await?;
-            let to = json!({ "round": round.n, "conclusion": conclusion, "failures": a.failures, "held": held });
+            let to = json!({ "round": round.n, "conclusion": conclusion, "failures": a.failures, "held": held,
+                             "limits": a.limits });
             let actor = Actor::Session(m.session.clone());
             ledger::record(
                 &mut tx,
@@ -915,12 +921,11 @@ const BACKWARD_LIMIT: usize = 3;
 
 impl GoalsServer {
     /// Whether rejecting `round` stops the loop, and why: a fact the last rejected round found INCOMPLETE is INCOMPLETE
-    /// again on this fresh rerun, or this is the third rejected round in a row (an approval or an earlier stop resets
-    /// the count; a stopped round neither counts nor resets).
+    /// again on this fresh rerun, or this is the third round in a row that didn't approve (rejected or stopped: a
+    /// stopped round counts, so stopping one can't buy the loop another; an approval resets the count).
     async fn limit(&self, round: &RoundRow) -> Result<Option<String>, AppError> {
         let earlier: Vec<(String, String)> = sqlx::query_as(
-            "SELECT conclusion, facts FROM verify_rounds WHERE goal_id = ? AND n < ? AND conclusion != 'stopped' \
-             ORDER BY n DESC",
+            "SELECT conclusion, facts FROM verify_rounds WHERE goal_id = ? AND n < ? ORDER BY n DESC",
         )
         .bind(&round.goal_id)
         .bind(round.n)
@@ -938,7 +943,8 @@ impl GoalsServer {
             ids.sort();
             ids
         };
-        if let Some((_, facts)) = earlier.first().filter(|(c, _)| c == "rejected") {
+        let concluded = earlier.iter().find(|(c, _)| c != "stopped");
+        if let Some((_, facts)) = concluded.filter(|(c, _)| c == "rejected") {
             let before = incomplete(facts);
             let again: Vec<String> = incomplete(&round.facts)
                 .into_iter()
@@ -951,9 +957,12 @@ impl GoalsServer {
                 )));
             }
         }
-        let backward = 1 + earlier.iter().take_while(|(c, _)| c == "rejected").count();
+        let backward = 1 + earlier
+            .iter()
+            .take_while(|(c, _)| c == "rejected" || c == "stopped")
+            .count();
         Ok((backward >= BACKWARD_LIMIT)
-            .then(|| format!("this is rejected round {backward} in a row")))
+            .then(|| format!("this is round {backward} in a row that didn't approve")))
     }
 }
 
@@ -1160,5 +1169,15 @@ mod tests {
         assert_eq!(a.failures, ["Fact 2 is INCOMPLETE: no spec"]);
         let unknown_ci = assess(&facts, &round(approved, ""));
         assert_eq!(unknown_ci.missing, ["CI at the round's head"]);
+    }
+
+    /// 28e7c740: a LIMIT (nothing here can prove the fact, for a reason outside the code) goes forward and is listed.
+    #[test]
+    fn a_known_limit_goes_forward_and_is_listed() {
+        let facts = vec![json!({ "id": "1" }), json!({ "id": "2" })];
+        let limit = json!({ "1": { "verdict": "APPROVE" }, "2": { "verdict": "LIMIT", "evidence": "no PTY here" } });
+        let a = assess(&facts, &round(limit, "green"));
+        assert!(a.forward, "{a:?}");
+        assert_eq!(a.limits, ["Fact 2: no PTY here"]);
     }
 }

@@ -340,3 +340,68 @@ async fn goal_history_lists_each_run_rerun_and_the_close_in_order() {
         ]
     );
 }
+
+/// 28e7c740: a proposal waiting in a repository whose point of contact answers everything is typed to the contact as
+/// one fixed line naming the proposing session, once, whatever the contact's own toggle says. None of its text.
+#[tokio::test]
+async fn the_point_of_contact_is_told_what_waits_on_the_reader() {
+    let t = setup(false).await;
+    t.a.call(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": t.base, "prInactivityDays": 30,
+                              "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true } } }),
+    )
+    .await;
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+    let repo = t._dir.path().join("repo");
+    let r =
+        t.a.call(
+            "TerminalService/StartTerminal",
+            json!({ "kind": "claude", "cwd": repo, "purpose": "issue", "prompt": "x" }),
+        )
+        .await;
+    let asker = r["session"]["id"].as_str().unwrap().to_owned();
+    let p =
+        t.a.actors
+            .issues
+            .propose(
+                &asker,
+                "bug",
+                repo.to_str().unwrap(),
+                "Secret title",
+                "rm -rf body",
+            )
+            .await
+            .unwrap();
+    let issues = t.a.actors.issues.clone();
+    let proposing = tokio::spawn(async move { issues.put(p).await });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            t.check().await;
+            let out = read_for(&mut s, Duration::from_secs(2)).await;
+            if out.contains("[Anvil]") {
+                return out;
+            }
+        }
+    })
+    .await
+    .map(|out| {
+        assert!(
+            out.contains(&format!(
+                "an issue proposal waits on you in session {asker}"
+            )),
+            "{out:?}"
+        );
+        assert!(
+            !out.contains("Secret title") && !out.contains("rm -rf"),
+            "{out:?}"
+        );
+    })
+    .expect("the contact was never told");
+    // Once.
+    t.check().await;
+    let again = read_for(&mut s, Duration::from_secs(7)).await;
+    assert!(!again.contains("[Anvil]"), "{again:?}");
+    proposing.abort();
+}

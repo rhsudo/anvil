@@ -1031,6 +1031,61 @@ async fn a_group_session_ticks_a_manual_step_with_its_evidence() {
     );
 }
 
+/// 28e7c740: with a point of contact running, a manual step's ask goes to it, not to the reader's inbox.
+#[tokio::test]
+async fn a_manual_steps_ask_goes_to_the_point_of_contact() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    std::fs::write(worktree(&a, &goal, 1).join("a.txt"), "a\n").unwrap();
+    let contact = start_repo(&a, "claude", a.work.path()).await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "agents": { "contact": "AGENT_KIND_CLAUDE" } } }),
+    )
+    .await;
+    let token = a.token();
+    let tool = |name: &'static str, args: Value| {
+        let (socket, token, session) = (a.socket(), token.clone(), session.clone());
+        async move { mcp(&socket, &token, &session, name, args).await }
+    };
+    let r = tool("complete_step", json!({ "id": "1.1" })).await;
+    assert!(r.starts_with("passed"), "{r}");
+    let r = tool(
+        "complete_step",
+        json!({ "id": "1.2", "ask": "Open **a.txt** and read it." }),
+    )
+    .await;
+    assert!(
+        r.contains("point of contact") && r.contains(&contact),
+        "{r}"
+    );
+    let inbox = inbox_until(&a, |_| true).await;
+    assert!(
+        inbox["steps"].as_array().is_none_or(Vec::is_empty),
+        "no card for the reader: {inbox}"
+    );
+
+    // The contact driving the group itself isn't told to ask itself: its ask is the reader's.
+    sqlx::query("UPDATE goal_groups SET session_id = ? WHERE goal_id = ? AND n = 1")
+        .bind(&contact)
+        .bind(&goal)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    let r = mcp(
+        &a.socket(),
+        &token,
+        &contact,
+        "complete_step",
+        json!({ "id": "1.2", "ask": "Open **a.txt** and read it." }),
+    )
+    .await;
+    assert!(!r.contains("point of contact"), "{r}");
+    let inbox = inbox_until(&a, |i| i["steps"].as_array().is_some_and(|s| !s.is_empty())).await;
+    assert!(inbox["steps"][0].to_string().contains("a.txt"), "{inbox}");
+}
+
 /// A group session that can't check a manual step asks the reader, saying what to check: its ask is an inbox card
 /// until the step is ticked.
 #[tokio::test]
@@ -5221,4 +5276,74 @@ async fn covered_issues_close_on_merge() {
     .await
     .unwrap();
     assert_eq!(moved, 1, "the covered issue moves on itsaplan");
+}
+
+/// 28e7c740: the point of contact that answers everything decides a waiting proposal in the reader's place, recorded
+/// as its own decision. With the toggle off, or from another session, it's refused.
+#[tokio::test]
+async fn the_point_of_contact_decides_a_waiting_proposal_only_when_it_answers_everything() {
+    let a = setup().await;
+    // A repository session needs a repository.
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(a.work.path())
+        .status()
+        .unwrap();
+    assert!(git.success());
+    let issue = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &issue).await;
+    let contact = start_repo(&a, "claude", a.work.path()).await;
+    let set = |decides: bool| {
+        a.ok(
+            "SettingsService/UpdateSettings",
+            json!({ "settings": { "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": decides } } }),
+        )
+    };
+    let decide_as = |who: String, args: Value| {
+        let (socket, token) = (a.socket(), a.token());
+        async move { mcp(&socket, &token, &who, "decide", args).await }
+    };
+    set(false).await;
+    let q = a.tool(
+        &session,
+        "propose_interview",
+        json!({ "questions": [{ "id": "q1", "prompt": "Which tab?", "options": [{ "id": "c", "label": "Changes" }],
+                                "recommended": ["c"] }] }),
+    );
+    waiting(&a, &session, "interview").await;
+    let interview = json!({ "session": session, "decision": "approve", "feedback": "The issue says Changes.",
+                            "answers": [{ "question": "q1", "answer": "Changes" }] });
+    let refused = decide_as(contact.clone(), interview.clone()).await;
+    assert!(refused.contains("Only the point of contact"), "{refused}");
+
+    set(true).await;
+    let got = decide_as(contact.clone(), interview).await;
+    assert!(got.starts_with("decided"), "{got}");
+    let got = q.await.unwrap();
+    assert!(got.contains("Changes"), "{got}");
+
+    let f = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
+    waiting(&a, &session, "facts").await;
+    let got = decide_as(
+        contact.clone(),
+        json!({ "session": session, "decision": "approve", "feedback": "" }),
+    )
+    .await;
+    assert!(got.starts_with("decided"), "{got}");
+    let got = f.await.unwrap();
+    assert!(got.starts_with("accepted"), "{got}");
+    assert_eq!(
+        last_actor(&a, &goal, "decided").await,
+        ("session".to_owned(), contact.clone())
+    );
+    // Accepted: the plan comes next.
+    let got = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "propose_plan",
+        json!({ "markdown": "## Group 1: A\nFacts: 1\n" }),
+    )
+    .await;
+    assert!(!got.contains("call propose_facts first"), "{got}");
 }

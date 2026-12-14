@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/work.proto.
  */
 export const file_anvil_v1_work: GenFile = /*@__PURE__*/
-  fileDesc("ChNhbnZpbC92MS93b3JrLnByb3RvEghhbnZpbC52MSJtCghXb3JrSXRlbRIQCghpc3N1ZV9pZBgBIAEoCRINCgV0aXRsZRgCIAEoCRILCgNrZXkYAyABKAkSIgoFc3RhdGUYBCABKA4yEy5hbnZpbC52MS5Xb3JrU3RhdGUSDwoHZ29hbF9pZBgFIAEoCSJOCg5Xb3JrUmVwb3NpdG9yeRILCgNjd2QYASABKAkSDAoEbmFtZRgCIAEoCRIhCgVpdGVtcxgDIAMoCzISLmFudmlsLnYxLldvcmtJdGVtIhIKEFdhdGNoV29ya1JlcXVlc3QiQwoRV2F0Y2hXb3JrUmVzcG9uc2USLgoMcmVwb3NpdG9yaWVzGAEgAygLMhguYW52aWwudjEuV29ya1JlcG9zaXRvcnkiMAoOQWRkV29ya1JlcXVlc3QSEAoIaXNzdWVfaWQYASABKAkSDAoEbmV4dBgCIAEoCCIRCg9BZGRXb3JrUmVzcG9uc2UiLwoPTW92ZVdvcmtSZXF1ZXN0EhAKCGlzc3VlX2lkGAEgASgJEgoKAnRvGAIgASgNIhIKEE1vdmVXb3JrUmVzcG9uc2UiJQoRUmVtb3ZlV29ya1JlcXVlc3QSEAoIaXNzdWVfaWQYASABKAkiFAoSUmVtb3ZlV29ya1Jlc3BvbnNlIiIKD0ZvbGxvd1VwUmVxdWVzdBIPCgdnb2FsX2lkGAEgASgJIiYKEEZvbGxvd1VwUmVzcG9uc2USEgoKc2Vzc2lvbl9pZBgBIAEoCSprCglXb3JrU3RhdGUSGgoWV09SS19TVEFURV9VTlNQRUNJRklFRBAAEhUKEVdPUktfU1RBVEVfUVVFVUVEEAESFgoSV09SS19TVEFURV9SVU5OSU5HEAISEwoPV09SS19TVEFURV9ET05FEAMy5AIKC1dvcmtTZXJ2aWNlEkYKCVdhdGNoV29yaxIaLmFudmlsLnYxLldhdGNoV29ya1JlcXVlc3QaGy5hbnZpbC52MS5XYXRjaFdvcmtSZXNwb25zZTABEj4KB0FkZFdvcmsSGC5hbnZpbC52MS5BZGRXb3JrUmVxdWVzdBoZLmFudmlsLnYxLkFkZFdvcmtSZXNwb25zZRJBCghNb3ZlV29yaxIZLmFudmlsLnYxLk1vdmVXb3JrUmVxdWVzdBoaLmFudmlsLnYxLk1vdmVXb3JrUmVzcG9uc2USRwoKUmVtb3ZlV29yaxIbLmFudmlsLnYxLlJlbW92ZVdvcmtSZXF1ZXN0GhwuYW52aWwudjEuUmVtb3ZlV29ya1Jlc3BvbnNlEkEKCEZvbGxvd1VwEhkuYW52aWwudjEuRm9sbG93VXBSZXF1ZXN0GhouYW52aWwudjEuRm9sbG93VXBSZXNwb25zZWIGcHJvdG8z");
+  fileDesc("ChNhbnZpbC92MS93b3JrLnByb3RvEghhbnZpbC52MSJ/CghXb3JrSXRlbRIQCghpc3N1ZV9pZBgBIAEoCRINCgV0aXRsZRgCIAEoCRILCgNrZXkYAyABKAkSIgoFc3RhdGUYBCABKA4yEy5hbnZpbC52MS5Xb3JrU3RhdGUSDwoHZ29hbF9pZBgFIAEoCRIQCghvbmVfc2hvdBgGIAEoCCJOCg5Xb3JrUmVwb3NpdG9yeRILCgNjd2QYASABKAkSDAoEbmFtZRgCIAEoCRIhCgVpdGVtcxgDIAMoCzISLmFudmlsLnYxLldvcmtJdGVtIhIKEFdhdGNoV29ya1JlcXVlc3QiQwoRV2F0Y2hXb3JrUmVzcG9uc2USLgoMcmVwb3NpdG9yaWVzGAEgAygLMhguYW52aWwudjEuV29ya1JlcG9zaXRvcnkiQgoOQWRkV29ya1JlcXVlc3QSEAoIaXNzdWVfaWQYASABKAkSDAoEbmV4dBgCIAEoCBIQCghvbmVfc2hvdBgDIAEoCCIRCg9BZGRXb3JrUmVzcG9uc2UiLwoPTW92ZVdvcmtSZXF1ZXN0EhAKCGlzc3VlX2lkGAEgASgJEgoKAnRvGAIgASgNIhIKEE1vdmVXb3JrUmVzcG9uc2UiJQoRUmVtb3ZlV29ya1JlcXVlc3QSEAoIaXNzdWVfaWQYASABKAkiFAoSUmVtb3ZlV29ya1Jlc3BvbnNlIiIKD0ZvbGxvd1VwUmVxdWVzdBIPCgdnb2FsX2lkGAEgASgJIiYKEEZvbGxvd1VwUmVzcG9uc2USEgoKc2Vzc2lvbl9pZBgBIAEoCSprCglXb3JrU3RhdGUSGgoWV09SS19TVEFURV9VTlNQRUNJRklFRBAAEhUKEVdPUktfU1RBVEVfUVVFVUVEEAESFgoSV09SS19TVEFURV9SVU5OSU5HEAISEwoPV09SS19TVEFURV9ET05FEAMy5AIKC1dvcmtTZXJ2aWNlEkYKCVdhdGNoV29yaxIaLmFudmlsLnYxLldhdGNoV29ya1JlcXVlc3QaGy5hbnZpbC52MS5XYXRjaFdvcmtSZXNwb25zZTABEj4KB0FkZFdvcmsSGC5hbnZpbC52MS5BZGRXb3JrUmVxdWVzdBoZLmFudmlsLnYxLkFkZFdvcmtSZXNwb25zZRJBCghNb3ZlV29yaxIZLmFudmlsLnYxLk1vdmVXb3JrUmVxdWVzdBoaLmFudmlsLnYxLk1vdmVXb3JrUmVzcG9uc2USRwoKUmVtb3ZlV29yaxIbLmFudmlsLnYxLlJlbW92ZVdvcmtSZXF1ZXN0GhwuYW52aWwudjEuUmVtb3ZlV29ya1Jlc3BvbnNlEkEKCEZvbGxvd1VwEhkuYW52aWwudjEuRm9sbG93VXBSZXF1ZXN0GhouYW52aWwudjEuRm9sbG93VXBSZXNwb25zZWIGcHJvdG8z");
 
 /**
  * @generated from message anvil.v1.WorkItem
@@ -44,6 +44,13 @@ export type WorkItem = Message<"anvil.v1.WorkItem"> & {
    * @generated from field: string goal_id = 5;
    */
   goalId: string;
+
+  /**
+   * Queued as a one-shot.
+   *
+   * @generated from field: bool one_shot = 6;
+   */
+  oneShot: boolean;
 };
 
 /**
@@ -125,6 +132,14 @@ export type AddWorkRequest = Message<"anvil.v1.AddWorkRequest"> & {
    * @generated from field: bool next = 2;
    */
   next: boolean;
+
+  /**
+   * Run it as a one-shot (one group, no interview, facts or verifier), not a goal. An issue whose goal the reader set
+   * up already runs with that goal either way.
+   *
+   * @generated from field: bool one_shot = 3;
+   */
+  oneShot: boolean;
 };
 
 /**

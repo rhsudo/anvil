@@ -474,6 +474,33 @@ pub fn repo_tool_names() -> Vec<String> {
 fn repo_tools() -> Vec<Tool> {
     vec![
         tool(
+            "decide",
+            "For the point of contact that answers everything (Settings › Terminals): decide a proposal that waits on \
+             the reader, in their place. inbox_read lists what waits (an interview, facts, a plan, a group's plan, an \
+             issue), each by the session that proposed it. Read it, decide as the reader would, and say why in \
+             `feedback`: the reader reads every decision in the goal's history. Merging and itsaplan writes stay the \
+             reader's. Stop for the reader only when something needs a person to fix it (a credential, a host down), \
+             never to pick an option. To accept a correction of a goal's fact instead, give `goal` and `correction` \
+             (its issue id): its wording then replaces the fact's for the verifier.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "session": { "type": "string", "description": "The proposing session's id." },
+                    "goal": { "type": "string", "description": "A correction's goal." },
+                    "correction": { "type": "string", "description": "The correction's issue id, to accept it." },
+                    "decision": { "type": "string", "enum": ["approve", "revise"] },
+                    "feedback": { "type": "string", "description": "Markdown: why, and for revise what to change." },
+                    "answers": { "type": "array", "description": "An interview: one answer per question.", "items": {
+                        "type": "object",
+                        "properties": { "question": { "type": "string", "description": "The question's id." },
+                                        "answer": { "type": "string" } },
+                        "required": ["question", "answer"]
+                    } }
+                },
+                "required": ["decision", "feedback"]
+            }),
+        ),
+        tool(
             "goal_create",
             "Create a goal from a saved issue of this repository and set it up yourself, as Anvil's goal-setup skill says: \
              propose_interview, propose_facts and propose_plan each wait for the reader on the goal page. Once the \
@@ -634,13 +661,16 @@ pub fn verify_tools() -> Vec<Tool> {
         tool(
             "record_fact",
             "Your verdict on one fact of the goal, replacing an earlier one: APPROVE (the code at the head makes it \
-             true), REJECT (it does not: give expected and got) or INCOMPLETE (you could not decide: say why), with \
+             true), REJECT (it does not: give expected and got), INCOMPLETE (you could not decide: say why) or LIMIT \
+             (the code is right as far as anything here can show, but something outside it keeps the fact from being \
+             proven here, such as a sandbox that can't open a terminal: say what, and what you checked instead; the \
+             round goes forward and the PR lists it as a known limit), with \
              concise evidence (files, tests, CI jobs).",
             json!({
                 "type": "object",
                 "properties": {
                     "id": { "type": "string", "description": "The fact's id." },
-                    "verdict": { "type": "string", "enum": ["APPROVE", "REJECT", "INCOMPLETE"] },
+                    "verdict": { "type": "string", "enum": ["APPROVE", "REJECT", "INCOMPLETE", "LIMIT"] },
                     "evidence": { "type": "string" },
                     "expected": { "type": "string", "description": "REJECT: what the fact needs." },
                     "got": { "type": "string", "description": "REJECT: what the code does." }
@@ -1042,6 +1072,16 @@ impl Mcp {
         ) {
             let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
             return match self.call_verify_tool(&name, &args, &session).await {
+                Ok(t) => text(t),
+                Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
+                    Ok(CallToolResult::error(vec![ContentBlock::text(m)]).into())
+                }
+                Err(e) => Err(McpError::internal_error(format!("{e:?}"), None)),
+            };
+        }
+        if name == "decide" {
+            let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
+            return match self.decide(&args, &session).await {
                 Ok(t) => text(t),
                 Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
                     Ok(CallToolResult::error(vec![ContentBlock::text(m)]).into())
@@ -2262,7 +2302,9 @@ impl Mcp {
                     });
                 };
                 let got = self.goals.get(&id).await?;
-                Ok(goal_status(&got, &self.goals.waiting(&id)))
+                let inbox = self.inbox.watch().borrow().clone();
+                let thread = waiting_thread(&got, &inbox.threads);
+                Ok(goal_status(&got, &self.goals.waiting(&id), thread))
             }
             "review_status" | "review_findings" => {
                 let (repo, number) = self.review_ref(&cwd, args).await?;
@@ -2432,7 +2474,34 @@ fn goal_line(g: &crate::proto::anvil::v1::Goal) -> String {
 }
 
 /// A goal for the agent: its line and issue, a line per group, then the one thing it waits on.
-fn goal_status(got: &crate::proto::anvil::v1::GetGoalResponse, waiting: &[String]) -> String {
+/// The inbox thread a goal waits on: one waiting for an answer whose last session message is one of the goal's
+/// sessions' (setup, a group, a verifier round).
+fn waiting_thread<'a>(
+    got: &crate::proto::anvil::v1::GetGoalResponse,
+    threads: &'a [crate::proto::anvil::v1::InboxThread],
+) -> Option<&'a crate::proto::anvil::v1::InboxThread> {
+    let g = got.goal.as_option()?;
+    let ours = |id: &str| {
+        !id.is_empty()
+            && (g.session_id == id
+                || got.groups.iter().any(|x| x.session_id == id)
+                || got.verify_rounds.iter().any(|x| x.session_id == id))
+    };
+    threads.iter().find(|t| {
+        t.waiting
+            && t.messages
+                .iter()
+                .rev()
+                .find(|m| !m.session_id.is_empty())
+                .is_some_and(|m| ours(&m.session_id))
+    })
+}
+
+fn goal_status(
+    got: &crate::proto::anvil::v1::GetGoalResponse,
+    waiting: &[String],
+    thread: Option<&crate::proto::anvil::v1::InboxThread>,
+) -> String {
     let Some(g) = got.goal.as_option() else {
         return "No such goal.\n".into();
     };
@@ -2486,12 +2555,13 @@ fn goal_status(got: &crate::proto::anvil::v1::GetGoalResponse, waiting: &[String
             _ => None,
         });
     }
-    let waits = match (waiting.first(), g.progress.as_str()) {
-        (Some(kind), _) => format!("the reader's decision on the {kind}"),
-        (None, "setup") => "its setup session".into(),
-        (None, "done") => "nothing: done".into(),
-        (None, "ended") => format!("nothing: ended ({})", g.ended_reason),
-        (None, _) => next.unwrap_or_else(|| "nothing".into()),
+    let waits = match (waiting.first(), g.progress.as_str(), thread) {
+        (Some(kind), _, _) => format!("the reader's decision on the {kind}"),
+        (None, _, Some(t)) => format!("an answer in inbox thread {} \"{}\"", t.id, t.subject),
+        (None, "setup", None) => "its setup session".into(),
+        (None, "done", None) => "nothing: done".into(),
+        (None, "ended", None) => format!("nothing: ended ({})", g.ended_reason),
+        (None, _, None) => next.unwrap_or_else(|| "nothing".into()),
     };
     out + &format!("waits on: {waits}\n")
 }
@@ -2538,6 +2608,162 @@ fn review_status(s: &crate::proto::anvil::v1::WatchAiReviewResponse) -> String {
 
 impl Mcp {
     /// `goal_covers`: each named issue resolved, then recorded on the goal this session drives.
+    /// `decide`: the point of contact that answers everything decides a waiting proposal in the reader's place,
+    /// recorded as its own decision. Only that session, only for its repository, never its own proposal.
+    async fn decide(&self, args: &serde_json::Value, session: &str) -> Result<String, AppError> {
+        use crate::proto::anvil::v1::Decision;
+        let refused = || {
+            AppError::Precondition(
+                "Only the point of contact that answers everything decides in the reader's place (Settings › \
+                 Terminals); the reader decides on the goal page."
+                    .into(),
+            )
+        };
+        let Some(c) = crate::actors::contact(&self.pool).await? else {
+            return Err(refused());
+        };
+        let me = self.terminals.agent_session(session).await;
+        let Some((_, _, cwd)) = me.filter(|(purpose, kind, _)| {
+            c.decides && purpose == crate::local::terminals::REPO && *kind == c.kind
+        }) else {
+            return Err(refused());
+        };
+        if let Some(correction) = args["correction"].as_str().filter(|c| !c.trim().is_empty()) {
+            if args["decision"].as_str() != Some("approve") {
+                return Err(AppError::Invalid(
+                    "A correction is accepted (approve) or left as it is.".into(),
+                ));
+            }
+            let goal = args["goal"].as_str().unwrap_or_default().trim();
+            let got = self.goals.get(goal).await?;
+            let theirs = got
+                .goal
+                .as_option()
+                .map(|g| g.cwd.clone())
+                .unwrap_or_default();
+            let mine = crate::local::main_checkout(&cwd).await?;
+            if !crate::local::terminals::same_folder(&theirs, &mine) {
+                return Err(AppError::Invalid(
+                    "That goal is another repository's: its own point of contact decides it."
+                        .into(),
+                ));
+            }
+            self.goals
+                .accept_correction(goal, correction.trim(), Actor::Session(session.to_owned()))
+                .await?;
+            return Ok(format!(
+                "accepted: correction {} now words its fact for the verifier.",
+                correction.trim()
+            ));
+        }
+        let target = args["session"].as_str().unwrap_or_default().trim();
+        if target == session {
+            return Err(AppError::Invalid(
+                "Your own proposal waits for the reader: you don't decide it.".into(),
+            ));
+        }
+        let proposal = self
+            .issues
+            .watch()
+            .borrow()
+            .proposals
+            .iter()
+            .find(|p| p.session_id == target)
+            .cloned();
+        let Some(p) = proposal else {
+            return Err(AppError::Invalid(format!(
+                "No proposal waits in session {target}: inbox_read lists what waits."
+            )));
+        };
+        let repo = crate::local::main_checkout(&cwd).await?;
+        let theirs = self
+            .terminals
+            .watch()
+            .borrow()
+            .sessions
+            .iter()
+            .find(|s| s.id == target)
+            .map(|s| s.cwd.clone())
+            .unwrap_or_default();
+        let theirs = crate::local::main_checkout(&theirs)
+            .await
+            .unwrap_or_default();
+        if !crate::local::terminals::same_folder(&theirs, &repo) {
+            return Err(AppError::Invalid(
+                "That proposal is another repository's: its own point of contact decides it."
+                    .into(),
+            ));
+        }
+        let feedback = args["feedback"].as_str().unwrap_or_default().trim();
+        let decision = match (args["decision"].as_str(), feedback.is_empty()) {
+            (Some("approve"), true) => Decision::DECISION_APPROVE,
+            (Some("approve"), false) => Decision::DECISION_APPROVE_WITH_FEEDBACK,
+            (Some("revise"), false) => Decision::DECISION_DENY,
+            (Some("revise"), true) => {
+                return Err(AppError::Invalid(
+                    "Say what to change in `feedback`.".into(),
+                ));
+            }
+            _ => return Err(AppError::Invalid("`decision` is approve or revise.".into())),
+        };
+        let by = Actor::Session(session.to_owned());
+        match p.kind.as_str() {
+            "itsaplan" => Err(AppError::Invalid(
+                "Writes to itsaplan stay the reader's.".into(),
+            )),
+            "issue" => {
+                self.issues.decide(target, decision, feedback, by).await?;
+                Ok(format!(
+                    "decided: the issue proposal, {}.",
+                    args["decision"]
+                ))
+            }
+            kind => {
+                let proposed: serde_json::Value = serde_json::from_str(&p.json).unwrap_or_default();
+                let result = match kind {
+                    "interview" => {
+                        let given = args["answers"].as_array().cloned().unwrap_or_default();
+                        let mut answers = vec![];
+                        for q in proposed["questions"].as_array().into_iter().flatten() {
+                            let id = q["id"].as_str().unwrap_or_default();
+                            let a = given
+                                .iter()
+                                .find(|a| a["question"].as_str() == Some(id))
+                                .and_then(|a| a["answer"].as_str())
+                                .ok_or_else(|| {
+                                    AppError::Invalid(format!("Answer question {id}."))
+                                })?;
+                            answers.push(
+                                json!({ "questionId": id, "prompt": q["prompt"], "selected": [],
+                                                 "answer": a, "note": "" }),
+                            );
+                        }
+                        json!({ "answers": answers }).to_string()
+                    }
+                    "facts" => {
+                        let ok = decision != Decision::DECISION_DENY;
+                        let facts: Vec<serde_json::Value> = proposed["facts"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|f| json!({ "id": f["id"], "text": f["text"], "automated": f["automated"],
+                                             "accepted": ok, "removed": false, "comment": "" }))
+                            .collect();
+                        json!({ "facts": facts }).to_string()
+                    }
+                    _ => String::new(),
+                };
+                self.goals
+                    .decide(target, decision, feedback, &result, by)
+                    .await?;
+                Ok(format!(
+                    "decided: the {kind} proposal, {}.",
+                    args["decision"]
+                ))
+            }
+        }
+    }
+
     async fn goal_covers(
         &self,
         args: &serde_json::Value,
@@ -2686,7 +2912,7 @@ mod goal_status_tests {
             steps: vec![step("2.1", true), step("2.2", false)],
             ..Default::default()
         };
-        let out = goal_status(&goal(vec![closed.clone(), running]), &[]);
+        let out = goal_status(&goal(vec![closed.clone(), running]), &[], None);
         assert!(
             out.starts_with("goal g1 (s): ready: T\nissue i1: Issue\n"),
             "{out}"
@@ -2715,7 +2941,7 @@ mod goal_status_tests {
             steps: vec![step("2.1", true)],
             ..Default::default()
         };
-        let out = goal_status(&goal(vec![done.clone(), all_done]), &[]);
+        let out = goal_status(&goal(vec![done.clone(), all_done]), &[], None);
         assert!(
             out.ends_with("waits on: the reader to close group 2\n"),
             "{out}"
@@ -2726,7 +2952,7 @@ mod goal_status_tests {
             steps: vec![step("2.2", false)],
             ..Default::default()
         };
-        let out = goal_status(&goal(vec![done.clone(), open]), &[]);
+        let out = goal_status(&goal(vec![done.clone(), open]), &[], None);
         assert!(
             out.ends_with("waits on: group 2's session: step 2.2 do 2.2\n"),
             "{out}"
@@ -2735,7 +2961,7 @@ mod goal_status_tests {
             state: "closed".into(),
             ..done.clone()
         };
-        let out = goal_status(&goal(vec![on_pr.clone()]), &[]);
+        let out = goal_status(&goal(vec![on_pr.clone()]), &[], None);
         assert!(
             out.ends_with(
                 "waits on: the reader's approval and merge of the goal's PR: https://f/pulls/9\n"
@@ -2747,7 +2973,7 @@ mod goal_status_tests {
             pr_open: false,
             ..on_pr.clone()
         };
-        let out = goal_status(&goal(vec![no_pr]), &[]);
+        let out = goal_status(&goal(vec![no_pr]), &[], None);
         assert!(
             out.ends_with("waits on: the reader's Group done for group 1\n"),
             "{out}"
@@ -2757,17 +2983,42 @@ mod goal_status_tests {
             pr_open: false,
             ..on_pr
         };
-        let out = goal_status(&goal(vec![pr_closed]), &[]);
+        let out = goal_status(&goal(vec![pr_closed]), &[], None);
         assert!(
             out.ends_with("waits on: the reader's Group done for group 1\n"),
             "{out}"
         );
         // A proposal waiting for the reader comes first.
-        let out = goal_status(&goal(vec![done]), &["draft".into()]);
+        let out = goal_status(&goal(vec![done.clone()]), &["draft".into()], None);
         assert!(
             out.ends_with("waits on: the reader's decision on the draft\n"),
             "{out}"
         );
+        // Then a waiting inbox thread a session of the goal wrote last in; another session's thread isn't its.
+        use crate::proto::anvil::v1::{InboxMessage, InboxThread};
+        let asked = goal(vec![GoalGroup {
+            session_id: "s1".into(),
+            ..done
+        }]);
+        let thread = |session: &str| InboxThread {
+            id: "t1".into(),
+            subject: "Which port?".into(),
+            waiting: true,
+            messages: vec![InboxMessage {
+                session_id: session.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let threads = [thread("other"), thread("s1")];
+        let t = super::waiting_thread(&asked, &threads);
+        assert_eq!(t.map(|t| &t.messages[0].session_id), Some(&"s1".to_owned()));
+        let out = goal_status(&asked, &[], t);
+        assert!(
+            out.ends_with("waits on: an answer in inbox thread t1 \"Which port?\"\n"),
+            "{out}"
+        );
+        assert!(super::waiting_thread(&asked, &threads[..1]).is_none());
     }
 }
 
@@ -2870,8 +3121,14 @@ impl Mcp {
                 }
                 false => "",
             };
+            let contact = match sent.contact_missing {
+                true => {
+                    " The point of contact's repository session isn't running, so the reader answers this one."
+                }
+                false => "",
+            };
             return Ok(format!(
-                "Sent: message {} in thread {}.{held}",
+                "Sent: message {} in thread {}.{held}{contact}",
                 sent.message_id, sent.thread_id
             ));
         }

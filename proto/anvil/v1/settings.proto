@@ -38,6 +38,12 @@ message Settings {
 // The ordered agent list: each queued goal is run by the next agent in turn.
 message Agents {
   repeated Agent agents = 1;
+  // The point of contact: the repository session of this CLI answers sessions' questions in the reader's place
+  // (unspecified: none, the reader answers).
+  AgentKind contact = 2;
+  // With a contact: it also decides what waits on the reader (proposals, plans, manual steps, corrections), halting
+  // only for a blocker a human must fix.
+  bool contact_decides = 3;
 }
 
 // An agent: a CLI, run with a model (`--model`); an empty model runs the CLI's own default.

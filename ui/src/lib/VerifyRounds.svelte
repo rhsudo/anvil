@@ -24,7 +24,7 @@
 	} = $props();
 
 	const CONCLUSION: Record<string, Tone> = { approved: 'ok', rejected: 'danger', held: 'warn', stopped: 'muted', '': 'info' };
-	const VERDICT: Record<string, Tone> = { APPROVE: 'ok', REJECT: 'danger', INCOMPLETE: 'warn', Confirmed: 'danger', Partly: 'warn', 'Not a bug': 'muted', Intended: 'muted' };
+	const VERDICT: Record<string, Tone> = { APPROVE: 'ok', REJECT: 'danger', INCOMPLETE: 'warn', LIMIT: 'warn', Confirmed: 'danger', Partly: 'warn', 'Not a bug': 'muted', Intended: 'muted' };
 	const CI: Record<string, Tone> = { green: 'ok', red: 'danger', none: 'muted' };
 	const caption = 'text-[length:var(--type-control)] text-muted-foreground';
 	const newest = $derived([...rounds].sort((a, b) => b.n - a.n));

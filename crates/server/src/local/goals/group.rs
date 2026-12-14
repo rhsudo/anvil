@@ -659,6 +659,23 @@ fn pr_text(
             body += &format!("- {id}: {}\n", fact(id));
         }
     }
+    // The approving round's known limits: facts nothing here could prove, for a reason outside the code. A round that
+    // didn't approve settled nothing.
+    let limits: Vec<_> = got
+        .verify_rounds
+        .iter()
+        .rev()
+        .find(|r| r.conclusion == "approved")
+        .into_iter()
+        .flat_map(|r| &r.facts)
+        .filter(|f| f.verdict == "LIMIT")
+        .collect();
+    if !limits.is_empty() {
+        body += "\n## Known limits\n\n";
+        for f in limits {
+            body += &format!("- Fact {}: {}\n", f.fact_id, f.evidence);
+        }
+    }
     // Only the last group's text closes the issues: a PR merged before then (the reader may merge a group's) must not.
     // The description changes once for it, in the edit that takes `WIP:` off (`sync_pr`).
     let last = n == got.groups.len() as i64;
@@ -2635,6 +2652,28 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
                             .map(|_| (true, evidence.to_owned())),
                     );
                 }
+                // A point of contact answers in the reader's place: the session asks it, then passes evidence.
+                let cwd: Result<String, sqlx::Error> =
+                    sqlx::query_scalar("SELECT cwd FROM goals WHERE id = ?")
+                        .bind(&r.goal)
+                        .fetch_one(self.pool())
+                        .await;
+                let contact = match cwd {
+                    Ok(cwd) => self.terminals.contact(&cwd).await.map(|(id, _)| id),
+                    Err(e) => Err(e),
+                };
+                match contact {
+                    Err(e) => return Reply::now(Err(e.into())),
+                    // The contact's own ask is the reader's.
+                    Ok(Some(contact)) if !m.ask.trim().is_empty() && contact != m.session => {
+                        return Reply::now(Err(AppError::Precondition(format!(
+                            "Step {id} is manual, and the point of contact answers in the reader's place: ask it with \
+                             inbox_send, tagging {contact}, do what it says, then call complete_step again with \
+                             `evidence`."
+                        ))));
+                    }
+                    Ok(_) => {}
+                }
                 let how = if m.ask.trim().is_empty() {
                     "check it yourself, then call complete_step again with `evidence`: what you checked and saw. Only \
                      if you can't check it, call it with `ask` instead: what the reader should check and how, as a \
@@ -2987,6 +3026,37 @@ mod tests {
                 .body
                 .contains("ANV")
         );
+        // 28e7c740: the approving round's known limits; a stopped round after it changes nothing.
+        use crate::proto::anvil::v1::{FactVerdict, VerifyRound};
+        let mut got = got;
+        let limit = FactVerdict {
+            fact_id: "f1".into(),
+            verdict: "LIMIT".into(),
+            evidence: "no PTY in the sandbox".into(),
+            ..Default::default()
+        };
+        got.verify_rounds = vec![
+            VerifyRound {
+                ended_ms: 1,
+                conclusion: "approved".into(),
+                facts: vec![limit],
+                ..Default::default()
+            },
+            VerifyRound {
+                ended_ms: 2,
+                conclusion: "stopped".into(),
+                ..Default::default()
+            },
+        ];
+        let body = pr_text(&got, &Default::default(), &[], 2, "", None, None).body;
+        assert!(
+            body.contains("## Known limits\n\n- Fact f1: no PTY in the sandbox\n"),
+            "{body}"
+        );
+        // A rejected round's LIMITs are no known limits: the WIP PR doesn't list them.
+        got.verify_rounds[0].conclusion = "rejected".into();
+        let body = pr_text(&got, &Default::default(), &[], 2, "", None, None).body;
+        assert!(!body.contains("Known limits"), "{body}");
     }
 
     #[test]

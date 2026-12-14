@@ -30,7 +30,7 @@ impl WorkService for WorkSvc {
     ) -> ServiceResult<AddWorkResponse> {
         let r = request.to_owned_message();
         self.goals
-            .add_work(&r.issue_id, r.next)
+            .add_work(&r.issue_id, r.next, r.one_shot)
             .await
             .map_err(app_error)?;
         Response::ok(AddWorkResponse::default())

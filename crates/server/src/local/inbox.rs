@@ -67,6 +67,9 @@ pub struct Sent {
     pub held: bool,
     /// Held messages the reader's message let through.
     pub released: Vec<String>,
+    /// A session wrote, a point of contact is set (Settings), and its repository session isn't running: the reader
+    /// answers instead.
+    pub contact_missing: bool,
 }
 
 /// The inbox: a cheap handle to the `inbox` server.
@@ -664,6 +667,26 @@ impl InboxServer {
         Ok(out)
     }
 
+    /// The point of contact (Settings › Terminals) for a message `author` writes in `repo`: its running repository
+    /// session there, which `tags` gains when another session writes, so the contact answers in the reader's place.
+    /// The second value is true when a session wrote and a contact is set but its session isn't running.
+    async fn contact(
+        &self,
+        repo: &str,
+        author: &Actor,
+        tags: &mut Vec<(String, String)>,
+    ) -> Result<(Option<String>, bool), AppError> {
+        let (id, missing) = self.terminals.contact(repo).await?;
+        let Some(id) = id else {
+            return Ok((None, missing && matches!(author, Actor::Session(_))));
+        };
+        let other = matches!(author, Actor::Session(me) if *me != id);
+        if other && !tags.iter().any(|(t, _)| *t == id) {
+            tags.push((id.clone(), self.name(&id)));
+        }
+        Ok((Some(id), false))
+    }
+
     /// Writes `m` in `thread` inside `tx`: the message, its `tags` (resolved by [`Self::tags`] before the transaction
     /// began: checking a session can write to the database, which waits on this transaction) and their events. Held
     /// when an agent is past the cap; a reader's message releases what was held before it.
@@ -673,6 +696,7 @@ impl InboxServer {
         thread: &str,
         m: Message,
         tags: Vec<(String, String)>,
+        contact: Option<&str>,
     ) -> Result<Sent, AppError> {
         let body = m.body.trim();
         if body.is_empty() {
@@ -693,14 +717,18 @@ impl InboxServer {
             "session" => sender(tx, &session, &name).await?,
             _ => (String::new(), String::new()),
         };
+        // The point of contact answers in the reader's place: its messages are never held and reset the count.
         let held = author == "session"
+            && contact != Some(session.as_str())
             && {
                 let since: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM inbox_messages WHERE thread_id = ? AND author = 'session' AND at_ms > \
-                 COALESCE((SELECT MAX(at_ms) FROM inbox_messages WHERE thread_id = ? AND author = 'reader'), -1)",
+                 COALESCE((SELECT MAX(at_ms) FROM inbox_messages WHERE thread_id = ? \
+                 AND (author = 'reader' OR author_session = ?)), -1)",
             )
             .bind(thread)
             .bind(thread)
+            .bind(contact.unwrap_or_default())
             .fetch_one(&mut **tx)
             .await?;
                 since >= CAP
@@ -741,8 +769,8 @@ impl InboxServer {
             ledger::record(tx, &m.actor, event(thread, "reopen", to)).await?;
         }
         let mut released = vec![];
-        if author == "reader" {
-            // The reader wrote here: that is their OK for what waited on it.
+        if author == "reader" || contact == Some(session.as_str()) {
+            // The reader (or the point of contact, in their place) wrote here: that is their OK for what waited on it.
             let waiting: Vec<String> = sqlx::query_scalar(
                 "SELECT id FROM inbox_messages WHERE thread_id = ? AND held = ?",
             )
@@ -780,6 +808,7 @@ impl InboxServer {
             message_id: id,
             held,
             released,
+            contact_missing: false,
         })
     }
 
@@ -799,7 +828,8 @@ impl InboxServer {
         if subject.is_empty() {
             return Err(AppError::Invalid("The message needs some text.".into()));
         }
-        let tags = self.tags(&m.tags, &m.body, &m.actor).await?;
+        let mut tags = self.tags(&m.tags, &m.body, &m.actor).await?;
+        let (contact, missing) = self.contact(&repo, &m.actor, &mut tags).await?;
         let (thread, now) = (new_id()?, now_ms());
         let mut tx = crate::begin(&self.pool).await?;
         // A thread a goal's session starts is the goal's: it closes when the goal is done.
@@ -820,23 +850,31 @@ impl InboxServer {
         .await?;
         let to = json!({ "repo": repo, "subject": subject });
         ledger::record(&mut tx, &m.actor, event(&thread, "start", to)).await?;
-        let sent = self.write(&mut tx, &thread, m, tags).await?;
+        let mut sent = self
+            .write(&mut tx, &thread, m, tags, contact.as_deref())
+            .await?;
         self.ledger.commit(tx).await?;
+        sent.contact_missing = missing;
         Ok(sent)
     }
 
     async fn send(&self, thread: &str, m: Message) -> Result<Sent, AppError> {
-        let tags = self.tags(&m.tags, &m.body, &m.actor).await?;
-        let mut tx = crate::begin(&self.pool).await?;
-        let found: Option<String> = sqlx::query_scalar("SELECT id FROM inbox_threads WHERE id = ?")
-            .bind(thread)
-            .fetch_optional(&mut *tx)
-            .await?;
-        if found.is_none() {
+        let mut tags = self.tags(&m.tags, &m.body, &m.actor).await?;
+        let repo: Option<String> =
+            sqlx::query_scalar("SELECT repo FROM inbox_threads WHERE id = ?")
+                .bind(thread)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some(repo) = repo else {
             return Err(AppError::Invalid(format!("No thread {thread}.")));
-        }
-        let sent = self.write(&mut tx, thread, m, tags).await?;
+        };
+        let (contact, missing) = self.contact(&repo, &m.actor, &mut tags).await?;
+        let mut tx = crate::begin(&self.pool).await?;
+        let mut sent = self
+            .write(&mut tx, thread, m, tags, contact.as_deref())
+            .await?;
         self.ledger.commit(tx).await?;
+        sent.contact_missing = missing;
         Ok(sent)
     }
 
@@ -915,7 +953,7 @@ impl InboxServer {
             tags: vec![],
             questions: vec![],
         };
-        let sent = self.write(&mut tx, &thread, reply, tags).await?;
+        let sent = self.write(&mut tx, &thread, reply, tags, None).await?;
         self.ledger.commit(tx).await?;
         Ok(sent)
     }
