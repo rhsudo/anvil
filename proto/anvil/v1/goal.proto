@@ -141,6 +141,8 @@ message StartSetupRequest {
   string issue_id = 1;
   // claude | pi
   string kind = 2;
+  // The agent's model (`--model`): every session of the goal starts with it. Empty: the CLI's own default.
+  string model = 3;
 }
 
 message StartSetupResponse {
@@ -185,6 +187,15 @@ message GetGoalResponse {
   repeated VerifyRound verify_rounds = 9;
   // The time in each state: setup, each group, verify, waiting between them, done (crates/server/src/local/spans.rs).
   Stats stats = 10;
+  // The other issues the goal covers (goal_covers): they close with its own issue when its PR merges.
+  repeated CoveredIssue covers = 11;
+}
+
+message CoveredIssue {
+  string id = 1;
+  string title = 2;
+  // open | in_progress | closed | parked
+  string state = 3;
 }
 
 // One verifier round: a fresh session proving the goal's facts at the PR's head.

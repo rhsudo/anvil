@@ -358,3 +358,35 @@ esac
 	}
 });
 
+
+test('Settings keeps an ordered list of agents: add, set the CLI and model, move, remove', async ({ page }) => {
+	await page.goto('/?section=terminals');
+	const rows = page.getByTestId('agent');
+	await page.getByRole('button', { name: 'Add agent' }).click();
+	await page.getByRole('button', { name: 'Add agent' }).click();
+	await page.getByLabel('Agent 1 model').fill('opus');
+	await page.getByRole('combobox', { name: 'Agent 2 CLI' }).click();
+	await page.getByRole('option', { name: 'pi' }).click();
+	await page.getByLabel('Agent 2 model').fill('rhcr/qwen');
+	await page.getByRole('button', { name: 'Move agent 2 up' }).click();
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+
+	// Saved in order: pi first now, then Claude Code.
+	await page.reload();
+	await expect(rows).toHaveCount(2);
+	await expect(page.getByRole('combobox', { name: 'Agent 1 CLI' })).toHaveText(/pi/);
+	await expect(page.getByLabel('Agent 1 model')).toHaveValue('rhcr/qwen');
+	await expect(page.getByRole('combobox', { name: 'Agent 2 CLI' })).toHaveText(/Claude Code/);
+	await expect(page.getByLabel('Agent 2 model')).toHaveValue('opus');
+
+	// Removed and saved: the list is empty again, for the specs after this one.
+	await page.getByRole('button', { name: 'Remove agent 1' }).click();
+	await page.getByRole('button', { name: 'Remove agent 1' }).click();
+	await expect(rows).toHaveCount(0);
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await page.reload();
+	await expect(page.getByRole('button', { name: 'Add agent' })).toBeVisible();
+	await expect(rows).toHaveCount(0);
+});

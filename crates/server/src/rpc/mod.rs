@@ -70,6 +70,7 @@ mod pr;
 mod queue;
 mod settings;
 mod terminal;
+mod work;
 mod workbench;
 
 pub use agent::*;
@@ -86,4 +87,5 @@ pub use pr::*;
 pub use queue::*;
 pub use settings::*;
 pub use terminal::*;
+pub use work::*;
 pub use workbench::*;

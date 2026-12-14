@@ -5,11 +5,11 @@ use anvil_core::local::terminal::{Activity, IDLE_MS, Kind, argv, attention, resu
 #[test]
 fn an_agent_cli_gets_its_session_id_and_the_prompt_after_a_double_dash() {
     assert_eq!(
-        argv(Kind::Claude, "", "/bin/zsh", "id-1", "  - fix it  ").unwrap(),
+        argv(Kind::Claude, "", "", "/bin/zsh", "id-1", "  - fix it  ").unwrap(),
         ["claude", "--session-id", "id-1", "--", "- fix it"]
     );
     assert_eq!(
-        argv(Kind::Pi, "", "", "id-2", "").unwrap(),
+        argv(Kind::Pi, "", "", "", "id-2", "").unwrap(),
         ["pi", "--session-id", "id-2"]
     );
 }
@@ -20,6 +20,7 @@ fn a_settings_command_is_split_like_a_shell_line() {
         argv(
             Kind::Claude,
             "'/opt/my tools/claude' --model opus",
+            "",
             "",
             "x",
             ""
@@ -33,17 +34,17 @@ fn a_settings_command_is_split_like_a_shell_line() {
             "x"
         ]
     );
-    assert!(argv(Kind::Pi, "pi 'unclosed", "", "x", "").is_err());
+    assert!(argv(Kind::Pi, "pi 'unclosed", "", "", "x", "").is_err());
 }
 
 #[test]
 fn a_shell_session_is_the_login_shell_and_ignores_the_prompt() {
     assert_eq!(
-        argv(Kind::Shell, "ignored", "/bin/zsh", "x", "ls").unwrap(),
+        argv(Kind::Shell, "ignored", "", "/bin/zsh", "x", "ls").unwrap(),
         ["/bin/zsh", "-l"]
     );
     assert_eq!(
-        argv(Kind::Shell, "", "", "x", "").unwrap(),
+        argv(Kind::Shell, "", "", "", "x", "").unwrap(),
         ["/bin/sh", "-l"]
     );
 }
@@ -103,13 +104,13 @@ fn a_uuid_has_the_version_4_shape() {
 #[test]
 fn a_resume_reopens_the_conversation_by_its_id() {
     assert_eq!(
-        resume_argv(Kind::Claude, "claude --model opus", "id-1").unwrap(),
+        resume_argv(Kind::Claude, "claude --model opus", "", "id-1").unwrap(),
         ["claude", "--model", "opus", "--resume", "id-1"]
     );
     assert_eq!(
-        resume_argv(Kind::Pi, "", "id-2").unwrap(),
+        resume_argv(Kind::Pi, "", "", "id-2").unwrap(),
         ["pi", "--session-id", "id-2"]
     );
-    assert!(resume_argv(Kind::Shell, "", "id-3").is_err());
-    assert!(resume_argv(Kind::Claude, "", "").is_err());
+    assert!(resume_argv(Kind::Shell, "", "", "id-3").is_err());
+    assert!(resume_argv(Kind::Claude, "", "", "").is_err());
 }

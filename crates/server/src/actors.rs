@@ -14,7 +14,8 @@ use anvil_core::queue::pr_inactivity;
 use crate::forgejo::host::{self, Secret};
 use crate::otp::{Ctx, Flow, GenServer, HandleCall, HandleCast, INFINITY, Reply};
 use crate::proto::anvil::v1::{
-    Ai, AuthStatus, CodeIntelligence, JobLogs, ModelCalls, QueueSnapshot, Settings, Terminals,
+    Agent, AgentKind, Agents, Ai, AuthStatus, CodeIntelligence, JobLogs, ModelCalls, QueueSnapshot,
+    Settings, Terminals,
 };
 use crate::{casts, requests};
 
@@ -28,6 +29,7 @@ const AI: &str = "ai";
 const BRIEFINGS: &str = "briefings";
 const MODEL_CALLS: &str = "model_calls";
 const TERMINALS: &str = "terminals";
+const AGENTS: &str = "agents";
 
 /// Why an actor refused a request. Controllers map each kind to a ConnectRPC code.
 #[derive(Debug)]
@@ -133,8 +135,36 @@ pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
         }
         .into(),
         terminals: terminals(pool).await?.into(),
+        agents: Agents {
+            agents: agents(pool).await?,
+            ..Default::default()
+        }
+        .into(),
         ..Default::default()
     })
+}
+
+/// Settings › Agents (`[{"kind", "model"}]`): the agents that take queued work, in order.
+pub(crate) async fn agents(pool: &SqlitePool) -> Result<Vec<Agent>, sqlx::Error> {
+    let saved: Vec<serde_json::Value> = get(pool, AGENTS)
+        .await?
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    Ok(saved
+        .iter()
+        .filter_map(|a| {
+            let kind = match a.get("kind")?.as_str()? {
+                "claude" => AgentKind::AGENT_KIND_CLAUDE,
+                "pi" => AgentKind::AGENT_KIND_PI,
+                _ => return None,
+            };
+            Some(Agent {
+                kind: kind.into(),
+                model: a.get("model")?.as_str()?.to_owned(),
+                ..Default::default()
+            })
+        })
+        .collect())
 }
 
 /// Settings › Terminals (`{"claude", "pi"}`): the commands agent terminals start; empty runs the default.
@@ -319,6 +349,22 @@ async fn update(pool: &SqlitePool, s: Settings) -> Result<Settings, AppError> {
         let value =
             serde_json::json!({ "claude": t.claude_command.trim(), "pi": t.pi_command.trim() });
         rows.push((TERMINALS, value.to_string()));
+    }
+    if let Some(a) = s.agents.as_option() {
+        let mut saved = Vec::new();
+        for agent in &a.agents {
+            let kind = match agent.kind.as_known() {
+                Some(AgentKind::AGENT_KIND_CLAUDE) => "claude",
+                Some(AgentKind::AGENT_KIND_PI) => "pi",
+                _ => {
+                    return Err(AppError::Invalid(
+                        "Each agent needs a CLI: Claude Code or pi.".into(),
+                    ));
+                }
+            };
+            saved.push(serde_json::json!({ "kind": kind, "model": agent.model.trim() }));
+        }
+        rows.push((AGENTS, serde_json::Value::Array(saved).to_string()));
     }
     for (key, a) in [(AI, s.ai.as_option()), (BRIEFINGS, s.briefings.as_option())] {
         if let Some(a) = a {

@@ -209,6 +209,8 @@ struct StartJob {
     /// The previous group's branch after a Group done; `None`: the default branch, fetched.
     base: Option<String>,
     command: String,
+    /// The goal's model, when the group runs the goal's CLI.
+    model: String,
     brief: String,
     /// The latest stage of each kind, as `<stage>.md`.
     stages: Vec<(String, String)>,
@@ -332,6 +334,7 @@ impl StartJob {
                         cwd: path_s.clone(),
                         prompt,
                         command,
+                        model: self.model.clone(),
                         size: (0, 0),
                         purpose: GROUP.to_owned(),
                         issue_type: String::new(),
@@ -1011,6 +1014,7 @@ impl GoalsServer {
             data: self.data_dir(),
             base,
             command: self.terminals.command(kind).await?,
+            model: super::goal_model(self.pool(), &m.goal_id, kind).await?,
             brief,
             stages,
             driver: m.driver.clone(),
@@ -1560,22 +1564,35 @@ async fn goal_done(
     Ok(())
 }
 
-/// The goal is done: its issue, still open or in progress, closes with the goal's last PR as evidence (or, with no
-/// PR, a note that every group is done).
+/// The goal is done: its issue and every issue it covers (`goal_covers`), still open or in progress, close with the
+/// goal's last PR as evidence (or, with no PR, a note that every group is done).
 async fn close_issue(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     actor: &Actor,
     goal: &str,
 ) -> Result<(), AppError> {
-    let (issue, state): (String, Option<String>) = sqlx::query_as(
-        "SELECT i.id, i.state FROM goals g JOIN issues i ON i.id = g.issue_id WHERE g.id = ?",
+    let issues: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT i.id, i.state FROM goals g JOIN issues i ON i.id = g.issue_id WHERE g.id = ?1 UNION ALL \
+         SELECT i.id, i.state FROM goal_covers c JOIN issues i ON i.id = c.issue_id WHERE c.goal_id = ?1",
     )
     .bind(goal)
-    .fetch_one(&mut **tx)
+    .fetch_all(&mut **tx)
     .await?;
-    let Some(from) = state.filter(|s| s == "open" || s == "in_progress") else {
-        return Ok(());
-    };
+    for (issue, state) in issues {
+        if let Some(from) = state.filter(|s| s == "open" || s == "in_progress") {
+            close_one(tx, actor, goal, &issue, &from).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn close_one(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    actor: &Actor,
+    goal: &str,
+    issue: &str,
+    from: &str,
+) -> Result<(), AppError> {
     let pr: Option<String> = sqlx::query_scalar(
         "SELECT pr_url FROM goal_groups WHERE goal_id = ? AND pr_url != '' ORDER BY n DESC LIMIT 1",
     )
@@ -1589,13 +1606,13 @@ async fn close_issue(
     let now = now_ms();
     sqlx::query("UPDATE issues SET state = 'closed', updated_ms = ? WHERE id = ?")
         .bind(now)
-        .bind(&issue)
+        .bind(issue)
         .execute(&mut **tx)
         .await?;
     sqlx::query(
         "INSERT INTO issue_evidence (issue_id, kind, ref, text, at_ms) VALUES (?, ?, ?, ?, ?)",
     )
-    .bind(&issue)
+    .bind(issue)
     .bind(kind)
     .bind(reference)
     .bind(text)
@@ -1609,12 +1626,23 @@ async fn close_issue(
     };
     let change = Change {
         subject: Subject::Issue,
-        id: &issue,
+        id: issue,
         action: "state",
         from: json!({ "state": from }),
         to: json!({ "state": "closed", "goal": goal, "evidence": { "kind": kind, "text": shown } }),
     };
-    ledger::record(tx, actor, change).await
+    ledger::record(tx, actor, change).await?;
+    // The goal's own issue moves on itsaplan with the goal (`goal_done`); a covered one moves on its own.
+    let own: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM goals WHERE id = ? AND issue_id = ?)")
+            .bind(goal)
+            .bind(issue)
+            .fetch_one(&mut **tx)
+            .await?;
+    if !own {
+        crate::itsaplan::mirror::enqueue_issue(tx, issue).await?;
+    }
+    Ok(())
 }
 
 /// A closed group with a PR, waiting for it to merge.

@@ -10,7 +10,8 @@
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
 	import { showInDock } from '#lib/terminals.svelte.ts';
-	import { goal, issue as issues } from '#lib/api.ts';
+	import { goal, issue as issues, work } from '#lib/api.ts';
+	import { WorkState } from '../../../client/anvil/v1/work_pb.ts';
 	import type { Goal } from '../../../client/anvil/v1/goal_pb.ts';
 	import IssueActions from '#lib/IssueActions.svelte';
 	import IssueState from '#lib/IssueState.svelte';
@@ -158,6 +159,32 @@
 		}
 	}
 
+	// Where this issue is in its repository's work queue: 0 running, 1 next, …; -1 not queued.
+	let place = $state(-1);
+	$effect(() => {
+		if (!id) return;
+		const stop = new AbortController();
+		void (async () => {
+			try {
+				for await (const r of work.watchWork({}, { signal: stop.signal })) {
+					const items = r.repositories.flatMap((repo) => repo.items.filter((i) => i.issueId === id).map((i) => (i.state === WorkState.RUNNING ? 0 : repo.items.filter((x) => x.state === WorkState.QUEUED).indexOf(i) + 1)));
+					place = items[0] ?? -1;
+				}
+			} catch (e) {
+				if (!stop.signal.aborted) error = ConnectError.from(e).rawMessage;
+			}
+		})();
+		return () => stop.abort();
+	});
+	async function enqueue(next: boolean) {
+		error = '';
+		try {
+			await work.addWork({ issueId: id, next });
+		} catch (e) {
+			error = ConnectError.from(e).rawMessage;
+		}
+	}
+
 	let comment = $state('');
 	/** The comment editor opens on request: it takes focus when it mounts, which would scroll the page to it. */
 	let commentOpen = $state(false);
@@ -287,6 +314,19 @@
 						<div class="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-4">
 							<span class="font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground">Goal</span>
 							<div class="w-fit"><SplitButton label={startLabel} items={startItems} disabled={starting} onclick={start} /></div>
+						</div>
+					{/if}
+					{#if (i.progress === 'saved' || i.progress === 'filed') && (i.state === 'open' || i.state === 'in_progress') && (!live || place >= 0)}
+						<div class="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-4">
+							<span class="font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground">Queue</span>
+							<div class="flex items-center gap-2">
+								{#if place < 0}
+									<button type="button" class={btn('secondary')} onclick={() => enqueue(false)}>Queue</button>
+									<button type="button" class={btn('ghost')} onclick={() => enqueue(true)}>Queue next</button>
+								{:else}
+									<a data-testid="queued" class={caption} href={resolve('/work')}>{place === 0 ? 'Running from the work queue' : `Queued: ${place === 1 ? 'next' : `number ${place}`} in its repository`}</a>
+								{/if}
+							</div>
 						</div>
 					{/if}
 				</div>

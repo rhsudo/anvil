@@ -4,6 +4,7 @@
 
 mod group;
 mod verify;
+mod work;
 
 pub use verify::{Concluded, verify_status};
 
@@ -16,7 +17,7 @@ use crate::local::issues::Issues;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 use crate::local::proposals::{Answer, Board};
 use crate::local::terminals::{SETUP, StartSession, Terminals};
-use crate::otp::{CallError, ChildSpec, Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
+use crate::otp::{CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1::{
     Decision, GetGoalResponse, Goal, GoalCorrection, GoalDeviation, GoalGroup, GoalHistoryLine,
     GoalStage, GoalStep, Proposal, VerifyRound,
@@ -91,8 +92,27 @@ struct NewGoal<'a> {
     title: &'a str,
     cwd: &'a str,
     kind: &'a str,
+    /// The agent's model its sessions start with; empty for the CLI's default.
+    model: &'a str,
     /// `setup`; `ready` for a one-shot, which has no setup.
     progress: &'a str,
+}
+
+/// The model the goal's sessions start with when they run `kind`, the goal's own CLI; empty for another CLI, which
+/// runs its default.
+pub(crate) async fn goal_model(
+    pool: &sqlx::SqlitePool,
+    goal: &str,
+    kind: Kind,
+) -> Result<String, sqlx::Error> {
+    Ok(
+        sqlx::query_scalar("SELECT model FROM goals WHERE id = ? AND kind = ?")
+            .bind(goal)
+            .bind(kind.as_str())
+            .fetch_optional(pool)
+            .await?
+            .unwrap_or_default(),
+    )
 }
 
 /// Inserts the goal, with its `created` event; an open issue moves to in progress with it. Its id, and whether the
@@ -131,8 +151,8 @@ async fn insert_goal(
     let id = new_id();
     let now = now_ms();
     sqlx::query(
-        "INSERT INTO goals (id, issue_id, continues_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO goals (id, issue_id, continues_id, slug, title, cwd, kind, model, progress, created_ms, \
+         updated_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(g.issue_id)
@@ -141,6 +161,7 @@ async fn insert_goal(
     .bind(g.title)
     .bind(g.cwd)
     .bind(g.kind)
+    .bind(g.model.trim())
     .bind(g.progress)
     .bind(now)
     .bind(now)
@@ -277,7 +298,22 @@ pub struct GoalsServer {
     busy: HashSet<String>,
     /// Each running finish_group's Stop, by goal.
     stops: HashMap<String, tokio::sync::watch::Sender<bool>>,
+    /// The work queue, as published to the page.
+    work: Work,
+    /// Anvil's inbox: the runner posts a skipped agent there.
+    inbox: crate::local::inbox::Inbox,
+    /// Queued goals whose group 1 start is on its way (or failed), so it is sent once.
+    starting: HashSet<String>,
+    /// What the runner last learned about each agent (by its index in Settings › Agents).
+    probes: HashMap<i64, work::Probe>,
+    /// Agents the reader was told were skipped, until they run again.
+    noticed: HashSet<i64>,
+    /// Sessions of queued goals whose stop the reader was told about.
+    told: HashSet<String>,
 }
+
+/// The work queue's live list, shared by the handle (to watch it) and the server (to publish it).
+type Work = std::sync::Arc<tokio::sync::watch::Sender<crate::proto::anvil::v1::WatchWorkResponse>>;
 
 /// The goals and their setup proposals: a cheap handle to the `goals` server. Its handlers run in its loop, one at a
 /// time, so two calls never both pass a check before either writes (two Set ups of one issue, say).
@@ -286,6 +322,7 @@ pub struct Goals {
     server: Handle<GoalsServer>,
     board: Board,
     ledger: Ledger,
+    work: Work,
 }
 
 /// The server is restarting (or gone): the call is refused, not lost.
@@ -323,14 +360,29 @@ pub async fn driving(pool: &SqlitePool, session: &str) -> Result<Option<Driving>
 /// Who sets up a new goal: a setup session started for it, or the repository session that asked for it.
 #[derive(Clone, Copy)]
 enum Setup<'a> {
-    Start { kind: &'a str, prompt: &'a str },
-    Driver { kind: &'a str, session: &'a str },
+    /// `model`: the agent's (Settings › Agents), empty for the CLI's default.
+    Start {
+        kind: &'a str,
+        model: &'a str,
+        prompt: &'a str,
+    },
+    Driver {
+        kind: &'a str,
+        session: &'a str,
+    },
 }
 
 impl Setup<'_> {
     fn kind(&self) -> &str {
         match self {
             Setup::Start { kind, .. } | Setup::Driver { kind, .. } => kind,
+        }
+    }
+
+    fn model(&self) -> &str {
+        match self {
+            Setup::Start { model, .. } => model,
+            Setup::Driver { .. } => "",
         }
     }
 }
@@ -342,10 +394,67 @@ impl Goals {
             server: Handle::new(),
             board,
             ledger,
+            work: Work::new(tokio::sync::watch::channel(Default::default()).0),
         }
     }
 
-    pub fn child_spec(&self, pool: SqlitePool, terminals: Terminals, issues: Issues) -> ChildSpec {
+    /// The work queue: every repository's, now and on each change.
+    pub fn watch_work(
+        &self,
+    ) -> tokio::sync::watch::Receiver<crate::proto::anvil::v1::WatchWorkResponse> {
+        self.work.subscribe()
+    }
+
+    /// Queues a saved, open issue in its repository: at the end, or `next`.
+    pub async fn add_work(&self, issue_id: &str, next: bool) -> Result<(), AppError> {
+        let msg = goal::AddWork {
+            issue_id: issue_id.to_owned(),
+            next,
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Moves a queued issue to index `to` among its repository's queued issues.
+    pub async fn move_work(&self, issue_id: &str, to: usize) -> Result<(), AppError> {
+        let msg = goal::MoveWork {
+            issue_id: issue_id.to_owned(),
+            to,
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Starts a New issue session for the goal's repository; its saved issue joins the head of that queue.
+    pub async fn follow_up(&self, goal_id: &str) -> Result<String, AppError> {
+        let msg = goal::FollowUp {
+            goal_id: goal_id.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Records the issues the goal `session` drives covers besides its own: they close with it on merge.
+    pub async fn cover(&self, session: &str, issues: Vec<String>) -> Result<usize, AppError> {
+        let msg = goal::Cover {
+            session: session.to_owned(),
+            issues,
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Takes a queued issue out of the queue.
+    pub async fn remove_work(&self, issue_id: &str) -> Result<(), AppError> {
+        let msg = goal::RemoveWork {
+            issue_id: issue_id.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    pub fn child_spec(
+        &self,
+        pool: SqlitePool,
+        terminals: Terminals,
+        issues: Issues,
+        inbox: crate::local::inbox::Inbox,
+    ) -> ChildSpec {
         ChildSpec::worker(
             "goals",
             &self.server,
@@ -355,6 +464,8 @@ impl Goals {
                 self.board.clone(),
                 terminals,
                 issues,
+                self.work.clone(),
+                inbox,
             ),
         )
     }
@@ -369,11 +480,13 @@ impl Goals {
         &self,
         issue_id: &str,
         kind: &str,
+        model: &str,
     ) -> Result<(Goal, String), AppError> {
         self.server
             .send(goal::StartSetup {
                 issue_id: issue_id.to_owned(),
                 kind: kind.to_owned(),
+                model: model.to_owned(),
                 driver: None,
             })
             .await
@@ -391,6 +504,7 @@ impl Goals {
             .send(goal::StartSetup {
                 issue_id: issue_id.to_owned(),
                 kind: kind.to_owned(),
+                model: String::new(),
                 driver: Some(session.to_owned()),
             })
             .await
@@ -783,6 +897,8 @@ pub mod goal {
     pub struct StartSetup {
         pub issue_id: String,
         pub kind: String,
+        /// The agent's model (Settings › Agents); empty for the CLI's default.
+        pub model: String,
         /// goal_create: the repository session that sets the goal up itself; `None` starts a setup session.
         pub driver: Option<String>,
     }
@@ -985,6 +1101,24 @@ pub mod goal {
     pub struct Fixer {
         pub goal_id: String,
     }
+    pub struct AddWork {
+        pub issue_id: String,
+        pub next: bool,
+    }
+    pub struct MoveWork {
+        pub issue_id: String,
+        pub to: usize,
+    }
+    pub struct RemoveWork {
+        pub issue_id: String,
+    }
+    pub struct FollowUp {
+        pub goal_id: String,
+    }
+    pub struct Cover {
+        pub session: String,
+        pub issues: Vec<String>,
+    }
 
     // Infinity: Set up and Continue start a CLI through the terminals server, and every call may queue behind one.
     requests!(GoalsServer, Call {
@@ -1034,20 +1168,36 @@ pub mod goal {
         Again => Result<Option<String>, AppError>;
         ReaderVerify => Result<String, AppError>;
         StopVerify => Result<String, AppError>;
+        AddWork => Result<(), AppError>;
+        MoveWork => Result<(), AppError>;
+        RemoveWork => Result<(), AppError>;
+        // Starts a CLI.
+        FollowUp => Result<String, AppError>, timeout = INFINITY;
+        Cover => Result<usize, AppError>;
     });
     casts!(GoalsServer, Cast {});
 }
 
 impl GenServer for GoalsServer {
-    type Args = (SqlitePool, Ledger, Board, Terminals, Issues);
+    type Args = (
+        SqlitePool,
+        Ledger,
+        Board,
+        Terminals,
+        Issues,
+        Work,
+        crate::local::inbox::Inbox,
+    );
     type Call = goal::Call;
     type Cast = goal::Cast;
-    type Info = ();
+    type Info = work::Info;
 
     async fn init(
-        (pool, ledger, board, terminals, issues): Self::Args,
-        _: &Ctx<Self>,
+        (pool, ledger, board, terminals, issues, work, inbox): Self::Args,
+        ctx: &Ctx<Self>,
     ) -> Result<Self, String> {
+        work::watch_ledger(ledger.watch(), ctx);
+        work::watch_sessions(terminals.watch(), ctx);
         // A finish_group that was running when this server stopped ended with it.
         let ended = async {
             let mut tx = crate::begin(&pool).await?;
@@ -1103,7 +1253,7 @@ impl GenServer for GoalsServer {
             .await
             .map_err(|e| format!("{e:?}"))?;
 
-        Ok(Self {
+        let server = Self {
             pool,
             ledger,
             board,
@@ -1111,7 +1261,43 @@ impl GenServer for GoalsServer {
             issues,
             busy: HashSet::new(),
             stops: HashMap::new(),
-        })
+            work,
+            inbox,
+            starting: HashSet::new(),
+            probes: HashMap::new(),
+            noticed: HashSet::new(),
+            told: HashSet::new(),
+        };
+        let mut server = server;
+        server.run_queue(ctx).await;
+        Ok(server)
+    }
+
+    async fn handle_info(&mut self, info: Self::Info, me: &Ctx<Self>) -> Flow {
+        // A dropped ledger or list (Anvil stopping) ends its watch.
+        match info {
+            work::Info::Ledger(rx) => {
+                if let Some(rx) = rx {
+                    work::watch_ledger(rx, me);
+                }
+            }
+            work::Info::Sessions(rx) => {
+                if let Some(rx) = rx {
+                    work::watch_sessions(rx, me);
+                }
+            }
+            // A failed start stays in `starting`, so it isn't sent again.
+            work::Info::Started { goal, result } => match result {
+                Ok(_) => {
+                    self.starting.remove(&goal);
+                }
+                Err(e) => self.group_one_failed(&goal, &e).await,
+            },
+            work::Info::Probed { agent, key, can } => self.probed(agent, key, can, me),
+            work::Info::Recheck => {}
+        }
+        self.run_queue(me).await;
+        Flow::Continue
     }
 }
 
@@ -1122,7 +1308,7 @@ impl HandleCall<goal::StartSetup> for GoalsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::StartSetup> {
         Reply::now(
-            self.start_setup(&m.issue_id, &m.kind, m.driver.as_deref())
+            self.start_setup(&m.issue_id, &m.kind, &m.model, m.driver.as_deref())
                 .await,
         )
     }
@@ -1361,7 +1547,7 @@ impl GoalsServer {
                 )));
             }
         }
-        let kind = setup.kind();
+        let (kind, model) = (setup.kind(), setup.model());
         let parsed = Kind::parse(kind)
             .filter(|k| *k != Kind::Shell)
             .ok_or_else(|| AppError::Invalid(format!("Set up with claude or pi, not {kind:?}.")))?;
@@ -1381,6 +1567,7 @@ impl GoalsServer {
                 title,
                 cwd,
                 kind,
+                model,
                 progress: "setup",
             },
         )
@@ -1395,6 +1582,7 @@ impl GoalsServer {
                     cwd: cwd.to_owned(),
                     prompt: prompt.to_owned(),
                     command,
+                    model: model.to_owned(),
                     size: (0, 0),
                     purpose: SETUP.to_owned(),
                     issue_type: String::new(),
@@ -1464,6 +1652,7 @@ impl GoalsServer {
         &self,
         issue_id: &str,
         kind: &str,
+        model: &str,
         driver: Option<&str>,
     ) -> Result<(Goal, String), AppError> {
         let got = self.startable(issue_id).await?;
@@ -1493,6 +1682,7 @@ impl GoalsServer {
             Some(session) => Setup::Driver { kind, session },
             None => Setup::Start {
                 kind,
+                model,
                 prompt: &prompt,
             },
         };
@@ -1592,6 +1782,7 @@ impl GoalsServer {
                 title: &issue.title,
                 cwd: &issue.cwd,
                 kind,
+                model: "",
                 progress: "ready",
             },
         )
@@ -2328,6 +2519,7 @@ impl GoalsServer {
             Some(session) => Setup::Driver { kind, session },
             None => Setup::Start {
                 kind,
+                model: "",
                 prompt: &prompt,
             },
         };
@@ -2584,6 +2776,21 @@ impl GoalsServer {
                 .await?
                 .into(),
             verify_rounds: self.verify_rounds(id).await?,
+            covers: sqlx::query_as::<_, (String, String, Option<String>)>(
+                "SELECT i.id, i.title, i.state FROM goal_covers c JOIN issues i ON i.id = c.issue_id \
+                 WHERE c.goal_id = ? ORDER BY i.title",
+            )
+            .bind(id)
+            .fetch_all(self.pool())
+            .await?
+            .into_iter()
+            .map(|(id, title, state)| crate::proto::anvil::v1::CoveredIssue {
+                id,
+                title,
+                state: state.unwrap_or_default(),
+                ..Default::default()
+            })
+            .collect(),
             ..Default::default()
         };
         let created = got.goal.as_option().map_or(0, |g| g.created_ms);
@@ -2809,6 +3016,12 @@ mod tests {
             board,
             busy: HashSet::new(),
             stops: HashMap::new(),
+            work: Work::new(tokio::sync::watch::channel(Default::default()).0),
+            inbox: crate::local::inbox::Inbox::default(),
+            starting: HashSet::new(),
+            probes: HashMap::new(),
+            noticed: HashSet::new(),
+            told: HashSet::new(),
         };
         let done =
             tokio::time::timeout(std::time::Duration::from_secs(5), server.cancel_setup("s")).await;

@@ -1,0 +1,816 @@
+//! The work queue (goal "A work queue…", group 2): issues the reader queues per repository, in order, through the
+//! WorkService; the goals server keeps it.
+
+use crate::support;
+
+use serde_json::json;
+use support::goals::*;
+
+#[tokio::test]
+async fn table_queues_an_issue_once_and_only_in_a_known_state() {
+    let a = setup().await;
+    let issue = issue(&a, true).await;
+    let pool = a.pool().await;
+    let insert = |state: &'static str| {
+        let (pool, issue) = (pool.clone(), issue.clone());
+        async move {
+            sqlx::query(
+                "INSERT INTO work_queue (issue_id, cwd, position, state, added_ms) VALUES (?, '/w', 0, ?, 0)",
+            )
+            .bind(issue)
+            .bind(state)
+            .execute(&pool)
+            .await
+        }
+    };
+    assert!(insert("waiting").await.is_err(), "an unknown state");
+    insert("queued").await.unwrap();
+    assert!(insert("queued").await.is_err(), "queued twice");
+}
+
+/// Each repository's queued issue ids, in order, once the live list matches `want`.
+async fn queue_until(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    want: &[(&str, Vec<&str>)],
+) {
+    let ids = |v: &serde_json::Value| -> Vec<(String, Vec<String>)> {
+        v["repositories"]
+            .as_array()
+            .map(|rs| {
+                rs.iter()
+                    .map(|r| {
+                        let items = r["items"]
+                            .as_array()
+                            .map(|is| {
+                                is.iter()
+                                    .map(|i| i["issueId"].as_str().unwrap_or_default().to_owned())
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        (r["cwd"].as_str().unwrap_or_default().to_owned(), items)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let want: Vec<(String, Vec<String>)> = want
+        .iter()
+        .map(|(cwd, items)| {
+            (
+                (*cwd).to_owned(),
+                items.iter().map(|i| (*i).to_owned()).collect(),
+            )
+        })
+        .collect();
+    let mut last = vec![];
+    let wait = async {
+        while let Some(v) = rx.recv().await {
+            last = ids(&v);
+            if last == want {
+                return;
+            }
+        }
+    };
+    if tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+        .await
+        .is_err()
+    {
+        panic!("the queue never became {want:?}; last {last:?}");
+    }
+}
+
+#[tokio::test]
+async fn add_next_move_and_remove_keep_each_repositorys_order_and_the_list_is_live() {
+    let a = setup().await;
+    let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    let [one, two, three, other] = [
+        issue(&a, true).await,
+        issue(&a, true).await,
+        issue(&a, true).await,
+        issue(&a, true).await,
+    ];
+    // `other` is in a second repository.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = elsewhere.path().to_string_lossy().into_owned();
+    sqlx::query("UPDATE issues SET cwd = ? WHERE id = ?")
+        .bind(&elsewhere)
+        .bind(&other)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    let here = a.work.path().to_string_lossy().into_owned();
+    let add = |id: &str, next: bool| {
+        a.ok(
+            "WorkService/AddWork",
+            json!({ "issueId": id, "next": next }),
+        )
+    };
+    add(&one, false).await;
+    add(&two, false).await;
+    add(&other, false).await;
+    add(&three, true).await;
+    let mut repos = vec![
+        (
+            here.as_str(),
+            vec![three.as_str(), one.as_str(), two.as_str()],
+        ),
+        (elsewhere.as_str(), vec![other.as_str()]),
+    ];
+    repos.sort();
+    queue_until(&mut rx, &repos).await;
+
+    a.ok("WorkService/MoveWork", json!({ "issueId": two, "to": 0 }))
+        .await;
+    let mut repos = vec![
+        (
+            here.as_str(),
+            vec![two.as_str(), three.as_str(), one.as_str()],
+        ),
+        (elsewhere.as_str(), vec![other.as_str()]),
+    ];
+    repos.sort();
+    queue_until(&mut rx, &repos).await;
+
+    a.ok("WorkService/RemoveWork", json!({ "issueId": three }))
+        .await;
+    a.ok("WorkService/RemoveWork", json!({ "issueId": other }))
+        .await;
+    queue_until(
+        &mut rx,
+        &[(here.as_str(), vec![two.as_str(), one.as_str()])],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn work_queue_refuses_an_unsaved_issue_a_second_add_and_an_unknown_item() {
+    let a = setup().await;
+    let unsaved = issue(&a, false).await;
+    let r = a
+        .refused("WorkService/AddWork", json!({ "issueId": unsaved }))
+        .await;
+    assert!(r.contains("Save the issue"), "{r}");
+    let saved = issue(&a, true).await;
+    a.ok("WorkService/AddWork", json!({ "issueId": saved }))
+        .await;
+    let r = a
+        .refused(
+            "WorkService/AddWork",
+            json!({ "issueId": saved, "next": true }),
+        )
+        .await;
+    assert!(r.contains("in the queue already"), "{r}");
+    for method in ["WorkService/MoveWork", "WorkService/RemoveWork"] {
+        let r = a.refused(method, json!({ "issueId": unsaved })).await;
+        assert!(r.contains("not in the queue"), "{method}: {r}");
+    }
+}
+
+#[tokio::test]
+async fn the_live_list_follows_an_issues_edits_and_a_move_is_in_its_history() {
+    let a = setup().await;
+    let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    let [one, two] = [issue(&a, true).await, issue(&a, true).await];
+    for id in [&one, &two] {
+        a.ok("WorkService/AddWork", json!({ "issueId": id })).await;
+    }
+    // Any recorded change to an issue (here a comment, after its title changed) reaches the open queue page.
+    sqlx::query("UPDATE issues SET title = 'Renamed' WHERE id = ?")
+        .bind(&one)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    a.ok(
+        "IssueService/AddIssueComment",
+        json!({ "id": one, "body": "renamed" }),
+    )
+    .await;
+    let wait = async {
+        while let Some(v) = rx.recv().await {
+            if v["repositories"][0]["items"][0]["title"] == "Renamed" {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+        .await
+        .expect("the queue never showed the new title");
+
+    a.ok("WorkService/MoveWork", json!({ "issueId": two, "to": 0 }))
+        .await;
+    let got = a.ok("IssueService/GetIssue", json!({ "id": two })).await;
+    let actions: Vec<&str> = got["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["action"].as_str())
+        .collect();
+    assert!(actions.contains(&"requeued"), "{actions:?}");
+}
+
+// The runner (group 3): agents take queued issues in turn, one goal per repository.
+
+/// Settings › Agents, in order: (kind, model).
+async fn agents(a: &Anvil, list: &[(&str, &str)]) {
+    let agents: Vec<serde_json::Value> = list
+        .iter()
+        .map(|(kind, model)| json!({ "kind": kind, "model": model }))
+        .collect();
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "agents": { "agents": agents } } }),
+    )
+    .await;
+}
+
+/// An issue saved in its own repository folder (a fresh one), so each runs on its own.
+async fn issue_in(a: &Anvil, dir: &std::path::Path) -> String {
+    let id = issue(a, true).await;
+    sqlx::query("UPDATE issues SET cwd = ? WHERE id = ?")
+        .bind(dir.to_string_lossy().as_ref())
+        .bind(&id)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    id
+}
+
+/// A queue item as stored: (state, goal, agent).
+type Item = (String, String, Option<i64>);
+
+async fn item(a: &Anvil, issue: &str) -> Item {
+    sqlx::query_as("SELECT state, goal_id, agent FROM work_queue WHERE issue_id = ?")
+        .bind(issue)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap()
+}
+
+async fn item_until(a: &Anvil, issue: &str, ok: impl Fn(&Item) -> bool) -> Item {
+    let mut last = item(a, issue).await;
+    for _ in 0..300 {
+        if ok(&last) {
+            return last;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        last = item(a, issue).await;
+    }
+    panic!("the item never got there: {last:?}");
+}
+
+/// The setup session of a goal, its argv as started.
+async fn setup_argv(a: &Anvil, goal: &str) -> (String, String) {
+    sqlx::query_as(
+        "SELECT t.id, t.argv FROM goals g JOIN terminals t ON t.id = g.session_id WHERE g.id = ?",
+    )
+    .bind(goal)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap()
+}
+
+async fn turn(a: &Anvil) -> i64 {
+    sqlx::query_scalar("SELECT next FROM work_turn WHERE id = 1")
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap()
+}
+
+async fn queue(a: &Anvil, issue: &str) {
+    a.ok("WorkService/AddWork", json!({ "issueId": issue }))
+        .await;
+}
+
+#[tokio::test]
+async fn runner_starts_each_head_with_the_next_free_agent_in_turn_wrapping_around() {
+    let a = setup().await;
+    agents(
+        &a,
+        &[("AGENT_KIND_CLAUDE", "opus"), ("AGENT_KIND_PI", "qwen")],
+    )
+    .await;
+    let repos: Vec<tempfile::TempDir> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let mut issues = vec![];
+    for r in &repos {
+        issues.push(issue_in(&a, r.path()).await);
+    }
+    // Queuing is the go-ahead: the first agent, Claude Code with its model, sets up the first issue.
+    queue(&a, &issues[0]).await;
+    let (state, goal, agent) = item_until(&a, &issues[0], |i| i.0 == "running").await;
+    assert_eq!((state.as_str(), agent), ("running", Some(0)));
+    let (first, argv) = setup_argv(&a, &goal).await;
+    assert!(argv.contains(r#""--model","opus""#), "{argv}");
+    assert_eq!(turn(&a).await, 1, "stored, so a restart keeps it");
+
+    // The next issue goes to the next agent, pi with its model.
+    queue(&a, &issues[1]).await;
+    let (_, goal, agent) = item_until(&a, &issues[1], |i| i.0 == "running").await;
+    assert_eq!(agent, Some(1));
+    let kind: String = sqlx::query_scalar("SELECT kind FROM goals WHERE id = ?")
+        .bind(&goal)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(kind, "pi");
+    assert!(
+        setup_argv(&a, &goal)
+            .await
+            .1
+            .contains(r#""--model","qwen""#)
+    );
+    assert_eq!(turn(&a).await, 0, "wraps around");
+
+    // Both agents are busy: the third waits, then takes the first agent once its goal stops.
+    queue(&a, &issues[2]).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(item(&a, &issues[2]).await.0, "queued");
+    a.ok("TerminalService/CancelSession", json!({ "id": first }))
+        .await;
+    assert_eq!(
+        item_until(&a, &issues[0], |i| i.0 == "done").await.0,
+        "done"
+    );
+    let (_, _, agent) = item_until(&a, &issues[2], |i| i.0 == "running").await;
+    assert_eq!(agent, Some(0));
+}
+
+async fn group_one(a: &Anvil, goal: &str) -> (String, String) {
+    sqlx::query_as("SELECT state, session_id FROM goal_groups WHERE goal_id = ? AND n = 1")
+        .bind(goal)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn plan_starts_group_one_of_a_queued_goal_and_only_of_a_queued_one() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let queued = issue(&a, true).await;
+    queue(&a, &queued).await;
+    let (_, goal, _) = item_until(&a, &queued, |i| i.0 == "running").await;
+    let (setup_session, _) = setup_argv(&a, &goal).await;
+    through_plan_with(&a, &setup_session, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    // No Start: group 1 runs with the goal's agent and model.
+    let mut started = group_one(&a, &goal).await;
+    for _ in 0..300 {
+        if started.0 == "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        started = group_one(&a, &goal).await;
+    }
+    assert_eq!(started.0, "running", "{started:?}");
+    let argv: String = sqlx::query_scalar("SELECT argv FROM terminals WHERE id = ?")
+        .bind(&started.1)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert!(argv.contains(r#""--model","opus""#), "{argv}");
+
+    // A goal set up from its issue page waits for the reader's Start.
+    let other = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &other).await;
+    through_plan_with(&a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(group_one(&a, &goal).await.0, "not_started");
+}
+
+#[tokio::test]
+async fn one_per_repository_the_next_starts_when_the_verifier_approves_and_repositories_run_side_by_side()
+ {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", ""), ("AGENT_KIND_CLAUDE", "")]).await;
+    let (here, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let [first, second] = [
+        issue_in(&a, here.path()).await,
+        issue_in(&a, here.path()).await,
+    ];
+    let other = issue_in(&a, elsewhere.path()).await;
+    for i in [&first, &second, &other] {
+        queue(&a, i).await;
+    }
+    // One goal in a repository at a time, though an agent is free; the other repository runs beside it.
+    let (_, goal, agent) = item_until(&a, &first, |i| i.0 == "running").await;
+    assert_eq!(agent, Some(0));
+    assert_eq!(
+        item_until(&a, &other, |i| i.0 == "running").await.2,
+        Some(1)
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(item(&a, &second).await.0, "queued");
+
+    // The verifier approved the first goal's PR: it is done, and the repository's next issue starts.
+    let pool = a.pool().await;
+    sqlx::query("UPDATE goals SET progress = 'ready' WHERE id = ?")
+        .bind(&goal)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO verify_rounds (goal_id, n, started_ms, ended_ms, conclusion) VALUES (?, 1, 0, 0, 'approved')",
+    )
+    .bind(&goal)
+    .execute(&pool)
+    .await
+    .unwrap();
+    // A recorded change wakes the runner, as the verifier's conclusion does.
+    a.ok(
+        "IssueService/AddIssueComment",
+        json!({ "id": first, "body": "approved" }),
+    )
+    .await;
+    assert_eq!(item_until(&a, &first, |i| i.0 == "done").await.0, "done");
+    assert_eq!(
+        item_until(&a, &second, |i| i.0 == "running").await.2,
+        Some(0)
+    );
+}
+
+async fn commands(a: &Anvil, claude: &str, pi: &str) {
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "terminals": { "claudeCommand": claude, "piCommand": pi } } }),
+    )
+    .await;
+}
+
+/// The first agent (pi, `model`) can't run: the second (Claude Code) takes the queued issue, the inbox says why, and
+/// the skipped agent gets the next turn.
+async fn skipped(a: &Anvil, first: (&str, &str), why: &str) {
+    let mut inbox = support::stream(&a.base, "InboxService/WatchInbox", json!({})).await;
+    agents(a, &[first, ("AGENT_KIND_CLAUDE", "")]).await;
+    let queued = issue(a, true).await;
+    queue(a, &queued).await;
+    // A session that keeps exiting runs with the first agent until it gives up.
+    let (_, _, agent) = item_until(a, &queued, |i| i.0 == "running" && i.2 == Some(1)).await;
+    assert_eq!(agent, Some(1), "the next agent took it");
+    assert_eq!(turn(a).await, 0, "the skipped agent gets the next turn");
+    let wait = async {
+        while let Some(v) = inbox.recv().await {
+            let found = v["threads"].as_array().into_iter().flatten().find(|t| {
+                t["subject"] == "Agent 1 skipped"
+                    && t["messages"][0]["body"]
+                        .as_str()
+                        .is_some_and(|b| b.contains(why))
+            });
+            if found.is_some() {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), wait)
+        .await
+        .expect("no inbox thread names the skipped agent and why");
+}
+
+#[tokio::test]
+async fn skip_an_agent_whose_cli_isnt_found() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    commands(&a, FAKE, "/nonexistent/pi").await;
+    skipped(
+        &a,
+        ("AGENT_KIND_PI", ""),
+        "its CLI `/nonexistent/pi` isn't found",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn skip_a_pi_agent_whose_model_host_doesnt_answer() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    // A port nothing listens on.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    // Anvil links the reader's own models.json here: replace the link, never write through it.
+    let models = a.dir.path().join("cli/pi/models.json");
+    std::fs::create_dir_all(models.parent().unwrap()).unwrap();
+    if std::fs::symlink_metadata(&models).is_ok() {
+        std::fs::remove_file(&models).unwrap();
+    }
+    std::fs::write(
+        &models,
+        json!({ "providers": { "local": { "baseUrl": format!("http://127.0.0.1:{port}/v1") } } })
+            .to_string(),
+    )
+    .unwrap();
+    skipped(
+        &a,
+        ("AGENT_KIND_PI", "local/m"),
+        &format!("its model's host 127.0.0.1:{port} doesn't answer"),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn skip_an_agent_whose_session_keeps_exiting() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    // pi exits at once, every time it starts.
+    commands(&a, FAKE, "false").await;
+    skipped(
+        &a,
+        ("AGENT_KIND_PI", ""),
+        "its session kept exiting right after it started",
+    )
+    .await;
+}
+
+/// Inbox threads with this subject, once the inbox has settled for a moment (or after 5 s of changes, which a
+/// thread posted on every pass would make).
+async fn threads(a: &Anvil, subject: &str) -> Vec<serde_json::Value> {
+    let mut inbox = support::stream(&a.base, "InboxService/WatchInbox", json!({})).await;
+    let mut last = json!({});
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < until
+        && let Ok(Some(v)) =
+            tokio::time::timeout(std::time::Duration::from_millis(500), inbox.recv()).await
+    {
+        last = v;
+    }
+    last["threads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["subject"] == subject)
+        .cloned()
+        .collect()
+}
+
+/// Several recorded changes, each a pass of the runner.
+async fn passes(a: &Anvil, issue: &str) {
+    for n in 0..3 {
+        a.ok(
+            "IssueService/AddIssueComment",
+            json!({ "id": issue, "body": format!("pass {n}") }),
+        )
+        .await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+#[tokio::test]
+async fn skip_is_told_once_while_the_agent_still_cant_run() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    commands(&a, FAKE, "/nonexistent/pi").await;
+    agents(&a, &[("AGENT_KIND_PI", ""), ("AGENT_KIND_CLAUDE", "")]).await;
+    let first = issue(&a, true).await;
+    queue(&a, &first).await;
+    item_until(&a, &first, |i| i.2 == Some(1)).await;
+    // A second repository's issue waits for an agent: pi is passed over again on every pass.
+    let elsewhere = tempfile::tempdir().unwrap();
+    // A repository, so a thread can be posted there.
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(elsewhere.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let second = issue_in(&a, elsewhere.path()).await;
+    queue(&a, &second).await;
+    passes(&a, &second).await;
+    assert_eq!(item(&a, &second).await.0, "queued");
+    assert_eq!(threads(&a, "Agent 1 skipped").await.len(), 1);
+}
+
+#[tokio::test]
+async fn skip_a_start_that_fails_keeps_the_issue_queued() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    let gone = tempfile::tempdir().unwrap();
+    let queued = issue_in(&a, gone.path()).await;
+    drop(gone);
+    queue(&a, &queued).await;
+    passes(&a, &queued).await;
+    // The session couldn't start in a folder that's gone: the issue stays, for when it can.
+    assert_eq!(item(&a, &queued).await.0, "queued");
+}
+
+#[tokio::test]
+async fn skip_a_group_one_that_fails_to_start_is_sent_once_and_told() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    let queued = issue(&a, true).await;
+    queue(&a, &queued).await;
+    let (_, goal, _) = item_until(&a, &queued, |i| i.0 == "running").await;
+    let (session, _) = setup_argv(&a, &goal).await;
+    // Group 1's branch exists already: its worktree can't be made, every time.
+    let slug: String = sqlx::query_scalar("SELECT slug FROM goals WHERE id = ?")
+        .bind(&goal)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    let made = std::process::Command::new("git")
+        .args(["branch", &format!("{slug}-1")])
+        .current_dir(a.work.path())
+        .status()
+        .unwrap();
+    assert!(made.success());
+    through_plan_with(&a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    passes(&a, &queued).await;
+    assert_eq!(group_one(&a, &goal).await.0, "not_started");
+    let told = threads(&a, "A queued goal's group 1 didn't start").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+}
+
+/// A port whose listener's backlog is full: a connection to it waits until it times out.
+async fn silent_port() -> (tokio::net::TcpListener, Vec<tokio::net::TcpStream>, u16) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = socket.listen(1).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut held = vec![];
+    while let Ok(Ok(s)) = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        tokio::net::TcpStream::connect(("127.0.0.1", port)),
+    )
+    .await
+    {
+        held.push(s);
+        assert!(held.len() < 64, "the backlog never filled");
+    }
+    (listener, held, port)
+}
+
+#[tokio::test]
+async fn skip_a_silent_model_host_without_holding_up_the_goals() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    let (_listener, _held, port) = silent_port().await;
+    let models = a.dir.path().join("cli/pi/models.json");
+    std::fs::create_dir_all(models.parent().unwrap()).unwrap();
+    if std::fs::symlink_metadata(&models).is_ok() {
+        std::fs::remove_file(&models).unwrap();
+    }
+    std::fs::write(
+        &models,
+        json!({ "providers": { "local": { "baseUrl": format!("http://127.0.0.1:{port}/v1") } } })
+            .to_string(),
+    )
+    .unwrap();
+    agents(
+        &a,
+        &[("AGENT_KIND_PI", "local/m"), ("AGENT_KIND_CLAUDE", "")],
+    )
+    .await;
+    let queued = issue(&a, true).await;
+    // The probe waits on the host away from the goals server, which answers meanwhile.
+    let asked = std::time::Instant::now();
+    queue(&a, &queued).await;
+    a.ok("GoalService/ListGoals", json!({})).await;
+    assert!(
+        asked.elapsed() < std::time::Duration::from_secs(1),
+        "the goals server waited {:?}",
+        asked.elapsed()
+    );
+    assert_eq!(item_until(&a, &queued, |i| i.2 == Some(1)).await.2, Some(1));
+    let told = threads(&a, "Agent 1 skipped").await;
+    assert!(
+        told[0]["messages"][0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("doesn't answer"),
+        "{told:?}"
+    );
+}
+
+// Nothing waits unseen (group 4).
+
+#[tokio::test]
+async fn stops_reach_the_inbox_when_a_queued_goals_group_session_crashes() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    let queued = issue(&a, true).await;
+    queue(&a, &queued).await;
+    let (_, goal, _) = item_until(&a, &queued, |i| i.0 == "running").await;
+    let (session, _) = setup_argv(&a, &goal).await;
+    through_plan_with(&a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    let mut group = group_one(&a, &goal).await;
+    for _ in 0..300 {
+        if group.0 == "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        group = group_one(&a, &goal).await;
+    }
+    // Its CLI kept exiting: the terminals server leaves it so (`set_state`).
+    sqlx::query("UPDATE terminals SET state = 'crashing' WHERE id = ?")
+        .bind(&group.1)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    passes(&a, &queued).await;
+    let told = threads(&a, "Group 1 of a queued goal stopped").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    let body = told[0]["messages"][0]["body"].as_str().unwrap();
+    assert!(
+        body.contains("its session kept exiting") && body.contains("End the goal"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn stops_reach_the_inbox_not_for_a_session_the_reader_cancelled() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    let queued = issue(&a, true).await;
+    queue(&a, &queued).await;
+    let (_, goal, _) = item_until(&a, &queued, |i| i.0 == "running").await;
+    let (session, _) = setup_argv(&a, &goal).await;
+    through_plan_with(&a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    let mut group = group_one(&a, &goal).await;
+    for _ in 0..300 {
+        if group.0 == "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        group = group_one(&a, &goal).await;
+    }
+    // Cancel ends the session before the group's own state catches up.
+    sqlx::query("UPDATE terminals SET state = 'cancelled' WHERE id = ?")
+        .bind(&group.1)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    passes(&a, &queued).await;
+    assert!(
+        threads(&a, "Group 1 of a queued goal stopped")
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_follow_up_that_cant_be_queued_is_told() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    let (goal, _) = start_setup(&a, &issue(&a, true).await).await;
+    // A follow-up session's issue that got a goal of its own before the runner looked.
+    let follow = issue(&a, true).await;
+    let pool = a.pool().await;
+    let session: String = sqlx::query_scalar("SELECT session_id FROM issues WHERE id = ?")
+        .bind(&follow)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    start_setup(&a, &follow).await;
+    sqlx::query("INSERT INTO work_follow_ups (session_id, goal_id) VALUES (?, ?)")
+        .bind(&session)
+        .bind(&goal)
+        .execute(&pool)
+        .await
+        .unwrap();
+    passes(&a, &follow).await;
+    let told = threads(&a, "A follow-up wasn't queued").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+}
+
+#[tokio::test]
+async fn stops_reach_the_inbox_when_a_queued_goals_verifier_doesnt_start() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    let queued = issue(&a, true).await;
+    queue(&a, &queued).await;
+    let (_, goal, _) = item_until(&a, &queued, |i| i.0 == "running").await;
+    let pool = a.pool().await;
+    let round = |n: i64, session: &'static str| {
+        sqlx::query(
+            "INSERT INTO verify_rounds (goal_id, n, session_id, started_ms, ended_ms, conclusion) \
+             VALUES (?, ?, ?, 1, 2, 'stopped')",
+        )
+        .bind(goal.clone())
+        .bind(n)
+        .bind(session)
+        .execute(&pool)
+    };
+    // The reader stopped round 1 (it had its session): nothing to tell.
+    round(1, "s-verify").await.unwrap();
+    passes(&a, &queued).await;
+    assert!(threads(&a, "queued goal didn't start").await.is_empty());
+    // Round 2's session never started: told once.
+    round(2, "").await.unwrap();
+    passes(&a, &queued).await;
+    passes(&a, &queued).await;
+    let told = threads(&a, "The verifier's round 2 of a queued goal didn't start").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    let body = told[0]["messages"][0]["body"].as_str().unwrap();
+    assert!(
+        body.contains("Verify again") && body.contains("End the goal"),
+        "{body}"
+    );
+}

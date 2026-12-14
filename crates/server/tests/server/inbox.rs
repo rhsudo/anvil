@@ -702,6 +702,56 @@ async fn an_idle_session_gets_only_the_wake_line() {
 }
 
 #[tokio::test]
+async fn the_wake_line_never_lands_in_input_typed_since_the_helpers_last_list() {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{Message as Ws, client::IntoClientRequest};
+    let a = setup().await;
+    let repo = repo(&a);
+    let s = session(&a, &repo).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    // The tag looks the session up, which asks the helper for a list: idle in it. The wake line goes out a second
+    // later; the reader types just before, so only a list taken after the typing sees it (the next regular one comes
+    // up to 2 s later).
+    a.ok(
+        "InboxService/StartThread",
+        json!({ "repo": repo, "subject": "Mid typing", "body": "x", "tags": [s] }),
+    )
+    .await;
+    let token = a.ok("TerminalService/GetTerminalToken", json!({})).await["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let mut req = format!("{}/terminal/{s}", a.base.replace("http://", "ws://"))
+        .into_client_request()
+        .unwrap();
+    req.headers_mut().insert("origin", a.base.parse().unwrap());
+    req.headers_mut()
+        .insert("sec-websocket-protocol", token.parse().unwrap());
+    let mut view = tokio_tungstenite::connect_async(req).await.unwrap().0;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    view.send(Ws::Binary(b"half a line".to_vec().into()))
+        .await
+        .unwrap();
+    // Within the idle wait of the typing, nothing is typed into the session.
+    let mut out = String::new();
+    let read = async {
+        while let Some(Ok(m)) = view.next().await {
+            if let Ws::Binary(b) = m {
+                out.push_str(&String::from_utf8_lossy(&b));
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(3), read)
+        .await
+        .ok();
+    assert!(out.contains("half a line"), "{out:?}");
+    assert!(
+        !out.contains("Anvil's inbox"),
+        "typed into the reader's input: {out:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_session_tagged_in_two_threads_gets_one_line_naming_both() {
     let a = setup().await;
     let repo = repo(&a);

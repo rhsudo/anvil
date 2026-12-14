@@ -6,8 +6,8 @@
 	import type { Model } from '../client/anvil/v1/agent_pb.ts';
 	import { ConnectError } from '@connectrpc/connect';
 	import type { AuthStatus } from '../client/anvil/v1/auth_pb.ts';
-	import type { CodeIntelligence, Settings, WatchSessionToolsResponse } from '../client/anvil/v1/settings_pb.ts';
-	import { btn, CheckboxField, navItem, SelectField, SettingsForm, TextArea, TextField, Toolbar, toolbarSub } from '@anvil/design-system';
+	import { AgentKind, type CodeIntelligence, type Settings, type WatchSessionToolsResponse } from '../client/anvil/v1/settings_pb.ts';
+	import { btn, CheckboxField, IconButton, navItem, SelectField, SettingsForm, TextArea, TextField, Toolbar, toolbarSub } from '@anvil/design-system';
 	import { page } from '$app/state';
 	import { beforeNavigate } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -36,6 +36,17 @@
 	/** The commands agent terminals start; empty runs `claude` or `pi` from PATH. */
 	let claudeCommand = $state('');
 	let piCommand = $state('');
+	/** The agents that take queued work, in turn: a CLI and its model (empty: the CLI's default). */
+	let agents = $state<{ kind: AgentKind; model: string }[]>([]);
+	const cliOptions = [
+		{ value: String(AgentKind.CLAUDE), label: 'Claude Code' },
+		{ value: String(AgentKind.PI), label: 'pi' }
+	];
+	function moveAgent(i: number, by: number) {
+		const next = [...agents];
+		[next[i], next[i + by]] = [next[i + by], next[i]];
+		agents = next;
+	}
 	let saveMessage = $state('');
 	let token = $state('');
 	let authStatus = $state<AuthStatus | undefined>();
@@ -135,7 +146,7 @@
 		'Job logs': [logDays, logMb],
 		AI: [aiModel, aiThinking, modelCalls],
 		Briefings: [briefModel, briefThinking],
-		Terminals: [claudeCommand, piCommand]
+		Terminals: [claudeCommand, piCommand, JSON.stringify(agents)]
 	});
 	const snapshot = () => Object.fromEntries(Object.entries(fields()).map(([k, v]) => [k, JSON.stringify(v)]));
 	let baseline = $state<Record<string, string>>({});
@@ -214,6 +225,7 @@
 		modelCalls = String(s?.modelCalls?.atOnce || 1);
 		claudeCommand = s?.terminals?.claudeCommand ?? '';
 		piCommand = s?.terminals?.piCommand ?? '';
+		agents = (s?.agents?.agents ?? []).map((a) => ({ kind: a.kind, model: a.model }));
 		baseline = snapshot();
 	}
 
@@ -252,7 +264,8 @@
 					ai: { model: aiModel, thinking: !aiLevels.length || aiLevels.includes(aiThinking) ? aiThinking : '' },
 					briefings: { model: briefModel, thinking: !briefLevels.length || briefLevels.includes(briefThinking) ? briefThinking : '' },
 					modelCalls: { atOnce: Number(modelCalls) || 1 },
-					terminals: { claudeCommand, piCommand }
+					terminals: { claudeCommand, piCommand },
+					agents: { agents }
 				}
 			});
 			show(r.settings);
@@ -351,6 +364,30 @@
 			{:else if section.title === 'Terminals'}
 				<TextField layout="row" form="settings-form" id="claude-command" label="Claude Code command" bind:value={claudeCommand} placeholder="claude" disabled={!loaded} />
 				<TextField layout="row" form="settings-form" id="pi-command" label="pi command" bind:value={piCommand} placeholder="pi" disabled={!loaded} />
+				<div class="border-b border-[var(--ds-line)] py-3.5" role="group" aria-label="Agents">
+					<p class="m-0 mb-2 font-sans text-[12px] leading-[1.45] text-muted-foreground">
+						Agents take queued work in this order, one goal each, then the next in turn. An empty model runs the CLI's default.
+					</p>
+					{#each agents as agent, i (i)}
+						<div class="flex items-center gap-2 py-1" data-testid="agent">
+							<span class="w-5 text-right font-mono text-[12px] text-muted-foreground">{i + 1}</span>
+							<SelectField
+								id="agent-{i}-cli"
+								ariaLabel="Agent {i + 1} CLI"
+								compact
+								value={String(agent.kind)}
+								options={cliOptions}
+								onchange={(v) => (agents[i].kind = Number(v) as AgentKind)}
+								disabled={!loaded}
+							/>
+							<TextField form="settings-form" id="agent-{i}-model" label="Agent {i + 1} model" bind:value={agents[i].model} placeholder="default" disabled={!loaded} />
+							<IconButton icon="arrow-up" label="Move agent {i + 1} up" disabled={!loaded || i === 0} onclick={() => moveAgent(i, -1)} />
+							<IconButton icon="arrow-down" label="Move agent {i + 1} down" disabled={!loaded || i === agents.length - 1} onclick={() => moveAgent(i, 1)} />
+							<IconButton icon="trash" label="Remove agent {i + 1}" disabled={!loaded} onclick={() => (agents = agents.filter((_, j) => j !== i))} />
+						</div>
+					{/each}
+					<button type="button" class={btn()} disabled={!loaded} onclick={() => (agents = [...agents, { kind: AgentKind.CLAUDE, model: '' }])}>Add agent</button>
+				</div>
 			{:else if section.title === 'Session tools'}
 				<ul class="m-0 grid list-none gap-1 p-0 py-3.5 font-sans text-[13px]" aria-label="Session tools">
 					{#each tools?.tools ?? [] as t (`${t.cli}/${t.tool}`)}

@@ -115,6 +115,10 @@ impl HandleCall<goal::StartVerify> for GoalsServer {
             Ok(c) => c,
             Err(e) => return Reply::now(Err(e.into())),
         };
+        let model = match super::goal_model(&self.pool, &m.goal_id, kind).await {
+            Ok(m) => m,
+            Err(e) => return Reply::now(Err(e.into())),
+        };
         let (pool, ledger, terminals, goal) = (
             self.pool.clone(),
             self.ledger.clone(),
@@ -149,6 +153,7 @@ impl HandleCall<goal::StartVerify> for GoalsServer {
                         cwd: worktree,
                         prompt,
                         command,
+                        model,
                         size: (0, 0),
                         purpose: VERIFY.to_owned(),
                         issue_type: String::new(),

@@ -736,7 +736,7 @@ async fn a_correction_is_kept_with_its_date_and_the_wording_it_replaces() {
 
 // Group sessions (goals/group-sessions PR 3a).
 
-const GROUPS: &str = "# Plan: two files
+pub(crate) const GROUPS: &str = "# Plan: two files
 
 ## Group 1: First file
 
@@ -5082,4 +5082,143 @@ async fn a_goals_work_is_timed_for_its_stats_and_evals() {
             .iter()
             .any(|x| x["state"] == "group 1")
     );
+}
+
+#[tokio::test]
+async fn agent_model_starts_the_setup_and_the_goals_groups_and_stays_for_their_resume() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let r = a
+        .ok(
+            "GoalService/StartSetup",
+            json!({ "issueId": issue, "kind": "claude", "model": "opus" }),
+        )
+        .await;
+    let goal = r["goal"]["id"].as_str().unwrap().to_owned();
+    let setup_session = r["sessionId"].as_str().unwrap().to_owned();
+    let pool = a.pool().await;
+    let started = |id: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (String, String)>("SELECT argv, model FROM terminals WHERE id = ?")
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let (argv, model) = started(setup_session.clone()).await;
+    assert!(argv.contains(r#""--model","opus""#), "{argv}");
+    assert_eq!(model, "opus", "kept for a resume");
+
+    through_plan_with(&a, &setup_session, "DECISION_APPROVE", GROUPS).await;
+    session_until(&a.base, &setup_session, |s| s["state"] == "closed").await;
+    let group = start_group(&a, &goal, 1).await;
+    let (argv, model) = started(group).await;
+    assert!(
+        argv.contains(r#""--model","opus""#),
+        "the goal's model: {argv}"
+    );
+    assert_eq!(model, "opus", "kept for a resume");
+}
+
+#[tokio::test]
+async fn covered_issues_close_on_merge() {
+    let a = setup().await;
+    // A goal's setup names another issue its work covers, by a prefix of its id.
+    let covered = issue(&a, true).await;
+    let setting_up = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &setting_up).await;
+    let (socket, token) = (a.socket(), a.token());
+    let r = mcp(
+        &socket,
+        &token,
+        &session,
+        "goal_covers",
+        json!({ "issues": [&covered[..8], setting_up] }),
+    )
+    .await;
+    assert!(r.starts_with("recorded 1 more"), "its own is left out: {r}");
+    // An issue with a goal of its own closes with that one; a closed one can't be covered.
+    let busy = issue(&a, true).await;
+    start_setup(&a, &busy).await;
+    let r = mcp(
+        &socket,
+        &token,
+        &session,
+        "goal_covers",
+        json!({ "issues": [busy] }),
+    )
+    .await;
+    assert!(r.contains("has a goal of its own"), "{r}");
+    let done = issue(&a, true).await;
+    sqlx::query("UPDATE issues SET state = 'closed' WHERE id = ?")
+        .bind(&done)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    let r = mcp(
+        &socket,
+        &token,
+        &session,
+        "goal_covers",
+        json!({ "issues": [done] }),
+    )
+    .await;
+    assert!(r.contains("isn't open (closed)"), "{r}");
+    // The goal page lists what will close with the goal.
+    let got = get_goal(&a, &goal).await;
+    assert_eq!(got["covers"][0]["id"], covered.as_str(), "{got}");
+    let elsewhere = start(&a, a.work.path(), "").await;
+    let r = mcp(
+        &socket,
+        &token,
+        &elsewhere,
+        "goal_covers",
+        json!({ "issues": [covered] }),
+    )
+    .await;
+    assert!(r.contains("sets up no goal"), "{r}");
+    let recorded: Vec<String> =
+        sqlx::query_scalar("SELECT issue_id FROM goal_covers WHERE goal_id = ?")
+            .bind(&goal)
+            .fetch_all(&a.pool().await)
+            .await
+            .unwrap();
+    assert_eq!(recorded, vec![covered.clone()]);
+
+    // A goal on Forgejo that covers one more issue: its merge closes both.
+    let (goal, own, _, shared) = one_shot_closed_on_forgejo(&a).await;
+    let also = issue(&a, true).await;
+    sqlx::query("INSERT INTO goal_covers (goal_id, issue_id) VALUES (?, ?)")
+        .bind(&goal)
+        .bind(&also)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    // It is on itsaplan too: it moves there when it closes.
+    sqlx::query("INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES (?, 99, 'ANV-99')")
+        .bind(&also)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    shared.lock().unwrap().prs[0]["merged"] = json!(true);
+    assert_eq!(get_goal(&a, &goal).await["goal"]["progress"], "done");
+    for id in [&own, &also] {
+        let i = a.ok("IssueService/GetIssue", json!({ "id": id })).await;
+        assert_eq!(i["issue"]["state"], "closed", "{i}");
+        assert_eq!(
+            i["evidence"][0]["reference"],
+            "http://forge.test/rh/anvil/pulls/1"
+        );
+    }
+    let moved: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM itsaplan_outbox WHERE issue_id = ? AND kind = 'issue_done'",
+    )
+    .bind(&also)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap();
+    assert_eq!(moved, 1, "the covered issue moves on itsaplan");
 }
