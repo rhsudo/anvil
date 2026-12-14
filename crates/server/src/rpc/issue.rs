@@ -31,7 +31,12 @@ impl IssueService for IssueSvc {
         let r = request.to_owned_message();
         let decision = r.decision.as_known().unwrap_or_default();
         self.issues
-            .decide(&r.session_id, decision, &r.feedback)
+            .decide(
+                &r.session_id,
+                decision,
+                &r.feedback,
+                crate::local::ledger::Actor::Reader,
+            )
             .await
             .map_err(app_error)?;
         Response::ok(DecideProposalResponse::default())

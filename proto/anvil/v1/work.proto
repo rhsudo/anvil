@@ -34,6 +34,8 @@ message WorkItem {
   WorkState state = 4;
   // The goal working on it, once the runner started one.
   string goal_id = 5;
+  // Queued as a one-shot.
+  bool one_shot = 6;
 }
 
 // One repository's queue: running first, then queued, in order.
@@ -52,6 +54,9 @@ message WatchWorkResponse {
 message AddWorkRequest {
   string issue_id = 1;
   bool next = 2;
+  // Run it as a one-shot (one group, no interview, facts or verifier), not a goal. An issue whose goal the reader set
+  // up already runs with that goal either way.
+  bool one_shot = 3;
 }
 
 message AddWorkResponse {}

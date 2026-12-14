@@ -4,7 +4,7 @@
 //! session with its toggle on gets one fixed line Anvil writes itself, typed only while it is idle; a burst becomes
 //! one line. No text from the event (a log, a review, a comment, a check's name) is ever typed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use anvil_core::workbench::{PrState, Role};
@@ -98,6 +98,10 @@ pub struct NotifyServer {
     every: Duration,
     /// What each session is still to be told, waiting for it to be idle.
     pending: HashMap<String, Vec<String>>,
+    /// Points of contact told of a waiting proposal: told whatever their own toggle says.
+    contacts: HashSet<String>,
+    /// The proposals (`session:n`) a point of contact was told of: each once.
+    told_proposals: HashSet<String>,
     /// The checks this check read, by repository and PR number: the cards read no PR twice.
     read: HashMap<(String, u64), GetChecksResponse>,
 }
@@ -131,6 +135,8 @@ impl GenServer for NotifyServer {
             issues,
             every,
             pending: HashMap::new(),
+            contacts: HashSet::new(),
+            told_proposals: HashSet::new(),
             read: HashMap::new(),
         })
     }
@@ -259,11 +265,54 @@ impl NotifyServer {
                 me.send_after(Duration::ZERO, Info::Flush);
             }
         }
+        if let Err(e) = self.tell_contact(me).await {
+            eprintln!("anvil: telling the point of contact what waits failed: {e:?}");
+        }
         // Red CI as inbox cards (not counted: `recorded` is the PRs' history); a failure here leaves that history.
         if let Err(e) = self.cards().await {
             eprintln!("anvil: reading CI for the inbox failed: {e:?}");
         }
         Ok(recorded)
+    }
+
+    /// A proposal waiting on the reader, in a repository whose point of contact answers everything (Settings ›
+    /// Terminals): one fixed line to the contact, once, so it decides in the reader's place. No proposal text is typed.
+    async fn tell_contact(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
+        let Some(c) = crate::actors::contact(&self.pool)
+            .await?
+            .filter(|c| c.decides)
+        else {
+            return Ok(());
+        };
+        let proposals = self.issues.watch().borrow().proposals.clone();
+        let sessions = self.terminals.watch().borrow().sessions.clone();
+        for p in proposals.iter().filter(|p| p.kind != "itsaplan") {
+            let key = format!("{}:{}", p.session_id, p.n);
+            let Some(s) = sessions.iter().find(|s| s.id == p.session_id) else {
+                continue;
+            };
+            let Some(contact) = self.terminals.repo_session(&s.repo, c.kind) else {
+                continue;
+            };
+            // Its own proposal waits for the reader.
+            if contact == p.session_id || !self.told_proposals.insert(key) {
+                continue;
+            }
+            let kind = match p.kind.as_str() {
+                "interview" => "an interview",
+                "facts" => "facts",
+                "plan" => "a goal's plan",
+                "draft" => "a group's plan",
+                _ => "an issue proposal",
+            };
+            self.contacts.insert(contact.clone());
+            self.pending.entry(contact).or_default().push(format!(
+                "{kind} waits on you in session {}: read it with inbox_read and decide it with decide",
+                p.session_id
+            ));
+            me.send_after(Duration::ZERO, Info::Flush);
+        }
+        Ok(())
     }
 
     /// A live repository session with its toggle on.
@@ -401,8 +450,9 @@ impl NotifyServer {
             let Some(a) = self.terminals.activity(&session).await else {
                 continue;
             };
-            // Turned off (or no longer a live repository session) since: told nothing.
-            if !self.told(&session).await {
+            // Turned off (or no longer a live repository session) since: told nothing. A point of contact is told what
+            // waits whatever its toggle says.
+            if !self.contacts.contains(&session) && !self.told(&session).await {
                 continue;
             }
             let last = a.last_output.max(a.last_input).unwrap_or_default();

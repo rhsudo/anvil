@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 use anvil_core::code::intelligence::{CodeIntelligenceSettings, code_intelligence_settings};
 use anvil_core::code::syntax_scope::SyntaxLanguage;
 use anvil_core::host_access::{HostFailure, access_message};
+use anvil_core::local::terminal::Kind;
 use anvil_core::queue::pr_inactivity;
 
 use crate::forgejo::host::{self, Secret};
@@ -30,6 +31,7 @@ const BRIEFINGS: &str = "briefings";
 const MODEL_CALLS: &str = "model_calls";
 const TERMINALS: &str = "terminals";
 const AGENTS: &str = "agents";
+const CONTACT: &str = "contact";
 
 /// Why an actor refused a request. Controllers map each kind to a ConnectRPC code.
 #[derive(Debug)]
@@ -135,13 +137,51 @@ pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
         }
         .into(),
         terminals: terminals(pool).await?.into(),
-        agents: Agents {
-            agents: agents(pool).await?,
-            ..Default::default()
-        }
-        .into(),
+        agents: {
+            let c = contact(pool).await?;
+            Agents {
+                agents: agents(pool).await?,
+                contact: c
+                    .map_or(AgentKind::AGENT_KIND_UNSPECIFIED, |c| agent_kind(c.kind))
+                    .into(),
+                contact_decides: c.is_some_and(|c| c.decides),
+                ..Default::default()
+            }
+            .into()
+        },
         ..Default::default()
     })
+}
+
+/// Settings › Agents › Point of contact: the repository session of `kind` answers sessions' questions in the reader's
+/// place; with `decides`, it also decides what waits on the reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Contact {
+    pub kind: Kind,
+    pub decides: bool,
+}
+
+/// The point of contact (`{"kind", "decides"}`), or none: the reader answers.
+pub(crate) async fn contact(pool: &SqlitePool) -> Result<Option<Contact>, sqlx::Error> {
+    let saved: serde_json::Value = get(pool, CONTACT)
+        .await?
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let kind = saved["kind"]
+        .as_str()
+        .and_then(Kind::parse)
+        .filter(|k| *k != Kind::Shell);
+    Ok(kind.map(|kind| Contact {
+        kind,
+        decides: saved["decides"].as_bool().unwrap_or(false),
+    }))
+}
+
+fn agent_kind(kind: Kind) -> AgentKind {
+    match kind {
+        Kind::Pi => AgentKind::AGENT_KIND_PI,
+        Kind::Claude | Kind::Shell => AgentKind::AGENT_KIND_CLAUDE,
+    }
 }
 
 /// Settings › Agents (`[{"kind", "model"}]`): the agents that take queued work, in order.
@@ -365,6 +405,17 @@ async fn update(pool: &SqlitePool, s: Settings) -> Result<Settings, AppError> {
             saved.push(serde_json::json!({ "kind": kind, "model": agent.model.trim() }));
         }
         rows.push((AGENTS, serde_json::Value::Array(saved).to_string()));
+        let kind = match a.contact.as_known() {
+            Some(AgentKind::AGENT_KIND_CLAUDE) => Some(Kind::Claude),
+            Some(AgentKind::AGENT_KIND_PI) => Some(Kind::Pi),
+            _ => None,
+        };
+        // No contact: nothing to decide either.
+        let value = serde_json::json!({
+            "kind": kind.map(Kind::as_str),
+            "decides": kind.is_some() && a.contact_decides,
+        });
+        rows.push((CONTACT, value.to_string()));
     }
     for (key, a) in [(AI, s.ai.as_option()), (BRIEFINGS, s.briefings.as_option())] {
         if let Some(a) = a {

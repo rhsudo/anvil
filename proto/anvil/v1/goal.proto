@@ -25,6 +25,8 @@ service GoalService {
   // Ticks a running group's next open step: a manual one (the reader checked it), or one whose verify command can't
   // pass, with the reader's reason.
   rpc TickStep(TickStepRequest) returns (TickStepResponse);
+  // Accepts a correction: its text replaces the fact it names (`replaces`) wherever the goal's facts are checked.
+  rpc AcceptCorrection(AcceptCorrectionRequest) returns (AcceptCorrectionResponse);
   // Marks a closed group done without a merge: the next group starts from its branch.
   rpc GroupDone(GroupDoneRequest) returns (GroupDoneResponse);
   // Skips a touched test command that failed on the group's branch and on its base too, with the reader's reason:
@@ -129,6 +131,11 @@ message GoalCorrection {
   // The plan's wording it replaces, if any.
   string replaces = 2;
   string text = 3;
+  // Its issue (empty for one kept before corrections became issues).
+  string issue_id = 4;
+  // Accepted (by the reader, or the point of contact in their place): its text replaces the fact whose wording is
+  // `replaces`, for the verifier.
+  bool accepted = 5;
 }
 
 message GoalDeviation {
@@ -235,7 +242,7 @@ message FindingVerdict {
 // The verifier's verdict on one fact of the goal.
 message FactVerdict {
   string fact_id = 1;
-  // APPROVE | REJECT | INCOMPLETE
+  // APPROVE | REJECT | INCOMPLETE | LIMIT (a known limit: nothing here can prove it, for a reason outside the code)
   string verdict = 2;
   string evidence = 3;
   // A REJECT's expected and got.
@@ -302,6 +309,14 @@ message StartGroupRequest {
 message StartGroupResponse {
   string session_id = 1;
 }
+
+message AcceptCorrectionRequest {
+  string goal_id = 1;
+  // The correction's issue.
+  string issue_id = 2;
+}
+
+message AcceptCorrectionResponse {}
 
 message TickStepRequest {
   string goal_id = 1;

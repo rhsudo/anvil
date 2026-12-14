@@ -119,6 +119,40 @@ async fn settings_keep_the_agents_in_order() {
 }
 
 #[tokio::test]
+async fn settings_keep_the_point_of_contact_and_decide_only_with_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let actors = start_actors(
+        open_db(&dir.path().join("a.db")).await.unwrap(),
+        Duration::from_secs(60),
+    )
+    .await
+    .unwrap();
+    let save = |contact: AgentKind, decides: bool| {
+        actors.settings.send(UpdateSettings(Box::new(Settings {
+            agents: Agents {
+                contact: contact.into(),
+                contact_decides: decides,
+                ..Default::default()
+            }
+            .into(),
+            ..Default::default()
+        })))
+    };
+    let got = |s: Settings| {
+        let a = s.agents.as_option().cloned().unwrap_or_default();
+        (a.contact.as_known(), a.contact_decides)
+    };
+    let pi = save(AgentKind::AGENT_KIND_PI, true).await.unwrap().unwrap();
+    assert_eq!(got(pi), (Some(AgentKind::AGENT_KIND_PI), true));
+    // No contact: nothing answers everything either.
+    let none = save(AgentKind::AGENT_KIND_UNSPECIFIED, true)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(got(none), (Some(AgentKind::AGENT_KIND_UNSPECIFIED), false));
+}
+
+#[tokio::test]
 async fn health_and_settings_over_http() {
     let (base, _dir) = serve().await;
     assert_eq!(

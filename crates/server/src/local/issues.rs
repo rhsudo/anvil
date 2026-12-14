@@ -84,14 +84,16 @@ impl Issues {
         self.board.put(proposal).await
     }
 
-    /// The reader's decision on `session`'s waiting proposal: recorded with the proposal, and sent to the agent.
+    /// The reader's decision on `session`'s waiting proposal (or the point of contact's, in their place: `by`):
+    /// recorded with the proposal, and sent to the agent.
     pub async fn decide(
         &self,
         session: &str,
         decision: Decision,
         feedback: &str,
+        by: Actor,
     ) -> Result<(), AppError> {
-        let msg = issue::Decide(session.to_owned(), decision, feedback.to_owned());
+        let msg = issue::Decide(session.to_owned(), decision, feedback.to_owned(), by);
         self.server.send(msg).await.map_err(down)?
     }
 
@@ -302,7 +304,7 @@ pub mod issue {
         pub title: String,
         pub body: String,
     }
-    pub struct Decide(pub String, pub Decision, pub String);
+    pub struct Decide(pub String, pub Decision, pub String, pub Actor);
     pub struct OfSession(pub String);
     pub struct Discard(pub String);
     pub struct List;
@@ -398,10 +400,10 @@ impl HandleCall<issue::Propose> for IssuesServer {
 impl HandleCall<issue::Decide> for IssuesServer {
     async fn handle_call(
         &mut self,
-        issue::Decide(session, decision, feedback): issue::Decide,
+        issue::Decide(session, decision, feedback, by): issue::Decide,
         _: &Ctx<Self>,
     ) -> Reply<Self, issue::Decide> {
-        Reply::now(self.decide(&session, decision, &feedback).await)
+        Reply::now(self.decide(&session, decision, &feedback, &by).await)
     }
 }
 
@@ -795,6 +797,7 @@ impl IssuesServer {
         session: &str,
         decision: Decision,
         feedback: &str,
+        by: &Actor,
     ) -> Result<(), AppError> {
         let word = match decision {
             Decision::DECISION_APPROVE => "approved",
@@ -834,7 +837,7 @@ impl IssuesServer {
             from: json!({ "proposal": p.n }),
             to: json!({ "decision": word, "feedback": feedback.trim() }),
         };
-        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        ledger::record(&mut tx, by, change).await?;
         self.db.ledger.commit(tx).await?;
         let answer = Answer::Decided {
             decision,

@@ -10,6 +10,7 @@
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { openSession, showInDock } from '#lib/terminals.svelte.ts';
+	import { inboxList } from '#lib/inbox.svelte.ts';
 	import { ConnectError } from '@connectrpc/connect';
 	import { fences } from '#lib/diagrams/fences.ts';
 	import { goal, work } from '#lib/api.ts';
@@ -78,6 +79,13 @@
 		if (!working) return;
 		const timer = setInterval(() => void act(async () => {}), 5_000);
 		return () => clearInterval(timer);
+	});
+
+	// The inbox thread the goal waits on: a waiting one whose last session message is one of the goal's sessions'.
+	const asked = $derived.by(() => {
+		if (!got?.goal) return undefined;
+		const ours = new Set([got.goal.sessionId, ...got.groups.map((x) => x.sessionId), ...got.verifyRounds.map((r) => r.sessionId)].filter(Boolean));
+		return inboxList.threads.find((t) => t.waiting && ours.has(t.messages.findLast((m) => m.sessionId)?.sessionId ?? ''));
 	});
 
 	// A verifier round running: read again every 5 s, so its verdicts and conclusion show as they come.
@@ -179,6 +187,7 @@
 				{#if g.continuesId}<a class="{tag} text-[var(--ds-brand)] hover:bg-accent hover:underline" href={goalLink(g.continuesId)}>← Continues an earlier goal</a>{/if}
 				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- goalLink() resolves the route -->
 				{#if g.continuedById}<a class="{tag} text-[var(--ds-brand)] hover:bg-accent hover:underline" href={goalLink(g.continuedById)}>Continued by a new goal →</a>{/if}
+				{#if asked}<a data-testid="goal-waits-on" class="{tag} {toneText('warn')} hover:bg-accent hover:underline" href="{resolve('/inbox')}?thread={encodeURIComponent(asked.id)}">Waits on: {asked.subject}</a>{/if}
 				{#if g.sessionId && g.progress === 'setup'}<button type="button" class="{tag} text-[var(--ds-brand)] hover:bg-accent" onclick={() => openSession(g.sessionId)}>Open the setup session</button>{/if}
 			</div>
 			<!-- Its itsaplan mirror: the issue and the published doc, the writes still waiting, a doc left as a teammate edited it, and teammates' changes. -->
@@ -358,6 +367,11 @@
 										<span class="text-muted-foreground">{new Date(Number(c.createdMs)).toLocaleDateString()}:</span>
 										{c.text}
 										{#if c.replaces}<span class="text-muted-foreground">(replaces “{c.replaces}”)</span>{/if}
+										{#if c.accepted}
+											<span class="text-muted-foreground">· Accepted: the verifier checks this wording.</span>
+										{:else if c.issueId && c.replaces}
+											<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => goal.acceptCorrection({ goalId: id, issueId: c.issueId }))}>Accept</button>
+										{/if}
 									</li>
 								{/each}
 							</ul>

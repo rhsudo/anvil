@@ -297,7 +297,7 @@ mod round {
             ),
             (
                 json!({ "id": "1", "verdict": "PASS", "evidence": "x" }),
-                "APPROVE, REJECT or INCOMPLETE",
+                "APPROVE, REJECT, INCOMPLETE or LIMIT",
             ),
             (
                 json!({ "id": "1", "verdict": "APPROVE", "evidence": " " }),
@@ -994,6 +994,91 @@ mod limit {
         assert_eq!(conclusion(&a, &goal).await, ["rejected", "held"]);
     }
 
+    /// 28e7c740: an accepted correction words its fact for the verifier; one not accepted changes nothing.
+    #[tokio::test]
+    async fn an_accepted_correction_words_its_fact_for_the_verifier() {
+        let a = setup().await;
+        let (goal, _, _, _, _) = last_close(&a).await;
+        let old = "The Changes tab scrolls smoothly.";
+        for text in ["NOT-ACCEPTED wording", "ACCEPTED wording"] {
+            a.ok(
+                "GoalService/AddCorrection",
+                json!({ "id": goal, "text": text, "replaces": old }),
+            )
+            .await;
+        }
+        let got = a.ok("GoalService/GetGoal", json!({ "id": goal })).await;
+        let accepted = got["corrections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["text"] == "ACCEPTED wording")
+            .unwrap()["issueId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        a.ok(
+            "GoalService/AcceptCorrection",
+            json!({ "goalId": goal, "issueId": accepted }),
+        )
+        .await;
+        let got = a.ok("GoalService/GetGoal", json!({ "id": goal })).await;
+        let marks: Vec<_> = got["corrections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["accepted"] == true)
+            .collect();
+        assert_eq!(marks, [false, true], "{got}");
+        a.ok("GoalService/StopVerify", json!({ "goalId": goal }))
+            .await;
+        let r = a
+            .ok("GoalService/VerifyAgain", json!({ "goalId": goal }))
+            .await;
+        let s = session_until(&a.base, r["sessionId"].as_str().unwrap(), |s| {
+            s["state"] == "running"
+        })
+        .await;
+        let prompt = s["prompt"].as_str().unwrap_or_default();
+        assert!(
+            prompt.contains("ACCEPTED wording")
+                && !prompt.contains("NOT-ACCEPTED")
+                && !prompt.contains(old),
+            "{prompt}"
+        );
+    }
+
+    /// 28e7c740: a stopped round counts toward the limit, so stopping one can't buy the loop another round.
+    #[tokio::test]
+    async fn a_stopped_round_counts_toward_the_limit() {
+        let a = setup().await;
+        let (goal, session, _, wt, _) = last_close(&a).await;
+        session_until(&a.base, &session, |s| {
+            s["state"] == "closed" && s["running"] != true
+        })
+        .await;
+        let reject = json!({ "id": "2", "verdict": "REJECT", "evidence": "b.txt", "expected": "z", "got": "b" });
+        let (_, r) = conclude_with(&a, &goal, reject.clone()).await;
+        assert!(r.contains("handed group 2's session the failures"), "{r}");
+        fix(&a, &session, &wt, "c\n").await;
+        // The fix's round is stopped, then started again.
+        a.ok("GoalService/StopVerify", json!({ "goalId": goal }))
+            .await;
+        a.ok("GoalService/VerifyAgain", json!({ "goalId": goal }))
+            .await;
+        let (v, r) = conclude_with(&a, &goal, reject).await;
+        stopped(
+            &a,
+            &goal,
+            &session,
+            &v,
+            &r,
+            "this is round 3 in a row that didn't approve",
+        )
+        .await;
+        assert_eq!(conclusion(&a, &goal).await, ["rejected", "stopped", "held"]);
+    }
+
     /// The third rejected round in a row stops the loop; two go backward.
     #[tokio::test]
     async fn a_third_backward_round_stops_the_loop() {
@@ -1016,7 +1101,7 @@ mod limit {
             &session,
             &v,
             &r,
-            "this is rejected round 3 in a row",
+            "this is round 3 in a row that didn't approve",
         )
         .await;
         assert_eq!(

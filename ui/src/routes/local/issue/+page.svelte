@@ -161,14 +161,16 @@
 
 	// Where this issue is in its repository's work queue: 0 running, 1 next, …; -1 not queued.
 	let place = $state(-1);
+	let queuedOneShot = $state(false);
 	$effect(() => {
 		if (!id) return;
 		const stop = new AbortController();
 		void (async () => {
 			try {
 				for await (const r of work.watchWork({}, { signal: stop.signal })) {
-					const items = r.repositories.flatMap((repo) => repo.items.filter((i) => i.issueId === id).map((i) => (i.state === WorkState.RUNNING ? 0 : repo.items.filter((x) => x.state === WorkState.QUEUED).indexOf(i) + 1)));
-					place = items[0] ?? -1;
+					const mine = r.repositories.flatMap((repo) => repo.items.filter((i) => i.issueId === id).map((i) => ({ i, at: i.state === WorkState.RUNNING ? 0 : repo.items.filter((x) => x.state === WorkState.QUEUED).indexOf(i) + 1 })));
+					place = mine[0]?.at ?? -1;
+					queuedOneShot = mine[0]?.i.oneShot ?? false;
 				}
 			} catch (e) {
 				if (!stop.signal.aborted) error = ConnectError.from(e).rawMessage;
@@ -176,10 +178,10 @@
 		})();
 		return () => stop.abort();
 	});
-	async function enqueue(next: boolean) {
+	async function enqueue(next: boolean, oneShot = false) {
 		error = '';
 		try {
-			await work.addWork({ issueId: id, next });
+			await work.addWork({ issueId: id, next, oneShot });
 		} catch (e) {
 			error = ConnectError.from(e).rawMessage;
 		}
@@ -316,15 +318,17 @@
 							<div class="w-fit"><SplitButton label={startLabel} items={startItems} disabled={starting} onclick={start} /></div>
 						</div>
 					{/if}
-					{#if (i.progress === 'saved' || i.progress === 'filed') && (i.state === 'open' || i.state === 'in_progress') && (!live || place >= 0)}
+					{#if (i.progress === 'saved' || i.progress === 'filed') && (i.state === 'open' || i.state === 'in_progress')}
 						<div class="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-4">
 							<span class="font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground">Queue</span>
 							<div class="flex items-center gap-2">
 								{#if place < 0}
 									<button type="button" class={btn('secondary')} onclick={() => enqueue(false)}>Queue</button>
 									<button type="button" class={btn('ghost')} onclick={() => enqueue(true)}>Queue next</button>
+									<!-- A goal set up already runs as it is when its turn comes. -->
+									{#if !live}<button type="button" class={btn('ghost')} title="One group, no interview, facts or verifier" onclick={() => enqueue(false, true)}>Queue as one-shot</button>{/if}
 								{:else}
-									<a data-testid="queued" class={caption} href={resolve('/work')}>{place === 0 ? 'Running from the work queue' : `Queued: ${place === 1 ? 'next' : `number ${place}`} in its repository`}</a>
+									<a data-testid="queued" class={caption} href={resolve('/work')}>{place === 0 ? 'Running from the work queue' : `Queued: ${place === 1 ? 'next' : `number ${place}`} in its repository`}{queuedOneShot ? ', as a one-shot' : ''}</a>
 								{/if}
 							</div>
 						</div>

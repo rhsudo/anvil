@@ -428,6 +428,133 @@ async fn one_per_repository_the_next_starts_when_the_verifier_approves_and_repos
     );
 }
 
+/// 28e7c740: a queued goal held at the verifier's limit waits on the reader, not the repository: its item is done and
+/// the repository's next issue starts.
+#[tokio::test]
+async fn a_goal_held_at_the_verifiers_limit_lets_the_next_issue_start() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    let here = tempfile::tempdir().unwrap();
+    let [first, second] = [
+        issue_in(&a, here.path()).await,
+        issue_in(&a, here.path()).await,
+    ];
+    for i in [&first, &second] {
+        queue(&a, i).await;
+    }
+    let (_, goal, _) = item_until(&a, &first, |i| i.0 == "running").await;
+    let pool = a.pool().await;
+    sqlx::query("UPDATE goals SET progress = 'ready' WHERE id = ?")
+        .bind(&goal)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO verify_rounds (goal_id, n, started_ms, ended_ms, conclusion) \
+         VALUES (?, 1, 0, 0, 'rejected'), (?, 2, 0, 0, 'held')",
+    )
+    .bind(&goal)
+    .bind(&goal)
+    .execute(&pool)
+    .await
+    .unwrap();
+    a.ok(
+        "IssueService/AddIssueComment",
+        json!({ "id": first, "body": "held" }),
+    )
+    .await;
+    assert_eq!(item_until(&a, &first, |i| i.0 == "done").await.0, "done");
+    assert_eq!(
+        item_until(&a, &second, |i| i.0 == "running").await.0,
+        "running"
+    );
+}
+
+/// 28e7c740: an issue whose goal the reader set up is queued, and when its turn comes the queue runs that goal (no
+/// second setup, no agent taken), starting its group 1 once the plan is approved.
+#[tokio::test]
+async fn a_goal_the_reader_set_up_is_adopted_when_its_issue_comes_up() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    let mine = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &mine).await;
+    queue(&a, &mine).await;
+    let (_, adopted, agent) = item_until(&a, &mine, |i| i.0 == "running").await;
+    assert_eq!((adopted.as_str(), agent), (goal.as_str(), None));
+    let goals: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM goals WHERE issue_id = ?")
+        .bind(&mine)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(goals, 1, "no second setup");
+    through_plan_with(&a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    let mut started = group_one(&a, &goal).await;
+    for _ in 0..300 {
+        if started.0 == "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        started = group_one(&a, &goal).await;
+    }
+    assert_eq!(started.0, "running", "{started:?}");
+}
+
+/// 28e7c740: an issue queued as a one-shot starts a ready goal of one group (no setup session) and runs its group;
+/// once that group closes (its PR waits on the reader) the item is done and the repository's next issue starts.
+#[tokio::test]
+async fn a_one_shot_runs_its_group_and_lets_the_next_issue_start_once_it_closes() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    let [first, second] = [issue(&a, true).await, issue(&a, true).await];
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": first, "oneShot": true }),
+    )
+    .await;
+    queue(&a, &second).await;
+    let (_, goal, agent) = item_until(&a, &first, |i| i.0 == "running").await;
+    assert_eq!(agent, Some(0));
+    let (progress, setup): (String, String) =
+        sqlx::query_as("SELECT progress, session_id FROM goals WHERE id = ?")
+            .bind(&goal)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    assert_eq!(
+        (progress.as_str(), setup.as_str()),
+        ("ready", ""),
+        "no setup"
+    );
+    let mut started = group_one(&a, &goal).await;
+    for _ in 0..300 {
+        if started.0 == "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        started = group_one(&a, &goal).await;
+    }
+    assert_eq!(started.0, "running", "{started:?}");
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert_eq!(item(&a, &second).await.0, "queued");
+
+    sqlx::query("UPDATE goal_groups SET state = 'closed' WHERE goal_id = ?")
+        .bind(&goal)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    a.ok(
+        "IssueService/AddIssueComment",
+        json!({ "id": first, "body": "closed" }),
+    )
+    .await;
+    assert_eq!(item_until(&a, &first, |i| i.0 == "done").await.0, "done");
+    assert_eq!(
+        item_until(&a, &second, |i| i.0 == "running").await.0,
+        "running"
+    );
+}
+
 async fn commands(a: &Anvil, claude: &str, pi: &str) {
     a.ok(
         "SettingsService/UpdateSettings",
@@ -759,7 +886,7 @@ async fn a_follow_up_that_cant_be_queued_is_told() {
     let a = setup().await;
     crate::goals::repository(&a);
     let (goal, _) = start_setup(&a, &issue(&a, true).await).await;
-    // A follow-up session's issue that got a goal of its own before the runner looked.
+    // A follow-up session's issue closed before the runner looked (one with a goal of its own is queued and adopted).
     let follow = issue(&a, true).await;
     let pool = a.pool().await;
     let session: String = sqlx::query_scalar("SELECT session_id FROM issues WHERE id = ?")
@@ -767,7 +894,11 @@ async fn a_follow_up_that_cant_be_queued_is_told() {
         .fetch_one(&pool)
         .await
         .unwrap();
-    start_setup(&a, &follow).await;
+    sqlx::query("UPDATE issues SET state = 'closed' WHERE id = ?")
+        .bind(&follow)
+        .execute(&pool)
+        .await
+        .unwrap();
     sqlx::query("INSERT INTO work_follow_ups (session_id, goal_id) VALUES (?, ?)")
         .bind(&session)
         .bind(&goal)

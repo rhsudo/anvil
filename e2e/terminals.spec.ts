@@ -390,3 +390,33 @@ test('Settings keeps an ordered list of agents: add, set the CLI and model, move
 	await expect(page.getByRole('button', { name: 'Add agent' })).toBeVisible();
 	await expect(rows).toHaveCount(0);
 });
+
+test('Settings keeps the point of contact, and it answers everything only once one is set', async ({ page }) => {
+	await page.goto('/?section=terminals');
+	const everything = page.getByRole('switch', { name: 'Point of contact answers everything' });
+	await expect(everything).toBeDisabled();
+	await page.getByRole('combobox', { name: 'Point of contact' }).click();
+	await page.getByRole('option', { name: 'Claude Code' }).click();
+	await everything.check();
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await page.reload();
+	await expect(page.getByRole('combobox', { name: 'Point of contact' })).toHaveText(/Claude Code/);
+	await expect(everything).toBeChecked();
+
+	// None again: the toggle is off with it, for the specs after this one.
+	await page.getByRole('combobox', { name: 'Point of contact' }).click();
+	await page.getByRole('option', { name: 'None: I answer' }).click();
+	await expect(everything).toBeDisabled();
+	await expect(everything).not.toBeChecked();
+	// Picking a CLI again starts from off.
+	await page.getByRole('combobox', { name: 'Point of contact' }).click();
+	await page.getByRole('option', { name: 'Claude Code' }).click();
+	await expect(everything).not.toBeChecked();
+	await page.getByRole('combobox', { name: 'Point of contact' }).click();
+	await page.getByRole('option', { name: 'None: I answer' }).click();
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await page.reload();
+	await expect(page.getByRole('combobox', { name: 'Point of contact' })).toHaveText(/None/);
+});

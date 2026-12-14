@@ -75,3 +75,12 @@ test('Follow-up on a goal page: its saved issue goes to the head of the reposito
 	const queue = page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('work-item');
 	await expect(queue).toHaveText([/Tidy the follow-up/, /Waiting already/]);
 });
+
+test('Queue as one-shot on the issue page: the queue says so', async ({ page }) => {
+	const dir = repo();
+	const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Fix a typo', body: 'x' })).json()).issue.id as string;
+	await page.goto(`/local/issue?id=${id}`);
+	await page.getByRole('button', { name: 'Queue as one-shot' }).click();
+	await expect(page.getByTestId('queued')).toHaveText('Queued: next in its repository, as a one-shot');
+	await api(page, 'WorkService/RemoveWork', { issueId: id });
+});

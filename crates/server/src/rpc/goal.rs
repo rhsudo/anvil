@@ -31,7 +31,13 @@ impl GoalService for GoalSvc {
         let r = request.to_owned_message();
         let decision = r.decision.as_known().unwrap_or_default();
         self.goals
-            .decide(&r.session_id, decision, &r.feedback, &r.json)
+            .decide(
+                &r.session_id,
+                decision,
+                &r.feedback,
+                &r.json,
+                crate::local::ledger::Actor::Reader,
+            )
             .await
             .map_err(app_error)?;
         Response::ok(DecideGoalProposalResponse::default())
@@ -94,6 +100,19 @@ impl GoalService for GoalSvc {
             session_id,
             ..Default::default()
         })
+    }
+
+    async fn accept_correction(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, AcceptCorrectionRequest>,
+    ) -> ServiceResult<AcceptCorrectionResponse> {
+        let r = request.to_owned_message();
+        self.goals
+            .accept_correction(&r.goal_id, &r.issue_id, crate::local::ledger::Actor::Reader)
+            .await
+            .map_err(app_error)?;
+        Response::ok(AcceptCorrectionResponse::default())
     }
 
     async fn tick_step(

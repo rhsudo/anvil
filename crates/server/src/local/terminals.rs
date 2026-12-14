@@ -228,6 +228,32 @@ impl Terminals {
         self.shared.list.subscribe()
     }
 
+    /// The running repository session of `kind` in `repo` (its main checkout), as the last list said.
+    pub fn repo_session(&self, repo: &str, kind: Kind) -> Option<String> {
+        let list = self.shared.list.borrow();
+        list.sessions
+            .iter()
+            .find(|s| {
+                s.running
+                    && s.purpose == REPO
+                    && s.kind == kind.as_str()
+                    && same_folder(&s.cwd, repo)
+            })
+            .map(|s| s.id.clone())
+    }
+
+    /// The point of contact's running repository session in `repo` (Settings › Terminals), if any, and whether a
+    /// contact is set whose session isn't running.
+    pub async fn contact(&self, repo: &str) -> Result<(Option<String>, bool), sqlx::Error> {
+        Ok(match crate::actors::contact(&self.shared.pool).await? {
+            None => (None, false),
+            Some(c) => match self.repo_session(repo, c.kind) {
+                Some(id) => (Some(id), false),
+                None => (None, true),
+            },
+        })
+    }
+
     /// Runs in the helper, as its last list said (and sessions started since). A server that is down knows nothing
     /// runs.
     pub async fn running(&self, id: &str) -> bool {
@@ -1759,4 +1785,11 @@ async fn view(
             }
         }
     }
+}
+
+/// Whether two paths name one folder: `/var/…` and `/private/var/…` on macOS, a trailing slash.
+pub(crate) fn same_folder(a: &str, b: &str) -> bool {
+    let real =
+        |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| p.trim_end_matches('/').into());
+    real(a) == real(b)
 }
