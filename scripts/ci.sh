@@ -65,7 +65,7 @@ if [ "$mode" = changed ]; then
     npx playwright install --with-deps chromium webkit
   fi
   scripts/test-changed.sh "$base" || {
-    for f in test-results/*/error-context.md; do
+    for f in test-results/*/error-context.md test-results/*/server.log; do
       [ -f "$f" ] && { echo "::group::$f"; cat "$f"; echo "::endgroup::"; }
     done
     exit 1
@@ -90,7 +90,7 @@ npx playwright install --with-deps chromium webkit
 # A failure prints each failed test's page snapshot: CI keeps no artifacts, and a failure only CI's Linux shows is
 # otherwise a guess.
 npx playwright test || {
-  for f in test-results/*/error-context.md; do
+  for f in test-results/*/error-context.md test-results/*/server.log; do
     [ -f "$f" ] && { echo "::group::$f"; cat "$f"; echo "::endgroup::"; }
   done
   exit 1

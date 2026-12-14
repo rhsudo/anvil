@@ -96,6 +96,8 @@ export const test = base.extend<{ anvil: string }, { anvilWorker: void }>({
 				current = await start(info.file);
 			}
 			await use(current.url);
+			// A failed test keeps its server's output so far (CI prints it with the error context).
+			if (info.status !== info.expectedStatus) copyFileSync(join(current.data, 'server.log'), info.outputPath('server.log'));
 		},
 		{ auto: true, timeout: 90_000 }
 	],
