@@ -118,7 +118,7 @@ fn list(kind: Kind) -> &'static [&'static str] {
 }
 
 /// How long one command may run: an install fetches from the network.
-const LIMIT: Duration = Duration::from_secs(5 * 60);
+const LIMIT: Duration = Duration::from_secs(60 * 60);
 
 /// A cheap handle to the `session_tools` server; the state outlives its restarts, so the page's stream does too.
 #[derive(Clone)]
@@ -372,10 +372,7 @@ async fn login(argv: &[String], env: &[(&str, &Path)]) -> (bool, String) {
         .stdin(Stdio::null())
         .kill_on_drop(true);
     match tokio::time::timeout(LIMIT, cmd.output()).await {
-        Err(_) => (
-            false,
-            "It ran longer than 5 minutes and was stopped.".into(),
-        ),
+        Err(_) => (false, "It ran longer than an hour and was stopped.".into()),
         Ok(Err(e)) => (false, format!("Could not run {}: {e}", argv[0])),
         Ok(Ok(out)) => (
             out.status.success(),

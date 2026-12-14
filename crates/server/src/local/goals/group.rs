@@ -32,7 +32,7 @@ pub(super) fn group_change<'a>(
 }
 
 /// How long a verify command may run before it is stopped and counts as failed.
-const VERIFY_LIMIT: Duration = Duration::from_secs(10 * 60);
+const VERIFY_LIMIT: Duration = Duration::from_secs(60 * 60);
 /// How much of a verify's output is kept: its last lines.
 const OUTPUT_LINES: usize = 200;
 

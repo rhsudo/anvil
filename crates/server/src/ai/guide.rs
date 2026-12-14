@@ -32,7 +32,7 @@ use tokio::sync::broadcast;
 /// The settings key for the options last used: the next guide starts from them.
 const OPTIONS: &str = "guide";
 /// How long one guide may take; Cancel ends it sooner.
-pub const GUIDE_LIMIT: Duration = Duration::from_secs(15 * 60);
+pub const GUIDE_LIMIT: Duration = Duration::from_secs(60 * 60);
 const NOT_PLACED: &str = "Not placed in a section";
 
 /// A guide as stored: the model's sections, validated, and what the prompt left out.
