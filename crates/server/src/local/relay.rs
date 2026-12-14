@@ -274,12 +274,16 @@ fn plan(socket: &Path) {
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or(Value::Null);
+    let tool_input = input["tool_input"].clone();
     let answer = open(socket, &hello("plan", input)).ok().map(|(a, _)| a);
-    println!("{}", plan_hook_output(answer.as_ref()));
+    println!("{}", plan_hook_output(answer.as_ref(), tool_input));
 }
 
 /// Anvil's decision in Claude Code's `PreToolUse` words: allow, deny with the reader's feedback, or `{}` (no gate).
-fn plan_hook_output(answer: Option<&Value>) -> Value {
+/// An allow carries the tool's own input back as `updatedInput`: `ExitPlanMode` needs user interaction, and Claude
+/// Code skips its "Would you like to proceed?" dialog only for an allow with `updatedInput` (hooks reference,
+/// PreToolUse decision control); `allow` alone leaves the dialog waiting for the reader.
+fn plan_hook_output(answer: Option<&Value>, tool_input: Value) -> Value {
     let decide = |decision: &str, reason: String| {
         json!({ "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
@@ -297,10 +301,14 @@ fn plan_hook_output(answer: Option<&Value>) -> Value {
     };
     let feedback = answer["feedback"].as_str().unwrap_or_default().trim();
     match answer["decision"].as_str() {
-        Some("approved") => decide(
-            "allow",
-            "The reader approved the plan in Anvil; group_status has their feedback.".into(),
-        ),
+        Some("approved") => {
+            let mut out = decide(
+                "allow",
+                "The reader approved the plan in Anvil; group_status has their feedback.".into(),
+            );
+            out["hookSpecificOutput"]["updatedInput"] = tool_input;
+            out
+        }
         Some(_) => decide(
             "deny",
             format!(
