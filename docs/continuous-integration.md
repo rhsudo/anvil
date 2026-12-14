@@ -41,19 +41,14 @@ A PR whose title starts with `WIP:` (as Anvil opens a goal's PR) or `[WIP]` is a
 
 The title reaches the script through the step's environment (`PR_TITLE`), never pasted into a shell line.
 
-Removing `WIP:` is an edit, and `pr.yml` runs on `edited`: the PR is then checked in full (`light`) before the reader
-approves it. A touched-tests run can miss a test the change breaks indirectly; the full run catches it.
+`pr.yml` runs on code only (`opened`, `synchronize`, `reopened`), never on `edited`: a title or description edit,
+removing `WIP:` included, changes no code, so it starts no run. *Changed 2026-12-13:* removing `WIP:` used to start a
+`light` run at the same commit. A touched-tests run can miss a test the change breaks indirectly; `main`'s full run
+after the merge catches it.
 
-Forgejo also sends `edited` for a description edit, and its payload doesn't say which field changed (no `changes`,
-checked on runs 692–736). Each group's finish pushes, then edits the PR's description, so the job skips any `edited`
-while the title still starts with `WIP:` or `[WIP]`: the push already ran the checks. Removing `WIP:` still runs them,
-since the title then has none.
-
-Once the title has no `WIP:`, every description edit is an `edited` that reaches a runner, and Forgejo doesn't cancel
-older runs. So a run that passes saves a marker, `ci-passed-<mode>-<head sha>`, in the Actions cache. A later run of
-the same commit in the same mode finds it and skips every step. The mode is part of the key, so a commit checked only
-as a draft still gets its full run when `WIP:` goes. A marker ignores later changes to the base: `main`'s own full run
-after the merge covers those.
+A run that passes saves a marker, `ci-passed-<mode>-<head sha>`, in the Actions cache, so a later run of the same
+commit in the same mode (a reopened PR) skips every step. A marker ignores later changes to the base: `main`'s own full
+run after the merge covers those.
 
 ## The Tauri app
 
