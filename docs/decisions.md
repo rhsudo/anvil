@@ -429,7 +429,7 @@ the review itself while it still has its context, and the reader decides at the 
 
 Supersedes the local tests, the base run and Skip above (goal anvil-does-the-upkeep-the-repository-ses, group 4).
 - *No test runs on this machine.* `finish_group` writes the goal PR's text (opening it as `WIP: <goal title>` when the
-  goal has none), then pushes: the text first, so the PR's `edited` run is at the old head and the push's run is the
+  goal has none), then pushes: the text first (an edit starts no run), and the push's run is the
   one waited for. The review runs while CI does; the answer holds the red checks (with job ids for `job_log`) and the
   findings together. Without Forgejo, or with no run listed 20 s after the push, there is no CI and the review alone
   decides. The second round pushes and waits for CI only.
