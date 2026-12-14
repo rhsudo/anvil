@@ -86,6 +86,13 @@ ci:
 ci-full:
     scripts/ci.sh full
 
+# Publish main to the GitHub copy (GH_TOKEN from the environment or this folder's .envrc): `just publish`
+publish repo="rhsudo/anvil":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -z "${GH_TOKEN:-}" ] && command -v direnv >/dev/null; then eval "$(direnv export bash 2>/dev/null)"; fi
+    scripts/publish-github.sh --push {{repo}}
+
 # Run the design system's storybook on its own server, apart from Anvil: http://127.0.0.1:5174
 design:
     cd packages/design-system && npm run dev
