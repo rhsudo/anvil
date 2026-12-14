@@ -90,6 +90,7 @@ ci-full:
 publish repo="rhsudo/anvil":
     #!/usr/bin/env bash
     set -euo pipefail
+    git pull --ff-only
     if [ -z "${GH_TOKEN:-}" ] && command -v direnv >/dev/null; then eval "$(direnv export bash 2>/dev/null)"; fi
     scripts/publish-github.sh --push {{repo}}
 
