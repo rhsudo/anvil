@@ -74,4 +74,21 @@ impl WorkService for WorkSvc {
             .map_err(app_error)?;
         Response::ok(RemoveWorkResponse::default())
     }
+
+    async fn set_orchestration(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetOrchestrationRequest>,
+    ) -> ServiceResult<SetOrchestrationResponse> {
+        let r = request.to_owned_message();
+        let session_id = self
+            .goals
+            .set_orchestration(&r.cwd, r.on)
+            .await
+            .map_err(app_error)?;
+        Response::ok(SetOrchestrationResponse {
+            session_id,
+            ..Default::default()
+        })
+    }
 }

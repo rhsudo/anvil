@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/work.proto.
  */
 export const file_anvil_v1_work: GenFile = /*@__PURE__*/
-  fileDesc("ChNhbnZpbC92MS93b3JrLnByb3RvEghhbnZpbC52MSJ/CghXb3JrSXRlbRIQCghpc3N1ZV9pZBgBIAEoCRINCgV0aXRsZRgCIAEoCRILCgNrZXkYAyABKAkSIgoFc3RhdGUYBCABKA4yEy5hbnZpbC52MS5Xb3JrU3RhdGUSDwoHZ29hbF9pZBgFIAEoCRIQCghvbmVfc2hvdBgGIAEoCCJOCg5Xb3JrUmVwb3NpdG9yeRILCgNjd2QYASABKAkSDAoEbmFtZRgCIAEoCRIhCgVpdGVtcxgDIAMoCzISLmFudmlsLnYxLldvcmtJdGVtIhIKEFdhdGNoV29ya1JlcXVlc3QiQwoRV2F0Y2hXb3JrUmVzcG9uc2USLgoMcmVwb3NpdG9yaWVzGAEgAygLMhguYW52aWwudjEuV29ya1JlcG9zaXRvcnkiQgoOQWRkV29ya1JlcXVlc3QSEAoIaXNzdWVfaWQYASABKAkSDAoEbmV4dBgCIAEoCBIQCghvbmVfc2hvdBgDIAEoCCIRCg9BZGRXb3JrUmVzcG9uc2UiLwoPTW92ZVdvcmtSZXF1ZXN0EhAKCGlzc3VlX2lkGAEgASgJEgoKAnRvGAIgASgNIhIKEE1vdmVXb3JrUmVzcG9uc2UiJQoRUmVtb3ZlV29ya1JlcXVlc3QSEAoIaXNzdWVfaWQYASABKAkiFAoSUmVtb3ZlV29ya1Jlc3BvbnNlIiIKD0ZvbGxvd1VwUmVxdWVzdBIPCgdnb2FsX2lkGAEgASgJIiYKEEZvbGxvd1VwUmVzcG9uc2USEgoKc2Vzc2lvbl9pZBgBIAEoCSprCglXb3JrU3RhdGUSGgoWV09SS19TVEFURV9VTlNQRUNJRklFRBAAEhUKEVdPUktfU1RBVEVfUVVFVUVEEAESFgoSV09SS19TVEFURV9SVU5OSU5HEAISEwoPV09SS19TVEFURV9ET05FEAMy5AIKC1dvcmtTZXJ2aWNlEkYKCVdhdGNoV29yaxIaLmFudmlsLnYxLldhdGNoV29ya1JlcXVlc3QaGy5hbnZpbC52MS5XYXRjaFdvcmtSZXNwb25zZTABEj4KB0FkZFdvcmsSGC5hbnZpbC52MS5BZGRXb3JrUmVxdWVzdBoZLmFudmlsLnYxLkFkZFdvcmtSZXNwb25zZRJBCghNb3ZlV29yaxIZLmFudmlsLnYxLk1vdmVXb3JrUmVxdWVzdBoaLmFudmlsLnYxLk1vdmVXb3JrUmVzcG9uc2USRwoKUmVtb3ZlV29yaxIbLmFudmlsLnYxLlJlbW92ZVdvcmtSZXF1ZXN0GhwuYW52aWwudjEuUmVtb3ZlV29ya1Jlc3BvbnNlEkEKCEZvbGxvd1VwEhkuYW52aWwudjEuRm9sbG93VXBSZXF1ZXN0GhouYW52aWwudjEuRm9sbG93VXBSZXNwb25zZWIGcHJvdG8z");
+  fileDesc("ChNhbnZpbC92MS93b3JrLnByb3RvEghhbnZpbC52MSJ/CghXb3JrSXRlbRIQCghpc3N1ZV9pZBgBIAEoCRINCgV0aXRsZRgCIAEoCRILCgNrZXkYAyABKAkSIgoFc3RhdGUYBCABKA4yEy5hbnZpbC52MS5Xb3JrU3RhdGUSDwoHZ29hbF9pZBgFIAEoCRIQCghvbmVfc2hvdBgGIAEoCCJOCg5Xb3JrUmVwb3NpdG9yeRILCgNjd2QYASABKAkSDAoEbmFtZRgCIAEoCRIhCgVpdGVtcxgDIAMoCzISLmFudmlsLnYxLldvcmtJdGVtIhIKEFdhdGNoV29ya1JlcXVlc3QidAoRV2F0Y2hXb3JrUmVzcG9uc2USLgoMcmVwb3NpdG9yaWVzGAEgAygLMhguYW52aWwudjEuV29ya1JlcG9zaXRvcnkSLwoOb3JjaGVzdHJhdGlvbnMYAiADKAsyFy5hbnZpbC52MS5PcmNoZXN0cmF0aW9uIlAKDU9yY2hlc3RyYXRpb24SCwoDY3dkGAEgASgJEhIKCnNlc3Npb25faWQYAiABKAkSDgoGYnVkZ2V0GAMgASgNEg4KBnF1ZXVlZBgEIAEoDSIyChdTZXRPcmNoZXN0cmF0aW9uUmVxdWVzdBILCgNjd2QYASABKAkSCgoCb24YAiABKAgiLgoYU2V0T3JjaGVzdHJhdGlvblJlc3BvbnNlEhIKCnNlc3Npb25faWQYASABKAkiQgoOQWRkV29ya1JlcXVlc3QSEAoIaXNzdWVfaWQYASABKAkSDAoEbmV4dBgCIAEoCBIQCghvbmVfc2hvdBgDIAEoCCIRCg9BZGRXb3JrUmVzcG9uc2UiLwoPTW92ZVdvcmtSZXF1ZXN0EhAKCGlzc3VlX2lkGAEgASgJEgoKAnRvGAIgASgNIhIKEE1vdmVXb3JrUmVzcG9uc2UiJQoRUmVtb3ZlV29ya1JlcXVlc3QSEAoIaXNzdWVfaWQYASABKAkiFAoSUmVtb3ZlV29ya1Jlc3BvbnNlIiIKD0ZvbGxvd1VwUmVxdWVzdBIPCgdnb2FsX2lkGAEgASgJIiYKEEZvbGxvd1VwUmVzcG9uc2USEgoKc2Vzc2lvbl9pZBgBIAEoCSprCglXb3JrU3RhdGUSGgoWV09SS19TVEFURV9VTlNQRUNJRklFRBAAEhUKEVdPUktfU1RBVEVfUVVFVUVEEAESFgoSV09SS19TVEFURV9SVU5OSU5HEAISEwoPV09SS19TVEFURV9ET05FEAMyvwMKC1dvcmtTZXJ2aWNlEkYKCVdhdGNoV29yaxIaLmFudmlsLnYxLldhdGNoV29ya1JlcXVlc3QaGy5hbnZpbC52MS5XYXRjaFdvcmtSZXNwb25zZTABEj4KB0FkZFdvcmsSGC5hbnZpbC52MS5BZGRXb3JrUmVxdWVzdBoZLmFudmlsLnYxLkFkZFdvcmtSZXNwb25zZRJBCghNb3ZlV29yaxIZLmFudmlsLnYxLk1vdmVXb3JrUmVxdWVzdBoaLmFudmlsLnYxLk1vdmVXb3JrUmVzcG9uc2USRwoKUmVtb3ZlV29yaxIbLmFudmlsLnYxLlJlbW92ZVdvcmtSZXF1ZXN0GhwuYW52aWwudjEuUmVtb3ZlV29ya1Jlc3BvbnNlEkEKCEZvbGxvd1VwEhkuYW52aWwudjEuRm9sbG93VXBSZXF1ZXN0GhouYW52aWwudjEuRm9sbG93VXBSZXNwb25zZRJZChBTZXRPcmNoZXN0cmF0aW9uEiEuYW52aWwudjEuU2V0T3JjaGVzdHJhdGlvblJlcXVlc3QaIi5hbnZpbC52MS5TZXRPcmNoZXN0cmF0aW9uUmVzcG9uc2ViBnByb3RvMw");
 
 /**
  * @generated from message anvil.v1.WorkItem
@@ -110,6 +110,13 @@ export type WatchWorkResponse = Message<"anvil.v1.WatchWorkResponse"> & {
    * @generated from field: repeated anvil.v1.WorkRepository repositories = 1;
    */
   repositories: WorkRepository[];
+
+  /**
+   * The repositories whose orchestration is on.
+   *
+   * @generated from field: repeated anvil.v1.Orchestration orchestrations = 2;
+   */
+  orchestrations: Orchestration[];
 };
 
 /**
@@ -118,6 +125,87 @@ export type WatchWorkResponse = Message<"anvil.v1.WatchWorkResponse"> & {
  */
 export const WatchWorkResponseSchema: GenMessage<WatchWorkResponse> = /*@__PURE__*/
   messageDesc(file_anvil_v1_work, 3);
+
+/**
+ * A repository whose session keeps its queue filled.
+ *
+ * @generated from message anvil.v1.Orchestration
+ */
+export type Orchestration = Message<"anvil.v1.Orchestration"> & {
+  /**
+   * @generated from field: string cwd = 1;
+   */
+  cwd: string;
+
+  /**
+   * The repository session that orchestrates.
+   *
+   * @generated from field: string session_id = 2;
+   */
+  sessionId: string;
+
+  /**
+   * How many issues it may queue this time on, and how many it has.
+   *
+   * @generated from field: uint32 budget = 3;
+   */
+  budget: number;
+
+  /**
+   * @generated from field: uint32 queued = 4;
+   */
+  queued: number;
+};
+
+/**
+ * Describes the message anvil.v1.Orchestration.
+ * Use `create(OrchestrationSchema)` to create a new message.
+ */
+export const OrchestrationSchema: GenMessage<Orchestration> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_work, 4);
+
+/**
+ * @generated from message anvil.v1.SetOrchestrationRequest
+ */
+export type SetOrchestrationRequest = Message<"anvil.v1.SetOrchestrationRequest"> & {
+  /**
+   * A folder in the repository.
+   *
+   * @generated from field: string cwd = 1;
+   */
+  cwd: string;
+
+  /**
+   * @generated from field: bool on = 2;
+   */
+  on: boolean;
+};
+
+/**
+ * Describes the message anvil.v1.SetOrchestrationRequest.
+ * Use `create(SetOrchestrationRequestSchema)` to create a new message.
+ */
+export const SetOrchestrationRequestSchema: GenMessage<SetOrchestrationRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_work, 5);
+
+/**
+ * @generated from message anvil.v1.SetOrchestrationResponse
+ */
+export type SetOrchestrationResponse = Message<"anvil.v1.SetOrchestrationResponse"> & {
+  /**
+   * The orchestrating session, when on.
+   *
+   * @generated from field: string session_id = 1;
+   */
+  sessionId: string;
+};
+
+/**
+ * Describes the message anvil.v1.SetOrchestrationResponse.
+ * Use `create(SetOrchestrationResponseSchema)` to create a new message.
+ */
+export const SetOrchestrationResponseSchema: GenMessage<SetOrchestrationResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_work, 6);
 
 /**
  * @generated from message anvil.v1.AddWorkRequest
@@ -147,7 +235,7 @@ export type AddWorkRequest = Message<"anvil.v1.AddWorkRequest"> & {
  * Use `create(AddWorkRequestSchema)` to create a new message.
  */
 export const AddWorkRequestSchema: GenMessage<AddWorkRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 4);
+  messageDesc(file_anvil_v1_work, 7);
 
 /**
  * @generated from message anvil.v1.AddWorkResponse
@@ -160,7 +248,7 @@ export type AddWorkResponse = Message<"anvil.v1.AddWorkResponse"> & {
  * Use `create(AddWorkResponseSchema)` to create a new message.
  */
 export const AddWorkResponseSchema: GenMessage<AddWorkResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 5);
+  messageDesc(file_anvil_v1_work, 8);
 
 /**
  * @generated from message anvil.v1.MoveWorkRequest
@@ -182,7 +270,7 @@ export type MoveWorkRequest = Message<"anvil.v1.MoveWorkRequest"> & {
  * Use `create(MoveWorkRequestSchema)` to create a new message.
  */
 export const MoveWorkRequestSchema: GenMessage<MoveWorkRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 6);
+  messageDesc(file_anvil_v1_work, 9);
 
 /**
  * @generated from message anvil.v1.MoveWorkResponse
@@ -195,7 +283,7 @@ export type MoveWorkResponse = Message<"anvil.v1.MoveWorkResponse"> & {
  * Use `create(MoveWorkResponseSchema)` to create a new message.
  */
 export const MoveWorkResponseSchema: GenMessage<MoveWorkResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 7);
+  messageDesc(file_anvil_v1_work, 10);
 
 /**
  * @generated from message anvil.v1.RemoveWorkRequest
@@ -212,7 +300,7 @@ export type RemoveWorkRequest = Message<"anvil.v1.RemoveWorkRequest"> & {
  * Use `create(RemoveWorkRequestSchema)` to create a new message.
  */
 export const RemoveWorkRequestSchema: GenMessage<RemoveWorkRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 8);
+  messageDesc(file_anvil_v1_work, 11);
 
 /**
  * @generated from message anvil.v1.RemoveWorkResponse
@@ -225,7 +313,7 @@ export type RemoveWorkResponse = Message<"anvil.v1.RemoveWorkResponse"> & {
  * Use `create(RemoveWorkResponseSchema)` to create a new message.
  */
 export const RemoveWorkResponseSchema: GenMessage<RemoveWorkResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 9);
+  messageDesc(file_anvil_v1_work, 12);
 
 /**
  * @generated from message anvil.v1.FollowUpRequest
@@ -242,7 +330,7 @@ export type FollowUpRequest = Message<"anvil.v1.FollowUpRequest"> & {
  * Use `create(FollowUpRequestSchema)` to create a new message.
  */
 export const FollowUpRequestSchema: GenMessage<FollowUpRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 10);
+  messageDesc(file_anvil_v1_work, 13);
 
 /**
  * @generated from message anvil.v1.FollowUpResponse
@@ -261,7 +349,7 @@ export type FollowUpResponse = Message<"anvil.v1.FollowUpResponse"> & {
  * Use `create(FollowUpResponseSchema)` to create a new message.
  */
 export const FollowUpResponseSchema: GenMessage<FollowUpResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 11);
+  messageDesc(file_anvil_v1_work, 14);
 
 /**
  * @generated from enum anvil.v1.WorkState
@@ -353,6 +441,17 @@ export const WorkService: GenService<{
     methodKind: "unary";
     input: typeof FollowUpRequestSchema;
     output: typeof FollowUpResponseSchema;
+  },
+  /**
+   * Orchestration on or off for a repository: on, its point of contact's repository session (started or reused) keeps
+   * the queue filled and fields the sessions' questions. Refused with no point of contact that answers everything.
+   *
+   * @generated from rpc anvil.v1.WorkService.SetOrchestration
+   */
+  setOrchestration: {
+    methodKind: "unary";
+    input: typeof SetOrchestrationRequestSchema;
+    output: typeof SetOrchestrationResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_anvil_v1_work, 0);

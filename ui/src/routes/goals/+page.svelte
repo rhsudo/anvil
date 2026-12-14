@@ -12,7 +12,8 @@
 	import { page } from '$app/state';
 	import { ConnectError } from '@connectrpc/connect';
 	import { Badge, Banner, EmptyState, Icon, Toolbar, btn, paneTitle, type Tone } from '@anvil/design-system';
-	import { issue as issues } from '#lib/api.ts';
+	import { issue as issues, work } from '#lib/api.ts';
+	import type { Orchestration } from '../../client/anvil/v1/work_pb.ts';
 	import type { Lane } from '#lib/board.ts';
 	import { board, boardCards, cardHref, loadBoard, type Card } from '#lib/boardCards.svelte.ts';
 	import { folderName } from '#lib/terminals.svelte.ts';
@@ -20,6 +21,32 @@
 	import type { Issue } from '../../client/anvil/v1/issue_pb.ts';
 
 	onMount(() => void loadBoard());
+	// Orchestrate (issue b8edd650): the repositories whose session keeps the work queue filled, live.
+	let orchestrations = $state<Orchestration[]>([]);
+	let orchestrateError = $state('');
+	$effect(() => {
+		const stop = new AbortController();
+		void (async () => {
+			while (!stop.signal.aborted) {
+				try {
+					for await (const r of work.watchWork({}, { signal: stop.signal })) orchestrations = r.orchestrations;
+				} catch {
+					if (stop.signal.aborted) return;
+					await new Promise((r) => setTimeout(r, 2000));
+				}
+			}
+		})();
+		return () => stop.abort();
+	});
+	const orchestrating = (repo: string) => orchestrations.find((o) => o.cwd === repo);
+	async function orchestrate(repo: string, on: boolean) {
+		orchestrateError = '';
+		try {
+			await work.setOrchestration({ cwd: repo, on });
+		} catch (e) {
+			orchestrateError = ConnectError.from(e).rawMessage;
+		}
+	}
 	/** When the board was read: each card's time in its state counts to here. */
 	const now = $derived(board.loaded ? Date.now() : 0);
 	const error = $derived(board.error);
@@ -171,7 +198,7 @@
 
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)]">
 	<Toolbar title="Goals" sub="issue → goal → groups → pull requests" />
-	<div>{#if error}<Banner tone="danger" icon="alert">{error}</Banner>{/if}</div>
+	<div>{#if error}<Banner tone="danger" icon="alert">{error}</Banner>{/if}{#if orchestrateError}<Banner tone="danger" icon="alert">{orchestrateError}</Banner>{/if}</div>
 	{#if loaded && !cards.length}
 		<EmptyState title="None yet" text="Record an issue from Local (New issue), then set up a goal from its page." />
 	{:else}
@@ -193,6 +220,13 @@
 							<span class="min-w-0 truncate font-mono text-[12px] text-muted-foreground" title={repo}>{repo}</span>
 							<!-- Its buttons don't fold the lane. -->
 							<span class="ml-auto flex flex-none items-center gap-2" role="presentation" onclick={(e) => e.preventDefault()}>
+								{#if orchestrating(repo)}
+									{@const o = orchestrating(repo)}
+									<span class="font-mono text-[12px] text-muted-foreground" data-testid="orchestrating">Orchestrating · {o?.queued} of {o?.budget} queued</span>
+									<button type="button" class={btn('ghost')} onclick={() => void orchestrate(repo, false)}>Stop orchestrating</button>
+								{:else}
+									<button type="button" class={btn('ghost')} title="Your point of contact's session keeps the 3 most important issues queued and fields their questions, in inbox threads" onclick={() => void orchestrate(repo, true)}>Orchestrate</button>
+								{/if}
 								{#if bulk.repo === repo}
 									<span class="font-mono text-[12px] text-muted-foreground" data-testid="file-all-progress">Filing {bulk.done} of {bulk.total} on itsaplan</span>
 									<button type="button" class={btn('ghost')} disabled={bulk.stop} onclick={() => (bulk.stop = true)}>{bulk.stop ? 'Stopping…' : 'Stop'}</button>

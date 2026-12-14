@@ -3712,6 +3712,80 @@ async fn notes_first_given_after_the_review_are_kept_and_recorded_as_kept() {
     assert_eq!(to["notes"], notes.as_str(), "{to}");
 }
 
+/// Orchestrate (b8edd650): refused with no point of contact that answers everything; on, it starts the contact's
+/// repository session (and reuses it when switched on again). Only that session gets the queue tools, it queues within
+/// its budget of 6, and off takes them away.
+#[tokio::test]
+async fn the_orchestrator_queues_within_its_budget_and_no_other_session_can() {
+    let a = setup().await;
+    repository(&a);
+    let switch = |on: bool| json!({ "cwd": a.work.path(), "on": on });
+    let why = a
+        .refused("WorkService/SetOrchestration", switch(true))
+        .await;
+    assert!(why.contains("point of contact"), "{why}");
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true } } }),
+    )
+    .await;
+    let r = a.ok("WorkService/SetOrchestration", switch(true)).await;
+    let orchestrator = r["sessionId"].as_str().unwrap().to_owned();
+    session_until(&a.base, &orchestrator, |s| s["purpose"] == "repo").await;
+    a.ok("WorkService/SetOrchestration", switch(false)).await;
+    let r = a.ok("WorkService/SetOrchestration", switch(true)).await;
+    assert_eq!(r["sessionId"], orchestrator.as_str(), "reused");
+
+    let call = |who: String, name: &'static str, args: Value| {
+        let (socket, token) = (a.socket(), a.token());
+        async move { mcp(&socket, &token, &who, name, args).await }
+    };
+    let other = start_repo(&a, "pi", a.work.path()).await;
+    let refused = call(other, "queue_list", json!({})).await;
+    assert!(
+        refused.contains("Only the orchestrating session"),
+        "{refused}"
+    );
+
+    let mut queued = vec![];
+    for _ in 0..7 {
+        queued.push(issue(&a, true).await);
+    }
+    for id in &queued[..6] {
+        let got = call(
+            orchestrator.clone(),
+            "queue_add",
+            json!({ "issue": id, "one_shot": true }),
+        )
+        .await;
+        assert!(got.starts_with("queued"), "{got}");
+    }
+    let spent = call(
+        orchestrator.clone(),
+        "queue_add",
+        json!({ "issue": queued[6], "one_shot": true }),
+    )
+    .await;
+    assert!(spent.contains("budget is spent"), "{spent}");
+    let list = call(orchestrator.clone(), "queue_list", json!({})).await;
+    assert!(
+        list.contains("0 of your budget of 6 left")
+            && list.matches("- queued · one-shot").count() == 6,
+        "{list}"
+    );
+    let got = call(
+        orchestrator.clone(),
+        "queue_remove",
+        json!({ "issue": queued[0] }),
+    )
+    .await;
+    assert!(got.starts_with("removed"), "{got}");
+
+    a.ok("WorkService/SetOrchestration", switch(false)).await;
+    let off = call(orchestrator, "queue_list", json!({})).await;
+    assert!(off.contains("Only the orchestrating session"), "{off}");
+}
+
 /// A repository session of `kind` started from `cwd`.
 async fn start_repo(a: &Anvil, kind: &str, cwd: &Path) -> String {
     let r = a

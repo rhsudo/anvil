@@ -429,6 +429,30 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
+    /// Orchestration on or off for the repository at `cwd`: on, the orchestrating session's id.
+    pub async fn set_orchestration(&self, cwd: &str, on: bool) -> Result<String, AppError> {
+        let msg = goal::SetOrchestration {
+            cwd: cwd.to_owned(),
+            on,
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// The orchestrator `session` queues an issue of its repository: what's left of its budget.
+    pub async fn orchestrator_add(
+        &self,
+        session: &str,
+        issue_id: &str,
+        one_shot: bool,
+    ) -> Result<String, AppError> {
+        let msg = goal::OrchestratorAdd {
+            session: session.to_owned(),
+            issue_id: issue_id.to_owned(),
+            one_shot,
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
     /// Starts a New issue session for the goal's repository; its saved issue joins the head of that queue.
     pub async fn follow_up(&self, goal_id: &str) -> Result<String, AppError> {
         let msg = goal::FollowUp {
@@ -1141,6 +1165,16 @@ pub mod goal {
         pub issue_id: String,
         pub to: usize,
     }
+    pub struct SetOrchestration {
+        pub cwd: String,
+        pub on: bool,
+    }
+    /// The orchestrator `session` queues an issue of its repository, within its budget.
+    pub struct OrchestratorAdd {
+        pub session: String,
+        pub issue_id: String,
+        pub one_shot: bool,
+    }
     pub struct RemoveWork {
         pub issue_id: String,
     }
@@ -1204,6 +1238,9 @@ pub mod goal {
         AddWork => Result<(), AppError>;
         MoveWork => Result<(), AppError>;
         RemoveWork => Result<(), AppError>;
+        // Starts a CLI.
+        SetOrchestration => Result<String, AppError>, timeout = INFINITY;
+        OrchestratorAdd => Result<String, AppError>;
         // Starts a CLI.
         FollowUp => Result<String, AppError>, timeout = INFINITY;
         Cover => Result<usize, AppError>;

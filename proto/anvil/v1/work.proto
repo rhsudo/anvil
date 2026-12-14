@@ -16,6 +16,9 @@ service WorkService {
   // Starts a New issue session for a goal's repository: its saved issue joins the head of that repository's queue,
   // as its own goal and pull request.
   rpc FollowUp(FollowUpRequest) returns (FollowUpResponse);
+  // Orchestration on or off for a repository: on, its point of contact's repository session (started or reused) keeps
+  // the queue filled and fields the sessions' questions. Refused with no point of contact that answers everything.
+  rpc SetOrchestration(SetOrchestrationRequest) returns (SetOrchestrationResponse);
 }
 
 enum WorkState {
@@ -49,6 +52,29 @@ message WatchWorkRequest {}
 
 message WatchWorkResponse {
   repeated WorkRepository repositories = 1;
+  // The repositories whose orchestration is on.
+  repeated Orchestration orchestrations = 2;
+}
+
+// A repository whose session keeps its queue filled.
+message Orchestration {
+  string cwd = 1;
+  // The repository session that orchestrates.
+  string session_id = 2;
+  // How many issues it may queue this time on, and how many it has.
+  uint32 budget = 3;
+  uint32 queued = 4;
+}
+
+message SetOrchestrationRequest {
+  // A folder in the repository.
+  string cwd = 1;
+  bool on = 2;
+}
+
+message SetOrchestrationResponse {
+  // The orchestrating session, when on.
+  string session_id = 1;
 }
 
 message AddWorkRequest {

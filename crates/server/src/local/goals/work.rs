@@ -13,8 +13,8 @@ use crate::actors::AppError;
 use crate::local::ledger::{self, Actor, Change, Subject};
 use crate::otp::{Ctx, HandleCall, Reply};
 use crate::proto::anvil::v1::{
-    Agent, AgentKind, WatchTerminalsResponse, WatchWorkResponse, WorkItem, WorkRepository,
-    WorkState,
+    Agent, AgentKind, Orchestration, WatchTerminalsResponse, WatchWorkResponse, WorkItem,
+    WorkRepository, WorkState,
 };
 use anvil_core::local::terminal::Kind;
 use tokio::sync::watch;
@@ -26,6 +26,9 @@ pub(super) fn watch_ledger(mut rx: watch::Receiver<u64>, me: &Ctx<GoalsServer>) 
         |got| Info::Ledger(got.ok().flatten()),
     );
 }
+
+/// How many issues an orchestrator may queue each time its switch goes on.
+const BUDGET: i64 = 6;
 
 /// An item's state, as `work_queue.state` stores it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -110,7 +113,126 @@ impl GoalsServer {
                 });
             }
         }
+        let on: Vec<(String, String, i64, i64)> = sqlx::query_as(
+            "SELECT cwd, session_id, budget, queued FROM orchestration ORDER BY cwd",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        out.orchestrations = on
+            .into_iter()
+            .map(|(cwd, session_id, budget, queued)| Orchestration {
+                cwd,
+                session_id,
+                budget: u32::try_from(budget).unwrap_or_default(),
+                queued: u32::try_from(queued).unwrap_or_default(),
+                ..Default::default()
+            })
+            .collect();
         Ok(out)
+    }
+
+    /// Orchestration on (its point of contact's repository session, reused or started, keeps the queue filled) or off.
+    async fn set_orchestration(&self, cwd: &str, on: bool) -> Result<String, AppError> {
+        let repo = crate::local::main_checkout(cwd).await?;
+        if !on {
+            sqlx::query("DELETE FROM orchestration WHERE cwd = ?")
+                .bind(&repo)
+                .execute(&self.pool)
+                .await?;
+            return Ok(String::new());
+        }
+        let Some(c) = crate::actors::contact(&self.pool)
+            .await?
+            .filter(|c| c.decides)
+        else {
+            return Err(AppError::Precondition(
+                "Orchestration needs a point of contact that answers everything: set one in Settings › Terminals."
+                    .into(),
+            ));
+        };
+        let session = match self.terminals.repo_session(&repo, c.kind) {
+            Some(s) => s,
+            None => {
+                let skill = self.terminals.cli().skill_file(c.kind, "orchestrator");
+                self.terminals
+                    .start_session(crate::local::terminals::StartSession {
+                        kind: c.kind.as_str().to_owned(),
+                        cwd: repo.clone(),
+                        prompt: format!(
+                            "You orchestrate this repository's work queue (Anvil's Orchestrate switch). Read {} and \
+                             follow it.",
+                            skill.display()
+                        ),
+                        command: self.terminals.command(c.kind).await?,
+                        model: String::new(),
+                        size: (0, 0),
+                        purpose: crate::local::terminals::REPO.to_owned(),
+                        issue_type: String::new(),
+                        resume: String::new(),
+                    })
+                    .await?
+                    .id
+            }
+        };
+        sqlx::query(
+            "INSERT INTO orchestration (cwd, session_id, budget, queued, on_ms) VALUES (?, ?, ?, 0, ?) \
+             ON CONFLICT (cwd) DO UPDATE SET session_id = excluded.session_id, budget = excluded.budget, \
+             queued = 0, on_ms = excluded.on_ms",
+        )
+        .bind(&repo)
+        .bind(&session)
+        .bind(BUDGET)
+        .bind(now_ms())
+        .execute(&self.pool)
+        .await?;
+        Ok(session)
+    }
+
+    /// The orchestrator `session` queues an issue of its own repository, while its budget lasts.
+    async fn orchestrator_add(
+        &self,
+        session: &str,
+        issue_id: &str,
+        one_shot: bool,
+    ) -> Result<String, AppError> {
+        let row: Option<(String, i64, i64)> =
+            sqlx::query_as("SELECT cwd, budget, queued FROM orchestration WHERE session_id = ?")
+                .bind(session)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some((repo, budget, queued)) = row else {
+            return Err(AppError::Precondition(
+                "Only the orchestrating session queues work, while its repository's Orchestrate switch is on."
+                    .into(),
+            ));
+        };
+        if queued >= budget {
+            return Err(AppError::Precondition(format!(
+                "Your budget is spent: {queued} issues queued since the switch went on. Queue nothing more, and say so \
+                 in the Orchestration thread."
+            )));
+        }
+        let got = self.workable(issue_id).await?;
+        let theirs = got
+            .issue
+            .as_option()
+            .map(|i| i.cwd.clone())
+            .unwrap_or_default();
+        let theirs = crate::local::main_checkout(&theirs).await.unwrap_or(theirs);
+        if !crate::local::terminals::same_folder(&theirs, &repo) {
+            return Err(AppError::Invalid(
+                "That issue is another repository's: queue only your own repository's.".into(),
+            ));
+        }
+        self.add_work(issue_id, false, one_shot).await?;
+        sqlx::query("UPDATE orchestration SET queued = queued + 1 WHERE cwd = ?")
+            .bind(&repo)
+            .execute(&self.pool)
+            .await?;
+        Ok(format!(
+            "queued; {} of your budget of {budget} left.",
+            budget - queued - 1
+        ))
     }
 
     pub(super) async fn publish_work(&self) {
@@ -409,6 +531,32 @@ impl HandleCall<goal::AddWork> for GoalsServer {
         me: &Ctx<Self>,
     ) -> Reply<Self, goal::AddWork> {
         let r = self.add_work(&m.issue_id, m.next, m.one_shot).await;
+        self.run_queue(me).await;
+        Reply::now(r)
+    }
+}
+
+impl HandleCall<goal::SetOrchestration> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::SetOrchestration,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::SetOrchestration> {
+        let r = self.set_orchestration(&m.cwd, m.on).await;
+        self.publish_work().await;
+        Reply::now(r)
+    }
+}
+
+impl HandleCall<goal::OrchestratorAdd> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::OrchestratorAdd,
+        me: &Ctx<Self>,
+    ) -> Reply<Self, goal::OrchestratorAdd> {
+        let r = self
+            .orchestrator_add(&m.session, &m.issue_id, m.one_shot)
+            .await;
         self.run_queue(me).await;
         Reply::now(r)
     }
