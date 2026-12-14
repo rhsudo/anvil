@@ -576,6 +576,19 @@ fn group_tools() -> Vec<Tool> {
     let none = json!({ "type": "object", "properties": {} });
     vec![
         tool(
+            "propose_steps",
+            "A one-shot's group (its brief lists no steps): before changing anything, propose your plan (markdown) with \
+             each step on its own line, `- [ ] <what to do> — verify: `<command>`` (or `— verify: evidence`). Anvil \
+             refuses it at once with every issue; a valid plan waits for the reader's decision. Approved, its step \
+             lines are the group's steps: complete_step each in order. Denied: revise with the feedback and propose \
+             again.",
+            json!({
+                "type": "object",
+                "properties": { "markdown": { "type": "string", "description": "The plan, with its step lines." } },
+                "required": ["markdown"]
+            }),
+        ),
+        tool(
             "group_status",
             "This group's steps (id, text, verify command, done, the last verify output) and the next open step.",
             none,
@@ -1278,6 +1291,7 @@ impl Mcp {
             "propose_interview" => "interview",
             "propose_facts" => "facts",
             "propose_plan" => "plan",
+            "propose_steps" => "draft",
             _ => {
                 return Err(McpError::invalid_params(
                     format!("No tool named {name}"),
@@ -1285,19 +1299,24 @@ impl Mcp {
                 ));
             }
         };
-        if !self
-            .is_one_of(
-                &session,
-                &[
-                    crate::local::terminals::SETUP,
-                    crate::local::terminals::REPO,
-                ],
-            )
-            .await
-        {
+        let purposes: &[&str] = match kind {
+            "draft" => &[
+                crate::local::terminals::GROUP,
+                crate::local::terminals::REPO,
+            ],
+            _ => &[
+                crate::local::terminals::SETUP,
+                crate::local::terminals::REPO,
+            ],
+        };
+        if !self.is_one_of(&session, purposes).await {
             return Err(McpError::invalid_request(
                 format!(
-                    "{name} works only in a running goal setup or repository session started by Anvil."
+                    "{name} works only in a running {} session started by Anvil.",
+                    match kind {
+                        "draft" => "group or repository",
+                        _ => "goal setup or repository",
+                    }
                 ),
                 None,
             ));
@@ -1310,6 +1329,16 @@ impl Mcp {
                     .await
             }
             "facts" => self.goals.propose_facts(&session, &args["facts"]).await,
+            "draft" => {
+                let md = args["markdown"].as_str().unwrap_or_default();
+                match self.goals.propose_draft(&session, md).await {
+                    Ok(Some(p)) => Ok(p),
+                    Ok(None) => Err(AppError::Precondition(
+                        "No group of yours is running: propose_steps is for a one-shot's group session.".into(),
+                    )),
+                    Err(e) => Err(e),
+                }
+            }
             _ => {
                 let md = args["markdown"].as_str().unwrap_or_default();
                 self.goals.propose_plan(&session, md).await

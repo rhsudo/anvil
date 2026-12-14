@@ -518,7 +518,7 @@ impl Goals {
             .map(|(goal, _)| goal)
     }
 
-    /// One-shot on a saved issue: a ready goal of one group, whose session starts in plan mode; `open_pr` pushes the
+    /// One-shot on a saved issue: a ready goal of one group, whose session proposes its plan first (propose_steps); `open_pr` pushes the
     /// branch and opens its PR first.
     pub async fn one_shot(
         &self,
@@ -3070,6 +3070,16 @@ pub fn reply(kind: &str, answer: &Answer) -> String {
         ("facts", _) => with_feedback(
             "revise: the reader commented on the facts. Revise them with the feedback and call propose_facts \
              again."
+                .into(),
+        ),
+        ("draft", Decision::DECISION_APPROVE | Decision::DECISION_APPROVE_WITH_FEEDBACK) => with_feedback(
+            "approved: your plan's step lines are the group's steps now. Work them in order and complete_step each \
+             (group_status lists them)."
+                .into(),
+        ),
+        ("draft", _) => with_feedback(
+            "denied: revise the plan with the reader's feedback and call propose_steps again. Change nothing until \
+             it's approved."
                 .into(),
         ),
         ("plan", Decision::DECISION_APPROVE) => {

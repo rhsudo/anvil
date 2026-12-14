@@ -24,7 +24,7 @@ Never ask about how to build it (names, layout, tests), red CI or review finding
 
 The goal's plan, which the reader approved, is this group's plan: read the brief and the code it touches, then start on the steps. No plan mode and no approval. Call **record_plan** with how you will go about the group (short markdown): it shows on the goal page, for the reader following along. A blocker (a question only the reader can answer) goes to the inbox with **inbox_send**; everything else, decide, and record a departure from the plan with **record_deviation**.
 
-A one-shot's brief lists no steps: you start in plan mode and write them. Put each in your plan on its own line, as `- [ ] <what to do> — verify: `<command>`` (or `— verify: evidence` for what you check yourself and report). Anvil refuses a plan without them, and once the plan is approved its step lines become the group's steps, 1.1, 1.2… in order.
+A one-shot's brief lists no steps: you write them. Read the issue and the code, change nothing yet, and propose your plan with **propose_steps** (in pi, leave plan mode with exit_plan_mode); it waits for the reader's decision, and complete_step refuses until it's approved. Put each step in your plan on its own line, as `- [ ] <what to do> — verify: `<command>`` (or `— verify: evidence` for what you check yourself and report). Anvil refuses a plan without them, and once the plan is approved its step lines become the group's steps, 1.1, 1.2… in order.
 
 ## 2. Work the steps in order
 

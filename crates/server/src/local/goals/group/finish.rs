@@ -792,7 +792,7 @@ impl GoalsServer {
         let r = self.running(session).await?;
         if !self.has_steps(&r.goal, r.n).await? {
             return Err(AppError::Precondition(
-                "This group has no steps yet: leave plan mode with your plan and pass its steps first.".into(),
+                "This group has no steps yet: propose your plan with its steps (propose_steps) and wait for its approval first.".into(),
             ));
         }
         if let Some((id, _)) = self.next_step(&r.goal, r.n).await? {

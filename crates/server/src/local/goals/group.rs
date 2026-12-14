@@ -273,8 +273,8 @@ struct StartJob {
     stages: Vec<(String, String)>,
     /// The repository session that works on the group itself; `None`: a group session is started for it.
     driver: Option<String>,
-    /// A one-shot's group has no steps yet: its plan, in plan mode, writes them and waits for the reader. A group of
-    /// the goal's approved plan starts working at once.
+    /// A one-shot's group has no steps yet: its plan writes them and waits for the reader (propose_steps; pi in its plan
+    /// mode). A group of the goal's approved plan starts working at once.
     plan_mode: bool,
     /// The goal's worktree, branch and open PR from an earlier group: every group of a goal works in them.
     shared: Option<Shared>,
@@ -369,10 +369,12 @@ impl StartJob {
             }
         }
         self.write_copy(&path).await?;
+        // pi's plan mode is Anvil's own extension, ended by its tool. Claude Code's ends in a dialog and a permission mode
+        // Anvil can't set, so a Claude one-shot proposes its plan with propose_steps instead and keeps the Settings
+        // command's mode throughout.
         let flag = match (self.plan_mode, self.kind) {
-            (false, _) => "",
             (true, Kind::Pi) => " --plan",
-            (true, _) => " --permission-mode plan",
+            _ => "",
         };
         // Plan mode on the first start only: a restart resumes with the Settings command, after the plan.
         let command = format!(
@@ -655,7 +657,8 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
             out += &format!("- {}\n", c.text);
         }
     }
-    out += "\n## Your plan\n\nLeave plan mode with your plan: it waits for the reader's approval in Anvil, and \
+    out += "\n## Your plan\n\nRead the issue and the code, change nothing yet, and propose your plan with its step lines: \
+            propose_steps (in pi, leave plan mode with exit_plan_mode). It waits for the reader's approval in Anvil, and \
             complete_step refuses until then. group_status shows the decision and its feedback.\n";
     out += "\n## How to finish\n\n\
             1. Work the steps in order. Commit as yourself, with no Co-Authored-By trailers.\n\
@@ -1108,7 +1111,7 @@ impl GoalsServer {
         session: &str,
         markdown: &str,
     ) -> Result<Option<Proposal>, AppError> {
-        // Only "no running group" means no gate; any other error (the database) refuses, so plan mode holds.
+        // Only "no running group" means no gate; any other error (the database) refuses, so the plan isn't taken.
         let r = match self.running(session).await {
             Ok(r) => r,
             Err(AppError::Precondition(_)) => return Ok(None),
@@ -1117,7 +1120,7 @@ impl GoalsServer {
         let markdown = markdown.trim();
         if markdown.is_empty() {
             return Err(AppError::Invalid(
-                "The plan is empty: write it, then leave plan mode.".into(),
+                "The plan is empty: write it, then propose it.".into(),
             ));
         }
         // A one-shot's group has no steps: its plan's step lines become them once approved.
@@ -1134,7 +1137,7 @@ impl GoalsServer {
             Some(plan::steps(markdown, r.n as u32).map_err(|issues| {
                 AppError::Invalid(format!(
                     "refused: this group has no steps yet, so your plan's step lines become them, and the plan \
-                     has {} issue(s). Fix every one and leave plan mode again.\n\n{}",
+                     has {} issue(s). Fix every one and propose it again.\n\n{}",
                     issues.len(),
                     plan::issues_text(&issues)
                 ))
@@ -2700,7 +2703,7 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
                     .is_ok_and(|s| s.is_some()) => {}
             Ok(_) => {
                 return Reply::now(Err(AppError::Precondition(
-                    "The plan is not approved in Anvil yet: leave plan mode with your plan (ExitPlanMode, or \
+                    "The plan is not approved in Anvil yet: propose it with its step lines (propose_steps, or \
                      exit_plan_mode in pi), and wait for the reader."
                         .into(),
                 )));
