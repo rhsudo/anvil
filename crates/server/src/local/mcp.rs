@@ -26,7 +26,7 @@ use crate::forgejo::host::Secret;
 use crate::local::goals::Goals;
 use crate::local::issues::{Answer, Issues};
 use crate::local::ledger::Actor;
-use crate::local::terminals::Terminals;
+use crate::local::terminals::{Terminals, same_folder};
 use crate::otp::Handle;
 use crate::proto::anvil::v1::{Decision, Issue};
 use crate::review::pr::{GetChecks, GetJobLog, PrActor};
@@ -699,12 +699,14 @@ fn ledger_tools() -> Vec<Tool> {
              interview, facts, plan, itsaplan write), the manual steps groups asked the reader to tick and red CI \
              cards, each with its kind, its issue, PR or goal, when it arrived and what it waits on; then the threads \
              elsewhere that tag you, the running sessions you can tag, and a last line counting what waits in other \
-             repositories. With `thread`: its messages, oldest first.",
+             repositories. With `thread`: its messages, oldest first. With `proposal` (the point of contact that \
+             answers everything): that session's waiting proposal in full, to decide with decide.",
             json!({
                 "type": "object",
                 "properties": {
                     "thread": { "type": "string", "description": "A thread's id, to read its messages." },
-                    "repository": { "type": "string", "description": "A folder in the repository whose threads to list; this session's when left out." }
+                    "repository": { "type": "string", "description": "A folder in the repository whose threads to list; this session's when left out." },
+                    "proposal": { "type": "string", "description": "The point of contact that answers everything: a proposing session's id, to read its waiting proposal in full (the plan, the interview's questions, the facts) before you decide it." }
                 }
             }),
         ),
@@ -2610,8 +2612,9 @@ impl Mcp {
     /// `goal_covers`: each named issue resolved, then recorded on the goal this session drives.
     /// `decide`: the point of contact that answers everything decides a waiting proposal in the reader's place,
     /// recorded as its own decision. Only that session, only for its repository, never its own proposal.
-    async fn decide(&self, args: &serde_json::Value, session: &str) -> Result<String, AppError> {
-        use crate::proto::anvil::v1::Decision;
+    /// The folder of `session` when it is the point of contact that answers everything (Settings › Terminals);
+    /// refused otherwise.
+    async fn contact_cwd(&self, session: &str) -> Result<String, AppError> {
         let refused = || {
             AppError::Precondition(
                 "Only the point of contact that answers everything decides in the reader's place (Settings › \
@@ -2628,6 +2631,60 @@ impl Mcp {
         }) else {
             return Err(refused());
         };
+        Ok(cwd)
+    }
+
+    /// The proposal waiting in session `target`, for the point of contact `session` running in `cwd`: never its own,
+    /// never another repository's.
+    async fn contact_proposal(
+        &self,
+        session: &str,
+        cwd: &str,
+        target: &str,
+    ) -> Result<crate::proto::anvil::v1::Proposal, AppError> {
+        if target == session {
+            return Err(AppError::Invalid(
+                "Your own proposal waits for the reader: you don't decide it.".into(),
+            ));
+        }
+        let proposal = self
+            .issues
+            .watch()
+            .borrow()
+            .proposals
+            .iter()
+            .find(|p| p.session_id == target)
+            .cloned();
+        let Some(p) = proposal else {
+            return Err(AppError::Invalid(format!(
+                "No proposal waits in session {target}: inbox_read lists what waits."
+            )));
+        };
+        let repo = crate::local::main_checkout(cwd).await?;
+        let theirs = self
+            .terminals
+            .watch()
+            .borrow()
+            .sessions
+            .iter()
+            .find(|s| s.id == target)
+            .map(|s| s.cwd.clone())
+            .unwrap_or_default();
+        let theirs = crate::local::main_checkout(&theirs)
+            .await
+            .unwrap_or_default();
+        if !crate::local::terminals::same_folder(&theirs, &repo) {
+            return Err(AppError::Invalid(
+                "That proposal is another repository's: its own point of contact decides it."
+                    .into(),
+            ));
+        }
+        Ok(p)
+    }
+
+    async fn decide(&self, args: &serde_json::Value, session: &str) -> Result<String, AppError> {
+        use crate::proto::anvil::v1::Decision;
+        let cwd = self.contact_cwd(session).await?;
         if let Some(correction) = args["correction"].as_str().filter(|c| !c.trim().is_empty()) {
             if args["decision"].as_str() != Some("approve") {
                 return Err(AppError::Invalid(
@@ -2657,43 +2714,7 @@ impl Mcp {
             ));
         }
         let target = args["session"].as_str().unwrap_or_default().trim();
-        if target == session {
-            return Err(AppError::Invalid(
-                "Your own proposal waits for the reader: you don't decide it.".into(),
-            ));
-        }
-        let proposal = self
-            .issues
-            .watch()
-            .borrow()
-            .proposals
-            .iter()
-            .find(|p| p.session_id == target)
-            .cloned();
-        let Some(p) = proposal else {
-            return Err(AppError::Invalid(format!(
-                "No proposal waits in session {target}: inbox_read lists what waits."
-            )));
-        };
-        let repo = crate::local::main_checkout(&cwd).await?;
-        let theirs = self
-            .terminals
-            .watch()
-            .borrow()
-            .sessions
-            .iter()
-            .find(|s| s.id == target)
-            .map(|s| s.cwd.clone())
-            .unwrap_or_default();
-        let theirs = crate::local::main_checkout(&theirs)
-            .await
-            .unwrap_or_default();
-        if !crate::local::terminals::same_folder(&theirs, &repo) {
-            return Err(AppError::Invalid(
-                "That proposal is another repository's: its own point of contact decides it."
-                    .into(),
-            ));
-        }
+        let p = self.contact_proposal(session, &cwd, target).await?;
         let feedback = args["feedback"].as_str().unwrap_or_default().trim();
         let decision = match (args["decision"].as_str(), feedback.is_empty()) {
             (Some("approve"), true) => Decision::DECISION_APPROVE,
@@ -3086,6 +3107,17 @@ impl Mcp {
         use crate::local::inbox::{Message, Question};
         let field = |k: &str| args[k].as_str().unwrap_or_default().trim().to_owned();
         let thread = field("thread");
+        let proposal = field("proposal");
+        if name == "inbox_read" && !proposal.is_empty() {
+            let cwd = self.contact_cwd(session).await?;
+            let p = self.contact_proposal(session, &cwd, &proposal).await?;
+            if p.kind == "itsaplan" {
+                return Err(AppError::Invalid(
+                    "Writes to itsaplan stay the reader's: the Inbox page shows them.".into(),
+                ));
+            }
+            return Ok(proposal_text(&p));
+        }
         if name == "inbox_send" {
             let tags: Vec<String> = match &args["tags"] {
                 serde_json::Value::Null => vec![],
@@ -3205,7 +3237,10 @@ impl Mcp {
         let items = inbox_items(&inbox, &proposals, &sessions);
         let mut out =
             format!("Inbox of {repo}: everything the Inbox page shows for it, oldest first.\n");
-        let here: Vec<_> = items.iter().filter(|i| i.repo == repo).collect();
+        let here: Vec<_> = items
+            .iter()
+            .filter(|i| same_folder(&i.repo, &repo))
+            .collect();
         if here.is_empty() {
             out.push_str("(nothing)\n");
         }
@@ -3219,7 +3254,7 @@ impl Mcp {
             .threads
             .iter()
             .filter(|t| {
-                t.repo != repo
+                !same_folder(&t.repo, &repo)
                     && t.messages
                         .iter()
                         .any(|m| m.tags.iter().any(|g| g.session_id == session))
@@ -3240,12 +3275,61 @@ impl Mcp {
             };
             out.push_str(&format!("- {}: {name}\n", s.id));
         }
-        let elsewhere = items.iter().filter(|i| i.repo != repo && i.waiting).count();
+        let elsewhere = items
+            .iter()
+            .filter(|i| !same_folder(&i.repo, &repo) && i.waiting)
+            .count();
         out.push_str(&format!(
             "\n{elsewhere} waiting for the reader in other repositories (inbox_read with `repository` lists them).\n"
         ));
         Ok(out)
     }
+}
+
+/// A waiting proposal in full, for the point of contact that decides it: its kind, title and markdown, then an
+/// interview's questions or the facts, each with the id `decide` takes.
+fn proposal_text(p: &crate::proto::anvil::v1::Proposal) -> String {
+    let mut out = format!(
+        "{} proposal from session {}, put up {}: {}\n\n{}\n",
+        p.kind,
+        p.session_id,
+        p.at,
+        p.title,
+        p.body.trim()
+    );
+    let json: serde_json::Value = serde_json::from_str(&p.json).unwrap_or_default();
+    match p.kind.as_str() {
+        "interview" => {
+            out += "\n## Questions (answer each with decide's `answers`: {question: its id, answer})\n\n";
+            for q in json["questions"].as_array().into_iter().flatten() {
+                out += &format!(
+                    "- {}: {}\n",
+                    q["id"].as_str().unwrap_or_default(),
+                    q["prompt"].as_str().unwrap_or_default()
+                );
+                for o in q["options"].as_array().into_iter().flatten() {
+                    out += &format!("  - {}\n", o["label"].as_str().unwrap_or_default());
+                }
+            }
+        }
+        "facts" => {
+            out += "\n## Facts\n\n";
+            for f in json["facts"].as_array().into_iter().flatten() {
+                out += &format!(
+                    "- {}{}: {}\n",
+                    f["id"].as_str().unwrap_or_default(),
+                    if f["automated"] == true {
+                        " (automated)"
+                    } else {
+                        ""
+                    },
+                    f["text"].as_str().unwrap_or_default()
+                );
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 /// One row of the inbox as `inbox_read` lists it: what the Inbox page shows, never a body, a key or a token.
@@ -3316,7 +3400,7 @@ fn inbox_items(
             repo: s.repo.clone(),
             kind,
             subject,
-            what: format!("{} (from {from})", p.title),
+            what: format!("{} (from {from}, session {})", p.title, p.session_id),
             at: p.at.clone(),
             waits: "the reader's decision on the Inbox page".to_owned(),
             waiting: true,

@@ -5315,8 +5315,32 @@ async fn the_point_of_contact_decides_a_waiting_proposal_only_when_it_answers_ev
                             "answers": [{ "question": "q1", "answer": "Changes" }] });
     let refused = decide_as(contact.clone(), interview.clone()).await;
     assert!(refused.contains("Only the point of contact"), "{refused}");
+    let read = |who: String| {
+        let (socket, token, session) = (a.socket(), a.token(), session.clone());
+        async move {
+            mcp(
+                &socket,
+                &token,
+                &who,
+                "inbox_read",
+                json!({ "proposal": session }),
+            )
+            .await
+        }
+    };
+    let refused = read(contact.clone()).await;
+    assert!(refused.contains("Only the point of contact"), "{refused}");
 
     set(true).await;
+    // It reads what it decides: the questions, each with the id decide takes.
+    let got = read(contact.clone()).await;
+    assert!(
+        got.starts_with(&format!("interview proposal from session {session}"))
+            && got.contains("- q1: Which tab?\n  - Changes"),
+        "{got}"
+    );
+    let listed = mcp(&a.socket(), &a.token(), &contact, "inbox_read", json!({})).await;
+    assert!(listed.contains(&format!("session {session})")), "{listed}");
     let got = decide_as(contact.clone(), interview).await;
     assert!(got.starts_with("decided"), "{got}");
     let got = q.await.unwrap();
@@ -5324,6 +5348,8 @@ async fn the_point_of_contact_decides_a_waiting_proposal_only_when_it_answers_ev
 
     let f = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
     waiting(&a, &session, "facts").await;
+    let got = read(contact.clone()).await;
+    assert!(got.contains("## Facts\n\n- "), "{got}");
     let got = decide_as(
         contact.clone(),
         json!({ "session": session, "decision": "approve", "feedback": "" }),

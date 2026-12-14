@@ -307,7 +307,7 @@ impl NotifyServer {
             };
             self.contacts.insert(contact.clone());
             self.pending.entry(contact).or_default().push(format!(
-                "{kind} waits on you in session {}: read it with inbox_read and decide it with decide",
+                "{kind} waits on you in session {0}: read it with inbox_read (proposal {0}) and decide it with decide",
                 p.session_id
             ));
             me.send_after(Duration::ZERO, Info::Flush);
