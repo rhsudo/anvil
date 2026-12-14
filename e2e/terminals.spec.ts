@@ -152,6 +152,23 @@ test('an agent terminal runs in the dock, survives a reload and a second tab, an
 		await expect(split).toHaveCount(0);
 		await expect(dock.getByTestId('terminal')).toHaveCount(1);
 
+		// Split, each half ends its own session: Stop in the pinned Shell's half stops Shell, not the one shown.
+		await tabsRow.getByRole('tab', { name: 'Shell' }).click();
+		await dock.getByRole('button', { name: 'Split the dock' }).click();
+		await tabsRow.getByRole('tab', { name: 'fix the bug' }).click();
+		await expect(split.getByTestId('terminal')).toHaveCount(2);
+		await expect(split.getByRole('region', { name: 'fix the bug' }).getByRole('button', { name: 'Stop' })).toBeVisible();
+		await split.getByRole('region', { name: 'Shell' }).getByRole('button', { name: 'Stop' }).click();
+		await expect(page.getByTestId('terminal-count')).toHaveText('terminals 1');
+		await expect(split).toHaveCount(0);
+		await expect(dock.getByRole('button', { name: 'Switch session' })).toContainText('fix the bug');
+		await expect(screen(page)).toContainText('you said: hello');
+		// A second shell, so two run again.
+		await dock.getByRole('button', { name: 'New session' }).click();
+		await dock.getByLabel('Shell').check();
+		await dock.getByRole('button', { name: 'Start' }).click();
+		await expect(page.getByTestId('terminal-count')).toHaveText('terminals 2');
+
 		// The status bar's terminals menu shows any running session in the dock.
 		await page.getByTestId('terminal-count').click();
 		await page.getByRole('menuitem', { name: 'fix the bug' }).click();
@@ -161,9 +178,9 @@ test('an agent terminal runs in the dock, survives a reload and a second tab, an
 		await dock.getByRole('button', { name: 'Switch session' }).click();
 		await page.getByRole('menuitem', { name: 'All sessions' }).click();
 		await dock.getByRole('button', { name: 'Stop all' }).click();
-		await expect(row.filter({ hasText: 'ended' })).toHaveCount(2);
+		await expect(row.filter({ hasText: 'ended' })).toHaveCount(3);
 		await expect(page.getByTestId('terminal-count')).toHaveCount(0);
-		for (let n = 2; n > 0; n--) {
+		for (let n = 3; n > 0; n--) {
 			await row.first().getByRole('button', { name: 'Dismiss' }).click();
 			await expect(row).toHaveCount(n - 1);
 		}
