@@ -40,7 +40,7 @@ use crate::review::queue::{Account, QueueActor};
 /// The settings key for the options last used.
 const OPTIONS: &str = "ai_review";
 /// How long one review may take; Cancel ends it sooner.
-const LIMIT: Duration = Duration::from_secs(30 * 60);
+const LIMIT: Duration = Duration::from_secs(60 * 60);
 const DIFF_ONLY: &str =
     "pi sees only the diff: add this repository on Local to let it read the code.";
 

@@ -22,8 +22,8 @@ use crate::ai::agent::{Agent, Priority, Quick};
 use crate::ai::illustration_check::{Sheet, check};
 
 /// The writer may take as long as a guide's section needs; a critique or a repair, the donor's 240 s.
-const WRITE_LIMIT: Duration = Duration::from_secs(10 * 60);
-const REVIEW_LIMIT: Duration = Duration::from_secs(240);
+const WRITE_LIMIT: Duration = Duration::from_secs(60 * 60);
+const REVIEW_LIMIT: Duration = Duration::from_secs(60 * 60);
 
 /// One model call: a system prompt, the content, and images (PNG) the model sees with it; the reply's JSON text.
 pub trait Ask {
