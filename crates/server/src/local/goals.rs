@@ -1974,6 +1974,7 @@ impl GoalsServer {
             corrections.push(GoalCorrection {
                 created_ms,
                 replaces,
+                html: anvil_core::markdown::render(&text, &Default::default(), 3),
                 text,
                 issue_id: issue,
                 accepted,

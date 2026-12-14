@@ -362,7 +362,10 @@
 								{#each got.corrections as c (c.createdMs)}
 									<li data-testid="correction">
 										<span class="text-muted-foreground">{new Date(Number(c.createdMs)).toLocaleDateString()}:</span>
-										{c.text}
+										<div {@attach fences} class="anvil-markdown">
+											<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
+											{@html c.html}
+										</div>
 										{#if c.replaces}<span class="text-muted-foreground">(replaces “{c.replaces}”)</span>{/if}
 										{#if c.accepted}
 											<span class="text-muted-foreground">· Accepted: the verifier checks this wording.</span>

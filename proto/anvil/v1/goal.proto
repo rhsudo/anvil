@@ -136,6 +136,8 @@ message GoalCorrection {
   // Accepted (by the reader, or the point of contact in their place): its text replaces the fact whose wording is
   // `replaces`, for the verifier.
   bool accepted = 5;
+  // `text` with its comments, rendered and sanitized (for the goal page).
+  string html = 6;
 }
 
 message GoalDeviation {
