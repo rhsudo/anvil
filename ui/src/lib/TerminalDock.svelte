@@ -87,6 +87,7 @@
 	const shownTab = $derived(adding || dock.all ? undefined : picked ? picked.id : '');
 	// The session pinned beside the shown one, while it runs and isn't the one shown.
 	const pinned = $derived(sessions.list.find((s) => s.id === dock.split && s.running && s.id !== current?.id));
+	const split = $derived(!adding && !!current?.running && !!pinned);
 	const items = $derived<MenuItemData[]>([
 		{ caption: path ? `This repository · ${folderName(path)}` : 'This page' },
 		{
@@ -129,6 +130,22 @@
 	const add = (path: string) => act(async () => path && onpick((await local.addRepo({ path })).path));
 	const choose = () => act(async () => add((await local.pickFolder({})).path));
 </script>
+
+<!-- A session's own actions: the header's when unsplit, each half's when split. -->
+{#snippet actions(s: (typeof sessions.list)[number])}
+	{#if s.state}
+		<span class="mr-auto text-muted-foreground">{s.state}</span>
+		{#if s.state === 'running'}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.pauseSession({ id: s.id }))}>Pause</button>{/if}
+		{#if s.state === 'paused'}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.resumeSession({ id: s.id }))}>Resume</button>{/if}
+		{#if s.purpose === 'repo'}<label class="flex items-center gap-1" title="Anvil types one line into the session when its group's CI, AI review or PR changes"><input type="checkbox" checked={s.notify} disabled={busy} onchange={(e) => act(() => terminal.setSessionNotify({ id: s.id, on: e.currentTarget.checked }))} /> PR updates</label>{/if}
+		{#if isLive(s)}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.cancelSession({ id: s.id }))}>Cancel</button>{/if}
+		{#if s.canClose}<button type="button" class={btn('primary')} disabled={busy} onclick={() => act(() => terminal.closeSession({ id: s.id }))}>Close</button>{/if}
+	{:else}
+		<span class="mr-auto min-w-0 truncate font-mono text-[11px] text-muted-foreground">{s.cwd}</span>
+		{#if s.running}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.stopTerminal({ id: s.id }))}>Stop</button>{/if}
+	{/if}
+	<a class={btn('ghost')} href="{resolve('/local/terminal')}?id={encodeURIComponent(s.id)}">Expand</a>
+{/snippet}
 
 <SidePanel title="Terminal" widthKey="anvil.repoPanel.width" closeLabel="Collapse" testid="repo-side-panel" flush onclose={oncollapse}>
 	{#snippet heading()}
@@ -198,22 +215,11 @@
 				</div>
 			{/if}
 		{/if}
-		{#if current && !adding}
-			{@const s = current}
+		<!-- Split: each half has its own actions row instead. -->
+		{#if current && !adding && !split}
 			<!-- 25px and the divider: Local's pane title rows (its ghost buttons overhang the row unseen). -->
 			<div class="flex h-[25px] items-center gap-2 text-[length:var(--type-control)]">
-				{#if s.state}
-					<span class="mr-auto text-muted-foreground">{s.state}</span>
-					{#if s.state === 'running'}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.pauseSession({ id: s.id }))}>Pause</button>{/if}
-					{#if s.state === 'paused'}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.resumeSession({ id: s.id }))}>Resume</button>{/if}
-					{#if s.purpose === 'repo'}<label class="flex items-center gap-1" title="Anvil types one line into the session when its group's CI, AI review or PR changes"><input type="checkbox" checked={s.notify} disabled={busy} onchange={(e) => act(() => terminal.setSessionNotify({ id: s.id, on: e.currentTarget.checked }))} /> PR updates</label>{/if}
-					{#if isLive(s)}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.cancelSession({ id: s.id }))}>Cancel</button>{/if}
-					{#if s.canClose}<button type="button" class={btn('primary')} disabled={busy} onclick={() => act(() => terminal.closeSession({ id: s.id }))}>Close</button>{/if}
-				{:else}
-					<span class="mr-auto min-w-0 truncate font-mono text-[11px] text-muted-foreground">{s.cwd}</span>
-					{#if s.running}<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => terminal.stopTerminal({ id: s.id }))}>Stop</button>{/if}
-				{/if}
-				<a class={btn('ghost')} href="{resolve('/local/terminal')}?id={encodeURIComponent(s.id)}">Expand</a>
+				{@render actions(current)}
 			</div>
 		{/if}
 	{/snippet}
@@ -236,7 +242,7 @@
 							<div class="flex h-[25px] items-center gap-2 px-2 text-[length:var(--type-control)]">
 								<span class="min-w-0 truncate font-semibold">{sessionName(s)}</span>
 								<span class="font-mono text-[11px] text-muted-foreground">{PURPOSE[s.purpose] ?? kindLabel(s.kind)}</span>
-								<a class="{btn('ghost')} ml-auto" href="{resolve('/local/terminal')}?id={encodeURIComponent(s.id)}">Expand</a>
+								{@render actions(s)}
 							</div>
 							{#key s.id}<Terminal id={s.id} flush />{/key}
 							<SessionPanels id={s.id} {s} below />
