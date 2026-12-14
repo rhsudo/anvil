@@ -772,6 +772,23 @@ async fn a_session_tagged_in_two_threads_gets_one_line_naming_both() {
 }
 
 #[tokio::test]
+async fn a_long_subject_reaches_the_session_whole() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let s = session(&a, &repo).await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let subject =
+        "ANVI-208 group 1: the group's AI review timed out twice (pi did not finish within 30 min)";
+    a.ok(
+        "InboxService/StartThread",
+        json!({ "repo": repo, "subject": subject, "body": "x", "tags": [s] }),
+    )
+    .await;
+    let out = screen_for(&a, &s, Duration::from_secs(8)).await;
+    assert!(out.contains("did not finish within 30 min)"), "{out:?}");
+}
+
+#[tokio::test]
 async fn a_held_message_the_reader_lets_through_by_replying_wakes_its_session() {
     let a = setup().await;
     let repo = repo(&a);
