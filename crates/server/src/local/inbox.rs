@@ -533,7 +533,7 @@ fn one_line(subject: &str) -> String {
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    line.trim().chars().take(80).collect()
+    line.trim().to_owned()
 }
 
 fn now_ms() -> i64 {
