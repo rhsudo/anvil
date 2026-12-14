@@ -2,6 +2,7 @@ use super::*;
 
 pub struct GoalSvc {
     pub goals: crate::local::goals::Goals,
+    pub inbox: crate::local::inbox::Inbox,
 }
 
 impl GoalService for GoalSvc {
@@ -60,11 +61,16 @@ impl GoalService for GoalSvc {
         _: RequestContext,
         request: ServiceRequest<'_, GetGoalRequest>,
     ) -> ServiceResult<GetGoalResponse> {
-        let got = self
+        let mut got = self
             .goals
             .get(&request.to_owned_message().id)
             .await
             .map_err(app_error)?;
+        // The goal page shows goal_status's rule, kept in one place.
+        let inbox = self.inbox.watch().borrow().clone();
+        got.waits_on_thread = crate::local::mcp::waiting_thread(&got, &inbox.threads)
+            .map(|t| t.id.clone())
+            .unwrap_or_default();
         Response::ok(got)
     }
 

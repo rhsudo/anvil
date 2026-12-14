@@ -5537,3 +5537,40 @@ async fn the_point_of_contact_decides_a_waiting_proposal_only_when_it_answers_ev
     .await;
     assert!(!got.contains("call propose_facts first"), "{got}");
 }
+
+/// The goal page's "Waits on" tag comes from the server, by goal_status's rule: a thread a goal session asked in holds
+/// the goal until someone else answers, and the session's closing thank-you doesn't hold it again.
+#[tokio::test]
+async fn the_goal_page_waits_on_a_thread_only_until_someone_answers() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let (goal, session) = one_shot(&a, &issue, false).await;
+    session_until(&a.base, &session, |s| s["purpose"] == "group").await;
+    let send = |args: Value| {
+        let (socket, token, session) = (a.socket(), a.token(), session.clone());
+        async move { mcp(&socket, &token, &session, "inbox_send", args).await }
+    };
+    send(json!({ "subject": "Which rule?", "body": "Which rule should hold?" })).await;
+    let inbox = inbox_until(&a, |i| {
+        i["threads"].as_array().is_some_and(|t| !t.is_empty())
+    })
+    .await;
+    let thread = inbox["threads"][0]["id"].as_str().unwrap().to_owned();
+    let waits = |g: &Value| g["waitsOnThread"].as_str().unwrap_or_default().to_owned();
+    assert_eq!(waits(&get_goal(&a, &goal).await), thread);
+
+    a.ok(
+        "InboxService/SendMessage",
+        json!({ "threadId": thread, "body": "Answered = released." }),
+    )
+    .await;
+    send(json!({ "thread": thread, "body": "Thanks." })).await;
+    inbox_until(&a, |i| {
+        i["threads"][0]["messages"]
+            .as_array()
+            .is_some_and(|m| m.len() == 3)
+    })
+    .await;
+    assert_eq!(waits(&get_goal(&a, &goal).await), "");
+}

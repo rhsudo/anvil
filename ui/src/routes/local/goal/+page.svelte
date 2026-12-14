@@ -62,8 +62,9 @@
 			busy = false;
 		}
 	}
+	// Read again when the inbox changes too: the thread the goal waits on is the server's (waitsOnThread).
 	$effect(() => {
-		if (id) void act(async () => {});
+		if (id && inboxList.threads) void act(async () => {});
 	});
 	// A group waiting on its PR: GetGoal checks Forgejo, so read again every minute until it merges.
 	const waiting = $derived(got?.groups.some((x) => x.state === 'closed' && x.prUrl) ?? false);
@@ -81,12 +82,8 @@
 		return () => clearInterval(timer);
 	});
 
-	// The inbox thread the goal waits on: a waiting one whose last session message is one of the goal's sessions'.
-	const asked = $derived.by(() => {
-		if (!got?.goal) return undefined;
-		const ours = new Set([got.goal.sessionId, ...got.groups.map((x) => x.sessionId), ...got.verifyRounds.map((r) => r.sessionId)].filter(Boolean));
-		return inboxList.threads.find((t) => t.waiting && ours.has(t.messages.findLast((m) => m.sessionId)?.sessionId ?? ''));
-	});
+	// The inbox thread the goal waits on: the server's rule, the one goal_status uses.
+	const asked = $derived(got?.waitsOnThread ? inboxList.threads.find((t) => t.id === got?.waitsOnThread) : undefined);
 
 	// A verifier round running: read again every 5 s, so its verdicts and conclusion show as they come.
 	const verifying = $derived(got?.verifyRounds.some((r) => !r.endedMs) ?? false);

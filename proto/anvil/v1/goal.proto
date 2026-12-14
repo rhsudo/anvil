@@ -196,6 +196,8 @@ message GetGoalResponse {
   Stats stats = 10;
   // The other issues the goal covers (goal_covers): they close with its own issue when its PR merges.
   repeated CoveredIssue covers = 11;
+  // The inbox thread the goal waits on (goal_status's rule), empty for none.
+  string waits_on_thread = 12;
 }
 
 message CoveredIssue {
