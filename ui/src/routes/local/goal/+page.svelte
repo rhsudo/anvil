@@ -213,10 +213,10 @@
 			{#if got.stats?.timeline.length}
 				<div class="border-b border-border"><Stats stats={got.stats} tones={statTones} words={statWords} /></div>
 			{/if}
-			{#if g.endedReason || g.progress === 'ready' || g.progress === 'ended' || g.progress === 'done'}
+			{#if g.endedReason || g.progress === 'ready' || g.progress === 'setup_cancelled' || g.progress === 'ended' || g.progress === 'done'}
 				<div class="flex flex-col gap-2 border-b border-border px-6 py-3">
 					{#if g.endedReason}<p class="m-0">Ended here: {g.endedReason}</p>{/if}
-					{#if g.progress === 'ready'}
+					{#if g.progress === 'ready' || g.progress === 'setup_cancelled'}
 						<form
 							class="flex flex-col gap-2"
 							aria-label="End goal"

@@ -2500,10 +2500,11 @@ impl GoalsServer {
         Ok(())
     }
 
-    /// End goal here: between groups only. The groups not done are carried forward; a closed group's kept worktree goes.
+    /// End goal here: between groups only, or after its setup was cancelled. The groups not done are carried forward; a
+    /// closed group's kept worktree goes.
     async fn end(&self, id: &str, reason: &str, actor: &Actor) -> Result<Goal, AppError> {
         let r = self.row(id).await?;
-        if r.8 != "ready" {
+        if !matches!(r.8.as_str(), "ready" | "setup_cancelled") {
             return Err(AppError::Precondition(
                 "Only a goal that is set up and not finished can be ended.".into(),
             ));
@@ -2532,16 +2533,25 @@ impl GoalsServer {
         .fetch_all(self.pool())
         .await?;
         let mut tx = crate::begin(self.pool()).await?;
-        let open: Vec<i64> =
-            sqlx::query_scalar("SELECT n FROM goal_groups WHERE goal_id = ? AND state != 'done'")
-                .bind(id)
-                .fetch_all(&mut *tx)
+        // A cancelled setup reopened its issue and mirrored nothing: completing its itsaplan issue would be wrong.
+        if r.8 == "ready" {
+            let open: Vec<i64> = sqlx::query_scalar(
+                "SELECT n FROM goal_groups WHERE goal_id = ? AND state != 'done'",
+            )
+            .bind(id)
+            .fetch_all(&mut *tx)
+            .await?;
+            for n in open {
+                crate::itsaplan::mirror::enqueue(
+                    &mut tx,
+                    id,
+                    "subtask_canceled",
+                    json!({ "n": n }),
+                )
                 .await?;
-        for n in open {
-            crate::itsaplan::mirror::enqueue(&mut tx, id, "subtask_canceled", json!({ "n": n }))
-                .await?;
+            }
+            crate::itsaplan::mirror::enqueue(&mut tx, id, "goal_done", json!({})).await?;
         }
-        crate::itsaplan::mirror::enqueue(&mut tx, id, "goal_done", json!({})).await?;
         sqlx::query(
             "UPDATE goal_groups SET state = 'carried' WHERE goal_id = ? AND state != 'done'",
         )
@@ -2560,7 +2570,7 @@ impl GoalsServer {
             subject: Subject::Goal,
             id,
             action: "progress",
-            from: json!({ "progress": "ready" }),
+            from: json!({ "progress": r.8 }),
             to: json!({ "progress": "ended", "reason": reason }),
         };
         ledger::record(&mut tx, actor, change).await?;
@@ -3093,6 +3103,64 @@ mod tests {
         board
     }
 
+    async fn server(pool: &SqlitePool) -> GoalsServer {
+        let board = stopped_board().await;
+        GoalsServer {
+            pool: pool.clone(),
+            ledger: Ledger::default(),
+            terminals: Terminals::new(pool.clone()).unwrap(),
+            issues: Issues::new(board.clone(), Ledger::default()),
+            board,
+            busy: HashSet::new(),
+            stops: HashMap::new(),
+            work: Work::new(tokio::sync::watch::channel(Default::default()).0),
+            inbox: crate::local::inbox::Inbox::default(),
+            starting: HashSet::new(),
+            probes: HashMap::new(),
+            noticed: HashSet::new(),
+            told: HashSet::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn ending_a_cancelled_setup() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        for q in [
+            // cancel_setup reopened the issue; it is filed on itsaplan.
+            "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, state, created_ms, updated_ms) \
+             VALUES ('i', '/w', 'n', 'claude', 'T', 'B', 'saved', 'open', 0, 0)",
+            "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES ('i', 7, 'P-7')",
+            "INSERT INTO goals (id, issue_id, session_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+             VALUES ('g', 'i', 's', 't', 'T', '/w', 'claude', 'setup_cancelled', 0, 0)",
+        ] {
+            sqlx::query(q).execute(&pool).await.unwrap();
+        }
+        let server = server(&pool).await;
+        let refused = server.end("g", "  ", &Actor::Reader).await;
+        assert!(matches!(refused, Err(AppError::Invalid(_))), "{refused:?}");
+        let goal = server.end("g", "Not needed", &Actor::Reader).await.unwrap();
+        assert_eq!(goal.progress, "ended");
+        assert_eq!(goal.ended_reason, "Not needed");
+        let state: String = sqlx::query_scalar("SELECT state FROM issues WHERE id = 'i'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(state, "open", "the issue stays as cancel_setup left it");
+        let outbox: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM itsaplan_outbox")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(outbox, 0, "nothing completes the itsaplan issue");
+        let from: String = sqlx::query_scalar(
+            "SELECT from_json FROM events WHERE subject = 'goal' AND subject_id = 'g'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(from, r#"{"progress":"setup_cancelled"}"#);
+    }
+
     #[tokio::test]
     async fn cancel_leaves_the_goal_setup_cancelled_while_the_board_is_down() {
         let dir = tempfile::tempdir().unwrap();
@@ -3108,22 +3176,7 @@ mod tests {
         ] {
             sqlx::query(q).execute(&pool).await.unwrap();
         }
-        let board = stopped_board().await;
-        let server = GoalsServer {
-            pool: pool.clone(),
-            ledger: Ledger::default(),
-            terminals: Terminals::new(pool.clone()).unwrap(),
-            issues: Issues::new(board.clone(), Ledger::default()),
-            board,
-            busy: HashSet::new(),
-            stops: HashMap::new(),
-            work: Work::new(tokio::sync::watch::channel(Default::default()).0),
-            inbox: crate::local::inbox::Inbox::default(),
-            starting: HashSet::new(),
-            probes: HashMap::new(),
-            noticed: HashSet::new(),
-            told: HashSet::new(),
-        };
+        let server = server(&pool).await;
         let done =
             tokio::time::timeout(std::time::Duration::from_secs(5), server.cancel_setup("s")).await;
         assert!(matches!(done, Ok(Ok(()))), "{done:?}");
