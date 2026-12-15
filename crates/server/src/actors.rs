@@ -145,6 +145,7 @@ pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
                     .map_or(AgentKind::AGENT_KIND_UNSPECIFIED, |c| agent_kind(c.kind))
                     .into(),
                 contact_decides: c.is_some_and(|c| c.decides),
+                contact_merges: c.is_some_and(|c| c.merges),
                 ..Default::default()
             }
             .into()
@@ -159,6 +160,8 @@ pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
 pub struct Contact {
     pub kind: Kind,
     pub decides: bool,
+    /// "merges PRs": it may merge a queued item's PR once Anvil's gates pass. Only with `decides`.
+    pub merges: bool,
 }
 
 /// The point of contact (`{"kind", "decides"}`), or none: the reader answers.
@@ -174,6 +177,8 @@ pub(crate) async fn contact(pool: &SqlitePool) -> Result<Option<Contact>, sqlx::
     Ok(kind.map(|kind| Contact {
         kind,
         decides: saved["decides"].as_bool().unwrap_or(false),
+        merges: saved["decides"].as_bool().unwrap_or(false)
+            && saved["merges"].as_bool().unwrap_or(false),
     }))
 }
 
@@ -414,6 +419,7 @@ async fn update(pool: &SqlitePool, s: Settings) -> Result<Settings, AppError> {
         let value = serde_json::json!({
             "kind": kind.map(Kind::as_str),
             "decides": kind.is_some() && a.contact_decides,
+            "merges": kind.is_some() && a.contact_decides && a.contact_merges,
         });
         rows.push((CONTACT, value.to_string()));
     }

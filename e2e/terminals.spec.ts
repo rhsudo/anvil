@@ -6,6 +6,8 @@ import { chmodSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 import { basename, join } from 'node:path';
 import { scratch } from './scratch.ts';
+import { toSessionPage } from './dock.ts';
+import { api, finishThroughAnvil, repo as goalRepo, say as goalSay, screen as goalScreen, setCommands as goalSetCommands, setUpGoal } from './goal.ts';
 
 // Agent terminals: a session started from the Local tab runs the agent CLI (the fake, set in Settings as a reader
 // would) in a real PTY. It takes the first prompt and a session id, echoes typing, follows resizes, survives a reload
@@ -436,4 +438,50 @@ test('Settings keeps the point of contact, and it answers everything only once o
 	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
 	await page.reload();
 	await expect(page.getByRole('combobox', { name: 'Point of contact' })).toHaveText(/None/);
+});
+
+// Rule one (invariant 6): every running AI session shows in the status bar on any page, with what it is, its goal and
+// how long it has run, and a Stop. A goal's verifier, running, is seen and stopped from Overview, not its goal's page.
+test('a running verifier shows in the status bar on another page, and stops from there', async ({ page }) => {
+	test.setTimeout(180_000);
+	await goalSetCommands(page, fake);
+	const dir = goalRepo(`# Plan: one file
+
+## Group 1: The file
+
+Facts: 1, 2
+
+- [ ] Make made.txt — verify: \`test -f made.txt\`
+`);
+	const sessions: string[] = [];
+	try {
+		await setUpGoal(page, dir, sessions);
+		const goalUrl = page.url();
+		await page.getByRole('button', { name: 'Start goal with Claude Code' }).click();
+		sessions.push(await toSessionPage(page));
+		await expect(goalScreen(page)).toContainText('Use the group-session skill');
+		await goalSay(page, 'make made.txt');
+		await goalSay(page, 'commit Add made.txt');
+		await expect(goalScreen(page)).toContainText('committed');
+		await goalSay(page, 'step 1.1');
+		await expect(goalScreen(page)).toContainText('answer: passed');
+		await finishThroughAnvil(page);
+		await expect(goalScreen(page)).toContainText('A verifier session now proves');
+
+		await page.goto('/overview');
+		const ai = page.getByTestId('ai-sessions');
+		await expect(ai).toHaveText(/AI \d+/);
+		await ai.click();
+		const verifier = page.getByRole('menuitem', { name: /Verify: .+ · \d+[smhd]/ });
+		await expect(verifier).toBeVisible();
+		const name = (await verifier.textContent())!.trim().replace(/ · \d+[smhd]$/, '');
+		await page.getByRole('menuitem', { name: `Stop ${name}`, exact: true }).click();
+		// Its round stopped: the goal page says so.
+		await page.goto(goalUrl);
+		await expect(page.getByTestId('verify-round').first()).toContainText('stopped');
+	} finally {
+		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+		await goalSetCommands(page, '');
+	}
 });

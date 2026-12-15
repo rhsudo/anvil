@@ -1209,6 +1209,22 @@ async fn rerun_runs_the_ci_again() {
             .any(|(c, _)| *c == rerun),
         "Forgejo reran the job"
     );
+    // It names the red run it reran, so main's queue watcher waits for that rerun to end.
+    let reran: String = sqlx::query_scalar(
+        "SELECT to_json FROM events WHERE subject = 'ci' AND action = 'ci_rerun' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&t.a.actors.pool)
+    .await
+    .unwrap();
+    let reran: Value = serde_json::from_str(&reran).unwrap();
+    let red: String = sqlx::query_scalar(
+        "SELECT json_extract(to_json, '$.key') FROM events WHERE subject = 'ci' AND action = 'ci_card' \
+         AND subject_id = 'o/r:#1' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&t.a.actors.pool)
+    .await
+    .unwrap();
+    assert_eq!(reran["key"], red.as_str(), "{reran}");
 
     // A Forgejo without rerun: an empty commit on the goal's branch, pushed.
     let bare = t._dir.path().join("origin.git");
@@ -2044,4 +2060,72 @@ async fn without_a_contact_a_repository_sessions_replies_count_toward_the_cap() 
     assert!(!send(&r, "2").await.contains("waits"));
     assert!(!send(&x, "3").await.contains("waits"));
     assert!(send(&r, "4").await.contains("waits"));
+}
+
+/// A reply in a thread a session started reaches it without a tag: Anvil tags the starter while it runs, and never
+/// tags a writer itself.
+#[tokio::test]
+async fn a_reply_reaches_the_session_that_started_the_thread() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let (s, y) = (session(&a, &repo).await, session(&a, &repo).await);
+    let started = tool(
+        &a,
+        &s,
+        "inbox_send",
+        json!({ "subject": "Which tab?", "body": "Changes or Files?" }),
+    )
+    .await;
+    assert!(!started.contains("not running"), "{started}");
+    let inbox = inbox_until(&a, |i| {
+        i["threads"]
+            .as_array()
+            .is_some_and(|ts| ts.iter().any(|t| t["subject"] == "Which tab?"))
+    })
+    .await;
+    let thread = inbox["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["subject"] == "Which tab?")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    a.ok(
+        "InboxService/SendMessage",
+        json!({ "threadId": thread, "body": "Changes.", "tags": [] }),
+    )
+    .await;
+    tool(
+        &a,
+        &y,
+        "inbox_send",
+        json!({ "thread": thread, "body": "Agreed." }),
+    )
+    .await;
+    tool(
+        &a,
+        &s,
+        "inbox_send",
+        json!({ "thread": thread, "body": "Thanks." }),
+    )
+    .await;
+    let inbox = inbox_until(&a, |i| messages(i, &thread).len() == 4).await;
+    let tagged: Vec<Vec<String>> = messages(&inbox, &thread)
+        .iter()
+        .map(|m| {
+            m["tags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|g| g["sessionId"].as_str().unwrap().to_owned())
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        tagged,
+        vec![vec![], vec![s.clone()], vec![s.clone()], vec![]],
+        "{tagged:?}"
+    );
 }

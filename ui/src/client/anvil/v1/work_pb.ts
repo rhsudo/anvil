@@ -10,7 +10,227 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file anvil/v1/work.proto.
  */
 export const file_anvil_v1_work: GenFile = /*@__PURE__*/
-  fileDesc("ChNhbnZpbC92MS93b3JrLnByb3RvEghhbnZpbC52MSJ/CghXb3JrSXRlbRIQCghpc3N1ZV9pZBgBIAEoCRINCgV0aXRsZRgCIAEoCRILCgNrZXkYAyABKAkSIgoFc3RhdGUYBCABKA4yEy5hbnZpbC52MS5Xb3JrU3RhdGUSDwoHZ29hbF9pZBgFIAEoCRIQCghvbmVfc2hvdBgGIAEoCCJOCg5Xb3JrUmVwb3NpdG9yeRILCgNjd2QYASABKAkSDAoEbmFtZRgCIAEoCRIhCgVpdGVtcxgDIAMoCzISLmFudmlsLnYxLldvcmtJdGVtIhIKEFdhdGNoV29ya1JlcXVlc3QidAoRV2F0Y2hXb3JrUmVzcG9uc2USLgoMcmVwb3NpdG9yaWVzGAEgAygLMhguYW52aWwudjEuV29ya1JlcG9zaXRvcnkSLwoOb3JjaGVzdHJhdGlvbnMYAiADKAsyFy5hbnZpbC52MS5PcmNoZXN0cmF0aW9uIlAKDU9yY2hlc3RyYXRpb24SCwoDY3dkGAEgASgJEhIKCnNlc3Npb25faWQYAiABKAkSDgoGYnVkZ2V0GAMgASgNEg4KBnF1ZXVlZBgEIAEoDSIyChdTZXRPcmNoZXN0cmF0aW9uUmVxdWVzdBILCgNjd2QYASABKAkSCgoCb24YAiABKAgiLgoYU2V0T3JjaGVzdHJhdGlvblJlc3BvbnNlEhIKCnNlc3Npb25faWQYASABKAkiQgoOQWRkV29ya1JlcXVlc3QSEAoIaXNzdWVfaWQYASABKAkSDAoEbmV4dBgCIAEoCBIQCghvbmVfc2hvdBgDIAEoCCIRCg9BZGRXb3JrUmVzcG9uc2UiLwoPTW92ZVdvcmtSZXF1ZXN0EhAKCGlzc3VlX2lkGAEgASgJEgoKAnRvGAIgASgNIhIKEE1vdmVXb3JrUmVzcG9uc2UiJQoRUmVtb3ZlV29ya1JlcXVlc3QSEAoIaXNzdWVfaWQYASABKAkiFAoSUmVtb3ZlV29ya1Jlc3BvbnNlIiIKD0ZvbGxvd1VwUmVxdWVzdBIPCgdnb2FsX2lkGAEgASgJIiYKEEZvbGxvd1VwUmVzcG9uc2USEgoKc2Vzc2lvbl9pZBgBIAEoCSprCglXb3JrU3RhdGUSGgoWV09SS19TVEFURV9VTlNQRUNJRklFRBAAEhUKEVdPUktfU1RBVEVfUVVFVUVEEAESFgoSV09SS19TVEFURV9SVU5OSU5HEAISEwoPV09SS19TVEFURV9ET05FEAMyvwMKC1dvcmtTZXJ2aWNlEkYKCVdhdGNoV29yaxIaLmFudmlsLnYxLldhdGNoV29ya1JlcXVlc3QaGy5hbnZpbC52MS5XYXRjaFdvcmtSZXNwb25zZTABEj4KB0FkZFdvcmsSGC5hbnZpbC52MS5BZGRXb3JrUmVxdWVzdBoZLmFudmlsLnYxLkFkZFdvcmtSZXNwb25zZRJBCghNb3ZlV29yaxIZLmFudmlsLnYxLk1vdmVXb3JrUmVxdWVzdBoaLmFudmlsLnYxLk1vdmVXb3JrUmVzcG9uc2USRwoKUmVtb3ZlV29yaxIbLmFudmlsLnYxLlJlbW92ZVdvcmtSZXF1ZXN0GhwuYW52aWwudjEuUmVtb3ZlV29ya1Jlc3BvbnNlEkEKCEZvbGxvd1VwEhkuYW52aWwudjEuRm9sbG93VXBSZXF1ZXN0GhouYW52aWwudjEuRm9sbG93VXBSZXNwb25zZRJZChBTZXRPcmNoZXN0cmF0aW9uEiEuYW52aWwudjEuU2V0T3JjaGVzdHJhdGlvblJlcXVlc3QaIi5hbnZpbC52MS5TZXRPcmNoZXN0cmF0aW9uUmVzcG9uc2ViBnByb3RvMw");
+  fileDesc("ChNhbnZpbC92MS93b3JrLnByb3RvEghhbnZpbC52MSIpChVHZXRTaW5jZVJlcG9ydFJlcXVlc3QSEAoIc2luY2VfbXMYASABKAMijAEKFkdldFNpbmNlUmVwb3J0UmVzcG9uc2USIgoFaXRlbXMYASADKAsyEy5hbnZpbC52MS5TaW5jZUl0ZW0SKgoJZGVjaXNpb25zGAIgAygLMhcuYW52aWwudjEuU2luY2VEZWNpc2lvbhIiCgV3YWl0cxgDIAMoCzITLmFudmlsLnYxLlNpbmNlV2FpdCLZAQoJU2luY2VJdGVtEhAKCGlzc3VlX2lkGAEgASgJEg0KBXRpdGxlGAIgASgJEgsKA2N3ZBgDIAEoCRIPCgdnb2FsX2lkGAQgASgJEiIKBXN0YXRlGAUgASgOMhMuYW52aWwudjEuV29ya1N0YXRlEg4KBnByX3VybBgGIAEoCRIRCglwcl9udW1iZXIYByABKAQSKAoIcHJfc3RhdGUYCCABKA4yFi5hbnZpbC52MS5TaW5jZVByU3RhdGUSDQoFZW5kZWQYCSABKAkSDQoFYXRfbXMYCiABKAMicwoNU2luY2VEZWNpc2lvbhINCgVhdF9tcxgBIAEoAxISCgpzZXNzaW9uX2lkGAIgASgJEgwKBHdoYXQYAyABKAkSDgoGcmVhc29uGAQgASgJEg8KB2dvYWxfaWQYBSABKAkSEAoIaXNzdWVfaWQYBiABKAkiYQoJU2luY2VXYWl0EgwKBHJlcG8YASABKAkSDAoEa2luZBgCIAEoCRIPCgdzdWJqZWN0GAMgASgJEgwKBHdoYXQYBCABKAkSDQoFd2FpdHMYBSABKAkSCgoCYXQYBiABKAkilgEKCFdvcmtJdGVtEhAKCGlzc3VlX2lkGAEgASgJEg0KBXRpdGxlGAIgASgJEgsKA2tleRgDIAEoCRIiCgVzdGF0ZRgEIAEoDjITLmFudmlsLnYxLldvcmtTdGF0ZRIPCgdnb2FsX2lkGAUgASgJEhAKCG9uZV9zaG90GAYgASgIEhUKDXJlYWRlcl9tZXJnZXMYByABKAgiTgoOV29ya1JlcG9zaXRvcnkSCwoDY3dkGAEgASgJEgwKBG5hbWUYAiABKAkSIQoFaXRlbXMYAyADKAsyEi5hbnZpbC52MS5Xb3JrSXRlbSISChBXYXRjaFdvcmtSZXF1ZXN0InQKEVdhdGNoV29ya1Jlc3BvbnNlEi4KDHJlcG9zaXRvcmllcxgBIAMoCzIYLmFudmlsLnYxLldvcmtSZXBvc2l0b3J5Ei8KDm9yY2hlc3RyYXRpb25zGAIgAygLMhcuYW52aWwudjEuT3JjaGVzdHJhdGlvbiJQCg1PcmNoZXN0cmF0aW9uEgsKA2N3ZBgBIAEoCRISCgpzZXNzaW9uX2lkGAIgASgJEg4KBmJ1ZGdldBgDIAEoDRIOCgZxdWV1ZWQYBCABKA0iMgoXU2V0T3JjaGVzdHJhdGlvblJlcXVlc3QSCwoDY3dkGAEgASgJEgoKAm9uGAIgASgIIi4KGFNldE9yY2hlc3RyYXRpb25SZXNwb25zZRISCgpzZXNzaW9uX2lkGAEgASgJIlkKDkFkZFdvcmtSZXF1ZXN0EhAKCGlzc3VlX2lkGAEgASgJEgwKBG5leHQYAiABKAgSEAoIb25lX3Nob3QYAyABKAgSFQoNcmVhZGVyX21lcmdlcxgEIAEoCCIRCg9BZGRXb3JrUmVzcG9uc2UiPgoTU2V0V29ya01lcmdlUmVxdWVzdBIQCghpc3N1ZV9pZBgBIAEoCRIVCg1yZWFkZXJfbWVyZ2VzGAIgASgIIhYKFFNldFdvcmtNZXJnZVJlc3BvbnNlIi8KD01vdmVXb3JrUmVxdWVzdBIQCghpc3N1ZV9pZBgBIAEoCRIKCgJ0bxgCIAEoDSISChBNb3ZlV29ya1Jlc3BvbnNlIiUKEVJlbW92ZVdvcmtSZXF1ZXN0EhAKCGlzc3VlX2lkGAEgASgJIhQKElJlbW92ZVdvcmtSZXNwb25zZSIiCg9Gb2xsb3dVcFJlcXVlc3QSDwoHZ29hbF9pZBgBIAEoCSImChBGb2xsb3dVcFJlc3BvbnNlEhIKCnNlc3Npb25faWQYASABKAkqlgEKDFNpbmNlUHJTdGF0ZRIeChpTSU5DRV9QUl9TVEFURV9VTlNQRUNJRklFRBAAEhcKE1NJTkNFX1BSX1NUQVRFX05PTkUQARIXChNTSU5DRV9QUl9TVEFURV9PUEVOEAISGQoVU0lOQ0VfUFJfU1RBVEVfTUVSR0VEEAMSGQoVU0lOQ0VfUFJfU1RBVEVfQ0xPU0VEEAQqawoJV29ya1N0YXRlEhoKFldPUktfU1RBVEVfVU5TUEVDSUZJRUQQABIVChFXT1JLX1NUQVRFX1FVRVVFRBABEhYKEldPUktfU1RBVEVfUlVOTklORxACEhMKD1dPUktfU1RBVEVfRE9ORRADMuMECgtXb3JrU2VydmljZRJGCglXYXRjaFdvcmsSGi5hbnZpbC52MS5XYXRjaFdvcmtSZXF1ZXN0GhsuYW52aWwudjEuV2F0Y2hXb3JrUmVzcG9uc2UwARI+CgdBZGRXb3JrEhguYW52aWwudjEuQWRkV29ya1JlcXVlc3QaGS5hbnZpbC52MS5BZGRXb3JrUmVzcG9uc2USQQoITW92ZVdvcmsSGS5hbnZpbC52MS5Nb3ZlV29ya1JlcXVlc3QaGi5hbnZpbC52MS5Nb3ZlV29ya1Jlc3BvbnNlEkcKClJlbW92ZVdvcmsSGy5hbnZpbC52MS5SZW1vdmVXb3JrUmVxdWVzdBocLmFudmlsLnYxLlJlbW92ZVdvcmtSZXNwb25zZRJBCghGb2xsb3dVcBIZLmFudmlsLnYxLkZvbGxvd1VwUmVxdWVzdBoaLmFudmlsLnYxLkZvbGxvd1VwUmVzcG9uc2USWQoQU2V0T3JjaGVzdHJhdGlvbhIhLmFudmlsLnYxLlNldE9yY2hlc3RyYXRpb25SZXF1ZXN0GiIuYW52aWwudjEuU2V0T3JjaGVzdHJhdGlvblJlc3BvbnNlEk0KDFNldFdvcmtNZXJnZRIdLmFudmlsLnYxLlNldFdvcmtNZXJnZVJlcXVlc3QaHi5hbnZpbC52MS5TZXRXb3JrTWVyZ2VSZXNwb25zZRJTCg5HZXRTaW5jZVJlcG9ydBIfLmFudmlsLnYxLkdldFNpbmNlUmVwb3J0UmVxdWVzdBogLmFudmlsLnYxLkdldFNpbmNlUmVwb3J0UmVzcG9uc2ViBnByb3RvMw");
+
+/**
+ * @generated from message anvil.v1.GetSinceReportRequest
+ */
+export type GetSinceReportRequest = Message<"anvil.v1.GetSinceReportRequest"> & {
+  /**
+   * @generated from field: int64 since_ms = 1;
+   */
+  sinceMs: bigint;
+};
+
+/**
+ * Describes the message anvil.v1.GetSinceReportRequest.
+ * Use `create(GetSinceReportRequestSchema)` to create a new message.
+ */
+export const GetSinceReportRequestSchema: GenMessage<GetSinceReportRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_work, 0);
+
+/**
+ * @generated from message anvil.v1.GetSinceReportResponse
+ */
+export type GetSinceReportResponse = Message<"anvil.v1.GetSinceReportResponse"> & {
+  /**
+   * Newest first.
+   *
+   * @generated from field: repeated anvil.v1.SinceItem items = 1;
+   */
+  items: SinceItem[];
+
+  /**
+   * Oldest first.
+   *
+   * @generated from field: repeated anvil.v1.SinceDecision decisions = 2;
+   */
+  decisions: SinceDecision[];
+
+  /**
+   * Oldest first.
+   *
+   * @generated from field: repeated anvil.v1.SinceWait waits = 3;
+   */
+  waits: SinceWait[];
+};
+
+/**
+ * Describes the message anvil.v1.GetSinceReportResponse.
+ * Use `create(GetSinceReportResponseSchema)` to create a new message.
+ */
+export const GetSinceReportResponseSchema: GenMessage<GetSinceReportResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_work, 1);
+
+/**
+ * A queue item that ran.
+ *
+ * @generated from message anvil.v1.SinceItem
+ */
+export type SinceItem = Message<"anvil.v1.SinceItem"> & {
+  /**
+   * @generated from field: string issue_id = 1;
+   */
+  issueId: string;
+
+  /**
+   * @generated from field: string title = 2;
+   */
+  title: string;
+
+  /**
+   * Its repository's folder.
+   *
+   * @generated from field: string cwd = 3;
+   */
+  cwd: string;
+
+  /**
+   * @generated from field: string goal_id = 4;
+   */
+  goalId: string;
+
+  /**
+   * @generated from field: anvil.v1.WorkState state = 5;
+   */
+  state: WorkState;
+
+  /**
+   * @generated from field: string pr_url = 6;
+   */
+  prUrl: string;
+
+  /**
+   * @generated from field: uint64 pr_number = 7;
+   */
+  prNumber: bigint;
+
+  /**
+   * @generated from field: anvil.v1.SincePrState pr_state = 8;
+   */
+  prState: SincePrState;
+
+  /**
+   * Why it left the queue, as the runner recorded it (its goal's progress, "unstartable"…); empty while it runs.
+   *
+   * @generated from field: string ended = 9;
+   */
+  ended: string;
+
+  /**
+   * When it last started or ended.
+   *
+   * @generated from field: int64 at_ms = 10;
+   */
+  atMs: bigint;
+};
+
+/**
+ * Describes the message anvil.v1.SinceItem.
+ * Use `create(SinceItemSchema)` to create a new message.
+ */
+export const SinceItemSchema: GenMessage<SinceItem> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_work, 2);
+
+/**
+ * A decision a session (the point of contact) made in the reader's place.
+ *
+ * @generated from message anvil.v1.SinceDecision
+ */
+export type SinceDecision = Message<"anvil.v1.SinceDecision"> & {
+  /**
+   * @generated from field: int64 at_ms = 1;
+   */
+  atMs: bigint;
+
+  /**
+   * @generated from field: string session_id = 2;
+   */
+  sessionId: string;
+
+  /**
+   * What it decided: "approved the plan proposal", "ticked step 4.5", "merged #12"…
+   *
+   * @generated from field: string what = 3;
+   */
+  what: string;
+
+  /**
+   * Its reason or feedback, as it gave it.
+   *
+   * @generated from field: string reason = 4;
+   */
+  reason: string;
+
+  /**
+   * @generated from field: string goal_id = 5;
+   */
+  goalId: string;
+
+  /**
+   * @generated from field: string issue_id = 6;
+   */
+  issueId: string;
+};
+
+/**
+ * Describes the message anvil.v1.SinceDecision.
+ * Use `create(SinceDecisionSchema)` to create a new message.
+ */
+export const SinceDecisionSchema: GenMessage<SinceDecision> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_work, 3);
+
+/**
+ * What waits on the reader now, as the Inbox shows it.
+ *
+ * @generated from message anvil.v1.SinceWait
+ */
+export type SinceWait = Message<"anvil.v1.SinceWait"> & {
+  /**
+   * @generated from field: string repo = 1;
+   */
+  repo: string;
+
+  /**
+   * thread, issue proposal, plan proposal, manual step, red CI…
+   *
+   * @generated from field: string kind = 2;
+   */
+  kind: string;
+
+  /**
+   * Its issue, PR or goal.
+   *
+   * @generated from field: string subject = 3;
+   */
+  subject: string;
+
+  /**
+   * @generated from field: string what = 4;
+   */
+  what: string;
+
+  /**
+   * What it waits for.
+   *
+   * @generated from field: string waits = 5;
+   */
+  waits: string;
+
+  /**
+   * ISO-8601
+   *
+   * @generated from field: string at = 6;
+   */
+  at: string;
+};
+
+/**
+ * Describes the message anvil.v1.SinceWait.
+ * Use `create(SinceWaitSchema)` to create a new message.
+ */
+export const SinceWaitSchema: GenMessage<SinceWait> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_work, 4);
 
 /**
  * @generated from message anvil.v1.WorkItem
@@ -51,6 +271,13 @@ export type WorkItem = Message<"anvil.v1.WorkItem"> & {
    * @generated from field: bool one_shot = 6;
    */
   oneShot: boolean;
+
+  /**
+   * "I merge this one": the reader merges its PR, never the point of contact.
+   *
+   * @generated from field: bool reader_merges = 7;
+   */
+  readerMerges: boolean;
 };
 
 /**
@@ -58,7 +285,7 @@ export type WorkItem = Message<"anvil.v1.WorkItem"> & {
  * Use `create(WorkItemSchema)` to create a new message.
  */
 export const WorkItemSchema: GenMessage<WorkItem> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 0);
+  messageDesc(file_anvil_v1_work, 5);
 
 /**
  * One repository's queue: running first, then queued, in order.
@@ -87,7 +314,7 @@ export type WorkRepository = Message<"anvil.v1.WorkRepository"> & {
  * Use `create(WorkRepositorySchema)` to create a new message.
  */
 export const WorkRepositorySchema: GenMessage<WorkRepository> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 1);
+  messageDesc(file_anvil_v1_work, 6);
 
 /**
  * @generated from message anvil.v1.WatchWorkRequest
@@ -100,7 +327,7 @@ export type WatchWorkRequest = Message<"anvil.v1.WatchWorkRequest"> & {
  * Use `create(WatchWorkRequestSchema)` to create a new message.
  */
 export const WatchWorkRequestSchema: GenMessage<WatchWorkRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 2);
+  messageDesc(file_anvil_v1_work, 7);
 
 /**
  * @generated from message anvil.v1.WatchWorkResponse
@@ -124,7 +351,7 @@ export type WatchWorkResponse = Message<"anvil.v1.WatchWorkResponse"> & {
  * Use `create(WatchWorkResponseSchema)` to create a new message.
  */
 export const WatchWorkResponseSchema: GenMessage<WatchWorkResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 3);
+  messageDesc(file_anvil_v1_work, 8);
 
 /**
  * A repository whose session keeps its queue filled.
@@ -162,7 +389,7 @@ export type Orchestration = Message<"anvil.v1.Orchestration"> & {
  * Use `create(OrchestrationSchema)` to create a new message.
  */
 export const OrchestrationSchema: GenMessage<Orchestration> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 4);
+  messageDesc(file_anvil_v1_work, 9);
 
 /**
  * @generated from message anvil.v1.SetOrchestrationRequest
@@ -186,7 +413,7 @@ export type SetOrchestrationRequest = Message<"anvil.v1.SetOrchestrationRequest"
  * Use `create(SetOrchestrationRequestSchema)` to create a new message.
  */
 export const SetOrchestrationRequestSchema: GenMessage<SetOrchestrationRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 5);
+  messageDesc(file_anvil_v1_work, 10);
 
 /**
  * @generated from message anvil.v1.SetOrchestrationResponse
@@ -205,7 +432,7 @@ export type SetOrchestrationResponse = Message<"anvil.v1.SetOrchestrationRespons
  * Use `create(SetOrchestrationResponseSchema)` to create a new message.
  */
 export const SetOrchestrationResponseSchema: GenMessage<SetOrchestrationResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 6);
+  messageDesc(file_anvil_v1_work, 11);
 
 /**
  * @generated from message anvil.v1.AddWorkRequest
@@ -228,6 +455,13 @@ export type AddWorkRequest = Message<"anvil.v1.AddWorkRequest"> & {
    * @generated from field: bool one_shot = 3;
    */
   oneShot: boolean;
+
+  /**
+   * "I merge this one": the point of contact never merges its PR.
+   *
+   * @generated from field: bool reader_merges = 4;
+   */
+  readerMerges: boolean;
 };
 
 /**
@@ -235,7 +469,7 @@ export type AddWorkRequest = Message<"anvil.v1.AddWorkRequest"> & {
  * Use `create(AddWorkRequestSchema)` to create a new message.
  */
 export const AddWorkRequestSchema: GenMessage<AddWorkRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 7);
+  messageDesc(file_anvil_v1_work, 12);
 
 /**
  * @generated from message anvil.v1.AddWorkResponse
@@ -248,7 +482,42 @@ export type AddWorkResponse = Message<"anvil.v1.AddWorkResponse"> & {
  * Use `create(AddWorkResponseSchema)` to create a new message.
  */
 export const AddWorkResponseSchema: GenMessage<AddWorkResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 8);
+  messageDesc(file_anvil_v1_work, 13);
+
+/**
+ * @generated from message anvil.v1.SetWorkMergeRequest
+ */
+export type SetWorkMergeRequest = Message<"anvil.v1.SetWorkMergeRequest"> & {
+  /**
+   * @generated from field: string issue_id = 1;
+   */
+  issueId: string;
+
+  /**
+   * @generated from field: bool reader_merges = 2;
+   */
+  readerMerges: boolean;
+};
+
+/**
+ * Describes the message anvil.v1.SetWorkMergeRequest.
+ * Use `create(SetWorkMergeRequestSchema)` to create a new message.
+ */
+export const SetWorkMergeRequestSchema: GenMessage<SetWorkMergeRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_work, 14);
+
+/**
+ * @generated from message anvil.v1.SetWorkMergeResponse
+ */
+export type SetWorkMergeResponse = Message<"anvil.v1.SetWorkMergeResponse"> & {
+};
+
+/**
+ * Describes the message anvil.v1.SetWorkMergeResponse.
+ * Use `create(SetWorkMergeResponseSchema)` to create a new message.
+ */
+export const SetWorkMergeResponseSchema: GenMessage<SetWorkMergeResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_work, 15);
 
 /**
  * @generated from message anvil.v1.MoveWorkRequest
@@ -270,7 +539,7 @@ export type MoveWorkRequest = Message<"anvil.v1.MoveWorkRequest"> & {
  * Use `create(MoveWorkRequestSchema)` to create a new message.
  */
 export const MoveWorkRequestSchema: GenMessage<MoveWorkRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 9);
+  messageDesc(file_anvil_v1_work, 16);
 
 /**
  * @generated from message anvil.v1.MoveWorkResponse
@@ -283,7 +552,7 @@ export type MoveWorkResponse = Message<"anvil.v1.MoveWorkResponse"> & {
  * Use `create(MoveWorkResponseSchema)` to create a new message.
  */
 export const MoveWorkResponseSchema: GenMessage<MoveWorkResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 10);
+  messageDesc(file_anvil_v1_work, 17);
 
 /**
  * @generated from message anvil.v1.RemoveWorkRequest
@@ -300,7 +569,7 @@ export type RemoveWorkRequest = Message<"anvil.v1.RemoveWorkRequest"> & {
  * Use `create(RemoveWorkRequestSchema)` to create a new message.
  */
 export const RemoveWorkRequestSchema: GenMessage<RemoveWorkRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 11);
+  messageDesc(file_anvil_v1_work, 18);
 
 /**
  * @generated from message anvil.v1.RemoveWorkResponse
@@ -313,7 +582,7 @@ export type RemoveWorkResponse = Message<"anvil.v1.RemoveWorkResponse"> & {
  * Use `create(RemoveWorkResponseSchema)` to create a new message.
  */
 export const RemoveWorkResponseSchema: GenMessage<RemoveWorkResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 12);
+  messageDesc(file_anvil_v1_work, 19);
 
 /**
  * @generated from message anvil.v1.FollowUpRequest
@@ -330,7 +599,7 @@ export type FollowUpRequest = Message<"anvil.v1.FollowUpRequest"> & {
  * Use `create(FollowUpRequestSchema)` to create a new message.
  */
 export const FollowUpRequestSchema: GenMessage<FollowUpRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 13);
+  messageDesc(file_anvil_v1_work, 20);
 
 /**
  * @generated from message anvil.v1.FollowUpResponse
@@ -349,7 +618,45 @@ export type FollowUpResponse = Message<"anvil.v1.FollowUpResponse"> & {
  * Use `create(FollowUpResponseSchema)` to create a new message.
  */
 export const FollowUpResponseSchema: GenMessage<FollowUpResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 14);
+  messageDesc(file_anvil_v1_work, 21);
+
+/**
+ * @generated from enum anvil.v1.SincePrState
+ */
+export enum SincePrState {
+  /**
+   * @generated from enum value: SINCE_PR_STATE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * Its goal has no PR (yet).
+   *
+   * @generated from enum value: SINCE_PR_STATE_NONE = 1;
+   */
+  NONE = 1,
+
+  /**
+   * @generated from enum value: SINCE_PR_STATE_OPEN = 2;
+   */
+  OPEN = 2,
+
+  /**
+   * @generated from enum value: SINCE_PR_STATE_MERGED = 3;
+   */
+  MERGED = 3,
+
+  /**
+   * @generated from enum value: SINCE_PR_STATE_CLOSED = 4;
+   */
+  CLOSED = 4,
+}
+
+/**
+ * Describes the enum anvil.v1.SincePrState.
+ */
+export const SincePrStateSchema: GenEnum<SincePrState> = /*@__PURE__*/
+  enumDesc(file_anvil_v1_work, 0);
 
 /**
  * @generated from enum anvil.v1.WorkState
@@ -382,7 +689,7 @@ export enum WorkState {
  * Describes the enum anvil.v1.WorkState.
  */
 export const WorkStateSchema: GenEnum<WorkState> = /*@__PURE__*/
-  enumDesc(file_anvil_v1_work, 0);
+  enumDesc(file_anvil_v1_work, 1);
 
 /**
  * The work queue: issues the reader queued, per repository, in order. The order is the priority; queuing an issue is
@@ -452,6 +759,28 @@ export const WorkService: GenService<{
     methodKind: "unary";
     input: typeof SetOrchestrationRequestSchema;
     output: typeof SetOrchestrationResponseSchema;
+  },
+  /**
+   * Marks a queued or running issue "I merge this one" (or clears it): the point of contact never merges its PR.
+   *
+   * @generated from rpc anvil.v1.WorkService.SetWorkMerge
+   */
+  setWorkMerge: {
+    methodKind: "unary";
+    input: typeof SetWorkMergeRequestSchema;
+    output: typeof SetWorkMergeResponseSchema;
+  },
+  /**
+   * "Since you left": built from the ledger, with no model. Each queue item that started or ended since `since_ms`
+   * (its PR and that PR's state), each decision a session made in the reader's place with its reason, and what waits
+   * on the reader now.
+   *
+   * @generated from rpc anvil.v1.WorkService.GetSinceReport
+   */
+  getSinceReport: {
+    methodKind: "unary";
+    input: typeof GetSinceReportRequestSchema;
+    output: typeof GetSinceReportResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_anvil_v1_work, 0);

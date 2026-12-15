@@ -20,7 +20,8 @@
 	import { inTauri, openExternal } from '#lib/ipc.ts';
 	import { listen } from '@tauri-apps/api/event';
 	import TerminalDock from '#lib/TerminalDock.svelte';
-	import { local } from '#lib/api.ts';
+	import { goal, local, terminal } from '#lib/api.ts';
+	import { aiSessions, type Stop } from '#lib/aiSessions.ts';
 	import { itsaplan, loadItsaplan } from '#lib/itsaplan.svelte.ts';
 	import type { LayoutProps } from './$types';
 
@@ -268,6 +269,18 @@
 	// A session opens in the dock; on a session's own page (no dock there), on its page.
 	const sessionItem = (s: (typeof sessions.list)[number]) =>
 		onSessionPage ? { label: sessionName(s), href: `${resolve('/local/terminal')}?id=${encodeURIComponent(s.id)}` } : { label: sessionName(s), onselect: () => showInDock(s.id) };
+	// Every running AI session, on every page (invariant 6): what it is, its goal, how long it has run, and a Stop.
+	let now = $state(Date.now());
+	$effect(() => {
+		const tick = setInterval(() => (now = Date.now()), 15_000);
+		return () => clearInterval(tick);
+	});
+	const stopping: Record<Stop, (s: { id: string; goalId: string }) => Promise<unknown>> = {
+		verify: (s) => goal.stopVerify({ goalId: s.goalId }),
+		pause: (s) => terminal.pauseSession({ id: s.id }),
+		stop: (s) => terminal.stopTerminal({ id: s.id })
+	};
+	const ai = $derived(aiSessions(sessions.list, now));
 	const statusItems = $derived.by(() => {
 		const running = sessions.list.filter((s) => s.running);
 		const wanting = sessions.list.filter((s) => s.attention);
@@ -295,6 +308,17 @@
 				title: sessions.problem || 'Terminal sessions running',
 				...(app ? { beacon: sessions.problem ? 'down' : 'ok' } : {}),
 				menu: [...running.map(sessionItem), { separator: true }, { label: 'All sessions', onselect: allSessions }]
+			});
+		if (ai.length)
+			items.push({
+				id: 'ai',
+				testid: 'ai-sessions',
+				label: `AI ${ai.length}`,
+				title: 'AI sessions running',
+				menu: ai.flatMap(({ s, elapsed, stop }) => [
+					{ ...sessionItem(s), label: `${sessionName(s)} · ${elapsed}` },
+					...(stop ? [{ label: `Stop ${sessionName(s)}`, onselect: () => void stopping[stop](s).catch(() => {}) }] : [])
+				])
 			});
 		if (proposals.list.length || wanting.length)
 			items.push({

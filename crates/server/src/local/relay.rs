@@ -91,7 +91,9 @@ fn say(out: &Mutex<Stdout>, line: &str) {
 /// The answer to a request Anvil can't answer any more: it restarted (or stopped) mid-call.
 fn restarted(id: &Value) -> String {
     json!({ "jsonrpc": "2.0", "id": id,
-            "error": { "code": -32000, "message": "Anvil restarted during this call: call again" } })
+            "error": { "code": -32000, "message": "Anvil restarted during this call. Call the same tool again \
+             yourself, now, with the same arguments: don't wait to be told. A proposal you made is kept, and calling \
+             again returns its decision." } })
     .to_string()
 }
 
@@ -304,7 +306,9 @@ fn plan_hook_output(answer: Option<&Value>, tool_input: Value) -> Value {
         Some("approved") => {
             let mut out = decide(
                 "allow",
-                "The reader approved the plan in Anvil; group_status has their feedback.".into(),
+                "Anvil lets the plan through: the reader approved it, or this session has no gate; group_status has any \
+                 feedback."
+                    .into(),
             );
             out["hookSpecificOutput"]["updatedInput"] = tool_input;
             out

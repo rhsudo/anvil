@@ -231,3 +231,72 @@ fn a_cited_path_is_checked_with_route_characters_and_a_ref_is_not_a_path() {
     assert_eq!(folder.len(), 1, "{folder:?}");
     assert!(folder[0].contains("`src/missing`"), "{folder:?}");
 }
+
+#[test]
+fn a_verify_naming_a_missing_path_or_a_line_that_starts_no_test_is_an_issue() {
+    use anvil_core::local::plan::verify_issues;
+    let spec = "import { test } from './anvil.ts';\n\ntest('opens', async () => {});\n";
+    let files = [("e2e/a.spec.ts", spec), ("src/lib.rs", "")];
+    let exists =
+        |p: &str| p == "e2e" || p == "src" || p == "ui" || files.iter().any(|(f, _)| *f == p);
+    let read = |p: &str| {
+        files
+            .iter()
+            .find(|(f, _)| *f == p)
+            .map(|(_, t)| t.to_string())
+    };
+    let check = |line: &str| {
+        verify_issues(&format!("## Group 1: A\n\n{line}\n"), exists, read)
+            .into_iter()
+            .map(|i| (i.line, i.message))
+            .collect::<Vec<_>>()
+    };
+    // Good: a path that is there, a test's line, a pattern in quotes, a test filter.
+    for good in [
+        "- [ ] Edit it — verify: `grep -q \"a/b.rs\" src/lib.rs`",
+        "- [ ] Test it — verify: `npx playwright test e2e/a.spec.ts:3`",
+        "- [ ] Rust — verify: `cargo test -p anvil-server --test server goals::`",
+        "- [ ] Add a new spec — verify: `npx playwright test e2e/b.spec.ts`",
+        "- [ ] Checked — verify: evidence",
+    ] {
+        assert!(check(good).is_empty(), "{good}: {:?}", check(good));
+    }
+    let missing = check("- [ ] Edit it — verify: `grep -q x src/gone.rs`");
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert_eq!(missing[0].0, 3);
+    assert!(missing[0].1.contains("`src/gone.rs`"), "{missing:?}");
+    let not_a_test = check("- [ ] Test it — verify: `npx playwright test e2e/a.spec.ts:1`");
+    assert_eq!(not_a_test.len(), 1, "{not_a_test:?}");
+    assert!(
+        not_a_test[0].1.contains("`e2e/a.spec.ts:1`")
+            && not_a_test[0].1.contains("import { test }"),
+        "{not_a_test:?}"
+    );
+    // After `cd ui &&`, paths are the folder's.
+    assert_eq!(
+        check("- [ ] UI — verify: `cd ui && grep -q x src/lib.rs`").len(),
+        1
+    );
+}
+
+#[test]
+fn a_verify_may_check_what_an_earlier_step_makes_and_each_spec_line_is_checked() {
+    use anvil_core::local::plan::verify_issues;
+    let spec = "import { test } from './anvil.ts';\n\ntest('opens', async () => {});\n";
+    let exists = |p: &str| p == "e2e" || p == "src" || p == "e2e/a.spec.ts";
+    let read = |p: &str| (p == "e2e/a.spec.ts").then(|| spec.to_owned());
+    let made = verify_issues(
+        "## Group 1: A\n\n- [ ] Write the new module `src/m.rs` — verify: evidence\n\
+         - [ ] Check it — verify: `grep -q x src/m.rs`\n",
+        exists,
+        read,
+    );
+    assert!(made.is_empty(), "{made:?}");
+    let lines = verify_issues(
+        "## Group 1: A\n\n- [ ] Run both — verify: `npx playwright test e2e/a.spec.ts:3 e2e/a.spec.ts:1`\n",
+        exists,
+        read,
+    );
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].message.contains("`e2e/a.spec.ts:1`"), "{lines:?}");
+}

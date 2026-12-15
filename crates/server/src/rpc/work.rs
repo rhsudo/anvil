@@ -2,9 +2,40 @@ use super::*;
 
 pub struct WorkSvc {
     pub goals: crate::local::goals::Goals,
+    /// "Since you left" lists what waits on the reader as the Inbox shows it.
+    pub inbox: crate::local::inbox::Inbox,
+    pub issues: crate::local::issues::Issues,
+    pub terminals: crate::local::terminals::Terminals,
 }
 
 impl WorkService for WorkSvc {
+    async fn get_since_report(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetSinceReportRequest>,
+    ) -> ServiceResult<GetSinceReportResponse> {
+        let since = request.to_owned_message().since_ms;
+        let mut report = self.goals.since_report(since).await.map_err(app_error)?;
+        let inbox = self.inbox.watch().borrow().clone();
+        let proposals = self.issues.watch().borrow().proposals.clone();
+        let sessions = self.terminals.watch().borrow().sessions.clone();
+        report.waits = crate::local::mcp::inbox_items(&inbox, &proposals, &sessions)
+            .into_iter()
+            // An open thread the reader wrote last waits on no one.
+            .filter(|i| i.waiting)
+            .map(|i| SinceWait {
+                repo: i.repo,
+                kind: i.kind.into(),
+                subject: i.subject,
+                what: i.what,
+                waits: i.waits,
+                at: i.at,
+                ..Default::default()
+            })
+            .collect();
+        Response::ok(report)
+    }
+
     async fn watch_work(
         &self,
         _: RequestContext,
@@ -30,7 +61,7 @@ impl WorkService for WorkSvc {
     ) -> ServiceResult<AddWorkResponse> {
         let r = request.to_owned_message();
         self.goals
-            .add_work(&r.issue_id, r.next, r.one_shot)
+            .add_work(&r.issue_id, r.next, r.one_shot, r.reader_merges)
             .await
             .map_err(app_error)?;
         Response::ok(AddWorkResponse::default())
@@ -73,6 +104,19 @@ impl WorkService for WorkSvc {
             .await
             .map_err(app_error)?;
         Response::ok(RemoveWorkResponse::default())
+    }
+
+    async fn set_work_merge(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetWorkMergeRequest>,
+    ) -> ServiceResult<SetWorkMergeResponse> {
+        let r = request.to_owned_message();
+        self.goals
+            .set_work_merge(&r.issue_id, r.reader_merges)
+            .await
+            .map_err(app_error)?;
+        Response::ok(SetWorkMergeResponse::default())
     }
 
     async fn set_orchestration(

@@ -760,7 +760,13 @@ fn pr_text(
     if let Some(g) = group {
         report += "\n### Steps\n\n";
         for s in &g.steps {
-            let check = if s.verify.is_empty() && !s.ticked_reason.is_empty() {
+            let check = if !s.ticked_by.is_empty() {
+                format!(
+                    "ticked by the point of contact (session {}) instead of its verify (`{}`, not run), after it ran \
+                     `{}`: {}",
+                    s.ticked_by, s.verify, s.ticked_command, s.ticked_reason
+                )
+            } else if s.verify.is_empty() && !s.ticked_reason.is_empty() {
                 format!("ticked by the reader: {}", s.ticked_reason)
             } else if s.verify.is_empty() {
                 "ticked by the reader".to_owned()
@@ -1134,14 +1140,26 @@ impl GoalsServer {
         let steps = if has_steps {
             None
         } else {
-            Some(plan::steps(markdown, r.n as u32).map_err(|issues| {
-                AppError::Invalid(format!(
+            // Each step's cited paths, and its verify's paths and test lines, are checked in the worktree before the
+            // reader sees the plan: a verify that runs nothing would pass nothing.
+            let root = std::path::Path::new(&r.worktree);
+            let exists = |p: &str| root.join(p).exists();
+            let parsed = plan::steps(markdown, r.n as u32);
+            let mut issues = parsed.clone().err().unwrap_or_default();
+            issues.extend(plan::missing_paths(markdown, exists));
+            issues.extend(plan::verify_issues(markdown, exists, |p| {
+                std::fs::read_to_string(root.join(p)).ok()
+            }));
+            if !issues.is_empty() {
+                issues.sort_by_key(|i| i.line);
+                return Err(AppError::Invalid(format!(
                     "refused: this group has no steps yet, so your plan's step lines become them, and the plan \
                      has {} issue(s). Fix every one and propose it again.\n\n{}",
                     issues.len(),
                     plan::issues_text(&issues)
-                ))
-            })?)
+                )));
+            }
+            parsed.ok()
         };
         let md = format!("# Draft: group {}\n\n{markdown}", r.n);
         let n = self
@@ -1465,16 +1483,28 @@ impl GoalsServer {
     }
 
     /// The reader ticks the running group's next step: a manual one, or one with a verify command that can't pass
-    /// (a command wrong for the platform), with their reason, which the PR shows instead of "verify passed".
-    async fn tick_step(&self, goal: &str, step: &str, reason: &str) -> Result<(), AppError> {
+    /// (a command wrong for the platform), with their reason, which the PR shows instead of "verify passed". Or the
+    /// point of contact does in their place (`contact`: its session and the corrected command it ran): a verify step
+    /// only, with both a command and a reason, recorded as its decision.
+    async fn tick_step(
+        &self,
+        goal: &str,
+        step: &str,
+        reason: &str,
+        contact: Option<(String, String)>,
+    ) -> Result<Option<String>, AppError> {
         let reason = reason.trim();
-        let running: Option<(i64, String)> = sqlx::query_as(
-            "SELECT n, verifying FROM goal_groups WHERE goal_id = ? AND state = 'running'",
+        let (by, command) = match &contact {
+            Some((session, command)) => (session.as_str(), command.trim()),
+            None => ("", ""),
+        };
+        let running: Option<(i64, String, Option<String>)> = sqlx::query_as(
+            "SELECT n, verifying, session_id FROM goal_groups WHERE goal_id = ? AND state = 'running'",
         )
         .bind(goal)
         .fetch_optional(self.pool())
         .await?;
-        let Some((n, checking)) = running else {
+        let Some((n, checking, session)) = running else {
             return Err(AppError::Precondition(
                 "No group of this goal is running.".into(),
             ));
@@ -1496,15 +1526,30 @@ impl GoalsServer {
                      only with a reason (its verify can't pass)."
                 )));
             }
+            Some((id, None)) if contact.is_some() => {
+                return Err(AppError::Invalid(format!(
+                    "Step {id} has no verify command: the session checks it and passes its evidence."
+                )));
+            }
+            Some(_) if contact.is_some() && (reason.is_empty() || command.is_empty()) => {
+                return Err(AppError::Invalid(
+                    "Give the corrected command you ran (`command`) and why the step's own verify can't pass \
+                     (`reason`)."
+                        .into(),
+                ));
+            }
             Some(_) => {}
             None => return Err(AppError::Precondition("Every step is done.".into())),
         }
         let mut tx = crate::begin(self.pool()).await?;
         sqlx::query(
-            "UPDATE goal_steps SET done_ms = ?, ticked_reason = ? WHERE goal_id = ? AND id = ?",
+            "UPDATE goal_steps SET done_ms = ?, ticked_reason = ?, ticked_by = ?, ticked_command = ? \
+             WHERE goal_id = ? AND id = ?",
         )
         .bind(now_ms())
         .bind(reason)
+        .bind(by)
+        .bind(command)
         .bind(goal)
         .bind(step)
         .execute(&mut *tx)
@@ -1515,10 +1560,15 @@ impl GoalsServer {
             n,
             "step",
             Value::Null,
-            json!({ "step": step, "done": true, "reason": reason }),
+            json!({ "step": step, "done": true, "reason": reason, "command": command }),
         );
-        ledger::record(&mut tx, &Actor::Reader, change).await?;
-        self.ledger.commit(tx).await
+        let actor = match by {
+            "" => Actor::Reader,
+            session => Actor::Session(session.to_owned()),
+        };
+        ledger::record(&mut tx, &actor, change).await?;
+        self.ledger.commit(tx).await?;
+        Ok(session)
     }
 
     /// Group done: a closed group counts as done without a merge, and the next group starts from its branch.
@@ -2298,7 +2348,8 @@ async fn cancel(
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "UPDATE goal_steps SET done_ms = NULL, output = '' WHERE goal_id = ? AND group_n = ?",
+        "UPDATE goal_steps SET done_ms = NULL, output = '', ticked_reason = '', ticked_by = '', \
+         ticked_command = '' WHERE goal_id = ? AND group_n = ?",
     )
     .bind(&r.goal)
     .bind(r.n)
@@ -2945,7 +2996,10 @@ impl HandleCall<goal::TickStep> for GoalsServer {
         m: goal::TickStep,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::TickStep> {
-        Reply::now(self.tick_step(&m.goal_id, &m.step_id, &m.reason).await)
+        Reply::now(
+            self.tick_step(&m.goal_id, &m.step_id, &m.reason, m.contact)
+                .await,
+        )
     }
 }
 

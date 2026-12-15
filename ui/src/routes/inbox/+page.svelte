@@ -8,7 +8,7 @@
 	app. Live from the terminals stream.
 -->
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -85,6 +85,17 @@
 	let tags = $state<string[]>([]);
 	let busy = $state(false);
 	const toggle = (id: string) => (tags = tags.includes(id) ? tags.filter((t) => t !== id) : [...tags, id]);
+	// A reply reaches the session that started the thread (Anvil tags it): the box shows that tag, while it runs.
+	const starter = $derived(thread?.messages[0]?.sessionId ?? '');
+	const starterTags = () => (starter && untrack(() => taggable.some((s) => s.id === starter)) ? [starter] : []);
+	let taggedFor = '';
+	$effect(() => {
+		void starter;
+		if (selected !== taggedFor) {
+			taggedFor = selected;
+			tags = starterTags();
+		}
+	});
 
 	// The @ list: typing @ offers the repository's running repository and goal sessions; a pick tags it.
 	const composeRepo = $derived(creating ? newRepo : (thread?.repo ?? ''));
@@ -133,7 +144,7 @@
 	async function send() {
 		if (await run(() => inbox.sendMessage({ threadId: selected, body, tags }))) {
 			body = '';
-			tags = [];
+			tags = starterTags();
 		}
 	}
 

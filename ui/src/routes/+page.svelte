@@ -45,6 +45,7 @@
 	/** The point of contact: the repository session that answers in the reader's place (UNSPECIFIED: none). */
 	let contact = $state<AgentKind>(AgentKind.UNSPECIFIED);
 	let contactDecides = $state(false);
+	let contactMerges = $state(false);
 	const contactOptions = [{ value: String(AgentKind.UNSPECIFIED), label: 'None: I answer' }, ...cliOptions];
 	function moveAgent(i: number, by: number) {
 		const next = [...agents];
@@ -150,7 +151,7 @@
 		'Job logs': [logDays, logMb],
 		AI: [aiModel, aiThinking, modelCalls],
 		Briefings: [briefModel, briefThinking],
-		Terminals: [claudeCommand, piCommand, JSON.stringify(agents), String(contact), String(contactDecides)]
+		Terminals: [claudeCommand, piCommand, JSON.stringify(agents), String(contact), String(contactDecides), String(contactMerges)]
 	});
 	const snapshot = () => Object.fromEntries(Object.entries(fields()).map(([k, v]) => [k, JSON.stringify(v)]));
 	let baseline = $state<Record<string, string>>({});
@@ -232,6 +233,7 @@
 		agents = (s?.agents?.agents ?? []).map((a) => ({ kind: a.kind, model: a.model }));
 		contact = s?.agents?.contact ?? AgentKind.UNSPECIFIED;
 		contactDecides = s?.agents?.contactDecides ?? false;
+		contactMerges = s?.agents?.contactMerges ?? false;
 		baseline = snapshot();
 	}
 
@@ -271,7 +273,7 @@
 					briefings: { model: briefModel, thinking: !briefLevels.length || briefLevels.includes(briefThinking) ? briefThinking : '' },
 					modelCalls: { atOnce: Number(modelCalls) || 1 },
 					terminals: { claudeCommand, piCommand },
-					agents: { agents, contact, contactDecides: contact !== AgentKind.UNSPECIFIED && contactDecides }
+					agents: { agents, contact, contactDecides: contact !== AgentKind.UNSPECIFIED && contactDecides, contactMerges: contact !== AgentKind.UNSPECIFIED && contactDecides && contactMerges }
 				}
 			});
 			show(r.settings);
@@ -411,10 +413,18 @@
 				<CheckboxField
 					layout="row"
 					label="Point of contact answers everything"
-					help="It also decides what waits on you: interviews, facts, plans, manual steps, corrections. It stops only for something a person must fix. Merging stays yours."
+					help="It also decides what waits on you: interviews, facts, plans, manual steps, corrections. It stops only for something a person must fix. Merging stays yours unless it merges PRs."
 					checked={contact !== AgentKind.UNSPECIFIED && contactDecides}
 					disabled={!loaded || contact === AgentKind.UNSPECIFIED}
 					onchange={() => (contactDecides = !contactDecides)}
+				/>
+				<CheckboxField
+					layout="row"
+					label="Point of contact merges PRs"
+					help="It may merge a queued issue's PR once CI passed at its head, the verifier approved that head, no important finding waits for a verdict and the PR isn't WIP. Not one you marked 'I merge this one'."
+					checked={contact !== AgentKind.UNSPECIFIED && contactDecides && contactMerges}
+					disabled={!loaded || contact === AgentKind.UNSPECIFIED || !contactDecides}
+					onchange={() => (contactMerges = !contactMerges)}
 				/>
 			{:else if section.title === 'Session tools'}
 				<ul class="m-0 grid list-none gap-1 p-0 py-3.5 font-sans text-[13px]" aria-label="Session tools">

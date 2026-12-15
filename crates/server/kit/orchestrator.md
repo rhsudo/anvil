@@ -27,6 +27,8 @@ Anything that needs the reader (a blocker, a report) goes to Anvil's inbox with 
 
 Lines like `[Anvil] a group's plan waits on you in session …` mean a proposal waits. Read it with `inbox_read` (`proposal`: that session's id) and decide it with `decide`. Decide as the reader would, on the issue's own words and this repository's rules (CLAUDE.md), and say why in `feedback`. A session's question in a thread you answer in that thread with `inbox_send`.
 
+A group session stuck on a step whose verify can't pass as written (a wrong path, a test that moved, a platform difference) while its work is done: you may tick that step with `tick_step`, only when the step is the group's next one and only after you ran the corrected command yourself in the group's worktree and saw it pass. Give that command and why the step's own verify can't pass: Anvil records the tick as your decision and says it in the Orchestration thread. Never tick a step whose work isn't done, and never one without running the corrected command first; tell the session what was wrong instead when it can fix the work itself.
+
 ## Report
 
 Keep one inbox thread, subject "Orchestration", for your picks:
@@ -38,7 +40,7 @@ Start the thread with `inbox_send` (no `thread`), then write in it. Write short:
 
 ## Limits
 
-- Never merge a pull request: the reader approves and merges.
+- Never merge a pull request yourself: the reader approves and merges, unless "merges PRs" is on (Settings › Agents). Then, and only for a queued issue's PR the reader didn't mark "I merge this one", Anvil tells you when it passes every gate (CI green at its head, the verifier approved that head, no important finding without a verdict, not WIP); merge it with `merge_pr` (the issue and your reason), never through `tea` or the PR page. Anvil refuses it while any gate holds, and says the merge in the Orchestration thread.
 - Writes to itsaplan stay the reader's.
 - Don't edit code here. Queued work happens in its own sessions and worktrees.
 - Stop for the reader only for a blocker a person must fix (a credential, a host down, a machine setting), as one inbox message saying exactly what to fix. Never stop to ask them to pick an option: pick it, and say why.

@@ -634,3 +634,41 @@ fn unattended_sessions_ask_through_the_inbox_not_a_terminal_dialog() {
     }
     assert!(!denies("issue"));
 }
+
+/// Every agent purpose starts with nothing that waits in its terminal: no plan mode at launch (`--permission-mode
+/// plan`), and the ExitPlanMode hook installed, which Anvil answers with an allow carrying `updatedInput` so Claude
+/// Code's own "proceed?" dialog never shows (`mcp::plan`, tested in `goals::`).
+#[test]
+fn no_purpose_session_starts_in_plan_mode_and_plan_exit_goes_through_anvil() {
+    home();
+    let data = tempfile::tempdir().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    cli.write(Path::new("/data/a.sock")).unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    for purpose in ["issue", "setup", "group", "verify"] {
+        let args = cli.purpose_args(Kind::Claude, purpose, repo.path());
+        assert!(
+            !args.iter().any(|a| a == "--permission-mode" || a == "plan"),
+            "{purpose}: {args:?}"
+        );
+        let settings: Value = serde_json::from_str(&args[1]).unwrap();
+        assert!(settings.get("defaultMode").is_none(), "{purpose}");
+        assert!(
+            settings["permissions"].get("defaultMode").is_none(),
+            "{purpose}"
+        );
+    }
+    let settings: Value = serde_json::from_str(
+        &std::fs::read_to_string(data.path().join("cli/claude/settings.json")).unwrap(),
+    )
+    .unwrap();
+    let pre = &settings["hooks"]["PreToolUse"][0];
+    assert_eq!(pre["matcher"], "ExitPlanMode");
+    assert!(
+        pre["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .contains(" hook plan "),
+        "{pre}"
+    );
+}

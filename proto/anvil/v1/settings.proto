@@ -44,6 +44,9 @@ message Agents {
   // With a contact: it also decides what waits on the reader (proposals, plans, manual steps, corrections), halting
   // only for a blocker a human must fix.
   bool contact_decides = 3;
+  // With a contact that decides: it may also merge a queued item's PR once Anvil's gates pass ("merges PRs"). Off by
+  // default; the reader merges.
+  bool contact_merges = 4;
 }
 
 // An agent: a CLI, run with a model (`--model`); an empty model runs the CLI's own default.

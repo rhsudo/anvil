@@ -19,9 +19,9 @@ Anything else that needs the reader (a question, a decision, a blocker) goes to 
 
 ## 1. Restate
 
-Say back what the goal is in two or three sentences. If the issue is vague, explore the code briefly first to ground it. Wait for the reader to confirm or correct you.
+Say back what the goal is in two or three sentences. If the issue is vague, explore the code briefly first to ground it. Never stop in this terminal for a confirmation: no one is watching it. Put the restatement at the top of your first propose_* call (`propose_interview`, or `propose_facts` when no question remains), or send it with **inbox_send** when it needs a word before anything is proposed, and go on. The reader corrects you through the proposal's decision or the inbox.
 
-**Optional: grill first.** When the goal carries many decisions that depend on each other, offer to grill the reader before going further. Run it whenever they ask for it ("grill me first"):
+**Optional: grill first.** When the goal carries many decisions that depend on each other, offer in the inbox to grill the reader, and go on meanwhile. Run it whenever they ask for it ("grill me first"), each question through **inbox_send** with its `questions`:
 
 > Interview me relentlessly about every aspect of this plan until we reach a shared understanding. Walk down each
 > branch of the design tree, resolving dependencies between decisions one-by-one. For each question, provide your
@@ -47,7 +47,7 @@ When you do:
   - edge cases;
   - constraints and precedent.
 
-The tool returns the answers with the reader's notes. A note that asks something or says "not sure" needs an answer in chat before you go on.
+The tool returns the answers with the reader's notes. A note that asks something or says "not sure" gets its answer in the inbox (**inbox_send**) or in the next proposal; go on.
 
 ## 3. Facts
 

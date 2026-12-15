@@ -8,7 +8,7 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { Banner, EmptyState, IconButton, Toolbar, tag } from '@anvil/design-system';
 	import { work } from '#lib/api.ts';
-	import { WorkState, type WorkRepository } from '../../client/anvil/v1/work_pb.ts';
+	import { SincePrState, WorkState, type GetSinceReportResponse, type WorkRepository } from '../../client/anvil/v1/work_pb.ts';
 
 	let repositories = $state<WorkRepository[]>([]);
 	let loaded = $state(false);
@@ -34,6 +34,22 @@
 		return () => stop.abort();
 	});
 
+	// "Since you left": what happened since the reader last opened this page (a day back the first time), from Anvil's
+	// ledger. This visit is the next one's start.
+	const SEEN = 'anvil.work.seen';
+	const since = Number(localStorage.getItem(SEEN)) || Date.now() - 24 * 3600_000;
+	localStorage.setItem(SEEN, String(Date.now()));
+	let report = $state<GetSinceReportResponse>();
+	$effect(() => {
+		void repositories; // again whenever the queue changes
+		void work.getSinceReport({ sinceMs: BigInt(since) }).then(
+			(r) => (report = r),
+			(e) => (error = ConnectError.from(e).rawMessage)
+		);
+	});
+	const when = (ms: bigint) => new Date(Number(ms)).toLocaleString();
+	const prWord = { [SincePrState.OPEN]: 'open', [SincePrState.MERGED]: 'merged', [SincePrState.CLOSED]: 'closed' } as Record<number, string>;
+
 	async function act(call: () => Promise<unknown>) {
 		error = '';
 		try {
@@ -49,6 +65,47 @@
 <Toolbar title="Work queue" />
 {#if error}<Banner tone="danger">{error}</Banner>{/if}
 <div class="flex flex-col gap-6 p-6">
+	{#if report}
+		<section aria-label="Since you left" class="flex flex-col gap-2 rounded-[var(--ds-radius)] border border-border px-4 py-3">
+			<h2 class="m-0 text-[15px] font-semibold">Since you left <span class="text-[length:var(--type-control)] font-normal text-muted-foreground">· {new Date(since).toLocaleString()}</span></h2>
+			{#if !report.items.length && !report.decisions.length && !report.waits.length}
+				<p class="m-0 text-muted-foreground">Nothing ran and nothing waits on you.</p>
+			{/if}
+			{#if report.items.length}
+				<ul class="m-0 flex list-none flex-col gap-1 p-0" aria-label="What ran">
+					{#each report.items as item (item.issueId)}
+						<li data-testid="since-item" class="flex items-center gap-2">
+							<a class="min-w-0 truncate" href="{resolve('/local/issue')}?id={item.issueId}">{item.title}</a>
+							<span class={tag}>{item.state === WorkState.RUNNING ? 'running' : `done${item.ended ? `: ${item.ended}` : ''}`}</span>
+							<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the PR on Forgejo -->
+							{#if item.prUrl}<a href={item.prUrl}>#{item.prNumber} {prWord[item.prState] ?? ''}</a>{:else}<span class="text-muted-foreground">no PR</span>{/if}
+							<span class="text-[length:var(--type-control)] text-muted-foreground">{when(item.atMs)}</span>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+			{#if report.decisions.length}
+				<h3 class="m-0 text-[13px] font-semibold">Decided for you</h3>
+				<ul class="m-0 flex list-none flex-col gap-1 p-0">
+					{#each report.decisions as d, i (i)}
+						<li data-testid="since-decision">
+							{d.what}{#if d.reason}: <span class="text-muted-foreground">{d.reason}</span>{/if}
+							<span class="text-[length:var(--type-control)] text-muted-foreground">· {when(d.atMs)}</span>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+			{#if report.waits.length}
+				<h3 class="m-0 text-[13px] font-semibold">Waits on you</h3>
+				<ul class="m-0 flex list-none flex-col gap-1 p-0">
+					{#each report.waits as w, i (i)}
+						<li data-testid="since-wait">{w.kind} · {w.subject} · {w.what} <span class="text-muted-foreground">· waits for {w.waits}</span></li>
+					{/each}
+				</ul>
+				<a href={resolve('/inbox')}>Open the inbox</a>
+			{/if}
+		</section>
+	{/if}
 	{#if loaded && !repositories.length}
 		<EmptyState title="Nothing queued" text="Queue an issue from its page: an agent takes each repository's next one in turn." />
 	{/if}

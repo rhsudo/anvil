@@ -109,3 +109,59 @@ test('Orchestrate on the Goals page: refused with no point of contact, then on a
 	await expect(lane.getByRole('button', { name: 'Orchestrate', exact: true })).toBeVisible();
 	await expect(lane.getByTestId('orchestrating')).toHaveCount(0);
 });
+
+test('"merges PRs" in Settings, and the queue\'s "I merge this one" mark when adding and on the queued item', async ({ page }) => {
+	await setCommands(page, fake);
+	await page.goto('/?section=terminals');
+	await page.getByRole('combobox', { name: 'Point of contact' }).click();
+	await page.getByRole('option', { name: 'Claude Code' }).click();
+	const merges = page.getByRole('switch', { name: 'Point of contact merges PRs' });
+	await page.getByRole('switch', { name: 'Point of contact answers everything' }).uncheck();
+	await expect(merges).toBeDisabled();
+	await page.getByRole('switch', { name: 'Point of contact answers everything' }).check();
+	await merges.check();
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await page.reload();
+	await expect(page.getByRole('switch', { name: 'Point of contact merges PRs' })).toBeChecked();
+
+	const dir = repo();
+	const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Mine to merge', body: 'x' })).json()).issue.id as string;
+	await page.goto(`/local/issue?id=${id}`);
+	await page.getByRole('checkbox', { name: 'I merge this one' }).check();
+	await page.getByRole('button', { name: 'Queue', exact: true }).click();
+	await expect(page.getByTestId('queued')).toBeVisible();
+	const mark = page.getByRole('checkbox', { name: 'I merge this one' });
+	await page.reload();
+	await expect(mark).toBeChecked();
+	// Edited on the queued item: kept by the server, as a reload shows.
+	for (const on of [false, true]) {
+		const saved = page.waitForResponse('**/anvil.v1.WorkService/SetWorkMerge');
+		await mark.setChecked(on);
+		expect((await saved).ok()).toBe(true);
+		await page.reload();
+		await expect(mark).toBeChecked({ checked: on });
+	}
+	await api(page, 'WorkService/RemoveWork', { issueId: id });
+});
+
+test('"Since you left" on the Work page: an item that runs, then the same item done, with no PR yet', async ({ page }) => {
+	test.setTimeout(60_000);
+	await setCommands(page, fake);
+	const dir = repo();
+	const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Overnight item', body: 'x' })).json()).issue.id as string;
+	// A goal set up already: the queue adopts it, with no agent of its own.
+	const setup = await (await api(page, 'GoalService/StartSetup', { issueId: id, kind: 'claude' })).json();
+	await api(page, 'WorkService/AddWork', { issueId: id });
+
+	await page.goto('/work');
+	const since = page.getByRole('region', { name: 'Since you left' });
+	const item = since.getByTestId('since-item').filter({ hasText: 'Overnight item' });
+	await expect(item).toContainText('running');
+	await expect(item).toContainText('no PR');
+
+	// Its goal stops: the item leaves the queue, and the report shows it done, live.
+	await api(page, 'TerminalService/CancelSession', { id: setup.sessionId });
+	await expect(item).toContainText('done', { timeout: 15_000 });
+	await expect(page.getByTestId('work-item').filter({ hasText: 'Overnight item' })).toHaveCount(0);
+});

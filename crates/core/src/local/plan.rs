@@ -407,6 +407,125 @@ pub fn missing_paths(md: &str, exists: impl Fn(&str) -> bool) -> Vec<Issue> {
     issues
 }
 
+/// Every step whose verify command names a repository path that is missing, or a test file's `file:line` whose line
+/// starts no test (Playwright runs nothing there and passes nothing), unless the step says it makes it ("new",
+/// "create"), as `missing_paths` reads the step's text. A leading `cd <dir> &&` is where the rest's paths are. Quoted
+/// words are skipped: a pattern, not a path. `read` gives a file's text; `None` for a missing one.
+pub fn verify_issues(
+    md: &str,
+    exists: impl Fn(&str) -> bool,
+    read: impl Fn(&str) -> Option<String>,
+) -> Vec<Issue> {
+    static MAKES: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\b(new|creat\w*)\b").expect("valid"));
+    static CD: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^cd\s+([^\s;&|]+)\s*&&").expect("valid"));
+    static TEST_FILE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\.(spec|test)\.[cm]?[jt]sx?$").expect("valid"));
+    static STARTS_TEST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*test(\.(only|skip|fixme|fail|slow|describe(\.\w+)?))?\s*\(")
+            .expect("valid")
+    });
+    let lines: Vec<&str> = md.lines().map(|l| l.trim_end_matches('\r')).collect();
+    let mask = fenced(&lines);
+    // A path any step says it makes ("new", "create") is made for every verify: an earlier step writes what a later
+    // one checks.
+    let made: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !mask[*i])
+        .filter_map(|(_, raw)| STEP.captures(raw))
+        .filter(|c| MAKES.is_match(&c[1]))
+        .flat_map(|c| {
+            c.get(1)
+                .expect("group")
+                .as_str()
+                .split(|ch: char| ch.is_whitespace() || ch == '`')
+                .map(|w| {
+                    w.trim_end_matches([',', ';', ')', '.'])
+                        .trim_start_matches('(')
+                })
+                .map(|w| w.split(':').next().unwrap_or_default())
+                .filter(|w| !w.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let (mut issues, mut group) = (vec![], "plan".to_owned());
+    for (i, raw) in lines.iter().enumerate() {
+        if mask[i] {
+            continue;
+        }
+        if let Some(c) = GROUP.captures(raw) {
+            group = format!("Group {}", &c[1]);
+        }
+        let Some(c) = STEP.captures(raw) else {
+            continue;
+        };
+        let Some(verify) = c.get(2).map(|m| m.as_str().trim()) else {
+            continue;
+        };
+        if MAKES.is_match(&c[1]) {
+            continue;
+        }
+        let base = CD
+            .captures(verify)
+            .map(|d| d[1].trim_end_matches('/').to_owned());
+        let at = |p: &str| match &base {
+            Some(b) => format!("{b}/{p}"),
+            None => p.to_owned(),
+        };
+        let mut issue = |message: String| {
+            issues.push(Issue {
+                line: i + 1,
+                path: group.clone(),
+                message,
+            })
+        };
+        let mut seen = vec![];
+        for word in verify.split_whitespace() {
+            if word.starts_with(['"', '\'']) {
+                continue;
+            }
+            let word = word.trim_end_matches([',', ';', ')']);
+            let mut parts = word.splitn(2, ':');
+            let (path, line) = (parts.next().unwrap_or_default(), parts.next());
+            let full = at(path);
+            // Each `file:line` is checked: two lines of one spec are two tests.
+            if !path_like(path, false, |d| exists(&at(d)))
+                || made.contains(&path)
+                || made.contains(&full.as_str())
+                || seen.contains(&word)
+            {
+                continue;
+            }
+            seen.push(word);
+            if !exists(&full) {
+                issue(format!(
+                    "This step's verify names `{full}`, which is not in the repository. Fix the path, or say the \
+                     step creates it (\"new\", \"create\")."
+                ));
+                continue;
+            }
+            let Some(n) = line.and_then(|l| l.parse::<usize>().ok()) else {
+                continue;
+            };
+            if !TEST_FILE.is_match(path) {
+                continue;
+            }
+            let text = read(&full).unwrap_or_default();
+            let at_line = text.lines().nth(n.wrapping_sub(1)).unwrap_or_default();
+            if !STARTS_TEST.is_match(at_line) {
+                issue(format!(
+                    "This step's verify runs `{full}:{n}`, and line {n} starts no test ({:?}), so it would run \
+                     nothing. Point it at the line of a `test(` or `test.describe(`.",
+                    at_line.trim()
+                ));
+            }
+        }
+    }
+    issues
+}
+
 /// The issues as the agent reads them: one per line, with where it is.
 pub fn issues_text(issues: &[Issue]) -> String {
     issues

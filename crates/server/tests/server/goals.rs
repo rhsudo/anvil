@@ -400,7 +400,20 @@ async fn interview_facts_and_plan_wait_for_the_reader_and_close_stores_the_group
         .await;
     assert!(r.contains("Approve the plan"), "{r}");
 
-    let got = through_plan(&a, &session, "DECISION_APPROVE").await;
+    // The facts are accepted already: proposed again unchanged, they come back accepted at once (no second stage).
+    let got = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "propose_facts",
+        json!({ "facts": facts() }),
+    )
+    .await;
+    assert!(got.starts_with("accepted"), "{got}");
+    let p = a.tool(&session, "propose_plan", json!({ "markdown": PLAN }));
+    waiting(&a, &session, "plan").await;
+    decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
+    let got = p.await.unwrap();
     assert!(got.starts_with("approved"), "{got}");
     // Approved, the setup session ends itself: no Close.
     session_until(&a.base, &session, |s| s["state"] == "closed").await;
@@ -2376,6 +2389,17 @@ async fn a_group_waits_for_its_plan_in_anvil_and_records_issues_through_its_tool
     let input = json!({ "tool_input": { "plan": "p" } });
     let out = support::hook("plan", &socket, Some(&token), &other, &input).await;
     assert_eq!(out, json!({}), "no gate outside a group");
+    // An unattended session with no gate leaves plan mode at once: Claude Code's own dialog would wait unwatched.
+    let setup_session = start(&a, a.work.path(), "setup").await;
+    let out = support::hook("plan", &socket, Some(&token), &setup_session, &input).await;
+    assert_eq!(
+        (
+            &out["hookSpecificOutput"]["permissionDecision"],
+            &out["hookSpecificOutput"]["updatedInput"]
+        ),
+        (&json!("allow"), &json!({ "plan": "p" })),
+        "{out}"
+    );
     let gone = a.dir.path().join("no-anvil.sock");
     let out = support::hook("plan", &gone, Some(&token), &session, &input).await;
     assert_eq!(
@@ -2682,15 +2706,43 @@ async fn a_one_shot_proposes_its_steps_and_they_become_the_groups() {
     };
     let refused = propose("Just prose.").await.unwrap();
     assert!(refused.contains("no steps"), "{refused}");
+    // A verify naming a missing path, or a spec line that starts no test, is refused before the reader sees it.
+    let e2e = worktree(&a, &goal, 1).join("e2e");
+    std::fs::create_dir_all(&e2e).unwrap();
+    std::fs::write(
+        e2e.join("a.spec.ts"),
+        "import { test } from './anvil.ts';\n\ntest('opens', async () => {});\n",
+    )
+    .unwrap();
+    let refused = propose("Fix it.\n\n- [ ] Fix the guard — verify: `grep -q guard src/gone.rs`\n")
+        .await
+        .unwrap();
+    assert!(
+        refused.starts_with("refused")
+            && refused.contains("line 3")
+            && refused.contains("`src/gone.rs`"),
+        "{refused}"
+    );
+    let refused =
+        propose("Fix it.\n\n- [ ] Fix the spec — verify: `npx playwright test e2e/a.spec.ts:1`\n")
+            .await
+            .unwrap();
+    assert!(
+        refused.starts_with("refused")
+            && refused.contains("line 3")
+            && refused.contains("`e2e/a.spec.ts:1`"),
+        "{refused}"
+    );
     let waiting_on = propose(
-        "Write a file.\n\n- [ ] Write a.txt — verify: `test -f a.txt`\n- [ ] Read it — verify: evidence\n",
+        "Write a file.\n\n- [ ] Write a.txt — verify: `test -f a.txt`\n- [ ] Read it — verify: evidence\n\
+         - [ ] Its spec passes — verify: `npx playwright test e2e/a.spec.ts:3`\n",
     );
     waiting(&a, &session, "draft").await;
     decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
     let got = waiting_on.await.unwrap();
     assert!(got.starts_with("approved: your plan's step lines"), "{got}");
     let steps = group(&get_goal(&a, &goal).await, 1)["steps"].clone();
-    assert_eq!(steps.as_array().map(Vec::len), Some(2), "{steps}");
+    assert_eq!(steps.as_array().map(Vec::len), Some(3), "{steps}");
 }
 
 /// An approved step's verify that can never pass (it names a file the repository doesn't track) is corrected by a
@@ -3595,7 +3647,7 @@ async fn a_pi_repository_session_works_on_a_group_itself() {
 }
 
 /// The actor and session of the last `action` event on `subject_id`.
-async fn last_actor(a: &Anvil, subject_id: &str, action: &str) -> (String, String) {
+pub(crate) async fn last_actor(a: &Anvil, subject_id: &str, action: &str) -> (String, String) {
     sqlx::query_as(
         "SELECT actor, actor_ref FROM events WHERE subject_id = ? AND action = ? ORDER BY id DESC LIMIT 1",
     )
@@ -3852,7 +3904,7 @@ async fn the_orchestrator_queues_within_its_budget_and_no_other_session_can() {
 }
 
 /// A repository session of `kind` started from `cwd`.
-async fn start_repo(a: &Anvil, kind: &str, cwd: &Path) -> String {
+pub(crate) async fn start_repo(a: &Anvil, kind: &str, cwd: &Path) -> String {
     let r = a
         .ok(
             "TerminalService/StartTerminal",
@@ -5654,4 +5706,51 @@ async fn the_goal_page_waits_on_a_thread_only_until_someone_answers() {
     })
     .await;
     assert_eq!(waits(&get_goal(&a, &goal).await), "");
+}
+
+/// A propose_* call open across a restart (here its connection drops, as a restart drops it) is kept: made again with
+/// the same content it reattaches to the stored proposal, not a second one, and once decided, made again it returns
+/// that decision at once.
+#[tokio::test]
+async fn a_proposal_made_again_after_a_restart_reattaches_and_returns_its_decision() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let (goal, session) = start_setup(&a, &issue).await;
+    let stages = || {
+        let a = &a;
+        let goal = goal.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COUNT(*) FROM goal_stages WHERE goal_id = ? AND stage = 'facts'",
+            )
+            .bind(goal)
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap()
+        }
+    };
+    let lost = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
+    let first = waiting(&a, &session, "facts").await;
+    lost.abort();
+    proposals_until(&a.base, |p| {
+        p.iter().all(|p| p["sessionId"] != session.as_str())
+    })
+    .await;
+
+    let again = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
+    let second = waiting(&a, &session, "facts").await;
+    assert_eq!(second["n"], first["n"], "the same proposal, put up again");
+    assert_eq!(stages().await, 1);
+    decide(&a, &session, "DECISION_APPROVE", "", accepted()).await;
+    let got = again.await.unwrap();
+    assert!(got.starts_with("accepted"), "{got}");
+
+    // Its answer lost too: made again, the decision comes back at once.
+    let got = a
+        .tool(&session, "propose_facts", json!({ "facts": facts() }))
+        .await
+        .unwrap();
+    assert!(got.starts_with("accepted"), "{got}");
+    assert_eq!(stages().await, 1);
 }
