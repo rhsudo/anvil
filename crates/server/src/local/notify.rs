@@ -16,7 +16,9 @@ use crate::local::goals::Goals;
 use crate::local::issues::Issues;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 use crate::local::terminals::{REPO, Terminals};
-use crate::otp::{CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, INFINITY, Reply};
+use crate::otp::{
+    CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY, Reply,
+};
 use crate::proto::anvil::v1::GetChecksResponse;
 use crate::review::pr::{GetChecks, PrActor};
 use crate::{casts, requests};
@@ -27,6 +29,8 @@ pub(crate) mod cards;
 pub(crate) const IDLE: Duration = Duration::from_secs(5);
 /// How often a queued line looks again for its session to be idle.
 pub(crate) const FLUSH_EVERY: Duration = Duration::from_secs(1);
+/// How long a hook waits for the watcher, busy with a slow Forgejo, before it goes on without the line.
+pub(crate) const PEEK: Duration = Duration::from_millis(300);
 /// How often the point of contact and the orchestrators are looked at: a waiting plan reaches them within this, not
 /// within the pull requests' minute.
 pub(crate) const CONTACT_EVERY: Duration = Duration::from_secs(5);
@@ -72,17 +76,38 @@ impl Notify {
     pub async fn check(&self) -> Result<usize, AppError> {
         self.server.send(watch::Check).await.map_err(down)?
     }
+
+    /// What waits for `session`, for its hooks (Claude Code's PostToolUse and Stop, pi's inbox extension), so a busy
+    /// session hears it at its next tool call, not when its turn ends. Only a look: it stays waiting until `given`.
+    /// Empty when nothing waits, the session may not be told, or the watcher is busy (a slow Forgejo): a hook waits
+    /// `PEEK` at most, and the line waits for the next hook or the idle flush.
+    pub async fn peek(&self, session: &str) -> Vec<String> {
+        self.server
+            .send_timeout(watch::Peek(session.to_owned()), PEEK)
+            .await
+            .unwrap_or_default()
+    }
+
+    /// The hook handed `said` over: it is no longer typed (unless the flush typed it meanwhile).
+    pub fn given(&self, session: &str, said: Vec<String>) {
+        self.server
+            .cast(watch::Given(session.to_owned(), said))
+            .ok();
+    }
 }
 
 pub mod watch {
     use super::*;
 
     pub struct Check;
+    pub struct Peek(pub String);
+    pub struct Given(pub String, pub Vec<String>);
 
     requests!(NotifyServer, Call {
         Check => Result<usize, AppError>, timeout = INFINITY;
+        Peek => Vec<String>;
     });
-    casts!(NotifyServer, Cast {});
+    casts!(NotifyServer, Cast { Given });
 }
 
 pub enum Info {
@@ -175,6 +200,43 @@ impl HandleCall<watch::Check> for NotifyServer {
     async fn handle_call(&mut self, _: watch::Check, me: &Ctx<Self>) -> Reply<Self, watch::Check> {
         Reply::now(self.check(me).await)
     }
+}
+
+impl HandleCall<watch::Peek> for NotifyServer {
+    async fn handle_call(&mut self, m: watch::Peek, _: &Ctx<Self>) -> Reply<Self, watch::Peek> {
+        let Some(said) = self.pending.get(&m.0).cloned() else {
+            return Reply::now(vec![]);
+        };
+        // As `flush`: turned off since, told nothing.
+        if !self.contacts.contains(&m.0) && !self.told(&m.0).await {
+            return Reply::now(vec![]);
+        }
+        Reply::now(said)
+    }
+}
+
+impl HandleCast<watch::Given> for NotifyServer {
+    async fn handle_cast(
+        &mut self,
+        watch::Given(session, said): watch::Given,
+        _: &Ctx<Self>,
+    ) -> Flow {
+        // Only what the hook gave: lines queued since stay, and lines the flush typed meanwhile are gone already.
+        if let Some(q) = self.pending.get_mut(&session)
+            && q.starts_with(&said)
+        {
+            q.drain(..said.len());
+            if q.is_empty() {
+                self.pending.remove(&session);
+            }
+        }
+        Flow::Continue
+    }
+}
+
+/// The one line a burst becomes.
+pub(crate) fn line(said: &[String]) -> String {
+    format!("[Anvil] {}.", said.join("; "))
 }
 
 /// A group with a pull request that isn't done; or one the goal page saw merge before the watcher did, so its history
@@ -541,8 +603,7 @@ impl NotifyServer {
                 left.insert(session, said);
                 continue;
             }
-            let line = format!("[Anvil] {}.", said.join("; "));
-            if !self.terminals.type_line(&session, &line).await {
+            if !self.terminals.type_line(&session, &line(&said)).await {
                 eprintln!("anvil: typing into session {session} failed");
             }
         }

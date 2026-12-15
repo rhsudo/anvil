@@ -8,6 +8,19 @@ use anvil_core::local::terminal::Kind;
 use anvil_server::local::cli_dirs::CliDirs;
 use serde_json::{Value, json};
 
+/// The process's HOME: a temporary folder, set once before any test here reads it. Tests run in parallel, so one that
+/// set it mid-run changed the home another had already read (a credentials rule for `/root` against one for the temp
+/// folder).
+fn home() -> &'static Path {
+    static HOME: std::sync::LazyLock<tempfile::TempDir> = std::sync::LazyLock::new(|| {
+        let home = tempfile::tempdir().unwrap();
+        // SAFETY: every test calls `home()` first, so no test reads the environment while it is set.
+        unsafe { std::env::set_var("HOME", home.path()) };
+        home
+    });
+    HOME.path()
+}
+
 fn files_under(dir: &Path) -> Vec<String> {
     let mut out = vec![];
     if let Ok(entries) = std::fs::read_dir(dir) {
@@ -26,13 +39,11 @@ fn files_under(dir: &Path) -> Vec<String> {
 
 #[test]
 fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_everything_else() {
-    let home = tempfile::tempdir().unwrap();
-    // SAFETY: the only other test here reads no environment, and this one sets HOME before anything reads it.
-    unsafe { std::env::set_var("HOME", home.path()) };
-    std::fs::create_dir_all(home.path().join(".pi/agent")).unwrap();
-    std::fs::write(home.path().join(".pi/agent/models.json"), "{}").unwrap();
-    std::fs::write(home.path().join(".pi/agent/auth.json"), "{}").unwrap();
-    let before = files_under(home.path());
+    let home = home();
+    std::fs::create_dir_all(home.join(".pi/agent")).unwrap();
+    std::fs::write(home.join(".pi/agent/models.json"), "{}").unwrap();
+    std::fs::write(home.join(".pi/agent/auth.json"), "{}").unwrap();
+    let before = files_under(home);
 
     let data = tempfile::tempdir().unwrap();
     let cli = CliDirs::open(data.path()).unwrap();
@@ -125,7 +136,7 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
         serde_json::from_str(&std::fs::read_to_string(root.join("pi/settings.json")).unwrap())
             .unwrap()
     };
-    let agents_skills = format!("!{}/**", home.path().join(".agents/skills").display());
+    let agents_skills = format!("!{}/**", home.join(".agents/skills").display());
     assert_eq!(pi_settings()["skills"], json!([agents_skills]));
     // i-have-adhd always on, in each CLI's documented way.
     assert!(root.join("claude/.i-have-adhd-always").exists());
@@ -175,7 +186,7 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
         let link = std::fs::read_link(root.join("pi").join(name)).unwrap();
         assert_eq!(
             link,
-            home.path().join(".pi/agent").join(name),
+            home.join(".pi/agent").join(name),
             "linked, not copied"
         );
     }
@@ -241,7 +252,7 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
     assert!(again.dir(Kind::Pi).ends_with("cli/pi"));
 
     assert_eq!(
-        files_under(home.path()),
+        files_under(home),
         before,
         "nothing is written in the reader's home"
     );
@@ -277,6 +288,7 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
 /// tool a repository session has (goal "One session per repository", fact 7).
 #[test]
 fn commands_name_existing_tools() {
+    home();
     let tools = anvil_server::local::mcp::repo_tool_names();
     for (name, text) in anvil_server::local::cli_dirs::COMMANDS {
         let named: Vec<&str> = text
@@ -319,6 +331,7 @@ fn commands_name_existing_tools() {
 /// hands over reaches the agent after a tool and before pi settles, and its system prompt sends the agent to the inbox.
 #[test]
 fn pi_extension_delivers_inbox_messages() {
+    home();
     use std::io::{BufRead, BufReader, Write};
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("a.sock");
@@ -402,6 +415,7 @@ fn pi_extension_delivers_inbox_messages() {
 /// gets when it connects, and by the group and setup skills.
 #[test]
 fn prompts_send_the_agent_to_the_inbox() {
+    home();
     let told = anvil_server::local::mcp::INSTRUCTIONS;
     assert!(
         told.contains("Anvil's inbox") && told.contains("inbox_send"),
@@ -429,6 +443,7 @@ fn prompts_send_the_agent_to_the_inbox() {
 
 #[test]
 fn a_pi_purpose_session_gets_its_sandbox_with_the_checkout_denied_only_in_setup() {
+    home();
     let data = tempfile::tempdir().unwrap();
     let cli = CliDirs::open(data.path()).unwrap();
     let repo = tempfile::tempdir().unwrap();
@@ -478,6 +493,7 @@ fn a_pi_purpose_session_gets_its_sandbox_with_the_checkout_denied_only_in_setup(
 /// sandbox that writes neither the checkout nor `.git`, and its builds in the temp folder, apart from the builder's.
 #[test]
 fn a_verifier_session_is_fenced_and_builds_in_a_temp_folder() {
+    home();
     let data = tempfile::tempdir().unwrap();
     let cli = CliDirs::open(data.path()).unwrap();
     let repo = tempfile::tempdir().unwrap();
@@ -550,6 +566,7 @@ fn a_verifier_session_is_fenced_and_builds_in_a_temp_folder() {
 /// pi's sandbox. Every purpose, setup and group alike.
 #[test]
 fn no_purpose_session_reads_the_readers_credentials() {
+    home();
     let data = tempfile::tempdir().unwrap();
     let cli = CliDirs::open(data.path()).unwrap();
     let repo = tempfile::tempdir().unwrap();
@@ -600,6 +617,7 @@ fn no_purpose_session_reads_the_readers_credentials() {
 /// conversation, keeps it.
 #[test]
 fn unattended_sessions_ask_through_the_inbox_not_a_terminal_dialog() {
+    home();
     let data = tempfile::tempdir().unwrap();
     let cli = CliDirs::open(data.path()).unwrap();
     let repo = tempfile::tempdir().unwrap();

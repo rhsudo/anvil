@@ -463,3 +463,90 @@ async fn told(s: &mut Socket, want: &str) -> String {
     .await
     .unwrap_or_else(|_| panic!("never told {want:?}"))
 }
+
+/// The session's `anvil hook inbox` on Claude Code's `event`, through Anvil's socket.
+async fn hook(t: &T, socket: &Path, event: &str) -> serde_json::Value {
+    let token = t.a.actors.terminals.cli().token().0.clone();
+    let input = json!({ "hook_event_name": event, "stop_hook_active": false });
+    support::hook("inbox", socket, Some(&token), &t.session, &input).await
+}
+
+#[tokio::test]
+async fn a_busy_session_gets_the_line_from_its_next_hook_and_it_is_never_typed_after() {
+    let t = setup(true).await;
+    let socket = t._dir.path().join("anvil.sock");
+    anvil_server::local::mcp::serve(&socket, &t.a.actors).unwrap();
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+    s.send(Message::Binary(b"work\r".to_vec().into()))
+        .await
+        .unwrap();
+    t.ci(HEAD, 7, "test", "failure", 1);
+    assert_eq!(t.check().await, 1);
+    // Busy: a tool call's hook hands it over at once, not when the turn ends.
+    let out = hook(&t, &socket, "PostToolUse").await;
+    assert_eq!(
+        out["hookSpecificOutput"]["additionalContext"], "[Anvil] #1: CI failed (ci_status 1).",
+        "{out}"
+    );
+    assert_eq!(hook(&t, &socket, "Stop").await, json!({}), "given once");
+    // As long as an idle session waits, and then some: the flush has nothing left to type.
+    let after = read_for(&mut s, Duration::from_secs(8)).await;
+    assert!(
+        !after.contains("[Anvil]"),
+        "typed after the hook: {after:?}"
+    );
+
+    // Queued, then the toggle goes off: the hook gives nothing either.
+    s.send(Message::Binary(b"work\r".to_vec().into()))
+        .await
+        .unwrap();
+    t.ci("headnotify2", 8, "test", "success", 1);
+    assert_eq!(t.check().await, 1);
+    t.a.call(
+        "TerminalService/SetSessionNotify",
+        json!({ "id": t.session, "on": false }),
+    )
+    .await;
+    assert_eq!(hook(&t, &socket, "Stop").await, json!({}));
+}
+
+#[tokio::test]
+async fn a_hook_while_the_watcher_waits_on_forgejo_neither_stalls_nor_loses_the_line() {
+    let t = setup(true).await;
+    let socket = t._dir.path().join("anvil.sock");
+    anvil_server::local::mcp::serve(&socket, &t.a.actors).unwrap();
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+    let work = async |s: &mut Socket| {
+        s.send(Message::Binary(b"work\r".to_vec().into()))
+            .await
+            .unwrap();
+    };
+    work(&mut s).await;
+    t.ci(HEAD, 7, "test", "failure", 1);
+    assert_eq!(t.check().await, 1);
+    // The next look waits 8 s on Forgejo, and the watcher with it.
+    t.forge.lock().unwrap().slow_pull_ms = 8_000;
+    let notify = t.a.actors.notify.clone();
+    let slow = tokio::spawn(async move { notify.check().await });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = std::time::Instant::now();
+    assert_eq!(hook(&t, &socket, "PostToolUse").await, json!({}));
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the tool call waited {:?} on the watcher",
+        started.elapsed()
+    );
+    // Busy all along, so the flush types nothing meanwhile.
+    while !slow.is_finished() {
+        work(&mut s).await;
+        read_for(&mut s, Duration::from_millis(500)).await;
+    }
+    t.forge.lock().unwrap().slow_pull_ms = 0;
+    let out = hook(&t, &socket, "PostToolUse").await;
+    assert_eq!(
+        out["hookSpecificOutput"]["additionalContext"], "[Anvil] #1: CI failed (ci_status 1).",
+        "the line still waits: {out}"
+    );
+}
