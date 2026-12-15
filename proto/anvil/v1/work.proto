@@ -76,6 +76,8 @@ message SinceDecision {
   string reason = 4;
   string goal_id = 5;
   string issue_id = 6;
+  // The goal's or issue's title, so the reader sees what it was for.
+  string title = 7;
 }
 
 // What waits on the reader now, as the Inbox shows it.
@@ -89,6 +91,10 @@ message SinceWait {
   // What it waits for.
   string waits = 5;
   string at = 6; // ISO-8601
+  // Its title for the reader: the thread's subject, the proposal's title, the step's text, the CI's target.
+  string title = 7;
+  // The Inbox page's query that opens it: "thread=<id>", "proposal=<session>", "step=<goal> <step>", "ci=<id>".
+  string open = 8;
 }
 
 enum WorkState {

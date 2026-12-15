@@ -160,8 +160,8 @@ test('"Since you left" on the Work page: an item that runs, then the same item d
 	await expect(item).toContainText('running');
 	await expect(item).toContainText('no PR');
 
-	// Its goal stops: the item leaves the queue, and the report shows it done, live.
+	// Its goal stops: the item leaves the queue, and the report says why in plain words, live.
 	await api(page, 'TerminalService/CancelSession', { id: setup.sessionId });
-	await expect(item).toContainText('done', { timeout: 15_000 });
+	await expect(item).toContainText('setup cancelled', { timeout: 15_000 });
 	await expect(page.getByTestId('work-item').filter({ hasText: 'Overnight item' })).toHaveCount(0);
 });

@@ -16,6 +16,19 @@ impl WorkService for WorkSvc {
     ) -> ServiceResult<GetSinceReportResponse> {
         let since = request.to_owned_message().since_ms;
         let mut report = self.goals.since_report(since).await.map_err(app_error)?;
+        // An issue proposal's decision has no goal: its title is the issue's.
+        if report
+            .decisions
+            .iter()
+            .any(|d| d.title.is_empty() && !d.issue_id.is_empty())
+        {
+            let issues = self.issues.list().await.map_err(app_error)?;
+            for d in report.decisions.iter_mut().filter(|d| d.title.is_empty()) {
+                if let Some(i) = issues.iter().find(|i| i.id == d.issue_id) {
+                    d.title.clone_from(&i.title);
+                }
+            }
+        }
         let inbox = self.inbox.watch().borrow().clone();
         let proposals = self.issues.watch().borrow().proposals.clone();
         let sessions = self.terminals.watch().borrow().sessions.clone();
@@ -30,6 +43,8 @@ impl WorkService for WorkSvc {
                 what: i.what,
                 waits: i.waits,
                 at: i.at,
+                title: i.title,
+                open: i.open,
                 ..Default::default()
             })
             .collect();

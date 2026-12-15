@@ -1159,7 +1159,7 @@ async fn since_you_left_lists_what_ran_what_the_contact_decided_and_what_waits()
         ("goal", "g-ran"),
         "decided",
         json!({ "stage": "plan", "n": 1 }),
-        json!({ "decision": "approved", "feedback": "It covers every fact." }),
+        json!({ "decision": "approved_with_feedback", "feedback": "It covers every fact." }),
     )
     .await;
     // The reader's own decision is not the contact's.
@@ -1234,6 +1234,15 @@ async fn since_you_left_lists_what_ran_what_the_contact_decided_and_what_waits()
     assert_eq!(item["prNumber"], "7");
     assert_eq!(item["prState"], "SINCE_PR_STATE_MERGED");
     assert_eq!(item["ended"], "done");
+    // Each decision in the reader's words, with the goal it was for.
+    assert!(
+        report["decisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["title"] == "Ran"),
+        "{report}"
+    );
     let decisions: Vec<(String, String)> = report["decisions"]
         .as_array()
         .unwrap()
@@ -1249,7 +1258,7 @@ async fn since_you_left_lists_what_ran_what_the_contact_decided_and_what_waits()
         decisions,
         [
             (
-                "approved the plan proposal".into(),
+                "approved the plan proposal with a note".into(),
                 "It covers every fact.".into()
             ),
             (
@@ -1263,9 +1272,11 @@ async fn since_you_left_lists_what_ran_what_the_contact_decided_and_what_waits()
         ]
     );
     let waits = report["waits"].as_array().unwrap();
+    // What waits shows its title, and opens on the Inbox page.
     assert!(
         waits.iter().any(|w| w["kind"] == "manual step"
-            && w["what"].as_str().unwrap().contains("Check the page")),
+            && w["title"] == "Check the page"
+            && w["open"] == "step=g-ran 1.1"),
         "{report}"
     );
 }
