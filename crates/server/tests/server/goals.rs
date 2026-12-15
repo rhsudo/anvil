@@ -2693,6 +2693,55 @@ async fn a_one_shot_proposes_its_steps_and_they_become_the_groups() {
     assert_eq!(steps.as_array().map(Vec::len), Some(2), "{steps}");
 }
 
+/// An approved step's verify that can never pass (it names a file the repository doesn't track) is corrected by a
+/// proposal, decided like a plan: approved, the step's verify is the new command and complete_step runs it. Only the
+/// next step's, and only a different command.
+#[tokio::test]
+async fn a_wrong_verify_is_corrected_by_a_decided_proposal_and_the_new_command_runs() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let correct = |step: &'static str, verify: &'static str| {
+        let (socket, token, session) = (a.socket(), a.token(), session.clone());
+        tokio::spawn(async move {
+            mcp(
+                &socket,
+                &token,
+                &session,
+                "correct_verify",
+                json!({ "step": step, "verify": verify, "reason": "The repository tracks b.txt, not a.txt." }),
+            )
+            .await
+        })
+    };
+    let refused = correct("1.2", "test -f b.txt").await.unwrap();
+    assert!(refused.contains("Step 1.1 is next"), "{refused}");
+    let refused = correct("1.1", "test -f a.txt").await.unwrap();
+    assert!(refused.contains("already"), "{refused}");
+    let waiting_on = correct("1.1", "test -f b.txt");
+    waiting(&a, &session, "verify").await;
+    decide(
+        &a,
+        &session,
+        "DECISION_APPROVE_WITH_FEEDBACK",
+        "Right file.",
+        Value::Null,
+    )
+    .await;
+    let got = waiting_on.await.unwrap();
+    assert!(got.starts_with("approved: the step's verify"), "{got}");
+    std::fs::write(worktree(&a, &goal, 1).join("b.txt"), "b\n").unwrap();
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "complete_step",
+        json!({ "id": "1.1" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+}
+
 /// A group of the goal's approved plan starts working at once: no plan mode, and its first step counts. The session's
 /// plan for the group, recorded with no approval, shows with the group on the goal page.
 #[tokio::test]

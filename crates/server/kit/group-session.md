@@ -42,7 +42,7 @@ A one-shot's brief lists no steps: you write them. Read the issue and the code, 
 
 ## 3. Deviations
 
-When the work has to depart from the plan (a step is wrong, something is missing, the order must change), call **record_deviation** with what and why, then go on. Later groups see it. Don't skip a step or change its verify command to make it pass.
+When the work has to depart from the plan (a step is wrong, something is missing, the order must change), call **record_deviation** with what and why, then go on. Later groups see it. Don't skip a step or work around its verify to make it pass. When the approved verify itself is wrong (it names a file the repository doesn't track, a test line that moved), call **correct_verify** with the step, the corrected command and why: it waits for a decision like a plan; approved, complete_step runs the new command.
 
 ## 4. Issues and CI
 

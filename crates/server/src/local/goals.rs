@@ -246,6 +246,35 @@ pub(crate) async fn setup_failed(
 }
 
 /// An approved one-shot draft: its step lines become its group's steps, unless the group has steps already.
+/// An approved `correct_verify`: the step's verify becomes the corrected command, while the step is still open.
+async fn approve_verify(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    goal: &str,
+    proposal: &Value,
+    by: &Actor,
+) -> Result<(), AppError> {
+    let (step, verify) = (
+        proposal["step"].as_str().unwrap_or_default(),
+        proposal["verify"].as_str().unwrap_or_default(),
+    );
+    sqlx::query(
+        "UPDATE goal_steps SET verify = ? WHERE goal_id = ? AND id = ? AND done_ms IS NULL",
+    )
+    .bind(verify)
+    .bind(goal)
+    .bind(step)
+    .execute(&mut **tx)
+    .await?;
+    let change = Change {
+        subject: Subject::Goal,
+        id: goal,
+        action: "verify",
+        from: json!({ "step": step, "verify": proposal["old"] }),
+        to: json!({ "step": step, "verify": verify, "reason": proposal["reason"] }),
+    };
+    ledger::record(tx, by, change).await
+}
+
 async fn approve_steps(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     goal: &str,
@@ -598,6 +627,25 @@ impl Goals {
             .send(goal::ProposeDraft {
                 session: session.to_owned(),
                 markdown: markdown.to_owned(),
+            })
+            .await
+            .map_err(down)?
+    }
+
+    /// `correct_verify`: a corrected verify command for the running group's next step, put up for a decision.
+    pub async fn propose_verify(
+        &self,
+        session: &str,
+        step: &str,
+        verify: &str,
+        reason: &str,
+    ) -> Result<Proposal, AppError> {
+        self.server
+            .send(goal::ProposeVerify {
+                session: session.to_owned(),
+                step: step.to_owned(),
+                verify: verify.to_owned(),
+                reason: reason.to_owned(),
             })
             .await
             .map_err(down)?
@@ -972,6 +1020,12 @@ pub mod goal {
         pub session: String,
         pub markdown: String,
     }
+    pub struct ProposeVerify {
+        pub session: String,
+        pub step: String,
+        pub verify: String,
+        pub reason: String,
+    }
     pub struct Decide {
         pub session: String,
         pub decision: Decision,
@@ -1194,6 +1248,7 @@ pub mod goal {
         ProposeFacts => Result<Proposal, AppError>, timeout = INFINITY;
         ProposePlan => Result<Proposal, AppError>, timeout = INFINITY;
         ProposeDraft => Result<Option<Proposal>, AppError>, timeout = INFINITY;
+        ProposeVerify => Result<Proposal, AppError>, timeout = INFINITY;
         Decide => Result<(), AppError>, timeout = INFINITY;
         CloseSetup => Result<(), AppError>, timeout = INFINITY;
         CancelSetup => Result<(), AppError>, timeout = INFINITY;
@@ -1411,6 +1466,19 @@ impl HandleCall<goal::ProposeDraft> for GoalsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::ProposeDraft> {
         Reply::now(self.propose_draft(&m.session, &m.markdown).await)
+    }
+}
+
+impl HandleCall<goal::ProposeVerify> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::ProposeVerify,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::ProposeVerify> {
+        Reply::now(
+            self.propose_verify(&m.session, &m.step, &m.verify, &m.reason)
+                .await,
+        )
     }
 }
 
@@ -2330,6 +2398,9 @@ impl GoalsServer {
         if p.kind == "draft" && w.starts_with("approved") {
             approve_steps(&mut tx, &p.goal_id, &record["proposal"]).await?;
         }
+        if p.kind == "verify" && w.starts_with("approved") {
+            approve_verify(&mut tx, &p.goal_id, &record["proposal"], by).await?;
+        }
         self.ledger.commit(tx).await?;
         let answer = Answer::Decided {
             decision,
@@ -3118,6 +3189,16 @@ pub fn reply(kind: &str, answer: &Answer) -> String {
         ("draft", _) => with_feedback(
             "denied: revise the plan with the reader's feedback and call propose_steps again. Change nothing until \
              it's approved."
+                .into(),
+        ),
+        ("verify", Decision::DECISION_APPROVE | Decision::DECISION_APPROVE_WITH_FEEDBACK) => with_feedback(
+            "approved: the step's verify is the corrected command now. Call complete_step for it: Anvil runs the \
+             new command."
+                .into(),
+        ),
+        ("verify", _) => with_feedback(
+            "denied: the step keeps its approved verify. Make that one pass, or propose a correction again with the \
+             feedback."
                 .into(),
         ),
         ("plan", Decision::DECISION_APPROVE) => {

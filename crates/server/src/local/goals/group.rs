@@ -1167,6 +1167,69 @@ impl GoalsServer {
         )))
     }
 
+    /// `correct_verify`: the next step's verify command is wrong (a path the repository doesn't track, a test line
+    /// that moved), so the session proposes the right one with its reason. Decided like any proposal, by the reader
+    /// or a point of contact in their place; approved, it replaces the step's verify and complete_step runs it.
+    pub(super) async fn propose_verify(
+        &self,
+        session: &str,
+        step: &str,
+        verify: &str,
+        reason: &str,
+    ) -> Result<Proposal, AppError> {
+        let r = self.running(session).await?;
+        let (verify, reason) = (verify.trim(), reason.trim());
+        if verify.is_empty() || reason.is_empty() {
+            return Err(AppError::Invalid(
+                "Give the corrected verify command and the reason the approved one is wrong."
+                    .into(),
+            ));
+        }
+        let old = match self.next_step(&r.goal, r.n).await? {
+            Some((id, _)) if id != step => {
+                return Err(AppError::Precondition(format!(
+                    "Step {id} is next: only the next step's verify can be corrected."
+                )));
+            }
+            Some((_, Some(old))) => old,
+            Some(_) => {
+                return Err(AppError::Invalid(format!(
+                    "Step {step} has no verify command: check it yourself and complete_step it with evidence."
+                )));
+            }
+            None => return Err(AppError::Precondition("Every step is done.".into())),
+        };
+        if old.trim() == verify {
+            return Err(AppError::Invalid(
+                "That is the step's verify command already.".into(),
+            ));
+        }
+        let body = format!(
+            "Step {step}'s approved verify:\n\n```sh\n{old}\n```\n\nCorrected:\n\n```sh\n{verify}\n```\n\nWhy: {reason}"
+        );
+        let n = self
+            .put_stage(
+                session,
+                &r.goal,
+                "verify",
+                &format!("# Verify: step {step}\n\n{body}"),
+                &json!({ "proposal": { "group": r.n, "step": step, "old": old, "verify": verify, "reason": reason } }),
+            )
+            .await?;
+        Ok(self.put_up(
+            session,
+            &r.goal,
+            "verify",
+            n,
+            Proposal {
+                title: format!("Verify: step {step}"),
+                body_html: anvil_core::markdown::render(&body, &Default::default(), 1),
+                body,
+                ..Default::default()
+            },
+        ))
+    }
+
     /// The decision on group `n`'s latest draft and its feedback; `None` while none is decided.
     pub(super) async fn draft_decision(
         &self,
