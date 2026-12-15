@@ -84,6 +84,8 @@ pub struct Forge {
     pub slow_issue_ms: u64,
     /// How long a branch's commit list takes to answer, in milliseconds (a Forgejo that hangs).
     pub slow_commits_ms: u64,
+    /// How long a PR's read (`/pulls/{n}`) takes to answer, in milliseconds (a Forgejo that hangs).
+    pub slow_pull_ms: u64,
 }
 
 pub type Shared = Arc<Mutex<Forge>>;
@@ -411,6 +413,8 @@ pub async fn start() -> (String, Shared) {
             "/api/v1/repos/{owner}/{name}/pulls/{n}",
             // `{n}` and `{n}.diff` share the route: the router cannot split a segment.
             get(|State(forge): State<Shared>, Path((o, r, n)): Path<(String, String, String)>| async move {
+                let slow = forge.lock().unwrap().slow_pull_ms;
+                tokio::time::sleep(std::time::Duration::from_millis(slow)).await;
                 let f = forge.lock().unwrap();
                 let repo = format!("{o}/{r}");
                 let not_found = || (StatusCode::NOT_FOUND, Json(json!({"message": "not found"}))).into_response();

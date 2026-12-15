@@ -47,6 +47,8 @@ pub struct Mcp {
     code_index: crate::local::code_index::CodeIndex,
     /// The inbox: threads the reader and the sessions write in.
     inbox: crate::local::inbox::Inbox,
+    /// The PR watcher's waiting line, handed to the hooks with the inbox's text.
+    notify: crate::local::notify::Notify,
     /// For the reader's Forgejo client: a branch's head, for the CI tools' `ref`.
     pool: sqlx::SqlitePool,
     /// The terminal session this connection named in its hello.
@@ -99,6 +101,7 @@ pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
         ai: actors.ai_reviews.clone(),
         code_index: actors.code_index.clone(),
         inbox: actors.inbox.clone(),
+        notify: actors.notify.clone(),
         pool: actors.pool.clone(),
         session: String::new(),
     };
@@ -152,30 +155,32 @@ async fn connection(stream: UnixStream, mut mcp: Mcp, token: Secret) {
     match hello.kind.as_str() {
         "stop" => {
             let answer = stop(&mcp.goals, &hello.session, &hello.input).await;
+            let mut said = vec![];
             // The group logic let it stop: a message the inbox gave it goes first.
             let answer = match answer.get("decision") {
                 Some(_) => answer,
-                None => match mcp.inbox.take(&hello.session).await {
-                    Ok(text) if !text.is_empty() => json!({ "decision": "block", "reason": text }),
+                None => match hooked(&mcp, &hello.session).await {
+                    Ok((text, s)) if !text.is_empty() => {
+                        said = s;
+                        json!({ "decision": "block", "reason": text })
+                    }
                     _ => answer,
                 },
             };
-            write
-                .write_all(reply(answer).as_bytes())
-                .await
-                .unwrap_or_default();
+            if write.write_all(reply(answer).as_bytes()).await.is_ok() {
+                given(&mcp, &hello.session, said);
+            }
         }
         // What the inbox gave this session: Claude Code's PostToolUse and Stop hooks (`anvil hook inbox`), pi's
         // extension. `{text}`, empty when nothing waits.
         "inbox" => {
-            let answer = match mcp.inbox.take(&hello.session).await {
-                Ok(text) => json!({ "text": text }),
-                Err(e) => json!({ "error": format!("{e:?}") }),
+            let (answer, said) = match hooked(&mcp, &hello.session).await {
+                Ok((text, said)) => (json!({ "text": text }), said),
+                Err(e) => (json!({ "error": format!("{e:?}") }), vec![]),
             };
-            write
-                .write_all(reply(answer).as_bytes())
-                .await
-                .unwrap_or_default();
+            if write.write_all(reply(answer).as_bytes()).await.is_ok() {
+                given(&mcp, &hello.session, said);
+            }
         }
         "plan" => {
             let answer = plan(&mcp, &hello.session, &hello.input, &mut read).await;
@@ -206,6 +211,31 @@ async fn connection(stream: UnixStream, mut mcp: Mcp, token: Secret) {
                 .await
                 .unwrap_or_default();
         }
+    }
+}
+
+/// What a session's hooks hand it: the inbox's messages, then the PR watcher's line; and the watcher's lines in it,
+/// for `given` once the answer is written.
+async fn hooked(mcp: &Mcp, session: &str) -> Result<(String, Vec<String>), AppError> {
+    let inbox = mcp.inbox.take(session).await?;
+    let said = mcp.notify.peek(session).await;
+    let line = if said.is_empty() {
+        String::new()
+    } else {
+        crate::local::notify::line(&said)
+    };
+    let text = [inbox, line]
+        .into_iter()
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    Ok((text, said))
+}
+
+/// The watcher's lines a hook's written answer handed over: no longer waiting to be typed.
+fn given(mcp: &Mcp, session: &str, said: Vec<String>) {
+    if !said.is_empty() {
+        mcp.notify.given(session, said);
     }
 }
 
