@@ -19,8 +19,8 @@
 	import { proposals } from '#lib/issues.svelte.ts';
 	import { goal, inbox, local } from '#lib/api.ts';
 	import { inboxList } from '#lib/inbox.svelte.ts';
-	import { mentionAt, mentionCandidates, stillShut } from '#lib/mentions.ts';
-	import { folderName, sessionName, sessions } from '#lib/terminals.svelte.ts';
+	import { mentionAt, mentionCandidates, stillShut, tagLabel } from '#lib/mentions.ts';
+	import { folderName, kindLabel, sessionName, sessions } from '#lib/terminals.svelte.ts';
 	import type { InboxMessage, InboxQuestion } from '../../client/anvil/v1/inbox_pb.ts';
 
 	const selected = $derived(page.url.searchParams.get('thread') ?? '');
@@ -448,7 +448,10 @@
 		{/if}
 		<div class="flex flex-wrap items-center gap-1" role="group" aria-label="Tag sessions">
 			{#each taggable as s (s.id)}
-				<button type="button" class={btn('ghost')} aria-pressed={tags.includes(s.id)} onclick={() => toggle(s.id)}>@{sessionName(s)}</button>
+				{@const twin = taggable.some((o) => o.id !== s.id && sessionName(o) === sessionName(s))}
+				<button type="button" class={btn('ghost')} aria-pressed={tags.includes(s.id)} aria-label="@{sessionName(s)}{twin ? ` · ${kindLabel(s.kind)}` : ''}" title={sessionName(s)} onclick={() => toggle(s.id)}
+					>@{tagLabel(sessionName(s), kindLabel(s.kind), twin)}</button
+				>
 			{:else}
 				<span class="text-[12px] text-muted-foreground">No running session to tag.</span>
 			{/each}
