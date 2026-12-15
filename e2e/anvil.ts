@@ -37,12 +37,16 @@ async function start(file: string): Promise<Server> {
 	copyFileSync(join(root, 'tests/fake-pi/models.json'), join(pi, 'models.json'));
 	const addr = `127.0.0.1:${await freePort()}`;
 	const log = openSync(join(data, 'server.log'), 'a');
+	// Run from inside an Anvil session, the server would inherit that session's variables, and its sessions would reach
+	// the outer Anvil, which refuses their token. The same list as crates/server/src/local/goals/group.rs (bug 02960539).
+	const env = { ...process.env };
+	for (const v of ['ANVIL_SESSION', 'ANVIL_MCP_TOKEN', 'CLAUDE_CONFIG_DIR', 'PI_CODING_AGENT_DIR', 'MCP_TOOL_TIMEOUT']) delete env[v];
 	const child = spawn(binary, [], {
 		stdio: ['ignore', log, log],
 		// pi is the fake (tests/fake-pi), never the real one. No session tool installs: they fetch from the network,
 		// and the sessions here run a fake CLI.
 		env: {
-			...process.env,
+			...env,
 			ANVIL_SESSION_TOOLS: 'off',
 			ANVIL_ADDR: addr,
 			ANVIL_DB: join(data, 'anvil.db'),
