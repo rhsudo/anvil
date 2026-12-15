@@ -4,7 +4,9 @@ use anvil_server::otp::{ChildSpec, Ctx, Flags, Flow, GenServer, Handle, Root};
 use anvil_server::{
     actors::{GetSettings, UpdateSettings},
     app, open_db,
-    proto::anvil::v1::{Agent, AgentKind, Agents, CodeIntelligence, ModelCalls, Settings},
+    proto::anvil::v1::{
+        Agent, AgentKind, Agents, CodeIntelligence, ModelCalls, ReviewLimit, Settings,
+    },
     start_actors,
 };
 use futures::StreamExt;
@@ -51,6 +53,11 @@ async fn settings_survive_reopening_the_database() {
         .into(),
         model_calls: ModelCalls {
             at_once: 3,
+            ..Default::default()
+        }
+        .into(),
+        review_limit: ReviewLimit {
+            minutes: 90,
             ..Default::default()
         }
         .into(),
@@ -178,6 +185,7 @@ async fn health_and_settings_over_http() {
         "ai": {},
         "briefings": {},
         "modelCalls": {"atOnce": 1},
+        "reviewLimit": {"minutes": 120},
         "terminals": {},
         "agents": {}
     }});

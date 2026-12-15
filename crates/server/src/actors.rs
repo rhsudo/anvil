@@ -16,7 +16,7 @@ use crate::forgejo::host::{self, Secret};
 use crate::otp::{Ctx, Flow, GenServer, HandleCall, HandleCast, INFINITY, Reply};
 use crate::proto::anvil::v1::{
     Agent, AgentKind, Agents, Ai, AuthStatus, CodeIntelligence, JobLogs, ModelCalls, QueueSnapshot,
-    Settings, Terminals,
+    ReviewLimit, Settings, Terminals,
 };
 use crate::{casts, requests};
 
@@ -29,6 +29,7 @@ const JOB_LOGS: &str = "job_logs";
 const AI: &str = "ai";
 const BRIEFINGS: &str = "briefings";
 const MODEL_CALLS: &str = "model_calls";
+const REVIEW_LIMIT: &str = "review_limit";
 const TERMINALS: &str = "terminals";
 const AGENTS: &str = "agents";
 const CONTACT: &str = "contact";
@@ -133,6 +134,11 @@ pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
         briefings: saved_ai(pool, BRIEFINGS).await?.into(),
         model_calls: ModelCalls {
             at_once: model_calls(pool).await?,
+            ..Default::default()
+        }
+        .into(),
+        review_limit: ReviewLimit {
+            minutes: review_minutes(pool).await?,
             ..Default::default()
         }
         .into(),
@@ -243,6 +249,20 @@ pub(crate) async fn model_calls(pool: &SqlitePool) -> Result<u32, sqlx::Error> {
 
 /// The most model calls Settings allows at once.
 pub const MAX_MODEL_CALLS: u32 = 8;
+
+/// How long one AI review may run (Settings › AI › Review time limit), in minutes: 120 when unset.
+pub(crate) async fn review_minutes(pool: &SqlitePool) -> Result<u32, sqlx::Error> {
+    Ok(get(pool, REVIEW_LIMIT)
+        .await?
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|m| *m > 0)
+        .unwrap_or(DEFAULT_REVIEW_MINUTES))
+}
+
+/// A review's time limit when Settings sets none: 2 hours.
+pub const DEFAULT_REVIEW_MINUTES: u32 = 120;
+/// The longest review time limit Settings allows: a day.
+pub const MAX_REVIEW_MINUTES: u32 = 24 * 60;
 
 /// Settings › AI (`{"model", "thinking"}`): defaults for a new chat.
 pub(crate) async fn ai(pool: &SqlitePool) -> Result<Ai, sqlx::Error> {
@@ -384,6 +404,19 @@ async fn update(pool: &SqlitePool, s: Settings) -> Result<Settings, AppError> {
             )));
         }
         rows.push((MODEL_CALLS, m.at_once.max(1).to_string()));
+    }
+    if let Some(r) = s.review_limit.as_option() {
+        if r.minutes > MAX_REVIEW_MINUTES {
+            return Err(AppError::Invalid(format!(
+                "A review's time limit must be at most {MAX_REVIEW_MINUTES} minutes."
+            )));
+        }
+        let minutes = if r.minutes == 0 {
+            DEFAULT_REVIEW_MINUTES
+        } else {
+            r.minutes
+        };
+        rows.push((REVIEW_LIMIT, minutes.to_string()));
     }
     if let Some(t) = s.terminals.as_option() {
         for c in [&t.claude_command, &t.pi_command] {

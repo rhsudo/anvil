@@ -39,8 +39,6 @@ use crate::review::queue::{Account, QueueActor};
 
 /// The settings key for the options last used.
 const OPTIONS: &str = "ai_review";
-/// How long one review may take; Cancel ends it sooner.
-const LIMIT: Duration = Duration::from_secs(60 * 60);
 const DIFF_ONLY: &str =
     "pi sees only the diff: add this repository on Local to let it read the code.";
 
@@ -502,7 +500,12 @@ impl Work {
                 },
             )
             .await;
-        *answer = ask(&self.agent, chat, &prompt, LIMIT, || {
+        // How long it may take: Settings › AI › Review time limit; Cancel ends it sooner.
+        let minutes = actors::review_minutes(&self.pool)
+            .await
+            .map_err(|e| format!("Could not read the review's time limit: {e}"))?;
+        let limit = Duration::from_secs(60 * u64::from(minutes));
+        *answer = ask(&self.agent, chat, &prompt, limit, || {
             // The clock starts when the model is free, not while the review waits its turn.
             state.send_if_modified(|s| match &mut s.state {
                 Some(pb::watch_ai_review_response::State::Running(r)) if r.waiting => {
