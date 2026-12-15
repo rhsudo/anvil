@@ -9,7 +9,9 @@
 // `itsaplan <json>` calls propose_itsaplan with those arguments, in any session; `tool <name> <json>` calls any tool; `make
 // <file>` writes a file and
 // `commit <message>` commits everything, as the agent's work. `exitplan <plan>` leaves plan mode as Claude Code does:
-// it runs the PreToolUse hook Anvil installed for ExitPlanMode and prints its decision. `exit` exits.
+// it runs the PreToolUse hook Anvil installed for ExitPlanMode and prints its decision. `exit` exits. Started as a
+// review session (its brief opens with the reviewer skill), it records the fake pi's sample review at once, with
+// APPROVE for each of the group's facts, as a reviewer that read the diff would.
 import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
@@ -84,6 +86,17 @@ const facts = () =>
 		]
 	});
 process.stdout.write(`argv:${process.argv.slice(2).join('|')}\r\nready\r\n`);
+const brief = args.includes('--') ? args[args.length - 1] : '';
+if (brief.startsWith('Use the reviewer skill')) {
+	const reply = readFileSync(new URL('../fake-pi/review-reply.txt', import.meta.url), 'utf8');
+	const output = JSON.parse(reply.split('<anvil-review:{NONCE}>')[1].split('</anvil-review:{NONCE}>')[0].replaceAll('{CWD}', process.cwd()));
+	const facts = (brief.split("## The group's facts\n\n")[1] ?? '')
+		.split('\n\n')[0]
+		.split('\n')
+		.filter((l) => l.startsWith('- ') && l.includes(': '))
+		.map((l) => ({ id: l.slice(2, l.indexOf(': ')), verdict: 'APPROVE', evidence: 'Its test.' }));
+	void call('record_review', { output, facts }).then((a) => process.stdout.write(`review: ${a.replaceAll('\n', '\r\n')}\r\n`));
+}
 process.stdin.setRawMode(true);
 process.stdout.on('resize', () => process.stdout.write(`size:${process.stdout.columns}x${process.stdout.rows}\r\n`));
 let line = '';
