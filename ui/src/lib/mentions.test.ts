@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mentionAt, mentionCandidates, stillShut } from './mentions.ts';
+import { mentionAt, mentionCandidates, stillShut, tagLabel } from './mentions.ts';
 
 void test('an @ at the end of the text, at the start or after a space, with what follows it', () => {
 	assert.deepEqual(mentionAt('@'), { at: 0, query: '' });
@@ -45,4 +45,10 @@ void test('a closed list stays shut while typing goes on after its @, and opens 
 	const escaped = { at: 0, query: 'Re' };
 	assert.equal(stillShut(mentionAt('@Rep'), escaped), true);
 	assert.equal(stillShut(mentionAt('@'), escaped), false);
+});
+
+void test('a tag chip shows a long name cut short, and the CLI only when two sessions share a name', () => {
+	assert.equal(tagLabel('Repository: anvil', 'pi', false), 'Repository: anvil');
+	assert.equal(tagLabel('Repository: anvil', 'pi', true), 'Repository: anvil · pi');
+	assert.equal(tagLabel('Group 1: e2e fails when run from an Anvil session: the server inherits', 'Claude Code', false), 'Group 1: e2e fails when run f…');
 });

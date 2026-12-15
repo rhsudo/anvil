@@ -26,3 +26,9 @@ export function mentionCandidates<T extends Taggable>(sessions: T[], repo: strin
 export function stillShut(typing: { at: number; query: string } | null, closed: { at: number; query: string } | null): boolean {
 	return !!typing && !!closed && typing.at === closed.at && typing.query.startsWith(closed.query);
 }
+
+/** A tag chip's label: the name cut to its first 30 characters, plus the CLI when another chip has the same name. */
+export function tagLabel(name: string, cli: string, twin: boolean): string {
+	const short = name.length > 30 ? `${name.slice(0, 29).trimEnd()}…` : name;
+	return twin ? `${short} · ${cli}` : short;
+}
