@@ -267,7 +267,7 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, and i
 	}
 });
 
-test('One-shot from the issue page: a goal of one group, started in plan mode in its terminal', async ({ page }) => {
+test('One-shot from the issue page: a goal of one group whose session proposes its steps before it works', async ({ page }) => {
 	test.setTimeout(120_000);
 	const errors: string[] = [];
 	page.on('pageerror', (e) => errors.push(e.message));
@@ -306,13 +306,17 @@ test('One-shot from the issue page: a goal of one group, started in plan mode in
 		await page.keyboard.press('Escape');
 		await page.getByRole('button', { name: 'One-shot with Claude Code' }).click();
 
-		// The group's session, in plan mode.
+		// The group's session, outside Claude Code's plan mode: it proposes its steps with propose_steps instead.
 		await toSessionPage(page);
 		sessions.push(sessionId(page));
-		await expect(screen(page)).toContainText('--permission-mode|plan');
 		await expect(screen(page)).toContainText('Use the group-session skill');
+		await expect(screen(page)).not.toContainText('--permission-mode');
 		// No steps until its plan is approved: no empty Steps panel beside the terminal.
 		await expect(page.getByRole('complementary', { name: 'Steps' })).toHaveCount(0);
+		await say(page, 'tool propose_steps {"markdown":"Write it.\\n\\n- [ ] Write README.md — verify: `test -f README.md`\\n"}');
+		await page.getByRole('region', { name: 'Proposed draft' }).getByRole('button', { name: 'Approve', exact: true }).click();
+		await expect(screen(page)).toContainText("approved: your plan's step lines");
+		await expect(page.getByRole('complementary', { name: 'Steps' })).toContainText('Write README.md');
 
 		// Listed on Goals, and on the issue page, which hides the split button while it is in progress.
 		await page.getByRole('link', { name: 'Goals', exact: true }).first().click();
