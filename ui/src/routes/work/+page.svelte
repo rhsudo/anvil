@@ -8,6 +8,7 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { Banner, EmptyState, IconButton, Toolbar, tag } from '@anvil/design-system';
 	import { work } from '#lib/api.ts';
+	import { byTitle, endedLabel, inboxQuery } from '#lib/since.ts';
 	import { SincePrState, WorkState, type GetSinceReportResponse, type WorkRepository } from '../../client/anvil/v1/work_pb.ts';
 
 	let repositories = $state<WorkRepository[]>([]);
@@ -48,6 +49,7 @@
 		);
 	});
 	const when = (ms: bigint) => new Date(Number(ms)).toLocaleString();
+	const rows = $derived(report ? report.items.length + report.decisions.length + report.waits.length : 0);
 	const prWord = { [SincePrState.OPEN]: 'open', [SincePrState.MERGED]: 'merged', [SincePrState.CLOSED]: 'closed' } as Record<number, string>;
 
 	async function act(call: () => Promise<unknown>) {
@@ -66,44 +68,60 @@
 {#if error}<Banner tone="danger">{error}</Banner>{/if}
 <div class="flex flex-col gap-6 p-6">
 	{#if report}
-		<section aria-label="Since you left" class="flex flex-col gap-2 rounded-[var(--ds-radius)] border border-border px-4 py-3">
-			<h2 class="m-0 text-[15px] font-semibold">Since you left <span class="text-[length:var(--type-control)] font-normal text-muted-foreground">· {new Date(since).toLocaleString()}</span></h2>
-			{#if !report.items.length && !report.decisions.length && !report.waits.length}
-				<p class="m-0 text-muted-foreground">Nothing ran and nothing waits on you.</p>
-			{/if}
-			{#if report.items.length}
-				<ul class="m-0 flex list-none flex-col gap-1 p-0" aria-label="What ran">
-					{#each report.items as item (item.issueId)}
-						<li data-testid="since-item" class="flex items-center gap-2">
-							<a class="min-w-0 truncate" href="{resolve('/local/issue')}?id={item.issueId}">{item.title}</a>
-							<span class={tag}>{item.state === WorkState.RUNNING ? 'running' : `done${item.ended ? `: ${item.ended}` : ''}`}</span>
-							<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the PR on Forgejo -->
-							{#if item.prUrl}<a href={item.prUrl}>#{item.prNumber} {prWord[item.prState] ?? ''}</a>{:else}<span class="text-muted-foreground">no PR</span>{/if}
-							<span class="text-[length:var(--type-control)] text-muted-foreground">{when(item.atMs)}</span>
-						</li>
+		<section aria-label="Since you left" class="rounded-[var(--ds-radius)] border border-border px-4 py-3">
+			<!-- A long report starts folded, with its counts. -->
+			<details open={rows <= 8} class="flex flex-col gap-2">
+				<summary class="cursor-pointer">
+					<h2 class="m-0 inline text-[15px] font-semibold">Since you left</h2>
+					<span class="text-[length:var(--type-control)] text-muted-foreground">
+						· {new Date(since).toLocaleString()} · {report.items.length} ran · {report.decisions.length} decided · {report.waits.length} waiting</span
+					>
+				</summary>
+				{#if !rows}
+					<p class="m-0 text-muted-foreground">Nothing ran and nothing waits on you.</p>
+				{/if}
+				{#if report.items.length}
+					<ul class="m-0 mt-2 flex list-none flex-col gap-1 p-0" aria-label="What ran">
+						{#each report.items as item (item.issueId)}
+							<li data-testid="since-item" class="flex items-center gap-2">
+								<a class="min-w-0 truncate" href="{resolve('/local/issue')}?id={item.issueId}">{item.title}</a>
+								<span class={tag}>{item.state === WorkState.RUNNING ? 'running' : endedLabel(item.ended)}</span>
+								<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the PR on Forgejo -->
+								{#if item.prUrl}<a class="shrink-0" href={item.prUrl}>#{item.prNumber} {prWord[item.prState] ?? ''}</a>{:else}<span class="shrink-0 text-muted-foreground">no PR</span>{/if}
+								<span class="shrink-0 text-[length:var(--type-control)] text-muted-foreground">{when(item.atMs)}</span>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+				{#if report.decisions.length}
+					<h3 class="m-0 mt-2 text-[13px] font-semibold">Decided for you</h3>
+					{#each byTitle(report.decisions) as [title, list] (title)}
+						<div data-testid="since-decisions" class="flex flex-col">
+							<span class="truncate">{title}</span>
+							{#each list as d, i (i)}
+								<!-- One line each; its reason opens below it. -->
+								<details data-testid="since-decision" class="pl-4">
+									<summary class="cursor-pointer text-muted-foreground">
+										{d.what} <span class="text-[length:var(--type-control)]">· {when(d.atMs)}</span>
+									</summary>
+									{#if d.reason}<p class="m-0 pl-4 text-muted-foreground">{d.reason}</p>{/if}
+								</details>
+							{/each}
+						</div>
 					{/each}
-				</ul>
-			{/if}
-			{#if report.decisions.length}
-				<h3 class="m-0 text-[13px] font-semibold">Decided for you</h3>
-				<ul class="m-0 flex list-none flex-col gap-1 p-0">
-					{#each report.decisions as d, i (i)}
-						<li data-testid="since-decision">
-							{d.what}{#if d.reason}: <span class="text-muted-foreground">{d.reason}</span>{/if}
-							<span class="text-[length:var(--type-control)] text-muted-foreground">· {when(d.atMs)}</span>
-						</li>
-					{/each}
-				</ul>
-			{/if}
-			{#if report.waits.length}
-				<h3 class="m-0 text-[13px] font-semibold">Waits on you</h3>
-				<ul class="m-0 flex list-none flex-col gap-1 p-0">
-					{#each report.waits as w, i (i)}
-						<li data-testid="since-wait">{w.kind} · {w.subject} · {w.what} <span class="text-muted-foreground">· waits for {w.waits}</span></li>
-					{/each}
-				</ul>
-				<a href={resolve('/inbox')}>Open the inbox</a>
-			{/if}
+				{/if}
+				{#if report.waits.length}
+					<h3 class="m-0 mt-2 text-[13px] font-semibold">Waits on you</h3>
+					<ul class="m-0 flex list-none flex-col gap-1 p-0">
+						{#each report.waits as w, i (i)}
+							<li data-testid="since-wait" class="flex items-center gap-2">
+								<a class="min-w-0 truncate" href="{resolve('/inbox')}?{inboxQuery(w.open)}">{w.title}</a>
+								<span class={tag}>{w.kind}</span>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			</details>
 		</section>
 	{/if}
 	{#if loaded && !repositories.length}

@@ -3797,6 +3797,10 @@ pub(crate) struct InboxItem {
     pub waits: String,
     /// It counts in the reader's badge.
     pub waiting: bool,
+    /// Its title for the reader, without ids.
+    pub title: String,
+    /// The Inbox page's query that opens it.
+    pub open: String,
 }
 
 /// Every row of the inbox, by repository: open threads, proposals waiting for the reader, manual steps asked of
@@ -3832,6 +3836,8 @@ pub(crate) fn inbox_items(
                 false => "no one: the reader wrote last".to_owned(),
             },
             waiting: t.waiting,
+            title: t.subject.clone(),
+            open: format!("thread={}", t.id),
         });
     }
     for p in proposals {
@@ -3859,6 +3865,8 @@ pub(crate) fn inbox_items(
             at: p.at.clone(),
             waits: "the reader's decision on the Inbox page".to_owned(),
             waiting: true,
+            title: p.title.clone(),
+            open: format!("proposal={}", p.session_id),
         });
     }
     for st in &inbox.steps {
@@ -3870,6 +3878,8 @@ pub(crate) fn inbox_items(
             at: st.at.clone(),
             waits: "the reader to check it and tick it".to_owned(),
             waiting: true,
+            title: st.text.clone(),
+            open: format!("step={} {}", st.goal_id, st.step_id),
         });
     }
     for c in &inbox.ci {
@@ -3889,6 +3899,8 @@ pub(crate) fn inbox_items(
                 false => "a fix".to_owned(),
             },
             waiting: true,
+            title: format!("CI on {}", c.target),
+            open: format!("ci={}", c.id),
         });
     }
     items.sort_by(|a, b| a.at.cmp(&b.at));

@@ -418,15 +418,23 @@ impl GoalsServer {
             let from: serde_json::Value = serde_json::from_str(&from).unwrap_or_default();
             let to: serde_json::Value = serde_json::from_str(&to).unwrap_or_default();
             let s = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
+            // The stored decision, in the reader's words.
+            let decided = |v: &serde_json::Value, what: &str| match v.as_str().unwrap_or_default() {
+                "approved_with_feedback" => format!("approved {what} with a note"),
+                other => format!("{other} {what}"),
+            };
             let (what, reason, goal_id, issue_id) = match action.as_str() {
                 "decided" if subject == "goal" => (
-                    format!("{} the {} proposal", s(&to["decision"]), s(&from["stage"])),
+                    decided(
+                        &to["decision"],
+                        &format!("the {} proposal", s(&from["stage"])),
+                    ),
                     s(&to["feedback"]),
                     id,
                     String::new(),
                 ),
                 "decided" => (
-                    format!("{} the issue proposal", s(&to["decision"])),
+                    decided(&to["decision"], "the issue proposal"),
                     s(&to["feedback"]),
                     String::new(),
                     id,
@@ -458,8 +466,17 @@ impl GoalsServer {
                     String::new(),
                 ),
             };
+            let title: String = match goal_id.is_empty() {
+                true => String::new(),
+                false => sqlx::query_scalar("SELECT title FROM goals WHERE id = ?")
+                    .bind(&goal_id)
+                    .fetch_optional(&self.pool)
+                    .await?
+                    .unwrap_or_default(),
+            };
             decisions.push(pb::SinceDecision {
                 at_ms,
+                title,
                 session_id,
                 what,
                 reason,
