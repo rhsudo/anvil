@@ -261,8 +261,10 @@ async fn review_at(
     let key = crate::local::local_ref(&r)?.key();
     let (_, rx) = ai.watch(&key, 0).await?;
     {
+        use crate::proto::anvil::v1::watch_ai_review_response::State;
+        // A running review is joined and a written one kept; a failed one runs again, as its error says.
         let now = rx.borrow();
-        if now.state.is_some() || reviewed_at(&now, heads) {
+        if matches!(now.state, Some(State::Running(_))) || reviewed_at(&now, heads) {
             return Ok((key, false));
         }
     }

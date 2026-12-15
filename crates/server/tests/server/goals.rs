@@ -3681,6 +3681,22 @@ async fn a_review_anvil_cannot_read_hands_its_answer_to_the_session() {
     );
 }
 
+/// A failed review (pi timed out, its answer unreadable) runs again on the next finish_group, as its error says; the
+/// failure isn't handed back again without a new run.
+#[tokio::test]
+async fn finish_group_again_after_a_failed_review_runs_a_new_one() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    a.review_reply(&FINDING.replace("{NONCE}", "pnwrongcode"));
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(r.contains("The review failed"), "{r}");
+    a.review_reply(FINDING);
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(r.contains("The review found"), "{r}");
+}
+
 #[tokio::test]
 async fn the_notes_after_the_review_keep_the_first_rounds() {
     let a = setup().await;
