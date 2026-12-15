@@ -96,10 +96,16 @@ impl NotifyServer {
         ))
         .fetch_all(&self.pool)
         .await?;
-        let cwds: Vec<String> =
+        let mut cwds: Vec<String> =
             sqlx::query_scalar(&format!("SELECT DISTINCT g.cwd FROM goals g WHERE {live}"))
                 .fetch_all(&self.pool)
                 .await?;
+        // A repository with a work queue: its main's CI holds the queue (`base`).
+        for cwd in self.queue_cwds() {
+            if !cwds.contains(&cwd) {
+                cwds.push(cwd);
+            }
+        }
         let mut out = vec![];
         for (cwd, number, url) in prs {
             let repo = crate::local::issues::repo_of(&self.pool, &cwd).await;
@@ -194,16 +200,16 @@ impl NotifyServer {
                 .await
                 .map_err(|e| AppError::Precondition(format!("Anvil's PR server: {e:?}")))??,
         };
+        if t.number == 0
+            && self.queue_cwds().contains(&t.cwd)
+            && let Err(e) = self.base(t, &got).await
+        {
+            eprintln!("anvil: holding {}'s queue on its CI failed: {e:?}", t.id());
+        }
         if got.running > 0 || got.checks.is_empty() {
             return Ok(false);
         }
-        let mut parts: Vec<String> = got
-            .checks
-            .iter()
-            .map(|c| format!("{}:{}:{}", c.id, c.attempt, c.group))
-            .collect();
-        parts.sort();
-        let key = format!("{}|{}", got.head_sha, parts.join(","));
+        let key = run_key(&got);
         let id = t.id();
         let last = self
             .last_cards()
@@ -253,6 +259,184 @@ impl NotifyServer {
         to["failures"] = json!(failures);
         self.record_card(&id, to).await?;
         Ok(true)
+    }
+
+    /// The repositories with a work queue (queued or running items).
+    fn queue_cwds(&self) -> Vec<String> {
+        let work = self.goals.watch_work();
+        let list = work.borrow();
+        list.repositories.iter().map(|r| r.cwd.clone()).collect()
+    }
+
+    /// A target's last event of `action` (subject `ci`).
+    async fn last_event(&self, id: &str, action: &str) -> Result<Option<Value>, AppError> {
+        let j: Option<String> = sqlx::query_scalar(
+            "SELECT to_json FROM events WHERE subject = 'ci' AND action = ? AND subject_id = ? ORDER BY id DESC LIMIT 1",
+        )
+        .bind(action)
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(j.and_then(|j| serde_json::from_str(&j).ok()))
+    }
+
+    async fn record_ci(
+        &self,
+        id: &str,
+        action: &str,
+        by: Actor,
+        to: Value,
+    ) -> Result<(), AppError> {
+        let mut tx = crate::begin(&self.pool).await?;
+        let change = Change {
+            subject: Subject::Ci,
+            id,
+            action,
+            from: Value::Null,
+            to,
+        };
+        ledger::record(&mut tx, &by, change).await?;
+        self.ledger.commit(tx).await
+    }
+
+    /// Main's CI as the work queue reads it: `base_ci` (pending, passed or failed at its head) when it changes; the
+    /// queue holds while it is pending or red. Red is rerun once (its failing Actions jobs); red again (or nothing to
+    /// rerun), a fix issue is queued as a one-shot at the head of the queue (`base_fix`), once per commit.
+    async fn base(&self, t: &Target, got: &GetChecksResponse) -> Result<(), AppError> {
+        let id = t.id();
+        let sha = got.head_sha.as_str();
+        let last = self.last_event(&id, "base_ci").await?;
+        // Passes in a row that found no run at this head.
+        let mut empty = 0;
+        let state = if got.running > 0 {
+            "pending"
+        } else if got.checks.is_empty() {
+            // No run yet at a new head, in a repository that has CI: it is on its way, for a few passes. A commit no
+            // workflow runs on (a path filter) has none: then it is `none`, which holds nothing.
+            let Some(last) = &last else {
+                return Ok(());
+            };
+            match last["state"].as_str().filter(|_| last["sha"] == sha) {
+                Some("none") => "none",
+                Some("pending") => {
+                    empty = last["empty"].as_i64().unwrap_or(0) + 1;
+                    if empty > EMPTY_PASSES {
+                        "none"
+                    } else {
+                        "pending"
+                    }
+                }
+                _ => {
+                    empty = 1;
+                    "pending"
+                }
+            }
+        } else if got.attention > 0 {
+            "failed"
+        } else {
+            "passed"
+        };
+        if last.as_ref().is_none_or(|j| {
+            j["sha"] != sha || j["state"] != state || j["empty"].as_i64().unwrap_or(0) != empty
+        }) {
+            let mut to = json!({ "cwd": t.cwd, "sha": sha, "state": state });
+            if empty > 0 && state == "pending" {
+                to["empty"] = json!(empty);
+            }
+            self.record_ci(&id, "base_ci", Actor::System("forgejo"), to)
+                .await?;
+        }
+        if state != "failed" {
+            return Ok(());
+        }
+        let key = run_key(got);
+        match self
+            .last_event(&id, "ci_rerun")
+            .await?
+            .filter(|j| j["sha"] == sha)
+        {
+            None => {
+                let mut jobs: Vec<i64> = got
+                    .checks
+                    .iter()
+                    .filter(|c| c.group == "attention" && c.job_id > 0)
+                    .map(|c| c.job_id)
+                    .collect();
+                jobs.dedup();
+                // A job Forgejo won't run again (no rerun there) is skipped: the rerun is spent either way, so the
+                // next pass doesn't try again and a red main still gets its fix.
+                let mut rerun = vec![];
+                if !jobs.is_empty() {
+                    let forgejo = crate::review::pr::client(&self.pool).await?;
+                    for job in jobs {
+                        match crate::forgejo::host::rerun_job(&forgejo, &t.repo, job).await {
+                            Ok(()) => rerun.push(job),
+                            Err(e) => eprintln!(
+                                "anvil: Forgejo refused to run {}'s job {job} again: {e:?}",
+                                t.id()
+                            ),
+                        }
+                    }
+                    let to = json!({ "how": "rerun", "jobs": rerun, "sha": sha, "key": key, "auto": true });
+                    self.record_ci(&id, "ci_rerun", Actor::System("anvil"), to)
+                        .await?;
+                }
+                if !rerun.is_empty() {
+                    return Ok(());
+                }
+            }
+            // The rerun hasn't ended: this is still the run it reran (a rerun Forgejo refused every job of waits on nothing).
+            Some(r)
+                if r["key"] == key.as_str()
+                    && r["jobs"].as_array().is_some_and(|j| !j.is_empty()) =>
+            {
+                return Ok(());
+            }
+            Some(_) => {}
+        }
+        // One fix per commit, while it runs or its PR waits; a spent one (no PR left open) gets another.
+        if let Some(fix) = self
+            .last_event(&id, "base_fix")
+            .await?
+            .filter(|j| j["sha"] == sha)
+            && !self
+                .goals
+                .fix_spent(fix["issue"].as_str().unwrap_or_default())
+                .await?
+        {
+            return Ok(());
+        }
+        let short = &sha[..sha.len().min(10)];
+        let failing: Vec<String> = got
+            .checks
+            .iter()
+            .filter(|c| c.group == "attention")
+            .map(|c| format!("- {}", c.name))
+            .collect();
+        let issue = self
+            .issues
+            .create(crate::local::issues::NewIssue {
+                actor: Actor::System("anvil"),
+                session: String::new(),
+                kind: String::new(),
+                cwd: t.cwd.clone(),
+                r#type: "bug".into(),
+                title: format!("Fix {}'s CI at {short}", t.branch),
+                body: format!(
+                    "{}'s CI is red at `{sha}` ({}{sha}), and again after one rerun. The work queue holds until it is \
+                     green. Failing:\n\n{}",
+                    t.branch,
+                    t.url,
+                    failing.join("\n")
+                ),
+                goal: String::new(),
+                replaces: String::new(),
+            })
+            .await?;
+        self.goals.add_work(&issue.id, true, true, false).await?;
+        let to = json!({ "cwd": t.cwd, "sha": sha, "issue": issue.id });
+        self.record_ci(&id, "base_fix", Actor::System("anvil"), to)
+            .await
     }
 
     /// The failing tests a job's log names (none when it can't be read).
@@ -402,11 +586,26 @@ pub(crate) async fn rerun(
         id,
         action: "ci_rerun",
         from: Value::Null,
-        to: json!({ "how": how, "jobs": jobs, "sha": card["sha"] }),
+        // The red run's key: the work queue's watcher waits for this rerun to end before calling main red again.
+        to: json!({ "how": how, "jobs": jobs, "sha": card["sha"], "key": card["key"] }),
     };
     ledger::record(&mut tx, &Actor::Reader, change).await?;
     ledger.commit(tx).await?;
     Ok(how.to_owned())
+}
+
+/// Passes with no run at main's head before it holds the queue no longer (a commit no workflow runs on).
+const EMPTY_PASSES: i64 = 5;
+
+/// A run's identity: its head and each check's id, attempt and group. A rerun changes it.
+fn run_key(got: &GetChecksResponse) -> String {
+    let mut parts: Vec<String> = got
+        .checks
+        .iter()
+        .map(|c| format!("{}:{}:{}", c.id, c.attempt, c.group))
+        .collect();
+    parts.sort();
+    format!("{}|{}", got.head_sha, parts.join(","))
 }
 
 /// Whether `text` names `name` on its own: not as part of a longer name (`tests::slow` in `tests::slow_one`).

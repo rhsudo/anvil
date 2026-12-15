@@ -12,6 +12,7 @@ use super::{GoalsServer, goal, now_ms};
 use crate::actors::AppError;
 use crate::local::ledger::{self, Actor, Change, Subject};
 use crate::otp::{Ctx, HandleCall, Reply};
+use crate::proto::anvil::v1 as pb;
 use crate::proto::anvil::v1::{
     Agent, AgentKind, Orchestration, WatchTerminalsResponse, WatchWorkResponse, WorkItem,
     WorkRepository, WorkState,
@@ -73,7 +74,8 @@ impl GoalsServer {
     /// The queue as the page shows it: each repository's running item, then its queued ones, in order.
     pub(super) async fn work_list(&self) -> Result<WatchWorkResponse, sqlx::Error> {
         let rows: Vec<ListRow> = sqlx::query_as(
-            "SELECT w.cwd, w.issue_id, i.title, w.state, w.goal_id, k.itsaplan_key, w.one_shot FROM work_queue w \
+            "SELECT w.cwd, w.issue_id, i.title, w.state, w.goal_id, k.itsaplan_key, w.one_shot, w.reader_merges \
+             FROM work_queue w \
              JOIN issues i ON i.id = w.issue_id LEFT JOIN itsaplan_issues k ON k.issue_id = w.issue_id \
              WHERE w.state != ? ORDER BY w.cwd, w.position",
         )
@@ -89,6 +91,7 @@ impl GoalsServer {
             goal_id,
             itsaplan_key: key,
             one_shot,
+            reader_merges,
         } in rows
         {
             if out.repositories.last().is_none_or(|r| r.cwd != cwd) {
@@ -109,6 +112,7 @@ impl GoalsServer {
                     state: Stage::parse(&s)?.wire().into(),
                     goal_id,
                     one_shot,
+                    reader_merges,
                     ..Default::default()
                 });
             }
@@ -224,7 +228,7 @@ impl GoalsServer {
                 "That issue is another repository's: queue only your own repository's.".into(),
             ));
         }
-        self.add_work(issue_id, false, one_shot).await?;
+        self.add_work(issue_id, false, one_shot, false).await?;
         sqlx::query("UPDATE orchestration SET queued = queued + 1 WHERE cwd = ?")
             .bind(&repo)
             .execute(&self.pool)
@@ -270,7 +274,13 @@ impl GoalsServer {
         Ok(())
     }
 
-    async fn add_work(&self, issue_id: &str, next: bool, one_shot: bool) -> Result<(), AppError> {
+    async fn add_work(
+        &self,
+        issue_id: &str,
+        next: bool,
+        one_shot: bool,
+        reader_merges: bool,
+    ) -> Result<(), AppError> {
         // A goal the reader set up already is adopted when the issue's turn comes (`tick`).
         let got = self.workable(issue_id).await?;
         let cwd = got
@@ -299,15 +309,17 @@ impl GoalsServer {
         }
         let mut tx = crate::begin(&self.pool).await?;
         sqlx::query(
-            "INSERT INTO work_queue (issue_id, cwd, position, state, added_ms, one_shot) VALUES (?, ?, 0, ?, ?, ?) \
+            "INSERT INTO work_queue (issue_id, cwd, position, state, added_ms, one_shot, reader_merges) \
+             VALUES (?, ?, 0, ?, ?, ?, ?) \
              ON CONFLICT (issue_id) DO UPDATE SET cwd = excluded.cwd, state = excluded.state, goal_id = '', \
-             added_ms = excluded.added_ms, one_shot = excluded.one_shot",
+             added_ms = excluded.added_ms, one_shot = excluded.one_shot, reader_merges = excluded.reader_merges",
         )
         .bind(issue_id)
         .bind(&cwd)
         .bind(Stage::Queued.as_str())
         .bind(now_ms())
         .bind(one_shot)
+        .bind(reader_merges)
         .execute(&mut *tx)
         .await?;
         Self::reorder(&mut tx, &order).await?;
@@ -316,7 +328,235 @@ impl GoalsServer {
             id: issue_id,
             action: "queued",
             from: serde_json::Value::Null,
-            to: json!({ "next": next, "oneShot": one_shot }),
+            to: json!({ "next": next, "oneShot": one_shot, "readerMerges": reader_merges }),
+        };
+        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        self.ledger.commit(tx).await?;
+        Ok(())
+    }
+
+    /// "Since you left", from the ledger: each queue item that started or ended since `since`, newest first, with its
+    /// goal's PR and that PR's state; each decision a session made in the reader's place (a contact's decide, tick,
+    /// accepted correction or merge), oldest first. The inbox's waits are the RPC's.
+    async fn since_report(&self, since: i64) -> Result<pb::GetSinceReportResponse, AppError> {
+        let rows: Vec<(String, String, String, String, String, i64)> = sqlx::query_as(
+            "SELECT w.issue_id, COALESCE(i.title, ''), w.cwd, w.goal_id, w.state, \
+               (SELECT MAX(e.at_ms) FROM events e WHERE e.subject = 'issue' AND e.subject_id = w.issue_id \
+                AND e.action IN ('work_started', 'work_done')) AS at \
+             FROM work_queue w LEFT JOIN issues i ON i.id = w.issue_id \
+             WHERE at >= ? OR w.state = ? ORDER BY at DESC",
+        )
+        .bind(since)
+        .bind(Stage::Running.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        let mut items = vec![];
+        for (issue_id, title, cwd, goal_id, state, at_ms) in rows {
+            let pr: Option<(i64, String)> = sqlx::query_as(
+                "SELECT pr_number, pr_url FROM goal_groups WHERE goal_id = ? AND pr_number IS NOT NULL \
+                 ORDER BY n DESC LIMIT 1",
+            )
+            .bind(&goal_id)
+            .fetch_optional(&self.pool)
+            .await?;
+            let ended: Option<String> = sqlx::query_scalar(
+                "SELECT pr FROM (SELECT json_extract(to_json, '$.kind') AS pr FROM events WHERE subject = 'goal' \
+                 AND subject_id = ? AND action = 'pr_event' AND json_extract(to_json, '$.kind') IN ('merged', 'closed') \
+                 ORDER BY id DESC LIMIT 1)",
+            )
+            .bind(&goal_id)
+            .fetch_optional(&self.pool)
+            .await?;
+            let pr_state = match (&pr, ended.as_deref()) {
+                (None, _) => pb::SincePrState::SINCE_PR_STATE_NONE,
+                (Some(_), Some("merged")) => pb::SincePrState::SINCE_PR_STATE_MERGED,
+                (Some(_), Some(_)) => pb::SincePrState::SINCE_PR_STATE_CLOSED,
+                (Some(_), None) => pb::SincePrState::SINCE_PR_STATE_OPEN,
+            };
+            let stage = Stage::parse(&state)?;
+            let why: Option<String> = match stage {
+                Stage::Done => sqlx::query_scalar(
+                    "SELECT COALESCE(json_extract(to_json, '$.why'), '') FROM events WHERE subject = 'issue' \
+                     AND subject_id = ? AND action = 'work_done' ORDER BY id DESC LIMIT 1",
+                )
+                .bind(&issue_id)
+                .fetch_optional(&self.pool)
+                .await?,
+                _ => None,
+            };
+            let (pr_number, pr_url) = pr.unwrap_or_default();
+            items.push(pb::SinceItem {
+                issue_id,
+                title,
+                cwd,
+                goal_id,
+                state: stage.wire().into(),
+                pr_url,
+                pr_number: u64::try_from(pr_number).unwrap_or_default(),
+                pr_state: pr_state.into(),
+                ended: why.unwrap_or_default(),
+                at_ms,
+                ..Default::default()
+            });
+        }
+        // A session's decision in the reader's place: a proposal decided, a step ticked with its command, a
+        // correction accepted, a PR merged.
+        let rows: Vec<(i64, String, String, String, String, String, String)> = sqlx::query_as(
+            "SELECT at_ms, actor_ref, subject, subject_id, action, from_json, to_json FROM events \
+             WHERE actor = 'session' AND at_ms >= ? AND ( \
+               (subject IN ('goal', 'issue') AND action = 'decided') \
+               OR (subject = 'goal' AND action IN ('contact_merge')) \
+               OR (subject = 'issue' AND action = 'accepted') \
+               OR (subject = 'goal' AND action = 'step' AND json_extract(to_json, '$.command') IS NOT NULL)) \
+             ORDER BY id",
+        )
+        .bind(since)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut decisions = vec![];
+        for (at_ms, session_id, subject, id, action, from, to) in rows {
+            let from: serde_json::Value = serde_json::from_str(&from).unwrap_or_default();
+            let to: serde_json::Value = serde_json::from_str(&to).unwrap_or_default();
+            let s = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
+            let (what, reason, goal_id, issue_id) = match action.as_str() {
+                "decided" if subject == "goal" => (
+                    format!("{} the {} proposal", s(&to["decision"]), s(&from["stage"])),
+                    s(&to["feedback"]),
+                    id,
+                    String::new(),
+                ),
+                "decided" => (
+                    format!("{} the issue proposal", s(&to["decision"])),
+                    s(&to["feedback"]),
+                    String::new(),
+                    id,
+                ),
+                "accepted" => (
+                    format!("accepted correction {}", s(&to["replaces"])),
+                    String::new(),
+                    s(&to["goal"]),
+                    id,
+                ),
+                "contact_merge" => (
+                    format!(
+                        "merged #{} at {}",
+                        to["pr"],
+                        s(&to["head"]).get(..10).unwrap_or(&s(&to["head"]))
+                    ),
+                    s(&to["reason"]),
+                    id,
+                    String::new(),
+                ),
+                _ => (
+                    format!(
+                        "ticked step {} after running `{}`",
+                        s(&to["step"]),
+                        s(&to["command"])
+                    ),
+                    s(&to["reason"]),
+                    id,
+                    String::new(),
+                ),
+            };
+            decisions.push(pb::SinceDecision {
+                at_ms,
+                session_id,
+                what,
+                reason,
+                goal_id,
+                issue_id,
+                ..Default::default()
+            });
+        }
+        Ok(pb::GetSinceReportResponse {
+            items,
+            decisions,
+            ..Default::default()
+        })
+    }
+
+    /// A queued item's goal PR and what this actor's records say of merging it.
+    async fn merge_target(&self, issue_id: &str) -> Result<crate::local::merge::Target, AppError> {
+        // Any state: the runner marks an item done once its verifier approves, which is when it merges.
+        let row: Option<(String, String, bool, bool)> = sqlx::query_as(
+            "SELECT cwd, goal_id, one_shot, reader_merges FROM work_queue WHERE issue_id = ?",
+        )
+        .bind(issue_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((cwd, goal_id, one_shot, reader_merges)) = row.filter(|r| !r.1.is_empty()) else {
+            return Err(AppError::Invalid(
+                "That issue has no goal from the work queue: only a queued item's PR is merged here.".into(),
+            ));
+        };
+        let pr: Option<(i64, String)> = sqlx::query_as(
+            "SELECT pr_number, pr_url FROM goal_groups WHERE goal_id = ? AND pr_number IS NOT NULL \
+             ORDER BY n DESC LIMIT 1",
+        )
+        .bind(&goal_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((number, pr_url)) = pr else {
+            return Err(AppError::Precondition(
+                "Its goal has no pull request yet.".into(),
+            ));
+        };
+        // A group's review with an important finding and no verdict report is unanswered.
+        let reviews: Vec<String> = sqlx::query_scalar(
+            "SELECT s.json FROM goal_stages s WHERE s.goal_id = ? AND s.stage = 'review' AND s.n = \
+             (SELECT MAX(s2.n) FROM goal_stages s2 WHERE s2.goal_id = s.goal_id AND s2.stage = 'review' \
+              AND json_extract(s2.json, '$.group') = json_extract(s.json, '$.group'))",
+        )
+        .bind(&goal_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let unanswered = reviews.iter().any(|j| {
+            let j: serde_json::Value = serde_json::from_str(j).unwrap_or_default();
+            j["findings"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("[important]")
+                && j["report"].as_str().unwrap_or_default().trim().is_empty()
+        });
+        let approved: Vec<String> = sqlx::query_scalar(
+            "SELECT head FROM verify_rounds WHERE goal_id = ? AND conclusion = 'approved'",
+        )
+        .bind(&goal_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(crate::local::merge::Target {
+            cwd,
+            goal_id,
+            number: u64::try_from(number).unwrap_or_default(),
+            pr_url,
+            reader_merges,
+            unanswered,
+            // A one-shot has no verifier.
+            approved: (!one_shot).then_some(approved),
+        })
+    }
+
+    /// "I merge this one" on a queued or running item, or off: recorded as the reader's.
+    async fn set_work_merge(&self, issue_id: &str, reader_merges: bool) -> Result<(), AppError> {
+        let mut tx = crate::begin(&self.pool).await?;
+        let changed = sqlx::query(
+            "UPDATE work_queue SET reader_merges = ? WHERE issue_id = ? AND state != ?",
+        )
+        .bind(reader_merges)
+        .bind(issue_id)
+        .bind(Stage::Done.as_str())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if changed == 0 {
+            return Err(AppError::Invalid("That issue is not in the queue.".into()));
+        }
+        let change = Change {
+            subject: Subject::Issue,
+            id: issue_id,
+            action: "merge_mark",
+            from: serde_json::Value::Null,
+            to: json!({ "readerMerges": reader_merges }),
         };
         ledger::record(&mut tx, &Actor::Reader, change).await?;
         self.ledger.commit(tx).await?;
@@ -478,7 +718,7 @@ impl GoalsServer {
         .fetch_all(&self.pool)
         .await?;
         for (session, issue) in saved {
-            match self.add_work(&issue, true, false).await {
+            match self.add_work(&issue, true, false, false).await {
                 Ok(()) => {}
                 // A database failure: the record stays, and the next pass tries again.
                 Err(e @ AppError::Db(_)) => return Err(e),
@@ -530,8 +770,92 @@ impl HandleCall<goal::AddWork> for GoalsServer {
         m: goal::AddWork,
         me: &Ctx<Self>,
     ) -> Reply<Self, goal::AddWork> {
-        let r = self.add_work(&m.issue_id, m.next, m.one_shot).await;
+        let r = self
+            .add_work(&m.issue_id, m.next, m.one_shot, m.reader_merges)
+            .await;
         self.run_queue(me).await;
+        Reply::now(r)
+    }
+}
+
+impl HandleCall<goal::MergeTarget> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        goal::MergeTarget(issue_id): goal::MergeTarget,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::MergeTarget> {
+        Reply::now(self.merge_target(&issue_id).await)
+    }
+}
+
+impl HandleCall<goal::SinceReport> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        goal::SinceReport(since): goal::SinceReport,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::SinceReport> {
+        Reply::now(self.since_report(since).await)
+    }
+}
+
+impl HandleCall<goal::ContactMerged> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::ContactMerged,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::ContactMerged> {
+        let r = async {
+            let mut tx = crate::begin(&self.pool).await?;
+            let change = Change {
+                subject: Subject::Goal,
+                id: &m.goal,
+                action: "contact_merge",
+                from: serde_json::Value::Null,
+                to: json!({ "pr": m.number, "head": m.head, "reason": m.reason }),
+            };
+            ledger::record(&mut tx, &Actor::Session(m.session.clone()), change).await?;
+            self.ledger.commit(tx).await
+        };
+        Reply::now(r.await)
+    }
+}
+
+impl HandleCall<goal::MergeCandidates> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        _: goal::MergeCandidates,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::MergeCandidates> {
+        let ids = sqlx::query_scalar(
+            "SELECT w.issue_id FROM work_queue w WHERE w.goal_id != '' AND NOT w.reader_merges AND EXISTS \
+             (SELECT 1 FROM goal_groups gg WHERE gg.goal_id = w.goal_id AND gg.state = 'closed' AND gg.pr_number IS NOT NULL) \
+             AND NOT EXISTS (SELECT 1 FROM events e WHERE e.subject = 'goal' AND e.subject_id = w.goal_id \
+               AND e.action = 'pr_event' AND json_extract(e.to_json, '$.kind') = 'merged')",
+        )
+        .fetch_all(&self.pool)
+        .await;
+        Reply::now(ids.map_err(AppError::from))
+    }
+}
+
+impl HandleCall<goal::FixSpent> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::FixSpent,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::FixSpent> {
+        Reply::now(self.fix_spent(&m.0).await.map_err(AppError::from))
+    }
+}
+
+impl HandleCall<goal::SetWorkMerge> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::SetWorkMerge,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::SetWorkMerge> {
+        let r = self.set_work_merge(&m.issue_id, m.reader_merges).await;
+        self.publish_work().await;
         Reply::now(r)
     }
 }
@@ -656,6 +980,7 @@ struct ListRow {
     goal_id: String,
     itsaplan_key: Option<String>,
     one_shot: bool,
+    reader_merges: bool,
 }
 
 /// A running item and what its goal says now.
@@ -709,9 +1034,16 @@ impl GoalsServer {
         .bind(Stage::Queued.as_str())
         .fetch_all(&self.pool)
         .await?;
-        for (cwd, issue_id, one_shot) in heads {
+        for (cwd, mut issue_id, mut one_shot) in heads {
             if self.runs_item(&cwd).await? {
                 continue;
+            }
+            // Main's CI holds the queue: only its fix one-shot runs, wherever it is in the queue.
+            if self.base_held(&cwd, &issue_id).await? {
+                match self.queued_fix(&cwd).await? {
+                    Some(fix) => (issue_id, one_shot) = (fix, true),
+                    None => continue,
+                }
             }
             // The reader set up its goal already: the queue runs that one, with no agent of its own.
             if let Some(goal) = self.live_goal(&issue_id).await? {
@@ -805,6 +1137,53 @@ impl GoalsServer {
             .bind(cwd)
             .fetch_one(&self.pool)
             .await
+    }
+
+    /// Whether main's CI holds a repository's queue: its last `base_ci` (the watcher's, at the default branch's head)
+    /// is pending or red. The fix one-shot the watcher queued for a red main runs anyway.
+    async fn base_held(&self, cwd: &str, issue_id: &str) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT COALESCE((SELECT json_extract(to_json, '$.state') IN ('pending', 'failed') FROM events \
+               WHERE subject = 'ci' AND action = 'base_ci' AND json_extract(to_json, '$.cwd') = ? \
+               ORDER BY id DESC LIMIT 1), 0) \
+             AND NOT EXISTS (SELECT 1 FROM events WHERE subject = 'ci' AND action = 'base_fix' \
+               AND json_extract(to_json, '$.issue') = ?)",
+        )
+        .bind(cwd)
+        .bind(issue_id)
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    /// Whether a red main's fix is spent: it is neither queued nor running, and left no PR still open (none at all, or
+    /// one that merged or closed). Main red at the same commit then gets another fix, so the hold always has a way out.
+    async fn fix_spent(&self, issue_id: &str) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT NOT EXISTS (SELECT 1 FROM work_queue WHERE issue_id = ? AND state IN (?, ?)) \
+             AND NOT EXISTS (SELECT 1 FROM work_queue w JOIN goal_groups gg ON gg.goal_id = w.goal_id \
+               WHERE w.issue_id = ? AND gg.pr_number IS NOT NULL AND NOT EXISTS (SELECT 1 FROM events e \
+                 WHERE e.subject = 'goal' AND e.subject_id = w.goal_id AND e.action = 'pr_event' \
+                 AND json_extract(e.to_json, '$.kind') IN ('merged', 'closed')))",
+        )
+        .bind(issue_id)
+        .bind(Stage::Queued.as_str())
+        .bind(Stage::Running.as_str())
+        .bind(issue_id)
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    /// The repository's first queued fix for a red main (the watcher's `base_fix`).
+    async fn queued_fix(&self, cwd: &str) -> Result<Option<String>, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT w.issue_id FROM work_queue w WHERE w.cwd = ? AND w.state = ? AND EXISTS (SELECT 1 FROM events e \
+             WHERE e.subject = 'ci' AND e.action = 'base_fix' AND json_extract(e.to_json, '$.issue') = w.issue_id) \
+             ORDER BY w.position LIMIT 1",
+        )
+        .bind(cwd)
+        .bind(Stage::Queued.as_str())
+        .fetch_optional(&self.pool)
+        .await
     }
 
     /// Whether a repository's queue runs an item.

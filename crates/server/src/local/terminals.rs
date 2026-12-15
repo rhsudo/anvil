@@ -990,7 +990,11 @@ impl TerminalsServer {
                 WHERE gg.session_id = terminals.id LIMIT 1), \
                (SELECT g.cwd FROM verify_rounds vr JOIN goals g ON g.id = vr.goal_id \
                 WHERE vr.session_id = terminals.id LIMIT 1), cwd), \
-             COALESCE((SELECT vr.goal_id FROM verify_rounds vr WHERE vr.session_id = terminals.id LIMIT 1), '') \
+             COALESCE((SELECT vr.goal_id FROM verify_rounds vr WHERE vr.session_id = terminals.id LIMIT 1), \
+               (SELECT gg.goal_id FROM goal_groups gg WHERE gg.session_id = terminals.id \
+                ORDER BY gg.state = 'running' DESC, gg.n DESC LIMIT 1), \
+               (SELECT g.id FROM goals g WHERE g.session_id = terminals.id AND terminals.purpose = 'setup' LIMIT 1), \
+               '') \
              FROM terminals ORDER BY started_ms DESC",
         )
         .fetch_all(&self.shared.pool)

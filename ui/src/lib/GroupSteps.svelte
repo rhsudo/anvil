@@ -9,6 +9,7 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { Button, btn, input } from '@anvil/design-system';
 	import { goal } from './api.ts';
+	import { tickedLabel } from './ticked.ts';
 	import type { GoalStep } from '../client/anvil/v1/goal_pb.ts';
 
 	let {
@@ -76,7 +77,7 @@
 					<Button type="button" variant="ghost" onclick={() => ((past = undefined), (reason = ''))}>Cancel</Button>
 				</form>
 			{/if}
-			{#if st.tickedReason}<span class="text-muted-foreground">Ticked by you: {st.tickedReason}</span>{/if}
+			{#if tickedLabel(st)}<span class="text-muted-foreground">{tickedLabel(st)}</span>{/if}
 			{#if st.output}
 				<details>
 					<summary class="cursor-pointer text-muted-foreground">Output</summary>

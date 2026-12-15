@@ -3,6 +3,7 @@ use super::*;
 pub struct GoalSvc {
     pub goals: crate::local::goals::Goals,
     pub inbox: crate::local::inbox::Inbox,
+    pub notify: crate::local::notify::Notify,
 }
 
 impl GoalService for GoalSvc {
@@ -127,10 +128,14 @@ impl GoalService for GoalSvc {
         request: ServiceRequest<'_, TickStepRequest>,
     ) -> ServiceResult<TickStepResponse> {
         let r = request.to_owned_message();
-        self.goals
+        let session = self
+            .goals
             .tick_step(&r.goal_id, &r.step_id, &r.reason)
             .await
             .map_err(app_error)?;
+        if let Some(session) = session {
+            self.notify.ticked(&session, &r.step_id, false);
+        }
         Response::ok(TickStepResponse::default())
     }
 

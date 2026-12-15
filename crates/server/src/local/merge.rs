@@ -1,0 +1,125 @@
+//! The point of contact merges a queued item's PR (goals/overnight-work, "merges PRs"): only once every gate Anvil
+//! checks in code passes. The reader's setting is on, the reader didn't mark the item "I merge this one", the PR isn't
+//! WIP, CI passed at its head, no important review finding waits for a verdict, and (for a goal) the verifier approved
+//! that head. The merge itself is the PR page's (`PrWrite::Merge` through `PrActions`).
+
+use sqlx::SqlitePool;
+
+use crate::actors::AppError;
+use crate::local::goals::Goals;
+use crate::otp::Handle;
+use crate::proto::anvil::v1 as pb;
+use crate::review::pr::{GetChecks, PrActor};
+use crate::review::pr_actions::{Op, PrActions};
+
+/// What the goals actor's records say of a running item's PR.
+#[derive(Clone, Debug, Default)]
+pub struct Target {
+    pub cwd: String,
+    pub goal_id: String,
+    pub number: u64,
+    pub pr_url: String,
+    pub reader_merges: bool,
+    /// A group's review has an important finding with no verdict report.
+    pub unanswered: bool,
+    /// The heads the verifier approved; `None` for a one-shot, which has none.
+    pub approved: Option<Vec<String>>,
+}
+
+/// A PR every gate lets through.
+#[derive(Clone, Debug)]
+pub struct Ready {
+    pub target: Target,
+    pub repo: String,
+    pub head: String,
+    /// The repository's first allowed merge style.
+    pub method: String,
+}
+
+/// Every gate, in order; the first that holds the merge says why.
+pub async fn check(
+    pool: &SqlitePool,
+    goals: &Goals,
+    pr: &Handle<PrActor>,
+    issue_id: &str,
+) -> Result<Ready, AppError> {
+    let refuse = |why: &str| Err(AppError::Precondition(format!("Not merged: {why}.")));
+    if !crate::actors::contact(pool)
+        .await?
+        .is_some_and(|c| c.merges)
+    {
+        return refuse("\"merges PRs\" is off in Settings › Agents; the reader merges");
+    }
+    let target = goals.merge_target(issue_id).await?;
+    if target.reader_merges {
+        return refuse("the reader marked it \"I merge this one\"");
+    }
+    if target.unanswered {
+        return refuse("an important review finding has no verdict yet");
+    }
+    let repo = crate::local::issues::repo_of(pool, &target.cwd).await;
+    if repo.is_empty() {
+        return refuse("its repository is not on Forgejo");
+    }
+    let down = |e| AppError::Precondition(format!("Anvil's PR server: {e:?}"));
+    let now = pr
+        .send(PrActions {
+            repo: repo.clone(),
+            number: target.number,
+            op: Op::Get,
+        })
+        .await
+        .map_err(down)??;
+    if now.state != "open" {
+        return refuse(&format!("the PR is {}", now.state));
+    }
+    if now.draft || anvil_core::pr::actions::wip_title(&now.title, false) != now.title {
+        return refuse("the PR is WIP");
+    }
+    let checks = pr
+        .send(GetChecks {
+            repo: repo.clone(),
+            number: target.number,
+            sha: now.head_sha.clone(),
+        })
+        .await
+        .map_err(down)??;
+    if checks.attention > 0 {
+        return refuse("CI is red at its head");
+    }
+    if checks.running > 0 || checks.checks.is_empty() {
+        return refuse("CI hasn't passed at its head yet");
+    }
+    if let Some(approved) = &target.approved
+        && !approved.contains(&now.head_sha)
+    {
+        return refuse("the verifier hasn't approved its head");
+    }
+    let method = now
+        .methods
+        .first()
+        .map(|m| m.id.clone())
+        .unwrap_or_default();
+    Ok(Ready {
+        target,
+        repo,
+        head: now.head_sha,
+        method,
+    })
+}
+
+/// Merges a PR `check` let through, at the head it checked.
+pub async fn merge(pr: &Handle<PrActor>, ready: &Ready) -> Result<pb::PrActions, AppError> {
+    pr.send(PrActions {
+        repo: ready.repo.clone(),
+        number: ready.target.number,
+        op: Op::Run(pb::RunPrActionRequest {
+            kind: "merge".into(),
+            head_sha: ready.head.clone(),
+            method: ready.method.clone(),
+            ..Default::default()
+        }),
+    })
+    .await
+    .map_err(|e| AppError::Precondition(format!("Anvil's PR server: {e:?}")))?
+}

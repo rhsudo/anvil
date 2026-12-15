@@ -88,6 +88,20 @@ impl Notify {
             .unwrap_or_default()
     }
 
+    /// A group's next step was ticked by the reader or, `by_contact`, the point of contact: one fixed line for the
+    /// group's `session`, typed whatever its toggle says, so a session waiting on the tick goes on. Never the reason.
+    pub fn ticked(&self, session: &str, step: &str, by_contact: bool) {
+        let who = if by_contact {
+            "the point of contact"
+        } else {
+            "the reader"
+        };
+        let said = format!(
+            "step {step} was ticked by {who}: group_status has its reason; go on with the next step"
+        );
+        self.server.cast(watch::Tell(session.to_owned(), said)).ok();
+    }
+
     /// The hook handed `said` over: it is no longer typed (unless the flush typed it meanwhile).
     pub fn given(&self, session: &str, said: Vec<String>) {
         self.server
@@ -102,12 +116,14 @@ pub mod watch {
     pub struct Check;
     pub struct Peek(pub String);
     pub struct Given(pub String, pub Vec<String>);
+    /// One line for a session, typed whatever its toggle says.
+    pub struct Tell(pub String, pub String);
 
     requests!(NotifyServer, Call {
         Check => Result<usize, AppError>, timeout = INFINITY;
         Peek => Vec<String>;
     });
-    casts!(NotifyServer, Cast { Given });
+    casts!(NotifyServer, Cast { Given, Tell });
 }
 
 pub enum Info {
@@ -159,6 +175,16 @@ impl GenServer for NotifyServer {
         // Once now: what changed while Anvil was stopped.
         me.send_after(Duration::ZERO, Info::Watch);
         me.send_after(Duration::ZERO, Info::Contact);
+        // What each orchestrator was last told, so a restart says nothing new when nothing changed.
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("SELECT session_id, issues FROM notify_orchestrated")
+                .fetch_all(&pool)
+                .await
+                .map_err(|e| format!("reading what the orchestrators were told: {e}"))?;
+        let orchestrated: HashMap<String, HashSet<String>> = rows
+            .into_iter()
+            .map(|(s, issues)| (s, serde_json::from_str(&issues).unwrap_or_default()))
+            .collect();
         Ok(Self {
             pool,
             ledger,
@@ -170,7 +196,7 @@ impl GenServer for NotifyServer {
             pending: HashMap::new(),
             contacts: HashSet::new(),
             told_proposals: HashSet::new(),
-            orchestrated: HashMap::new(),
+            orchestrated,
             read: HashMap::new(),
         })
     }
@@ -188,7 +214,9 @@ impl GenServer for NotifyServer {
                 if let Err(e) = self.tell_contact(me).await {
                     eprintln!("anvil: telling the point of contact failed: {e:?}");
                 }
-                self.tell_orchestrators(me);
+                if let Err(e) = self.tell_orchestrators(me).await {
+                    eprintln!("anvil: telling the orchestrators failed: {e:?}");
+                }
                 me.send_after(CONTACT_EVERY, Info::Contact);
             }
         }
@@ -230,6 +258,19 @@ impl HandleCast<watch::Given> for NotifyServer {
                 self.pending.remove(&session);
             }
         }
+        Flow::Continue
+    }
+}
+
+impl HandleCast<watch::Tell> for NotifyServer {
+    async fn handle_cast(
+        &mut self,
+        watch::Tell(session, said): watch::Tell,
+        me: &Ctx<Self>,
+    ) -> Flow {
+        self.contacts.insert(session.clone());
+        self.pending.entry(session).or_default().push(said);
+        me.send_after(Duration::ZERO, Info::Flush);
         Flow::Continue
     }
 }
@@ -346,6 +387,9 @@ impl NotifyServer {
         if let Err(e) = self.tell_contact(me).await {
             eprintln!("anvil: telling the point of contact what waits failed: {e:?}");
         }
+        if let Err(e) = self.tell_mergeable(me).await {
+            eprintln!("anvil: telling the point of contact what it may merge failed: {e:?}");
+        }
         // Red CI as inbox cards (not counted: `recorded` is the PRs' history); a failure here leaves that history.
         if let Err(e) = self.cards().await {
             eprintln!("anvil: reading CI for the inbox failed: {e:?}");
@@ -394,9 +438,61 @@ impl NotifyServer {
         Ok(())
     }
 
+    /// A queued item's PR that passes every merge gate (`merge::check`): one fixed line to the repository's point of
+    /// contact, once per head (kept in the ledger, so a restart doesn't repeat it), when "merges PRs" is on.
+    async fn tell_mergeable(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
+        let Some(c) = crate::actors::contact(&self.pool)
+            .await?
+            .filter(|c| c.merges)
+        else {
+            return Ok(());
+        };
+        for issue in self.goals.merge_candidates().await? {
+            let ready =
+                match crate::local::merge::check(&self.pool, &self.goals, &self.pr, &issue).await {
+                    Ok(r) => r,
+                    // A gate holds it: nothing to say yet.
+                    Err(AppError::Precondition(_) | AppError::Invalid(_)) => continue,
+                    Err(e) => return Err(e),
+                };
+            let Some(contact) = self.terminals.repo_session(&ready.target.cwd, c.kind) else {
+                continue;
+            };
+            let said: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM events WHERE subject = 'goal' AND subject_id = ? \
+                 AND action = 'merge_ready' AND json_extract(to_json, '$.head') = ?)",
+            )
+            .bind(&ready.target.goal_id)
+            .bind(&ready.head)
+            .fetch_one(&self.pool)
+            .await?;
+            if said {
+                continue;
+            }
+            let mut tx = crate::begin(&self.pool).await?;
+            let change = Change {
+                subject: Subject::Goal,
+                id: &ready.target.goal_id,
+                action: "merge_ready",
+                from: Value::Null,
+                to: json!({ "head": ready.head, "issue": issue, "pr": ready.target.number }),
+            };
+            ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
+            self.ledger.commit(tx).await?;
+            self.contacts.insert(contact.clone());
+            self.pending.entry(contact).or_default().push(format!(
+                "#{} passes every merge gate at {}: merge it with merge_pr (issue {issue}) if nothing else holds it",
+                ready.target.number,
+                &ready.head[..ready.head.len().min(10)]
+            ));
+            me.send_after(Duration::ZERO, Info::Flush);
+        }
+        Ok(())
+    }
+
     /// Each orchestrating session (Orchestrate switch on), told one fixed line when its turn comes: first when the switch
     /// goes on, then whenever an issue leaves its queue. Its own queueing wakes it for nothing.
-    fn tell_orchestrators(&mut self, me: &Ctx<Self>) {
+    async fn tell_orchestrators(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
         let list = self.goals.watch_work().borrow().clone();
         let sessions = self.terminals.watch().borrow().sessions.clone();
         let on: HashSet<&str> = list
@@ -404,7 +500,19 @@ impl NotifyServer {
             .iter()
             .map(|o| o.session_id.as_str())
             .collect();
-        self.orchestrated.retain(|s, _| on.contains(s.as_str()));
+        let off: Vec<String> = self
+            .orchestrated
+            .keys()
+            .filter(|s| !on.contains(s.as_str()))
+            .cloned()
+            .collect();
+        for s in off {
+            self.orchestrated.remove(&s);
+            sqlx::query("DELETE FROM notify_orchestrated WHERE session_id = ?")
+                .bind(&s)
+                .execute(&self.pool)
+                .await?;
+        }
         for o in &list.orchestrations {
             let Some(kind) = sessions
                 .iter()
@@ -420,7 +528,20 @@ impl NotifyServer {
                 .flat_map(|r| r.items.iter().map(|i| i.issue_id.clone()))
                 .collect();
             let left = o.budget.saturating_sub(o.queued);
-            let said = match self.orchestrated.insert(o.session_id.clone(), now.clone()) {
+            let before = self.orchestrated.insert(o.session_id.clone(), now.clone());
+            if before.as_ref() != Some(&now) {
+                let mut issues: Vec<&String> = now.iter().collect();
+                issues.sort();
+                sqlx::query(
+                    "INSERT INTO notify_orchestrated (session_id, issues) VALUES (?, ?) \
+                     ON CONFLICT(session_id) DO UPDATE SET issues = excluded.issues",
+                )
+                .bind(&o.session_id)
+                .bind(json!(issues).to_string())
+                .execute(&self.pool)
+                .await?;
+            }
+            let said = match before {
                 None => format!(
                     "Orchestrate is on: you keep this repository's work queue filled and field its questions, as {}                      says. {} queued or running, {left} of your budget left",
                     self.terminals
@@ -457,6 +578,7 @@ impl NotifyServer {
                 .push(said);
             me.send_after(Duration::ZERO, Info::Flush);
         }
+        Ok(())
     }
 
     /// A live repository session with its toggle on.

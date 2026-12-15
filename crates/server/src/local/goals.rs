@@ -440,11 +440,84 @@ impl Goals {
         issue_id: &str,
         next: bool,
         one_shot: bool,
+        reader_merges: bool,
     ) -> Result<(), AppError> {
         let msg = goal::AddWork {
             issue_id: issue_id.to_owned(),
             next,
             one_shot,
+            reader_merges,
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// A queued item's PR and what Anvil's records say of merging it: its mark, unanswered findings, approved heads.
+    pub async fn merge_target(
+        &self,
+        issue_id: &str,
+    ) -> Result<crate::local::merge::Target, AppError> {
+        self.server
+            .send(goal::MergeTarget(issue_id.to_owned()))
+            .await
+            .map_err(down)?
+    }
+
+    /// The queue's items the point of contact might merge: a goal with a closed group's PR, not marked by the reader.
+    pub async fn merge_candidates(&self) -> Result<Vec<String>, AppError> {
+        self.server
+            .send(goal::MergeCandidates)
+            .await
+            .map_err(down)?
+    }
+
+    /// Whether a red main's fix one-shot is spent: out of the queue, with no PR still open.
+    pub async fn fix_spent(&self, issue_id: &str) -> Result<bool, AppError> {
+        self.server
+            .send(goal::FixSpent(issue_id.to_owned()))
+            .await
+            .map_err(down)?
+    }
+
+    /// "Since you left": the queue items that started or ended since `since_ms`, and the decisions sessions made in the
+    /// reader's place, from the ledger.
+    pub async fn since_report(
+        &self,
+        since_ms: i64,
+    ) -> Result<crate::proto::anvil::v1::GetSinceReportResponse, AppError> {
+        self.server
+            .send(goal::SinceReport(since_ms))
+            .await
+            .map_err(down)?
+    }
+
+    /// The point of contact merged a goal's PR: recorded as its decision, with its reason.
+    pub async fn contact_merged(
+        &self,
+        goal: &str,
+        session: &str,
+        number: u64,
+        head: &str,
+        reason: &str,
+    ) -> Result<(), AppError> {
+        let msg = goal::ContactMerged {
+            goal: goal.to_owned(),
+            session: session.to_owned(),
+            number,
+            head: head.to_owned(),
+            reason: reason.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Marks a queued or running issue "I merge this one", or clears the mark.
+    pub async fn set_work_merge(
+        &self,
+        issue_id: &str,
+        reader_merges: bool,
+    ) -> Result<(), AppError> {
+        let msg = goal::SetWorkMerge {
+            issue_id: issue_id.to_owned(),
+            reader_merges,
         };
         self.server.send(msg).await.map_err(down)?
     }
@@ -683,6 +756,14 @@ impl Goals {
             .map_err(down)?
     }
 
+    /// The decision already stored on proposal `p` (a call open across a restart, made again): `None` while it waits.
+    pub async fn stored_answer(&self, p: &Proposal) -> Result<Option<Answer>, AppError> {
+        self.server
+            .send(goal::StoredAnswer(p.goal_id.clone(), p.kind.clone(), p.n))
+            .await
+            .map_err(down)?
+    }
+
     /// Close on a setup session: the approved plan's groups and steps are stored and the goal is ready.
     pub async fn close_setup(&self, session: &str) -> Result<(), AppError> {
         self.server
@@ -911,11 +992,31 @@ impl Goals {
         goal_id: &str,
         step_id: &str,
         reason: &str,
-    ) -> Result<(), AppError> {
+    ) -> Result<Option<String>, AppError> {
         let msg = goal::TickStep {
             goal_id: goal_id.to_owned(),
             step_id: step_id.to_owned(),
             reason: reason.to_owned(),
+            contact: None,
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// The point of contact that answers everything ticks the next verify step in the reader's place, once it ran
+    /// `command` (the corrected verify) itself: its decision, with the command and its reason.
+    pub async fn contact_tick(
+        &self,
+        goal_id: &str,
+        step_id: &str,
+        session: &str,
+        command: &str,
+        reason: &str,
+    ) -> Result<Option<String>, AppError> {
+        let msg = goal::TickStep {
+            goal_id: goal_id.to_owned(),
+            step_id: step_id.to_owned(),
+            reason: reason.to_owned(),
+            contact: Some((session.to_owned(), command.to_owned())),
         };
         self.server.send(msg).await.map_err(down)?
     }
@@ -1033,6 +1134,8 @@ pub mod goal {
         pub result: String,
         pub by: Actor,
     }
+    /// A stored proposal's decision, if it has one: `(goal, stage, n)`.
+    pub struct StoredAnswer(pub String, pub String, pub i32);
     pub struct CloseSetup {
         pub session: String,
     }
@@ -1147,6 +1250,8 @@ pub mod goal {
         pub step_id: String,
         /// Required when the step has a verify command.
         pub reason: String,
+        /// The point of contact's tick: its session and the command it ran. `None`: the reader's.
+        pub contact: Option<(String, String)>,
     }
     pub struct GroupDone {
         pub goal_id: String,
@@ -1214,6 +1319,23 @@ pub mod goal {
         pub issue_id: String,
         pub next: bool,
         pub one_shot: bool,
+        pub reader_merges: bool,
+    }
+    /// A queued item's PR and what Anvil's own records say of merging it (`merge::check`).
+    pub struct MergeTarget(pub String);
+    pub struct MergeCandidates;
+    pub struct FixSpent(pub String);
+    pub struct SinceReport(pub i64);
+    pub struct ContactMerged {
+        pub goal: String,
+        pub session: String,
+        pub number: u64,
+        pub head: String,
+        pub reason: String,
+    }
+    pub struct SetWorkMerge {
+        pub issue_id: String,
+        pub reader_merges: bool,
     }
     pub struct MoveWork {
         pub issue_id: String,
@@ -1250,6 +1372,7 @@ pub mod goal {
         ProposeDraft => Result<Option<Proposal>, AppError>, timeout = INFINITY;
         ProposeVerify => Result<Proposal, AppError>, timeout = INFINITY;
         Decide => Result<(), AppError>, timeout = INFINITY;
+        StoredAnswer => Result<Option<Answer>, AppError>;
         CloseSetup => Result<(), AppError>, timeout = INFINITY;
         CancelSetup => Result<(), AppError>, timeout = INFINITY;
         End => Result<Goal, AppError>, timeout = INFINITY;
@@ -1273,7 +1396,7 @@ pub mod goal {
         RecordVerdicts => Result<(), AppError>, timeout = INFINITY;
         StopFinish => Result<(), AppError>, timeout = INFINITY;
         SkipTest => Result<(), AppError>, timeout = INFINITY;
-        TickStep => Result<(), AppError>, timeout = INFINITY;
+        TickStep => Result<Option<String>, AppError>, timeout = INFINITY;
         AcceptCorrection => Result<(), AppError>;
         GroupDone => Result<(), AppError>, timeout = INFINITY;
         CloseGroup => Result<Option<(String, String)>, AppError>, timeout = INFINITY;
@@ -1291,6 +1414,12 @@ pub mod goal {
         ReaderVerify => Result<String, AppError>;
         StopVerify => Result<String, AppError>;
         AddWork => Result<(), AppError>;
+        SetWorkMerge => Result<(), AppError>;
+        MergeTarget => Result<crate::local::merge::Target, AppError>;
+        MergeCandidates => Result<Vec<String>, AppError>;
+        FixSpent => Result<bool, AppError>;
+        SinceReport => Result<crate::proto::anvil::v1::GetSinceReportResponse, AppError>;
+        ContactMerged => Result<(), AppError>;
         MoveWork => Result<(), AppError>;
         RemoveWork => Result<(), AppError>;
         // Starts a CLI.
@@ -1511,6 +1640,37 @@ impl HandleCall<goal::Decide> for GoalsServer {
     }
 }
 
+impl HandleCall<goal::StoredAnswer> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        goal::StoredAnswer(goal, stage, n): goal::StoredAnswer,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::StoredAnswer> {
+        let json: Result<Option<String>, sqlx::Error> = sqlx::query_scalar(
+            "SELECT json FROM goal_stages WHERE goal_id = ? AND stage = ? AND n = ?",
+        )
+        .bind(&goal)
+        .bind(&stage)
+        .bind(n)
+        .fetch_optional(self.pool())
+        .await;
+        Reply::now(json.map_err(AppError::from).map(|j| {
+            let record: Value = serde_json::from_str(&j?).ok()?;
+            let decision = match record["decision"].as_str()? {
+                "approved" => Decision::DECISION_APPROVE,
+                "approved_with_feedback" => Decision::DECISION_APPROVE_WITH_FEEDBACK,
+                "denied" => Decision::DECISION_DENY,
+                _ => return None,
+            };
+            Some(Answer::Decided {
+                decision,
+                feedback: record["feedback"].as_str().unwrap_or_default().to_owned(),
+                json: record["result"].to_string(),
+            })
+        }))
+    }
+}
+
 impl HandleCall<goal::CloseSetup> for GoalsServer {
     async fn handle_call(
         &mut self,
@@ -1587,13 +1747,15 @@ type Row = (
     i64,
     i64,
 );
-/// A step: group, id, text, verify, done, output.
+/// A step: group, id, text, verify, done, output, ticked reason, ticked by, ticked command.
 type StepRow = (
     i64,
     String,
     String,
     Option<String>,
     Option<i64>,
+    String,
+    String,
     String,
     String,
 );
@@ -1967,6 +2129,22 @@ impl GoalsServer {
         markdown: &str,
         json: &Value,
     ) -> Result<i64, AppError> {
+        // The same content as the latest of its kind is that proposal again (a call open across a restart, made
+        // again): it is reattached to, not made twice, and its decision, if any, is the answer. A denied one made again
+        // unchanged is a new proposal: the reader looks again.
+        let last: Option<(i64, String, String)> = sqlx::query_as(
+            "SELECT n, markdown, COALESCE(json_extract(json, '$.decision'), '') FROM goal_stages \
+             WHERE goal_id = ? AND stage = ? ORDER BY n DESC LIMIT 1",
+        )
+        .bind(goal)
+        .bind(stage)
+        .fetch_optional(self.pool())
+        .await?;
+        if let Some((n, _, _)) =
+            last.filter(|(_, md, decision)| md == markdown && decision != "denied")
+        {
+            return Ok(n);
+        }
         let mut tx = crate::begin(self.pool()).await?;
         let n: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(n), 0) + 1 FROM goal_stages WHERE goal_id = ? AND stage = ?",
@@ -2882,7 +3060,7 @@ impl GoalsServer {
         .fetch_all(self.pool())
         .await?;
         let steps: Vec<StepRow> = sqlx::query_as(
-            "SELECT group_n, id, text, verify, done_ms, output, ticked_reason FROM goal_steps WHERE goal_id = ? \
+            "SELECT group_n, id, text, verify, done_ms, output, ticked_reason, ticked_by, ticked_command FROM goal_steps WHERE goal_id = ? \
              ORDER BY group_n, CAST(substr(id, instr(id, '.') + 1) AS INTEGER)",
         )
         .bind(id)
@@ -2941,6 +3119,8 @@ impl GoalsServer {
                                 done_ms: s.4.unwrap_or_default(),
                                 output: s.5.clone(),
                                 ticked_reason: s.6.clone(),
+                                ticked_by: s.7.clone(),
+                                ticked_command: s.8.clone(),
                                 ..Default::default()
                             })
                             .collect(),

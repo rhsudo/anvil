@@ -162,6 +162,8 @@
 	// Where this issue is in its repository's work queue: 0 running, 1 next, …; -1 not queued.
 	let place = $state(-1);
 	let queuedOneShot = $state(false);
+	/** "I merge this one": the reader merges its PR, never the point of contact. Set before queueing, or on the item. */
+	let readerMerges = $state(false);
 	$effect(() => {
 		if (!id) return;
 		const stop = new AbortController();
@@ -171,6 +173,7 @@
 					const mine = r.repositories.flatMap((repo) => repo.items.filter((i) => i.issueId === id).map((i) => ({ i, at: i.state === WorkState.RUNNING ? 0 : repo.items.filter((x) => x.state === WorkState.QUEUED).indexOf(i) + 1 })));
 					place = mine[0]?.at ?? -1;
 					queuedOneShot = mine[0]?.i.oneShot ?? false;
+					if (mine[0]) readerMerges = mine[0].i.readerMerges;
 				}
 			} catch (e) {
 				if (!stop.signal.aborted) error = ConnectError.from(e).rawMessage;
@@ -181,7 +184,7 @@
 	async function enqueue(next: boolean, oneShot = false) {
 		error = '';
 		try {
-			await work.addWork({ issueId: id, next, oneShot });
+			await work.addWork({ issueId: id, next, oneShot, readerMerges });
 		} catch (e) {
 			error = ConnectError.from(e).rawMessage;
 		}
@@ -330,6 +333,22 @@
 								{:else}
 									<a data-testid="queued" class={caption} href={resolve('/work')}>{place === 0 ? 'Running from the work queue' : `Queued: ${place === 1 ? 'next' : `number ${place}`} in its repository`}{queuedOneShot ? ', as a one-shot' : ''}</a>
 								{/if}
+								<label class="flex items-center gap-1 {caption}" title="You merge its PR, never the point of contact"
+									><input
+										type="checkbox"
+										checked={readerMerges}
+										onchange={async (e) => {
+											readerMerges = e.currentTarget.checked;
+											if (place < 0) return;
+											error = '';
+											try {
+												await work.setWorkMerge({ issueId: id, readerMerges });
+											} catch (err) {
+												error = ConnectError.from(err).rawMessage;
+											}
+										}}
+									/> I merge this one</label
+								>
 							</div>
 						</div>
 					{/if}

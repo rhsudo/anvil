@@ -89,6 +89,10 @@ message GoalStep {
   string output = 6;
   // Set when the reader ticked a step that has a verify command, instead of running it: their reason.
   string ticked_reason = 7;
+  // Set when the point of contact ticked it in the reader's place: its session id. Empty: the reader ticked it.
+  string ticked_by = 8;
+  // The corrected command the point of contact ran before it ticked the step.
+  string ticked_command = 9;
 }
 
 message GoalGroup {

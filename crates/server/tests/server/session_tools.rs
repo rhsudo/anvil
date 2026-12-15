@@ -274,3 +274,123 @@ async fn a_list_that_fails_after_an_install_says_why() {
         "{adhd}"
     );
 }
+
+/// The point of contact that answers everything ticks a group's next verify step in the reader's place, once it ran a
+/// corrected command: refused to any other session, for a step that isn't next and without the command; recorded as
+/// its decision in the ledger and said in the repository's Orchestration thread.
+#[tokio::test]
+async fn the_point_of_contact_ticks_the_next_verify_step_with_the_command_it_ran() {
+    use crate::goals::{group, last_actor, ready_groups, start_group, start_repo};
+    use support::goals::{get_goal, mcp, setup};
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let contact = start_repo(&a, "claude", a.work.path()).await;
+    let set = |decides: bool| {
+        a.ok(
+            "SettingsService/UpdateSettings",
+            json!({ "settings": { "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": decides } } }),
+        )
+    };
+    let tick = |who: &str, step: &str, command: &str| {
+        let (socket, token, who) = (a.socket(), a.token(), who.to_owned());
+        let args = json!({ "goal": goal, "step": step, "command": command,
+                           "reason": "The verify names a.txt; the session wrote A.txt on a case-insensitive disk." });
+        async move { mcp(&socket, &token, &who, "tick_step", args).await }
+    };
+    let cmd = "test -f A.txt";
+
+    // A contact that doesn't answer everything, and any other session, may not.
+    set(false).await;
+    let r = tick(&contact, "1.1", cmd).await;
+    assert!(r.contains("Only the point of contact"), "{r}");
+    set(true).await;
+    let r = tick(&session, "1.1", cmd).await;
+    assert!(r.contains("Only the point of contact"), "{r}");
+    // Only the next step, and only with the command it ran.
+    let r = tick(&contact, "1.2", cmd).await;
+    assert!(r.contains("Step 1.1 is next"), "{r}");
+    let r = tick(&contact, "1.1", " ").await;
+    assert!(r.contains("corrected command"), "{r}");
+
+    let r = tick(&contact, "1.1", cmd).await;
+    assert!(r.starts_with("ticked"), "{r}");
+    let got = get_goal(&a, &goal).await;
+    let step = &group(&got, 1)["steps"][0];
+    assert_eq!(
+        (step["tickedBy"].as_str(), step["tickedCommand"].as_str()),
+        (Some(contact.as_str()), Some(cmd)),
+        "{step}"
+    );
+    assert!(step["doneMs"].as_str().is_some_and(|d| d != "0"), "{step}");
+    assert_eq!(
+        last_actor(&a, &goal, "step").await,
+        ("session".to_owned(), contact.clone())
+    );
+    let event: String = sqlx::query_scalar(
+        "SELECT to_json FROM events WHERE subject_id = ? AND action = 'step' ORDER BY id DESC LIMIT 1",
+    )
+    .bind(&goal)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap();
+    assert!(event.contains(cmd), "{event}");
+
+    // Said in the Orchestration thread.
+    let mut rx = stream(&a.base, "InboxService/WatchInbox", json!({})).await;
+    let said = async {
+        while let Some(m) = rx.recv().await {
+            let found = m["threads"].as_array().into_iter().flatten().any(|t| {
+                t["subject"] == "Orchestration"
+                    && t["messages"].as_array().into_iter().flatten().any(|m| {
+                        m["body"].as_str().is_some_and(|b| {
+                            b.contains("Step 1.1") && b.contains(cmd) && b.contains(&contact)
+                        })
+                    })
+            });
+            if found {
+                return;
+            }
+        }
+        panic!("the inbox stream ended");
+    };
+    tokio::time::timeout(Duration::from_secs(10), said)
+        .await
+        .expect("no Orchestration message");
+}
+
+/// A cancelled group starts over: the contact's tick goes with its `done`, so a restart that passes the verify isn't
+/// reported as ticked.
+#[tokio::test]
+async fn cancelling_a_group_clears_the_contacts_tick() {
+    use crate::goals::{group, ready_groups, start_group, start_repo};
+    use support::goals::{get_goal, mcp, setup};
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let contact = start_repo(&a, "claude", a.work.path()).await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true } } }),
+    )
+    .await;
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &contact,
+        "tick_step",
+        json!({ "goal": goal, "step": "1.1", "command": "test -f A.txt", "reason": "Case." }),
+    )
+    .await;
+    assert!(r.starts_with("ticked"), "{r}");
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    let got = get_goal(&a, &goal).await;
+    let step = &group(&got, 1)["steps"][0];
+    for key in ["tickedBy", "tickedCommand", "tickedReason", "doneMs"] {
+        assert!(
+            step[key].as_str().is_none_or(|v| v.is_empty() || v == "0"),
+            "{key}: {step}"
+        );
+    }
+}

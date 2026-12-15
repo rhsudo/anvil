@@ -153,3 +153,230 @@ async fn the_merged_prs_page_carries_the_base_branch_status() {
         .await;
     assert!(r.get("baseCi").is_none(), "passing: no line");
 }
+
+/// Overnight work (group 5): a repository with a work queue, its `main` at `mq1` whose one Actions job (80, run 8)
+/// is `status` on `attempt`; the watcher run by hand. No agents are set, so the queue starts nothing on its own.
+struct Queue {
+    a: Anvil,
+    forge: Shared,
+    repo: std::path::PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+impl Queue {
+    fn main_run(&self, status: &str, attempt: i64) {
+        let mut f = self.forge.lock().unwrap();
+        f.runs.insert(
+            "mq1".into(),
+            vec![
+                json!({"id": 8, "index_in_repo": 8, "workflow_id": "main.yml", "event": "push",
+                        "title": "Merge", "commit_sha": "mq1"}),
+            ],
+        );
+        f.jobs.insert(
+            8,
+            vec![
+                json!({"id": 80, "run_id": 8, "name": "test", "status": status, "attempt": attempt,
+                        "steps": []}),
+            ],
+        );
+    }
+
+    async fn events(&self, action: &str) -> Vec<Value> {
+        let rows: Vec<String> = sqlx::query_scalar(
+            "SELECT to_json FROM events WHERE subject = 'ci' AND action = ? ORDER BY id",
+        )
+        .bind(action)
+        .fetch_all(&self.a.actors.pool)
+        .await
+        .unwrap();
+        rows.iter()
+            .map(|j| serde_json::from_str(j).unwrap())
+            .collect()
+    }
+
+    async fn state(&self) -> String {
+        let all = self.events("base_ci").await;
+        all.last().map_or(String::new(), |j| {
+            j["state"].as_str().unwrap_or_default().to_owned()
+        })
+    }
+
+    async fn check(&self) {
+        self.a.actors.notify.check().await.unwrap();
+    }
+
+    fn reruns(&self) -> usize {
+        self.forge
+            .lock()
+            .unwrap()
+            .writes
+            .iter()
+            .filter(|(c, _)| c == "POST /api/v1/repos/o/r/actions/jobs/80/rerun")
+            .count()
+    }
+}
+
+async fn queue_setup() -> Queue {
+    let dir = tempfile::tempdir().unwrap();
+    let (base, forge) = start().await;
+    forge.lock().unwrap().branches.insert(
+        "o/r:main".into(),
+        json!({ "name": "main", "commit": { "id": "mq1" } }),
+    );
+    let (now, _) = clock(NOW);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    a.sign_in(&base).await;
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["remote", "add", "origin", &format!("{base}/o/r.git")],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(&args)
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    sqlx::query(
+        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms, type, state) \
+         VALUES ('waiting', ?, '', 'claude', 'Waiting', 'x', 'saved', 0, 0, 'work', 'open')",
+    )
+    .bind(repo.to_str().unwrap())
+    .execute(&a.actors.pool)
+    .await
+    .unwrap();
+    a.call("WorkService/AddWork", json!({ "issueId": "waiting" }))
+        .await;
+    Queue {
+        a,
+        forge,
+        repo,
+        _dir: dir,
+    }
+}
+
+#[tokio::test]
+async fn a_red_main_is_rerun_once_then_a_fix_is_queued_at_the_head_once_and_green_releases_the_queue()
+ {
+    let q = queue_setup().await;
+    q.main_run("running", 1);
+    q.check().await;
+    assert_eq!(q.state().await, "pending");
+
+    // Red: rerun once, nothing queued yet; the same red run again reruns nothing.
+    q.main_run("failure", 1);
+    q.check().await;
+    assert_eq!(q.state().await, "failed");
+    assert_eq!(q.reruns(), 1);
+    q.check().await;
+    assert_eq!(q.reruns(), 1, "once per commit");
+    assert!(q.events("base_fix").await.is_empty());
+
+    // Red again after the rerun: a fix one-shot at the head of the queue, once.
+    q.main_run("failure", 2);
+    q.check().await;
+    q.check().await;
+    assert_eq!(q.reruns(), 1);
+    let fixes = q.events("base_fix").await;
+    assert_eq!(fixes.len(), 1, "{fixes:?}");
+    let fix = fixes[0]["issue"].as_str().unwrap().to_owned();
+    let items: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT issue_id, one_shot FROM work_queue WHERE cwd = ? AND state = 'queued' ORDER BY position",
+    )
+    .bind(q.repo.to_str().unwrap())
+    .fetch_all(&q.a.actors.pool)
+    .await
+    .unwrap();
+    assert_eq!(items, [(fix.clone(), true), ("waiting".into(), false)]);
+    let title: String = sqlx::query_scalar("SELECT title FROM issues WHERE id = ?")
+        .bind(&fix)
+        .fetch_one(&q.a.actors.pool)
+        .await
+        .unwrap();
+    assert_eq!(title, "Fix main's CI at mq1");
+    // The inbox's red card for main is the existing CI card.
+    assert_eq!(
+        q.events("ci_card").await.last().unwrap()["result"],
+        "failed"
+    );
+
+    q.main_run("success", 2);
+    q.check().await;
+    assert_eq!(q.state().await, "passed");
+}
+
+#[tokio::test]
+async fn a_head_no_workflow_runs_on_stops_holding_the_queue_after_a_few_passes() {
+    let q = queue_setup().await;
+    q.main_run("success", 1);
+    q.check().await;
+    assert_eq!(q.state().await, "passed");
+    // A new head (a commit a path filter skips): no run at all.
+    q.forge.lock().unwrap().branches.insert(
+        "o/r:main".into(),
+        json!({ "name": "main", "commit": { "id": "mq2" } }),
+    );
+    q.check().await;
+    assert_eq!(q.state().await, "pending", "its run may be on its way");
+    for _ in 0..5 {
+        q.check().await;
+    }
+    assert_eq!(
+        q.state().await,
+        "none",
+        "no run came: nothing holds the queue"
+    );
+    q.check().await;
+    assert_eq!(q.state().await, "none");
+}
+
+#[tokio::test]
+async fn a_rerun_forgejo_refuses_still_queues_the_fix_and_is_not_tried_again() {
+    let q = queue_setup().await;
+    q.forge.lock().unwrap().refuse.insert(
+        "POST /api/v1/repos/o/r/actions/jobs/80/rerun".into(),
+        (404, "not found".into()),
+    );
+    q.main_run("failure", 1);
+    q.check().await;
+    assert_eq!(
+        q.events("base_fix").await.len(),
+        1,
+        "the fix is queued at once"
+    );
+    q.check().await;
+    assert_eq!(q.reruns(), 1, "tried once");
+    assert_eq!(q.events("base_fix").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_fix_that_ends_with_no_pr_open_gets_another_while_main_stays_red() {
+    let q = queue_setup().await;
+    q.forge.lock().unwrap().refuse.insert(
+        "POST /api/v1/repos/o/r/actions/jobs/80/rerun".into(),
+        (404, "not found".into()),
+    );
+    q.main_run("failure", 1);
+    q.check().await;
+    let fixes = q.events("base_fix").await;
+    assert_eq!(fixes.len(), 1);
+    q.check().await;
+    assert_eq!(q.events("base_fix").await.len(), 1, "queued: no second fix");
+    // Its one-shot ends with no PR (the reader cancelled it, or it opened none): main is still red at the same commit.
+    sqlx::query("UPDATE work_queue SET state = 'done' WHERE issue_id = ?")
+        .bind(fixes[0]["issue"].as_str().unwrap())
+        .execute(&q.a.actors.pool)
+        .await
+        .unwrap();
+    q.check().await;
+    let again = q.events("base_fix").await;
+    assert_eq!(again.len(), 2, "{again:?}");
+    assert_ne!(again[1]["issue"], fixes[0]["issue"]);
+    q.check().await;
+    assert_eq!(q.events("base_fix").await.len(), 2);
+}

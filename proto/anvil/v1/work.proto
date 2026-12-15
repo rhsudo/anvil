@@ -19,6 +19,76 @@ service WorkService {
   // Orchestration on or off for a repository: on, its point of contact's repository session (started or reused) keeps
   // the queue filled and fields the sessions' questions. Refused with no point of contact that answers everything.
   rpc SetOrchestration(SetOrchestrationRequest) returns (SetOrchestrationResponse);
+  // Marks a queued or running issue "I merge this one" (or clears it): the point of contact never merges its PR.
+  rpc SetWorkMerge(SetWorkMergeRequest) returns (SetWorkMergeResponse);
+  // "Since you left": built from the ledger, with no model. Each queue item that started or ended since `since_ms`
+  // (its PR and that PR's state), each decision a session made in the reader's place with its reason, and what waits
+  // on the reader now.
+  rpc GetSinceReport(GetSinceReportRequest) returns (GetSinceReportResponse);
+}
+
+message GetSinceReportRequest {
+  int64 since_ms = 1;
+}
+
+message GetSinceReportResponse {
+  // Newest first.
+  repeated SinceItem items = 1;
+  // Oldest first.
+  repeated SinceDecision decisions = 2;
+  // Oldest first.
+  repeated SinceWait waits = 3;
+}
+
+enum SincePrState {
+  SINCE_PR_STATE_UNSPECIFIED = 0;
+  // Its goal has no PR (yet).
+  SINCE_PR_STATE_NONE = 1;
+  SINCE_PR_STATE_OPEN = 2;
+  SINCE_PR_STATE_MERGED = 3;
+  SINCE_PR_STATE_CLOSED = 4;
+}
+
+// A queue item that ran.
+message SinceItem {
+  string issue_id = 1;
+  string title = 2;
+  // Its repository's folder.
+  string cwd = 3;
+  string goal_id = 4;
+  WorkState state = 5;
+  string pr_url = 6;
+  uint64 pr_number = 7;
+  SincePrState pr_state = 8;
+  // Why it left the queue, as the runner recorded it (its goal's progress, "unstartable"…); empty while it runs.
+  string ended = 9;
+  // When it last started or ended.
+  int64 at_ms = 10;
+}
+
+// A decision a session (the point of contact) made in the reader's place.
+message SinceDecision {
+  int64 at_ms = 1;
+  string session_id = 2;
+  // What it decided: "approved the plan proposal", "ticked step 4.5", "merged #12"…
+  string what = 3;
+  // Its reason or feedback, as it gave it.
+  string reason = 4;
+  string goal_id = 5;
+  string issue_id = 6;
+}
+
+// What waits on the reader now, as the Inbox shows it.
+message SinceWait {
+  string repo = 1;
+  // thread, issue proposal, plan proposal, manual step, red CI…
+  string kind = 2;
+  // Its issue, PR or goal.
+  string subject = 3;
+  string what = 4;
+  // What it waits for.
+  string waits = 5;
+  string at = 6; // ISO-8601
 }
 
 enum WorkState {
@@ -39,6 +109,8 @@ message WorkItem {
   string goal_id = 5;
   // Queued as a one-shot.
   bool one_shot = 6;
+  // "I merge this one": the reader merges its PR, never the point of contact.
+  bool reader_merges = 7;
 }
 
 // One repository's queue: running first, then queued, in order.
@@ -83,9 +155,18 @@ message AddWorkRequest {
   // Run it as a one-shot (one group, no interview, facts or verifier), not a goal. An issue whose goal the reader set
   // up already runs with that goal either way.
   bool one_shot = 3;
+  // "I merge this one": the point of contact never merges its PR.
+  bool reader_merges = 4;
 }
 
 message AddWorkResponse {}
+
+message SetWorkMergeRequest {
+  string issue_id = 1;
+  bool reader_merges = 2;
+}
+
+message SetWorkMergeResponse {}
 
 message MoveWorkRequest {
   string issue_id = 1;

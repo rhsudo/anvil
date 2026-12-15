@@ -271,7 +271,17 @@ pub async fn plan(
     let markdown = input["tool_input"]["plan"].as_str().unwrap_or_default();
     let proposal = match mcp.goals.propose_draft(session, markdown).await {
         Ok(Some(p)) => p,
-        Ok(None) => return json!({}),
+        // No gate. An unattended session (setup, group, verifier) goes on, since Claude Code's own "proceed?" dialog
+        // would wait in a terminal no one watches; the reader's own sessions (New issue, repository, ordinary) keep it.
+        Ok(None) => {
+            use crate::local::terminals::{GROUP, SETUP, VERIFY};
+            return match mcp.terminals.purpose_state(session).await {
+                Ok(Some((p, _))) if matches!(p.as_str(), SETUP | GROUP | VERIFY) => {
+                    json!({ "decision": "approved", "feedback": "" })
+                }
+                _ => json!({}),
+            };
+        }
         Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
             return json!({ "decision": "denied", "feedback": m });
         }
@@ -564,6 +574,40 @@ fn repo_tools() -> Vec<Tool> {
                     } }
                 },
                 "required": ["decision", "feedback"]
+            }),
+        ),
+        tool(
+            "merge_pr",
+            "For the point of contact, only when the reader turned \"merges PRs\" on (Settings › Agents): merge a running \
+             queued item's pull request. Anvil checks every gate first and refuses, saying which, while CI is red or \
+             pending at its head, an important review finding has no verdict, the verifier hasn't approved its head \
+             (a goal), the PR is WIP, or the reader marked the item \"I merge this one\". Give why it is ready in \
+             `reason`: Anvil says it in the Orchestration thread. To hold one instead, say why there with inbox_send.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "issue": { "type": "string", "description": ID_DOC },
+                    "reason": { "type": "string", "description": "Why it is ready to merge." }
+                },
+                "required": ["issue", "reason"]
+            }),
+        ),
+        tool(
+            "tick_step",
+            "For the point of contact that answers everything: tick a running group's next step in the reader's place \
+             when its verify command can't pass as written (a wrong path, a platform difference) and the work is done. \
+             First run the corrected command yourself in the group's worktree and see it pass; give that command and \
+             why the step's own verify can't pass. Recorded as your decision, with both, in the goal's history and \
+             the Orchestration thread. Never for a step whose work isn't done.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "goal": { "type": "string", "description": "The goal's id." },
+                    "step": { "type": "string", "description": "The step's id, N.M: the group's next step." },
+                    "command": { "type": "string", "description": "The corrected command you ran, which passed." },
+                    "reason": { "type": "string", "description": "Why the step's own verify can't pass." }
+                },
+                "required": ["goal", "step", "command", "reason"]
             }),
         ),
         tool(
@@ -1186,9 +1230,14 @@ impl Mcp {
                 Err(e) => Err(McpError::internal_error(format!("{e:?}"), None)),
             };
         }
-        if name == "decide" {
+        if matches!(name.as_ref(), "decide" | "tick_step" | "merge_pr") {
             let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
-            return match self.decide(&args, &session).await {
+            let done = match name.as_ref() {
+                "decide" => self.decide(&args, &session).await,
+                "tick_step" => self.contact_tick(&args, &session).await,
+                _ => self.contact_merge(&args, &session).await,
+            };
+            return match done {
                 Ok(t) => text(t),
                 Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
                     Ok(CallToolResult::error(vec![ContentBlock::text(m)]).into())
@@ -1451,9 +1500,15 @@ impl Mcp {
             }
             Err(e) => return Err(McpError::internal_error(format!("{e:?}"), None)),
         };
-        let answer = self
-            .wait(&session, self.goals.put(proposal), &context)
-            .await;
+        // Made again after a restart: a decision taken meanwhile is the answer at once.
+        let answer = match self.goals.stored_answer(&proposal).await {
+            Ok(Some(answer)) => answer,
+            Ok(None) => {
+                self.wait(&session, self.goals.put(proposal), &context)
+                    .await
+            }
+            Err(e) => return Err(McpError::internal_error(format!("{e:?}"), None)),
+        };
         text(crate::local::goals::reply(kind, &answer))
     }
 }
@@ -2821,6 +2876,144 @@ impl Mcp {
         Ok(p)
     }
 
+    /// The point of contact ticks a group's next verify step in the reader's place (`tick_step`): its own
+    /// repository's goals only. Recorded by the goals actor, then said in the repository's Orchestration thread.
+    async fn contact_tick(
+        &self,
+        args: &serde_json::Value,
+        session: &str,
+    ) -> Result<String, AppError> {
+        let cwd = self.contact_cwd(session).await?;
+        let arg = |k: &str| args[k].as_str().unwrap_or_default().trim().to_owned();
+        let (goal, step, command, reason) =
+            (arg("goal"), arg("step"), arg("command"), arg("reason"));
+        let got = self.goals.get(&goal).await?;
+        let theirs = got
+            .goal
+            .as_option()
+            .map(|g| g.cwd.clone())
+            .unwrap_or_default();
+        let repo = crate::local::main_checkout(&cwd).await?;
+        if !crate::local::terminals::same_folder(&theirs, &repo) {
+            return Err(AppError::Invalid(
+                "That goal is another repository's: its own point of contact ticks its steps."
+                    .into(),
+            ));
+        }
+        if let Some(group) = self
+            .goals
+            .contact_tick(&goal, &step, session, &command, &reason)
+            .await?
+        {
+            self.notify.ticked(&group, &step, true);
+        }
+        let title = got
+            .goal
+            .as_option()
+            .map(|g| g.title.clone())
+            .unwrap_or_default();
+        let body = format!(
+            "Step {step} of goal {goal} ({title}) ticked by the point of contact (session {session}) instead of its \
+             verify, after it ran `{command}`: {reason}"
+        );
+        self.post_orchestration(&repo, body).await;
+        Ok(format!(
+            "ticked: step {step}, recorded as your decision with `{command}` and your reason."
+        ))
+    }
+
+    /// The point of contact merges a running queued item's PR (`merge_pr`), once `merge::check` lets it through: its own
+    /// repository's only. Said in the Orchestration thread.
+    async fn contact_merge(
+        &self,
+        args: &serde_json::Value,
+        session: &str,
+    ) -> Result<String, AppError> {
+        let cwd = self.contact_cwd(session).await?;
+        let reason = args["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        if reason.is_empty() {
+            return Err(AppError::Invalid("Say why it is ready in `reason`.".into()));
+        }
+        let issue = self
+            .resolve_issue(args["issue"].as_str().unwrap_or_default())
+            .await?;
+        let ready = crate::local::merge::check(&self.pool, &self.goals, &self.pr, &issue).await?;
+        let repo = crate::local::main_checkout(&cwd).await?;
+        if !crate::local::terminals::same_folder(&ready.target.cwd, &repo) {
+            return Err(AppError::Invalid(
+                "That item is another repository's: its own point of contact merges it.".into(),
+            ));
+        }
+        let after = crate::local::merge::merge(&self.pr, &ready).await?;
+        if after.state != "merged" {
+            return Err(AppError::Precondition(format!(
+                "Forgejo did not merge #{}: it is {}.",
+                ready.target.number, after.state
+            )));
+        }
+        let body = format!(
+            "Merged #{} ({}) at {} for goal {}, by the point of contact (session {session}): {reason}",
+            ready.target.number,
+            ready.target.pr_url,
+            &ready.head[..ready.head.len().min(10)],
+            ready.target.goal_id
+        );
+        self.post_orchestration(&repo, body).await;
+        // Merged already: a failure to record it is logged, not returned (the merge isn't undone).
+        if let Err(e) = self
+            .goals
+            .contact_merged(
+                &ready.target.goal_id,
+                session,
+                ready.target.number,
+                &ready.head,
+                &reason,
+            )
+            .await
+        {
+            eprintln!("anvil: recording the contact's merge failed: {e:?}");
+        }
+        Ok(format!(
+            "merged: #{} at its checked head, said in the Orchestration thread.",
+            ready.target.number
+        ))
+    }
+
+    /// Writes in the repository's open Orchestration thread, or starts it. The tick is already recorded: a failure
+    /// here is logged, not returned.
+    async fn post_orchestration(&self, repo: &str, body: String) {
+        const SUBJECT: &str = "Orchestration";
+        let message = crate::local::inbox::Message {
+            actor: Actor::System("anvil"),
+            body,
+            tags: vec![],
+            questions: vec![],
+        };
+        let thread = self
+            .inbox
+            .watch()
+            .borrow()
+            .threads
+            .iter()
+            .find(|t| {
+                t.subject == SUBJECT
+                    && !t.closed
+                    && crate::local::terminals::same_folder(&t.repo, repo)
+            })
+            .map(|t| t.id.clone());
+        let sent = match thread {
+            Some(id) => self.inbox.send(&id, message).await,
+            None => self.inbox.start_thread(repo, SUBJECT, message).await,
+        };
+        if let Err(e) = sent {
+            eprintln!("anvil: posting to the Orchestration thread failed: {e:?}");
+        }
+    }
+
     async fn decide(&self, args: &serde_json::Value, session: &str) -> Result<String, AppError> {
         use crate::proto::anvil::v1::Decision;
         let cwd = self.contact_cwd(session).await?;
@@ -3594,21 +3787,21 @@ fn proposal_text(p: &crate::proto::anvil::v1::Proposal) -> String {
 }
 
 /// One row of the inbox as `inbox_read` lists it: what the Inbox page shows, never a body, a key or a token.
-struct InboxItem {
-    repo: String,
-    kind: &'static str,
+pub(crate) struct InboxItem {
+    pub repo: String,
+    pub kind: &'static str,
     /// Its issue, PR or goal.
-    subject: String,
-    what: String,
-    at: String,
-    waits: String,
+    pub subject: String,
+    pub what: String,
+    pub at: String,
+    pub waits: String,
     /// It counts in the reader's badge.
-    waiting: bool,
+    pub waiting: bool,
 }
 
 /// Every row of the inbox, by repository: open threads, proposals waiting for the reader, manual steps asked of
 /// them and red CI cards, oldest first. A proposal's repository is its session's.
-fn inbox_items(
+pub(crate) fn inbox_items(
     inbox: &crate::proto::anvil::v1::WatchInboxResponse,
     proposals: &[crate::proto::anvil::v1::Proposal],
     sessions: &[crate::proto::anvil::v1::TerminalSession],

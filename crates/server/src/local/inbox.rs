@@ -869,6 +869,23 @@ impl InboxServer {
             return Err(AppError::Invalid(format!("No thread {thread}.")));
         };
         let (contact, missing) = self.contact(&repo, &m.actor, &mut tags).await?;
+        // The session that started the thread hears every reply in it, untagged: it asked, and waits for the answer.
+        let starter: Option<String> = sqlx::query_scalar(
+            "SELECT author_session FROM inbox_messages WHERE thread_id = ? ORDER BY at_ms, rowid LIMIT 1",
+        )
+        .bind(thread)
+        .fetch_optional(&self.pool)
+        .await?
+        .flatten();
+        if let Some(id) = starter.filter(|id| {
+            !id.is_empty()
+                && !tags.iter().any(|(t, _)| t == id)
+                && !matches!(&m.actor, Actor::Session(me) if me == id)
+        }) && self.terminals.agent_session(&id).await.is_some()
+        {
+            let name = self.name(&id);
+            tags.push((id, name));
+        }
         let mut tx = crate::begin(&self.pool).await?;
         let mut sent = self
             .write(&mut tx, thread, m, tags, contact.as_deref())

@@ -550,3 +550,159 @@ async fn a_hook_while_the_watcher_waits_on_forgejo_neither_stalls_nor_loses_the_
         "the line still waits: {out}"
     );
 }
+
+/// A tick of a session's next step is typed into it, whatever its toggle says, so a session waiting on it goes on:
+/// one fixed line naming the step and who ticked it, never the reason.
+#[tokio::test]
+async fn a_tick_of_the_next_step_is_typed_into_the_groups_session() {
+    let t = setup(false).await;
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+    let pool = &t.a.actors.pool;
+    sqlx::query(
+        "UPDATE goal_groups SET state = 'running', session_id = ? WHERE goal_id = ? AND n = 2",
+    )
+    .bind(&t.session)
+    .bind(GOAL)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO goal_steps (goal_id, group_n, id, text, verify) VALUES (?, 2, '2.1', 'Write b', 'test -f b')",
+    )
+    .bind(GOAL)
+    .execute(pool)
+    .await
+    .unwrap();
+    t.a.call(
+        "GoalService/TickStep",
+        json!({ "goalId": GOAL, "stepId": "2.1", "reason": "Secret reason" }),
+    )
+    .await;
+    let out = told(&mut s, "was ticked").await;
+    assert!(
+        out.contains("[Anvil] step 2.1 was ticked by the reader: group_status has its reason"),
+        "{out:?}"
+    );
+    assert!(!out.contains("Secret reason"), "{out:?}");
+}
+
+/// A restart doesn't repeat "Orchestrate is on" when nothing changed: what each orchestrator was last told is kept in
+/// the database, and a notifier started on it (as after a restart) says nothing new.
+#[tokio::test]
+async fn a_restart_does_not_repeat_the_orchestrators_line() {
+    let t = setup(false).await;
+    t.a.call(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": t.base, "prInactivityDays": 30,
+                              "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true } } }),
+    )
+    .await;
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+    let repo = t._dir.path().join("repo");
+    t.a.call(
+        "WorkService/SetOrchestration",
+        json!({ "cwd": repo, "on": true }),
+    )
+    .await;
+    told(&mut s, "Orchestrate is on").await;
+
+    let actors = &t.a.actors;
+    let restarted = anvil_server::local::notify::Notify::default();
+    let _root = anvil_server::otp::Root::start(
+        anvil_server::ROOT_FLAGS,
+        vec![restarted.child_spec(
+            actors.pool.clone(),
+            Default::default(),
+            actors.pr.clone(),
+            actors.terminals.clone(),
+            actors.goals.clone(),
+            actors.issues.clone(),
+            Duration::from_secs(3600),
+        )],
+    )
+    .await
+    .unwrap();
+    // Its first look is at once; the line would be typed once the session is idle (5 s).
+    let again = read_for(&mut s, Duration::from_secs(12)).await;
+    assert!(!again.contains("Orchestrate is on"), "{again:?}");
+}
+
+/// Overnight work, "merges PRs": a queued item's PR that passes every merge gate is typed to the point of contact as
+/// one fixed line, once per head (a second look says nothing; a new approved head is told again).
+#[tokio::test]
+async fn the_point_of_contact_is_told_once_per_head_when_a_queued_pr_may_merge() {
+    let t = setup(false).await;
+    let pool = &t.a.actors.pool;
+    let repo = t._dir.path().join("repo");
+    sqlx::query(
+        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, state, created_ms, updated_ms) \
+         VALUES ('q', ?, 'n', 'claude', 'T', 'B', 'saved', 'open', 0, 0)",
+    )
+    .bind(repo.to_str().unwrap())
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO work_queue (issue_id, cwd, position, state, goal_id, added_ms) VALUES ('q', ?, 0, 'running', ?, 0)",
+    )
+    .bind(repo.to_str().unwrap())
+    .bind(GOAL)
+    .execute(pool)
+    .await
+    .unwrap();
+    let approve = async |n: i64, head: &str| {
+        t.forge.lock().unwrap().prs[0]["head"]["sha"] = json!(head);
+        t.forge
+            .lock()
+            .unwrap()
+            .statuses
+            .insert(head.into(), vec![status(head, "ci", "success")]);
+        sqlx::query(
+            "INSERT INTO verify_rounds (goal_id, n, head, started_ms, conclusion) VALUES (?, ?, ?, 0, 'approved')",
+        )
+        .bind(GOAL)
+        .bind(n)
+        .bind(head)
+        .execute(pool)
+        .await
+        .unwrap();
+    };
+    approve(1, HEAD).await;
+    let mut s = t.view().await;
+    read_until(&mut s, "ready").await;
+    // "merges PRs" off: every other gate passes, and nothing is said.
+    t.a.call(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": t.base, "prInactivityDays": 30,
+                              "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true } } }),
+    )
+    .await;
+    t.check().await;
+    let off = read_for(&mut s, Duration::from_secs(4)).await;
+    assert!(!off.contains("merge gate"), "{off:?}");
+
+    t.a.call(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": t.base, "prInactivityDays": 30,
+                              "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true,
+                                          "contactMerges": true } } }),
+    )
+    .await;
+    t.check().await;
+    let out = told(&mut s, "merge gate").await;
+    assert!(
+        out.contains(
+            "[Anvil] #1 passes every merge gate at headnotify: merge it with merge_pr (issue q)"
+        ),
+        "{out:?}"
+    );
+    // Once per head.
+    t.check().await;
+    let again = read_for(&mut s, Duration::from_secs(6)).await;
+    assert!(!again.contains("merge gate"), "{again:?}");
+    approve(2, "headnext01xx").await;
+    t.check().await;
+    told(&mut s, "merge gate at headnext01").await;
+}

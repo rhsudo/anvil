@@ -315,6 +315,7 @@ pub fn app(actors: &Actors) -> Router {
     let connect = Arc::new(rpc::GoalSvc {
         goals: actors.goals.clone(),
         inbox: actors.inbox.clone(),
+        notify: actors.notify.clone(),
     })
     .register(connect);
     let connect = Arc::new(rpc::ItsaplanSvc {
@@ -329,6 +330,9 @@ pub fn app(actors: &Actors) -> Router {
     .register(connect);
     let connect = Arc::new(rpc::WorkSvc {
         goals: actors.goals.clone(),
+        inbox: actors.inbox.clone(),
+        issues: actors.issues.clone(),
+        terminals: actors.terminals.clone(),
     })
     .register(connect);
     let connect = Arc::new(rpc::IssueSvc {

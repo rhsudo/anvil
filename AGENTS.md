@@ -45,7 +45,7 @@ The reader reads what you ran, so keep it where they can (issue 4a8599e4 is the 
   place, as you would a doc, instead of writing a new one. When it needs Anvil's data, record the missing tool
   (`issue_create`) instead. A tool that fails you gets fixed or recorded, never worked around.
 
-Still the reader's: approving a plan and a PR, merging (never yours), writes to the reader's services (itsaplan through
+Still the reader's: approving a plan and a PR, merging (never yours: only the point of contact, with "merges PRs" on in Settings › Agents, merges a queued item's PR through `merge_pr`), writes to the reader's services (itsaplan through
 `propose_itsaplan`; anything on the reader's own server), and deleting anything you didn't create.
 
 ## Commands
@@ -86,7 +86,7 @@ The repo is on Forgejo (`origin` = `git.example.com/rh/anvil`). You may commit, 
 - Open PRs with `tea` and the `drover` login:
   `tea pr create --login drover --repo rh/anvil --base main --head <branch> --title "…" --description "…"`
 - CI: `Checks (light)` on PRs, `Checks (full)` on pushes to `main`. A branch push alone runs nothing.
-- Never merge a PR; the user merges.
+- Never merge a PR; the user merges (the point of contact's `merge_pr`, with "merges PRs" on, is the one exception).
 - Review findings: give a verdict on each (Confirmed / Partly / Not a bug / Intended, with code evidence). In a goal's
   group, record them with `record_verdicts` and fix the Confirmed and Partly ones without waiting (the group-session
   skill); the reader overrules on the PR. Anywhere else, change no code until the user says to fix.

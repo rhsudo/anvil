@@ -1319,3 +1319,45 @@ async fn purpose_settings(
         .unwrap_or_else(|| panic!("no --settings in {out:?}"));
     (dir, repo, tree, settings)
 }
+
+/// The session list says what each running AI session is, its goal and when it started: a goal setup, a group and a
+/// verifier, for the status bar on every page.
+#[tokio::test]
+async fn each_running_ai_session_carries_its_purpose_goal_and_start() {
+    use support::goals::{issue, session_until, setup, start_setup};
+    let a = setup().await;
+    crate::goals::repository(&a);
+    let issue = issue(&a, true).await;
+    let (setup_goal, setup_session) = start_setup(&a, &issue).await;
+    let s = session_until(&a.base, &setup_session, |s| {
+        s["purpose"] == "setup" && s["goalId"] == setup_goal.as_str()
+    })
+    .await;
+    assert_eq!(
+        (
+            s["goalId"].as_str(),
+            s["startedAt"].as_str().is_some_and(|t| !t.is_empty())
+        ),
+        (Some(setup_goal.as_str()), true),
+        "{s}"
+    );
+
+    let b = setup().await;
+    let (goal, _session, _r, _wt, _shared) = crate::verify::last_close(&b).await;
+    // The round is recorded just after its session starts: the list says its goal from the next publish.
+    let is_verifier = |s: &Value| {
+        s["purpose"] == "verify" && s["running"] == true && s["goalId"] == goal.as_str()
+    };
+    let list = list_until(&b.base, |l| l.iter().any(is_verifier)).await;
+    let verifier = list.iter().find(|s| is_verifier(s)).unwrap();
+    assert_eq!(verifier["goalId"], goal.as_str(), "{verifier}");
+    assert!(
+        verifier["startedAt"]
+            .as_str()
+            .is_some_and(|t| !t.is_empty()),
+        "{verifier}"
+    );
+    // The closed group's session keeps its goal: resumed as the fixer, it is still that goal's.
+    let group = list.iter().find(|s| s["purpose"] == "group").unwrap();
+    assert_eq!(group["goalId"], goal.as_str(), "{group}");
+}

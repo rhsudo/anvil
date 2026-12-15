@@ -387,3 +387,160 @@ async fn a_write_that_happened_is_done_whatever_forgejo_answered() {
     assert_eq!(merged["actions"]["state"], "merged", "{merged}");
     settle(&a).await;
 }
+
+/// Overnight work, "merges PRs": a running queue item whose goal has PR #1 (head `hm`) in a repository whose origin
+/// is `o/r`, the point of contact set; each gate is opened in turn, so each refusal is the next gate's.
+#[tokio::test]
+async fn the_contacts_merge_is_refused_until_every_gate_passes() {
+    let (a, forge, dir) = setup("ana").await;
+    forge.lock().unwrap().prs[0]["head"]["sha"] = json!("hm");
+    let base = forge.lock().unwrap().prs[0]["html_url"]
+        .as_str()
+        .unwrap()
+        .split("/o/r/")
+        .next()
+        .unwrap()
+        .to_owned();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [
+        vec!["init", "-q"],
+        vec!["remote", "add", "origin", &format!("{base}/o/r.git")],
+    ] {
+        assert!(
+            std::process::Command::new("git")
+                .args(&args)
+                .current_dir(&repo)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let cwd = repo.to_str().unwrap();
+    let pool = &a.actors.pool;
+    let sql = |q: &'static str| sqlx::query(q);
+    sql("INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms) \
+         VALUES ('iss', ?, 's', 'claude', 'T', 'B', 'saved', 0, 0)")
+    .bind(cwd)
+    .execute(pool)
+    .await
+    .unwrap();
+    sql("INSERT INTO goals (id, issue_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+         VALUES ('g', 'iss', 'g', 'G', ?, 'claude', 'ready', 0, 0)")
+    .bind(cwd)
+    .execute(pool)
+    .await
+    .unwrap();
+    sql("INSERT INTO goal_groups (goal_id, n, title, state, pr_url, pr_number) VALUES ('g', 1, 'One', 'closed', ?, 1)")
+        .bind(format!("{base}/o/r/pulls/1"))
+        .execute(pool)
+        .await
+        .unwrap();
+    sql(
+        "INSERT INTO work_queue (issue_id, cwd, position, state, goal_id, added_ms, reader_merges) \
+         VALUES ('iss', ?, 0, 'running', 'g', 0, 1)",
+    )
+    .bind(cwd)
+    .execute(pool)
+    .await
+    .unwrap();
+    sql("INSERT INTO goal_stages (goal_id, stage, n, markdown, json, created_ms) \
+         VALUES ('g', 'review', 1, '', '{\"group\":1,\"findings\":\"1. [important] x\",\"report\":\"\"}', 0)")
+    .execute(pool)
+    .await
+    .unwrap();
+    forge
+        .lock()
+        .unwrap()
+        .statuses
+        .insert("hm".into(), vec![status("hm", "ci", "failure")]);
+    forge.lock().unwrap().prs[0]["title"] = json!("WIP: Change 1");
+
+    let check = async || {
+        anvil_server::local::merge::check(pool, &a.actors.goals, &a.actors.pr, "iss")
+            .await
+            .map_err(|e| format!("{e:?}").replace("\\\"", "\""))
+    };
+    let refused = async |want: &str| {
+        let got = check().await.unwrap_err();
+        assert!(got.contains(want), "{want:?} in {got}");
+    };
+    let set = async |q: &'static str| sql(q).execute(pool).await.unwrap();
+
+    refused("\"merges PRs\" is off").await;
+    a.call(
+        "SettingsService/UpdateSettings",
+        json!({"settings": {"forgejoBaseUrl": base, "prInactivityDays": 30, "agents": {"contact": "AGENT_KIND_CLAUDE", "contactDecides": true, "contactMerges": true}}}),
+    )
+    .await;
+    refused("I merge this one").await;
+    a.call(
+        "WorkService/SetWorkMerge",
+        json!({"issueId": "iss", "readerMerges": false}),
+    )
+    .await;
+    refused("important review finding").await;
+    set("UPDATE goal_stages SET json = json_set(json, '$.report', 'Confirmed: fixed')").await;
+    refused("WIP").await;
+    forge.lock().unwrap().prs[0]["title"] = json!("Change 1");
+    refused("CI is red").await;
+    forge
+        .lock()
+        .unwrap()
+        .statuses
+        .insert("hm".into(), vec![status("hm", "ci", "pending")]);
+    refused("CI hasn't passed").await;
+    forge
+        .lock()
+        .unwrap()
+        .statuses
+        .insert("hm".into(), vec![status("hm", "ci", "success")]);
+    set("INSERT INTO verify_rounds (goal_id, n, head, started_ms, conclusion) VALUES ('g', 1, 'old', 0, 'approved')")
+        .await;
+    refused("verifier hasn't approved").await;
+    set("INSERT INTO verify_rounds (goal_id, n, head, started_ms, conclusion) VALUES ('g', 2, 'hm', 0, 'approved')")
+        .await;
+
+    let ready = check().await.unwrap();
+    assert_eq!(
+        (ready.head.as_str(), ready.method.as_str()),
+        ("hm", "merge")
+    );
+    assert!(writes(&forge).is_empty(), "no gate writes");
+    let after = anvil_server::local::merge::merge(&a.actors.pr, &ready)
+        .await
+        .unwrap();
+    assert_eq!(after.state, "merged");
+    let w = writes(&forge);
+    assert_eq!(w[0].0, "POST /api/v1/repos/o/r/pulls/1/merge");
+    assert_eq!(w[0].1["head_commit_id"], "hm");
+    settle(&a).await;
+}
+
+/// The point of contact's merge candidates: a queued item's goal with a closed group's PR, until that PR merged; the
+/// watcher checks each against Forgejo every pass, so a merged one must leave the list.
+#[tokio::test]
+async fn a_queued_items_pr_leaves_the_merge_candidates_once_it_merged() {
+    let (a, _forge, _dir) = setup("ana").await;
+    let pool = &a.actors.pool;
+    for q in [
+        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms) \
+         VALUES ('iss', '/r', 's', 'claude', 'T', 'B', 'saved', 0, 0)",
+        "INSERT INTO goals (id, issue_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+         VALUES ('g', 'iss', 'g', 'G', '/r', 'claude', 'ready', 0, 0)",
+        "INSERT INTO goal_groups (goal_id, n, title, state, pr_url, pr_number) \
+         VALUES ('g', 1, 'One', 'closed', 'https://f/o/r/pulls/1', 1)",
+        "INSERT INTO work_queue (issue_id, cwd, position, state, goal_id, added_ms) VALUES ('iss', '/r', 0, 'done', 'g', 0)",
+    ] {
+        sqlx::query(q).execute(pool).await.unwrap();
+    }
+    assert_eq!(a.actors.goals.merge_candidates().await.unwrap(), ["iss"]);
+    sqlx::query(
+        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
+         VALUES (0, 'system', 'forgejo', 'goal', 'g', 'pr_event', 'null', '{\"kind\":\"merged\",\"group\":1}')",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    assert!(a.actors.goals.merge_candidates().await.unwrap().is_empty());
+}

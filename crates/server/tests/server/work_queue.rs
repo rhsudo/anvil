@@ -981,3 +981,291 @@ async fn stops_reach_the_inbox_when_a_queued_goals_verifier_doesnt_start() {
         "{body}"
     );
 }
+
+/// Main's CI as the watcher records it (`base_ci`) for the repository at `dir`, then any recorded change, which runs
+/// the queue.
+async fn base_ci(a: &Anvil, dir: &std::path::Path, issue: &str, state: &str) {
+    sqlx::query(
+        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
+         VALUES (0, 'system', 'forgejo', 'ci', 'o/r:main', 'base_ci', 'null', ?)",
+    )
+    .bind(json!({ "cwd": dir.to_string_lossy(), "sha": "m1", "state": state }).to_string())
+    .execute(&a.pool().await)
+    .await
+    .unwrap();
+    a.ok(
+        "IssueService/AddIssueComment",
+        json!({ "id": issue, "body": state }),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn main_pending_or_red_holds_the_next_item_and_green_lets_it_start() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let repo = tempfile::tempdir().unwrap();
+    let next = issue_in(&a, repo.path()).await;
+    base_ci(&a, repo.path(), &next, "pending").await;
+    queue(&a, &next).await;
+    for state in ["pending", "failed"] {
+        base_ci(&a, repo.path(), &next, state).await;
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert_eq!(item(&a, &next).await.0, "queued", "main {state}");
+    }
+    base_ci(&a, repo.path(), &next, "passed").await;
+    item_until(&a, &next, |i| i.0 == "running").await;
+}
+
+#[tokio::test]
+async fn a_red_mains_fix_runs_while_the_queue_holds_even_behind_another_item() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let repo = tempfile::tempdir().unwrap();
+    let (fix, other) = (
+        issue_in(&a, repo.path()).await,
+        issue_in(&a, repo.path()).await,
+    );
+    base_ci(&a, repo.path(), &fix, "failed").await;
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": fix, "oneShot": true }),
+    )
+    .await;
+    // The watcher's fix for this red main, then the reader queues another item ahead of it.
+    sqlx::query(
+        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
+         VALUES (0, 'system', 'anvil', 'ci', 'o/r:main', 'base_fix', 'null', ?)",
+    )
+    .bind(json!({ "cwd": repo.path().to_string_lossy(), "sha": "m1", "issue": fix }).to_string())
+    .execute(&a.pool().await)
+    .await
+    .unwrap();
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": other, "next": true }),
+    )
+    .await;
+    item_until(&a, &fix, |i| i.0 == "running").await;
+    assert_eq!(item(&a, &other).await.0, "queued", "main holds it");
+}
+
+/// One ledger event, as recorded.
+async fn event(
+    a: &Anvil,
+    at: i64,
+    actor: (&str, &str),
+    subject: (&str, &str),
+    action: &str,
+    from: serde_json::Value,
+    to: serde_json::Value,
+) {
+    sqlx::query(
+        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(at)
+    .bind(actor.0)
+    .bind(actor.1)
+    .bind(subject.0)
+    .bind(subject.1)
+    .bind(action)
+    .bind(from.to_string())
+    .bind(to.to_string())
+    .execute(&a.pool().await)
+    .await
+    .unwrap();
+}
+
+/// "Since you left" (goal overnight-work, group 6): from the ledger since a time, each queue item that ran with its PR
+/// and state, each decision a session made in the reader's place with its reason, and what waits on the reader.
+#[tokio::test]
+async fn since_you_left_lists_what_ran_what_the_contact_decided_and_what_waits() {
+    let a = setup().await;
+    let pool = a.pool().await;
+    let repo = a.work.path().to_string_lossy().into_owned();
+    const T: i64 = 1_000_000;
+    for (id, title) in [("ran", "Speed up the diff"), ("old", "An old one")] {
+        sqlx::query(
+            "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms) \
+             VALUES (?, ?, '', 'claude', ?, 'x', 'saved', 0, 0)",
+        )
+        .bind(id)
+        .bind(&repo)
+        .bind(title)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO work_queue (issue_id, cwd, position, state, goal_id, added_ms) VALUES (?, ?, 0, 'done', ?, 0)",
+        )
+        .bind(id)
+        .bind(&repo)
+        .bind(format!("g-{id}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    // Goal g-ran: PR #7 merged; its group 1 asked the reader to tick a manual step (what waits).
+    sqlx::query(
+        "INSERT INTO goals (id, issue_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+         VALUES ('g-ran', 'ran', 'ran', 'Ran', ?, 'claude', 'ready', 0, 0)",
+    )
+    .bind(&repo)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO goal_groups (goal_id, n, title, state, pr_url, pr_number) \
+         VALUES ('g-ran', 1, 'One', 'running', 'https://forge.example/o/r/pulls/7', 7)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO goal_steps (goal_id, group_n, id, text, asked_ms, ask) \
+         VALUES ('g-ran', 1, '1.1', 'Check the page', ?, 'Look.')",
+    )
+    .bind(T)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let contact = ("session", "contact-1");
+    let null = serde_json::Value::Null;
+    event(
+        &a,
+        T - 50,
+        ("system", "anvil"),
+        ("issue", "old"),
+        "work_done",
+        null.clone(),
+        json!({ "why": "done" }),
+    )
+    .await;
+    event(
+        &a,
+        T + 10,
+        ("system", "anvil"),
+        ("issue", "ran"),
+        "work_started",
+        null.clone(),
+        json!({ "goal": "g-ran" }),
+    )
+    .await;
+    event(
+        &a,
+        T + 20,
+        contact,
+        ("goal", "g-ran"),
+        "decided",
+        json!({ "stage": "plan", "n": 1 }),
+        json!({ "decision": "approved", "feedback": "It covers every fact." }),
+    )
+    .await;
+    // The reader's own decision is not the contact's.
+    event(
+        &a,
+        T + 21,
+        ("reader", ""),
+        ("goal", "g-ran"),
+        "decided",
+        json!({ "stage": "facts", "n": 1 }),
+        json!({ "decision": "approved", "feedback": "" }),
+    )
+    .await;
+    event(&a, T + 30, contact, ("goal", "g-ran"), "step", null.clone(),
+        json!({ "group": 1, "step": "1.2", "done": true, "reason": "CLAUDE.md is AGENTS.md here", "command": "grep -q x AGENTS.md" })).await;
+    // A group session's own tick is not a decision in the reader's place.
+    event(
+        &a,
+        T + 31,
+        ("session", "group-1"),
+        ("goal", "g-ran"),
+        "step",
+        null.clone(),
+        json!({ "group": 1, "step": "1.3", "done": true, "evidence": "seen" }),
+    )
+    .await;
+    event(
+        &a,
+        T + 40,
+        ("system", "forgejo"),
+        ("goal", "g-ran"),
+        "pr_event",
+        null.clone(),
+        json!({ "kind": "merged", "group": 1 }),
+    )
+    .await;
+    event(&a, T + 41, contact, ("goal", "g-ran"), "contact_merge", null.clone(),
+        json!({ "pr": 7, "head": "abcdef0123456789", "reason": "CI green and the verifier approved." })).await;
+    event(
+        &a,
+        T + 50,
+        ("system", "anvil"),
+        ("issue", "ran"),
+        "work_done",
+        null.clone(),
+        json!({ "why": "done" }),
+    )
+    .await;
+    // Any recorded change refreshes the inbox's lists.
+    a.ok(
+        "IssueService/AddIssueComment",
+        json!({ "id": "ran", "body": "x" }),
+    )
+    .await;
+
+    let mut report = json!(null);
+    for _ in 0..50 {
+        report = a
+            .ok("WorkService/GetSinceReport", json!({ "sinceMs": T }))
+            .await;
+        if report["waits"].as_array().is_some_and(|w| !w.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let items = report["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "only what ran since: {report}");
+    let item = &items[0];
+    assert_eq!(item["issueId"], "ran");
+    assert_eq!(item["title"], "Speed up the diff");
+    assert_eq!(item["state"], "WORK_STATE_DONE");
+    assert_eq!(item["prNumber"], "7");
+    assert_eq!(item["prState"], "SINCE_PR_STATE_MERGED");
+    assert_eq!(item["ended"], "done");
+    let decisions: Vec<(String, String)> = report["decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            (
+                d["what"].as_str().unwrap().to_owned(),
+                d["reason"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        decisions,
+        [
+            (
+                "approved the plan proposal".into(),
+                "It covers every fact.".into()
+            ),
+            (
+                "ticked step 1.2 after running `grep -q x AGENTS.md`".into(),
+                "CLAUDE.md is AGENTS.md here".into()
+            ),
+            (
+                "merged #7 at abcdef0123".into(),
+                "CI green and the verifier approved.".into()
+            ),
+        ]
+    );
+    let waits = report["waits"].as_array().unwrap();
+    assert!(
+        waits.iter().any(|w| w["kind"] == "manual step"
+            && w["what"].as_str().unwrap().contains("Check the page")),
+        "{report}"
+    );
+}
