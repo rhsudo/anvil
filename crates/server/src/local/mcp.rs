@@ -655,6 +655,22 @@ fn group_tools() -> Vec<Tool> {
             }),
         ),
         tool(
+            "correct_verify",
+            "The next step's approved verify command is wrong (it names a file the repository doesn't track, a test \
+             line that moved, a command wrong for this platform): propose the corrected command and why. Never work \
+             around a wrong verify. It waits for a decision, by the reader or the point of contact; approved, the \
+             step's verify is the new command: complete_step runs it.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "step": { "type": "string", "description": "The next step's id, N.M." },
+                    "verify": { "type": "string", "description": "The corrected verify command." },
+                    "reason": { "type": "string", "description": "Why the approved command is wrong." }
+                },
+                "required": ["step", "verify", "reason"]
+            }),
+        ),
+        tool(
             "group_status",
             "This group's steps (id, text, verify command, done, the last verify output) and the next open step.",
             none,
@@ -1368,6 +1384,7 @@ impl Mcp {
             "propose_facts" => "facts",
             "propose_plan" => "plan",
             "propose_steps" => "draft",
+            "correct_verify" => "verify",
             _ => {
                 return Err(McpError::invalid_params(
                     format!("No tool named {name}"),
@@ -1376,7 +1393,7 @@ impl Mcp {
             }
         };
         let purposes: &[&str] = match kind {
-            "draft" => &[
+            "draft" | "verify" => &[
                 crate::local::terminals::GROUP,
                 crate::local::terminals::REPO,
             ],
@@ -1390,7 +1407,7 @@ impl Mcp {
                 format!(
                     "{name} works only in a running {} session started by Anvil.",
                     match kind {
-                        "draft" => "group or repository",
+                        "draft" | "verify" => "group or repository",
                         _ => "goal setup or repository",
                     }
                 ),
@@ -1414,6 +1431,12 @@ impl Mcp {
                     )),
                     Err(e) => Err(e),
                 }
+            }
+            "verify" => {
+                let arg = |k: &str| args[k].as_str().unwrap_or_default().to_owned();
+                self.goals
+                    .propose_verify(&session, &arg("step"), &arg("verify"), &arg("reason"))
+                    .await
             }
             _ => {
                 let md = args["markdown"].as_str().unwrap_or_default();
@@ -3627,6 +3650,7 @@ fn inbox_items(
             "interview" => ("interview", format!("goal {}", p.goal_id)),
             "facts" => ("facts proposal", format!("goal {}", p.goal_id)),
             "plan" | "draft" => ("plan proposal", format!("goal {}", p.goal_id)),
+            "verify" => ("verify correction", format!("goal {}", p.goal_id)),
             "itsaplan" => ("itsaplan write", "itsaplan".to_owned()),
             _ => ("proposal", format!("issue {}", p.issue_id)),
         };

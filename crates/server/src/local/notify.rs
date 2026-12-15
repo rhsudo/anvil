@@ -381,6 +381,7 @@ impl NotifyServer {
                 "facts" => "facts",
                 "plan" => "a goal's plan",
                 "draft" => "a group's plan",
+                "verify" => "a step's verify correction",
                 _ => "an issue proposal",
             };
             self.contacts.insert(contact.clone());
