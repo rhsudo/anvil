@@ -408,8 +408,9 @@ fn nullable_str(v: Option<&Value>) -> Option<Option<String>> {
     }
 }
 
-/// `validateMarkerReviewOutput`: the typed output, or `None` when the shape is wrong.
-fn validate(v: &Value) -> Option<Output> {
+/// `validateMarkerReviewOutput`: the typed output, or `None` when the shape is wrong. A review session's
+/// `record_review` sends the same object.
+pub fn validate(v: &Value) -> Option<Output> {
     let s = v.get("summary")?.as_object()?;
     let summary = Summary {
         correctness: s.get("correctness")?.as_str()?.into(),
@@ -568,6 +569,35 @@ pub fn handoff(header: &Header, notes: &[Note]) -> String {
         return REVIEW_APPROVED.into();
     }
     markdown(header, notes).trim_end().to_string() + REVIEW_DENIED_SUFFIX
+}
+
+/// A review's findings as `markdown` writes a local review of the commits since `base`: '' when there are none.
+pub fn findings_markdown(base: &str, findings: &[Finding]) -> String {
+    if findings.is_empty() {
+        return String::new();
+    }
+    let notes: Vec<Note> = findings
+        .iter()
+        .map(|f| Note {
+            path: f.file.clone().unwrap_or_default(),
+            side: "after".into(),
+            start: f
+                .line
+                .filter(|l| f.end_line.is_some_and(|e| e > *l))
+                .unwrap_or(0),
+            line: f.end_line.or(f.line).unwrap_or(0),
+            body: f.description.clone(),
+            severity: f.severity.clone(),
+            reasoning: f.reasoning.clone(),
+            outdated: false,
+            outside_diff: false,
+        })
+        .collect();
+    let header = Header::Local {
+        mode: Mode::Committed,
+        base: base.into(),
+    };
+    markdown(&header, &notes).trim().to_owned()
 }
 
 pub fn markdown(header: &Header, notes: &[Note]) -> String {

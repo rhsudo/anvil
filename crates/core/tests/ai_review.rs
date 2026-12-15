@@ -6,8 +6,8 @@
 //! Plannotator is MIT-licensed: see THIRD_PARTY_NOTICES.md.
 
 use anvil_core::ai::review::{
-    Finding, Header, Note, Placement, Prompt, handoff, local_message, markdown, output_contract,
-    parse, placement, pr_message, prompt, relative, verdict,
+    Finding, Header, Note, Placement, Prompt, findings_markdown, handoff, local_message, markdown,
+    output_contract, parse, placement, pr_message, prompt, relative, verdict,
 };
 use anvil_core::local::changes::Mode;
 use serde_json::{Value, json};
@@ -356,4 +356,34 @@ fn an_unescaped_quote_in_a_finding_is_repaired_not_lost() {
         "{:?}",
         out.summary.explanation
     );
+}
+
+/// A review session's findings (`record_review`) read as a local review of the group's commits does: each finding at
+/// its file and lines with its severity, and nothing at all when there are none.
+#[test]
+fn findings_markdown_writes_a_review_sessions_findings_as_a_local_review() {
+    let finding = |file: Option<&str>, line, end_line| Finding {
+        file: file.map(str::to_owned),
+        line,
+        end_line,
+        severity: "important".into(),
+        description: "a.txt loses its first value.".into(),
+        reasoning: "Traced its reader.".into(),
+    };
+    assert_eq!(findings_markdown("origin/main", &[]), "");
+    let md = findings_markdown(
+        "origin/main",
+        &[
+            finding(Some("a.txt"), Some(2), Some(4)),
+            finding(None, None, None),
+        ],
+    );
+    assert!(md.starts_with("# Code Review Feedback"), "{md}");
+    assert!(md.contains("Committed changes vs `origin/main`"), "{md}");
+    assert!(md.contains("## a.txt") && md.contains("Lines 2-4"), "{md}");
+    assert!(
+        md.contains("[important] a.txt loses its first value."),
+        "{md}"
+    );
+    assert!(md.contains("## Global comments"), "{md}");
 }

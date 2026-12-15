@@ -489,6 +489,41 @@ fn a_pi_purpose_session_gets_its_sandbox_with_the_checkout_denied_only_in_setup(
     assert!(!claude.iter().any(|(k, _)| k == "ANVIL_SANDBOX"));
 }
 
+/// A review session changes no files and builds nothing (.ai/review-session.md): Claude Code's file tools denied and
+/// a sandbox that may not write the checkout, pi's the same through its environment, and no build folders for either.
+#[test]
+fn a_review_session_is_fenced_and_gets_no_build_folders() {
+    home();
+    let data = tempfile::tempdir().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::create_dir(repo.path().join(".git")).unwrap();
+    let checkout = json!(repo.path());
+
+    let args = cli.purpose_args(Kind::Claude, "review", repo.path());
+    let settings: Value = serde_json::from_str(&args[1]).unwrap();
+    let deny = settings["permissions"]["deny"].as_array().unwrap();
+    for tool in ["Edit", "Write", "NotebookEdit", "AskUserQuestion"] {
+        assert!(deny.contains(&json!(tool)), "{tool}: {settings}");
+    }
+    if cfg!(target_os = "macos") {
+        let fs = &settings["sandbox"]["filesystem"];
+        assert!(
+            fs["denyWrite"].as_array().unwrap().contains(&checkout),
+            "{fs}"
+        );
+    }
+    assert!(settings["env"].is_null(), "no build folders: {settings}");
+
+    let env = cli.env(Kind::Pi, "review", repo.path(), "s1");
+    let var = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
+    assert_eq!(var("ANVIL_PURPOSE").as_deref(), Some("review"));
+    let sandbox: Value = serde_json::from_str(&var("ANVIL_SANDBOX").unwrap()).unwrap();
+    let writable = sandbox["filesystem"]["allowWrite"].as_array().unwrap();
+    assert!(!writable.contains(&checkout), "{sandbox}");
+    assert!(var("CARGO_TARGET_DIR").is_none() && var("ANVIL_BUILD_OUT").is_none());
+}
+
 /// A verifier changes no files (goals/a-verifier-agent-per-goal-it-proves-each): Edit, Write and NotebookEdit denied, a
 /// sandbox that writes neither the checkout nor `.git`, and its builds in the temp folder, apart from the builder's.
 #[test]

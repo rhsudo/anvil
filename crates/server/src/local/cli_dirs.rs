@@ -11,13 +11,14 @@ use serde_json::{Value, json};
 
 use crate::forgejo::host::Secret;
 
-/// The skills Anvil installs: New issue's, goal setup's, group sessions' (goals/group-sessions), the verifier's and
-/// the orchestrator's (Orchestrate, issue b8edd650).
-pub const SKILLS: [(&str, &str); 5] = [
+/// The skills Anvil installs: New issue's, goal setup's, group sessions' (goals/group-sessions), the verifier's, the
+/// review session's (.ai/review-session.md) and the orchestrator's (Orchestrate, issue b8edd650).
+pub const SKILLS: [(&str, &str); 6] = [
     ("new-issue", include_str!("../../kit/new-issue.md")),
     ("goal-setup", include_str!("../../kit/goal-setup.md")),
     ("group-session", include_str!("../../kit/group-session.md")),
     ("verifier", include_str!("../../kit/verifier.md")),
+    ("reviewer", include_str!("../../kit/reviewer.md")),
     ("orchestrator", include_str!("../../kit/orchestrator.md")),
 ];
 
@@ -529,10 +530,11 @@ impl CliDirs {
     }
 }
 
-/// A setup or verifier session changes no files: its file tools are denied and its sandbox may not write the checkout.
+/// A setup, verifier or review session changes no files: its file tools are denied and its sandbox may not write the
+/// checkout.
 fn read_only(purpose: &str) -> bool {
-    use crate::local::terminals::{SETUP, VERIFY};
-    matches!(purpose, SETUP | VERIFY)
+    use crate::local::terminals::{REVIEW, SETUP, VERIFY};
+    matches!(purpose, SETUP | VERIFY | REVIEW)
 }
 
 /// A verifier's builds go to the sandbox's temp folder, never the checkout (which it may not write) nor the builder's

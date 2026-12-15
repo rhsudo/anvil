@@ -1449,44 +1449,6 @@ pub(crate) async fn finished(a: &Anvil, session: &str) {
     assert!(r.starts_with("finished"), "{r}");
 }
 
-/// A review the reader already ran on the worktree at this head counts: pi isn't asked again. The Local page's
-/// default, All changes, stores the working tree's token as its head, not the commit.
-#[tokio::test]
-async fn a_review_already_written_at_the_head_is_kept() {
-    let a = setup().await;
-    let (goal, _) = ready_groups(&a).await;
-    let session = start_group(&a, &goal, 1).await;
-    group_one_done(&a, &goal, &session, "a\n").await;
-    let wt = worktree(&a, &goal, 1);
-    let local = json!({ "local": { "path": wt, "mode": "", "base": "origin/main" } });
-    let mut rx = stream(
-        &a.base,
-        "AiReviewService/WatchAiReview",
-        json!({ "pr": local }),
-    )
-    .await;
-    let setup = a
-        .ok("AiReviewService/GetAiReviewSetup", json!({ "pr": local }))
-        .await;
-    let model = setup["models"][0]["id"].clone();
-    a.ok(
-        "AiReviewService/StartAiReview",
-        json!({ "pr": local, "options": { "model": model } }),
-    )
-    .await;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while let Some(v) = rx.recv().await {
-            if v.get("running").is_none() && v.get("result").is_some() {
-                return;
-            }
-        }
-    })
-    .await
-    .expect("the reader's review is written");
-    finished(&a, &session).await;
-    assert_eq!(a.pi_prompts().lines().count(), 1, "one review for one head");
-}
-
 /// A group with no commits since its base (its work landed elsewhere) finishes at once: no push, no review.
 #[tokio::test]
 async fn finish_group_with_no_commits_pushes_nothing_and_runs_no_review() {
@@ -1499,38 +1461,29 @@ async fn finish_group_with_no_commits_pushes_nothing_and_runs_no_review() {
 
     let r = finish(&a, &session, "").await;
     assert!(r.starts_with("finished: no commits"), "{r}");
-    assert_eq!(a.pi_prompts(), "", "no review started");
+    assert_eq!(a.reviews(), "", "no review started");
 }
 
-/// A review finish_group started that is stopped from the model queue ends the call, and no other review starts.
+/// A review session cancelled from the dock ends finish_group with why, and no other review starts.
 #[tokio::test]
-async fn a_review_stopped_from_the_queue_ends_finish_group_and_starts_no_other() {
-    let a = setup_with(&[("FAKE_PI_DELAY_MS", "500")]).await;
+async fn a_review_session_cancelled_ends_finish_group_and_starts_no_other() {
+    let a = setup().await;
+    a.review_reply(SILENT);
     let (goal, _) = ready_groups(&a).await;
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
-    let wt = worktree(&a, &goal, 1);
-    let local = json!({ "local": { "path": wt, "mode": "committed", "base": "origin/main" } });
     let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
-    session_until(&a.base, &session, |s| s["finishing"] == "ci").await;
-    a.ok("AiReviewService/CancelAiReview", json!({ "pr": local }))
+    let (review, _) = a.review_session(0).await;
+    a.ok("TerminalService/CancelSession", json!({ "id": review }))
         .await;
     let r = tokio::time::timeout(Duration::from_secs(10), call)
         .await
-        .expect("the call ends with the review")
+        .expect("the call ends with the review session")
         .unwrap();
-    assert!(r.contains("ended without a result"), "{r}");
-    // Nothing runs after the call: no second review was started.
+    assert!(r.contains("ended without recording a review"), "{r}");
+    // Nothing runs after the call: no second review session was started.
     tokio::time::sleep(Duration::from_secs(1)).await;
-    let mut rx = stream(
-        &a.base,
-        "AiReviewService/WatchAiReview",
-        json!({ "pr": local }),
-    )
-    .await;
-    let now = rx.recv().await.unwrap();
-    assert!(now.get("running").is_none(), "{now}");
-    assert_eq!(a.pi_prompts().lines().count(), 1, "{}", a.pi_prompts());
+    assert_eq!(a.reviews().lines().count(), 1, "{}", a.reviews());
 }
 
 /// Group `n`'s review stages on the goal: their JSON.
@@ -1564,10 +1517,22 @@ async fn finish_group_reviews_against_the_group_base() {
         !r.contains("Do not change any code"),
         "the reader's hand-off suffix is not the session's: {r}"
     );
-    let prompt = a.pi_prompts();
+    let (_, brief) = a.review_session(0).await;
     assert!(
-        prompt.contains("git merge-base origin/main HEAD") && prompt.contains("<merge-base>..HEAD"),
-        "pi reviews the branch's commits against the group's base: {prompt}"
+        brief.contains("Use the reviewer skill") && brief.contains("git diff origin/main.."),
+        "the review session reads the group's commits against its base: {brief}"
+    );
+    assert!(
+        !brief.contains("Adds a.txt."),
+        "a builder's notes never reach the review session: {brief}"
+    );
+    assert!(
+        brief.contains("## The group's facts\n\n- 1: ") && !brief.contains("- 2: "),
+        "the group's own facts only: {brief}"
+    );
+    assert!(
+        brief.contains("### 1.1 Write a.txt") && brief.contains("Check: `test -f a.txt`"),
+        "its steps with their checks: {brief}"
     );
     let got = get_goal(&a, &goal).await;
     let stages = review_stages(&got, 1);
@@ -1583,6 +1548,98 @@ async fn finish_group_reviews_against_the_group_base() {
     assert_ne!(s["canClose"], true, "findings first get verdicts: {s}");
     let r = finish(&a, &session, "Adds a.txt.").await;
     assert!(r.contains("Record your verdicts first"), "{r}");
+}
+
+/// A fact the review session rejects is an important finding the group's session answers, as any other.
+#[tokio::test]
+async fn a_rejected_fact_is_a_finding() {
+    let a = setup().await;
+    a.review_reply(SILENT);
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
+    let (review, _) = a.review_session(0).await;
+    let clean = json!({ "findings": [], "summary": { "correctness": "Correct", "explanation": "Fine.", "confidence": 0.9 } });
+    let some = json!({ "output": clean, "facts": [] });
+    let r = mcp(&a.socket(), &a.token(), &review, "record_review", some).await;
+    assert!(
+        r.contains("missing: 1"),
+        "every fact of the group needs a verdict: {r}"
+    );
+    let other =
+        json!({ "output": clean, "facts": [{ "id": "2", "verdict": "APPROVE", "evidence": "x" }] });
+    let r = mcp(&a.socket(), &a.token(), &review, "record_review", other).await;
+    assert!(r.contains("not one of this group's facts"), "{r}");
+    let rejected = json!({ "output": clean,
+        "facts": [{ "id": "1", "verdict": "REJECT", "evidence": "a.txt is never written by a test." }] });
+    let r = mcp(&a.socket(), &a.token(), &review, "record_review", rejected).await;
+    assert!(r.starts_with("recorded"), "{r}");
+    let r = call.await.unwrap();
+    assert!(
+        r.contains("[important] Fact 1 is not proven: a.txt is never written by a test.")
+            && r.contains("record_verdicts"),
+        "{r}"
+    );
+    // The session ends itself once its review is recorded.
+    session_until(&a.base, &review, |s| s["state"] == "closed").await;
+}
+
+/// A review session whose CLI keeps exiting can't report: finish_group says so at once instead of waiting out the
+/// review time limit, and the next call starts a new one.
+#[tokio::test]
+async fn a_review_session_whose_cli_keeps_exiting_fails_finish_group() {
+    let a = setup().await;
+    a.review_reply(SILENT);
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    // Review sessions run pi; its command now exits at once.
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "terminals": { "claudeCommand": FAKE, "piCommand": "sh -c 'exit 3'" } } }),
+    )
+    .await;
+    let r = finish(&a, &session, "").await;
+    assert!(r.contains("kept exiting"), "{r}");
+}
+
+/// record_review works only in a review session; a group session's call is refused.
+#[tokio::test]
+async fn record_review_is_refused_outside_a_review_session() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let args = json!({ "output": {}, "facts": [] });
+    let r = mcp(&a.socket(), &a.token(), &session, "record_review", args).await;
+    assert!(r.contains("only in a review session"), "{r}");
+}
+
+/// The review session runs pi by default and Claude Code when Settings › AI › Review sessions says so.
+#[tokio::test]
+async fn the_review_session_runs_the_cli_settings_names() {
+    for (setting, kind) in [
+        (json!({}), "pi"),
+        (json!({ "kind": "AGENT_KIND_CLAUDE" }), "claude"),
+    ] {
+        let a = setup().await;
+        a.ok(
+            "SettingsService/UpdateSettings",
+            json!({ "settings": { "reviewSession": setting } }),
+        )
+        .await;
+        let (goal, _) = ready_groups(&a).await;
+        let session = start_group(&a, &goal, 1).await;
+        group_one_done(&a, &goal, &session, "a\n").await;
+        finished(&a, &session).await;
+        let (review, _) = a.review_session(0).await;
+        let s = session_until(&a.base, &review, |_| true).await;
+        assert_eq!(
+            (s["kind"].as_str(), s["purpose"].as_str()),
+            (Some(kind), Some("review")),
+            "{s}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1618,7 +1675,7 @@ async fn verdicts_then_a_second_finish_group_waits_for_ci_only_and_close_follows
         "{r}"
     );
     assert_eq!(
-        a.pi_prompts().lines().count(),
+        a.reviews().lines().count(),
         1,
         "one review round: the second finish_group waits for CI only"
     );
@@ -1639,8 +1696,9 @@ async fn verdicts_then_a_second_finish_group_waits_for_ci_only_and_close_follows
 
 #[tokio::test]
 async fn stop_cancels_finish_group() {
-    // A slow review, to stop while it runs.
-    let a = setup_with(&[("FAKE_PI_DELAY_MS", "500")]).await;
+    // A review session that runs until it's stopped.
+    let a = setup().await;
+    a.review_reply(SILENT);
     let (goal, slug) = ready_groups(&a).await;
     let session = start_group(&a, &goal, 1).await;
     let wt = worktree(&a, &goal, 1);
@@ -1663,24 +1721,8 @@ async fn stop_cancels_finish_group() {
     session_until(&a.base, &session, |s| s["finishing"].is_null()).await;
     assert!(review_stages(&get_goal(&a, &goal).await, 1).is_empty());
     assert_eq!(git(&wt, &["branch", "--show-current"]), format!("{slug}-1"));
-    let local = json!({ "local": { "path": wt, "mode": "committed", "base": "origin/main" } });
-    let mut rx = stream(
-        &a.base,
-        "AiReviewService/WatchAiReview",
-        json!({ "pr": local }),
-    )
-    .await;
-    let state = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let v = rx.recv().await.expect("the watch stays open");
-            if v.get("running").is_none() {
-                return v;
-            }
-        }
-    })
-    .await
-    .expect("the review was stopped");
-    assert!(state.get("result").is_none(), "{state}");
+    let (review, _) = a.review_session(0).await;
+    session_until(&a.base, &review, |s| s["state"] == "cancelled").await;
 
     // Cancel while finish_group runs stops it too.
     let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
@@ -3718,35 +3760,44 @@ async fn a_repository_session_ends_a_goal_and_sets_up_its_continuation_itself() 
     assert!(again.contains("setting up"), "{again}");
 }
 
+/// A review session's record_review in the wrong shape is refused with the shape, and the session sends it again.
 #[tokio::test]
-async fn a_review_anvil_cannot_read_hands_its_answer_to_the_session() {
+async fn a_malformed_review_is_refused_and_sent_again() {
     let a = setup().await;
+    a.review_reply(SILENT);
     let (goal, _) = ready_groups(&a).await;
-    // Its block's code is not the run's: Anvil refuses it, but the findings are in it.
-    a.review_reply(&FINDING.replace("{NONCE}", "pnwrongcode"));
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
-    let r = finish(&a, &session, "Adds a.txt.").await;
-    assert!(
-        r.contains("The review failed") && r.contains("a.txt loses its first value."),
-        "{r}"
-    );
+    let call = a.tool(&session, "finish_group", json!({ "notes": "Adds a.txt." }));
+    let (review, _) = a.review_session(0).await;
+    let bad = json!({ "output": { "findings": "a.txt" }, "facts": [] });
+    let r = mcp(&a.socket(), &a.token(), &review, "record_review", bad).await;
+    assert!(r.contains("The review must be"), "{r}");
+    let r = a.answer_review(0, FINDING).await;
+    assert!(r.starts_with("recorded"), "{r}");
+    let r = call.await.unwrap();
+    assert!(r.contains("a.txt loses its first value."), "{r}");
 }
 
-/// A failed review (pi timed out, its answer unreadable) runs again on the next finish_group, as its error says; the
-/// failure isn't handed back again without a new run.
+/// A review session that ended without recording runs again on the next finish_group, as its error says; the
+/// failure isn't handed back again without a new session.
 #[tokio::test]
 async fn finish_group_again_after_a_failed_review_runs_a_new_one() {
     let a = setup().await;
+    a.review_reply(SILENT);
     let (goal, _) = ready_groups(&a).await;
-    a.review_reply(&FINDING.replace("{NONCE}", "pnwrongcode"));
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
-    let r = finish(&a, &session, "Adds a.txt.").await;
-    assert!(r.contains("The review failed"), "{r}");
+    let call = a.tool(&session, "finish_group", json!({ "notes": "Adds a.txt." }));
+    let (review, _) = a.review_session(0).await;
+    a.ok("TerminalService/CancelSession", json!({ "id": review }))
+        .await;
+    let r = call.await.unwrap();
+    assert!(r.contains("ended without recording a review"), "{r}");
     a.review_reply(FINDING);
     let r = finish(&a, &session, "Adds a.txt.").await;
     assert!(r.contains("The review found"), "{r}");
+    assert_eq!(a.reviews().lines().count(), 2, "{}", a.reviews());
 }
 
 #[tokio::test]
@@ -4568,7 +4619,8 @@ async fn a_closed_goal_pr_is_dropped_and_the_next_close_opens_one_into_the_defau
 /// Group done waits for a finish_group in flight: it may remove the worktree the finish works in.
 #[tokio::test]
 async fn group_done_is_refused_while_finish_group_runs() {
-    let a = setup_with(&[("FAKE_PI_DELAY_MS", "1500")]).await;
+    let a = setup().await;
+    a.review_reply(SILENT);
     let (goal, _) = ready_groups(&a).await;
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
@@ -4581,6 +4633,7 @@ async fn group_done_is_refused_while_finish_group_runs() {
         r.contains("finish_group or a step's verify is running"),
         "{r}"
     );
+    a.answer_review(0, CLEAN).await;
     assert!(call.await.unwrap().starts_with("finished"));
 }
 
@@ -4838,8 +4891,8 @@ async fn finish_group_answers_with_ci_and_the_review_together() {
         head.clone(),
         vec![support::status(&head, "checks", "pending")],
     );
-    // CI ends red only once pi has been asked: the review runs while CI does.
-    let (forge, prompts) = (shared.clone(), a.dir.path().join("prompts.jsonl"));
+    // CI ends red only once the review session has started: the review runs while CI does.
+    let (forge, prompts) = (shared.clone(), a.dir.path().join("reviews.jsonl"));
     let red = head.clone();
     tokio::spawn(async move {
         while std::fs::metadata(&prompts).map_or(true, |m| m.len() == 0) {
@@ -4919,7 +4972,7 @@ async fn a_group_closes_itself_when_its_preconditions_hold() {
     );
     assert_eq!(state(1).await, "closed", "no Close click");
     assert_eq!(state(2).await, "running", "the session went on");
-    assert_eq!(a.pi_prompts().lines().count(), 1, "one review");
+    assert_eq!(a.reviews().lines().count(), 1, "one review");
 }
 
 /// The last group's close keeps `WIP:` on the goal's PR, as every earlier push did: only the verifier's approval takes it

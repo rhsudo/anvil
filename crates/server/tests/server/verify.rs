@@ -272,7 +272,7 @@ mod round {
         );
         assert!(s.contains("Still to record: fact 1, fact 2."), "{s}");
         assert_eq!(
-            a.pi_prompts().lines().count(),
+            a.reviews().lines().count(),
             2,
             "one review per group, none for the round"
         );
@@ -686,7 +686,7 @@ mod backward {
         let r = finish(&a, &session, "").await;
         assert!(r.contains("No commit since the rejected round"), "{r}");
         // The fix, then finish_group: pushed, no review, and round 2 starts at it.
-        let prompts = a.pi_prompts().lines().count();
+        let prompts = a.reviews().lines().count();
         std::fs::write(wt.join("b.txt"), "c\n").unwrap();
         git(&wt, &["commit", "-qam", "b holds c"]);
         let head = git(&wt, &["rev-parse", "HEAD"]);
@@ -695,7 +695,7 @@ mod backward {
             r.starts_with("pushed") && r.contains("The next verifier round has started"),
             "{r}"
         );
-        assert_eq!(a.pi_prompts().lines().count(), prompts, "no review");
+        assert_eq!(a.reviews().lines().count(), prompts, "no review");
         let rounds = rounds(&a, &goal).await;
         assert_eq!(rounds.len(), 2, "{rounds:?}");
         assert_eq!(group_state(&a, &goal).await, closed, "still closed");

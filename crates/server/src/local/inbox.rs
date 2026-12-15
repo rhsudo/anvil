@@ -471,6 +471,7 @@ async fn sender(
             .await?;
             ("Verifier".into(), id.unwrap_or_default())
         }
+        crate::local::terminals::REVIEW => ("Review session".into(), String::new()),
         crate::local::terminals::ISSUE => ("New issue session".into(), String::new()),
         // A repository session may drive a goal itself: the group it runs (group_start), else the goal it sets up
         // (goal_create, continue_here).

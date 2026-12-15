@@ -274,9 +274,9 @@ pub async fn plan(
         // No gate. An unattended session (setup, group, verifier) goes on, since Claude Code's own "proceed?" dialog
         // would wait in a terminal no one watches; the reader's own sessions (New issue, repository, ordinary) keep it.
         Ok(None) => {
-            use crate::local::terminals::{GROUP, SETUP, VERIFY};
+            use crate::local::terminals::{GROUP, REVIEW, SETUP, VERIFY};
             return match mcp.terminals.purpose_state(session).await {
-                Ok(Some((p, _))) if matches!(p.as_str(), SETUP | GROUP | VERIFY) => {
+                Ok(Some((p, _))) if matches!(p.as_str(), SETUP | GROUP | VERIFY | REVIEW) => {
                     json!({ "decision": "approved", "feedback": "" })
                 }
                 _ => json!({}),
@@ -439,6 +439,12 @@ fn setup_tools() -> Vec<Tool> {
 /// The tools a session of `purpose` sees ("" for an ordinary one).
 fn tools_for(purpose: &str) -> Vec<Tool> {
     let mut tools = vec![];
+    // A review session reports once: its tool, and the shared ones to read CI and record issues.
+    if purpose == crate::local::terminals::REVIEW {
+        tools.push(record_review_tool());
+        tools.extend(ledger_tools());
+        return tools;
+    }
     // A verifier proposes and builds nothing: its round's tools, and the shared ones to read CI and record issues.
     if purpose == crate::local::terminals::VERIFY {
         tools.extend(verify_tools());
@@ -789,6 +795,44 @@ fn group_tools() -> Vec<Tool> {
 }
 
 /// A verifier's tools (goals/a-verifier-agent-per-goal-it-proves-each), for verify sessions only.
+/// A review session's one tool (.ai/review-session.md).
+fn record_review_tool() -> Tool {
+    tool(
+        "record_review",
+        "Your review of the group, once: `output` is the review ({\"findings\": [...], \"summary\": {...}}: each \
+         finding's file, line, end_line, severity important | nit | pre_existing, description and reasoning; an empty \
+         findings list when the commits are correct), and `facts` a verdict on each of the group's facts: APPROVE \
+         with the evidence, or REJECT with what you expected and what you found. Anvil ends this session when it \
+         records it.",
+        json!({
+            "type": "object",
+            "properties": {
+                "output": {
+                    "type": "object",
+                    "properties": {
+                        "findings": { "type": "array", "items": { "type": "object" } },
+                        "summary": { "type": "object" }
+                    },
+                    "required": ["findings", "summary"]
+                },
+                "facts": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "string" },
+                            "verdict": { "type": "string", "enum": ["APPROVE", "REJECT"] },
+                            "evidence": { "type": "string" }
+                        },
+                        "required": ["id", "verdict", "evidence"]
+                    }
+                }
+            },
+            "required": ["output", "facts"]
+        }),
+    )
+}
+
 pub fn verify_tools() -> Vec<Tool> {
     vec![
         tool(
@@ -1206,6 +1250,16 @@ impl Mcp {
                 | "record_verdicts"
         ) {
             return self.call_group_tool(&name, request, session).await;
+        }
+        if name == "record_review" {
+            let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
+            return match self.record_review(&args, &session).await {
+                Ok(t) => text(t),
+                Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
+                    Ok(CallToolResult::error(vec![ContentBlock::text(m)]).into())
+                }
+                Err(e) => Err(McpError::internal_error(format!("{e:?}"), None)),
+            };
         }
         if matches!(
             name.as_str(),
@@ -1740,7 +1794,6 @@ impl Mcp {
                 let finished =
                     crate::local::goals::finish_group(
                         &self.goals,
-                        &self.ai,
                         &self.pr,
                         &session,
                         &field("notes"),
@@ -1761,6 +1814,27 @@ impl Mcp {
             }
             Err(e) => Err(McpError::internal_error(format!("{e:?}"), None)),
         }
+    }
+
+    /// A review session's report: recorded, and the session ended a moment later.
+    async fn record_review(
+        &self,
+        args: &serde_json::Value,
+        session: &str,
+    ) -> Result<String, AppError> {
+        if !self
+            .is_one_of(session, &[crate::local::terminals::REVIEW])
+            .await
+        {
+            return Err(AppError::Precondition(
+                "record_review works only in a review session started by Anvil.".into(),
+            ));
+        }
+        self.goals
+            .record_review(session, args["output"].clone(), args["facts"].clone())
+            .await?;
+        self.end_after_answer(session);
+        Ok("recorded: the group's session answers your findings. Stop here: Anvil ends this session.".into())
     }
 
     /// A verifier's tools, refused in any other session.

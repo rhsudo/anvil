@@ -34,6 +34,9 @@
 	/** How many model calls run at once (G8). */
 	let modelCalls = $state('1');
 	let reviewMinutes = $state('120');
+	// Settings › AI › Review sessions: the CLI and model a group's review session runs (pi by default).
+	let reviewCli = $state(String(AgentKind.PI));
+	let reviewModel = $state('');
 	/** The commands agent terminals start; empty runs `claude` or `pi` from PATH. */
 	let claudeCommand = $state('');
 	let piCommand = $state('');
@@ -150,7 +153,7 @@
 	const fields = (): Record<string, string[]> => ({
 		Connection: [baseUrl, watched, inactivityDays],
 		'Job logs': [logDays, logMb],
-		AI: [aiModel, aiThinking, modelCalls, reviewMinutes],
+		AI: [aiModel, aiThinking, modelCalls, reviewMinutes, reviewCli, reviewModel],
 		Briefings: [briefModel, briefThinking],
 		Terminals: [claudeCommand, piCommand, JSON.stringify(agents), String(contact), String(contactDecides), String(contactMerges)]
 	});
@@ -230,6 +233,8 @@
 		briefThinking = s?.briefings?.thinking ?? '';
 		modelCalls = String(s?.modelCalls?.atOnce || 1);
 		reviewMinutes = String(s?.reviewLimit?.minutes || 120);
+		reviewCli = String(s?.reviewSession?.kind || AgentKind.PI);
+		reviewModel = s?.reviewSession?.model ?? '';
 		claudeCommand = s?.terminals?.claudeCommand ?? '';
 		piCommand = s?.terminals?.piCommand ?? '';
 		agents = (s?.agents?.agents ?? []).map((a) => ({ kind: a.kind, model: a.model }));
@@ -275,6 +280,7 @@
 					briefings: { model: briefModel, thinking: !briefLevels.length || briefLevels.includes(briefThinking) ? briefThinking : '' },
 					modelCalls: { atOnce: Number(modelCalls) || 1 },
 					reviewLimit: { minutes: Number(reviewMinutes) || 120 },
+					reviewSession: { kind: Number(reviewCli) as AgentKind, model: reviewModel },
 					terminals: { claudeCommand, piCommand },
 					agents: { agents, contact, contactDecides: contact !== AgentKind.UNSPECIFIED && contactDecides, contactMerges: contact !== AgentKind.UNSPECIFIED && contactDecides && contactMerges }
 				}
@@ -379,6 +385,25 @@
 					label="Review time limit (minutes)"
 					help="How long one AI review may run before Anvil ends it: a PR's, a folder's, or a goal group's at finish. Stop ends it sooner."
 					bind:value={reviewMinutes}
+					disabled={!loaded}
+				/>
+				<SelectField
+					layout="row"
+					id="review-cli"
+					label="Review sessions run"
+					help="When a goal's group finishes, a review session reads its commits cold and reports findings. It changes nothing and runs no build."
+					bind:value={reviewCli}
+					options={cliOptions}
+					disabled={!loaded}
+				/>
+				<TextField
+					layout="row"
+					form="settings-form"
+					id="review-model"
+					label="Review session model"
+					help="Empty: pi runs the AI model above, Claude Code its own default."
+					bind:value={reviewModel}
+					placeholder="default"
 					disabled={!loaded}
 				/>
 			{:else if section.title === 'Briefings'}

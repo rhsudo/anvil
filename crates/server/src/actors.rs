@@ -30,6 +30,7 @@ const AI: &str = "ai";
 const BRIEFINGS: &str = "briefings";
 const MODEL_CALLS: &str = "model_calls";
 const REVIEW_LIMIT: &str = "review_limit";
+const REVIEW_SESSION: &str = "review_session";
 const TERMINALS: &str = "terminals";
 const AGENTS: &str = "agents";
 const CONTACT: &str = "contact";
@@ -143,6 +144,15 @@ pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
         }
         .into(),
         terminals: terminals(pool).await?.into(),
+        review_session: {
+            let (kind, model) = review_session(pool).await?;
+            Agent {
+                kind: agent_kind(kind).into(),
+                model,
+                ..Default::default()
+            }
+            .into()
+        },
         agents: {
             let c = contact(pool).await?;
             Agents {
@@ -257,6 +267,20 @@ pub(crate) async fn review_minutes(pool: &SqlitePool) -> Result<u32, sqlx::Error
         .and_then(|v| v.parse::<u32>().ok())
         .filter(|m| *m > 0)
         .unwrap_or(DEFAULT_REVIEW_MINUTES))
+}
+
+/// Settings › AI › Review sessions (`{"kind", "model"}`): the CLI and model a group's review session runs; pi with
+/// Settings › AI's model when unset.
+pub(crate) async fn review_session(pool: &SqlitePool) -> Result<(Kind, String), sqlx::Error> {
+    let saved: serde_json::Value = get(pool, REVIEW_SESSION)
+        .await?
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    let kind = match saved["kind"].as_str() {
+        Some("claude") => Kind::Claude,
+        _ => Kind::Pi,
+    };
+    Ok((kind, saved["model"].as_str().unwrap_or_default().to_owned()))
 }
 
 /// A review's time limit when Settings sets none: 2 hours.
@@ -427,6 +451,14 @@ async fn update(pool: &SqlitePool, s: Settings) -> Result<Settings, AppError> {
         let value =
             serde_json::json!({ "claude": t.claude_command.trim(), "pi": t.pi_command.trim() });
         rows.push((TERMINALS, value.to_string()));
+    }
+    if let Some(r) = s.review_session.as_option() {
+        let kind = match r.kind.as_known() {
+            Some(AgentKind::AGENT_KIND_CLAUDE) => Kind::Claude,
+            _ => Kind::Pi,
+        };
+        let value = serde_json::json!({ "kind": kind.as_str(), "model": r.model.trim() });
+        rows.push((REVIEW_SESSION, value.to_string()));
     }
     if let Some(a) = s.agents.as_option() {
         let mut saved = Vec::new();
