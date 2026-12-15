@@ -5529,9 +5529,10 @@ async fn the_point_of_contact_decides_a_waiting_proposal_only_when_it_answers_ev
     waiting(&a, &session, "facts").await;
     let got = read(contact.clone()).await;
     assert!(got.contains("## Facts\n\n- "), "{got}");
+    // Approved with a comment, as a contact explains its decisions: still accepted, not a request for changes.
     let got = decide_as(
         contact.clone(),
-        json!({ "session": session, "decision": "approve", "feedback": "" }),
+        json!({ "session": session, "decision": "approve", "feedback": "Each fact is checkable." }),
     )
     .await;
     assert!(got.starts_with("decided"), "{got}");
