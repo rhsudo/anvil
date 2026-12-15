@@ -2021,7 +2021,7 @@ impl GoalsServer {
             .collect();
         let rows: Vec<String> = sqlx::query_scalar(
             "SELECT json FROM goal_stages WHERE goal_id = ? AND stage = 'facts' \
-             AND json_extract(json, '$.decision') = 'approved' ORDER BY n DESC LIMIT 1",
+             AND json_extract(json, '$.decision') IN ('approved', 'approved_with_feedback') ORDER BY n DESC LIMIT 1",
         )
         .bind(goal)
         .fetch_all(self.pool())
@@ -3088,7 +3088,7 @@ pub fn reply(kind: &str, answer: &Answer) -> String {
             }
             with_feedback(out)
         }
-        ("facts", Decision::DECISION_APPROVE) => {
+        ("facts", Decision::DECISION_APPROVE | Decision::DECISION_APPROVE_WITH_FEEDBACK) => {
             let mut out = String::from(
                 "accepted: the reader accepted these facts (edits included). Name them by id in the plan's \
                  Facts lines; every fact must be in a group.\n\n",
