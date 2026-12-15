@@ -95,3 +95,21 @@ test('model and thinking save together, a model pi no longer has still shows, a 
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status')).toHaveText('Saved');
 });
+
+test('review sessions run pi by default, and Claude Code with a model once saved', async ({ page }) => {
+	await page.goto('/?section=ai');
+	await expect(combobox(page, 'Review sessions run')).toHaveText('pi');
+	await choose(page, 'Review sessions run', 'Claude Code');
+	await page.getByLabel('Review session model').fill('opus');
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status')).toHaveText('Saved');
+	await page.reload();
+	await expect(combobox(page, 'Review sessions run')).toHaveText('Claude Code');
+	await expect(page.getByLabel('Review session model')).toHaveValue('opus');
+
+	// Back to the default the other specs expect.
+	await choose(page, 'Review sessions run', 'pi');
+	await page.getByLabel('Review session model').fill('');
+	await page.getByRole('button', { name: 'Save' }).click();
+	await expect(page.getByRole('status')).toHaveText('Saved');
+});

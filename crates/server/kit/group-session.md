@@ -57,7 +57,7 @@ When the work has to depart from the plan (a step is wrong, something is missing
 ## 5. Finish
 
 When every step passes and the tree is clean (everything committed), finish through Anvil before Close:
-1. Call **finish_group** with short notes for the pull request: what changed, and anything a reviewer should know. Anvil runs no test on this machine: it pushes the group's commits to the goal's PR (opening it as `WIP: <goal title>` when the goal has none), runs, the first time, one AI review of the group's commits while CI runs on the PR, and answers once both are done.
+1. Call **finish_group** with short notes for the pull request: what changed, and anything a reviewer should know. Anvil runs no test on this machine: it pushes the group's commits to the goal's PR (opening it as `WIP: <goal title>` when the goal has none), starts, the first time, a review session (a fresh, read-only session in the dock that reads the group's commits cold and checks its facts) while CI runs on the PR, and answers once both are done.
    - **Red CI:** the failing checks with their job ids. Read each with **job_log**, fix the cause, commit, and call finish_group again.
    - **Findings:** don't fix anything yet. Check each finding against the code, then call **record_verdicts** with a report: a verdict per finding (Confirmed / Partly / Not a bug / Intended), concise code evidence, and whether the change introduced it, it was there before, or it is deliberate scope.
 2. Fix every Confirmed and Partly finding, each with a test that fails without the fix, and commit. Not a bug and Intended are not fixed: their evidence is the record, and the reader can overrule on the PR.

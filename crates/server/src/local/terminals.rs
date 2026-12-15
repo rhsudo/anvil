@@ -114,6 +114,9 @@ pub const GROUP: &str = "group";
 /// A goal's verifier (goals/a-verifier-agent-per-goal-it-proves-each): after its last group, in the goal's worktree,
 /// fenced like setup (it changes no files), proving the goal's facts.
 pub const VERIFY: &str = "verify";
+/// A group's review session (.ai/review-session.md): started by finish_group in the group's worktree, fenced like the
+/// verifier (it changes no files and builds nothing), reviewing the group's own commits and facts.
+pub const REVIEW: &str = "review";
 /// A repository's session: one per CLI per repository, started by the reader, driving goals and groups itself.
 pub const REPO: &str = "repo";
 
@@ -348,7 +351,7 @@ impl Terminals {
             return None;
         }
         let row: Option<(String, String, String)> = sqlx::query_as(
-            "SELECT purpose, kind, cwd FROM terminals WHERE id = ? AND purpose IN ('', ?, ?, ?, ?, ?) AND kind != 'shell' \
+            "SELECT purpose, kind, cwd FROM terminals WHERE id = ? AND purpose IN ('', ?, ?, ?, ?, ?, ?) AND kind != 'shell' \
              AND ended_ms IS NULL",
         )
         .bind(id)
@@ -356,6 +359,7 @@ impl Terminals {
         .bind(SETUP)
         .bind(GROUP)
         .bind(VERIFY)
+        .bind(REVIEW)
         .bind(REPO)
         .fetch_optional(&self.shared.pool)
         .await
@@ -1156,9 +1160,9 @@ impl TerminalsServer {
             .ok_or_else(|| AppError::Invalid(format!("Unknown terminal kind: {kind}")))?;
         let purpose = match purpose {
             "" => "",
-            ISSUE | SETUP | GROUP | VERIFY | REPO if kind == Kind::Shell => {
+            ISSUE | SETUP | GROUP | VERIFY | REVIEW | REPO if kind == Kind::Shell => {
                 return Err(AppError::Invalid(
-                    "A shell cannot run a New issue, goal setup, group, verifier or repository session."
+                    "A shell cannot run a New issue, goal setup, group, verifier, review or repository session."
                         .into(),
                 ));
             }
@@ -1166,6 +1170,7 @@ impl TerminalsServer {
             SETUP => SETUP,
             GROUP => GROUP,
             VERIFY => VERIFY,
+            REVIEW => REVIEW,
             REPO => REPO,
             other => return Err(AppError::Invalid(format!("Unknown purpose: {other}"))),
         };

@@ -874,3 +874,20 @@ The reader queues issues and answers the inbox; agents do the rest. It replaces 
   with its own issue when its PR merges.
 - **Later:** pacing by usage limits (ANVI-108). A usage limit only shows today as a session that exits soon after it
   starts, or one that stops: both reach the inbox.
+
+## A group's review is a review session (decided 2026-12-15)
+
+Supersedes the pi review in "finish_group goes through the PR's CI" above, for goals' groups only: the Local and Pull
+requests pages' AI review, and running it by tool or code, are unchanged.
+- *What runs:* finish_group starts a `review` purpose session in the group's worktree: a fresh session in the dock,
+  visible and stoppable, fenced read-only like the verifier and given no build folders. pi by default (Settings › AI
+  model), or the CLI and model Settings › AI › Review sessions names. The review time limit (Settings › AI) stops it.
+- *What it sees:* the group's commit range, its facts and its steps with the check Anvil ran for each and its output.
+  Never the plan's prose, the PR description, the brief or a builder's notes: it reads cold.
+- *Review reads, Anvil runs:* it runs no build or test; the step checks and CI are Anvil's. It judges whether those
+  checks prove the group's facts.
+- *One report:* `record_review` takes the pi review's JSON (validated the same way) and a verdict per group fact; a
+  rejected fact becomes an important finding. The findings take the pi review's place in the group's checkpoint, so
+  `record_verdicts`, the merge gates and the PR's text read them unchanged. Anvil ends the session once it records.
+- *Why:* one-group pi reviews in the model queue ran past two hours and were invisible from the dock; the standard
+  workflow (plan / act / review) wants review as its own isolated session.

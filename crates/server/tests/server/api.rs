@@ -61,6 +61,13 @@ async fn settings_survive_reopening_the_database() {
             ..Default::default()
         }
         .into(),
+        // Review sessions run Claude Code with a model of the reader's choosing (pi by default, below).
+        review_session: Agent {
+            kind: AgentKind::AGENT_KIND_CLAUDE.into(),
+            model: "opus".into(),
+            ..Default::default()
+        }
+        .into(),
         ..Default::default()
     };
 
@@ -186,6 +193,7 @@ async fn health_and_settings_over_http() {
         "briefings": {},
         "modelCalls": {"atOnce": 1},
         "reviewLimit": {"minutes": 120},
+        "reviewSession": {"kind": "AGENT_KIND_PI"},
         "terminals": {},
         "agents": {}
     }});

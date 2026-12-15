@@ -35,6 +35,9 @@ message Settings {
   Agents agents = 10;
   // How long one AI review may run. Unset in an update: left as it is.
   ReviewLimit review_limit = 11;
+  // The CLI and model a group's review session runs (.ai/review-session.md): pi by default; an empty model is Settings
+  // › AI's for pi, the CLI's own default for Claude Code. Unset in an update: left as it is.
+  Agent review_session = 12;
 }
 // How long one AI review (a PR's, a folder's or a group's at finish) may run before Anvil ends it, in minutes; 0 means
 // the default, 120.

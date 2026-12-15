@@ -11,8 +11,8 @@ use super::{call, serve_with, stream};
 /// An agent CLI stand-in that only waits: the test calls the MCP server itself (`anvil mcp`), as the CLI would.
 pub const FAKE: &str = "sh -c 'exec cat' fake";
 
-/// pi for finish_group's review: the fake, answering with the reply in `review.txt` (CLEAN unless a test writes
-/// another).
+/// The fake pi, for the AI the tests still run through it. finish_group's review is a review session now, answered by
+/// `reviewer` with the review in `review.txt` (CLEAN unless a test writes another).
 pub const FAKE_PI: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../tests/fake-pi/fake-pi.mjs"
@@ -23,6 +23,8 @@ pub const MODELS: &str = concat!(
 );
 pub const CLEAN: &str = "Read the diff.\n<anvil-review:{NONCE}>\n{\"findings\": [], \"summary\": {\"correctness\": \
                      \"Correct\", \"explanation\": \"Fine.\", \"confidence\": 0.9}}\n</anvil-review:{NONCE}>\n";
+/// A reply the review sessions' stand-in leaves unanswered: the session runs until it is stopped.
+pub const SILENT: &str = "Still reading.";
 /// One important finding.
 pub const FINDING: &str = "Read the diff.\n<anvil-review:{NONCE}>\n{\"findings\": [{\"file\": \"a.txt\", \"line\": 1, \
                        \"end_line\": 1, \"severity\": \"important\", \"description\": \"a.txt loses its first value.\", \
@@ -42,6 +44,11 @@ impl Anvil {
     /// What the fake pi answers finish_group's next review with.
     pub fn review_reply(&self, reply: &str) {
         std::fs::write(self.dir.path().join("review.txt"), reply).unwrap();
+    }
+
+    /// The review sessions finish_group started, one JSON line each (`session`, `prompt`: its brief).
+    pub fn reviews(&self) -> String {
+        std::fs::read_to_string(self.dir.path().join("reviews.jsonl")).unwrap_or_default()
     }
 
     /// The prompts the fake pi was sent.
@@ -123,12 +130,96 @@ pub async fn setup_with(env: &[(&str, &str)]) -> Anvil {
     )
     .await;
     assert_eq!(status, 200);
+    tokio::spawn(reviewer(base.clone(), dir.path().to_owned()));
     Anvil {
         dir,
         base,
         work: tempfile::tempdir().unwrap(),
         outbox,
         notify,
+    }
+}
+
+/// The review sessions' stand-in (a review session runs the fake CLI, which only waits): it answers each one once, as
+/// its CLI would, with `record_review`: the findings in `review.txt` (the pi review's reply, between its markers) and
+/// APPROVE for each fact its brief names. A `review.txt` with no markers is not answered: the session runs on. Each
+/// review session it saw is a line of `reviews.jsonl`, with its brief.
+async fn reviewer(base: String, dir: std::path::PathBuf) {
+    let mut rx = stream(&base, "TerminalService/WatchTerminals", json!({})).await;
+    let mut seen = std::collections::HashSet::new();
+    while let Some(m) = rx.recv().await {
+        for s in m["sessions"].as_array().into_iter().flatten() {
+            let id = s["id"].as_str().unwrap_or_default().to_owned();
+            if s["purpose"] != "review" || s["state"] != "running" || !seen.insert(id.clone()) {
+                continue;
+            }
+            let prompt = s["prompt"].as_str().unwrap_or_default();
+            let line = json!({ "session": id, "prompt": prompt }).to_string() + "\n";
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.join("reviews.jsonl"))
+                .and_then(|mut f| std::io::Write::write_all(&mut f, line.as_bytes()))
+                .unwrap();
+            let reply = std::fs::read_to_string(dir.join("review.txt")).unwrap_or_default();
+            let Some(args) = review_args(&reply, prompt) else {
+                continue;
+            };
+            let (socket, token) = (dir.join("anvil.sock"), dir.join("cli/mcp-token"));
+            tokio::spawn(async move {
+                let token = std::fs::read_to_string(token).unwrap_or_default();
+                let r = mcp(&socket, &token, &id, "record_review", args).await;
+                if !r.starts_with("recorded") {
+                    eprintln!("the review stand-in's record_review for {id} was refused: {r}");
+                }
+            });
+        }
+    }
+}
+
+/// `record_review`'s arguments for a pi-style `reply` (its JSON between the markers; `None` without them), approving
+/// each fact the session's brief (`prompt`) names.
+fn review_args(reply: &str, prompt: &str) -> Option<Value> {
+    let output = reply
+        .split_once("<anvil-review:{NONCE}>")
+        .and_then(|(_, r)| r.split_once("</anvil-review:{NONCE}>"))
+        .and_then(|(j, _)| serde_json::from_str::<Value>(j.trim()).ok())?;
+    let facts: Vec<Value> = prompt
+        .split_once("## The group's facts\n\n")
+        .map(|(_, r)| r.split("\n\n").next().unwrap_or_default())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.strip_prefix("- ")?.split_once(": "))
+        .map(|(id, _)| json!({ "id": id, "verdict": "APPROVE", "evidence": "Its test." }))
+        .collect();
+    Some(json!({ "output": output, "facts": facts }))
+}
+
+impl Anvil {
+    /// The `nth` review session finish_group started (from 0), once the stand-in saw it: its id and brief.
+    pub async fn review_session(&self, nth: usize) -> (String, String) {
+        let wait = async {
+            loop {
+                if let Some(l) = self.reviews().lines().nth(nth) {
+                    let v: Value = serde_json::from_str(l).unwrap();
+                    return (
+                        v["session"].as_str().unwrap().to_owned(),
+                        v["prompt"].as_str().unwrap().to_owned(),
+                    );
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), wait)
+            .await
+            .expect("no review session started")
+    }
+
+    /// Answers the `nth` review session with a pi-style `reply`, as its CLI would: record_review's answer.
+    pub async fn answer_review(&self, nth: usize, reply: &str) -> String {
+        let (id, prompt) = self.review_session(nth).await;
+        let args = review_args(reply, &prompt).expect("a reply with its markers");
+        mcp(&self.socket(), &self.token(), &id, "record_review", args).await
     }
 }
 

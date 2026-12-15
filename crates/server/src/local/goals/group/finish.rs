@@ -9,10 +9,8 @@ use crate::local::spans;
 use tokio::sync::watch;
 
 use super::*;
-use crate::ai::review::{AiReviews, Options};
 use crate::otp::Handle;
 use crate::review::pr::{GetChecks, PrActor};
-use anvil_core::ai::review::{REVIEW_APPROVED, REVIEW_DENIED_SUFFIX};
 
 /// What a finish_group call runs: the first, CI and the review; after the verdicts, CI only.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -189,17 +187,6 @@ pub(in crate::local::goals) fn shown(
     )
 }
 
-/// Whether the review's last result is of one of `heads` (see `heads_of`).
-fn reviewed_at(state: &crate::proto::anvil::v1::WatchAiReviewResponse, heads: &[String]) -> bool {
-    state
-        .result
-        .as_option()
-        .is_some_and(|r| heads.contains(&r.head_sha))
-}
-
-/// The heads a review of this worktree at this commit is stored under: the commit (a committed review), and the
-/// working tree's token (the Local page's default, All changes). The tree is clean here, and its token hashes the
-/// commit, so either names this commit's changes.
 /// The last of the merges of the default branch that open the group's own line since `base` (a conflict at start left
 /// them to the session): the group's work starts after it. None when its line doesn't open with one, so a merge of
 /// main after the group's own commits never moves the base past them.
@@ -232,68 +219,6 @@ async fn synced_base(worktree: &str, base: &str) -> Result<Option<String>, AppEr
     Ok(found)
 }
 
-async fn heads_of(worktree: &str, base: &str, head: &str) -> Result<Vec<String>, AppError> {
-    let all = crate::local::local_ref(&crate::proto::anvil::v1::LocalRef {
-        path: worktree.to_owned(),
-        mode: "all".into(),
-        base: base.to_owned(),
-        ..Default::default()
-    })?;
-    let all = crate::local::resolve(&all).await?;
-    Ok(vec![head.to_owned(), all.after])
-}
-
-/// The group's review at `heads`, by its key, and whether this call started it: one already written for these heads
-/// is kept and one running is joined (however it was started: a
-/// review the reader ran on the worktree counts); otherwise one starts.
-async fn review_at(
-    ai: &AiReviews,
-    worktree: &str,
-    base: &str,
-    heads: &[String],
-) -> Result<(String, bool), AppError> {
-    let r = crate::proto::anvil::v1::LocalRef {
-        path: worktree.to_owned(),
-        mode: "committed".into(),
-        base: base.to_owned(),
-        ..Default::default()
-    };
-    let key = crate::local::local_ref(&r)?.key();
-    let (_, rx) = ai.watch(&key, 0).await?;
-    {
-        use crate::proto::anvil::v1::watch_ai_review_response::State;
-        // A running review is joined and a written one kept; a failed one runs again, as its error says.
-        let now = rx.borrow();
-        if matches!(now.state, Some(State::Running(_))) || reviewed_at(&now, heads) {
-            return Ok((key, false));
-        }
-    }
-    let setup = ai.setup(&key).await?;
-    if !setup.unavailable.is_empty() {
-        return Err(AppError::Precondition(format!(
-            "The review cannot run: {}",
-            setup.unavailable
-        )));
-    }
-    let o = setup.options.as_option().cloned().unwrap_or_default();
-    let model = if o.model.is_empty() {
-        setup
-            .models
-            .first()
-            .map(|m| m.id.clone())
-            .unwrap_or_default()
-    } else {
-        o.model
-    };
-    let options = Options {
-        model,
-        thinking: o.thinking,
-        prompt: o.prompt,
-    };
-    ai.start(&key, 0, options).await?;
-    Ok((key, true))
-}
-
 fn stopped() -> AppError {
     AppError::Precondition(
         "Stopped by the reader: finish_group ended. Wait for the reader before calling it again."
@@ -319,8 +244,8 @@ struct Ending {
     session: String,
     goal: String,
     n: i64,
-    /// The review running, by its key.
-    review: Option<(AiReviews, String)>,
+    /// The review session running.
+    review: Option<String>,
     /// Ended in the call: nothing left for the drop.
     ended: bool,
 }
@@ -341,17 +266,11 @@ impl Ending {
 }
 
 /// What a finish leaves: its review stopped, the goal free.
-async fn end(
-    goals: Goals,
-    session: String,
-    goal: String,
-    n: i64,
-    review: Option<(AiReviews, String)>,
-) {
-    if let Some((ai, key)) = review
-        && let Err(e) = ai.cancel(&key, 0).await
+async fn end(goals: Goals, session: String, goal: String, n: i64, review: Option<String>) {
+    if let Some(session) = review
+        && let Err(e) = goals.stop_review(&session).await
     {
-        eprintln!("anvil: stopping finish_group's review failed: {e:?}");
+        eprintln!("anvil: stopping finish_group's review session failed: {e:?}");
     }
     goals.finish_end(&session, &goal, n).await;
 }
@@ -385,7 +304,6 @@ green.";
 /// it must fix first, or why Anvil refused.
 pub async fn finish_group(
     goals: &Goals,
-    ai: &AiReviews,
     pr: &Handle<PrActor>,
     session: &str,
     notes: &str,
@@ -400,7 +318,7 @@ pub async fn finish_group(
         review: None,
         ended: false,
     };
-    let done = finish(goals, ai, pr, session, job, &mut ending).await;
+    let done = finish(goals, pr, session, job, &mut ending).await;
     ending.end().await;
     let span = spans::Span::Finish {
         refused: done.is_err(),
@@ -501,7 +419,6 @@ pub(in crate::local::goals) async fn ci_at(
 
 async fn finish(
     goals: &Goals,
-    ai: &AiReviews,
     pr: &Handle<PrActor>,
     session: &str,
     mut job: Job,
@@ -532,24 +449,24 @@ async fn finish(
         local: repo.is_none(),
     };
     spans::ran(&job.pool, span, &job.goal, job.n, &head, pushing).await;
-    // The review runs while CI does (pi on a model, CI on Forgejo); Stop ends both with the call.
-    let heads = heads_of(&worktree, &base, &head).await?;
+    // The review session runs while CI does (a session in the dock, CI on Forgejo); Stop ends both with the call.
     let reviewing = spans::now_ms();
     let review = match job.round {
         Round::Review => {
-            let (key, started) = review_at(ai, &worktree, &base, &heads).await?;
-            ending.review = Some((ai.clone(), key.clone()));
-            Some((key, started))
+            let session = goals
+                .start_review(&job.goal, job.n, &worktree, &base, &head)
+                .await?;
+            ending.review = Some(session.clone());
+            Some(session)
         }
         Round::Retest => None,
     };
+    let limit = crate::actors::review_minutes(&job.pool).await?;
     goals.finish_step(session, &job, Step::Phase("ci")).await?;
     let (pool, goal, n) = (job.pool.clone(), job.goal.clone(), job.n);
     let reviewed = async {
         let got = match review {
-            Some((key, started)) => reviewed(ai, &worktree, &base, &heads, key, started)
-                .await
-                .map(Some),
+            Some(session) => reviewed(goals, &session, limit).await.map(Some),
             None => return Ok(None),
         };
         let outcome = match &got {
@@ -628,72 +545,34 @@ async fn finish(
     }
 }
 
+/// The review session's findings once it records them ('' when it found nothing). One that runs past the review time
+/// limit (Settings › AI) is stopped, and one that ends without recording fails the call: finish_group runs a new one.
+async fn reviewed(goals: &Goals, session: &str, minutes: u32) -> Result<String, AppError> {
+    let until = tokio::time::Instant::now() + Duration::from_secs(u64::from(minutes) * 60);
+    loop {
+        if let Some(findings) = goals.review_result(session).await? {
+            return Ok(findings);
+        }
+        if tokio::time::Instant::now() >= until {
+            goals.stop_review(session).await?;
+            return Err(AppError::Precondition(format!(
+                "The review session did not finish within {minutes} min (Settings › AI › Review time limit), and \
+                 Anvil stopped it. Call finish_group again to run a new one."
+            )));
+        }
+        tokio::time::sleep(REVIEW_POLL).await;
+    }
+}
+
+/// How often finish_group looks for the review session's report.
+const REVIEW_POLL: Duration = Duration::from_millis(500);
+
 /// What a passing CI says.
 fn passed(ci: Ci) -> &'static str {
     match ci {
         Ci::Green => "CI is green at the head",
         _ => "there is no CI for this commit",
     }
-}
-
-/// The review at `heads` once it has written, as findings ('' when it found nothing). A review joined while it ran
-/// may be of an older head: then one runs at this head, once. One this call started that ends without a result
-/// (stopped from the model queue) ends the call: nothing is left running unwatched.
-async fn reviewed(
-    ai: &AiReviews,
-    worktree: &str,
-    base: &str,
-    heads: &[String],
-    key: String,
-    mut started: bool,
-) -> Result<String, AppError> {
-    loop {
-        let (_, mut rx) = ai.watch(&key, 0).await?;
-        loop {
-            {
-                use crate::proto::anvil::v1::watch_ai_review_response::State;
-                match &rx.borrow_and_update().state {
-                    Some(State::Running(_)) => {}
-                    Some(State::Failed(f)) => {
-                        // An answer Anvil couldn't read may still hold the findings (bug 3a68b908): the session reads
-                        // them here, as running it again replaces this run.
-                        let answer = match f.answer.trim() {
-                            "" => String::new(),
-                            a => format!("\n\nIts answer, which Anvil couldn't read:\n\n{a}"),
-                        };
-                        return Err(AppError::Precondition(format!(
-                            "The review failed: {}. Call finish_group again to run it again.{answer}",
-                            f.message
-                        )));
-                    }
-                    None => break,
-                }
-            }
-            rx.changed()
-                .await
-                .map_err(|_| AppError::Precondition("The review ended without a result.".into()))?;
-        }
-        if reviewed_at(&rx.borrow(), heads) {
-            break;
-        }
-        if started {
-            return Err(AppError::Precondition(
-                "The review ended without a result for this commit (stopped?). Call finish_group again to run it \
-                 again."
-                    .into(),
-            ));
-        }
-        (_, started) = review_at(ai, worktree, base, heads).await?;
-    }
-    let md = ai.markdown(&key, 0).await?;
-    Ok(if md == REVIEW_APPROVED {
-        String::new()
-    } else {
-        md.strip_suffix(REVIEW_DENIED_SUFFIX)
-            .unwrap_or(&md)
-            .trim()
-            .to_owned()
-    })
 }
 
 impl GoalsServer {

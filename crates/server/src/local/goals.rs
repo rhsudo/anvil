@@ -3,6 +3,7 @@
 //! reader, and every proposal and decision is kept as a stage. Close stores the approved plan's groups and steps.
 
 mod group;
+mod review;
 mod verify;
 mod work;
 
@@ -883,6 +884,56 @@ impl Goals {
         self.group_status(session).await
     }
 
+    /// finish_group's review: a review session for group `n` at `head` (.ai/review-session.md). Its id.
+    pub async fn start_review(
+        &self,
+        goal: &str,
+        n: i64,
+        worktree: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<String, AppError> {
+        let msg = goal::StartReview {
+            goal: goal.to_owned(),
+            n,
+            worktree: worktree.to_owned(),
+            base: base.to_owned(),
+            head: head.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// `record_review`, from the review session.
+    pub async fn record_review(
+        &self,
+        session: &str,
+        output: Value,
+        facts: Value,
+    ) -> Result<(), AppError> {
+        let msg = goal::RecordReview {
+            session: session.to_owned(),
+            output,
+            facts,
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// A review session's findings once recorded, `None` while it runs.
+    pub async fn review_result(&self, session: &str) -> Result<Option<String>, AppError> {
+        let msg = goal::ReviewResult {
+            session: session.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Ends a review session that hasn't recorded its review.
+    pub async fn stop_review(&self, session: &str) -> Result<(), AppError> {
+        let msg = goal::StopReview {
+            session: session.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
     /// After the goal's last group closes: a verifier session in the goal's worktree, run by `kind`. Its id.
     pub async fn start_verify(&self, goal_id: &str, kind: &str) -> Result<String, AppError> {
         let msg = goal::StartVerify {
@@ -1263,6 +1314,29 @@ pub mod goal {
     pub struct CancelGroup {
         pub session: String,
     }
+    /// A review session for group `n` at `head`, in its worktree: the session's id (one recorded or running at that
+    /// head is reused).
+    pub struct StartReview {
+        pub goal: String,
+        pub n: i64,
+        pub worktree: String,
+        pub base: String,
+        pub head: String,
+    }
+    /// A review session's `record_review`: its review and its verdicts on the group's facts.
+    pub struct RecordReview {
+        pub session: String,
+        pub output: serde_json::Value,
+        pub facts: serde_json::Value,
+    }
+    /// A review session's findings once recorded (`''`: none), `None` while it runs, refused once it ended without.
+    pub struct ReviewResult {
+        pub session: String,
+    }
+    /// Ends a review session that hasn't recorded (finish_group stopped, or past its time limit).
+    pub struct StopReview {
+        pub session: String,
+    }
     /// A verifier round for the goal, in its worktree, run by `kind`.
     pub struct StartVerify {
         pub goal_id: String,
@@ -1402,6 +1476,10 @@ pub mod goal {
         CloseGroup => Result<Option<(String, String)>, AppError>, timeout = INFINITY;
         CancelGroup => Result<(), AppError>, timeout = INFINITY;
         StartVerify => Result<String, AppError>, timeout = INFINITY;
+        StartReview => Result<String, AppError>, timeout = INFINITY;
+        RecordReview => Result<(), AppError>, timeout = INFINITY;
+        ReviewResult => Result<Option<String>, AppError>, timeout = INFINITY;
+        StopReview => Result<(), AppError>, timeout = INFINITY;
         VerifyRound => Result<super::verify::Round, AppError>, timeout = INFINITY;
         RecordRound => Result<(), AppError>, timeout = INFINITY;
         StopRound => Result<(), AppError>, timeout = INFINITY;
