@@ -33,6 +33,13 @@ message Settings {
   Terminals terminals = 9;
   // The agents that take queued work, in turn. Unset in an update: left as it is.
   Agents agents = 10;
+  // How long one AI review may run. Unset in an update: left as it is.
+  ReviewLimit review_limit = 11;
+}
+// How long one AI review (a PR's, a folder's or a group's at finish) may run before Anvil ends it, in minutes; 0 means
+// the default, 120.
+message ReviewLimit {
+  uint32 minutes = 1;
 }
 
 // The ordered agent list: each queued goal is run by the next agent in turn.

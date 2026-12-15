@@ -33,6 +33,7 @@
 	const briefLevels = $derived(models.find((m) => m.id === briefModel)?.thinking ?? []);
 	/** How many model calls run at once (G8). */
 	let modelCalls = $state('1');
+	let reviewMinutes = $state('120');
 	/** The commands agent terminals start; empty runs `claude` or `pi` from PATH. */
 	let claudeCommand = $state('');
 	let piCommand = $state('');
@@ -149,7 +150,7 @@
 	const fields = (): Record<string, string[]> => ({
 		Connection: [baseUrl, watched, inactivityDays],
 		'Job logs': [logDays, logMb],
-		AI: [aiModel, aiThinking, modelCalls],
+		AI: [aiModel, aiThinking, modelCalls, reviewMinutes],
 		Briefings: [briefModel, briefThinking],
 		Terminals: [claudeCommand, piCommand, JSON.stringify(agents), String(contact), String(contactDecides), String(contactMerges)]
 	});
@@ -228,6 +229,7 @@
 		briefModel = s?.briefings?.model ?? '';
 		briefThinking = s?.briefings?.thinking ?? '';
 		modelCalls = String(s?.modelCalls?.atOnce || 1);
+		reviewMinutes = String(s?.reviewLimit?.minutes || 120);
 		claudeCommand = s?.terminals?.claudeCommand ?? '';
 		piCommand = s?.terminals?.piCommand ?? '';
 		agents = (s?.agents?.agents ?? []).map((a) => ({ kind: a.kind, model: a.model }));
@@ -272,6 +274,7 @@
 					ai: { model: aiModel, thinking: !aiLevels.length || aiLevels.includes(aiThinking) ? aiThinking : '' },
 					briefings: { model: briefModel, thinking: !briefLevels.length || briefLevels.includes(briefThinking) ? briefThinking : '' },
 					modelCalls: { atOnce: Number(modelCalls) || 1 },
+					reviewLimit: { minutes: Number(reviewMinutes) || 120 },
 					terminals: { claudeCommand, piCommand },
 					agents: { agents, contact, contactDecides: contact !== AgentKind.UNSPECIFIED && contactDecides, contactMerges: contact !== AgentKind.UNSPECIFIED && contactDecides && contactMerges }
 				}
@@ -364,6 +367,18 @@
 					label="Calls at once per model"
 					help="Different models run side by side. Calls to the same model beyond this wait their turn: chats, reviews and guides go ahead of pictures and briefings."
 					bind:value={modelCalls}
+					disabled={!loaded}
+				/>
+				<TextField
+					layout="row"
+					form="settings-form"
+					id="review-minutes"
+					type="number"
+					min={1}
+					max={1440}
+					label="Review time limit (minutes)"
+					help="How long one AI review may run before Anvil ends it: a PR's, a folder's, or a goal group's at finish. Stop ends it sooner."
+					bind:value={reviewMinutes}
 					disabled={!loaded}
 				/>
 			{:else if section.title === 'Briefings'}
