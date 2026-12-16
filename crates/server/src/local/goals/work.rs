@@ -17,6 +17,7 @@ use crate::proto::anvil::v1::{
     Agent, AgentKind, Orchestration, WatchTerminalsResponse, WatchWorkResponse, WorkItem,
     WorkRepository, WorkState,
 };
+use anvil_core::local::goal::Progress;
 use anvil_core::local::terminal::Kind;
 use tokio::sync::watch;
 
@@ -33,7 +34,7 @@ const BUDGET: i64 = 6;
 
 /// An item's state, as `work_queue.state` stores it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Stage {
+pub(super) enum Stage {
     Queued,
     /// Its goal runs.
     Running,
@@ -42,7 +43,7 @@ enum Stage {
 }
 
 impl Stage {
-    fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::Queued => "queued",
             Self::Running => "running",
@@ -74,9 +75,10 @@ impl GoalsServer {
     /// The queue as the page shows it: each repository's running item, then its queued ones, in order.
     pub(super) async fn work_list(&self) -> Result<WatchWorkResponse, sqlx::Error> {
         let rows: Vec<ListRow> = sqlx::query_as(
-            "SELECT w.cwd, w.issue_id, i.title, w.state, w.goal_id, k.itsaplan_key, w.one_shot, w.reader_merges \
-             FROM work_queue w \
+            "SELECT w.cwd, w.issue_id, i.title, w.state, w.goal_id, k.itsaplan_key, w.one_shot, w.reader_merges, \
+             COALESCE(g.progress, '') AS goal_progress FROM work_queue w \
              JOIN issues i ON i.id = w.issue_id LEFT JOIN itsaplan_issues k ON k.issue_id = w.issue_id \
+             LEFT JOIN goals g ON g.id = w.goal_id \
              WHERE w.state != ? ORDER BY w.cwd, w.position",
         )
         .bind(Stage::Done.as_str())
@@ -92,6 +94,7 @@ impl GoalsServer {
             itsaplan_key: key,
             one_shot,
             reader_merges,
+            goal_progress,
         } in rows
         {
             if out.repositories.last().is_none_or(|r| r.cwd != cwd) {
@@ -113,6 +116,7 @@ impl GoalsServer {
                     goal_id,
                     one_shot,
                     reader_merges,
+                    goal_progress,
                     ..Default::default()
                 });
             }
@@ -600,6 +604,25 @@ impl GoalsServer {
 
     async fn remove_work(&self, issue_id: &str) -> Result<(), AppError> {
         self.queued_cwd(issue_id).await?;
+        // Its goal set up ahead goes with it, as Cancel on its setup: the session ends, the goal is cancelled.
+        let ahead: Option<(String, String)> = sqlx::query_as(
+            "SELECT g.session_id, g.progress FROM work_queue w JOIN goals g ON g.id = w.goal_id \
+             WHERE w.issue_id = ? AND w.state = ?",
+        )
+        .bind(issue_id)
+        .bind(Stage::Queued.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some((session, progress)) = ahead {
+            match Progress::parse(&progress) {
+                Some(Progress::Setup) => {
+                    self.terminals.end(&session, "cancelled").await?;
+                    self.cancel_setup(&session).await?;
+                }
+                Some(Progress::FactsAccepted) => self.cancel_setup(&session).await?,
+                _ => {}
+            }
+        }
         let mut tx = crate::begin(&self.pool).await?;
         sqlx::query("DELETE FROM work_queue WHERE issue_id = ?")
             .bind(issue_id)
@@ -636,8 +659,11 @@ impl GoalsServer {
         for issue in issues.iter().filter(|i| **i != own) {
             let there: Option<(String, Option<String>, bool)> = sqlx::query_as(
                 "SELECT cwd, state, EXISTS (SELECT 1 FROM goals g WHERE g.issue_id = issues.id \
-                 AND g.progress IN ('setup', 'ready')) FROM issues WHERE id = ?",
+                 AND g.progress IN (?, ?, ?)) FROM issues WHERE id = ?",
             )
+            .bind(Progress::Setup.as_str())
+            .bind(Progress::FactsAccepted.as_str())
+            .bind(Progress::Ready.as_str())
             .bind(issue)
             .fetch_optional(&mut *tx)
             .await?;
@@ -993,6 +1019,7 @@ struct ListRow {
     itsaplan_key: Option<String>,
     one_shot: bool,
     reader_merges: bool,
+    goal_progress: String,
 }
 
 /// A running item and what its goal says now.
@@ -1039,6 +1066,8 @@ impl GoalsServer {
                 Settled::Skipped => skipped = Some(r.agent),
             }
         }
+        busy_agents.extend(self.settle_ahead(&agents, me).await?);
+        let mut head_waits = false;
         let heads: Vec<(String, String, bool)> = sqlx::query_as(
             "SELECT cwd, issue_id, one_shot FROM work_queue w WHERE state = ?1 AND position = \
              (SELECT MIN(position) FROM work_queue x WHERE x.cwd = w.cwd AND x.state = ?1) ORDER BY cwd",
@@ -1057,8 +1086,16 @@ impl GoalsServer {
                     None => continue,
                 }
             }
+            // Set up ahead: its session still runs, or its accepted facts wait for this turn's session.
+            let ahead = match self.ahead_goal(&issue_id).await? {
+                Some((_, Progress::Setup)) => continue,
+                Some((goal, _)) => Some(goal),
+                None => None,
+            };
             // The reader set up its goal already: the queue runs that one, with no agent of its own.
-            if let Some(goal) = self.live_goal(&issue_id).await? {
+            if ahead.is_none()
+                && let Some(goal) = self.live_goal(&issue_id).await?
+            {
                 self.adopt(&issue_id, &goal).await?;
                 continue;
             }
@@ -1087,10 +1124,23 @@ impl GoalsServer {
                     }
                     Ready::Yes => {}
                 }
-                // The issue itself can't start (closed, or a goal of its own already): it leaves the queue.
-                match self.startable(&issue_id).await {
-                    Ok(_) => {}
+                // The issue itself can't start (closed, or a goal of its own already): it leaves the queue, and a goal
+                // set up ahead for it is cancelled.
+                let check = match &ahead {
+                    Some(_) => self.workable(&issue_id).await.map(drop),
+                    None => self.startable(&issue_id).await.map(drop),
+                };
+                match check {
+                    Ok(()) => {}
                     Err(AppError::Invalid(why) | AppError::Precondition(why)) => {
+                        if let Some(goal) = &ahead {
+                            let session: String =
+                                sqlx::query_scalar("SELECT session_id FROM goals WHERE id = ?")
+                                    .bind(goal)
+                                    .fetch_one(&self.pool)
+                                    .await?;
+                            self.cancel_setup(&session).await?;
+                        }
                         let body = format!("Issue {issue_id} left the work queue: {why}");
                         self.post(&cwd, "A queued issue couldn't start", &body)
                             .await;
@@ -1102,13 +1152,17 @@ impl GoalsServer {
                 }
                 let kind = kind_of(agent).as_str();
                 // A one-shot is a ready goal of one group: `settle` starts that group, as a goal's group 1.
-                let goal = match one_shot {
-                    true => self
+                let goal = match (&ahead, one_shot) {
+                    (Some(goal), _) => self
+                        .start_turn(goal, kind, &agent.model)
+                        .await
+                        .map(|_| goal.clone()),
+                    (None, true) => self
                         .one_shot_goal(&issue_id, kind, false)
                         .await
                         .map(|(id, _)| id),
-                    false => self
-                        .start_setup(&issue_id, kind, &agent.model, None)
+                    (None, false) => self
+                        .start_setup(&issue_id, kind, &agent.model, None, false)
                         .await
                         .map(|(goal, _)| goal.id),
                 };
@@ -1130,23 +1184,167 @@ impl GoalsServer {
                     }
                 }
             }
+            head_waits |= !started;
             if !started && busy_agents.len() as i64 >= n {
                 break;
+            }
+        }
+        // Heads first: no setup ahead while a repository's head waits for an agent.
+        if head_waits {
+            return Ok(());
+        }
+        self.start_ahead(&agents, &mut busy_agents, me).await
+    }
+
+    /// The agents of ahead setups still running. One whose session keeps crashing is cancelled, its agent skipped.
+    async fn settle_ahead(
+        &mut self,
+        agents: &[Agent],
+        me: &Ctx<Self>,
+    ) -> Result<Vec<i64>, AppError> {
+        let rows: Vec<(i64, String, String)> = sqlx::query_as(
+            "SELECT w.agent, g.session_id, w.cwd FROM work_queue w JOIN goals g ON g.id = w.goal_id \
+             WHERE w.state = ? AND g.progress = ? AND w.agent IS NOT NULL",
+        )
+        .bind(Stage::Queued.as_str())
+        .bind(Progress::Setup.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        let mut busy = vec![];
+        for (agent, session, cwd) in rows {
+            let crashed = self
+                .terminals
+                .watch()
+                .borrow()
+                .sessions
+                .iter()
+                .any(|s| s.id == session && s.state == "crashing");
+            if !crashed {
+                busy.push(agent);
+                continue;
+            }
+            self.cancel_setup(&session).await?;
+            if let Some(a) = usize::try_from(agent).ok().and_then(|i| agents.get(i)) {
+                let why = "its session kept exiting right after it started";
+                self.unable(agent, a, why, &cwd, me).await?;
+            }
+        }
+        Ok(busy)
+    }
+
+    /// A queued issue's ahead goal and its progress, while it is set up or waits with accepted facts.
+    async fn ahead_goal(&self, issue_id: &str) -> Result<Option<(String, Progress)>, sqlx::Error> {
+        let row: Option<(String, String)> = sqlx::query_as(
+            "SELECT g.id, g.progress FROM work_queue w JOIN goals g ON g.id = w.goal_id \
+             WHERE w.issue_id = ? AND w.state = ? AND g.progress IN (?, ?)",
+        )
+        .bind(issue_id)
+        .bind(Stage::Queued.as_str())
+        .bind(Progress::Setup.as_str())
+        .bind(Progress::FactsAccepted.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.and_then(|(id, p)| Progress::parse(&p).map(|p| (id, p))))
+    }
+
+    /// While a repository runs an item, the first of its next 3 queued issues with no goal yet gets its setup started
+    /// ahead on a free agent: one ahead setup per repository at a time. The turn stays the heads'.
+    async fn start_ahead(
+        &mut self,
+        agents: &[Agent],
+        busy_agents: &mut HashSet<i64>,
+        me: &Ctx<Self>,
+    ) -> Result<(), AppError> {
+        let n = agents.len() as i64;
+        let repositories: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT w.cwd FROM work_queue w WHERE w.state = ?1 AND NOT EXISTS (\
+             SELECT 1 FROM work_queue x JOIN goals g ON g.id = x.goal_id \
+             WHERE x.cwd = w.cwd AND x.state = ?2 AND g.progress = ?3) ORDER BY w.cwd",
+        )
+        .bind(Stage::Running.as_str())
+        .bind(Stage::Queued.as_str())
+        .bind(Progress::Setup.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        let turn: i64 = sqlx::query_scalar("SELECT next FROM work_turn WHERE id = 1")
+            .fetch_optional(&self.pool)
+            .await?
+            .unwrap_or(0);
+        let mut skipped = HashSet::new();
+        for cwd in repositories {
+            if busy_agents.len() + skipped.len() >= agents.len() {
+                break;
+            }
+            let next: Vec<(String, bool, String)> = sqlx::query_as(
+                "SELECT issue_id, one_shot, goal_id FROM work_queue WHERE cwd = ? AND state = ? \
+                 ORDER BY position LIMIT 3",
+            )
+            .bind(&cwd)
+            .bind(Stage::Queued.as_str())
+            .fetch_all(&self.pool)
+            .await?;
+            let mut issue_id = None;
+            for (id, one_shot, goal) in next {
+                if !one_shot && goal.is_empty() && self.startable(&id).await.is_ok() {
+                    issue_id = Some(id);
+                    break;
+                }
+            }
+            let Some(issue_id) = issue_id else {
+                continue;
+            };
+            for k in 0..n {
+                let i = (turn + k).rem_euclid(n);
+                if busy_agents.contains(&i) || skipped.contains(&i) {
+                    continue;
+                }
+                let agent = &agents[i as usize];
+                match self.readiness(i, agent, me).await? {
+                    Ready::Pending => break,
+                    Ready::No(why) => {
+                        self.notice(&cwd, i, agent, &why).await;
+                        skipped.insert(i);
+                        continue;
+                    }
+                    Ready::Yes => {}
+                }
+                let kind = kind_of(agent).as_str();
+                match self
+                    .start_setup(&issue_id, kind, &agent.model, None, true)
+                    .await
+                {
+                    Ok((goal, _)) => {
+                        self.mark_ahead(&issue_id, &goal.id, i).await?;
+                        self.noticed.remove(&i);
+                        busy_agents.insert(i);
+                        break;
+                    }
+                    Err(e) => {
+                        let why = format!("its session didn't start: {}", reason(&e));
+                        self.unable(i, agent, &why, &cwd, me).await?;
+                        skipped.insert(i);
+                    }
+                }
             }
         }
         Ok(())
     }
 
-    /// Whether a repository runs a goal: a queued one, or any goal in setup or ready not [`FINISHED`] for the queue.
+    /// Whether a repository runs a goal: a queued one, or any goal in setup or ready not [`FINISHED`] for the queue. A
+    /// goal set up ahead (its issue still queued) runs nothing yet.
     async fn repository_busy(&self, cwd: &str) -> Result<bool, sqlx::Error> {
         let sql = format!(
-            "SELECT EXISTS (SELECT 1 FROM work_queue WHERE cwd = ? AND state = ?) OR EXISTS (\
-             SELECT 1 FROM goals g WHERE g.cwd = ? AND g.progress IN ('setup', 'ready') AND NOT {FINISHED})"
+            "SELECT EXISTS (SELECT 1 FROM work_queue WHERE cwd = ?1 AND state = ?2) OR EXISTS (\
+             SELECT 1 FROM goals g WHERE g.cwd = ?3 AND g.progress IN (?5, ?6) AND NOT {FINISHED} \
+             AND NOT EXISTS (SELECT 1 FROM work_queue x WHERE x.goal_id = g.id AND x.state = ?4))"
         );
         sqlx::query_scalar(&sql)
             .bind(cwd)
             .bind(Stage::Running.as_str())
             .bind(cwd)
+            .bind(Stage::Queued.as_str())
+            .bind(Progress::Setup.as_str())
+            .bind(Progress::Ready.as_str())
             .fetch_one(&self.pool)
             .await
     }
@@ -1259,8 +1457,15 @@ impl GoalsServer {
             self.finish_item(&r.issue_id, "no goal").await?;
             return Ok(Settled::Done);
         };
-        if finished || matches!(progress.as_str(), "done" | "ended" | "setup_cancelled") {
-            self.finish_item(&r.issue_id, &progress).await?;
+        let progress_text = progress;
+        let progress = Progress::parse(&progress_text);
+        if finished
+            || matches!(
+                progress,
+                Some(Progress::Done | Progress::Ended | Progress::SetupCancelled)
+            )
+        {
+            self.finish_item(&r.issue_id, &progress_text).await?;
             return Ok(Settled::Done);
         }
         let crashed = self
@@ -1270,8 +1475,9 @@ impl GoalsServer {
             .sessions
             .iter()
             .any(|s| s.id == session && s.state == "crashing");
-        if progress == "setup_failed" || (progress == "setup" && crashed) {
-            if progress == "setup" {
+        let setup = progress == Some(Progress::Setup);
+        if progress == Some(Progress::SetupFailed) || (setup && crashed) {
+            if setup {
                 self.cancel_setup(&session).await?;
             }
             let why = if crashed {
@@ -1285,7 +1491,7 @@ impl GoalsServer {
             self.requeue_at_head(&r.issue_id, &r.cwd).await?;
             return Ok(Settled::Skipped);
         }
-        if progress == "ready"
+        if progress == Some(Progress::Ready)
             && group_one.as_deref() == Some("not_started")
             && self.starting.insert(r.goal_id.clone())
         {
@@ -1550,6 +1756,26 @@ impl GoalsServer {
             subject: Subject::Issue,
             id: issue_id,
             action: "work_started",
+            from: serde_json::Value::Null,
+            to: json!({ "goal": goal_id, "agent": agent + 1 }),
+        };
+        ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
+        self.ledger.commit(tx).await
+    }
+
+    /// A queued item's setup started ahead: it keeps its place, with its goal and agent.
+    async fn mark_ahead(&self, issue_id: &str, goal_id: &str, agent: i64) -> Result<(), AppError> {
+        let mut tx = crate::begin(&self.pool).await?;
+        sqlx::query("UPDATE work_queue SET goal_id = ?, agent = ? WHERE issue_id = ?")
+            .bind(goal_id)
+            .bind(agent)
+            .bind(issue_id)
+            .execute(&mut *tx)
+            .await?;
+        let change = Change {
+            subject: Subject::Issue,
+            id: issue_id,
+            action: "work_ahead",
             from: serde_json::Value::Null,
             to: json!({ "goal": goal_id, "agent": agent + 1 }),
         };

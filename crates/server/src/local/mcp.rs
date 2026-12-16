@@ -2451,7 +2451,10 @@ fn pr_arg(args: &serde_json::Value) -> Result<Option<u64>, AppError> {
 }
 
 fn live(g: &crate::proto::anvil::v1::Goal) -> bool {
-    !matches!(g.progress.as_str(), "done" | "ended")
+    !matches!(
+        anvil_core::local::goal::Progress::parse(&g.progress),
+        Some(anvil_core::local::goal::Progress::Done | anvil_core::local::goal::Progress::Ended)
+    )
 }
 
 fn goal_line(g: &crate::proto::anvil::v1::Goal) -> String {

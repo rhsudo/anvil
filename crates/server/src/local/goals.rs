@@ -21,6 +21,7 @@ use crate::proto::anvil::v1::{
     GoalStage, GoalStep, Proposal,
 };
 use crate::{casts, requests};
+use anvil_core::local::goal::Progress;
 use anvil_core::local::plan::{self, Plan};
 use anvil_core::local::terminal::{Kind, uuid_v4};
 use serde_json::{Value, json};
@@ -92,8 +93,8 @@ struct NewGoal<'a> {
     kind: &'a str,
     /// The agent's model its sessions start with; empty for the CLI's default.
     model: &'a str,
-    /// `setup`; `ready` for a one-shot, which has no setup.
-    progress: &'a str,
+    /// `Setup`; `Ready` for a one-shot, which has no setup.
+    progress: Progress,
 }
 
 /// The model the goal's sessions start with when they run `kind`, the goal's own CLI; empty for another CLI, which
@@ -160,14 +161,14 @@ async fn insert_goal(
     .bind(g.cwd)
     .bind(g.kind)
     .bind(g.model.trim())
-    .bind(g.progress)
+    .bind(g.progress.as_str())
     .bind(now)
     .bind(now)
     .execute(&mut **tx)
     .await?;
     let mut to = json!({ "title": g.title, "slug": g.slug, "issue": g.issue_id, "continues": g.continues,
                          "kind": g.kind });
-    if g.progress == "ready" {
+    if g.progress == Progress::Ready {
         to["oneShot"] = json!(true);
         to["groups"] = json!(1);
     }
@@ -1521,7 +1522,7 @@ impl HandleCall<goal::StartSetup> for GoalsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::StartSetup> {
         Reply::now(
-            self.start_setup(&m.issue_id, &m.kind, &m.model, m.driver.as_deref())
+            self.start_setup(&m.issue_id, &m.kind, &m.model, m.driver.as_deref(), false)
                 .await,
         )
     }
@@ -1837,7 +1838,7 @@ impl GoalsServer {
                 cwd,
                 kind,
                 model,
-                progress: "setup",
+                progress: Progress::Setup,
             },
         )
         .await?;
@@ -1915,6 +1916,121 @@ impl GoalsServer {
         setup_failed(&self.pool, &self.ledger, id, issue_id, started, why).await
     }
 
+    /// An ahead goal's turn in the work queue: a fresh setup session writes its plan from the accepted facts and the
+    /// interview's answers, on the turn's agent (the goal takes its kind and model). The new session's id.
+    async fn start_turn(&self, goal: &str, kind: &str, model: &str) -> Result<String, AppError> {
+        let parsed = Kind::parse(kind)
+            .filter(|k| *k != Kind::Shell)
+            .ok_or_else(|| AppError::Invalid(format!("Set up with claude or pi, not {kind:?}.")))?;
+        let command = self.terminals.command(parsed).await?;
+        let (issue_id, cwd): (String, String) =
+            sqlx::query_as("SELECT issue_id, cwd FROM goals WHERE id = ?")
+                .bind(goal)
+                .fetch_one(self.pool())
+                .await?;
+        let got = self.issues.get(&issue_id).await?;
+        let issue = got.issue.as_option().cloned().unwrap_or_default();
+        let facts: String = self
+            .accepted_facts(goal)
+            .await?
+            .iter()
+            .map(|f| {
+                format!(
+                    "- {}: {}\n",
+                    f["id"].as_str().unwrap_or_default(),
+                    f["text"].as_str().unwrap_or_default()
+                )
+            })
+            .collect();
+        let answers = match self.latest(goal, "interview").await? {
+            Some((_, record)) => format!(
+                "\n# The interview's answers\n{}",
+                interview_answers(&record["result"])
+            ),
+            None => String::new(),
+        };
+        let prompt = format!(
+            "Use the goal-setup skill. Write the plan of this goal ({goal}), whose facts were set up early: in the \
+             work queue, the turn of its issue ({issue_id}; issue_history reads its whole record) has come. Nothing is \
+             re-asked: its facts are accepted and its interview answered, below. Write the plan against the code as \
+             it is now. If a fact no longer fits, call propose_facts again with every fact, old ids kept, and \
+             propose the plan once they are decided.\n\n# {}\n\n{}\n\n# The accepted facts\n\n{facts}{answers}",
+            issue.title,
+            issue.body.trim(),
+        );
+        let session = self
+            .terminals
+            .start_session(StartSession {
+                kind: kind.to_owned(),
+                cwd: cwd.clone(),
+                prompt,
+                command,
+                model: model.to_owned(),
+                size: (0, 0),
+                purpose: Purpose::Setup,
+                issue_type: String::new(),
+                resume: String::new(),
+            })
+            .await?
+            .id;
+        if let Err(e) = self.link_turn(goal, &session, kind, model).await {
+            if let Err(u) = self.terminals.end(&session, "cancelled").await {
+                eprintln!("anvil: ending an unlinked turn session failed: {u:?}");
+            }
+            return Err(e);
+        }
+        Ok(session)
+    }
+
+    /// The turn's session, CLI and model become the goal's, and it is set up again from its accepted facts.
+    async fn link_turn(
+        &self,
+        goal: &str,
+        session: &str,
+        kind: &str,
+        model: &str,
+    ) -> Result<(), AppError> {
+        let mut tx = crate::begin(self.pool()).await?;
+        let moved = sqlx::query(
+            "UPDATE goals SET session_id = ?, kind = ?, model = ?, progress = ?, updated_ms = ? \
+             WHERE id = ? AND progress = ?",
+        )
+        .bind(session)
+        .bind(kind)
+        .bind(model.trim())
+        .bind(Progress::Setup.as_str())
+        .bind(now_ms())
+        .bind(goal)
+        .bind(Progress::FactsAccepted.as_str())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if moved == 0 {
+            return Err(AppError::Precondition(
+                "The goal no longer waits with its facts accepted.".into(),
+            ));
+        }
+        for change in [
+            Change {
+                subject: Subject::Goal,
+                id: goal,
+                action: "setup_session",
+                from: Value::Null,
+                to: json!({ "session": session }),
+            },
+            Change {
+                subject: Subject::Goal,
+                id: goal,
+                action: "progress",
+                from: json!({ "progress": Progress::FactsAccepted.as_str() }),
+                to: json!({ "progress": Progress::Setup.as_str(), "turn": true }),
+            },
+        ] {
+            ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
+        }
+        self.ledger.commit(tx).await
+    }
+
     /// Set up goal on a saved issue: a setup session with the issue as its prompt, or (`driver`) the repository
     /// session that called goal_create, which reads the issue itself.
     async fn start_setup(
@@ -1923,6 +2039,7 @@ impl GoalsServer {
         kind: &str,
         model: &str,
         driver: Option<&str>,
+        ahead: bool,
     ) -> Result<(Goal, String), AppError> {
         let got = self.startable(issue_id).await?;
         let issue = got.issue.as_option().cloned().unwrap_or_default();
@@ -1940,9 +2057,18 @@ impl GoalsServer {
                 )
             })
             .unwrap_or_default();
+        // An ahead setup (the work queue's, before the issue's turn) stops at the facts.
+        let ahead = match ahead {
+            true => {
+                " It is set up ahead of its turn in the work queue: propose the interview only if you have real \
+                 questions, then the facts, and no plan. Anvil ends this session once the facts are accepted; the \
+                 plan is written at the issue's turn, against the code as it is then."
+            }
+            false => "",
+        };
         let prompt = format!(
             "Use the goal-setup skill. Set up a goal for this issue ({issue_id}; issue_history reads its whole \
-             record).\n\n# {}\n\n{}{feedback}{}",
+             record).{ahead}\n\n# {}\n\n{}{feedback}{}",
             issue.title,
             issue.body.trim(),
             crate::local::issues::comments(&got.events)
@@ -1974,9 +2100,12 @@ impl GoalsServer {
     ) -> Result<crate::proto::anvil::v1::GetIssueResponse, AppError> {
         let got = self.workable(issue_id).await?;
         let live: Option<String> = sqlx::query_scalar(
-            "SELECT id FROM goals WHERE issue_id = ? AND progress IN ('setup', 'ready') LIMIT 1",
+            "SELECT id FROM goals WHERE issue_id = ? AND progress IN (?, ?, ?) LIMIT 1",
         )
         .bind(issue_id)
+        .bind(Progress::Setup.as_str())
+        .bind(Progress::FactsAccepted.as_str())
+        .bind(Progress::Ready.as_str())
         .fetch_optional(self.pool())
         .await?;
         if live.is_some() {
@@ -2061,7 +2190,7 @@ impl GoalsServer {
                 cwd: &issue.cwd,
                 kind,
                 model: "",
-                progress: "ready",
+                progress: Progress::Ready,
             },
         )
         .await?;
@@ -2077,6 +2206,50 @@ impl GoalsServer {
             .fetch_optional(self.pool())
             .await?
             .ok_or_else(|| AppError::Precondition("This session sets up no goal.".into()))
+    }
+
+    /// Whether a goal is set up ahead: its issue is still queued (the work queue's row names it before its turn).
+    async fn ahead(&self, goal: &str) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM work_queue WHERE goal_id = ? AND state = ?)",
+        )
+        .bind(goal)
+        .bind(work::Stage::Queued.as_str())
+        .fetch_one(self.pool())
+        .await
+    }
+
+    /// An ahead goal's approved facts end its setup: the goal waits as facts accepted, and its session ends.
+    async fn accept_ahead(&self, session: &str, goal: &str, by: &Actor) -> Result<(), AppError> {
+        if !self.ahead(goal).await? || self.accepted_facts(goal).await?.is_empty() {
+            return Ok(());
+        }
+        let mut tx = crate::begin(self.pool()).await?;
+        let moved = sqlx::query(
+            "UPDATE goals SET progress = ?, updated_ms = ? WHERE id = ? AND progress = ?",
+        )
+        .bind(Progress::FactsAccepted.as_str())
+        .bind(now_ms())
+        .bind(goal)
+        .bind(Progress::Setup.as_str())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if moved == 0 {
+            return Ok(());
+        }
+        let change = Change {
+            subject: Subject::Goal,
+            id: goal,
+            action: "progress",
+            from: json!({ "progress": Progress::Setup.as_str() }),
+            to: json!({ "progress": Progress::FactsAccepted.as_str() }),
+        };
+        ledger::record(&mut tx, by, change).await?;
+        self.ledger.commit(tx).await?;
+        self.board.withdraw(session).await;
+        self.terminals.end(session, "closed").await?;
+        Ok(())
     }
 
     /// A setup session's proposal, kept as the next stage of its kind.
@@ -2432,12 +2605,28 @@ impl GoalsServer {
     /// (`AppError::Invalid`) and never reaches the reader.
     async fn propose_plan(&self, session: &str, markdown: &str) -> Result<Proposal, AppError> {
         let goal = self.setup_goal(session).await?;
+        if self.ahead(&goal).await? {
+            return Err(AppError::Precondition(
+                "This goal is set up ahead of its turn in the work queue: propose the interview and the facts only. \
+                 Its plan is written at the issue's turn, in a new session."
+                    .into(),
+            ));
+        }
         let facts = self.accepted_facts(&goal).await?;
         if facts.is_empty() {
             return Err(AppError::Invalid(
                 "No facts are accepted yet: call propose_facts first, and propose the plan once the reader \
                  accepts them."
                     .into(),
+            ));
+        }
+        if self
+            .latest(&goal, "facts")
+            .await?
+            .is_some_and(|(_, j)| j.get("decision").is_none())
+        {
+            return Err(AppError::Precondition(
+                "Your facts proposed again wait for a decision: propose the plan once they are decided.".into(),
             ));
         }
         let ids: Vec<String> = facts
@@ -2559,6 +2748,9 @@ impl GoalsServer {
             return Err(AppError::Precondition(
                 "No goal proposal is waiting in that session.".into(),
             ));
+        }
+        if ProposalKind::of(&p) == Some(ProposalKind::Facts) && w.starts_with("approved") {
+            self.accept_ahead(session, &p.goal_id, by).await?;
         }
         // A group's approved plan goes to the session that builds it.
         if ProposalKind::of(&p) == Some(ProposalKind::Draft) && w.starts_with("approved") {
@@ -2705,13 +2897,16 @@ impl GoalsServer {
     async fn cancel_setup(&self, session: &str) -> Result<(), AppError> {
         // The row first: the session has ended, so a Cancel that failed after it could not be tried again.
         let mut tx = crate::begin(self.pool()).await?;
-        let ids: Vec<(String, String)> = sqlx::query_as(
-            "SELECT id, issue_id FROM goals WHERE session_id = ? AND progress = 'setup'",
+        // An ahead goal waiting with its facts accepted is cancelled too, when its issue leaves the queue.
+        let ids: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT id, issue_id, progress FROM goals WHERE session_id = ? AND progress IN (?, ?)",
         )
         .bind(session)
+        .bind(Progress::Setup.as_str())
+        .bind(Progress::FactsAccepted.as_str())
         .fetch_all(&mut *tx)
         .await?;
-        for (id, issue_id) in &ids {
+        for (id, issue_id, from) in &ids {
             let started: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM events WHERE subject = 'issue' AND subject_id = ? AND action = 'state' \
                  AND json_extract(to_json, '$.state') = 'in_progress' AND json_extract(to_json, '$.goal') = ?)",
@@ -2749,7 +2944,7 @@ impl GoalsServer {
                 subject: Subject::Goal,
                 id,
                 action: "progress",
-                from: json!({ "progress": "setup" }),
+                from: json!({ "progress": from }),
                 to: json!({ "progress": "setup_cancelled" }),
             };
             ledger::record(&mut tx, &Actor::Reader, change).await?;
@@ -2763,7 +2958,8 @@ impl GoalsServer {
     /// closed group's kept worktree goes.
     async fn end(&self, id: &str, reason: &str, actor: &Actor) -> Result<Goal, AppError> {
         let r = self.row(id).await?;
-        if !matches!(r.8.as_str(), "ready" | "setup_cancelled") {
+        let progress = Progress::parse(&r.8);
+        if !matches!(progress, Some(Progress::Ready | Progress::SetupCancelled)) {
             return Err(AppError::Precondition(
                 "Only a goal that is set up and not finished can be ended.".into(),
             ));
@@ -2793,7 +2989,7 @@ impl GoalsServer {
         .await?;
         let mut tx = crate::begin(self.pool()).await?;
         // A cancelled setup reopened its issue and mirrored nothing: completing its itsaplan issue would be wrong.
-        if r.8 == "ready" {
+        if progress == Some(Progress::Ready) {
             let open: Vec<i64> = sqlx::query_scalar(
                 "SELECT n FROM goal_groups WHERE goal_id = ? AND state != 'done'",
             )
@@ -2852,7 +3048,10 @@ impl GoalsServer {
     ) -> Result<(Goal, String), AppError> {
         let old = self.get(id).await?;
         let g = old.goal.as_option().cloned().unwrap_or_default();
-        if !matches!(g.progress.as_str(), "ended" | "done") {
+        if !matches!(
+            Progress::parse(&g.progress),
+            Some(Progress::Ended | Progress::Done)
+        ) {
             return Err(AppError::Precondition(
                 "Only an ended or done goal can be continued.".into(),
             ));
@@ -3069,7 +3268,7 @@ impl GoalsServer {
                         finished,
                         skippable,
                         skips,
-                        locked: group::locked(&goal.progress, &states, n),
+                        locked: group::locked(Progress::parse(&goal.progress), &states, n),
                         n: n as i32,
                         title,
                         summary,
@@ -3296,20 +3495,10 @@ pub fn reply(kind: ProposalKind, answer: &Answer) -> String {
         }
     };
     match (kind, *decision) {
-        (ProposalKind::Interview, _) => {
-            let mut out = String::from("answered: the reader's answers. Act on every one, notes included.\n");
-            for a in result["answers"].as_array().into_iter().flatten() {
-                out += &format!(
-                    "\n## {}\n\n{}\n",
-                    a["prompt"].as_str().unwrap_or_default(),
-                    a["answer"].as_str().filter(|s| !s.is_empty()).unwrap_or("(skipped)")
-                );
-                if let Some(n) = a["note"].as_str().filter(|n| !n.trim().is_empty()) {
-                    out += &format!("\nNote: {}\n", n.trim());
-                }
-            }
-            with_feedback(out)
-        }
+        (ProposalKind::Interview, _) => with_feedback(format!(
+            "answered: the reader's answers. Act on every one, notes included.\n{}",
+            interview_answers(&result)
+        )),
         (ProposalKind::Facts, Decision::DECISION_APPROVE | Decision::DECISION_APPROVE_WITH_FEEDBACK) => {
             let mut out = String::from(
                 "accepted: the reader accepted these facts (edits included). Name them by id in the plan's \
@@ -3367,6 +3556,25 @@ pub fn reply(kind: ProposalKind, answer: &Answer) -> String {
                 .into(),
         ),
     }
+}
+
+/// An interview's answers as the agent reads them: each question, its answer (or "(skipped)") and its note.
+fn interview_answers(result: &Value) -> String {
+    let mut out = String::new();
+    for a in result["answers"].as_array().into_iter().flatten() {
+        out += &format!(
+            "\n## {}\n\n{}\n",
+            a["prompt"].as_str().unwrap_or_default(),
+            a["answer"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("(skipped)")
+        );
+        if let Some(n) = a["note"].as_str().filter(|n| !n.trim().is_empty()) {
+            out += &format!("\nNote: {}\n", n.trim());
+        }
+    }
+    out
 }
 
 #[cfg(test)]

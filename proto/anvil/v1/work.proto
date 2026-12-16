@@ -117,6 +117,9 @@ message WorkItem {
   bool one_shot = 6;
   // "I merge this one": the reader merges its PR, never the point of contact.
   bool reader_merges = 7;
+  // A queued item's goal set up ahead of its turn: its progress (setup | facts_accepted | setup_cancelled), as
+  // Goal.progress; empty with no goal.
+  string goal_progress = 8;
 }
 
 // One repository's queue: running first, then queued, in order.
