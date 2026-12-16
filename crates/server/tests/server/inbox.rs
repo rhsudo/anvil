@@ -333,6 +333,8 @@ async fn agents_read_write_and_tag_but_cannot_act() {
                     "body",
                     "tags",
                     "questions",
+                    // Marks a note that asks the reader nothing; it acts on nothing.
+                    "info",
                     // Reads a waiting proposal (the point of contact); deciding is `decide`, not the inbox's.
                     "proposal"
                 ]
@@ -2197,4 +2199,128 @@ async fn an_ahead_sessions_interview_and_facts_wait_in_the_inbox_and_the_contact
         crate::goals::last_actor(&a, &goal, "decided").await,
         ("session".to_owned(), contact.clone())
     );
+}
+
+/// A session's info message (a report, a pick) asks the reader nothing: its thread waits on no one, in the badge,
+/// inbox_read and Since you left.
+#[tokio::test]
+async fn info_from_a_session_waits_on_no_one() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let s = session(&a, &repo).await;
+    let sent = tool(
+        &a,
+        &s,
+        "inbox_send",
+        json!({ "subject": "Picked", "body": "Picked issue x.", "info": true }),
+    )
+    .await;
+    let thread = thread_of(&sent);
+    let inbox = inbox_until(&a, |i| messages(i, &thread).len() == 1).await;
+    assert_eq!(messages(&inbox, &thread)[0]["info"], true, "{inbox}");
+    assert!(inbox["waiting"].is_null(), "{inbox}");
+    assert!(thread_in(&inbox, &thread)["waiting"].is_null(), "{inbox}");
+
+    let read = tool(&a, &s, "inbox_read", json!({})).await;
+    assert!(
+        read.contains("waits on: no one: the last message asks nothing"),
+        "{read}"
+    );
+    let report = a
+        .ok("WorkService/GetSinceReport", json!({ "sinceMs": 0 }))
+        .await;
+    assert!(
+        !report["waits"].as_array().is_some_and(|w| w
+            .iter()
+            .any(|w| w["what"].as_str().unwrap().contains(&thread))),
+        "{report}"
+    );
+}
+
+/// An info note never hides an earlier message that waits, and never makes a thread wait.
+#[tokio::test]
+async fn info_after_a_waiting_message_keeps_it_waiting() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let s = session(&a, &repo).await;
+    let thread = thread_of(
+        &tool(
+            &a,
+            &s,
+            "inbox_send",
+            json!({ "subject": "Blocked", "body": "Which way?" }),
+        )
+        .await,
+    );
+    let note = json!({ "thread": thread, "body": "Picked issue y meanwhile.", "info": true });
+    tool(&a, &s, "inbox_send", note.clone()).await;
+    let inbox = inbox_until(&a, |i| messages(i, &thread).len() == 2).await;
+    assert_eq!(inbox["waiting"], 1, "{inbox}");
+
+    a.ok(
+        "InboxService/SendMessage",
+        json!({ "threadId": thread, "body": "This way.", "tags": [] }),
+    )
+    .await;
+    tool(&a, &s, "inbox_send", note).await;
+    let inbox = inbox_until(&a, |i| messages(i, &thread).len() == 4).await;
+    assert!(inbox["waiting"].is_null(), "{inbox}");
+}
+
+/// A message with questions always waits: `info` with questions is refused, and nothing is written.
+#[tokio::test]
+async fn info_with_questions_is_refused() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let s = session(&a, &repo).await;
+    let refused = tool(
+        &a,
+        &s,
+        "inbox_send",
+        json!({ "subject": "Q", "body": "Pick one.", "info": true, "questions": [
+            { "id": "q", "prompt": "Which?", "options": [{ "id": "a", "label": "A" }] }] }),
+    )
+    .await;
+    assert!(refused.contains("leave out info"), "{refused}");
+    let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM inbox_messages")
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(kept, 0);
+}
+
+/// Past the agent-to-agent cap, an info message is still never held: a held message waits.
+#[tokio::test]
+async fn info_is_never_held() {
+    let a = setup().await;
+    let repo = repo(&a);
+    let s = session(&a, &repo).await;
+    let thread = thread_of(
+        &tool(
+            &a,
+            &s,
+            "inbox_send",
+            json!({ "subject": "Notes", "body": "1" }),
+        )
+        .await,
+    );
+    for body in ["2", "3"] {
+        tool(
+            &a,
+            &s,
+            "inbox_send",
+            json!({ "thread": thread, "body": body }),
+        )
+        .await;
+    }
+    let fourth = tool(
+        &a,
+        &s,
+        "inbox_send",
+        json!({ "thread": thread, "body": "4", "info": true }),
+    )
+    .await;
+    assert!(!fourth.contains("waits"), "{fourth}");
+    let inbox = inbox_until(&a, |i| messages(i, &thread).len() == 4).await;
+    assert!(messages(&inbox, &thread)[3]["held"].is_null(), "{inbox}");
 }

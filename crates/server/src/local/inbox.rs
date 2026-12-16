@@ -56,6 +56,9 @@ pub struct Message {
     /// Session ids.
     pub tags: Vec<String>,
     pub questions: Vec<Question>,
+    /// It asks the reader nothing (a report, a pick): it never makes its thread wait, is never held and is never the
+    /// reader's OK. Never with questions.
+    pub info: bool,
 }
 
 /// Where a message went.
@@ -602,6 +605,7 @@ type MessageRow = (
     String,
     String,
     String,
+    bool,
 );
 
 impl InboxServer {
@@ -730,6 +734,11 @@ impl InboxServer {
                 ));
             }
         }
+        if m.info && !m.questions.is_empty() {
+            return Err(AppError::Invalid(
+                "A message with questions waits for the reader: leave out info.".into(),
+            ));
+        }
         let (author, session, name) = match &m.actor {
             Actor::Session(id) => ("session", id.clone(), self.name(id)),
             _ => ("reader", String::new(), String::new()),
@@ -739,13 +748,14 @@ impl InboxServer {
             _ => (String::new(), String::new()),
         };
         // The point of contact answers in the reader's place: its messages are never held and reset the count.
-        let held = author == "session"
+        let held = !m.info
+            && author == "session"
             && contact != Some(session.as_str())
             && {
                 let since: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM inbox_messages WHERE thread_id = ? AND author = 'session' AND at_ms > \
                  COALESCE((SELECT MAX(at_ms) FROM inbox_messages WHERE thread_id = ? \
-                 AND (author = 'reader' OR author_session = ?)), -1)",
+                 AND info = 0 AND (author = 'reader' OR author_session = ?)), -1)",
             )
             .bind(thread)
             .bind(thread)
@@ -758,7 +768,7 @@ impl InboxServer {
         let questions = serde_json::to_string(&m.questions).map_err(json_error)?;
         sqlx::query(
             "INSERT INTO inbox_messages (id, thread_id, at_ms, author, author_session, author_name, sender, goal_id, \
-             body, questions_json, answers_json, held) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?)",
+             body, questions_json, answers_json, held, info) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?)",
         )
         .bind(&id)
         .bind(thread)
@@ -771,6 +781,7 @@ impl InboxServer {
         .bind(body)
         .bind(&questions)
         .bind(if held { HELD } else { 0 })
+        .bind(m.info)
         .execute(&mut **tx)
         .await?;
         sqlx::query("UPDATE inbox_threads SET updated_ms = ? WHERE id = ?")
@@ -790,7 +801,7 @@ impl InboxServer {
             ledger::record(tx, &m.actor, event(thread, "reopen", to)).await?;
         }
         let mut released = vec![];
-        if author == "reader" || contact == Some(session.as_str()) {
+        if !m.info && (author == "reader" || contact == Some(session.as_str())) {
             // The reader (or the point of contact, in their place) wrote here: that is their OK for what waited on it.
             let waiting: Vec<String> = sqlx::query_scalar(
                 "SELECT id FROM inbox_messages WHERE thread_id = ? AND held = ?",
@@ -810,7 +821,8 @@ impl InboxServer {
             }
             released = waiting;
         }
-        let to = json!({ "message": id, "author": name, "body": body, "questions": m.questions, "held": held });
+        let to = json!({ "message": id, "author": name, "body": body, "questions": m.questions, "held": held,
+                       "info": m.info });
         ledger::record(tx, &m.actor, event(thread, "message", to)).await?;
         for (tag, tag_name) in &tags {
             sqlx::query(
@@ -990,6 +1002,7 @@ impl InboxServer {
             body: format!("Answers to your questions:\n{}", lines.join("\n")),
             tags: vec![],
             questions: vec![],
+            info: false,
         };
         let sent = self.write(&mut tx, &thread, reply, tags, None).await?;
         self.ledger.commit(tx).await?;
@@ -1097,7 +1110,7 @@ impl InboxServer {
         .await?;
         let messages: Vec<MessageRow> = sqlx::query_as(
             "SELECT m.id, m.thread_id, m.at_ms, m.author, m.author_session, m.author_name, m.body, m.questions_json, \
-             m.answers_json, m.held, m.sender, m.goal_id, COALESCE(g.title, '') FROM inbox_messages m \
+             m.answers_json, m.held, m.sender, m.goal_id, COALESCE(g.title, ''), m.info FROM inbox_messages m \
              LEFT JOIN goals g ON g.id = m.goal_id ORDER BY m.at_ms, m.rowid",
         )
         .fetch_all(&self.pool)
@@ -1134,6 +1147,7 @@ impl InboxServer {
                 sender,
                 goal,
                 title,
+                info,
             ) in messages.iter().filter(|m| m.1 == id)
             {
                 let questions: Vec<Question> = serde_json::from_str(questions).unwrap_or_default();
@@ -1184,12 +1198,14 @@ impl InboxServer {
                         })
                         .collect(),
                     held: *held == HELD,
+                    info: *info,
                     ..Default::default()
                 });
             }
             let ms = &thread.messages;
-            // The last message that isn't held: an agent's waits for the reader, unless the reader released it.
-            let last = messages.iter().rfind(|m| m.1 == id && m.9 != HELD);
+            // The last message that isn't held or info (it asks nothing): an agent's waits for the reader, unless the
+            // reader released it.
+            let last = messages.iter().rfind(|m| m.1 == id && m.9 != HELD && !m.13);
             // Closed, it waits for no one until someone writes in it.
             thread.closed = closed;
             thread.waiting = !closed

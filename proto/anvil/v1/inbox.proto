@@ -140,6 +140,8 @@ message InboxMessage {
   // The goal the writing session works on, and its title; empty for none.
   string goal_id = 12;
   string goal_title = 13;
+  // It asks the reader nothing: it never makes its thread wait. Never with questions.
+  bool info = 14;
 }
 
 message InboxQuestion {

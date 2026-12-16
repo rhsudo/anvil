@@ -605,7 +605,7 @@ fn repo_tools() -> Vec<Tool> {
              queued item's pull request. Anvil checks every gate first and refuses, saying which, while CI is red or \
              pending at its head, an important review finding has no verdict, its head isn't the one the goal's \
              last group finished at, the PR is WIP, or the reader marked the item \"I merge this one\". Give why it is ready in \
-             `reason`: Anvil says it in the Orchestration thread. To hold one instead, say why there with inbox_send.",
+             `reason`: Anvil says it in the Orchestration thread. To hold one instead, say why there with inbox_send (`info: true`).",
             json!({
                 "type": "object",
                 "properties": {
@@ -908,6 +908,7 @@ fn ledger_tools() -> Vec<Tool> {
                     "subject": { "type": "string", "description": "A new thread's subject, one line (default: the body's first line)." },
                     "body": { "type": "string", "description": "Markdown. Link issues, PRs, goals and sessions by URL or id." },
                     "tags": { "type": "array", "items": { "type": "string" }, "description": "Running session ids to give the message to (inbox_read lists them)." },
+                    "info": { "type": "boolean", "description": "A note that asks the reader nothing (a report, a pick): it never makes the thread wait. Never with questions." },
                     "questions": {
                         "type": "array",
                         "description": "Questions for the reader, answered with choices in the inbox; the answers come back to you as a message.",
@@ -2891,6 +2892,7 @@ impl Mcp {
             body,
             tags: vec![],
             questions: vec![],
+            info: true,
         };
         let thread = self
             .inbox
@@ -3497,6 +3499,7 @@ impl Mcp {
                 body: field("body"),
                 tags,
                 questions,
+                info: args["info"].as_bool().unwrap_or(false),
             };
             let sent = match thread.is_empty() {
                 true => {
@@ -3751,6 +3754,9 @@ pub(crate) fn inbox_items(
             at: last.map_or(t.updated_at.clone(), |m| m.at.clone()),
             waits: match t.waiting {
                 true => "the reader's reply".to_owned(),
+                false if last.is_some_and(|m| m.info) => {
+                    "no one: the last message asks nothing".to_owned()
+                }
                 false => "no one: the reader wrote last".to_owned(),
             },
             waiting: t.waiting,

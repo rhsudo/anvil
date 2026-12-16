@@ -6,17 +6,48 @@
 	leave. A running item stays until its goal is done or ended.
 -->
 <script lang="ts">
+	import { onMount, tick } from 'svelte';
+	import { create } from '@bufbuild/protobuf';
 	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
 	import { ConnectError } from '@connectrpc/connect';
 	import { Banner, Button, EmptyState, IconButton, Toolbar, tag } from '@anvil/design-system';
-	import { work } from '#lib/api.ts';
+	import { issue, work } from '#lib/api.ts';
 	import { agentLabel } from '#lib/agents.ts';
 	import { byTitle, endedLabel, inboxQuery } from '#lib/since.ts';
-	import { SincePrState, WorkControl, WorkState, type GetSinceReportResponse, type WorkRepository } from '../../client/anvil/v1/work_pb.ts';
+	import { limitNote } from '#lib/workQueue.ts';
+	import { folderName, kindLabel, sessionName, sessions } from '#lib/terminals.svelte.ts';
+	import { SincePrState, WorkControl, WorkState, type GetSinceReportResponse, WorkRepositorySchema, type Orchestration, type WorkRepository } from '../../client/anvil/v1/work_pb.ts';
 
-	let repositories = $state<WorkRepository[]>([]);
+	let watched = $state<WorkRepository[]>([]);
+	let orchestrations = $state<Orchestration[]>([]);
+	// Every repository with an issue gets a section, so Orchestrate is there while its queue is empty (WatchWork sends
+	// only repositories with queued work). Read once, as the Goals board does.
+	let issueRepos = $state<string[]>([]);
 	let loaded = $state(false);
 	let error = $state('');
+	onMount(() => {
+		issue.listIssues({}).then(
+			(r) => (issueRepos = [...new Set(r.issues.map((i) => i.cwd).filter(Boolean))]),
+			(e) => (error = ConnectError.from(e).rawMessage)
+		);
+	});
+	const repositories = $derived.by(() => {
+		const have = new Set(watched.map((r) => r.cwd));
+		const more = [...new Set([...issueRepos, ...orchestrations.map((o) => o.cwd)])]
+			.filter((cwd) => !have.has(cwd))
+			.map((cwd) => create(WorkRepositorySchema, { cwd, name: folderName(cwd), control: WorkControl.STOPPED }));
+		return [...watched, ...more].sort((a, b) => a.cwd.localeCompare(b.cwd));
+	});
+	const orchestration = (cwd: string) => orchestrations.find((o) => o.cwd === cwd);
+	// A link to a repository's section (#its path, from the Goals page) arrives before it is drawn: scroll there once.
+	let jumped = false;
+	$effect(() => {
+		if (!loaded || jumped || !page.url.hash) return;
+		jumped = true;
+		const id = decodeURIComponent(page.url.hash.slice(1));
+		void tick().then(() => document.getElementById(id)?.scrollIntoView());
+	});
 
 	$effect(() => {
 		const stop = new AbortController();
@@ -24,7 +55,8 @@
 			while (!stop.signal.aborted) {
 				try {
 					for await (const r of work.watchWork({}, { signal: stop.signal })) {
-						repositories = r.repositories;
+						watched = r.repositories;
+						orchestrations = r.orchestrations;
 						loaded = true;
 						error = '';
 					}
@@ -74,9 +106,11 @@
 	const queuedOf = (r: WorkRepository) => r.items.filter((i) => i.state === WorkState.QUEUED);
 </script>
 
+<!-- Its own scroll area: a long queue scrolls under the toolbar, never under the status bar. -->
+<div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)]">
 <Toolbar title="Work queue" />
-{#if error}<Banner tone="danger">{error}</Banner>{/if}
-<div class="flex flex-col gap-6 p-6">
+<div>{#if error}<Banner tone="danger">{error}</Banner>{/if}</div>
+<div class="min-h-0 overflow-auto"><div class="flex flex-col gap-6 p-6">
 	{#if report}
 		<section aria-label="Since you left" class="rounded-[var(--ds-radius)] border border-border px-4 py-3">
 			<!-- A long report starts folded, with its counts. -->
@@ -139,15 +173,27 @@
 	{/if}
 	{#each repositories as r (r.cwd)}
 		{@const queued = queuedOf(r)}
-		<section aria-label={r.name} data-testid="work-repository" class="flex flex-col rounded-[var(--ds-radius)] border border-border">
+		{@const note = limitNote(r.control === WorkControl.STARTED, queued.length, r.openPrs, r.prLimit)}
+		{@const o = orchestration(r.cwd)}
+		{@const contact = o && sessions.list.find((s) => s.id === o.sessionId)}
+		<section id={r.cwd} aria-label={r.name} data-testid="work-repository" class="flex flex-col rounded-[var(--ds-radius)] border border-border">
 			<div class="flex items-center gap-2 border-b border-border px-4 py-2">
 				<h2 class="m-0 min-w-0 flex-1 truncate text-[15px] font-semibold" title={r.cwd}>{r.name}</h2>
-				<span class="font-mono text-[12px] text-muted-foreground" data-testid="open-prs">{r.openPrs} of {r.prLimit} PRs open</span>
+				{#if r.prLimit > 0}<span class="font-mono text-[12px] text-muted-foreground" data-testid="open-prs">{r.openPrs} of {r.prLimit} PRs open</span>{/if}
+				{#if note}<span class="font-mono text-[12px] text-foreground" data-testid="pr-limit-note">{note}</span>{/if}
 				<!-- No control set is Stopped. -->
 				<span class={tag} data-testid="work-control">{controlWord[r.control] ?? 'Stopped'}</span>
 				{#each controls as [control, label] (control)}
 					<Button disabled={(r.control || WorkControl.STOPPED) === control} onclick={() => act(() => work.setWorkControl({ cwd: r.cwd, control }))}>{label}</Button>
 				{/each}
+				{#if o}
+					<span class="font-mono text-[12px] text-muted-foreground" data-testid="orchestrating">Orchestrating</span>
+					{#if contact}<span class={tag} data-testid="contact-agent">{kindLabel(contact.kind)}</span>{/if}
+					<a class="text-[length:var(--type-control)] underline-offset-2 hover:underline" data-testid="contact-session" href="{resolve('/local/terminal')}?id={encodeURIComponent(o.sessionId)}">{contact ? sessionName(contact) : 'its session'}</a>
+					<Button onclick={() => act(() => work.setOrchestration({ cwd: r.cwd, on: false }))}>Stop orchestrating</Button>
+				{:else}
+					<Button title="Your point of contact's session keeps the 3 most important issues queued and fields their questions, in inbox threads" onclick={() => act(() => work.setOrchestration({ cwd: r.cwd, on: true }))}>Orchestrate</Button>
+				{/if}
 			</div>
 			<ol class="m-0 list-none p-0">
 				{#each r.items as item (item.issueId)}
@@ -175,4 +221,6 @@
 			</ol>
 		</section>
 	{/each}
+</div>
+</div>
 </div>

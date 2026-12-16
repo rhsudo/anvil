@@ -13,7 +13,7 @@ The reader switched Orchestrate on for this repository. You keep its work moving
 
 Anvil types a line into this session when something needs you: a queued item started or left, the queue holds fewer than 3 waiting, or a proposal waits. Between those lines, wait.
 
-Anything that needs the reader (a blocker, a report) goes to Anvil's inbox with **inbox_send**, in a thread for this repository; messages for you arrive on their own. **inbox_read** shows the whole inbox: this repository's threads, the proposals waiting for the reader, the manual steps asked of them and red CI, with what each waits on, and a count of what waits elsewhere; with `thread`, its messages.
+Anything for the reader goes to Anvil's inbox with **inbox_send**, in a thread for this repository: a blocker or questions as a plain message (it waits on them), a report with `info: true` (it asks them nothing, so it never waits on them); messages for you arrive on their own. **inbox_read** shows the whole inbox: this repository's threads, the proposals waiting for the reader, the manual steps asked of them and red CI, with what each waits on, and a count of what waits elsewhere; with `thread`, its messages.
 
 ## Fill the queue
 
@@ -30,11 +30,11 @@ A group session stuck on a step whose verify can't pass as written (a wrong path
 
 ## Report
 
-Keep one inbox thread, subject "Orchestration", for your picks:
+Keep one inbox thread, subject "Orchestration", for your reports. Each is its own `inbox_send` with `info: true`: it asks the reader nothing, so it never waits on them.
 - **Each pick:** the issue, one-shot or goal, and why it outranks the others.
 - **Each issue closed as already done:** its evidence.
 
-Start the thread with `inbox_send` (no `thread`), then write in it. Write short: the reader reads it on their return.
+Start the thread with `inbox_send` (no `thread`), then write in it. Write short: the reader reads it on their return. Only what needs the reader (a blocker) goes as a plain message or with questions, never with `info`.
 
 ## Limits
 

@@ -23,7 +23,6 @@
 	onMount(() => void loadBoard());
 	// Orchestrate (issue b8edd650): the repositories whose session keeps the work queue filled, live.
 	let orchestrations = $state<Orchestration[]>([]);
-	let orchestrateError = $state('');
 	$effect(() => {
 		const stop = new AbortController();
 		void (async () => {
@@ -39,14 +38,6 @@
 		return () => stop.abort();
 	});
 	const orchestrating = (repo: string) => orchestrations.find((o) => o.cwd === repo);
-	async function orchestrate(repo: string, on: boolean) {
-		orchestrateError = '';
-		try {
-			await work.setOrchestration({ cwd: repo, on });
-		} catch (e) {
-			orchestrateError = ConnectError.from(e).rawMessage;
-		}
-	}
 	/** When the board was read: each card's time in its state counts to here. */
 	const now = $derived(board.loaded ? Date.now() : 0);
 	const error = $derived(board.error);
@@ -198,7 +189,7 @@
 
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_minmax(0,1fr)]">
 	<Toolbar title="Goals" sub="issue → goal → groups → pull requests" />
-	<div>{#if error}<Banner tone="danger" icon="alert">{error}</Banner>{/if}{#if orchestrateError}<Banner tone="danger" icon="alert">{orchestrateError}</Banner>{/if}</div>
+	<div>{#if error}<Banner tone="danger" icon="alert">{error}</Banner>{/if}</div>
 	{#if loaded && !cards.length}
 		<EmptyState title="None yet" text="Record an issue from Local (New issue), then set up a goal from its page." />
 	{:else}
@@ -218,13 +209,17 @@
 						<summary class="sticky left-0 flex h-8 w-[100cqw] cursor-pointer list-none items-center gap-2.5 border-b border-[var(--ds-line)] bg-[var(--ds-panel)] px-3 hover:bg-muted [&::-webkit-details-marker]:hidden">
 							<span class="font-sans text-[13px] font-medium text-foreground">{folderName(repo)}</span>
 							<span class="min-w-0 truncate font-mono text-[12px] text-muted-foreground" title={repo}>{repo}</span>
-							<!-- Its buttons don't fold the lane. -->
-							<span class="ml-auto flex flex-none items-center gap-2" role="presentation" onclick={(e) => e.preventDefault()}>
+							<!-- Its buttons don't fold the lane; its links still go. -->
+							<span
+								class="ml-auto flex flex-none items-center gap-2"
+								role="presentation"
+								onclick={(e) => {
+									if (!(e.target as Element).closest('a')) e.preventDefault();
+								}}
+							>
+								<!-- Orchestrate is switched on the Work queue page. -->
 								{#if orchestrating(repo)}
-									<span class="font-mono text-[12px] text-muted-foreground" data-testid="orchestrating">Orchestrating</span>
-									<button type="button" class={btn('ghost')} onclick={() => void orchestrate(repo, false)}>Stop orchestrating</button>
-								{:else}
-									<button type="button" class={btn('ghost')} title="Your point of contact's session keeps the 3 most important issues queued and fields their questions, in inbox threads" onclick={() => void orchestrate(repo, true)}>Orchestrate</button>
+									<a class="font-mono text-[12px] text-muted-foreground hover:underline" data-testid="orchestrating" href="{resolve('/work')}#{encodeURIComponent(repo)}">Orchestrating</a>
 								{/if}
 								{#if bulk.repo === repo}
 									<span class="font-mono text-[12px] text-muted-foreground" data-testid="file-all-progress">Filing {bulk.done} of {bulk.total} on itsaplan</span>

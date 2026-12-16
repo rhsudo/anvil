@@ -13,7 +13,7 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
-	import { btn, input, menuItem, paneTitle, EmptyState } from '@anvil/design-system';
+	import { btn, input, menuItem, paneTitle, tag, EmptyState } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
 	import SessionPanels from '#lib/SessionPanels.svelte';
 	import { proposals } from '#lib/issues.svelte.ts';
@@ -397,6 +397,7 @@
 								{/if}
 							{/if}
 							<time class="font-mono text-[10.5px] text-muted-foreground" datetime={m.at}>{time(m.at)}</time>
+							{#if m.info}<span class={tag} title="Asks you nothing">info</span>{/if}
 						</div>
 						<div class="anvil-markdown text-[13px]">
 							<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->

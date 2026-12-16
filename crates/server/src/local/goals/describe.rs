@@ -136,6 +136,7 @@ async fn notice(
         body,
         tags: vec![],
         questions: vec![],
+        info: false,
     };
     inbox.start_thread(&cwd, subject, message).await.map(|_| ())
 }

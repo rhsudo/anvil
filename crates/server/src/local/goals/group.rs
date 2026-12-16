@@ -2256,6 +2256,7 @@ pub(super) async fn ready_to_merge(
         body,
         tags: vec![],
         questions: vec![],
+        info: false,
     };
     inbox
         .start_thread(&cwd, &format!("Ready to merge: {title}"), message)
@@ -3083,6 +3084,7 @@ impl GoalsServer {
             ),
             tags: vec![],
             questions: vec![],
+            info: false,
         };
         let (inbox, cwd) = (self.inbox.clone(), cwd.to_owned());
         tokio::spawn(async move {
