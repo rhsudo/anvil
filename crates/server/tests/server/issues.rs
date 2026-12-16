@@ -1664,7 +1664,11 @@ async fn an_issue_has_its_time_in_each_state_and_its_lead_and_cycle_time() {
             .map_or(0, |v| v.parse::<i64>().unwrap())
     };
     assert_eq!(at(0, "endedMs"), at(1, "startedMs"), "{s}");
-    assert_eq!(at(2, "endedMs"), 0, "the current state lasts: {s}");
+    assert_eq!(
+        at(2, "endedMs"),
+        at(2, "startedMs"),
+        "the final state is a point: {s}"
+    );
     let ms = |k: &str| s[k].as_str().map_or(0, |v| v.parse::<i64>().unwrap());
     assert_eq!(
         ms("cycleMs"),
@@ -1698,4 +1702,49 @@ async fn an_issue_has_its_time_in_each_state_and_its_lead_and_cycle_time() {
         at(2, "startedMs") - at(0, "startedMs"),
         "{got}"
     );
+}
+
+/// A closed issue's final state is a point in time: its `timings` totals are the same at two reads, and its last
+/// stretch ends where it starts.
+#[tokio::test]
+async fn a_closed_issues_final_state_stops_counting() {
+    let a = setup().await;
+    let work = tempfile::tempdir().unwrap();
+    let session = start(&a.base, "claude", work.path(), "").await;
+    let (_, r) = call(
+        &a.base,
+        "IssueService/CreateIssue",
+        json!({ "cwd": work.path(), "type": "work", "title": "Stop it", "body": "B." }),
+    )
+    .await;
+    let id = r["issue"]["id"].as_str().unwrap().to_owned();
+    let (status, r) = call(
+        &a.base,
+        "IssueService/SetIssueState",
+        json!({ "id": id, "state": "closed", "evidenceKind": "note", "evidence": "Done." }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    let timings = || async {
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "timings", "arguments": { "id": &id },
+                        "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                   "io.modelcontextprotocol/clientCapabilities": {} } } });
+        serde_json::from_str::<Value>(&answer(
+            &mcp(&a.socket(), Some(&a.token()), &session, body).await,
+        ))
+        .unwrap()
+    };
+    let first = timings().await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let second = timings().await;
+    assert_eq!(first["totals"], second["totals"], "{first} {second}");
+    let last = first["timeline"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(last["state"], "closed", "{first}");
+    assert_eq!(last["ended_ms"], last["started_ms"], "{first}");
 }

@@ -4,6 +4,7 @@
 
 mod group;
 mod review;
+mod timings;
 mod work;
 
 pub use group::finish::finish_group;
@@ -501,6 +502,15 @@ impl Goals {
     ) -> Result<crate::proto::anvil::v1::GetSinceReportResponse, AppError> {
         self.server
             .send(goal::SinceReport(since_ms))
+            .await
+            .map_err(down)?
+    }
+
+    /// `timings` for each goal of `issue_id`, oldest first: its stats and spans, its setup stages, proposals, each
+    /// group's stages and counts, and its sessions.
+    pub async fn timings(&self, issue_id: &str) -> Result<Vec<Value>, AppError> {
+        self.server
+            .send(goal::Timings(issue_id.to_owned()))
             .await
             .map_err(down)?
     }
@@ -1352,6 +1362,8 @@ pub mod goal {
     pub struct MergeCandidates;
     pub struct FixSpent(pub String);
     pub struct SinceReport(pub i64);
+    /// An issue's goals' timings (`timings`).
+    pub struct Timings(pub String);
     pub struct ContactMerged {
         pub goal: String,
         pub session: String,
@@ -1445,6 +1457,7 @@ pub mod goal {
         MergeCandidates => Result<Vec<String>, AppError>;
         FixSpent => Result<bool, AppError>;
         SinceReport => Result<crate::proto::anvil::v1::GetSinceReportResponse, AppError>;
+        Timings => Result<Vec<Value>, AppError>;
         ContactMerged => Result<(), AppError>;
         MoveWork => Result<(), AppError>;
         RemoveWork => Result<(), AppError>;
@@ -3407,14 +3420,35 @@ impl GoalsServer {
             ..Default::default()
         };
         let created = got.goal.as_option().map_or(0, |g| g.created_ms);
-        let stats = crate::local::spans::goal_stats(
-            self.pool(),
-            id,
-            created,
-            crate::local::spans::now_ms(),
-        )
-        .await?;
+        let now = crate::local::spans::now_ms();
+        let stats = crate::local::spans::goal_stats(self.pool(), id, created, now).await?;
         got.stats = Some(crate::local::issues::stats_proto(stats)).into();
+        // The stage bars: an open stage counts up to now only while its setup or group is still under way.
+        let derived = self.derive(id, created).await?;
+        let in_setup = got.goal.as_option().is_some_and(|g| {
+            matches!(
+                Progress::parse(&g.progress),
+                Some(Progress::Setup | Progress::FactsAccepted)
+            )
+        });
+        got.setup_stats = Some(timings::setup_stats(
+            &derived.setup,
+            in_setup.then_some(now),
+        ))
+        .into();
+        got.proposals = derived
+            .proposals
+            .iter()
+            .map(timings::proposal_proto)
+            .collect();
+        for g in &mut got.groups {
+            let Some(t) = derived.groups.iter().find(|t| t.n == i64::from(g.n)) else {
+                continue;
+            };
+            let live = !matches!(g.state.as_str(), "done" | "carried");
+            g.stats = Some(t.stats(live.then_some(now))).into();
+            g.counts = Some(t.counts()).into();
+        }
         got.markdown = export(&got);
         Ok(got)
     }

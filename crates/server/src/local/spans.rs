@@ -51,6 +51,29 @@ pub enum Ci {
 }
 
 impl Span {
+    const ALL: [Span; 13] = [
+        Span::Finish { refused: false },
+        Span::Finish { refused: true },
+        Span::Push { local: false },
+        Span::Push { local: true },
+        Span::Review(Review::Clean),
+        Span::Review(Review::Findings),
+        Span::Review(Review::Failed),
+        Span::Ci(Ci::Green),
+        Span::Ci(Ci::Red),
+        Span::Ci(Ci::None),
+        Span::Ci(Ci::Waiting),
+        Span::Verify { passed: true },
+        Span::Verify { passed: false },
+    ];
+
+    /// A stored span's `kind` and `outcome`, read back; `None` for a group's run, which is no `Span`.
+    pub fn parse(kind: &str, outcome: &str) -> Option<Span> {
+        Span::ALL
+            .into_iter()
+            .find(|s| s.kind() == kind && s.outcome() == outcome)
+    }
+
     fn kind(self) -> &'static str {
         match self {
             Span::Finish { .. } => "finish",

@@ -13,7 +13,7 @@ pub trait Phase: Copy + Eq + std::fmt::Debug {
     fn done(self) -> bool;
 }
 
-/// One stretch in a state: `ended_ms` is `None` while it lasts.
+/// One stretch in a state: `ended_ms` is `None` while it lasts; a final done state ends where it starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stretch<S> {
     pub state: S,
@@ -25,7 +25,7 @@ pub struct Stretch<S> {
 pub struct Stats<S> {
     /// Oldest first; consecutive changes to the same state are one stretch.
     pub timeline: Vec<Stretch<S>>,
-    /// Each state once, in order of first entry, with its total time (the current one up to `now_ms`).
+    /// Each state once, in order of first entry, with its total time (the current one up to `now_ms`, unless it is done).
     pub totals: Vec<(S, i64)>,
     /// From the first stretch to the last entry into a done state, when the record ends done; else `None`.
     pub lead_ms: Option<i64>,
@@ -59,6 +59,10 @@ pub fn stats<S: Phase>(changes: &[(i64, S)], now_ms: i64) -> Stats<S> {
             started_ms: at,
             ended_ms: None,
         });
+    }
+    // A final state is a point: the record ended there, so its stretch does not grow with the clock.
+    if let Some(last) = timeline.last_mut().filter(|s| s.state.done()) {
+        last.ended_ms = Some(last.started_ms);
     }
     let mut totals: Vec<(S, i64)> = Vec::new();
     for s in &timeline {
@@ -138,11 +142,29 @@ mod tests {
         let s = stats(&[(0, Open), (48 * H, InProgress), (50 * H, Closed)], 62 * H);
         assert_eq!(
             s.totals,
-            vec![(Open, 48 * H), (InProgress, 2 * H), (Closed, 12 * H)]
+            vec![(Open, 48 * H), (InProgress, 2 * H), (Closed, 0)]
         );
         assert_eq!(s.lead_ms, Some(50 * H));
         assert_eq!(s.cycle_ms, Some(2 * H));
-        assert_eq!(s.timeline[2].ended_ms, None);
+        assert_eq!(s.timeline[2].ended_ms, Some(50 * H));
+    }
+
+    #[test]
+    fn a_final_state_is_a_point_and_totals_do_not_grow() {
+        let issue = [(0, Open), (H, Closed), (2 * H, Open), (3 * H, Closed)];
+        assert_eq!(stats(&issue, 10 * H), stats(&issue, 100 * H));
+        assert_eq!(
+            stats(&issue, 100 * H).totals,
+            vec![(Open, 2 * H), (Closed, H)],
+            "the reopened issue keeps its middle closed time"
+        );
+        let goal = [
+            (0, GoalPhase::Setup),
+            (H, GoalPhase::Group(1)),
+            (2 * H, GoalPhase::Done),
+        ];
+        assert_eq!(stats(&goal, 10 * H), stats(&goal, 100 * H));
+        assert_eq!(stats(&goal, 100 * H).totals[2], (GoalPhase::Done, 0));
     }
 
     #[test]

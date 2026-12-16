@@ -6355,3 +6355,241 @@ async fn a_plan_waits_while_re_proposed_facts_wait() {
     decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
     p.await.unwrap();
 }
+
+/// `timings` names each stage of a goal's work, its counts, every proposal with who decided it, and its sessions: a
+/// setup with one facts revision, a group whose plan is denied once, whose step fails its verify once and has its
+/// verify corrected by the point of contact, and a review with one important finding.
+#[tokio::test]
+async fn a_groups_stages_counts_proposals_and_sessions_are_timed() {
+    let a = setup().await;
+    let (forge, shared) = support::start().await;
+    shared.lock().unwrap().green = true;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": forge,
+                              "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true } } }),
+    )
+    .await;
+    a.ok("AuthService/SetToken", json!({ "token": support::TOKEN }))
+        .await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let (goal, setup_session) = start_setup(&a, &issue).await;
+    let f = a.tool(&setup_session, "propose_facts", json!({ "facts": facts() }));
+    waiting(&a, &setup_session, "facts").await;
+    decide(&a, &setup_session, "DECISION_DENY", "Sharper.", Value::Null).await;
+    let got = f.await.unwrap();
+    assert!(got.starts_with("revise"), "{got}");
+    through_plan_with(&a, &setup_session, "DECISION_APPROVE", GROUPS).await;
+    session_until(&a.base, &setup_session, |s| s["state"] == "closed").await;
+    let bare = a.dir.path().join("origin.git");
+    let url = format!("{forge}/rh/anvil.git");
+    git(a.work.path(), &["remote", "set-url", "origin", &url]);
+    git(
+        a.work.path(),
+        &["config", &format!("url.{}.insteadOf", bare.display()), &url],
+    );
+    let contact = start_repo(&a, "claude", a.work.path()).await;
+
+    // The group's plan: denied by the reader, proposed again and approved.
+    let plan = start_group_planning(&a, &goal, 1).await;
+    let markdown = outline_plan(&a, &goal, 1, &plan).await;
+    let call = a.tool(&plan, "propose_steps", json!({ "markdown": markdown }));
+    waiting(&a, &plan, "draft").await;
+    decide(&a, &plan, "DECISION_DENY", "Again.", Value::Null).await;
+    let got = call.await.unwrap();
+    assert!(got.starts_with("denied"), "{got}");
+    let session = approve_group_plan(&a, &goal, 1, &plan, &markdown).await;
+    let tool = |name: &'static str, args: Value| {
+        let (socket, token, session) = (a.socket(), a.token(), session.clone());
+        async move { mcp(&socket, &token, &session, name, args).await }
+    };
+
+    // Step 1.1 fails its verify, then the contact approves a corrected one.
+    let r = tool("complete_step", json!({ "id": "1.1" })).await;
+    assert!(r.starts_with("failed"), "{r}");
+    let correcting = tokio::spawn(tool(
+        "correct_verify",
+        json!({ "step": "1.1", "verify": "test -s a.txt", "reason": "Not empty." }),
+    ));
+    waiting(&a, &session, "verify").await;
+    let got = mcp(
+        &a.socket(),
+        &a.token(),
+        &contact,
+        "decide",
+        json!({ "session": session, "decision": "approve" }),
+    )
+    .await;
+    assert!(got.starts_with("decided"), "{got}");
+    let got = correcting.await.unwrap();
+    assert!(got.starts_with("approved"), "{got}");
+
+    // One finish round: a review with one important finding, and CI.
+    a.review_reply(FINDING);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let r = finish(&a, &session, "Adds a.txt.").await;
+    assert!(r.contains("a.txt loses its first value."), "{r}");
+
+    let t: Value = serde_json::from_str(&tool("timings", json!({ "id": issue })).await).unwrap();
+    let g = &t["goals"][0];
+    assert_eq!(g["goal"], goal.as_str(), "{t}");
+    let ms = |v: &Value, k: &str| v[k].as_i64().unwrap_or_else(|| panic!("{k} in {v}"));
+
+    // Setup: the facts waited twice (denied, then approved), then the plan.
+    let setup: Vec<&str> = g["setup"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["stage"].as_str().unwrap())
+        .collect();
+    assert_eq!(setup, ["facts", "plan"], "{g}");
+    assert_eq!(g["setup"][0]["waits"].as_array().unwrap().len(), 2, "{g}");
+    for s in g["setup"].as_array().unwrap() {
+        assert!(ms(s, "ended_ms") >= ms(s, "started_ms"), "{s}");
+    }
+
+    // Proposals, each decided after it was proposed, and by whom.
+    let proposals: Vec<(String, String, String)> = g["proposals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| {
+            assert!(ms(p, "decided_ms") >= ms(p, "proposed_ms"), "{p}");
+            (
+                p["kind"].as_str().unwrap().to_owned(),
+                p["decision"].as_str().unwrap().to_owned(),
+                p["decided_by"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let has = |kind: &str, decision: &str, by: &str| {
+        proposals
+            .iter()
+            .filter(|p| (p.0.as_str(), p.1.as_str(), p.2.as_str()) == (kind, decision, by))
+            .count()
+    };
+    assert_eq!(has("facts", "denied", "reader"), 1, "{proposals:?}");
+    assert_eq!(has("facts", "approved", "reader"), 1, "{proposals:?}");
+    assert_eq!(has("plan", "approved", "reader"), 1, "{proposals:?}");
+    assert_eq!(has("draft", "denied", "reader"), 1, "{proposals:?}");
+    assert_eq!(has("draft", "approved", "reader"), 1, "{proposals:?}");
+    assert_eq!(has("verify", "approved", "contact"), 1, "{proposals:?}");
+
+    // Group 1's stages and counts.
+    let one = g["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["n"] == 1)
+        .unwrap();
+    let stages: Vec<&str> = one["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            assert!(ms(s, "ended_ms") >= ms(s, "started_ms"), "{s}");
+            s["stage"].as_str().unwrap()
+        })
+        .collect();
+    for k in ["group_plan", "build", "review", "ci"] {
+        assert!(stages.contains(&k), "{k} in {stages:?}");
+    }
+    let c = &one["counts"];
+    assert_eq!(c["plan_denials"], 1, "{c}");
+    assert_eq!(c["failed_verifies"], json!({ "1.1": 1 }), "{c}");
+    assert_eq!(c["verify_corrections"], 1, "{c}");
+    assert_eq!(
+        c["findings"],
+        json!({ "important": 1, "nit": 0, "pre_existing": 0 }),
+        "{c}"
+    );
+
+    // Every session of the goal, with its start and end: setup and plan have ended, the group session still runs.
+    let purposes: Vec<&str> = g["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            assert!(ms(s, "started_ms") > 0, "{s}");
+            if s["id"] == setup_session.as_str() || s["id"] == plan.as_str() {
+                assert!(ms(s, "ended_ms") >= ms(s, "started_ms"), "{s}");
+            }
+            if s["id"] == session.as_str() {
+                assert_eq!(ms(s, "ended_ms"), 0, "{s}");
+            }
+            s["purpose"].as_str().unwrap()
+        })
+        .collect();
+    for p in ["setup", "plan", "group", "review"] {
+        assert!(purposes.contains(&p), "{p} in {purposes:?}");
+    }
+}
+
+/// GetGoal carries the setup's stages, each group's stages and counts, and every proposal with who decided it: what the
+/// goal page draws its stage bars from.
+#[tokio::test]
+async fn get_goal_carries_each_groups_and_the_setups_stages() {
+    let a = setup().await;
+    repository(&a);
+    let issue = issue(&a, true).await;
+    let (goal, setup_session) = start_setup(&a, &issue).await;
+    let f = a.tool(&setup_session, "propose_facts", json!({ "facts": facts() }));
+    waiting(&a, &setup_session, "facts").await;
+    decide(&a, &setup_session, "DECISION_DENY", "Sharper.", Value::Null).await;
+    assert!(f.await.unwrap().starts_with("revise"));
+    through_plan_with(&a, &setup_session, "DECISION_APPROVE", GROUPS).await;
+    session_until(&a.base, &setup_session, |s| s["state"] == "closed").await;
+
+    let plan = start_group_planning(&a, &goal, 1).await;
+    let markdown = outline_plan(&a, &goal, 1, &plan).await;
+    let call = a.tool(&plan, "propose_steps", json!({ "markdown": markdown }));
+    waiting(&a, &plan, "draft").await;
+    decide(&a, &plan, "DECISION_DENY", "Again.", Value::Null).await;
+    assert!(call.await.unwrap().starts_with("denied"));
+    let session = approve_group_plan(&a, &goal, 1, &plan, &markdown).await;
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "complete_step",
+        json!({ "id": "1.1" }),
+    )
+    .await;
+    assert!(r.starts_with("failed"), "{r}");
+
+    let got = get_goal(&a, &goal).await;
+    let ms = |v: &Value, k: &str| v[k].as_str().map_or(0, |v| v.parse::<i64>().unwrap());
+    let states = |stats: &Value| -> Vec<String> {
+        stats["timeline"]
+            .as_array()
+            .unwrap_or(&vec![])
+            .iter()
+            .map(|t| t["state"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let setup = &got["setupStats"];
+    assert_eq!(states(setup), ["facts", "plan"], "{got}");
+    for t in setup["timeline"].as_array().unwrap() {
+        assert!(ms(t, "endedMs") >= ms(t, "startedMs"), "{t}");
+    }
+    let one = group(&got, 1);
+    assert_eq!(states(&one["stats"]), ["group_plan", "build"], "{one}");
+    assert!(
+        !one["stats"]["totals"].as_array().unwrap().is_empty(),
+        "{one}"
+    );
+    assert_eq!(one["counts"]["planDenials"], 1, "{one}");
+    assert_eq!(one["counts"]["failedVerifies"], 1, "{one}");
+    let proposals = got["proposals"].as_array().unwrap();
+    let has = |kind: &str, group: i64| {
+        proposals.iter().any(|p| {
+            p["kind"] == kind
+                && p["groupN"].as_i64().unwrap_or(0) == group
+                && p["decision"] == "denied"
+                && p["decidedBy"] == "reader"
+        })
+    };
+    assert!(has("draft", 1), "{proposals:?}");
+    assert!(has("facts", 0), "{proposals:?}");
+}

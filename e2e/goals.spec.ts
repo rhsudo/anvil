@@ -271,6 +271,17 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, and i
 		await expect(groups.first()).toContainText('done');
 		await expect(groups.nth(1)).toContainText('running');
 		await expect(groups.nth(1).getByRole('button', { name: 'Open session' })).toBeVisible();
+		// Stage bars: the setup's facts then plan, decided by the reader; group 1's plan then build, with its plan's
+		// denial and its failed verify, and who decided its plan.
+		const setupStages = page.getByTestId('setup-stages');
+		await expect(setupStages.getByTestId('stats-total')).toHaveText([/^Facts /, /^Plan /]);
+		await expect(setupStages).toContainText('by you');
+		const groupStages = groups.first().getByTestId('group-stages');
+		await expect(groupStages.getByTestId('stats-total').nth(0)).toHaveText(/^Plan /);
+		await expect(groupStages.getByTestId('stats-total').nth(1)).toHaveText(/^Build /);
+		await expect(groups.first().getByTestId('stage-counts')).toContainText('1 plan denial');
+		await expect(groups.first().getByTestId('stage-counts')).toContainText('1 failed verify');
+		await expect(groupStages).toContainText('plan: denied by you, approved by you');
 		// Stats: setup, waiting for the reader, group 1's run (its plan stage included), then group 2's (still running).
 		const stats = page.getByTestId('stats');
 		await expect(stats.getByTestId('stats-total')).toHaveText([/^Setup /, /^Waiting /, /^Group 1 /, /^Group 2 /]);
