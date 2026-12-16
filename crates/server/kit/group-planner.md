@@ -52,6 +52,7 @@ Exactly these four sections, each once and not empty:
   (CI's image), never on the reader's machine, so no test can reach their Claude Code. A verify already runs there: it
   never calls the wrapper itself and can't use Docker, and the builder runs tests with `run_tests`, not on the host.
 - **Steps:** in the order they are built, the failing test first. Each step is one bounded change with a verify command that runs on its own in the worktree and passes only when the step is done (a test, not `true` or `ls`). They become the group's steps, 1.1, 1.2… in order, and replace the outline's: a correction's steps for this group (in the brief) are yours to plan in.
+- **Verifies that run:** Run each verify command once before proposing. It may fail (this sandbox can't write the worktree or run Docker), but it must start: an argument error means it doesn't run. Several test filters go after `--` (`cargo test -p x --test server -- a b`). No step may need the PR or its CI: the PR opens at `finish_group`, which waits for its CI itself.
 - Name only files that exist, or that a step creates.
 
 ## 4. Propose it
