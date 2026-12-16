@@ -4216,10 +4216,10 @@ async fn notes_first_given_after_the_review_are_kept_and_recorded_as_kept() {
 }
 
 /// Orchestrate (b8edd650): refused with no point of contact that answers everything; on, it starts the contact's
-/// repository session (and reuses it when switched on again). Only that session gets the queue tools, it queues within
-/// its budget of 6, and off takes them away.
+/// repository session (and reuses it when switched on again). Only that session gets the queue tools, it queues with no
+/// budget (open PRs cap the runner, not the adds), switching off and on resets nothing, and off takes them away.
 #[tokio::test]
-async fn the_orchestrator_queues_within_its_budget_and_no_other_session_can() {
+async fn the_orchestrator_queues_without_a_budget_and_no_other_session_can() {
     let a = setup().await;
     repository(&a);
     let switch = |on: bool| json!({ "cwd": a.work.path(), "on": on });
@@ -4254,7 +4254,7 @@ async fn the_orchestrator_queues_within_its_budget_and_no_other_session_can() {
     for _ in 0..7 {
         queued.push(issue(&a, true).await);
     }
-    for id in &queued[..6] {
+    for id in &queued {
         let got = call(
             orchestrator.clone(),
             "queue_add",
@@ -4263,18 +4263,17 @@ async fn the_orchestrator_queues_within_its_budget_and_no_other_session_can() {
         .await;
         assert!(got.starts_with("queued"), "{got}");
     }
-    let spent = call(
-        orchestrator.clone(),
-        "queue_add",
-        json!({ "issue": queued[6], "one_shot": true }),
-    )
-    .await;
-    assert!(spent.contains("budget is spent"), "{spent}");
     let list = call(orchestrator.clone(), "queue_list", json!({})).await;
     assert!(
-        list.contains("0 of your budget of 6 left")
-            && list.matches("- queued · one-shot").count() == 6,
+        list.contains("0 of 3 PRs open") && list.matches("- queued · one-shot").count() == 7,
         "{list}"
+    );
+    a.ok("WorkService/SetOrchestration", switch(false)).await;
+    a.ok("WorkService/SetOrchestration", switch(true)).await;
+    assert_eq!(
+        call(orchestrator.clone(), "queue_list", json!({})).await,
+        list,
+        "the switch resets nothing"
     );
     let got = call(
         orchestrator.clone(),

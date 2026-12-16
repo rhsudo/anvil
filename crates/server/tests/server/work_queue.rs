@@ -2209,3 +2209,185 @@ async fn work_queue_tool_shows_states_agents_and_the_control() {
     })
     .await;
 }
+
+// Open PRs cap the queue (goal "The orchestrator is capped by open PRs…"): 3 open PRs from queued work hold the next
+// item until one merges or closes; a red main's fix runs past them.
+
+/// A done queued item in `dir` whose goal's PR is open: its goal's id.
+async fn open_pr(a: &Anvil, dir: &std::path::Path) -> String {
+    let issue = issue_in(a, dir).await;
+    let goal = format!("g-{issue}");
+    let cwd = dir.to_string_lossy().into_owned();
+    let pool = a.pool().await;
+    sqlx::query(
+        "INSERT INTO goals (id, issue_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+         VALUES (?, ?, ?, 'Open', ?, 'claude', 'ready', 0, 0)",
+    )
+    .bind(&goal)
+    .bind(&issue)
+    .bind(&goal)
+    .bind(&cwd)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO goal_groups (goal_id, n, title, state, pr_url, pr_number) \
+         VALUES (?, 1, 'One', 'closed', 'http://forge/o/r/pulls/1', 1)",
+    )
+    .bind(&goal)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO work_queue (issue_id, cwd, position, state, goal_id, added_ms) VALUES (?, ?, -1, 'done', ?, 0)",
+    )
+    .bind(&issue)
+    .bind(&cwd)
+    .bind(&goal)
+    .execute(&pool)
+    .await
+    .unwrap();
+    goal
+}
+
+/// The watcher's record that `goal`'s PR merged or closed, then a comment on `issue`, which runs the queue.
+async fn pr_ended(a: &Anvil, goal: &str, kind: &str, issue: &str) {
+    event(
+        a,
+        0,
+        ("system", "forgejo"),
+        ("goal", goal),
+        "pr_event",
+        serde_json::Value::Null,
+        json!({ "kind": kind, "group": 1 }),
+    )
+    .await;
+    a.ok(
+        "IssueService/AddIssueComment",
+        json!({ "id": issue, "body": kind }),
+    )
+    .await;
+}
+
+/// Three open PRs in a fresh repository and a fourth issue queued there, its queue started: the goals and the issue.
+async fn held_by_three(a: &Anvil, repo: &std::path::Path) -> (Vec<String>, String) {
+    agents(a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let mut goals = vec![];
+    for _ in 0..3 {
+        goals.push(open_pr(a, repo).await);
+    }
+    let next = issue_in(a, repo).await;
+    queue(a, &next).await;
+    // As long as a start takes (the runner starts a free head at once), then look.
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(item(a, &next).await.0, "queued", "3 open PRs hold it");
+    (goals, next)
+}
+
+#[tokio::test]
+async fn open_prs_hold_the_next_item_at_three() {
+    let a = setup().await;
+    let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    let repo = tempfile::tempdir().unwrap();
+    held_by_three(&a, repo.path()).await;
+    let cwd = repo.path().to_string_lossy().into_owned();
+    let mut last = json!(null);
+    let wait = async {
+        while let Some(v) = rx.recv().await {
+            if let Some(r) = v["repositories"]
+                .as_array()
+                .and_then(|rs| rs.iter().find(|r| r["cwd"] == cwd.as_str()))
+            {
+                last = r.clone();
+                if r["openPrs"] == 3 && r["prLimit"] == 3 {
+                    return;
+                }
+            }
+        }
+    };
+    if tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+        .await
+        .is_err()
+    {
+        panic!("the list never showed 3 of 3 PRs open; last {last}");
+    }
+}
+
+#[tokio::test]
+async fn open_prs_a_merge_starts_the_next_item() {
+    let a = setup().await;
+    let repo = tempfile::tempdir().unwrap();
+    let (goals, next) = held_by_three(&a, repo.path()).await;
+    pr_ended(&a, &goals[0], "merged", &next).await;
+    item_until(&a, &next, |i| i.0 == "running").await;
+}
+
+#[tokio::test]
+async fn open_prs_a_closed_pr_frees_a_slot() {
+    let a = setup().await;
+    let repo = tempfile::tempdir().unwrap();
+    let (goals, next) = held_by_three(&a, repo.path()).await;
+    pr_ended(&a, &goals[1], "closed", &next).await;
+    item_until(&a, &next, |i| i.0 == "running").await;
+}
+
+#[tokio::test]
+async fn open_prs_a_red_mains_fix_runs_past_the_limit() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let repo = tempfile::tempdir().unwrap();
+    for _ in 0..3 {
+        open_pr(&a, repo.path()).await;
+    }
+    let fix = issue_in(&a, repo.path()).await;
+    base_ci(&a, repo.path(), &fix, "failed").await;
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": fix, "oneShot": true }),
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
+         VALUES (0, 'system', 'anvil', 'ci', 'o/r:main', 'base_fix', 'null', ?)",
+    )
+    .bind(json!({ "cwd": repo.path().to_string_lossy(), "sha": "m1", "issue": fix }).to_string())
+    .execute(&a.pool().await)
+    .await
+    .unwrap();
+    control(&a, &fix, "WORK_CONTROL_STARTED").await;
+    item_until(&a, &fix, |i| i.0 == "running").await;
+}
+
+#[tokio::test]
+async fn open_prs_a_stale_fix_waits_once_main_is_green() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let repo = tempfile::tempdir().unwrap();
+    for _ in 0..3 {
+        open_pr(&a, repo.path()).await;
+    }
+    let fix = issue_in(&a, repo.path()).await;
+    base_ci(&a, repo.path(), &fix, "failed").await;
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": fix, "oneShot": true }),
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
+         VALUES (0, 'system', 'anvil', 'ci', 'o/r:main', 'base_fix', 'null', ?)",
+    )
+    .bind(json!({ "cwd": repo.path().to_string_lossy(), "sha": "m1", "issue": fix }).to_string())
+    .execute(&a.pool().await)
+    .await
+    .unwrap();
+    // Main turns green before the fix runs: it is an ordinary item now, held by the 3 open PRs.
+    base_ci(&a, repo.path(), &fix, "passed").await;
+    control(&a, &fix, "WORK_CONTROL_STARTED").await;
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(
+        item(&a, &fix).await.0,
+        "queued",
+        "main is green: the limit holds"
+    );
+}

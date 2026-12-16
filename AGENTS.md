@@ -56,7 +56,7 @@ Still the reader's: approving a plan and a PR, merging (never yours: only the po
 cargo fmt                                    # CI checks it
 cargo clippy --all-targets -- -D warnings     # CI: --workspace --exclude anvil-app; the app's clippy runs in full CI
 scripts/in-container.sh cargo test -p anvil-core -p anvil-server   # tests run only in CI's container (Tests)
-buf lint && buf breaking --against '.git#branch=main'   # when protos change
+ui/node_modules/.bin/buf lint && ui/node_modules/.bin/buf breaking --against '.git#branch=main'   # when protos change
 cd ui && npm run check && npm run lint       # when the UI changes
 scripts/test-changed.sh                      # the tests a change touches (-n prints the plan)
 just perf                                    # the perf spec, on request only

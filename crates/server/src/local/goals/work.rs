@@ -29,8 +29,9 @@ pub(super) fn watch_ledger(mut rx: watch::Receiver<u64>, me: &Ctx<GoalsServer>) 
     );
 }
 
-/// How many issues an orchestrator may queue each time its switch goes on.
-const BUDGET: i64 = 6;
+/// Caps a repository's open PRs from queued work, a running item included: the runner starts its next item only
+/// below it.
+pub(crate) const OPEN_PR_LIMIT: i64 = 3;
 
 /// An item's state, as `work_queue.state` stores it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -207,21 +208,38 @@ impl GoalsServer {
                 });
             }
         }
+        // A repository with only done items still shows while its PRs hold the limit.
+        let all: Vec<(String,)> =
+            sqlx::query_as("SELECT DISTINCT cwd FROM work_queue ORDER BY cwd")
+                .fetch_all(&self.pool)
+                .await?;
+        for (cwd,) in all {
+            if out.repositories.iter().all(|r| r.cwd != cwd) && self.open_prs(&cwd).await? > 0 {
+                out.repositories.push(WorkRepository {
+                    name: Path::new(&cwd)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| cwd.clone()),
+                    cwd,
+                    ..Default::default()
+                });
+            }
+        }
+        out.repositories.sort_by(|a, b| a.cwd.cmp(&b.cwd));
         for r in &mut out.repositories {
             r.control = self.control(&r.cwd).await?.wire().into();
+            r.open_prs = u32::try_from(self.open_prs(&r.cwd).await?).unwrap_or_default();
+            r.pr_limit = OPEN_PR_LIMIT as u32;
         }
-        let on: Vec<(String, String, i64, i64)> = sqlx::query_as(
-            "SELECT cwd, session_id, budget, queued FROM orchestration ORDER BY cwd",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+        let on: Vec<(String, String)> =
+            sqlx::query_as("SELECT cwd, session_id FROM orchestration ORDER BY cwd")
+                .fetch_all(&self.pool)
+                .await?;
         out.orchestrations = on
             .into_iter()
-            .map(|(cwd, session_id, budget, queued)| Orchestration {
+            .map(|(cwd, session_id)| Orchestration {
                 cwd,
                 session_id,
-                budget: u32::try_from(budget).unwrap_or_default(),
-                queued: u32::try_from(queued).unwrap_or_default(),
                 ..Default::default()
             })
             .collect();
@@ -272,43 +290,35 @@ impl GoalsServer {
             }
         };
         sqlx::query(
-            "INSERT INTO orchestration (cwd, session_id, budget, queued, on_ms) VALUES (?, ?, ?, 0, ?) \
-             ON CONFLICT (cwd) DO UPDATE SET session_id = excluded.session_id, budget = excluded.budget, \
-             queued = 0, on_ms = excluded.on_ms",
+            "INSERT INTO orchestration (cwd, session_id, on_ms) VALUES (?, ?, ?) \
+             ON CONFLICT (cwd) DO UPDATE SET session_id = excluded.session_id, on_ms = excluded.on_ms",
         )
         .bind(&repo)
         .bind(&session)
-        .bind(BUDGET)
         .bind(now_ms())
         .execute(&self.pool)
         .await?;
         Ok(session)
     }
 
-    /// The orchestrator `session` queues an issue of its own repository, while its budget lasts.
+    /// The orchestrator `session` queues an issue of its own repository.
     async fn orchestrator_add(
         &self,
         session: &str,
         issue_id: &str,
         one_shot: bool,
     ) -> Result<String, AppError> {
-        let row: Option<(String, i64, i64)> =
-            sqlx::query_as("SELECT cwd, budget, queued FROM orchestration WHERE session_id = ?")
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT cwd FROM orchestration WHERE session_id = ?")
                 .bind(session)
                 .fetch_optional(&self.pool)
                 .await?;
-        let Some((repo, budget, queued)) = row else {
+        let Some((repo,)) = row else {
             return Err(AppError::Precondition(
                 "Only the orchestrating session queues work, while its repository's Orchestrate switch is on."
                     .into(),
             ));
         };
-        if queued >= budget {
-            return Err(AppError::Precondition(format!(
-                "Your budget is spent: {queued} issues queued since the switch went on. Queue nothing more, and say so \
-                 in the Orchestration thread."
-            )));
-        }
         let got = self.workable(issue_id).await?;
         let theirs = got
             .issue
@@ -323,14 +333,7 @@ impl GoalsServer {
         }
         self.add_work(issue_id, false, one_shot, false, None)
             .await?;
-        sqlx::query("UPDATE orchestration SET queued = queued + 1 WHERE cwd = ?")
-            .bind(&repo)
-            .execute(&self.pool)
-            .await?;
-        Ok(format!(
-            "queued; {} of your budget of {budget} left.",
-            budget - queued - 1
-        ))
+        Ok("queued.".into())
     }
 
     pub(super) async fn publish_work(&self) {
@@ -1348,11 +1351,20 @@ impl GoalsServer {
                 continue;
             }
             // Main's CI holds the queue: only its fix one-shot runs, wherever it is in the queue.
-            if self.base_held(&cwd, &issue_id).await? {
+            let held = self.base_held(&cwd, &issue_id).await?;
+            if held {
                 match self.queued_fix(&cwd).await? {
                     Some(fix) => (issue_id, one_shot) = (fix, true),
                     None => continue,
                 }
+            }
+            // Open PRs cap the queue; a red main's fix (swapped in, or at the head already while main is still red)
+            // runs past the limit, so a red main never blocks it for good.
+            let fix = held
+                || (self.base_red(&cwd).await?
+                    && self.queued_fix(&cwd).await?.as_deref() == Some(issue_id.as_str()));
+            if !fix && self.open_prs(&cwd).await? >= OPEN_PR_LIMIT {
+                continue;
             }
             // Set up ahead: its session still runs, or its accepted facts wait for this turn's session.
             let ahead = match self.ahead_goal(&issue_id).await? {
@@ -1721,6 +1733,18 @@ impl GoalsServer {
         .await
     }
 
+    /// Whether main's latest CI, as the watcher recorded it, is pending or failed.
+    async fn base_red(&self, cwd: &str) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT COALESCE((SELECT json_extract(to_json, '$.state') IN ('pending', 'failed') FROM events \
+               WHERE subject = 'ci' AND action = 'base_ci' AND json_extract(to_json, '$.cwd') = ? \
+               ORDER BY id DESC LIMIT 1), 0)",
+        )
+        .bind(cwd)
+        .fetch_one(&self.pool)
+        .await
+    }
+
     /// Whether a red main's fix is spent: it is neither queued nor running, and left no PR still open (none at all, or
     /// one that merged or closed). Main red at the same commit then gets another fix, so the hold always has a way out.
     async fn fix_spent(&self, issue_id: &str) -> Result<bool, sqlx::Error> {
@@ -1735,6 +1759,20 @@ impl GoalsServer {
         .bind(Stage::Queued.as_str())
         .bind(Stage::Running.as_str())
         .bind(issue_id)
+        .fetch_one(&self.pool)
+        .await
+    }
+
+    /// The repository's items holding a slot of `OPEN_PR_LIMIT`: running, or with a PR not yet merged or closed.
+    async fn open_prs(&self, cwd: &str) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM work_queue w WHERE w.cwd = ? AND (w.state = ? OR (EXISTS (SELECT 1 FROM goal_groups gg \
+               WHERE gg.goal_id = w.goal_id AND gg.pr_number IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM events e \
+               WHERE e.subject = 'goal' AND e.subject_id = w.goal_id AND e.action = 'pr_event' \
+               AND json_extract(e.to_json, '$.kind') IN ('merged', 'closed'))))",
+        )
+        .bind(cwd)
+        .bind(Stage::Running.as_str())
         .fetch_one(&self.pool)
         .await
     }

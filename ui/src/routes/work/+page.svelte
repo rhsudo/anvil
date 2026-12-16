@@ -142,6 +142,7 @@
 		<section aria-label={r.name} data-testid="work-repository" class="flex flex-col rounded-[var(--ds-radius)] border border-border">
 			<div class="flex items-center gap-2 border-b border-border px-4 py-2">
 				<h2 class="m-0 min-w-0 flex-1 truncate text-[15px] font-semibold" title={r.cwd}>{r.name}</h2>
+				<span class="font-mono text-[12px] text-muted-foreground" data-testid="open-prs">{r.openPrs} of {r.prLimit} PRs open</span>
 				<!-- No control set is Stopped. -->
 				<span class={tag} data-testid="work-control">{controlWord[r.control] ?? 'Stopped'}</span>
 				{#each controls as [control, label] (control)}

@@ -104,7 +104,7 @@ test('Orchestrate on the Goals page: refused with no point of contact, then on a
 	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
 	await page.goto('/goals');
 	await lane.getByRole('button', { name: 'Orchestrate', exact: true }).click();
-	await expect(lane.getByTestId('orchestrating')).toHaveText('Orchestrating · 0 of 6 queued');
+	await expect(lane.getByTestId('orchestrating')).toHaveText('Orchestrating');
 	await lane.getByRole('button', { name: 'Stop orchestrating' }).click();
 	await expect(lane.getByRole('button', { name: 'Orchestrate', exact: true })).toBeVisible();
 	await expect(lane.getByTestId('orchestrating')).toHaveCount(0);
@@ -184,6 +184,8 @@ test('Start, Stop and Stop after the current goal on a repository\'s queue; Move
 	const state = section.getByTestId('work-control');
 	const item = (title: string) => section.getByTestId('work-item').filter({ hasText: title });
 	const press = (name: string) => section.getByRole('button', { name, exact: true }).click();
+	// The repository's open PRs from queued work, of the limit: none yet.
+	await expect(section.getByTestId('open-prs')).toHaveText('0 of 3 PRs open');
 	// Stopped after queuing: nothing starts. The runner acts within milliseconds of a change; a second is ample.
 	await expect(state).toHaveText('Stopped');
 	await expect(section.getByRole('button', { name: 'Stop', exact: true })).toBeDisabled();

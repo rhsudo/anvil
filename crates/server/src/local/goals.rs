@@ -9,6 +9,7 @@ mod timings;
 mod work;
 
 pub use group::finish::finish_group;
+pub(crate) use work::OPEN_PR_LIMIT;
 
 use std::collections::{HashMap, HashSet};
 
@@ -595,7 +596,7 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// The orchestrator `session` queues an issue of its repository: what's left of its budget.
+    /// The orchestrator `session` queues an issue of its repository; the reply says it was queued.
     pub async fn orchestrator_add(
         &self,
         session: &str,
@@ -1453,7 +1454,7 @@ pub mod goal {
         pub cwd: String,
         pub on: bool,
     }
-    /// The orchestrator `session` queues an issue of its repository, within its budget.
+    /// The orchestrator `session` queues an issue of its repository.
     pub struct OrchestratorAdd {
         pub session: String,
         pub issue_id: String,
