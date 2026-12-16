@@ -2,8 +2,10 @@ syntax = "proto3";
 
 package anvil.v1;
 
-// The work queue: issues the reader queued, per repository, in order. The order is the priority; queuing an issue is
-// the go-ahead for an agent to take it (the runner). The goals server keeps it.
+import "anvil/v1/settings.proto";
+
+// The work queue: issues the reader queued, per repository, in order. The order is the priority; a repository's queue
+// runs (an agent takes its head) only while the reader has it started. The goals server keeps it.
 service WorkService {
   // Every repository's queue, then again on every change.
   rpc WatchWork(WatchWorkRequest) returns (stream WatchWorkResponse);
@@ -21,6 +23,11 @@ service WorkService {
   rpc SetOrchestration(SetOrchestrationRequest) returns (SetOrchestrationResponse);
   // Marks a queued or running issue "I merge this one" (or clears it): the point of contact never merges its PR.
   rpc SetWorkMerge(SetWorkMergeRequest) returns (SetWorkMergeResponse);
+  // Starts or stops a repository's queue, or stops it once its running item leaves the queue. Stopping starts nothing
+  // new; a running item's goal carries on.
+  rpc SetWorkControl(SetWorkControlRequest) returns (SetWorkControlResponse);
+  // Names a queued issue's agent (a copy of one in the pool now), or clears it: the pool's turn picks.
+  rpc SetWorkAgent(SetWorkAgentRequest) returns (SetWorkAgentResponse);
   // "Since you left": built from the ledger, with no model. Each queue item that started or ended since `since_ms`
   // (its PR and that PR's state), each decision a session made in the reader's place with its reason, and what waits
   // on the reader now.
@@ -120,6 +127,8 @@ message WorkItem {
   // A queued item's goal set up ahead of its turn: its progress (setup | facts_accepted | setup_cancelled), as
   // Goal.progress; empty with no goal.
   string goal_progress = 8;
+  // Its named agent, as picked (a copy: later pool edits don't change it); unset: the pool's turn picks.
+  Agent agent = 9;
 }
 
 // One repository's queue: running first, then queued, in order.
@@ -127,7 +136,27 @@ message WorkRepository {
   string cwd = 1;
   string name = 2;
   repeated WorkItem items = 3;
+  WorkControl control = 4;
 }
+
+// A repository's queue control. A repository the reader never started is stopped.
+enum WorkControl {
+  WORK_CONTROL_UNSPECIFIED = 0;
+  // The runner starts its head item when none runs.
+  WORK_CONTROL_STARTED = 1;
+  // The runner starts nothing new; a running item carries on.
+  WORK_CONTROL_STOPPED = 2;
+  // Stopped once its running item leaves the queue.
+  WORK_CONTROL_STOPPING = 3;
+}
+
+message SetWorkControlRequest {
+  // The repository's folder, as `WorkRepository.cwd`.
+  string cwd = 1;
+  WorkControl control = 2;
+}
+
+message SetWorkControlResponse {}
 
 message WatchWorkRequest {}
 
@@ -166,9 +195,19 @@ message AddWorkRequest {
   bool one_shot = 3;
   // "I merge this one": the point of contact never merges its PR.
   bool reader_merges = 4;
+  // Its named agent, one in the pool now; unset: the pool's turn picks.
+  Agent agent = 5;
 }
 
 message AddWorkResponse {}
+
+message SetWorkAgentRequest {
+  string issue_id = 1;
+  // One in the pool now; unset clears the pick.
+  Agent agent = 2;
+}
+
+message SetWorkAgentResponse {}
 
 message SetWorkMergeRequest {
   string issue_id = 1;

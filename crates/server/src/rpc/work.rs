@@ -76,7 +76,13 @@ impl WorkService for WorkSvc {
     ) -> ServiceResult<AddWorkResponse> {
         let r = request.to_owned_message();
         self.goals
-            .add_work(&r.issue_id, r.next, r.one_shot, r.reader_merges)
+            .add_work(
+                &r.issue_id,
+                r.next,
+                r.one_shot,
+                r.reader_merges,
+                r.agent.as_option().cloned(),
+            )
             .await
             .map_err(app_error)?;
         Response::ok(AddWorkResponse::default())
@@ -132,6 +138,33 @@ impl WorkService for WorkSvc {
             .await
             .map_err(app_error)?;
         Response::ok(SetWorkMergeResponse::default())
+    }
+
+    async fn set_work_agent(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetWorkAgentRequest>,
+    ) -> ServiceResult<SetWorkAgentResponse> {
+        let r = request.to_owned_message();
+        self.goals
+            .set_work_agent(&r.issue_id, r.agent.as_option().cloned())
+            .await
+            .map_err(app_error)?;
+        Response::ok(SetWorkAgentResponse::default())
+    }
+
+    async fn set_work_control(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetWorkControlRequest>,
+    ) -> ServiceResult<SetWorkControlResponse> {
+        let r = request.to_owned_message();
+        let control = r.control.as_known().unwrap_or_default();
+        self.goals
+            .set_work_control(&r.cwd, control)
+            .await
+            .map_err(app_error)?;
+        Response::ok(SetWorkControlResponse::default())
     }
 
     async fn set_orchestration(

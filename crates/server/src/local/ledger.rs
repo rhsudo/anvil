@@ -40,6 +40,8 @@ pub enum Subject {
     Thread,
     /// A CI target (a goal's PR, a repository's default branch): its finished runs, as inbox cards.
     Ci,
+    /// A repository's work queue, by its folder: its Start/Stop control.
+    Repo,
 }
 
 impl Subject {
@@ -49,6 +51,7 @@ impl Subject {
             Subject::Goal => "goal",
             Subject::Thread => "thread",
             Subject::Ci => "ci",
+            Subject::Repo => "repo",
         }
     }
 }

@@ -323,7 +323,7 @@ the reader works with them as with the others, and an agent that can file issues
   `--mcp-config claude-mcp.json`, pi's `-e anvil-mcp.ts` (`pi.registerMcpServer`, the same entry). Both name the token
   and session as `${ANVIL_MCP_TOKEN}`/`${ANVIL_SESSION}`, so argv (stored, and shown in `ps`) holds no secret.
 - **Scope.** An ordinary session lists and calls the shared tools only (issues, CI status, job logs, a PR's AI review:
-  `review_status`, `review_findings`, a goal's status: `goal_status`); the proposal, setup and group tools stay with their purposes
+  `review_status`, `review_findings`, a goal's status: `goal_status`, the work queue: `work_queue`); the proposal, setup and group tools stay with their purposes
   (`mcp::list_tools`, `Terminals::agent_session`).
 - **Resume a conversation.** New session takes a conversation id: Anvil starts the CLI's resume (`claude --resume`,
   `pi --session-id`) with the environment and the server above, and the session keeps that id, so its own Resume
@@ -856,14 +856,17 @@ The reader queues issues and answers the inbox; agents do the rest. It replaces 
   kept as JSON in settings. A goal keeps its agent's model (`goals.model`), and its setup and group sessions
   start with `--model` when they run the goal's own CLI; a terminal row keeps it for a resume.
 - **The queue** (`work_queue`, the Work queue page, Queue and Queue next on an issue's page): per repository, in order.
-  Queuing is the go-ahead: it pre-approves everything up to the plan. The goals server owns it (`local/goals/work.rs`),
-  and its state is an enum (`Stage`).
+  Queuing alone starts nothing: each repository's queue has a control (`work_control`, enum `Control`), set on the
+  Work queue page. Started: the runner takes its head, and that pre-approves everything up to the plan. Stopped (the
+  default, with no row): nothing new starts, not even a red main's fix or an adopted goal; a running goal carries on.
+  Stopping after the current goal: Stopped once its running item leaves the queue. The goals server owns both
+  (`local/goals/work.rs`), and the item's state is an enum (`Stage`).
 - **The runner** runs on the goals server after every queue change, ledger revision and terminals list change:
   - A repository runs one goal at a time: no running item, and no goal in setup or ready with a group still to close
     (a goal set up by hand counts too). Repositories run side by side, one goal per agent.
-  - Its head issue starts its setup with the next free agent, from the stored turn (`work_turn`), wrapping around.
+  - A started repository's head issue starts its setup with the next free agent, from the stored turn (`work_turn`), wrapping around.
   - A queued goal's approved plan starts group 1 with no click; one set up from its issue page still waits for Start.
-  - **Ahead** (decided 2026-12-16; goal "Queued goals: interview and facts ahead"): while a repository runs an item,
+  - **Ahead** (decided 2026-12-16; goal "Queued goals: interview and facts ahead"): while a started repository runs an item,
     the first of its next 3 queued issues with no goal (not a one-shot) gets a setup session on a free agent. Only one
     ahead session runs per repository at a time, and heads come first: there is no ahead start in a pass where a head
     waits for an agent. The ahead session proposes the interview (only with real questions) and the facts, never a
@@ -877,6 +880,11 @@ The reader queues issues and answers the inbox; agents do the rest. It replaces 
     re-propose facts (old ids kept), and `propose_plan` waits until they are decided. The plan is decided by the
     reader or the point of contact, never by Anvil. A turn session that crashes cancels the goal, as any crashed
     setup does today, and the issue gets a full setup again.
+  - **A named agent** (an issue page's Agent pick): a copy of a pool agent's CLI and model on the item
+    (`work_queue.agent_kind`, `agent_model`). It runs the item without moving the turn, and waits while a running item
+    uses the same CLI and model or its CLI runs 2 items. When it can't run, the pool's turn takes the item, the inbox
+    says so once, and the pool run clears the pick. A picked item is never set up ahead. Probes are keyed by CLI,
+    command and model, so a pick shares its pool twin's.
   - An item is done when its goal's last group closes (the PR is ready for the reader), or the goal is done, ended
     or cancelled.
 - **Skips.** An agent can't run when its CLI's program isn't found, its pi model's provider host (in Anvil's pi

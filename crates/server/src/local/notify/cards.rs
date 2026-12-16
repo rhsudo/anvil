@@ -433,7 +433,9 @@ impl NotifyServer {
                 replaces: String::new(),
             })
             .await?;
-        self.goals.add_work(&issue.id, true, true, false).await?;
+        self.goals
+            .add_work(&issue.id, true, true, false, None)
+            .await?;
         let to = json!({ "cwd": t.cwd, "sha": sha, "issue": issue.id });
         self.record_ci(&id, "base_fix", Actor::System("anvil"), to)
             .await

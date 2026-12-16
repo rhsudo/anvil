@@ -342,10 +342,13 @@ pub struct GoalsServer {
     inbox: crate::local::inbox::Inbox,
     /// Queued goals whose group 1 start is on its way (or failed), so it is sent once.
     starting: HashSet<String>,
-    /// What the runner last learned about each agent (by its index in Settings › Agents).
-    probes: HashMap<i64, work::Probe>,
+    /// What the runner last learned about each agent, by its CLI, command and model (`probe_key`): a pool agent and
+    /// an issue's named copy of it share one.
+    probes: HashMap<String, work::Probe>,
     /// Agents the reader was told were skipped, until they run again.
     noticed: HashSet<i64>,
+    /// Queued issues whose named agent the reader was told was passed over, until they run.
+    passed: HashSet<String>,
     /// Sessions of queued goals whose stop the reader was told about.
     told: HashSet<String>,
 }
@@ -451,12 +454,14 @@ impl Goals {
         next: bool,
         one_shot: bool,
         reader_merges: bool,
+        agent: Option<crate::proto::anvil::v1::Agent>,
     ) -> Result<(), AppError> {
         let msg = goal::AddWork {
             issue_id: issue_id.to_owned(),
             next,
             one_shot,
             reader_merges,
+            agent,
         };
         self.server.send(msg).await.map_err(down)?
     }
@@ -528,6 +533,32 @@ impl Goals {
         let msg = goal::SetWorkMerge {
             issue_id: issue_id.to_owned(),
             reader_merges,
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Names a queued issue's agent (one in the pool now), or clears it with `None`.
+    pub async fn set_work_agent(
+        &self,
+        issue_id: &str,
+        agent: Option<crate::proto::anvil::v1::Agent>,
+    ) -> Result<(), AppError> {
+        let msg = goal::SetWorkAgent {
+            issue_id: issue_id.to_owned(),
+            agent,
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Starts or stops a repository's queue (`cwd` as the list names it), or stops it after its running item.
+    pub async fn set_work_control(
+        &self,
+        cwd: &str,
+        control: crate::proto::anvil::v1::WorkControl,
+    ) -> Result<(), AppError> {
+        let msg = goal::SetWorkControl {
+            cwd: cwd.to_owned(),
+            control,
         };
         self.server.send(msg).await.map_err(down)?
     }
@@ -1314,6 +1345,7 @@ pub mod goal {
         pub next: bool,
         pub one_shot: bool,
         pub reader_merges: bool,
+        pub agent: Option<crate::proto::anvil::v1::Agent>,
     }
     /// A queued item's PR and what Anvil's own records say of merging it (`merge::check`).
     pub struct MergeTarget(pub String);
@@ -1330,6 +1362,14 @@ pub mod goal {
     pub struct SetWorkMerge {
         pub issue_id: String,
         pub reader_merges: bool,
+    }
+    pub struct SetWorkAgent {
+        pub issue_id: String,
+        pub agent: Option<crate::proto::anvil::v1::Agent>,
+    }
+    pub struct SetWorkControl {
+        pub cwd: String,
+        pub control: crate::proto::anvil::v1::WorkControl,
     }
     pub struct MoveWork {
         pub issue_id: String,
@@ -1399,6 +1439,8 @@ pub mod goal {
         StopReview => Result<(), AppError>, timeout = INFINITY;
         AddWork => Result<(), AppError>;
         SetWorkMerge => Result<(), AppError>;
+        SetWorkControl => Result<(), AppError>;
+        SetWorkAgent => Result<(), AppError>;
         MergeTarget => Result<crate::local::merge::Target, AppError>;
         MergeCandidates => Result<Vec<String>, AppError>;
         FixSpent => Result<bool, AppError>;
@@ -1480,6 +1522,7 @@ impl GenServer for GoalsServer {
             starting: HashSet::new(),
             probes: HashMap::new(),
             noticed: HashSet::new(),
+            passed: HashSet::new(),
             told: HashSet::new(),
         };
         let mut server = server;
@@ -1507,7 +1550,7 @@ impl GenServer for GoalsServer {
                 }
                 Err(e) => self.group_one_failed(&goal, &e).await,
             },
-            work::Info::Probed { agent, key, can } => self.probed(agent, key, can, me),
+            work::Info::Probed { key, can } => self.probed(key, can, me),
             work::Info::Recheck => {}
         }
         self.run_queue(me).await;
@@ -3606,6 +3649,7 @@ mod tests {
             starting: HashSet::new(),
             probes: HashMap::new(),
             noticed: HashSet::new(),
+            passed: HashSet::new(),
             told: HashSet::new(),
         }
     }

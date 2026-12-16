@@ -252,6 +252,11 @@ async fn queue_setup() -> Queue {
     .unwrap();
     a.call("WorkService/AddWork", json!({ "issueId": "waiting" }))
         .await;
+    a.call(
+        "WorkService/SetWorkControl",
+        json!({ "cwd": repo.to_str().unwrap(), "control": "WORK_CONTROL_STARTED" }),
+    )
+    .await;
     Queue {
         a,
         forge,

@@ -1,15 +1,18 @@
 <!--
-	The work queue: the issues the reader queued, per repository, in order. Its order is the priority: an agent takes the
-	repository's first queued issue when its running one is done (the runner). Queue and Queue next are on an issue's
-	page; here they move and leave. A running item stays until its goal is done or ended.
+	The work queue: the issues the reader queued, per repository, in order. Its order is the priority: while the reader has
+	a repository's queue started, an agent takes its first queued issue when its running one is done (the runner).
+	Queuing is not the go-ahead: Start is. Stop starts nothing new, and Stop after the current goal stops once the running
+	item is done; a running goal carries on either way. Queue and Queue next are on an issue's page; here they move and
+	leave. A running item stays until its goal is done or ended.
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
-	import { Banner, EmptyState, IconButton, Toolbar, tag } from '@anvil/design-system';
+	import { Banner, Button, EmptyState, IconButton, Toolbar, tag } from '@anvil/design-system';
 	import { work } from '#lib/api.ts';
+	import { agentLabel } from '#lib/agents.ts';
 	import { byTitle, endedLabel, inboxQuery } from '#lib/since.ts';
-	import { SincePrState, WorkState, type GetSinceReportResponse, type WorkRepository } from '../../client/anvil/v1/work_pb.ts';
+	import { SincePrState, WorkControl, WorkState, type GetSinceReportResponse, type WorkRepository } from '../../client/anvil/v1/work_pb.ts';
 
 	let repositories = $state<WorkRepository[]>([]);
 	let loaded = $state(false);
@@ -60,6 +63,12 @@
 			error = ConnectError.from(e).rawMessage;
 		}
 	}
+	const controlWord = { [WorkControl.STARTED]: 'Started', [WorkControl.STOPPING]: 'Stopping after the current goal' } as Record<number, string>;
+	const controls = [
+		[WorkControl.STARTED, 'Start'],
+		[WorkControl.STOPPED, 'Stop'],
+		[WorkControl.STOPPING, 'Stop after the current goal']
+	] as const;
 	const AHEAD: Record<string, string> = { setup: 'setting up', facts_accepted: 'facts accepted' };
 	/** The queued items only: `to` counts among them (the running one is first and stays). */
 	const queuedOf = (r: WorkRepository) => r.items.filter((i) => i.state === WorkState.QUEUED);
@@ -126,12 +135,19 @@
 		</section>
 	{/if}
 	{#if loaded && !repositories.length}
-		<EmptyState title="Nothing queued" text="Queue an issue from its page: an agent takes each repository's next one in turn." />
+		<EmptyState title="Nothing queued" text="Queue an issue from its page, then Start its repository's queue: an agent takes each repository's next one in turn." />
 	{/if}
 	{#each repositories as r (r.cwd)}
 		{@const queued = queuedOf(r)}
 		<section aria-label={r.name} data-testid="work-repository" class="flex flex-col rounded-[var(--ds-radius)] border border-border">
-			<h2 class="m-0 border-b border-border px-4 py-2 text-[15px] font-semibold" title={r.cwd}>{r.name}</h2>
+			<div class="flex items-center gap-2 border-b border-border px-4 py-2">
+				<h2 class="m-0 min-w-0 flex-1 truncate text-[15px] font-semibold" title={r.cwd}>{r.name}</h2>
+				<!-- No control set is Stopped. -->
+				<span class={tag} data-testid="work-control">{controlWord[r.control] ?? 'Stopped'}</span>
+				{#each controls as [control, label] (control)}
+					<Button disabled={(r.control || WorkControl.STOPPED) === control} onclick={() => act(() => work.setWorkControl({ cwd: r.cwd, control }))}>{label}</Button>
+				{/each}
+			</div>
 			<ol class="m-0 list-none p-0">
 				{#each r.items as item (item.issueId)}
 					{@const at = queued.indexOf(item)}
@@ -139,6 +155,7 @@
 						<span class="w-6 text-right font-mono text-[11px] text-muted-foreground">{item.state === WorkState.RUNNING ? '▶' : at + 1}</span>
 						<a class="min-w-0 flex-1 truncate" href="{resolve('/local/issue')}?id={item.issueId}">{item.title}</a>
 						{#if item.key}<span class="font-mono text-[11px] text-muted-foreground">{item.key}</span>{/if}
+						{#if item.agent}<span class={tag} data-testid="work-agent" title="Its named agent">{agentLabel(item.agent)}</span>{/if}
 						{#if item.state === WorkState.RUNNING}
 							<span class={tag}>running</span>
 							{#if item.goalId}<a class="text-[length:var(--type-control)]" href="{resolve('/local/goal')}?id={item.goalId}">Goal</a>{/if}
