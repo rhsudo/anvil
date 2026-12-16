@@ -1205,6 +1205,7 @@ async fn a_purpose_session_gets_the_readers_memory_and_the_os_sandbox() {
             .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("bwrap").is_file()));
     if !available {
         assert!(sandbox.is_null(), "{settings}");
+        crate::support::container::macos_only("a group session's Claude Code OS sandbox");
         return;
     }
     assert_eq!(

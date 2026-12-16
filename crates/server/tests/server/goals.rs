@@ -6593,3 +6593,135 @@ async fn get_goal_carries_each_groups_and_the_setups_stages() {
     assert!(has("draft", 1), "{proposals:?}");
     assert!(has("facts", 0), "{proposals:?}");
 }
+
+/// A fake `scripts/in-container.sh` in `wt`: notes that it ran, then runs its command here. `exit 3` instead stands for
+/// the real wrapper with Docker down.
+pub(crate) fn fake_container(wt: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let wrapper = wt.join("scripts/in-container.sh");
+    std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+    std::fs::write(&wrapper, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Alive, not a zombie: in CI's container PID 1 never reaps a killed process.
+fn running_pid(pid: &str) -> bool {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .unwrap_or_default();
+    !out.is_empty() && !out.starts_with('Z')
+}
+
+#[tokio::test]
+async fn run_tests_runs_only_through_the_worktrees_container_and_the_reader_can_stop_it() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    let run = |cmd: &str| a.tool(&session, "run_tests", json!({ "command": cmd }));
+
+    // No wrapper: refused, and nothing runs here.
+    let r = run("touch ran").await.unwrap();
+    assert!(r.contains("no scripts/in-container.sh"), "{r}");
+    assert!(!wt.join("ran").exists());
+
+    // Through the wrapper: its output comes back, passed or failed.
+    fake_container(&wt, "printf '%s\\n' \"$@\" > wrapped\nexec \"$@\"");
+    let r = run("echo out-$((1 + 1)) && touch ran").await.unwrap();
+    assert!(r.starts_with("passed") && r.contains("out-2"), "{r}");
+    assert!(wt.join("ran").exists());
+    let wrapped = std::fs::read_to_string(wt.join("wrapped")).unwrap();
+    assert_eq!(wrapped, "bash\n-c\necho out-$((1 + 1)) && touch ran\n");
+    let r = run("echo bad; exit 4").await.unwrap();
+    assert!(r.starts_with("failed") && r.contains("bad"), "{r}");
+
+    // One at a time, and the reader's Stop ends it with what it started.
+    let call = run("sleep 600 & echo $! > pid; wait");
+    session_until(&a.base, &session, |s| s["finishing"] == "tests").await;
+    let r = run("true").await.unwrap();
+    assert!(r.contains("busy"), "{r}");
+    a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
+        .await;
+    let r = tokio::time::timeout(Duration::from_secs(10), call)
+        .await
+        .expect("Stop ends the call at once")
+        .unwrap();
+    assert!(r.contains("Stopped by the reader"), "{r}");
+    session_until(&a.base, &session, |s| s["finishing"].is_null()).await;
+    let pid = std::fs::read_to_string(wt.join("pid")).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !running_pid(pid.trim()),
+        "the stopped run's sleep is still running"
+    );
+    let r = run("echo again").await.unwrap();
+    assert!(r.starts_with("passed") && r.contains("again"), "{r}");
+}
+
+/// Docker down: the wrapper exits 3 before act runs. A verify and run_tests fail at once with its message, nothing runs
+/// here, and the reader hears of it once per outage.
+#[tokio::test]
+async fn with_docker_down_verify_and_run_tests_fail_at_once_and_the_inbox_hears_once() {
+    let a = setup().await;
+    let (goal, _) = ready_with(
+        &a,
+        &GROUPS.replace("`test -f a.txt`", "`touch ran-on-host`"),
+    )
+    .await;
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    let down = "scripts/in-container.sh: Docker is not running: start it (colima start)";
+    fake_container(&wt, &format!("echo '{down}' >&2\nexit 3"));
+    let subject = "Tests can't run: Docker is not running";
+    let notices = |i: &Value| {
+        i["threads"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|t| t["subject"] == subject)
+            .count()
+    };
+
+    let started = std::time::Instant::now();
+    let r = a
+        .tool(&session, "complete_step", json!({ "id": "1.1" }))
+        .await
+        .unwrap();
+    assert!(r.starts_with("failed") && r.contains(down), "{r}");
+    let r = a
+        .tool(
+            &session,
+            "run_tests",
+            json!({ "command": "touch ran-on-host" }),
+        )
+        .await
+        .unwrap();
+    assert!(r.starts_with("failed") && r.contains(down), "{r}");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(!wt.join("ran-on-host").exists(), "a test ran on the host");
+    inbox_until(&a, |i| notices(i) > 0).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let inbox = inbox_until(&a, |_| true).await;
+    assert_eq!(notices(&inbox), 1, "{inbox}");
+
+    // Docker back: the next run reaches the container, and the next outage is told again.
+    fake_container(&wt, "exec \"$@\"");
+    let r = a
+        .tool(&session, "run_tests", json!({ "command": "true" }))
+        .await
+        .unwrap();
+    assert!(r.starts_with("passed"), "{r}");
+    fake_container(&wt, &format!("echo '{down}' >&2\nexit 3"));
+    let r = a
+        .tool(&session, "run_tests", json!({ "command": "true" }))
+        .await
+        .unwrap();
+    assert!(r.starts_with("failed"), "{r}");
+    inbox_until(&a, |i| notices(i) == 2).await;
+}

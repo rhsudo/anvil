@@ -11,6 +11,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+args=("$@")
 dry= e2e=1
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -20,6 +21,8 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# On the Mac, a run goes through CI's container (scripts/in-container.sh); a plan runs nothing and stays here.
+[ -n "$dry${ANVIL_IN_CONTAINER:-}${CI:-}" ] || exec scripts/in-container.sh scripts/test-changed.sh ${args[@]+"${args[@]}"}
 base=$(git merge-base HEAD "${1:-main}")
 changed=$({ git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sort -u)
 
@@ -102,6 +105,9 @@ fi
 if [ -n "$e2e" ] && [ -n "$specs" ]; then
   # The perf spec is skipped unless ANVIL_PERF is set (playwright.config.ts); a change to it means run it.
   case "$specs" in *perf.spec.ts*) perf="ANVIL_PERF=1 " ;; *) perf="" ;; esac
+  # In the container (scripts/in-container.sh) the browsers live in a volume: install them, a no-op once there. CI's
+  # ci.sh installs them itself.
+  [ -n "${ANVIL_IN_CONTAINER:-}" ] && run+=("npx playwright install chromium webkit")
   run+=("${perf}npx playwright test $(uniq_words "$specs")"); fi
 
 if [ ${#run[@]} -eq 0 ]; then echo "No tests for these changes."; exit 0; fi

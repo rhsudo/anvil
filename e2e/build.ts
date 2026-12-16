@@ -1,4 +1,5 @@
 // Playwright's global setup: builds the UI and the server once; each spec file then starts its own (e2e/anvil.ts).
+import './in-container.ts';
 import { execSync } from 'node:child_process';
 import { join } from 'node:path';
 

@@ -558,3 +558,8 @@ mod tests {
         assert_eq!(mode, "wal");
     }
 }
+
+// The tests' container guard: the unit tests refuse to run outside CI's container too.
+#[cfg(test)]
+#[path = "../tests/support/container.rs"]
+mod container;

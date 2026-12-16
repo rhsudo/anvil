@@ -745,7 +745,8 @@ fn group_tools() -> Vec<Tool> {
         ),
         tool(
             "complete_step",
-            "Complete the next open step: Anvil runs its verify command in this worktree (up to 10 minutes) and ticks \
+            "Complete the next open step: Anvil runs its verify command in this worktree (up to 60 minutes; in its container when the \
+             repository has scripts/in-container.sh) and ticks \
              the step only when it exits 0. A failing verify returns its output: fix the cause and call again. Only \
              the next step is accepted. A manual step you check and tick yourself, with `evidence`: what you checked \
              and saw. Only one you can't check goes to the reader, with `ask`: what they should check and how, as a \
@@ -758,6 +759,19 @@ fn group_tools() -> Vec<Tool> {
                     "ask": { "type": "string", "description": "A manual step you can't check yourself: what the reader should check and how (markdown). It becomes a blocker in their inbox." }
                 },
                 "required": ["id"]
+            }),
+        ),
+        tool(
+            "run_tests",
+            "Run a test command in this worktree's container (scripts/in-container.sh: CI's Linux image, never this \
+             machine), outside your sandbox, so terminal-backed tests and Playwright work. Up to 60 minutes; the \
+             reader can stop it from the session page. Returns its output (the last lines): passed, or failed with \
+             it. One at a time per goal, never during a verify or finish_group. A repository without the wrapper \
+             refuses it.",
+            json!({
+                "type": "object",
+                "properties": { "command": { "type": "string", "description": "The command, run with bash in the worktree's root inside the container (e.g. `scripts/test-changed.sh`)." } },
+                "required": ["command"]
             }),
         ),
         tool(
@@ -1221,6 +1235,7 @@ impl Mcp {
             name.as_str(),
             "group_status"
                 | "complete_step"
+                | "run_tests"
                 | "record_deviation"
                 | "finish_group"
                 | "record_verdicts"
@@ -1721,6 +1736,14 @@ impl Mcp {
                          complete_step again.\n\n{output}",
                         field("id")
                     );
+                    return Ok(CallToolResult::error(vec![ContentBlock::text(failed)]).into());
+                }
+                Err(e) => Err(e),
+            },
+            "run_tests" => match self.goals.run_tests(&session, &field("command")).await {
+                Ok((true, output)) => Ok(format!("passed: the command exited 0.\n\n{output}")),
+                Ok((false, output)) => {
+                    let failed = format!("failed: the command did not pass.\n\n{output}");
                     return Ok(CallToolResult::error(vec![ContentBlock::text(failed)]).into());
                 }
                 Err(e) => Err(e),

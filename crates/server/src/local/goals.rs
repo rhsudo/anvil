@@ -335,8 +335,11 @@ pub struct GoalsServer {
     issues: Issues,
     /// Goals whose group is being started, closed or verified off the loop: one at a time per goal.
     busy: HashSet<String>,
-    /// Each running finish_group's Stop, by goal.
+    /// Each running finish_group's or run_tests' Stop, by goal.
     stops: HashMap<String, tokio::sync::watch::Sender<bool>>,
+    /// Repositories whose container can't run now (Docker down): the inbox heard of it once; a run that reaches the
+    /// container clears it.
+    no_container: HashSet<String>,
     /// The work queue, as published to the page.
     work: Work,
     /// Anvil's inbox: the runner posts a skipped agent there.
@@ -1027,6 +1030,20 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
+    /// `run_tests`: runs `command` in the worktree's container until it ends or the reader stops it; passed, and its
+    /// output.
+    pub async fn run_tests(
+        &self,
+        session: &str,
+        command: &str,
+    ) -> Result<(bool, String), AppError> {
+        let msg = goal::RunTests {
+            session: session.to_owned(),
+            command: command.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
     /// A correction's steps, added to group `n` after its own: `finish_group` refuses until they pass. The new ids.
     pub async fn add_steps(
         &self,
@@ -1262,6 +1279,11 @@ pub mod goal {
         /// A manual step, from a group session: what the reader should check and how (their inbox card).
         pub ask: String,
     }
+    /// `run_tests`: a test command in the worktree's container (`scripts/in-container.sh`).
+    pub struct RunTests {
+        pub session: String,
+        pub command: String,
+    }
     pub struct RecordDeviation {
         pub session: String,
         pub text: String,
@@ -1427,11 +1449,12 @@ pub mod goal {
         List => Result<Vec<Goal>, AppError>, timeout = INFINITY;
         Get => Result<GetGoalResponse, AppError>, timeout = INFINITY;
         CheckMerged => Result<(), AppError>, timeout = INFINITY;
-        // A verify runs up to 10 minutes; Start fetches and starts a CLI.
+        // A verify runs up to an hour; Start fetches and starts a CLI.
         StartGroup => Result<String, AppError>, timeout = INFINITY;
         AdoptGroup => Result<(), AppError>;
         GroupStatus => Result<Value, AppError>, timeout = INFINITY;
         CompleteStep => Result<(bool, String), AppError>, timeout = INFINITY;
+        RunTests => Result<(bool, String), AppError>, timeout = INFINITY;
         RecordDeviation => Result<(), AppError>, timeout = INFINITY;
         AddSteps => Result<Vec<String>, AppError>, timeout = INFINITY;
         FinishBegin => Result<super::group::finish::Job, AppError>, timeout = INFINITY;
@@ -1529,6 +1552,7 @@ impl GenServer for GoalsServer {
             terminals,
             issues,
             busy: HashSet::new(),
+            no_container: HashSet::new(),
             stops: HashMap::new(),
             work,
             inbox,
@@ -3677,6 +3701,7 @@ mod tests {
             issues: Issues::new(board.clone(), Ledger::default()),
             board,
             busy: HashSet::new(),
+            no_container: HashSet::new(),
             stops: HashMap::new(),
             work: Work::new(tokio::sync::watch::channel(Default::default()).0),
             inbox: crate::local::inbox::Inbox::default(),

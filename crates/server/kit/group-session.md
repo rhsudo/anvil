@@ -32,6 +32,10 @@ Each group is planned first, in its own read-only plan session, and the reader a
 - After each step, call **complete_step** with its id. Anvil runs its verify command in this worktree and ticks the step only when it passes.
   - **failed:** read the output, fix the cause (not the check), commit, and call complete_step again.
   - **evidence** (a step with no command): check it yourself and call **complete_step** with `evidence`: what you checked and saw. Hand the reader no checks: a command your sandbox can't run, write as a verify command (Anvil runs it outside the sandbox); a check nothing here can make, pass with `evidence` saying so, and list it in finish_group's notes as a known limit. Use `ask` only for what a person must fix (a credential, a host down), never to pick an option: it is a blocker in their inbox; call **group_status** until it shows done. When a point of contact answers in the reader's place, complete_step refuses `ask` and names it: ask it with **inbox_send**, do what it says, then pass `evidence`.
+- Tests: where the repository has `scripts/in-container.sh`, run them with **run_tests** (Anvil runs the command in that
+  container, outside your sandbox, and returns its output), never on this machine, so no test reaches the reader's
+  Claude Code; verifies already run there. A step that passes with `not tested locally (macOS only): <check>` lines is
+  done: list those checks in finish_group's notes as known limits, never as an `ask`.
 - A numbered file (a database migration, say) takes the number after the highest on the default branch (`git fetch`, then look at `origin/main`). After merging the default branch, if it added the same number, renumber yours (`git mv`), never its: the reader's database may already have applied it.
 - Call **group_status** whenever you lose track: every step, its verify, whether it is done, and the next one.
 - Claude Code: your shell commands run in the OS sandbox, unasked. They may write in this worktree, the repository's `.git`

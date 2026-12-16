@@ -1,6 +1,9 @@
 //! Anvil's own CLI directories (goals/new-issue, new: no donor test). Its own test binary: it points HOME at a
 //! temporary folder for the whole process, to prove the reader's `~/.claude` and `~/.pi` are never written.
 
+#[path = "support/container.rs"]
+mod container;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -523,6 +526,8 @@ fn a_review_session_is_fenced_and_gets_no_build_folders() {
             fs["denyWrite"].as_array().unwrap().contains(&checkout),
             "{fs}"
         );
+    } else {
+        container::macos_only("a review session's Claude Code sandbox denies writing the checkout");
     }
     assert!(settings["env"].is_null(), "no build folders: {settings}");
 
@@ -588,6 +593,69 @@ fn no_purpose_session_reads_the_readers_credentials() {
                     .contains(&json!(tea)),
                 "{purpose:?}"
             );
+        } else {
+            container::macos_only(
+                "Claude Code's and pi's sandboxes deny reading tea's config and Anvil's database",
+            );
+        }
+    }
+}
+
+/// No purpose session reaches Docker (its sandbox would escape into a container with the worktree's binds): Claude
+/// Code's and pi's sandboxes list only their temp folders as Unix sockets, and write nowhere under Docker's or Colima's
+/// folders. Tests run in the container through Anvil (`run_tests`), never from a session.
+#[test]
+fn no_purpose_session_reaches_docker() {
+    home();
+    let data = tempfile::tempdir().unwrap();
+    let cli = CliDirs::open(data.path()).unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let home = dirs::home_dir().unwrap();
+    let docker = [".docker", ".colima"].map(|d| home.join(d).to_string_lossy().into_owned());
+    let check = |purpose: Purpose, cli_name: &str, sandbox: &Value| {
+        for s in sandbox["network"]["allowUnixSockets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let s = s.as_str().unwrap();
+            assert!(
+                (s.starts_with("/tmp/claude-") || s.starts_with("/private/tmp/claude-"))
+                    && !s.contains("docker.sock")
+                    && !s.contains(".colima"),
+                "{purpose:?} ({cli_name}) may use the socket {s}"
+            );
+        }
+        for w in sandbox["filesystem"]["allowWrite"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let w = w.as_str().unwrap();
+            assert!(
+                !docker.iter().any(|d| w.starts_with(d.as_str())),
+                "{purpose:?} ({cli_name}) may write {w}"
+            );
+        }
+    };
+    for purpose in [
+        Purpose::Setup,
+        Purpose::Plan,
+        Purpose::Group,
+        Purpose::Review,
+        Purpose::Issue,
+        Purpose::Repo,
+    ] {
+        let settings: Value =
+            serde_json::from_str(&cli.purpose_args(Kind::Claude, purpose, repo.path())[1]).unwrap();
+        // Without an OS sandbox (Linux without bwrap) no purpose session starts at all.
+        if cli.purpose_ready(Kind::Claude).is_ok() {
+            assert!(settings["sandbox"].is_object(), "{purpose:?}: no sandbox");
+        }
+        check(purpose, "claude", &settings["sandbox"]);
+        let env = cli.env(Kind::Pi, purpose, repo.path(), "s1");
+        if let Some((_, raw)) = env.iter().find(|(k, _)| k == "ANVIL_SANDBOX") {
+            check(purpose, "pi", &serde_json::from_str(raw).unwrap());
         }
     }
 }

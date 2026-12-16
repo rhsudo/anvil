@@ -47,6 +47,8 @@ notify = "9.0.0"
 connectrpc-build = "0.9"
 
 [dev-dependencies]
+# The tests' container guard runs before main (tests/support/container.rs): the declarative form, no proc macro.
+ctor = { version = "1.0.14", default-features = false }
 regex = "1.13.2"
 similar = "3.2.1"
 tempfile = "3.27.0"

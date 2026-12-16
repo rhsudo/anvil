@@ -54,7 +54,7 @@ Still the reader's: approving a plan and a PR, merging (never yours: only the po
 ```sh
 cargo fmt                                    # CI checks it
 cargo clippy --all-targets -- -D warnings     # CI: --workspace --exclude anvil-app; the app's clippy runs in full CI
-cargo test -p anvil-core -p anvil-server
+scripts/in-container.sh cargo test -p anvil-core -p anvil-server   # tests run only in CI's container (Tests)
 buf lint && buf breaking --against '.git#branch=main'   # when protos change
 cd ui && npm run check && npm run lint       # when the UI changes
 scripts/test-changed.sh                      # the tests a change touches (-n prints the plan)
@@ -67,6 +67,13 @@ you wrote or changed. Never the whole Playwright suite: it runs on `main` after 
 
 ## Tests
 
+- Tests run only in CI's container, never on the Mac, so no test can reach the reader's Claude Code or credentials:
+  `scripts/in-container.sh <command>` on the Mac, the `run_tests` tool from a session (`docs/continuous-integration.md`,
+  Local runs). A Rust test binary or a Playwright run started on the host fails at once, naming the wrapper;
+  `scripts/test-changed.sh` and `scripts/ci.sh` re-run themselves through it. A step's verify already runs in the
+  container: never wrap it again.
+- A check only macOS can make is skipped in the container with `not tested locally (macOS only): <check>`, listed at the
+  end of the run; a run that passes with such lines passes, and they go in the PR's known limits.
 - A new test must fail without the change: check it by stashing the source.
 - Each Playwright spec file runs on its own server and database (`e2e/anvil.ts`): import `test` and `expect` from `./anvil.ts`. Tests inside a file share it, in order: give each its own repository or head sha, and wait for `Saved` after every settings save (sign-in included).
 - To prove a negative, wait as long as the thing would take, then look, and check the test fails with the guard removed.

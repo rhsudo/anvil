@@ -2,6 +2,7 @@
 // file leaves behind (sessions, threads, goals, settings) reaches the next. Playwright restarts its worker after a
 // failure; the new worker starts a fresh server too, so a timed-out test can't leak into the rest of its file either.
 // Specs import `test` and `expect` from here, not from '@playwright/test'.
+import './in-container.ts';
 import { test as base, expect } from '@playwright/test';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';

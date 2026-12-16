@@ -6,6 +6,8 @@
 set -euo pipefail
 mode="${1:-light}"
 cd "$(dirname "$0")/.."
+# On the Mac, every mode runs in CI's container: no test may reach the reader's Claude Code (scripts/in-container.sh).
+[ -n "${ANVIL_IN_CONTAINER:-}${CI:-}" ] || exec scripts/in-container.sh scripts/ci.sh "$mode"
 # The runner shares 16 GB with Forgejo: linking the server's test binaries all at once ran it out (the linker killed by
 # SIGKILL, PR #105, 2026-12-08). Four at a time; a reader's own setting wins.
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
@@ -23,25 +25,9 @@ npm ci
 git diff --exit-code -- ui/src/client
 "$buf" lint
 
-# Ghostty's VT library (libghostty-vt, agent terminals) builds only with Zig 0.15.2: put it first on PATH, kept in
-# ~/.cargo/bin (cached) after the first run. Locally, .envrc already does (docs/continuous-integration.md).
-if [ "$(zig version 2>/dev/null)" != 0.15.2 ]; then
-  zig_dir="$HOME/.cargo/bin/zig-0.15.2"
-  if [ ! -x "$zig_dir/zig" ]; then
-    case "$(uname -m)" in
-      x86_64) zig_arch=x86_64 zig_sum=02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239 ;;
-      aarch64 | arm64) zig_arch=aarch64 zig_sum=958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f ;;
-      *) echo "No Zig 0.15.2 pinned for $(uname -m)" >&2; exit 1 ;;
-    esac
-    tarball="$(mktemp)"
-    curl --proto '=https' -sSfL "https://ziglang.org/download/0.15.2/zig-$zig_arch-linux-0.15.2.tar.xz" -o "$tarball"
-    echo "$zig_sum  $tarball" | sha256sum -c -
-    mkdir -p "$zig_dir"
-    tar xJf "$tarball" --strip-components=1 -C "$zig_dir"
-    rm "$tarball"
-  fi
-  export PATH="$zig_dir:$PATH"
-fi
+# Ghostty's VT library (libghostty-vt, agent terminals) builds only with Zig 0.15.2, which scripts/ci-setup.sh puts in
+# ~/.cargo/bin. Locally, .envrc already does (docs/continuous-integration.md).
+[ "$(zig version 2>/dev/null)" != 0.15.2 ] && export PATH="$HOME/.cargo/bin/zig-0.15.2:$PATH"
 
 cargo fmt --all --check
 # The app needs WebKit's dev packages, which only full CI installs; its clippy runs below.

@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Runs a command in CI's container through act, never on this Mac: no test may reach the reader's Claude Code or
+# credentials. The image (node:24-bookworm plus scripts/ci-setup.sh full) is tagged by that script's hash and built
+# once. Only the worktree is bound (and its git dir, read-only); caches, the Linux target/ and each package's
+# node_modules live in named volumes over the Mac's own. Usage: scripts/in-container.sh <command…>
+set -euo pipefail
+me=scripts/in-container.sh
+# Exit 3: no container (act exits 1 for any failed job), so Anvil tells a dead Docker from a failed test.
+die() { echo "$me: $1: tests run only in CI's container, never on this Mac" >&2; exit 3; }
+command -v docker >/dev/null || die "docker is not installed: brew install docker colima"
+command -v act >/dev/null || die "act is not installed: brew install act"
+docker info >/dev/null 2>&1 || die "Docker is not running: start it (colima start)"
+[ $# -gt 0 ] || { echo "usage: $me <command…> | --prune" >&2; exit 2; }
+# --prune: drop the per-worktree volumes whose worktree is gone (each is labelled with its worktree's path).
+if [ "$1" = --prune ]; then
+  for v in $(docker volume ls -q --filter label=anvil.worktree); do
+    p="$(docker volume inspect -f '{{index .Labels "anvil.worktree"}}' "$v")"
+    [ -d "$p" ] && continue
+    docker volume rm "$v" >/dev/null && echo "in-container: removed $v ($p is gone)" ||
+      echo "in-container: $v is in use, kept" >&2
+  done
+  exit 0
+fi
+
+cd "$(dirname "$0")/.."
+root="$(pwd -P)"
+# Playwright's system deps for the lockfile's version are baked in (its browsers live in a volume). The base image's
+# empty ~/.ssh goes too: nothing in the container looks like a home with credentials.
+pw="$(grep -A1 '"node_modules/playwright": {' package-lock.json | sed -n 's/.*"version": "\(.*\)".*/\1/p')"
+[ -n "$pw" ] || { echo "$me: no playwright version in package-lock.json" >&2; exit 1; }
+dockerfile="FROM node:24-bookworm
+COPY ci-setup.sh /tmp/
+RUN /tmp/ci-setup.sh full && npx -y playwright@$pw install-deps chromium webkit && rm -rf /tmp/ci-setup.sh /root/.ssh /root/.npm
+ENV PATH=/root/.cargo/bin/zig-0.15.2:/root/.cargo/bin:\$PATH"
+# Tagged by the setup script and this Dockerfile: a change to either builds a new image.
+hash="$({ cat scripts/ci-setup.sh; echo "$dockerfile"; } | shasum -a 256 | cut -c1-12)"
+image="anvil-ci:$hash"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/in-container.XXXXXX")"
+trap 'rm -rf "$tmp"' EXIT
+
+if ! docker image inspect "$image" >/dev/null 2>&1; then
+  echo "in-container: building $image"
+  cp scripts/ci-setup.sh "$tmp/"
+  echo "$dockerfile" | docker build -q -t "$image" -f - "$tmp" >/dev/null
+fi
+
+wt="$(printf %s "$root" | shasum -a 256 | cut -c1-12)"
+vols=(
+  "anvil-ci-cargo:/root/.cargo"
+  "anvil-ci-rustup:/root/.rustup"
+  "anvil-ci-npm:/root/.npm"
+  "anvil-ci-playwright:/root/.cache/ms-playwright"
+  "anvil-ci-build-cache:/root/.cache/anvil"
+  "anvil-ci-$wt-target:$root/target"
+  "anvil-ci-$wt-nm-root:$root/node_modules"
+  "anvil-ci-$wt-nm-ui:$root/ui/node_modules"
+  "anvil-ci-$wt-nm-ds:$root/packages/design-system/node_modules"
+  "anvil-ci-$wt-nm-wb:$root/packages/workbench/node_modules"
+)
+for v in "${vols[@]}"; do
+  case "$v" in anvil-ci-"$wt"-*)
+    n="${v%%:*}"
+    docker volume inspect "$n" >/dev/null 2>&1 || docker volume create --label "anvil.worktree=$root" "$n" >/dev/null ;;
+  esac
+done
+# A worktree's .git points into the main checkout's git dir: bound read-only so git works, with no home credentials.
+git_dir="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)"
+case "$git_dir/" in "$root"/*) ;; *) vols+=("$git_dir:$git_dir:ro") ;; esac
+
+# The workbench server is a Forgejo package that needs a token: seed the cache volume from the Mac's pinned tarball
+# instead, through stdin (no host path mounted, no token passed).
+version="$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' packages/workbench/server.json | head -1)"
+reh="vscode-reh-linux-arm64-$version.tar.gz"
+cached="${ANVIL_BUILD_CACHE:-$HOME/.cache/anvil}/$reh"
+if [ "$(uname -m)" = arm64 ] && [ -f "$cached" ] &&
+  ! docker run --rm -v anvil-ci-build-cache:/c "$image" test -f "/c/$reh"; then
+  docker run -i --rm -v anvil-ci-build-cache:/c "$image" sh -c "cat > /c/$reh.part && mv /c/$reh.part /c/$reh" <"$cached"
+fi
+
+# Unique name: act removes any container named after the same workflow and job, so two runs would kill each other.
+wf="$tmp/run.yml"
+{
+  echo "name: in-container-$wt-$$"
+  echo "on:"
+  echo "  workflow_dispatch:"
+  echo "    inputs:"
+  echo "      command: {required: true}"
+  echo "jobs:"
+  echo "  run:"
+  echo "    runs-on: self-hosted"
+  echo "    container:"
+  echo "      image: $image"
+  echo "      volumes:"
+  for v in "${vols[@]}"; do printf '        - "%s"\n' "$v"; done
+  echo "    env:"
+  echo '      ANVIL_IN_CONTAINER: "1"'
+  echo '      ANVIL_SKIPPED: /tmp/anvil-macos-only'
+  echo '      ANVIL_COMMAND: ${{ inputs.command }}'
+  echo "    steps:"
+  echo "      - shell: bash"
+  echo "        run: |"
+  echo "          git config --global --add safe.directory '*'"
+  echo "          scripts/ci-setup.sh full"
+  # The checks only macOS can make, each listed once at the end; the command's own status stays the run's.
+  echo '          rc=0; eval "$ANVIL_COMMAND" || rc=$?'
+  echo '          [ -s "$ANVIL_SKIPPED" ] && sort -u "$ANVIL_SKIPPED"'
+  echo '          exit $rc'
+} >"$wf"
+
+echo "in-container: $image, target in volume anvil-ci-$wt-target"
+# Anvil's Stop SIGKILLs this script's process group, act with it, but dockerd runs the job container: a watcher in its
+# own session (outside that group, holding no pipe) removes this run's container once this script is gone. On a normal
+# end act has removed it already. act names it `act-<workflow>-<job>…`: the trailing `-` keeps pid 123 off pid 1234's.
+perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' sh -c 'while kill -0 "$1" 2>/dev/null; do sleep 1; done
+  docker ps -aq --filter "name=$2" | xargs docker rm -f >/dev/null 2>&1' watcher "$$" "in-container-$wt-$$-" \
+  </dev/null >/dev/null 2>&1 &
+act workflow_dispatch -C "$root" -W "$wf" --input command="$(printf '%q ' "$@")" \
+  -P "self-hosted=$image" -b --pull=false --rm --container-daemon-socket - --container-options-policy allow \
+  --no-cache-server -s GITHUB_TOKEN=unused \
+  --env-file /dev/null --secret-file /dev/null --var-file /dev/null --input-file /dev/null

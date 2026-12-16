@@ -181,7 +181,8 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 
 - **Where a server test goes**: a module of the one test binary, `crates/server/tests/server/<name>.rs` with a `mod
   <name>;` line in its `main.rs` (one link and one copy of every dependency; 38 binaries were 5.8 GB per build). Run it
-  with `cargo test -p anvil-server --test server -- <name>::`. A test that changes the process's environment (`HOME`,
+  with `scripts/in-container.sh cargo test -p anvil-server --test server -- <name>::` (from a session: `run_tests`
+  with the command; tests never run on the Mac, AGENTS.md Tests). A test that changes the process's environment (`HOME`,
   `ANVIL_PI`, a token) gets a binary of its own beside the folder, as `agent.rs`, `cli_dirs.rs` and `workbench.rs` do:
   in the shared binary it would leak into tests running at the same time.
 - **Fixtures must match what Forgejo reports**: a direct review request names the user in `requested_reviewers`; a

@@ -2,6 +2,7 @@
 //! recorded so tests can count reads. Only the endpoints `host.rs` calls exist.
 #![allow(dead_code)]
 
+pub mod container;
 pub mod goals;
 pub mod itsaplan;
 
