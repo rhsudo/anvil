@@ -635,10 +635,46 @@ test('an issue is filed on itsaplan with a lane and a priority, and its lane cha
 		await page.reload();
 		await expect(page.getByTestId('itsaplan-key')).toHaveText('ANV-41');
 		await expect(page.getByRole('alert')).toHaveCount(0);
+
+		// Goals groups it under its initiative, inside its repository.
+		await page.goto('/goals');
+		const upkeep = page.locator(`[id="${dir}"]`).getByTestId('initiative').filter({ hasText: 'Upkeep' });
+		await expect(upkeep.getByTestId('board-card').filter({ hasText: 'Tidy the board' })).toBeVisible();
 	} finally {
 		// Filed as ANV-41 (the itsaplan spec files its own ANV-40), it would show on the itsaplan spec's board.
 		if (issue) await api(page, 'IssueService/ArchiveIssue', { id: issue });
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
 		await api(page, 'ItsaplanService/SignOut', {});
+	}
+});
+
+// The board: a search filters every card and opens what it finds; a folded initiative stays folded on the next visit.
+test('the Goals board searches its cards and remembers a folded initiative', async ({ page }) => {
+	const dir = repo();
+	const made: string[] = [];
+	try {
+		const added = await (await api(page, 'LocalService/AddRepo', { path: dir })).json();
+		for (const title of ['Board search finds me', 'Board search skips me'])
+			made.push((await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type: 'work', title, body: 'x' })).json()).issue.id);
+		await page.goto('/goals');
+		const lane = page.locator(`[id="${dir}"]`);
+		const none = lane.getByTestId('initiative').filter({ hasText: 'No initiative' });
+		await expect(none).toContainText('2 open');
+
+		await page.getByTestId('board-search').fill('finds');
+		await expect(lane.getByTestId('board-card')).toHaveText([/Board search finds me/]);
+		await page.getByTestId('board-search').fill('');
+		await expect(lane.getByTestId('board-card')).toHaveCount(2);
+
+		// Folded, its cards hide; the fold is kept across a reload, and a search opens it again.
+		await none.locator('summary').click();
+		await expect(lane.getByTestId('board-card').first()).toBeHidden();
+		await page.reload();
+		await expect(lane.getByTestId('initiative').filter({ hasText: 'No initiative' })).not.toHaveAttribute('open');
+		await page.getByTestId('board-search').fill('skips');
+		await expect(lane.getByTestId('board-card').filter({ hasText: 'Board search skips me' })).toBeVisible();
+	} finally {
+		for (const id of made) await api(page, 'IssueService/ArchiveIssue', { id });
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
 	}
 });

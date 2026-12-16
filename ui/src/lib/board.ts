@@ -7,6 +7,30 @@ type IssueLike = { id: string; type: string; state: string };
 type GoalLike = { issueId: string; progress: string; continuedById: string };
 type GroupLike = { state: string };
 
+/** Where an issue without a lane (an itsaplan initiative) goes on the board: last. */
+export const NO_INITIATIVE = 'No initiative';
+
+/** Initiatives in their own numbering (2 before 10), words after numbers, and no initiative last. */
+export function initiativeOrder(a: string, b: string): number {
+	if (a === b) return 0;
+	if (a === NO_INITIATIVE) return 1;
+	if (b === NO_INITIATIVE) return -1;
+	return a.localeCompare(b, undefined, { numeric: true });
+}
+
+const PRIORITIES = ['urgent', 'high', 'medium', 'low'];
+/** Urgent first; no priority after low. */
+export const priorityRank = (p: string) => {
+	const i = PRIORITIES.indexOf(p);
+	return i < 0 ? PRIORITIES.length : i;
+};
+
+/** A search: every word of the query appears somewhere in the fields, case aside. An empty query matches all. */
+export function matches(fields: string[], query: string): boolean {
+	const hay = fields.join(' ').toLowerCase();
+	return query.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
+}
+
 /** The goal an issue set up: the latest one (a continued goal gives way to the goal continuing it). */
 export function goalOf<G extends GoalLike>(issue: IssueLike, goals: G[]): G | undefined {
 	const of = goals.filter((g) => g.issueId === issue.id);
