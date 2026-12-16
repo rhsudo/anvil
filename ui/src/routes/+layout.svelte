@@ -2,7 +2,7 @@
 	import '../app.css';
 	import { onMount, untrack } from 'svelte';
 	import { page } from '$app/state';
-	import { goto } from '$app/navigation';
+	import { afterNavigate, goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { AppShell, Banner, Brand, Sidebar, StatusBar, TabStrip, type NavGroupData, type NavItemData, type StatusItemData } from '@anvil/design-system';
 	import favicon from '#lib/assets/favicon.svg';
@@ -20,7 +20,8 @@
 	import { inTauri, openExternal } from '#lib/ipc.ts';
 	import { listen } from '@tauri-apps/api/event';
 	import TerminalDock from '#lib/TerminalDock.svelte';
-	import { local, terminal } from '#lib/api.ts';
+	import { goal, issue, itsaplan as itsaplanApi, local, pr, terminal } from '#lib/api.ts';
+	import { SCREEN_KEY, checkFor, parseSaved, reopenTo, shouldSave } from '#lib/screen.ts';
 	import { aiSessions, type Stop } from '#lib/aiSessions.ts';
 	import { itsaplan, loadItsaplan } from '#lib/itsaplan.svelte.ts';
 	import type { LayoutProps } from './$types';
@@ -29,6 +30,55 @@
 
 	/** The workbench's own page, in the Workbench sub-tab's iframe: no shell, no streams, no menu. */
 	const bare = page.route.id === '/workbench';
+
+	// The app reopens on the last screen (screen.ts): kept on every navigation; when the window opens on its start page
+	// (`/`, Settings) it goes there instead, or to its nearest parent when it no longer loads. A browser tab keeps its own
+	// URL, so it never restores.
+	function savedScreen() {
+		try {
+			return parseSaved(localStorage.getItem(SCREEN_KEY));
+		} catch {
+			return null;
+		}
+	}
+	const reopen = !bare && inTauri() && page.url.pathname === '/' && !page.url.search ? savedScreen() : null;
+	/** Nothing shows in the content until the restore has gone, so Settings never flashes. */
+	let restoring = $state(reopen !== null && reopen !== '/');
+	afterNavigate(({ type }) => {
+		const url = page.url.pathname + page.url.search;
+		if (bare || !shouldSave(url, type === 'enter')) return;
+		try {
+			localStorage.setItem(SCREEN_KEY, url);
+		} catch {
+			// Storage full or refused: the app reopens on Settings.
+		}
+	});
+	/** Whether `url` still loads: its page's own RPC answers (an error or 10 s without one is gone). */
+	async function loads(url: string): Promise<boolean> {
+		const options = { signal: AbortSignal.timeout(10_000) };
+		const check = checkFor(url);
+		try {
+			if (check.kind === 'goal') await goal.getGoal({ id: check.id }, options);
+			else if (check.kind === 'issue') await issue.getIssue({ id: check.id }, options);
+			else if (check.kind === 'itsaplanIssue') await itsaplanApi.getItsaplanIssue({ id: BigInt(check.id) }, options);
+			else if (check.kind === 'itsaplanDoc') await itsaplanApi.getDocument({ project: check.project, id: BigInt(check.id) }, options);
+			else if (check.kind === 'itsaplanProject') await itsaplanApi.getProject({ key: check.key }, options);
+			else if (check.kind === 'pr') await pr.getPr({ pr: { owner: check.owner, repo: check.repo, index: check.index } }, options);
+			else if (check.kind === 'local') await pr.getPr({ pr: { owner: '', repo: '', index: 0, local: { path: check.path, mode: check.mode, base: check.base } } }, options);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+	onMount(() => {
+		if (!restoring || !reopen) return;
+		void loads(reopen).then(async (ok) => {
+			const to = reopenTo(page.url.pathname + page.url.search, reopen, ok, openPrs.list);
+			// eslint-disable-next-line svelte/no-navigation-without-resolve -- a saved path of this app, checked by parseSaved
+			if (to) await goto(to, { replaceState: true }).catch(() => {});
+			restoring = false;
+		});
+	});
 
 	// Terminal sessions, the model queue (the status bar's streams) and the server's health (the failed banner,
 	// polled: a stream here would hold one of the browser's six connections on every page).
@@ -376,7 +426,7 @@
 					{/if}
 				</div>
 				<div class="flex min-h-0 min-w-0">
-					<div class="min-h-0 min-w-0 flex-1">{@render children()}</div>
+					<div class="min-h-0 min-w-0 flex-1">{#if !restoring}{@render children()}{/if}</div>
 					{#if !onSessionPage}
 						{#if dock.open}
 							<TerminalDock path={repoPath} folder={page.route.id === '/local/review' ? (page.url.searchParams.get('path') ?? '') : ''} {unadded} {repos} onpick={pick} oncollapse={() => setDockOpen(false)} />

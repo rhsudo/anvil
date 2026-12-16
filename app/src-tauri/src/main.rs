@@ -5,6 +5,7 @@
 //! (`rpc_fetch`, `rpc_cancel` → `anvil_server::ipc`) and the agent sessions reach Anvil on its Unix socket
 //! (`anvil_server::local::mcp`). The Workbench sub-tab's iframe is the exception: VS Code needs an `http` origin, so
 //! the app also serves Anvil on loopback (`anvil_server::serve_loopback`), as the command-line server does, and the iframe loads from it.
+//! The window starts hidden: `tauri_plugin_window_state` puts it back where it was as it is built, then `setup` shows it.
 
 use anvil_server::Actors;
 use anvil_server::ipc::{Frame, Ipc, Request, TerminalViews};
@@ -16,6 +17,7 @@ use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_window_state::StateFlags;
 
 fn main() {
     if let Err(e) = run() {
@@ -32,6 +34,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(done?);
     }
     tauri::Builder::default()
+        // Not VISIBLE: a window hidden at quit would be saved hidden and never shown again; `setup` shows it.
+        // Not DECORATIONS: the overlay title bar is fixed by the config.
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                .with_state_flags(StateFlags::all() - StateFlags::VISIBLE - StateFlags::DECORATIONS)
+                .build(),
+        )
         .plugin(tauri_plugin_cli::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -43,6 +52,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         })
         .setup(|app| {
+            // The config's window was built, and restored by the plugin, before `setup` runs.
+            if let Some(window) = app.get_webview_window("main") {
+                window.show()?;
+                window.set_focus()?;
+            }
             let db = startup::db_path(std::env::var_os("ANVIL_DB"));
             match tauri::async_runtime::block_on(startup::start(&db, "the app")) {
                 Ok(Started { actors, lock }) => {
