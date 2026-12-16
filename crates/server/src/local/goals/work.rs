@@ -494,14 +494,13 @@ impl GoalsServer {
 
     /// A queued item's goal PR and what this actor's records say of merging it.
     async fn merge_target(&self, issue_id: &str) -> Result<crate::local::merge::Target, AppError> {
-        // Any state: the runner marks an item done once its verifier approves, which is when it merges.
-        let row: Option<(String, String, bool, bool)> = sqlx::query_as(
-            "SELECT cwd, goal_id, one_shot, reader_merges FROM work_queue WHERE issue_id = ?",
-        )
-        .bind(issue_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some((cwd, goal_id, one_shot, reader_merges)) = row.filter(|r| !r.1.is_empty()) else {
+        // Any state: the runner marks an item done once its goal's last group closed, which is when it merges.
+        let row: Option<(String, String, bool)> =
+            sqlx::query_as("SELECT cwd, goal_id, reader_merges FROM work_queue WHERE issue_id = ?")
+                .bind(issue_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some((cwd, goal_id, reader_merges)) = row.filter(|r| !r.1.is_empty()) else {
             return Err(AppError::Invalid(
                 "That issue has no goal from the work queue: only a queued item's PR is merged here.".into(),
             ));
@@ -535,21 +534,21 @@ impl GoalsServer {
                 .contains("[important]")
                 && j["report"].as_str().unwrap_or_default().trim().is_empty()
         });
-        let approved: Vec<String> = sqlx::query_scalar(
-            "SELECT head FROM verify_rounds WHERE goal_id = ? AND conclusion = 'approved'",
+        let reviewed: Option<String> = sqlx::query_scalar(
+            "SELECT finished_head FROM goal_groups WHERE goal_id = ? AND state IN ('closed', 'done') \
+             ORDER BY n DESC LIMIT 1",
         )
         .bind(&goal_id)
-        .fetch_all(&self.pool)
+        .fetch_optional(&self.pool)
         .await?;
         Ok(crate::local::merge::Target {
+            reviewed: reviewed.unwrap_or_default(),
             cwd,
             goal_id,
             number: u64::try_from(number).unwrap_or_default(),
             pr_url,
             reader_merges,
             unanswered,
-            // A one-shot has no verifier.
-            approved: (!one_shot).then_some(approved),
         })
     }
 
@@ -974,14 +973,10 @@ pub(super) fn watch_sessions(
     );
 }
 
-/// A goal `g` the queue is finished with, though it may not be merged: the verifier approved it, or held it at its
-/// limit (it waits on the reader, not the repository), or it has no facts (a one-shot) and every group closed (its PR
-/// waits on the reader), or the reader cancelled its group and none runs (its group went back to `not_started`: the
-/// queue doesn't start it again; the reader does, or ends the goal).
-const FINISHED: &str = "(EXISTS (SELECT 1 FROM verify_rounds v WHERE v.goal_id = g.id AND v.conclusion = 'approved') \
-     OR COALESCE((SELECT conclusion FROM verify_rounds v WHERE v.goal_id = g.id ORDER BY n DESC LIMIT 1), '') = 'held' \
-     OR (NOT EXISTS (SELECT 1 FROM goal_stages s WHERE s.goal_id = g.id AND s.stage = 'facts') \
-         AND EXISTS (SELECT 1 FROM goal_groups x WHERE x.goal_id = g.id) \
+/// A goal `g` the queue is finished with, though it may not be merged: every group closed (its PR waits on the reader;
+/// each group's review session checked that group's facts), or the reader cancelled its group and none runs (its group
+/// went back to `not_started`: the queue doesn't start it again; the reader does, or ends the goal).
+const FINISHED: &str = "((EXISTS (SELECT 1 FROM goal_groups x WHERE x.goal_id = g.id) \
          AND NOT EXISTS (SELECT 1 FROM goal_groups x WHERE x.goal_id = g.id AND x.state IN ('not_started', 'running'))) \
      OR (NOT EXISTS (SELECT 1 FROM goal_groups x WHERE x.goal_id = g.id AND x.state = 'running') \
          AND COALESCE((SELECT json_extract(e.to_json, '$.cancelled') FROM events e WHERE e.subject = 'goal' \
@@ -1244,8 +1239,7 @@ impl GoalsServer {
         self.ledger.commit(tx).await
     }
 
-    /// One running item: done once the verifier approved its goal, held it at its limit (the inbox has it; the
-    /// queue goes on), or the goal stopped; skipped when its setup session gave up, and its group 1 started once its
+    /// One running item: done once its goal's last group closed, or the goal stopped; skipped when its setup session gave up, and its group 1 started once its
     /// plan is approved.
     async fn settle(
         &mut self,
@@ -1322,8 +1316,8 @@ impl GoalsServer {
         Ok(Settled::Runs)
     }
 
-    /// A queued goal's running group or open verifier round whose session crashed or ended before it finished: the
-    /// inbox says what stopped and what the reader can do, once per session.
+    /// A queued goal's running group whose session crashed or ended before it finished: the inbox says what stopped and
+    /// what the reader can do, once per session.
     async fn tell_stops(&mut self, r: &Running) -> Result<(), AppError> {
         let groups: Vec<(i64, String)> = sqlx::query_as(
             "SELECT n, session_id FROM goal_groups WHERE goal_id = ? AND state = 'running' AND session_id != ''",
@@ -1331,13 +1325,7 @@ impl GoalsServer {
         .bind(&r.goal_id)
         .fetch_all(&self.pool)
         .await?;
-        let rounds: Vec<(i64, String)> = sqlx::query_as(
-            "SELECT n, session_id FROM verify_rounds WHERE goal_id = ? AND ended_ms IS NULL AND session_id != ''",
-        )
-        .bind(&r.goal_id)
-        .fetch_all(&self.pool)
-        .await?;
-        let stopped: Vec<(String, &'static str, bool, i64)> = {
+        let stopped: Vec<(String, &'static str, i64)> = {
             let list = self.terminals.watch();
             let list = list.borrow();
             let why = |id: &str| {
@@ -1350,12 +1338,10 @@ impl GoalsServer {
             };
             groups
                 .iter()
-                .map(|(n, id)| (id, *n, false))
-                .chain(rounds.iter().map(|(n, id)| (id, *n, true)))
-                .filter_map(|(id, n, round)| why(id).map(|w| (id.clone(), w, round, n)))
+                .filter_map(|(n, id)| why(id).map(|w| (id.clone(), w, *n)))
                 .collect()
         };
-        for (session, why, round, n) in stopped {
+        for (session, why, n) in stopped {
             if !self.told.insert(session) {
                 continue;
             }
@@ -1363,44 +1349,11 @@ impl GoalsServer {
                 .bind(&r.goal_id)
                 .fetch_one(&self.pool)
                 .await?;
-            let (what, todo) = if round {
-                (
-                    format!("The verifier's round {n}"),
-                    "Verify again from the goal page, or End the goal.",
-                )
-            } else {
-                (
-                    format!("Group {n}"),
-                    "Resume its session from the dock, Start the group again from the goal page, or End the goal.",
-                )
-            };
+            let what = format!("Group {n}");
+            let todo = "Resume its session from the dock, Start the group again from the goal page, or End the goal.";
             let body = format!("{what} of queued goal \"{title}\" stopped: {why}. {todo}");
             self.post(&r.cwd, &format!("{what} of a queued goal stopped"), &body)
                 .await;
-        }
-        // A verifier round whose session never started ends `stopped` with no session (the reader's own Stop leaves
-        // its session); only the latest round counts, as Verify again starts a later one.
-        let unstarted: Option<(i64, String)> = sqlx::query_as(
-            "SELECT v.n, g.title FROM verify_rounds v JOIN goals g ON g.id = v.goal_id WHERE v.goal_id = ? \
-             AND v.conclusion = 'stopped' AND v.session_id = '' \
-             AND v.n = (SELECT MAX(n) FROM verify_rounds WHERE goal_id = v.goal_id)",
-        )
-        .bind(&r.goal_id)
-        .fetch_optional(&self.pool)
-        .await?;
-        if let Some((n, title)) = unstarted
-            && self.told.insert(format!("{}:verify:{n}", r.goal_id))
-        {
-            let body = format!(
-                "The verifier's round {n} of queued goal \"{title}\" didn't start (its goal page's history says \
-                 why), so the goal and its repository's queue wait. Verify again from the goal page, or End the goal."
-            );
-            self.post(
-                &r.cwd,
-                &format!("The verifier's round {n} of a queued goal didn't start"),
-                &body,
-            )
-            .await;
         }
         Ok(())
     }

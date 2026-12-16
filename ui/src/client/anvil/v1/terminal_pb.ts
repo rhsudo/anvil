@@ -105,7 +105,7 @@ export type TerminalSession = Message<"anvil.v1.TerminalSession"> & {
   lastScreen: string;
 
   /**
-   * issue (New issue) | setup (goal setup) | group (a goal's group) | verify (a goal's verifier) | repo, else empty.
+   * issue (New issue) | setup (goal setup) | group (a goal's group) | review (a group's review) | repo, else empty.
    *
    * @generated from field: string purpose = 13;
    */
@@ -127,7 +127,7 @@ export type TerminalSession = Message<"anvil.v1.TerminalSession"> & {
   canClose: boolean;
 
   /**
-   * A group or verifier session's goal; a group session's steps, live.
+   * A group or review session's goal; a group session's steps, live.
    *
    * @generated from field: string goal_id = 16;
    */

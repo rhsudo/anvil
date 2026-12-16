@@ -158,7 +158,7 @@ message SetOrchestrationResponse {
 message AddWorkRequest {
   string issue_id = 1;
   bool next = 2;
-  // Run it as a one-shot (one group, no interview, facts or verifier), not a goal. An issue whose goal the reader set
+  // Run it as a one-shot (one group, no interview or facts), not a goal. An issue whose goal the reader set
   // up already runs with that goal either way.
   bool one_shot = 3;
   // "I merge this one": the point of contact never merges its PR.

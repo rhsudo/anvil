@@ -72,7 +72,7 @@ pub fn socket_path(db: &Path) -> PathBuf {
 }
 
 /// A session row: id, kind, cwd, prompt, agent session id, started, ended, exit code, last screen, purpose, state,
-/// can close, title, notify, repository, and a verifier's goal ('' for any other session).
+/// can close, title, notify, repository, and a review session's goal ('' for any other session).
 type Row = (
     String,
     String,
@@ -111,11 +111,8 @@ pub const ISSUE: &str = "issue";
 pub const SETUP: &str = "setup";
 /// A goal's group session (goals/group-sessions): in the group's worktree, with the group-session skill and tools.
 pub const GROUP: &str = "group";
-/// A goal's verifier (goals/a-verifier-agent-per-goal-it-proves-each): after its last group, in the goal's worktree,
-/// fenced like setup (it changes no files), proving the goal's facts.
-pub const VERIFY: &str = "verify";
-/// A group's review session (.ai/review-session.md): started by finish_group in the group's worktree, fenced like the
-/// verifier (it changes no files and builds nothing), reviewing the group's own commits and facts.
+/// A group's review session (.ai/review-session.md): started by finish_group in the group's worktree, fenced like setup
+/// (it changes no files and builds nothing), reviewing the group's own commits and facts.
 pub const REVIEW: &str = "review";
 /// A repository's session: one per CLI per repository, started by the reader, driving goals and groups itself.
 pub const REPO: &str = "repo";
@@ -351,14 +348,13 @@ impl Terminals {
             return None;
         }
         let row: Option<(String, String, String)> = sqlx::query_as(
-            "SELECT purpose, kind, cwd FROM terminals WHERE id = ? AND purpose IN ('', ?, ?, ?, ?, ?, ?) AND kind != 'shell' \
+            "SELECT purpose, kind, cwd FROM terminals WHERE id = ? AND purpose IN ('', ?, ?, ?, ?, ?) AND kind != 'shell' \
              AND ended_ms IS NULL",
         )
         .bind(id)
         .bind(ISSUE)
         .bind(SETUP)
         .bind(GROUP)
-        .bind(VERIFY)
         .bind(REVIEW)
         .bind(REPO)
         .fetch_optional(&self.shared.pool)
@@ -947,11 +943,24 @@ impl TerminalsServer {
                     .await?;
             }
         }
-        self.live = listed
-            .running
-            .into_iter()
-            .map(|l| (l.id, l.activity))
-            .collect();
+        // A row that ended while its helper session runs on (ended by a migration, or a helper that answered late)
+        // has no Stop left in Anvil: the session goes too, so nothing runs that the reader can't see stopped.
+        let ended: Vec<String> =
+            sqlx::query_scalar("SELECT id FROM terminals WHERE ended_ms IS NOT NULL")
+                .fetch_all(pool)
+                .await?;
+        let mut running = Vec::with_capacity(listed.running.len());
+        for l in listed.running {
+            if ended.contains(&l.id) {
+                match self.request(&Request::Kill { id: l.id.clone() }).await {
+                    Ok(_) => continue,
+                    // Still running: it stays listed as running, so it shows.
+                    Err(e) => eprintln!("anvil: stopping ended session {} failed: {e}", l.id),
+                }
+            }
+            running.push(l);
+        }
+        self.live = running.into_iter().map(|l| (l.id, l.activity)).collect();
         Ok(true)
     }
 
@@ -983,18 +992,18 @@ impl TerminalsServer {
                WHEN 'group' THEN (SELECT CASE WHEN gg.title = g.title THEN 'Group ' || gg.n \
                  ELSE g.title || ' · group ' || gg.n END || ': ' || gg.title \
                  FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id WHERE gg.session_id = terminals.id LIMIT 1) \
-               WHEN 'verify' THEN (SELECT 'Verify: ' || g.title \
-                 FROM verify_rounds vr JOIN goals g ON g.id = vr.goal_id WHERE vr.session_id = terminals.id LIMIT 1) \
+                 WHEN 'review' THEN (SELECT 'Review: ' || g.title || ' · group ' || rs.n \
+                 FROM review_sessions rs JOIN goals g ON g.id = rs.goal_id WHERE rs.session_id = terminals.id LIMIT 1) \
              END, CASE purpose WHEN 'issue' THEN 'New ' || COALESCE(NULLIF(issue_type, ''), 'issue') \
-               WHEN 'setup' THEN 'Goal setup' WHEN 'group' THEN 'Group' WHEN 'verify' THEN 'Verifier' \
+               WHEN 'setup' THEN 'Goal setup' WHEN 'group' THEN 'Group' WHEN 'review' THEN 'Review session' \
                WHEN 'repo' THEN 'Repository: ' || replace(cwd, rtrim(cwd, replace(cwd, '/', '')), '') ELSE '' END) \
              , notify, \
              COALESCE((SELECT g.cwd FROM goals g WHERE g.session_id = terminals.id), \
                (SELECT g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
                 WHERE gg.session_id = terminals.id LIMIT 1), \
-               (SELECT g.cwd FROM verify_rounds vr JOIN goals g ON g.id = vr.goal_id \
-                WHERE vr.session_id = terminals.id LIMIT 1), cwd), \
-             COALESCE((SELECT vr.goal_id FROM verify_rounds vr WHERE vr.session_id = terminals.id LIMIT 1), \
+               (SELECT g.cwd FROM review_sessions rs JOIN goals g ON g.id = rs.goal_id \
+                WHERE rs.session_id = terminals.id LIMIT 1), cwd), \
+             COALESCE((SELECT rs.goal_id FROM review_sessions rs WHERE rs.session_id = terminals.id LIMIT 1), \
                (SELECT gg.goal_id FROM goal_groups gg WHERE gg.session_id = terminals.id \
                 ORDER BY gg.state = 'running' DESC, gg.n DESC LIMIT 1), \
                (SELECT g.id FROM goals g WHERE g.session_id = terminals.id AND terminals.purpose = 'setup' LIMIT 1), \
@@ -1053,7 +1062,7 @@ impl TerminalsServer {
                     title,
                     notify,
                     repo,
-                    verified,
+                    reviewed,
                 )| {
                     let activity = live.get(&id);
                     // Ended only once recorded: an open row not listed yet (a just-restarted Anvil, a helper from
@@ -1062,7 +1071,7 @@ impl TerminalsServer {
                     let parsed = Kind::parse(&kind).unwrap_or(Kind::Shell);
                     let folder_gone = !Path::new(&cwd).is_dir();
                     let mine = || steps.iter().filter(|st| st.0 == id);
-                    let goal_id = mine().next().map(|st| st.1.clone()).unwrap_or(verified);
+                    let goal_id = mine().next().map(|st| st.1.clone()).unwrap_or(reviewed);
                     let finishing = mine().next().map(|st| st.7.clone()).unwrap_or_default();
                     let verifying = mine().next().map(|st| st.9.clone()).unwrap_or_default();
                     // A repository session works in its group's worktree, not in its own folder.
@@ -1160,16 +1169,14 @@ impl TerminalsServer {
             .ok_or_else(|| AppError::Invalid(format!("Unknown terminal kind: {kind}")))?;
         let purpose = match purpose {
             "" => "",
-            ISSUE | SETUP | GROUP | VERIFY | REVIEW | REPO if kind == Kind::Shell => {
+            ISSUE | SETUP | GROUP | REVIEW | REPO if kind == Kind::Shell => {
                 return Err(AppError::Invalid(
-                    "A shell cannot run a New issue, goal setup, group, verifier, review or repository session."
-                        .into(),
+                    "A shell cannot run a New issue, goal setup, group, review or repository session.".into(),
                 ));
             }
             ISSUE => ISSUE,
             SETUP => SETUP,
             GROUP => GROUP,
-            VERIFY => VERIFY,
             REVIEW => REVIEW,
             REPO => REPO,
             other => return Err(AppError::Invalid(format!("Unknown purpose: {other}"))),

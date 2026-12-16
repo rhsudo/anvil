@@ -8,7 +8,7 @@ void test('every running AI session, with how long it ran and how it is stopped;
 	const s = (id: string, kind: string, purpose: string, state: string, running = true) => ({ id, kind, purpose, state, running, startedAt: at, goalId: purpose ? 'g' : '' });
 	const got = aiSessions(
 		[
-			s('v', 'claude', 'verify', 'running'),
+			s('r', 'pi', 'review', 'running'),
 			s('g', 'pi', 'group', 'running'),
 			s('c', 'claude', 'group', 'crashing'),
 			s('o', 'claude', '', ''),
@@ -18,7 +18,7 @@ void test('every running AI session, with how long it ran and how it is stopped;
 		now
 	).map(({ s, elapsed, stop }) => [s.id, elapsed, stop]);
 	assert.deepEqual(got, [
-		['v', '12m', 'verify'],
+		['r', '12m', 'pause'],
 		['g', '12m', 'pause'],
 		['c', '12m', undefined],
 		['o', '12m', 'stop']

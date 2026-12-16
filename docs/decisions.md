@@ -256,8 +256,9 @@ mentions it outside Anvil unless the reader files it.
   PRs and branches), and the `timings` tool answers them as JSON for evals. They stay in Anvil's database.
 - **Spans** (issue 65c23407, phase 1b): a goal's work is timed as it runs, in `spans` (`local/spans.rs`, migration
   0037): each group's run (start to close or cancel), each step's verify (with passed or failed), each finish round,
-  and its push, CI wait and review. A goal's stats are setup, each `group N`, `verify`, `waiting` between them, then
-  done, from the ledger's progress, the spans and the verifier rounds; the goal page shows them, and `timings` answers
+  and its push, CI wait and review. A goal's stats are setup, each `group N`, `waiting` between them, then
+  done, from the ledger's progress and the spans (*changed 2026-12-15:* no `verify` phase; an old goal's verifier time
+  reads as waiting); the goal page shows them, and `timings` answers
   an issue's goals with every span. A failed span write is logged, never fails the work it times.
 - **PR and branch stats** (issue 65c23407, phase 2): a PR's Summary carries its stats, read from the timeline and
   reviews the Summary already fetches (`anvil_core::pr::forgejo_timeline::states`): open, in review, changes
@@ -438,7 +439,8 @@ Supersedes the local tests, the base run and Skip above (goal anvil-does-the-upk
   close: a verdict report is free text, and Confirmed findings still need their fixes.
 - *The last close* writes the PR's title without `WIP:` (starting the full run), and the goal waits on the reader's
   approval and merge. *Superseded 2026-12-13 for goals with facts:* the last close hands over to the goal's verifier,
-  and only its approval takes `WIP:` off (A verifier per goal, below).
+  and only its approval takes `WIP:` off (A verifier per goal, below). *Restored 2026-12-15:* every goal's last close
+  takes `WIP:` off again, and Anvil posts "Ready to merge: <goal>" to the inbox (A group's review is a review session).
 - *Checkpoints.* Each group's review stage is its checkpoint: commits (`base..head`, no merges), CI at its head, the
   findings, the verdicts and the fixes. The goal page shows it as `checkpoint N`; the PR's description lists every
   group's under `## Checkpoints`.
@@ -804,6 +806,9 @@ extension also refuses pi's write and edit, as Claude Code's setup denies its fi
 
 ## A verifier per goal (decided 2026-12-13; goal "A verifier agent per goal")
 
+*Superseded 2026-12-15:* removed. Each group's review session checks that group's facts (A group's review is a
+review session, below). Kept as the record of why it existed.
+
 A builder that checks its own work passes it. So when a goal's last group closes, Anvil hands the goal to a fresh,
 fenced verifier session that proves each accepted fact, and the builder only builds. Ports the likeness of Factree's
 verifier (e00aed9, MIT). Absorbs ANVI-176, ANVI-181 and ANVI-185 (parts).
@@ -848,26 +853,25 @@ verifier (e00aed9, MIT). Absorbs ANVI-176, ANVI-181 and ANVI-185 (parts).
 The reader queues issues and answers the inbox; agents do the rest. It replaces a side session that watched the workflow.
 
 - **Agents** (Settings › Terminals › Agents): an ordered list, each a CLI (`AgentKind`: Claude Code or pi) and a model,
-  kept as JSON in settings. A goal keeps its agent's model (`goals.model`), and its setup, group and verifier sessions
+  kept as JSON in settings. A goal keeps its agent's model (`goals.model`), and its setup and group sessions
   start with `--model` when they run the goal's own CLI; a terminal row keeps it for a resume.
 - **The queue** (`work_queue`, the Work queue page, Queue and Queue next on an issue's page): per repository, in order.
   Queuing is the go-ahead: it pre-approves everything up to the plan. The goals server owns it (`local/goals/work.rs`),
   and its state is an enum (`Stage`).
 - **The runner** runs on the goals server after every queue change, ledger revision and terminals list change:
-  - A repository runs one goal at a time: no running item, and no goal in setup or ready without a verifier approval
+  - A repository runs one goal at a time: no running item, and no goal in setup or ready with a group still to close
     (a goal set up by hand counts too). Repositories run side by side, one goal per agent.
   - Its head issue starts its setup with the next free agent, from the stored turn (`work_turn`), wrapping around.
   - A queued goal's approved plan starts group 1 with no click; one set up from its issue page still waits for Start.
-  - An item is done when the verifier approves its goal (the PR is ready for the reader), or the goal is done, ended
+  - An item is done when its goal's last group closes (the PR is ready for the reader), or the goal is done, ended
     or cancelled.
 - **Skips.** An agent can't run when its CLI's program isn't found, its pi model's provider host (in Anvil's pi
   `models.json`) doesn't accept a connection within 3 s, its session doesn't start, or its setup session keeps exiting
   (`crashing`). The check runs off the goals loop and holds 60 s. The next agent takes the issue, the inbox says why
   once ("Agent N skipped"), and the skipped agent gets the next turn. Only the issue's own refusal (closed, a goal
   already) takes it out of the queue.
-- **Nothing waits unseen.** A queued goal's group or verifier round whose session crashed or ended early, and a group 1
-  or a verifier round that didn't start, get an inbox thread from Anvil with what the reader can do (Resume, Start again, Verify again or
-  End the goal). Group 1 isn't started again on its own.
+- **Nothing waits unseen.** A queued goal's group whose session crashed or ended early, and a group 1 that didn't
+  start, get an inbox thread from Anvil with what the reader can do (Resume, Start again or End the goal). Group 1 isn't started again on its own.
 - **Follow-ups** (the goal page's Follow-up): a New issue session for the goal's repository
   (`work_follow_ups`); its saved issue joins the head of that repository's queue, as its own goal and PR.
 - **Covered issues** (`goal_covers`): a setup (or group) session names the other issues its goal finishes; they close
@@ -880,7 +884,8 @@ The reader queues issues and answers the inbox; agents do the rest. It replaces 
 Supersedes the pi review in "finish_group goes through the PR's CI" above, for goals' groups only: the Local and Pull
 requests pages' AI review, and running it by tool or code, are unchanged.
 - *What runs:* finish_group starts a `review` purpose session in the group's worktree: a fresh session in the dock,
-  visible and stoppable, fenced read-only like the verifier and given no build folders. pi by default (Settings › AI
+  visible and stoppable, fenced read-only (file-editing tools denied, a sandbox that writes neither the checkout nor
+  `.git`) and given no build folders. pi by default (Settings › AI
   model), or the CLI and model Settings › AI › Review sessions names. The review time limit (Settings › AI) stops it.
 - *What it sees:* the group's commit range, its facts and its steps with the check Anvil ran for each and its output.
   Never the plan's prose, the PR description, the brief or a builder's notes: it reads cold.
@@ -891,3 +896,12 @@ requests pages' AI review, and running it by tool or code, are unchanged.
   `record_verdicts`, the merge gates and the PR's text read them unchanged. Anvil ends the session once it records.
 - *Why:* one-group pi reviews in the model queue ran past two hours and were invisible from the dock; the standard
   workflow (plan / act / review) wants review as its own isolated session.
+- *It replaces the verifier* (2026-12-15): the end-of-goal verifier is gone (its tools, skill, rounds and the goal
+  page's rounds; `GetGoalResponse` field 9 reserved; the `verify_rounds` table stays as unread history). Migration 0050
+  ends a running verifier's row and moves a verifier-approved goal's last `finished_head` to the head it approved; the
+  next Anvil stops any helper session whose row has ended. Every close of a goal's last group (finish_group's, the
+  reader's, `group_close`) writes the PR's title without `WIP:`, pushed commits or not, and Anvil posts "Ready to merge:
+  <goal>"; the merge gate checks the PR's head is the one the last group finished at (`goal_groups.finished_head`),
+  which its review read. Its UI build folder (`ANVIL_BUILD_OUT`) went with it. *Known limit:* a later group can break an earlier group's
+  fact unseen by review; the full CI run is the guard. `buf breaking` checks `WIRE_JSON`, so a removed RPC or a
+  reserved field passes.

@@ -4,12 +4,9 @@
 
 mod group;
 mod review;
-mod verify;
 mod work;
 
-pub use verify::{Concluded, verify_status};
-
-pub use group::finish::{finish_group, fix_round};
+pub use group::finish::finish_group;
 
 use std::collections::{HashMap, HashSet};
 
@@ -21,7 +18,7 @@ use crate::local::terminals::{SETUP, StartSession, Terminals};
 use crate::otp::{CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1::{
     Decision, GetGoalResponse, Goal, GoalCorrection, GoalDeviation, GoalGroup, GoalHistoryLine,
-    GoalStage, GoalStep, Proposal, VerifyRound,
+    GoalStage, GoalStep, Proposal,
 };
 use crate::{casts, requests};
 use anvil_core::local::plan::{self, Plan};
@@ -934,15 +931,6 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// After the goal's last group closes: a verifier session in the goal's worktree, run by `kind`. Its id.
-    pub async fn start_verify(&self, goal_id: &str, kind: &str) -> Result<String, AppError> {
-        let msg = goal::StartVerify {
-            goal_id: goal_id.to_owned(),
-            kind: kind.to_owned(),
-        };
-        self.server.send(msg).await.map_err(down)?
-    }
-
     /// group_adopt: a group done outside the recorded flow, with its merged PR.
     pub async fn adopt_group(
         &self,
@@ -1022,7 +1010,7 @@ impl Goals {
     }
 
     /// Accepts a correction of `goal` (the reader's, or the point of contact's in their place: `by`): its text
-    /// replaces the fact its `replaces` names, for the verifier.
+    /// replaces the fact its `replaces` names, for the review sessions.
     pub async fn accept_correction(
         &self,
         goal: &str,
@@ -1082,25 +1070,13 @@ impl Goals {
     }
 
     /// Close on a group session: every step passed, a clean tree and the reader's own commits; the worktree stays.
-    /// Closes `session`'s group (every close path: finish_group's, group_close, the reader's Close). When that was
-    /// the goal's last group, a verifier starts with the CLI that ran it; the answer says so (empty: no verifier, a
-    /// goal with no facts or not its last group).
-    pub async fn close_group(&self, session: &str) -> Result<String, AppError> {
+    /// Closes `session`'s group (every close path: finish_group's, group_close, the reader's Close). The goal's last
+    /// close takes `WIP:` off its PR: each group's review session checked that group's facts.
+    pub async fn close_group(&self, session: &str) -> Result<(), AppError> {
         let msg = goal::CloseGroup {
             session: session.to_owned(),
         };
-        let Some((goal, kind)) = self.server.send(msg).await.map_err(down)?? else {
-            return Ok(String::new());
-        };
-        Ok(match self.start_verify(&goal, &kind).await {
-            Ok(_) => "A verifier session now proves the goal's facts in its worktree.".to_owned(),
-            // A goal with no facts has nothing to verify.
-            Err(AppError::Precondition(m)) if m.contains("no facts") => String::new(),
-            Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
-                format!("The verifier did not start: {m}")
-            }
-            Err(e) => format!("The verifier did not start: {e:?}"),
-        })
+        self.server.send(msg).await.map_err(down)?
     }
 
     /// Cancel on a group session: its work is saved as a patch and the group is not started again.
@@ -1261,10 +1237,6 @@ pub mod goal {
         pub session: String,
         pub notes: String,
     }
-    /// finish_group from a session whose goal's last round was rejected: its fix (`None`: it runs a group).
-    pub struct FixBegin {
-        pub session: String,
-    }
     pub struct FinishStep {
         pub session: String,
         pub goal: String,
@@ -1336,58 +1308,6 @@ pub mod goal {
     /// Ends a review session that hasn't recorded (finish_group stopped, or past its time limit).
     pub struct StopReview {
         pub session: String,
-    }
-    /// A verifier round for the goal, in its worktree, run by `kind`.
-    pub struct StartVerify {
-        pub goal_id: String,
-        pub kind: String,
-    }
-    pub struct VerifyRound {
-        pub session: String,
-    }
-    pub struct StopRound {
-        pub session: String,
-        pub why: String,
-    }
-    /// A round's review at `head`, or its CI there.
-    pub struct RecordRound {
-        pub session: String,
-        pub goal: String,
-        pub n: i64,
-        pub head: String,
-        /// CI's state there (green, red, none) and its red jobs.
-        pub ci: Value,
-    }
-    pub struct VerifyReport {
-        pub session: String,
-    }
-    pub struct RecordFact {
-        pub session: String,
-        pub fact: Value,
-    }
-    pub struct Conclude {
-        pub session: String,
-    }
-    pub struct ReadyPr {
-        pub goal_id: String,
-    }
-    /// The PR watcher saw CI finish at `head` (`red` when it failed): whether a fresh round starts, and its CLI.
-    pub struct Again {
-        pub goal_id: String,
-        pub head: String,
-        pub red: bool,
-    }
-    /// The reader's Verify again: the CLI a fresh round runs with, refused while a group or a round runs.
-    pub struct ReaderVerify {
-        pub goal_id: String,
-    }
-    /// The reader's Stop: the running round's session, which then ends.
-    pub struct StopVerify {
-        pub goal_id: String,
-    }
-    /// Backward: the goal's last group, which stays closed while its session fixes a rejected round.
-    pub struct Fixer {
-        pub goal_id: String,
     }
     pub struct AddWork {
         pub issue_id: String,
@@ -1464,7 +1384,6 @@ pub mod goal {
         RecordPlan => Result<(), AppError>, timeout = INFINITY;
         AddSteps => Result<Vec<String>, AppError>, timeout = INFINITY;
         FinishBegin => Result<super::group::finish::Job, AppError>, timeout = INFINITY;
-        FixBegin => Result<Option<super::group::finish::Fix>, AppError>, timeout = INFINITY;
         FinishStep => Result<(), AppError>, timeout = INFINITY;
         FinishEnd => (), timeout = INFINITY;
         RecordVerdicts => Result<(), AppError>, timeout = INFINITY;
@@ -1473,24 +1392,12 @@ pub mod goal {
         TickStep => Result<Option<String>, AppError>, timeout = INFINITY;
         AcceptCorrection => Result<(), AppError>;
         GroupDone => Result<(), AppError>, timeout = INFINITY;
-        CloseGroup => Result<Option<(String, String)>, AppError>, timeout = INFINITY;
+        CloseGroup => Result<(), AppError>, timeout = INFINITY;
         CancelGroup => Result<(), AppError>, timeout = INFINITY;
-        StartVerify => Result<String, AppError>, timeout = INFINITY;
         StartReview => Result<String, AppError>, timeout = INFINITY;
         RecordReview => Result<(), AppError>, timeout = INFINITY;
         ReviewResult => Result<Option<String>, AppError>, timeout = INFINITY;
         StopReview => Result<(), AppError>, timeout = INFINITY;
-        VerifyRound => Result<super::verify::Round, AppError>, timeout = INFINITY;
-        RecordRound => Result<(), AppError>, timeout = INFINITY;
-        StopRound => Result<(), AppError>, timeout = INFINITY;
-        VerifyReport => Result<String, AppError>, timeout = INFINITY;
-        RecordFact => Result<(), AppError>, timeout = INFINITY;
-        Conclude => Result<super::verify::Concluded, AppError>, timeout = INFINITY;
-        ReadyPr => Result<Option<String>, AppError>, timeout = INFINITY;
-        Fixer => Result<verify::Fixer, AppError>;
-        Again => Result<Option<String>, AppError>;
-        ReaderVerify => Result<String, AppError>;
-        StopVerify => Result<String, AppError>;
         AddWork => Result<(), AppError>;
         SetWorkMerge => Result<(), AppError>;
         MergeTarget => Result<crate::local::merge::Target, AppError>;
@@ -1549,30 +1456,6 @@ impl GenServer for GoalsServer {
                     action: "finishing",
                     from: Value::Null,
                     to: json!({ "phase": "", "group": n, "why": "Anvil restarted" }),
-                };
-                ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
-            }
-            // A verifier round whose session was still starting when this server stopped never got one: it ends.
-            let unstarted: Vec<(String, i64)> = sqlx::query_as(
-                "SELECT goal_id, n FROM verify_rounds WHERE session_id = '' AND ended_ms IS NULL",
-            )
-            .fetch_all(&mut *tx)
-            .await?;
-            for (goal, n) in &unstarted {
-                sqlx::query(
-                    "UPDATE verify_rounds SET ended_ms = ?, conclusion = 'stopped' WHERE goal_id = ? AND n = ?",
-                )
-                .bind(now_ms())
-                .bind(goal)
-                .bind(n)
-                .execute(&mut *tx)
-                .await?;
-                let change = Change {
-                    subject: Subject::Goal,
-                    id: goal,
-                    action: "verify_end",
-                    from: Value::Null,
-                    to: json!({ "round": n, "conclusion": "stopped", "why": "Anvil stopped before its session started" }),
                 };
                 ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
             }
@@ -3253,7 +3136,6 @@ impl GoalsServer {
             itsaplan: crate::itsaplan::mirror::state(self.pool(), id)
                 .await?
                 .into(),
-            verify_rounds: self.verify_rounds(id).await?,
             covers: sqlx::query_as::<_, (String, String, Option<String>)>(
                 "SELECT i.id, i.title, i.state FROM goal_covers c JOIN issues i ON i.id = c.issue_id \
                  WHERE c.goal_id = ? ORDER BY i.title",

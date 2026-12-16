@@ -1442,7 +1442,7 @@ async fn a_message_names_its_sender_shortly_with_its_goal() {
                 .to_owned()
         }
     };
-    let (setup_s, group_s, verify_s, repo_s) = (
+    let (setup_s, group_s, review_s, repo_s) = (
         start("setup").await,
         a.ok(
             "GoalService/StartGroup",
@@ -1452,16 +1452,16 @@ async fn a_message_names_its_sender_shortly_with_its_goal() {
             .as_str()
             .unwrap()
             .to_owned(),
-        start("verify").await,
+        start("review").await,
         start("repo").await,
     );
-    // The setup and verifier sessions, as Anvil links them when it starts each.
+    // The setup and review sessions, as Anvil links them when it starts each.
     let pool = a.pool().await;
     for (sql, s) in [
         ("UPDATE goals SET session_id = ? WHERE id = ?", &setup_s),
         (
-            "INSERT INTO verify_rounds (session_id, goal_id, n, started_ms) VALUES (?, ?, 1, 0)",
-            &verify_s,
+            "INSERT INTO review_sessions (session_id, goal_id, n, base, head, started_ms) VALUES (?, ?, 1, 'b', 'h', 0)",
+            &review_s,
         ),
     ] {
         sqlx::query(sql)
@@ -1479,7 +1479,7 @@ async fn a_message_names_its_sender_shortly_with_its_goal() {
         )
         .await;
     let thread = r["threadId"].as_str().unwrap().to_owned();
-    for s in [&setup_s, &group_s, &verify_s, &repo_s] {
+    for s in [&setup_s, &group_s, &review_s, &repo_s] {
         tool(
             &a,
             s,
@@ -1507,7 +1507,7 @@ async fn a_message_names_its_sender_shortly_with_its_goal() {
             (Value::Null, Value::Null, Value::Null),
             with_goal("Setup session"),
             with_goal("Group 1 session"),
-            with_goal("Verifier"),
+            with_goal("Group 1 review"),
             (
                 json!(format!("Repository: {folder}")),
                 Value::Null,
@@ -1521,7 +1521,7 @@ async fn a_message_names_its_sender_shortly_with_its_goal() {
     for line in [
         format!("Setup session · {title} (goal {goal}) ({setup_s})"),
         format!("Group 1 session · {title} (goal {goal}) ({group_s})"),
-        format!("Verifier · {title} (goal {goal}) ({verify_s})"),
+        format!("Group 1 review · {title} (goal {goal}) ({review_s})"),
     ] {
         assert!(read.contains(&line), "{line:?} missing: {read}");
     }

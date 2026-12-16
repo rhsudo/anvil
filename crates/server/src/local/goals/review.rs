@@ -1,5 +1,5 @@
 //! A group's review session (.ai/review-session.md): finish_group starts it at the group's head instead of the pi
-//! review in the model queue. A fresh session in the group's worktree, fenced read-only like the verifier (cli_dirs.rs),
+//! review in the model queue. A fresh session in the group's worktree, fenced read-only like setup (cli_dirs.rs),
 //! briefed with the group's commit range, its facts and its steps' checks with their output, never a builder's notes,
 //! brief, plan prose or PR description. It reports once with `record_review`; its findings take the pi review's place
 //! in the group's checkpoint, so `record_verdicts`, the merge gates and the PR's text read them unchanged.

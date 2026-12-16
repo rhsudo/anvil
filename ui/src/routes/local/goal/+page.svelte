@@ -15,7 +15,6 @@
 	import { fences } from '#lib/diagrams/fences.ts';
 	import { goal, work } from '#lib/api.ts';
 	import GroupSteps from '#lib/GroupSteps.svelte';
-	import VerifyRounds from '#lib/VerifyRounds.svelte';
 	import Stats from '#lib/Stats.svelte';
 	import { btn, fieldLabel, tag, toneText, Toolbar, type Tone } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
@@ -23,12 +22,12 @@
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	let got = $state<GetGoalResponse>();
-	/** The goal's states' tones and words for its Stats: setup, each group, verify, waiting, done or ended. */
+	/** The goal's states' tones and words for its Stats: setup, each group, waiting, done or ended. */
 	const statTones = $derived(
 		Object.fromEntries(
 			(got?.stats?.totals ?? []).map((t): [string, Tone] => [
 				t.state,
-				t.state.startsWith('group ') ? 'info' : t.state === 'verify' ? 'review' : t.state === 'setup' ? 'warn' : t.state === 'done' ? 'open' : 'muted'
+				t.state.startsWith('group ') ? 'info' : t.state === 'setup' ? 'warn' : t.state === 'done' ? 'open' : 'muted'
 			])
 		)
 	);
@@ -84,14 +83,6 @@
 
 	// The inbox thread the goal waits on: the server's rule, the one goal_status uses.
 	const asked = $derived(got?.waitsOnThread ? inboxList.threads.find((t) => t.id === got?.waitsOnThread) : undefined);
-
-	// A verifier round running: read again every 5 s, so its verdicts and conclusion show as they come.
-	const verifying = $derived(got?.verifyRounds.some((r) => !r.endedMs) ?? false);
-	$effect(() => {
-		if (!verifying) return;
-		const timer = setInterval(() => void act(async () => {}), 5_000);
-		return () => clearInterval(timer);
-	});
 
 	// Writes to itsaplan still waiting: read again every 5 s, as the outbox sends them.
 	const mirroring = $derived((got?.itsaplan?.waiting ?? 0) > 0);
@@ -340,16 +331,6 @@
 				</div>
 			{/if}
 
-			{#if got.verifyRounds.length || ready}
-				<VerifyRounds
-					rounds={got.verifyRounds}
-					{busy}
-					canVerify={!working}
-					onverify={() => act(async () => showInDock((await goal.verifyAgain({ goalId: id })).sessionId))}
-					onstop={() => act(() => goal.stopVerify({ goalId: id }))}
-				/>
-			{/if}
-
 			<section aria-label="Corrections" class="border-b border-border/50">
 				<div class={bar}>
 					<h2 class="m-0 min-w-0 flex-1 text-[15px] font-semibold">Corrections <span class="font-mono text-[12px] text-muted-foreground">{got.corrections.length}</span></h2>
@@ -368,7 +349,7 @@
 										</div>
 										{#if c.replaces}<span class="text-muted-foreground">(replaces “{c.replaces}”)</span>{/if}
 										{#if c.accepted}
-											<span class="text-muted-foreground">· Accepted: the verifier checks this wording.</span>
+											<span class="text-muted-foreground">· Accepted: review sessions check this wording.</span>
 										{:else if c.issueId && c.replaces}
 											<button type="button" class={btn('ghost')} disabled={busy} onclick={() => act(() => goal.acceptCorrection({ goalId: id, issueId: c.issueId }))}>Accept</button>
 										{/if}

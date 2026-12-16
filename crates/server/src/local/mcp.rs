@@ -271,12 +271,12 @@ pub async fn plan(
     let markdown = input["tool_input"]["plan"].as_str().unwrap_or_default();
     let proposal = match mcp.goals.propose_draft(session, markdown).await {
         Ok(Some(p)) => p,
-        // No gate. An unattended session (setup, group, verifier) goes on, since Claude Code's own "proceed?" dialog
+        // No gate. An unattended session (setup, group, review) goes on, since Claude Code's own "proceed?" dialog
         // would wait in a terminal no one watches; the reader's own sessions (New issue, repository, ordinary) keep it.
         Ok(None) => {
-            use crate::local::terminals::{GROUP, REVIEW, SETUP, VERIFY};
+            use crate::local::terminals::{GROUP, REVIEW, SETUP};
             return match mcp.terminals.purpose_state(session).await {
-                Ok(Some((p, _))) if matches!(p.as_str(), SETUP | GROUP | VERIFY | REVIEW) => {
+                Ok(Some((p, _))) if matches!(p.as_str(), SETUP | GROUP | REVIEW) => {
                     json!({ "decision": "approved", "feedback": "" })
                 }
                 _ => json!({}),
@@ -445,12 +445,6 @@ fn tools_for(purpose: &str) -> Vec<Tool> {
         tools.extend(ledger_tools());
         return tools;
     }
-    // A verifier proposes and builds nothing: its round's tools, and the shared ones to read CI and record issues.
-    if purpose == crate::local::terminals::VERIFY {
-        tools.extend(verify_tools());
-        tools.extend(ledger_tools());
-        return tools;
-    }
     if purpose == crate::local::terminals::REPO {
         tools.extend(repo_tools());
         tools.extend(setup_tools());
@@ -529,7 +523,7 @@ fn repo_tools() -> Vec<Tool> {
         tool(
             "queue_add",
             "For the orchestrator: queue an open issue of this repository at the end, as a one-shot (one group, no \
-             interview, facts or verifier) or a goal. Counts against your budget. Check first that main hasn't done \
+             interview or facts) or a goal. Counts against your budget. Check first that main hasn't done \
              it already.",
             json!({
                 "type": "object",
@@ -563,7 +557,7 @@ fn repo_tools() -> Vec<Tool> {
              `feedback`: the reader reads every decision in the goal's history. Merging and itsaplan writes stay the \
              reader's. Stop for the reader only when something needs a person to fix it (a credential, a host down), \
              never to pick an option. To accept a correction of a goal's fact instead, give `goal` and `correction` \
-             (its issue id): its wording then replaces the fact's for the verifier.",
+             (its issue id): its wording then replaces the fact's for the review sessions.",
             json!({
                 "type": "object",
                 "properties": {
@@ -586,8 +580,8 @@ fn repo_tools() -> Vec<Tool> {
             "merge_pr",
             "For the point of contact, only when the reader turned \"merges PRs\" on (Settings › Agents): merge a running \
              queued item's pull request. Anvil checks every gate first and refuses, saying which, while CI is red or \
-             pending at its head, an important review finding has no verdict, the verifier hasn't approved its head \
-             (a goal), the PR is WIP, or the reader marked the item \"I merge this one\". Give why it is ready in \
+             pending at its head, an important review finding has no verdict, its head isn't the one the goal's \
+             last group finished at, the PR is WIP, or the reader marked the item \"I merge this one\". Give why it is ready in \
              `reason`: Anvil says it in the Orchestration thread. To hold one instead, say why there with inbox_send.",
             json!({
                 "type": "object",
@@ -765,15 +759,14 @@ fn group_tools() -> Vec<Tool> {
         tool(
             "finish_group",
             "Once every step passes and everything is committed: Anvil pushes the group's commits to the goal's \
-             pull request (opened as `WIP: <goal title>` when the goal has none) and, the first time, runs one AI \
-             review of them while CI runs there; it answers once both are done. No test runs on this machine. Red \
+             pull request (opened as `WIP: <goal title>` when the goal has none) and, the first time, starts a \
+             review session on them (fresh, read-only, in the dock) while CI runs there; it answers once both are done. No test runs on this machine. Red \
              CI: the failing checks with their job ids (read them with job_log); fix and call again. Findings: call \
              record_verdicts, fix every Confirmed and Partly one with a test, then call finish_group again (CI only, \
              no second review). `finished`: the group is closed too (branch \
              pushed, the goal's pull request opened or updated), and the goal's next group has started in this \
-             session, worktree and branch: read its brief and go on. After a verifier rejected the goal: once your fix is \
-             committed, Anvil pushes it and starts the next verifier round (no review, no CI wait). Notes: short notes for the \
-             pull request (what changed, anything the reviewer should know).",
+             session, worktree and branch: read its brief and go on; after the last group, the PR is ready for the \
+             reader. Notes: short notes for the pull request (what changed, anything the reviewer should know).",
             json!({
                 "type": "object",
                 "properties": { "notes": { "type": "string" } },
@@ -794,7 +787,6 @@ fn group_tools() -> Vec<Tool> {
     ]
 }
 
-/// A verifier's tools (goals/a-verifier-agent-per-goal-it-proves-each), for verify sessions only.
 /// A review session's one tool (.ai/review-session.md).
 fn record_review_tool() -> Tool {
     tool(
@@ -831,44 +823,6 @@ fn record_review_tool() -> Tool {
             "required": ["output", "facts"]
         }),
     )
-}
-
-pub fn verify_tools() -> Vec<Tool> {
-    vec![
-        tool(
-            "verify_status",
-            "The round: the PR's head, its CI there, every fact of the goal with your verdict so far, and what is \
-             still to record. The first call waits for CI at the head (minutes); later calls answer at once.",
-            json!({ "type": "object", "properties": {} }),
-        ),
-        tool(
-            "record_fact",
-            "Your verdict on one fact of the goal, replacing an earlier one: APPROVE (the code at the head makes it \
-             true), REJECT (it does not: give expected and got), INCOMPLETE (you could not decide: say why) or LIMIT \
-             (the code is right as far as anything here can show, but something outside it keeps the fact from being \
-             proven here, such as a sandbox that can't open a terminal: say what, and what you checked instead; the \
-             round goes forward and the PR lists it as a known limit), with \
-             concise evidence (files, tests, CI jobs).",
-            json!({
-                "type": "object",
-                "properties": {
-                    "id": { "type": "string", "description": "The fact's id." },
-                    "verdict": { "type": "string", "enum": ["APPROVE", "REJECT", "INCOMPLETE", "LIMIT"] },
-                    "evidence": { "type": "string" },
-                    "expected": { "type": "string", "description": "REJECT: what the fact needs." },
-                    "got": { "type": "string", "description": "REJECT: what the code does." }
-                },
-                "required": ["id", "verdict", "evidence"]
-            }),
-        ),
-        tool(
-            "verify_conclude",
-            "Once every fact has a verdict and CI is known at the head: Anvil ends the round. Approved only when \
-             every fact is APPROVE and CI is green or there is none; otherwise rejected, with what failed. Refused, \
-             listing what is missing, before that.",
-            json!({ "type": "object", "properties": {} }),
-        ),
-    ]
 }
 
 /// The tools of every agent session (goals/workflow-in-app): issues through Anvil, and CI read for the agent.
@@ -1261,19 +1215,6 @@ impl Mcp {
                 Err(e) => Err(McpError::internal_error(format!("{e:?}"), None)),
             };
         }
-        if matches!(
-            name.as_str(),
-            "verify_status" | "record_fact" | "verify_conclude"
-        ) {
-            let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
-            return match self.call_verify_tool(&name, &args, &session).await {
-                Ok(t) => text(t),
-                Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
-                    Ok(CallToolResult::error(vec![ContentBlock::text(m)]).into())
-                }
-                Err(e) => Err(McpError::internal_error(format!("{e:?}"), None)),
-            };
-        }
         if name.starts_with("queue_") {
             let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
             return match self.queue_tool(&name, &args, &session).await {
@@ -1604,13 +1545,11 @@ impl Mcp {
         // The reader's Close, done by the session: only its own running group, which finish_group finished.
         if name == "group_close" {
             // close() refuses anything but its own running group with every step passed and finish_group finished.
-            let verifier = self.goals.close_group(session).await?;
-            return Ok(format!(
-                "closed: Anvil pushed the branch and opened the pull request; the reader reviews and merges it. \
-                 {verifier}"
-            )
-            .trim_end()
-            .to_owned());
+            self.goals.close_group(session).await?;
+            return Ok(
+                "closed: Anvil pushed the branch and opened the pull request; the reader reviews and merges it."
+                    .to_owned(),
+            );
         }
         // The folder the issue or goal belongs to must be this session's repository.
         let cwd = match name {
@@ -1774,37 +1713,15 @@ impl Mcp {
                      commit, then call finish_group again."
                         .to_owned()
                 }),
-            _ => match crate::local::goals::fix_round(&self.goals, &session).await {
-                // A group session's work is done with its fix pushed; a repository session goes on.
-                Ok(Some(t)) => {
-                    if self
-                        .terminals
-                        .purpose_session(&session, crate::local::terminals::REPO)
-                        .await
-                        .is_none()
-                    {
-                        self.end_after_answer(&session);
-                        Ok(format!("{t} Stop here: this session ends."))
-                    } else {
-                        Ok(format!("{t} Stop here."))
-                    }
-                }
-                Err(e) => Err(e),
-                Ok(None) => {
+            _ => {
                 let finished =
-                    crate::local::goals::finish_group(
-                        &self.goals,
-                        &self.pr,
-                        &session,
-                        &field("notes"),
-                    )
+                    crate::local::goals::finish_group(&self.goals, &self.pr, &session, &field("notes"))
                         .await;
                 match finished {
                     Ok(t) if t.starts_with("finished") => self.close_finished(&session, &t).await,
                     other => other,
                 }
-                }
-            },
+            }
         };
         match done {
             Ok(t) => text(t),
@@ -1837,40 +1754,6 @@ impl Mcp {
         Ok("recorded: the group's session answers your findings. Stop here: Anvil ends this session.".into())
     }
 
-    /// A verifier's tools, refused in any other session.
-    async fn call_verify_tool(
-        &self,
-        name: &str,
-        args: &serde_json::Value,
-        session: &str,
-    ) -> Result<String, AppError> {
-        if !self
-            .is_one_of(session, &[crate::local::terminals::VERIFY])
-            .await
-        {
-            return Err(AppError::Precondition(format!(
-                "{name} works only in a verifier session started by Anvil."
-            )));
-        }
-        match name {
-            "verify_status" => {
-                crate::local::goals::verify_status(&self.goals, &self.pr, session).await
-            }
-            "record_fact" => self
-                .goals
-                .record_fact(session, args)
-                .await
-                .map(|()| "recorded.".to_owned()),
-            _ => {
-                let done = self.goals.conclude(session).await?;
-                if done.forward {
-                    return self.forward(session, &done.goal, done.n).await;
-                }
-                self.backward(session, done).await
-            }
-        }
-    }
-
     /// Ends `session` (closed) a moment from now, so the tool's answer reaches it first.
     fn end_after_answer(&self, session: &str) {
         let (terminals, id) = (self.terminals.clone(), session.to_owned());
@@ -1882,173 +1765,6 @@ impl Mcp {
         });
     }
 
-    /// Backward: the round failed. The goal's last group stays closed; its session is resumed (same conversation and
-    /// worktree) and handed the failures through the inbox, where the reader sees them too: it fixes them and its
-    /// finish_group pushes the fix and starts the next round. The verifier session ends.
-    async fn backward(
-        &self,
-        session: &str,
-        done: crate::local::goals::Concluded,
-    ) -> Result<String, AppError> {
-        // Reading the goal first marks a merged PR's group done and drops a closed PR's number.
-        let got = self.goals.get(&done.goal).await?;
-        let (title, cwd) = got
-            .goal
-            .as_option()
-            .map(|g| (g.title.clone(), g.cwd.clone()))
-            .unwrap_or_default();
-        let failed = done
-            .failures
-            .iter()
-            .map(|f| format!("- {f}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        if let Some(why) = &done.held {
-            let message = crate::local::inbox::Message {
-                actor: crate::local::ledger::Actor::Session(session.to_owned()),
-                body: format!(
-                    "Verifier round {} rejected **{title}**, and the loop stops: {why}. No session starts. What \
-                     should happen next: hand the failures to the last group's session with your guidance, change the \
-                     goal's facts, or take the work over?\n\n## What failed\n\n{failed}",
-                    done.n
-                ),
-                tags: vec![],
-                questions: vec![],
-            };
-            self.inbox
-                .start_thread(&cwd, &format!("Verifier stopped: {title}"), message)
-                .await?;
-            self.end_after_answer(session);
-            return Ok(format!(
-                "rejected: round {} ends and the loop stops ({why}); the reader decides what happens next. Stop \
-                 here: this session ends. What failed:\n\n{failed}",
-                done.n
-            ));
-        }
-        let fixer = self.goals.fixer(&done.goal).await;
-        let resumed = match &fixer {
-            Ok(f) => self.resumed(&f.session).await,
-            Err(_) => Ok(()),
-        };
-        let (body, tags, said) = match (fixer, resumed) {
-            (Ok(f), Err(e)) => {
-                let why = message_of(e);
-                (
-                    format!(
-                        "Verifier round {} rejected **{title}**. Group {}'s session fixes it, but did not resume: \
-                         {why}. Resume it from the goal page; these failures are its brief.\n\n## What \
-                         failed\n\n{failed}",
-                        done.n, f.n
-                    ),
-                    vec![],
-                    format!(
-                        "Group {}'s session did not resume to fix it ({why}); the reader is told.",
-                        f.n
-                    ),
-                )
-            }
-            (Ok(f), Ok(())) => (
-                format!(
-                    "Verifier round {} rejected **{title}**. Group {} stays closed; its session fixes the failures \
-                     below in the same worktree: fix each at its cause, commit, then call finish_group. Anvil pushes \
-                     the fix and starts the next verifier round, with no review and no CI wait.\n\n## What \
-                     failed\n\n{failed}",
-                    done.n, f.n
-                ),
-                vec![f.session],
-                format!("Anvil handed group {}'s session the failures to fix.", f.n),
-            ),
-            (Err(e), _) => {
-                let why = message_of(e);
-                (
-                    format!(
-                        "Verifier round {} rejected **{title}**, and no session fixes it: {why}\n\n## What \
-                         failed\n\n{failed}",
-                        done.n
-                    ),
-                    vec![],
-                    format!("No session fixes it ({why}); the reader is told."),
-                )
-            }
-        };
-        let message = crate::local::inbox::Message {
-            actor: crate::local::ledger::Actor::Session(session.to_owned()),
-            body,
-            tags,
-            questions: vec![],
-        };
-        self.inbox
-            .start_thread(
-                &cwd,
-                &format!("Verifier round {} rejected: {title}", done.n),
-                message,
-            )
-            .await?;
-        self.end_after_answer(session);
-        Ok(format!(
-            "rejected: round {} ends. {said} Stop here: this session ends. What failed:\n\n{failed}",
-            done.n
-        ))
-    }
-
-    /// The fixing group's session runs: resumed when it ended (a repository session driving the group still runs).
-    async fn resumed(&self, id: &str) -> Result<(), AppError> {
-        if self.terminals.agent_session(id).await.is_some() {
-            return Ok(());
-        }
-        self.terminals.resume_purpose(id).await
-    }
-
-    /// Forward: a round every fact passed. The goal's PR loses `WIP:`, an inbox item tells the reader it is ready to
-    /// merge (or why the PR could not be updated), and the verifier session ends.
-    async fn forward(&self, session: &str, goal: &str, n: i64) -> Result<String, AppError> {
-        let got = self.goals.get(goal).await?;
-        let title = got
-            .goal
-            .as_option()
-            .map(|g| g.title.clone())
-            .unwrap_or_default();
-        let (body, said) = match self.goals.ready_pr(goal).await {
-            Ok(Some(url)) => (
-                format!("The verifier approved every fact of **{title}** (round {n}), with CI green: {url} is \
-                         ready to merge."),
-                "Anvil took WIP: off the goal's pull request and told the reader it is ready to merge.".to_owned(),
-            ),
-            Ok(None) => (
-                format!("The verifier approved every fact of **{title}** (round {n}). The goal has no pull request \
-                         on Forgejo: its branch is ready."),
-                "The goal has no pull request; Anvil told the reader its branch is ready.".to_owned(),
-            ),
-            Err(e) => {
-                let why = message_of(e);
-                (
-                    format!("The verifier approved every fact of **{title}** (round {n}), but Anvil could not take \
-                             WIP: off its pull request: {why}"),
-                    format!("Anvil could not update the pull request ({why}); the reader is told."),
-                )
-            }
-        };
-        // The verifier's own conclusion: it is the author (an Anvil message would show as the reader's).
-        let message = crate::local::inbox::Message {
-            actor: crate::local::ledger::Actor::Session(session.to_owned()),
-            body,
-            tags: vec![],
-            questions: vec![],
-        };
-        let cwd = got
-            .goal
-            .as_option()
-            .map(|g| g.cwd.clone())
-            .unwrap_or_default();
-        self.inbox
-            .start_thread(&cwd, &format!("Ready to merge: {title}"), message)
-            .await?;
-        self.end_after_answer(session);
-        Ok(format!(
-            "approved: round {n} ends; every fact holds. {said} Stop here: this session ends."
-        ))
-    }
-
     /// A finish that passed closes its group at once, as the reader's Close did: Anvil pushes the branch and opens or
     /// updates the goal's pull request. The goal's next group then starts in this same session, worktree and branch:
     /// the session is the goal's. With no group left, a group session ends; a repository session goes on. A Close that
@@ -2057,9 +1773,8 @@ impl Mcp {
         let status = self.goals.group_status(session).await?;
         let goal = status["goal"].as_str().unwrap_or_default().to_owned();
         let n = status["group"].as_i64().unwrap_or_default();
-        let verifier = match self.goals.close_group(session).await {
-            Ok(note) if note.is_empty() => note,
-            Ok(note) => format!(" {note}"),
+        match self.goals.close_group(session).await {
+            Ok(()) => {}
             Err(e) => {
                 let why = match e {
                     AppError::Invalid(m) | AppError::Precondition(m) => m,
@@ -2070,7 +1785,7 @@ impl Mcp {
                      session: the reader's Close)."
                 )));
             }
-        };
+        }
         let (summary, _) = finished.split_once(". Stop here").unwrap_or((finished, ""));
         let closed = format!(
             "{summary}, and group {n} is closed: Anvil pushed its branch and opened or updated the goal's pull request."
@@ -2087,10 +1802,8 @@ impl Mcp {
                 .await
                 .map(|(kind, _)| (kind, false)),
         };
-        let next = self
-            .goals
-            .get(&goal)
-            .await?
+        let got = self.goals.get(&goal).await?;
+        let next = got
             .groups
             .iter()
             .any(|g| i64::from(g.n) == n + 1 && g.state == "not_started");
@@ -2115,12 +1828,12 @@ impl Mcp {
         }
         if matches!(driver, Some((_, true))) {
             return Ok(format!(
-                "{closed} That was the goal's last group: stop here.{verifier}"
+                "{closed} That was the goal's last group: stop here."
             ));
         }
         self.end_after_answer(session);
         Ok(format!(
-            "{closed} That was the goal's last group: your work is done, and this session ends.{verifier}"
+            "{closed} That was the goal's last group: your work is done, and this session ends."
         ))
     }
 }
@@ -2374,11 +2087,11 @@ impl Mcp {
                 if body.trim().is_empty() {
                     return Err(AppError::Invalid("The comment is empty.".into()));
                 }
-                // The goal this session builds (a group) or verifies, and that goal's PR.
+                // The goal this session builds (a group), and that goal's PR.
                 let found: Option<(String, i64)> = sqlx::query_as(
                     "SELECT g.cwd, gg.pr_number FROM goals g JOIN goal_groups gg ON gg.goal_id = g.id \
-                     WHERE gg.pr_number IS NOT NULL AND g.id IN (SELECT goal_id FROM goal_groups WHERE session_id = ?1 \
-                     UNION SELECT goal_id FROM verify_rounds WHERE session_id = ?1) ORDER BY gg.n DESC LIMIT 1",
+                     WHERE gg.pr_number IS NOT NULL AND g.id IN (SELECT goal_id FROM goal_groups WHERE session_id = ?1) \
+                     ORDER BY gg.n DESC LIMIT 1",
                 )
                 .bind(session)
                 .fetch_optional(&self.pool)
@@ -2734,7 +2447,7 @@ fn goal_line(g: &crate::proto::anvil::v1::Goal) -> String {
 
 /// A goal for the agent: its line and issue, a line per group, then the one thing it waits on.
 /// The inbox thread a goal waits on: one waiting for an answer whose last session message is one of the goal's
-/// sessions' (setup, a group, a verifier round), and that is still open for the goal: a choice question unanswered,
+/// sessions' (setup or a group), and that is still open for the goal: a choice question unanswered,
 /// a message held, or nobody else (the reader, another session) has written since the goal's first message in it.
 /// An agent's thank-you after the answer doesn't hold the goal.
 pub(crate) fn waiting_thread<'a>(
@@ -2743,10 +2456,7 @@ pub(crate) fn waiting_thread<'a>(
 ) -> Option<&'a crate::proto::anvil::v1::InboxThread> {
     let g = got.goal.as_option()?;
     let ours = |id: &str| {
-        !id.is_empty()
-            && (g.session_id == id
-                || got.groups.iter().any(|x| x.session_id == id)
-                || got.verify_rounds.iter().any(|x| x.session_id == id))
+        !id.is_empty() && (g.session_id == id || got.groups.iter().any(|x| x.session_id == id))
     };
     threads.iter().find(|t| {
         let ms = &t.messages;
@@ -3115,7 +2825,7 @@ impl Mcp {
                 .accept_correction(goal, correction.trim(), Actor::Session(session.to_owned()))
                 .await?;
             return Ok(format!(
-                "accepted: correction {} now words its fact for the verifier.",
+                "accepted: correction {} now words its fact for the review sessions.",
                 correction.trim()
             ));
         }

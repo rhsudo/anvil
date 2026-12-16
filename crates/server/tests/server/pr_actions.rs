@@ -495,11 +495,10 @@ async fn the_contacts_merge_is_refused_until_every_gate_passes() {
         .unwrap()
         .statuses
         .insert("hm".into(), vec![status("hm", "ci", "success")]);
-    set("INSERT INTO verify_rounds (goal_id, n, head, started_ms, conclusion) VALUES ('g', 1, 'old', 0, 'approved')")
-        .await;
-    refused("verifier hasn't approved").await;
-    set("INSERT INTO verify_rounds (goal_id, n, head, started_ms, conclusion) VALUES ('g', 2, 'hm', 0, 'approved')")
-        .await;
+    // The last group finished at another head: a commit came after its review.
+    set("UPDATE goal_groups SET finished_head = 'old' WHERE goal_id = 'g'").await;
+    refused("isn't the one the goal's last group finished at").await;
+    set("UPDATE goal_groups SET finished_head = 'hm' WHERE goal_id = 'g'").await;
 
     let ready = check().await.unwrap();
     assert_eq!(
@@ -543,4 +542,71 @@ async fn a_queued_items_pr_leaves_the_merge_candidates_once_it_merged() {
     .await
     .unwrap();
     assert!(a.actors.goals.merge_candidates().await.unwrap().is_empty());
+}
+
+/// Migration 0050: a goal the verifier approved after its fix round pushed (past the last group's finished head) keeps
+/// passing the merge gate, which now reads `finished_head`: the last group takes the latest approved round's head. A
+/// goal with no approved round keeps its own.
+#[tokio::test]
+async fn the_verifiers_approved_head_becomes_the_last_groups_finished_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = sqlx::SqlitePool::connect(&format!(
+        "sqlite:{}?mode=rwc",
+        dir.path().join("a.db").display()
+    ))
+    .await
+    .unwrap();
+    let migrations = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    let mut files: Vec<_> = std::fs::read_dir(&migrations)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    files.sort();
+    let (before, end): (Vec<_>, Vec<_>) = files
+        .into_iter()
+        .partition(|f| f.file_name().unwrap().to_str().unwrap() < "0050_");
+    for f in before {
+        sqlx::raw_sql(&std::fs::read_to_string(f).unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::raw_sql(
+        "INSERT INTO goals (id, issue_id, slug, title, cwd, kind, progress, created_ms, updated_ms) VALUES \
+           ('fixed', 'i1', 'f', 'F', '/r', 'claude', 'ready', 0, 0), ('plain', 'i2', 'p', 'P', '/r', 'claude', 'ready', 0, 0); \
+         INSERT INTO goal_groups (goal_id, n, title, state, finished_head) VALUES \
+           ('fixed', 1, 'One', 'closed', 'g1'), ('fixed', 2, 'Two', 'closed', 'g2'), ('plain', 1, 'One', 'closed', 'p1'); \
+         INSERT INTO verify_rounds (goal_id, n, head, started_ms, ended_ms, conclusion) VALUES \
+           ('fixed', 1, 'g2', 0, 0, 'rejected'), ('fixed', 2, 'fix', 0, 0, 'approved'), ('plain', 1, 'p1', 0, 0, 'rejected');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let ours = end
+        .iter()
+        .find(|f| {
+            f.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with("0050_")
+        })
+        .unwrap();
+    sqlx::raw_sql(&std::fs::read_to_string(ours).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let heads: Vec<(String, i64, String)> =
+        sqlx::query_as("SELECT goal_id, n, finished_head FROM goal_groups ORDER BY goal_id, n")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        heads,
+        [
+            ("fixed".to_owned(), 1, "g1".to_owned()),
+            ("fixed".to_owned(), 2, "fix".to_owned()),
+            ("plain".to_owned(), 1, "p1".to_owned()),
+        ]
+    );
 }

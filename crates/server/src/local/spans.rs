@@ -171,10 +171,9 @@ pub async fn of_goal(pool: &SqlitePool, goal: &str) -> Result<Vec<Value>, AppErr
         .collect())
 }
 
-/// A goal's time in each state: `setup` from its creation, each `group N` while it runs, `verify` while a verifier
-/// round runs, `waiting` between them (for the reader, or the next start), then `done` or `ended`. From the ledger's
-/// progress changes, the group spans and the verifier rounds; lead time runs from creation, cycle time from the first
-/// group's start, both to done.
+/// A goal's time in each state: `setup` from its creation, each `group N` while it runs, `waiting` between them (for the
+/// reader, or the next start), then `done` or `ended`. From the ledger's progress changes and the group spans; lead time
+/// runs from creation, cycle time from the first group's start, both to done.
 pub async fn goal_stats(
     pool: &SqlitePool,
     goal: &str,
@@ -206,21 +205,8 @@ pub async fn goal_stats(
     .bind(goal)
     .fetch_all(pool)
     .await?;
-    let rounds: Vec<(i64, Option<i64>)> =
-        sqlx::query_as("SELECT started_ms, ended_ms FROM verify_rounds WHERE goal_id = ?")
-            .bind(goal)
-            .fetch_all(pool)
-            .await?;
-    let runs = groups
-        .into_iter()
-        .map(|(n, started, ended)| (GoalPhase::Group(n), started, ended))
-        .chain(
-            rounds
-                .into_iter()
-                .map(|(started, ended)| (GoalPhase::Verify, started, ended)),
-        );
-    for (phase, started, ended) in runs {
-        changes.push((started, 1, phase));
+    for (n, started, ended) in groups {
+        changes.push((started, 1, GoalPhase::Group(n)));
         if let Some(ended) = ended {
             changes.push((ended, 0, GoalPhase::Waiting));
         }

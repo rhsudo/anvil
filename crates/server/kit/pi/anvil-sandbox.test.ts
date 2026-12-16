@@ -100,9 +100,6 @@ test('a setup session refuses write and edit; other sessions and tools pass', ()
 	assert.notEqual(refusedTool('setup', 'edit'), null);
 	assert.equal(refusedTool('setup', 'bash'), null);
 	assert.equal(refusedTool('setup', 'read'), null);
-	assert.notEqual(refusedTool('verify', 'write'), null);
-	assert.notEqual(refusedTool('verify', 'edit'), null);
-	assert.equal(refusedTool('verify', 'bash'), null);
 	assert.notEqual(refusedTool('review', 'write'), null);
 	assert.notEqual(refusedTool('review', 'edit'), null);
 	assert.equal(refusedTool('review', 'bash'), null);

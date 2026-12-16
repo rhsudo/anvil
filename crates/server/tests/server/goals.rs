@@ -4379,7 +4379,7 @@ async fn group_worktree(a: &Anvil, goal: &str, n: i64) -> std::path::PathBuf {
 }
 
 /// The goal is the session: group 1's start opens the goal's one PR as `WIP:`, and a passing finish_group goes on to
-/// group 2 in the same session, worktree, branch and PR; the title stays `WIP:` past the last close, for the verifier.
+/// group 2 in the same session, worktree, branch and PR; the last close takes `WIP:` off.
 #[tokio::test]
 async fn one_worktree_session_and_wip_pr_run_every_group() {
     let a = setup().await;
@@ -4443,8 +4443,8 @@ async fn one_worktree_session_and_wip_pr_run_every_group() {
     );
     assert_eq!(
         pr_written(&shared)["title"],
-        "WIP: Speed up reviews",
-        "the last group: WIP until the verifier approves"
+        "Speed up reviews",
+        "the last group's close takes WIP off"
     );
     assert_eq!(posts(&shared), 1, "one PR for the goal");
     session_until(&a.base, &session, |s| s["state"] == "closed").await;
@@ -4975,10 +4975,125 @@ async fn a_group_closes_itself_when_its_preconditions_hold() {
     assert_eq!(a.reviews().lines().count(), 1, "one review");
 }
 
-/// The last group's close keeps `WIP:` on the goal's PR, as every earlier push did: only the verifier's approval takes it
-/// off (goals/a-verifier-agent-per-goal-it-proves-each). The goal then waits on the reader's approval and merge of it.
+/// 28e7c740: an accepted correction words its fact for the group's review session; one not accepted changes nothing.
 #[tokio::test]
-async fn the_last_group_leaves_the_pr_wip_for_the_verifier() {
+async fn an_accepted_correction_words_its_fact_for_the_review_session() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    let old = "The Changes tab scrolls smoothly.";
+    for text in ["NOT-ACCEPTED wording", "ACCEPTED wording"] {
+        a.ok(
+            "GoalService/AddCorrection",
+            json!({ "id": goal, "text": text, "replaces": old }),
+        )
+        .await;
+    }
+    let got = a.ok("GoalService/GetGoal", json!({ "id": goal })).await;
+    let accepted = got["corrections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["text"] == "ACCEPTED wording")
+        .unwrap()["issueId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    a.ok(
+        "GoalService/AcceptCorrection",
+        json!({ "goalId": goal, "issueId": accepted }),
+    )
+    .await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finish(&a, &session, "").await;
+    let (_, prompt) = a.review_session(0).await;
+    assert!(
+        prompt.contains("- 1: ACCEPTED wording")
+            && !prompt.contains("NOT-ACCEPTED")
+            && !prompt.contains(old),
+        "{prompt}"
+    );
+}
+
+/// The reader's Close of the last group (not finish_group's own close) takes `WIP:` off too: every close path goes
+/// through `close_group`. No session starts after it.
+#[tokio::test]
+async fn the_readers_close_of_the_last_group_takes_wip_off() {
+    readers_close_of_the_last_group(true).await;
+}
+
+/// A last group that added no commit (its file was there already, as with a group of manual steps) pushes nothing,
+/// and its close still takes `WIP:` off: the PR the reader is told to merge isn't held as a draft.
+#[tokio::test]
+async fn a_last_group_with_no_commit_still_takes_wip_off() {
+    readers_close_of_the_last_group(false).await;
+}
+
+async fn readers_close_of_the_last_group(commit: bool) {
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
+    let wt = worktree(&a, &goal, 1);
+    std::fs::write(wt.join("b.txt"), "b\n").unwrap();
+    if commit {
+        git(&wt, &["add", "b.txt"]);
+        git(&wt, &["commit", "-q", "-m", "Add b"]);
+    } else {
+        // Present for its step's check, and no change to commit.
+        let exclude = git(&wt, &["rev-parse", "--git-path", "info/exclude"]);
+        let exclude = wt.join(exclude);
+        std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+        // Added to what Anvil excludes there (`.anvil-goals/`), never in its place.
+        let mut kept = std::fs::read_to_string(&exclude).unwrap_or_default();
+        kept.push_str("\nb.txt\n");
+        std::fs::write(&exclude, kept).unwrap();
+    }
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "complete_step",
+        json!({ "id": "2.1" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    // finish_group passed at this head, as when its own close was refused and the reader closes instead.
+    sqlx::query("UPDATE goal_groups SET finished_head = ? WHERE goal_id = ? AND n = 2")
+        .bind(git(&wt, &["rev-parse", "HEAD"]))
+        .bind(&goal)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(pr_written(&shared)["title"], "WIP: Speed up reviews");
+    a.ok("TerminalService/CloseSession", json!({ "id": session }))
+        .await;
+    assert_eq!(group(&get_goal(&a, &goal).await, 2)["state"], "closed");
+    assert_eq!(pr_written(&shared)["title"], "Speed up reviews");
+    // The reader's Close tells them as finish_group's does.
+    let ready = crate::work_queue::threads(&a, "Ready to merge: Speed up reviews").await;
+    assert_eq!(ready.len(), 1, "{ready:?}");
+    assert!(
+        ready[0]
+            .to_string()
+            .contains("http://forge.test/rh/anvil/pulls/1 is ready to merge"),
+        "{}",
+        ready[0]
+    );
+    let purposes: Vec<String> =
+        sqlx::query_scalar("SELECT purpose FROM terminals ORDER BY started_ms, rowid")
+            .fetch_all(&a.pool().await)
+            .await
+            .unwrap();
+    assert_eq!(purposes, ["issue", "setup", "group", "review"]);
+}
+
+/// Every earlier close keeps `WIP:` on the goal's PR; the last group's close takes it off, as each group's review
+/// session checked that group's facts, and an inbox thread tells the reader it is ready to merge. No other session
+/// starts: the goal then waits on the reader's approval and merge of its PR.
+#[tokio::test]
+async fn the_last_group_takes_wip_off_and_tells_the_reader_the_pr_is_ready() {
     let a = setup().await;
     let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
     let session = start_group(&a, &goal, 1).await;
@@ -5036,10 +5151,27 @@ async fn the_last_group_leaves_the_pr_wip_for_the_verifier() {
         "{r}"
     );
     let after = titles(&shared);
-    assert!(
-        after.iter().all(|t| t == "WIP: Speed up reviews"),
-        "no close takes WIP off: {after:?}"
+    assert_eq!(
+        after.last().map(String::as_str),
+        Some("Speed up reviews"),
+        "the last close takes WIP off: {after:?}"
     );
+    let ready = crate::work_queue::threads(&a, "Ready to merge: Speed up reviews").await;
+    assert_eq!(ready.len(), 1, "{ready:?}");
+    assert!(
+        ready[0]
+            .to_string()
+            .contains("http://forge.test/rh/anvil/pulls/1 is ready to merge"),
+        "{}",
+        ready[0]
+    );
+    // The goal's setup, its group session and one review session per group: nothing starts after the last close.
+    let purposes: Vec<String> =
+        sqlx::query_scalar("SELECT purpose FROM terminals ORDER BY started_ms, rowid")
+            .fetch_all(&a.pool().await)
+            .await
+            .unwrap();
+    assert_eq!(purposes, ["issue", "setup", "group", "review", "review"]);
     let s = status(&a).await;
     assert!(
         s.ends_with("waits on: the reader's approval and merge of the goal's PR: http://forge.test/rh/anvil/pulls/1\n"),
@@ -5143,12 +5275,20 @@ async fn each_group_is_a_checkpoint_on_the_page_and_the_pr() {
         "{two}"
     );
     at(two, &format!("CI at `{}`: green", &head[..10]));
-    assert!(
-        !pr_written(&shared)["body"]
-            .as_str()
-            .unwrap()
-            .contains("Checkpoints")
-    );
+    // The description as last written (the last close's edit may change only the title).
+    let body = shared
+        .lock()
+        .unwrap()
+        .writes
+        .iter()
+        .rev()
+        .find_map(|(c, b)| {
+            (c.contains("/pulls"))
+                .then(|| b["body"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .unwrap();
+    assert!(!body.contains("Checkpoints"), "{body}");
 }
 
 /// finish_group runs Close's commit checks before it pushes: a commit Close would refuse never reaches the goal's PR,

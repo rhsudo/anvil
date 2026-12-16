@@ -329,7 +329,7 @@
 									<button type="button" class={btn('secondary')} onclick={() => enqueue(false)}>Queue</button>
 									<button type="button" class={btn('ghost')} onclick={() => enqueue(true)}>Queue next</button>
 									<!-- A goal set up already runs as it is when its turn comes. -->
-									{#if !live}<button type="button" class={btn('ghost')} title="One group, no interview, facts or verifier" onclick={() => enqueue(false, true)}>Queue as one-shot</button>{/if}
+									{#if !live}<button type="button" class={btn('ghost')} title="One group, no interview or facts" onclick={() => enqueue(false, true)}>Queue as one-shot</button>{/if}
 								{:else}
 									<a data-testid="queued" class={caption} href={resolve('/work')}>{place === 0 ? 'Running from the work queue' : `Queued: ${place === 1 ? 'next' : `number ${place}`} in its repository`}{queuedOneShot ? ', as a one-shot' : ''}</a>
 								{/if}

@@ -152,36 +152,6 @@ impl GoalService for GoalSvc {
         Response::ok(SkipTestResponse::default())
     }
 
-    async fn verify_again(
-        &self,
-        _: RequestContext,
-        request: ServiceRequest<'_, VerifyAgainRequest>,
-    ) -> ServiceResult<VerifyAgainResponse> {
-        let r = request.to_owned_message();
-        let session_id = self
-            .goals
-            .verify_again(&r.goal_id)
-            .await
-            .map_err(app_error)?;
-        Response::ok(VerifyAgainResponse {
-            session_id,
-            ..Default::default()
-        })
-    }
-
-    async fn stop_verify(
-        &self,
-        _: RequestContext,
-        request: ServiceRequest<'_, StopVerifyRequest>,
-    ) -> ServiceResult<StopVerifyResponse> {
-        let r = request.to_owned_message();
-        self.goals
-            .stop_verify(&r.goal_id)
-            .await
-            .map_err(app_error)?;
-        Response::ok(StopVerifyResponse::default())
-    }
-
     async fn stop_finish(
         &self,
         _: RequestContext,

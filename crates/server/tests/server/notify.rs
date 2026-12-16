@@ -652,24 +652,22 @@ async fn the_point_of_contact_is_told_once_per_head_when_a_queued_pr_may_merge()
     .execute(pool)
     .await
     .unwrap();
-    let approve = async |n: i64, head: &str| {
+    // The PR's head, its CI green, and the goal's last group finished there (its review read it).
+    let approve = async |head: &str| {
         t.forge.lock().unwrap().prs[0]["head"]["sha"] = json!(head);
         t.forge
             .lock()
             .unwrap()
             .statuses
             .insert(head.into(), vec![status(head, "ci", "success")]);
-        sqlx::query(
-            "INSERT INTO verify_rounds (goal_id, n, head, started_ms, conclusion) VALUES (?, ?, ?, 0, 'approved')",
-        )
-        .bind(GOAL)
-        .bind(n)
-        .bind(head)
-        .execute(pool)
-        .await
-        .unwrap();
+        sqlx::query("UPDATE goal_groups SET finished_head = ? WHERE goal_id = ? AND n = 1")
+            .bind(head)
+            .bind(GOAL)
+            .execute(pool)
+            .await
+            .unwrap();
     };
-    approve(1, HEAD).await;
+    approve(HEAD).await;
     let mut s = t.view().await;
     read_until(&mut s, "ready").await;
     // "merges PRs" off: every other gate passes, and nothing is said.
@@ -702,7 +700,7 @@ async fn the_point_of_contact_is_told_once_per_head_when_a_queued_pr_may_merge()
     t.check().await;
     let again = read_for(&mut s, Duration::from_secs(6)).await;
     assert!(!again.contains("merge gate"), "{again:?}");
-    approve(2, "headnext01xx").await;
+    approve("headnext01xx").await;
     t.check().await;
     told(&mut s, "merge gate at headnext01").await;
 }

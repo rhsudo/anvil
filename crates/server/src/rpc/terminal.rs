@@ -280,11 +280,6 @@ impl TerminalService for TerminalSvc {
             crate::local::terminals::GROUP => {
                 self.goals.cancel_group(&id).await.map_err(app_error)?
             }
-            crate::local::terminals::VERIFY => self
-                .goals
-                .stop_round(&id, "the reader cancelled its session")
-                .await
-                .map_err(app_error)?,
             _ => {}
         }
         Response::ok(CancelSessionResponse::default())
@@ -322,12 +317,7 @@ impl TerminalService for TerminalSvc {
             self.goals.close_setup(&id).await.map_err(app_error)?;
         }
         if purpose == crate::local::terminals::GROUP {
-            let note = self.goals.close_group(&id).await.map_err(app_error)?;
-            // The Close went through; a verifier that couldn't start is the server log's until the goal page shows
-            // rounds (Verify again).
-            if note.starts_with("The verifier did not start") {
-                eprintln!("anvil: closing group session {id}: {note}");
-            }
+            self.goals.close_group(&id).await.map_err(app_error)?;
         }
         if purpose == crate::local::terminals::REPO {
             // Close finishes the work the repository session drives; the session goes on.
@@ -350,12 +340,6 @@ impl TerminalService for TerminalSvc {
             return Response::ok(CloseSessionResponse::default());
         }
         self.end(&id, "closed").await?;
-        if purpose == crate::local::terminals::VERIFY {
-            self.goals
-                .stop_round(&id, "the reader closed its session")
-                .await
-                .map_err(app_error)?;
-        }
         Response::ok(CloseSessionResponse::default())
     }
 
