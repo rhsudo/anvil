@@ -4628,6 +4628,42 @@ async fn ending_a_goal_removes_its_closed_groups_worktree() {
 }
 
 #[tokio::test]
+async fn ending_a_goal_prunes_the_removed_worktrees_container_volumes() {
+    let a = setup().await;
+    let (goal, _slug, _shared) = ready_groups_on_forgejo(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
+    let wt = worktree(&a, &goal, 1);
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    // Untracked in the main checkout, so the goal's worktree never runs its verifies through it.
+    let script = a.work.path().join("scripts/in-container.sh");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(
+        &script,
+        "#!/bin/sh\n[ \"$1\" = --prune ] && echo \"$@\" > pruned\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+
+    a.ok(
+        "GoalService/EndGoal",
+        json!({ "id": goal, "reason": "scope changed" }),
+    )
+    .await;
+    assert!(!wt.exists());
+    let pruned = a.work.path().join("pruned");
+    for _ in 0..100 {
+        if std::fs::read_to_string(&pruned).is_ok_and(|s| s.trim() == "--prune") {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("removing the worktree never ran the wrapper's --prune");
+}
+
+#[tokio::test]
 async fn while_a_steps_verify_runs_the_page_says_so_and_the_reader_cannot_tick_it() {
     let a = setup().await;
     let plan = "# Plan: one wait\n\n## Group 1: Wait\n\nFacts: 1\n\n\

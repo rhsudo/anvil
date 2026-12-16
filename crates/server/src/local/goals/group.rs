@@ -302,6 +302,27 @@ async fn run_shell(cwd: &str, verify: &str, limit: Duration, wrapped: bool) -> (
     }
 }
 
+/// How long a prune of removed worktrees' container volumes may run.
+const PRUNE_LIMIT: Duration = Duration::from_secs(5 * 60);
+
+/// After a goal worktree is removed: the main checkout's [`CONTAINER`] drops the Docker volumes of every worktree that
+/// is gone (`--prune`), on the host, detached so removal never waits on Docker. Only a wrapper that knows `--prune`
+/// runs it: an older one would take it as a command to run in the container. A failure (Docker down) is only logged.
+fn prune_volumes(cwd: &str) {
+    let has_prune = std::fs::read_to_string(Path::new(cwd).join(CONTAINER))
+        .is_ok_and(|s| s.contains("--prune"));
+    if !has_prune {
+        return;
+    }
+    let cwd = cwd.to_owned();
+    tokio::spawn(async move {
+        let (ran, out) = run_shell(&cwd, &format!("{CONTAINER} --prune"), PRUNE_LIMIT, false).await;
+        if !ran.passed() {
+            eprintln!("anvil: pruning removed worktrees' container volumes failed: {out}");
+        }
+    });
+}
+
 /// What Start group needs, gathered in the server's loop; [`StartJob::run`] does the slow part off it.
 struct StartJob {
     goal: String,
@@ -1772,6 +1793,7 @@ pub(super) async fn remove_worktree(
         eprintln!("anvil: removing the worktree {worktree} failed: {e:?}");
         return;
     }
+    prune_volumes(cwd);
     let cleared = async {
         let mut tx = crate::begin(pool).await?;
         sqlx::query(
@@ -2442,8 +2464,11 @@ async fn cancel(
                 {
                     problems.push(format!("removing the worktree failed: {e:?}"));
                     kept = r.worktree.clone();
-                } else if !branch.is_empty()
-                    && let Err(e) = crate::local::git(&r.cwd, &["branch", "-D", &branch]).await
+                } else if {
+                    prune_volumes(&r.cwd);
+                    !branch.is_empty()
+                } && let Err(e) =
+                    crate::local::git(&r.cwd, &["branch", "-D", &branch]).await
                 {
                     problems.push(format!("deleting branch {branch} failed: {e:?}"));
                 }
@@ -2690,7 +2715,8 @@ async fn undo_start(cwd: &str, worktree: &Path, branch: &str, pushed: bool) {
         undo.push(vec!["push", "--quiet", "origin", "--delete", branch]);
     }
     let wt = worktree.to_string_lossy();
-    if worktree.is_dir() {
+    let had_worktree = worktree.is_dir();
+    if had_worktree {
         undo.push(vec!["worktree", "remove", "--force", &wt]);
     }
     undo.push(vec!["branch", "-D", branch]);
@@ -2698,6 +2724,9 @@ async fn undo_start(cwd: &str, worktree: &Path, branch: &str, pushed: bool) {
         if let Err(e) = crate::local::git(cwd, &args).await {
             eprintln!("anvil: undoing a one-shot's start: git {args:?} failed: {e:?}");
         }
+    }
+    if had_worktree && !worktree.is_dir() {
+        prune_volumes(cwd);
     }
 }
 
@@ -3344,9 +3373,13 @@ async fn verifying(
 
 #[cfg(test)]
 mod tests {
-    use super::{Ran, issue_ref, locked, pr_text, run_verify, verify_command, what_is_built};
+    use super::{
+        CONTAINER, Ran, issue_ref, locked, pr_text, prune_volumes, run_verify, verify_command,
+        what_is_built,
+    };
     use crate::proto::anvil::v1::{GetGoalResponse, Goal, GoalGroup};
     use anvil_core::local::goal::Progress;
+    use std::time::Duration;
 
     #[test]
     fn the_description_is_a_placeholder_and_the_same_for_every_group() {
@@ -3541,6 +3574,38 @@ mod tests {
             "{out}"
         );
         assert!(!dir.path().join("host").exists());
+    }
+
+    #[tokio::test]
+    async fn prune_volumes_runs_the_wrappers_prune_only_when_it_has_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        // No wrapper: nothing to run.
+        prune_volumes(cwd);
+        // An older wrapper, without --prune, would run it as a container command: it isn't called.
+        let wrapper = dir.path().join(CONTAINER);
+        std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+        std::fs::write(&wrapper, "#!/bin/sh\necho \"$@\" > called\n").unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        prune_volumes(cwd);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(!dir.path().join("called").exists());
+        // One that knows it is run with it.
+        std::fs::write(
+            &wrapper,
+            "#!/bin/sh\n[ \"$1\" = --prune ] && echo \"$@\" > pruned\n",
+        )
+        .unwrap();
+        prune_volumes(cwd);
+        let pruned = dir.path().join("pruned");
+        for _ in 0..100 {
+            if std::fs::read_to_string(&pruned).is_ok_and(|s| s.trim() == "--prune") {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the wrapper's --prune never ran");
     }
 
     #[test]
