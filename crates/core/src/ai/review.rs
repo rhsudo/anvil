@@ -372,6 +372,39 @@ pub struct Output {
 
 pub const SEVERITIES: [&str; 3] = ["important", "nit", "pre_existing"];
 
+/// A finding's severity, as its counts see it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    Important,
+    Nit,
+    PreExisting,
+}
+
+impl Severity {
+    pub const ALL: [Severity; 3] = [Severity::Important, Severity::Nit, Severity::PreExisting];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Severity::Important => "important",
+            Severity::Nit => "nit",
+            Severity::PreExisting => "pre_existing",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Severity> {
+        Severity::ALL.into_iter().find(|v| v.as_str() == s)
+    }
+}
+
+/// How many findings of each severity a stored `findings_markdown` holds: each finding's text starts a line with
+/// `[severity] `.
+pub fn severities(markdown: &str) -> [(Severity, usize); 3] {
+    Severity::ALL.map(|s| {
+        let tag = format!("[{}] ", s.as_str());
+        (s, markdown.lines().filter(|l| l.starts_with(&tag)).count())
+    })
+}
+
 const UNPARSEABLE: &str = "pi's review output was missing or unparseable (no valid marker JSON).";
 
 /// pi's answer: the last block under the run's nonce, its JSON and its schema. The markers and the schema are strict and

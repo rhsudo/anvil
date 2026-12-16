@@ -6,8 +6,8 @@
 //! Plannotator is MIT-licensed: see THIRD_PARTY_NOTICES.md.
 
 use anvil_core::ai::review::{
-    Finding, Header, Note, Placement, Prompt, findings_markdown, handoff, local_message, markdown,
-    output_contract, parse, placement, pr_message, prompt, relative, verdict,
+    Finding, Header, Note, Placement, Prompt, Severity, findings_markdown, handoff, local_message,
+    markdown, output_contract, parse, placement, pr_message, prompt, relative, severities, verdict,
 };
 use anvil_core::local::changes::Mode;
 use serde_json::{Value, json};
@@ -386,4 +386,38 @@ fn findings_markdown_writes_a_review_sessions_findings_as_a_local_review() {
         "{md}"
     );
     assert!(md.contains("## Global comments"), "{md}");
+}
+
+/// Each finding's severity counts once, read back from the stored findings markdown: global and on-line findings alike.
+#[test]
+fn severities_count_each_findings_severity() {
+    let finding = |file: Option<&str>, line, severity: &str| Finding {
+        file: file.map(str::to_owned),
+        line,
+        end_line: None,
+        severity: severity.into(),
+        description: "x".into(),
+        reasoning: "y".into(),
+    };
+    let md = findings_markdown(
+        "origin/main",
+        &[
+            finding(Some("a.txt"), Some(2), "important"),
+            finding(Some("a.txt"), None, "important"),
+            finding(None, None, "nit"),
+            finding(Some("b.txt"), Some(1), "pre_existing"),
+        ],
+    );
+    assert_eq!(
+        severities(&md),
+        [
+            (Severity::Important, 2),
+            (Severity::Nit, 1),
+            (Severity::PreExisting, 1)
+        ],
+        "{md}"
+    );
+    assert_eq!(severities("")[0], (Severity::Important, 0));
+    assert_eq!(Severity::parse("pre_existing"), Some(Severity::PreExisting));
+    assert_eq!(Severity::PreExisting.as_str(), "pre_existing");
 }

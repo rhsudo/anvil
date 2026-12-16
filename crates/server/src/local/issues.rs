@@ -2202,6 +2202,16 @@ fn stats_of(changes: &[(i64, State)], now_ms: i64) -> crate::proto::anvil::v1::S
     stats_proto(anvil_core::stats::stats(changes, now_ms))
 }
 
+/// Stats as `timings` answers them: each stretch, each state's total, lead and cycle time (0 while open).
+pub(crate) fn stats_json(s: &crate::proto::anvil::v1::Stats) -> serde_json::Value {
+    serde_json::json!({
+        "timeline": s.timeline.iter().map(|t| serde_json::json!({ "state": t.state, "started_ms": t.started_ms, "ended_ms": t.ended_ms })).collect::<Vec<_>>(),
+        "totals": s.totals.iter().map(|t| serde_json::json!({ "state": t.state, "ms": t.ms })).collect::<Vec<_>>(),
+        "lead_ms": s.lead_ms,
+        "cycle_ms": s.cycle_ms,
+    })
+}
+
 /// The proto form of [`anvil_core::stats::Stats`]: each state by its name; a missing time is 0.
 pub(crate) fn stats_proto<S: anvil_core::stats::Phase>(
     s: anvil_core::stats::Stats<S>,

@@ -18,7 +18,8 @@
 	import Stats from '#lib/Stats.svelte';
 	import { btn, fieldLabel, tag, toneText, Toolbar, type Tone } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
-	import type { GetGoalResponse } from '../../../client/anvil/v1/goal_pb.ts';
+	import type { GetGoalResponse, GoalGroupCounts } from '../../../client/anvil/v1/goal_pb.ts';
+	import { stateWord } from '#lib/duration.ts';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	let got = $state<GetGoalResponse>();
@@ -43,6 +44,38 @@
 	const GROUP: Record<string, Tone> = { not_started: 'muted', running: 'info', closed: 'warn', done: 'ok', carried: 'muted' };
 	const bar = 'flex h-11 cursor-pointer list-none items-center gap-3 bg-card px-6 hover:bg-muted/40 [&::-webkit-details-marker]:hidden';
 	const caption = 'text-[length:var(--type-control)] text-muted-foreground';
+	/** The stage bars' tones and words: the setup's interview · facts · plan, a group's plan · build · review · CI. */
+	const STAGE_TONES: Record<string, Tone> = { interview: 'info', facts: 'warn', plan: 'ok', group_plan: 'info', build: 'ok', review: 'warn', ci: 'merged' };
+	const STAGE_WORDS: Record<string, string> = {
+		interview: stateWord('interview'),
+		facts: stateWord('facts'),
+		plan: stateWord('plan'),
+		group_plan: 'Plan',
+		build: 'Build',
+		review: 'Review',
+		ci: 'CI'
+	};
+	const KIND_WORDS: Record<string, string> = { interview: 'interview', facts: 'facts', plan: 'plan', draft: 'plan', verify: 'verify correction' };
+	/** Who decided each of a group's proposals (0: the setup's), by kind: "facts: denied by you, approved by you". */
+	function deciders(n: number, kinds: string[]): string[] {
+		return kinds.flatMap((kind) => {
+			const decided = (got?.proposals ?? []).filter((p) => p.groupN === n && p.kind === kind && p.decision);
+			if (!decided.length) return [];
+			const by = decided.map((p) => `${p.decision.replaceAll('_', ' ')} by ${p.decidedBy === 'contact' ? 'the point of contact' : 'you'}`);
+			return [`${KIND_WORDS[kind]}: ${by.join(', ')}`];
+		});
+	}
+	/** A group's non-zero counts, in words. */
+	function counts(c: GoalGroupCounts | undefined): string[] {
+		if (!c) return [];
+		const n = (k: number, one: string, many: string) => (k ? [`${k} ${k === 1 ? one : many}`] : []);
+		return [
+			...n(c.planDenials, 'plan denial', 'plan denials'),
+			...n(c.failedVerifies, 'failed verify', 'failed verifies'),
+			...n(c.verifyCorrections, 'verify correction', 'verify corrections'),
+			...(c.important || c.nit || c.preExisting ? [`${c.important} important · ${c.nit} nit · ${c.preExisting} pre-existing`] : [])
+		];
+	}
 	/** A state pill: tag's shape, its colour from the state (tag fixes its own text colour). */
 	const pill = 'inline-flex h-[18px] flex-none items-center rounded-[var(--ds-radius)] border border-current/40 px-1.5 font-sans text-[11px] leading-none';
 	/** The reason typed for skipping each red test command, by group and command. */
@@ -201,6 +234,13 @@
 			{#if got.stats?.timeline.length}
 				<div class="border-b border-border"><Stats stats={got.stats} tones={statTones} words={statWords} /></div>
 			{/if}
+			{#if got.setupStats?.timeline.length}
+				<div class="flex flex-col gap-1 border-b border-border px-6 py-3" data-testid="setup-stages">
+					<span class="font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground">Setup</span>
+					<Stats compact stats={got.setupStats} tones={STAGE_TONES} words={STAGE_WORDS} />
+					{#each deciders(0, ['interview', 'facts', 'plan']) as line (line)}<p class="m-0 {caption}">{line}</p>{/each}
+				</div>
+			{/if}
 			{#if g.endedReason || g.progress === 'ready' || g.progress === 'setup_cancelled' || g.progress === 'ended' || g.progress === 'done'}
 				<div class="flex flex-col gap-2 border-b border-border px-6 py-3">
 					{#if g.endedReason}<p class="m-0">Ended here: {g.endedReason}</p>{/if}
@@ -267,6 +307,13 @@
 								</span>
 							</summary>
 							<div class="flex flex-col gap-2 px-6 py-3">
+								{#if x.stats?.timeline.length}
+									<div class="flex flex-col gap-1" data-testid="group-stages">
+										<Stats compact stats={x.stats} tones={STAGE_TONES} words={STAGE_WORDS} />
+										{#if counts(x.counts).length}<p class="m-0 {caption}" data-testid="stage-counts">{counts(x.counts).join(' · ')}</p>{/if}
+										{#each deciders(x.n, ['draft', 'verify']) as line (line)}<p class="m-0 {caption}">{line}</p>{/each}
+									</div>
+								{/if}
 								{#if x.state === 'closed'}
 									{#if x.prUrl && !x.prOpen}
 										<p class="m-0 text-[length:var(--type-control)] text-[var(--ds-warning)]">Its PR was closed without a merge: Group done ends the group.</p>

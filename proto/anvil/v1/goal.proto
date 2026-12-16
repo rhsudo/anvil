@@ -124,6 +124,39 @@ message GoalGroup {
   // Its PR is open and watched: its merge makes the group done. False once the PR merged or was closed unmerged
   // (pr_url stays, as the group's link).
   bool pr_open = 18;
+  // Its stages, each a stretch: group_plan · build · review · ci (crates/server/src/local/goals/timings.rs). Review and
+  // CI can overlap, so the totals are time per stage; lead and cycle are 0.
+  Stats stats = 19;
+  GoalGroupCounts counts = 20;
+}
+
+// What a group took: its plan's denials, its failed verifies, its corrected verifies, and its review's findings by
+// severity.
+message GoalGroupCounts {
+  int32 plan_denials = 1;
+  // Over all of its steps.
+  int32 failed_verifies = 2;
+  int32 verify_corrections = 3;
+  int32 important = 4;
+  int32 nit = 5;
+  int32 pre_existing = 6;
+}
+
+// One proposal of a goal and how it was decided.
+message GoalProposal {
+  // interview | facts | plan | draft (a group's plan) | verify (a corrected verify)
+  string kind = 1;
+  // A draft's or verify's group; 0 for the setup's.
+  int32 group_n = 2;
+  // 1, 2… within its kind.
+  int32 n = 3;
+  int64 proposed_ms = 4;
+  // 0 while undecided.
+  int64 decided_ms = 5;
+  // approved | approved_with_feedback | denied; empty while undecided.
+  string decision = 6;
+  // reader | contact (the point of contact); empty while undecided.
+  string decided_by = 7;
 }
 
 message GoalCorrection {
@@ -201,6 +234,10 @@ message GetGoalResponse {
   repeated CoveredIssue covers = 11;
   // The inbox thread the goal waits on (goal_status's rule), empty for none.
   string waits_on_thread = 12;
+  // The setup's stages: interview · facts · plan, each from the one before's approval to its own. Lead and cycle are 0.
+  Stats setup_stats = 13;
+  // Every proposal of the goal, oldest first.
+  repeated GoalProposal proposals = 14;
 }
 
 message CoveredIssue {

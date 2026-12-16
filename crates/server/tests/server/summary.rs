@@ -183,3 +183,30 @@ async fn the_summary_carries_the_prs_time_in_each_state() {
     }
     assert_eq!(timeline_reads(&forge), 1, "the second read is the cache's");
 }
+
+/// A merged PR's final state is a point in time: its stats are the same at two reads, and the merged stretch ends
+/// where it starts.
+#[tokio::test]
+async fn a_merged_prs_final_state_stops_counting() {
+    let (base, forge) = start().await;
+    publish(&forge, &base, "2026-12-02T00:00:00Z");
+    let dir = tempfile::tempdir().unwrap();
+    let a = ready(&base, &dir.path().join("a.db")).await;
+    let read = || async {
+        a.call("PrService/GetSummary", json!({"pr": pr_ref(1)}))
+            .await["stats"]
+            .clone()
+    };
+    let first = read().await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let second = read().await;
+    assert_eq!(first["totals"], second["totals"], "{first} {second}");
+    let last = first["timeline"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(last["state"], "merged", "{first}");
+    assert_eq!(last["endedMs"], last["startedMs"], "{first}");
+}
