@@ -2,7 +2,8 @@
 # Runs a command in CI's container through act, never on this Mac: no test may reach the reader's Claude Code or
 # credentials. The image (node:24-bookworm plus scripts/ci-setup.sh full) is tagged by that script's hash and built
 # once. Only the worktree is bound (and its git dir, read-only); caches, the Linux target/ and each package's
-# node_modules live in named volumes over the Mac's own. Usage: scripts/in-container.sh <command…>
+# node_modules live in named volumes over the Mac's own, which scripts/prepare-worktree.sh fills before every command
+# (a no-op once they're ready). Usage: scripts/in-container.sh <command…>
 set -euo pipefail
 me=scripts/in-container.sh
 # Exit 3: no container (act exits 1 for any failed job), so Anvil tells a dead Docker from a failed test.
@@ -101,6 +102,8 @@ wf="$tmp/run.yml"
   echo "        run: |"
   echo "          git config --global --add safe.directory '*'"
   echo "          scripts/ci-setup.sh full"
+  # A fresh worktree's volumes are empty: anvil-app's build needs the workbench server. A failure shows; the command runs.
+  echo '          scripts/prepare-worktree.sh || echo "in-container: scripts/prepare-worktree.sh failed; the command runs anyway"'
   # The checks only macOS can make, each listed once at the end; the command's own status stays the run's.
   echo '          rc=0; eval "$ANVIL_COMMAND" || rc=$?'
   echo '          [ -s "$ANVIL_SKIPPED" ] && sort -u "$ANVIL_SKIPPED"'
