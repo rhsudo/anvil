@@ -2,7 +2,7 @@
 
 Anvil reviews pull requests on Forgejo. One Rust binary serves a Svelte UI over ConnectRPC to a browser tab; the Tauri app (`app/`) runs the same server in-process and its window talks to it over IPC. AI work runs through `pi`. It began as a port of an Electron app (the donor, below); that port is finished.
 
-Plans and progress notes for each goal are local and not in this repository (`/goals/`, `.ai/`, ignored by `.gitignore`; a group's brief is in its worktree's `.anvil-goals/`, which Anvil excludes itself). A pull request's description is its public record: what now works, the tests, deviations from the plan, known limits. A reviewer gets the context from it and from this file.
+Plans and progress notes for each goal are local and not in this repository (`/goals/`, `.ai/`, ignored by `.gitignore`; a group's brief is in its worktree's `.anvil-goals/`, which Anvil excludes itself). A pull request's description is its public record: what changed, how it was tested, design choices and known limits. A reviewer gets the context from it and from this file.
 
 ## Invariants
 

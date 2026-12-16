@@ -15,12 +15,13 @@ use crate::forgejo::host::Secret;
 
 /// The skills Anvil installs: New issue's, goal setup's, group sessions' (goals/group-sessions), the review session's
 /// (.ai/review-session.md) and the orchestrator's (Orchestrate, issue b8edd650).
-pub const SKILLS: [(&str, &str); 6] = [
+pub const SKILLS: [(&str, &str); 7] = [
     ("new-issue", include_str!("../../kit/new-issue.md")),
     ("goal-setup", include_str!("../../kit/goal-setup.md")),
     ("group-planner", include_str!("../../kit/group-planner.md")),
     ("group-session", include_str!("../../kit/group-session.md")),
     ("reviewer", include_str!("../../kit/reviewer.md")),
+    ("describer", include_str!("../../kit/describer.md")),
     ("orchestrator", include_str!("../../kit/orchestrator.md")),
 ];
 
@@ -549,7 +550,10 @@ impl CliDirs {
 /// A setup, plan or review session changes no files: its file tools are denied and its sandbox may not write the
 /// checkout.
 fn read_only(purpose: Purpose) -> bool {
-    matches!(purpose, Purpose::Setup | Purpose::Plan | Purpose::Review)
+    matches!(
+        purpose,
+        Purpose::Setup | Purpose::Plan | Purpose::Review | Purpose::Describe
+    )
 }
 
 /// The reader's MCP servers a plan session researches the web with, by name.
@@ -866,6 +870,20 @@ fn merge(path: &Path, keys: &[&str], entry: Value) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_group_session_skill_says_no_report_reaches_the_pr_and_wip_stays() {
+        let (_, text) = SKILLS.iter().find(|(n, _)| *n == "group-session").unwrap();
+        for stale in [
+            "posts each group's report",
+            "updates the PR with the findings",
+            "close takes `WIP:` off",
+        ] {
+            assert!(!text.contains(stale), "{stale}");
+        }
+        assert!(text.contains("stays on the goal page, never on the PR"));
+        assert!(text.contains("its close starts a PR description session"));
+    }
 
     #[test]
     fn a_setup_session_without_a_sandbox_has_no_shell() {

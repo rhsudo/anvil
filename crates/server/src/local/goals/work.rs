@@ -2218,7 +2218,7 @@ async fn can_run(program: &str, host: Option<(String, u16)>) -> Result<(), Strin
 }
 
 /// An error as the reader reads it.
-fn reason(e: &AppError) -> String {
+pub(super) fn reason(e: &AppError) -> String {
     match e {
         AppError::Invalid(s) | AppError::Precondition(s) | AppError::Host(s, _) => s.clone(),
         AppError::Db(e) => e.to_string(),

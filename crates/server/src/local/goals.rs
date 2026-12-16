@@ -2,6 +2,7 @@
 //! (optional), the facts and the plan through Anvil's MCP tools; each waits on the shared proposal board for the
 //! reader, and every proposal and decision is kept as a stage. Close stores the approved plan's groups and steps.
 
+mod describe;
 mod group;
 mod review;
 mod timings;
@@ -988,6 +989,31 @@ impl Goals {
         self.server.send(msg).await.map_err(down)?
     }
 
+    /// The goal's PR description session (its last group closed): its id.
+    pub async fn start_describe(&self, goal: &str) -> Result<String, AppError> {
+        let msg = goal::StartDescribe {
+            goal: goal.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// `write_pr_description`, from the describe session.
+    pub async fn write_description(&self, session: &str, body: &str) -> Result<(), AppError> {
+        let msg = goal::WriteDescription {
+            session: session.to_owned(),
+            body: body.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// A describe session the reader cancelled or closed.
+    pub async fn describe_ended(&self, session: &str) -> Result<(), AppError> {
+        let msg = goal::DescribeEnded {
+            session: session.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
     /// group_adopt: a group done outside the recorded flow, with its merged PR.
     pub async fn adopt_group(
         &self,
@@ -1132,8 +1158,8 @@ impl Goals {
     }
 
     /// Close on a group session: every step passed, a clean tree and the reader's own commits; the worktree stays.
-    /// Closes `session`'s group (every close path: finish_group's, group_close, the reader's Close). The goal's last
-    /// close takes `WIP:` off its PR: each group's review session checked that group's facts.
+    /// Closes `session`'s group (every close path: finish_group's, group_close, the reader's Close). Every close keeps
+    /// `WIP:` on the goal's PR and posts nothing on it.
     pub async fn close_group(&self, session: &str) -> Result<(), AppError> {
         let msg = goal::CloseGroup {
             session: session.to_owned(),
@@ -1372,6 +1398,20 @@ pub mod goal {
     pub struct StopReview {
         pub session: String,
     }
+    /// The goal's PR description session, once its last group closed: the session's id (one running or written is
+    /// reused).
+    pub struct StartDescribe {
+        pub goal: String,
+    }
+    /// A describe session's `write_pr_description`: the PR's description, written once.
+    pub struct WriteDescription {
+        pub session: String,
+        pub body: String,
+    }
+    /// A describe session ended in the dock (Cancel or Close): the reader hears once if it wrote nothing.
+    pub struct DescribeEnded {
+        pub session: String,
+    }
     pub struct AddWork {
         pub issue_id: String,
         pub next: bool,
@@ -1472,6 +1512,9 @@ pub mod goal {
         RecordReview => Result<(), AppError>, timeout = INFINITY;
         ReviewResult => Result<Option<String>, AppError>, timeout = INFINITY;
         StopReview => Result<(), AppError>, timeout = INFINITY;
+        StartDescribe => Result<String, AppError>, timeout = INFINITY;
+        WriteDescription => Result<(), AppError>, timeout = INFINITY;
+        DescribeEnded => Result<(), AppError>, timeout = INFINITY;
         AddWork => Result<(), AppError>;
         SetWorkMerge => Result<(), AppError>;
         SetWorkControl => Result<(), AppError>;

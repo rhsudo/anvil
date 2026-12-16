@@ -1854,7 +1854,7 @@ async fn finish_group_with_a_clean_review_closes_the_group() {
 /// A step whose verify can't pass (a command wrong for the platform) blocks nothing for good: the reader ticks it
 /// with a reason, and the PR says it was ticked, never that its verify passed.
 #[tokio::test]
-async fn the_reader_ticks_a_step_past_its_verify_only_with_a_reason_and_the_pr_says_so() {
+async fn the_reader_ticks_a_step_past_its_verify_only_with_a_reason_and_the_page_says_so() {
     let a = setup().await;
     let (goal, _slug, shared) = ready_groups_on_forgejo(&a).await;
     let session = start_group(&a, &goal, 1).await;
@@ -1900,13 +1900,10 @@ async fn the_reader_ticks_a_step_past_its_verify_only_with_a_reason_and_the_pr_s
     )
     .await;
     assert!(r.starts_with("finished"), "{r}");
-    let body = report_written(&shared);
-    assert!(
-        body.contains(
-            "ticked by the reader instead of its verify (`test -f a.txt`, not run): BSD wc pads its count"
-        ) && !body.contains("verify passed: `test -f a.txt`"),
-        "{body}"
-    );
+    // The reason stays on the goal page; the PR gets no report.
+    let step = &group(&get_goal(&a, &goal).await, 1)["steps"][0];
+    assert_eq!(step["tickedReason"], "BSD wc pads its count", "{step}");
+    assert!(report_written(&shared).is_empty());
 }
 
 #[tokio::test]
@@ -1960,7 +1957,7 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
         git(work, &["rev-parse", &branch]),
         "the branch is pushed"
     );
-    // The goal's PR opened when group 1 started (`WIP:`, two groups); Close wrote the group's text into it.
+    // The goal's PR opened when group 1 started (`WIP:`, two groups), with its placeholder description.
     let (call, opened) = shared
         .lock()
         .unwrap()
@@ -1980,17 +1977,14 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
         body["title"], "WIP: Speed up reviews",
         "group 2 is still to do"
     );
-    // The description is the goal's; the group's notes, steps and verifies are its report, a comment.
+    // The description is the placeholder; the group's notes, steps and verifies stay on the goal page.
     let text = body["body"].as_str().unwrap();
-    assert!(text.starts_with("The goal **Speed up reviews**"), "{text}");
-    let report = report_written(&shared);
+    assert!(text.starts_with("**Speed up reviews**\n"), "{text}");
     assert!(
-        report.starts_with("## Group 1 of 2")
-            && report.contains("Adds a.txt.")
-            && report.contains("1.1")
-            && report.contains("`test -f a.txt`"),
-        "{report}"
+        !text.contains("Adds a.txt.") && !text.contains("1.1"),
+        "{text}"
     );
+    assert!(report_written(&shared).is_empty());
     // Group 1 of 2 only refers to the goal's Forgejo issue: its merge mustn't close it.
     assert!(text.trim_end().ends_with("Part of #7"), "{text}");
     // Nothing changed after it opened (title and description), so no edit: each would start the PR's CI again.
@@ -2119,7 +2113,7 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
 }
 
 #[tokio::test]
-async fn close_pr_carries_the_review() {
+async fn the_review_stays_on_the_page_and_off_the_pr() {
     let a = setup().await;
     let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
     a.review_reply(FINDING);
@@ -2158,17 +2152,8 @@ async fn close_pr_carries_the_review() {
         "{html}"
     );
 
-    // The group's report, a comment on the PR, carries the review.
-    let text = report_written(&shared);
-    let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s:?} in {text}"));
-    assert!(at("Adds a.txt.") < at("### Steps"), "{text}");
-    assert!(at("### Steps") < at("## Checkpoints"), "{text}");
-    assert!(
-        at("a.txt loses its first value.") < at("## Verdicts"),
-        "{text}"
-    );
-    assert!(at(report) < at("## Fixed after the review"), "{text}");
-    at("- Keep a.txt's first value");
+    // No report on the PR: the review is the goal page's.
+    assert!(report_written(&shared).is_empty());
 }
 
 #[tokio::test]
@@ -3403,15 +3388,15 @@ async fn one_shot_closed_on_forgejo(a: &Anvil) -> (String, String, String, suppo
         posts[0]["body"]
             .as_str()
             .unwrap()
-            .starts_with("The goal **Speed up reviews**"),
-        "the goal's description, from the start: {}",
+            .starts_with("**Speed up reviews**\n"),
+        "the placeholder, from the start: {}",
         posts[0]["body"]
     );
     (goal, issue, slug, shared)
 }
 
 #[tokio::test]
-async fn one_shot_pr_opens_at_start_and_close_updates_it() {
+async fn one_shot_pr_opens_at_start_and_stays_wip_after_close() {
     let a = setup().await;
     let (goal, issue, slug, shared) = one_shot_closed_on_forgejo(&a).await;
     let bare = a.dir.path().join("origin.git");
@@ -3446,7 +3431,7 @@ async fn one_shot_pr_opens_at_start_and_close_updates_it() {
         .filter(|(c, _)| c.ends_with("/pulls"))
         .count();
     assert_eq!(posts, 1, "Close opens no second PR");
-    // finish_group's push keeps the one group's PR `WIP:`: only its close takes it off.
+    // The one group's PR stays `WIP:`, its close too: its describe session takes it off.
     let titles: Vec<&str> = f
         .writes
         .iter()
@@ -3455,29 +3440,21 @@ async fn one_shot_pr_opens_at_start_and_close_updates_it() {
         .collect();
     assert_eq!(
         titles,
-        [
-            format!("WIP: {slug} 1: Speed up reviews"),
-            format!("{slug} 1: Speed up reviews")
-        ],
+        [format!("WIP: {slug} 1: Speed up reviews")],
         "{titles:?}"
     );
-    let (_, edit) = f
-        .writes
-        .iter()
-        .rfind(|(c, _)| c == "PATCH /api/v1/repos/rh/anvil/pulls/1")
-        .expect("Close updates the PR");
-    assert_eq!(edit["title"], format!("{slug} 1: Speed up reviews"));
-    // The description was the goal's from the start, so Close writes the title alone; the report is a comment.
-    assert!(edit["body"].is_null(), "{edit}");
+    // The placeholder was there from the start, so no edit writes a body.
+    assert!(
+        f.writes
+            .iter()
+            .filter(|(c, _)| c == "PATCH /api/v1/repos/rh/anvil/pulls/1")
+            .all(|(_, b)| b["body"].is_null())
+    );
     let body = f.prs[0]["body"].as_str().unwrap();
     // Its only group is the last: the merge closes the Forgejo issue.
     assert!(body.trim_end().ends_with("Closes #7"), "{body}");
     drop(f);
-    let report = report_written(&shared);
-    assert!(
-        report.contains("Adds a.txt.") && report.contains("`test -f a.txt`"),
-        "{report}"
-    );
+    assert!(report_written(&shared).is_empty());
 }
 
 #[tokio::test]
@@ -4460,11 +4437,11 @@ async fn itsaplan_keys_in_branch_and_pr() {
         ]
     );
 
-    // Group 1 of 2: its PR refers to the issue; the last group's closes it (pr_text's unit test).
+    // The PR's description names no itsaplan key: the branch links it.
     finished(&a, &session).await;
     let body = pr_written(&shared);
     let text = body["body"].as_str().unwrap();
-    assert!(text.trim_end().ends_with("Refs ANV-12"), "{text}");
+    assert!(!text.contains("ANV-12"), "{text}");
     let (_, opened) = shared
         .lock()
         .unwrap()
@@ -4658,7 +4635,7 @@ async fn group_worktree(a: &Anvil, goal: &str, n: i64) -> std::path::PathBuf {
 }
 
 /// The goal is the session: group 1's start opens the goal's one PR as `WIP:`, and a passing finish_group goes on to
-/// group 2 in the same session, worktree, branch and PR; the last close takes `WIP:` off.
+/// group 2 in the same session, worktree, branch and PR; the last close keeps `WIP:` (its describe session takes it off).
 #[tokio::test]
 async fn one_worktree_session_and_wip_pr_run_every_group() {
     let a = setup().await;
@@ -4723,11 +4700,333 @@ async fn one_worktree_session_and_wip_pr_run_every_group() {
     );
     assert_eq!(
         pr_written(&shared)["title"],
-        "Speed up reviews",
-        "the last group's close takes WIP off"
+        "WIP: Speed up reviews",
+        "the last group's close keeps WIP"
     );
     assert_eq!(posts(&shared), 1, "one PR for the goal");
     session_until(&a.base, &session, |s| s["state"] == "closed").await;
+}
+
+/// A goal's PR reads like any PR while it is WIP: its description is the placeholder (the goal's title and a line),
+/// the same at open and after every close, no group posts a comment on it, and the last close keeps `WIP:`.
+#[tokio::test]
+async fn a_goals_pr_keeps_its_placeholder_and_gets_no_comment() {
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    let body = |shared: &support::Shared| {
+        shared.lock().unwrap().prs[0]["body"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let session = start_group(&a, &goal, 1).await;
+    let opened = body(&shared);
+    assert!(opened.starts_with("**Speed up reviews**\n"), "{opened}");
+    for no in ["## Groups", "## Facts", "ANVI-", "ANV-", "First file"] {
+        assert!(!opened.contains(no), "{no} in {opened}");
+    }
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
+    assert_eq!(body(&shared), opened, "after group 1's close");
+    approve_planned(&a, &goal, 2).await;
+    let wt = worktree(&a, &goal, 1);
+    std::fs::write(wt.join("b.txt"), "b\n").unwrap();
+    git(&wt, &["add", "b.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add b"]);
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "complete_step",
+        json!({ "id": "2.1" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    let r = finish(&a, &session, "Adds b.txt.").await;
+    assert!(r.contains("group 2 is closed"), "{r}");
+    assert_eq!(body(&shared), opened, "after the last close");
+    let f = shared.lock().unwrap();
+    assert_eq!(f.prs[0]["title"], "WIP: Speed up reviews");
+    let comments: Vec<_> = f
+        .writes
+        .iter()
+        .filter(|(c, _)| c.starts_with("POST ") && c.ends_with("/comments"))
+        .collect();
+    assert!(comments.is_empty(), "{comments:?}");
+}
+
+/// A PR opened before the placeholder, with the whole goal as its description, gets the placeholder once; after that
+/// the description is its own and no close writes it again (Group 2's describe session's text must stay).
+#[tokio::test]
+async fn an_old_goal_body_is_replaced_by_the_placeholder_once() {
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    let session = start_group(&a, &goal, 1).await;
+    let placeholder = {
+        let mut f = shared.lock().unwrap();
+        let placeholder = f.prs[0]["body"].as_str().unwrap().to_owned();
+        f.prs[0]["body"] = json!(
+            "The goal **Speed up reviews** (`speed`), in 2 group(s). Each group's report is a comment below.\n\n## Groups\n"
+        );
+        placeholder
+    };
+    group_one_done(&a, &goal, &session, "a\n").await;
+    finished(&a, &session).await;
+    let bodies: Vec<Value> = shared
+        .lock()
+        .unwrap()
+        .writes
+        .iter()
+        .filter(|(c, b)| c.starts_with("PATCH ") && c.contains("/pulls/") && !b["body"].is_null())
+        .map(|(_, b)| b["body"].clone())
+        .collect();
+    assert_eq!(
+        bodies,
+        [json!(placeholder)],
+        "replaced once, by finish_group's push; Close writes none"
+    );
+}
+
+/// The goal's describe session once it runs, as the dock lists it.
+async fn describe_session(a: &Anvil) -> Value {
+    let mut rx = stream(&a.base, "TerminalService/WatchTerminals", json!({})).await;
+    let wait = async {
+        while let Some(m) = rx.recv().await {
+            if let Some(s) = m["sessions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|s| s["purpose"] == "describe" && s["state"] == "running")
+            {
+                return s.clone();
+            }
+        }
+        panic!("the terminals stream ended");
+    };
+    tokio::time::timeout(Duration::from_secs(30), wait)
+        .await
+        .expect("no describe session started")
+}
+
+/// The describe session's write_pr_description, as its CLI would call it.
+async fn write_description(a: &Anvil, describe: &Value) -> String {
+    let id = describe["id"].as_str().unwrap();
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        id,
+        "write_pr_description",
+        json!({ "body": "## What changed\n\nReviews are faster." }),
+    )
+    .await;
+    assert!(r.starts_with("written"), "{r}");
+    r
+}
+
+/// A two-group goal on the Forgejo mock, both groups closed by finish_group: its id, the mock, the worktree and the
+/// group session.
+async fn last_close_on_forgejo(a: &Anvil) -> (String, support::Shared, std::path::PathBuf, String) {
+    let (goal, _, shared) = ready_groups_on_forgejo(a).await;
+    let session = start_group(a, &goal, 1).await;
+    group_one_done(a, &goal, &session, "a\n").await;
+    finished(a, &session).await;
+    approve_planned(a, &goal, 2).await;
+    let wt = worktree(a, &goal, 1);
+    std::fs::write(wt.join("b.txt"), "b\n").unwrap();
+    git(&wt, &["add", "b.txt"]);
+    git(&wt, &["commit", "-q", "-m", "Add b"]);
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "complete_step",
+        json!({ "id": "2.1" }),
+    )
+    .await;
+    assert!(r.starts_with("passed"), "{r}");
+    let r = finish(a, &session, "Adds b.txt.").await;
+    assert!(r.contains("group 2 is closed"), "{r}");
+    (goal, shared, wt, session)
+}
+
+/// The PR edits Anvil sent to the mock.
+fn pr_edits(shared: &support::Shared) -> Vec<Value> {
+    shared
+        .lock()
+        .unwrap()
+        .writes
+        .iter()
+        .filter(|(c, _)| c.starts_with("PATCH ") && c.contains("/pulls/"))
+        .map(|(_, b)| b.clone())
+        .collect()
+}
+
+/// The goal's last close starts one read-only describe session on the review session's CLI, in the goal's worktree,
+/// briefed with the PR's whole range (from where it left the default branch, not the last group's base). The reader
+/// isn't told the PR is ready to merge yet: it is still WIP.
+#[tokio::test]
+async fn a_two_group_goals_last_close_starts_one_describe_session() {
+    let a = setup().await;
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "reviewSession": { "kind": "AGENT_KIND_CLAUDE" } } }),
+    )
+    .await;
+    let (_goal, _shared, wt, _) = last_close_on_forgejo(&a).await;
+    let d = describe_session(&a).await;
+    assert_eq!(
+        (d["kind"].as_str(), d["title"].as_str()),
+        (Some("claude"), Some("PR description")),
+        "{d}"
+    );
+    assert_eq!(
+        std::fs::canonicalize(d["cwd"].as_str().unwrap()).unwrap(),
+        std::fs::canonicalize(&wt).unwrap(),
+        "{d}"
+    );
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    let base = git(&wt, &["merge-base", "origin/main", "HEAD"]);
+    let prompt = d["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains(&format!("`git diff {base}..{head}`")),
+        "{prompt}"
+    );
+    // Both groups' commits are in the range.
+    let log = git(&wt, &["log", "--format=%s", &format!("{base}..{head}")]);
+    assert!(log.contains("Add a") && log.contains("Add b"), "{log}");
+    assert!(!prompt.to_lowercase().contains("group"), "{prompt}");
+    let describes: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM terminals WHERE purpose = 'describe'")
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    assert_eq!(describes, 1);
+    assert!(
+        crate::work_queue::threads(&a, "Ready to merge: Speed up reviews")
+            .await
+            .is_empty()
+    );
+}
+
+/// write_pr_description writes the body, the forge issue's `Closes` line and the title without `WIP:` in one edit,
+/// records it in the ledger, then tells the reader the PR is ready to merge. Only once, and only from the describe
+/// session.
+#[tokio::test]
+async fn write_pr_description_from_the_describe_session_un_wips_with_one_edit() {
+    let a = setup().await;
+    let (goal, shared, _, group_session) = last_close_on_forgejo(&a).await;
+    // Filed on the forge: the description closes it.
+    sqlx::query(
+        "UPDATE issues SET forgejo_url = 'http://forge.test/rh/anvil/issues/7' \
+         WHERE id = (SELECT issue_id FROM goals WHERE id = ?)",
+    )
+    .bind(&goal)
+    .execute(&a.pool().await)
+    .await
+    .unwrap();
+    let d = describe_session(&a).await;
+    let before = pr_edits(&shared).len();
+    write_description(&a, &d).await;
+    let edits = pr_edits(&shared);
+    assert_eq!(edits.len(), before + 1, "{edits:?}");
+    let edit = edits.last().unwrap();
+    assert_eq!(edit["title"], "Speed up reviews", "{edit}");
+    let body = edit["body"].as_str().unwrap();
+    assert_eq!(
+        body,
+        "## What changed\n\nReviews are faster.\n\nCloses #7\n"
+    );
+    assert!(!body.contains("ANV-"), "{body}");
+    let described: Vec<String> = sqlx::query_scalar(
+        "SELECT to_json FROM events WHERE subject = 'goal' AND subject_id = ? AND action = 'pr_described'",
+    )
+    .bind(&goal)
+    .fetch_all(&a.pool().await)
+    .await
+    .unwrap();
+    assert_eq!(described.len(), 1, "{described:?}");
+    let ready = crate::work_queue::threads(&a, "Ready to merge: Speed up reviews").await;
+    assert_eq!(ready.len(), 1, "{ready:?}");
+
+    let id = d["id"].as_str().unwrap();
+    let again = mcp(
+        &a.socket(),
+        &a.token(),
+        id,
+        "write_pr_description",
+        json!({ "body": "Again." }),
+    )
+    .await;
+    assert!(!again.starts_with("written"), "{again}");
+    let other = mcp(
+        &a.socket(),
+        &a.token(),
+        &group_session,
+        "write_pr_description",
+        json!({ "body": "Mine." }),
+    )
+    .await;
+    assert!(
+        other.contains("only in a PR description session"),
+        "{other}"
+    );
+    assert_eq!(pr_edits(&shared).len(), before + 1, "no second edit");
+}
+
+/// A goal of one group (a one-shot) gets its describe session at its close too.
+#[tokio::test]
+async fn a_one_group_goal_gets_a_describe_session_too() {
+    let a = setup().await;
+    let (_goal, _issue, slug, shared) = one_shot_closed_on_forgejo(&a).await;
+    let d = describe_session(&a).await;
+    let before = pr_edits(&shared).len();
+    write_description(&a, &d).await;
+    let edits = pr_edits(&shared);
+    assert_eq!(edits.len(), before + 1, "{edits:?}");
+    let edit = edits.last().unwrap();
+    assert_eq!(
+        edit["title"],
+        format!("{slug} 1: Speed up reviews"),
+        "{edit}"
+    );
+    assert!(
+        edit["body"]
+            .as_str()
+            .unwrap()
+            .ends_with("Reviews are faster.\n\nCloses #7\n"),
+        "{edit}"
+    );
+}
+
+/// A describe session cancelled before it wrote leaves the PR `WIP:` and tells the reader once; it can't be
+/// cancelled twice.
+#[tokio::test]
+async fn a_describe_session_cancelled_without_writing_leaves_wip_and_tells_once() {
+    let a = setup().await;
+    let (_goal, shared, _, _) = last_close_on_forgejo(&a).await;
+    let d = describe_session(&a).await;
+    let id = d["id"].as_str().unwrap();
+    a.ok("TerminalService/CancelSession", json!({ "id": id }))
+        .await;
+    let subject = "PR description not written: Speed up reviews";
+    let told = crate::work_queue::threads(&a, subject).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(
+        told[0]
+            .to_string()
+            .contains("http://forge.test/rh/anvil/pulls/1 stays WIP:"),
+        "{}",
+        told[0]
+    );
+    assert_eq!(
+        shared.lock().unwrap().prs[0]["title"],
+        "WIP: Speed up reviews"
+    );
+    let r = a
+        .refused("TerminalService/CancelSession", json!({ "id": id }))
+        .await;
+    assert!(r.contains("already ended"), "{r}");
+    assert_eq!(crate::work_queue::threads(&a, subject).await.len(), 1);
 }
 
 /// Each group starts with origin's default branch merged into the goal's branch: a merge, so the earlier groups'
@@ -5299,17 +5598,17 @@ async fn an_accepted_correction_words_its_fact_for_the_review_session() {
     );
 }
 
-/// The reader's Close of the last group (not finish_group's own close) takes `WIP:` off too: every close path goes
+/// The reader's Close of the last group (not finish_group's own close) keeps `WIP:` too: every close path goes
 /// through `close_group`. No session starts after it.
 #[tokio::test]
-async fn the_readers_close_of_the_last_group_takes_wip_off() {
+async fn the_readers_close_of_the_last_group_keeps_wip() {
     readers_close_of_the_last_group(true).await;
 }
 
 /// A last group that added no commit (its file was there already, as with a group of manual steps) pushes nothing,
-/// and its close still takes `WIP:` off: the PR the reader is told to merge isn't held as a draft.
+/// and closes as one that did.
 #[tokio::test]
-async fn a_last_group_with_no_commit_still_takes_wip_off() {
+async fn a_last_group_with_no_commit_closes_too() {
     readers_close_of_the_last_group(false).await;
 }
 
@@ -5355,8 +5654,12 @@ async fn readers_close_of_the_last_group(commit: bool) {
     a.ok("TerminalService/CloseSession", json!({ "id": session }))
         .await;
     assert_eq!(group(&get_goal(&a, &goal).await, 2)["state"], "closed");
-    assert_eq!(pr_written(&shared)["title"], "Speed up reviews");
-    // The reader's Close tells them as finish_group's does.
+    assert_eq!(pr_written(&shared)["title"], "WIP: Speed up reviews");
+    // The reader's Close starts the describe session as finish_group's does; ready to merge once it wrote.
+    let describe = describe_session(&a).await;
+    let ready = crate::work_queue::threads(&a, "Ready to merge: Speed up reviews").await;
+    assert!(ready.is_empty(), "{ready:?}");
+    write_description(&a, &describe).await;
     let ready = crate::work_queue::threads(&a, "Ready to merge: Speed up reviews").await;
     assert_eq!(ready.len(), 1, "{ready:?}");
     assert!(
@@ -5373,15 +5676,17 @@ async fn readers_close_of_the_last_group(commit: bool) {
             .unwrap();
     assert_eq!(
         purposes,
-        ["issue", "setup", "plan", "group", "review", "plan"]
+        [
+            "issue", "setup", "plan", "group", "review", "plan", "describe"
+        ]
     );
 }
 
-/// Every earlier close keeps `WIP:` on the goal's PR; the last group's close takes it off, as each group's review
-/// session checked that group's facts, and an inbox thread tells the reader it is ready to merge. No other session
+/// Every close keeps `WIP:` on the goal's PR (its describe session takes it off); after the last, as each group's
+/// review session checked that group's facts, an inbox thread tells the reader it is ready to merge. No other session
 /// starts: the goal then waits on the reader's approval and merge of its PR.
 #[tokio::test]
-async fn the_last_group_takes_wip_off_and_tells_the_reader_the_pr_is_ready() {
+async fn the_last_group_keeps_wip_and_tells_the_reader_the_pr_is_ready() {
     let a = setup().await;
     let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
     let session = start_group(&a, &goal, 1).await;
@@ -5440,11 +5745,18 @@ async fn the_last_group_takes_wip_off_and_tells_the_reader_the_pr_is_ready() {
         "{r}"
     );
     let after = titles(&shared);
-    assert_eq!(
-        after.last().map(String::as_str),
-        Some("Speed up reviews"),
-        "the last close takes WIP off: {after:?}"
+    assert!(
+        after.iter().all(|t| t == "WIP: Speed up reviews"),
+        "the last close keeps WIP: {after:?}"
     );
+    // Ready to merge only once the describe session wrote the description and took WIP off.
+    let describe = describe_session(&a).await;
+    assert!(
+        crate::work_queue::threads(&a, "Ready to merge: Speed up reviews")
+            .await
+            .is_empty()
+    );
+    write_description(&a, &describe).await;
     let ready = crate::work_queue::threads(&a, "Ready to merge: Speed up reviews").await;
     assert_eq!(ready.len(), 1, "{ready:?}");
     assert!(
@@ -5454,8 +5766,8 @@ async fn the_last_group_takes_wip_off_and_tells_the_reader_the_pr_is_ready() {
         "{}",
         ready[0]
     );
-    // The goal's setup, a plan session per group, its group session and one review session per group: nothing starts
-    // after the last close.
+    // The goal's setup, a plan session per group, its group session, one review session per group and the describe
+    // session the last close starts.
     let purposes: Vec<String> =
         sqlx::query_scalar("SELECT purpose FROM terminals ORDER BY started_ms, rowid")
             .fetch_all(&a.pool().await)
@@ -5464,7 +5776,7 @@ async fn the_last_group_takes_wip_off_and_tells_the_reader_the_pr_is_ready() {
     assert_eq!(
         purposes,
         [
-            "issue", "setup", "plan", "group", "review", "plan", "review"
+            "issue", "setup", "plan", "group", "review", "plan", "review", "describe"
         ]
     );
     let s = status(&a).await;
@@ -5474,10 +5786,10 @@ async fn the_last_group_takes_wip_off_and_tells_the_reader_the_pr_is_ready() {
     );
 }
 
-/// Each group is a checkpoint, on the goal page (its review stage) and in the goal PR's description: its commits, CI
-/// at its head, and its review with the verdicts and the fixes.
+/// Each group is a checkpoint on the goal page (its review stage): its commits, CI at its head, and its review with
+/// the verdicts and the fixes. None reaches the goal's PR.
 #[tokio::test]
-async fn each_group_is_a_checkpoint_on_the_page_and_the_pr() {
+async fn each_group_is_a_checkpoint_on_the_page_and_none_on_the_pr() {
     let a = setup().await;
     let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
     a.review_reply(FINDING);
@@ -5517,7 +5829,6 @@ async fn each_group_is_a_checkpoint_on_the_page_and_the_pr() {
     assert!(r.starts_with("passed"), "{r}");
     let r = finish(&a, &session, "Adds b.txt.").await;
     assert!(r.contains("group 2 is closed"), "{r}");
-    let head = git(&wt, &["rev-parse", "HEAD"]);
 
     let got = get_goal(&a, &goal).await;
     let page: Vec<String> = got["stages"]
@@ -5548,43 +5859,16 @@ async fn each_group_is_a_checkpoint_on_the_page_and_the_pr() {
         assert!(md.contains(": green"), "{md}");
     }
 
-    // Each group's report, a comment on the PR, carries its own checkpoint; the description carries none.
-    let reports: Vec<String> = shared
-        .lock()
+    // No report on the PR, and the description carries no checkpoint.
+    assert!(report_written(&shared).is_empty());
+    let body = shared.lock().unwrap().prs[0]["body"]
+        .as_str()
         .unwrap()
-        .writes
-        .iter()
-        .filter(|(c, _)| c.starts_with("POST ") && c.ends_with("/comments"))
-        .filter_map(|(_, b)| b["body"].as_str().map(str::to_owned))
-        .collect();
-    assert_eq!(reports.len(), 2, "{reports:?}");
-    let (one, two) = (&reports[0], &reports[1]);
-    let at = |body: &str, s: &str| body.find(s).unwrap_or_else(|| panic!("{s:?} in {body}"));
+        .to_owned();
     assert!(
-        at(one, "## Checkpoints") < at(one, "### Group 1: First file")
-            && at(one, "### Group 1: First file") < at(one, report),
-        "{one}"
+        !body.contains("Checkpoints") && !body.contains(report),
+        "{body}"
     );
-    assert!(!one.contains("### Group 2"), "{one}");
-    assert!(
-        at(two, "### Group 2: Second file") < at(two, "- Add b"),
-        "{two}"
-    );
-    at(two, &format!("CI at `{}`: green", &head[..10]));
-    // The description as last written (the last close's edit may change only the title).
-    let body = shared
-        .lock()
-        .unwrap()
-        .writes
-        .iter()
-        .rev()
-        .find_map(|(c, b)| {
-            (c.contains("/pulls"))
-                .then(|| b["body"].as_str().map(str::to_owned))
-                .flatten()
-        })
-        .unwrap();
-    assert!(!body.contains("Checkpoints"), "{body}");
 }
 
 /// finish_group runs Close's commit checks before it pushes: a commit Close would refuse never reaches the goal's PR,

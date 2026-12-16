@@ -282,6 +282,7 @@ impl TerminalService for TerminalSvc {
             Purpose::Plan | Purpose::Group => {
                 self.goals.cancel_group(&id).await.map_err(app_error)?
             }
+            Purpose::Describe => self.goals.describe_ended(&id).await.map_err(app_error)?,
             _ => {}
         }
         Response::ok(CancelSessionResponse::default())
@@ -348,6 +349,9 @@ impl TerminalService for TerminalSvc {
             return Response::ok(CloseSessionResponse::default());
         }
         self.end(&id, "closed").await?;
+        if purpose == Purpose::Describe {
+            self.goals.describe_ended(&id).await.map_err(app_error)?;
+        }
         Response::ok(CloseSessionResponse::default())
     }
 

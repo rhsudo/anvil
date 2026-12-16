@@ -368,7 +368,7 @@ let merged = false;
 let ciFailed = false;
 const job = { id: 90, run_id: 9, name: 'test', status: 'failure', attempt: 1, steps: [] };
 const pulls: Record<string, unknown>[] = [];
-/** The comments posted on the goal's PR: each group's report at its close. */
+/** The comments posted on the goal's PR: none, a group's report stays on the goal page. */
 const comments: string[] = [];
 
 test.beforeAll(async () => {
@@ -495,19 +495,15 @@ test('with origin on Forgejo, one PR and one session run both groups, each with 
 		await page.goto(`/local/terminal?id=${encodeURIComponent(two)}`);
 		expect(await buildApprovedPlan(page, 2, ['2'], ['- [ ] Write b.txt beside made.txt — verify: evidence'])).toBe(builder);
 
-		// One PR for the goal, opened when group 1 started (`WIP:` while group 2 runs). Its description is the goal;
-		// group 1's close posted its report (checkpoint and verdicts) as a comment.
+		// One PR for the goal, opened when group 1 started (`WIP:` while group 2 runs). Its description is a
+		// placeholder, and group 1's close posted no comment: its checkpoint and verdicts stay on the goal page.
 		expect(pulls).toHaveLength(1);
 		expect(String(pulls[0].title)).toBe('WIP: Add the file');
 		const branch = String(pulls[0].head);
 		expect(pulls[0].base).toBe('main');
 		expect(String(pulls[0].body)).not.toContain('## Checkpoints');
-		expect(comments).toHaveLength(1);
-		const report = comments[0];
-		expect(report).toContain('Adds made.txt.');
-		expect(report).toContain('### Group 1: The file');
-		expect(report).toContain('## Verdicts');
-		expect(report).toContain(VERDICTS);
+		expect(String(pulls[0].body)).not.toContain('## Groups');
+		expect(comments).toHaveLength(0);
 		expect(git(bare, 'rev-parse', branch)).toBe(git(dir, 'rev-parse', branch));
 		await page.getByRole('link', { name: 'Open the goal' }).click();
 		await expect(groups.first()).toContainText('closed');
