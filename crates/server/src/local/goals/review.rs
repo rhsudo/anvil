@@ -5,7 +5,6 @@
 //! in the group's checkpoint, so `record_verdicts`, the merge gates and the PR's text read them unchanged.
 
 use super::*;
-use crate::local::terminals::REVIEW;
 use anvil_core::ai::review::{Finding, findings_markdown, validate};
 
 /// A fact's verdict, as a review session records it.
@@ -190,7 +189,7 @@ impl HandleCall<goal::StartReview> for GoalsServer {
                 command,
                 model,
                 size: (0, 0),
-                purpose: REVIEW.to_owned(),
+                purpose: Purpose::Review,
                 issue_type: String::new(),
                 resume: String::new(),
             }))

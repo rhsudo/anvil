@@ -9,6 +9,7 @@ import { scratch } from "./scratch.ts";
 import { toSessionPage } from "./dock.ts";
 import {
   api,
+  buildApprovedPlan,
   repo as goalRepo,
   say as goalSay,
   screen as goalScreen,
@@ -590,6 +591,11 @@ Facts: 1, 2
       .getByRole("button", { name: "Start goal with Claude Code" })
       .click();
     sessions.push(await toSessionPage(page));
+    sessions.push(
+      await buildApprovedPlan(page, 1, ["1", "2"], [
+        "- [ ] Make made.txt — verify: `test -f made.txt`",
+      ]),
+    );
     await expect(goalScreen(page)).toContainText("Use the group-session skill");
     await goalSay(page, "make made.txt");
     await goalSay(page, "commit Add made.txt");

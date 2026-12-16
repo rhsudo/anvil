@@ -105,17 +105,54 @@ fn prompt_title(prompt: &str) -> String {
     }
 }
 
-/// A New issue session (goals/new-issue): its CLI gets Anvil's own config directory and MCP token.
-pub const ISSUE: &str = "issue";
-/// A goal setup session (goals/group-sessions): Anvil's CLI directory, the goal-setup skill and its MCP tools.
-pub const SETUP: &str = "setup";
-/// A goal's group session (goals/group-sessions): in the group's worktree, with the group-session skill and tools.
-pub const GROUP: &str = "group";
-/// A group's review session (.ai/review-session.md): started by finish_group in the group's worktree, fenced like setup
-/// (it changes no files and builds nothing), reviewing the group's own commits and facts.
-pub const REVIEW: &str = "review";
-/// A repository's session: one per CLI per repository, started by the reader, driving goals and groups itself.
-pub const REPO: &str = "repo";
+/// What a session is for, kept as its `terminals.purpose` text: parsed once where a row or the wire gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Purpose {
+    /// An ordinary session the reader started: the reader's own CLI setup.
+    Ordinary,
+    /// A New issue session (goals/new-issue): its CLI gets Anvil's own config directory and MCP token.
+    Issue,
+    /// A goal setup session (goals/group-sessions): Anvil's CLI directory, the goal-setup skill and its MCP tools.
+    Setup,
+    /// A group's plan session (.ai/plan-stage.md): the group's first stage, in its worktree, fenced like setup. It
+    /// reads the code and the web (the reader's research MCP servers) and proposes the group's plan with propose_steps.
+    Plan,
+    /// A goal's group session (goals/group-sessions): in the group's worktree, with the group-session skill and tools.
+    Group,
+    /// A group's review session (.ai/review-session.md): started by finish_group in the group's worktree, fenced like
+    /// setup (it changes no files and builds nothing), reviewing the group's own commits and facts.
+    Review,
+    /// A repository's session: one per CLI per repository, started by the reader, driving goals and groups itself.
+    Repo,
+}
+
+impl Purpose {
+    pub const ALL: [Purpose; 7] = [
+        Purpose::Ordinary,
+        Purpose::Issue,
+        Purpose::Setup,
+        Purpose::Plan,
+        Purpose::Group,
+        Purpose::Review,
+        Purpose::Repo,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Purpose::Ordinary => "",
+            Purpose::Issue => "issue",
+            Purpose::Setup => "setup",
+            Purpose::Plan => "plan",
+            Purpose::Group => "group",
+            Purpose::Review => "review",
+            Purpose::Repo => "repo",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Purpose> {
+        Purpose::ALL.into_iter().find(|p| p.as_str() == s)
+    }
+}
 
 /// A group session's step, for its aside: session, goal, id, text, verify, done, output, and what its group's
 /// finish_group runs now.
@@ -235,7 +272,7 @@ impl Terminals {
             .iter()
             .find(|s| {
                 s.running
-                    && s.purpose == REPO
+                    && s.purpose == Purpose::Repo.as_str()
                     && s.kind == kind.as_str()
                     && same_folder(&s.cwd, repo)
             })
@@ -320,7 +357,7 @@ impl Terminals {
 
     /// A running session with this purpose: its kind and folder. Anything else (unknown, ended, another purpose) is
     /// `None`.
-    pub async fn purpose_session(&self, id: &str, purpose: &str) -> Option<(Kind, String)> {
+    pub async fn purpose_session(&self, id: &str, purpose: Purpose) -> Option<(Kind, String)> {
         if !self.running(id).await {
             // Right after an Anvil restart nothing is listed yet: ask the helper before refusing.
             self.sync().await;
@@ -332,7 +369,7 @@ impl Terminals {
             "SELECT kind, cwd FROM terminals WHERE id = ? AND purpose = ? AND ended_ms IS NULL",
         )
         .bind(id)
-        .bind(purpose)
+        .bind(purpose.as_str())
         .fetch_optional(&self.shared.pool)
         .await
         .ok()?;
@@ -340,7 +377,7 @@ impl Terminals {
     }
 
     /// A running session Anvil started for an agent (any purpose but a shell): its purpose, CLI and folder.
-    pub async fn agent_session(&self, id: &str) -> Option<(String, Kind, String)> {
+    pub async fn agent_session(&self, id: &str) -> Option<(Purpose, Kind, String)> {
         if !self.running(id).await {
             self.sync().await;
         }
@@ -348,27 +385,30 @@ impl Terminals {
             return None;
         }
         let row: Option<(String, String, String)> = sqlx::query_as(
-            "SELECT purpose, kind, cwd FROM terminals WHERE id = ? AND purpose IN ('', ?, ?, ?, ?, ?) AND kind != 'shell' \
-             AND ended_ms IS NULL",
+            "SELECT purpose, kind, cwd FROM terminals WHERE id = ? AND kind != 'shell' AND ended_ms IS NULL",
         )
         .bind(id)
-        .bind(ISSUE)
-        .bind(SETUP)
-        .bind(GROUP)
-        .bind(REVIEW)
-        .bind(REPO)
         .fetch_optional(&self.shared.pool)
         .await
         .ok()?;
-        row.and_then(|(purpose, kind, cwd)| Some((purpose, Kind::parse(&kind)?, cwd)))
+        row.and_then(|(purpose, kind, cwd)| {
+            Some((Purpose::parse(&purpose)?, Kind::parse(&kind)?, cwd))
+        })
     }
 
     /// A session's purpose and state: `None` when there is no such session.
-    pub async fn purpose_state(&self, id: &str) -> Result<Option<(String, String)>, sqlx::Error> {
-        sqlx::query_as("SELECT purpose, COALESCE(state, '') FROM terminals WHERE id = ?")
-            .bind(id)
-            .fetch_optional(&self.shared.pool)
-            .await
+    pub async fn purpose_state(&self, id: &str) -> Result<Option<(Purpose, String)>, AppError> {
+        let row: Option<(String, String)> =
+            sqlx::query_as("SELECT purpose, COALESCE(state, '') FROM terminals WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.shared.pool)
+                .await?;
+        row.map(|(purpose, state)| {
+            Purpose::parse(&purpose)
+                .map(|p| (p, state))
+                .ok_or_else(|| AppError::Invalid(format!("Unknown purpose: {purpose}")))
+        })
+        .transpose()
     }
 
     /// The Settings › Terminals command for `kind` (empty: the CLI's default).
@@ -376,14 +416,14 @@ impl Terminals {
         command(&self.shared.pool, kind).await
     }
 
-    /// Starts a session as `start` says: in its `cwd`, with `command` the Settings field for an agent CLI and `purpose`
-    /// `ISSUE`, `SETUP`, `GROUP` or empty (a purpose session is supervised from here on). `issue_type` is a New
+    /// Starts a session as `start` says: in its `cwd`, with `command` the Settings field for an agent CLI and its
+    /// `purpose` (any but `Ordinary` is supervised from here on). `issue_type` is a New
     /// issue's bug, work or idea (empty is work), and is refused for any other purpose.
     pub async fn start_session(
         &self,
         mut start: StartSession,
     ) -> Result<TerminalSession, AppError> {
-        if start.purpose == REPO {
+        if start.purpose == Purpose::Repo {
             // One per CLI per repository, whichever of its worktrees it's started from.
             start.cwd = crate::local::main_checkout(&start.cwd).await?;
         }
@@ -463,7 +503,7 @@ pub struct StartSession {
     /// The agent's model (`--model`); empty for the CLI's default.
     pub model: String,
     pub size: (u16, u16),
-    pub purpose: String,
+    pub purpose: Purpose,
     pub issue_type: String,
     /// An ordinary agent session that reopens this conversation of the CLI's, instead of starting one.
     pub resume: String,
@@ -980,9 +1020,10 @@ impl TerminalsServer {
                OR purpose IN ('group', 'repo') AND EXISTS (\
                  SELECT 1 FROM goal_groups gg WHERE gg.session_id = terminals.id AND gg.state = 'running' \
                  AND gg.finished_head != '' AND gg.finishing = '' \
-                 AND EXISTS (SELECT 1 FROM goal_steps st WHERE st.goal_id = gg.goal_id AND st.group_n = gg.n) \
+                 AND EXISTS (SELECT 1 FROM goal_steps st WHERE st.goal_id = gg.goal_id AND st.group_n = gg.n \
+                   AND st.replaced_ms IS NULL) \
                  AND NOT EXISTS (SELECT 1 FROM goal_steps st WHERE st.goal_id = gg.goal_id \
-                   AND st.group_n = gg.n AND st.done_ms IS NULL))), \
+                   AND st.group_n = gg.n AND st.done_ms IS NULL AND st.replaced_ms IS NULL))), \
              COALESCE(CASE purpose \
                WHEN 'issue' THEN (SELECT upper(substr(i.type, 1, 1)) || substr(i.type, 2) || ': ' || i.title \
                  FROM issues i WHERE i.session_id = terminals.id AND i.title <> '' \
@@ -992,20 +1033,25 @@ impl TerminalsServer {
                WHEN 'group' THEN (SELECT CASE WHEN gg.title = g.title THEN 'Group ' || gg.n \
                  ELSE g.title || ' · group ' || gg.n END || ': ' || gg.title \
                  FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id WHERE gg.session_id = terminals.id LIMIT 1) \
+                 WHEN 'plan' THEN (SELECT 'Plan: ' || g.title || ' · group ' || gg.n \
+                 FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id WHERE gg.plan_session_id = terminals.id LIMIT 1) \
                  WHEN 'review' THEN (SELECT 'Review: ' || g.title || ' · group ' || rs.n \
                  FROM review_sessions rs JOIN goals g ON g.id = rs.goal_id WHERE rs.session_id = terminals.id LIMIT 1) \
              END, CASE purpose WHEN 'issue' THEN 'New ' || COALESCE(NULLIF(issue_type, ''), 'issue') \
-               WHEN 'setup' THEN 'Goal setup' WHEN 'group' THEN 'Group' WHEN 'review' THEN 'Review session' \
+               WHEN 'setup' THEN 'Goal setup' WHEN 'group' THEN 'Group' WHEN 'plan' THEN 'Group plan' WHEN 'review' THEN 'Review session' \
                WHEN 'repo' THEN 'Repository: ' || replace(cwd, rtrim(cwd, replace(cwd, '/', '')), '') ELSE '' END) \
              , notify, \
              COALESCE((SELECT g.cwd FROM goals g WHERE g.session_id = terminals.id), \
                (SELECT g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
                 WHERE gg.session_id = terminals.id LIMIT 1), \
                (SELECT g.cwd FROM review_sessions rs JOIN goals g ON g.id = rs.goal_id \
-                WHERE rs.session_id = terminals.id LIMIT 1), cwd), \
+                WHERE rs.session_id = terminals.id LIMIT 1), \
+               (SELECT g.cwd FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+                WHERE gg.plan_session_id = terminals.id LIMIT 1), cwd), \
              COALESCE((SELECT rs.goal_id FROM review_sessions rs WHERE rs.session_id = terminals.id LIMIT 1), \
                (SELECT gg.goal_id FROM goal_groups gg WHERE gg.session_id = terminals.id \
                 ORDER BY gg.state = 'running' DESC, gg.n DESC LIMIT 1), \
+               (SELECT gg.goal_id FROM goal_groups gg WHERE gg.plan_session_id = terminals.id LIMIT 1), \
                (SELECT g.id FROM goals g WHERE g.session_id = terminals.id AND terminals.purpose = 'setup' LIMIT 1), \
                '') \
              FROM terminals ORDER BY started_ms DESC",
@@ -1025,6 +1071,7 @@ impl TerminalsServer {
                 "SELECT gg.session_id, gg.goal_id, st.id, st.text, st.verify, st.done_ms, st.output, gg.finishing, \
                  COALESCE(gg.worktree, ''), gg.verifying \
                  FROM goal_groups gg JOIN goal_steps st ON st.goal_id = gg.goal_id AND st.group_n = gg.n \
+                 AND st.replaced_ms IS NULL \
                  WHERE gg.session_id IS NOT NULL AND (gg.state = 'running' OR NOT EXISTS (\
                    SELECT 1 FROM terminals t WHERE t.id = gg.session_id AND t.purpose = 'repo')) \
                  AND gg.n = (SELECT MAX(g2.n) FROM goal_groups g2 \
@@ -1158,35 +1205,25 @@ impl TerminalsServer {
         }: StartSession,
         me: &Ctx<Self>,
     ) -> Result<TerminalSession, AppError> {
-        let (kind, cwd, prompt, command, purpose) = (
+        let (kind, cwd, prompt, command) = (
             kind.as_str(),
             cwd.as_str(),
             prompt.as_str(),
             command.as_str(),
-            purpose.as_str(),
         );
         let kind = Kind::parse(kind)
             .ok_or_else(|| AppError::Invalid(format!("Unknown terminal kind: {kind}")))?;
-        let purpose = match purpose {
-            "" => "",
-            ISSUE | SETUP | GROUP | REVIEW | REPO if kind == Kind::Shell => {
-                return Err(AppError::Invalid(
-                    "A shell cannot run a New issue, goal setup, group, review or repository session.".into(),
-                ));
-            }
-            ISSUE => ISSUE,
-            SETUP => SETUP,
-            GROUP => GROUP,
-            REVIEW => REVIEW,
-            REPO => REPO,
-            other => return Err(AppError::Invalid(format!("Unknown purpose: {other}"))),
-        };
+        if purpose != Purpose::Ordinary && kind == Kind::Shell {
+            return Err(AppError::Invalid(
+                "A shell cannot run a New issue, goal setup, plan, group, review or repository session.".into(),
+            ));
+        }
         // New issue's type sets how much its session asks; a correction comes from its goal's page, not here.
         let issue_type = match (purpose, issue_type.as_str()) {
-            (ISSUE, "" | "work") => "work",
-            (ISSUE, "bug") => "bug",
-            (ISSUE, "idea") => "idea",
-            (ISSUE, other) => {
+            (Purpose::Issue, "" | "work") => "work",
+            (Purpose::Issue, "bug") => "bug",
+            (Purpose::Issue, "idea") => "idea",
+            (Purpose::Issue, other) => {
                 return Err(AppError::Invalid(format!(
                     "A New issue is a bug, work or idea, not {other:?}."
                 )));
@@ -1201,7 +1238,7 @@ impl TerminalsServer {
         if !Path::new(cwd).is_dir() {
             return Err(AppError::Invalid(format!("Not a folder: {cwd}")));
         }
-        if purpose == REPO {
+        if purpose == Purpose::Repo {
             let running: Option<String> = sqlx::query_scalar(
                 // Paused counts: Pause ends its CLI (and so `ended_ms`), but Resume brings it back.
                 // One per CLI: each keeps its own conversations, so a Claude Code and a pi session run side by side.
@@ -1239,7 +1276,7 @@ impl TerminalsServer {
         };
         // A New issue session opens on the skill, with the reader's problem as their first words. The row keeps
         // what the reader wrote.
-        let first = if purpose == ISSUE {
+        let first = if purpose == Purpose::Issue {
             format!(
                 "Use the new-issue skill. Type: {issue_type}. The problem, in my words:\n\n{prompt}"
             )
@@ -1249,7 +1286,7 @@ impl TerminalsServer {
         // A conversation reopened: the CLI's own id, the session's from now on (its Resume reopens it again).
         let resume = resume.trim();
         if !resume.is_empty()
-            && (!matches!(purpose, "" | REPO)
+            && (!matches!(purpose, Purpose::Ordinary | Purpose::Repo)
                 || !resume
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
@@ -1284,14 +1321,14 @@ impl TerminalsServer {
             .bind(prompt)
             .bind(agent_session)
             .bind(now_ms())
-            .bind(purpose)
-            .bind((!purpose.is_empty()).then_some("running"))
+            .bind(purpose.as_str())
+            .bind((purpose != Purpose::Ordinary).then_some("running"))
             .bind(issue_type)
             .bind(model.trim())
             .execute(&self.shared.pool)
             .await?;
         }
-        if !purpose.is_empty() {
+        if purpose != Purpose::Ordinary {
             self.supervise_one(id.clone(), me).await;
         }
         self.publish().await;
@@ -1358,14 +1395,16 @@ impl TerminalsServer {
             return Err(AppError::Precondition(format!("Its folder is gone: {cwd}")));
         }
         let kind = Kind::parse(&kind).unwrap_or(Kind::Shell);
+        let purpose = Purpose::parse(&purpose)
+            .ok_or_else(|| AppError::Invalid(format!("Unknown purpose: {purpose}")))?;
         let command = command(&self.shared.pool, kind).await?;
         let argv = self.with_anvil(
             kind,
-            &purpose,
+            purpose,
             Path::new(&cwd),
             resume_argv(kind, &command, &model, &agent).map_err(AppError::Precondition)?,
         );
-        let env = self.env(kind, &purpose, Path::new(&cwd), id)?;
+        let env = self.env(kind, purpose, Path::new(&cwd), id)?;
         self.spawn(id, &argv, &cwd, (0, 0), env).await?;
         sqlx::query(
             "UPDATE terminals SET ended_ms = NULL, exit_code = 0, argv = ?, started_ms = ? WHERE id = ?",
@@ -1480,14 +1519,14 @@ impl TerminalsServer {
     fn env(
         &self,
         kind: Kind,
-        purpose: &str,
+        purpose: Purpose,
         cwd: &Path,
         id: &str,
     ) -> Result<Vec<(String, String)>, AppError> {
         Ok(match (kind, purpose) {
             (Kind::Shell, _) => vec![],
-            (_, "") => self.shared.cli.terminal_env(id),
-            (_, REPO) => self.shared.cli.repo_env(kind, id),
+            (_, Purpose::Ordinary) => self.shared.cli.terminal_env(id),
+            (_, Purpose::Repo) => self.shared.cli.repo_env(kind, id),
             _ => {
                 self.shared
                     .cli
@@ -1503,13 +1542,13 @@ impl TerminalsServer {
     fn with_anvil(
         &self,
         kind: Kind,
-        purpose: &str,
+        purpose: Purpose,
         cwd: &Path,
         mut argv: Vec<String>,
     ) -> Vec<String> {
         let added = match purpose {
-            "" => self.shared.cli.terminal_args(kind),
-            REPO => self.shared.cli.repo_args(kind),
+            Purpose::Ordinary => self.shared.cli.terminal_args(kind),
+            Purpose::Repo => self.shared.cli.repo_args(kind),
             _ => self.shared.cli.purpose_args(kind, purpose, cwd),
         };
         if !argv.is_empty() {

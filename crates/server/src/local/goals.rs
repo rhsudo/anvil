@@ -13,8 +13,8 @@ use std::collections::{HashMap, HashSet};
 use crate::actors::AppError;
 use crate::local::issues::Issues;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
-use crate::local::proposals::{Answer, Board};
-use crate::local::terminals::{SETUP, StartSession, Terminals};
+use crate::local::proposals::{Answer, Board, ProposalKind};
+use crate::local::terminals::{Purpose, StartSession, Terminals};
 use crate::otp::{CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1::{
     Decision, GetGoalResponse, Goal, GoalCorrection, GoalDeviation, GoalGroup, GoalHistoryLine,
@@ -256,7 +256,7 @@ async fn approve_verify(
         proposal["verify"].as_str().unwrap_or_default(),
     );
     sqlx::query(
-        "UPDATE goal_steps SET verify = ? WHERE goal_id = ? AND id = ? AND done_ms IS NULL",
+        "UPDATE goal_steps SET verify = ? WHERE goal_id = ? AND id = ? AND done_ms IS NULL AND replaced_ms IS NULL",
     )
     .bind(verify)
     .bind(goal)
@@ -282,16 +282,26 @@ async fn approve_steps(
         return Ok(());
     };
     let n = draft["group"].as_i64().unwrap_or_default();
-    let has: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM goal_steps WHERE goal_id = ? AND group_n = ?)",
+    if steps.is_empty() {
+        return Ok(());
+    }
+    // The plan session's steps replace the group's (the outline the goal's setup wrote, or a restarted group's earlier
+    // plan): they are planned against the code as it is, a correction's steps included. The replaced ones are kept.
+    let outline: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM goal_steps WHERE goal_id = ? AND group_n = ? AND replaced_ms IS NULL ORDER BY rowid",
     )
     .bind(goal)
     .bind(n)
-    .fetch_one(&mut **tx)
+    .fetch_all(&mut **tx)
     .await?;
-    if has || steps.is_empty() {
-        return Ok(());
-    }
+    sqlx::query(
+        "UPDATE goal_steps SET replaced_ms = ? WHERE goal_id = ? AND group_n = ? AND replaced_ms IS NULL",
+    )
+    .bind(now_ms())
+    .bind(goal)
+    .bind(n)
+    .execute(&mut **tx)
+    .await?;
     for s in &steps {
         sqlx::query(
             "INSERT INTO goal_steps (goal_id, group_n, id, text, verify) VALUES (?, ?, ?, ?, ?)",
@@ -308,7 +318,7 @@ async fn approve_steps(
         subject: Subject::Goal,
         id: goal,
         action: "steps",
-        from: Value::Null,
+        from: json!({ "group": n, "steps": outline }),
         to: json!({ "group": n, "steps": steps.iter().map(|s| &s.id).collect::<Vec<_>>() }),
     };
     ledger::record(tx, &Actor::Reader, change).await
@@ -375,8 +385,9 @@ pub async fn driving(pool: &SqlitePool, session: &str) -> Result<Option<Driving>
     if setup {
         return Ok(Some(Driving::Setup));
     }
+    // Its own, or one whose plan session plans it for this session to build.
     let group: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE session_id = ? AND state = 'running')",
+        "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE (session_id = ?1 OR driver = ?1) AND state = 'running')",
     )
     .bind(session)
     .fetch_one(pool)
@@ -877,8 +888,9 @@ impl Goals {
             kind: kind.to_owned(),
             driver: Some(session.to_owned()),
         };
-        self.server.send(msg).await.map_err(down)??;
-        self.group_status(session).await
+        // The group's plan session holds it until its plan is approved: the status is the group's, read through it.
+        let plan = self.server.send(msg).await.map_err(down)??;
+        self.group_status(&plan).await
     }
 
     /// finish_group's review: a review session for group `n` at `head` (.ai/review-session.md). Its id.
@@ -969,15 +981,6 @@ impl Goals {
             id: id.to_owned(),
             evidence: evidence.to_owned(),
             ask: ask.to_owned(),
-        };
-        self.server.send(msg).await.map_err(down)?
-    }
-
-    /// `record_plan`: the session's plan for its group, on the goal page.
-    pub async fn record_plan(&self, session: &str, plan: &str) -> Result<(), AppError> {
-        let msg = goal::RecordPlan {
-            session: session.to_owned(),
-            plan: plan.to_owned(),
         };
         self.server.send(msg).await.map_err(down)?
     }
@@ -1221,10 +1224,6 @@ pub mod goal {
         pub session: String,
         pub text: String,
     }
-    pub struct RecordPlan {
-        pub session: String,
-        pub plan: String,
-    }
     pub struct AddSteps {
         pub session: String,
         pub goal: String,
@@ -1381,7 +1380,6 @@ pub mod goal {
         GroupStatus => Result<Value, AppError>, timeout = INFINITY;
         CompleteStep => Result<(bool, String), AppError>, timeout = INFINITY;
         RecordDeviation => Result<(), AppError>, timeout = INFINITY;
-        RecordPlan => Result<(), AppError>, timeout = INFINITY;
         AddSteps => Result<Vec<String>, AppError>, timeout = INFINITY;
         FinishBegin => Result<super::group::finish::Job, AppError>, timeout = INFINITY;
         FinishStep => Result<(), AppError>, timeout = INFINITY;
@@ -1855,7 +1853,7 @@ impl GoalsServer {
                     command,
                     model: model.to_owned(),
                     size: (0, 0),
-                    purpose: SETUP.to_owned(),
+                    purpose: Purpose::Setup,
                     issue_type: String::new(),
                     resume: String::new(),
                 })
@@ -2090,22 +2088,26 @@ impl GoalsServer {
         markdown: &str,
         json: &Value,
     ) -> Result<i64, AppError> {
-        // The same content as the latest of its kind is that proposal again (a call open across a restart, made
-        // again): it is reattached to, not made twice, and its decision, if any, is the answer. A denied one made again
-        // unchanged is a new proposal: the reader looks again.
-        let last: Option<(i64, String, String)> = sqlx::query_as(
-            "SELECT n, markdown, COALESCE(json_extract(json, '$.decision'), '') FROM goal_stages \
+        // The same content from the same session as the latest of its kind is that proposal again (a call open across a
+        // restart, made again): it is reattached to, not made twice, and its decision, if any, is the answer. A denied
+        // one made again unchanged is a new proposal: the reader looks again. So is one from another session (a group
+        // started again plans anew).
+        let last: Option<(i64, String, String, String)> = sqlx::query_as(
+            "SELECT n, markdown, COALESCE(json_extract(json, '$.decision'), ''), \
+             COALESCE(json_extract(json, '$.session'), '') FROM goal_stages \
              WHERE goal_id = ? AND stage = ? ORDER BY n DESC LIMIT 1",
         )
         .bind(goal)
         .bind(stage)
         .fetch_optional(self.pool())
         .await?;
-        if let Some((n, _, _)) =
-            last.filter(|(_, md, decision)| md == markdown && decision != "denied")
+        if let Some((n, ..)) = last
+            .filter(|(_, md, decision, by)| md == markdown && decision != "denied" && by == session)
         {
             return Ok(n);
         }
+        let mut json = json.clone();
+        json["session"] = json!(session);
         let mut tx = crate::begin(self.pool()).await?;
         let n: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(n), 0) + 1 FROM goal_stages WHERE goal_id = ? AND stage = ?",
@@ -2255,11 +2257,18 @@ impl GoalsServer {
             .collect())
     }
 
-    fn put_up(&self, session: &str, goal: &str, kind: &str, n: i64, p: Proposal) -> Proposal {
+    fn put_up(
+        &self,
+        session: &str,
+        goal: &str,
+        kind: ProposalKind,
+        n: i64,
+        p: Proposal,
+    ) -> Proposal {
         Proposal {
             session_id: session.to_owned(),
             goal_id: goal.to_owned(),
-            kind: kind.to_owned(),
+            kind: kind.as_str().to_owned(),
             n: n as i32,
             ..p
         }
@@ -2350,7 +2359,7 @@ impl GoalsServer {
         Ok(self.put_up(
             session,
             &goal,
-            "interview",
+            ProposalKind::Interview,
             n,
             Proposal {
                 title: "Interview".into(),
@@ -2409,7 +2418,7 @@ impl GoalsServer {
         Ok(self.put_up(
             session,
             &goal,
-            "facts",
+            ProposalKind::Facts,
             n,
             Proposal {
                 title: "Facts".into(),
@@ -2466,7 +2475,7 @@ impl GoalsServer {
         Ok(self.put_up(
             session,
             &goal,
-            "plan",
+            ProposalKind::Plan,
             n,
             Proposal {
                 title: "Plan".into(),
@@ -2488,12 +2497,12 @@ impl GoalsServer {
         by: &Actor,
     ) -> Result<(), AppError> {
         let w = word(decision).ok_or_else(|| AppError::Invalid("Choose a decision.".into()))?;
-        let Some(p) = self
-            .board
-            .get(session)
-            .await?
-            .filter(|p| p.kind != "issue" && p.kind != "itsaplan")
-        else {
+        let Some(p) = self.board.get(session).await?.filter(|p| {
+            !matches!(
+                ProposalKind::of(p),
+                None | Some(ProposalKind::Issue | ProposalKind::Itsaplan)
+            )
+        }) else {
             return Err(AppError::Precondition(
                 "No goal proposal is waiting in that session.".into(),
             ));
@@ -2534,10 +2543,10 @@ impl GoalsServer {
             to: json!({ "decision": w, "feedback": feedback.trim() }),
         };
         ledger::record(&mut tx, by, change).await?;
-        if p.kind == "draft" && w.starts_with("approved") {
+        if ProposalKind::of(&p) == Some(ProposalKind::Draft) && w.starts_with("approved") {
             approve_steps(&mut tx, &p.goal_id, &record["proposal"]).await?;
         }
-        if p.kind == "verify" && w.starts_with("approved") {
+        if ProposalKind::of(&p) == Some(ProposalKind::Verify) && w.starts_with("approved") {
             approve_verify(&mut tx, &p.goal_id, &record["proposal"], by).await?;
         }
         self.ledger.commit(tx).await?;
@@ -2551,17 +2560,19 @@ impl GoalsServer {
                 "No goal proposal is waiting in that session.".into(),
             ));
         }
+        // A group's approved plan goes to the session that builds it.
+        if ProposalKind::of(&p) == Some(ProposalKind::Draft) && w.starts_with("approved") {
+            let group = record["proposal"]["group"].as_i64().unwrap_or_default();
+            let markdown = record["proposal"]["markdown"].as_str().unwrap_or_default();
+            self.start_act(session, &p.goal_id, group, markdown).await?;
+        }
         // The reader decides the plan and the pull request, nothing in between: a setup is done once its plan is
         // approved, with no Close. A repository session goes on; a setup session has nothing left to do, so it ends.
-        if p.kind == "plan" && w.starts_with("approved") {
-            let purpose: Option<String> =
-                sqlx::query_scalar("SELECT purpose FROM terminals WHERE id = ?")
-                    .bind(session)
-                    .fetch_optional(self.pool())
-                    .await?;
-            match purpose.as_deref() {
-                Some(super::terminals::REPO) => self.close_setup(session).await?,
-                Some(SETUP) => {
+        if ProposalKind::of(&p) == Some(ProposalKind::Plan) && w.starts_with("approved") {
+            let purpose = self.terminals.purpose_state(session).await?;
+            match purpose.map(|(p, _)| p) {
+                Some(Purpose::Repo) => self.close_setup(session).await?,
+                Some(Purpose::Setup) => {
                     self.close_setup(session).await?;
                     self.terminals.end(session, "closed").await?;
                 }
@@ -3022,7 +3033,7 @@ impl GoalsServer {
         .await?;
         let steps: Vec<StepRow> = sqlx::query_as(
             "SELECT group_n, id, text, verify, done_ms, output, ticked_reason, ticked_by, ticked_command FROM goal_steps WHERE goal_id = ? \
-             ORDER BY group_n, CAST(substr(id, instr(id, '.') + 1) AS INTEGER)",
+             AND replaced_ms IS NULL ORDER BY group_n, CAST(substr(id, instr(id, '.') + 1) AS INTEGER)",
         )
         .bind(id)
         .fetch_all(self.pool())
@@ -3267,7 +3278,7 @@ pub fn export(got: &GetGoalResponse) -> String {
 }
 
 /// The tool's answer to the agent for a goal proposal of `kind`, in the words the skill expects.
-pub fn reply(kind: &str, answer: &Answer) -> String {
+pub fn reply(kind: ProposalKind, answer: &Answer) -> String {
     let Answer::Decided {
         decision,
         feedback,
@@ -3285,7 +3296,7 @@ pub fn reply(kind: &str, answer: &Answer) -> String {
         }
     };
     match (kind, *decision) {
-        ("interview", _) => {
+        (ProposalKind::Interview, _) => {
             let mut out = String::from("answered: the reader's answers. Act on every one, notes included.\n");
             for a in result["answers"].as_array().into_iter().flatten() {
                 out += &format!(
@@ -3299,7 +3310,7 @@ pub fn reply(kind: &str, answer: &Answer) -> String {
             }
             with_feedback(out)
         }
-        ("facts", Decision::DECISION_APPROVE | Decision::DECISION_APPROVE_WITH_FEEDBACK) => {
+        (ProposalKind::Facts, Decision::DECISION_APPROVE | Decision::DECISION_APPROVE_WITH_FEEDBACK) => {
             let mut out = String::from(
                 "accepted: the reader accepted these facts (edits included). Name them by id in the plan's \
                  Facts lines; every fact must be in a group.\n\n",
@@ -3316,37 +3327,37 @@ pub fn reply(kind: &str, answer: &Answer) -> String {
             }
             with_feedback(out)
         }
-        ("facts", _) => with_feedback(
+        (ProposalKind::Facts, _) => with_feedback(
             "revise: the reader commented on the facts. Revise them with the feedback and call propose_facts \
              again."
                 .into(),
         ),
-        ("draft", Decision::DECISION_APPROVE | Decision::DECISION_APPROVE_WITH_FEEDBACK) => with_feedback(
-            "approved: your plan's step lines are the group's steps now. Work them in order and complete_step each \
-             (group_status lists them)."
+        (ProposalKind::Draft, Decision::DECISION_APPROVE | Decision::DECISION_APPROVE_WITH_FEEDBACK) => with_feedback(
+            "approved: your plan's steps are the group's steps now, and Anvil hands the plan to the session that \
+             builds it. Your work is done: this session ends."
                 .into(),
         ),
-        ("draft", _) => with_feedback(
+        (ProposalKind::Draft, _) => with_feedback(
             "denied: revise the plan with the reader's feedback and call propose_steps again. Change nothing until \
              it's approved."
                 .into(),
         ),
-        ("verify", Decision::DECISION_APPROVE | Decision::DECISION_APPROVE_WITH_FEEDBACK) => with_feedback(
+        (ProposalKind::Verify, Decision::DECISION_APPROVE | Decision::DECISION_APPROVE_WITH_FEEDBACK) => with_feedback(
             "approved: the step's verify is the corrected command now. Call complete_step for it: Anvil runs the \
              new command."
                 .into(),
         ),
-        ("verify", _) => with_feedback(
+        (ProposalKind::Verify, _) => with_feedback(
             "denied: the step keeps its approved verify. Make that one pass, or propose a correction again with the \
              feedback."
                 .into(),
         ),
-        ("plan", Decision::DECISION_APPROVE) => {
+        (ProposalKind::Plan, Decision::DECISION_APPROVE) => {
             "approved: the reader approved the plan. In a repository session the goal is ready now: go on with \
              group_start. In a setup session Anvil started, you're done: Anvil stored the plan and ends this session."
                 .into()
         }
-        ("plan", Decision::DECISION_APPROVE_WITH_FEEDBACK) => with_feedback(
+        (ProposalKind::Plan, Decision::DECISION_APPROVE_WITH_FEEDBACK) => with_feedback(
             "approved with feedback: the reader approved the plan; their feedback is kept with it. Stop here; do \
              not propose again."
                 .into(),

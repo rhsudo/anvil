@@ -598,7 +598,12 @@ async fn after_an_anvil_restart_a_running_issue_session_can_propose_at_once() {
     let _root = anvil_server::otp::Root::start(Default::default(), vec![restarted.child_spec()])
         .await
         .unwrap();
-    assert!(restarted.purpose_session(&session, "issue").await.is_some());
+    assert!(
+        restarted
+            .purpose_session(&session, anvil_server::local::terminals::Purpose::Issue)
+            .await
+            .is_some()
+    );
 }
 
 #[tokio::test]

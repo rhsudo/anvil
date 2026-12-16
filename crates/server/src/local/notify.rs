@@ -15,7 +15,7 @@ use crate::actors::AppError;
 use crate::local::goals::Goals;
 use crate::local::issues::Issues;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
-use crate::local::terminals::{REPO, Terminals};
+use crate::local::terminals::{Purpose, Terminals};
 use crate::otp::{
     CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY, Reply,
 };
@@ -388,7 +388,11 @@ impl NotifyServer {
         };
         let proposals = self.issues.watch().borrow().proposals.clone();
         let sessions = self.terminals.watch().borrow().sessions.clone();
-        for p in proposals.iter().filter(|p| p.kind != "itsaplan") {
+        use crate::local::proposals::ProposalKind;
+        for p in proposals
+            .iter()
+            .filter(|p| ProposalKind::of(p) != Some(ProposalKind::Itsaplan))
+        {
             let key = format!("{}:{}", p.session_id, p.n);
             let Some(s) = sessions.iter().find(|s| s.id == p.session_id) else {
                 continue;
@@ -400,13 +404,13 @@ impl NotifyServer {
             if contact == p.session_id || !self.told_proposals.insert(key) {
                 continue;
             }
-            let kind = match p.kind.as_str() {
-                "interview" => "an interview",
-                "facts" => "facts",
-                "plan" => "a goal's plan",
-                "draft" => "a group's plan",
-                "verify" => "a step's verify correction",
-                _ => "an issue proposal",
+            let kind = match ProposalKind::of(p) {
+                Some(ProposalKind::Interview) => "an interview",
+                Some(ProposalKind::Facts) => "facts",
+                Some(ProposalKind::Plan) => "a goal's plan",
+                Some(ProposalKind::Draft) => "a group's plan",
+                Some(ProposalKind::Verify) => "a step's verify correction",
+                Some(ProposalKind::Issue | ProposalKind::Itsaplan) | None => "an issue proposal",
             };
             self.contacts.insert(contact.clone());
             self.pending.entry(contact).or_default().push(format!(
@@ -570,8 +574,9 @@ impl NotifyServer {
                 .await
                 .ok()
                 .flatten();
-        on.is_some_and(|(purpose, notify)| purpose == REPO && notify)
-            && self.terminals.running(session).await
+        on.is_some_and(|(purpose, notify)| {
+            Purpose::parse(&purpose) == Some(Purpose::Repo) && notify
+        }) && self.terminals.running(session).await
     }
 
     async fn seen(&self, g: &Watched) -> Result<Seen, AppError> {

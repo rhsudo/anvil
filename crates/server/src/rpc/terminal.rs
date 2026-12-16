@@ -1,5 +1,5 @@
 use super::*;
-use crate::local::terminals::StartSession;
+use crate::local::terminals::{Purpose, StartSession};
 
 pub struct TerminalSvc {
     pub terminals: crate::local::terminals::Terminals,
@@ -11,11 +11,11 @@ pub struct TerminalSvc {
 
 impl TerminalSvc {
     /// The session's purpose and state; refused when there is no such session.
-    async fn purpose_state(&self, id: &str) -> Result<(String, String), ConnectError> {
+    async fn purpose_state(&self, id: &str) -> Result<(Purpose, String), ConnectError> {
         self.terminals
             .purpose_state(id)
             .await
-            .map_err(internal)?
+            .map_err(app_error)?
             .ok_or_else(|| app_error(AppError::Invalid("No such session.".into())))
     }
 
@@ -25,9 +25,9 @@ impl TerminalSvc {
         id: &str,
         states: &[&str],
         why: &str,
-    ) -> Result<String, ConnectError> {
+    ) -> Result<Purpose, ConnectError> {
         let (purpose, state) = self.purpose_state(id).await?;
-        if purpose.is_empty() || !states.contains(&state.as_str()) {
+        if purpose == Purpose::Ordinary || !states.contains(&state.as_str()) {
             return Err(app_error(AppError::Precondition(why.into())));
         }
         Ok(purpose)
@@ -73,8 +73,11 @@ impl TerminalService for TerminalSvc {
         request: ServiceRequest<'_, StartTerminalRequest>,
     ) -> ServiceResult<StartTerminalResponse> {
         let r = request.to_owned_message();
-        // A group session needs its worktree and goal: only Start group (GoalService) makes one.
-        if r.purpose == crate::local::terminals::GROUP {
+        let purpose = Purpose::parse(&r.purpose).ok_or_else(|| {
+            app_error(AppError::Invalid(format!("Unknown purpose: {}", r.purpose)))
+        })?;
+        // A plan or group session needs its worktree and goal: only Start group (GoalService) makes one.
+        if matches!(purpose, Purpose::Plan | Purpose::Group) {
             return Err(app_error(AppError::Invalid(
                 "Start a group from its goal's page.".into(),
             )));
@@ -97,7 +100,7 @@ impl TerminalService for TerminalSvc {
                 command,
                 model: String::new(),
                 size,
-                purpose: r.purpose,
+                purpose,
                 issue_type: r.issue_type,
                 resume: r.resume,
             })
@@ -137,7 +140,7 @@ impl TerminalService for TerminalSvc {
     ) -> ServiceResult<ResumeTerminalResponse> {
         let id = request.to_owned_message().id;
         // A purpose session is resumed with ResumeSession; this would revive a closed or cancelled one.
-        if !self.purpose_state(&id).await?.0.is_empty() {
+        if self.purpose_state(&id).await?.0 != Purpose::Ordinary {
             return Err(app_error(AppError::Precondition(
                 "Use Resume on the session's page.".into(),
             )));
@@ -211,8 +214,8 @@ impl TerminalService for TerminalSvc {
         let id = request.to_owned_message().id;
         let (purpose, state) = self.purpose_state(&id).await?;
         // A repository session also comes back after Cancel ended it: it's the repository's, not one piece of work's.
-        let repo = purpose == crate::local::terminals::REPO;
-        if purpose.is_empty() || !(state == "paused" || repo && state == "cancelled") {
+        let repo = purpose == Purpose::Repo;
+        if purpose == Purpose::Ordinary || !(state == "paused" || repo && state == "cancelled") {
             return Err(app_error(AppError::Precondition(
                 "Only a paused session, or an ended repository session, can be resumed.".into(),
             )));
@@ -255,7 +258,7 @@ impl TerminalService for TerminalSvc {
                 "That session has already ended.",
             )
             .await?;
-        if purpose == crate::local::terminals::REPO {
+        if purpose == Purpose::Repo {
             // Cancel drops the work the repository session drives and the session goes on; with none, it ends.
             match crate::local::goals::driving(&self.pool, &id)
                 .await
@@ -272,12 +275,11 @@ impl TerminalService for TerminalSvc {
             return Response::ok(CancelSessionResponse::default());
         }
         self.end(&id, "cancelled").await?;
-        match purpose.as_str() {
-            crate::local::terminals::ISSUE => self.issues.discard(&id).await.map_err(app_error)?,
-            crate::local::terminals::SETUP => {
-                self.goals.cancel_setup(&id).await.map_err(app_error)?
-            }
-            crate::local::terminals::GROUP => {
+        match purpose {
+            Purpose::Issue => self.issues.discard(&id).await.map_err(app_error)?,
+            Purpose::Setup => self.goals.cancel_setup(&id).await.map_err(app_error)?,
+            // A group's plan is its first stage: cancelling it cancels the group.
+            Purpose::Plan | Purpose::Group => {
                 self.goals.cancel_group(&id).await.map_err(app_error)?
             }
             _ => {}
@@ -298,7 +300,7 @@ impl TerminalService for TerminalSvc {
                 "That session has already ended.",
             )
             .await?;
-        if purpose == crate::local::terminals::ISSUE {
+        if purpose == Purpose::Issue {
             let issue = self.issues.of_session(&id).await.map_err(app_error)?;
             let Some((issue, progress)) = issue else {
                 return Err(app_error(AppError::Precondition(
@@ -313,13 +315,19 @@ impl TerminalService for TerminalSvc {
             // Saved before the session ends, so a failure leaves everything as it was.
             self.issues.save(&issue).await.map_err(app_error)?;
         }
-        if purpose == crate::local::terminals::SETUP {
+        if purpose == Purpose::Setup {
             self.goals.close_setup(&id).await.map_err(app_error)?;
         }
-        if purpose == crate::local::terminals::GROUP {
+        // Its plan's approval ends it; closing it first would leave its group with no session.
+        if purpose == Purpose::Plan {
+            return Err(app_error(AppError::Precondition(
+                "A plan session ends once its plan is approved: decide it, or Cancel to drop the group.".into(),
+            )));
+        }
+        if purpose == Purpose::Group {
             self.goals.close_group(&id).await.map_err(app_error)?;
         }
-        if purpose == crate::local::terminals::REPO {
+        if purpose == Purpose::Repo {
             // Close finishes the work the repository session drives; the session goes on.
             match crate::local::goals::driving(&self.pool, &id)
                 .await

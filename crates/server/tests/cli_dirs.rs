@@ -6,6 +6,7 @@ use std::path::Path;
 
 use anvil_core::local::terminal::Kind;
 use anvil_server::local::cli_dirs::CliDirs;
+use anvil_server::local::terminals::Purpose;
 use serde_json::{Value, json};
 
 /// The process's HOME: a temporary folder, set once before any test here reads it. Tests run in parallel, so one that
@@ -449,13 +450,13 @@ fn a_pi_purpose_session_gets_its_sandbox_with_the_checkout_denied_only_in_setup(
     let cli = CliDirs::open(data.path()).unwrap();
     let repo = tempfile::tempdir().unwrap();
     std::fs::create_dir(repo.path().join(".git")).unwrap();
-    let get = |purpose: &str| {
+    let get = |purpose: Purpose| {
         let env = cli.env(Kind::Pi, purpose, repo.path(), "s1");
         let var = |name: &str| {
             env.iter()
                 .find(|(k, _)| k == name)
                 .map(|(_, v)| v.clone())
-                .unwrap_or_else(|| panic!("{purpose}: no {name}"))
+                .unwrap_or_else(|| panic!("{purpose:?}: no {name}"))
         };
         let sandbox: Value = serde_json::from_str(&var("ANVIL_SANDBOX")).unwrap();
         // Searches over the whole disk are refused, as Claude Code's deny rules refuse them.
@@ -463,19 +464,28 @@ fn a_pi_purpose_session_gets_its_sandbox_with_the_checkout_denied_only_in_setup(
         for p in ["find /", "find * / *", "ls -R ~", "du * $HOME"] {
             assert!(
                 deny.as_array().unwrap().contains(&json!(p)),
-                "{purpose}: {deny}"
+                "{purpose:?}: {deny}"
             );
         }
         (var("ANVIL_PURPOSE"), sandbox)
     };
     let checkout = json!(repo.path());
-    for (purpose, setup) in [("setup", true), ("review", true), ("group", false)] {
+    for (purpose, setup) in [
+        (Purpose::Setup, true),
+        (Purpose::Plan, true),
+        (Purpose::Review, true),
+        (Purpose::Group, false),
+    ] {
         let (named, sandbox) = get(purpose);
-        assert_eq!(named, purpose);
+        assert_eq!(named, purpose.as_str());
         let denied = sandbox["filesystem"]["denyWrite"].as_array().unwrap();
         let writable = sandbox["filesystem"]["allowWrite"].as_array().unwrap();
-        assert_eq!(denied.contains(&checkout), setup, "{purpose}: {sandbox}");
-        assert_eq!(writable.contains(&checkout), !setup, "{purpose}: {sandbox}");
+        assert_eq!(denied.contains(&checkout), setup, "{purpose:?}: {sandbox}");
+        assert_eq!(
+            writable.contains(&checkout),
+            !setup,
+            "{purpose:?}: {sandbox}"
+        );
         assert!(
             sandbox["network"]["allowedDomains"]
                 .as_array()
@@ -486,7 +496,7 @@ fn a_pi_purpose_session_gets_its_sandbox_with_the_checkout_denied_only_in_setup(
         assert_eq!(sandbox["network"]["allowLocalBinding"], true);
     }
     // Claude Code gets its sandbox in its settings, not its environment.
-    let claude = cli.env(Kind::Claude, "group", repo.path(), "s1");
+    let claude = cli.env(Kind::Claude, Purpose::Group, repo.path(), "s1");
     assert!(!claude.iter().any(|(k, _)| k == "ANVIL_SANDBOX"));
 }
 
@@ -501,7 +511,7 @@ fn a_review_session_is_fenced_and_gets_no_build_folders() {
     std::fs::create_dir(repo.path().join(".git")).unwrap();
     let checkout = json!(repo.path());
 
-    let args = cli.purpose_args(Kind::Claude, "review", repo.path());
+    let args = cli.purpose_args(Kind::Claude, Purpose::Review, repo.path());
     let settings: Value = serde_json::from_str(&args[1]).unwrap();
     let deny = settings["permissions"]["deny"].as_array().unwrap();
     for tool in ["Edit", "Write", "NotebookEdit", "AskUserQuestion"] {
@@ -516,7 +526,7 @@ fn a_review_session_is_fenced_and_gets_no_build_folders() {
     }
     assert!(settings["env"].is_null(), "no build folders: {settings}");
 
-    let env = cli.env(Kind::Pi, "review", repo.path(), "s1");
+    let env = cli.env(Kind::Pi, Purpose::Review, repo.path(), "s1");
     let var = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
     assert_eq!(var("ANVIL_PURPOSE").as_deref(), Some("review"));
     let sandbox: Value = serde_json::from_str(&var("ANVIL_SANDBOX").unwrap()).unwrap();
@@ -539,7 +549,13 @@ fn no_purpose_session_reads_the_readers_credentials() {
     let db = anvil_server::startup::db_path(std::env::var_os("ANVIL_DB"))
         .to_string_lossy()
         .into_owned();
-    for purpose in ["setup", "group", "review", "issue"] {
+    for purpose in [
+        Purpose::Setup,
+        Purpose::Plan,
+        Purpose::Group,
+        Purpose::Review,
+        Purpose::Issue,
+    ] {
         let settings: Value =
             serde_json::from_str(&cli.purpose_args(Kind::Claude, purpose, repo.path())[1]).unwrap();
         let deny = settings["permissions"]["deny"].as_array().unwrap();
@@ -548,11 +564,11 @@ fn no_purpose_session_reads_the_readers_credentials() {
             assert_eq!(
                 settings["sandbox"]["allowUnsandboxedCommands"],
                 json!(false),
-                "{purpose}"
+                "{purpose:?}"
             );
         }
         for rule in [format!("Read(/{tea}/**)"), format!("Read(/{db})")] {
-            assert!(deny.contains(&json!(rule)), "{purpose}: {rule}");
+            assert!(deny.contains(&json!(rule)), "{purpose:?}: {rule}");
         }
         if cfg!(target_os = "macos") {
             let unreadable = settings["sandbox"]["filesystem"]["denyRead"]
@@ -560,7 +576,7 @@ fn no_purpose_session_reads_the_readers_credentials() {
                 .unwrap();
             assert!(
                 unreadable.contains(&json!(tea)) && unreadable.contains(&json!(db)),
-                "{purpose}"
+                "{purpose:?}"
             );
             let env = cli.env(Kind::Pi, purpose, repo.path(), "s1");
             let raw = &env.iter().find(|(k, _)| k == "ANVIL_SANDBOX").unwrap().1;
@@ -570,7 +586,7 @@ fn no_purpose_session_reads_the_readers_credentials() {
                     .as_array()
                     .unwrap()
                     .contains(&json!(tea)),
-                "{purpose}"
+                "{purpose:?}"
             );
         }
     }
@@ -585,7 +601,7 @@ fn unattended_sessions_ask_through_the_inbox_not_a_terminal_dialog() {
     let data = tempfile::tempdir().unwrap();
     let cli = CliDirs::open(data.path()).unwrap();
     let repo = tempfile::tempdir().unwrap();
-    let denies = |purpose: &str| {
+    let denies = |purpose: Purpose| {
         let settings: Value =
             serde_json::from_str(&cli.purpose_args(Kind::Claude, purpose, repo.path())[1]).unwrap();
         settings["permissions"]["deny"]
@@ -593,10 +609,15 @@ fn unattended_sessions_ask_through_the_inbox_not_a_terminal_dialog() {
             .unwrap()
             .contains(&json!("AskUserQuestion"))
     };
-    for purpose in ["setup", "group", "review"] {
-        assert!(denies(purpose), "{purpose}");
+    for purpose in [
+        Purpose::Setup,
+        Purpose::Plan,
+        Purpose::Group,
+        Purpose::Review,
+    ] {
+        assert!(denies(purpose), "{purpose:?}");
     }
-    assert!(!denies("issue"));
+    assert!(!denies(Purpose::Issue));
 }
 
 /// Every agent purpose starts with nothing that waits in its terminal: no plan mode at launch (`--permission-mode
@@ -609,17 +630,23 @@ fn no_purpose_session_starts_in_plan_mode_and_plan_exit_goes_through_anvil() {
     let cli = CliDirs::open(data.path()).unwrap();
     cli.write(Path::new("/data/a.sock")).unwrap();
     let repo = tempfile::tempdir().unwrap();
-    for purpose in ["issue", "setup", "group", "review"] {
+    for purpose in [
+        Purpose::Issue,
+        Purpose::Setup,
+        Purpose::Plan,
+        Purpose::Group,
+        Purpose::Review,
+    ] {
         let args = cli.purpose_args(Kind::Claude, purpose, repo.path());
         assert!(
             !args.iter().any(|a| a == "--permission-mode" || a == "plan"),
-            "{purpose}: {args:?}"
+            "{purpose:?}: {args:?}"
         );
         let settings: Value = serde_json::from_str(&args[1]).unwrap();
-        assert!(settings.get("defaultMode").is_none(), "{purpose}");
+        assert!(settings.get("defaultMode").is_none(), "{purpose:?}");
         assert!(
             settings["permissions"].get("defaultMode").is_none(),
-            "{purpose}"
+            "{purpose:?}"
         );
     }
     let settings: Value = serde_json::from_str(

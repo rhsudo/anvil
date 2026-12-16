@@ -1442,6 +1442,7 @@ async fn a_message_names_its_sender_shortly_with_its_goal() {
                 .to_owned()
         }
     };
+    // Start group starts the group's plan session first.
     let (setup_s, group_s, review_s, repo_s) = (
         start("setup").await,
         a.ok(
@@ -1506,7 +1507,7 @@ async fn a_message_names_its_sender_shortly_with_its_goal() {
         vec![
             (Value::Null, Value::Null, Value::Null),
             with_goal("Setup session"),
-            with_goal("Group 1 session"),
+            with_goal("Group 1 plan"),
             with_goal("Group 1 review"),
             (
                 json!(format!("Repository: {folder}")),
@@ -1520,7 +1521,7 @@ async fn a_message_names_its_sender_shortly_with_its_goal() {
     let read = tool(&a, &repo_s, "inbox_read", json!({ "thread": thread })).await;
     for line in [
         format!("Setup session · {title} (goal {goal}) ({setup_s})"),
-        format!("Group 1 session · {title} (goal {goal}) ({group_s})"),
+        format!("Group 1 plan · {title} (goal {goal}) ({group_s})"),
         format!("Group 1 review · {title} (goal {goal}) ({review_s})"),
     ] {
         assert!(read.contains(&line), "{line:?} missing: {read}");
@@ -1528,7 +1529,7 @@ async fn a_message_names_its_sender_shortly_with_its_goal() {
     // The reader writes the short name a header shows: it tags that session, as its title would.
     a.ok(
         "InboxService/SendMessage",
-        json!({ "threadId": thread, "body": "@Group 1 session look at this", "tags": [] }),
+        json!({ "threadId": thread, "body": "@Group 1 plan look at this", "tags": [] }),
     )
     .await;
     // A session that names itself in its own message is not tagged by it.

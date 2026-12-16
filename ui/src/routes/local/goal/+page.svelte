@@ -107,7 +107,7 @@
 		if (stage === 'review') return `group ${j.group}`;
 		return (j.decision ?? 'not decided').replaceAll('_', ' ');
 	}
-	/** Group `n`'s plan: the session's recorded one (record_plan), or a plan-mode plan once approved in Anvil. */
+	/** Group `n`'s plan: its plan session's, once approved in Anvil (or, from before the plan stage, a session's recorded one). */
 	function approvedDraft(n: number) {
 		const latest = (got?.stages ?? [])
 			.filter((s) => s.stage === 'draft')

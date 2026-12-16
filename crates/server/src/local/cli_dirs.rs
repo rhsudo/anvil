@@ -7,15 +7,18 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use anvil_core::local::terminal::Kind;
+
+use crate::local::terminals::Purpose;
 use serde_json::{Value, json};
 
 use crate::forgejo::host::Secret;
 
 /// The skills Anvil installs: New issue's, goal setup's, group sessions' (goals/group-sessions), the review session's
 /// (.ai/review-session.md) and the orchestrator's (Orchestrate, issue b8edd650).
-pub const SKILLS: [(&str, &str); 5] = [
+pub const SKILLS: [(&str, &str); 6] = [
     ("new-issue", include_str!("../../kit/new-issue.md")),
     ("goal-setup", include_str!("../../kit/goal-setup.md")),
+    ("group-planner", include_str!("../../kit/group-planner.md")),
     ("group-session", include_str!("../../kit/group-session.md")),
     ("reviewer", include_str!("../../kit/reviewer.md")),
     ("orchestrator", include_str!("../../kit/orchestrator.md")),
@@ -49,7 +52,7 @@ const PI_INBOX: &str = include_str!("../../kit/pi/anvil-inbox.ts");
 /// pi extensions Anvil installs in its pi directory (pi loads `extensions/*.ts`): plan mode for group sessions, the
 /// Stop gate, the branch guard, the inbox, and the OS sandbox for purpose sessions (it resolves sandbox-runtime from
 /// the directory's `node_modules`, `session_tools::SANDBOX_RUNTIME`).
-const PI_EXTENSIONS: [(&str, &str); 5] = [
+const PI_EXTENSIONS: [(&str, &str); 6] = [
     ("anvil-plan.ts", include_str!("../../kit/pi/anvil-plan.ts")),
     (
         "anvil-sandbox.ts",
@@ -58,6 +61,10 @@ const PI_EXTENSIONS: [(&str, &str); 5] = [
     ("anvil-git.ts", include_str!("../../kit/pi/anvil-git.ts")),
     ("anvil-stop.ts", include_str!("../../kit/pi/anvil-stop.ts")),
     ("anvil-inbox.ts", PI_INBOX),
+    (
+        "anvil-research.ts",
+        include_str!("../../kit/pi/anvil-research.ts"),
+    ),
 ];
 
 /// Claude Code with no cloud features and nothing that spends tokens unasked (docs/decisions.md, "Agent sessions:
@@ -447,7 +454,7 @@ impl CliDirs {
     /// what it learns is kept; and the OS sandbox for its shell commands (`sandbox`). pi gets nothing here: its sandbox
     /// comes through its environment (`env`, `anvil-sandbox.ts`). A setup session changes no files: its file tools are
     /// denied and its sandbox may not write the checkout.
-    pub fn purpose_args(&self, kind: Kind, purpose: &str, cwd: &Path) -> Vec<String> {
+    pub fn purpose_args(&self, kind: Kind, purpose: Purpose, cwd: &Path) -> Vec<String> {
         if kind != Kind::Claude {
             return vec![];
         }
@@ -464,11 +471,21 @@ impl CliDirs {
         // An unattended session asks through Anvil's inbox (inbox_send), where the point of contact or the reader
         // answers: Claude Code's own question dialog waits in a terminal no one may be watching. New issue is the
         // reader's own conversation, so it keeps it.
-        if purpose != crate::local::terminals::ISSUE {
+        if purpose != Purpose::Issue {
             deny.push("AskUserQuestion".to_owned());
         }
         settings.insert("permissions".into(), json!({ "deny": deny }));
-        vec!["--settings".to_owned(), Value::Object(settings).to_string()]
+        let mut args = vec!["--settings".to_owned(), Value::Object(settings).to_string()];
+        // A plan session reads the web too (untrusted pages, read with edits denied).
+        if purpose == Purpose::Plan
+            && let Some(servers) = research_servers(kind)
+        {
+            args.extend([
+                "--mcp-config".to_owned(),
+                json!({ "mcpServers": servers }).to_string(),
+            ]);
+        }
+        args
     }
 
     /// No sandbox, no purpose session: its commands run only in an OS sandbox (pi's under sandbox-runtime, Claude
@@ -487,7 +504,7 @@ impl CliDirs {
     pub fn env(
         &self,
         kind: Kind,
-        purpose: &str,
+        purpose: Purpose,
         cwd: &Path,
         session: &str,
     ) -> Vec<(String, String)> {
@@ -508,7 +525,13 @@ impl CliDirs {
                 env.push(("PI_CODING_AGENT_DIR".to_owned(), dir));
                 let sandbox = Sandbox::new(cwd, read_only(purpose));
                 env.push(("ANVIL_SANDBOX".to_owned(), sandbox.runtime().to_string()));
-                env.push(("ANVIL_PURPOSE".to_owned(), purpose.to_owned()));
+                env.push(("ANVIL_PURPOSE".to_owned(), purpose.as_str().to_owned()));
+                // anvil-research.ts registers them for a plan session, which reads the web too.
+                if purpose == Purpose::Plan
+                    && let Some(servers) = research_servers(kind)
+                {
+                    env.push(("ANVIL_RESEARCH_MCP".to_owned(), servers.to_string()));
+                }
                 env.push((
                     "ANVIL_DENY_BASH".to_owned(),
                     serde_json::Value::from(disk_wide_search_patterns()).to_string(),
@@ -523,10 +546,31 @@ impl CliDirs {
     }
 }
 
-/// A setup or review session changes no files: its file tools are denied and its sandbox may not write the checkout.
-fn read_only(purpose: &str) -> bool {
-    use crate::local::terminals::{REVIEW, SETUP};
-    matches!(purpose, SETUP | REVIEW)
+/// A setup, plan or review session changes no files: its file tools are denied and its sandbox may not write the
+/// checkout.
+fn read_only(purpose: Purpose) -> bool {
+    matches!(purpose, Purpose::Setup | Purpose::Plan | Purpose::Review)
+}
+
+/// The reader's MCP servers a plan session researches the web with, by name.
+// shortcut: a fixed list of the reader's own search server, when another reader's servers matter: a setting.
+const RESEARCH: [&str; 1] = ["sift-agent"];
+
+/// The reader's research servers (`RESEARCH`) as their own CLI configures them, for a plan session of `kind`: Claude
+/// Code's in `~/.claude.json`, pi's in `~/.pi/agent/mcp.json`. `None` when the reader has none of them.
+fn research_servers(kind: Kind) -> Option<Value> {
+    let home = dirs::home_dir()?;
+    let file = match kind {
+        Kind::Claude => home.join(".claude.json"),
+        Kind::Pi => home.join(".pi").join("agent").join("mcp.json"),
+        Kind::Shell => return None,
+    };
+    let config: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+    let servers: serde_json::Map<String, Value> = RESEARCH
+        .iter()
+        .filter_map(|name| Some(((*name).to_owned(), config["mcpServers"].get(*name)?.clone())))
+        .collect();
+    (!servers.is_empty()).then_some(Value::Object(servers))
 }
 
 /// A purpose session's denied tools: disk-wide searches always; a setup session's file tools too, and, with no OS

@@ -300,3 +300,121 @@ fn a_verify_may_check_what_an_earlier_step_makes_and_each_spec_line_is_checked()
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].message.contains("`e2e/a.spec.ts:1`"), "{lines:?}");
 }
+
+mod group_plan {
+    use anvil_core::local::plan::{Step, group_plan};
+
+    const PLAN: &str = "## Context
+
+`src/a.rs:12` reads the file:
+
+```rust
+fn read() {}
+```
+
+## Facts
+- Fact 2: The page shows the count — proved by: 3.1, 3.2
+- The API returns at most 100 rows — source: https://example.test/docs#limits
+- `read` is called once — source: src/a.rs:40
+### Unresolved
+- The cache may be stale on resume.
+
+## Steps
+- [ ] Add the failing test — verify: `cargo test count`
+- [ ] Show the count — verify: `cargo test count`
+
+## Risks
+A stale cache: step 3.2 reads it fresh.
+";
+
+    fn messages(md: &str, accepted: &[&str]) -> Vec<String> {
+        let accepted: Vec<String> = accepted.iter().map(|s| (*s).to_owned()).collect();
+        group_plan(md, 3, &accepted)
+            .unwrap_err()
+            .into_iter()
+            .map(|i| i.message)
+            .collect()
+    }
+
+    #[test]
+    fn a_whole_plan_gives_its_steps_numbered_for_the_group() {
+        let steps = group_plan(PLAN, 3, &["2".to_owned()]).unwrap();
+        assert_eq!(
+            steps,
+            [
+                Step {
+                    id: "3.1".into(),
+                    text: "Add the failing test".into(),
+                    verify: Some("cargo test count".into())
+                },
+                Step {
+                    id: "3.2".into(),
+                    text: "Show the count".into(),
+                    verify: Some("cargo test count".into())
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn each_section_is_required_once_and_not_empty() {
+        let got = messages(
+            &PLAN.replace("## Risks\nA stale cache: step 3.2 reads it fresh.\n", ""),
+            &["2"],
+        );
+        assert_eq!(got, ["Add a `## Risks` section."]);
+        let got = messages(
+            &PLAN.replace(
+                "## Risks\nA stale cache: step 3.2 reads it fresh.\n",
+                "## Risks\n\n",
+            ),
+            &["2"],
+        );
+        assert_eq!(got, ["`## Risks` is empty."]);
+        let got = messages(&format!("{PLAN}\n## Context\nagain\n"), &["2"]);
+        assert_eq!(got, ["Write `## Context` once."]);
+    }
+
+    #[test]
+    fn a_claim_needs_a_source_a_reader_can_open() {
+        let got = messages(
+            &PLAN
+                .replace(" — source: src/a.rs:40", "")
+                .replace("https://example.test/docs#limits", "the docs"),
+            &["2"],
+        );
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got[0].contains("can't be opened: \"the docs\""), "{got:?}");
+        assert!(got[1].starts_with("This fact has no source"), "{got:?}");
+    }
+
+    #[test]
+    fn every_accepted_fact_names_steps_the_plan_has() {
+        let got = messages(PLAN, &["2", "5"]);
+        assert_eq!(
+            got,
+            [
+                "Accepted fact 5 is missing from `## Facts`: add it as `- Fact <id>: <its text> — proved by: <step ids, as 1.2, 1.3>`."
+            ]
+        );
+        let got = messages(&PLAN.replace("3.1, 3.2", "3.1, 3.9"), &["2"]);
+        assert_eq!(
+            got,
+            ["Fact 2 is proved by step 3.9, which `## Steps` doesn't have."]
+        );
+        let got = messages(PLAN, &[]);
+        assert!(
+            got[0].starts_with("Fact 2 is not an accepted fact"),
+            "{got:?}"
+        );
+    }
+
+    #[test]
+    fn a_step_line_outside_steps_is_not_a_step() {
+        let md = PLAN.replace(
+            "A stale cache",
+            "- [ ] Not a step — verify: `true`\nA stale cache",
+        );
+        assert_eq!(group_plan(&md, 3, &["2".to_owned()]).unwrap().len(), 2);
+    }
+}

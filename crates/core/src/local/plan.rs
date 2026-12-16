@@ -331,6 +331,168 @@ pub fn steps(md: &str, n: u32) -> Result<Vec<Step>, Vec<Issue>> {
     }
 }
 
+/// A group's plan, as its plan session proposes it (`propose_steps`): one session does what a scout, a researcher and a
+/// planner would. The sections, each once:
+///
+/// ```text
+/// ## Context
+/// <the code as it is: snippets with `path:line`, how the pieces connect>
+///
+/// ## Facts
+/// - Fact 3: <an accepted fact of the group> — proved by: 1.2
+/// - <a claim the plan rests on> — source: <https://… or path:line>
+/// ### Unresolved
+/// - <an assumption no source settles>
+///
+/// ## Steps
+/// - [ ] <what to do> — verify: `<command>`
+///
+/// ## Risks
+/// <what could go wrong, and the step that guards it>
+/// ```
+pub const SECTIONS: [&str; 4] = ["Context", "Facts", "Steps", "Risks"];
+pub const ACCEPTED_LINE: &str = "- Fact <id>: <its text> — proved by: <step ids, as 1.2, 1.3>";
+pub const SOURCED_LINE: &str = "- <claim> — source: <https://… or path:line>";
+
+static ACCEPTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^- Fact ([^:\s]+):\s*(\S.*?)\s+(?:—|–|--?)\s+proved by:\s*(\S.*?)\s*$")
+        .expect("valid")
+});
+static SOURCED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^- (\S.*?)\s+(?:—|–|--?)\s+source:\s*(\S.*?)\s*$").expect("valid")
+});
+/// A source a reader can open: a URL, or a repository path with a line.
+static SOURCE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"https?://\S+|[\w./@+\[\]-]+:\d+").expect("valid"));
+
+/// Reads a group's plan (`group_plan` template above) for group `n`, whose accepted fact ids are `accepted`: its steps
+/// from `## Steps`, numbered `n.1`, `n.2`…, once every section is there, every claim has a source, and every accepted
+/// fact names the steps that prove it. Every issue comes back at once.
+pub fn group_plan(md: &str, n: u32, accepted: &[String]) -> Result<Vec<Step>, Vec<Issue>> {
+    let lines: Vec<&str> = md.lines().map(|l| l.trim_end_matches('\r')).collect();
+    let mask = fenced(&lines);
+    let path = format!("Group {n}");
+    let issue = |line: usize, message: String| Issue {
+        line,
+        path: path.clone(),
+        message,
+    };
+    let mut issues = vec![];
+    // Each `## ` heading outside fences starts a section, which runs to the next.
+    let heads: Vec<(usize, &str)> = lines
+        .iter()
+        .enumerate()
+        .filter(|(i, l)| !mask[*i] && l.starts_with("## "))
+        .map(|(i, l)| (i, l[3..].trim()))
+        .collect();
+    let section = |name: &str| -> Vec<(usize, &str)> {
+        let Some(k) = heads.iter().position(|(_, h)| *h == name) else {
+            return vec![];
+        };
+        let end = heads.get(k + 1).map_or(lines.len(), |(i, _)| *i);
+        (heads[k].0 + 1..end)
+            .filter(|i| !mask[*i])
+            .map(|i| (i, lines[i]))
+            .collect()
+    };
+    for name in SECTIONS {
+        match heads.iter().filter(|(_, h)| *h == name).count() {
+            0 => issues.push(issue(0, format!("Add a `## {name}` section."))),
+            1 if section(name).iter().all(|(_, l)| l.trim().is_empty()) => {
+                let at = heads
+                    .iter()
+                    .find(|(_, h)| *h == name)
+                    .map_or(0, |(i, _)| i + 1);
+                issues.push(issue(at, format!("`## {name}` is empty.")));
+            }
+            1 => {}
+            _ => issues.push(issue(0, format!("Write `## {name}` once."))),
+        }
+    }
+    // The steps, read from their section alone: a step line elsewhere is not a step.
+    let only: Vec<&str> = {
+        let keep: Vec<usize> = section("Steps").iter().map(|(i, _)| *i).collect();
+        (0..lines.len())
+            .map(|i| if keep.contains(&i) { lines[i] } else { "" })
+            .collect()
+    };
+    let steps = match steps(&only.join("\n"), n) {
+        Ok(s) => s,
+        Err(found) => {
+            // A missing `## Steps` is said once, above.
+            if heads.iter().any(|(_, h)| *h == "Steps") {
+                issues.extend(found);
+            }
+            vec![]
+        }
+    };
+    let mut proved: Vec<&str> = vec![];
+    let mut unresolved = false;
+    for (i, l) in section("Facts") {
+        if let Some(heading) = l.strip_prefix("### ") {
+            unresolved = heading.trim() == "Unresolved";
+            continue;
+        }
+        if unresolved || !l.starts_with("- ") {
+            continue;
+        }
+        if let Some(c) = ACCEPTED.captures(l) {
+            let id = c.get(1).map_or("", |m| m.as_str());
+            if !accepted.iter().any(|a| a == id) {
+                issues.push(issue(
+                    i + 1,
+                    format!("Fact {id} is not an accepted fact of this group: write it as `{SOURCED_LINE}`."),
+                ));
+            }
+            for step in c[3].split([',', ' ']).filter(|s| !s.is_empty()) {
+                if !steps.iter().any(|s| s.id == step) {
+                    issues.push(issue(
+                        i + 1,
+                        format!(
+                            "Fact {id} is proved by step {step}, which `## Steps` doesn't have."
+                        ),
+                    ));
+                }
+            }
+            proved.push(c.get(1).map_or("", |m| m.as_str()));
+        } else if let Some(c) = SOURCED.captures(l) {
+            if !SOURCE.is_match(&c[2]) {
+                issues.push(issue(
+                    i + 1,
+                    format!(
+                        "This source can't be opened: {:?}. Give a URL or a `path:line`.",
+                        &c[2]
+                    ),
+                ));
+            }
+        } else {
+            issues.push(issue(
+                i + 1,
+                format!(
+                    "This fact has no source: {l:?}. Write it as `{SOURCED_LINE}`, an accepted fact as \
+                     `{ACCEPTED_LINE}`, or move it under `### Unresolved`."
+                ),
+            ));
+        }
+    }
+    for id in accepted {
+        if !proved.contains(&id.as_str()) {
+            issues.push(issue(
+                0,
+                format!(
+                    "Accepted fact {id} is missing from `## Facts`: add it as `{ACCEPTED_LINE}`."
+                ),
+            ));
+        }
+    }
+    if issues.is_empty() {
+        Ok(steps)
+    } else {
+        issues.sort_by_key(|i| i.line);
+        Err(issues)
+    }
+}
+
 /// A token that names a repository path: relative, of path characters only (a SvelteKit route's `[id]/+page` and a
 /// scoped package's `@` too), with a `/` or a file extension. A bare token needs both: prose has slashes and dots of its
 /// own. A quoted one with a `/` but no extension (`origin/main`, `rh/anvil`) is a path only when its first folder is

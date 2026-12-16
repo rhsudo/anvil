@@ -11,7 +11,7 @@ use tokio::sync::watch;
 use crate::actors::AppError;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 pub use crate::local::proposals::Answer;
-use crate::local::proposals::Board;
+use crate::local::proposals::{Board, ProposalKind};
 use crate::otp::{CallError, ChildSpec, Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1::{Decision, Proposal, WatchProposalsResponse};
 use crate::{casts, requests};
@@ -773,7 +773,7 @@ impl Db {
             title: title.to_owned(),
             body: body.to_owned(),
             body_html: anvil_core::markdown::render(body, &Default::default(), 2),
-            kind: "issue".into(),
+            kind: ProposalKind::Issue.as_str().into(),
             ..Default::default()
         })
     }
@@ -806,7 +806,12 @@ impl IssuesServer {
             _ => return Err(AppError::Invalid("Choose a decision.".into())),
         };
         // Read, not taken: a failed write below must leave the proposal waiting for another try.
-        let Some(p) = self.board.get(session).await?.filter(|p| p.kind == "issue") else {
+        let Some(p) = self
+            .board
+            .get(session)
+            .await?
+            .filter(|p| ProposalKind::of(p) == Some(ProposalKind::Issue))
+        else {
             return Err(AppError::Precondition(
                 "No proposal is waiting in that session.".into(),
             ));

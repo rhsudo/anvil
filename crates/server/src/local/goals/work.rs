@@ -170,7 +170,7 @@ impl GoalsServer {
                         command: self.terminals.command(c.kind).await?,
                         model: String::new(),
                         size: (0, 0),
-                        purpose: crate::local::terminals::REPO.to_owned(),
+                        purpose: crate::local::terminals::Purpose::Repo,
                         issue_type: String::new(),
                         resume: String::new(),
                     })
@@ -712,7 +712,7 @@ impl GoalsServer {
                 command,
                 model: String::new(),
                 size: (0, 0),
-                purpose: crate::local::terminals::ISSUE.to_owned(),
+                purpose: crate::local::terminals::Purpose::Issue,
                 issue_type: String::new(),
                 resume: String::new(),
             })
