@@ -3,7 +3,9 @@
 import { expect, test } from './anvil.ts';
 import { toSessionPage } from './dock.ts';
 import { api, fake, repo, say, screen, setCommands, setUpGoal } from './goal.ts';
-import { basename } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 
 test('Queue and Queue next on the issue page; the Work queue page keeps the order, moves and removes', async ({ page }) => {
 	const errors: string[] = [];
@@ -85,14 +87,15 @@ test('Queue as one-shot on the issue page: the queue says so', async ({ page }) 
 	await api(page, 'WorkService/RemoveWork', { issueId: id });
 });
 
-test('Orchestrate on the Goals page: refused with no point of contact, then on and off for its repository', async ({ page }) => {
+test('Orchestrate on the Work queue page: refused with no point of contact, then on with its session linked, and off; the Goals lane links there', async ({ page }) => {
 	test.setTimeout(120_000);
 	await setCommands(page, fake);
 	const dir = repo();
 	await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Tidy the board', body: 'x' });
-	await page.goto('/goals');
-	const lane = page.getByTestId('swimlane').filter({ hasText: basename(dir) });
-	await lane.getByRole('button', { name: 'Orchestrate', exact: true }).click();
+	// Nothing queued: its issue alone gives it a section, so the switch is there.
+	await page.goto('/work');
+	const section = page.getByRole('region', { name: basename(dir), exact: true });
+	await section.getByRole('button', { name: 'Orchestrate', exact: true }).click();
 	await expect(page.getByRole('alert')).toContainText('point of contact');
 
 	// Through the Settings page, which keeps the fake CLI commands (no real CLI starts).
@@ -102,12 +105,35 @@ test('Orchestrate on the Goals page: refused with no point of contact, then on a
 	await page.getByRole('switch', { name: 'Point of contact answers everything' }).check();
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
+	await page.goto('/work');
+	await section.getByRole('button', { name: 'Orchestrate', exact: true }).click();
+	await expect(section.getByTestId('orchestrating')).toHaveText('Orchestrating');
+	await expect(section.getByTestId('contact-agent')).toHaveText('Claude Code');
+	await expect(section.getByTestId('contact-session')).toHaveAttribute('href', /\/local\/terminal\?id=.+/);
+
+	// The Goals lane has no switch: only "Orchestrating", a link to its section here.
 	await page.goto('/goals');
-	await lane.getByRole('button', { name: 'Orchestrate', exact: true }).click();
-	await expect(lane.getByTestId('orchestrating')).toHaveText('Orchestrating');
-	await lane.getByRole('button', { name: 'Stop orchestrating' }).click();
-	await expect(lane.getByRole('button', { name: 'Orchestrate', exact: true })).toBeVisible();
-	await expect(lane.getByTestId('orchestrating')).toHaveCount(0);
+	const lane = page.getByTestId('swimlane').filter({ hasText: basename(dir) });
+	await expect(lane.getByRole('button', { name: 'Orchestrate', exact: true })).toHaveCount(0);
+	const link = lane.getByTestId('orchestrating');
+	await expect(link).toHaveAttribute('href', `/work#${encodeURIComponent(dir)}`);
+	// Repositories listed above it and a short window put the section below the fold: the link scrolls the page to it.
+	for (let i = 0; i < 6; i++) {
+		const above = join(dirname(dir), `0-${basename(dir)}-${i}`);
+		mkdirSync(above);
+		execFileSync('git', ['init', '-q'], { cwd: above });
+		await api(page, 'IssueService/CreateIssue', { cwd: above, type: 'work', title: 'Above it', body: 'x' });
+	}
+	const size = page.viewportSize()!;
+	await page.setViewportSize({ width: size.width, height: 240 });
+	await link.click();
+	await expect(page).toHaveURL(/\/work#/);
+	await expect(section).toBeInViewport();
+	await page.setViewportSize(size);
+
+	await section.getByRole('button', { name: 'Stop orchestrating' }).click();
+	await expect(section.getByRole('button', { name: 'Orchestrate', exact: true })).toBeVisible();
+	await expect(section.getByTestId('orchestrating')).toHaveCount(0);
 });
 
 test('"merges PRs" in Settings, and the queue\'s "I merge this one" mark when adding and on the queued item', async ({ page }) => {
@@ -195,6 +221,8 @@ test('Start, Stop and Stop after the current goal on a repository\'s queue; Move
 	await press('Start');
 	await expect(state).toHaveText('Started');
 	await expect(item('Adopted goal').getByText('running')).toBeVisible();
+	// Below the open-PR limit: no note that it holds the queue.
+	await expect(section.getByTestId('pr-limit-note')).toHaveCount(0);
 
 	// Stop starts nothing new; the running goal carries on.
 	await press('Stop');
@@ -218,7 +246,8 @@ test('Start, Stop and Stop after the current goal on a repository\'s queue; Move
 	await expect(section.getByRole('button', { name: 'Move Next in line down' })).toBeVisible();
 	await expect(page.getByRole('button', { name: /Skip/ })).toHaveCount(0);
 	await section.getByRole('button', { name: 'Remove Next in line from the queue' }).click();
-	await expect(section).toHaveCount(0);
+	// Its issues keep the section (for Orchestrate); the queue is empty.
+	await expect(section.getByTestId('work-item')).toHaveCount(0);
 });
 
 test('an issue names its agent: picked from the pool, shown on the Work queue, kept as a copy, and cleared', async ({ page }) => {
@@ -330,4 +359,28 @@ test('an ahead setup: its session is in the dock, its facts accepted show on the
 	} finally {
 		await agents([]);
 	}
+});
+
+test('the open-PR limit holding a started queue says so on the Work queue page', async ({ page }) => {
+	// The server's numbers at the limit, as one WatchWork message: a Connect stream body is envelopes (a flag byte, a
+	// 4-byte big-endian length, the JSON), ended by an end-stream envelope (flag 2).
+	const envelope = (flag: number, body: object) => {
+		const json = Buffer.from(JSON.stringify(body));
+		const head = Buffer.alloc(5);
+		head.writeUInt8(flag, 0);
+		head.writeUInt32BE(json.length, 1);
+		return Buffer.concat([head, json]);
+	};
+	const cwd = '/tmp/anvil-e2e-at-the-limit';
+	const message = {
+		repositories: [{ cwd, name: 'at-the-limit', control: 'WORK_CONTROL_STARTED', openPrs: 3, prLimit: 3, items: [{ issueId: 'x', title: 'Waits its turn', state: 'WORK_STATE_QUEUED' }] }]
+	};
+	await page.route('**/anvil.v1.WorkService/WatchWork', (route) =>
+		route.fulfill({ status: 200, contentType: 'application/connect+json', body: Buffer.concat([envelope(0, message), envelope(2, {})]) })
+	);
+	await page.goto('/work');
+	const section = page.getByRole('region', { name: 'at-the-limit', exact: true });
+	await expect(section.getByTestId('open-prs')).toHaveText('3 of 3 PRs open');
+	await expect(section.getByTestId('pr-limit-note')).toHaveText('Waiting: 3 of 3 PRs open. Merge one to start the next.');
+	await page.unroute('**/anvil.v1.WorkService/WatchWork');
 });

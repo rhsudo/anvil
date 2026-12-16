@@ -336,27 +336,57 @@ async fn the_point_of_contact_ticks_the_next_verify_step_with_the_command_it_ran
     .unwrap();
     assert!(event.contains(cmd), "{event}");
 
-    // Said in the Orchestration thread.
+    // Said in the Orchestration thread, as a note that asks the reader nothing.
     let mut rx = stream(&a.base, "InboxService/WatchInbox", json!({})).await;
     let said = async {
         while let Some(m) = rx.recv().await {
-            let found = m["threads"].as_array().into_iter().flatten().any(|t| {
-                t["subject"] == "Orchestration"
-                    && t["messages"].as_array().into_iter().flatten().any(|m| {
-                        m["body"].as_str().is_some_and(|b| {
-                            b.contains("Step 1.1") && b.contains(cmd) && b.contains(&contact)
-                        })
+            let found = m["threads"].as_array().into_iter().flatten().find_map(|t| {
+                let note = t["messages"].as_array().into_iter().flatten().find(|m| {
+                    m["body"].as_str().is_some_and(|b| {
+                        b.contains("Step 1.1") && b.contains(cmd) && b.contains(&contact)
                     })
+                })?;
+                (t["subject"] == "Orchestration").then(|| (t.clone(), note.clone()))
             });
-            if found {
+            if let Some(found) = found {
+                return found;
+            }
+        }
+        panic!("the inbox stream ended");
+    };
+    let (thread, note) = tokio::time::timeout(Duration::from_secs(10), said)
+        .await
+        .expect("no Orchestration message");
+    assert_eq!(note["info"], true, "{note}");
+    assert!(thread["waiting"].is_null(), "{thread}");
+
+    // A plain message after it still waits on the reader.
+    let id = thread["id"].as_str().unwrap().to_owned();
+    let (socket, token) = (a.socket(), a.token());
+    mcp(
+        &socket,
+        &token,
+        &session,
+        "inbox_send",
+        json!({ "thread": id, "body": "Which way?" }),
+    )
+    .await;
+    let waits = async {
+        while let Some(m) = rx.recv().await {
+            if m["threads"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|t| t["id"] == id && t["waiting"] == true)
+            {
                 return;
             }
         }
         panic!("the inbox stream ended");
     };
-    tokio::time::timeout(Duration::from_secs(10), said)
+    tokio::time::timeout(Duration::from_secs(10), waits)
         .await
-        .expect("no Orchestration message");
+        .expect("the thread never waited");
 }
 
 /// A cancelled group starts over: the contact's tick goes with its `done`, so a restart that passes the verify isn't

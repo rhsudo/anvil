@@ -2115,6 +2115,7 @@ impl GoalsServer {
             body: body.to_owned(),
             tags: vec![],
             questions: vec![],
+            info: false,
         };
         if let Err(e) = self.inbox.start_thread(cwd, subject, message).await {
             eprintln!("anvil: posting \"{subject}\" to the inbox failed: {e:?}");

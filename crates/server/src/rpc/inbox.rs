@@ -34,6 +34,7 @@ impl InboxService for InboxSvc {
             body: r.body,
             tags: r.tags,
             questions: vec![],
+            info: false,
         };
         let sent = self
             .inbox
@@ -57,6 +58,7 @@ impl InboxService for InboxSvc {
             body: r.body,
             tags: r.tags,
             questions: vec![],
+            info: false,
         };
         let sent = self
             .inbox
