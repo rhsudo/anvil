@@ -146,7 +146,7 @@ pub struct NotifyServer {
     pending: HashMap<String, Vec<String>>,
     /// Points of contact told of a waiting proposal: told whatever their own toggle says.
     contacts: HashSet<String>,
-    /// The proposals (`session:n`) a point of contact was told of: each once.
+    /// The waiting proposals (`session:kind:n`) a point of contact was told of: each once while it waits.
     told_proposals: HashSet<String>,
     /// What each orchestrating session last saw of its repository's queue: the issues queued or running.
     orchestrated: HashMap<String, HashSet<String>>,
@@ -389,11 +389,19 @@ impl NotifyServer {
         let proposals = self.issues.watch().borrow().proposals.clone();
         let sessions = self.terminals.watch().borrow().sessions.clone();
         use crate::local::proposals::ProposalKind;
+        // A proposal is one session's stage and number: a goal setup numbers each stage from 1, so its facts follow
+        // its interview as n = 1 again. A key is kept only while its proposal waits.
+        let key = |p: &crate::proto::anvil::v1::Proposal| {
+            let kind = ProposalKind::of(p).map_or("", ProposalKind::as_str);
+            format!("{}:{kind}:{}", p.session_id, p.n)
+        };
+        let waiting: HashSet<String> = proposals.iter().map(key).collect();
+        self.told_proposals.retain(|k| waiting.contains(k));
         for p in proposals
             .iter()
             .filter(|p| ProposalKind::of(p) != Some(ProposalKind::Itsaplan))
         {
-            let key = format!("{}:{}", p.session_id, p.n);
+            let key = key(p);
             let Some(s) = sessions.iter().find(|s| s.id == p.session_id) else {
                 continue;
             };

@@ -374,6 +374,7 @@ async fn the_point_of_contact_is_told_what_waits_on_the_reader() {
             )
             .await
             .unwrap();
+    let first = p.n;
     let issues = t.a.actors.issues.clone();
     let proposing = tokio::spawn(async move { issues.put(p).await });
     tokio::time::timeout(Duration::from_secs(10), async {
@@ -403,6 +404,42 @@ async fn the_point_of_contact_is_told_what_waits_on_the_reader() {
     t.check().await;
     let again = read_for(&mut s, Duration::from_secs(7)).await;
     assert!(!again.contains("[Anvil]"), "{again:?}");
+    // Decided, the session's next proposal can carry the same number: a goal setup numbers each stage from 1, so its
+    // facts follow its interview as n = 1 again. It is a new proposal, so the contact is told of it too.
+    t.a.call(
+        "IssueService/DecideProposal",
+        json!({ "sessionId": asker, "decision": "DECISION_APPROVE" }),
+    )
+    .await;
+    proposing.await.unwrap();
+    let p =
+        t.a.actors
+            .issues
+            .propose(&asker, "bug", repo.to_str().unwrap(), "Second", "body")
+            .await
+            .unwrap();
+    let p = anvil_server::proto::anvil::v1::Proposal {
+        kind: "facts".into(),
+        n: first,
+        ..p
+    };
+    let issues = t.a.actors.issues.clone();
+    let proposing = tokio::spawn(async move { issues.put(p).await });
+    let told = tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            t.check().await;
+            let out = read_for(&mut s, Duration::from_secs(2)).await;
+            if out.contains("[Anvil]") {
+                return out;
+            }
+        }
+    })
+    .await
+    .expect("the contact was never told of the session's next proposal");
+    assert!(
+        told.contains(&format!("facts waits on you in session {asker}")),
+        "{told:?}"
+    );
     proposing.abort();
 }
 
