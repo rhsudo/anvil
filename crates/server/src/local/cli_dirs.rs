@@ -886,6 +886,14 @@ mod tests {
     }
 
     #[test]
+    fn the_group_planner_skill_wants_verifies_that_run_and_no_pr_step() {
+        let (_, text) = SKILLS.iter().find(|(n, _)| *n == "group-planner").unwrap();
+        assert!(text.contains("Run each verify command once before proposing"));
+        assert!(text.contains("-- a b`"));
+        assert!(text.contains("No step may need the PR or its CI"));
+    }
+
+    #[test]
     fn a_setup_session_without_a_sandbox_has_no_shell() {
         let has = |setup, sandboxed| denied(setup, sandboxed).contains(&"Bash".to_owned());
         assert!(
