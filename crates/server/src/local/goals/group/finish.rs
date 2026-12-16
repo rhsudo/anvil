@@ -226,6 +226,28 @@ fn stopped() -> AppError {
     )
 }
 
+/// Writes what the group runs now (finish_group's phase, or `tests` for run_tests; '' when it ends), with its event:
+/// [`GoalsServer::set_finishing`], and run_tests' own work off the loop.
+pub(in crate::local::goals) async fn write_finishing(
+    pool: &SqlitePool,
+    ledger: &Ledger,
+    actor: &Actor,
+    goal: &str,
+    n: i64,
+    phase: &str,
+) -> Result<(), AppError> {
+    let mut tx = crate::begin(pool).await?;
+    sqlx::query("UPDATE goal_groups SET finishing = ? WHERE goal_id = ? AND n = ?")
+        .bind(phase)
+        .bind(goal)
+        .bind(n)
+        .execute(&mut *tx)
+        .await?;
+    let change = group_change(goal, n, "finishing", Value::Null, json!({ "phase": phase }));
+    ledger::record(&mut tx, actor, change).await?;
+    ledger.commit(tx).await
+}
+
 /// `work`, unless the reader stops it first (dropping it kills its command).
 async fn stoppable<T>(
     stop: &mut watch::Receiver<bool>,
@@ -593,24 +615,15 @@ impl GoalsServer {
         Ok(())
     }
 
-    /// What finish_group runs now (tests | base | review; '' when it ends), for the session page, with its event.
-    async fn set_finishing(
+    /// What finish_group runs now (push | ci; '' when it ends), or run_tests (tests), for the session page.
+    pub(in crate::local::goals) async fn set_finishing(
         &self,
         actor: &Actor,
         goal: &str,
         n: i64,
         phase: &str,
     ) -> Result<(), AppError> {
-        let mut tx = crate::begin(self.pool()).await?;
-        sqlx::query("UPDATE goal_groups SET finishing = ? WHERE goal_id = ? AND n = ?")
-            .bind(phase)
-            .bind(goal)
-            .bind(n)
-            .execute(&mut *tx)
-            .await?;
-        let change = group_change(goal, n, "finishing", Value::Null, json!({ "phase": phase }));
-        ledger::record(&mut tx, actor, change).await?;
-        self.ledger.commit(tx).await
+        write_finishing(&self.pool, &self.ledger, actor, goal, n, phase).await
     }
 
     /// The goal's PR text while group `n` finishes: `WIP:` until its close (one group's goal too: its PR opened as

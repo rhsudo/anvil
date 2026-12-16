@@ -58,7 +58,7 @@ workbench-server:
 
 # Rust tests
 test:
-    cargo test -p anvil-core -p anvil-server
+    scripts/in-container.sh cargo test -p anvil-core -p anvil-server
 
 # Format Rust code
 fmt:
@@ -72,11 +72,11 @@ lint:
 
 # Playwright browser flows
 e2e:
-    npx playwright test
+    scripts/in-container.sh sh -c 'npx playwright install chromium webkit && npx playwright test'
 
 # Perf measures against large synthetic PRs, report-only (docs/continuous-integration.md, Performance); about a minute
 perf:
-    ANVIL_PERF=1 npx playwright test e2e/perf.spec.ts
+    scripts/in-container.sh sh -c 'npx playwright install chromium webkit && ANVIL_PERF=1 npx playwright test e2e/perf.spec.ts'
 
 # What a pull request runs in CI
 ci:

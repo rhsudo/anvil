@@ -48,6 +48,9 @@ Exactly these four sections, each once and not empty:
 ```
 
 - **Facts:** every accepted fact of the group, by its id from the brief, with the steps that prove it. Every other line in `## Facts` has a source, or sits under `### Unresolved`.
+- **Tests and the container:** where the repository has `scripts/in-container.sh`, its tests run only in that container
+  (CI's image), never on the reader's machine, so no test can reach their Claude Code. A verify already runs there: it
+  never calls the wrapper itself and can't use Docker, and the builder runs tests with `run_tests`, not on the host.
 - **Steps:** in the order they are built, the failing test first. Each step is one bounded change with a verify command that runs on its own in the worktree and passes only when the step is done (a test, not `true` or `ls`). They become the group's steps, 1.1, 1.2… in order, and replace the outline's: a correction's steps for this group (in the brief) are yours to plan in.
 - Name only files that exist, or that a step creates.
 

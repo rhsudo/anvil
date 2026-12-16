@@ -53,7 +53,9 @@
 			error = ConnectError.from(e).rawMessage;
 		}
 	}
-	const finishing: Record<string, string> = { push: "Pushing to the goal's PR", ci: 'Waiting for CI and the review' };
+	const finishing: Record<string, string> = { push: "Pushing to the goal's PR", ci: 'Waiting for CI and the review',
+		tests: 'Running tests in the container'
+	};
 
 	// Below the terminal: its height, dragged on the divider and kept in the browser; the terminal keeps the rest.
 	const KEY = 'anvil.dock.panelHeight';
@@ -153,7 +155,7 @@
 				<GroupSteps goalId={s.goalId} steps={s.steps} running={live} verifying={s.verifying} />
 				{#if s.finishing}
 					<div class="flex items-center gap-2" data-testid="finishing">
-						<span class="text-[length:var(--type-control)]" role="status">finish_group: {finishing[s.finishing] ?? s.finishing}…</span>
+						<span class="text-[length:var(--type-control)]" role="status">{s.finishing === 'tests' ? 'run_tests' : 'finish_group'}: {finishing[s.finishing] ?? s.finishing}…</span>
 						<button type="button" class={btn()} onclick={() => act(() => goal.stopFinish({ goalId: s.goalId }))}>Stop</button>
 					</div>
 				{/if}

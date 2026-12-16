@@ -1,6 +1,9 @@
 //! The workbench's server (`anvil_server::workbench`), run for real: the build fetched by
 //! `scripts/fetch-workbench-server.sh`.
 
+#[path = "support/container.rs"]
+mod container;
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;

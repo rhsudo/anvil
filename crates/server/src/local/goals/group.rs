@@ -176,16 +176,49 @@ impl Drop for KillGroup {
     }
 }
 
+/// The worktree's container wrapper: a repository that has it runs its tests only there, never on the Mac.
+const CONTAINER: &str = "scripts/in-container.sh";
+
+/// How a verify (or a run_tests command) ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ran {
+    Passed,
+    Failed,
+    /// The container wrapper couldn't start the container (Docker or act missing or down): its exit 3, before act runs,
+    /// so nothing ran.
+    NoContainer,
+}
+
+impl Ran {
+    fn passed(self) -> bool {
+        self == Ran::Passed
+    }
+}
+
+/// The wrapper's exit status when it can't start the container (`die` in scripts/in-container.sh).
+const NO_CONTAINER: i32 = 3;
+
 /// The verify command: the reader's login shell in the worktree, its own process group, without the session's
-/// environment.
-fn verify_command(cwd: &str, verify: &str) -> tokio::process::Command {
+/// environment. A worktree with [`CONTAINER`] runs it through that, the verify passed as an argument, never pasted
+/// into the script.
+fn verify_command(cwd: &str, verify: &str, wrapped: bool) -> tokio::process::Command {
     let shell = std::env::var("SHELL")
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "/bin/sh".into());
     let mut cmd = tokio::process::Command::new(shell);
-    cmd.args(["-l", "-c", &format!("exec 2>&1\n{verify}")])
-        .current_dir(cwd)
+    if wrapped {
+        cmd.args([
+            "-l",
+            "-c",
+            &format!("exec 2>&1\nexec {CONTAINER} bash -c \"$1\""),
+            "anvil-verify",
+            verify,
+        ]);
+    } else {
+        cmd.args(["-l", "-c", &format!("exec 2>&1\n{verify}")]);
+    }
+    cmd.current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .process_group(0)
@@ -207,11 +240,12 @@ fn verify_command(cwd: &str, verify: &str) -> tokio::process::Command {
 /// Runs a step's verify command (or a touched test command) in the worktree with the reader's login shell, stopped
 /// after `limit`: passed, and its output (stdout and stderr together, the last lines). When it ends, is stopped or
 /// the call is dropped, everything it started is killed.
-async fn run_verify(cwd: &str, verify: &str, limit: Duration) -> (bool, String) {
-    let mut cmd = verify_command(cwd, verify);
+async fn run_verify(cwd: &str, verify: &str, limit: Duration) -> (Ran, String) {
+    let wrapped = Path::new(cwd).join(CONTAINER).is_file();
+    let mut cmd = verify_command(cwd, verify, wrapped);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return (false, format!("Could not run the command: {e}")),
+        Err(e) => return (Ran::Failed, format!("Could not run the command: {e}")),
     };
     // Read while it runs; the pipe ends only once every process holding it has ended, so the wait is on the shell.
     let mut stdout = child.stdout.take();
@@ -241,14 +275,21 @@ async fn run_verify(cwd: &str, verify: &str, limit: Duration) -> (bool, String) 
     let out = std::mem::take(&mut *buf.lock().unwrap_or_else(|e| e.into_inner()));
     match got {
         Err(_) => (
-            false,
+            Ran::Failed,
             format!(
                 "The command ran longer than {} minutes and was stopped.",
                 limit.as_secs() / 60
             ),
         ),
-        Ok(Err(e)) => (false, format!("Could not run the command: {e}")),
-        Ok(Ok(status)) => (status.success(), tail(&String::from_utf8_lossy(&out))),
+        Ok(Err(e)) => (Ran::Failed, format!("Could not run the command: {e}")),
+        Ok(Ok(status)) => {
+            let ran = match status.code() {
+                Some(0) => Ran::Passed,
+                Some(NO_CONTAINER) if wrapped => Ran::NoContainer,
+                _ => Ran::Failed,
+            };
+            (ran, tail(&String::from_utf8_lossy(&out)))
+        }
     }
 }
 
@@ -3032,7 +3073,8 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
         }
         Reply::then(async move {
             let ran_at = spans::now_ms();
-            let (passed, output) = run_verify(&r.worktree, &verify, VERIFY_LIMIT).await;
+            let (ran, output) = run_verify(&r.worktree, &verify, VERIFY_LIMIT).await;
+            let passed = ran.passed();
             let span = spans::Span::Verify { passed };
             spans::ran(&pool, span, &r.goal, r.n, &id, ran_at).await;
             let written = async {
@@ -3065,7 +3107,95 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
             .await;
             move |s: &mut GoalsServer| {
                 s.busy.remove(&r.goal);
+                s.container_ran(&r.cwd, ran, &output);
                 written.map(|_| (passed, output))
+            }
+        })
+    }
+}
+
+impl GoalsServer {
+    /// After a verify or run_tests: the first run that finds the repository's container down tells the reader, once
+    /// until a run reaches it again.
+    fn container_ran(&mut self, cwd: &str, ran: Ran, output: &str) {
+        if ran != Ran::NoContainer {
+            self.no_container.remove(cwd);
+            return;
+        }
+        if !self.no_container.insert(cwd.to_owned()) {
+            return;
+        }
+        let message = crate::local::inbox::Message {
+            actor: Actor::System("anvil"),
+            body: format!(
+                "A verify or run_tests in this repository could not start its container, so nothing ran (tests \
+                 never run on this Mac). Start Docker (`colima start`); they fail until then.\n\n```\n{}\n```",
+                output.trim()
+            ),
+            tags: vec![],
+            questions: vec![],
+        };
+        let (inbox, cwd) = (self.inbox.clone(), cwd.to_owned());
+        tokio::spawn(async move {
+            let subject = "Tests can't run: Docker is not running";
+            if let Err(e) = inbox.start_thread(&cwd, subject, message).await {
+                eprintln!("anvil: posting \"{subject}\" to the inbox failed: {e:?}");
+            }
+        });
+    }
+}
+
+impl HandleCall<goal::RunTests> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::RunTests,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::RunTests> {
+        let r = match self.running(&m.session).await {
+            Ok(r) => r,
+            Err(e) => return Reply::now(Err(e)),
+        };
+        if m.command.trim().is_empty() {
+            return Reply::now(Err(AppError::Invalid("Give the command to run.".into())));
+        }
+        // Never on the Mac: a repository without the container runs no tests through Anvil.
+        if !Path::new(&r.worktree).join(CONTAINER).is_file() {
+            return Reply::now(Err(AppError::Precondition(format!(
+                "This repository has no {CONTAINER}: run_tests runs only in its container."
+            ))));
+        }
+        if !self.busy.insert(r.goal.clone()) {
+            return Reply::now(Err(AppError::Precondition(
+                "This goal's group is busy (a verify, a finish_group or run_tests): wait for it."
+                    .into(),
+            )));
+        }
+        // The page shows it with finish_group's Stop, which group cancel presses too.
+        let actor = Actor::Session(m.session.clone());
+        if let Err(e) = self.set_finishing(&actor, &r.goal, r.n, "tests").await {
+            self.busy.remove(&r.goal);
+            return Reply::now(Err(e));
+        }
+        let (tx, mut stop) = tokio::sync::watch::channel(false);
+        self.stops.insert(r.goal.clone(), tx);
+        let (pool, ledger) = (self.pool.clone(), self.ledger.clone());
+        Reply::then(async move {
+            // Dropping the run on Stop kills everything it started.
+            let ran = tokio::select! {
+                ran = run_verify(&r.worktree, &m.command, VERIFY_LIMIT) => Ok(ran),
+                _ = stop.wait_for(|s| *s) => Err(AppError::Precondition(
+                    "Stopped by the reader: run_tests ended.".into(),
+                )),
+            };
+            let cleared = finish::write_finishing(&pool, &ledger, &actor, &r.goal, r.n, "").await;
+            move |s: &mut GoalsServer| {
+                s.busy.remove(&r.goal);
+                s.stops.remove(&r.goal);
+                if let Ok((ran, output)) = &ran {
+                    s.container_ran(&r.cwd, *ran, output);
+                }
+                cleared?;
+                ran.map(|(ran, output)| (ran.passed(), output))
             }
         })
     }
@@ -3262,7 +3392,7 @@ async fn verifying(
 
 #[cfg(test)]
 mod tests {
-    use super::{issue_ref, locked, pr_text, run_verify, verify_command};
+    use super::{Ran, issue_ref, locked, pr_text, run_verify, verify_command};
     use crate::proto::anvil::v1::{GetGoalResponse, GoalGroup};
     use anvil_core::local::goal::Progress;
     use serde_json::json;
@@ -3319,7 +3449,7 @@ mod tests {
 
     #[test]
     fn verify_runs_without_the_sessions_environment() {
-        let cmd = verify_command("/", "true");
+        let cmd = verify_command("/", "true", false);
         let removed: Vec<_> = cmd
             .as_std()
             .get_envs()
@@ -3355,13 +3485,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path().to_str().unwrap();
         // Out of time: the shell and the grandchild it left in the background both end.
-        let (passed, out) = run_verify(
+        let (ran, out) = run_verify(
             cwd,
             "sleep 600 & echo $! > bg; sleep 600",
             std::time::Duration::from_secs(2),
         )
         .await;
-        assert!(!passed && out.contains("was stopped"), "{out}");
+        assert!(!ran.passed() && out.contains("was stopped"), "{out}");
         let bg = std::fs::read_to_string(dir.path().join("bg")).unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert!(
@@ -3369,13 +3499,13 @@ mod tests {
             "the background sleep outlived the verify"
         );
         // Passed, with a server-like child still running: it ends too.
-        let (passed, _) = run_verify(
+        let (ran, _) = run_verify(
             cwd,
             "sleep 600 & echo $! > bg2",
             std::time::Duration::from_secs(60),
         )
         .await;
-        assert!(passed);
+        assert!(ran.passed());
         let bg = std::fs::read_to_string(dir.path().join("bg2")).unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert!(
@@ -3384,14 +3514,14 @@ mod tests {
         );
         // A process that leaves the group but keeps the output open can't hold the verify past a few seconds.
         let started = std::time::Instant::now();
-        let (passed, out) = run_verify(
+        let (ran, out) = run_verify(
             cwd,
             // It keeps writing: once Anvil stops reading, its next write fails and it dies of SIGPIPE.
             "echo before; perl -e 'use POSIX; setsid(); $|=1; while (1) { print \"x\"; select(undef, undef, undef, 0.05) }' & echo $! > esc; sleep 1",
             std::time::Duration::from_secs(60),
         )
         .await;
-        assert!(passed && out.contains("before"), "{out}");
+        assert!(ran.passed() && out.contains("before"), "{out}");
         assert!(
             started.elapsed() < std::time::Duration::from_secs(15),
             "{:?}",
@@ -3410,6 +3540,49 @@ mod tests {
             !left,
             "the escaped writer kept a reader alive in Anvil after the verify"
         );
+    }
+
+    #[tokio::test]
+    async fn a_worktree_with_the_container_wrapper_runs_its_verify_through_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        let verify = "echo \"it's $((1 + 1))\" && touch ran";
+        // Without the wrapper: run here, as before; an exit 3 is just a failure.
+        let (ran, out) = run_verify(cwd, verify, std::time::Duration::from_secs(60)).await;
+        assert!(ran.passed() && out.contains("it's 2"), "{out}");
+        let (ran, _) = run_verify(cwd, "exit 3", std::time::Duration::from_secs(60)).await;
+        assert_eq!(ran, Ran::Failed);
+        assert!(!dir.path().join("wrapped").exists());
+        // With it: the wrapper gets `bash -c <verify>`, the verify untouched, and its output comes back.
+        std::fs::remove_file(dir.path().join("ran")).unwrap();
+        let wrapper = dir.path().join("scripts/in-container.sh");
+        std::fs::create_dir_all(wrapper.parent().unwrap()).unwrap();
+        std::fs::write(
+            &wrapper,
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > wrapped\nexec \"$@\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (ran, out) = run_verify(cwd, verify, std::time::Duration::from_secs(60)).await;
+        assert!(ran.passed() && out.contains("it's 2"), "{out}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("wrapped")).unwrap(),
+            format!("bash\n-c\n{verify}\n")
+        );
+        assert!(dir.path().join("ran").exists());
+        // The wrapper's own exit 3 (act exits 1 for any failed job): its container didn't start, nothing ran.
+        std::fs::write(
+            &wrapper,
+            "#!/bin/sh\necho 'Docker is not running' >&2\nexit 3\n",
+        )
+        .unwrap();
+        let (ran, out) = run_verify(cwd, "touch host", std::time::Duration::from_secs(60)).await;
+        assert!(
+            ran == Ran::NoContainer && out.contains("Docker is not running"),
+            "{out}"
+        );
+        assert!(!dir.path().join("host").exists());
     }
 
     #[test]

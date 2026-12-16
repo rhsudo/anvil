@@ -161,6 +161,7 @@ dependencies = [
  "chrono",
  "connectrpc",
  "connectrpc-build",
+ "ctor",
  "dirs",
  "forgejo-api",
  "futures",

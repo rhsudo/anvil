@@ -1,6 +1,9 @@
 //! A plan session's research servers, read from the reader's own CLI config. Its own test binary: it writes that
 //! config in its HOME, which `cli_dirs.rs` proves Anvil never writes in.
 
+#[path = "support/container.rs"]
+mod container;
+
 use std::path::Path;
 
 use anvil_core::local::terminal::Kind;
