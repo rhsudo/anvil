@@ -12,8 +12,6 @@ const quarantined = readFileSync(join(import.meta.dirname, 'e2e/quarantine.txt')
 
 export default defineConfig({
 	testDir: 'e2e',
-	// A verifier session writes no file in the checkout (crates/server/src/local/cli_dirs.rs, ANVIL_BUILD_OUT).
-	...(process.env.ANVIL_BUILD_OUT && { outputDir: join(process.env.ANVIL_BUILD_OUT, 'test-results') }),
 	// Each spec file starts its own server and database (e2e/anvil.ts), built once here.
 	globalSetup: './e2e/build.ts',
 	workers: 1,

@@ -75,12 +75,10 @@ export function deniedCommand(command: string, patterns: string[]): string | nul
 	return null;
 }
 
-/** Why `tool` is refused in a session for `purpose`: a setup, verifier or review session changes no files, as Claude Code's denies Edit and Write. */
+/** Why `tool` is refused in a session for `purpose`: a setup or review session changes no files, as Claude Code's denies Edit and Write. */
 export function refusedTool(purpose: string | undefined, tool: string): string | null {
 	if (purpose === "setup" && (tool === "write" || tool === "edit"))
 		return "A goal setup session changes no files: write and edit are refused. Propose through Anvil's tools instead.";
-	if (purpose === "verify" && (tool === "write" || tool === "edit"))
-		return "A verifier changes no files: write and edit are refused. Record what you found through Anvil's tools.";
 	if (purpose === "review" && (tool === "write" || tool === "edit"))
 		return "A review session changes no files: write and edit are refused. Report with record_review.";
 	return null;

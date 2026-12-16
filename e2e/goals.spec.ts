@@ -121,9 +121,9 @@ test('a saved issue is set up as a goal: interview, facts and plan beside the te
 		await typeIn(page, page, "The plan's wording it replaces", 'Show a progress bar');
 		await page.getByRole('button', { name: 'Add correction' }).click();
 		await expect(page.getByTestId('correction')).toContainText('Use a spinner instead. (replaces “Show a progress bar”)');
-		// Accepted, it words its fact for the verifier.
+		// Accepted, it words its fact for the review sessions.
 		await page.getByTestId('correction').getByRole('button', { name: 'Accept' }).click();
-		await expect(page.getByTestId('correction')).toContainText('Accepted: the verifier checks this wording.');
+		await expect(page.getByTestId('correction')).toContainText('Accepted: review sessions check this wording.');
 		await expect(page.getByTestId('correction').getByRole('button', { name: 'Accept' })).toHaveCount(0);
 
 		// On the Goals board, in its repository's lane.

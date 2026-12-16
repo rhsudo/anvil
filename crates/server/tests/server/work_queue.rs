@@ -378,7 +378,7 @@ async fn plan_starts_group_one_of_a_queued_goal_and_only_of_a_queued_one() {
 }
 
 #[tokio::test]
-async fn one_per_repository_the_next_starts_when_the_verifier_approves_and_repositories_run_side_by_side()
+async fn one_per_repository_the_next_starts_when_the_last_group_closes_and_repositories_run_side_by_side()
  {
     let a = setup().await;
     agents(&a, &[("AGENT_KIND_CLAUDE", ""), ("AGENT_KIND_CLAUDE", "")]).await;
@@ -401,21 +401,31 @@ async fn one_per_repository_the_next_starts_when_the_verifier_approves_and_repos
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     assert_eq!(item(&a, &second).await.0, "queued");
 
-    // The verifier approved the first goal's PR: it is done, and the repository's next issue starts.
+    // The first goal's last group closed (its PR waits on the reader): it is done, and the repository's next issue
+    // starts. A goal with facts finishes like a one-shot: each group's review session checked its facts.
     let pool = a.pool().await;
     sqlx::query("UPDATE goals SET progress = 'ready' WHERE id = ?")
         .bind(&goal)
         .execute(&pool)
         .await
         .unwrap();
+    let facts = r#"{"facts": [{"id": "1", "text": "It works.", "accepted": true}]}"#;
     sqlx::query(
-        "INSERT INTO verify_rounds (goal_id, n, started_ms, ended_ms, conclusion) VALUES (?, 1, 0, 0, 'approved')",
+        "INSERT INTO goal_stages (goal_id, stage, n, markdown, json, created_ms) VALUES (?, 'facts', 1, '', ?, 0)",
+    )
+    .bind(&goal)
+    .bind(facts)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO goal_groups (goal_id, n, title, state) VALUES (?, 1, 'One', 'closed')",
     )
     .bind(&goal)
     .execute(&pool)
     .await
     .unwrap();
-    // A recorded change wakes the runner, as the verifier's conclusion does.
+    // A recorded change wakes the runner, as the close's does.
     a.ok(
         "IssueService/AddIssueComment",
         json!({ "id": first, "body": "approved" }),
@@ -425,48 +435,6 @@ async fn one_per_repository_the_next_starts_when_the_verifier_approves_and_repos
     assert_eq!(
         item_until(&a, &second, |i| i.0 == "running").await.2,
         Some(0)
-    );
-}
-
-/// 28e7c740: a queued goal held at the verifier's limit waits on the reader, not the repository: its item is done and
-/// the repository's next issue starts.
-#[tokio::test]
-async fn a_goal_held_at_the_verifiers_limit_lets_the_next_issue_start() {
-    let a = setup().await;
-    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
-    let here = tempfile::tempdir().unwrap();
-    let [first, second] = [
-        issue_in(&a, here.path()).await,
-        issue_in(&a, here.path()).await,
-    ];
-    for i in [&first, &second] {
-        queue(&a, i).await;
-    }
-    let (_, goal, _) = item_until(&a, &first, |i| i.0 == "running").await;
-    let pool = a.pool().await;
-    sqlx::query("UPDATE goals SET progress = 'ready' WHERE id = ?")
-        .bind(&goal)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO verify_rounds (goal_id, n, started_ms, ended_ms, conclusion) \
-         VALUES (?, 1, 0, 0, 'rejected'), (?, 2, 0, 0, 'held')",
-    )
-    .bind(&goal)
-    .bind(&goal)
-    .execute(&pool)
-    .await
-    .unwrap();
-    a.ok(
-        "IssueService/AddIssueComment",
-        json!({ "id": first, "body": "held" }),
-    )
-    .await;
-    assert_eq!(item_until(&a, &first, |i| i.0 == "done").await.0, "done");
-    assert_eq!(
-        item_until(&a, &second, |i| i.0 == "running").await.0,
-        "running"
     );
 }
 
@@ -687,7 +655,7 @@ async fn skip_an_agent_whose_session_keeps_exiting() {
 
 /// Inbox threads with this subject, once the inbox has settled for a moment (or after 5 s of changes, which a
 /// thread posted on every pass would make).
-async fn threads(a: &Anvil, subject: &str) -> Vec<serde_json::Value> {
+pub(crate) async fn threads(a: &Anvil, subject: &str) -> Vec<serde_json::Value> {
     let mut inbox = support::stream(&a.base, "InboxService/WatchInbox", json!({})).await;
     let mut last = json!({});
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -946,42 +914,6 @@ async fn a_follow_up_that_cant_be_queued_is_told() {
     assert_eq!(told.len(), 1, "{told:?}");
 }
 
-#[tokio::test]
-async fn stops_reach_the_inbox_when_a_queued_goals_verifier_doesnt_start() {
-    let a = setup().await;
-    crate::goals::repository(&a);
-    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
-    let queued = issue(&a, true).await;
-    queue(&a, &queued).await;
-    let (_, goal, _) = item_until(&a, &queued, |i| i.0 == "running").await;
-    let pool = a.pool().await;
-    let round = |n: i64, session: &'static str| {
-        sqlx::query(
-            "INSERT INTO verify_rounds (goal_id, n, session_id, started_ms, ended_ms, conclusion) \
-             VALUES (?, ?, ?, 1, 2, 'stopped')",
-        )
-        .bind(goal.clone())
-        .bind(n)
-        .bind(session)
-        .execute(&pool)
-    };
-    // The reader stopped round 1 (it had its session): nothing to tell.
-    round(1, "s-verify").await.unwrap();
-    passes(&a, &queued).await;
-    assert!(threads(&a, "queued goal didn't start").await.is_empty());
-    // Round 2's session never started: told once.
-    round(2, "").await.unwrap();
-    passes(&a, &queued).await;
-    passes(&a, &queued).await;
-    let told = threads(&a, "The verifier's round 2 of a queued goal didn't start").await;
-    assert_eq!(told.len(), 1, "{told:?}");
-    let body = told[0]["messages"][0]["body"].as_str().unwrap();
-    assert!(
-        body.contains("Verify again") && body.contains("End the goal"),
-        "{body}"
-    );
-}
-
 /// Main's CI as the watcher records it (`base_ci`) for the repository at `dir`, then any recorded change, which runs
 /// the queue.
 async fn base_ci(a: &Anvil, dir: &std::path::Path, issue: &str, state: &str) {
@@ -1196,8 +1128,16 @@ async fn since_you_left_lists_what_ran_what_the_contact_decided_and_what_waits()
         json!({ "kind": "merged", "group": 1 }),
     )
     .await;
-    event(&a, T + 41, contact, ("goal", "g-ran"), "contact_merge", null.clone(),
-        json!({ "pr": 7, "head": "abcdef0123456789", "reason": "CI green and the verifier approved." })).await;
+    event(
+        &a,
+        T + 41,
+        contact,
+        ("goal", "g-ran"),
+        "contact_merge",
+        null.clone(),
+        json!({ "pr": 7, "head": "abcdef0123456789", "reason": "CI green and reviewed." }),
+    )
+    .await;
     event(
         &a,
         T + 50,
@@ -1267,7 +1207,7 @@ async fn since_you_left_lists_what_ran_what_the_contact_decided_and_what_waits()
             ),
             (
                 "merged #7 at abcdef0123".into(),
-                "CI green and the verifier approved.".into()
+                "CI green and reviewed.".into()
             ),
         ]
     );

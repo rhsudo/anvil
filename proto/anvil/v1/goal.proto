@@ -36,10 +36,6 @@ service GoalService {
   rpc StopFinish(StopFinishRequest) returns (StopFinishResponse);
   // One-shot: a saved issue becomes a one-group goal (no setup session) and that group's session starts, in plan mode.
   rpc OneShot(OneShotRequest) returns (OneShotResponse);
-  // Starts a fresh verifier round of the goal, with its last group's CLI; refused while a group or a round runs.
-  rpc VerifyAgain(VerifyAgainRequest) returns (VerifyAgainResponse);
-  // Stops the goal's running verifier round: it ends `stopped` and its session is cancelled (invariant 6).
-  rpc StopVerify(StopVerifyRequest) returns (StopVerifyResponse);
 }
 
 message Goal {
@@ -138,7 +134,7 @@ message GoalCorrection {
   // Its issue (empty for one kept before corrections became issues).
   string issue_id = 4;
   // Accepted (by the reader, or the point of contact in their place): its text replaces the fact whose wording is
-  // `replaces`, for the verifier.
+  // `replaces`, for the review sessions.
   bool accepted = 5;
   // `text` with its comments, rendered and sanitized (for the goal page).
   string html = 6;
@@ -196,9 +192,10 @@ message GetGoalResponse {
   repeated GoalHistoryLine history = 7;
   // Set when the goal runs on an itsaplan issue: what Anvil mirrors there.
   GoalItsaplan itsaplan = 8;
-  // The verifier's rounds after the last group closed, oldest first.
-  repeated VerifyRound verify_rounds = 9;
-  // The time in each state: setup, each group, verify, waiting between them, done (crates/server/src/local/spans.rs).
+  // The end-of-goal verifier's rounds, removed 2026-12-15 (a group's review session checks its facts).
+  reserved 9;
+  reserved "verify_rounds";
+  // The time in each state: setup, each group, waiting between them, done (crates/server/src/local/spans.rs).
   Stats stats = 10;
   // The other issues the goal covers (goal_covers): they close with its own issue when its PR merges.
   repeated CoveredIssue covers = 11;
@@ -211,51 +208,6 @@ message CoveredIssue {
   string title = 2;
   // open | in_progress | closed | parked
   string state = 3;
-}
-
-// One verifier round: a fresh session proving the goal's facts at the PR's head.
-message VerifyRound {
-  int32 n = 1;
-  string session_id = 2;
-  // The PR's head the round verifies; empty until its review and CI are in.
-  string head = 3;
-  // CI at that head: green | red | none; empty while unknown.
-  string ci = 4;
-  // The red jobs, as lines for job_log.
-  string ci_red = 5;
-  // The AI review of the whole PR (the default branch to the head), as markdown; empty when it found nothing.
-  string review = 6;
-  repeated FactVerdict facts = 7;
-  // The verifier's verdict on each of the review's findings, by number in the order the review lists them.
-  repeated FindingVerdict finding_verdicts = 8;
-  int64 started_ms = 9;
-  // 0 while it runs.
-  int64 ended_ms = 10;
-  // How it ended: approved | rejected | held (rejected, and the loop's limit stopped it for the reader) | stopped;
-  // empty while it runs.
-  string conclusion = 11;
-  // How many findings the review listed.
-  uint32 findings_total = 12;
-}
-
-// The verifier's verdict on one finding of the round's review.
-message FindingVerdict {
-  // Its number, 1 to findings_total, in the order the review lists them.
-  uint32 finding = 1;
-  // Confirmed | Partly | Not a bug | Intended
-  string verdict = 2;
-  string evidence = 3;
-}
-
-// The verifier's verdict on one fact of the goal.
-message FactVerdict {
-  string fact_id = 1;
-  // APPROVE | REJECT | INCOMPLETE | LIMIT (a known limit: nothing here can prove it, for a reason outside the code)
-  string verdict = 2;
-  string evidence = 3;
-  // A REJECT's expected and got.
-  string expected = 4;
-  string got = 5;
 }
 
 // A goal's mirror in itsaplan: its issue, the published doc, the writes still waiting, and what teammates changed.
@@ -358,21 +310,6 @@ message StopFinishRequest {
 }
 
 message StopFinishResponse {}
-
-message VerifyAgainRequest {
-  string goal_id = 1;
-}
-
-message VerifyAgainResponse {
-  // The verifier's session.
-  string session_id = 1;
-}
-
-message StopVerifyRequest {
-  string goal_id = 1;
-}
-
-message StopVerifyResponse {}
 
 message OneShotRequest {
   string issue_id = 1;

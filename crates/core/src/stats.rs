@@ -92,7 +92,6 @@ pub enum GoalPhase {
     Setup,
     Waiting,
     Group(i64),
-    Verify,
     Done,
     Ended,
 }
@@ -103,13 +102,12 @@ impl Phase for GoalPhase {
             GoalPhase::Setup => "setup".into(),
             GoalPhase::Waiting => "waiting".into(),
             GoalPhase::Group(n) => format!("group {n}"),
-            GoalPhase::Verify => "verify".into(),
             GoalPhase::Done => "done".into(),
             GoalPhase::Ended => "ended".into(),
         }
     }
     fn working(self) -> bool {
-        matches!(self, GoalPhase::Group(_) | GoalPhase::Verify)
+        matches!(self, GoalPhase::Group(_))
     }
     fn done(self) -> bool {
         matches!(self, GoalPhase::Done | GoalPhase::Ended)
@@ -172,13 +170,13 @@ mod tests {
     }
 
     #[test]
-    fn a_goals_groups_and_verify_are_its_cycle() {
+    fn a_goals_groups_are_its_cycle() {
         let s = stats(
             &[
                 (0, GoalPhase::Setup),
                 (H, GoalPhase::Waiting),
                 (2 * H, GoalPhase::Group(1)),
-                (4 * H, GoalPhase::Verify),
+                (4 * H, GoalPhase::Group(2)),
                 (5 * H, GoalPhase::Done),
             ],
             9 * H,

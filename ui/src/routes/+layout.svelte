@@ -20,7 +20,7 @@
 	import { inTauri, openExternal } from '#lib/ipc.ts';
 	import { listen } from '@tauri-apps/api/event';
 	import TerminalDock from '#lib/TerminalDock.svelte';
-	import { goal, local, terminal } from '#lib/api.ts';
+	import { local, terminal } from '#lib/api.ts';
 	import { aiSessions, type Stop } from '#lib/aiSessions.ts';
 	import { itsaplan, loadItsaplan } from '#lib/itsaplan.svelte.ts';
 	import type { LayoutProps } from './$types';
@@ -276,7 +276,6 @@
 		return () => clearInterval(tick);
 	});
 	const stopping: Record<Stop, (s: { id: string; goalId: string }) => Promise<unknown>> = {
-		verify: (s) => goal.stopVerify({ goalId: s.goalId }),
 		pause: (s) => terminal.pauseSession({ id: s.id }),
 		stop: (s) => terminal.stopTerminal({ id: s.id })
 	};

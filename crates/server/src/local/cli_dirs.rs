@@ -11,13 +11,12 @@ use serde_json::{Value, json};
 
 use crate::forgejo::host::Secret;
 
-/// The skills Anvil installs: New issue's, goal setup's, group sessions' (goals/group-sessions), the verifier's, the
-/// review session's (.ai/review-session.md) and the orchestrator's (Orchestrate, issue b8edd650).
-pub const SKILLS: [(&str, &str); 6] = [
+/// The skills Anvil installs: New issue's, goal setup's, group sessions' (goals/group-sessions), the review session's
+/// (.ai/review-session.md) and the orchestrator's (Orchestrate, issue b8edd650).
+pub const SKILLS: [(&str, &str); 5] = [
     ("new-issue", include_str!("../../kit/new-issue.md")),
     ("goal-setup", include_str!("../../kit/goal-setup.md")),
     ("group-session", include_str!("../../kit/group-session.md")),
-    ("verifier", include_str!("../../kit/verifier.md")),
     ("reviewer", include_str!("../../kit/reviewer.md")),
     ("orchestrator", include_str!("../../kit/orchestrator.md")),
 ];
@@ -469,11 +468,6 @@ impl CliDirs {
             deny.push("AskUserQuestion".to_owned());
         }
         settings.insert("permissions".into(), json!({ "deny": deny }));
-        let out = build_out(purpose, &Sandbox::new(cwd, setup));
-        if !out.is_empty() {
-            let out: serde_json::Map<_, _> = out.into_iter().map(|(k, v)| (k, json!(v))).collect();
-            settings.insert("env".into(), Value::Object(out));
-        }
         vec!["--settings".to_owned(), Value::Object(settings).to_string()]
     }
 
@@ -513,7 +507,6 @@ impl CliDirs {
             Kind::Pi => {
                 env.push(("PI_CODING_AGENT_DIR".to_owned(), dir));
                 let sandbox = Sandbox::new(cwd, read_only(purpose));
-                env.extend(build_out(purpose, &sandbox));
                 env.push(("ANVIL_SANDBOX".to_owned(), sandbox.runtime().to_string()));
                 env.push(("ANVIL_PURPOSE".to_owned(), purpose.to_owned()));
                 env.push((
@@ -530,27 +523,10 @@ impl CliDirs {
     }
 }
 
-/// A setup, verifier or review session changes no files: its file tools are denied and its sandbox may not write the
-/// checkout.
+/// A setup or review session changes no files: its file tools are denied and its sandbox may not write the checkout.
 fn read_only(purpose: &str) -> bool {
-    use crate::local::terminals::{REVIEW, SETUP, VERIFY};
-    matches!(purpose, SETUP | VERIFY | REVIEW)
-}
-
-/// A verifier's builds go to the sandbox's temp folder, never the checkout (which it may not write) nor the builder's
-/// `target/`: cargo's (`CARGO_TARGET_DIR`), and the UI build, Vite's cache and Playwright's results
-/// (`ANVIL_BUILD_OUT`, read by `ui/vite.config.ts`, `playwright.config.ts` and the server's UI). Other purposes: none.
-fn build_out(purpose: &str, sandbox: &Sandbox) -> Vec<(String, String)> {
-    match (purpose, sandbox.temp()) {
-        (crate::local::terminals::VERIFY, Some(temp)) => {
-            let out = format!("{temp}/anvil-verify");
-            vec![
-                ("CARGO_TARGET_DIR".to_owned(), format!("{out}/target")),
-                ("ANVIL_BUILD_OUT".to_owned(), out),
-            ]
-        }
-        _ => vec![],
-    }
+    use crate::local::terminals::{REVIEW, SETUP};
+    matches!(purpose, SETUP | REVIEW)
 }
 
 /// A purpose session's denied tools: disk-wide searches always; a setup session's file tools too, and, with no OS

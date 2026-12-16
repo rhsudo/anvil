@@ -1,7 +1,7 @@
 //! The point of contact merges a queued item's PR (goals/overnight-work, "merges PRs"): only once every gate Anvil
 //! checks in code passes. The reader's setting is on, the reader didn't mark the item "I merge this one", the PR isn't
-//! WIP, CI passed at its head, no important review finding waits for a verdict, and (for a goal) the verifier approved
-//! that head. The merge itself is the PR page's (`PrWrite::Merge` through `PrActions`).
+//! WIP, CI passed at its head, no important review finding waits for a verdict, and that head is the one the goal's last
+//! group finished at (its review session read it). The merge itself is the PR page's (`PrWrite::Merge` through `PrActions`).
 
 use sqlx::SqlitePool;
 
@@ -22,8 +22,8 @@ pub struct Target {
     pub reader_merges: bool,
     /// A group's review has an important finding with no verdict report.
     pub unanswered: bool,
-    /// The heads the verifier approved; `None` for a one-shot, which has none.
-    pub approved: Option<Vec<String>>,
+    /// The head the goal's last closed group finished at: the one its review read. Empty while none closed.
+    pub reviewed: String,
 }
 
 /// A PR every gate lets through.
@@ -90,10 +90,10 @@ pub async fn check(
     if checks.running > 0 || checks.checks.is_empty() {
         return refuse("CI hasn't passed at its head yet");
     }
-    if let Some(approved) = &target.approved
-        && !approved.contains(&now.head_sha)
-    {
-        return refuse("the verifier hasn't approved its head");
+    if target.reviewed != now.head_sha {
+        return refuse(
+            "its head isn't the one the goal's last group finished at, which its review read",
+        );
     }
     let method = now
         .methods

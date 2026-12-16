@@ -350,26 +350,6 @@ impl NotifyServer {
             }
             self.ledger.commit(tx).await?;
             recorded += found.len();
-            // A new head, or red CI once the goal's PR is ready, sends the goal back to its verifier; a PR that merged or
-            // closed in the same look has nothing left to verify.
-            let ended = found
-                .iter()
-                .any(|f| matches!(f.to["kind"].as_str(), Some("merged" | "closed")));
-            for f in found
-                .iter()
-                .filter(|f| !ended && matches!(f.to["kind"].as_str(), Some("ci" | "rerun")))
-            {
-                let (head, red) = (
-                    f.to["sha"].as_str().unwrap_or_default(),
-                    f.to["result"] == "failed",
-                );
-                if let Err(e) = self.goals.verify_on_ci(&g.goal_id, head, red).await {
-                    eprintln!(
-                        "anvil: starting {}'s next verifier round failed: {e:?}",
-                        g.goal_id
-                    );
-                }
-            }
             if found.iter().any(|f| f.to["kind"] == "merged") {
                 // Marks the group done by its merge, as opening the goal page does.
                 if let Err(e) = self.goals.get(&g.goal_id).await {

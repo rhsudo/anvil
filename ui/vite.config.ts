@@ -44,12 +44,7 @@ const workers = [
 	'@codingame/monaco-vscode-output-service-override/worker'
 ];
 
-// A verifier session may not write the checkout: its build, Vite's cache and SvelteKit's output go to its temp folder
-// (ANVIL_BUILD_OUT, crates/server/src/local/cli_dirs.rs), where the server and Playwright read them.
-const out = process.env.ANVIL_BUILD_OUT;
-
 export default defineConfig({
-	...(out && { cacheDir: `${out}/vite` }),
 	resolve: {
 		// The design system is a source package in this repo: exact aliases keep its subpaths resolving to files.
 		alias: [
@@ -76,8 +71,7 @@ export default defineConfig({
 				runes: ({ filename }) =>
 					filename.split(/[/\\]/).includes('node_modules') ? undefined : true
 			},
-			adapter: adapter({ fallback: 'index.html', ...(out && { pages: `${out}/ui`, assets: `${out}/ui` }) }),
-			...(out && { outDir: `${out}/svelte-kit` })
+			adapter: adapter({ fallback: 'index.html' }),
 		})
 	],
 	server: {

@@ -5,7 +5,6 @@ import { terminal } from './api.ts';
 import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 import { proposals } from './issues.svelte.ts';
 import { inboxList } from './inbox.svelte.ts';
-import { verifierToFollow } from './follow.ts';
 
 export const sessions = $state({
 	list: [] as TerminalSession[],
@@ -16,14 +15,9 @@ export const sessions = $state({
 /** Reads the list until `signal` aborts, reconnecting after a failure (Anvil restarted). */
 export async function watchTerminals(signal: AbortSignal) {
 	while (!signal.aborted) {
-		// The first list after a (re)connect is what already runs: a page load follows no verifier.
-		let first = true;
 		try {
 			for await (const r of terminal.watchTerminals({}, { signal })) {
-				const verifier = first ? undefined : verifierToFollow(sessions.list, r.sessions);
-				first = false;
 				sessions.list = r.sessions;
-				if (verifier) showInDock(verifier);
 				sessions.problem = r.helperProblem;
 				proposals.list = r.proposals;
 				inboxList.threads = r.inbox?.threads ?? [];

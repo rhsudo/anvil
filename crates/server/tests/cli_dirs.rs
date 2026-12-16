@@ -73,12 +73,13 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
             group.contains("name: group-session") && group.contains("complete_step"),
             "{kind}"
         );
-        let verifier =
-            std::fs::read_to_string(root.join(kind).join("skills/verifier/SKILL.md")).unwrap();
+        let reviewer =
+            std::fs::read_to_string(root.join(kind).join("skills/reviewer/SKILL.md")).unwrap();
         assert!(
-            verifier.contains("name: verifier") && verifier.contains("record_fact"),
+            reviewer.contains("name: reviewer") && reviewer.contains("record_review"),
             "{kind}"
         );
+        assert!(!root.join(kind).join("skills/verifier").exists(), "{kind}");
     }
     // pi's plan mode for group sessions (`--plan`), which pi has only from an extension.
     let plan = std::fs::read_to_string(root.join("pi/extensions/anvil-plan.ts")).unwrap();
@@ -468,7 +469,7 @@ fn a_pi_purpose_session_gets_its_sandbox_with_the_checkout_denied_only_in_setup(
         (var("ANVIL_PURPOSE"), sandbox)
     };
     let checkout = json!(repo.path());
-    for (purpose, setup) in [("setup", true), ("verify", true), ("group", false)] {
+    for (purpose, setup) in [("setup", true), ("review", true), ("group", false)] {
         let (named, sandbox) = get(purpose);
         assert_eq!(named, purpose);
         let denied = sandbox["filesystem"]["denyWrite"].as_array().unwrap();
@@ -524,78 +525,6 @@ fn a_review_session_is_fenced_and_gets_no_build_folders() {
     assert!(var("CARGO_TARGET_DIR").is_none() && var("ANVIL_BUILD_OUT").is_none());
 }
 
-/// A verifier changes no files (goals/a-verifier-agent-per-goal-it-proves-each): Edit, Write and NotebookEdit denied, a
-/// sandbox that writes neither the checkout nor `.git`, and its builds in the temp folder, apart from the builder's.
-#[test]
-fn a_verifier_session_is_fenced_and_builds_in_a_temp_folder() {
-    home();
-    let data = tempfile::tempdir().unwrap();
-    let cli = CliDirs::open(data.path()).unwrap();
-    let repo = tempfile::tempdir().unwrap();
-    std::fs::create_dir(repo.path().join(".git")).unwrap();
-    let git = json!(repo.path().join(".git"));
-    let checkout = json!(repo.path());
-    let under_temp = |v: &str, temp: &str| {
-        assert!(
-            v.starts_with(temp) && v.contains("anvil-verify"),
-            "{v} not in {temp}"
-        );
-    };
-
-    // Claude Code: all of it in its --settings.
-    let args = cli.purpose_args(Kind::Claude, "verify", repo.path());
-    assert_eq!(args[0], "--settings");
-    let settings: Value = serde_json::from_str(&args[1]).unwrap();
-    let deny = settings["permissions"]["deny"].as_array().unwrap();
-    for tool in ["Edit", "Write", "NotebookEdit"] {
-        assert!(deny.contains(&json!(tool)), "{tool}: {settings}");
-    }
-    if cfg!(target_os = "macos") {
-        let fs = &settings["sandbox"]["filesystem"];
-        assert!(
-            fs["denyWrite"].as_array().unwrap().contains(&checkout),
-            "{fs}"
-        );
-        assert!(!fs["allowWrite"].as_array().unwrap().contains(&git), "{fs}");
-    }
-    let target = settings["env"]["CARGO_TARGET_DIR"].as_str().unwrap();
-    let out = settings["env"]["ANVIL_BUILD_OUT"].as_str().unwrap();
-    assert!(target.starts_with(out), "{target} {out}");
-    assert!(
-        out.starts_with("/tmp/claude-") || out.starts_with("/private/tmp/claude-"),
-        "{out}"
-    );
-    // A group session builds in its own target/, as before.
-    let group: Value =
-        serde_json::from_str(&cli.purpose_args(Kind::Claude, "group", repo.path())[1]).unwrap();
-    assert!(group["env"].is_null(), "{group}");
-    assert!(
-        !group["permissions"]["deny"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Edit"))
-    );
-
-    // pi: the same through its environment (its write and edit refusals are anvil-sandbox.ts's, ANVIL_PURPOSE).
-    let env = cli.env(Kind::Pi, "verify", repo.path(), "s1");
-    let var = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
-    assert_eq!(var("ANVIL_PURPOSE").as_deref(), Some("verify"));
-    let sandbox: Value = serde_json::from_str(&var("ANVIL_SANDBOX").unwrap()).unwrap();
-    let writable = sandbox["filesystem"]["allowWrite"].as_array().unwrap();
-    assert!(
-        !writable.contains(&checkout) && !writable.contains(&git),
-        "{sandbox}"
-    );
-    let temp = var("CLAUDE_CODE_TMPDIR").unwrap();
-    under_temp(&var("CARGO_TARGET_DIR").unwrap(), &temp);
-    under_temp(&var("ANVIL_BUILD_OUT").unwrap(), &temp);
-    assert!(
-        cli.env(Kind::Pi, "group", repo.path(), "s1")
-            .iter()
-            .all(|(k, _)| k != "CARGO_TARGET_DIR")
-    );
-}
-
 /// No purpose session reads the reader's credentials (issue 087b41f0): tea's config, which holds the Forgejo token,
 /// and Anvil's database, for Claude Code's file tools (Read deny rules) and its sandboxed commands (denyRead), and for
 /// pi's sandbox. Every purpose, setup and group alike.
@@ -610,7 +539,7 @@ fn no_purpose_session_reads_the_readers_credentials() {
     let db = anvil_server::startup::db_path(std::env::var_os("ANVIL_DB"))
         .to_string_lossy()
         .into_owned();
-    for purpose in ["setup", "group", "verify", "issue"] {
+    for purpose in ["setup", "group", "review", "issue"] {
         let settings: Value =
             serde_json::from_str(&cli.purpose_args(Kind::Claude, purpose, repo.path())[1]).unwrap();
         let deny = settings["permissions"]["deny"].as_array().unwrap();
@@ -647,7 +576,7 @@ fn no_purpose_session_reads_the_readers_credentials() {
     }
 }
 
-/// An unattended Claude session (setup, group, verifier) can't open Claude Code's own question dialog: its questions go
+/// An unattended Claude session (setup, group, review) can't open Claude Code's own question dialog: its questions go
 /// through Anvil's inbox, where the point of contact or the reader answers. A New issue session, the reader's own
 /// conversation, keeps it.
 #[test]
@@ -664,7 +593,7 @@ fn unattended_sessions_ask_through_the_inbox_not_a_terminal_dialog() {
             .unwrap()
             .contains(&json!("AskUserQuestion"))
     };
-    for purpose in ["setup", "group", "verify"] {
+    for purpose in ["setup", "group", "review"] {
         assert!(denies(purpose), "{purpose}");
     }
     assert!(!denies("issue"));
@@ -680,7 +609,7 @@ fn no_purpose_session_starts_in_plan_mode_and_plan_exit_goes_through_anvil() {
     let cli = CliDirs::open(data.path()).unwrap();
     cli.write(Path::new("/data/a.sock")).unwrap();
     let repo = tempfile::tempdir().unwrap();
-    for purpose in ["issue", "setup", "group", "verify"] {
+    for purpose in ["issue", "setup", "group", "review"] {
         let args = cli.purpose_args(Kind::Claude, purpose, repo.path());
         assert!(
             !args.iter().any(|a| a == "--permission-mode" || a == "plan"),

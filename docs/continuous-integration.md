@@ -35,8 +35,8 @@ A PR whose title starts with `WIP:` (as Anvil opens a goal's PR) or `[WIP]` is a
 `changed` mode:
 - **The checks above run as usual:** the client diff, `buf lint`, fmt and clippy.
 - **Tests:** only the tests the change touches (`scripts/test-changed.sh` against the PR's base), the Playwright specs
-  it changed included, plus the UI's check and lint when `ui/` or `proto/` changed. The specs are the goal verifier's
-  evidence: its sandbox can't start a browser (decisions.md, A verifier per goal). *Changed 2026-12-13:* a draft ran
+  it changed included, plus the UI's check and lint when `ui/` or `proto/` changed. The specs are a review session's
+  evidence: its sandbox can't start a browser (decisions.md, A group's review is a review session). *Changed 2026-12-13:* a draft ran
   no Playwright (`--no-e2e`).
 
 The title reaches the script through the step's environment (`PR_TITLE`), never pasted into a shell line.

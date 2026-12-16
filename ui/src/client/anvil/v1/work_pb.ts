@@ -470,7 +470,7 @@ export type AddWorkRequest = Message<"anvil.v1.AddWorkRequest"> & {
   next: boolean;
 
   /**
-   * Run it as a one-shot (one group, no interview, facts or verifier), not a goal. An issue whose goal the reader set
+   * Run it as a one-shot (one group, no interview or facts), not a goal. An issue whose goal the reader set
    * up already runs with that goal either way.
    *
    * @generated from field: bool one_shot = 3;

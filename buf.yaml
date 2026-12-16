@@ -4,6 +4,8 @@ modules:
 lint:
   use:
     - STANDARD
+# The UI and the server ship together in one binary, so no old client calls a removed RPC: the wire and its JSON are
+# what must not break (a removed field's number and name are reserved).
 breaking:
   use:
-    - FILE
+    - WIRE_JSON

@@ -1,4 +1,4 @@
-// What the goal specs share (goals.spec.ts, verify.spec.ts): a scratch repository with a plan, the fake CLI as both
+// What the goal specs share (goals.spec.ts, terminals.spec.ts): a scratch repository with a plan, the fake CLI as both
 // agents, typing to it, and a saved issue set up as a goal through the UI.
 import { toSessionPage } from './dock.ts';
 import { expect, type Page } from '@playwright/test';

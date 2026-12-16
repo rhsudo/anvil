@@ -723,23 +723,6 @@ fn pr_text(
             body += &format!("- {id}: {}\n", fact(id));
         }
     }
-    // The approving round's known limits: facts nothing here could prove, for a reason outside the code. A round that
-    // didn't approve settled nothing.
-    let limits: Vec<_> = got
-        .verify_rounds
-        .iter()
-        .rev()
-        .find(|r| r.conclusion == "approved")
-        .into_iter()
-        .flat_map(|r| &r.facts)
-        .filter(|f| f.verdict == "LIMIT")
-        .collect();
-    if !limits.is_empty() {
-        body += "\n## Known limits\n\n";
-        for f in limits {
-            body += &format!("- Fact {}: {}\n", f.fact_id, f.evidence);
-        }
-    }
     // Only the last group's text closes the issues: a PR merged before then (the reader may merge a group's) must not.
     // The description changes once for it, in the edit that takes `WIP:` off (`sync_pr`).
     let last = n == got.groups.len() as i64;
@@ -988,23 +971,17 @@ impl GoalsServer {
             issue.as_deref(),
             key.as_deref(),
         );
-        // A goal of several groups has one PR: the goal's title, `WIP:` while a group is still to close, and after
-        // that until its verifier approves the goal's facts.
-        let unverified = self.unverified(goal).await?;
+        // A goal of several groups has one PR: the goal's title, `WIP:` while a group is still to close.
         if got.groups.len() > 1 {
-            let more = unverified
-                || got.groups.iter().any(|g| {
-                    i64::from(g.n) != n
-                        && !matches!(g.state.as_str(), "closed" | "done" | "carried")
-                });
+            let more = got.groups.iter().any(|g| {
+                i64::from(g.n) != n && !matches!(g.state.as_str(), "closed" | "done" | "carried")
+            });
             let title = got
                 .goal
                 .as_option()
                 .map(|g| g.title.clone())
                 .unwrap_or_default();
             pr.title = format!("{}{title}", if more { "WIP: " } else { "" });
-        } else if unverified {
-            pr.title = format!("WIP: {}", pr.title);
         }
         Ok(pr)
     }
@@ -2049,8 +2026,11 @@ async fn publish(
         .is_empty();
     let publish = !repo.is_empty() && ahead;
     // The goal's PR is updated, never a second one opened: its title before the push, only if it changed, so the PR's
-    // CI runs once, for the push. Its description stays the goal's.
-    if publish && let Some(number) = opened {
+    // CI runs once, for the push. Its description stays the goal's. With nothing to push the title is still written:
+    // the last group's close takes `WIP:` off even when it added no commit (a group of manual steps).
+    if !repo.is_empty()
+        && let Some(number) = opened
+    {
         sync_pr(pool, &repo, number as u64, pr).await?;
     }
     if publish {
@@ -2138,6 +2118,56 @@ async fn close(
     ledger.commit(tx).await?;
     spans::end_group(&pool, &r.goal, r.n, spans::GroupEnd::Closed).await;
     Ok(())
+}
+
+/// Every close path's last step: when no group of the goal is still to run, its PR is out of `WIP:` and each group's
+/// review session checked that group's facts, so an inbox thread tells the reader it is ready to merge. Anvil is the
+/// author: a notice, not a session's question, so the goal waits on the merge, not on an answer.
+async fn ready_to_merge(
+    pool: &SqlitePool,
+    inbox: &crate::local::inbox::Inbox,
+    goal: &str,
+) -> Result<(), AppError> {
+    let left: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND state IN ('not_started', 'running'))",
+    )
+    .bind(goal)
+    .fetch_one(pool)
+    .await?;
+    if left {
+        return Ok(());
+    }
+    let (title, cwd): (String, String) =
+        sqlx::query_as("SELECT title, cwd FROM goals WHERE id = ?")
+            .bind(goal)
+            .fetch_one(pool)
+            .await?;
+    let url: Option<String> = sqlx::query_scalar(
+        "SELECT pr_url FROM goal_groups WHERE goal_id = ? AND pr_url != '' ORDER BY n DESC LIMIT 1",
+    )
+    .bind(goal)
+    .fetch_optional(pool)
+    .await?;
+    let body = match url {
+        Some(url) => format!(
+            "The last group of **{title}** closed, each group's review checked its facts and CI ran: {url} is ready \
+             to merge."
+        ),
+        None => format!(
+            "The last group of **{title}** closed and each group's review checked its facts. The goal has no pull \
+             request on Forgejo: its branch is ready."
+        ),
+    };
+    let message = crate::local::inbox::Message {
+        actor: Actor::System("anvil"),
+        body,
+        tags: vec![],
+        questions: vec![],
+    };
+    inbox
+        .start_thread(&cwd, &format!("Ready to merge: {title}"), message)
+        .await
+        .map(|_| ())
 }
 
 /// A cancelled group on the goal's branch whose Close pushed before it failed: origin holds commits its base doesn't,
@@ -3099,35 +3129,13 @@ impl HandleCall<goal::CloseGroup> for GoalsServer {
                 "This goal's group is busy (a verify or a start): try again in a moment.".into(),
             )));
         }
-        // The goal's last group: no other is still to close. Its verifier runs the CLI this group ran.
-        let last: Result<Option<String>, sqlx::Error> = async {
-            let more: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ? AND n != ? \
-                 AND state NOT IN ('closed', 'done', 'carried'))",
-            )
-            .bind(&r.goal)
-            .bind(r.n)
-            .fetch_one(self.pool())
-            .await?;
-            if more {
-                return Ok(None);
-            }
-            sqlx::query_scalar("SELECT kind FROM terminals WHERE id = ?")
-                .bind(&m.session)
-                .fetch_optional(self.pool())
-                .await
-        }
-        .await;
-        let last = match last {
-            Ok(k) => k.map(|kind| (r.goal.clone(), kind)),
-            Err(e) => {
-                self.busy.remove(&r.goal);
-                return Reply::now(Err(e.into()));
-            }
-        };
         let (pool, ledger, goal) = (self.pool.clone(), self.ledger.clone(), r.goal.clone());
+        let inbox = self.inbox.clone();
         Reply::then(async move {
-            let closed = close(r, pool, ledger, pr, finished).await.map(|()| last);
+            let closed = match close(r, pool.clone(), ledger, pr, finished).await {
+                Ok(()) => ready_to_merge(&pool, &inbox, &goal).await,
+                Err(e) => Err(e),
+            };
             move |s: &mut GoalsServer| {
                 s.busy.remove(&goal);
                 closed
@@ -3225,37 +3233,6 @@ mod tests {
                 .body
                 .contains("ANV")
         );
-        // 28e7c740: the approving round's known limits; a stopped round after it changes nothing.
-        use crate::proto::anvil::v1::{FactVerdict, VerifyRound};
-        let mut got = got;
-        let limit = FactVerdict {
-            fact_id: "f1".into(),
-            verdict: "LIMIT".into(),
-            evidence: "no PTY in the sandbox".into(),
-            ..Default::default()
-        };
-        got.verify_rounds = vec![
-            VerifyRound {
-                ended_ms: 1,
-                conclusion: "approved".into(),
-                facts: vec![limit],
-                ..Default::default()
-            },
-            VerifyRound {
-                ended_ms: 2,
-                conclusion: "stopped".into(),
-                ..Default::default()
-            },
-        ];
-        let body = pr_text(&got, &Default::default(), &[], 2, "", None, None).body;
-        assert!(
-            body.contains("## Known limits\n\n- Fact f1: no PTY in the sandbox\n"),
-            "{body}"
-        );
-        // A rejected round's LIMITs are no known limits: the WIP PR doesn't list them.
-        got.verify_rounds[0].conclusion = "rejected".into();
-        let body = pr_text(&got, &Default::default(), &[], 2, "", None, None).body;
-        assert!(!body.contains("Known limits"), "{body}");
     }
 
     #[test]

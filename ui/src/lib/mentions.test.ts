@@ -17,7 +17,7 @@ void test('the running repository and goal sessions of the repository, filtered 
 		s('Group 1: Inbox', 'group'),
 		s('Repository: r', 'repo'),
 		s('Setup: Stats', 'setup'),
-		s('Verify: Inbox', 'verify'),
+		s('Review: Inbox', 'review'),
 		s('New issue', 'issue'),
 		s('Ordinary', ''),
 		s('Shell', 'repo', '/r', true, 'shell'),
@@ -26,8 +26,8 @@ void test('the running repository and goal sessions of the repository, filtered 
 	];
 	const name = (x: { title: string }) => x.title;
 	const ids = (q: string, repo = '/r') => mentionCandidates(sessions, repo, q, name).map((x) => x.id);
-	assert.deepEqual(ids(''), ['Repository: r', 'Group 1: Inbox', 'Setup: Stats', 'Verify: Inbox']);
-	assert.deepEqual(ids('inbox'), ['Group 1: Inbox', 'Verify: Inbox']);
+	assert.deepEqual(ids(''), ['Repository: r', 'Group 1: Inbox', 'Review: Inbox', 'Setup: Stats']);
+	assert.deepEqual(ids('inbox'), ['Group 1: Inbox', 'Review: Inbox']);
 	assert.deepEqual(ids('REPO'), ['Repository: r']);
 	assert.deepEqual(ids('', '/other'), ['Repository: other']);
 	assert.deepEqual(ids('nothing'), []);

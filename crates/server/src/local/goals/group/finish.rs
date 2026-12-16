@@ -327,52 +327,6 @@ pub async fn finish_group(
     done
 }
 
-/// A rejected verifier round's fix, made by the goal's last group session: its group stays closed (its work was
-/// finished and reviewed), so the fix is pushed with no review, no CI wait and no Close, and the next round starts.
-pub struct Fix {
-    running: Running,
-    pr: Pr,
-    pool: SqlitePool,
-    ledger: Ledger,
-    /// The CLI the verifier runs: the group session's.
-    kind: String,
-    /// The rejected round's head: a fix is a commit after it.
-    round_head: String,
-}
-
-/// finish_group from the session a rejected round handed its failures: the fix is pushed and the next verifier round
-/// starts, which reads CI at the new head itself. `None` when the session runs a group (finish_group proper).
-pub async fn fix_round(goals: &Goals, session: &str) -> Result<Option<String>, AppError> {
-    let Some(fix) = goals.fix_begin(session).await? else {
-        return Ok(None);
-    };
-    let r = &fix.running;
-    let head = git_text(&r.worktree, &["rev-parse", "HEAD"]).await?;
-    if head == fix.round_head {
-        return Err(AppError::Precondition(
-            "No commit since the rejected round: fix each failure at its cause, commit, then call finish_group.".into(),
-        ));
-    }
-    on_branch(&r.worktree, &r.branch).await?;
-    check_commits(&r.worktree, &r.base).await?;
-    let pushing = spans::now_ms();
-    let repo = publish(r, &fix.pool, &fix.ledger, &fix.pr).await?;
-    let span = spans::Span::Push {
-        local: repo.is_none(),
-    };
-    spans::ran(&fix.pool, span, &r.goal, r.n, &head, pushing).await;
-    let started = match goals.start_verify(&r.goal, &fix.kind).await {
-        Ok(_) => "The next verifier round has started at it.".to_owned(),
-        Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
-            format!("The next verifier round did not start: {m}")
-        }
-        Err(e) => return Err(e),
-    };
-    Ok(Some(format!(
-        "pushed: Anvil pushed the fix ({head}) to the goal's pull request, with no review and no CI wait. {started}"
-    )))
-}
-
 /// CI at `head` on `repo` (none without one), and its failing checks as lines for the session.
 pub(in crate::local::goals) async fn ci_at(
     pr: &Handle<PrActor>,
@@ -1040,70 +994,7 @@ impl HandleCall<goal::SkipTest> for GoalsServer {
     }
 }
 
-impl HandleCall<goal::FixBegin> for GoalsServer {
-    async fn handle_call(
-        &mut self,
-        m: goal::FixBegin,
-        _: &Ctx<Self>,
-    ) -> Reply<Self, goal::FixBegin> {
-        Reply::now(self.fix_begin(&m.session).await)
-    }
-}
-
-impl GoalsServer {
-    /// The fix `session` makes for its goal's rejected round: the goal's last group is the session's, closed, and the
-    /// goal's latest round rejected it. `None` when the session runs a group; refused when it does neither.
-    async fn fix_begin(&self, session: &str) -> Result<Option<Fix>, AppError> {
-        if self.running(session).await.is_ok() {
-            return Ok(None);
-        }
-        let row: Option<(String, i64, String, String, String, String, String)> = sqlx::query_as(
-            "SELECT gg.goal_id, gg.n, gg.worktree, gg.base, gg.branch, g.cwd, vr.head FROM goal_groups gg \
-             JOIN goals g ON g.id = gg.goal_id JOIN verify_rounds vr ON vr.goal_id = gg.goal_id \
-             WHERE gg.session_id = ? AND gg.state = 'closed' \
-             AND gg.n = (SELECT MAX(n) FROM goal_groups WHERE goal_id = gg.goal_id AND state != 'carried') \
-             AND vr.n = (SELECT MAX(n) FROM verify_rounds WHERE goal_id = gg.goal_id) \
-             AND vr.conclusion = 'rejected' ORDER BY vr.ended_ms DESC LIMIT 1",
-        )
-        .bind(session)
-        .fetch_optional(self.pool())
-        .await?;
-        let Some((goal, n, worktree, base, branch, cwd, round_head)) = row else {
-            return Err(AppError::Precondition(
-                "This session works on no running group.".into(),
-            ));
-        };
-        let kind: String = sqlx::query_scalar("SELECT kind FROM terminals WHERE id = ?")
-            .bind(session)
-            .fetch_one(self.pool())
-            .await?;
-        let pr = self.wip_pr_text(&goal, n).await?;
-        Ok(Some(Fix {
-            running: Running {
-                goal,
-                n,
-                worktree,
-                base,
-                branch,
-                cwd,
-            },
-            pr,
-            pool: self.pool.clone(),
-            ledger: self.ledger.clone(),
-            kind,
-            round_head,
-        }))
-    }
-}
-
 impl Goals {
-    async fn fix_begin(&self, session: &str) -> Result<Option<Fix>, AppError> {
-        let msg = goal::FixBegin {
-            session: session.to_owned(),
-        };
-        self.server.send(msg).await.map_err(down)?
-    }
-
     async fn finish_begin(&self, session: &str, notes: &str) -> Result<Job, AppError> {
         let msg = goal::FinishBegin {
             session: session.to_owned(),

@@ -430,7 +430,7 @@ async fn closed_threads(pool: &SqlitePool) -> Result<String, AppError> {
 }
 
 /// A session's short sender name and the goal it works on, by its purpose: "Setup session", "Group 1 session" (the
-/// group it runs now), "Verifier", "New issue session", a repository session's "Repository: anvil"; an ordinary one's
+/// group it runs now), "Group 1 review" (a review session), "New issue session", a repository session's "Repository: anvil"; an ordinary one's
 /// `name`.
 async fn sender(
     conn: &mut sqlx::SqliteConnection,
@@ -463,15 +463,17 @@ async fn sender(
                 None => ("Group session".into(), String::new()),
             }
         }
-        crate::local::terminals::VERIFY => {
-            let id = goal(
-                "SELECT goal_id FROM verify_rounds WHERE session_id = ? ORDER BY n DESC LIMIT 1",
-            )
-            .fetch_optional(&mut *conn)
-            .await?;
-            ("Verifier".into(), id.unwrap_or_default())
+        crate::local::terminals::REVIEW => {
+            let row: Option<(String, i64)> =
+                sqlx::query_as("SELECT goal_id, n FROM review_sessions WHERE session_id = ?")
+                    .bind(session)
+                    .fetch_optional(&mut *conn)
+                    .await?;
+            match row {
+                Some((id, n)) => (format!("Group {n} review"), id),
+                None => ("Review session".into(), String::new()),
+            }
         }
-        crate::local::terminals::REVIEW => ("Review session".into(), String::new()),
         crate::local::terminals::ISSUE => ("New issue session".into(), String::new()),
         // A repository session may drive a goal itself: the group it runs (group_start), else the goal it sets up
         // (goal_create, continue_here).
@@ -1401,11 +1403,11 @@ mod tests {
         // The short sender works when only one session has it; shared, it names no one.
         let groups = names(&[
             ("g1", &["Group 1: Inbox", "Group 1 session"]),
-            ("v", &["Verify: Inbox", "Verifier"]),
+            ("v", &["Review: Inbox · group 1", "Review session"]),
         ]);
         assert_eq!(super::mentioned("@Group 1 session look", &groups), ["g1"]);
         assert_eq!(
-            super::mentioned("@Verifier and @Group 1: Inbox", &groups),
+            super::mentioned("@Review session and @Group 1: Inbox", &groups),
             ["v", "g1"]
         );
         let two = names(&[

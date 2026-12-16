@@ -461,7 +461,7 @@
 				<CheckboxField
 					layout="row"
 					label="Point of contact merges PRs"
-					help="It may merge a queued issue's PR once CI passed at its head, the verifier approved that head, no important finding waits for a verdict and the PR isn't WIP. Not one you marked 'I merge this one'."
+					help="It may merge a queued issue's PR once CI passed at its head, that head is the one its last group finished at, no important finding waits for a verdict and the PR isn't WIP. Not one you marked 'I merge this one'."
 					checked={contact !== AgentKind.UNSPECIFIED && contactDecides && contactMerges}
 					disabled={!loaded || contact === AgentKind.UNSPECIFIED || !contactDecides}
 					onchange={() => (contactMerges = !contactMerges)}
