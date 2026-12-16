@@ -13,7 +13,7 @@
 // review session (its brief opens with the reviewer skill), it records the fake pi's sample review at once, with
 // APPROVE for each of the group's facts, as a reviewer that read the diff would.
 import { execFileSync, spawn } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 // As Claude Code does in its config directory: the conversation in `projects/<cwd>/<session>.jsonl`.
 const args = process.argv.slice(2);
@@ -29,12 +29,18 @@ if (args.includes('--')) transcript('user', args[args.length - 1]);
 // As Claude Code and pi do: start the MCP server Anvil configured (its relay to Anvil's socket) and speak MCP on its
 // stdio, with `${VAR}` in its `env` expanded from this process's environment.
 async function call(name, args) {
-	// An ordinary session's server comes in `--mcp-config <file>`; a purpose session's is in its config directory.
+	// An ordinary session's server comes in `--mcp-config <file>`; a purpose session's is in its config directory. As
+	// Claude Code does, every `--mcp-config` (a file, or the JSON itself: a plan session's research servers) adds to it.
 	const dir = process.env.CLAUDE_CONFIG_DIR ?? process.env.PI_CODING_AGENT_DIR;
-	const given = process.argv.indexOf('--mcp-config');
-	const file = given >= 0 ? process.argv[given + 1] : !dir ? '' : process.env.CLAUDE_CONFIG_DIR ? `${dir}/.claude.json` : `${dir}/mcp.json`;
-	if (!file || !process.env.ANVIL_MCP_TOKEN) return 'no anvil mcp';
-	const { command, args: argv = [], env = {} } = JSON.parse(readFileSync(file, 'utf8')).mcpServers.anvil;
+	const configs = process.argv.flatMap((a, i) => (process.argv[i - 1] === '--mcp-config' ? [a] : []));
+	if (dir) configs.push(process.env.CLAUDE_CONFIG_DIR ? `${dir}/.claude.json` : `${dir}/mcp.json`);
+	if (!process.env.ANVIL_MCP_TOKEN) return 'no anvil mcp';
+	const anvil = configs
+		.map((c) => (c.startsWith('{') ? JSON.parse(c) : existsSync(c) ? JSON.parse(readFileSync(c, 'utf8')) : {}))
+		.map((c) => c.mcpServers?.anvil)
+		.find(Boolean);
+	if (!anvil) return 'no anvil mcp';
+	const { command, args: argv = [], env = {} } = anvil;
 	const expanded = Object.fromEntries(
 		Object.entries(env).map(([k, v]) => [k, v.replace(/\$\{(\w+)\}/g, (_, n) => process.env[n] ?? '')])
 	);

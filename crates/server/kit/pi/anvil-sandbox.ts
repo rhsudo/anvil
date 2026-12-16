@@ -79,6 +79,8 @@ export function deniedCommand(command: string, patterns: string[]): string | nul
 export function refusedTool(purpose: string | undefined, tool: string): string | null {
 	if (purpose === "setup" && (tool === "write" || tool === "edit"))
 		return "A goal setup session changes no files: write and edit are refused. Propose through Anvil's tools instead.";
+	if (purpose === "plan" && (tool === "write" || tool === "edit"))
+		return "A plan session changes no files: write and edit are refused. Propose the plan with propose_steps.";
 	if (purpose === "review" && (tool === "write" || tool === "edit"))
 		return "A review session changes no files: write and edit are refused. Report with record_review.";
 	return null;

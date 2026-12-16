@@ -237,7 +237,8 @@ async fn asked_steps(pool: &SqlitePool) -> Result<Vec<InboxStep>, AppError> {
         "SELECT s.goal_id, g.title, g.cwd, gg.n, gg.title, s.id, s.text, s.asked_ms, s.ask, gg.session_id \
          FROM goal_steps s \
          JOIN goal_groups gg ON gg.goal_id = s.goal_id AND gg.n = s.group_n AND gg.state = 'running' \
-         JOIN goals g ON g.id = s.goal_id WHERE s.asked_ms IS NOT NULL AND s.done_ms IS NULL ORDER BY s.asked_ms",
+         JOIN goals g ON g.id = s.goal_id WHERE s.asked_ms IS NOT NULL AND s.done_ms IS NULL AND s.replaced_ms IS NULL \
+         ORDER BY s.asked_ms",
     )
     .fetch_all(pool)
     .await?;
@@ -443,57 +444,73 @@ async fn sender(
         .await?
         .unwrap_or_default();
     let goal = |sql: &'static str| sqlx::query_scalar::<_, String>(sql).bind(session);
-    Ok(match purpose.as_str() {
-        crate::local::terminals::SETUP => {
-            let id = goal("SELECT id FROM goals WHERE session_id = ? LIMIT 1")
-                .fetch_optional(&mut *conn)
-                .await?;
-            ("Setup session".into(), id.unwrap_or_default())
-        }
-        crate::local::terminals::GROUP => {
-            let row: Option<(String, i64)> = sqlx::query_as(
-                "SELECT goal_id, n FROM goal_groups WHERE session_id = ? \
-                 ORDER BY state = 'running' DESC, n DESC LIMIT 1",
-            )
-            .bind(session)
-            .fetch_optional(&mut *conn)
-            .await?;
-            match row {
-                Some((id, n)) => (format!("Group {n} session"), id),
-                None => ("Group session".into(), String::new()),
-            }
-        }
-        crate::local::terminals::REVIEW => {
-            let row: Option<(String, i64)> =
-                sqlx::query_as("SELECT goal_id, n FROM review_sessions WHERE session_id = ?")
-                    .bind(session)
+    use crate::local::terminals::Purpose;
+    Ok(
+        match Purpose::parse(&purpose).unwrap_or(Purpose::Ordinary) {
+            Purpose::Setup => {
+                let id = goal("SELECT id FROM goals WHERE session_id = ? LIMIT 1")
                     .fetch_optional(&mut *conn)
                     .await?;
-            match row {
-                Some((id, n)) => (format!("Group {n} review"), id),
-                None => ("Review session".into(), String::new()),
+                ("Setup session".into(), id.unwrap_or_default())
             }
-        }
-        crate::local::terminals::ISSUE => ("New issue session".into(), String::new()),
-        // A repository session may drive a goal itself: the group it runs (group_start), else the goal it sets up
-        // (goal_create, continue_here).
-        _ => {
-            let mut id = goal(
-                "SELECT goal_id FROM goal_groups WHERE session_id = ? AND state = 'running' ORDER BY n DESC LIMIT 1",
+            Purpose::Group => {
+                let row: Option<(String, i64)> = sqlx::query_as(
+                    "SELECT goal_id, n FROM goal_groups WHERE session_id = ? \
+                 ORDER BY state = 'running' DESC, n DESC LIMIT 1",
+                )
+                .bind(session)
+                .fetch_optional(&mut *conn)
+                .await?;
+                match row {
+                    Some((id, n)) => (format!("Group {n} session"), id),
+                    None => ("Group session".into(), String::new()),
+                }
+            }
+            Purpose::Plan => {
+                let row: Option<(String, i64)> = sqlx::query_as(
+                    "SELECT goal_id, n FROM goal_groups WHERE plan_session_id = ? LIMIT 1",
+                )
+                .bind(session)
+                .fetch_optional(&mut *conn)
+                .await?;
+                match row {
+                    Some((id, n)) => (format!("Group {n} plan"), id),
+                    None => ("Plan session".into(), String::new()),
+                }
+            }
+            Purpose::Review => {
+                let row: Option<(String, i64)> =
+                    sqlx::query_as("SELECT goal_id, n FROM review_sessions WHERE session_id = ?")
+                        .bind(session)
+                        .fetch_optional(&mut *conn)
+                        .await?;
+                match row {
+                    Some((id, n)) => (format!("Group {n} review"), id),
+                    None => ("Review session".into(), String::new()),
+                }
+            }
+            Purpose::Issue => ("New issue session".into(), String::new()),
+            // A repository session may drive a goal itself: the group it runs (group_start), else the goal it sets up
+            // (goal_create, continue_here).
+            _ => {
+                let mut id = goal(
+                "SELECT goal_id FROM goal_groups WHERE (session_id = ?1 OR driver = ?1) AND state = 'running' \
+                 ORDER BY n DESC LIMIT 1",
             )
             .fetch_optional(&mut *conn)
             .await?;
-            if id.is_none() {
-                id = goal(
+                if id.is_none() {
+                    id = goal(
                     "SELECT id FROM goals WHERE session_id = ? AND progress IN ('setup', 'ready') \
                      ORDER BY created_ms DESC LIMIT 1",
                 )
                 .fetch_optional(&mut *conn)
                 .await?;
+                }
+                (name.to_owned(), id.unwrap_or_default())
             }
-            (name.to_owned(), id.unwrap_or_default())
-        }
-    })
+        },
+    )
 }
 
 /// The sessions `body` names as `@<name>`, from `(session, its names)`. At each `@` only the longest name that matches

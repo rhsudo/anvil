@@ -120,3 +120,41 @@ export async function setUpGoal(page: Page, dir: string, sessions: string[]) {
 	await page.getByRole('link', { name: 'Open the goal' }).click();
 	await expect(page.getByTestId('goal-state')).toHaveText('ready');
 }
+
+/** Group `n`'s plan in Anvil's template, as its plan session writes it: each accepted fact proved by every step. */
+export function groupPlan(n: number, facts: string[], steps: string[]): string {
+	const ids = steps.map((_, i) => `${n}.${i + 1}`).join(', ');
+	const proved = facts.map((f) => `- Fact ${f}: as accepted — proved by: ${ids}\n`).join('');
+	return (
+		`## Context\n\nThe repository as it is.\n\n## Facts\n\n${proved}- The brief names the work — source: brief.md:1\n\n` +
+		`## Steps\n\n${steps.join('\n')}\n\n## Risks\n\nNone.\n`
+	);
+}
+
+/** The goal of the session page open: its Open the goal link's. */
+export async function goalOf(page: Page): Promise<string> {
+	const href = (await page.getByRole('link', { name: 'Open the goal' }).getAttribute('href'))!;
+	return new URL(href, 'http://x').searchParams.get('id')!;
+}
+
+/** In group `n`'s plan session: propose the plan, approve it, and go to the session that builds it (its id). */
+export async function buildApprovedPlan(page: Page, n: number, facts: string[], steps: string[]): Promise<string> {
+	await expect(screen(page)).toContainText('Use the group-planner skill');
+	await say(page, `tool propose_steps ${JSON.stringify({ markdown: groupPlan(n, facts, steps) })}`);
+	const goal = await goalOf(page);
+	const plan = sessionId(page);
+	const draft = page.getByRole('region', { name: 'Proposed draft' });
+	await expect(draft.getByTestId('proposal-title')).toHaveText(`Draft: group ${n}`);
+	await draft.getByRole('button', { name: 'Approve', exact: true }).click();
+	// The approval ends this session (its terminal goes): the group's session moves to the one that builds it.
+	let id = '';
+	await expect
+		.poll(async () => {
+			const got = await (await api(page, 'GoalService/GetGoal', { id: goal })).json();
+			id = got.groups[n - 1].sessionId ?? '';
+			return id !== '' && id !== plan;
+		})
+		.toBe(true);
+	await page.goto(`/local/terminal?id=${encodeURIComponent(id)}`);
+	return id;
+}

@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use super::*;
-use crate::local::terminals::{GROUP, StartSession};
+use crate::local::terminals::{Purpose, StartSession};
 
 pub(super) mod finish;
 
@@ -271,11 +271,9 @@ struct StartJob {
     brief: String,
     /// The latest stage of each kind, as `<stage>.md`.
     stages: Vec<(String, String)>,
-    /// The repository session that works on the group itself; `None`: a group session is started for it.
+    /// The repository or group session that builds the group once its plan is approved; `None`: Anvil starts a group
+    /// session then.
     driver: Option<String>,
-    /// A one-shot's group has no steps yet: its plan writes them and waits for the reader (propose_steps; pi in its plan
-    /// mode). A group of the goal's approved plan starts working at once.
-    plan_mode: bool,
     /// The goal's worktree, branch and open PR from an earlier group: every group of a goal works in them.
     shared: Option<Shared>,
 }
@@ -369,52 +367,38 @@ impl StartJob {
             }
         }
         self.write_copy(&path).await?;
-        // pi's plan mode is Anvil's own extension, ended by its tool. Claude Code's ends in a dialog and a permission mode
-        // Anvil can't set, so a Claude one-shot proposes its plan with propose_steps instead and keeps the Settings
-        // command's mode throughout.
-        let flag = match (self.plan_mode, self.kind) {
-            (true, Kind::Pi) => " --plan",
-            _ => "",
-        };
-        // Plan mode on the first start only: a restart resumes with the Settings command, after the plan.
-        let command = format!(
-            "{}{flag}",
-            match self.command.trim() {
-                "" => self.kind.default_command(),
-                c => c,
-            }
-        );
+        // The group's first stage: a fresh plan session, fenced read-only, plans it against the code as it is. Its
+        // approved plan goes to the driver, or to a group session Anvil starts then (`start_act`).
         let prompt = format!(
-            "Use the group-session skill. You're on group {} of {}. Read .anvil-goals/{}/brief.md first.",
+            "Use the group-planner skill. You're planning group {} of {}. Read .anvil-goals/{}/brief.md first.",
             self.n, self.slug, self.slug
         );
-        let session = match &self.driver {
-            Some(id) => id.clone(),
-            None => {
-                terminals
-                    .start_session(StartSession {
-                        kind: self.kind.as_str().to_owned(),
-                        cwd: path_s.clone(),
-                        prompt,
-                        command,
-                        model: self.model.clone(),
-                        size: (0, 0),
-                        purpose: GROUP.to_owned(),
-                        issue_type: String::new(),
-                        resume: String::new(),
-                    })
-                    .await?
-                    .id
-            }
-        };
+        let session = terminals
+            .start_session(StartSession {
+                kind: self.kind.as_str().to_owned(),
+                cwd: path_s.clone(),
+                prompt,
+                command: match self.command.trim() {
+                    "" => self.kind.default_command().to_owned(),
+                    c => c.to_owned(),
+                },
+                model: self.model.clone(),
+                size: (0, 0),
+                purpose: Purpose::Plan,
+                issue_type: String::new(),
+                resume: String::new(),
+            })
+            .await?
+            .id;
         let linked = async {
             let mut tx = crate::begin(&pool).await?;
             sqlx::query(
-                "UPDATE goal_groups SET state = 'running', session_id = ?, branch = ?, worktree = ?, base = ?, \
-                 patch_path = '', finished_head = '', finishing = '', base_fails = '[]', skips = '[]' \
-                 WHERE goal_id = ? AND n = ?",
+                "UPDATE goal_groups SET state = 'running', session_id = ?1, plan_session_id = ?1, driver = ?2, \
+                 branch = ?3, worktree = ?4, base = ?5, patch_path = '', finished_head = '', finishing = '', \
+                 base_fails = '[]', skips = '[]' WHERE goal_id = ?6 AND n = ?7",
             )
             .bind(&session)
+            .bind(self.driver.as_deref().unwrap_or_default())
             .bind(&branch)
             .bind(&path_s)
             .bind(&base)
@@ -443,11 +427,8 @@ impl StartJob {
         }
         .await;
         if let Err(e) = linked {
-            // A session no group knows could never be closed: end it (a repository session driving it goes on). The
-            // write's error is the one returned.
-            if self.driver.is_none()
-                && let Err(u) = terminals.end(&session, "cancelled").await
-            {
+            // A session no group knows could never be closed: end it. The write's error is the one returned.
+            if let Err(u) = terminals.end(&session, "cancelled").await {
                 eprintln!("anvil: ending an unlinked group session failed: {u:?}");
             }
             return Err(e);
@@ -657,9 +638,10 @@ fn brief(got: &GetGoalResponse, plan: &Plan, facts: &[Value], n: i64) -> String 
             out += &format!("- {}\n", c.text);
         }
     }
-    out += "\n## Your plan\n\nRead the issue and the code, change nothing yet, and propose your plan with its step lines: \
-            propose_steps (in pi, leave plan mode with exit_plan_mode). It waits for the reader's approval in Anvil, and \
-            complete_step refuses until then. group_status shows the decision and its feedback.\n";
+    out += "\n## The plan\n\nThe group's plan session plans it against the code and proposes it with propose_steps; \
+            the reader approves it in Anvil. The approved plan is group-plan.md beside this brief: its steps replace the \
+            steps above, and complete_step refuses until then. group_status shows the decision and its feedback.\n";
+
     out += "\n## How to finish\n\n\
             1. Work the steps in order. Commit as yourself, with no Co-Authored-By trailers.\n\
             2. After each step, call complete_step with its id: Anvil runs its verify command here. A failing verify \
@@ -938,6 +920,30 @@ impl GoalsServer {
         })
     }
 
+    /// The running group `driver` waits on while its plan session plans it: that session's id, and the group.
+    async fn planned_by(&self, driver: &str) -> Result<Option<(String, Running)>, AppError> {
+        let row: Option<(String, String, i64, String, String, String, String)> = sqlx::query_as(
+            "SELECT gg.session_id, gg.goal_id, gg.n, gg.worktree, gg.base, gg.branch, g.cwd FROM goal_groups gg \
+             JOIN goals g ON g.id = gg.goal_id WHERE gg.driver = ? AND gg.state = 'running'",
+        )
+        .bind(driver)
+        .fetch_optional(self.pool())
+        .await?;
+        Ok(row.map(|(plan, goal, n, worktree, base, branch, cwd)| {
+            (
+                plan,
+                Running {
+                    goal,
+                    n,
+                    worktree,
+                    base,
+                    branch,
+                    cwd,
+                },
+            )
+        }))
+    }
+
     pub(super) async fn pr_text(&self, goal: &str, n: i64) -> Result<Pr, AppError> {
         let got = self.get(goal).await?;
         let plan: Plan = self
@@ -989,7 +995,7 @@ impl GoalsServer {
     /// The group's next open step: its id and verify command (`None`: manual).
     async fn has_steps(&self, goal: &str, n: i64) -> Result<bool, AppError> {
         Ok(sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM goal_steps WHERE goal_id = ? AND group_n = ?)",
+            "SELECT EXISTS (SELECT 1 FROM goal_steps WHERE goal_id = ? AND group_n = ? AND replaced_ms IS NULL)",
         )
         .bind(goal)
         .bind(n)
@@ -1004,6 +1010,7 @@ impl GoalsServer {
     ) -> Result<Option<(String, Option<String>)>, AppError> {
         Ok(sqlx::query_as(
             "SELECT id, verify FROM goal_steps WHERE goal_id = ? AND group_n = ? AND done_ms IS NULL \
+             AND replaced_ms IS NULL \
              ORDER BY CAST(substr(id, instr(id, '.') + 1) AS INTEGER) LIMIT 1",
         )
         .bind(goal)
@@ -1082,7 +1089,6 @@ impl GoalsServer {
             brief,
             stages,
             driver: m.driver.clone(),
-            plan_mode: group.steps.is_empty(),
             shared,
         })
     }
@@ -1106,38 +1112,37 @@ impl GoalsServer {
                 "The plan is empty: write it, then propose it.".into(),
             ));
         }
-        // A one-shot's group has no steps: its plan's step lines become them once approved.
-        let has_steps: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM goal_steps WHERE goal_id = ? AND group_n = ?)",
-        )
-        .bind(&r.goal)
-        .bind(r.n)
-        .fetch_one(self.pool())
-        .await?;
-        let steps = if has_steps {
-            None
-        } else {
-            // Each step's cited paths, and its verify's paths and test lines, are checked in the worktree before the
-            // reader sees the plan: a verify that runs nothing would pass nothing.
-            let root = std::path::Path::new(&r.worktree);
-            let exists = |p: &str| root.join(p).exists();
-            let parsed = plan::steps(markdown, r.n as u32);
-            let mut issues = parsed.clone().err().unwrap_or_default();
-            issues.extend(plan::missing_paths(markdown, exists));
-            issues.extend(plan::verify_issues(markdown, exists, |p| {
-                std::fs::read_to_string(root.join(p)).ok()
-            }));
-            if !issues.is_empty() {
-                issues.sort_by_key(|i| i.line);
-                return Err(AppError::Invalid(format!(
-                    "refused: this group has no steps yet, so your plan's step lines become them, and the plan \
-                     has {} issue(s). Fix every one and propose it again.\n\n{}",
-                    issues.len(),
-                    plan::issues_text(&issues)
-                )));
-            }
-            parsed.ok()
-        };
+        // The group's accepted facts, which the plan maps to the steps that prove them (none for a one-shot).
+        let plan: Plan = self
+            .latest(&r.goal, "groups")
+            .await?
+            .and_then(|(_, j)| serde_json::from_value(j).ok())
+            .unwrap_or_default();
+        let accepted: Vec<String> = plan
+            .groups
+            .iter()
+            .find(|g| i64::from(g.n) == r.n)
+            .map(|g| g.facts.clone())
+            .unwrap_or_default();
+        // Each step's cited paths, and its verify's paths and test lines, are checked in the worktree before the
+        // reader sees the plan: a verify that runs nothing would pass nothing.
+        let root = std::path::Path::new(&r.worktree);
+        let exists = |p: &str| root.join(p).exists();
+        let parsed = plan::group_plan(markdown, r.n as u32, &accepted);
+        let mut issues = parsed.clone().err().unwrap_or_default();
+        issues.extend(plan::missing_paths(markdown, exists));
+        issues.extend(plan::verify_issues(markdown, exists, |p| {
+            std::fs::read_to_string(root.join(p)).ok()
+        }));
+        if !issues.is_empty() {
+            issues.sort_by_key(|i| i.line);
+            return Err(AppError::Invalid(format!(
+                "refused: the plan has {} issue(s). Fix every one and propose it again.\n\n{}",
+                issues.len(),
+                plan::issues_text(&issues)
+            )));
+        }
+        let steps = parsed.ok();
         let md = format!("# Draft: group {}\n\n{markdown}", r.n);
         let n = self
             .put_stage(
@@ -1151,7 +1156,7 @@ impl GoalsServer {
         Ok(Some(self.put_up(
             session,
             &r.goal,
-            "draft",
+            ProposalKind::Draft,
             n,
             Proposal {
                 title: format!("Draft: group {}", r.n),
@@ -1160,6 +1165,99 @@ impl GoalsServer {
                 ..Default::default()
             },
         )))
+    }
+
+    /// A group's plan was approved (`propose_steps`, decided): the plan goes to `.anvil-goals/<slug>/group-plan.md`,
+    /// the session that builds the group takes it over (the driver that started the group, told in its terminal, or a
+    /// group session Anvil starts), and the plan session ends.
+    pub(super) async fn start_act(
+        &self,
+        plan_session: &str,
+        goal: &str,
+        n: i64,
+        markdown: &str,
+    ) -> Result<(), AppError> {
+        let (slug, worktree, driver): (String, String, String) = sqlx::query_as(
+            "SELECT g.slug, gg.worktree, gg.driver FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
+             WHERE gg.goal_id = ? AND gg.n = ? AND gg.session_id = ? AND gg.state = 'running'",
+        )
+        .bind(goal)
+        .bind(n)
+        .bind(plan_session)
+        .fetch_optional(self.pool())
+        .await?
+        .ok_or_else(|| AppError::Precondition("This plan's group is no longer planning.".into()))?;
+        let dir = Path::new(&worktree).join(BRIEFS).join(&slug);
+        let file = format!("{BRIEFS}/{slug}/group-plan.md");
+        tokio::fs::create_dir_all(&dir)
+            .await
+            .and(tokio::fs::write(dir.join("group-plan.md"), markdown).await)
+            .map_err(|e| AppError::Precondition(format!("Cannot write {file}: {e}")))?;
+        let mut alive = None;
+        for purpose in [Purpose::Repo, Purpose::Group] {
+            if alive.is_none() && !driver.is_empty() {
+                alive = self.terminals.purpose_session(&driver, purpose).await;
+            }
+        }
+        let act = if alive.is_some() {
+            let told = format!(
+                "[Anvil] Group {n}'s plan is approved. Read {file}, then complete_step each step in order and \
+                 finish_group, as before."
+            );
+            if !self.terminals.type_line(&driver, &told).await {
+                return Err(AppError::Precondition(
+                    "The session that started this group stopped answering: start the group again."
+                        .into(),
+                ));
+            }
+            driver
+        } else {
+            let (kind, _) = self
+                .terminals
+                .purpose_session(plan_session, Purpose::Plan)
+                .await
+                .ok_or_else(|| AppError::Precondition("The plan session has ended.".into()))?;
+            let command = self.terminals.command(kind).await?;
+            self.terminals
+                .start_session(StartSession {
+                    kind: kind.as_str().to_owned(),
+                    cwd: worktree.clone(),
+                    prompt: format!(
+                        "Use the group-session skill. You're on group {n} of {slug}. Read .anvil-goals/{slug}/brief.md \
+                         and {file} first."
+                    ),
+                    command: match command.trim() {
+                        "" => kind.default_command().to_owned(),
+                        c => c.to_owned(),
+                    },
+                    model: super::goal_model(self.pool(), goal, kind).await?,
+                    size: (0, 0),
+                    purpose: Purpose::Group,
+                    issue_type: String::new(),
+                    resume: String::new(),
+                })
+                .await?
+                .id
+        };
+        let mut tx = crate::begin(self.pool()).await?;
+        sqlx::query(
+            "UPDATE goal_groups SET session_id = ?, driver = '' WHERE goal_id = ? AND n = ?",
+        )
+        .bind(&act)
+        .bind(goal)
+        .bind(n)
+        .execute(&mut *tx)
+        .await?;
+        let change = group_change(
+            goal,
+            n,
+            "group",
+            json!({ "stage": "plan", "session": plan_session }),
+            json!({ "stage": "act", "session": act }),
+        );
+        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        self.ledger.commit(tx).await?;
+        self.terminals.end(plan_session, "closed").await
     }
 
     /// `correct_verify`: the next step's verify command is wrong (a path the repository doesn't track, a test line
@@ -1214,7 +1312,7 @@ impl GoalsServer {
         Ok(self.put_up(
             session,
             &r.goal,
-            "verify",
+            ProposalKind::Verify,
             n,
             Proposal {
                 title: format!("Verify: step {step}"),
@@ -1255,6 +1353,7 @@ impl GoalsServer {
         let draft = self.draft_decision(&r.goal, r.n).await?;
         let steps: Vec<StatusRow> = sqlx::query_as(
             "SELECT id, text, verify, done_ms, output FROM goal_steps WHERE goal_id = ? AND group_n = ? \
+             AND replaced_ms IS NULL \
              ORDER BY CAST(substr(id, instr(id, '.') + 1) AS INTEGER)",
         )
         .bind(&r.goal)
@@ -1310,26 +1409,6 @@ impl GoalsServer {
         self.ledger.commit(tx).await
     }
 
-    /// `record_plan`: the session's plan for its group, shown on the goal page with the group. No approval: the goal's
-    /// approved plan is the group's; this says how the session goes about it.
-    async fn record_plan(&self, session: &str, plan: &str) -> Result<(), AppError> {
-        let r = self.running(session).await?;
-        let plan = plan.trim();
-        if plan.is_empty() {
-            return Err(AppError::Invalid("The plan is empty: write it.".into()));
-        }
-        let md = format!("# Plan: group {}\n\n{plan}", r.n);
-        self.put_stage(
-            session,
-            &r.goal,
-            "draft",
-            &md,
-            &json!({ "proposal": { "markdown": plan, "group": r.n }, "decision": "recorded" }),
-        )
-        .await?;
-        Ok(())
-    }
-
     /// A correction's steps join group `n`'s, numbered after its last, while the group can still do them (not started
     /// or running): the group's finish refuses until they pass, as for its planned steps.
     async fn add_steps(&self, m: goal::AddSteps) -> Result<Vec<String>, AppError> {
@@ -1356,12 +1435,13 @@ impl GoalsServer {
                 )));
             }
         }
-        let ids: Vec<String> =
-            sqlx::query_scalar("SELECT id FROM goal_steps WHERE goal_id = ? AND group_n = ?")
-                .bind(&m.goal)
-                .bind(m.n)
-                .fetch_all(&mut *tx)
-                .await?;
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM goal_steps WHERE goal_id = ? AND group_n = ? AND replaced_ms IS NULL",
+        )
+        .bind(&m.goal)
+        .bind(m.n)
+        .fetch_all(&mut *tx)
+        .await?;
         let last = ids
             .iter()
             .filter_map(|id| id.rsplit_once('.').and_then(|(_, k)| k.parse::<i64>().ok()))
@@ -1405,7 +1485,7 @@ impl GoalsServer {
         let mut tx = crate::begin(self.pool()).await?;
         let asked = sqlx::query(
             "UPDATE goal_steps SET asked_ms = COALESCE(asked_ms, ?), ask = ? WHERE goal_id = ? AND id = ? \
-             AND ask != ?",
+             AND ask != ? AND replaced_ms IS NULL",
         )
         .bind(now_ms())
         .bind(ask)
@@ -1438,7 +1518,7 @@ impl GoalsServer {
     ) -> Result<(), AppError> {
         let mut tx = crate::begin(self.pool()).await?;
         sqlx::query(
-            "UPDATE goal_steps SET output = ?, done_ms = ? WHERE goal_id = ? AND id = ? AND done_ms IS NULL",
+            "UPDATE goal_steps SET output = ?, done_ms = ? WHERE goal_id = ? AND id = ? AND done_ms IS NULL AND replaced_ms IS NULL",
         )
         .bind(evidence)
         .bind(now_ms())
@@ -1521,7 +1601,7 @@ impl GoalsServer {
         let mut tx = crate::begin(self.pool()).await?;
         sqlx::query(
             "UPDATE goal_steps SET done_ms = ?, ticked_reason = ?, ticked_by = ?, ticked_command = ? \
-             WHERE goal_id = ? AND id = ?",
+             WHERE goal_id = ? AND id = ? AND replaced_ms IS NULL",
         )
         .bind(now_ms())
         .bind(reason)
@@ -1591,7 +1671,8 @@ impl GoalsServer {
         if state == "running"
             && let Some(session) = session
             && let Ok(Some((purpose, _))) = self.terminals.purpose_state(&session).await
-            && purpose == GROUP
+            // Its builder, or its plan session: ending that withdraws the plan waiting for the reader.
+            && matches!(purpose, Purpose::Group | Purpose::Plan)
             && let Err(e) = self.terminals.end(&session, "cancelled").await
         {
             eprintln!("anvil: ending group {n}'s session after Group done failed: {e:?}");
@@ -2379,7 +2460,7 @@ async fn cancel(
     .await?;
     sqlx::query(
         "UPDATE goal_steps SET done_ms = NULL, output = '', ticked_reason = '', ticked_by = '', \
-         ticked_command = '' WHERE goal_id = ? AND group_n = ?",
+         ticked_command = '' WHERE goal_id = ? AND group_n = ? AND replaced_ms IS NULL",
     )
     .bind(&r.goal)
     .bind(r.n)
@@ -2525,8 +2606,9 @@ impl HandleCall<goal::StartGroup> for GoalsServer {
     ) -> Reply<Self, goal::StartGroup> {
         if let Some(session) = &m.driver {
             let driving: Result<Option<(String, i64)>, sqlx::Error> = sqlx::query_as(
+                // A session waiting for its group's plan is that group's `driver`, not yet its `session_id`.
                 "SELECT g.slug, gg.n FROM goal_groups gg JOIN goals g ON g.id = gg.goal_id \
-                 WHERE gg.session_id = ? AND gg.state = 'running' LIMIT 1",
+                 WHERE (gg.session_id = ?1 OR gg.driver = ?1) AND gg.state = 'running' LIMIT 1",
             )
             .bind(session)
             .fetch_optional(self.pool())
@@ -2847,8 +2929,8 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
                     .is_ok_and(|s| s.is_some()) => {}
             Ok(_) => {
                 return Reply::now(Err(AppError::Precondition(
-                    "The plan is not approved in Anvil yet: propose it with its step lines (propose_steps, or \
-                     exit_plan_mode in pi), and wait for the reader."
+                    "The group's plan is not approved in Anvil yet: its plan session proposes it with \
+                     propose_steps; wait for the reader."
                         .into(),
                 )));
             }
@@ -2957,7 +3039,7 @@ impl HandleCall<goal::CompleteStep> for GoalsServer {
             let written = async {
                 let mut tx = crate::begin(&pool).await?;
                 sqlx::query(
-                    "UPDATE goal_steps SET output = ?, done_ms = ? WHERE goal_id = ? AND id = ? AND done_ms IS NULL",
+                    "UPDATE goal_steps SET output = ?, done_ms = ? WHERE goal_id = ? AND id = ? AND done_ms IS NULL AND replaced_ms IS NULL",
                 )
                 .bind(&output)
                 .bind(passed.then(now_ms))
@@ -3007,16 +3089,6 @@ impl HandleCall<goal::AddSteps> for GoalsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::AddSteps> {
         Reply::now(self.add_steps(m).await)
-    }
-}
-
-impl HandleCall<goal::RecordPlan> for GoalsServer {
-    async fn handle_call(
-        &mut self,
-        m: goal::RecordPlan,
-        _: &Ctx<Self>,
-    ) -> Reply<Self, goal::RecordPlan> {
-        Reply::now(self.record_plan(&m.session, &m.plan).await)
     }
 }
 
@@ -3152,7 +3224,17 @@ impl HandleCall<goal::CancelGroup> for GoalsServer {
     ) -> Reply<Self, goal::CancelGroup> {
         let r = match self.running(&m.session).await {
             Ok(r) => r,
-            Err(e) => return Reply::now(Err(e)),
+            // A session waiting for the plan of a group it drives cancels that group, and its plan session ends.
+            Err(e) => match self.planned_by(&m.session).await {
+                Ok(Some((plan, r))) => {
+                    if let Err(e) = self.terminals.end(&plan, "cancelled").await {
+                        return Reply::now(Err(e));
+                    }
+                    r
+                }
+                Ok(None) => return Reply::now(Err(e)),
+                Err(e) => return Reply::now(Err(e)),
+            },
         };
         // Cancel always goes ahead: its session has ended already. A finish_group still running stops first, so its
         // tests or review don't run on in a worktree that goes.

@@ -95,7 +95,7 @@ test('no sandbox-runtime, or one that fails to start: every command is refused, 
 	}
 });
 
-test('a setup session refuses write and edit; other sessions and tools pass', () => {
+test('setup, plan and review sessions refuse write and edit; other sessions and tools pass', () => {
 	assert.notEqual(refusedTool('setup', 'write'), null);
 	assert.notEqual(refusedTool('setup', 'edit'), null);
 	assert.equal(refusedTool('setup', 'bash'), null);
@@ -103,6 +103,9 @@ test('a setup session refuses write and edit; other sessions and tools pass', ()
 	assert.notEqual(refusedTool('review', 'write'), null);
 	assert.notEqual(refusedTool('review', 'edit'), null);
 	assert.equal(refusedTool('review', 'bash'), null);
+	assert.notEqual(refusedTool('plan', 'write'), null);
+	assert.notEqual(refusedTool('plan', 'edit'), null);
+	assert.equal(refusedTool('plan', 'read'), null);
 	assert.equal(refusedTool('group', 'write'), null);
 	assert.equal(refusedTool(undefined, 'edit'), null);
 });

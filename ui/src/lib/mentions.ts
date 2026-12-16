@@ -1,8 +1,8 @@
 // The composer's @ list (goals/inbox-read-shows-only-threads-agents-can, group 2): which sessions the reader can pick
 // while typing an @, and what they have typed after it. Pure, so it is tested without a page.
 
-/** The sessions an @ offers: the repository session and the goal sessions (setup, group, review). */
-const AGENTS = ['repo', 'setup', 'group', 'review'];
+/** The sessions an @ offers: the repository session and the goal sessions (setup, plan, group, review). */
+const AGENTS = ['repo', 'setup', 'plan', 'group', 'review'];
 
 export type Taggable = { id: string; running: boolean; kind: string; purpose: string; repo: string };
 

@@ -213,7 +213,7 @@ client sent a `progressToken` gets a `notifications/progress` at once and then e
 **Group sessions (goals/group-sessions PR 3a).** A ready goal's groups run one at a time, each in a `group` terminal session in its own worktree. Group calls are messages on the `goals` server; the slow ones (git, a verify) run off its loop (`Reply::then`), and a goal busy with one refuses a second Start, Close or verify.
 - *The gate* (`goals::group::locked`), decided in Rust and pushed with each group as `locked` (empty: it can start). Group 1 waits for the goal to be ready. Group n waits for group n-1 to be done (in 3a by Group done; in 3b also by its PR merging). No group starts while another runs or is closed.
 - *The worktree* is `<data>/worktrees/<goal>/<n>/<repo>` on branch `<slug>-<n>`. It starts from `origin`'s default branch after a fetch, or from the previous group's branch after a Group done without a merge. An existing worktree is reused, with `origin`'s default branch merged in; when that leaves the branch's tree equal to the default branch's (its work landed as a squash), the branch restarts at the default branch, here and on `origin` (a force-push with a lease), so the goal's PR lists only new commits. `.anvil-goals/<slug>/` in it holds `brief.md` (the group's steps and facts, the other facts as titles, earlier groups' outcomes and deviations, corrections, how to finish) and the latest stage of each kind. It stays out of Git through the repository's `info/exclude`. Anvil keeps `/.anvil-goals/` out of Git through the repository's `.git/info/exclude`, never a global rule: a global `goals` once hid the source folder `crates/server/src/local/goals/` from `git add -A` (2026-12-13).
-- *Plan mode first.* Claude Code starts with `--permission-mode plan`, pi with `--plan`, on the first start only, so a restart resumes without it. pi has no plan mode of its own: `--plan` is a flag from an extension (Plannotator's, which the reader's own pi has). Anvil installs its own small one (`kit/pi/anvil-plan.ts` → `cli/pi/extensions/`): no edit or write, read-only bash, until the agent calls `exit_plan_mode` and the reader approves in the terminal (pi 1.8's `registerFlag`, `tool_call` block, `ctx.ui.confirm`). *Since goals/workflow-in-app group 3, both CLIs' plans wait for the reader in Anvil (below, "the draft gate").*
+- *Plan mode first.* Claude Code starts with `--permission-mode plan`, pi with `--plan`, on the first start only, so a restart resumes without it. pi has no plan mode of its own: `--plan` is a flag from an extension (Plannotator's, which the reader's own pi has). Anvil installs its own small one (`kit/pi/anvil-plan.ts` → `cli/pi/extensions/`): no edit or write, read-only bash, until the agent calls `exit_plan_mode` and the reader approves in the terminal (pi 1.8's `registerFlag`, `tool_call` block, `ctx.ui.confirm`). *Since goals/workflow-in-app group 3, both CLIs' plans wait for the reader in Anvil (below, "the draft gate"). Since 2026-12-16 a group starts in neither: its plan session plans it ("A group is planned in its own session").*
 - *Steps are proved by Anvil, not claimed.* `complete_step(id)` accepts only the next open step. It runs the step's verify command with the reader's login shell in the worktree, up to an hour, keeps the last 200 lines of output, and ticks the step only on exit 0. A failing verify is the agent's tool result, with the output. A `verify: manual` step is ticked by the reader (`TickStep`, on the goal page or beside the terminal), and only when it is next. `group_status`, `record_deviation` and `finish_group(notes)` complete the tools, for group sessions only.
 - *The steps ride `WatchTerminals`* (`TerminalSession.steps`, `goal_id`), so the aside beside the terminal is live with no new stream. `can_close` is true once every step of the session's group is done.
 - *Close* refuses a dirty tree, listing the files, and any commit since the base by another author than `git config user.email` or with a Co-Authored-By trailer, listing each. The group is then `closed` and keeps its worktree, on its branch and with its build, so a fix for a red CI is made and tested there (issue 8ef0803e; it used to go at Close). It goes, forced, when the group is done (*Group done*, or its PR merged, before the merged branch is deleted, as git won't delete a branch a worktree has checked out), its PR is closed without a merge (the branch stays then) or its goal ends. Uncommitted work there is a slip in the workflow, not lost: it is saved first as a patch, as Cancel's is, shown on the goal page and commented on the goal's issue; a patch that can't be saved keeps the worktree. Failing to remove it is logged and changes nothing else. *Group done* takes a closed group to `done` (`done_by = reader`), with a warning that nothing is merged.
@@ -905,3 +905,35 @@ requests pages' AI review, and running it by tool or code, are unchanged.
   which its review read. Its UI build folder (`ANVIL_BUILD_OUT`) went with it. *Known limit:* a later group can break an earlier group's
   fact unseen by review; the full CI run is the guard. `buf breaking` checks `WIRE_JSON`, so a removed RPC or a
   reserved field passes.
+
+## A group is planned in its own session (decided 2026-12-16)
+
+Supersedes "Plan mode first" for groups and the draft gate's "a group session leaving plan mode" above: a group runs
+in three stages, plan, act and review, a one-shot the same as any group (.ai/plan-stage.md).
+- *Plan:* Start group (the goal page, `group_start`, or the next group after a close) starts a `plan` purpose session
+  in the group's worktree: fenced read-only like a review session, with Anvil's ledger tools, `propose_steps`, and the
+  reader's research server (`sift-agent`, as their own CLI configures it: Claude Code through `--mcp-config`, pi
+  through `ANVIL_RESEARCH_MCP` and `anvil-research.ts`). Its skill (`group-planner`) is the scout, researcher and
+  planner in one: read the code, check the outside facts, write the plan. No CLI plan mode at launch.
+- *The template:* `## Context`, `## Facts`, `## Steps`, `## Risks`, each once (`anvil_core::local::plan::group_plan`).
+  Each accepted fact of the group is `- Fact <id>: <text> — proved by: <step ids>`; any other claim has a `source:`
+  (a URL or `path:line`) or sits under `### Unresolved`; steps are the parseable checklist
+  (`- [ ] <what> — verify: `<command>``). Anvil refuses a plan with every issue at once, so the reader only sees one
+  that parses.
+- *Decision:* the plan waits on the board as the group's `draft`, for the reader or the point of contact. Denied, the
+  plan session revises. Approved, its steps replace the group's (the outline the setup wrote, a correction's steps, or a
+  restarted group's earlier plan): the replaced rows are kept with `goal_steps.replaced_ms` and every read skips them,
+  so nothing is deleted (migration 0051 rebuilds the table: a step id is unique only among live steps). Anvil writes the
+  plan to `.anvil-goals/<slug>/group-plan.md`, ends the plan session, and hands the plan to the session that builds it.
+- *Act:* the session that started the group (`goal_groups.driver`: a repository session, or the group session whose
+  close started the next group) gets the plan typed in; with none, Anvil starts a group session on it. The builder
+  works the steps with `complete_step` and ends with `finish_group`, as before. `record_plan` is gone: the approved
+  plan is the group's.
+- *The plan session afterwards:* `goal_groups.plan_session_id` keeps its name and goal once `session_id` moves to the
+  builder. Cancel on it, or on the session waiting for its plan, cancels the group; Close is refused (its approval ends
+  it). A proposal made again from another session is a new one, not the earlier decision (a restarted group plans anew).
+- *Purposes and proposal kinds are enums* (`terminals::Purpose`, `proposals::ProposalKind`), parsed once from the
+  database and the wire; matches over them are exhaustive, so a new purpose or kind is a compile error until each place
+  decides.
+- *Known limit:* the dock doesn't follow from the plan session to the session that builds it; the goal page's Open
+  session reaches it.

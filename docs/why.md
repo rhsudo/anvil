@@ -10,7 +10,7 @@ Writing code is getting cheap; judging it and explaining it are not. With agents
 
 1. **Turns a problem into a clear issue.** An interactive session researches the code and asks you one question at a time; you add context at every step, and it files the issue after your yes.
 2. **Turns the issue into a goal.** An interview, a fact sheet you accept, and a plan you approve.
-3. **Builds the goal one group at a time.** Each group is an agent session that starts in plan mode and ends with a pull request ready to merge.
+3. **Builds the goal one group at a time.** Each group is planned by its own read-only session, built from the plan you approve, and reviewed by a fresh session; it ends with a pull request ready to merge.
 4. **Helps you judge every change.** Review, guided review and AI review, for pull requests and for local work. Anvil's review is the judge whenever a person is in the loop.
 5. **Keeps a record.** Goals, facts, plans, decisions and your verdicts are stored, so others can read them and later steps can learn from them.
 

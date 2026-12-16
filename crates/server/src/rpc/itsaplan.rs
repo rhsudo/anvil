@@ -2,7 +2,7 @@ use super::*;
 
 use crate::itsaplan::{Itsaplan, MAX_SCOPES, Write};
 use crate::local::ledger::Actor;
-use crate::local::proposals::Answer;
+use crate::local::proposals::{Answer, ProposalKind};
 
 pub struct ItsaplanSvc {
     pub itsaplan: Itsaplan,
@@ -128,7 +128,7 @@ impl ItsaplanService for ItsaplanSvc {
             .get(&r.session_id)
             .await
             .map_err(app_error)?
-            .filter(|p| p.kind == "itsaplan");
+            .filter(|p| ProposalKind::of(p) == Some(ProposalKind::Itsaplan));
         let Some(p) = p else {
             return Err(ConnectError::failed_precondition(
                 "No itsaplan write is waiting in that session.",

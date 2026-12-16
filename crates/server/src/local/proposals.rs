@@ -12,6 +12,56 @@ use crate::otp::{CallError, Ctx, GenServer, Handle, HandleCall, INFINITY, Reply,
 use crate::proto::anvil::v1::{Decision, Proposal, WatchProposalsResponse};
 use crate::{casts, requests};
 
+/// What a proposal asks the reader to decide, kept as its `kind` text on the wire and as its goal stage's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProposalKind {
+    /// A New issue session's issue.
+    Issue,
+    /// A goal setup's interview, facts and plan.
+    Interview,
+    Facts,
+    Plan,
+    /// A group's plan, from its plan session (`propose_steps`).
+    Draft,
+    /// A corrected verify command for a group's next step (`correct_verify`).
+    Verify,
+    /// A write to itsaplan.
+    Itsaplan,
+}
+
+impl ProposalKind {
+    pub const ALL: [ProposalKind; 7] = [
+        ProposalKind::Issue,
+        ProposalKind::Interview,
+        ProposalKind::Facts,
+        ProposalKind::Plan,
+        ProposalKind::Draft,
+        ProposalKind::Verify,
+        ProposalKind::Itsaplan,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProposalKind::Issue => "issue",
+            ProposalKind::Interview => "interview",
+            ProposalKind::Facts => "facts",
+            ProposalKind::Plan => "plan",
+            ProposalKind::Draft => "draft",
+            ProposalKind::Verify => "verify",
+            ProposalKind::Itsaplan => "itsaplan",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<ProposalKind> {
+        ProposalKind::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+
+    /// A proposal's kind, read from its wire text once.
+    pub fn of(p: &Proposal) -> Option<ProposalKind> {
+        ProposalKind::parse(&p.kind)
+    }
+}
+
 /// What the agent learns from the reader.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer {

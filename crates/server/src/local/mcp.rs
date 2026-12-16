@@ -154,7 +154,7 @@ async fn connection(stream: UnixStream, mut mcp: Mcp, token: Secret) {
     };
     match hello.kind.as_str() {
         "stop" => {
-            let answer = stop(&mcp.goals, &hello.session, &hello.input).await;
+            let answer = stop(&mcp, &hello.session, &hello.input).await;
             let mut said = vec![];
             // The group logic let it stop: a message the inbox gave it goes first.
             let answer = match answer.get("decision") {
@@ -242,10 +242,16 @@ fn given(mcp: &Mcp, session: &str, said: Vec<String>) {
 /// The Stop hook of Claude Code (`anvil hook stop`) and of pi (Anvil's `anvil-stop.ts`). `input` is Claude Code's
 /// hook input. A running group session with open steps is sent back to work once; a second stop in a row, or any
 /// other session, passes.
-pub async fn stop(goals: &Goals, session: &str, input: &serde_json::Value) -> serde_json::Value {
+pub async fn stop(mcp: &Mcp, session: &str, input: &serde_json::Value) -> serde_json::Value {
     let again = input["stop_hook_active"].as_bool().unwrap_or(false);
+    // A plan session builds nothing: its group's open steps are the next session's.
+    if let Ok(Some((crate::local::terminals::Purpose::Plan, _))) =
+        mcp.terminals.purpose_state(session).await
+    {
+        return json!({});
+    }
     // Not a running group session: nothing to keep it at.
-    let open: Vec<String> = match goals.group_status(session).await {
+    let open: Vec<String> = match mcp.goals.group_status(session).await {
         Ok(status) => status["steps"]
             .as_array()
             .into_iter()
@@ -258,9 +264,11 @@ pub async fn stop(goals: &Goals, session: &str, input: &serde_json::Value) -> se
     stop_decision(again, &open)
 }
 
-/// The draft gate (goals/workflow-in-app): a group session leaving plan mode (Claude Code's `ExitPlanMode` hook,
-/// `anvil hook plan`, or pi's `exit_plan_mode`) waits here for the reader's decision on its plan, put up as the
-/// group's draft. `{}` for any other session: no gate. The answer is `{decision: approved | denied, feedback}`; the
+/// The draft gate (goals/workflow-in-app): a group's plan session leaving plan mode (Claude Code's `ExitPlanMode`
+/// hook, `anvil hook plan`, or pi's `exit_plan_mode`) waits here for the reader's decision on its plan, put up as the
+/// group's draft. Another unattended session (setup, group, review) goes on with no gate, since Claude Code's own
+/// "proceed?" dialog would wait in a terminal no one watches; `{}` for the reader's own sessions (New issue,
+/// repository, ordinary), which keep it. The answer is `{decision: approved | denied, feedback}`; the
 /// relay or the extension turns it into its CLI's own words. The hook closing, or the session ending, withdraws it.
 pub async fn plan(
     mcp: &Mcp,
@@ -268,19 +276,19 @@ pub async fn plan(
     input: &serde_json::Value,
     read: &mut (impl tokio::io::AsyncRead + Unpin),
 ) -> serde_json::Value {
+    use crate::local::terminals::Purpose;
+    match mcp.terminals.purpose_state(session).await {
+        Ok(Some((Purpose::Plan, _))) => {}
+        Ok(Some((Purpose::Setup | Purpose::Group | Purpose::Review, _))) => {
+            return json!({ "decision": "approved", "feedback": "" });
+        }
+        _ => return json!({}),
+    }
     let markdown = input["tool_input"]["plan"].as_str().unwrap_or_default();
     let proposal = match mcp.goals.propose_draft(session, markdown).await {
         Ok(Some(p)) => p,
-        // No gate. An unattended session (setup, group, review) goes on, since Claude Code's own "proceed?" dialog
-        // would wait in a terminal no one watches; the reader's own sessions (New issue, repository, ordinary) keep it.
         Ok(None) => {
-            use crate::local::terminals::{GROUP, REVIEW, SETUP};
-            return match mcp.terminals.purpose_state(session).await {
-                Ok(Some((p, _))) if matches!(p.as_str(), SETUP | GROUP | REVIEW) => {
-                    json!({ "decision": "approved", "feedback": "" })
-                }
-                _ => json!({}),
-            };
+            return json!({ "decision": "denied", "feedback": "No group of yours is planning." });
         }
         Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
             return json!({ "decision": "denied", "feedback": m });
@@ -436,23 +444,34 @@ fn setup_tools() -> Vec<Tool> {
 /// The group session tools (goals/group-sessions), for group sessions only.
 /// A repository session's own tools: it sets goals up and works on their groups itself, the reader deciding on the
 /// goal page.
-/// The tools a session of `purpose` sees ("" for an ordinary one).
-fn tools_for(purpose: &str) -> Vec<Tool> {
+/// The tools a session of `purpose` sees.
+fn tools_for(purpose: crate::local::terminals::Purpose) -> Vec<Tool> {
+    use crate::local::terminals::Purpose;
     let mut tools = vec![];
-    // A review session reports once: its tool, and the shared ones to read CI and record issues.
-    if purpose == crate::local::terminals::REVIEW {
-        tools.push(record_review_tool());
-        tools.extend(ledger_tools());
-        return tools;
-    }
-    if purpose == crate::local::terminals::REPO {
-        tools.extend(repo_tools());
-        tools.extend(setup_tools());
-        tools.extend(group_tools());
-    } else if !purpose.is_empty() {
-        tools.push(propose_issue());
-        tools.extend(setup_tools());
-        tools.extend(group_tools());
+    match purpose {
+        // A review session reports once, a plan session proposes the group's plan: each its tool, and the shared ones
+        // to read and ask.
+        Purpose::Review => {
+            tools.push(record_review_tool());
+            tools.extend(ledger_tools());
+            return tools;
+        }
+        Purpose::Plan => {
+            tools.push(propose_steps_tool());
+            tools.extend(ledger_tools());
+            return tools;
+        }
+        Purpose::Repo => {
+            tools.extend(repo_tools());
+            tools.extend(setup_tools());
+            tools.extend(group_tools());
+        }
+        Purpose::Issue | Purpose::Setup | Purpose::Group => {
+            tools.push(propose_issue());
+            tools.extend(setup_tools());
+            tools.extend(group_tools());
+        }
+        Purpose::Ordinary => {}
     }
     tools.extend(ledger_tools());
     tools.push(propose_itsaplan());
@@ -505,7 +524,7 @@ fn itsaplan_reply(answer: &Answer) -> String {
 
 /// The names of the tools a repository session sees: what its commands may name.
 pub fn repo_tool_names() -> Vec<String> {
-    tools_for(crate::local::terminals::REPO)
+    tools_for(crate::local::terminals::Purpose::Repo)
         .into_iter()
         .map(|t| t.name.into_owned())
         .collect()
@@ -682,22 +701,27 @@ fn repo_tools() -> Vec<Tool> {
     ]
 }
 
+/// A plan session's one proposal: the group's plan, in the template Anvil checks.
+fn propose_steps_tool() -> Tool {
+    tool(
+        "propose_steps",
+        "Propose the group's plan: markdown with the sections `## Context` (the code as it is, snippets with \
+         `path:line`), `## Facts` (each accepted fact of the group as `- Fact <id>: <its text> — proved by: <step \
+         ids>`, each claim as `- <claim> — source: <URL or path:line>`, assumptions under `### Unresolved`), `## \
+         Steps` (`- [ ] <what to do> — verify: `<command>``, in order, the failing test first) and `## Risks`. Anvil \
+         refuses it at once with every issue; a valid plan waits for the reader's decision. Approved, Anvil hands it \
+         to the session that builds it and this session ends. Denied: revise with the feedback and propose again.",
+        json!({
+            "type": "object",
+            "properties": { "markdown": { "type": "string", "description": "The whole plan." } },
+            "required": ["markdown"]
+        }),
+    )
+}
+
 fn group_tools() -> Vec<Tool> {
     let none = json!({ "type": "object", "properties": {} });
     vec![
-        tool(
-            "propose_steps",
-            "A one-shot's group (its brief lists no steps): before changing anything, propose your plan (markdown) with \
-             each step on its own line, `- [ ] <what to do> — verify: `<command>`` (or `— verify: evidence`). Anvil \
-             refuses it at once with every issue; a valid plan waits for the reader's decision. Approved, its step \
-             lines are the group's steps: complete_step each in order. Denied: revise with the feedback and propose \
-             again.",
-            json!({
-                "type": "object",
-                "properties": { "markdown": { "type": "string", "description": "The plan, with its step lines." } },
-                "required": ["markdown"]
-            }),
-        ),
         tool(
             "correct_verify",
             "The next step's approved verify command is wrong (it names a file the repository doesn't track, a test \
@@ -734,17 +758,6 @@ fn group_tools() -> Vec<Tool> {
                     "ask": { "type": "string", "description": "A manual step you can't check yourself: what the reader should check and how (markdown). It becomes a blocker in their inbox." }
                 },
                 "required": ["id"]
-            }),
-        ),
-        tool(
-            "record_plan",
-            "Before the first step: your plan for this group (markdown), shown with the group on the goal page. No \
-             approval: the goal's approved plan is the group's, and this says how you go about it. Then complete_step \
-             each step.",
-            json!({
-                "type": "object",
-                "properties": { "plan": { "type": "string" } },
-                "required": ["plan"]
             }),
         ),
         tool(
@@ -1140,13 +1153,11 @@ impl ServerHandler for Mcp {
     ) -> Result<ListToolsResult, McpError> {
         // The shared tools, plus proposals, setup and groups only for a session Anvil knows has a purpose: an ordinary
         // terminal session, or one it cannot confirm yet, lists only what it could call.
-        let purpose = self
-            .terminals
-            .agent_session(&self.session)
-            .await
-            .map(|(purpose, _, _)| purpose)
-            .unwrap_or_default();
-        Ok(ListToolsResult::with_all_items(tools_for(&purpose)))
+        let purpose = self.terminals.agent_session(&self.session).await.map_or(
+            crate::local::terminals::Purpose::Ordinary,
+            |(purpose, _, _)| purpose,
+        );
+        Ok(ListToolsResult::with_all_items(tools_for(purpose)))
     }
 
     /// Every call, and while it works, a progress notification at once and then every `PROGRESS_EVERY`, when the client
@@ -1199,7 +1210,6 @@ impl Mcp {
             "group_status"
                 | "complete_step"
                 | "record_deviation"
-                | "record_plan"
                 | "finish_group"
                 | "record_verdicts"
         ) {
@@ -1356,7 +1366,7 @@ impl Mcp {
         }
         let Some((kind, cwd)) = self
             .terminals
-            .purpose_session(&session, crate::local::terminals::ISSUE)
+            .purpose_session(&session, crate::local::terminals::Purpose::Issue)
             .await
         else {
             return Err(McpError::invalid_request(
@@ -1423,12 +1433,14 @@ impl Mcp {
         context: RequestContext<RoleServer>,
         session: String,
     ) -> Result<CallToolResponse, McpError> {
+        use crate::local::proposals::ProposalKind;
+        use crate::local::terminals::Purpose;
         let kind = match name {
-            "propose_interview" => "interview",
-            "propose_facts" => "facts",
-            "propose_plan" => "plan",
-            "propose_steps" => "draft",
-            "correct_verify" => "verify",
+            "propose_interview" => ProposalKind::Interview,
+            "propose_facts" => ProposalKind::Facts,
+            "propose_plan" => ProposalKind::Plan,
+            "propose_steps" => ProposalKind::Draft,
+            "correct_verify" => ProposalKind::Verify,
             _ => {
                 return Err(McpError::invalid_params(
                     format!("No tool named {name}"),
@@ -1436,55 +1448,55 @@ impl Mcp {
                 ));
             }
         };
-        let purposes: &[&str] = match kind {
-            "draft" | "verify" => &[
-                crate::local::terminals::GROUP,
-                crate::local::terminals::REPO,
-            ],
-            _ => &[
-                crate::local::terminals::SETUP,
-                crate::local::terminals::REPO,
-            ],
+        let (purposes, sessions): (&[Purpose], &str) = match kind {
+            ProposalKind::Draft => (&[Purpose::Plan], "group plan"),
+            ProposalKind::Verify => (&[Purpose::Group, Purpose::Repo], "group or repository"),
+            ProposalKind::Interview | ProposalKind::Facts | ProposalKind::Plan => {
+                (&[Purpose::Setup, Purpose::Repo], "goal setup or repository")
+            }
+            ProposalKind::Issue | ProposalKind::Itsaplan => {
+                return Err(McpError::invalid_params(
+                    format!("No tool named {name}"),
+                    None,
+                ));
+            }
         };
         if !self.is_one_of(&session, purposes).await {
             return Err(McpError::invalid_request(
-                format!(
-                    "{name} works only in a running {} session started by Anvil.",
-                    match kind {
-                        "draft" | "verify" => "group or repository",
-                        _ => "goal setup or repository",
-                    }
-                ),
+                format!("{name} works only in a running {sessions} session started by Anvil."),
                 None,
             ));
         }
         let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
         let proposed = match kind {
-            "interview" => {
+            ProposalKind::Interview => {
                 self.goals
                     .propose_interview(&session, &args["questions"])
                     .await
             }
-            "facts" => self.goals.propose_facts(&session, &args["facts"]).await,
-            "draft" => {
+            ProposalKind::Facts => self.goals.propose_facts(&session, &args["facts"]).await,
+            ProposalKind::Draft => {
                 let md = args["markdown"].as_str().unwrap_or_default();
                 match self.goals.propose_draft(&session, md).await {
                     Ok(Some(p)) => Ok(p),
                     Ok(None) => Err(AppError::Precondition(
-                        "No group of yours is running: propose_steps is for a one-shot's group session.".into(),
+                        "No group of yours is running: propose_steps is for a group's plan session.".into(),
                     )),
                     Err(e) => Err(e),
                 }
             }
-            "verify" => {
+            ProposalKind::Verify => {
                 let arg = |k: &str| args[k].as_str().unwrap_or_default().to_owned();
                 self.goals
                     .propose_verify(&session, &arg("step"), &arg("verify"), &arg("reason"))
                     .await
             }
-            _ => {
+            ProposalKind::Plan => {
                 let md = args["markdown"].as_str().unwrap_or_default();
                 self.goals.propose_plan(&session, md).await
+            }
+            ProposalKind::Issue | ProposalKind::Itsaplan => {
+                Err(AppError::Invalid(format!("No tool named {name}")))
             }
         };
         let proposal = match proposed {
@@ -1510,11 +1522,15 @@ impl Mcp {
 
 impl Mcp {
     /// Whether `session` is a running session Anvil started with one of `purposes`.
-    async fn is_one_of(&self, session: &str, purposes: &[&str]) -> bool {
+    async fn is_one_of(
+        &self,
+        session: &str,
+        purposes: &[crate::local::terminals::Purpose],
+    ) -> bool {
         for purpose in purposes {
             if self
                 .terminals
-                .purpose_session(session, purpose)
+                .purpose_session(session, *purpose)
                 .await
                 .is_some()
             {
@@ -1533,7 +1549,7 @@ impl Mcp {
     ) -> Result<String, AppError> {
         let Some((kind, repo)) = self
             .terminals
-            .purpose_session(session, crate::local::terminals::REPO)
+            .purpose_session(session, crate::local::terminals::Purpose::Repo)
             .await
         else {
             return Err(AppError::Precondition(format!(
@@ -1602,7 +1618,9 @@ impl Mcp {
                     .start_group_here(&field("goal"), n, kind.as_str(), session)
                     .await?;
                 Ok(format!(
-                    "started group {n}: work in its worktree (below), reading .anvil-goals/<slug>/brief.md there first, and \
+                    "started group {n}'s plan session: it plans the group against the code as it is, and the reader \
+                     decides its plan. Wait: once it's approved, Anvil types it into this session; then work in the \
+                     group's worktree (below), reading .anvil-goals/<slug>/brief.md and group-plan.md there first, and \
                      follow {}.\n\n{status}",
                     skill("group-session")
                 ))
@@ -1654,8 +1672,8 @@ impl Mcp {
             .is_one_of(
                 &session,
                 &[
-                    crate::local::terminals::GROUP,
-                    crate::local::terminals::REPO,
+                    crate::local::terminals::Purpose::Group,
+                    crate::local::terminals::Purpose::Repo,
                 ],
             )
             .await
@@ -1694,11 +1712,6 @@ impl Mcp {
                 }
                 Err(e) => Err(e),
             },
-            "record_plan" => self
-                .goals
-                .record_plan(&session, &field("plan"))
-                .await
-                .map(|()| "recorded: it shows on the goal page. Now complete_step each step.".to_owned()),
             "record_deviation" => self
                 .goals
                 .record_deviation(&session, &field("text"))
@@ -1740,7 +1753,7 @@ impl Mcp {
         session: &str,
     ) -> Result<String, AppError> {
         if !self
-            .is_one_of(session, &[crate::local::terminals::REVIEW])
+            .is_one_of(session, &[crate::local::terminals::Purpose::Review])
             .await
         {
             return Err(AppError::Precondition(
@@ -1792,13 +1805,13 @@ impl Mcp {
         );
         let driver = match self
             .terminals
-            .purpose_session(session, crate::local::terminals::REPO)
+            .purpose_session(session, crate::local::terminals::Purpose::Repo)
             .await
         {
             Some((kind, _)) => Some((kind, true)),
             None => self
                 .terminals
-                .purpose_session(session, crate::local::terminals::GROUP)
+                .purpose_session(session, crate::local::terminals::Purpose::Group)
                 .await
                 .map(|(kind, _)| (kind, false)),
         };
@@ -1814,10 +1827,10 @@ impl Mcp {
                 .await
             {
                 Ok(status) => Ok(format!(
-                    "{closed}\n\nGroup {} has started in this session, worktree and branch: read \
-                     .anvil-goals/<slug>/brief.md again (it is group {}'s now), call record_plan, then complete_step each \
-                     step and finish_group, as before.\n\n{status}",
-                    n + 1,
+                    "{closed}\n\nGroup {}'s plan session has started: it plans the group against the code as it is \
+                     now, and the reader decides its plan. Wait here: once it's approved, Anvil types it into this \
+                     session, and you build it in this worktree and branch (complete_step each step, then \
+                     finish_group, as before).\n\n{status}",
                     n + 1
                 )),
                 Err(e) => Ok(format!(
@@ -1927,7 +1940,7 @@ impl Mcp {
         let actor = Actor::Session(session.to_owned());
         match name {
             "issue_create" => {
-                if purpose == crate::local::terminals::ISSUE {
+                if purpose == crate::local::terminals::Purpose::Issue {
                     return Err(AppError::Precondition(
                         "This is a New issue session: propose the issue with propose_issue, for the reader to \
                          approve."
@@ -2605,7 +2618,7 @@ impl Mcp {
         };
         let me = self.terminals.agent_session(session).await;
         let Some((_, _, cwd)) = me.filter(|(purpose, kind, _)| {
-            c.decides && purpose == crate::local::terminals::REPO && *kind == c.kind
+            c.decides && *purpose == crate::local::terminals::Purpose::Repo && *kind == c.kind
         }) else {
             return Err(refused());
         };
@@ -2844,21 +2857,28 @@ impl Mcp {
             _ => return Err(AppError::Invalid("`decision` is approve or revise.".into())),
         };
         let by = Actor::Session(session.to_owned());
-        match p.kind.as_str() {
-            "itsaplan" => Err(AppError::Invalid(
+        use crate::local::proposals::ProposalKind;
+        let kind = ProposalKind::of(&p)
+            .ok_or_else(|| AppError::Invalid(format!("Unknown proposal kind: {}", p.kind)))?;
+        match kind {
+            ProposalKind::Itsaplan => Err(AppError::Invalid(
                 "Writes to itsaplan stay the reader's.".into(),
             )),
-            "issue" => {
+            ProposalKind::Issue => {
                 self.issues.decide(target, decision, feedback, by).await?;
                 Ok(format!(
                     "decided: the issue proposal, {}.",
                     args["decision"]
                 ))
             }
-            kind => {
+            ProposalKind::Interview
+            | ProposalKind::Facts
+            | ProposalKind::Plan
+            | ProposalKind::Draft
+            | ProposalKind::Verify => {
                 let proposed: serde_json::Value = serde_json::from_str(&p.json).unwrap_or_default();
                 let result = match kind {
-                    "interview" => {
+                    ProposalKind::Interview => {
                         let given = args["answers"].as_array().cloned().unwrap_or_default();
                         let mut answers = vec![];
                         for q in proposed["questions"].as_array().into_iter().flatten() {
@@ -2877,7 +2897,7 @@ impl Mcp {
                         }
                         json!({ "answers": answers }).to_string()
                     }
-                    "facts" => {
+                    ProposalKind::Facts => {
                         let ok = decision != Decision::DECISION_DENY;
                         let facts: Vec<serde_json::Value> = proposed["facts"]
                             .as_array()
@@ -2894,7 +2914,8 @@ impl Mcp {
                     .decide(target, decision, feedback, &result, by)
                     .await?;
                 Ok(format!(
-                    "decided: the {kind} proposal, {}.",
+                    "decided: the {} proposal, {}.",
+                    kind.as_str(),
                     args["decision"]
                 ))
             }
@@ -3349,7 +3370,9 @@ impl Mcp {
         if name == "inbox_read" && !proposal.is_empty() {
             let cwd = self.contact_cwd(session).await?;
             let p = self.contact_proposal(session, &cwd, &proposal).await?;
-            if p.kind == "itsaplan" {
+            if crate::local::proposals::ProposalKind::of(&p)
+                == Some(crate::local::proposals::ProposalKind::Itsaplan)
+            {
                 return Err(AppError::Invalid(
                     "Writes to itsaplan stay the reader's: the Inbox page shows them.".into(),
                 ));
@@ -3536,8 +3559,9 @@ fn proposal_text(p: &crate::proto::anvil::v1::Proposal) -> String {
         p.body.trim()
     );
     let json: serde_json::Value = serde_json::from_str(&p.json).unwrap_or_default();
-    match p.kind.as_str() {
-        "interview" => {
+    use crate::local::proposals::ProposalKind;
+    match ProposalKind::of(p) {
+        Some(ProposalKind::Interview) => {
             out += "\n## Questions (answer each with decide's `answers`: {question: its id, answer})\n\n";
             for q in json["questions"].as_array().into_iter().flatten() {
                 out += &format!(
@@ -3550,7 +3574,7 @@ fn proposal_text(p: &crate::proto::anvil::v1::Proposal) -> String {
                 }
             }
         }
-        "facts" => {
+        Some(ProposalKind::Facts) => {
             out += "\n## Facts\n\n";
             for f in json["facts"].as_array().into_iter().flatten() {
                 out += &format!(
@@ -3565,7 +3589,15 @@ fn proposal_text(p: &crate::proto::anvil::v1::Proposal) -> String {
                 );
             }
         }
-        _ => {}
+        // Their body is the whole proposal.
+        Some(
+            ProposalKind::Issue
+            | ProposalKind::Plan
+            | ProposalKind::Draft
+            | ProposalKind::Verify
+            | ProposalKind::Itsaplan,
+        )
+        | None => {}
     }
     out
 }
@@ -3628,14 +3660,16 @@ pub(crate) fn inbox_items(
         let Some(s) = sessions.iter().find(|s| s.id == p.session_id) else {
             continue;
         };
-        let (kind, subject) = match p.kind.as_str() {
-            "issue" => ("issue proposal", format!("issue {}", p.issue_id)),
-            "interview" => ("interview", format!("goal {}", p.goal_id)),
-            "facts" => ("facts proposal", format!("goal {}", p.goal_id)),
-            "plan" | "draft" => ("plan proposal", format!("goal {}", p.goal_id)),
-            "verify" => ("verify correction", format!("goal {}", p.goal_id)),
-            "itsaplan" => ("itsaplan write", "itsaplan".to_owned()),
-            _ => ("proposal", format!("issue {}", p.issue_id)),
+        use crate::local::proposals::ProposalKind;
+        let goal = || format!("goal {}", p.goal_id);
+        let (kind, subject) = match ProposalKind::of(p) {
+            Some(ProposalKind::Issue) => ("issue proposal", format!("issue {}", p.issue_id)),
+            Some(ProposalKind::Interview) => ("interview", goal()),
+            Some(ProposalKind::Facts) => ("facts proposal", goal()),
+            Some(ProposalKind::Plan | ProposalKind::Draft) => ("plan proposal", goal()),
+            Some(ProposalKind::Verify) => ("verify correction", goal()),
+            Some(ProposalKind::Itsaplan) => ("itsaplan write", "itsaplan".to_owned()),
+            None => ("proposal", format!("issue {}", p.issue_id)),
         };
         let from = match s.title.is_empty() {
             true => s.id.clone(),
