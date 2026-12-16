@@ -137,6 +137,10 @@ message WorkRepository {
   string name = 2;
   repeated WorkItem items = 3;
   WorkControl control = 4;
+  // Open PRs from this repository's queued work, a running item included; the runner starts nothing new at
+  // pr_limit or more.
+  uint32 open_prs = 5;
+  uint32 pr_limit = 6;
 }
 
 // A repository's queue control. A repository the reader never started is stopped.
@@ -171,9 +175,8 @@ message Orchestration {
   string cwd = 1;
   // The repository session that orchestrates.
   string session_id = 2;
-  // How many issues it may queue this time on, and how many it has.
-  uint32 budget = 3;
-  uint32 queued = 4;
+  reserved 3, 4;
+  reserved "budget", "queued";
 }
 
 message SetOrchestrationRequest {

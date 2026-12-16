@@ -12,14 +12,14 @@ use serde_json::{Value, json};
 use sqlx::SqlitePool;
 
 use crate::actors::AppError;
-use crate::local::goals::Goals;
+use crate::local::goals::{Goals, OPEN_PR_LIMIT};
 use crate::local::issues::Issues;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 use crate::local::terminals::{Purpose, Terminals};
 use crate::otp::{
     CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY, Reply,
 };
-use crate::proto::anvil::v1::GetChecksResponse;
+use crate::proto::anvil::v1::{GetChecksResponse, WorkState};
 use crate::review::pr::{GetChecks, PrActor};
 use crate::{casts, requests};
 
@@ -148,7 +148,7 @@ pub struct NotifyServer {
     contacts: HashSet<String>,
     /// The waiting proposals (`session:kind:n`) a point of contact was told of: each once while it waits.
     told_proposals: HashSet<String>,
-    /// What each orchestrating session last saw of its repository's queue: the issues queued or running.
+    /// What each orchestrating session last saw of its repository's queue: the issues waiting (queued).
     orchestrated: HashMap<String, HashSet<String>>,
     /// The checks this check read, by repository and PR number: the cards read no PR twice.
     read: HashMap<(String, u64), GetChecksResponse>,
@@ -513,13 +513,18 @@ impl NotifyServer {
             else {
                 continue;
             };
-            let now: HashSet<String> = list
-                .repositories
-                .iter()
-                .filter(|r| crate::local::terminals::same_folder(&r.cwd, &o.cwd))
-                .flat_map(|r| r.items.iter().map(|i| i.issue_id.clone()))
+            let mine = || {
+                list.repositories
+                    .iter()
+                    .filter(|r| crate::local::terminals::same_folder(&r.cwd, &o.cwd))
+            };
+            // Only waiting items: one that starts leaves the set, so the orchestrator hears of it and tops the queue up.
+            let now: HashSet<String> = mine()
+                .flat_map(|r| r.items.iter())
+                .filter(|i| i.state.as_known().unwrap_or_default() == WorkState::WORK_STATE_QUEUED)
+                .map(|i| i.issue_id.clone())
                 .collect();
-            let left = o.budget.saturating_sub(o.queued);
+            let open: u32 = mine().map(|r| r.open_prs).sum();
             let before = self.orchestrated.insert(o.session_id.clone(), now.clone());
             if before.as_ref() != Some(&now) {
                 let mut issues: Vec<&String> = now.iter().collect();
@@ -535,7 +540,8 @@ impl NotifyServer {
             }
             let said = match before {
                 None => format!(
-                    "Orchestrate is on: you keep this repository's work queue filled and field its questions, as {}                      says. {} queued or running, {left} of your budget left",
+                    "Orchestrate is on: you keep this repository's work queue filled and field its questions, as {} \
+                     says. {} waiting, {open} of {OPEN_PR_LIMIT} PRs open",
                     self.terminals
                         .cli()
                         .skill_file(kind, "orchestrator")
@@ -547,19 +553,17 @@ impl NotifyServer {
                     if gone == 0 {
                         continue;
                     }
-                    match (now.len() < 3, left) {
-                        (true, 0) => format!(
-                            "{gone} issue(s) left the work queue, {} queued or running; your budget is spent: queue                              nothing more and say so in the Orchestration thread",
+                    if now.len() < 3 {
+                        format!(
+                            "{gone} issue(s) started or left the work queue, {} waiting: fill it to 3 (queue_list, \
+                             then queue_add)",
                             now.len()
-                        ),
-                        (true, _) => format!(
-                            "{gone} issue(s) left the work queue, {} queued or running: fill it to 3 (queue_list, then                              queue_add), {left} of your budget left",
+                        )
+                    } else {
+                        format!(
+                            "{gone} issue(s) started or left the work queue, {} waiting",
                             now.len()
-                        ),
-                        (false, _) => format!(
-                            "{gone} issue(s) left the work queue, {} queued or running",
-                            now.len()
-                        ),
+                        )
                     }
                 }
             };

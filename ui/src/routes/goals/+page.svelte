@@ -221,8 +221,7 @@
 							<!-- Its buttons don't fold the lane. -->
 							<span class="ml-auto flex flex-none items-center gap-2" role="presentation" onclick={(e) => e.preventDefault()}>
 								{#if orchestrating(repo)}
-									{@const o = orchestrating(repo)}
-									<span class="font-mono text-[12px] text-muted-foreground" data-testid="orchestrating">Orchestrating · {o?.queued} of {o?.budget} queued</span>
+									<span class="font-mono text-[12px] text-muted-foreground" data-testid="orchestrating">Orchestrating</span>
 									<button type="button" class={btn('ghost')} onclick={() => void orchestrate(repo, false)}>Stop orchestrating</button>
 								{:else}
 									<button type="button" class={btn('ghost')} title="Your point of contact's session keeps the 3 most important issues queued and fields their questions, in inbox threads" onclick={() => void orchestrate(repo, true)}>Orchestrate</button>

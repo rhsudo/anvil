@@ -23,7 +23,7 @@ use tokio::net::{UnixListener, UnixStream};
 use crate::actors::AppError;
 use crate::ai::review::AiReviews;
 use crate::forgejo::host::Secret;
-use crate::local::goals::Goals;
+use crate::local::goals::{Goals, OPEN_PR_LIMIT};
 use crate::local::issues::{Answer, Issues};
 use crate::local::ledger::Actor;
 use crate::local::terminals::{Terminals, same_folder};
@@ -541,14 +541,13 @@ fn repo_tools() -> Vec<Tool> {
         tool(
             "queue_list",
             "For the orchestrator (Orchestrate switch on): this repository's work queue, running first, then queued in \
-             order, and what's left of your budget.",
+             order, and how many of its PRs are open of the limit.",
             json!({ "type": "object", "properties": {} }),
         ),
         tool(
             "queue_add",
             "For the orchestrator: queue an open issue of this repository at the end, as a one-shot (one group, no \
-             interview or facts) or a goal. Counts against your budget. Check first that main hasn't done \
-             it already.",
+             interview or facts) or a goal. Check first that main hasn't done it already.",
             json!({
                 "type": "object",
                 "properties": {
@@ -3064,12 +3063,12 @@ impl Mcp {
         };
         match name {
             "queue_list" => {
-                let mut out = format!(
-                    "Work queue of {}: {} of your budget of {} left.\n",
-                    o.cwd,
-                    o.budget.saturating_sub(o.queued),
-                    o.budget
-                );
+                let (open, limit) = list
+                    .repositories
+                    .iter()
+                    .find(|r| same_folder(&r.cwd, &o.cwd))
+                    .map_or((0, OPEN_PR_LIMIT as u32), |r| (r.open_prs, r.pr_limit));
+                let mut out = format!("Work queue of {}: {open} of {limit} PRs open.\n", o.cwd);
                 if items.is_empty() {
                     out += "(empty)\n";
                 }

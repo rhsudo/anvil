@@ -560,6 +560,7 @@ async fn the_verifiers_approved_head_becomes_the_last_groups_finished_head() {
     let mut files: Vec<_> = std::fs::read_dir(&migrations)
         .unwrap()
         .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "sql"))
         .collect();
     files.sort();
     let (before, end): (Vec<_>, Vec<_>) = files
