@@ -77,7 +77,7 @@ export type Goal = Message<"anvil.v1.Goal"> & {
   kind: string;
 
   /**
-   * setup | setup_cancelled | ready | ended | done
+   * setup | setup_failed | setup_cancelled | facts_accepted | ready | ended | done
    *
    * @generated from field: string progress = 11;
    */

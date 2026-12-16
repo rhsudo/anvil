@@ -472,3 +472,57 @@ pub fn wrote(itsaplan: &super::itsaplan::Fake) -> Vec<String> {
         .map(|(w, b)| format!("{w} {b}"))
         .collect()
 }
+
+// The work queue, for its tests and the inbox's.
+
+/// Settings › Agents, in order: (kind, model).
+pub async fn agents(a: &Anvil, list: &[(&str, &str)]) {
+    let agents: Vec<serde_json::Value> = list
+        .iter()
+        .map(|(kind, model)| json!({ "kind": kind, "model": model }))
+        .collect();
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "agents": { "agents": agents } } }),
+    )
+    .await;
+}
+
+/// A queue item as stored: (state, goal, agent).
+pub type Item = (String, String, Option<i64>);
+
+pub async fn item(a: &Anvil, issue: &str) -> Item {
+    sqlx::query_as("SELECT state, goal_id, agent FROM work_queue WHERE issue_id = ?")
+        .bind(issue)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap()
+}
+
+pub async fn item_until(a: &Anvil, issue: &str, ok: impl Fn(&Item) -> bool) -> Item {
+    let mut last = item(a, issue).await;
+    for _ in 0..300 {
+        if ok(&last) {
+            return last;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        last = item(a, issue).await;
+    }
+    panic!("the item never got there: {last:?}");
+}
+
+/// The setup session of a goal, its argv as started.
+pub async fn setup_argv(a: &Anvil, goal: &str) -> (String, String) {
+    sqlx::query_as(
+        "SELECT t.id, t.argv FROM goals g JOIN terminals t ON t.id = g.session_id WHERE g.id = ?",
+    )
+    .bind(goal)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap()
+}
+
+pub async fn queue(a: &Anvil, issue: &str) {
+    a.ok("WorkService/AddWork", json!({ "issueId": issue }))
+        .await;
+}

@@ -53,7 +53,7 @@ message Goal {
   string cwd = 9;
   // claude | pi
   string kind = 10;
-  // setup | setup_cancelled | ready | ended | done
+  // setup | setup_failed | setup_cancelled | facts_accepted | ready | ended | done
   string progress = 11;
   string ended_reason = 12;
   int64 created_ms = 13;

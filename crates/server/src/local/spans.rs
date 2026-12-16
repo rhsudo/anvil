@@ -1,6 +1,7 @@
 //! Start and end times of a goal's work (migration 0037, issue 65c23407): written as each piece runs, read by the
 //! goal's stats and the `timings` tool. A failure to write one is reported, never fails the work it times.
 
+use anvil_core::local::goal::Progress;
 use anvil_core::stats::{GoalPhase, Phase};
 use serde_json::{Value, json};
 use sqlx::SqlitePool;
@@ -191,11 +192,13 @@ pub async fn goal_stats(
     for (at, to) in progress {
         let to: Value = serde_json::from_str(&to).unwrap_or_default();
         // The ledger's progress, as the goals table stores it.
-        let phase = match to["progress"].as_str() {
-            Some("ready") => (0, GoalPhase::Waiting),
-            Some("done") => (1, GoalPhase::Done),
-            Some("ended" | "setup_failed" | "setup_cancelled") => (1, GoalPhase::Ended),
-            _ => continue,
+        let phase = match to["progress"].as_str().and_then(Progress::parse) {
+            Some(Progress::Ready | Progress::FactsAccepted) => (0, GoalPhase::Waiting),
+            Some(Progress::Done) => (1, GoalPhase::Done),
+            Some(Progress::Ended | Progress::SetupFailed | Progress::SetupCancelled) => {
+                (1, GoalPhase::Ended)
+            }
+            Some(Progress::Setup) | None => continue,
         };
         changes.push((at, phase.0, phase.1));
     }

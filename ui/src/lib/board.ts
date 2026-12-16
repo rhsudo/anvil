@@ -17,7 +17,7 @@ export function goalOf<G extends GoalLike>(issue: IssueLike, goals: G[]): G | un
 export function laneOf(issue: IssueLike, goal: GoalLike | undefined, groups: GroupLike[]): Lane {
 	if (issue.state === 'closed' || goal?.progress === 'done' || goal?.progress === 'ended') return 'done';
 	if (issue.state === 'parked') return 'parked';
-	if (goal?.progress === 'setup') return 'shaping';
+	if (goal?.progress === 'setup' || goal?.progress === 'facts_accepted') return 'shaping';
 	if (goal?.progress === 'ready') {
 		// A group whose session closed has its pull request open: that waits on review, unless another is being built.
 		if (groups.some((g) => g.state === 'running')) return 'building';

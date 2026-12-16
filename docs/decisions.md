@@ -863,6 +863,20 @@ The reader queues issues and answers the inbox; agents do the rest. It replaces 
     (a goal set up by hand counts too). Repositories run side by side, one goal per agent.
   - Its head issue starts its setup with the next free agent, from the stored turn (`work_turn`), wrapping around.
   - A queued goal's approved plan starts group 1 with no click; one set up from its issue page still waits for Start.
+  - **Ahead** (decided 2026-12-16; goal "Queued goals: interview and facts ahead"): while a repository runs an item,
+    the first of its next 3 queued issues with no goal (not a one-shot) gets a setup session on a free agent. Only one
+    ahead session runs per repository at a time, and heads come first: there is no ahead start in a pass where a head
+    waits for an agent. The ahead session proposes the interview (only with real questions) and the facts, never a
+    plan. Once the facts are accepted, Anvil ends it and the goal is `facts_accepted` (the `Progress` enum). A goal in
+    that state holds no agent and doesn't make its repository busy. Removing the issue from the queue cancels its goal,
+    as Cancel does on a setup. A goal set up by hand never takes this path. Known limit: an ahead session holds its
+    agent while it waits for the reader (issue ceece280).
+  - **The turn**: at its head, a `facts_accepted` goal gets a fresh setup session on the next free agent. The goal is
+    kept and takes that agent's CLI and model, so its groups run there. The prompt holds the accepted facts and the
+    interview's answers, and nothing is re-asked. The session writes the plan against the code as it is then. It may
+    re-propose facts (old ids kept), and `propose_plan` waits until they are decided. The plan is decided by the
+    reader or the point of contact, never by Anvil. A turn session that crashes cancels the goal, as any crashed
+    setup does today, and the issue gets a full setup again.
   - An item is done when its goal's last group closes (the PR is ready for the reader), or the goal is done, ended
     or cancelled.
 - **Skips.** An agent can't run when its CLI's program isn't found, its pi model's provider host (in Anvil's pi

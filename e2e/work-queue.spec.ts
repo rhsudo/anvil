@@ -165,3 +165,71 @@ test('"Since you left" on the Work page: an item that runs, then the same item d
 	await expect(item).toContainText('setup cancelled', { timeout: 15_000 });
 	await expect(page.getByTestId('work-item').filter({ hasText: 'Overnight item' })).toHaveCount(0);
 });
+
+// Last in its file: it sets two agents, which would start the earlier tests' queued items.
+test('an ahead setup: its session is in the dock, its facts accepted show on the Work queue, and at its turn a new session writes the plan', async ({ page }) => {
+	test.setTimeout(120_000);
+	await setCommands(page, fake);
+	const agent = { kind: 'AGENT_KIND_CLAUDE', model: '' };
+	const agents = async (list: object[]) => {
+		const r = await api(page, 'SettingsService/UpdateSettings', { settings: { agents: { agents: list } } });
+		expect(r.ok()).toBe(true);
+	};
+	// The earlier tests' queued items leave first: with agents set, they would take them.
+	await page.goto('/work');
+	await expect(page.getByTestId('work-repository').or(page.getByText('Nothing queued')).first()).toBeVisible();
+	const remove = page.getByRole('button', { name: /^Remove .* from the queue$/ });
+	for (let n = await remove.count(); n > 0; n--) {
+		await remove.first().click();
+		await expect(remove).toHaveCount(n - 1);
+	}
+	await agents([agent, agent]);
+	try {
+		const dir = repo();
+		const issue = async (title: string) => (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title, body: 'x' })).json()).issue.id as string;
+		const [first, second] = [await issue('Runs now'), await issue('Set up ahead')];
+		await api(page, 'WorkService/AddWork', { issueId: first });
+		await api(page, 'WorkService/AddWork', { issueId: second });
+
+		await page.goto('/work');
+		const ahead = page.getByTestId('work-item').filter({ hasText: 'Set up ahead' });
+		await expect(ahead).toContainText('setting up', { timeout: 15_000 });
+		await ahead.getByRole('link', { name: 'Goal' }).click();
+		await page.getByRole('button', { name: 'Open the setup session' }).click();
+		// Beside the running goal's setup, in the dock's running sessions.
+		const tabs = page.getByRole('tablist', { name: 'Running sessions' });
+		await expect(tabs.locator('[title*="goal setup"]')).toHaveCount(2);
+
+		const aheadSession = await toSessionPage(page);
+		await expect(screen(page)).toContainText('ready');
+		await say(page, 'facts');
+		const facts = page.getByRole('region', { name: 'Facts' });
+		await facts.getByRole('button', { name: 'Accept all' }).click();
+		await facts.getByRole('button', { name: 'Accept facts' }).click();
+		await expect(screen(page)).toContainText('answer: accepted');
+		// Accepted, the ahead session ends itself.
+		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
+
+		await page.goto('/work');
+		await expect(ahead).toContainText('facts accepted');
+		await ahead.getByRole('link', { name: 'Goal' }).click();
+		await expect(page.getByTestId('goal-state')).toHaveText('facts accepted');
+
+		// Its turn: the running goal stops, and a new setup session writes the plan from the accepted facts.
+		const goals = (await (await api(page, 'GoalService/ListGoals', {})).json()).goals as { issueId: string; sessionId: string }[];
+		await api(page, 'TerminalService/CancelSession', { id: goals.find((g) => g.issueId === first)!.sessionId });
+		await page.goto('/work');
+		await expect(ahead).toContainText('running', { timeout: 15_000 });
+		await ahead.getByRole('link', { name: 'Goal' }).click();
+		await page.getByRole('button', { name: 'Open the setup session' }).click();
+		expect(await toSessionPage(page)).not.toBe(aheadSession);
+		await expect(screen(page)).toContainText('ready');
+		await say(page, 'plan plan.md');
+		await page.getByRole('region', { name: 'Proposed plan' }).getByRole('button', { name: 'Approve', exact: true }).click();
+		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
+		await page.getByRole('link', { name: 'Open the goal' }).click();
+		await expect(page.getByTestId('goal-state')).toHaveText('ready');
+	} finally {
+		await agents([]);
+	}
+});

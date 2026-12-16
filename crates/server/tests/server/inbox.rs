@@ -2130,3 +2130,71 @@ async fn a_reply_reaches_the_session_that_started_the_thread() {
         "{tagged:?}"
     );
 }
+
+/// Ahead (goal "Queued goals: interview and facts ahead"): a queued issue set up ahead proposes its interview and facts
+/// to the inbox like any setup, and the point of contact that decides answers them; its accepted facts end the session.
+#[tokio::test]
+async fn an_ahead_sessions_interview_and_facts_wait_in_the_inbox_and_the_contact_decides_them() {
+    use support::goals::{facts, issue, item_until, mcp, queue, session_until, waiting};
+    let a = setup().await;
+    repo(&a);
+    let agent = json!({ "kind": "AGENT_KIND_CLAUDE", "model": "" });
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "agents": { "agents": [agent, agent], "contact": "AGENT_KIND_CLAUDE",
+                                          "contactDecides": true } } }),
+    )
+    .await;
+    let contact = crate::goals::start_repo(&a, "claude", a.work.path()).await;
+    let (first, second) = (issue(&a, true).await, issue(&a, true).await);
+    queue(&a, &first).await;
+    item_until(&a, &first, |i| i.0 == "running").await;
+    queue(&a, &second).await;
+    let (_, goal, _) = item_until(&a, &second, |i| !i.1.is_empty()).await;
+    let session: String = sqlx::query_scalar("SELECT session_id FROM goals WHERE id = ?")
+        .bind(&goal)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    let decide = |args: Value| {
+        let (socket, token, contact) = (a.socket(), a.token(), contact.clone());
+        async move { mcp(&socket, &token, &contact, "decide", args).await }
+    };
+
+    let q = a.tool(
+        &session,
+        "propose_interview",
+        json!({ "questions": [{ "id": "q1", "prompt": "Which tab?", "options": [{ "id": "c", "label": "Changes" }],
+                                "recommended": ["c"] }] }),
+    );
+    waiting(&a, &session, "interview").await;
+    let listed = tool(&a, &contact, "inbox_read", json!({})).await;
+    assert!(listed.contains(&format!("session {session})")), "{listed}");
+    let got = decide(json!({ "session": session, "decision": "approve",
+                             "answers": [{ "question": "q1", "answer": "Changes" }] }))
+    .await;
+    assert!(got.starts_with("decided"), "{got}");
+    assert!(q.await.unwrap().contains("Changes"));
+
+    let f = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
+    waiting(&a, &session, "facts").await;
+    let listed = tool(&a, &contact, "inbox_read", json!({})).await;
+    assert!(listed.contains(&format!("session {session})")), "{listed}");
+    let got = decide(
+        json!({ "session": session, "decision": "approve", "feedback": "Each fact is checkable." }),
+    )
+    .await;
+    assert!(got.starts_with("decided"), "{got}");
+    assert!(f.await.unwrap().starts_with("accepted"));
+    session_until(&a.base, &session, |s| s["state"] == "closed").await;
+    let progress: String = sqlx::query_scalar("SELECT progress FROM goals WHERE id = ?")
+        .bind(&goal)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(progress, "facts_accepted");
+    assert_eq!(
+        crate::goals::last_actor(&a, &goal, "decided").await,
+        ("session".to_owned(), contact.clone())
+    );
+}

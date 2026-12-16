@@ -14,6 +14,7 @@ void test('an issue without a goal waits in the inbox; an idea in its own lane; 
 
 void test('the goal moves it: setup shapes, ready builds, a closed group waits on review, done or ended is done', () => {
 	assert.equal(laneOf(issue(), goal('setup'), []), 'shaping');
+	assert.equal(laneOf(issue(), goal('facts_accepted'), []), 'shaping');
 	assert.equal(laneOf(issue(), goal('ready'), [{ state: 'not_started' }]), 'building');
 	assert.equal(laneOf(issue(), goal('ready'), [{ state: 'done' }, { state: 'closed' }]), 'review');
 	assert.equal(laneOf(issue(), goal('ready'), [{ state: 'closed' }, { state: 'running' }]), 'building');

@@ -37,12 +37,11 @@ const VERIFY_LIMIT: Duration = Duration::from_secs(60 * 60);
 const OUTPUT_LINES: usize = 200;
 
 /// Why group `n` cannot start now; empty when it can. `groups` are `(n, state)`.
-pub(super) fn locked(progress: &str, groups: &[(i64, String)], n: i64) -> String {
-    if progress != "ready" {
-        return format!(
-            "The goal is {}: no group starts.",
-            progress.replace('_', " ")
-        );
+pub(super) fn locked(progress: Option<Progress>, groups: &[(i64, String)], n: i64) -> String {
+    match progress {
+        Some(Progress::Ready) => {}
+        Some(p) => return format!("The goal is {}: no group starts.", p.words()),
+        None => return "The goal's progress is unknown: no group starts.".into(),
     }
     let Some((_, state)) = groups.iter().find(|(m, _)| *m == n) else {
         return "No such group.".into();
@@ -3265,6 +3264,7 @@ async fn verifying(
 mod tests {
     use super::{issue_ref, locked, pr_text, run_verify, verify_command};
     use crate::proto::anvil::v1::{GetGoalResponse, GoalGroup};
+    use anvil_core::local::goal::Progress;
     use serde_json::json;
 
     #[test]
@@ -3435,16 +3435,16 @@ mod tests {
     #[test]
     fn groups_start_one_at_a_time_in_order() {
         let g = groups(&["not_started", "not_started"]);
-        assert_eq!(locked("ready", &g, 1), "");
-        assert!(locked("ready", &g, 2).contains("when group 1 closes"));
-        assert!(locked("setup", &g, 1).contains("setup"));
+        assert_eq!(locked(Some(Progress::Ready), &g, 1), "");
+        assert!(locked(Some(Progress::Ready), &g, 2).contains("when group 1 closes"));
+        assert!(locked(Some(Progress::FactsAccepted), &g, 1).contains("facts accepted"));
         let g = groups(&["running", "not_started"]);
-        assert!(locked("ready", &g, 2).starts_with("Group 1 is running"));
+        assert!(locked(Some(Progress::Ready), &g, 2).starts_with("Group 1 is running"));
         // A closed group's PR needn't merge first.
         let g = groups(&["closed", "not_started"]);
-        assert_eq!(locked("ready", &g, 2), "");
+        assert_eq!(locked(Some(Progress::Ready), &g, 2), "");
         let g = groups(&["done", "not_started", "not_started"]);
-        assert_eq!(locked("ready", &g, 2), "");
-        assert!(locked("ready", &g, 3).contains("when group 2 closes"));
+        assert_eq!(locked(Some(Progress::Ready), &g, 2), "");
+        assert!(locked(Some(Progress::Ready), &g, 3).contains("when group 2 closes"));
     }
 }

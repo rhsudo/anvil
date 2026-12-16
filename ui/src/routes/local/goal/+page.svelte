@@ -39,7 +39,7 @@
 	let replaces = $state('');
 	/** The Corrections form shows when asked for. */
 	let adding = $state(false);
-	const PROGRESS: Record<string, Tone> = { setup: 'info', setup_cancelled: 'warn', ready: 'ok', ended: 'muted', done: 'merged' };
+	const PROGRESS: Record<string, Tone> = { setup: 'info', facts_accepted: 'info', setup_cancelled: 'warn', ready: 'ok', ended: 'muted', done: 'merged' };
 	const GROUP: Record<string, Tone> = { not_started: 'muted', running: 'info', closed: 'warn', done: 'ok', carried: 'muted' };
 	const bar = 'flex h-11 cursor-pointer list-none items-center gap-3 bg-card px-6 hover:bg-muted/40 [&::-webkit-details-marker]:hidden';
 	const caption = 'text-[length:var(--type-control)] text-muted-foreground';

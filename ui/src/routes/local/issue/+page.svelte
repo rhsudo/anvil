@@ -128,7 +128,7 @@
 	});
 
 	// A goal being set up or worked on hides the split button (Anvil refuses a second one).
-	const live = $derived(goals.some((g) => g.progress === 'setup' || g.progress === 'ready'));
+	const live = $derived(goals.some((g) => ['setup', 'facts_accepted', 'ready'].includes(g.progress)));
 
 	// The split button's choices: set up a goal or one-shot it, with which CLI, and (one-shot only) a PR at start.
 	let mode = $state<'setup' | 'oneshot'>('setup');

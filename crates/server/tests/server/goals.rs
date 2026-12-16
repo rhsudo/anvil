@@ -6297,3 +6297,61 @@ async fn a_proposal_made_again_after_a_restart_reattaches_and_returns_its_decisi
     assert!(got.starts_with("accepted"), "{got}");
     assert_eq!(stages().await, 1);
 }
+
+/// Ahead (goal "Queued goals: interview and facts ahead"): a goal the reader sets up from its issue page, on an issue
+/// queued behind a running goal, is not an ahead one: its one session goes on past the facts to the plan.
+#[tokio::test]
+async fn a_goal_set_up_by_hand_on_a_queued_issue_runs_interview_facts_and_plan_in_one_session() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", ""); 2]).await;
+    let (running, mine) = (issue(&a, true).await, issue(&a, true).await);
+    queue(&a, &running).await;
+    item_until(&a, &running, |i| i.0 == "running").await;
+    let (goal, session) = start_setup(&a, &mine).await;
+    queue(&a, &mine).await;
+    // Past the accepted facts, its plan is proposed and approved in the same session.
+    through_plan(&a, &session, "DECISION_APPROVE").await;
+    assert_eq!(goal_progress(&a, &goal).await, "ready");
+    session_until(&a.base, &session, |s| s["state"] == "closed").await;
+    assert_eq!(
+        item(&a, &mine).await,
+        ("queued".into(), String::new(), None)
+    );
+}
+
+/// Fact 5 (goal "Queued goals: interview and facts ahead"): facts proposed again wait for their decision before the
+/// plan can be proposed.
+#[tokio::test]
+async fn a_plan_waits_while_re_proposed_facts_wait() {
+    let a = setup().await;
+    let issue = issue(&a, true).await;
+    let (_, session) = start_setup(&a, &issue).await;
+    let f = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
+    waiting(&a, &session, "facts").await;
+    decide(&a, &session, "DECISION_APPROVE", "", accepted()).await;
+    assert!(f.await.unwrap().starts_with("accepted"));
+
+    // Changed: the same facts again would reattach to their decision.
+    let changed = json!([
+        { "id": "1", "text": "The Changes tab scrolls smoothly.", "automated": true },
+        { "id": "2", "text": "The reader sees a progress bar.", "automated": false }
+    ]);
+    let again = a.tool(&session, "propose_facts", json!({ "facts": changed }));
+    waiting(&a, &session, "facts").await;
+    let refused = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "propose_plan",
+        json!({ "markdown": PLAN }),
+    )
+    .await;
+    assert!(refused.contains("facts"), "{refused}");
+    assert!(refused.contains("wait"), "{refused}");
+    decide(&a, &session, "DECISION_APPROVE", "", accepted()).await;
+    assert!(again.await.unwrap().starts_with("accepted"));
+    let p = a.tool(&session, "propose_plan", json!({ "markdown": PLAN }));
+    waiting(&a, &session, "plan").await;
+    decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
+    p.await.unwrap();
+}
