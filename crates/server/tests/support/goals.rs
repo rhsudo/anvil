@@ -522,7 +522,23 @@ pub async fn setup_argv(a: &Anvil, goal: &str) -> (String, String) {
     .unwrap()
 }
 
+/// Queues `issue` and starts its repository's queue.
 pub async fn queue(a: &Anvil, issue: &str) {
     a.ok("WorkService/AddWork", json!({ "issueId": issue }))
         .await;
+    control(a, issue, "WORK_CONTROL_STARTED").await;
+}
+
+/// Starts (or stops…) the queue of `issue`'s repository.
+pub async fn control(a: &Anvil, issue: &str, to: &str) {
+    let cwd: String = sqlx::query_scalar("SELECT cwd FROM issues WHERE id = ?")
+        .bind(issue)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    a.ok(
+        "WorkService/SetWorkControl",
+        json!({ "cwd": cwd, "control": to }),
+    )
+    .await;
 }

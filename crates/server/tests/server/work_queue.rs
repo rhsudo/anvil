@@ -242,7 +242,7 @@ async fn runner_starts_each_head_with_the_next_free_agent_in_turn_wrapping_aroun
     for r in &repos {
         issues.push(issue_in(&a, r.path()).await);
     }
-    // Queuing is the go-ahead: the first agent, Claude Code with its model, sets up the first issue.
+    // Queued and started (`queue` presses Start): the first agent, Claude Code with its model, sets up the first issue.
     queue(&a, &issues[0]).await;
     let (state, goal, agent) = item_until(&a, &issues[0], |i| i.0 == "running").await;
     assert_eq!((state.as_str(), agent), ("running", Some(0)));
@@ -927,6 +927,7 @@ async fn a_red_mains_fix_runs_while_the_queue_holds_even_behind_another_item() {
         json!({ "issueId": other, "next": true }),
     )
     .await;
+    control(&a, &fix, "WORK_CONTROL_STARTED").await;
     item_until(&a, &fix, |i| i.0 == "running").await;
     assert_eq!(item(&a, &other).await.0, "queued", "main holds it");
 }
@@ -1167,6 +1168,256 @@ async fn since_you_left_lists_what_ran_what_the_contact_decided_and_what_waits()
             && w["title"] == "Check the page"
             && w["open"] == "step=g-ran 1.1"),
         "{report}"
+    );
+}
+
+#[tokio::test]
+async fn queue_control_table_keeps_one_known_state_per_repository() {
+    let a = setup().await;
+    let pool = a.pool().await;
+    let insert = |state: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("INSERT INTO work_control (cwd, state) VALUES ('/w', ?)")
+                .bind(state)
+                .execute(&pool)
+                .await
+        }
+    };
+    assert!(insert("paused").await.is_err(), "an unknown state");
+    insert("started").await.unwrap();
+    assert!(
+        insert("stopped").await.is_err(),
+        "a second row for one repository"
+    );
+}
+
+/// Each repository's control on the live list, once `ok` holds.
+async fn control_until(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    cwd: &str,
+    want: &str,
+) {
+    let mut last = String::new();
+    let wait = async {
+        while let Some(v) = rx.recv().await {
+            let got = v["repositories"].as_array().and_then(|rs| {
+                rs.iter()
+                    .find(|r| r["cwd"] == cwd)
+                    .map(|r| r["control"].as_str().unwrap_or_default().to_owned())
+            });
+            last = got.unwrap_or_default();
+            if last == want {
+                return;
+            }
+        }
+    };
+    if tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+        .await
+        .is_err()
+    {
+        panic!("{cwd}'s control never became {want}; last {last:?}");
+    }
+}
+
+#[tokio::test]
+async fn queue_control_is_stopped_by_default_and_set_work_control_shows_on_the_list() {
+    let a = setup().await;
+    let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    let one = issue(&a, true).await;
+    let here = a.work.path().to_string_lossy().into_owned();
+    queue(&a, &one).await;
+    control_until(&mut rx, &here, "WORK_CONTROL_STOPPED").await;
+
+    control(&a, &one, "WORK_CONTROL_STARTED").await;
+    control_until(&mut rx, &here, "WORK_CONTROL_STARTED").await;
+    let (from, to): (String, String) = sqlx::query_as(
+        "SELECT from_json, to_json FROM events WHERE subject = 'repo' AND subject_id = ? AND action = 'work_control'",
+    )
+    .bind(&here)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap();
+    assert!(
+        from.contains("stopped") && to.contains("started"),
+        "{from} → {to}"
+    );
+
+    a.refused(
+        "WorkService/SetWorkControl",
+        json!({ "cwd": here, "control": "WORK_CONTROL_UNSPECIFIED" }),
+    )
+    .await;
+    a.refused(
+        "WorkService/SetWorkControl",
+        json!({ "cwd": "", "control": "WORK_CONTROL_STARTED" }),
+    )
+    .await;
+}
+
+/// Queues `issue` without touching its repository's control.
+async fn add(a: &Anvil, issue: &str) {
+    a.ok("WorkService/AddWork", json!({ "issueId": issue }))
+        .await;
+}
+
+/// Whether a goal's setup session still runs.
+async fn setup_live(a: &Anvil, goal: &str) -> bool {
+    let (session, _) = setup_argv(a, goal).await;
+    sqlx::query_scalar::<_, Option<i64>>("SELECT ended_ms FROM terminals WHERE id = ?")
+        .bind(session)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap()
+        .is_none()
+}
+
+#[tokio::test]
+async fn queue_control_stopped_by_default_starts_nothing() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let one = issue(&a, true).await;
+    add(&a, &one).await;
+    // The runner acts on the ledger's commit within milliseconds: a second is ample.
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(item(&a, &one).await.0, "queued");
+}
+
+#[tokio::test]
+async fn queue_control_start_starts_the_head() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let one = issue(&a, true).await;
+    add(&a, &one).await;
+    control(&a, &one, "WORK_CONTROL_STARTED").await;
+    assert_eq!(
+        item_until(&a, &one, |i| i.0 == "running").await.0,
+        "running"
+    );
+}
+
+#[tokio::test]
+async fn queue_control_kept_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("a.db");
+    let repo = dir.path().join("repo");
+    let cwd = repo.to_string_lossy().into_owned();
+    let (now, _) = support::clock(0);
+    let first = support::anvil(&db, now.clone()).await;
+    sqlx::query(
+        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms, type, state) \
+         VALUES ('kept', ?, '', 'claude', 'Kept', 'x', 'saved', 0, 0, 'work', 'open')",
+    )
+    .bind(&cwd)
+    .execute(&first.actors.pool)
+    .await
+    .unwrap();
+    first
+        .call("WorkService/AddWork", json!({ "issueId": "kept" }))
+        .await;
+    first
+        .call(
+            "WorkService/SetWorkControl",
+            json!({ "cwd": cwd, "control": "WORK_CONTROL_STARTED" }),
+        )
+        .await;
+    drop(first);
+    let again = support::anvil(&db, now).await;
+    let mut rx = support::stream(&again.base, "WorkService/WatchWork", json!({})).await;
+    control_until(&mut rx, &cwd, "WORK_CONTROL_STARTED").await;
+}
+
+/// Two issues queued in one repository, its queue started and the first running: (first, second, first's goal).
+async fn running_pair(a: &Anvil) -> (String, String, String) {
+    agents(
+        a,
+        &[("AGENT_KIND_CLAUDE", "opus"), ("AGENT_KIND_PI", "qwen")],
+    )
+    .await;
+    let [first, second] = [issue(a, true).await, issue(a, true).await];
+    add(a, &first).await;
+    add(a, &second).await;
+    control(a, &first, "WORK_CONTROL_STARTED").await;
+    let (_, goal, _) = item_until(a, &first, |i| i.0 == "running").await;
+    (first, second, goal)
+}
+
+#[tokio::test]
+async fn queue_control_stop_leaves_the_running_goal_alone() {
+    let a = setup().await;
+    let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    let here = a.work.path().to_string_lossy().into_owned();
+    let (first, second, goal) = running_pair(&a).await;
+    control(&a, &first, "WORK_CONTROL_STOPPED").await;
+    control_until(&mut rx, &here, "WORK_CONTROL_STOPPED").await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(item(&a, &first).await.0, "running");
+    assert!(setup_live(&a, &goal).await, "its setup session runs on");
+
+    let (session, _) = setup_argv(&a, &goal).await;
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    assert_eq!(item_until(&a, &first, |i| i.0 == "done").await.0, "done");
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(item(&a, &second).await.0, "queued");
+}
+
+#[tokio::test]
+async fn queue_control_stopping_stops_after_the_running_item() {
+    let a = setup().await;
+    let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    let here = a.work.path().to_string_lossy().into_owned();
+    let (first, second, goal) = running_pair(&a).await;
+    control(&a, &first, "WORK_CONTROL_STOPPING").await;
+    control_until(&mut rx, &here, "WORK_CONTROL_STOPPING").await;
+    assert_eq!(item(&a, &first).await.0, "running");
+
+    let (session, _) = setup_argv(&a, &goal).await;
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    assert_eq!(item_until(&a, &first, |i| i.0 == "done").await.0, "done");
+    control_until(&mut rx, &here, "WORK_CONTROL_STOPPED").await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(item(&a, &second).await.0, "queued");
+}
+
+#[tokio::test]
+async fn queue_control_stopping_with_none_running_stops_at_once() {
+    let a = setup().await;
+    let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    let here = a.work.path().to_string_lossy().into_owned();
+    let one = issue(&a, true).await;
+    add(&a, &one).await;
+    control(&a, &one, "WORK_CONTROL_STOPPING").await;
+    control_until(&mut rx, &here, "WORK_CONTROL_STOPPED").await;
+    let by: (String, String) = sqlx::query_as(
+        "SELECT actor, actor_ref FROM events WHERE subject = 'repo' AND action = 'work_control' ORDER BY id DESC LIMIT 1",
+    )
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap();
+    assert_eq!(by, ("system".to_owned(), "anvil".to_owned()));
+    assert_eq!(item(&a, &one).await.0, "queued");
+}
+
+#[tokio::test]
+async fn queue_control_stopped_starts_no_setup_ahead() {
+    let a = setup().await;
+    agents(
+        &a,
+        &[("AGENT_KIND_CLAUDE", "opus"), ("AGENT_KIND_PI", "qwen")],
+    )
+    .await;
+    let [first, second] = [issue(&a, true).await, issue(&a, true).await];
+    queue(&a, &first).await;
+    item_until(&a, &first, |i| i.0 == "running").await;
+    control(&a, &first, "WORK_CONTROL_STOPPED").await;
+    // A free agent and a running item: a started queue would set the next issue up ahead.
+    add(&a, &second).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(
+        item(&a, &second).await,
+        ("queued".into(), String::new(), None)
     );
 }
 
@@ -1519,4 +1770,442 @@ async fn ahead_at_its_turn_an_issue_closed_meanwhile_cancels_its_goal_and_leaves
         titles.iter().any(|t| t == "A queued issue couldn't start"),
         "{titles:?}"
     );
+}
+
+// Named agents (group 2): an issue's own pick from the pool, kept as a copy.
+
+/// The live list's named agent of `issue`, once it is `want` (`Value::Null`: none).
+async fn listed_agent(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    issue: &str,
+    want: serde_json::Value,
+) {
+    let mut last = serde_json::Value::Null;
+    let wait = async {
+        while let Some(v) = rx.recv().await {
+            let items = v["repositories"].as_array().cloned().unwrap_or_default();
+            let found = items
+                .iter()
+                .flat_map(|r| r["items"].as_array().cloned().unwrap_or_default())
+                .find(|i| i["issueId"] == issue);
+            if let Some(i) = found {
+                last = i["agent"].clone();
+                if last == want {
+                    return;
+                }
+            }
+        }
+    };
+    if tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+        .await
+        .is_err()
+    {
+        panic!("{issue}'s agent never became {want}; last {last}");
+    }
+}
+
+#[tokio::test]
+async fn named_agent_pick_is_a_copy_shown_on_the_list_and_cleared() {
+    let a = setup().await;
+    let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    agents(
+        &a,
+        &[("AGENT_KIND_CLAUDE", "opus"), ("AGENT_KIND_PI", "qwen")],
+    )
+    .await;
+    let [one, other] = [issue(&a, true).await, issue(&a, true).await];
+    let pi = json!({ "kind": "AGENT_KIND_PI", "model": "qwen" });
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": one, "agent": pi }),
+    )
+    .await;
+    listed_agent(&mut rx, &one, pi.clone()).await;
+
+    // The pool changes; the pick is a copy and stays.
+    agents(&a, &[("AGENT_KIND_CLAUDE", "sonnet")]).await;
+    add(&a, &other).await;
+    listed_agent(&mut rx, &other, serde_json::Value::Null).await;
+    listed_agent(&mut rx, &one, pi.clone()).await;
+
+    // Not in the pool now: refused, at queuing and on a queued item.
+    a.refused(
+        "WorkService/SetWorkAgent",
+        json!({ "issueId": other, "agent": pi }),
+    )
+    .await;
+    let unqueued = issue(&a, true).await;
+    a.refused(
+        "WorkService/AddWork",
+        json!({ "issueId": unqueued, "agent": pi }),
+    )
+    .await;
+    let sonnet = json!({ "kind": "AGENT_KIND_CLAUDE", "model": "sonnet" });
+    a.refused(
+        "WorkService/SetWorkAgent",
+        json!({ "issueId": unqueued, "agent": sonnet }),
+    )
+    .await;
+    a.ok(
+        "WorkService/SetWorkAgent",
+        json!({ "issueId": other, "agent": sonnet }),
+    )
+    .await;
+    listed_agent(&mut rx, &other, sonnet).await;
+
+    // None clears it.
+    a.ok("WorkService/SetWorkAgent", json!({ "issueId": one }))
+        .await;
+    listed_agent(&mut rx, &one, serde_json::Value::Null).await;
+}
+
+/// Queues `issue` naming its agent (kind, model), without touching its repository's control.
+async fn add_named(a: &Anvil, issue: &str, agent: (&str, &str)) {
+    a.ok(
+        "WorkService/AddWork",
+        json!({ "issueId": issue, "agent": { "kind": agent.0, "model": agent.1 } }),
+    )
+    .await;
+}
+
+/// The stored pick of an item: (agent_kind, agent_model).
+async fn pick(a: &Anvil, issue: &str) -> (String, String) {
+    sqlx::query_as("SELECT agent_kind, agent_model FROM work_queue WHERE issue_id = ?")
+        .bind(issue)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap()
+}
+
+async fn turn_now(a: &Anvil) -> Option<i64> {
+    sqlx::query_scalar("SELECT next FROM work_turn WHERE id = 1")
+        .fetch_optional(&a.pool().await)
+        .await
+        .unwrap()
+}
+
+/// A running item's goal's setup session is cancelled, and the item leaves the queue.
+async fn end_item(a: &Anvil, issue: &str) {
+    let (_, goal, _) = item(a, issue).await;
+    let (session, _) = setup_argv(a, &goal).await;
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    item_until(a, issue, |i| i.0 == "done").await;
+}
+
+#[tokio::test]
+async fn named_agent_runs_without_moving_the_turn() {
+    let a = setup().await;
+    agents(
+        &a,
+        &[("AGENT_KIND_CLAUDE", "opus"), ("AGENT_KIND_PI", "qwen")],
+    )
+    .await;
+    let one = issue(&a, true).await;
+    add_named(&a, &one, ("AGENT_KIND_PI", "qwen")).await;
+    control(&a, &one, "WORK_CONTROL_STARTED").await;
+    let (_, goal, agent) = item_until(&a, &one, |i| i.0 == "running").await;
+    assert_eq!(agent, None, "no pool agent");
+    assert!(
+        setup_argv(&a, &goal)
+            .await
+            .1
+            .contains(r#""--model","qwen""#)
+    );
+    assert_eq!(turn_now(&a).await, None, "the turn didn't move");
+    assert_eq!(pick(&a, &one).await, ("pi".into(), "qwen".into()), "kept");
+}
+
+#[tokio::test]
+async fn named_agent_survives_a_pool_edit() {
+    let a = setup().await;
+    agents(
+        &a,
+        &[("AGENT_KIND_CLAUDE", "opus"), ("AGENT_KIND_PI", "qwen")],
+    )
+    .await;
+    let one = issue(&a, true).await;
+    add_named(&a, &one, ("AGENT_KIND_PI", "qwen")).await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    control(&a, &one, "WORK_CONTROL_STARTED").await;
+    let (_, goal, agent) = item_until(&a, &one, |i| i.0 == "running").await;
+    assert_eq!(agent, None);
+    let kind: String = sqlx::query_scalar("SELECT kind FROM goals WHERE id = ?")
+        .bind(&goal)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(kind, "pi");
+    assert!(
+        setup_argv(&a, &goal)
+            .await
+            .1
+            .contains(r#""--model","qwen""#)
+    );
+}
+
+#[tokio::test]
+async fn named_agent_busy_waits_and_keeps_its_pick() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    // (a) The same CLI and model already run another repository's item.
+    agents(
+        &a,
+        &[("AGENT_KIND_PI", "qwen"), ("AGENT_KIND_CLAUDE", "opus")],
+    )
+    .await;
+    let elsewhere = tempfile::tempdir().unwrap();
+    let other = issue_in(&a, elsewhere.path()).await;
+    queue(&a, &other).await;
+    assert_eq!(
+        item_until(&a, &other, |i| i.0 == "running").await.2,
+        Some(0)
+    );
+    let named = issue(&a, true).await;
+    add_named(&a, &named, ("AGENT_KIND_PI", "qwen")).await;
+    control(&a, &named, "WORK_CONTROL_STARTED").await;
+    passes(&a, &named).await;
+    assert_eq!(
+        item(&a, &named).await.0,
+        "queued",
+        "it waits, the free Claude Code doesn't take it"
+    );
+    assert_eq!(pick(&a, &named).await, ("pi".into(), "qwen".into()));
+    assert!(
+        threads(&a, "A picked agent was passed over")
+            .await
+            .is_empty()
+    );
+    end_item(&a, &other).await;
+    let (_, goal, agent) = item_until(&a, &named, |i| i.0 == "running").await;
+    assert_eq!(agent, None);
+    assert!(
+        setup_argv(&a, &goal)
+            .await
+            .1
+            .contains(r#""--model","qwen""#)
+    );
+    end_item(&a, &named).await;
+
+    // (b) Its CLI already runs 2 items, on other models.
+    agents(
+        &a,
+        &[
+            ("AGENT_KIND_PI", "m1"),
+            ("AGENT_KIND_PI", "m2"),
+            ("AGENT_KIND_PI", "m3"),
+        ],
+    )
+    .await;
+    control(&a, &named, "WORK_CONTROL_STOPPED").await;
+    let third = issue(&a, true).await;
+    add_named(&a, &third, ("AGENT_KIND_PI", "m3")).await;
+    // Its model is no longer in the pool: the pool's runs are on m1 and m2, never its own.
+    agents(&a, &[("AGENT_KIND_PI", "m1"), ("AGENT_KIND_PI", "m2")]).await;
+    let dirs: Vec<tempfile::TempDir> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+    let mut running = vec![];
+    for d in &dirs {
+        let id = issue_in(&a, d.path()).await;
+        queue(&a, &id).await;
+        item_until(&a, &id, |i| i.0 == "running").await;
+        running.push(id);
+    }
+    control(&a, &third, "WORK_CONTROL_STARTED").await;
+    passes(&a, &third).await;
+    assert_eq!(item(&a, &third).await.0, "queued");
+    end_item(&a, &running[0]).await;
+    assert_eq!(item_until(&a, &third, |i| i.0 == "running").await.2, None);
+}
+
+#[tokio::test]
+async fn named_agent_cli_not_found_falls_to_the_pool_and_is_told_once() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    commands(&a, FAKE, "/nonexistent/pi").await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", ""), ("AGENT_KIND_PI", "")]).await;
+    let named = issue(&a, true).await;
+    add_named(&a, &named, ("AGENT_KIND_PI", "")).await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    // The pool's only agent is busy elsewhere: the item waits, passed over on every pass.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let other = issue_in(&a, elsewhere.path()).await;
+    queue(&a, &other).await;
+    item_until(&a, &other, |i| i.0 == "running").await;
+    control(&a, &named, "WORK_CONTROL_STARTED").await;
+    passes(&a, &named).await;
+    assert_eq!(item(&a, &named).await.0, "queued");
+    let told = threads(&a, "A picked agent was passed over").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].to_string().contains("isn't found"), "{}", told[0]);
+    // Queued anew with the same pick, it is told again.
+    agents(&a, &[("AGENT_KIND_CLAUDE", ""), ("AGENT_KIND_PI", "")]).await;
+    a.ok("WorkService/RemoveWork", json!({ "issueId": named }))
+        .await;
+    add_named(&a, &named, ("AGENT_KIND_PI", "")).await;
+    passes(&a, &named).await;
+    assert_eq!(item(&a, &named).await.0, "queued");
+    assert_eq!(threads(&a, "A picked agent was passed over").await.len(), 2);
+    end_item(&a, &other).await;
+    assert_eq!(
+        item_until(&a, &named, |i| i.0 == "running").await.2,
+        Some(0),
+        "the pool's agent"
+    );
+    assert_eq!(pick(&a, &named).await, (String::new(), String::new()));
+}
+
+#[tokio::test]
+async fn named_agent_cleared_follows_the_pool() {
+    let a = setup().await;
+    agents(
+        &a,
+        &[("AGENT_KIND_CLAUDE", "opus"), ("AGENT_KIND_PI", "qwen")],
+    )
+    .await;
+    let one = issue(&a, true).await;
+    add_named(&a, &one, ("AGENT_KIND_PI", "qwen")).await;
+    a.ok("WorkService/SetWorkAgent", json!({ "issueId": one }))
+        .await;
+    control(&a, &one, "WORK_CONTROL_STARTED").await;
+    let (_, goal, agent) = item_until(&a, &one, |i| i.0 == "running").await;
+    assert_eq!(agent, Some(0));
+    assert!(
+        setup_argv(&a, &goal)
+            .await
+            .1
+            .contains(r#""--model","opus""#)
+    );
+    assert_eq!(turn_now(&a).await, Some(1));
+}
+
+/// Main's CI for `dir`, recorded with no pass of the runner.
+async fn main_ci(a: &Anvil, dir: &std::path::Path, state: &str) {
+    sqlx::query(
+        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
+         VALUES (0, 'system', 'forgejo', 'ci', 'o/r:main', 'base_ci', 'null', ?)",
+    )
+    .bind(json!({ "cwd": dir.to_string_lossy(), "sha": "m1", "state": state }).to_string())
+    .execute(&a.pool().await)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn named_agent_waits_for_a_pool_start_in_the_same_pass() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_PI", "m1"), ("AGENT_KIND_PI", "m2")]).await;
+    // Two repositories, `a` before `b` in the runner's order; main's CI holds both until one pass releases them.
+    let parent = tempfile::tempdir().unwrap();
+    let (da, db) = (parent.path().join("a"), parent.path().join("b"));
+    std::fs::create_dir_all(&da).unwrap();
+    std::fs::create_dir_all(&db).unwrap();
+    let (first, picked) = (issue_in(&a, &da).await, issue_in(&a, &db).await);
+    main_ci(&a, &da, "pending").await;
+    main_ci(&a, &db, "pending").await;
+    add(&a, &first).await;
+    add_named(&a, &picked, ("AGENT_KIND_PI", "m1")).await;
+    control(&a, &first, "WORK_CONTROL_STARTED").await;
+    control(&a, &picked, "WORK_CONTROL_STARTED").await;
+    main_ci(&a, &da, "success").await;
+    main_ci(&a, &db, "success").await;
+    passes(&a, &first).await;
+    // The turn's pool agent (pi, m1) takes the first; the pick on the same CLI and model waits.
+    assert_eq!(
+        item_until(&a, &first, |i| i.0 == "running").await.2,
+        Some(0)
+    );
+    passes(&a, &picked).await;
+    assert_eq!(item(&a, &picked).await.0, "queued");
+}
+
+#[tokio::test]
+async fn named_agent_whose_session_keeps_exiting_falls_to_the_pool_and_is_told_once() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    commands(&a, FAKE, "false").await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", ""), ("AGENT_KIND_PI", "")]).await;
+    let named = issue(&a, true).await;
+    add_named(&a, &named, ("AGENT_KIND_PI", "")).await;
+    control(&a, &named, "WORK_CONTROL_STARTED").await;
+    // Its pi session keeps exiting: requeued, then the pool's Claude Code takes it.
+    let (_, _, agent) = item_until(&a, &named, |i| i.0 == "running" && i.2.is_some()).await;
+    assert_eq!(agent, Some(0));
+    assert_eq!(pick(&a, &named).await, (String::new(), String::new()));
+    let told = threads(&a, "A picked agent was passed over").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].to_string().contains("kept exiting"), "{}", told[0]);
+}
+
+/// The `work_queue` tool's answer to `session`, once `ok` holds (the list is republished after each pass).
+async fn tool_until(a: &Anvil, session: &str, ok: impl Fn(&str) -> bool) -> String {
+    let mut last = String::new();
+    for _ in 0..100 {
+        last = mcp(&a.socket(), &a.token(), session, "work_queue", json!({})).await;
+        if ok(&last) {
+            return last;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("the work_queue tool never got there: {last}");
+}
+
+#[tokio::test]
+async fn work_queue_tool_shows_states_agents_and_the_control() {
+    let a = setup().await;
+    agents(
+        &a,
+        &[("AGENT_KIND_CLAUDE", "opus"), ("AGENT_KIND_PI", "qwen")],
+    )
+    .await;
+    let [one, two, three] = [
+        issue(&a, true).await,
+        issue(&a, true).await,
+        issue(&a, true).await,
+    ];
+    add(&a, &one).await;
+    add_named(&a, &two, ("AGENT_KIND_PI", "qwen")).await;
+    add(&a, &three).await;
+    let session = start(&a, a.work.path(), "").await;
+    let line = |text: &str, id: &str| {
+        text.lines()
+            .find(|l| l.contains(id))
+            .unwrap_or_default()
+            .to_owned()
+    };
+
+    let text = tool_until(&a, &session, |t| t.contains(&three)).await;
+    assert!(text.contains(": stopped\n"), "{text}");
+    for id in [&one, &two, &three] {
+        assert!(line(&text, id).starts_with("- queued · goal · "), "{text}");
+    }
+    assert!(
+        line(&text, &two).ends_with("agent: pi qwen (named)"),
+        "{text}"
+    );
+    assert!(
+        line(&text, &one).ends_with("agent: the pool's turn"),
+        "{text}"
+    );
+    assert!(
+        line(&text, &three).ends_with("agent: the pool's turn"),
+        "{text}"
+    );
+
+    control(&a, &one, "WORK_CONTROL_STARTED").await;
+    let (_, goal, _) = item_until(&a, &one, |i| i.0 == "running").await;
+    let text = tool_until(&a, &session, |t| t.contains("- running")).await;
+    assert!(text.contains(": started\n"), "{text}");
+    assert!(line(&text, &one).starts_with("- running"), "{text}");
+    assert!(
+        line(&text, &one).contains(&format!("goal {goal}")),
+        "{text}"
+    );
+    let at = |id: &str| text.find(id).unwrap();
+    assert!(at(&one) < at(&two) && at(&one) < at(&three), "{text}");
+
+    control(&a, &one, "WORK_CONTROL_STOPPING").await;
+    tool_until(&a, &session, |t| {
+        t.contains(": stopping after the current goal\n")
+    })
+    .await;
 }

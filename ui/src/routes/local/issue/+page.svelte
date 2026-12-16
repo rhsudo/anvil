@@ -10,14 +10,15 @@
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
 	import { showInDock } from '#lib/terminals.svelte.ts';
-	import { goal, issue as issues, work } from '#lib/api.ts';
+	import { goal, issue as issues, settings, work } from '#lib/api.ts';
+	import { agentKey, agentLabel, type AgentLike } from '#lib/agents.ts';
 	import { WorkState } from '../../../client/anvil/v1/work_pb.ts';
 	import type { Goal } from '../../../client/anvil/v1/goal_pb.ts';
 	import IssueActions from '#lib/IssueActions.svelte';
 	import IssueState from '#lib/IssueState.svelte';
 	import Stats from '#lib/Stats.svelte';
 	import { compact } from '#lib/duration.ts';
-	import { btn, input, SplitButton, tag, toneText, Toolbar } from '@anvil/design-system';
+	import { btn, input, SelectField, SplitButton, tag, toneText, Toolbar } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
 	import { fences } from '#lib/diagrams/fences.ts';
 	import type { GetIssueResponse, Issue, IssueEvent } from '../../../client/anvil/v1/issue_pb.ts';
@@ -164,6 +165,27 @@
 	let queuedOneShot = $state(false);
 	/** "I merge this one": the reader merges its PR, never the point of contact. Set before queueing, or on the item. */
 	let readerMerges = $state(false);
+	/** The issue's named agent, a copy of one in Settings › Agents: none, the pool's turn picks. */
+	let picked = $state<AgentLike>();
+	let pool = $state<AgentLike[]>([]);
+	void settings.getSettings({}).then(
+		(r) => (pool = (r.settings?.agents?.agents ?? []).map((a) => ({ kind: a.kind, model: a.model }))),
+		(e) => (error = ConnectError.from(e).rawMessage)
+	);
+	// The pool's agents, once each, and the pick even when it has left the pool since.
+	const agentOptions = $derived(
+		[...new Map([...pool, ...(picked ? [picked] : [])].map((a) => [agentKey(a), { value: agentKey(a), label: agentLabel(a) }])).values()]
+	);
+	async function pickAgent(key: string) {
+		picked = key ? [...pool, ...(picked ? [picked] : [])].find((a) => agentKey(a) === key) : undefined;
+		if (place < 0) return;
+		error = '';
+		try {
+			await work.setWorkAgent({ issueId: id, agent: picked });
+		} catch (err) {
+			error = ConnectError.from(err).rawMessage;
+		}
+	}
 	$effect(() => {
 		if (!id) return;
 		const stop = new AbortController();
@@ -173,7 +195,11 @@
 					const mine = r.repositories.flatMap((repo) => repo.items.filter((i) => i.issueId === id).map((i) => ({ i, at: i.state === WorkState.RUNNING ? 0 : repo.items.filter((x) => x.state === WorkState.QUEUED).indexOf(i) + 1 })));
 					place = mine[0]?.at ?? -1;
 					queuedOneShot = mine[0]?.i.oneShot ?? false;
-					if (mine[0]) readerMerges = mine[0].i.readerMerges;
+					if (mine[0]) {
+						readerMerges = mine[0].i.readerMerges;
+						const a = mine[0].i.agent;
+						picked = a ? { kind: a.kind, model: a.model } : undefined;
+					}
 				}
 			} catch (e) {
 				if (!stop.signal.aborted) error = ConnectError.from(e).rawMessage;
@@ -184,7 +210,7 @@
 	async function enqueue(next: boolean, oneShot = false) {
 		error = '';
 		try {
-			await work.addWork({ issueId: id, next, oneShot, readerMerges });
+			await work.addWork({ issueId: id, next, oneShot, readerMerges, agent: picked });
 		} catch (e) {
 			error = ConnectError.from(e).rawMessage;
 		}
@@ -349,6 +375,16 @@
 										}}
 									/> I merge this one</label
 								>
+								<!-- A running item's agent is set; a pool run clears the pick. -->
+								<SelectField
+									label="Agent"
+									layout="row"
+									compact
+									disabled={place === 0}
+									value={picked ? agentKey(picked) : ''}
+									options={[{ value: '', label: "The pool's turn" }, ...agentOptions]}
+									onchange={pickAgent}
+								/>
 							</div>
 						</div>
 					{/if}

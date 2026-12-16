@@ -842,6 +842,13 @@ fn record_review_tool() -> Tool {
 fn ledger_tools() -> Vec<Tool> {
     vec![
         tool(
+            "work_queue",
+            "Read-only: every repository's work queue, in order (running first), with each item's state (queued or \
+             running), its goal, and the agent that runs or will run it (its named pick, or the pool's turn); and each \
+             queue's state (started, stopped, or stopping after the current goal).",
+            json!({ "type": "object", "properties": {} }),
+        ),
+        tool(
             "inbox_read",
             "Read Anvil's inbox: everything waiting for the reader, and the threads where the reader and Anvil's \
              agent sessions write to each other. Without `thread`: this session's repository's inbox (or \
@@ -1297,6 +1304,7 @@ impl Mcp {
                 | "review_status"
                 | "review_findings"
                 | "goal_status"
+                | "work_queue"
                 | "code_search"
                 | "inbox_read"
                 | "inbox_send"
@@ -2266,6 +2274,7 @@ impl Mcp {
                     .collect::<Vec<_>>()
                     .join("\n"))
             }
+            "work_queue" => Ok(work_queue(&self.goals.watch_work().borrow())),
             "goal_status" => {
                 let all = self.goals.list().await?;
                 let (goal, issue) = (field("goal"), field("issue"));
@@ -2560,6 +2569,50 @@ fn goal_status(
         (None, _, None) => next.unwrap_or_else(|| "nothing".into()),
     };
     out + &format!("waits on: {waits}\n")
+}
+
+/// The `work_queue` tool's answer: each repository's queue state, then its items in order (running first), each with
+/// its state, goal and agent (its named pick, or the pool's turn).
+fn work_queue(list: &crate::proto::anvil::v1::WatchWorkResponse) -> String {
+    use crate::proto::anvil::v1::{AgentKind, WorkControl, WorkState};
+    if list.repositories.is_empty() {
+        return "The work queue is empty.".into();
+    }
+    let mut out = String::new();
+    for r in &list.repositories {
+        let control = match r.control.as_known().unwrap_or_default() {
+            WorkControl::WORK_CONTROL_STARTED => "started",
+            WorkControl::WORK_CONTROL_STOPPING => "stopping after the current goal",
+            _ => "stopped",
+        };
+        out += &format!("## {} ({}): {control}\n", r.name, r.cwd);
+        for i in &r.items {
+            let state = match i.state.as_known().unwrap_or_default() {
+                WorkState::WORK_STATE_RUNNING => "running",
+                _ => "queued",
+            };
+            let how = if i.one_shot { "one-shot" } else { "goal" };
+            out += &format!("- {state} · {how} · {} \"{}\"", i.issue_id, i.title);
+            if !i.goal_id.is_empty() {
+                out += &format!(" · goal {}", i.goal_id);
+            }
+            out += &match i.agent.as_option() {
+                Some(a) => {
+                    let cli = match a.kind.as_known() {
+                        Some(AgentKind::AGENT_KIND_PI) => "pi",
+                        _ => "claude",
+                    };
+                    let model = match a.model.trim() {
+                        "" => "its default model",
+                        m => m,
+                    };
+                    format!(" · agent: {cli} {model} (named)\n")
+                }
+                None => " · agent: the pool's turn\n".into(),
+            };
+        }
+    }
+    out
 }
 
 /// The review's state for the agent: the run now, then the last finished review.
@@ -3726,4 +3779,110 @@ pub(crate) fn inbox_items(
     }
     items.sort_by(|a, b| a.at.cmp(&b.at));
     items
+}
+
+#[cfg(test)]
+mod work_queue_tests {
+    use super::work_queue;
+    use crate::proto::anvil::v1::{
+        Agent, AgentKind, WatchWorkResponse, WorkControl, WorkItem, WorkRepository, WorkState,
+    };
+
+    fn repo(control: WorkControl, items: Vec<WorkItem>) -> WorkRepository {
+        WorkRepository {
+            cwd: "/w/r".into(),
+            name: "r".into(),
+            control: control.into(),
+            items,
+            ..Default::default()
+        }
+    }
+
+    fn item(id: &str, state: WorkState) -> WorkItem {
+        WorkItem {
+            issue_id: id.into(),
+            title: format!("T {id}"),
+            state: state.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn each_item_shows_its_state_goal_and_agent_in_order_under_the_queue_state() {
+        let mut running = item("one", WorkState::WORK_STATE_RUNNING);
+        running.goal_id = "g1".into();
+        let mut named = item("two", WorkState::WORK_STATE_QUEUED);
+        named.agent = Some(Agent {
+            kind: AgentKind::AGENT_KIND_PI.into(),
+            model: "qwen".into(),
+            ..Default::default()
+        })
+        .into();
+        let mut shot = item("three", WorkState::WORK_STATE_QUEUED);
+        shot.one_shot = true;
+        let list = WatchWorkResponse {
+            repositories: vec![repo(
+                WorkControl::WORK_CONTROL_STOPPING,
+                vec![running, named, shot],
+            )],
+            ..Default::default()
+        };
+        assert_eq!(
+            work_queue(&list),
+            "## r (/w/r): stopping after the current goal\n\
+             - running · goal · one \"T one\" · goal g1 · agent: the pool's turn\n\
+             - queued · goal · two \"T two\" · agent: pi qwen (named)\n\
+             - queued · one-shot · three \"T three\" · agent: the pool's turn\n"
+        );
+    }
+
+    #[test]
+    fn a_started_queue_says_so_and_one_never_set_is_stopped() {
+        for (control, word) in [
+            (WorkControl::WORK_CONTROL_STARTED, "started"),
+            (WorkControl::WORK_CONTROL_UNSPECIFIED, "stopped"),
+            (WorkControl::WORK_CONTROL_STOPPED, "stopped"),
+        ] {
+            let list = WatchWorkResponse {
+                repositories: vec![repo(control, vec![])],
+                ..Default::default()
+            };
+            assert_eq!(work_queue(&list), format!("## r (/w/r): {word}\n"));
+        }
+    }
+
+    #[test]
+    fn each_repository_has_its_own_header_and_items() {
+        let mut other = repo(
+            WorkControl::WORK_CONTROL_STARTED,
+            vec![item("b", WorkState::WORK_STATE_QUEUED)],
+        );
+        other.cwd = "/w/s".into();
+        other.name = "s".into();
+        let list = WatchWorkResponse {
+            repositories: vec![
+                repo(
+                    WorkControl::WORK_CONTROL_STOPPED,
+                    vec![item("a", WorkState::WORK_STATE_QUEUED)],
+                ),
+                other,
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            work_queue(&list),
+            "## r (/w/r): stopped\n\
+             - queued · goal · a \"T a\" · agent: the pool's turn\n\
+             ## s (/w/s): started\n\
+             - queued · goal · b \"T b\" · agent: the pool's turn\n"
+        );
+    }
+
+    #[test]
+    fn an_empty_queue_says_so() {
+        assert_eq!(
+            work_queue(&WatchWorkResponse::default()),
+            "The work queue is empty."
+        );
+    }
 }

@@ -4,13 +4,15 @@
 
 import type { GenEnum, GenFile, GenMessage, GenService } from "@bufbuild/protobuf/codegenv2";
 import { enumDesc, fileDesc, messageDesc, serviceDesc } from "@bufbuild/protobuf/codegenv2";
+import type { Agent } from "./settings_pb";
+import { file_anvil_v1_settings } from "./settings_pb";
 import type { Message } from "@bufbuild/protobuf";
 
 /**
  * Describes the file anvil/v1/work.proto.
  */
 export const file_anvil_v1_work: GenFile = /*@__PURE__*/
-  fileDesc("ChNhbnZpbC92MS93b3JrLnByb3RvEghhbnZpbC52MSIpChVHZXRTaW5jZVJlcG9ydFJlcXVlc3QSEAoIc2luY2VfbXMYASABKAMijAEKFkdldFNpbmNlUmVwb3J0UmVzcG9uc2USIgoFaXRlbXMYASADKAsyEy5hbnZpbC52MS5TaW5jZUl0ZW0SKgoJZGVjaXNpb25zGAIgAygLMhcuYW52aWwudjEuU2luY2VEZWNpc2lvbhIiCgV3YWl0cxgDIAMoCzITLmFudmlsLnYxLlNpbmNlV2FpdCLZAQoJU2luY2VJdGVtEhAKCGlzc3VlX2lkGAEgASgJEg0KBXRpdGxlGAIgASgJEgsKA2N3ZBgDIAEoCRIPCgdnb2FsX2lkGAQgASgJEiIKBXN0YXRlGAUgASgOMhMuYW52aWwudjEuV29ya1N0YXRlEg4KBnByX3VybBgGIAEoCRIRCglwcl9udW1iZXIYByABKAQSKAoIcHJfc3RhdGUYCCABKA4yFi5hbnZpbC52MS5TaW5jZVByU3RhdGUSDQoFZW5kZWQYCSABKAkSDQoFYXRfbXMYCiABKAMiggEKDVNpbmNlRGVjaXNpb24SDQoFYXRfbXMYASABKAMSEgoKc2Vzc2lvbl9pZBgCIAEoCRIMCgR3aGF0GAMgASgJEg4KBnJlYXNvbhgEIAEoCRIPCgdnb2FsX2lkGAUgASgJEhAKCGlzc3VlX2lkGAYgASgJEg0KBXRpdGxlGAcgASgJIn4KCVNpbmNlV2FpdBIMCgRyZXBvGAEgASgJEgwKBGtpbmQYAiABKAkSDwoHc3ViamVjdBgDIAEoCRIMCgR3aGF0GAQgASgJEg0KBXdhaXRzGAUgASgJEgoKAmF0GAYgASgJEg0KBXRpdGxlGAcgASgJEgwKBG9wZW4YCCABKAkirQEKCFdvcmtJdGVtEhAKCGlzc3VlX2lkGAEgASgJEg0KBXRpdGxlGAIgASgJEgsKA2tleRgDIAEoCRIiCgVzdGF0ZRgEIAEoDjITLmFudmlsLnYxLldvcmtTdGF0ZRIPCgdnb2FsX2lkGAUgASgJEhAKCG9uZV9zaG90GAYgASgIEhUKDXJlYWRlcl9tZXJnZXMYByABKAgSFQoNZ29hbF9wcm9ncmVzcxgIIAEoCSJOCg5Xb3JrUmVwb3NpdG9yeRILCgNjd2QYASABKAkSDAoEbmFtZRgCIAEoCRIhCgVpdGVtcxgDIAMoCzISLmFudmlsLnYxLldvcmtJdGVtIhIKEFdhdGNoV29ya1JlcXVlc3QidAoRV2F0Y2hXb3JrUmVzcG9uc2USLgoMcmVwb3NpdG9yaWVzGAEgAygLMhguYW52aWwudjEuV29ya1JlcG9zaXRvcnkSLwoOb3JjaGVzdHJhdGlvbnMYAiADKAsyFy5hbnZpbC52MS5PcmNoZXN0cmF0aW9uIlAKDU9yY2hlc3RyYXRpb24SCwoDY3dkGAEgASgJEhIKCnNlc3Npb25faWQYAiABKAkSDgoGYnVkZ2V0GAMgASgNEg4KBnF1ZXVlZBgEIAEoDSIyChdTZXRPcmNoZXN0cmF0aW9uUmVxdWVzdBILCgNjd2QYASABKAkSCgoCb24YAiABKAgiLgoYU2V0T3JjaGVzdHJhdGlvblJlc3BvbnNlEhIKCnNlc3Npb25faWQYASABKAkiWQoOQWRkV29ya1JlcXVlc3QSEAoIaXNzdWVfaWQYASABKAkSDAoEbmV4dBgCIAEoCBIQCghvbmVfc2hvdBgDIAEoCBIVCg1yZWFkZXJfbWVyZ2VzGAQgASgIIhEKD0FkZFdvcmtSZXNwb25zZSI+ChNTZXRXb3JrTWVyZ2VSZXF1ZXN0EhAKCGlzc3VlX2lkGAEgASgJEhUKDXJlYWRlcl9tZXJnZXMYAiABKAgiFgoUU2V0V29ya01lcmdlUmVzcG9uc2UiLwoPTW92ZVdvcmtSZXF1ZXN0EhAKCGlzc3VlX2lkGAEgASgJEgoKAnRvGAIgASgNIhIKEE1vdmVXb3JrUmVzcG9uc2UiJQoRUmVtb3ZlV29ya1JlcXVlc3QSEAoIaXNzdWVfaWQYASABKAkiFAoSUmVtb3ZlV29ya1Jlc3BvbnNlIiIKD0ZvbGxvd1VwUmVxdWVzdBIPCgdnb2FsX2lkGAEgASgJIiYKEEZvbGxvd1VwUmVzcG9uc2USEgoKc2Vzc2lvbl9pZBgBIAEoCSqWAQoMU2luY2VQclN0YXRlEh4KGlNJTkNFX1BSX1NUQVRFX1VOU1BFQ0lGSUVEEAASFwoTU0lOQ0VfUFJfU1RBVEVfTk9ORRABEhcKE1NJTkNFX1BSX1NUQVRFX09QRU4QAhIZChVTSU5DRV9QUl9TVEFURV9NRVJHRUQQAxIZChVTSU5DRV9QUl9TVEFURV9DTE9TRUQQBCprCglXb3JrU3RhdGUSGgoWV09SS19TVEFURV9VTlNQRUNJRklFRBAAEhUKEVdPUktfU1RBVEVfUVVFVUVEEAESFgoSV09SS19TVEFURV9SVU5OSU5HEAISEwoPV09SS19TVEFURV9ET05FEAMy4wQKC1dvcmtTZXJ2aWNlEkYKCVdhdGNoV29yaxIaLmFudmlsLnYxLldhdGNoV29ya1JlcXVlc3QaGy5hbnZpbC52MS5XYXRjaFdvcmtSZXNwb25zZTABEj4KB0FkZFdvcmsSGC5hbnZpbC52MS5BZGRXb3JrUmVxdWVzdBoZLmFudmlsLnYxLkFkZFdvcmtSZXNwb25zZRJBCghNb3ZlV29yaxIZLmFudmlsLnYxLk1vdmVXb3JrUmVxdWVzdBoaLmFudmlsLnYxLk1vdmVXb3JrUmVzcG9uc2USRwoKUmVtb3ZlV29yaxIbLmFudmlsLnYxLlJlbW92ZVdvcmtSZXF1ZXN0GhwuYW52aWwudjEuUmVtb3ZlV29ya1Jlc3BvbnNlEkEKCEZvbGxvd1VwEhkuYW52aWwudjEuRm9sbG93VXBSZXF1ZXN0GhouYW52aWwudjEuRm9sbG93VXBSZXNwb25zZRJZChBTZXRPcmNoZXN0cmF0aW9uEiEuYW52aWwudjEuU2V0T3JjaGVzdHJhdGlvblJlcXVlc3QaIi5hbnZpbC52MS5TZXRPcmNoZXN0cmF0aW9uUmVzcG9uc2USTQoMU2V0V29ya01lcmdlEh0uYW52aWwudjEuU2V0V29ya01lcmdlUmVxdWVzdBoeLmFudmlsLnYxLlNldFdvcmtNZXJnZVJlc3BvbnNlElMKDkdldFNpbmNlUmVwb3J0Eh8uYW52aWwudjEuR2V0U2luY2VSZXBvcnRSZXF1ZXN0GiAuYW52aWwudjEuR2V0U2luY2VSZXBvcnRSZXNwb25zZWIGcHJvdG8z");
+  fileDesc("ChNhbnZpbC92MS93b3JrLnByb3RvEghhbnZpbC52MSIpChVHZXRTaW5jZVJlcG9ydFJlcXVlc3QSEAoIc2luY2VfbXMYASABKAMijAEKFkdldFNpbmNlUmVwb3J0UmVzcG9uc2USIgoFaXRlbXMYASADKAsyEy5hbnZpbC52MS5TaW5jZUl0ZW0SKgoJZGVjaXNpb25zGAIgAygLMhcuYW52aWwudjEuU2luY2VEZWNpc2lvbhIiCgV3YWl0cxgDIAMoCzITLmFudmlsLnYxLlNpbmNlV2FpdCLZAQoJU2luY2VJdGVtEhAKCGlzc3VlX2lkGAEgASgJEg0KBXRpdGxlGAIgASgJEgsKA2N3ZBgDIAEoCRIPCgdnb2FsX2lkGAQgASgJEiIKBXN0YXRlGAUgASgOMhMuYW52aWwudjEuV29ya1N0YXRlEg4KBnByX3VybBgGIAEoCRIRCglwcl9udW1iZXIYByABKAQSKAoIcHJfc3RhdGUYCCABKA4yFi5hbnZpbC52MS5TaW5jZVByU3RhdGUSDQoFZW5kZWQYCSABKAkSDQoFYXRfbXMYCiABKAMiggEKDVNpbmNlRGVjaXNpb24SDQoFYXRfbXMYASABKAMSEgoKc2Vzc2lvbl9pZBgCIAEoCRIMCgR3aGF0GAMgASgJEg4KBnJlYXNvbhgEIAEoCRIPCgdnb2FsX2lkGAUgASgJEhAKCGlzc3VlX2lkGAYgASgJEg0KBXRpdGxlGAcgASgJIn4KCVNpbmNlV2FpdBIMCgRyZXBvGAEgASgJEgwKBGtpbmQYAiABKAkSDwoHc3ViamVjdBgDIAEoCRIMCgR3aGF0GAQgASgJEg0KBXdhaXRzGAUgASgJEgoKAmF0GAYgASgJEg0KBXRpdGxlGAcgASgJEgwKBG9wZW4YCCABKAkizQEKCFdvcmtJdGVtEhAKCGlzc3VlX2lkGAEgASgJEg0KBXRpdGxlGAIgASgJEgsKA2tleRgDIAEoCRIiCgVzdGF0ZRgEIAEoDjITLmFudmlsLnYxLldvcmtTdGF0ZRIPCgdnb2FsX2lkGAUgASgJEhAKCG9uZV9zaG90GAYgASgIEhUKDXJlYWRlcl9tZXJnZXMYByABKAgSFQoNZ29hbF9wcm9ncmVzcxgIIAEoCRIeCgVhZ2VudBgJIAEoCzIPLmFudmlsLnYxLkFnZW50InYKDldvcmtSZXBvc2l0b3J5EgsKA2N3ZBgBIAEoCRIMCgRuYW1lGAIgASgJEiEKBWl0ZW1zGAMgAygLMhIuYW52aWwudjEuV29ya0l0ZW0SJgoHY29udHJvbBgEIAEoDjIVLmFudmlsLnYxLldvcmtDb250cm9sIkwKFVNldFdvcmtDb250cm9sUmVxdWVzdBILCgNjd2QYASABKAkSJgoHY29udHJvbBgCIAEoDjIVLmFudmlsLnYxLldvcmtDb250cm9sIhgKFlNldFdvcmtDb250cm9sUmVzcG9uc2UiEgoQV2F0Y2hXb3JrUmVxdWVzdCJ0ChFXYXRjaFdvcmtSZXNwb25zZRIuCgxyZXBvc2l0b3JpZXMYASADKAsyGC5hbnZpbC52MS5Xb3JrUmVwb3NpdG9yeRIvCg5vcmNoZXN0cmF0aW9ucxgCIAMoCzIXLmFudmlsLnYxLk9yY2hlc3RyYXRpb24iUAoNT3JjaGVzdHJhdGlvbhILCgNjd2QYASABKAkSEgoKc2Vzc2lvbl9pZBgCIAEoCRIOCgZidWRnZXQYAyABKA0SDgoGcXVldWVkGAQgASgNIjIKF1NldE9yY2hlc3RyYXRpb25SZXF1ZXN0EgsKA2N3ZBgBIAEoCRIKCgJvbhgCIAEoCCIuChhTZXRPcmNoZXN0cmF0aW9uUmVzcG9uc2USEgoKc2Vzc2lvbl9pZBgBIAEoCSJ5Cg5BZGRXb3JrUmVxdWVzdBIQCghpc3N1ZV9pZBgBIAEoCRIMCgRuZXh0GAIgASgIEhAKCG9uZV9zaG90GAMgASgIEhUKDXJlYWRlcl9tZXJnZXMYBCABKAgSHgoFYWdlbnQYBSABKAsyDy5hbnZpbC52MS5BZ2VudCIRCg9BZGRXb3JrUmVzcG9uc2UiRwoTU2V0V29ya0FnZW50UmVxdWVzdBIQCghpc3N1ZV9pZBgBIAEoCRIeCgVhZ2VudBgCIAEoCzIPLmFudmlsLnYxLkFnZW50IhYKFFNldFdvcmtBZ2VudFJlc3BvbnNlIj4KE1NldFdvcmtNZXJnZVJlcXVlc3QSEAoIaXNzdWVfaWQYASABKAkSFQoNcmVhZGVyX21lcmdlcxgCIAEoCCIWChRTZXRXb3JrTWVyZ2VSZXNwb25zZSIvCg9Nb3ZlV29ya1JlcXVlc3QSEAoIaXNzdWVfaWQYASABKAkSCgoCdG8YAiABKA0iEgoQTW92ZVdvcmtSZXNwb25zZSIlChFSZW1vdmVXb3JrUmVxdWVzdBIQCghpc3N1ZV9pZBgBIAEoCSIUChJSZW1vdmVXb3JrUmVzcG9uc2UiIgoPRm9sbG93VXBSZXF1ZXN0Eg8KB2dvYWxfaWQYASABKAkiJgoQRm9sbG93VXBSZXNwb25zZRISCgpzZXNzaW9uX2lkGAEgASgJKpYBCgxTaW5jZVByU3RhdGUSHgoaU0lOQ0VfUFJfU1RBVEVfVU5TUEVDSUZJRUQQABIXChNTSU5DRV9QUl9TVEFURV9OT05FEAESFwoTU0lOQ0VfUFJfU1RBVEVfT1BFThACEhkKFVNJTkNFX1BSX1NUQVRFX01FUkdFRBADEhkKFVNJTkNFX1BSX1NUQVRFX0NMT1NFRBAEKmsKCVdvcmtTdGF0ZRIaChZXT1JLX1NUQVRFX1VOU1BFQ0lGSUVEEAASFQoRV09SS19TVEFURV9RVUVVRUQQARIWChJXT1JLX1NUQVRFX1JVTk5JTkcQAhITCg9XT1JLX1NUQVRFX0RPTkUQAyp6CgtXb3JrQ29udHJvbBIcChhXT1JLX0NPTlRST0xfVU5TUEVDSUZJRUQQABIYChRXT1JLX0NPTlRST0xfU1RBUlRFRBABEhgKFFdPUktfQ09OVFJPTF9TVE9QUEVEEAISGQoVV09SS19DT05UUk9MX1NUT1BQSU5HEAMyhwYKC1dvcmtTZXJ2aWNlEkYKCVdhdGNoV29yaxIaLmFudmlsLnYxLldhdGNoV29ya1JlcXVlc3QaGy5hbnZpbC52MS5XYXRjaFdvcmtSZXNwb25zZTABEj4KB0FkZFdvcmsSGC5hbnZpbC52MS5BZGRXb3JrUmVxdWVzdBoZLmFudmlsLnYxLkFkZFdvcmtSZXNwb25zZRJBCghNb3ZlV29yaxIZLmFudmlsLnYxLk1vdmVXb3JrUmVxdWVzdBoaLmFudmlsLnYxLk1vdmVXb3JrUmVzcG9uc2USRwoKUmVtb3ZlV29yaxIbLmFudmlsLnYxLlJlbW92ZVdvcmtSZXF1ZXN0GhwuYW52aWwudjEuUmVtb3ZlV29ya1Jlc3BvbnNlEkEKCEZvbGxvd1VwEhkuYW52aWwudjEuRm9sbG93VXBSZXF1ZXN0GhouYW52aWwudjEuRm9sbG93VXBSZXNwb25zZRJZChBTZXRPcmNoZXN0cmF0aW9uEiEuYW52aWwudjEuU2V0T3JjaGVzdHJhdGlvblJlcXVlc3QaIi5hbnZpbC52MS5TZXRPcmNoZXN0cmF0aW9uUmVzcG9uc2USTQoMU2V0V29ya01lcmdlEh0uYW52aWwudjEuU2V0V29ya01lcmdlUmVxdWVzdBoeLmFudmlsLnYxLlNldFdvcmtNZXJnZVJlc3BvbnNlElMKDlNldFdvcmtDb250cm9sEh8uYW52aWwudjEuU2V0V29ya0NvbnRyb2xSZXF1ZXN0GiAuYW52aWwudjEuU2V0V29ya0NvbnRyb2xSZXNwb25zZRJNCgxTZXRXb3JrQWdlbnQSHS5hbnZpbC52MS5TZXRXb3JrQWdlbnRSZXF1ZXN0Gh4uYW52aWwudjEuU2V0V29ya0FnZW50UmVzcG9uc2USUwoOR2V0U2luY2VSZXBvcnQSHy5hbnZpbC52MS5HZXRTaW5jZVJlcG9ydFJlcXVlc3QaIC5hbnZpbC52MS5HZXRTaW5jZVJlcG9ydFJlc3BvbnNlYgZwcm90bzM", [file_anvil_v1_settings]);
 
 /**
  * @generated from message anvil.v1.GetSinceReportRequest
@@ -307,6 +309,13 @@ export type WorkItem = Message<"anvil.v1.WorkItem"> & {
    * @generated from field: string goal_progress = 8;
    */
   goalProgress: string;
+
+  /**
+   * Its named agent, as picked (a copy: later pool edits don't change it); unset: the pool's turn picks.
+   *
+   * @generated from field: anvil.v1.Agent agent = 9;
+   */
+  agent?: Agent | undefined;
 };
 
 /**
@@ -336,6 +345,11 @@ export type WorkRepository = Message<"anvil.v1.WorkRepository"> & {
    * @generated from field: repeated anvil.v1.WorkItem items = 3;
    */
   items: WorkItem[];
+
+  /**
+   * @generated from field: anvil.v1.WorkControl control = 4;
+   */
+  control: WorkControl;
 };
 
 /**
@@ -344,6 +358,43 @@ export type WorkRepository = Message<"anvil.v1.WorkRepository"> & {
  */
 export const WorkRepositorySchema: GenMessage<WorkRepository> = /*@__PURE__*/
   messageDesc(file_anvil_v1_work, 6);
+
+/**
+ * @generated from message anvil.v1.SetWorkControlRequest
+ */
+export type SetWorkControlRequest = Message<"anvil.v1.SetWorkControlRequest"> & {
+  /**
+   * The repository's folder, as `WorkRepository.cwd`.
+   *
+   * @generated from field: string cwd = 1;
+   */
+  cwd: string;
+
+  /**
+   * @generated from field: anvil.v1.WorkControl control = 2;
+   */
+  control: WorkControl;
+};
+
+/**
+ * Describes the message anvil.v1.SetWorkControlRequest.
+ * Use `create(SetWorkControlRequestSchema)` to create a new message.
+ */
+export const SetWorkControlRequestSchema: GenMessage<SetWorkControlRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_work, 7);
+
+/**
+ * @generated from message anvil.v1.SetWorkControlResponse
+ */
+export type SetWorkControlResponse = Message<"anvil.v1.SetWorkControlResponse"> & {
+};
+
+/**
+ * Describes the message anvil.v1.SetWorkControlResponse.
+ * Use `create(SetWorkControlResponseSchema)` to create a new message.
+ */
+export const SetWorkControlResponseSchema: GenMessage<SetWorkControlResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_work, 8);
 
 /**
  * @generated from message anvil.v1.WatchWorkRequest
@@ -356,7 +407,7 @@ export type WatchWorkRequest = Message<"anvil.v1.WatchWorkRequest"> & {
  * Use `create(WatchWorkRequestSchema)` to create a new message.
  */
 export const WatchWorkRequestSchema: GenMessage<WatchWorkRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 7);
+  messageDesc(file_anvil_v1_work, 9);
 
 /**
  * @generated from message anvil.v1.WatchWorkResponse
@@ -380,7 +431,7 @@ export type WatchWorkResponse = Message<"anvil.v1.WatchWorkResponse"> & {
  * Use `create(WatchWorkResponseSchema)` to create a new message.
  */
 export const WatchWorkResponseSchema: GenMessage<WatchWorkResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 8);
+  messageDesc(file_anvil_v1_work, 10);
 
 /**
  * A repository whose session keeps its queue filled.
@@ -418,7 +469,7 @@ export type Orchestration = Message<"anvil.v1.Orchestration"> & {
  * Use `create(OrchestrationSchema)` to create a new message.
  */
 export const OrchestrationSchema: GenMessage<Orchestration> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 9);
+  messageDesc(file_anvil_v1_work, 11);
 
 /**
  * @generated from message anvil.v1.SetOrchestrationRequest
@@ -442,7 +493,7 @@ export type SetOrchestrationRequest = Message<"anvil.v1.SetOrchestrationRequest"
  * Use `create(SetOrchestrationRequestSchema)` to create a new message.
  */
 export const SetOrchestrationRequestSchema: GenMessage<SetOrchestrationRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 10);
+  messageDesc(file_anvil_v1_work, 12);
 
 /**
  * @generated from message anvil.v1.SetOrchestrationResponse
@@ -461,7 +512,7 @@ export type SetOrchestrationResponse = Message<"anvil.v1.SetOrchestrationRespons
  * Use `create(SetOrchestrationResponseSchema)` to create a new message.
  */
 export const SetOrchestrationResponseSchema: GenMessage<SetOrchestrationResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 11);
+  messageDesc(file_anvil_v1_work, 13);
 
 /**
  * @generated from message anvil.v1.AddWorkRequest
@@ -491,6 +542,13 @@ export type AddWorkRequest = Message<"anvil.v1.AddWorkRequest"> & {
    * @generated from field: bool reader_merges = 4;
    */
   readerMerges: boolean;
+
+  /**
+   * Its named agent, one in the pool now; unset: the pool's turn picks.
+   *
+   * @generated from field: anvil.v1.Agent agent = 5;
+   */
+  agent?: Agent | undefined;
 };
 
 /**
@@ -498,7 +556,7 @@ export type AddWorkRequest = Message<"anvil.v1.AddWorkRequest"> & {
  * Use `create(AddWorkRequestSchema)` to create a new message.
  */
 export const AddWorkRequestSchema: GenMessage<AddWorkRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 12);
+  messageDesc(file_anvil_v1_work, 14);
 
 /**
  * @generated from message anvil.v1.AddWorkResponse
@@ -511,7 +569,44 @@ export type AddWorkResponse = Message<"anvil.v1.AddWorkResponse"> & {
  * Use `create(AddWorkResponseSchema)` to create a new message.
  */
 export const AddWorkResponseSchema: GenMessage<AddWorkResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 13);
+  messageDesc(file_anvil_v1_work, 15);
+
+/**
+ * @generated from message anvil.v1.SetWorkAgentRequest
+ */
+export type SetWorkAgentRequest = Message<"anvil.v1.SetWorkAgentRequest"> & {
+  /**
+   * @generated from field: string issue_id = 1;
+   */
+  issueId: string;
+
+  /**
+   * One in the pool now; unset clears the pick.
+   *
+   * @generated from field: anvil.v1.Agent agent = 2;
+   */
+  agent?: Agent | undefined;
+};
+
+/**
+ * Describes the message anvil.v1.SetWorkAgentRequest.
+ * Use `create(SetWorkAgentRequestSchema)` to create a new message.
+ */
+export const SetWorkAgentRequestSchema: GenMessage<SetWorkAgentRequest> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_work, 16);
+
+/**
+ * @generated from message anvil.v1.SetWorkAgentResponse
+ */
+export type SetWorkAgentResponse = Message<"anvil.v1.SetWorkAgentResponse"> & {
+};
+
+/**
+ * Describes the message anvil.v1.SetWorkAgentResponse.
+ * Use `create(SetWorkAgentResponseSchema)` to create a new message.
+ */
+export const SetWorkAgentResponseSchema: GenMessage<SetWorkAgentResponse> = /*@__PURE__*/
+  messageDesc(file_anvil_v1_work, 17);
 
 /**
  * @generated from message anvil.v1.SetWorkMergeRequest
@@ -533,7 +628,7 @@ export type SetWorkMergeRequest = Message<"anvil.v1.SetWorkMergeRequest"> & {
  * Use `create(SetWorkMergeRequestSchema)` to create a new message.
  */
 export const SetWorkMergeRequestSchema: GenMessage<SetWorkMergeRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 14);
+  messageDesc(file_anvil_v1_work, 18);
 
 /**
  * @generated from message anvil.v1.SetWorkMergeResponse
@@ -546,7 +641,7 @@ export type SetWorkMergeResponse = Message<"anvil.v1.SetWorkMergeResponse"> & {
  * Use `create(SetWorkMergeResponseSchema)` to create a new message.
  */
 export const SetWorkMergeResponseSchema: GenMessage<SetWorkMergeResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 15);
+  messageDesc(file_anvil_v1_work, 19);
 
 /**
  * @generated from message anvil.v1.MoveWorkRequest
@@ -568,7 +663,7 @@ export type MoveWorkRequest = Message<"anvil.v1.MoveWorkRequest"> & {
  * Use `create(MoveWorkRequestSchema)` to create a new message.
  */
 export const MoveWorkRequestSchema: GenMessage<MoveWorkRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 16);
+  messageDesc(file_anvil_v1_work, 20);
 
 /**
  * @generated from message anvil.v1.MoveWorkResponse
@@ -581,7 +676,7 @@ export type MoveWorkResponse = Message<"anvil.v1.MoveWorkResponse"> & {
  * Use `create(MoveWorkResponseSchema)` to create a new message.
  */
 export const MoveWorkResponseSchema: GenMessage<MoveWorkResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 17);
+  messageDesc(file_anvil_v1_work, 21);
 
 /**
  * @generated from message anvil.v1.RemoveWorkRequest
@@ -598,7 +693,7 @@ export type RemoveWorkRequest = Message<"anvil.v1.RemoveWorkRequest"> & {
  * Use `create(RemoveWorkRequestSchema)` to create a new message.
  */
 export const RemoveWorkRequestSchema: GenMessage<RemoveWorkRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 18);
+  messageDesc(file_anvil_v1_work, 22);
 
 /**
  * @generated from message anvil.v1.RemoveWorkResponse
@@ -611,7 +706,7 @@ export type RemoveWorkResponse = Message<"anvil.v1.RemoveWorkResponse"> & {
  * Use `create(RemoveWorkResponseSchema)` to create a new message.
  */
 export const RemoveWorkResponseSchema: GenMessage<RemoveWorkResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 19);
+  messageDesc(file_anvil_v1_work, 23);
 
 /**
  * @generated from message anvil.v1.FollowUpRequest
@@ -628,7 +723,7 @@ export type FollowUpRequest = Message<"anvil.v1.FollowUpRequest"> & {
  * Use `create(FollowUpRequestSchema)` to create a new message.
  */
 export const FollowUpRequestSchema: GenMessage<FollowUpRequest> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 20);
+  messageDesc(file_anvil_v1_work, 24);
 
 /**
  * @generated from message anvil.v1.FollowUpResponse
@@ -647,7 +742,7 @@ export type FollowUpResponse = Message<"anvil.v1.FollowUpResponse"> & {
  * Use `create(FollowUpResponseSchema)` to create a new message.
  */
 export const FollowUpResponseSchema: GenMessage<FollowUpResponse> = /*@__PURE__*/
-  messageDesc(file_anvil_v1_work, 21);
+  messageDesc(file_anvil_v1_work, 25);
 
 /**
  * @generated from enum anvil.v1.SincePrState
@@ -721,8 +816,47 @@ export const WorkStateSchema: GenEnum<WorkState> = /*@__PURE__*/
   enumDesc(file_anvil_v1_work, 1);
 
 /**
- * The work queue: issues the reader queued, per repository, in order. The order is the priority; queuing an issue is
- * the go-ahead for an agent to take it (the runner). The goals server keeps it.
+ * A repository's queue control. A repository the reader never started is stopped.
+ *
+ * @generated from enum anvil.v1.WorkControl
+ */
+export enum WorkControl {
+  /**
+   * @generated from enum value: WORK_CONTROL_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * The runner starts its head item when none runs.
+   *
+   * @generated from enum value: WORK_CONTROL_STARTED = 1;
+   */
+  STARTED = 1,
+
+  /**
+   * The runner starts nothing new; a running item carries on.
+   *
+   * @generated from enum value: WORK_CONTROL_STOPPED = 2;
+   */
+  STOPPED = 2,
+
+  /**
+   * Stopped once its running item leaves the queue.
+   *
+   * @generated from enum value: WORK_CONTROL_STOPPING = 3;
+   */
+  STOPPING = 3,
+}
+
+/**
+ * Describes the enum anvil.v1.WorkControl.
+ */
+export const WorkControlSchema: GenEnum<WorkControl> = /*@__PURE__*/
+  enumDesc(file_anvil_v1_work, 2);
+
+/**
+ * The work queue: issues the reader queued, per repository, in order. The order is the priority; a repository's queue
+ * runs (an agent takes its head) only while the reader has it started. The goals server keeps it.
  *
  * @generated from service anvil.v1.WorkService
  */
@@ -798,6 +932,27 @@ export const WorkService: GenService<{
     methodKind: "unary";
     input: typeof SetWorkMergeRequestSchema;
     output: typeof SetWorkMergeResponseSchema;
+  },
+  /**
+   * Starts or stops a repository's queue, or stops it once its running item leaves the queue. Stopping starts nothing
+   * new; a running item's goal carries on.
+   *
+   * @generated from rpc anvil.v1.WorkService.SetWorkControl
+   */
+  setWorkControl: {
+    methodKind: "unary";
+    input: typeof SetWorkControlRequestSchema;
+    output: typeof SetWorkControlResponseSchema;
+  },
+  /**
+   * Names a queued issue's agent (a copy of one in the pool now), or clears it: the pool's turn picks.
+   *
+   * @generated from rpc anvil.v1.WorkService.SetWorkAgent
+   */
+  setWorkAgent: {
+    methodKind: "unary";
+    input: typeof SetWorkAgentRequestSchema;
+    output: typeof SetWorkAgentResponseSchema;
   },
   /**
    * "Since you left": built from the ledger, with no model. Each queue item that started or ended since `since_ms`
