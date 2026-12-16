@@ -36,6 +36,9 @@ Each group is planned first, in its own read-only plan session, and the reader a
   container, outside your sandbox, and returns its output), never on this machine, so no test reaches the reader's
   Claude Code; verifies already run there. A step that passes with `not tested locally (macOS only): <check>` lines is
   done: list those checks in finish_group's notes as known limits, never as an `ask`.
+- Where the repository has `scripts/prepare-worktree.sh`, Anvil ran it here, outside your sandbox, as the group started
+  (and the container runs it before every command): never run it yourself. If it failed, the brief says so under
+  "Before the steps"; a build that needs it then goes to the reader with **inbox_send**.
 - A numbered file (a database migration, say) takes the number after the highest on the default branch (`git fetch`, then look at `origin/main`). After merging the default branch, if it added the same number, renumber yours (`git mv`), never its: the reader's database may already have applied it.
 - Call **group_status** whenever you lose track: every step, its verify, whether it is done, and the next one.
 - Claude Code: your shell commands run in the OS sandbox, unasked. They may write in this worktree, the repository's `.git`

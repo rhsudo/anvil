@@ -33,6 +33,10 @@ pub(super) fn group_change<'a>(
 
 /// How long a verify command may run before it is stopped and counts as failed.
 const VERIFY_LIMIT: Duration = Duration::from_secs(60 * 60);
+/// How long a group's `scripts/prepare-worktree.sh` may run as it starts: a cold `npm ci` takes minutes.
+const PREPARE_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// The repository's script that installs a worktree's packages and fetches the workbench server.
+const PREPARE: &str = "scripts/prepare-worktree.sh";
 /// How much of a verify's output is kept: its last lines.
 const OUTPUT_LINES: usize = 200;
 
@@ -242,6 +246,11 @@ fn verify_command(cwd: &str, verify: &str, wrapped: bool) -> tokio::process::Com
 /// the call is dropped, everything it started is killed.
 async fn run_verify(cwd: &str, verify: &str, limit: Duration) -> (Ran, String) {
     let wrapped = Path::new(cwd).join(CONTAINER).is_file();
+    run_shell(cwd, verify, limit, wrapped).await
+}
+
+/// [`run_verify`]'s run, in CI's container when `wrapped`, else on this machine.
+async fn run_shell(cwd: &str, verify: &str, limit: Duration, wrapped: bool) -> (Ran, String) {
     let mut cmd = verify_command(cwd, verify, wrapped);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -427,6 +436,7 @@ impl StartJob {
                 eprintln!("anvil: seeding worktree {path_s} from {}: {e:?}", self.cwd);
             }
         }
+        self.prepare(&pool, &path).await;
         self.write_copy(&path).await?;
         // The group's first stage: a fresh plan session, fenced read-only, plans it against the code as it is. Its
         // approved plan goes to the driver, or to a group session Anvil starts then (`start_act`).
@@ -536,6 +546,35 @@ impl StartJob {
             );
         }
         git_text(worktree, &["rev-parse", "HEAD"]).await
+    }
+
+    /// Runs the repository's [`PREPARE`] on this machine, outside any session's sandbox (which can't unpack the
+    /// workbench server), on every start: it does nothing once the worktree is ready. A failure is a span and a note in
+    /// the brief, never a failed start; a repository without the script is left alone.
+    async fn prepare(&mut self, pool: &SqlitePool, path: &Path) {
+        if !path.join(PREPARE).is_file() {
+            return;
+        }
+        let started = spans::now_ms();
+        let (ran, output) = run_shell(&path.to_string_lossy(), PREPARE, PREPARE_LIMIT, false).await;
+        let passed = ran.passed();
+        spans::ran(
+            pool,
+            spans::Span::Prepare { passed },
+            &self.goal,
+            self.n,
+            "",
+            started,
+        )
+        .await;
+        if !passed {
+            self.brief += &format!(
+                "\n## Before the steps: the worktree isn't prepared\n\nAnvil ran `{PREPARE}` here as the group \
+                 started, and it failed:\n\n````\n{output}\n````\n\nDon't rerun it in your sandbox: it can't \
+                 unpack the workbench server there. If a build needs it, send the reader an inbox thread \
+                 (`inbox_send`) with the error, and wait for their answer.\n"
+            );
+        }
     }
 
     /// `.anvil-goals/<slug>/` in the worktree: the brief and the setup stages, kept out of Git by the repository's

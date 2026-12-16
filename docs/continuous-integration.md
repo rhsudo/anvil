@@ -81,6 +81,7 @@ A changed lockfile misses its exact key, restores the newest older entry (`resto
 On the Mac, `scripts/test-changed.sh` and `scripts/ci.sh` re-run themselves through `scripts/in-container.sh`, so no test can reach the reader's Claude Code or credentials. It runs a command through act in `anvil-ci:<hash>`: `node:24-bookworm` plus `scripts/ci-setup.sh full` and Playwright's system deps, built once per hash.
 - Only the worktree is bound, plus the repository's git dir, read-only.
 - Cargo, rustup, npm, Playwright's browsers, each worktree's `target/` and `node_modules` live in Docker volumes, so the Mac's own are left alone.
+- Before every command it runs `scripts/prepare-worktree.sh`, so a fresh worktree's volumes get their `node_modules` and the workbench server (a no-op afterwards); a failure is printed and the command runs anyway.
 - It needs Docker (Colima) and `act`, and fails at once without them.
 - `scripts/in-container.sh --prune` drops the volumes of worktrees that are gone.
 

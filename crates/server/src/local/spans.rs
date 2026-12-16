@@ -31,6 +31,10 @@ pub enum Span {
     Verify {
         passed: bool,
     },
+    /// The worktree's `scripts/prepare-worktree.sh`, run as its group starts.
+    Prepare {
+        passed: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +55,7 @@ pub enum Ci {
 }
 
 impl Span {
-    const ALL: [Span; 13] = [
+    const ALL: [Span; 15] = [
         Span::Finish { refused: false },
         Span::Finish { refused: true },
         Span::Push { local: false },
@@ -65,6 +69,8 @@ impl Span {
         Span::Ci(Ci::Waiting),
         Span::Verify { passed: true },
         Span::Verify { passed: false },
+        Span::Prepare { passed: true },
+        Span::Prepare { passed: false },
     ];
 
     /// A stored span's `kind` and `outcome`, read back; `None` for a group's run, which is no `Span`.
@@ -81,6 +87,7 @@ impl Span {
             Span::Review(_) => "review",
             Span::Ci(_) => "ci",
             Span::Verify { .. } => "verify",
+            Span::Prepare { .. } => "prepare",
         }
     }
 
@@ -99,6 +106,8 @@ impl Span {
             Span::Ci(Ci::Waiting) => "waiting",
             Span::Verify { passed: true } => "passed",
             Span::Verify { passed: false } => "failed",
+            Span::Prepare { passed: true } => "passed",
+            Span::Prepare { passed: false } => "failed",
         }
     }
 }

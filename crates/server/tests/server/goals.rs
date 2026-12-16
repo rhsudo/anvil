@@ -3151,6 +3151,85 @@ async fn a_new_worktree_starts_with_the_main_checkouts_packages_and_debug_build(
     assert_eq!(read("secret.env"), None);
 }
 
+/// Commits `body` as the repository's `scripts/prepare-worktree.sh` and pushes it, so a group's worktree has it.
+fn prepare_script(a: &Anvil, body: &str) {
+    let work = a.work.path();
+    let script = work.join("scripts/prepare-worktree.sh");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(&script, format!("#!/bin/sh\n{body}")).unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    git(work, &["add", "scripts/prepare-worktree.sh"]);
+    git(work, &["commit", "-q", "-m", "Prepare"]);
+    git(work, &["push", "-q", "origin", "main"]);
+}
+
+/// The prepare span `timings` lists for `goal`, asked from `session`.
+async fn prepare_span(a: &Anvil, goal: &str, session: &str) -> Value {
+    let issue = get_goal(a, goal).await["goal"]["issueId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let t: Value = serde_json::from_str(
+        &mcp(
+            &a.socket(),
+            &a.token(),
+            session,
+            "timings",
+            json!({ "id": issue }),
+        )
+        .await,
+    )
+    .unwrap();
+    t["goals"][0]["spans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["kind"] == "prepare")
+        .cloned()
+        .unwrap_or_else(|| panic!("no prepare span in {t}"))
+}
+
+/// A group's worktree is prepared on the Mac, outside any sandbox, before its first session starts (issue 5b16928c),
+/// and the run is a span in the goal's timings.
+#[tokio::test]
+async fn a_group_start_prepares_its_worktree() {
+    let a = setup().await;
+    let (goal, _) = ready_groups(&a).await;
+    prepare_script(
+        &a,
+        "mkdir -p .scratch && echo prepared > .scratch/prepared\n",
+    );
+    let session = start_group_planning(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    assert_eq!(
+        std::fs::read_to_string(wt.join(".scratch/prepared"))
+            .ok()
+            .as_deref(),
+        Some("prepared\n")
+    );
+    assert_eq!(prepare_span(&a, &goal, &session).await["outcome"], "passed");
+}
+
+/// A prepare that fails is noted in the brief, with its output, and the plan session starts anyway. It runs without the
+/// session's secrets through `verify_command`, which `verify_runs_without_the_sessions_environment` guards.
+#[tokio::test]
+async fn a_failing_prepare_is_noted_in_the_brief_and_the_start_goes_on() {
+    let a = setup().await;
+    let (goal, slug) = ready_groups(&a).await;
+    prepare_script(&a, "echo npm ci failed here\nexit 1\n");
+    let session = start_group_planning(&a, &goal, 1).await;
+    session_until(&a.base, &session, |s| s["purpose"] == "plan").await;
+    let brief = std::fs::read_to_string(
+        worktree(&a, &goal, 1)
+            .join(".anvil-goals")
+            .join(&slug)
+            .join("brief.md"),
+    )
+    .unwrap();
+    assert!(brief.contains("npm ci failed here"), "{brief}");
+    assert_eq!(prepare_span(&a, &goal, &session).await["outcome"], "failed");
+}
+
 #[tokio::test]
 async fn one_shot_draft_step_lines_become_the_groups_steps() {
     let a = setup().await;
