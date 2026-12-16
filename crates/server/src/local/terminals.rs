@@ -122,18 +122,22 @@ pub enum Purpose {
     /// A group's review session (.ai/review-session.md): started by finish_group in the group's worktree, fenced like
     /// setup (it changes no files and builds nothing), reviewing the group's own commits and facts.
     Review,
+    /// A goal's PR description session: started when its last group closes, in its worktree, fenced like review. It
+    /// reads the PR's whole diff and writes the description once, through write_pr_description.
+    Describe,
     /// A repository's session: one per CLI per repository, started by the reader, driving goals and groups itself.
     Repo,
 }
 
 impl Purpose {
-    pub const ALL: [Purpose; 7] = [
+    pub const ALL: [Purpose; 8] = [
         Purpose::Ordinary,
         Purpose::Issue,
         Purpose::Setup,
         Purpose::Plan,
         Purpose::Group,
         Purpose::Review,
+        Purpose::Describe,
         Purpose::Repo,
     ];
 
@@ -145,6 +149,7 @@ impl Purpose {
             Purpose::Plan => "plan",
             Purpose::Group => "group",
             Purpose::Review => "review",
+            Purpose::Describe => "describe",
             Purpose::Repo => "repo",
         }
     }
@@ -1039,6 +1044,7 @@ impl TerminalsServer {
                  FROM review_sessions rs JOIN goals g ON g.id = rs.goal_id WHERE rs.session_id = terminals.id LIMIT 1) \
              END, CASE purpose WHEN 'issue' THEN 'New ' || COALESCE(NULLIF(issue_type, ''), 'issue') \
                WHEN 'setup' THEN 'Goal setup' WHEN 'group' THEN 'Group' WHEN 'plan' THEN 'Group plan' WHEN 'review' THEN 'Review session' \
+               WHEN 'describe' THEN 'PR description' \
                WHEN 'repo' THEN 'Repository: ' || replace(cwd, rtrim(cwd, replace(cwd, '/', '')), '') ELSE '' END) \
              , notify, \
              COALESCE((SELECT g.cwd FROM goals g WHERE g.session_id = terminals.id), \

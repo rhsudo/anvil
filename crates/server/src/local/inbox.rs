@@ -490,6 +490,7 @@ async fn sender(
                 }
             }
             Purpose::Issue => ("New issue session".into(), String::new()),
+            Purpose::Describe => ("PR description session".into(), String::new()),
             // A repository session may drive a goal itself: the group it runs (group_start), else the goal it sets up
             // (goal_create, continue_here).
             _ => {

@@ -139,7 +139,7 @@ mod tests {
     #[test]
     fn every_issue_and_goal_write_is_recorded_and_nothing_is_deleted() {
         let tables = regex::Regex::new(
-            r"(UPDATE|INSERT INTO|DELETE FROM) (issues|issue_stages|issue_evidence|goals|goal_\w+|review_sessions|events)\b",
+            r"(UPDATE|INSERT INTO|DELETE FROM) (issues|issue_stages|issue_evidence|goals|goal_\w+|review_sessions|describe_sessions|events)\b",
         )
         .unwrap();
         let start = regex::Regex::new(r"^\s*(pub(\(\w+\))? )?(async )?fn ").unwrap();
@@ -153,6 +153,7 @@ mod tests {
                 include_str!("goals/group/finish.rs"),
             ),
             ("goals/review.rs", include_str!("goals/review.rs")),
+            ("goals/describe.rs", include_str!("goals/describe.rs")),
         ] {
             let code = source.split("#[cfg(test)]").next().unwrap_or_default();
             let mut functions: Vec<String> = vec![];

@@ -279,7 +279,7 @@ pub async fn plan(
     use crate::local::terminals::Purpose;
     match mcp.terminals.purpose_state(session).await {
         Ok(Some((Purpose::Plan, _))) => {}
-        Ok(Some((Purpose::Setup | Purpose::Group | Purpose::Review, _))) => {
+        Ok(Some((Purpose::Setup | Purpose::Group | Purpose::Review | Purpose::Describe, _))) => {
             return json!({ "decision": "approved", "feedback": "" });
         }
         _ => return json!({}),
@@ -453,6 +453,11 @@ fn tools_for(purpose: crate::local::terminals::Purpose) -> Vec<Tool> {
         // to read and ask.
         Purpose::Review => {
             tools.push(record_review_tool());
+            tools.extend(ledger_tools());
+            return tools;
+        }
+        Purpose::Describe => {
+            tools.push(write_pr_description_tool());
             tools.extend(ledger_tools());
             return tools;
         }
@@ -815,6 +820,15 @@ fn group_tools() -> Vec<Tool> {
 }
 
 /// A review session's one tool (.ai/review-session.md).
+fn write_pr_description_tool() -> Tool {
+    tool(
+        "write_pr_description",
+        "The goal's pull request description, once: `body` is the markdown for an outside reader. Anvil writes it to \
+         the PR, adds the forge issue's `Closes` line, takes `WIP:` off the title and ends this session.",
+        json!({ "type": "object", "properties": { "body": { "type": "string" } }, "required": ["body"] }),
+    )
+}
+
 fn record_review_tool() -> Tool {
     tool(
         "record_review",
@@ -1034,7 +1048,7 @@ fn ledger_tools() -> Vec<Tool> {
         tool(
             "pr_comment",
             "Comment on your goal's pull request (markdown): Anvil posts it on Forgejo. No session edits a PR's title or \
-             description: Anvil writes those, and each group's report is its own comment.",
+             description: Anvil writes those, and a group's report stays on the goal page.",
             json!({ "type": "object", "properties": { "body": { "type": "string" } }, "required": ["body"] }),
         ),
         tool(
@@ -1241,6 +1255,16 @@ impl Mcp {
                 | "record_verdicts"
         ) {
             return self.call_group_tool(&name, request, session).await;
+        }
+        if name == "write_pr_description" {
+            let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
+            return match self.write_pr_description(&args, &session).await {
+                Ok(t) => text(t),
+                Err(AppError::Invalid(m) | AppError::Precondition(m)) => {
+                    Ok(CallToolResult::error(vec![ContentBlock::text(m)]).into())
+                }
+                Err(e) => Err(McpError::internal_error(format!("{e:?}"), None)),
+            };
         }
         if name == "record_review" {
             let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
@@ -1801,6 +1825,26 @@ impl Mcp {
             .await?;
         self.end_after_answer(session);
         Ok("recorded: the group's session answers your findings. Stop here: Anvil ends this session.".into())
+    }
+
+    async fn write_pr_description(
+        &self,
+        args: &serde_json::Value,
+        session: &str,
+    ) -> Result<String, AppError> {
+        if !self
+            .is_one_of(session, &[crate::local::terminals::Purpose::Describe])
+            .await
+        {
+            return Err(AppError::Precondition(
+                "write_pr_description works only in a PR description session started by Anvil."
+                    .into(),
+            ));
+        }
+        let body = args["body"].as_str().unwrap_or_default();
+        self.goals.write_description(session, body).await?;
+        self.end_after_answer(session);
+        Ok("written: the pull request has its description and is out of WIP. Stop here: Anvil ends this session.".into())
     }
 
     /// Ends `session` (closed) a moment from now, so the tool's answer reaches it first.
@@ -2518,7 +2562,7 @@ fn goal_status(
         out += &format!("issue {}: {}\n", g.issue_id, g.issue_title);
     }
     let mut next = None;
-    // The goal's PR waits on the reader once no group is left to run: its last close took `WIP:` off.
+    // The goal's PR waits on the reader once no group is left to run.
     let left = got
         .groups
         .iter()

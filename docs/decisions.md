@@ -441,16 +441,28 @@ Supersedes the local tests, the base run and Skip above (goal anvil-does-the-upk
   approval and merge. *Superseded 2026-12-13 for goals with facts:* the last close hands over to the goal's verifier,
   and only its approval takes `WIP:` off (A verifier per goal, below). *Restored 2026-12-15:* every goal's last close
   takes `WIP:` off again, and Anvil posts "Ready to merge: <goal>" to the inbox (A group's review is a review session).
+  *Superseded 2026-12-16 (ANVI-245):* every close keeps `WIP:`; the goal's describe session takes it off when it writes
+  the description. The last close of a goal with a PR starts that session (`Purpose::Describe`, read-only like review,
+  on the review session's CLI and model, briefed with `git diff <merge-base of the PR's target and head>..<head>`, the
+  findings judged Not a bug / Intended and the groups' finish notes). Its `write_pr_description` writes the body, the
+  forge issue's `Closes` line and the title without `WIP:` in one edit, records `pr_described`, and only then posts
+  "Ready to merge". Its table, `describe_sessions`, is the Goals actor's. A goal without a PR is ready to merge at its
+  last close as before. *Known limits:* the kept findings are read from free markdown by their verdict words (the
+  lasting fix is `record_verdicts` storing each verdict as an enum); a describe session that crashes and is never
+  cancelled sends no "ended without writing" notice, it only shows `crashing` in the dock.
 - *Checkpoints.* Each group's review stage is its checkpoint: commits (`base..head`, no merges), CI at its head, the
   findings, the verdicts and the fixes. The goal page shows it as `checkpoint N`; the PR's description lists every
-  group's under `## Checkpoints`.
+  group's under `## Checkpoints`. *Superseded 2026-12-16 (ANVI-245):* checkpoints stay on the goal page only.
 - *Start goal.* The goal page has no per-group Start: "Start goal with Claude Code" / "Start with pi" before any group
   ran, "Resume goal with Claude Code" / "Resume with pi" after, both for the next group that can start while none runs.
 - **The PR's description is the goal, written once** (issue 1c06f9e1, 2026-12-13): the goal, its groups, its facts and
   the issue's line, from the PR's opening. Each group's report (notes, steps, facts, deviations, corrections, review
   checkpoint) is a comment posted when it closes. Anvil reads the PR before writing and edits only what changed (the
   title); the description changes once more, in the same edit that takes `WIP:` off, to `Closes` the issues. Every PR
-  edit starts its CI again, so a group's finish used to run it twice.
+  edit starts its CI again, so a group's finish used to run it twice. *Superseded 2026-12-16 (ANVI-245):* while WIP the
+  description is a placeholder (the goal's title, one line on what is built, and `Closes #N` for a one-group goal or
+  `Part of #N`); no group posts a report. `sync_pr` writes the body only over one that isn't its own (empty, the old
+  start placeholder or an old goal body), so the description written at the end is never overwritten.
 
 ## One session per repository (decided 2026-12-08)
 
@@ -922,7 +934,7 @@ requests pages' AI review, and running it by tool or code, are unchanged.
   page's rounds; `GetGoalResponse` field 9 reserved; the `verify_rounds` table stays as unread history). Migration 0050
   ends a running verifier's row and moves a verifier-approved goal's last `finished_head` to the head it approved; the
   next Anvil stops any helper session whose row has ended. Every close of a goal's last group (finish_group's, the
-  reader's, `group_close`) writes the PR's title without `WIP:`, pushed commits or not, and Anvil posts "Ready to merge:
+  reader's, `group_close`) writes the PR's title without `WIP:` (*superseded 2026-12-16, ANVI-245:* it keeps `WIP:`), pushed commits or not, and Anvil posts "Ready to merge:
   <goal>"; the merge gate checks the PR's head is the one the last group finished at (`goal_groups.finished_head`),
   which its review read. Its UI build folder (`ANVIL_BUILD_OUT`) went with it. *Known limit:* a later group can break an earlier group's
   fact unseen by review; the full CI run is the guard. `buf breaking` checks `WIRE_JSON`, so a removed RPC or a

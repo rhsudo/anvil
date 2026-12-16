@@ -124,47 +124,6 @@ fn stage_markdown(n: i64, j: &Value) -> String {
     md
 }
 
-/// `md` with its headings one level down; a fenced code block's lines (a shell comment) are kept as they are.
-fn demoted(md: &str) -> String {
-    let mut fenced = false;
-    md.lines()
-        .map(|l| {
-            if l.trim_start().starts_with("```") {
-                fenced = !fenced;
-            }
-            if !fenced && l.starts_with('#') {
-                format!("#{l}\n")
-            } else {
-                format!("{l}\n")
-            }
-        })
-        .collect()
-}
-
-/// The PR description's checkpoints: each group's last review stage, in order, its headings one level down under the
-/// PR's own.
-pub(super) fn checkpoints(got: &GetGoalResponse, only: i64) -> String {
-    let mut out = String::new();
-    for g in got.groups.iter().filter(|g| i64::from(g.n) == only) {
-        let n = i64::from(g.n);
-        let Some(j) = got
-            .stages
-            .iter()
-            .filter(|s| s.stage == "review")
-            .filter_map(|s| serde_json::from_str::<Value>(&s.json).ok())
-            .rfind(|j| j["group"] == n)
-        else {
-            continue;
-        };
-        out += &demoted(&stage_markdown(n, &j));
-        out.push('\n');
-    }
-    if out.is_empty() {
-        return out;
-    }
-    format!("## Checkpoints\n\n{out}")
-}
-
 /// A group's finish state as the goal page shows it, from its `finishing, finished_head, base_fails, skips`
 /// columns: what runs now, whether it may Close, the commands the reader may skip, and the skips with their reasons.
 pub(in crate::local::goals) fn shown(
@@ -626,16 +585,6 @@ impl GoalsServer {
         write_finishing(&self.pool, &self.ledger, actor, goal, n, phase).await
     }
 
-    /// The goal's PR text while group `n` finishes: `WIP:` until its close (one group's goal too: its PR opened as
-    /// `WIP:`, and only the last close may take that off).
-    async fn wip_pr_text(&self, goal: &str, n: i64) -> Result<Pr, AppError> {
-        let mut pr = self.pr_text(goal, n).await?;
-        if !pr.title.starts_with("WIP: ") {
-            pr.title = format!("WIP: {}", pr.title);
-        }
-        Ok(pr)
-    }
-
     async fn finish_begin(&mut self, session: &str, notes: &str) -> Result<Job, AppError> {
         let r = self.running(session).await?;
         if !self.has_steps(&r.goal, r.n).await? {
@@ -718,7 +667,7 @@ impl GoalsServer {
         // The PR's text at the push, with the notes just kept: still `WIP:`, as the goal isn't done until this group
         // closes.
         let pr = match written {
-            Ok(()) => self.wip_pr_text(&r.goal, r.n).await,
+            Ok(()) => self.pr_text(&r.goal, r.n).await,
             Err(e) => Err(e),
         };
         let pr = match pr {
@@ -1089,14 +1038,5 @@ mod tests {
                 && at("- Fix a") > 0
         );
         assert!(stage_markdown(1, &json!({ "findings": "" })).contains("found nothing"));
-    }
-
-    #[test]
-    fn a_checkpoint_in_the_pr_demotes_headings_but_not_code() {
-        let md = "## Group 1\n\n```sh\n# a comment\n```\n### Review\n";
-        assert_eq!(
-            demoted(md),
-            "### Group 1\n\n```sh\n# a comment\n```\n#### Review\n"
-        );
     }
 }

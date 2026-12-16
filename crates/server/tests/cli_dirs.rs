@@ -83,6 +83,12 @@ fn anvil_installs_its_skill_and_mcp_entry_in_its_own_directories_and_keeps_every
             reviewer.contains("name: reviewer") && reviewer.contains("record_review"),
             "{kind}"
         );
+        let describer =
+            std::fs::read_to_string(root.join(kind).join("skills/describer/SKILL.md")).unwrap();
+        assert!(
+            describer.contains("name: describer") && describer.contains("write_pr_description"),
+            "{kind}"
+        );
         assert!(!root.join(kind).join("skills/verifier").exists(), "{kind}");
     }
     // pi's plan mode for group sessions (`--plan`), which pi has only from an extension.
@@ -477,6 +483,7 @@ fn a_pi_purpose_session_gets_its_sandbox_with_the_checkout_denied_only_in_setup(
         (Purpose::Setup, true),
         (Purpose::Plan, true),
         (Purpose::Review, true),
+        (Purpose::Describe, true),
         (Purpose::Group, false),
     ] {
         let (named, sandbox) = get(purpose);
