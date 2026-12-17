@@ -8,6 +8,9 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { queue } from './api.ts';
 	import { prParams } from './links.ts';
+	import { onMount } from 'svelte';
+	import AdapterHint from './AdapterHint.svelte';
+	import { ai, aiOff, loadAi } from './ai.svelte.ts';
 	import type { DailyBriefing } from '../client/anvil/v1/queue_pb.ts';
 
 	let { daily, canRun, running, runError }: { daily: DailyBriefing; canRun: boolean; running: boolean; runError: string } = $props();
@@ -15,6 +18,7 @@
 	// Regenerate is Brief all: it briefs the queue's PRs that are missing or out of date, then writes this again. Only
 	// when asked (invariant 6); its progress and Cancel show on Pull requests.
 	let error = $state('');
+	onMount(() => void loadAi());
 	async function regenerate() {
 		try {
 			await queue.briefAll({});
@@ -36,11 +40,12 @@
 	<!-- 36px, as the Files and Diff titles, so the button clears the title's lines. -->
 	<div class="contents [&>*]:h-9">
 	<PaneTitle title="Briefing">
-		<button type="button" class={btn()} disabled={!canRun || running} title={canRun ? undefined : 'No PRs on Pull requests to brief'} onclick={regenerate}
+		{#if !aiOff()}<button type="button" class={btn()} disabled={!canRun || running} title={canRun ? undefined : 'No PRs on Pull requests to brief'} onclick={regenerate}
 			>{running ? 'Writing…' : 'Regenerate'}</button
-		>
+		>{/if}
 	</PaneTitle>
 	</div>
+	{#if aiOff()}<AdapterHint text="Briefings are off: no model is set up." section="ai" caption={ai.unavailable} />{/if}
 	{#if error || runError}<p role="alert" class="m-0 px-3 pt-2 text-[length:var(--type-caption)] text-[var(--ds-danger)]">{error || runError}</p>{/if}
 	<div class="px-3 py-3">
 		<p class="m-0 whitespace-pre-wrap text-[13.5px] leading-relaxed">{daily.summary}</p>

@@ -162,7 +162,7 @@ test.setTimeout(240_000);
 test.use({ actionTimeout: 30_000 });
 
 async function signIn(page: Page) {
-	await page.goto('/');
+	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(base);
 	await page.getByRole('button', { name: 'Save' }).first().click();
 	// The token is checked against the saved base URL: wait for the save.

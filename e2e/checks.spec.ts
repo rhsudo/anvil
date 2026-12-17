@@ -131,7 +131,7 @@ test.beforeAll(async () => {
 test.afterAll(() => forgejo.close());
 
 async function signIn(page: Page) {
-	await page.goto('/');
+	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(base);
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();

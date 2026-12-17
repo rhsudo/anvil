@@ -103,7 +103,7 @@ test.beforeAll(async () => {
 test.afterAll(() => forgejo.close());
 
 async function signIn(page: Page) {
-	await page.goto('/');
+	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(base);
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status')).toHaveText('Saved');
@@ -163,7 +163,7 @@ test('a PR older than the inactivity setting is hidden until the setting allows 
 
 	// The setting is shared by every spec: each save is confirmed, and 30 comes back whatever happens.
 	const inactivity = async (days: string) => {
-		await page.goto('/');
+		await page.goto('/?section=forgejo');
 		await page.getByLabel(/Hide PRs not updated for/).fill(days);
 		await page.getByLabel(/Hide PRs not updated for/).press('Enter');
 		await expect(page.getByRole('status')).toHaveText('Saved');

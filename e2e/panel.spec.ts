@@ -27,7 +27,7 @@ async function settings(page: Page, command: string, base: string) {
 	await page.goto('/?section=terminals');
 	await page.getByLabel('Claude Code command').fill(command);
 	await page.getByLabel('pi command').fill(command);
-	await page.getByRole('link', { name: 'Connection', exact: true }).click();
+	await page.getByRole('link', { name: 'Forgejo', exact: true }).click();
 	await page.getByLabel('Forgejo base URL').fill(base);
 	await page.getByRole('button', { name: 'Save', exact: true }).first().click();
 	await expect(page.getByRole('status').filter({ hasText: 'Saved' }).first()).toBeVisible();
@@ -39,7 +39,7 @@ const repoPick = (page: Page) => panel(page).getByRole('combobox', { name: 'Repo
 const screen = (page: Page) => panel(page).getByTestId('terminal').locator('.xterm-rows');
 
 test('the repository session follows the page, starts, resumes, adds a repository and keeps its place', async ({ page }) => {
-	await page.goto('/');
+	await page.goto('/?section=forgejo');
 	const before = await page.getByLabel('Forgejo base URL').inputValue();
 	await settings(page, fake, FORGE);
 	const a = repo('panel-a-');
@@ -107,7 +107,7 @@ test('the repository session follows the page, starts, resumes, adds a repositor
 });
 
 test('a repository session per CLI: Start with pi beside Claude Code, and the picker switches the panel between them', async ({ page }) => {
-	await page.goto('/');
+	await page.goto('/?section=forgejo');
 	const before = await page.getByLabel('Forgejo base URL').inputValue();
 	await settings(page, fake, FORGE);
 	const a = repo('panel-cli-');

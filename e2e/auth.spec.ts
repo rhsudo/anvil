@@ -25,7 +25,7 @@ test.beforeAll(async () => {
 test.afterAll(() => forgejo.close());
 
 test('sign in with a token, survive a reload, sign out', async ({ page }) => {
-	await page.goto('/');
+	await page.goto('/?section=forgejo');
 	const auth = page.getByTestId('auth');
 	await expect(auth).toHaveText('Not signed in');
 
@@ -54,7 +54,7 @@ test('sign in with a token, survive a reload, sign out', async ({ page }) => {
 });
 
 test('saving a different base URL signs out', async ({ page }) => {
-	await page.goto('/');
+	await page.goto('/?section=forgejo');
 	const auth = page.getByTestId('auth');
 	await page.getByLabel('Forgejo base URL').fill(forgejoUrl);
 	await page.getByRole('button', { name: 'Save' }).click();

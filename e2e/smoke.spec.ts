@@ -11,7 +11,7 @@ test('page talks to the service: unary call, event stream, saved setting', async
 	const first = Number(await tick.textContent());
 	await expect.poll(async () => Number(await tick.textContent())).toBeGreaterThan(first);
 
-	await page.getByRole('link', { name: 'Connection', exact: true }).click();
+	await page.getByRole('link', { name: 'Forgejo', exact: true }).click();
 	await page.getByLabel('Forgejo base URL').fill('https://forge.example');
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status')).toHaveText('Saved');
@@ -81,7 +81,7 @@ test('model and thinking save together, a model pi no longer has still shows, a 
 		route.fulfill({ status: 500, json: { code: 'internal', message: 'disk full' } })
 	);
 	await expect(combobox(page, 'Model')).toBeEnabled();
-	await page.getByRole('link', { name: 'Connection', exact: true }).click();
+	await page.getByRole('link', { name: 'Forgejo', exact: true }).click();
 	await page.getByLabel(/Hide PRs not updated for/).fill('7');
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status')).toContainText('Not saved:');

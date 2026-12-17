@@ -9,6 +9,7 @@
 	import { guide } from '#lib/api.ts';
 	import DiffLayoutBar from '#lib/DiffLayoutBar.svelte';
 	import PiLog from '#lib/PiLog.svelte';
+	import AdapterHint from '#lib/AdapterHint.svelte';
 	import Editor from '#lib/Editor.svelte';
 	import { markJump } from '#lib/here.ts';
 	import { startRequest } from '#lib/optimistic.ts';
@@ -309,7 +310,7 @@
 			<h2 class="font-medium">{current ? 'Write a new guide' : 'Write a guide for this PR'}</h2>
 			<p class={caption}>pi reads the changes and orders them into sections: the heart of the change first, glue last.</p>
 			{#if setupError}<p role="alert" class="text-[var(--ds-danger)]">{setupError}</p>{/if}
-			{#if setup?.unavailable}<p role="alert" class="text-[var(--ds-danger)]">{setup.unavailable}</p>{/if}
+			{#if setup?.unavailable}<AdapterHint text="Guides are off: no model is set up." section="ai" caption={setup.unavailable} />{/if}
 			{#if !setup && !setupError}<p class={caption} role="status">Reading the PR…</p>{/if}
 			{#if options && setup && !setup.unavailable}
 				<div class="flex flex-col gap-1.5">

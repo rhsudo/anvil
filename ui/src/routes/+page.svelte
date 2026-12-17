@@ -1,9 +1,10 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { agent, auth, health, settings } from '#lib/api.ts';
+	import { auth, health, settings } from '#lib/api.ts';
 	import ItsaplanSignIn from '#lib/ItsaplanSignIn.svelte';
+	import { itsaplan } from '#lib/itsaplan.svelte.ts';
+	import { ai, loadAi } from '#lib/ai.svelte.ts';
 	import { server, watchHealth } from '#lib/health.svelte.ts';
-	import type { Model } from '../client/anvil/v1/agent_pb.ts';
 	import { ConnectError } from '@connectrpc/connect';
 	import type { AuthStatus } from '../client/anvil/v1/auth_pb.ts';
 	import { AgentKind, type CodeIntelligence, type Settings, type WatchSessionToolsResponse } from '../client/anvil/v1/settings_pb.ts';
@@ -22,8 +23,8 @@
 	let logDays = $state('');
 	let logMb = $state('');
 	/** Defaults for a new chat, from the models pi lists; why pi is unavailable, if it is. */
-	let models = $state<Model[]>([]);
-	let piUnavailable = $state('');
+	const models = $derived(ai.models);
+	const piUnavailable = $derived(ai.unavailable);
 	let aiModel = $state('');
 	let aiThinking = $state('');
 	const aiLevels = $derived(models.find((m) => m.id === aiModel)?.thinking ?? []);
@@ -121,14 +122,15 @@
 	}
 
 	const sections: SettingsSection[] = [
-		{ title: 'Connection' },
-		{ title: 'itsaplan', description: 'A project tracker with docs. Signed in, the sidebar shows its projects, and a repository on Local can be linked to one of them.' },
+		{ title: 'Adapters', description: 'Each adds a service to Anvil. Anvil works with none of them: issues, Local PRs, checks, goals and the editor live on this machine.' },
+		{ title: 'Forgejo', description: 'Optional. Your pull requests and their reviews on a Forgejo server, beside Local PRs.' },
+		{ title: 'itsaplan', description: 'Optional. A project tracker with docs. Signed in, the sidebar shows its projects, and a repository on Local can be linked to one of them.' },
 		{
 			title: 'Job logs',
 			description:
 				"Anvil keeps each completed job's log so it is not read from Forgejo again. Leave both empty to keep every log; set either to remove the oldest first."
 		},
-		{ title: 'AI' },
+		{ title: 'AI', description: 'Optional. AI reviews, guides, chats and briefings run through pi, with your models.' },
 		{ title: 'Briefings', description: 'Briefings are written only when you ask: Brief all on the queue, or Brief on a row.' },
 		{
 			title: 'Terminals',
@@ -151,7 +153,7 @@
 
 	// Unsaved edits: each Save-backed section's fields against what was last loaded or saved (a typed token counts too).
 	const fields = (): Record<string, string[]> => ({
-		Connection: [baseUrl, watched, inactivityDays],
+		Forgejo: [baseUrl, watched, inactivityDays],
 		'Job logs': [logDays, logMb],
 		AI: [aiModel, aiThinking, modelCalls, reviewMinutes, reviewCli, reviewModel],
 		Briefings: [briefModel, briefThinking],
@@ -161,7 +163,7 @@
 	let baseline = $state<Record<string, string>>({});
 	const unsaved = $derived.by(() => {
 		const now = snapshot();
-		return new Set(loaded ? Object.keys(now).filter((k) => now[k] !== baseline[k] || (k === 'Connection' && token !== '')) : []);
+		return new Set(loaded ? Object.keys(now).filter((k) => now[k] !== baseline[k] || (k === 'Forgejo' && token !== '')) : []);
 	});
 	beforeNavigate((nav) => {
 		if (!unsaved.size || nav.to?.url.pathname === page.url.pathname) return;
@@ -174,6 +176,26 @@
 				? `Signed in as ${authStatus.login} · Forgejo ${authStatus.forgejoVersion}`
 				: authStatus?.problem || (authStatus?.hasToken ? '' : 'Not signed in'))
 	);
+
+	// Settings › Adapters: each service, what it adds and its state; the section slug sets it up (none: not available).
+	const adapters = $derived([
+		{ id: 'forgejo', name: 'Forgejo', adds: 'Remote pull requests, their reviews and CI from a Forgejo server.', state: authStatus?.hasToken ? authLine : 'Not set up', section: 'forgejo' },
+		{ id: 'github', name: 'GitHub', adds: 'Pull requests on GitHub, with several accounts signed in at once.', state: 'Not available yet', section: '' },
+		{
+			id: 'itsaplan',
+			name: 'itsaplan',
+			adds: 'A project tracker with docs: its projects in the sidebar, linked to a repository.',
+			state: itsaplan.status?.signedIn ? `Signed in${itsaplan.status.userName ? ` as ${itsaplan.status.userName}` : ''}` : 'Not set up',
+			section: 'itsaplan'
+		},
+		{
+			id: 'models',
+			name: 'Models',
+			adds: 'AI reviews, guides, chats and briefings through pi.',
+			state: models.length ? `${models.length} ${models.length === 1 ? 'model' : 'models'}` : `Off${piUnavailable ? `: ${piUnavailable}` : ''}`,
+			section: 'ai'
+		}
+	]);
 
 	/** True when the call succeeded. */
 	async function authCall(call: () => Promise<{ status?: AuthStatus }>): Promise<boolean> {
@@ -212,10 +234,7 @@
 			settings.getSettings({}).then((r) => show(r.settings)),
 			authCall(() => auth.getAuth({}))
 		]).then(() => (loaded = true));
-		void agent.listModels({}).then(
-			(r) => ((models = r.models), (piUnavailable = r.unavailable)),
-			(e: Error) => (piUnavailable = e.message)
-		);
+		void loadAi();
 	});
 
 	function show(s: Settings | undefined) {
@@ -317,7 +336,20 @@
 		</nav>
 	<SettingsForm sections={[current]}>
 		{#snippet children(section: SettingsSection)}
-			{#if section.title === 'Connection'}
+			{#if section.title === 'Adapters'}
+				<ul class="m-0 grid list-none p-0" aria-label="Adapters">
+					{#each adapters as a (a.id)}
+						<li class="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 border-b border-[var(--ds-line)] py-3.5 font-sans" data-testid="adapter-{a.id}">
+							<span class="grid gap-0.5">
+								<span class="text-[13px] font-medium text-foreground">{a.name}</span>
+								<span class="text-[12px] leading-[1.45] text-muted-foreground">{a.adds}</span>
+								<span class="text-[12px] text-muted-foreground">{a.state}</span>
+							</span>
+							{#if a.section}<a class={btn()} href="{resolve('/')}?section={a.section}">Set up</a>{/if}
+						</li>
+					{/each}
+				</ul>
+			{:else if section.title === 'Forgejo'}
 				<TextField layout="row" form="settings-form" id="base-url" type="url" label="Forgejo base URL" bind:value={baseUrl} placeholder="https://forgejo.example" disabled={!loaded} />
 				<TextArea layout="row" form="settings-form" id="watched" label="Watched repositories" help="owner/name, one per line." bind:value={watched} disabled={!loaded} />
 				<TextField

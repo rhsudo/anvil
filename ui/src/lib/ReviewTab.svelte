@@ -8,6 +8,7 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { aiReview } from '#lib/api.ts';
 	import ChatView from '#lib/ChatView.svelte';
+	import AdapterHint from '#lib/AdapterHint.svelte';
 	import { commentable, comments, isLocal, loadThreads } from '#lib/comments.svelte.ts';
 	import { btn, fieldLabel, SelectField } from '@anvil/design-system';
 	import type { PrRef } from '#lib/review.svelte.ts';
@@ -189,7 +190,7 @@
 <div class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto {running ? 'pb-3' : 'pb-6'}" data-testid="ai-review">
 	{#if watchError}<p role="alert" class="text-[var(--ds-danger)]">{watchError}</p>{/if}
 	{#if setupError}<p role="alert" class="text-[var(--ds-danger)]">{setupError}</p>{/if}
-	{#if setup?.unavailable}<p role="alert" class="text-[var(--ds-danger)]">{setup.unavailable}</p>{/if}
+	{#if setup?.unavailable}<AdapterHint text="AI reviews are off: no model is set up." section="ai" caption={setup.unavailable} />{/if}
 
 	{#if running}
 		<!-- The run takes the tab's whole height, as the guide's does while it writes. -->

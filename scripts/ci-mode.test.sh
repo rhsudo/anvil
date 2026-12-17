@@ -51,4 +51,22 @@ touch "$probe_spec"
 plan=$(scripts/test-changed.sh -n HEAD)
 grep -q "npx playwright test $probe_spec" <<<"$plan" || { echo "a changed spec: want it alone, got: $plan" >&2; fail=1; }
 if grep -q playwright <<<"$(scripts/test-changed.sh -n --no-e2e HEAD)"; then echo "--no-e2e ran Playwright" >&2; fail=1; fi
+
+# The perf spec runs only on request: CI leaves a changed one out and says so; a local run (the container's too) runs
+# it with ANVIL_PERF set.
+perf=e2e/perf.spec.ts perf_copy=$(mktemp "${TMPDIR:-/tmp}/perf-spec.XXXXXX")
+cp "$perf" "$perf_copy"
+trap 'rm -f "$probe_spec" "$probe_shared"; cp "$perf_copy" "$perf"; rm -f "$perf_copy"' EXIT
+echo '// probe' >>"$perf"
+plan=$(env -u ANVIL_IN_CONTAINER CI=true scripts/test-changed.sh -n HEAD)
+if grep -q "perf.spec" <<<"$(grep playwright <<<"$plan")"; then echo "CI ran the perf spec: $plan" >&2; fail=1; fi
+grep -q "npx playwright test $probe_spec" <<<"$plan" || { echo "CI dropped the other specs with perf: $plan" >&2; fail=1; }
+grep -q 'not run in CI' <<<"$plan" || { echo "CI left perf out without saying so: $plan" >&2; fail=1; }
+rm -f "$probe_spec"
+plan=$(env -u ANVIL_IN_CONTAINER CI=true scripts/test-changed.sh -n HEAD)
+if grep -q 'npx playwright' <<<"$plan"; then echo "CI with only perf changed ran Playwright: $plan" >&2; fail=1; fi
+for local_env in "-u CI -u ANVIL_IN_CONTAINER" "CI=true ANVIL_IN_CONTAINER=1"; do
+  plan=$(env $local_env scripts/test-changed.sh -n HEAD)
+  grep -q "ANVIL_PERF=1 npx playwright test $perf" <<<"$plan" || { echo "local ($local_env): want the perf spec, got: $plan" >&2; fail=1; }
+done
 exit $fail

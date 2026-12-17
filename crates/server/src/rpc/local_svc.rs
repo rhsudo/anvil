@@ -19,6 +19,12 @@ impl LocalSvc {
             .map_err(app_error)?;
         for r in &mut repos {
             r.always_sync = synced.contains(&r.path);
+            // A repository Git can't read has no home to name.
+            if let Ok(crate::local::issues::PrHome::Forgejo(repo)) =
+                crate::local::issues::pr_home(&self.pool, &r.path).await
+            {
+                r.forgejo_repo = repo;
+            }
         }
         Ok(repos)
     }
@@ -73,6 +79,37 @@ impl LocalService for LocalSvc {
             .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(SetAlwaysSyncResponse::default())
+    }
+
+    async fn push_repo(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, PushRepoRequest>,
+    ) -> ServiceResult<PushRepoResponse> {
+        let r = request.to_owned_message();
+        let repo = crate::local::prs::main_checkout(r.path.trim())
+            .await
+            .map_err(app_error)?;
+        let pushed = self
+            .local_prs
+            .send(crate::local::prs::Push {
+                repo,
+                remotes: r.remotes,
+            })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(PushRepoResponse {
+            results: pushed
+                .into_iter()
+                .map(|(remote, done)| RemotePush {
+                    remote,
+                    error: done.err().unwrap_or_default(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        })
     }
 
     async fn run_local_checks(

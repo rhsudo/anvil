@@ -260,13 +260,25 @@ test('a group runs in its own worktree: steps through /mcp, a manual tick, and i
 		await expect(steps.getByTestId('step')).toHaveCount(1);
 		await expect(steps.getByTestId('step').first()).toContainText('Show a progress bar');
 
-		// Group done on group 1: nothing merged; group 2 goes on.
+		// The repository has no origin, so group 1's commits are on a Local PR: its merge is what makes the group done,
+		// so there is no Group done while it is open. Closed without a merge, Group done ends the group; group 2 goes on.
 		await page.getByRole('link', { name: 'Open the goal' }).click();
 		await expect(groups.first()).toContainText('closed');
 		await expect(groups.first()).toContainText('Deviation: The file holds one word');
 		await expect(groups.first()).toContainText('Notes: Adds made.txt.');
 		await groups.first().getByTestId('approved-draft').getByText('Approved plan').click();
 		await expect(groups.first().getByTestId('approved-draft')).toContainText('Make made.txt, then look at it');
+		const localPr = groups.first().getByRole('link', { name: /^Local PR / });
+		await expect(localPr).toBeVisible();
+		await expect(groups.first().getByRole('button', { name: 'Group done' })).toHaveCount(0);
+		const goalPage = page.url();
+		await localPr.click();
+		const side = page.getByTestId('pr-sidebar');
+		await side.getByRole('button', { name: 'Close', exact: true }).click();
+		await side.getByRole('button', { name: 'Close PR' }).click();
+		await expect(page.getByTestId('pr-state')).toHaveText('closed');
+		await page.goto(goalPage);
+		await expect(groups.first()).toContainText('Its PR was closed without a merge');
 		await groups.first().getByRole('button', { name: 'Group done' }).click();
 		await expect(groups.first()).toContainText('done');
 		await expect(groups.nth(1)).toContainText('running');
@@ -449,7 +461,7 @@ test.afterAll(() => forgejo.close());
 test('with origin on Forgejo, one PR and one session run both groups, each with its plan; its CI joins the history; its merge finishes group 1', async ({ page }) => {
 	test.setTimeout(240_000);
 	await setCommands(page, fake);
-	await page.goto('/?section=connection');
+	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(forge);
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();

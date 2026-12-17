@@ -9,12 +9,16 @@
 	import type { QueueFilters, QueueSnapshot } from '../client/anvil/v1/queue_pb.ts';
 	import { btn } from '@anvil/design-system';
 	import { resolve } from '$app/paths';
+	import { onMount } from 'svelte';
+	import AdapterHint from './AdapterHint.svelte';
+	import { ai, aiOff, loadAi } from './ai.svelte.ts';
 
 	let { s, edit }: { s: QueueSnapshot; edit: (change: Partial<QueueFilters>) => void } = $props();
 
 	const b = $derived(s.briefings);
 	const current = $derived(s.rows.find((r) => r.member?.url === b?.current)?.member);
 	let error = $state('');
+	onMount(() => void loadAi());
 
 	async function call(fn: () => Promise<unknown>) {
 		try {
@@ -49,6 +53,8 @@
 				>Briefing {Math.min(b.done + 1, b.total)}/{b.total}{current ? ` · #${current.number}` : ''}…</span
 			>
 			<button type="button" class={btn('ghost')} onclick={() => call(() => queue.cancelBriefing({}))}>Cancel</button>
+		{:else if aiOff()}
+			<AdapterHint text="Briefings are off: no model is set up." section="ai" caption={ai.unavailable} />
 		{:else}
 			<button type="button" class={btn('primary')} disabled={!s.rows.length} onclick={() => call(() => queue.briefAll({}))}>{label}</button>
 			<a class="text-[length:var(--type-caption)] text-muted-foreground hover:text-foreground hover:underline" href={resolve('/overview')}>Briefing → Overview</a>

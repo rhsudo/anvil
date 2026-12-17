@@ -96,7 +96,7 @@ test.beforeAll(async () => {
 test.afterAll(() => forgejo.close());
 
 async function signIn(page: Page) {
-	await page.goto('/');
+	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(base);
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status')).toHaveText('Saved');
@@ -268,7 +268,7 @@ test('the shell: the title bar spans the window, and its tabs start past the tra
 test('the shell: a page taller than the window keeps its bottom space when scrolled to the end', async ({ page }) => {
 	await signIn(page);
 	await page.setViewportSize({ width: 1280, height: 360 });
-	await page.goto('/');
+	await page.goto('/?section=forgejo');
 	const gap = await page.locator('main').first().evaluate((main) => {
 		const scroller = [...main.querySelectorAll<HTMLElement>('*')].find((e) => getComputedStyle(e).overflowY === 'auto' && e.scrollHeight > e.clientHeight);
 		if (!scroller) return -1;

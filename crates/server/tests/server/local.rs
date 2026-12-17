@@ -405,6 +405,57 @@ async fn repositories_list_their_worktrees_with_counts() {
 }
 
 #[tokio::test]
+async fn a_repository_with_no_origin_lists_no_remotes_and_its_local_default() {
+    let l = setup().await;
+    l.ok(
+        "LocalService/AddRepo",
+        json!({"path": l.repo.display().to_string()}),
+    )
+    .await;
+    let v = l.ok("LocalService/GetLocal", json!({})).await;
+    let repo = &v["repos"][0];
+    assert!(
+        repo.get("remotes")
+            .is_none_or(|r| r.as_array().unwrap().is_empty()),
+        "{repo}"
+    );
+    assert_eq!(repo["defaultBranch"], "main");
+    assert!(
+        repo.get("forgejoRepo").is_none_or(|r| r == ""),
+        "PRs open on Local: {repo}"
+    );
+}
+
+#[tokio::test]
+async fn remotes_are_listed_without_credentials() {
+    let l = setup().await;
+    git(
+        &l.repo,
+        &["remote", "add", "origin", "https://example.invalid/o/r.git"],
+    );
+    git(
+        &l.repo,
+        &[
+            "remote",
+            "set-url",
+            "--push",
+            "origin",
+            "https://u:sekrit@example.invalid/o/r.git",
+        ],
+    );
+    l.ok(
+        "LocalService/AddRepo",
+        json!({"path": l.repo.display().to_string()}),
+    )
+    .await;
+    let v = l.ok("LocalService/GetLocal", json!({})).await;
+    let remotes = &v["repos"][0]["remotes"];
+    assert_eq!(remotes[0]["name"], "origin");
+    assert_eq!(remotes[0]["url"], "https://example.invalid/o/r.git");
+    assert!(!v.to_string().contains("sekrit"), "{v}");
+}
+
+#[tokio::test]
 async fn a_repositorys_config_never_runs_a_command() {
     let l = setup().await;
     let marker = l.repo.parent().unwrap().join("ran");
