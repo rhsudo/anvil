@@ -88,6 +88,8 @@ pub struct Actors {
     pub terminals: local::terminals::Terminals,
     pub issues: local::issues::Issues,
     pub goals: local::goals::Goals,
+    /// Local checks: the one owner of their runs and jobs.
+    pub local_checks: Handle<local::checks::LocalChecks>,
     /// Local PRs: the one owner of their tables.
     pub local_prs: Handle<local::prs::LocalPrs>,
     pub inbox: local::inbox::Inbox,
@@ -167,20 +169,36 @@ pub async fn start_actors_with(
     let guides = ai::guide::Guides::new(pool.clone(), agent.clone(), pr.clone());
     let runs_sup = Handle::<Supervisor>::new();
     let local_prs = Handle::<local::prs::LocalPrs>::new();
+    let local_checks = Handle::<local::checks::LocalChecks>::new();
     let root = Root::start(
         ROOT_FLAGS,
         vec![
             ChildSpec::worker("event_bus", &bus, tick_every),
             ChildSpec::worker("settings", &settings, pool.clone()),
             // Local PRs start later: the forges hold their handle, made above.
-            ChildSpec::worker("forges", &forges, (settings.clone(), local_prs.clone())),
+            ChildSpec::worker(
+                "forges",
+                &forges,
+                (settings.clone(), local_prs.clone(), local_checks.clone()),
+            ),
             ChildSpec::worker("auth", &auth, pool.clone()),
+            // Before Local PRs, whose merge gate asks it. It posts to the inbox, which starts later, only off the loop.
+            ChildSpec::worker(
+                "local_checks",
+                &local_checks,
+                (pool.clone(), inbox.clone(), data_dir.clone()),
+            ),
             // Before the queue, whose first sync reads it. It holds the queue's and Goals' handles, made above, and
             // calls them only on a change or a merge, once they run.
             ChildSpec::worker(
                 "local_prs",
                 &local_prs,
-                (pool.clone(), goals.clone(), queue.clone()),
+                (
+                    pool.clone(),
+                    goals.clone(),
+                    queue.clone(),
+                    local_checks.clone(),
+                ),
             ),
             agent.child_spec(),
             ChildSpec::worker(
@@ -252,6 +270,7 @@ pub async fn start_actors_with(
         forges,
         goals,
         local_prs,
+        local_checks,
         inbox,
         terminals,
         issues,
@@ -316,6 +335,7 @@ pub fn app(actors: &Actors) -> Router {
         pool: actors.pool.clone(),
         forges: actors.forges.clone(),
         local_prs: actors.local_prs.clone(),
+        local_checks: actors.local_checks.clone(),
     })
     .register(connect);
     let connect = Arc::new(rpc::GuideSvc {

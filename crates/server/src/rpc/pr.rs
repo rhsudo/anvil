@@ -260,7 +260,7 @@ impl PrService for PrSvc {
         _: RequestContext,
         request: ServiceRequest<'_, GetChecksRequest>,
     ) -> ServiceResult<GetChecksResponse> {
-        let (repo, number) = forgejo_ref(request.to_owned_message().pr.as_option())?;
+        let (repo, number) = forge_ref(request.to_owned_message().pr.as_option())?;
         let response = self
             .actor
             .send(GetChecks {
@@ -280,7 +280,7 @@ impl PrService for PrSvc {
         request: ServiceRequest<'_, GetJobLogRequest>,
     ) -> ServiceResult<GetJobLogResponse> {
         let r = request.to_owned_message();
-        let (repo, number) = forgejo_ref(r.pr.as_option())?;
+        let (repo, number) = forge_ref(r.pr.as_option())?;
         let response = self
             .actor
             .send(GetJobLog {
@@ -303,7 +303,7 @@ impl PrService for PrSvc {
         _: RequestContext,
         request: ServiceRequest<'_, WatchChecksRequest>,
     ) -> ServiceResult<ServiceStream<WatchChecksResponse>> {
-        let (repo, number) = forgejo_ref(request.to_owned_message().pr.as_option())?;
+        let (repo, number) = forge_ref(request.to_owned_message().pr.as_option())?;
         let actor = self.actor.clone();
         let stream = futures::stream::unfold(Some(Duration::ZERO), move |wait| {
             let (actor, repo) = (actor.clone(), repo.clone());
@@ -344,7 +344,7 @@ impl PrService for PrSvc {
         request: ServiceRequest<'_, WatchJobLogRequest>,
     ) -> ServiceResult<ServiceStream<WatchJobLogResponse>> {
         let r = request.to_owned_message();
-        let (repo, number) = forgejo_ref(r.pr.as_option())?;
+        let (repo, number) = forge_ref(r.pr.as_option())?;
         let (job_id, attempt) = (r.job_id, r.attempt);
         let actor = self.actor.clone();
         // Sends only the steps whose log changed; a finished step is not read again.

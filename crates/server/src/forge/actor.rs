@@ -16,6 +16,8 @@ pub struct Forges {
     settings: Handle<SettingsActor>,
     /// The Local forge's PRs.
     local: Handle<crate::local::prs::LocalPrs>,
+    /// The Local forge's checks.
+    checks: Handle<crate::local::checks::LocalChecks>,
     /// The base URL and token the client was built for.
     held: Option<(String, Secret, Client)>,
 }
@@ -38,21 +40,33 @@ pub mod msg {
 }
 
 impl GenServer for Forges {
-    type Args = (Handle<SettingsActor>, Handle<crate::local::prs::LocalPrs>);
+    type Args = (
+        Handle<SettingsActor>,
+        Handle<crate::local::prs::LocalPrs>,
+        Handle<crate::local::checks::LocalChecks>,
+    );
     type Call = msg::Call;
     type Cast = msg::Cast;
     type Info = ();
 
-    async fn init((settings, local): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
+    async fn init((settings, local, checks): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
         Ok(Self {
             settings,
             local,
+            checks,
             held: None,
         })
     }
 }
 
 impl Forges {
+    fn local_forge(&self) -> LocalForge {
+        LocalForge {
+            prs: self.local.clone(),
+            checks: self.checks.clone(),
+        }
+    }
+
     async fn resolve(&mut self) -> Result<Vec<RepoForge>, AppError> {
         let access =
             self.settings.send(ForgejoAccess).await.map_err(|_| {
@@ -76,9 +90,7 @@ impl Forges {
 impl HandleCall<ForRepo> for Forges {
     async fn handle_call(&mut self, ForRepo(repo): ForRepo, _: &Ctx<Self>) -> Reply<Self, ForRepo> {
         if crate::local::parse_key(&repo).is_some() {
-            return Reply::now(Ok(vec![RepoForge::Local(LocalForge {
-                prs: self.local.clone(),
-            })]));
+            return Reply::now(Ok(vec![RepoForge::Local(self.local_forge())]));
         }
         // shortcut: every `owner/name` is on the one Forgejo. Match by remote once a GitHub forge stands beside it.
         Reply::now(self.resolve().await)
@@ -87,9 +99,7 @@ impl HandleCall<ForRepo> for Forges {
 
 impl HandleCall<Configured> for Forges {
     async fn handle_call(&mut self, _: Configured, _: &Ctx<Self>) -> Reply<Self, Configured> {
-        let local = RepoForge::Local(LocalForge {
-            prs: self.local.clone(),
-        });
+        let local = RepoForge::Local(self.local_forge());
         Reply::now(self.resolve().await.map(|mut set| {
             set.push(local);
             set
@@ -122,7 +132,15 @@ mod tests {
             crate::ROOT_FLAGS,
             vec![
                 ChildSpec::worker("settings", &settings, pool.clone()),
-                ChildSpec::worker("forges", &forges, (settings.clone(), local)),
+                ChildSpec::worker(
+                    "forges",
+                    &forges,
+                    (
+                        settings.clone(),
+                        local,
+                        Handle::<crate::local::checks::LocalChecks>::new(),
+                    ),
+                ),
             ],
         )
         .await

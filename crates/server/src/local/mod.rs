@@ -5,6 +5,7 @@
 //! The working tree and the index have no commit sha, so a review's "head" is a token: `worktree@<fingerprint>` or
 //! `index@<fingerprint>`, which moves when files change on disk and keeps the PR caches honest.
 
+pub mod checks;
 pub mod cli_dirs;
 pub mod code_index;
 pub mod goals;

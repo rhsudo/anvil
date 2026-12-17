@@ -1082,8 +1082,8 @@ fn ledger_tools() -> Vec<Tool> {
         ),
         tool(
             "ci_status",
-            "The checks on Forgejo for this session's branch head (pushed), a pull request, or any commit or branch \
-             (`ref`, like main): each job's name, state and job id. With `wait`, answers once nothing is pending or \
+            "The checks on Forgejo, or Anvil's local checks, for this session's branch head (pushed), a pull request, \
+             or any commit or branch (`ref`, like main): each job's name, state and job id. With `wait`, answers once nothing is pending or \
              running, instead of polling. Anvil reads them on your behalf.",
             json!({
                 "type": "object",
@@ -1097,8 +1097,8 @@ fn ledger_tools() -> Vec<Tool> {
         tool(
             "job_log",
             "One job's log from ci_status: its failing tests first (each with where and why), then the log's last 200 \
-             lines, or all of it with `full`; or one step of it. Anvil's stored log, or read from Forgejo when it \
-             isn't stored yet.",
+             lines, or all of it with `full`; or one step of it. Anvil's stored log, or read from the checks on Forgejo, \
+             or Anvil's local checks, when it isn't stored yet.",
             json!({
                 "type": "object",
                 "properties": {
@@ -2461,7 +2461,8 @@ impl Mcp {
         Ok((crate::local::local_ref(&r)?.key(), 0))
     }
 
-    /// The repository, and the PR or commit the CI tools read: `pr`, or the branch head of the session's folder.
+    /// The repository, and the PR or commit the CI tools read: `pr`, or the branch head of the session's folder. A
+    /// folder whose origin is not on Forgejo reads Anvil's local checks: its Local PRs, and its own branches.
     async fn ci_head(
         &self,
         cwd: &str,
@@ -2469,10 +2470,19 @@ impl Mcp {
     ) -> Result<(String, u64, String), AppError> {
         let repo = self.issues.repo(cwd).await?;
         if repo.is_empty() {
-            return Err(AppError::Precondition(
-                "This folder's origin is not on the configured Forgejo: there is no CI to read."
-                    .into(),
-            ));
+            let main = crate::local::prs::main_checkout(cwd).await?;
+            let repo = crate::forge::local::repo_key(&main);
+            if let Some(n) = pr_arg(args)? {
+                return Ok((repo, n, String::new()));
+            }
+            let head = match args["ref"].as_str().map(str::trim).unwrap_or_default() {
+                "" => crate::local::git_text(cwd, &["rev-parse", "HEAD"]).await?,
+                sha if sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()) => {
+                    sha.to_owned()
+                }
+                branch => crate::local::prs::branch_sha(&main, branch).await?,
+            };
+            return Ok((repo, 0, head));
         }
         if let Some(n) = pr_arg(args)? {
             return Ok((repo, n, String::new()));

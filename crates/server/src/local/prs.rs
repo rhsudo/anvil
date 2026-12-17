@@ -10,6 +10,7 @@ use anvil_core::local::pr::{Gate, GateInput, LocalPrState, gates, refusal};
 use anvil_core::pr::review_write::ReviewEvent;
 
 use crate::actors::AppError;
+use crate::local::checks::{self, AtHead, LocalChecks, Unwatch, Watch};
 use crate::local::goals::Goals;
 use crate::otp::{Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::review::queue::{QueueActor, Resync};
@@ -161,16 +162,28 @@ pub struct LocalPrs {
     /// The merge's findings gate.
     goals: Goals,
     queue: Handle<QueueActor>,
+    /// The checks gate's answer, and the runs of each open PR's head.
+    checks: Handle<LocalChecks>,
 }
 
 impl GenServer for LocalPrs {
-    type Args = (SqlitePool, Goals, Handle<QueueActor>);
+    type Args = (SqlitePool, Goals, Handle<QueueActor>, Handle<LocalChecks>);
     type Call = msg::Call;
     type Cast = msg::Cast;
     type Info = ();
 
-    async fn init((pool, goals, queue): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
-        Ok(Self { pool, goals, queue })
+    async fn init((pool, goals, queue, checks): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
+        let me = Self {
+            pool,
+            goals,
+            queue,
+            checks,
+        };
+        // Started before this actor: it runs again what a restart interrupted.
+        for pr in me.list(None, true).await.map_err(|e| format!("{e:?}"))? {
+            me.watch(&pr);
+        }
+        Ok(me)
     }
 }
 
@@ -264,6 +277,23 @@ impl LocalPrs {
         Ok(n.map(|n| n as u64))
     }
 
+    fn watch(&self, pr: &LocalPr) {
+        let _ = self.checks.cast(Watch {
+            repo: pr.repo.clone(),
+            number: pr.number,
+            head: pr.head.clone(),
+            base: pr.base.clone(),
+            title: pr.title.clone(),
+        });
+    }
+
+    fn unwatch(&self, repo: &str, number: u64) {
+        let _ = self.checks.cast(Unwatch {
+            repo: repo.to_owned(),
+            number,
+        });
+    }
+
     /// The queue lists open Local PRs: it reads them again after each change.
     fn changed(&self) {
         let _ = self.queue.cast(Resync);
@@ -313,7 +343,9 @@ impl LocalPrs {
         .await?;
         tx.commit().await?;
         self.changed();
-        self.get(&repo, number as u64).await
+        let pr = self.get(&repo, number as u64).await?;
+        self.watch(&pr);
+        Ok(pr)
     }
 
     async fn list(&self, repo: Option<String>, open: bool) -> Result<Vec<LocalPr>, AppError> {
@@ -381,6 +413,10 @@ impl LocalPrs {
         .execute(&self.pool)
         .await?;
         self.changed();
+        match s.state {
+            LocalPrState::Open => self.watch(&pr),
+            _ => self.unwatch(&pr.repo, pr.number),
+        }
         Ok(())
     }
 
@@ -457,14 +493,21 @@ impl LocalPrs {
             .into_iter()
             .map(|r| (r.event, r.head_sha))
             .collect();
+        let checks = self
+            .checks
+            .send(AtHead {
+                repo: pr.repo.clone(),
+                sha: head.to_owned(),
+            })
+            .await
+            .map_err(checks::down)??;
         Ok(gates(&GateInput {
             state: pr.state,
             title: &pr.title,
             reviews: &reviews,
             head_sha: head,
             unanswered,
-            // shortcut: Local runs no checks yet; "Local checks" (d91b8a40) gives this its state.
-            checks: None,
+            checks,
         }))
     }
 
@@ -508,6 +551,7 @@ impl LocalPrs {
         .execute(&self.pool)
         .await?;
         self.changed();
+        self.unwatch(&pr.repo, pr.number);
         Ok(sha)
     }
 }
