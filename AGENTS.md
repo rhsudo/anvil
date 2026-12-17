@@ -47,7 +47,7 @@ The reader reads what you ran, so keep it where they can (issue 4a8599e4 is the 
   place, as you would a doc, instead of writing a new one. When it needs Anvil's data, record the missing tool
   (`issue_create`) instead. A tool that fails you gets fixed or recorded, never worked around.
 
-Still the reader's: approving a plan and a PR, merging (never yours: only the point of contact, with "merges PRs" on in Settings › Agents, merges a queued item's PR through `merge_pr`), writes to the reader's services (itsaplan through
+Still the reader's: approving a plan and a PR (with Orchestrate on, the point of contact that answers everything decides every proposal, plans included, and never hands one back: crates/server/kit/orchestrator.md), merging (never yours: only the point of contact, with "merges PRs" on in Settings › Agents, merges a queued item's PR through `merge_pr`), writes to the reader's services (itsaplan through
 `propose_itsaplan`; anything on the reader's own server), and deleting anything you didn't create.
 
 ## Commands
