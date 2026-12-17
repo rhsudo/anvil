@@ -30,6 +30,7 @@ pub struct Job {
     running: Running,
     pr: Pr,
     pool: SqlitePool,
+    forges: Handle<Forges>,
     ledger: Ledger,
     /// Turns true on Stop.
     stop: watch::Receiver<bool>,
@@ -379,7 +380,7 @@ async fn finish(
     check_commits(&worktree, &base).await?;
     // finish_begin set the phase: push.
     let pushing = spans::now_ms();
-    let repo = publish(&job.running, &job.pool, &job.ledger, &job.pr).await?;
+    let repo = publish(&job.running, &job.pool, &job.forges, &job.ledger, &job.pr).await?;
     let span = spans::Span::Push {
         local: repo.is_none(),
     };
@@ -693,6 +694,7 @@ impl GoalsServer {
             running: r,
             pr,
             pool: self.pool.clone(),
+            forges: self.forges.clone(),
             ledger: self.ledger.clone(),
             stop,
         })

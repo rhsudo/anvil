@@ -14,6 +14,7 @@ pub(crate) use work::OPEN_PR_LIMIT;
 use std::collections::{HashMap, HashSet};
 
 use crate::actors::AppError;
+use crate::forge::{Forge, Forges, forge_for};
 use crate::local::issues::Issues;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 use crate::local::proposals::{Answer, Board, ProposalKind};
@@ -330,6 +331,8 @@ async fn approve_steps(
 
 pub struct GoalsServer {
     pool: SqlitePool,
+    /// Resolves a repository to its forges: PRs are opened, read and written there.
+    forges: Handle<Forges>,
     /// Every change to a goal (and the issue a setup starts) is recorded here.
     ledger: Ledger,
     board: Board,
@@ -642,12 +645,14 @@ impl Goals {
         terminals: Terminals,
         issues: Issues,
         inbox: crate::local::inbox::Inbox,
+        forges: Handle<Forges>,
     ) -> ChildSpec {
         ChildSpec::worker(
             "goals",
             &self.server,
             (
                 pool,
+                forges,
                 self.ledger.clone(),
                 self.board.clone(),
                 terminals,
@@ -1548,6 +1553,7 @@ pub mod goal {
 impl GenServer for GoalsServer {
     type Args = (
         SqlitePool,
+        Handle<Forges>,
         Ledger,
         Board,
         Terminals,
@@ -1560,7 +1566,7 @@ impl GenServer for GoalsServer {
     type Info = work::Info;
 
     async fn init(
-        (pool, ledger, board, terminals, issues, work, inbox): Self::Args,
+        (pool, forges, ledger, board, terminals, issues, work, inbox): Self::Args,
         ctx: &Ctx<Self>,
     ) -> Result<Self, String> {
         work::watch_ledger(ledger.watch(), ctx);
@@ -1598,6 +1604,7 @@ impl GenServer for GoalsServer {
 
         let server = Self {
             pool,
+            forges,
             ledger,
             board,
             terminals,
@@ -2298,7 +2305,8 @@ impl GoalsServer {
         }
         // The PR opens after the push: refuse a missing sign-in now, before a goal, a session or a branch exists.
         if open_pr {
-            crate::review::pr::client(self.pool()).await?;
+            let repo = crate::local::issues::repo_of(self.pool(), &issue.cwd).await;
+            forge_for(&self.forges, &repo).await?;
         }
         let slug = self.free_slug(&issue.cwd, &slugify(&issue.title)).await?;
         let plan = Plan {
@@ -3747,6 +3755,7 @@ mod tests {
         let board = stopped_board().await;
         GoalsServer {
             pool: pool.clone(),
+            forges: Handle::new(),
             ledger: Ledger::default(),
             terminals: Terminals::new(pool.clone()).unwrap(),
             issues: Issues::new(board.clone(), Ledger::default()),

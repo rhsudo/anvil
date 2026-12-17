@@ -1,5 +1,6 @@
 pub mod actors;
 pub mod ai;
+pub mod forge;
 pub mod forgejo;
 pub mod ipc;
 pub mod itsaplan;
@@ -74,6 +75,8 @@ pub struct Actors {
     /// The supervision tree (`otp`); kept here so it runs as long as Anvil does.
     pub root: Arc<Root>,
     pub settings: Handle<SettingsActor>,
+    /// Resolves a repository to its forges.
+    pub forges: Handle<forge::Forges>,
     pub auth: Handle<AuthActor>,
     pub bus: Handle<EventBus>,
     pub queue: Handle<QueueActor>,
@@ -121,9 +124,10 @@ pub async fn start_actors_with(
     now: review::queue::Clock,
     sync_every: Duration,
 ) -> Result<Actors, String> {
-    let (bus, settings, auth, queue, pr) = (
+    let (bus, settings, forges, auth, queue, pr) = (
         Handle::<EventBus>::new(),
         Handle::<SettingsActor>::new(),
+        Handle::<forge::Forges>::new(),
         Handle::<AuthActor>::new(),
         Handle::<QueueActor>::new(),
         Handle::<PrActor>::new(),
@@ -135,8 +139,8 @@ pub async fn start_actors_with(
     let ledger = local::ledger::Ledger::default();
     let issues = local::issues::Issues::new(board.clone(), ledger.clone());
     let goals = local::goals::Goals::new(board.clone(), ledger.clone());
-    let notify = local::notify::Notify::default();
-    let inbox = local::inbox::Inbox::default();
+    let notify = local::notify::Notify::default().with_forges(forges.clone());
+    let inbox = local::inbox::Inbox::default().with_forges(forges.clone());
     let outbox = itsaplan::mirror::Outbox::default();
     let code_index = local::code_index::CodeIndex::default();
     // Beside the database, as the workbench's data is.
@@ -151,8 +155,13 @@ pub async fn start_actors_with(
     ));
     let briefings =
         ai::briefings::Briefings::new(pool.clone(), agent.clone(), pr.clone(), queue.clone());
-    let ai_reviews =
-        ai::review::AiReviews::new(pool.clone(), agent.clone(), pr.clone(), queue.clone());
+    let ai_reviews = ai::review::AiReviews::new(
+        pool.clone(),
+        agent.clone(),
+        pr.clone(),
+        queue.clone(),
+        forges.clone(),
+    );
     let guides = ai::guide::Guides::new(pool.clone(), agent.clone(), pr.clone());
     let runs_sup = Handle::<Supervisor>::new();
     let root = Root::start(
@@ -160,14 +169,15 @@ pub async fn start_actors_with(
         vec![
             ChildSpec::worker("event_bus", &bus, tick_every),
             ChildSpec::worker("settings", &settings, pool.clone()),
+            ChildSpec::worker("forges", &forges, settings.clone()),
             ChildSpec::worker("auth", &auth, pool.clone()),
             agent.child_spec(),
             ChildSpec::worker(
                 "queue",
                 &queue,
-                (pool.clone(), bus.clone(), now, sync_every),
+                (pool.clone(), bus.clone(), forges.clone(), now, sync_every),
             ),
-            ChildSpec::worker("pr", &pr, (pool.clone(), queue.clone())),
+            ChildSpec::worker("pr", &pr, (pool.clone(), queue.clone(), forges.clone())),
             // Each run a monitored task of its server; one server's crash leaves the others' runs alone.
             ChildSpec::supervisor(
                 "runs_sup",
@@ -185,12 +195,13 @@ pub async fn start_actors_with(
             ),
             board.child_spec(),
             terminals.child_spec(),
-            issues.child_spec(pool.clone()),
+            issues.child_spec(pool.clone(), forges.clone()),
             goals.child_spec(
                 pool.clone(),
                 terminals.clone(),
                 issues.clone(),
                 inbox.clone(),
+                forges.clone(),
             ),
             session_tools.child_spec(pool.clone(), terminals.cli().clone()),
             inbox.child_spec(pool.clone(), ledger.clone(), terminals.clone()),
@@ -227,6 +238,7 @@ pub async fn start_actors_with(
         pool: pool.clone(),
         root: Arc::new(root),
         settings,
+        forges,
         goals,
         inbox,
         terminals,

@@ -354,20 +354,19 @@ impl HandleCall<goal::WriteDescription> for GoalsServer {
             let g = got.goal.as_option().cloned().unwrap_or_default();
             let (_, issue) = self.goal_issue(&g).await?;
             let repo = crate::local::issues::repo_of(self.pool(), &g.cwd).await;
-            let forgejo = crate::review::pr::client(self.pool()).await?;
+            let forge = forge_for(&self.forges, &repo).await?;
             // One edit, body and title together; an edit starts no CI run (pr.yml has no `edited`).
-            let edit = json!({ "body": body(&m.body, issue.as_deref()), "title": m.title.trim() });
-            let edit = serde_json::from_value(edit).expect("an EditPullRequestOption");
-            crate::forgejo::host::write_pull(
-                &forgejo,
-                &repo,
-                number as u64,
-                crate::forgejo::host::PrWrite::Edit(Box::new(edit)),
-            )
-            .await
-            .map_err(|e| {
-                AppError::Precondition(format!("Forgejo refused the PR's description: {e}"))
-            })?;
+            let edit = crate::forge::PrEdit {
+                body: Some(body(&m.body, issue.as_deref())),
+                title: Some(m.title.trim().to_owned()),
+                ..Default::default()
+            };
+            forge
+                .write(&repo, number as u64, crate::forge::PrWrite::Edit(edit))
+                .await
+                .map_err(|e| {
+                    AppError::Precondition(format!("Forgejo refused the PR's description: {e}"))
+                })?;
             let mut tx = crate::begin(self.pool()).await?;
             sqlx::query("UPDATE describe_sessions SET written_ms = ? WHERE session_id = ?")
                 .bind(now_ms())

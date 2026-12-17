@@ -1,5 +1,7 @@
-//! Forgejo: the API adapter, sync and job logs.
+//! Forgejo: the API adapter and sync.
 
 pub mod host;
-pub mod job_logs;
 pub mod sync;
+
+pub use crate::forge::job_logs;
+pub use host::Client;

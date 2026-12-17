@@ -21,26 +21,11 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use url::Url;
 
-/// An access token. `Debug` is redacted and there is no `Display`, so it cannot reach a log by formatting.
-#[derive(Clone)]
-pub struct Secret(pub String);
-
-impl std::fmt::Debug for Secret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Secret(***)")
-    }
-}
-
-/// Parses a base URL as typed in settings: http(s) only, stored without a trailing slash.
-pub fn base_url(raw: &str) -> Result<String, String> {
-    let url = Url::parse(raw.trim()).map_err(|e| format!("Not a URL: {e}"))?;
-    if !matches!(url.scheme(), "http" | "https") || url.host().is_none() {
-        return Err(
-            "The Forgejo base URL must start with http:// or https:// and name a host.".into(),
-        );
-    }
-    Ok(url.as_str().trim_end_matches('/').to_owned())
-}
+pub use crate::forge::types::{
+    ActionSources, BaseRules, BranchCommit, Candidates, Found, PrWrite, SummarySources,
+};
+use crate::forge::types::{ForgeError, MergeMethod, PrEdit, UpdateStyle};
+pub use crate::forge::types::{Secret, base_url};
 
 pub fn client(base: &str, token: &Secret) -> Result<Forgejo, HostFailure> {
     // shortcut: forgejo-api joins absolute "/api/v1/…" paths, so an instance under a sub-path (https://h/forgejo) is not reachable; fix in host.rs if one appears.
@@ -51,6 +36,30 @@ pub fn client(base: &str, token: &Secret) -> Result<Forgejo, HostFailure> {
         concat!("anvil/", env!("CARGO_PKG_VERSION")),
     )
     .map_err(classify)
+}
+
+/// A Forgejo client and the base URL it was built for. Cheap to clone.
+#[derive(Clone)]
+pub struct Client {
+    api: std::sync::Arc<Forgejo>,
+    base: String,
+}
+
+impl Client {
+    pub fn new(base: &str, token: &Secret) -> Result<Self, HostFailure> {
+        Ok(Self {
+            api: std::sync::Arc::new(client(base, token)?),
+            base: base.to_owned(),
+        })
+    }
+
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
+    pub fn api(&self) -> &Forgejo {
+        &self.api
+    }
 }
 
 pub struct Identity {
@@ -80,15 +89,6 @@ fn iso(t: Option<OffsetDateTime>) -> String {
 
 fn split(repo: &str) -> (&str, &str) {
     repo.split_once('/').unwrap_or((repo, ""))
-}
-
-/// A PR found by a search: enough to read it in full.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Found {
-    pub repo: String,
-    pub number: u64,
-    pub role: Role,
-    pub updated_at: String,
 }
 
 /// Open PRs the signed-in user is involved in with this role. Other roles return nothing.
@@ -641,6 +641,20 @@ pub fn merge_of(pr: PullRequest) -> Option<anvil_core::pr::base_ci::Merge> {
     })
 }
 
+/// The PR as a base-CI candidate when it has merged; `None` when it has not.
+pub async fn pull_merge(
+    forgejo: &Forgejo,
+    repo: &str,
+    number: u64,
+) -> Result<Option<anvil_core::pr::base_ci::Merge>, HostFailure> {
+    let (owner, name) = split(repo);
+    let pr = forgejo
+        .repo_get_pull_request(owner, name, number as i64)
+        .await
+        .map_err(classify)?;
+    Ok(merge_of(pr))
+}
+
 /// The latest closed PRs of a repository (one page, most recently updated first), merged ones only.
 pub async fn recent_merges(
     forgejo: &Forgejo,
@@ -724,14 +738,6 @@ pub async fn default_branch(forgejo: &Forgejo, repo: &str) -> Result<String, Hos
     Ok(r.default_branch.unwrap_or_else(|| "main".into()))
 }
 
-/// A commit on a branch: its sha, title (the message's first line) and page.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BranchCommit {
-    pub sha: String,
-    pub title: String,
-    pub url: String,
-}
-
 /// `branch`'s commits, newest first: those `since` can't reach, or the latest page when it is `None`.
 // shortcut: one page (Forgejo's default size); more pushes than that between two reads lose the oldest. Page if it shows.
 pub async fn branch_commits(
@@ -798,12 +804,6 @@ fn json_list<T: serde::Serialize>(v: Vec<T>) -> Vec<serde_json::Value> {
     v.into_iter()
         .filter_map(|x| serde_json::to_value(x).ok())
         .collect()
-}
-
-pub struct SummarySources {
-    pub timeline: Vec<serde_json::Value>,
-    pub reviews: Vec<serde_json::Value>,
-    pub commits: Vec<serde_json::Value>,
 }
 
 /// Check counts from a commit's combined status. No statuses: neutral, never passing.
@@ -878,26 +878,6 @@ pub async fn head_commit(
         },
         committed.map(|d| iso(Some(d))),
     ))
-}
-
-/// What the base branch's protection asks of a merge, as any reader of the repository sees it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BaseRules {
-    pub required_approvals: u32,
-    /// Whether the signed-in user may merge into the branch (Forgejo's merge allowlist).
-    pub can_merge: bool,
-    /// Whether a PR must be up to date with the branch to merge (`block_on_outdated_branch`).
-    pub must_be_current: bool,
-}
-
-impl Default for BaseRules {
-    fn default() -> Self {
-        Self {
-            required_approvals: 0,
-            can_merge: true,
-            must_be_current: false,
-        }
-    }
 }
 
 /// The base branch's merge rules. A branch Forgejo no longer has asks for nothing.
@@ -1142,15 +1122,6 @@ fn refused(e: ForgejoError, repo: &str) -> String {
     }
 }
 
-/// What the PR actions read (G11), as Forgejo's JSON: the PR, its repository (merge styles, permissions), its
-/// reviews and its timeline (auto-merge events).
-pub struct ActionSources {
-    pub pull: serde_json::Value,
-    pub repo: serde_json::Value,
-    pub reviews: Vec<serde_json::Value>,
-    pub timeline: Vec<serde_json::Value>,
-}
-
 pub async fn action_sources(
     forgejo: &Forgejo,
     repo: &str,
@@ -1270,38 +1241,12 @@ pub async fn create_pull(
     ))
 }
 
-/// One PR write (G11). Each is sent once; a failure is Forgejo's words.
-pub enum PrWrite {
-    Merge {
-        method: String,
-        title: String,
-        message: String,
-        head_sha: String,
-        delete_branch: bool,
-        when_checks_succeed: bool,
-    },
-    CancelAutoMerge,
-    Update {
-        rebase: bool,
-    },
-    Edit(Box<forgejo_api::structs::EditPullRequestOption>),
-    Comment(String),
-    RequestReviewers(Vec<String>),
-    RemoveReviewers(Vec<String>),
-    AddLabels(Vec<i64>),
-    RemoveLabel(i64),
-    DeleteBranch {
-        repo: String,
-        branch: String,
-    },
-}
-
 pub async fn write_pull(
     forgejo: &Forgejo,
     repo: &str,
     number: u64,
     write: PrWrite,
-) -> Result<(), String> {
+) -> Result<(), ForgeError> {
     use forgejo_api::structs::*;
     let (owner, name) = split(repo);
     let index = number as i64;
@@ -1319,11 +1264,8 @@ pub async fn write_pull(
             delete_branch,
             when_checks_succeed,
         } => {
-            let r#do: MergePullRequestOptionDo =
-                serde_json::from_value(serde_json::Value::String(method))
-                    .map_err(|_| "Unknown merge style.".to_string())?;
             let body = MergePullRequestOption {
-                r#do,
+                r#do: merge_do(method),
                 merge_commit_id: None,
                 merge_message_field: some(message),
                 merge_title_field: some(title),
@@ -1350,18 +1292,17 @@ pub async fn write_pull(
                 .repo_cancel_scheduled_auto_merge(owner, name, index)
                 .await
         }
-        PrWrite::Update { rebase } => {
-            let style = Some(if rebase {
-                RepoUpdatePullRequestQueryStyle::Rebase
-            } else {
-                RepoUpdatePullRequestQueryStyle::Merge
+        PrWrite::Update(style) => {
+            let style = Some(match style {
+                UpdateStyle::Rebase => RepoUpdatePullRequestQueryStyle::Rebase,
+                UpdateStyle::Merge => RepoUpdatePullRequestQueryStyle::Merge,
             });
             forgejo
                 .repo_update_pull_request(owner, name, index, RepoUpdatePullRequestQuery { style })
                 .await
         }
-        PrWrite::Edit(body) => forgejo
-            .repo_edit_pull_request(owner, name, index, *body)
+        PrWrite::Edit(edit) => forgejo
+            .repo_edit_pull_request(owner, name, index, edit_option(edit))
             .await
             .map(drop),
         PrWrite::Comment(body) => forgejo
@@ -1413,18 +1354,45 @@ pub async fn write_pull(
             return forgejo
                 .repo_delete_branch(o, n, &branch)
                 .await
-                .map_err(|e| refused(e, &head));
+                .map_err(|e| ForgeError::Refused(refused(e, &head)));
         }
     };
-    result.map_err(|e| refused(e, repo))
+    result.map_err(|e| ForgeError::Refused(refused(e, repo)))
 }
 
-/// What the pickers offer: people who can review, people who can be assigned, labels and open milestones.
-pub struct Candidates {
-    pub reviewers: Vec<String>,
-    pub assignees: Vec<String>,
-    pub labels: Vec<serde_json::Value>,
-    pub milestones: Vec<serde_json::Value>,
+/// The only place a `MergeMethod` becomes Forgejo's `Do`.
+fn merge_do(method: MergeMethod) -> forgejo_api::structs::MergePullRequestOptionDo {
+    use forgejo_api::structs::MergePullRequestOptionDo as Do;
+    match method {
+        MergeMethod::Merge => Do::Merge,
+        MergeMethod::Rebase => Do::Rebase,
+        MergeMethod::RebaseMerge => Do::RebaseMerge,
+        MergeMethod::Squash => Do::Squash,
+        MergeMethod::FastForwardOnly => Do::FastForwardOnly,
+    }
+}
+
+/// The only place a `PrEdit` becomes Forgejo's edit body.
+fn edit_option(edit: PrEdit) -> forgejo_api::structs::EditPullRequestOption {
+    forgejo_api::structs::EditPullRequestOption {
+        allow_maintainer_edit: None,
+        assignee: None,
+        assignees: edit.assignees,
+        base: None,
+        body: edit.body,
+        due_date: None,
+        labels: None,
+        milestone: edit.milestone,
+        state: edit.state.map(|s| {
+            match s {
+                PrState::Open => "open",
+                PrState::Closed => "closed",
+            }
+            .to_owned()
+        }),
+        title: edit.title,
+        unset_due_date: None,
+    }
 }
 
 pub async fn candidates(forgejo: &Forgejo, repo: &str) -> Result<Candidates, HostFailure> {
@@ -1505,6 +1473,65 @@ fn classify(e: ForgejoError) -> HostFailure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pr_edit_matches_the_old_bodies() {
+        use serde_json::json;
+        let s = |v: &[&str]| Some(v.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        let cases = [
+            (
+                json!({ "title": "T" }),
+                PrEdit {
+                    title: Some("T".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                json!({ "state": "closed" }),
+                PrEdit {
+                    state: Some(PrState::Closed),
+                    ..Default::default()
+                },
+            ),
+            (
+                json!({ "state": "open" }),
+                PrEdit {
+                    state: Some(PrState::Open),
+                    ..Default::default()
+                },
+            ),
+            (
+                json!({ "assignees": ["a", "b"] }),
+                PrEdit {
+                    assignees: s(&["a", "b"]),
+                    ..Default::default()
+                },
+            ),
+            (
+                json!({ "milestone": 7 }),
+                PrEdit {
+                    milestone: Some(7),
+                    ..Default::default()
+                },
+            ),
+            (
+                json!({ "body": "B", "title": "T" }),
+                PrEdit {
+                    body: Some("B".into()),
+                    title: Some("T".into()),
+                    ..Default::default()
+                },
+            ),
+        ];
+        for (old, edit) in cases {
+            let old: forgejo_api::structs::EditPullRequestOption =
+                serde_json::from_value(old).unwrap();
+            assert_eq!(
+                serde_json::to_value(edit_option(edit)).unwrap(),
+                serde_json::to_value(old).unwrap()
+            );
+        }
+    }
 
     #[test]
     fn secret_debug_is_redacted() {

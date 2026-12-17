@@ -1,7 +1,7 @@
 //! Reads the queue from Forgejo. Plain async functions over a client and a cache, so tests drive them directly;
 //! `QueueActor` owns the schedule and the state.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use anvil_core::host_access::HostFailure;
 use anvil_core::host_actors::same_login;
@@ -17,21 +17,7 @@ use crate::forgejo::host::{self, Found};
 
 use crate::forgejo::host::CONCURRENCY;
 
-#[derive(Clone, Debug, Default)]
-pub struct Prefs {
-    pub watched: Vec<String>,
-    pub inactivity_days: u32,
-    /// Watched repositories are read only when the queue shows all PRs, as in the donor.
-    pub include_watched: bool,
-    /// Starred PRs stay whatever their age.
-    pub starred: HashSet<String>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Cached {
-    pub member: ReviewMember,
-    pub signals: Option<QueueSignals>,
-}
+pub use crate::forge::types::{Cached, Prefs};
 
 /// Results of one pass. `warnings` name repositories that could not be read; the rest of the queue still shows.
 #[derive(Debug, Default)]

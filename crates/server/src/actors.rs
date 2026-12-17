@@ -12,7 +12,7 @@ use anvil_core::host_access::{HostFailure, access_message};
 use anvil_core::local::terminal::Kind;
 use anvil_core::queue::pr_inactivity;
 
-use crate::forgejo::host::{self, Secret};
+use crate::forge::Secret;
 use crate::otp::{Ctx, Flow, GenServer, HandleCall, HandleCast, INFINITY, Reply};
 use crate::proto::anvil::v1::{
     Agent, AgentKind, Agents, Ai, AuthStatus, CodeIntelligence, JobLogs, ModelCalls, QueueSnapshot,
@@ -77,6 +77,9 @@ pub struct SettingsActor {
 
 pub struct GetSettings;
 
+/// Forgejo's base URL and token, when both are set. Answered only to `forge::Forges`.
+pub struct ForgejoAccess;
+
 /// Boxed: `Settings` is large, and a message is as large as its server's largest.
 pub struct UpdateSettings(pub Box<Settings>);
 
@@ -84,6 +87,7 @@ pub mod settings {
     use super::*;
     requests!(SettingsActor, Call {
         GetSettings => Result<Settings, sqlx::Error>;
+        ForgejoAccess => Result<Option<(String, Secret)>, sqlx::Error>;
         UpdateSettings => Result<Settings, AppError>;
     });
     casts!(SettingsActor, Cast {});
@@ -103,6 +107,23 @@ impl GenServer for SettingsActor {
 impl HandleCall<GetSettings> for SettingsActor {
     async fn handle_call(&mut self, _: GetSettings, _: &Ctx<Self>) -> Reply<Self, GetSettings> {
         Reply::now(load(&self.pool).await)
+    }
+}
+
+impl HandleCall<ForgejoAccess> for SettingsActor {
+    async fn handle_call(&mut self, _: ForgejoAccess, _: &Ctx<Self>) -> Reply<Self, ForgejoAccess> {
+        let read = async {
+            Ok(
+                match (
+                    base(&self.pool).await?,
+                    get(&self.pool, FORGEJO_TOKEN).await?,
+                ) {
+                    (Some(base), Some(token)) => Some((base, Secret(token))),
+                    _ => None,
+                },
+            )
+        };
+        Reply::now(read.await)
     }
 }
 
@@ -397,7 +418,7 @@ async fn update(pool: &SqlitePool, s: Settings) -> Result<Settings, AppError> {
     // Empty clears the setting; anything else must be an http(s) URL.
     let url = match s.forgejo_base_url.trim() {
         "" => String::new(),
-        raw => host::base_url(raw).map_err(AppError::Invalid)?,
+        raw => crate::forge::base_url(raw).map_err(AppError::Invalid)?,
     };
     let watched =
         serde_json::to_string(&watched_repos(&s.watched_repos)?).expect("strings serialize");
@@ -600,7 +621,7 @@ fn auth_message(f: &HostFailure) -> String {
 }
 
 async fn probe(base: &str, token: &Secret) -> Result<AuthStatus, HostFailure> {
-    let who = host::whoami(&host::client(base, token)?).await?;
+    let who = crate::forge::identify(base, token).await?;
     Ok(AuthStatus {
         has_token: true,
         login: who.login,

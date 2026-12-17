@@ -346,6 +346,7 @@ struct StartJob {
     driver: Option<String>,
     /// The goal's worktree, branch and open PR from an earlier group: every group of a goal works in them.
     shared: Option<Shared>,
+    forges: Handle<Forges>,
 }
 
 /// What a goal's groups share: one worktree on one branch, and its PR while that is open.
@@ -435,7 +436,7 @@ impl StartJob {
             ),
         };
         let base = match (&shared, self.base.clone()) {
-            (Some(_), _) => self.merge_default(&path_s, &branch).await?,
+            (Some(_), _) => self.merge_default(&pool, &path_s, &branch).await?,
             (None, Some(b)) => b,
             (None, None) => fetched_default(&self.cwd).await?,
         };
@@ -531,7 +532,12 @@ impl StartJob {
     /// A later group starts on the goal's branch with the default branch merged in (a merge, not a rebase: the earlier
     /// groups' commits stay as they were pushed). A conflict is left to the session: the merge is undone and its brief
     /// says to merge, resolve and commit, or to ask the reader. The group's base is the commit it starts from.
-    async fn merge_default(&mut self, worktree: &str, branch: &str) -> Result<String, AppError> {
+    async fn merge_default(
+        &mut self,
+        pool: &SqlitePool,
+        worktree: &str,
+        branch: &str,
+    ) -> Result<String, AppError> {
         let main = fetched_default(&self.cwd).await?;
         let merged = crate::local::git(worktree, &["merge", "--no-edit", "--quiet", &main]).await;
         // The branch's work already landed (its PR squash-merged): its tree is the default branch's, and only its old
@@ -548,7 +554,7 @@ impl StartJob {
                 .is_empty()
         {
             crate::local::git(worktree, &["reset", "--quiet", "--hard", &main]).await?;
-            rewind_remote(&self.cwd, branch, &main).await?;
+            rewind_remote(pool, &self.forges, &self.cwd, branch, &main).await?;
         }
         if merged.is_err() {
             let files = git_text(worktree, &["diff", "--name-only", "--diff-filter=U"])
@@ -1135,6 +1141,7 @@ impl GoalsServer {
             stages,
             driver: m.driver.clone(),
             shared,
+            forges: self.forges.clone(),
         })
     }
 
@@ -1957,6 +1964,7 @@ struct Waiting {
 /// deleted in the main checkout.
 async fn check_merged(
     pool: SqlitePool,
+    forges: Handle<Forges>,
     ledger: Ledger,
     goal: String,
     cwd: String,
@@ -1967,7 +1975,7 @@ async fn check_merged(
     if repo.is_empty() {
         return Ok(());
     }
-    let forgejo = crate::review::pr::client(&pool).await?;
+    let forge = forge_for(&forges, &repo).await?;
     for Waiting {
         n,
         pr_number: number,
@@ -1976,13 +1984,9 @@ async fn check_merged(
         ..
     } in waiting
     {
-        let pr = crate::forgejo::host::pull(
-            &forgejo,
-            &repo,
-            number as u64,
-            anvil_core::workbench::Role::Author,
-        )
-        .await;
+        let pr = forge
+            .pull(&repo, number as u64, anvil_core::workbench::Role::Author)
+            .await;
         // One unreadable PR (deleted, a renamed repository) doesn't hold up the others.
         let pr = match pr {
             Ok(pr) => pr,
@@ -2137,6 +2141,7 @@ async fn store_pr(
 async fn publish(
     r: &Running,
     pool: &SqlitePool,
+    forges: &Handle<Forges>,
     ledger: &Ledger,
     pr: &Pr,
 ) -> Result<Option<String>, AppError> {
@@ -2157,25 +2162,24 @@ async fn publish(
     if !repo.is_empty()
         && let Some(number) = opened
     {
-        sync_pr(pool, &repo, number as u64, pr).await?;
+        sync_pr(forges, &repo, number as u64, pr).await?;
     }
     if publish {
         // Anvil's git: the reader's pre-push hooks don't run.
         crate::local::git(&r.worktree, &["push", "--quiet", "-u", "origin", &r.branch]).await?;
     }
     if publish && opened.is_none() {
-        let forgejo = crate::review::pr::client(pool).await?;
+        let forge = forge_for(forges, &repo).await?;
         let into = pr_target(&r.cwd, &r.base).await?;
         let base = into.strip_prefix("origin/").unwrap_or(&into);
-        let (number, url) = crate::forgejo::host::create_pull(
-            &forgejo, &repo, &r.branch, base, &pr.title, &pr.body,
-        )
-        .await
-        .map_err(|e| {
-            AppError::Precondition(format!(
-                "The branch is pushed, but Forgejo refused the PR: {e}"
-            ))
-        })?;
+        let (number, url) = forge
+            .create_pull(&repo, &r.branch, base, &pr.title, &pr.body)
+            .await
+            .map_err(|e| {
+                AppError::Precondition(format!(
+                    "The branch is pushed, but Forgejo refused the PR: {e}"
+                ))
+            })?;
         store_pr(
             pool,
             ledger,
@@ -2194,6 +2198,7 @@ async fn publish(
 async fn close(
     r: Running,
     pool: SqlitePool,
+    forges: Handle<Forges>,
     ledger: Ledger,
     pr: Pr,
     finished: String,
@@ -2205,7 +2210,7 @@ async fn close(
             "There are commits since finish_group passed: the session calls finish_group again first.".into(),
         ));
     }
-    let publish = publish(&r, &pool, &ledger, &pr).await?.is_some();
+    let publish = publish(&r, &pool, &forges, &ledger, &pr).await?.is_some();
     let mut tx = crate::begin(&pool).await?;
     sqlx::query("UPDATE goal_groups SET state = 'closed' WHERE goal_id = ? AND n = ?")
         .bind(&r.goal)
@@ -2279,13 +2284,23 @@ pub(super) async fn ready_to_merge(
 /// A cancelled group on the goal's branch whose Close pushed before it failed: origin holds commits its base doesn't,
 /// so the restart's push would be refused. Origin's branch goes back to the base (the group's own push undone; the
 /// goal's PR stays open). The only force-push, with a lease on what origin holds.
-async fn rewind_origin(r: &Running) -> Result<(), AppError> {
-    rewind_remote(&r.cwd, &r.branch, &r.base).await
+async fn rewind_origin(
+    r: &Running,
+    pool: &SqlitePool,
+    forges: &Handle<Forges>,
+) -> Result<(), AppError> {
+    rewind_remote(pool, forges, &r.cwd, &r.branch, &r.base).await
 }
 
 /// Origin's `branch` goes back to `to` when it holds commits `to` doesn't: a force-push with a lease on what origin
 /// holds, and only on a group's own branch.
-async fn rewind_remote(cwd: &str, branch: &str, to: &str) -> Result<(), AppError> {
+async fn rewind_remote(
+    pool: &SqlitePool,
+    forges: &Handle<Forges>,
+    cwd: &str,
+    branch: &str,
+    to: &str,
+) -> Result<(), AppError> {
     if branch.is_empty()
         || !git_text(cwd, &["remote"])
             .await?
@@ -2309,26 +2324,36 @@ async fn rewind_remote(cwd: &str, branch: &str, to: &str) -> Result<(), AppError
     if contained.is_ok() {
         return Ok(());
     }
-    let lease = format!("--force-with-lease=refs/heads/{branch}:{theirs}");
-    let refspec = format!("{to}:refs/heads/{branch}");
-    crate::local::git(cwd, &["push", "--quiet", &lease, "origin", &refspec]).await?;
-    Ok(())
+    // Through the repository's forge when it has one; a plain git `origin` with none still rewinds (no forge needed).
+    let repo = crate::local::issues::repo_of(pool, cwd).await;
+    match forge_for(forges, &repo).await {
+        Ok(forge) if !repo.is_empty() => forge
+            .push_branch(cwd, branch, to, theirs)
+            .await
+            .map_err(crate::review::pr::host_error(&repo)),
+        _ => crate::forge::push_lease(cwd, branch, to, theirs).await,
+    }
 }
 
 /// Closes PR `number` of the repository at `cwd` on Forgejo; closing a closed PR is no change.
-async fn close_pr(pool: &SqlitePool, cwd: &str, number: i64) -> Result<(), String> {
+async fn close_pr(
+    pool: &SqlitePool,
+    forges: &Handle<Forges>,
+    cwd: &str,
+    number: i64,
+) -> Result<(), String> {
     let repo = crate::local::issues::repo_of(pool, cwd).await;
-    let forgejo = crate::review::pr::client(pool)
+    let forge = forge_for(forges, &repo)
         .await
         .map_err(|e| format!("{e:?}"))?;
-    let edit = serde_json::from_value(json!({ "state": "closed" })).map_err(|e| e.to_string())?;
-    crate::forgejo::host::write_pull(
-        &forgejo,
-        &repo,
-        number as u64,
-        crate::forgejo::host::PrWrite::Edit(Box::new(edit)),
-    )
-    .await
+    let edit = crate::forge::PrEdit {
+        state: Some(anvil_core::workbench::PrState::Closed),
+        ..Default::default()
+    };
+    forge
+        .write(&repo, number as u64, crate::forge::PrWrite::Edit(edit))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Cancel off the loop: the work is saved as a patch, the worktree and branch go, and the group is not started
@@ -2336,6 +2361,7 @@ async fn close_pr(pool: &SqlitePool, cwd: &str, number: i64) -> Result<(), Strin
 async fn cancel(
     r: Running,
     pool: SqlitePool,
+    forges: Handle<Forges>,
     ledger: Ledger,
     data: PathBuf,
 ) -> Result<(), AppError> {
@@ -2404,7 +2430,7 @@ async fn cancel(
     .await?;
     // Its branch is gone from origin, so the PR has nothing left to merge: Anvil closes it (Forgejo may have already).
     if let Some((number, url)) = opened.filter(|_| !shared)
-        && let Err(e) = close_pr(&pool, &r.cwd, number).await
+        && let Err(e) = close_pr(&pool, &forges, &r.cwd, number).await
     {
         problems.push(format!(
             "closing PR #{number} failed ({e}); close it on Forgejo ({url})"
@@ -2439,7 +2465,7 @@ async fn cancel(
                         problems.push(format!("git {} failed: {e:?}", args.join(" ")));
                     }
                 }
-                if let Err(e) = rewind_origin(&r).await {
+                if let Err(e) = rewind_origin(&r, &pool, &forges).await {
                     problems.push(format!(
                         "putting branch {} on origin back failed: {e:?}",
                         r.branch
@@ -2530,9 +2556,9 @@ impl HandleCall<goal::AdoptGroup> for GoalsServer {
             Err(e) => return Reply::now(Err(e.into())),
         };
         // Reading the PR on Forgejo is slow: off the loop.
-        let (pool, ledger) = (self.pool.clone(), self.ledger.clone());
+        let (pool, forges, ledger) = (self.pool.clone(), self.forges.clone(), self.ledger.clone());
         Reply::then(async move {
-            let adopted = adopt_group(pool, ledger, cwd, m).await;
+            let adopted = adopt_group(pool, forges, ledger, cwd, m).await;
             move |_: &mut GoalsServer| adopted
         })
     }
@@ -2542,6 +2568,7 @@ impl HandleCall<goal::AdoptGroup> for GoalsServer {
 /// and in the goal's repository. The PR is linked to the goal's issue as Close's would be.
 async fn adopt_group(
     pool: SqlitePool,
+    forges: Handle<Forges>,
     ledger: Ledger,
     cwd: String,
     m: goal::AdoptGroup,
@@ -2559,13 +2586,11 @@ async fn adopt_group(
                 m.pr_url
             ))
         })?;
-    let forgejo = crate::review::pr::client(&pool).await?;
-    let pr =
-        crate::forgejo::host::pull(&forgejo, &repo, number, anvil_core::workbench::Role::Author)
-            .await
-            .map_err(|e| {
-                AppError::Precondition(format!("Reading {repo}#{number} failed: {e:?}"))
-            })?;
+    let pr = forge_for(&forges, &repo)
+        .await?
+        .pull(&repo, number, anvil_core::workbench::Role::Author)
+        .await
+        .map_err(|e| AppError::Precondition(format!("Reading {repo}#{number} failed: {e:?}")))?;
     if !pr.merged {
         return Err(AppError::Precondition(format!(
             "{repo}#{number} isn't merged: a group is adopted by its merged PR."
@@ -2674,6 +2699,7 @@ impl HandleCall<goal::StartGroup> for GoalsServer {
             self.terminals.clone(),
             m.goal_id,
         );
+        let forges = self.forges.clone();
         let first = (n == 1).then(|| (job.title.clone(), described));
         Reply::then(async move {
             let started = job.run(pool.clone(), ledger.clone(), terminals).await;
@@ -2683,7 +2709,7 @@ impl HandleCall<goal::StartGroup> for GoalsServer {
             // The goal's one PR, as `WIP:` until its last group: a failure only waits for Close to open it.
             if started.is_ok()
                 && let Some((title, body)) = first
-                && let Err(e) = open_goal_pr(&pool, &ledger, &goal, &title, &body).await
+                && let Err(e) = open_goal_pr(&pool, &forges, &ledger, &goal, &title, &body).await
             {
                 eprintln!(
                     "anvil: opening goal {goal}'s PR at its start failed, Close opens it: {e:?}"
@@ -2731,41 +2757,38 @@ const OLD_GOAL_BODY: &str = "The goal **";
 /// older PR's placeholder or goal body), so the description Group 2's describe session writes is never overwritten.
 /// Forgejo is read first and only what differs is written.
 pub(super) async fn sync_pr(
-    pool: &SqlitePool,
+    forges: &Handle<Forges>,
     repo: &str,
     number: u64,
     pr: &Pr,
 ) -> Result<(), AppError> {
-    let forgejo = crate::review::pr::client(pool).await?;
-    let (title, body) = crate::forgejo::host::pull_text(&forgejo, repo, number)
+    let forge = forge_for(forges, repo).await?;
+    let (title, body) = forge
+        .pull_text(repo, number)
         .await
         .map_err(|e| AppError::Precondition(format!("Forgejo could not read the PR: {e:?}")))?;
-    let mut edit = serde_json::Map::new();
+    let mut edit = crate::forge::PrEdit::default();
     if title != pr.title {
-        edit.insert("title".into(), json!(pr.title));
+        edit.title = Some(pr.title.clone());
     }
     if body != pr.body
         && (body.trim().is_empty() || body == OLD_PLACEHOLDER || body.starts_with(OLD_GOAL_BODY))
     {
-        edit.insert("body".into(), json!(pr.body));
+        edit.body = Some(pr.body.clone());
     }
-    if edit.is_empty() {
+    if edit == crate::forge::PrEdit::default() {
         return Ok(());
     }
-    let edit = serde_json::from_value(Value::Object(edit)).expect("an EditPullRequestOption");
-    crate::forgejo::host::write_pull(
-        &forgejo,
-        repo,
-        number,
-        crate::forgejo::host::PrWrite::Edit(Box::new(edit)),
-    )
-    .await
-    .map_err(|e| AppError::Precondition(format!("Forgejo refused the PR's title: {e}")))
+    forge
+        .write(repo, number, crate::forge::PrWrite::Edit(edit))
+        .await
+        .map_err(|e| AppError::Precondition(format!("Forgejo refused the PR's title: {e}")))
 }
 
 /// When group 1 starts on a repository on Forgejo: the goal's PR, unless the group has one.
 async fn open_goal_pr(
     pool: &SqlitePool,
+    forges: &Handle<Forges>,
     ledger: &Ledger,
     goal: &str,
     title: &str,
@@ -2780,13 +2803,14 @@ async fn open_goal_pr(
     if opened.is_some() || crate::local::issues::repo_of(pool, &cwd).await.is_empty() {
         return Ok(());
     }
-    open_pr_at_start(pool, ledger, goal, title, body).await
+    open_pr_at_start(pool, forges, ledger, goal, title, body).await
 }
 
 /// Open PR at start (One-shot): the new branch, with an empty start commit as the reader when it has none (Forgejo
 /// opens no PR without one), pushed and opened as a PR with the issue's title.
 async fn open_pr_at_start(
     pool: &SqlitePool,
+    forges: &Handle<Forges>,
     ledger: &Ledger,
     goal: &str,
     title: &str,
@@ -2812,11 +2836,11 @@ async fn open_pr_at_start(
         .await?;
     }
     crate::local::git(&worktree, &["push", "--quiet", "-u", "origin", &branch]).await?;
-    let forgejo = crate::review::pr::client(pool).await?;
+    let forge = forge_for(forges, &repo).await?;
     let into = base.strip_prefix("origin/").unwrap_or(&base);
     let (number, url) =
         // A draft until Close: Forgejo's `WIP:` prefix keeps the empty start commit from looking ready to merge.
-        crate::forgejo::host::create_pull(&forgejo, &repo, &branch, into, &format!("WIP: {title}"), body)
+        forge.create_pull(&repo, &branch, into, &format!("WIP: {title}"), body)
             .await
             .map_err(|e| AppError::Precondition(format!("Forgejo refused the PR: {e}")))?;
     store_pr(pool, ledger, &Actor::Reader, goal, 1, (&repo, number, &url)).await
@@ -2856,7 +2880,7 @@ impl HandleCall<goal::OneShot> for GoalsServer {
             false => String::new(),
         };
         self.busy.insert(id.clone());
-        let terminals = self.terminals.clone();
+        let (terminals, forges) = (self.terminals.clone(), self.forges.clone());
         let (cwd, worktree) = (job.cwd.clone(), job.path());
         let open_pr = m.open_pr;
         Reply::then(async move {
@@ -2875,7 +2899,9 @@ impl HandleCall<goal::OneShot> for GoalsServer {
             }
             let run = match started_run {
                 Ok(session) if open_pr => {
-                    match open_pr_at_start(&pool, &ledger, &id, &goal.title, &described).await {
+                    match open_pr_at_start(&pool, &forges, &ledger, &id, &goal.title, &described)
+                        .await
+                    {
                         Ok(()) => Ok(session),
                         Err(e) => {
                             if let Err(u) = terminals.end(&session, "cancelled").await {
@@ -3237,6 +3263,7 @@ impl HandleCall<goal::CheckMerged> for GoalsServer {
         let waiting = rows;
         Reply::off(check_merged(
             self.pool.clone(),
+            self.forges.clone(),
             self.ledger.clone(),
             m.id,
             cwd,
@@ -3302,9 +3329,9 @@ impl HandleCall<goal::CloseGroup> for GoalsServer {
             )));
         }
         let (pool, ledger, goal) = (self.pool.clone(), self.ledger.clone(), r.goal.clone());
-        let inbox = self.inbox.clone();
+        let (inbox, forges) = (self.inbox.clone(), self.forges.clone());
         Reply::then(async move {
-            let closed = match close(r, pool.clone(), ledger, pr, finished).await {
+            let closed = match close(r, pool.clone(), forges, ledger, pr, finished).await {
                 Ok(()) => super::describe::after_close(&pool, &inbox, &goal, me).await,
                 Err(e) => Err(e),
             };
@@ -3340,7 +3367,7 @@ impl HandleCall<goal::CancelGroup> for GoalsServer {
         // tests or review don't run on in a worktree that goes.
         self.stop_finish(&r.goal).ok();
         let (pool, ledger, data) = (self.pool.clone(), self.ledger.clone(), self.data_dir());
-        Reply::off(cancel(r, pool, ledger, data))
+        Reply::off(cancel(r, pool, self.forges.clone(), ledger, data))
     }
 }
 

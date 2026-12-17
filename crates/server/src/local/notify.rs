@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use sqlx::SqlitePool;
 
 use crate::actors::AppError;
+use crate::forge::{Forge, Forges, forge_for};
 use crate::local::goals::{Goals, OPEN_PR_LIMIT};
 use crate::local::issues::Issues;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
@@ -38,12 +39,15 @@ pub(crate) const CONTACT_EVERY: Duration = Duration::from_secs(5);
 #[derive(Clone)]
 pub struct Notify {
     server: Handle<NotifyServer>,
+    /// Handed to the server at each start; one never started (`default`) resolves no forge.
+    forges: Handle<Forges>,
 }
 
 impl Default for Notify {
     fn default() -> Self {
         Self {
             server: Handle::new(),
+            forges: Handle::new(),
         }
     }
 }
@@ -68,8 +72,23 @@ impl Notify {
         ChildSpec::worker(
             "notify",
             &self.server,
-            (pool, ledger, pr, terminals, goals, issues, every),
+            (
+                pool,
+                ledger,
+                pr,
+                terminals,
+                goals,
+                issues,
+                every,
+                self.forges.clone(),
+            ),
         )
+    }
+
+    /// The forges its server reads PRs, branches and CI jobs through.
+    pub fn with_forges(mut self, forges: Handle<Forges>) -> Self {
+        self.forges = forges;
+        self
     }
 
     /// Looks now, as the timer would: the events it recorded.
@@ -135,6 +154,8 @@ pub enum Info {
 
 pub struct NotifyServer {
     pool: SqlitePool,
+    /// Where the PRs, branches and CI jobs it watches are read and rerun.
+    forges: Handle<Forges>,
     ledger: Ledger,
     pr: Handle<PrActor>,
     terminals: Terminals,
@@ -163,13 +184,14 @@ impl GenServer for NotifyServer {
         Goals,
         Issues,
         Duration,
+        Handle<Forges>,
     );
     type Call = watch::Call;
     type Cast = watch::Cast;
     type Info = Info;
 
     async fn init(
-        (pool, ledger, pr, terminals, goals, issues, every): Self::Args,
+        (pool, ledger, pr, terminals, goals, issues, every, forges): Self::Args,
         me: &Ctx<Self>,
     ) -> Result<Self, String> {
         // Once now: what changed while Anvil was stopped.
@@ -187,6 +209,7 @@ impl GenServer for NotifyServer {
             .collect();
         Ok(Self {
             pool,
+            forges,
             ledger,
             pr,
             terminals,
@@ -645,8 +668,9 @@ impl NotifyServer {
         if repo.is_empty() {
             return Ok(found);
         }
-        let forgejo = crate::review::pr::client(&self.pool).await?;
-        let pr = crate::forgejo::host::pull(&forgejo, &repo, n as u64, Role::Author)
+        let pr = forge_for(&self.forges, &repo)
+            .await?
+            .pull(&repo, n as u64, Role::Author)
             .await
             .map_err(|e| AppError::Precondition(format!("{e:?}")))?;
         let got = self

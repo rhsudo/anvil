@@ -17,10 +17,10 @@ use anvil_core::pr::review_write::{
 use anvil_core::workbench::PrState;
 
 use crate::actors::{self, AppError};
-use crate::forgejo::host;
+use crate::forge::{Forge, RepoForge};
 use crate::otp::{Ctx, Handle, HandleCall, Reply};
 use crate::proto::anvil::v1 as pb;
-use crate::review::pr::{Loaded, PrActor, Src, client, host_error, load, load_forgejo, source};
+use crate::review::pr::{Loaded, PrActor, Src, host_error, load, load_forge, source};
 use crate::review::queue::{Account, QueueActor};
 
 pub enum Op {
@@ -161,14 +161,15 @@ async fn resolved(pool: &SqlitePool, account: &str, pr: &str) -> Result<HashSet<
     Ok(rows.into_iter().collect())
 }
 
-/// The threads Forgejo has now, placed on the PR's current diff.
+/// The threads the forge has now, placed on the PR's current diff.
 async fn read_threads(
-    f: &forgejo_api::Forgejo,
+    f: &RepoForge,
     repo: &str,
     number: u64,
     lines: &DiffLines,
 ) -> Result<Vec<Thread>, AppError> {
-    let comments = host::review_comments(f, repo, number)
+    let comments = f
+        .review_comments(repo, number)
         .await
         .map_err(host_error(repo))?;
     Ok(group_threads(comments, lines))
@@ -186,8 +187,8 @@ fn quote(threads: &[Thread], pr_url: &str, thread: &str, body: &str) -> String {
     }
 }
 
-/// The Forgejo client, for the writes a local review refuses before getting here.
-fn forgejo(f: &Option<forgejo_api::Forgejo>) -> Result<&forgejo_api::Forgejo, AppError> {
+/// The PR's forge, for the writes a local review refuses before getting here.
+fn forge(f: &Option<RepoForge>) -> Result<&RepoForge, AppError> {
     f.as_ref()
         .ok_or_else(|| AppError::Precondition("Not available for local reviews.".into()))
 }
@@ -275,11 +276,11 @@ impl HandleCall<Comments> for PrActor {
     async fn handle_call(&mut self, msg: Comments, _: &Ctx<Self>) -> Reply<Self, Comments> {
         let key = format!("{}#{}", msg.repo, msg.number);
         let cached = self.diffs.get(&key).cloned();
-        let (pool, queue) = (self.pool.clone(), self.queue.clone());
+        let (pool, queue, forges) = (self.pool.clone(), self.queue.clone(), self.forges.clone());
         let Comments { repo, number, op } = msg;
         let job = async move {
             // A local review has drafts only: no account, no threads, nothing sent (G14b).
-            let src = source(&pool, &repo).await?;
+            let src = source(&forges, &repo).await?;
             let (account, f, loaded) = match src {
                 Src::Local(_) => {
                     if !matches!(op, Op::Get | Op::Save(_) | Op::Delete(_)) {
@@ -290,10 +291,9 @@ impl HandleCall<Comments> for PrActor {
                     let loaded = load(&src, &repo, number, None).await?;
                     (LOCAL_ACCOUNT.to_string(), None, loaded)
                 }
-                Src::Forgejo(_) => {
+                Src::Forge(f) => {
                     let account = account(&queue).await?;
-                    let f = client(&pool).await?;
-                    let loaded = load_forgejo(&f, &repo, number, cached).await?;
+                    let loaded = load_forge(&f, &repo, number, cached).await?;
                     (account, Some(f), loaded)
                 }
             };
@@ -375,7 +375,7 @@ impl HandleCall<Comments> for PrActor {
                     head_sha,
                     reply_to,
                 } => {
-                    let f = forgejo(&f)?;
+                    let f = forge(&f)?;
                     let body = if reply_to.is_empty() {
                         body
                     } else {
@@ -399,9 +399,10 @@ impl HandleCall<Comments> for PrActor {
                         comments: vec![c],
                         folded: 0,
                     };
-                    written.url = host::create_review(f, &repo, number, &plan, &m.head_sha)
+                    written.url = f
+                        .create_review(&repo, number, &plan, &m.head_sha)
                         .await
-                        .map_err(AppError::Precondition)?;
+                        .map_err(host_error(&repo))?;
                 }
                 Op::Submit {
                     event,
@@ -414,7 +415,7 @@ impl HandleCall<Comments> for PrActor {
                         "comment" => ReviewEvent::Comment,
                         _ => return Err(AppError::Invalid("Unknown review action.".into())),
                     };
-                    let f = forgejo(&f)?;
+                    let f = forge(&f)?;
                     let stored = drafts(&pool, &account, &m.url).await?;
                     let threads = if stored.iter().any(|d| !d.reply_to.is_empty()) {
                         read_threads(f, &repo, number, &lines).await?
@@ -437,9 +438,10 @@ impl HandleCall<Comments> for PrActor {
                     }
                     let plan = plan_review(event, &body, &list, &head_sha, &pr, &lines)
                         .map_err(AppError::Precondition)?;
-                    written.url = host::create_review(f, &repo, number, &plan, &m.head_sha)
+                    written.url = f
+                        .create_review(&repo, number, &plan, &m.head_sha)
                         .await
-                        .map_err(AppError::Precondition)?;
+                        .map_err(host_error(&repo))?;
                     written.folded = plan.folded as u32;
                     // Only the drafts that were sent: one saved meanwhile waits for the next review.
                     for d in stored {

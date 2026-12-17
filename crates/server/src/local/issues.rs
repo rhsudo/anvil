@@ -9,6 +9,7 @@ use sqlx::SqlitePool;
 use tokio::sync::watch;
 
 use crate::actors::AppError;
+use crate::forge::{Forge, ForgeError, Forges, RepoForge, Tracker, forge_for};
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 pub use crate::local::proposals::Answer;
 use crate::local::proposals::{Board, ProposalKind};
@@ -41,11 +42,11 @@ impl Issues {
         }
     }
 
-    pub fn child_spec(&self, pool: SqlitePool) -> ChildSpec {
+    pub fn child_spec(&self, pool: SqlitePool, forges: Handle<Forges>) -> ChildSpec {
         ChildSpec::worker(
             "issues",
             &self.server,
-            (pool, self.board.clone(), self.ledger.clone()),
+            (pool, self.board.clone(), self.ledger.clone(), forges),
         )
     }
 
@@ -369,14 +370,21 @@ pub mod issue {
 }
 
 impl GenServer for IssuesServer {
-    type Args = (SqlitePool, Board, Ledger);
+    type Args = (SqlitePool, Board, Ledger, Handle<Forges>);
     type Call = issue::Call;
     type Cast = issue::Cast;
     type Info = ();
 
-    async fn init((pool, board, ledger): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
+    async fn init(
+        (pool, board, ledger, forges): Self::Args,
+        _: &Ctx<Self>,
+    ) -> Result<Self, String> {
         Ok(Self {
-            db: Db { pool, ledger },
+            db: Db {
+                pool,
+                ledger,
+                forges,
+            },
             board,
             filing: HashSet::new(),
         })
@@ -660,6 +668,7 @@ impl HandleCall<issue::ReadMain> for IssuesServer {
 struct Db {
     pool: SqlitePool,
     ledger: Ledger,
+    forges: Handle<Forges>,
 }
 
 pub struct IssuesServer {
@@ -1423,17 +1432,17 @@ impl Db {
             return Ok(());
         };
         // Not signed in: nothing to read the PRs with.
-        let Ok(forgejo) = crate::review::pr::client(&self.pool).await else {
+        let Ok(forge) = forge_for(&self.forges, &last.repo).await else {
             return Ok(());
         };
         for l in &links {
-            let pr = crate::forgejo::host::pull(
-                &forgejo,
-                &l.repo,
-                l.number as u64,
-                anvil_core::workbench::Role::Author,
-            )
-            .await;
+            let pr = forge
+                .pull(
+                    &l.repo,
+                    l.number as u64,
+                    anvil_core::workbench::Role::Author,
+                )
+                .await;
             match pr {
                 Ok(pr) if pr.merged => {}
                 Ok(_) => return Ok(()),
@@ -1462,10 +1471,7 @@ impl Db {
         if paths.is_empty() {
             return Ok(());
         }
-        let (Ok(forgejo), Some(base)) = (
-            crate::review::pr::client(&self.pool).await,
-            crate::actors::base(&self.pool).await?,
-        ) else {
+        let Some(base) = crate::actors::base(&self.pool).await? else {
             return Ok(());
         };
         let mut repos = vec![];
@@ -1476,7 +1482,11 @@ impl Db {
             }
         }
         for repo in repos {
-            if let Err(e) = self.read_branch(&forgejo, &base, &repo).await {
+            // Not signed in: nothing to read the branches with.
+            let Ok(forge) = forge_for(&self.forges, &repo).await else {
+                return Ok(());
+            };
+            if let Err(e) = self.read_branch(&forge, &base, &repo).await {
                 eprintln!("anvil: reading {repo}'s default branch failed: {e:?}");
             }
         }
@@ -1484,23 +1494,15 @@ impl Db {
     }
 
     /// One repository's default branch since its cursor. The first read only sets the cursor.
-    async fn read_branch(
-        &self,
-        forgejo: &forgejo_api::Forgejo,
-        base: &str,
-        repo: &str,
-    ) -> Result<(), AppError> {
-        use crate::forgejo::host;
-        let failed = |e: anvil_core::host_access::HostFailure| {
-            AppError::Precondition(format!("Forgejo: {e:?}"))
-        };
+    async fn read_branch(&self, forge: &RepoForge, base: &str, repo: &str) -> Result<(), AppError> {
+        let failed = |e: ForgeError| AppError::Precondition(format!("Forgejo: {e:?}"));
         let cursor: Option<String> =
             sqlx::query_scalar("SELECT sha FROM main_cursors WHERE repo = ?")
                 .bind(repo)
                 .fetch_optional(&self.pool)
                 .await?;
-        let branch = host::default_branch(forgejo, repo).await.map_err(failed)?;
-        let commits = match host::branch_commits(forgejo, repo, &branch, cursor.as_deref()).await {
+        let branch = forge.default_branch(repo).await.map_err(failed)?;
+        let commits = match forge.branch_commits(repo, &branch, cursor.as_deref()).await {
             Ok(c) => c,
             Err(e) => {
                 // The cursor may be gone from the branch (history rewritten): the next read starts afresh, closing
@@ -1536,7 +1538,7 @@ impl Db {
         &self,
         base: &str,
         repo: &str,
-        c: &crate::forgejo::host::BranchCommit,
+        c: &crate::forge::BranchCommit,
     ) -> Result<(), AppError> {
         let forgejo = Actor::System("forgejo");
         let pr = anvil_core::local::issue::title_pr(&c.title);
@@ -1725,15 +1727,11 @@ impl Db {
                 "This repository's origin is not on the configured Forgejo, so it can only be saved.".into(),
             ));
         }
-        let forgejo = crate::review::pr::client(&self.pool).await?;
-        let url = crate::forgejo::host::create_issue(
-            &forgejo,
-            &saved.forgejo_repo,
-            &saved.title,
-            &saved.body,
-        )
-        .await
-        .map_err(AppError::Precondition)?;
+        let url = forge_for(&self.forges, &saved.forgejo_repo)
+            .await?
+            .file_issue(&saved.forgejo_repo, &saved.title, &saved.body)
+            .await
+            .map_err(|e| AppError::Precondition(e.to_string()))?;
         let mut tx = crate::begin(&self.pool).await?;
         sqlx::query(
             "UPDATE issues SET progress = 'filed', forgejo_url = ?, updated_ms = ? WHERE id = ?",
@@ -2272,6 +2270,7 @@ mod tests {
             db: Db {
                 pool: pool.clone(),
                 ledger: Ledger::default(),
+                forges: Handle::new(),
             },
             board: stopped_board().await,
             filing: HashSet::new(),

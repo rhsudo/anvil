@@ -39,6 +39,8 @@ if git grep -n 'CARGO_MANIFEST_DIR' -- crates/core/src crates/server/src app/src
   echo "runtime code above names the checkout (CARGO_MANIFEST_DIR); the app must not depend on it" >&2
   exit 1
 fi
+# Forgejo stays behind the Forge trait: no code outside forge/ and forgejo/ names its client or reads its token.
+scripts/forge-guard.sh
 if [ "$mode" = changed ]; then
   base="origin/${BASE_REF:-main}"
   # The UI's own checks when it or its client changed; the specs build the UI themselves (playwright.config.ts).

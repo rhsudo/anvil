@@ -10,7 +10,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use forgejo_api::Forgejo;
 use sqlx::SqlitePool;
 
 use anvil_core::ai::overview::updated_label;
@@ -53,8 +52,8 @@ use anvil_core::workbench::iso_ms;
 use anvil_core::workbench::{ReviewMember, Role};
 
 use crate::actors::{self, AppError};
-use crate::forgejo::host::{self, Secret};
-use crate::forgejo::job_logs;
+use crate::forge::job_logs;
+use crate::forge::{Forge, ForgeError, Forges, RepoForge, forge_for};
 use crate::local::{self, LocalRef};
 use crate::otp::{Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1 as pb;
@@ -84,6 +83,7 @@ type Definitions = Arc<Vec<SyntaxDefinition>>;
 pub struct PrActor {
     pub(crate) pool: SqlitePool,
     pub(crate) queue: Handle<QueueActor>,
+    pub(crate) forges: Handle<Forges>,
     /// By `owner/name#index`.
     pub(crate) diffs: HashMap<String, Arc<Loaded>>,
     /// After-side lines by (repo, head sha, path).
@@ -105,10 +105,11 @@ pub struct PrActor {
 }
 
 impl PrActor {
-    pub fn new(pool: SqlitePool, queue: Handle<QueueActor>) -> Self {
+    pub fn new(pool: SqlitePool, queue: Handle<QueueActor>, forges: Handle<Forges>) -> Self {
         Self {
             pool,
             queue,
+            forges,
             diffs: HashMap::new(),
             afters: HashMap::new(),
             structures: HashMap::new(),
@@ -146,55 +147,45 @@ requests!(PrActor, Call {
 });
 
 impl GenServer for PrActor {
-    type Args = (SqlitePool, Handle<QueueActor>);
+    type Args = (SqlitePool, Handle<QueueActor>, Handle<Forges>);
     type Call = Call;
     type Cast = Cast;
     type Info = ();
 
     /// Starts with nothing cached: a restart reads again what it needs.
-    async fn init((pool, queue): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
-        Ok(Self::new(pool, queue))
+    async fn init((pool, queue, forges): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
+        Ok(Self::new(pool, queue, forges))
     }
 }
 
-pub(crate) fn host_error(
-    repo: &str,
-) -> impl Fn(anvil_core::host_access::HostFailure) -> AppError + '_ {
-    move |f| AppError::Host(access_message(&f, Some(repo).filter(|r| !r.is_empty())), f)
+/// A forge's failure for the user: the access message for a host failure, the forge's own words for a refusal.
+pub(crate) fn host_error(repo: &str) -> impl Fn(ForgeError) -> AppError + '_ {
+    move |e| match e {
+        ForgeError::Host(f) => {
+            AppError::Host(access_message(&f, Some(repo).filter(|r| !r.is_empty())), f)
+        }
+        ForgeError::Refused(s) => AppError::Precondition(s),
+    }
 }
 
-pub(crate) async fn client(pool: &SqlitePool) -> Result<Forgejo, AppError> {
-    let (Some(base), Some(token)) = (
-        actors::base(pool).await?,
-        actors::get(pool, "forgejo_token").await?,
-    ) else {
-        return Err(AppError::Precondition(
-            "Sign in to Forgejo to open pull requests.".into(),
-        ));
-    };
-    host::client(&base, &Secret(token)).map_err(host_error(""))
-}
-
-/// Where a review's reads come from: a Forgejo PR, or a local checkout (G14), whose key stands in for `owner/name`.
+/// Where a review's reads come from: a forge's PR, or a local checkout (G14), whose key stands in for `owner/name`.
 pub(crate) enum Src {
-    Forgejo(Forgejo),
+    Forge(RepoForge),
     Local(LocalRef),
 }
 
 /// The source for `repo`: a local review's key reads from Git and needs no sign-in.
-pub(crate) async fn source(pool: &SqlitePool, repo: &str) -> Result<Src, AppError> {
+pub(crate) async fn source(forges: &Handle<Forges>, repo: &str) -> Result<Src, AppError> {
     match local::parse_key(repo) {
         Some(r) => Ok(Src::Local(r)),
-        None => Ok(Src::Forgejo(client(pool).await?)),
+        None => Ok(Src::Forge(forge_for(forges, repo).await?)),
     }
 }
 
 /// A file's text at `sha` (for a local review, a commit or a working-tree or index token).
 async fn read_text(f: &Src, repo: &str, path: &str, sha: &str) -> Result<String, AppError> {
     match f {
-        Src::Forgejo(f) => host::raw_file(f, repo, path, sha)
-            .await
-            .map_err(host_error(repo)),
+        Src::Forge(f) => f.raw_file(repo, path, sha).await.map_err(host_error(repo)),
         Src::Local(r) => local::read_text(r, path, sha).await,
     }
 }
@@ -216,19 +207,20 @@ pub(crate) async fn load(
     cached: Option<Arc<Loaded>>,
 ) -> Result<Arc<Loaded>, AppError> {
     match f {
-        Src::Forgejo(f) => load_forgejo(f, repo, number, cached).await,
+        Src::Forge(f) => load_forge(f, repo, number, cached).await,
         Src::Local(r) => Ok(Arc::new(local::load(r).await?)),
     }
 }
 
-/// The PR as Forgejo has it now. Its diff is read again only when the head moved since `cached`.
-pub(crate) async fn load_forgejo(
-    f: &Forgejo,
+/// The PR as its forge has it now. Its diff is read again only when the head moved since `cached`.
+pub(crate) async fn load_forge(
+    f: &RepoForge,
     repo: &str,
     number: u64,
     cached: Option<Arc<Loaded>>,
 ) -> Result<Arc<Loaded>, AppError> {
-    let (member, merge_base) = host::pull_with_base(f, repo, number, Role::Watched)
+    let (member, merge_base) = f
+        .pull_with_base(repo, number, Role::Watched)
         .await
         .map_err(host_error(repo))?;
     if let Some(c) = cached.filter(|c| c.member.head_sha == member.head_sha) {
@@ -238,9 +230,7 @@ pub(crate) async fn load_forgejo(
             files: c.files.clone(),
         }));
     }
-    let diff = host::pull_diff(f, repo, number)
-        .await
-        .map_err(host_error(repo))?;
+    let diff = f.pull_diff(repo, number).await.map_err(host_error(repo))?;
     Ok(Arc::new(Loaded {
         member,
         merge_base,
@@ -251,10 +241,11 @@ pub(crate) async fn load_forgejo(
 /// The PR's commits at its head, newest first.
 async fn commit_list(f: &Src, repo: &str, number: u64) -> Result<Arc<Vec<PrCommit>>, AppError> {
     let f = match f {
-        Src::Forgejo(f) => f,
+        Src::Forge(f) => f,
         Src::Local(r) => return Ok(Arc::new(local::commit_list(r).await?)),
     };
-    let raw = host::pull_commits(f, repo, number)
+    let raw = f
+        .pull_commits(repo, number)
         .await
         .map_err(host_error(repo))?;
     Ok(Arc::new(commits_from_forgejo(&raw)))
@@ -271,9 +262,7 @@ async fn load_commit(
 ) -> Result<Arc<Loaded>, AppError> {
     let commit = selected_commit(list, sha).map_err(AppError::Invalid)?;
     let diff = match f {
-        Src::Forgejo(f) => host::commit_diff(f, repo, sha)
-            .await
-            .map_err(host_error(repo))?,
+        Src::Forge(f) => f.commit_diff(repo, sha).await.map_err(host_error(repo))?,
         Src::Local(r) => {
             local::commit_diff(r, sha, commit.parents.first().map(String::as_str)).await?
         }
@@ -780,25 +769,19 @@ pub struct GetPr {
 /// A PR merged in the last 7 days: CI on the branch it merged into, when that is failing or still running.
 // shortcut: a failed read shows no line rather than an error; the Overview's sync reads the same branch.
 async fn merged_base_ci(
-    f: &Forgejo,
+    f: &RepoForge,
     pool: &SqlitePool,
     repo: &str,
     number: u64,
 ) -> Option<pb::BaseCi> {
     use anvil_core::pr::base_ci::{BASE_CI_WINDOW_MS, base_ci_of};
-    let (owner, name) = repo.split_once('/')?;
-    let pr = f
-        .repo_get_pull_request(owner, name, number as i64)
-        .await
-        .ok()?;
-    let merge = host::merge_of(pr)?;
+    repo.split_once('/')?;
+    let merge = f.merged(repo, number).await.ok()??;
     if now_ms() - merge.merged_at > BASE_CI_WINDOW_MS {
         return None;
     }
-    let head = host::branch_head(f, repo, &merge.member.base_branch)
-        .await
-        .ok()?;
-    let combined = host::combined_status_json(f, repo, &head).await.ok()?;
+    let head = f.branch_head(repo, &merge.member.base_branch).await.ok()?;
+    let combined = f.combined_status_json(repo, &head).await.ok()?;
     let base = actors::base(pool).await.ok().flatten().unwrap_or_default();
     let ci = base_ci_of(&merge, &head, &combined, &base);
     (ci.state != "success").then(|| pb::BaseCi {
@@ -882,12 +865,12 @@ impl PrActor {
             .get(&(repo.to_string(), number, sha.to_string()))
             .cloned();
         let pr = self.diffs.get(&format!("{repo}#{number}")).cloned();
-        let (pool, repo, sha) = (self.pool.clone(), repo.to_string(), sha.to_string());
+        let (forges, repo, sha) = (self.forges.clone(), repo.to_string(), sha.to_string());
         async move {
             if let Some(c) = cached {
                 return Ok(c);
             }
-            let f = source(&pool, &repo).await?;
+            let f = source(&forges, &repo).await?;
             let pr = match pr {
                 Some(p) => p,
                 None => load(&f, &repo, number, None).await?,
@@ -1169,13 +1152,14 @@ impl HandleCall<GetPr> for PrActor {
         let key = format!("{}#{}", msg.repo, msg.number);
         let cached = self.diffs.get(&key).cloned();
         let pool = self.pool.clone();
+        let forges = self.forges.clone();
         let queue = self.queue.clone();
         let job = async move {
-            let f = source(&pool, &msg.repo).await?;
+            let f = source(&forges, &msg.repo).await?;
             let loaded = load(&f, &msg.repo, msg.number, cached).await?;
             let (_, marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
             let base_ci = match (&f, loaded.member.merged) {
-                (Src::Forgejo(f), true) => merged_base_ci(f, &pool, &msg.repo, msg.number).await,
+                (Src::Forge(f), true) => merged_base_ci(f, &pool, &msg.repo, msg.number).await,
                 _ => None,
             };
             Ok::<_, AppError>((loaded, marks, base_ci))
@@ -1258,6 +1242,7 @@ impl HandleCall<GetFileParts> for PrActor {
             .map(|((_, head, base), v)| ((head.clone(), base.clone()), v.clone()))
             .collect();
         let pool = self.pool.clone();
+        let forges = self.forges.clone();
         let queue = self.queue.clone();
         let GetFileParts {
             repo,
@@ -1295,9 +1280,9 @@ impl HandleCall<GetFileParts> for PrActor {
             };
             let mut loaded = match (cached, &commit) {
                 (Some(c), _) => c,
-                (None, None) => load(&source(&pool, &repo).await?, &repo, number, None).await?,
+                (None, None) => load(&source(&forges, &repo).await?, &repo, number, None).await?,
                 (None, Some(sha)) => {
-                    let f = source(&pool, &repo).await?;
+                    let f = source(&forges, &repo).await?;
                     let pr = match pr_cached {
                         Some(c) => c,
                         None => load(&f, &repo, number, None).await?,
@@ -1308,7 +1293,7 @@ impl HandleCall<GetFileParts> for PrActor {
             };
             let mut file = find(&loaded)?;
             if whole && is_unchanged_move(&file) {
-                let f = source(&pool, &repo).await?;
+                let f = source(&forges, &repo).await?;
                 let lines = read_after(&f, &repo, &path, &loaded.member.head_sha).await?;
                 file.patch = Some(context_patch(&lines));
             }
@@ -1333,7 +1318,7 @@ impl HandleCall<GetFileParts> for PrActor {
                 // Until the first reveal or structure request, the patch is all there is.
                 _ if !(wants_reveal || parse_now) || file.patch.is_none() => (None, ""),
                 _ => {
-                    let f = source(&pool, &repo).await?;
+                    let f = source(&forges, &repo).await?;
                     let read =
                         async |loaded: &Loaded,
                                file: &ChangedFile,
@@ -1383,7 +1368,7 @@ impl HandleCall<GetFileParts> for PrActor {
                         let text = match text {
                             Some(t) => t,
                             None => {
-                                let f = source(&pool, &repo).await.ok()?;
+                                let f = source(&forges, &repo).await.ok()?;
                                 read_text(&f, &repo, path, sha).await.ok()?
                             }
                         };
@@ -1612,6 +1597,7 @@ impl HandleCall<SetViewed> for PrActor {
             })
             .unwrap_or_default();
         let pool = self.pool.clone();
+        let forges = self.forges.clone();
         let queue = self.queue.clone();
         let SetViewed {
             repo,
@@ -1629,7 +1615,7 @@ impl HandleCall<SetViewed> for PrActor {
             }
             let loaded = match cached {
                 Some(c) => c,
-                None => load(&source(&pool, &repo).await?, &repo, number, None).await?,
+                None => load(&source(&forges, &repo).await?, &repo, number, None).await?,
             };
             let (account, mut marks) = marks_of(&queue, &pool, &loaded.member.url).await?;
             if account.is_empty() {
@@ -1740,11 +1726,12 @@ impl HandleCall<GetMoves> for PrActor {
             })
             .unwrap_or_default();
         let pool = self.pool.clone();
+        let forges = self.forges.clone();
         let GetMoves { repo, number } = msg;
         let job = async move {
             let loaded = match cached {
                 Some(c) => c,
-                None => load(&source(&pool, &repo).await?, &repo, number, None).await?,
+                None => load(&source(&forges, &repo).await?, &repo, number, None).await?,
             };
             if let Some(m) = known {
                 return Ok((loaded, m, false));
@@ -1754,7 +1741,7 @@ impl HandleCall<GetMoves> for PrActor {
             let planned = moves::planned(&loaded.files, &allowed);
             let mut texts: HashMap<String, String> = HashMap::new();
             if planned.len() <= moves::MOVES_MAX_FILES {
-                let f = source(&pool, &repo).await?;
+                let f = source(&forges, &repo).await?;
                 let head = loaded.member.head_sha.clone();
                 let reads = planned
                     .iter()
@@ -1835,11 +1822,13 @@ type Summarized = (Arc<pb::GetSummaryResponse>, Arc<Vec<(i64, PrPhase)>>);
 impl HandleCall<GetSummary> for PrActor {
     async fn handle_call(&mut self, msg: GetSummary, _: &Ctx<Self>) -> Reply<Self, GetSummary> {
         let pool = self.pool.clone();
+        let forges = self.forges.clone();
         let known = self.summaries.clone();
         let GetSummary { repo, number } = msg;
         let job = async move {
-            let f = client(&pool).await?;
-            let (member, _) = host::pull_with_base(&f, &repo, number, Role::Watched)
+            let f = forge_for(&forges, &repo).await?;
+            let (member, _) = f
+                .pull_with_base(&repo, number, Role::Watched)
                 .await
                 .map_err(host_error(&repo))?;
             let key = (
@@ -1850,7 +1839,8 @@ impl HandleCall<GetSummary> for PrActor {
             if let Some(s) = known.get(&key) {
                 return Ok::<_, AppError>((key, s.clone(), false));
             }
-            let sources = host::summary_sources(&f, &repo, number)
+            let sources = f
+                .summary_sources(&repo, number)
                 .await
                 .map_err(host_error(&repo))?;
             let base = actors::base(&pool).await?.unwrap_or_default();
@@ -1959,12 +1949,13 @@ impl HandleCall<GetCommits> for PrActor {
     async fn handle_call(&mut self, msg: GetCommits, _: &Ctx<Self>) -> Reply<Self, GetCommits> {
         let lists = self.commit_lists.clone();
         let (pool, queue) = (self.pool.clone(), self.queue.clone());
+        let forges = self.forges.clone();
         let GetCommits { repo, number } = msg;
         let job = async move {
-            let f = source(&pool, &repo).await?;
+            let f = source(&forges, &repo).await?;
             let member = match &f {
-                Src::Forgejo(f) => {
-                    host::pull_with_base(f, &repo, number, Role::Watched)
+                Src::Forge(f) => {
+                    f.pull_with_base(&repo, number, Role::Watched)
                         .await
                         .map_err(host_error(&repo))?
                         .0
@@ -2010,12 +2001,13 @@ impl HandleCall<GetCommit> for PrActor {
         let load = self.commit_job(&msg.repo, msg.number, &msg.sha);
         let lists = self.commit_lists.clone();
         let (pool, queue) = (self.pool.clone(), self.queue.clone());
+        let forges = self.forges.clone();
         let GetCommit { repo, number, sha } = msg;
         let job = async move {
             let loaded = load.await?;
             let commit = match lists.get(&loaded.member.url) {
                 Some((_, list)) if list.iter().any(|c| c.sha == sha) => list.clone(),
-                _ => commit_list(&source(&pool, &repo).await?, &repo, number).await?,
+                _ => commit_list(&source(&forges, &repo).await?, &repo, number).await?,
             };
             let commit = selected_commit(&commit, &sha)
                 .map_err(AppError::Invalid)?
@@ -2057,26 +2049,27 @@ impl HandleCall<GetChecks> for PrActor {
             from_forgejo_job, from_forgejo_status, ordered_checks,
         };
         let pool = self.pool.clone();
+        let forges = self.forges.clone();
         let GetChecks { repo, number, sha } = msg;
         let job = async move {
-            let f = client(&pool).await?;
+            let f = forge_for(&forges, &repo).await?;
             let base = actors::base(&pool).await?.unwrap_or_default();
             let sha = if sha.is_empty() {
-                let (member, _) = host::pull_with_base(&f, &repo, number, Role::Watched)
+                let (member, _) = f
+                    .pull_with_base(&repo, number, Role::Watched)
                     .await
                     .map_err(host_error(&repo))?;
                 member.head_sha
             } else {
                 sha
             };
-            let (runs, statuses) = futures::try_join!(
-                host::action_runs(&f, &repo, &sha),
-                host::commit_statuses(&f, &repo, &sha),
-            )
-            .map_err(host_error(&repo))?;
+            let (runs, statuses) =
+                futures::try_join!(f.action_runs(&repo, &sha), f.commit_statuses(&repo, &sha),)
+                    .map_err(host_error(&repo))?;
             let id = |v: &serde_json::Value, k: &str| v.get(k).and_then(serde_json::Value::as_i64);
             let run_ids: Vec<i64> = runs.iter().filter_map(|r| id(r, "id")).collect();
-            let jobs = host::run_jobs(&f, &repo, &run_ids)
+            let jobs = f
+                .run_jobs(&repo, &run_ids)
                 .await
                 .map_err(host_error(&repo))?;
             let mut all: Vec<_> = jobs
@@ -2130,6 +2123,7 @@ impl HandleCall<GetChecks> for PrActor {
 impl HandleCall<GetJobLog> for PrActor {
     async fn handle_call(&mut self, msg: GetJobLog, _: &Ctx<Self>) -> Reply<Self, GetJobLog> {
         let pool = self.pool.clone();
+        let forges = self.forges.clone();
         let GetJobLog {
             repo,
             number,
@@ -2141,20 +2135,23 @@ impl HandleCall<GetJobLog> for PrActor {
         } = msg;
         let job = async move {
             // Ownership first, even for a stored log: the store is shared by every account signed in here.
-            let f = client(&pool).await?;
-            let job = host::action_job(&f, &repo, job_id)
+            let f = forge_for(&forges, &repo).await?;
+            let job = f
+                .action_job(&repo, job_id)
                 .await
                 .map_err(host_error(&repo))?;
             if !checked {
                 let head = if sha.is_empty() {
-                    let (member, _) = host::pull_with_base(&f, &repo, number, Role::Watched)
+                    let (member, _) = f
+                        .pull_with_base(&repo, number, Role::Watched)
                         .await
                         .map_err(host_error(&repo))?;
                     member.head_sha
                 } else {
                     sha
                 };
-                let runs = host::action_runs(&f, &repo, &head)
+                let runs = f
+                    .action_runs(&repo, &head)
                     .await
                     .map_err(host_error(&repo))?;
                 let run_id = job.get("run_id").and_then(serde_json::Value::as_i64);
@@ -2198,7 +2195,7 @@ impl HandleCall<GetJobLog> for PrActor {
             let read = |step: Option<u32>| {
                 let (f, repo) = (&f, &repo);
                 async move {
-                    host::job_log(f, repo, job_id, attempt, step)
+                    f.job_log(repo, job_id, attempt, step)
                         .await
                         .map_err(host_error(repo))
                 }
@@ -2288,10 +2285,11 @@ impl HandleCall<GetGuideSource> for PrActor {
         let cached = self.diffs.get(&key).cloned();
         let known = self.noise.clone();
         let pool = self.pool.clone();
+        let forges = self.forges.clone();
         let repo = msg.repo.clone();
         let msg_repo = msg.repo.clone();
         let job = async move {
-            let f = source(&pool, &repo).await?;
+            let f = source(&forges, &repo).await?;
             let loaded = load(&f, &repo, msg.number, cached).await?;
             let head = loaded.member.head_sha.clone();
             let classifiable: Vec<&ChangedFile> = loaded
