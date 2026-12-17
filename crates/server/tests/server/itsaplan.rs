@@ -1387,10 +1387,11 @@ async fn mirror_moves_subtasks_and_the_issue() {
     );
 }
 
-/// Sets group `n` of `goal` closed, as Close leaves it, with `pr` if it has one.
+/// Sets group `n` of `goal` closed, as Close leaves it, with `pr` (of rh/anvil on Forgejo) if it has one.
 async fn closed(a: &support::goals::Anvil, goal: &str, n: i64, pr: Option<i64>) {
     sqlx::query(
-        "UPDATE goal_groups SET state = 'closed', pr_number = ? WHERE goal_id = ? AND n = ?",
+        "UPDATE goal_groups SET state = 'closed', pr_number = ?1, \
+         pr_url = COALESCE('http://forge.test/rh/anvil/pulls/' || ?1, '') WHERE goal_id = ?2 AND n = ?3",
     )
     .bind(pr)
     .bind(goal)

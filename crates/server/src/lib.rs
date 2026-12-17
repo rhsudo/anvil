@@ -143,7 +143,11 @@ pub async fn start_actors_with(
     let ledger = local::ledger::Ledger::default();
     let issues = local::issues::Issues::new(board.clone(), ledger.clone());
     let goals = local::goals::Goals::new(board.clone(), ledger.clone());
-    let notify = local::notify::Notify::default().with_forges(forges.clone());
+    let local_prs = Handle::<local::prs::LocalPrs>::new();
+    let local_checks = Handle::<local::checks::LocalChecks>::new();
+    let notify = local::notify::Notify::default()
+        .with_forges(forges.clone())
+        .with_local_prs(local_prs.clone());
     let inbox = local::inbox::Inbox::default().with_forges(forges.clone());
     let outbox = itsaplan::mirror::Outbox::default();
     let code_index = local::code_index::CodeIndex::default();
@@ -168,8 +172,6 @@ pub async fn start_actors_with(
     );
     let guides = ai::guide::Guides::new(pool.clone(), agent.clone(), pr.clone());
     let runs_sup = Handle::<Supervisor>::new();
-    let local_prs = Handle::<local::prs::LocalPrs>::new();
-    let local_checks = Handle::<local::checks::LocalChecks>::new();
     let root = Root::start(
         ROOT_FLAGS,
         vec![

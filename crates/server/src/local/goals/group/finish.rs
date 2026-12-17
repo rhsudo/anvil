@@ -9,8 +9,12 @@ use crate::local::spans;
 use tokio::sync::watch;
 
 use super::*;
+use crate::local::checks::{AtHead, LocalChecks};
+use crate::local::issues::PrHome;
 use crate::otp::Handle;
 use crate::review::pr::{GetChecks, PrActor};
+use anvil_core::local::checks::{FinishCi, HeadChecks, finish_ci};
+use std::time::Duration;
 
 /// What a finish_group call runs: the first, CI and the review; after the verdicts, CI only.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -150,10 +154,7 @@ pub(in crate::local::goals) fn shown(
 /// The last of the merges of the default branch that open the group's own line since `base` (a conflict at start left
 /// them to the session): the group's work starts after it. None when its line doesn't open with one, so a merge of
 /// main after the group's own commits never moves the base past them.
-async fn synced_base(worktree: &str, base: &str) -> Result<Option<String>, AppError> {
-    let Some(main) = crate::local::default_branch(worktree).await else {
-        return Ok(None);
-    };
+async fn synced_base(worktree: &str, base: &str, main: &str) -> Result<Option<String>, AppError> {
     let line = git_text(
         worktree,
         &[
@@ -168,7 +169,7 @@ async fn synced_base(worktree: &str, base: &str) -> Result<Option<String>, AppEr
     for c in line.lines() {
         // `c^2` fails for a commit that isn't a merge: the group's own work begins there.
         let second = format!("{c}^2");
-        if crate::local::git(worktree, &["merge-base", "--is-ancestor", &second, &main])
+        if crate::local::git(worktree, &["merge-base", "--is-ancestor", &second, main])
             .await
             .is_err()
         {
@@ -287,6 +288,7 @@ green.";
 pub async fn finish_group(
     goals: &Goals,
     pr: &Handle<PrActor>,
+    checks: &Handle<LocalChecks>,
     session: &str,
     notes: &str,
 ) -> Result<String, AppError> {
@@ -300,7 +302,7 @@ pub async fn finish_group(
         review: None,
         ended: false,
     };
-    let done = finish(goals, pr, session, job, &mut ending).await;
+    let done = finish(goals, pr, checks, session, job, &mut ending).await;
     ending.end().await;
     let span = spans::Span::Finish {
         refused: done.is_err(),
@@ -309,21 +311,43 @@ pub async fn finish_group(
     done
 }
 
-/// CI at `head` on `repo` (none without one), and its failing checks as lines for the session.
+/// How long finish waits for Local checks to pick a head up before saying why not.
+const LOCAL_PICKUP: Duration = Duration::from_secs(60);
+/// How long finish waits for Local checks to end before answering with them still running.
+const LOCAL_AT_MOST: Duration = Duration::from_secs(60 * 60);
+const LOCAL_POLL: Duration = Duration::from_secs(2);
+
+/// CI at `head` on the PR's home (none without one), and its failing checks as lines for the session.
 pub(in crate::local::goals) async fn ci_at(
     pr: &Handle<PrActor>,
-    repo: Option<String>,
+    checks: &Handle<LocalChecks>,
+    home: Option<PrHome>,
     head: &str,
 ) -> Result<(Ci, String), AppError> {
-    let Some(repo) = repo else {
-        return Ok((Ci::None, String::new()));
+    let repo = match home {
+        None => return Ok((Ci::None, String::new())),
+        Some(PrHome::Forgejo(repo)) => repo,
+        Some(PrHome::Local(path)) => {
+            let ci = local_ci(checks, &path, head).await?;
+            if ci != Ci::Red {
+                return Ok((ci, String::new()));
+            }
+            // Red: the failing jobs, read as Forgejo's are.
+            let home = PrHome::Local(path);
+            let (got, _) =
+                crate::review::pr::wait_checks(pr, get_checks(home.key(), head), false).await?;
+            let red = red_lines(&got);
+            return Ok((
+                Ci::Red,
+                if red.is_empty() {
+                    "- the Local checks failed\n".into()
+                } else {
+                    red
+                },
+            ));
+        }
     };
-    let msg = GetChecks {
-        repo,
-        number: 0,
-        sha: head.to_owned(),
-    };
-    let (got, gave_up) = crate::review::pr::wait_checks(pr, msg, true).await?;
+    let (got, gave_up) = crate::review::pr::wait_checks(pr, get_checks(repo, head), true).await?;
     if got.checks.is_empty() {
         return Ok((Ci::None, String::new()));
     }
@@ -333,8 +357,25 @@ pub(in crate::local::goals) async fn ci_at(
             got.summary
         )));
     }
-    let red: Vec<String> = got
-        .checks
+    let red = red_lines(&got);
+    Ok(if red.is_empty() {
+        (Ci::Green, String::new())
+    } else {
+        (Ci::Red, red)
+    })
+}
+
+fn get_checks(repo: String, head: &str) -> GetChecks {
+    GetChecks {
+        repo,
+        number: 0,
+        sha: head.to_owned(),
+    }
+}
+
+/// The failing checks, one line each with its job for job_log.
+fn red_lines(got: &crate::proto::anvil::v1::GetChecksResponse) -> String {
+    got.checks
         .iter()
         .filter(|c| c.group == "attention")
         .map(|c| {
@@ -345,17 +386,51 @@ pub(in crate::local::goals) async fn ci_at(
             };
             format!("- {}: {}{job}\n", c.name, c.label)
         })
-        .collect();
-    Ok(if red.is_empty() {
-        (Ci::Green, String::new())
-    } else {
-        (Ci::Red, red.concat())
-    })
+        .collect()
+}
+
+/// The Local checks at `head` once they end: Green or Red, `None` with no workflow; refused while they can't start or
+/// can't pass here.
+async fn local_ci(checks: &Handle<LocalChecks>, path: &str, head: &str) -> Result<Ci, AppError> {
+    let began = std::time::Instant::now();
+    loop {
+        let at = checks
+            .send(AtHead {
+                repo: path.to_owned(),
+                sha: head.to_owned(),
+            })
+            .await
+            .map_err(crate::local::checks::down)??;
+        match finish_ci(&at) {
+            FinishCi::NoChecks => return Ok(Ci::None),
+            FinishCi::Green => return Ok(Ci::Green),
+            FinishCi::Red => return Ok(Ci::Red),
+            FinishCi::Held(why) => {
+                return Err(AppError::Precondition(format!(
+                    "The Local checks at {head} can't pass here: {why}."
+                )));
+            }
+            FinishCi::Wait if at == HeadChecks::NotRun && began.elapsed() >= LOCAL_PICKUP => {
+                return Err(AppError::Precondition(format!(
+                    "The Local checks have not started at {head} after a minute (the inbox says why when Docker or \
+                     act is missing). Call finish_group again to keep waiting."
+                )));
+            }
+            FinishCi::Wait if began.elapsed() >= LOCAL_AT_MOST => {
+                return Err(AppError::Precondition(format!(
+                    "The Local checks at {head} are still running after 60 min. Call finish_group again to keep \
+                     waiting."
+                )));
+            }
+            FinishCi::Wait => tokio::time::sleep(LOCAL_POLL).await,
+        }
+    }
 }
 
 async fn finish(
     goals: &Goals,
     pr: &Handle<PrActor>,
+    checks: &Handle<LocalChecks>,
     session: &str,
     mut job: Job,
     ending: &mut Ending,
@@ -380,9 +455,9 @@ async fn finish(
     check_commits(&worktree, &base).await?;
     // finish_begin set the phase: push.
     let pushing = spans::now_ms();
-    let repo = publish(&job.running, &job.pool, &job.forges, &job.ledger, &job.pr).await?;
+    let published = publish(&job.running, &job.pool, &job.forges, &job.ledger, &job.pr).await?;
     let span = spans::Span::Push {
-        local: repo.is_none(),
+        local: !published.pushed,
     };
     spans::ran(&job.pool, span, &job.goal, job.n, &head, pushing).await;
     // The review session runs while CI does (a session in the dock, CI on Forgejo); Stop ends both with the call.
@@ -416,7 +491,7 @@ async fn finish(
     };
     let waited = async {
         let waiting = spans::now_ms();
-        let got = ci_at(pr, repo, &head).await;
+        let got = ci_at(pr, checks, published.home, &head).await;
         let outcome = match &got {
             Ok((Ci::Green, _)) => spans::Ci::Green,
             Ok((Ci::Red, _)) => spans::Ci::Red,
@@ -608,7 +683,8 @@ impl GoalsServer {
         let mut r = r;
         // A conflict at start left the merge of the default branch to the session: its merge commit, not the start,
         // is where the group's own work begins, so what the default branch brought in is neither tested nor reviewed.
-        if let Some(merged) = synced_base(&r.worktree, &r.base).await? {
+        let main = base_branch(self.pool(), &r.goal, &r.cwd).await?;
+        if let Some(merged) = synced_base(&r.worktree, &r.base, &main).await? {
             sqlx::query("UPDATE goal_groups SET base = ? WHERE goal_id = ? AND n = ?")
                 .bind(&merged)
                 .bind(&r.goal)

@@ -238,7 +238,7 @@ impl HandleCall<goal::StartDescribe> for GoalsServer {
             let got = self.get(&m.goal).await?;
             let g = got.goal.as_option().cloned().unwrap_or_default();
             // The PR's whole diff: from where its head left the branch it goes into, not the last group's base.
-            let target = super::group::pr_target(&g.cwd, &group_base).await?;
+            let target = super::group::pr_target(self.pool(), &m.goal, &g.cwd, &group_base).await?;
             let base = super::group::git_text(&worktree, &["merge-base", &target, &head]).await?;
             let kept_findings: Vec<String> = got
                 .stages
@@ -353,7 +353,21 @@ impl HandleCall<goal::WriteDescription> for GoalsServer {
             let got = self.get(&goal).await?;
             let g = got.goal.as_option().cloned().unwrap_or_default();
             let (_, issue) = self.goal_issue(&g).await?;
-            let repo = crate::local::issues::repo_of(self.pool(), &g.cwd).await;
+            let url: String = sqlx::query_scalar(
+                "SELECT pr_url FROM goal_groups WHERE goal_id = ? AND pr_number = ? AND pr_url != '' \
+                 ORDER BY n DESC LIMIT 1",
+            )
+            .bind(&goal)
+            .bind(number)
+            .fetch_optional(self.pool())
+            .await?
+            .unwrap_or_default();
+            let repo = match crate::local::issues::stored_pr(self.pool(), &url).await? {
+                crate::local::issues::StoredPr::Found(home, _) => home.key(),
+                crate::local::issues::StoredPr::SignedOut => {
+                    return Err(crate::local::issues::sign_in_for(&url));
+                }
+            };
             let forge = forge_for(&self.forges, &repo).await?;
             // One edit, body and title together; an edit starts no CI run (pr.yml has no `edited`).
             let edit = crate::forge::PrEdit {
@@ -365,7 +379,7 @@ impl HandleCall<goal::WriteDescription> for GoalsServer {
                 .write(&repo, number as u64, crate::forge::PrWrite::Edit(edit))
                 .await
                 .map_err(|e| {
-                    AppError::Precondition(format!("Forgejo refused the PR's description: {e}"))
+                    AppError::Precondition(format!("The forge refused the PR's description: {e}"))
                 })?;
             let mut tx = crate::begin(self.pool()).await?;
             sqlx::query("UPDATE describe_sessions SET written_ms = ? WHERE session_id = ?")

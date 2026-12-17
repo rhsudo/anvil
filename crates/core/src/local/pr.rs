@@ -29,6 +29,37 @@ impl LocalPrState {
     }
 }
 
+/// Who merged a Local PR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergedBy {
+    Reader,
+    /// The point of contact, with "merges PRs" on: it stood in for the reader's approval.
+    Contact,
+}
+
+impl MergedBy {
+    pub const ALL: [Self; 2] = [Self::Reader, Self::Contact];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Reader => "reader",
+            Self::Contact => "contact",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.as_str() == s)
+    }
+
+    /// The merger, as the PR page and its history name it.
+    pub fn says(self) -> &'static str {
+        match self {
+            Self::Reader => "you",
+            Self::Contact => "the point of contact (merges PRs, without your approval)",
+        }
+    }
+}
+
 /// One gate a Local PR's merge passes, in the order `gates` checks them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GateKind {
@@ -59,6 +90,8 @@ pub struct GateInput<'a> {
     pub unanswered: bool,
     /// The checks at the head.
     pub checks: HeadChecks,
+    /// The point of contact merges, with "merges PRs" on: it stands in for the reader's approval, and only that.
+    pub contact_merges: bool,
 }
 
 /// The last approving or change-requesting review approves, and was written on `head`.
@@ -106,8 +139,12 @@ pub fn gates(i: &GateInput) -> Vec<Gate> {
         ),
         gate(
             GateKind::Approved,
-            approved_at(i.reviews, i.head_sha),
-            "Approved at the head",
+            i.contact_merges || approved_at(i.reviews, i.head_sha),
+            if i.contact_merges {
+                "Merges PRs stands in for your approval"
+            } else {
+                "Approved at the head"
+            },
             "it needs your approval at its current head".into(),
         ),
         gate(
@@ -144,6 +181,7 @@ mod tests {
             head_sha: "h2",
             unanswered: false,
             checks: HeadChecks::NoWorkflows,
+            contact_merges: false,
         }
     }
 
@@ -230,6 +268,33 @@ mod tests {
     }
 
     #[test]
+    fn contact_merges_waives_only_the_approval() {
+        let none: Vec<(ReviewEvent, String)> = vec![];
+        let i = GateInput {
+            contact_merges: true,
+            ..input(&none)
+        };
+        assert!(held(&i).is_empty());
+        let i = GateInput {
+            contact_merges: true,
+            title: "WIP: x",
+            unanswered: true,
+            state: LocalPrState::Closed,
+            checks: HeadChecks::Failed,
+            ..input(&none)
+        };
+        assert_eq!(
+            held(&i),
+            [
+                GateKind::Open,
+                GateKind::NotWip,
+                GateKind::Findings,
+                GateKind::Checks
+            ]
+        );
+    }
+
+    #[test]
     fn findings_gate() {
         let r = approved();
         let i = GateInput {
@@ -275,6 +340,9 @@ mod tests {
     fn state_round_trips() {
         for s in LocalPrState::ALL {
             assert_eq!(LocalPrState::parse(s.as_str()), Some(s));
+        }
+        for m in MergedBy::ALL {
+            assert_eq!(MergedBy::parse(m.as_str()), Some(m));
         }
         assert_eq!(LocalPrState::parse("Open"), None);
     }

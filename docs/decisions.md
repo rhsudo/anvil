@@ -1002,8 +1002,8 @@ database only (Invariant 10). Nothing is written to the repository but the merge
   never forced; each remote's result is returned with the merge, not logged.
 - *The queue:* syncs every configured forge, Local first. Local PRs list with no sign-in; a Forgejo failure (or no
   sign-in) leaves them listed with the failure as a warning ("Forgejo: …"). With no Local PR, the queue pauses as before.
-- *Limits:* `push_branch`, rerunning one job, merging when checks succeed, labels, assignees and the point of contact's
-  `merge_pr` (issue edb96a4d) are Forgejo-only, and refused on Local in words.
+- *Limits:* `push_branch`, rerunning one job, merging when checks succeed, labels and assignees are Forgejo-only, and
+  refused on Local in words. The point of contact's `merge_pr` works on Local ("The goal flow on Local", below).
 
 ## Local checks (decided 2026-12-17; goal "Local checks: a repository's own workflow files run in CI's container")
 
@@ -1036,6 +1036,37 @@ issue of their own).
   each time, and one whose cache or artifact step is fatal fails locally.
 - *Docker or act missing:* nothing runs and nothing is recorded; one inbox thread per repository ("Local checks can't
   run: Docker is not running") until a run reaches Docker again. Never on the host.
+
+## The goal flow on Local (decided 2026-12-17; goal "The goal flow on Local")
+
+A goal runs from setup to merged with no remote and no sign-in (Invariant 10): its PR is a Local PR, its CI the Local
+checks, its merge a local squash.
+- *A new PR's home* (`local::issues::pr_home`) is decided when the goal's first PR opens: Forgejo when origin is on the
+  signed-in Forgejo, else Local. Nothing stores it: a sign-in change between a goal's start and its first finish can
+  open its PR on the other forge from the base the worktree started on (rare; the PR shows every commit it carries).
+- *An existing PR's home is its stored url* (`stored_pr`): `local:` is Local whatever the sign-in; a Forgejo page url
+  is Forgejo while signed in (a base and a token) and `StoredPr::SignedOut` otherwise. Its host isn't matched against
+  the base, since Forgejo writes page urls from its own ROOT_URL. Every reader of a goal's PR (`publish`,
+  `check_merged` per row, `close_pr`, `adopt_group`, `write_pr_description`, the watcher's `look` and its CI cards,
+  `pr_comment`, `merge_pr`) takes it from there; a sign-in never turns a Local PR into a Forgejo one. The origin
+  branch deletes and rewinds still read origin.
+- *Signed out:* the background readers (`check_merged`, `look`, the cards) skip a Forgejo PR quietly; what the reader
+  or a session asked for (`publish`, `close_pr`, `write_pr_description`, `pr_comment`, `merge_pr`) refuses, saying to
+  sign in to Forgejo.
+- *The base is the local branch on Local* (`base_branch`, `start_branch`): a Local merge moves only the local base, so
+  a group starts from it, a later group merges it in, and the PR goes into it, never `origin/main`. With no local
+  default branch the start refuses, naming it; a local branch behind its remote is left alone and the brief says so.
+- *finish_group on Local* opens the Local PR, pushes nothing, and waits on `HeadChecks` at the head (`finish_ci`): not
+  run yet or running waits (refused after a minute not picked up, or 60 min running; call again), no workflow is no
+  CI, a red run lists its jobs for `job_log`, and a head whose checks can't pass here (an unsupported label, no job)
+  is answered in words: the point of contact decides, workflows aren't edited for it.
+- *The point of contact's merge* goes through Local PRs' gates with `contact_merges`: "merges PRs" stands in for the
+  reader's approval and for nothing else (open, not WIP, findings and checks still hold), plus `merge_pr`'s own gates
+  (setting on, not marked "I merge this one", the reviewed head). `local_prs.merged_by` (`MergedBy`, migration 0061)
+  records who merged; the PR page names the point of contact, and the ledger's `contact_merge` says
+  `"approval": "merges PRs"`.
+- *Nothing is pushed* after a Local merge unless the repository is "always sync"; `merge_pr` reports each remote's push.
+- *Limit:* a repository with a Forgejo origin can't yet be set to Local while signed in (an issue of its own).
 
 ## Lanes are Anvil's own (decided 2026-12-17; goal "Lanes and priorities are Anvil's own")
 

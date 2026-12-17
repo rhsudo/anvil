@@ -76,7 +76,8 @@ impl NotifyServer {
         let ids: Vec<String> = targets.iter().map(Target::id).collect();
         for (id, last) in self.last_cards().await? {
             // A repository Forgejo didn't answer for this time keeps its card.
-            let repo = id.split_once(':').map_or(id.as_str(), |(r, _)| r);
+            // The name after the last ':' (a Local key has its own).
+            let repo = id.rsplit_once(':').map_or(id.as_str(), |(r, _)| r);
             if last["result"] == "failed" && !ids.contains(&id) && !unread.iter().any(|u| u == repo)
             {
                 let to = json!({ "result": "gone", "key": "", "target": last["target"] });
@@ -109,11 +110,12 @@ impl NotifyServer {
         }
         let mut out = vec![];
         for (cwd, number, url) in prs {
-            let repo = crate::local::issues::repo_of(&self.pool, &cwd).await;
-            if !repo.is_empty() {
+            // Where the PR's url says; a Forgejo PR is skipped quietly while signed out.
+            let found = crate::local::issues::stored_pr(&self.pool, &url).await;
+            if let Ok(crate::local::issues::StoredPr::Found(home, _)) = found {
                 out.push(Target {
                     cwd,
-                    repo,
+                    repo: home.key(),
                     number: number as u64,
                     name: format!("#{number}"),
                     url,

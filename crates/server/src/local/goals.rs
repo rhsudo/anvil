@@ -542,6 +542,7 @@ impl Goals {
         number: u64,
         head: &str,
         reason: &str,
+        waived_approval: bool,
     ) -> Result<(), AppError> {
         let msg = goal::ContactMerged {
             goal: goal.to_owned(),
@@ -549,6 +550,7 @@ impl Goals {
             number,
             head: head.to_owned(),
             reason: reason.to_owned(),
+            waived_approval,
         };
         self.server.send(msg).await.map_err(down)?
     }
@@ -1461,6 +1463,8 @@ pub mod goal {
         pub number: u64,
         pub head: String,
         pub reason: String,
+        /// A Local PR: "merges PRs" stood in for the reader's approval.
+        pub waived_approval: bool,
     }
     pub struct SetWorkMerge {
         pub issue_id: String,

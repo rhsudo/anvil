@@ -288,6 +288,7 @@ impl Setup {
     pub async fn merged(&self, number: u64) -> Result<anvil_server::local::prs::Merged, String> {
         self.prs()
             .send(anvil_server::local::prs::Merge {
+                contact_merges: false,
                 repo: self.path(),
                 number,
                 head_sha: String::new(),
@@ -458,6 +459,7 @@ async fn gate_a_head_that_moved_since_it_was_loaded_is_refused() {
     let e = s
         .prs()
         .send(anvil_server::local::prs::Merge {
+            contact_merges: false,
             repo: s.path(),
             number: 1,
             head_sha: s.rev("main"),

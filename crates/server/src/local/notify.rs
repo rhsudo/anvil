@@ -41,6 +41,8 @@ pub struct Notify {
     server: Handle<NotifyServer>,
     /// Handed to the server at each start; one never started (`default`) resolves no forge.
     forges: Handle<Forges>,
+    /// Local PRs, whose gates the merge check reads for a Local goal PR.
+    local_prs: Handle<crate::local::prs::LocalPrs>,
 }
 
 impl Default for Notify {
@@ -48,6 +50,7 @@ impl Default for Notify {
         Self {
             server: Handle::new(),
             forges: Handle::new(),
+            local_prs: Handle::new(),
         }
     }
 }
@@ -81,6 +84,7 @@ impl Notify {
                 issues,
                 every,
                 self.forges.clone(),
+                self.local_prs.clone(),
             ),
         )
     }
@@ -88,6 +92,12 @@ impl Notify {
     /// The forges its server reads PRs, branches and CI jobs through.
     pub fn with_forges(mut self, forges: Handle<Forges>) -> Self {
         self.forges = forges;
+        self
+    }
+
+    /// Local PRs, for the merge check of a Local goal PR.
+    pub fn with_local_prs(mut self, local_prs: Handle<crate::local::prs::LocalPrs>) -> Self {
+        self.local_prs = local_prs;
         self
     }
 
@@ -173,6 +183,7 @@ pub struct NotifyServer {
     orchestrated: HashMap<String, HashSet<String>>,
     /// The checks this check read, by repository and PR number: the cards read no PR twice.
     read: HashMap<(String, u64), GetChecksResponse>,
+    local_prs: Handle<crate::local::prs::LocalPrs>,
 }
 
 impl GenServer for NotifyServer {
@@ -185,13 +196,14 @@ impl GenServer for NotifyServer {
         Issues,
         Duration,
         Handle<Forges>,
+        Handle<crate::local::prs::LocalPrs>,
     );
     type Call = watch::Call;
     type Cast = watch::Cast;
     type Info = Info;
 
     async fn init(
-        (pool, ledger, pr, terminals, goals, issues, every, forges): Self::Args,
+        (pool, ledger, pr, terminals, goals, issues, every, forges, local_prs): Self::Args,
         me: &Ctx<Self>,
     ) -> Result<Self, String> {
         // Once now: what changed while Anvil was stopped.
@@ -210,6 +222,7 @@ impl GenServer for NotifyServer {
         Ok(Self {
             pool,
             forges,
+            local_prs,
             ledger,
             pr,
             terminals,
@@ -312,7 +325,6 @@ struct Watched {
     pr_number: i64,
     pr_url: String,
     session_id: Option<String>,
-    cwd: String,
 }
 
 /// What the ledger already says about a group's pull request.
@@ -334,7 +346,7 @@ struct Found {
 impl NotifyServer {
     async fn check(&mut self, me: &Ctx<Self>) -> Result<usize, AppError> {
         let groups: Vec<Watched> = sqlx::query_as(
-            "SELECT gg.goal_id, gg.n, gg.pr_number, gg.pr_url, gg.session_id, g.cwd FROM goal_groups gg \
+            "SELECT gg.goal_id, gg.n, gg.pr_number, gg.pr_url, gg.session_id FROM goal_groups gg \
              JOIN goals g ON g.id = gg.goal_id WHERE gg.pr_number IS NOT NULL AND (gg.state = 'closed' \
              OR gg.state = 'done' AND gg.done_by = 'merge' AND EXISTS (SELECT 1 FROM events e \
                WHERE e.subject = 'goal' AND e.subject_id = gg.goal_id AND e.action = 'pr_event' \
@@ -360,6 +372,12 @@ impl NotifyServer {
             if found.is_empty() {
                 continue;
             }
+            // A Local PR's events are Anvil's own.
+            let by = if crate::forge::local::parse_pr_url(&g.pr_url).is_some() {
+                Actor::System("anvil")
+            } else {
+                Actor::System("forgejo")
+            };
             let mut tx = crate::begin(&self.pool).await?;
             for f in &found {
                 let change = Change {
@@ -369,7 +387,7 @@ impl NotifyServer {
                     from: Value::Null,
                     to: f.to.clone(),
                 };
-                ledger::record(&mut tx, &Actor::System("forgejo"), change).await?;
+                ledger::record(&mut tx, &by, change).await?;
             }
             self.ledger.commit(tx).await?;
             recorded += found.len();
@@ -463,13 +481,20 @@ impl NotifyServer {
             return Ok(());
         };
         for issue in self.goals.merge_candidates().await? {
-            let ready =
-                match crate::local::merge::check(&self.pool, &self.goals, &self.pr, &issue).await {
-                    Ok(r) => r,
-                    // A gate holds it: nothing to say yet.
-                    Err(AppError::Precondition(_) | AppError::Invalid(_)) => continue,
-                    Err(e) => return Err(e),
-                };
+            let ready = match crate::local::merge::check(
+                &self.pool,
+                &self.goals,
+                &self.pr,
+                &self.local_prs,
+                &issue,
+            )
+            .await
+            {
+                Ok(r) => r,
+                // A gate holds it: nothing to say yet.
+                Err(AppError::Precondition(_) | AppError::Invalid(_)) => continue,
+                Err(e) => return Err(e),
+            };
             let Some(contact) = self.terminals.repo_session(&ready.target.cwd, c.kind) else {
                 continue;
             };
@@ -664,10 +689,11 @@ impl NotifyServer {
                 said: format!("#{n}: the AI review finished (review_findings {n})"),
             });
         }
-        let repo = crate::local::issues::repo_of(&self.pool, &g.cwd).await;
-        if repo.is_empty() {
-            return Ok(found);
-        }
+        // The PR is read where its url says; a Forgejo one is skipped quietly while signed out.
+        let repo = match crate::local::issues::stored_pr(&self.pool, &g.pr_url).await? {
+            crate::local::issues::StoredPr::Found(home, _) => home.key(),
+            crate::local::issues::StoredPr::SignedOut => return Ok(found),
+        };
         let pr = forge_for(&self.forges, &repo)
             .await?
             .pull(&repo, n as u64, Role::Author)

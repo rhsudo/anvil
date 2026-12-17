@@ -1061,7 +1061,12 @@ impl HandleCall<goal::ContactMerged> for GoalsServer {
                 id: &m.goal,
                 action: "contact_merge",
                 from: serde_json::Value::Null,
-                to: json!({ "pr": m.number, "head": m.head, "reason": m.reason }),
+                to: match m.waived_approval {
+                    true => {
+                        json!({ "pr": m.number, "head": m.head, "reason": m.reason, "approval": "merges PRs" })
+                    }
+                    false => json!({ "pr": m.number, "head": m.head, "reason": m.reason }),
+                },
             };
             ledger::record(&mut tx, &Actor::Session(m.session.clone()), change).await?;
             self.ledger.commit(tx).await

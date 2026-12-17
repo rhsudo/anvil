@@ -6,7 +6,7 @@ use serde_json::Value;
 use sqlx::SqlitePool;
 
 use anvil_core::local::changes::valid_ref_name;
-use anvil_core::local::pr::{Gate, GateInput, LocalPrState, gates, refusal};
+use anvil_core::local::pr::{Gate, GateInput, LocalPrState, MergedBy, gates, refusal};
 use anvil_core::pr::review_write::ReviewEvent;
 
 use crate::actors::AppError;
@@ -30,6 +30,8 @@ pub struct LocalPr {
     /// The squash commit, once merged.
     pub merged_sha: String,
     pub merged_ms: i64,
+    /// Who merged it, once merged.
+    pub merged_by: Option<MergedBy>,
     pub created_ms: i64,
     pub updated_ms: i64,
 }
@@ -108,6 +110,8 @@ pub struct Merge {
     pub head_sha: String,
     pub title: String,
     pub message: String,
+    /// The point of contact merges, with "merges PRs" on: it stands in for the reader's approval, and is recorded.
+    pub contact_merges: bool,
 }
 
 /// Marks a repository (its main checkout) "always sync", or not.
@@ -118,10 +122,11 @@ pub struct SetAlwaysSync {
 /// The repositories marked "always sync".
 pub struct AlwaysSynced;
 
-/// The gates a merge would meet now, in order.
+/// The gates a merge would meet now, in order; the point of contact's merge with `contact_merges`.
 pub struct Gates {
     pub repo: String,
     pub number: u64,
+    pub contact_merges: bool,
 }
 
 /// `Gates`' second half, on the loop. Sent by `Gates` only.
@@ -129,6 +134,7 @@ pub struct GatesAt {
     repo: String,
     number: u64,
     unanswered: bool,
+    contact_merges: bool,
 }
 
 /// The merge's second half, on the loop, with what Goals said of the head's findings. Sent by `Merge` only.
@@ -231,8 +237,9 @@ type Row = (
     i64,
     i64,
     i64,
+    String,
 );
-const COLUMNS: &str = "repo_path, number, head, base, title, body, state, merged_sha, merged_ms, created_ms, updated_ms";
+const COLUMNS: &str = "repo_path, number, head, base, title, body, state, merged_sha, merged_ms, created_ms, updated_ms, merged_by";
 
 fn pr_of(r: Row) -> LocalPr {
     LocalPr {
@@ -248,6 +255,7 @@ fn pr_of(r: Row) -> LocalPr {
         merged_ms: r.8,
         created_ms: r.9,
         updated_ms: r.10,
+        merged_by: MergedBy::parse(&r.11),
     }
 }
 
@@ -486,6 +494,7 @@ impl LocalPrs {
         pr: &LocalPr,
         head: &str,
         unanswered: bool,
+        contact_merges: bool,
     ) -> Result<Vec<Gate>, AppError> {
         let reviews: Vec<_> = self
             .reviews(&pr.repo, pr.number)
@@ -508,6 +517,7 @@ impl LocalPrs {
             head_sha: head,
             unanswered,
             checks,
+            contact_merges,
         }))
     }
 
@@ -525,7 +535,9 @@ impl LocalPrs {
                 "Not merged: the head moved since it was loaded. Reload and look again.".into(),
             ));
         }
-        let gates = self.gates_now(&pr, &head, unanswered).await?;
+        let gates = self
+            .gates_now(&pr, &head, unanswered, m.contact_merges)
+            .await?;
         if let Some(why) = refusal(&gates) {
             return Err(AppError::Precondition(why));
         }
@@ -538,12 +550,17 @@ impl LocalPrs {
             t => t.to_owned(),
         };
         let sha = squash(&pr, &head, &title, &message).await?;
+        let by = match m.contact_merges {
+            true => MergedBy::Contact,
+            false => MergedBy::Reader,
+        };
         sqlx::query(
-            "UPDATE local_prs SET state = ?, merged_sha = ?, merged_ms = ?, updated_ms = MAX(updated_ms + 1, ?) \
-             WHERE repo_path = ? AND number = ?",
+            "UPDATE local_prs SET state = ?, merged_sha = ?, merged_by = ?, merged_ms = ?, \
+             updated_ms = MAX(updated_ms + 1, ?) WHERE repo_path = ? AND number = ?",
         )
         .bind(LocalPrState::Merged.as_str())
         .bind(&sha)
+        .bind(by.as_str())
         .bind(now_ms())
         .bind(now_ms())
         .bind(&pr.repo)
@@ -738,6 +755,7 @@ impl HandleCall<Gates> for LocalPrs {
                 repo: g.repo,
                 number: g.number,
                 unanswered,
+                contact_merges: g.contact_merges,
             })
             .await
             .map_err(down)?
@@ -754,7 +772,8 @@ impl HandleCall<GatesAt> for LocalPrs {
                 LocalPrState::Open => branch_sha(&pr.repo, &pr.head).await?,
                 _ => String::new(),
             };
-            self.gates_now(&pr, &head, g.unanswered).await
+            self.gates_now(&pr, &head, g.unanswered, g.contact_merges)
+                .await
         };
         Reply::now(at.await)
     }

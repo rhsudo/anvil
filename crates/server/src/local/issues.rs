@@ -1192,6 +1192,76 @@ pub async fn repo_of(pool: &SqlitePool, cwd: &str) -> String {
     forgejo_repo(&String::from_utf8_lossy(&origin), &base).unwrap_or_default()
 }
 
+/// Where a goal's PR lives: a repository on the signed-in Forgejo (`owner/name`), or Local (the main checkout).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrHome {
+    Forgejo(String),
+    Local(String),
+}
+
+impl PrHome {
+    /// The repository key the forge's calls take.
+    pub fn key(&self) -> String {
+        match self {
+            PrHome::Forgejo(repo) => repo.clone(),
+            PrHome::Local(path) => crate::forge::local::repo_key(path),
+        }
+    }
+}
+
+/// A goal's stored PR url, read: its home and number, or a Forgejo PR Anvil can't reach signed out (or signed in to
+/// another Forgejo).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoredPr {
+    Found(PrHome, u64),
+    SignedOut,
+}
+
+/// The refusal for a Forgejo PR asked for while signed out.
+pub fn sign_in_for(url: &str) -> AppError {
+    AppError::Precondition(format!(
+        "{url} is on Forgejo: sign in to Forgejo (Settings) to reach it."
+    ))
+}
+
+/// Where a goal's new PR opens: Forgejo when `cwd`'s origin is on the signed-in Forgejo, else Local. Only for a PR
+/// still to open: an existing PR's home is its stored url's (`stored_pr`).
+pub async fn pr_home(pool: &SqlitePool, cwd: &str) -> Result<PrHome, AppError> {
+    let has_origin = crate::local::git_text(cwd, &["remote"])
+        .await?
+        .lines()
+        .any(|r| r == "origin");
+    if has_origin && let Some(base) = crate::actors::signed_in_base(pool).await? {
+        let origin = crate::local::git_text(cwd, &["config", "--get", "remote.origin.url"]).await?;
+        if let Some(repo) = forgejo_repo(&origin, &base) {
+            return Ok(PrHome::Forgejo(repo));
+        }
+    }
+    Ok(PrHome::Local(crate::local::prs::main_checkout(cwd).await?))
+}
+
+/// A goal's stored PR url read: a `local:` url is Local whatever the sign-in; a Forgejo url is Forgejo while signed
+/// in, `SignedOut` otherwise. Never turns one into the other. Its host isn't matched against the configured base:
+/// Forgejo writes its page urls from its own ROOT_URL, which may name the server otherwise than the base does.
+pub async fn stored_pr(pool: &SqlitePool, url: &str) -> Result<StoredPr, AppError> {
+    if let Some((path, n)) = crate::forge::local::parse_pr_url(url) {
+        return Ok(StoredPr::Found(PrHome::Local(path), n));
+    }
+    // A PR page on a Forgejo: its own scheme and host as the base.
+    let host_end = url
+        .find("://")
+        .and_then(|i| url[i + 3..].find('/').map(|j| i + 3 + j));
+    let Some((repo, n)) = host_end.and_then(|end| pr_of_url(&url[..end], url)) else {
+        return Err(AppError::Invalid(format!(
+            "{url} is not a pull request's page."
+        )));
+    };
+    Ok(match crate::actors::signed_in_base(pool).await? {
+        Some(_) => StoredPr::Found(PrHome::Forgejo(repo), n as u64),
+        None => StoredPr::SignedOut,
+    })
+}
+
 impl Db {
     fn cli_root(&self) -> std::path::PathBuf {
         let db = self.pool.connect_options().get_filename().to_owned();

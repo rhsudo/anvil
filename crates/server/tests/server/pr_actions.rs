@@ -457,9 +457,15 @@ async fn the_contacts_merge_is_refused_until_every_gate_passes() {
     forge.lock().unwrap().prs[0]["title"] = json!("WIP: Change 1");
 
     let check = async || {
-        anvil_server::local::merge::check(pool, &a.actors.goals, &a.actors.pr, "iss")
-            .await
-            .map_err(|e| format!("{e:?}").replace("\\\"", "\""))
+        anvil_server::local::merge::check(
+            pool,
+            &a.actors.goals,
+            &a.actors.pr,
+            &a.actors.local_prs,
+            "iss",
+        )
+        .await
+        .map_err(|e| format!("{e:?}").replace("\\\"", "\""))
     };
     let refused = async |want: &str| {
         let got = check().await.unwrap_err();
@@ -506,10 +512,10 @@ async fn the_contacts_merge_is_refused_until_every_gate_passes() {
         ("hm", "merge")
     );
     assert!(writes(&forge).is_empty(), "no gate writes");
-    let after = anvil_server::local::merge::merge(&a.actors.pr, &ready)
+    let synced = anvil_server::local::merge::merge(&a.actors.pr, &a.actors.local_prs, &ready)
         .await
         .unwrap();
-    assert_eq!(after.state, "merged");
+    assert_eq!(synced, None, "Forgejo: nothing for always sync");
     let w = writes(&forge);
     assert_eq!(w[0].0, "POST /api/v1/repos/o/r/pulls/1/merge");
     assert_eq!(w[0].1["head_commit_id"], "hm");

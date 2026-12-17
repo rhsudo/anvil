@@ -9,6 +9,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
+	import { localPr, prHref, prLabel } from '#lib/prLinks.ts';
 	import { openSession, showInDock } from '#lib/terminals.svelte.ts';
 	import { inboxList } from '#lib/inbox.svelte.ts';
 	import { ConnectError } from '@connectrpc/connect';
@@ -269,7 +270,7 @@
 			{#if ready}
 				<div class="border-b border-border px-6 py-3" data-testid="goal-ready">
 					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the goal's PR on Forgejo -->
-					<p class="m-0">All groups complete: <a class="text-[var(--ds-brand)] underline" href={ready.prUrl} target="_blank" rel="noreferrer">PR #{ready.prUrl.split('/').at(-1)}</a> is ready for your review.</p>
+					<p class="m-0">All groups complete: {#if localPr(ready.prUrl)}<a class="text-[var(--ds-brand)] underline" href={prHref(ready.prUrl, resolve('/local/pr'))}>Local PR {prLabel(ready.prUrl)}</a>{:else}<a class="text-[var(--ds-brand)] underline" href={ready.prUrl} target="_blank" rel="noreferrer">PR {prLabel(ready.prUrl)}</a>{/if} is ready for your review.</p>
 				</div>
 			{/if}
 			{#if next}
@@ -294,7 +295,7 @@
 								<h3 class="m-0 min-w-0 flex-1 truncate text-[15px] font-semibold"><span class="font-mono text-muted-foreground">{String(x.n).padStart(2, '0')}</span> {x.title}</h3>
 								<span class="{pill} {toneText(GROUP[x.state])}">{x.state.replaceAll('_', ' ')}</span>
 								<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the group's PR on Forgejo -->
-								{#if x.prUrl}<a class="{tag} hover:bg-accent" href={x.prUrl} target="_blank" rel="noreferrer">PR ↗</a>{/if}
+								{#if x.prUrl && localPr(x.prUrl)}<a class="{tag} hover:bg-accent" href={prHref(x.prUrl, resolve('/local/pr'))}>Local PR {prLabel(x.prUrl)}</a>{:else if x.prUrl}<a class="{tag} hover:bg-accent" href={x.prUrl} target="_blank" rel="noreferrer">PR ↗</a>{/if}
 								<span class="flex flex-none items-center gap-2" data-testid="group-action">
 									{#if x.state === 'running' && x.sessionId}
 										<button type="button" class={btn('primary')} onclick={() => openSession(x.sessionId)}>Open session</button>

@@ -2,11 +2,15 @@
 //! checks in code passes. The reader's setting is on, the reader didn't mark the item "I merge this one", the PR isn't
 //! WIP, CI passed at its head, no important review finding waits for a verdict, and that head is the one the goal's last
 //! group finished at (its review session read it). The merge itself is the PR page's (`PrWrite::Merge` through `PrActions`).
+//! A Local PR goes through Local PRs' own gates, with "merges PRs" standing in for the reader's approval (and only
+//! that), and its squash records the point of contact as the merger.
 
 use sqlx::SqlitePool;
 
 use crate::actors::AppError;
 use crate::local::goals::Goals;
+use crate::local::issues::{PrHome, StoredPr};
+use crate::local::prs::{self, LocalPrs};
 use crate::otp::Handle;
 use crate::proto::anvil::v1 as pb;
 use crate::review::pr::{GetChecks, PrActor};
@@ -34,13 +38,19 @@ pub struct Ready {
     pub head: String,
     /// The repository's first allowed merge style.
     pub method: String,
+    pub home: PrHome,
 }
+
+/// What `always sync` did after a Local merge: each remote's push. `None` on Forgejo, or when the repository isn't
+/// marked "always sync".
+pub type Synced = Option<Vec<(String, Result<(), String>)>>;
 
 /// Every gate, in order; the first that holds the merge says why.
 pub async fn check(
     pool: &SqlitePool,
     goals: &Goals,
     pr: &Handle<PrActor>,
+    local_prs: &Handle<LocalPrs>,
     issue_id: &str,
 ) -> Result<Ready, AppError> {
     let refuse = |why: &str| Err(AppError::Precondition(format!("Not merged: {why}.")));
@@ -57,10 +67,14 @@ pub async fn check(
     if target.unanswered {
         return refuse("an important review finding has no verdict yet");
     }
-    let repo = crate::local::issues::repo_of(pool, &target.cwd).await;
-    if repo.is_empty() {
-        return refuse("its repository is not on Forgejo");
-    }
+    let (home, number) = match crate::local::issues::stored_pr(pool, &target.pr_url).await? {
+        StoredPr::Found(home, n) => (home, n),
+        StoredPr::SignedOut => return refuse("its PR is on Forgejo: sign in to Forgejo first"),
+    };
+    let repo = match home {
+        PrHome::Forgejo(repo) => repo,
+        PrHome::Local(path) => return check_local(local_prs, target, path, number).await,
+    };
     let down = |e| AppError::Precondition(format!("Anvil's PR server: {e:?}"));
     let now = pr
         .send(PrActions {
@@ -102,24 +116,93 @@ pub async fn check(
         .unwrap_or_default();
     Ok(Ready {
         target,
-        repo,
+        repo: repo.clone(),
         head: now.head_sha,
         method,
+        home: PrHome::Forgejo(repo),
     })
 }
 
-/// Merges a PR `check` let through, at the head it checked.
-pub async fn merge(pr: &Handle<PrActor>, ready: &Ready) -> Result<pb::PrActions, AppError> {
-    pr.send(PrActions {
-        repo: ready.repo.clone(),
-        number: ready.target.number,
-        op: Op::Run(pb::RunPrActionRequest {
-            kind: "merge".into(),
-            head_sha: ready.head.clone(),
-            method: ready.method.clone(),
-            ..Default::default()
-        }),
+/// A Local PR's gates, as Local PRs check them for the point of contact (every gate but the reader's approval), then
+/// the head its review read.
+async fn check_local(
+    local_prs: &Handle<LocalPrs>,
+    target: Target,
+    path: String,
+    number: u64,
+) -> Result<Ready, AppError> {
+    let gates = local_prs
+        .send(prs::Gates {
+            repo: path.clone(),
+            number,
+            contact_merges: true,
+        })
+        .await
+        .map_err(prs::down)??;
+    if let Some(why) = anvil_core::local::pr::refusal(&gates) {
+        return Err(AppError::Precondition(why));
+    }
+    let pr = local_prs
+        .send(prs::Get {
+            repo: path.clone(),
+            number,
+        })
+        .await
+        .map_err(prs::down)??;
+    let head = prs::branch_sha(&pr.repo, &pr.head).await?;
+    if target.reviewed != head {
+        return Err(AppError::Precondition(
+            "Not merged: its head isn't the one the goal's last group finished at, which its review read.".into(),
+        ));
+    }
+    let home = PrHome::Local(path);
+    Ok(Ready {
+        target,
+        repo: home.key(),
+        head,
+        method: "squash".into(),
+        home,
     })
-    .await
-    .map_err(|e| AppError::Precondition(format!("Anvil's PR server: {e:?}")))?
+}
+
+/// Merges a PR `check` let through, at the head it checked: on Local, what "always sync" pushed.
+pub async fn merge(
+    pr: &Handle<PrActor>,
+    local_prs: &Handle<LocalPrs>,
+    ready: &Ready,
+) -> Result<Synced, AppError> {
+    if let PrHome::Local(path) = &ready.home {
+        let merged = local_prs
+            .send(prs::Merge {
+                repo: path.clone(),
+                number: ready.target.number,
+                head_sha: ready.head.clone(),
+                title: String::new(),
+                message: String::new(),
+                contact_merges: true,
+            })
+            .await
+            .map_err(prs::down)??;
+        return Ok(merged.synced);
+    }
+    let after = pr
+        .send(PrActions {
+            repo: ready.repo.clone(),
+            number: ready.target.number,
+            op: Op::Run(pb::RunPrActionRequest {
+                kind: "merge".into(),
+                head_sha: ready.head.clone(),
+                method: ready.method.clone(),
+                ..Default::default()
+            }),
+        })
+        .await
+        .map_err(|e| AppError::Precondition(format!("Anvil's PR server: {e:?}")))??;
+    if after.state != "merged" {
+        return Err(AppError::Precondition(format!(
+            "Forgejo did not merge #{}: it is {}.",
+            ready.target.number, after.state
+        )));
+    }
+    Ok(None)
 }
