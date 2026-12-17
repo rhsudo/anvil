@@ -5,7 +5,7 @@
 	shows the last 14 days unless asked for all; open ideas and parked issues wait in folded lanes. A card opens its goal,
 	else its issue. An itsaplan issue (filed there, or assigned to the reader in a linked project) is solid and carries
 	itsaplan's mark, its key and its column there; one Anvil has no issue for opens on itsaplan's page.
-	Each repository folds, and in it each initiative (the issue's lane); folds are remembered. In a column, what waits on
+	Each repository folds, and in it each lane (Anvil's own, the Inbox last); folds are remembered. In a column, what waits on
 	the reader comes first, then by priority. The search filters every card and opens what it found.
 -->
 <script lang="ts">
@@ -16,9 +16,10 @@
 	import { Badge, Banner, EmptyState, Icon, Toolbar, btn, input, paneTitle, type Tone } from '@anvil/design-system';
 	import { issue as issues, work } from '#lib/api.ts';
 	import type { Orchestration } from '../../client/anvil/v1/work_pb.ts';
-	import { initiativeOrder, matches, priorityRank, type Lane } from '#lib/board.ts';
+	import { laneOrder, matches, mayFile, priorityRank, type Lane } from '#lib/board.ts';
 	import { board, boardCards, cardHref, loadBoard, type Card } from '#lib/boardCards.svelte.ts';
 	import { folderName } from '#lib/terminals.svelte.ts';
+	import { itsaplan } from '#lib/itsaplan.svelte.ts';
 	import { compact } from '#lib/duration.ts';
 	import type { Issue } from '../../client/anvil/v1/issue_pb.ts';
 
@@ -81,9 +82,11 @@
 	/** An initiative's done cards older than 14 days: its own Show all counts only those. */
 	const olderDone = (repo: string, initiative: string) =>
 		shown.filter((c) => c.lane === 'done' && c.repo === repo && c.initiative === initiative && Date.now() - c.updated >= 14 * DAY).length;
-	// A swimlane per repository, by name; in each, a group per initiative, in the initiatives' own order.
+	// A swimlane per repository, by name; in each, a group per lane, in the repository's order of lanes, the Inbox last.
 	const repos = $derived([...new Set(shown.map((c) => c.repo))].sort((a, b) => folderName(a).localeCompare(folderName(b))));
-	const initiativesOf = (repo: string) => [...new Set(shown.filter((c) => c.repo === repo).map((c) => c.initiative))].sort(initiativeOrder);
+	// The issues' folders of a repository may differ (a worktree): their lanes are the same, so any one's order does.
+	const lanesOf = (repo: string) => board.lanes[repo] ?? [];
+	const initiativesOf = (repo: string) => [...new Set(shown.filter((c) => c.repo === repo).map((c) => c.initiative))].sort(laneOrder(lanesOf(repo)));
 	/** Open cards: not done, not parked. An initiative's count says how much is still to do. */
 	const openIn = (repo: string, initiative: string) =>
 		shown.filter((c) => c.repo === repo && c.initiative === initiative && c.lane !== 'done' && c.lane !== 'parked').length;
@@ -140,9 +143,12 @@
 		}
 	}
 
+	// Filing on itsaplan needs it signed in: linked but signed out, an issue is only kept in Anvil.
+	const signedIn = $derived(mayFile(itsaplan.status));
 	/** A repository's issues that File on itsaplan would file: kept in Anvil, not filed anywhere, not done. */
 	const fileable = (repo: string): Issue[] =>
 		cards.flatMap((c) =>
+			signedIn &&
 			c.repo === repo && c.lane !== 'done' && !c.itsaplan && c.issue && !c.issue.forgejoUrl && c.issue.itsaplanProject && (c.issue.progress === 'saved' || c.issue.progress === 'approved') ? [c.issue] : []
 		);
 	// File all: one confirmation for the count, then each issue in turn through the same File; stoppable between issues,
@@ -213,7 +219,7 @@
 			{#if i.forgejoUrl}
 				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Forgejo's page, outside Anvil -->
 				<a class="font-mono text-[11px] text-muted-foreground underline" href={i.forgejoUrl} target="_blank" rel="noreferrer">On Forgejo ↗</a>
-			{:else if !filed && (i.forgejoRepo || i.itsaplanProject) && (i.progress === 'saved' || i.progress === 'approved') && c.lane !== 'done'}
+			{:else if !filed && (i.forgejoRepo || (i.itsaplanProject && signedIn)) && (i.progress === 'saved' || i.progress === 'approved') && c.lane !== 'done'}
 				<div class="flex items-center gap-2">
 					<span class="font-mono text-[11px] whitespace-nowrap text-muted-foreground">local</span>
 					<button type="button" class="{btn('ghost')} ml-auto whitespace-nowrap" disabled={!!filing || !!bulk.repo} onclick={() => file(i)}

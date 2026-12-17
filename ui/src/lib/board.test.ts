@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { NO_INITIATIVE, goalOf, initiativeOrder, laneOf, matches, priorityRank } from './board.ts';
+import { INBOX, goalOf, laneOf, laneOrder, matches, mayFile, priorityRank } from './board.ts';
 
 const issue = (over: Partial<{ id: string; type: string; state: string }> = {}) => ({ id: 'i1', type: 'bug', state: 'open', ...over });
 const goal = (progress: string, over: Partial<{ issueId: string; continuedById: string }> = {}) => ({ issueId: 'i1', progress, continuedById: '', ...over });
@@ -30,9 +30,16 @@ void test("an issue's goal is the one continuing the others", () => {
 	assert.equal(goalOf(issue({ id: 'none' }), [old]), undefined);
 });
 
-void test('initiatives sort by their own numbers, words after numbers, and no initiative last', () => {
-	const lanes = ['Ideas', NO_INITIATIVE, '10 · 0.1.0: Local forge', '2 · Untrusted input', 'Any time · UI refactor', '0 · VS Code workbench'];
-	assert.deepEqual(lanes.sort(initiativeOrder), ['0 · VS Code workbench', '2 · Untrusted input', '10 · 0.1.0: Local forge', 'Any time · UI refactor', 'Ideas', NO_INITIATIVE]);
+void test("lanes sort in their repository's order, names it lacks after, and the Inbox last", () => {
+	const order = ['Later', '10 · Local forge', 'Now'];
+	const lanes = [INBOX, 'Now', 'Gone 2', 'Later', 'Gone 10', '10 · Local forge'];
+	assert.deepEqual(lanes.sort(laneOrder(order)), ['Later', '10 · Local forge', 'Now', 'Gone 2', 'Gone 10', INBOX]);
+});
+
+void test("filing on itsaplan is hidden only once its status says signed out", () => {
+	assert.equal(mayFile(undefined), true);
+	assert.equal(mayFile({ signedIn: true }), true);
+	assert.equal(mayFile({ signedIn: false }), false);
 });
 
 void test('priority ranks urgent first and none after low', () => {

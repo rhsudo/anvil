@@ -610,10 +610,15 @@ test('an issue is filed on itsaplan with a lane and a priority, and its lane cha
 		expect((await api(page, 'ItsaplanService/LinkRepository', { path: added.path, project: 'core.ANV' })).ok()).toBe(true);
 		const made = await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type: 'work', title: 'Tidy the board', body: 'Old cards.' })).json();
 		issue = made.issue.id;
+		// The project's initiatives become the repository's lanes; a list reads them in the background, so a later one has them.
+		await expect
+			.poll(async () => ((await (await api(page, 'IssueService/ListLanes', { cwd: added.path })).json()).lanes ?? []).map((l: { name: string }) => l.name))
+			.toEqual(['Workflow into Anvil', 'Upkeep']);
 		await page.goto(`/local/issue?id=${issue}`);
 
 		// Picked beside File on itsaplan, and set in the same create.
 		const laneRow = page.getByTestId('issue-lane');
+		const picked = laneRow.getByLabel('Lane').locator('option:checked');
 		await expect(laneRow.getByLabel('Lane').getByRole('option', { name: 'Upkeep' })).toBeAttached();
 		await laneRow.getByLabel('Lane').selectOption({ label: 'Workflow into Anvil' });
 		await laneRow.getByLabel('Priority').selectOption({ label: 'High' });
@@ -621,19 +626,20 @@ test('an issue is filed on itsaplan with a lane and a priority, and its lane cha
 		await expect(page.getByTestId('itsaplan-key')).toHaveText('ANV-41');
 		expect(lanes.writes[0]).toContain('POST /projects/core.ANV/issues');
 		expect(JSON.parse(lanes.writes[0].split(' ').slice(2).join(' '))).toMatchObject({ initiativeId: 7, priority: 'high' });
-		await expect(laneRow.getByLabel('Lane')).toHaveValue('7');
+		await expect(picked).toHaveText('Workflow into Anvil');
 		await expect(laneRow.getByLabel('Priority')).toHaveValue('high');
 
 		// Changed on the issue: written to itsaplan, and the issue shows it.
 		await laneRow.getByLabel('Lane').selectOption({ label: 'Upkeep' });
 		await expect.poll(() => lanes.writes.at(-1)).toBe('PATCH /issues/41 {"initiativeId":9,"priority":"high"}');
-		await expect(laneRow.getByLabel('Lane')).toHaveValue('9');
+		await expect(picked).toHaveText('Upkeep');
 		await expect(page.getByTestId('timeline-entry').filter({ hasText: 'Upkeep' })).toBeVisible();
 
-		// Signed out, the repository still linked: the issue page shows no lanes to offer, and no alert.
+		// Signed out, the repository still linked: the issue page shows its lane as kept, and no alert.
 		await api(page, 'ItsaplanService/SignOut', {});
 		await page.reload();
 		await expect(page.getByTestId('itsaplan-key')).toHaveText('ANV-41');
+		await expect(picked).toHaveText('Upkeep');
 		await expect(page.getByRole('alert')).toHaveCount(0);
 
 		// Goals groups it under its initiative, inside its repository.
@@ -658,7 +664,8 @@ test('the Goals board searches its cards and remembers a folded initiative', asy
 			made.push((await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type: 'work', title, body: 'x' })).json()).issue.id);
 		await page.goto('/goals');
 		const lane = page.locator(`[id="${dir}"]`);
-		const none = lane.getByTestId('initiative').filter({ hasText: 'No initiative' });
+		const inbox = (l: typeof lane) => l.getByTestId('initiative').filter({ has: page.locator('summary span', { hasText: /^Inbox$/ }) });
+		const none = inbox(lane);
 		await expect(none).toContainText('2 open');
 
 		await page.getByTestId('board-search').fill('finds');
@@ -670,9 +677,37 @@ test('the Goals board searches its cards and remembers a folded initiative', asy
 		await none.locator('summary').click();
 		await expect(lane.getByTestId('board-card').first()).toBeHidden();
 		await page.reload();
-		await expect(lane.getByTestId('initiative').filter({ hasText: 'No initiative' })).not.toHaveAttribute('open');
+		await expect(inbox(lane)).not.toHaveAttribute('open');
 		await page.getByTestId('board-search').fill('skips');
 		await expect(lane.getByTestId('board-card').filter({ hasText: 'Board search skips me' })).toBeVisible();
+	} finally {
+		for (const id of made) await api(page, 'IssueService/ArchiveIssue', { id });
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+	}
+});
+
+// Lanes are Anvil's own: a repository with no itsaplan has its own, made on an issue, and the board folds by them, in
+// their order, the Inbox last.
+test('a lane made on an unlinked repository is its own fold on the board', async ({ page }) => {
+	const dir = repo();
+	const made: string[] = [];
+	try {
+		const added = await (await api(page, 'LocalService/AddRepo', { path: dir })).json();
+		for (const title of ['Lane me', 'Leave me in the Inbox'])
+			made.push((await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type: 'work', title, body: 'x' })).json()).issue.id);
+		await page.goto(`/local/issue?id=${made[0]}`);
+		const laneRow = page.getByTestId('issue-lane');
+		await expect(laneRow.getByLabel('Lane').locator('option:checked')).toHaveText('Inbox');
+		await laneRow.getByLabel('Lane').selectOption({ label: 'New lane…' });
+		await laneRow.getByLabel('New lane').fill('Polish');
+		await laneRow.getByRole('button', { name: 'Add' }).click();
+		await expect(laneRow.getByLabel('Lane').locator('option:checked')).toHaveText('Polish');
+
+		await page.goto('/goals');
+		const lane = page.locator(`[id="${dir}"]`);
+		await expect(lane.getByTestId('initiative').locator('summary')).toHaveText([/^\s*Polish\b/, /^\s*Inbox\b/]);
+		const polish = lane.getByTestId('initiative').filter({ has: page.locator('summary span', { hasText: /^Polish$/ }) });
+		await expect(polish.getByTestId('board-card')).toHaveText([/Lane me/]);
 	} finally {
 		for (const id of made) await api(page, 'IssueService/ArchiveIssue', { id });
 		await api(page, 'LocalService/RemoveRepo', { path: dir });

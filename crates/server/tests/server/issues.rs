@@ -1439,10 +1439,10 @@ async fn issue_list_filters_by_lane_state_type_filed_and_goal() {
         assert_eq!(status, 200, "{r}");
         ids.push(r["issue"]["id"].as_str().unwrap().to_owned());
     }
+    set_lane(&a.base, work.path(), &ids[1], "Workflow into Anvil", "high").await;
     let pool = a.pool().await;
     sqlx::query(
-        "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key, lane_id, lane, priority) \
-         VALUES (?, 12, 'ANV-12', 7, 'Workflow into Anvil', 'high')",
+        "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES (?, 12, 'ANV-12')",
     )
     .bind(&ids[1])
     .execute(&pool)
@@ -1478,7 +1478,7 @@ async fn issue_list_filters_by_lane_state_type_filed_and_goal() {
     assert_eq!(ids_of(all.clone()), ids[..3], "this repository only: {all}");
     assert!(
         all.contains(&format!(
-            "- {} \"Read the board\": work, open; itsaplan ANV-12, lane Workflow into Anvil, priority high",
+            "- {} \"Read the board\": work, open; lane Workflow into Anvil, priority high, itsaplan ANV-12",
             ids[1]
         )),
         "{all}"
@@ -1487,6 +1487,10 @@ async fn issue_list_filters_by_lane_state_type_filed_and_goal() {
     assert_eq!(
         by(json!({ "lane": "workflow into anvil" })).await,
         [ids[1].clone()]
+    );
+    assert_eq!(
+        by(json!({ "lane": "inbox" })).await,
+        [ids[0].clone(), ids[2].clone()]
     );
     assert_eq!(by(json!({ "state": "parked" })).await, [ids[2].clone()]);
     assert_eq!(by(json!({ "type": "bug" })).await, [ids[0].clone()]);
@@ -1526,9 +1530,9 @@ async fn issue_find_by_prefix_title_or_key() {
         assert_eq!(status, 200, "{r}");
         ids.push(r["issue"]["id"].as_str().unwrap().to_owned());
     }
+    set_lane(&a.base, work.path(), &ids[1], "Workflow into Anvil", "high").await;
     sqlx::query(
-        "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key, lane_id, lane, priority) \
-         VALUES (?, 12, 'ANV-12', 7, 'Workflow into Anvil', 'high')",
+        "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES (?, 12, 'ANV-12')",
     )
     .bind(&ids[1])
     .execute(&a.pool().await)
@@ -1545,7 +1549,7 @@ async fn issue_find_by_prefix_title_or_key() {
         }
     };
     let read = format!(
-        "- {} \"Read the board\": work, open; itsaplan ANV-12, lane Workflow into Anvil, priority high",
+        "- {} \"Read the board\": work, open; lane Workflow into Anvil, priority high, itsaplan ANV-12",
         ids[1]
     );
     // By key (any case), by an id prefix, and by title words in any order.
@@ -1562,7 +1566,7 @@ async fn issue_find_by_prefix_title_or_key() {
     assert_eq!(both.lines().count(), 2, "{both}");
     assert!(
         both.contains(&format!(
-            "- {} \"Board columns flicker\": bug, open; itsaplan none, lane none, priority none",
+            "- {} \"Board columns flicker\": bug, open; lane Inbox",
             ids[0]
         )),
         "{both}"
@@ -1747,4 +1751,348 @@ async fn a_closed_issues_final_state_stops_counting() {
         .clone();
     assert_eq!(last["state"], "closed", "{first}");
     assert_eq!(last["ended_ms"], last["started_ms"], "{first}");
+}
+
+// ---- Lanes and priorities are Anvil's own ----
+
+async fn ok(base: &str, method: &str, body: Value) -> Value {
+    let (status, r) = call(base, method, body.clone()).await;
+    assert_eq!(status, 200, "{method} {body}: {r}");
+    r
+}
+
+async fn refused(base: &str, method: &str, body: Value) -> String {
+    let (status, r) = call(base, method, body.clone()).await;
+    assert_ne!(status, 200, "{method} {body} should be refused: {r}");
+    r.to_string()
+}
+
+/// `(name, position)` of each of `cwd`'s lanes, in order.
+async fn lanes(base: &str, cwd: &Path) -> Vec<(String, i64)> {
+    let r = ok(base, "IssueService/ListLanes", json!({ "cwd": cwd })).await;
+    r["lanes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|l| {
+            (
+                l["name"].as_str().unwrap().to_owned(),
+                l["position"].as_i64().unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+/// `(lane, priority)` of an issue.
+async fn planning(base: &str, id: &str) -> (String, String) {
+    let r = ok(base, "IssueService/GetIssue", json!({ "id": id })).await;
+    let s = |k: &str| r["issue"][k].as_str().unwrap_or_default().to_owned();
+    (s("lane"), s("priority"))
+}
+
+async fn new_issue(base: &str, cwd: &Path, title: &str) -> String {
+    let r = ok(
+        base,
+        "IssueService/CreateIssue",
+        json!({ "cwd": cwd, "type": "work", "title": title, "body": "B." }),
+    )
+    .await;
+    r["issue"]["id"].as_str().unwrap().to_owned()
+}
+
+/// With no itsaplan at all, a repository has its own lanes, in the order made; a name it has (in any case) and "Inbox"
+/// are refused. An issue takes one of its repository's lanes and a priority, and both clear; another repository's
+/// lane and a priority that isn't one are refused.
+#[tokio::test]
+async fn lanes_and_priorities_are_anvils_own() {
+    let a = setup().await;
+    let (work, other) = (checkout(""), checkout(""));
+    let lane = |cwd: &Path, name: &str| {
+        let (base, cwd, name) = (a.base.clone(), cwd.to_owned(), name.to_owned());
+        async move {
+            ok(
+                &base,
+                "IssueService/CreateLane",
+                json!({ "cwd": cwd, "name": name }),
+            )
+            .await["lane"]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let now = lane(work.path(), "Now").await;
+    let later = lane(work.path(), "Later").await;
+    let elsewhere = lane(other.path(), "Elsewhere").await;
+    assert_eq!(
+        lanes(&a.base, work.path()).await,
+        [("Now".into(), 0), ("Later".into(), 1)]
+    );
+    for name in ["now", " LATER ", "inbox", ""] {
+        refused(
+            &a.base,
+            "IssueService/CreateLane",
+            json!({ "cwd": work.path(), "name": name }),
+        )
+        .await;
+    }
+    assert_eq!(lanes(&a.base, work.path()).await.len(), 2);
+
+    let id = new_issue(&a.base, work.path(), "Sort the board").await;
+    assert_eq!(planning(&a.base, &id).await, ("".into(), "".into()));
+    let set =
+        |lane: &str, priority: &str| json!({ "id": id, "laneId": lane, "priority": priority });
+    ok(&a.base, "IssueService/SetIssueLane", set(&later, "High")).await;
+    assert_eq!(
+        planning(&a.base, &id).await,
+        ("Later".into(), "high".into())
+    );
+    ok(&a.base, "IssueService/SetIssueLane", set(&now, "")).await;
+    assert_eq!(planning(&a.base, &id).await, ("Now".into(), "".into()));
+    ok(&a.base, "IssueService/SetIssueLane", set("0", "low")).await;
+    assert_eq!(planning(&a.base, &id).await, ("".into(), "low".into()));
+
+    let r = refused(&a.base, "IssueService/SetIssueLane", set(&elsewhere, "low")).await;
+    assert!(r.contains("another repository's"), "{r}");
+    let r = refused(&a.base, "IssueService/SetIssueLane", set(&now, "soon")).await;
+    assert!(r.contains("No priority"), "{r}");
+    assert_eq!(planning(&a.base, &id).await, ("".into(), "low".into()));
+}
+
+/// The lanes kept before Anvil had its own (an itsaplan issue's, one set for its filing) become lanes and issues'
+/// lanes at start, even for an issue whose folder is gone (in the repository its itsaplan project is linked to). A
+/// lane changed or cleared since is kept as it is at the next start.
+#[tokio::test]
+async fn the_backfill_survives_a_gone_folder_and_later_edits() {
+    let a = setup().await;
+    let work = checkout("");
+    let gone = checkout("");
+    let main = String::from_utf8(
+        std::process::Command::new("git")
+            .args(["rev-parse", "--show-toplevel"])
+            .current_dir(work.path())
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+    .trim()
+    .to_owned();
+    let (planned, filed, polish) = (
+        new_issue(&a.base, work.path(), "Planned").await,
+        new_issue(&a.base, gone.path(), "Filed from a worktree").await,
+        new_issue(&a.base, work.path(), "Polish").await,
+    );
+    drop(gone);
+    let pool = a.pool().await;
+    for (sql, binds) in [
+        (
+            "INSERT INTO itsaplan_links (path, project_id, project_key, project_name, linked_ms) \
+             VALUES (?, 3, 'core.ANV', 'Anvil', 1)",
+            vec![main.as_str()],
+        ),
+        (
+            "INSERT INTO issue_lanes (issue_id, lane_id, lane, priority) VALUES (?, 7, 'Workflow', 'high')",
+            vec![&planned],
+        ),
+        (
+            "INSERT INTO issue_lanes (issue_id, lane_id, lane, priority) VALUES (?, 9, 'Polish', 'low')",
+            vec![&polish],
+        ),
+        (
+            "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key, lane_id, lane, priority) \
+             VALUES (?, 12, 'ANV-12', 7, 'Workflow', 'medium')",
+            vec![&filed],
+        ),
+    ] {
+        let mut q = sqlx::query(sql);
+        for b in binds {
+            q = q.bind(b);
+        }
+        q.execute(&pool).await.unwrap();
+    }
+    let db = a.dir.path().join("anvil.db");
+    let base = serve(&db).await;
+    let mut names: Vec<String> = lanes(&base, work.path())
+        .await
+        .into_iter()
+        .map(|l| l.0)
+        .collect();
+    names.sort();
+    assert_eq!(names, ["Polish", "Workflow"]);
+    let id_of = |name: &'static str| {
+        let base = base.clone();
+        let cwd = work.path().to_owned();
+        async move {
+            ok(&base, "IssueService/ListLanes", json!({ "cwd": cwd })).await["lanes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|l| l["name"] == name)
+                .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    // The gone folder's issue is in the linked repository's lane, not one of its own.
+    let filed_lane =
+        ok(&base, "IssueService/GetIssue", json!({ "id": filed })).await["issue"]["laneId"].clone();
+    assert_eq!(filed_lane, json!(id_of("Workflow").await));
+    assert_eq!(
+        planning(&base, &planned).await,
+        ("Workflow".into(), "high".into())
+    );
+    assert_eq!(
+        planning(&base, &filed).await,
+        ("Workflow".into(), "medium".into())
+    );
+    assert_eq!(
+        planning(&base, &polish).await,
+        ("Polish".into(), "low".into())
+    );
+
+    // Edited since: moved to another lane, and cleared.
+    let polish_lane = id_of("Polish").await;
+    ok(
+        &base,
+        "IssueService/SetIssueLane",
+        json!({ "id": planned, "laneId": polish_lane, "priority": "low" }),
+    )
+    .await;
+    ok(
+        &base,
+        "IssueService/SetIssueLane",
+        json!({ "id": polish, "laneId": "0", "priority": "low" }),
+    )
+    .await;
+
+    let base = serve(&db).await;
+    assert_eq!(
+        planning(&base, &planned).await,
+        ("Polish".into(), "low".into())
+    );
+    assert_eq!(planning(&base, &polish).await, ("".into(), "low".into()));
+    assert_eq!(lanes(&base, work.path()).await.len(), 2);
+}
+
+/// A new lane `name` in `cwd`'s repository, and issue `id` in it with `priority`.
+async fn set_lane(base: &str, cwd: &Path, id: &str, name: &str, priority: &str) {
+    let lane = ok(
+        base,
+        "IssueService/CreateLane",
+        json!({ "cwd": cwd, "name": name }),
+    )
+    .await["lane"]["id"]
+        .clone();
+    ok(
+        base,
+        "IssueService/SetIssueLane",
+        json!({ "id": id, "laneId": lane, "priority": priority }),
+    )
+    .await;
+}
+
+/// Without itsaplan, an agent puts an issue in one of the repository's lanes by name (any case); an unknown name is
+/// refused, naming the lanes there are; an issue given no lane is in the Inbox, and the answer names the lanes.
+#[tokio::test]
+async fn issue_create_puts_an_issue_in_a_lane_by_name_without_itsaplan() {
+    let a = setup().await;
+    let work = checkout("");
+    let session = start(&a.base, "claude", work.path(), "").await;
+    for name in ["Now", "Later"] {
+        ok(
+            &a.base,
+            "IssueService/CreateLane",
+            json!({ "cwd": work.path(), "name": name }),
+        )
+        .await;
+    }
+    let create = |args: Value| {
+        let (socket, token, session) = (a.socket(), a.token(), session.clone());
+        async move {
+            let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "issue_create", "arguments": args,
+                            "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                       "io.modelcontextprotocol/clientCapabilities": {} } } });
+            answer(&mcp(&socket, Some(&token), &session, body).await)
+        }
+    };
+    let r = create(json!({ "type": "work", "title": "Sort", "body": "B.", "lane": "later", "priority": "high" }))
+        .await;
+    assert!(r.contains("Lane Later, priority high."), "{r}");
+    let id = r
+        .strip_prefix("created: issue ")
+        .and_then(|r| r.split(' ').next())
+        .unwrap_or_else(|| panic!("{r}"))
+        .to_owned();
+    assert_eq!(
+        planning(&a.base, &id).await,
+        ("Later".into(), "high".into())
+    );
+
+    let r =
+        create(json!({ "type": "work", "title": "Lost", "body": "B.", "lane": "Someday" })).await;
+    assert!(
+        r.contains("created: issue")
+            && r.contains("No lane \"Someday\" in this repository: Now; Later."),
+        "{r}"
+    );
+
+    let r = create(json!({ "type": "idea", "title": "Loose", "body": "B." })).await;
+    assert!(
+        r.contains("In Inbox (no lane); this repository's lanes: Now; Later."),
+        "{r}"
+    );
+}
+
+/// `propose_itsaplan` is listed only to a session whose repository is linked to itsaplan, with itsaplan signed in.
+#[tokio::test]
+async fn propose_itsaplan_is_listed_only_when_linked() {
+    let a = setup().await;
+    let itsaplan = support::itsaplan::fake().await;
+    let work = checkout("");
+    let names = |session: String| {
+        let (socket, token) = (a.socket(), a.token());
+        async move {
+            let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {
+                "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                           "io.modelcontextprotocol/clientCapabilities": {} } } });
+            mcp(&socket, Some(&token), &session, body).await["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["name"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        }
+    };
+    let listed = |names: &[String]| names.iter().any(|n| n == "propose_itsaplan");
+    let unlinked = start(&a.base, "claude", work.path(), "repo").await;
+    let got = names(unlinked).await;
+    assert!(got.iter().any(|n| n == "issue_create"), "{got:?}");
+    assert!(!listed(&got), "not linked, not signed in: {got:?}");
+
+    ok(
+        &a.base,
+        "ItsaplanService/SignIn",
+        json!({ "url": itsaplan.url, "key": support::itsaplan::key() }),
+    )
+    .await;
+    let signed_in = start(&a.base, "claude", work.path(), "repo").await;
+    assert!(!listed(&names(signed_in).await), "signed in, not linked");
+
+    let added = ok(
+        &a.base,
+        "LocalService/AddRepo",
+        json!({ "path": work.path() }),
+    )
+    .await;
+    ok(
+        &a.base,
+        "ItsaplanService/LinkRepository",
+        json!({ "path": added["path"], "project": "core.ANV" }),
+    )
+    .await;
+    let linked = start(&a.base, "claude", work.path(), "repo").await;
+    assert!(listed(&names(linked).await), "linked and signed in");
 }

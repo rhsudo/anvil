@@ -58,10 +58,12 @@ export function checkFor(url: string): Check {
 export const tabUrl = (t: OpenTab) => ('path' in t ? `/local/review?${t.query}` : `/pr/${t.repo}/${t.number}${t.query ? `?${t.query}` : ''}`);
 
 /** Where to reopen: `saved` when it loads, else its nearest parent that does: a goal or issue → Goals, an itsaplan
- * page → its list, a PR or local review → the tab closing it would show (its neighbour), else the Overview. */
-export function restore(saved: string, exists: boolean, tabs: OpenTab[]): string {
+ * page → its list, a PR or local review → the tab closing it would show (its neighbour), else the Overview. Signed out
+ * of itsaplan, an itsaplan page (its list too) reopens on the Overview. */
+export function restore(saved: string, exists: boolean, tabs: OpenTab[], signedIn = true): string {
 	const check = checkFor(saved);
 	if (check.kind === 'unknown') return '/overview';
+	if (!signedIn && isItsaplanPage(saved)) return '/overview';
 	if (exists) return saved;
 	switch (check.kind) {
 		case 'goal':
@@ -82,6 +84,10 @@ export function restore(saved: string, exists: boolean, tabs: OpenTab[]): string
 	}
 }
 
+/** Whether reopening `saved` needs to know if itsaplan is signed in: only an itsaplan page does. */
+export const isItsaplanPage = (saved: string) => new URL(saved, ORIGIN).pathname.startsWith('/itsaplan');
+
 /** Where the restore goes once its check has answered: `restore`'s answer while the window still shows the bare `/` it
  * opened on, else nowhere (the reader moved during the check, and their choice stands). */
-export const reopenTo = (current: string, saved: string, exists: boolean, tabs: OpenTab[]) => (current === '/' ? restore(saved, exists, tabs) : null);
+export const reopenTo = (current: string, saved: string, exists: boolean, tabs: OpenTab[], signedIn = true) =>
+	current === '/' ? restore(saved, exists, tabs, signedIn) : null;

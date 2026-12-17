@@ -2021,67 +2021,115 @@ async fn a_hung_forgejo_does_not_hold_up_itsaplan_writes() {
     );
 }
 
-/// Filing on itsaplan sets the lane (one of the project's initiatives) and the priority in the same create call, and
-/// the Anvil issue keeps both; an initiative the project lacks, or a priority itsaplan lacks, is refused before
-/// anything is written.
+/// The lanes of the work folder (linked to core.ANV): `(name, id, initiative)`, once `ok` holds of them. A list reads
+/// the project's initiatives in the background, so a later list has them.
+async fn lanes_until(
+    a: &support::goals::Anvil,
+    ok: impl Fn(&[(String, String, String)]) -> bool,
+) -> Vec<(String, String, String)> {
+    for _ in 0..100 {
+        let r = a
+            .ok("IssueService/ListLanes", json!({ "cwd": a.work.path() }))
+            .await;
+        let lanes: Vec<(String, String, String)> = r["lanes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|l| {
+                let s = |k: &str| l[k].as_str().unwrap_or_default().to_owned();
+                (s("name"), s("id"), s("itsaplanInitiativeId"))
+            })
+            .collect();
+        if ok(&lanes) {
+            return lanes;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the lanes never got there");
+}
+
+/// The id of the work folder's lane named `name`, waiting for it to be adopted.
+async fn lane_id(a: &support::goals::Anvil, name: &str) -> String {
+    lanes_until(a, |l| l.iter().any(|l| l.0 == name))
+        .await
+        .into_iter()
+        .find(|l| l.0 == name)
+        .unwrap()
+        .1
+}
+
+fn planning(r: &Value) -> (String, String) {
+    let s = |k: &str| r["issue"][k].as_str().unwrap_or_default().to_owned();
+    (s("lane"), s("priority"))
+}
+
+/// Filing on itsaplan takes the issue's own lane (its initiative) and priority in the same create call, and the Anvil
+/// issue keeps both; a lane with no initiative files with none. A priority itsaplan lacks is refused before anything
+/// is written.
 #[tokio::test]
 async fn filing_sets_the_lane_and_priority() {
     let a = support::goals::setup().await;
     let itsaplan = fake().await;
     support::goals::tracked_issue(&a, &itsaplan).await;
-    let id = a
-        .ok(
-            "IssueService/CreateIssue",
-            json!({ "cwd": a.work.path(), "type": "work", "title": "Read the board", "body": "Columns." }),
-        )
-        .await["issue"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    for (initiative, priority, said) in [
-        (8, "high", "No initiative 8"),
-        // Another project's initiative is not this project's lane.
-        (30, "high", "No initiative 30"),
-        (7, "soon", "No priority"),
-    ] {
-        let refused = a
-            .refused(
-                "IssueService/FileIssue",
-                json!({ "id": id, "initiativeId": initiative, "priority": priority }),
+    let new = |title: &'static str| {
+        let a = &a;
+        async move {
+            a.ok(
+                "IssueService/CreateIssue",
+                json!({ "cwd": a.work.path(), "type": "work", "title": title, "body": "Columns." }),
             )
-            .await;
-        assert!(refused.contains(said), "{refused}");
-    }
-    assert!(support::goals::wrote(&itsaplan).is_empty());
-    let r = a
+            .await["issue"]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let (id, other) = (new("Read the board").await, new("Polish the board").await);
+    let workflow = lane_id(&a, "Workflow into Anvil").await;
+    let polish = a
         .ok(
-            "IssueService/FileIssue",
-            // An initiative past the first page of the project's list is found by its id.
-            json!({ "id": id, "initiativeId": 150, "priority": "High" }),
+            "IssueService/CreateLane",
+            json!({ "cwd": a.work.path(), "name": "Polish" }),
+        )
+        .await["lane"]["id"]
+        .clone();
+    let refused = a
+        .refused(
+            "IssueService/SetIssueLane",
+            json!({ "id": id, "laneId": workflow, "priority": "soon" }),
         )
         .await;
+    assert!(refused.contains("No priority"), "{refused}");
+    a.ok(
+        "IssueService/SetIssueLane",
+        json!({ "id": id, "laneId": workflow, "priority": "High" }),
+    )
+    .await;
+    a.ok(
+        "IssueService/SetIssueLane",
+        json!({ "id": other, "laneId": polish, "priority": "low" }),
+    )
+    .await;
+    assert!(support::goals::wrote(&itsaplan).is_empty());
+
+    let r = a.ok("IssueService/FileIssue", json!({ "id": id })).await;
     let (_, body) = itsaplan.writes.lock().unwrap()[0].clone();
     assert_eq!(
         (&body["initiativeId"], &body["priority"]),
-        (&json!(150), &json!("high")),
+        (&json!(7), &json!("high")),
         "{body}"
     );
-    let issue = &r["issue"];
+    assert_eq!(r["issue"]["itsaplanKey"], "ANV-40", "{r}");
+    assert_eq!(planning(&r), ("Workflow into Anvil".into(), "high".into()));
+
+    let r = a.ok("IssueService/FileIssue", json!({ "id": other })).await;
+    let (_, body) = itsaplan.writes.lock().unwrap()[1].clone();
     assert_eq!(
-        (
-            &issue["itsaplanKey"],
-            &issue["itsaplanLaneId"],
-            &issue["itsaplanLane"],
-            &issue["itsaplanPriority"]
-        ),
-        (
-            &json!("ANV-40"),
-            &json!("150"),
-            &json!("Past the first page"),
-            &json!("high")
-        ),
-        "{r}"
+        (&body["initiativeId"], &body["priority"]),
+        (&Value::Null, &json!("low")),
+        "{body}"
     );
+    assert_eq!(planning(&r), ("Polish".into(), "low".into()));
 }
 
 /// A filed issue's lane and priority change from Anvil (written to itsaplan, not read back as a teammate's), and a
@@ -2091,19 +2139,7 @@ async fn lane_and_priority_follow_both_ways() {
     let a = support::goals::setup().await;
     let itsaplan = fake().await;
     let issue = support::goals::tracked_issue(&a, &itsaplan).await;
-    let lane = |r: &serde_json::Value| {
-        (
-            r["issue"]["itsaplanLane"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-            r["issue"]["itsaplanPriority"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-        )
-    };
-    // Anvil's first read takes the lane as itsaplan has it, and notes no change.
+    // Anvil's first read takes the lane as itsaplan has it (adopting its initiative as a lane), and notes no change.
     {
         let mut i = itsaplan.issue.lock().unwrap();
         i["initiative"] = json!({ "id": 7, "title": "Workflow into Anvil", "status": "active" });
@@ -2111,17 +2147,24 @@ async fn lane_and_priority_follow_both_ways() {
     }
     a.outbox.check().await.unwrap();
     let got = a.ok("IssueService/GetIssue", json!({ "id": issue })).await;
-    assert_eq!(lane(&got), ("Workflow into Anvil".into(), "medium".into()));
+    assert_eq!(
+        planning(&got),
+        ("Workflow into Anvil".into(), "medium".into())
+    );
     assert!(!got.to_string().contains("is in lane"), "{got}");
+    let workflow = got["issue"]["laneId"].clone();
 
     // The reader sets them on the card: written to itsaplan, then kept.
     let r = a
         .ok(
             "IssueService/SetIssueLane",
-            json!({ "id": issue, "initiativeId": 7, "priority": "urgent" }),
+            json!({ "id": issue, "laneId": workflow, "priority": "urgent" }),
         )
         .await;
-    assert_eq!(lane(&r), ("Workflow into Anvil".into(), "urgent".into()));
+    assert_eq!(
+        planning(&r),
+        ("Workflow into Anvil".into(), "urgent".into())
+    );
     assert_eq!(
         support::goals::wrote(&itsaplan),
         [r#"PATCH /issues/12 {"initiativeId":7,"priority":"urgent"}"#]
@@ -2129,12 +2172,14 @@ async fn lane_and_priority_follow_both_ways() {
     // itsaplan has the change now; its marker is where Anvil last read it, so nothing is read back.
     {
         let mut i = itsaplan.issue.lock().unwrap();
-        i["initiative"] = json!({ "id": 7, "title": "Workflow into Anvil", "status": "active" });
         i["priority"] = json!("urgent");
     }
     a.outbox.check().await.unwrap();
     let got = a.ok("IssueService/GetIssue", json!({ "id": issue })).await;
-    assert_eq!(lane(&got), ("Workflow into Anvil".into(), "urgent".into()));
+    assert_eq!(
+        planning(&got),
+        ("Workflow into Anvil".into(), "urgent".into())
+    );
 
     // A teammate takes it out of the lane and lowers it on itsaplan: Anvil follows, and says so.
     {
@@ -2149,7 +2194,7 @@ async fn lane_and_priority_follow_both_ways() {
         .insert("issue:12".into(), "2".into());
     a.outbox.check().await.unwrap();
     let got = a.ok("IssueService/GetIssue", json!({ "id": issue })).await;
-    assert_eq!(lane(&got), ("".into(), "low".into()));
+    assert_eq!(planning(&got), ("".into(), "low".into()));
     assert!(
         got.to_string()
             .contains("ANV-12 is in lane none with priority low (was Workflow into Anvil, urgent)"),
@@ -2157,8 +2202,9 @@ async fn lane_and_priority_follow_both_ways() {
     );
 }
 
-/// An agent sets an issue's lane (by its name) and priority before it's filed: Anvil keeps them, and a filing that picks
-/// none (File all) sets them on the new itsaplan issue. A lane the project hasn't is refused, naming the ones it has.
+/// An agent sets an issue's lane (by its name) and priority before it's filed: Anvil keeps them, and the filing sets
+/// them on the new itsaplan issue. A lane the repository hasn't is refused, naming the ones it has (an initiative not
+/// listed yet among them: a name not found reads the project's initiatives once).
 #[tokio::test]
 async fn a_lane_set_before_filing_is_the_one_it_files_with() {
     let a = support::goals::setup().await;
@@ -2213,4 +2259,163 @@ async fn a_lane_set_before_filing_is_the_one_it_files_with() {
         (&json!("Sort the board"), &json!(7), &json!("medium")),
         "{body}"
     );
+}
+
+/// The linked project's initiatives become the repository's lanes: one Anvil has by name (with none) is mapped, the
+/// rest are added at the end, "Inbox" (no lane's name) as "Inbox (2)"; reading them again adds none.
+#[tokio::test]
+async fn initiatives_become_lanes() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    support::goals::tracked_issue(&a, &itsaplan).await;
+    a.ok(
+        "IssueService/CreateLane",
+        json!({ "cwd": a.work.path(), "name": "polish" }),
+    )
+    .await;
+    itsaplan.initiatives.lock().unwrap().extend([
+        support::itsaplan::initiative(8, "Polish"),
+        support::itsaplan::initiative(9, "Inbox"),
+    ]);
+    let lanes = lanes_until(&a, |l| l.len() == 3 && l.iter().all(|l| !l.2.is_empty())).await;
+    let named: Vec<(&str, &str)> = lanes
+        .iter()
+        .map(|(name, _, it)| (name.as_str(), it.as_str()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("polish", "8"),
+            ("Workflow into Anvil", "7"),
+            ("Inbox (2)", "9")
+        ]
+    );
+    // Each list reads them again in the background: give that read its time, then look.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let again = lanes_until(&a, |_| true).await;
+    assert_eq!(again, lanes);
+}
+
+/// A filed issue in a lane itsaplan has no initiative for keeps it when itsaplan is read again (its initiative is none
+/// there, and that is no teammate's change of lane); in a lane that maps onto an initiative, itsaplan's none clears it.
+#[tokio::test]
+async fn an_anvil_only_lane_survives_itsaplan_reads() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    let issue = support::goals::tracked_issue(&a, &itsaplan).await;
+    a.outbox.check().await.unwrap();
+    let polish = a
+        .ok(
+            "IssueService/CreateLane",
+            json!({ "cwd": a.work.path(), "name": "Polish" }),
+        )
+        .await["lane"]["id"]
+        .clone();
+    a.ok(
+        "IssueService/SetIssueLane",
+        json!({ "id": issue, "laneId": polish, "priority": "" }),
+    )
+    .await;
+    assert_eq!(
+        support::goals::wrote(&itsaplan),
+        [r#"PATCH /issues/12 {"initiativeId":null,"priority":null}"#]
+    );
+    // A teammate changes its priority only: read again, the lane stays.
+    itsaplan.issue.lock().unwrap()["priority"] = json!("low");
+    let mut rev = 1;
+    let mut bump = || {
+        rev += 1;
+        itsaplan
+            .revs
+            .lock()
+            .unwrap()
+            .insert("issue:12".into(), rev.to_string());
+    };
+    bump();
+    a.outbox.check().await.unwrap();
+    let got = a.ok("IssueService/GetIssue", json!({ "id": issue })).await;
+    assert_eq!(planning(&got), ("Polish".into(), "low".into()));
+
+    // In a mapped lane, itsaplan's none clears it.
+    let workflow = lane_id(&a, "Workflow into Anvil").await;
+    a.ok(
+        "IssueService/SetIssueLane",
+        json!({ "id": issue, "laneId": workflow, "priority": "low" }),
+    )
+    .await;
+    itsaplan.issue.lock().unwrap()["initiative"] =
+        json!({ "id": 7, "title": "Workflow into Anvil", "status": "active" });
+    bump();
+    a.outbox.check().await.unwrap();
+    let got = a.ok("IssueService/GetIssue", json!({ "id": issue })).await;
+    assert_eq!(planning(&got), ("Workflow into Anvil".into(), "low".into()));
+    itsaplan.issue.lock().unwrap()["initiative"] = json!(null);
+    bump();
+    a.outbox.check().await.unwrap();
+    let got = a.ok("IssueService/GetIssue", json!({ "id": issue })).await;
+    assert_eq!(planning(&got), ("".into(), "low".into()));
+}
+
+/// With itsaplan hanging, the lanes still answer from what Anvil keeps, and an agent still records an issue.
+#[tokio::test]
+async fn lanes_answer_while_itsaplan_hangs() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    support::goals::tracked_issue(&a, &itsaplan).await;
+    lane_id(&a, "Workflow into Anvil").await;
+    let session = support::goals::start(&a, a.work.path(), "repo").await;
+    itsaplan
+        .hang
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let within = Duration::from_secs(2);
+    let lanes = tokio::time::timeout(
+        within,
+        a.ok("IssueService/ListLanes", json!({ "cwd": a.work.path() })),
+    )
+    .await
+    .expect("ListLanes answers while itsaplan hangs");
+    assert!(lanes.to_string().contains("Workflow into Anvil"), "{lanes}");
+    let r = tokio::time::timeout(
+        within,
+        support::goals::mcp(
+            &a.socket(),
+            &a.token(),
+            &session,
+            "issue_create",
+            json!({ "type": "idea", "title": "Hang on", "body": "B." }),
+        ),
+    )
+    .await
+    .expect("issue_create answers while itsaplan hangs");
+    assert!(
+        r.contains("created: issue")
+            && r.contains("In Inbox (no lane)")
+            && r.contains("Workflow into Anvil"),
+        "{r}"
+    );
+}
+
+/// Lists while itsaplan hangs start one read of the initiatives per repository, not one each.
+#[tokio::test]
+async fn lists_share_one_initiatives_read() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    support::goals::tracked_issue(&a, &itsaplan).await;
+    itsaplan
+        .hang
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..3 {
+        a.ok("IssueService/ListLanes", json!({ "cwd": a.work.path() }))
+            .await;
+    }
+    // Give each list's read its time to start, then count.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let reads = itsaplan
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|p| p.ends_with("/initiatives"))
+        .count();
+    assert_eq!(reads, 1);
 }

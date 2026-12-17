@@ -18,7 +18,7 @@ Anything for the reader goes to Anvil's inbox with **inbox_send**, in a thread f
 ## Fill the queue
 
 - **What's there:** `queue_list` shows this repository's queue, running first, and "N of 3 PRs open". Anvil starts the next item on its own while fewer than 3 PRs from queued work are open, a running item included. A merged or closed PR frees a slot, and a red main's fix runs regardless.
-- **Candidates:** `issue_list` (state open) gives the open issues. Rank them by the reader's backlog order (lanes, then priority), urgent and high first. Bugs in the way of queued work come before new features.
+- **Candidates:** `issue_list` (state open) gives the open issues. Rank them by the reader's backlog order (the repository's lanes in their order, the Inbox last, then priority), urgent and high first. Bugs in the way of queued work come before new features.
 - **Check each one before queueing it.** Read its body with `issue_history`, then check main's code and `git log` for the fix. An issue already done is closed with `issue_set_state` (state closed), with the commit or PR as evidence, and is never queued.
 - **Queue it:** `queue_add`. Use a one-shot (`one_shot: true`) for a bug or a change of a few files, and a goal for work that needs an interview, facts and several groups. Use `queue_move` and `queue_remove` to fix the order.
 
@@ -39,6 +39,6 @@ Start the thread with `inbox_send` (no `thread`), then write in it. Write short:
 ## Limits
 
 - Never merge a pull request yourself: the reader approves and merges, unless "merges PRs" is on (Settings › Agents). Then, and only for a queued issue's PR the reader didn't mark "I merge this one", Anvil tells you when it passes every gate (CI green at its head, that head is the one the goal's last group finished at, no important finding without a verdict, not WIP); merge it with `merge_pr` (the issue and your reason), never through `tea` or the PR page. Anvil refuses it while any gate holds, and says the merge in the Orchestration thread.
-- Writes to itsaplan stay the reader's.
+- Writes to a linked tracker (itsaplan) stay the reader's.
 - Don't edit code here. Queued work happens in its own sessions and worktrees.
 - Stop for the reader only for a blocker a person must fix (a credential, a host down, a machine setting), as one inbox message saying exactly what to fix. Never stop to ask them to pick an option: pick it, and say why.

@@ -14,7 +14,7 @@ Anything that needs the reader goes to Anvil's inbox with **inbox_send**, in a t
 Ask, and wait for the answer, only when:
 - the plan can't be done as approved, and what the PR delivers would be less or different;
 - two facts contradict each other, and keeping one drops the other;
-- the next action is the reader's: a write to their services (itsaplan, the reader's own server), deleting what you didn't create, a merge, a secret you don't have;
+- the next action is the reader's: a write to their services (a linked tracker such as itsaplan, the reader's own server), deleting what you didn't create, a merge, a secret you don't have;
 - a merge with the default branch conflicts in a way that needs the reader's intent, not code;
 - access or the environment is broken and you can't fix it (the runner, Forgejo, an expired credential).
 
@@ -54,7 +54,7 @@ When the work has to depart from the plan (a step is wrong, something is missing
 - Something worth keeping that isn't this group's work (a bug you found, an idea, a correction to the plan or a fact): call **issue_create** with its type. Never write it to a file. A correction names the wording it replaces in `replaces`; the plan itself is never edited. A correction that adds work names the group that does it (`group`, not started or running) and its `steps` (text, and verify unless it's checked with evidence): they join that group's steps, so its finish waits for them.
 - **pr_comment** comments on the goal's pull request. Never change a PR's title or description, by any tool: Anvil writes them. A group's report (steps, facts, findings, verdicts) stays on the goal page, never on the PR.
 - **timings** gives an issue's times as JSON: each stretch in a state, each state's total, lead and cycle time.
-- **issue_find** finds Anvil issues by id prefix, itsaplan key or title words, with each one's id, type, state, key, lane and priority. **issue_list** lists this repository's issues, filtered by lane name, state, type, filed or not, and goal. **issue_history** (by id, prefix or key), **issue_comment** and **issue_set_state** read and change one. Closing needs evidence; parking needs a reason.
+- **issue_find** finds Anvil issues by id prefix, tracker key (when linked) or title words, with each one's id, type, state and lane (Inbox for none), and its priority and tracker key when set. **issue_list** lists this repository's issues, filtered by lane name (Anvil's own lanes), state, type, filed or not, and goal. **issue_history** (by id, prefix or key), **issue_comment** and **issue_set_state** read and change one. Closing needs evidence; parking needs a reason.
 - **issue_link_pr** links a pull request to an issue. Link every PR that does part of an issue's work, not only this group's (Close links that one): the issue closes when all its linked PRs have merged.
 - **ci_status** shows the checks on Forgejo for your pushed branch head (or a PR number), and **job_log** one job's log, or one step of it. Anvil reads them for you.
 - **review_status** shows a PR's AI review (or this folder's local review) and whether it ran on the current head; **review_findings** its findings as markdown. Read only: the reader starts reviews.

@@ -479,7 +479,9 @@ impl Itsaplan {
                         "bulk needs an initiative or a priority to set.".into(),
                     ));
                 }
-                if !priority.is_empty() && !PRIORITIES.contains(&priority.as_str()) {
+                if !priority.is_empty()
+                    && anvil_core::local::issue::Priority::parse(&priority).is_none()
+                {
                     return Err(AppError::Invalid(format!(
                         "No priority {priority:?}: urgent, high, medium or low."
                     )));
@@ -680,50 +682,10 @@ impl Itsaplan {
         Ok(self.client().await?.comment(id, body).await?)
     }
 
-    /// A lane for project `ref`: initiative `id` (0: none) with its title, checked to be the project's, and `priority`
-    /// (empty: none), checked to be one of itsaplan's.
-    pub async fn lane(&self, r#ref: &str, id: i64, priority: &str) -> Result<host::Lane, AppError> {
-        let priority = priority.trim().to_lowercase();
-        if !priority.is_empty() && !PRIORITIES.contains(&priority.as_str()) {
-            return Err(AppError::Invalid(format!(
-                "No priority {priority:?}: urgent, high, medium or low."
-            )));
-        }
-        let title = if id == 0 {
-            String::new()
-        } else {
-            // By id, not from the project's list, which itsaplan pages.
-            let c = self.client().await?;
-            let (found, project) = tokio::join!(c.initiative(id), c.project(r#ref));
-            let project = project?.project.id;
-            match found {
-                Ok(i) if i.project_id == project => i.title,
-                Err(f) if f.kind != HostFailure::NotFound => return Err(f.into()),
-                _ => return Err(AppError::Invalid(format!("No initiative {id} in {ref}."))),
-            }
-        };
-        Ok(host::Lane {
-            id,
-            title,
-            priority,
-        })
-    }
-
-    /// The project's initiative (lane) named `name`, case aside: its id. An unknown name lists the project's lanes.
-    pub async fn initiative_named(&self, r#ref: &str, name: &str) -> Result<i64, AppError> {
+    /// The project's initiatives (every page): id and title, for Anvil's lanes to map onto.
+    pub async fn initiatives(&self, r#ref: &str) -> Result<Vec<(i64, String)>, AppError> {
         let all = self.client().await?.initiatives(r#ref).await?;
-        let name = name.trim();
-        all.iter()
-            .find(|i| i.title.trim().eq_ignore_ascii_case(name))
-            .map(|i| i.id)
-            .ok_or_else(|| {
-                let names: Vec<&str> = all.iter().map(|i| i.title.as_str()).collect();
-                AppError::Invalid(format!(
-                    "No lane {name:?} in {ref}: one of {}.",
-                    // A lane's name may hold commas ("Inbox, Phone, Jira").
-                    names.join("; ")
-                ))
-            })
+        Ok(all.into_iter().map(|i| (i.id, i.title)).collect())
     }
 
     /// Sets an issue's lane and priority on itsaplan: its marker after the write, so the mirror doesn't read Anvil's
@@ -926,9 +888,6 @@ pub async fn reference(pool: &SqlitePool, issue: &str) -> Result<Option<(i64, St
             .await?,
     )
 }
-
-/// itsaplan's priorities, most pressing first.
-pub const PRIORITIES: [&str; 4] = ["urgent", "high", "medium", "low"];
 
 /// An agent's request to write to itsaplan, as `propose_itsaplan` takes it.
 #[derive(Default)]

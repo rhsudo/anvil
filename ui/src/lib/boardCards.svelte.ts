@@ -1,10 +1,10 @@
 // The board's cards, shared by the Goals board and the Overview: every issue with the goal set up from it, that goal's
-// groups, its lane (board.ts) and what waits on the reader. Signed in to itsaplan, the reader's assigned issues in
+// groups, its column (board.ts) and what waits on the reader. Signed in to itsaplan, the reader's assigned issues in
 // linked projects join it: one Anvil works on carries its key and column, one it doesn't yet is a card of its own (an
 // inbox card, or done once itsaplan says completed or canceled) that opens the itsaplan issue.
 import { ConnectError } from '@connectrpc/connect';
 import { goal as goals, issue as issues, itsaplan } from './api.ts';
-import { NO_INITIATIVE, goalOf, laneOf, type Lane } from './board.ts';
+import { INBOX, goalOf, laneOf, type Lane } from './board.ts';
 import { proposals } from './issues.svelte.ts';
 import { sessions } from './terminals.svelte.ts';
 import type { Goal, GoalGroup } from '../client/anvil/v1/goal_pb.ts';
@@ -18,10 +18,12 @@ type Board = {
 	groups: Record<string, GoalGroup[]>;
 	/** The reader's itsaplan issues in linked projects; none when signed out or unreachable. */
 	assigned: ItsaplanAssigned[];
+	/** Each repository's lanes (by an issue's folder), in order: the board's groups follow it. */
+	lanes: Record<string, string[]>;
 	loaded: boolean;
 	error: string;
 };
-export const board = $state<Board>({ issues: [], goals: [], groups: {}, assigned: [], loaded: false, error: '' });
+export const board = $state<Board>({ issues: [], goals: [], groups: {}, assigned: [], lanes: {}, loaded: false, error: '' });
 
 export async function loadBoard() {
 	try {
@@ -36,6 +38,17 @@ export async function loadBoard() {
 		board.issues = i.issues;
 		board.goals = g.goals;
 		board.loaded = true;
+		const folders = i.issues.map((x) => x.cwd).filter((c, n, all) => all.indexOf(c) === n);
+		const lanes = await Promise.all(
+			folders.map((cwd) =>
+				issues.listLanes({ cwd }).then(
+					(r) => [cwd, r.lanes.map((l) => l.name)] as const,
+					// A folder that's gone: its cards' lanes sort by name.
+					() => [cwd, [] as string[]] as const
+				)
+			)
+		);
+		board.lanes = Object.fromEntries(lanes);
 		const ready = g.goals.filter((x) => x.progress === 'ready');
 		const got = await Promise.all(ready.map((x) => goals.getGoal({ id: x.id }).then((r) => [x.id, r.groups] as const)));
 		board.groups = Object.fromEntries(got);
@@ -63,9 +76,9 @@ export function boardCards() {
 			key: issue?.id ?? goal?.id ?? '',
 			repo: issue?.cwd ?? goal?.cwd ?? '',
 			title: issue?.title ?? goal?.issueTitle ?? goal?.title ?? '',
-			// Its lane (an itsaplan initiative, kept for filing or filed) and priority: the board groups and sorts by them.
-			initiative: issue?.itsaplanLane || NO_INITIATIVE,
-			priority: issue?.itsaplanPriority ?? '',
+			// Its lane (Anvil's own; the Inbox when none) and priority: the board groups and sorts by them.
+			initiative: issue?.lane || INBOX,
+			priority: issue?.priority ?? '',
 			issue,
 			goal,
 			groups: gs,
@@ -84,7 +97,7 @@ export function boardCards() {
 			key: `itsaplan:${a.issue?.id}`,
 			repo: a.path,
 			title: a.issue?.title ?? '',
-			initiative: NO_INITIATIVE,
+			initiative: INBOX,
 			priority: '',
 			issue: undefined,
 			goal: undefined,

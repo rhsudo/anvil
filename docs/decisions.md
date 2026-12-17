@@ -1036,3 +1036,28 @@ issue of their own).
   each time, and one whose cache or artifact step is fatal fails locally.
 - *Docker or act missing:* nothing runs and nothing is recorded; one inbox thread per repository ("Local checks can't
   run: Docker is not running") until a run reaches Docker again. Never on the host.
+
+## Lanes are Anvil's own (decided 2026-12-17; goal "Lanes and priorities are Anvil's own")
+
+An issue's lane and priority belong to Anvil, not to itsaplan: Anvil works the same with no tracker (invariant 10).
+
+- **Lanes** are per repository (keyed by its main checkout, as `itsaplan_links` is), named and ordered, in `lanes`;
+  an issue's lane and priority are in `issue_planning`. Both tables are the issues actor's. No lane is the **Inbox**,
+  so no lane may be named that; the board shows it last.
+- **Priority** is `anvil_core::local::issue::Priority` (urgent, high, medium, low), parsed once where text enters (the
+  wire, an agent's tool, itsaplan's JSON).
+- **itsaplan maps onto lanes.** A repository linked to an itsaplan project adopts its initiatives as lanes (by
+  initiative, else by name, else a new lane at the end; a taken name gets " (2)"). The fetch runs off the issues
+  actor's loop, started by `ListLanes`, and comes back as a message, so a hanging itsaplan never holds a list or an
+  agent's `issue_create`. A new initiative shows one list later; an agent's lane by name reads them once more (at most
+  5 s) before it's refused.
+- **Both ways.** Filing and a lane change on a filed issue send the lane's initiative (none for an Anvil-only lane). A
+  teammate's change read by the mirror is followed: an initiative becomes the issue's lane; no initiative clears only a
+  lane that maps onto one, so an Anvil-only lane survives itsaplan's reads.
+- **Without itsaplan** nothing asks for it: filing buttons need itsaplan signed in (linked but signed out, the issue is
+  only kept, and says so), a saved itsaplan page reopens on the Overview, and `propose_itsaplan` is listed only to a
+  session whose repository is linked with itsaplan signed in. The tool list is read when a session connects, so linking
+  or signing in mid-session shows it after the session reconnects.
+- The old `issue_lanes` and `itsaplan_issues` lane columns are copied into `issue_planning` at each start, insert-only
+  (a lane changed or cleared since is never overwritten); `issue_lanes` is no longer read. Renaming, reordering and
+  archiving lanes, and making an initiative from a lane, are issue 4c8b965a's.

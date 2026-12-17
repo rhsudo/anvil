@@ -21,7 +21,7 @@
 	import { listen } from '@tauri-apps/api/event';
 	import TerminalDock from '#lib/TerminalDock.svelte';
 	import { goal, issue, itsaplan as itsaplanApi, local, pr, terminal } from '#lib/api.ts';
-	import { SCREEN_KEY, checkFor, parseSaved, reopenTo, shouldSave } from '#lib/screen.ts';
+	import { SCREEN_KEY, checkFor, isItsaplanPage, parseSaved, reopenTo, shouldSave } from '#lib/screen.ts';
 	import { aiSessions, type Stop } from '#lib/aiSessions.ts';
 	import { itsaplan, loadItsaplan } from '#lib/itsaplan.svelte.ts';
 	import type { LayoutProps } from './$types';
@@ -72,8 +72,15 @@
 	}
 	onMount(() => {
 		if (!restoring || !reopen) return;
-		void loads(reopen).then(async (ok) => {
-			const to = reopenTo(page.url.pathname + page.url.search, reopen, ok, openPrs.list);
+		// Only an itsaplan page waits on itsaplan (which asks its host), and no longer than a page's own check.
+		const signedIn = isItsaplanPage(reopen)
+			? itsaplanApi.getStatus({}, { signal: AbortSignal.timeout(10_000) }).then(
+					(r) => !!r.status?.signedIn,
+					() => false
+				)
+			: Promise.resolve(true);
+		void Promise.all([loads(reopen), signedIn]).then(async ([ok, signed]) => {
+			const to = reopenTo(page.url.pathname + page.url.search, reopen, ok, openPrs.list, signed);
 			// eslint-disable-next-line svelte/no-navigation-without-resolve -- a saved path of this app, checked by parseSaved
 			if (to) await goto(to, { replaceState: true }).catch(() => {});
 			restoring = false;

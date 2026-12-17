@@ -62,6 +62,41 @@ impl State {
     }
 }
 
+/// How soon an issue matters. Text from the wire, the database or a host is parsed once, here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Priority {
+    Urgent,
+    High,
+    Medium,
+    Low,
+}
+
+impl Priority {
+    pub const ALL: [Priority; 4] = [
+        Priority::Urgent,
+        Priority::High,
+        Priority::Medium,
+        Priority::Low,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Priority::Urgent => "urgent",
+            Priority::High => "high",
+            Priority::Medium => "medium",
+            Priority::Low => "low",
+        }
+    }
+
+    /// Trimmed, in any case: "High " is `High`.
+    pub fn parse(s: &str) -> Option<Priority> {
+        let s = s.trim();
+        Priority::ALL
+            .into_iter()
+            .find(|p| p.as_str().eq_ignore_ascii_case(s))
+    }
+}
+
 /// What a close rests on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Evidence {

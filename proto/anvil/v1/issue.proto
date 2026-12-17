@@ -19,8 +19,12 @@ service IssueService {
   // Saves it, then creates it on Forgejo with Anvil's token (only when the repository's origin is on the configured
   // Forgejo). A refusal leaves it saved, to file again.
   rpc FileIssue(FileIssueRequest) returns (FileIssueResponse);
-  // A filed itsaplan issue's lane and priority, changed on itsaplan and kept.
+  // An issue's lane and priority, kept; a filed itsaplan issue's are set on itsaplan too.
   rpc SetIssueLane(SetIssueLaneRequest) returns (SetIssueLaneResponse);
+  // A repository's lanes, in order, as Anvil keeps them.
+  rpc ListLanes(ListLanesRequest) returns (ListLanesResponse);
+  // A new lane at the end of the repository's; a name it has already, or "Inbox", is refused.
+  rpc CreateLane(CreateLaneRequest) returns (CreateLaneResponse);
   // The ledger (goals/workflow-in-app): a saved issue's state. A close needs evidence, a park a reason; a refusal is
   // the reader's message.
   rpc SetIssueState(SetIssueStateRequest) returns (SetIssueStateResponse);
@@ -74,13 +78,15 @@ message Issue {
   // The itsaplan issue it was filed as or made from; 0 and empty when none.
   int64 itsaplan_id = 19;
   string itsaplan_key = 20;
-  // The itsaplan issue's lane (its initiative: id and title) and priority (urgent | high | medium | low), as Anvil set
-  // or last read them; 0 and empty when none.
-  int64 itsaplan_lane_id = 21;
-  string itsaplan_lane = 22;
-  string itsaplan_priority = 23;
+  reserved 21, 22, 23;
+  reserved "itsaplan_lane_id", "itsaplan_lane", "itsaplan_priority";
   // The time in each state, set in lists (ListIssues) for their compact line.
   Stats stats = 24;
+  // Its lane (one of the repository's, from ListLanes: id and name) and priority (urgent | high | medium | low); 0 and
+  // empty when none: no lane is the Inbox. Anvil's own; a repository linked to itsaplan maps them onto its initiatives.
+  int64 lane_id = 25;
+  string lane = 26;
+  string priority = 27;
 }
 
 // A pull request linked to an issue: a goal's group PR, or one the reader linked.
@@ -187,17 +193,48 @@ message SaveIssueResponse {
 
 message FileIssueRequest {
   string id = 1;
-  // Filing on itsaplan: the lane (an initiative of the project, from ItsaplanService/GetProject; 0 for none) and the
-  // priority (urgent | high | medium | low, or empty), set on the new itsaplan issue as it is made.
-  int64 initiative_id = 2;
-  string priority = 3;
+  // Filing on itsaplan takes the issue's own lane and priority (SetIssueLane).
+  reserved 2, 3;
+  reserved "initiative_id", "priority";
 }
 
 message SetIssueLaneRequest {
   string id = 1;
-  // The initiative of the itsaplan project (0: none) and the priority (empty: none), as on FileIssueRequest.
-  int64 initiative_id = 2;
+  reserved 2;
+  reserved "initiative_id";
+  // The priority: urgent | high | medium | low, or empty for none.
   string priority = 3;
+  // One of the repository's lanes (ListLanes), or 0 for none (the Inbox).
+  int64 lane_id = 4;
+}
+
+// A repository's lane: Anvil's own, named and ordered. A repository linked to itsaplan maps it onto an initiative.
+message Lane {
+  int64 id = 1;
+  string name = 2;
+  // Its place among the repository's lanes, from 0.
+  int32 position = 3;
+  // The itsaplan initiative it maps onto; 0 when none.
+  int64 itsaplan_initiative_id = 4;
+}
+
+message ListLanesRequest {
+  // A folder of the repository (its main checkout or a worktree).
+  string cwd = 1;
+}
+
+message ListLanesResponse {
+  // In order. No lane is the Inbox, never listed.
+  repeated Lane lanes = 1;
+}
+
+message CreateLaneRequest {
+  string cwd = 1;
+  string name = 2;
+}
+
+message CreateLaneResponse {
+  Lane lane = 1;
 }
 
 message SetIssueLaneResponse {

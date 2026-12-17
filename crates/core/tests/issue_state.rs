@@ -1,4 +1,4 @@
-use anvil_core::local::issue::{Evidence, State, Type, title_keys, title_pr, transition};
+use anvil_core::local::issue::{Evidence, Priority, State, Type, title_keys, title_pr, transition};
 
 fn note(s: &str) -> Evidence {
     Evidence::Note(s.into())
@@ -102,4 +102,15 @@ fn title_keys_pr_is_the_last_hash_group() {
 fn title_keys_none_for_a_revert() {
     assert!(title_keys("Revert \"Sign in (ANVI-130) (#121)\" (#122)").is_empty());
     assert!(title_keys("Revert \"Sign in (ANVI-130)\"").is_empty());
+}
+
+#[test]
+fn priority_parses_once() {
+    for p in Priority::ALL {
+        assert_eq!(Priority::parse(p.as_str()), Some(p));
+    }
+    assert_eq!(Priority::parse(" High "), Some(Priority::High));
+    assert_eq!(Priority::parse("URGENT"), Some(Priority::Urgent));
+    assert_eq!(Priority::parse(""), None);
+    assert_eq!(Priority::parse("soon"), None);
 }
