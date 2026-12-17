@@ -122,6 +122,13 @@ pub struct SetAlwaysSync {
 /// The repositories marked "always sync".
 pub struct AlwaysSynced;
 
+/// Pushes what Always sync would (the default branch, every open PR's base and head) to `remotes` (empty: every
+/// remote), on request: each remote's result, `Err` with Git's words.
+pub struct Push {
+    pub repo: String,
+    pub remotes: Vec<String>,
+}
+
 /// The gates a merge would meet now, in order; the point of contact's merge with `contact_merges`.
 pub struct Gates {
     pub repo: String,
@@ -157,6 +164,7 @@ pub mod msg {
         Squash => Result<String, AppError>, timeout = INFINITY;
         SetAlwaysSync => Result<(), AppError>;
         AlwaysSynced => Result<Vec<String>, AppError>;
+        Push => Result<Vec<(String, Result<(), String>)>, AppError>, timeout = INFINITY;
         Gates => Result<Vec<Gate>, AppError>, timeout = INFINITY;
         GatesAt => Result<Vec<Gate>, AppError>, timeout = INFINITY;
     });
@@ -702,7 +710,7 @@ impl HandleCall<Merge> for LocalPrs {
                     let heads = open.into_iter().map(|p| p.head);
                     let branches: Vec<String> =
                         std::iter::once(pr.base.clone()).chain(heads).collect();
-                    Some(push_all(&pr.repo, &branches).await)
+                    Some(push_all(&pr.repo, &[], &branches).await?)
                 }
             };
             Ok(Merged { sha, synced })
@@ -710,11 +718,48 @@ impl HandleCall<Merge> for LocalPrs {
     }
 }
 
-/// Pushes `branches` to each of the repository's remotes, never forced: each remote's result.
-async fn push_all(repo: &str, branches: &[String]) -> Vec<(String, Result<(), String>)> {
-    let remotes = crate::local::git_text(repo, &["remote"])
+impl HandleCall<Push> for LocalPrs {
+    async fn handle_call(&mut self, p: Push, me: &Ctx<Self>) -> Reply<Self, Push> {
+        // Off the loop, as `Merge`'s push: it waits on the network.
+        let me = me.handle();
+        Reply::off(async move {
+            let open = me
+                .send(List {
+                    repo: Some(p.repo.clone()),
+                    open: true,
+                })
+                .await
+                .map_err(down)??;
+            let mut branches = vec![crate::local::local_default_branch(&p.repo).await?];
+            for pr in open {
+                branches.extend([pr.base, pr.head]);
+            }
+            let mut seen = std::collections::HashSet::new();
+            branches.retain(|b| seen.insert(b.clone()));
+            push_all(&p.repo, &p.remotes, &branches).await
+        })
+    }
+}
+
+/// Pushes `branches` to each of `only` (empty: every remote of the repository), never forced: each remote's result.
+async fn push_all(
+    repo: &str,
+    only: &[String],
+    branches: &[String],
+) -> Result<Vec<(String, Result<(), String>)>, AppError> {
+    let all = crate::local::git_text(repo, &["remote"])
         .await
         .unwrap_or_default();
+    let all: Vec<&str> = all.lines().filter(|r| !r.is_empty()).collect();
+    if let Some(unknown) = only.iter().find(|r| !all.contains(&r.as_str())) {
+        return Err(AppError::Invalid(format!(
+            "This repository has no remote named {unknown}."
+        )));
+    }
+    let remotes: Vec<&str> = match only.is_empty() {
+        true => all,
+        false => only.iter().map(String::as_str).collect(),
+    };
     // A branch deleted meanwhile would fail the whole push: only the ones still there go.
     let mut refspecs = vec![];
     for b in branches {
@@ -723,7 +768,7 @@ async fn push_all(repo: &str, branches: &[String]) -> Vec<(String, Result<(), St
         }
     }
     let mut out = vec![];
-    for remote in remotes.lines().filter(|r| !r.is_empty()) {
+    for remote in remotes {
         let mut args = vec!["push", "--quiet", remote];
         args.extend(refspecs.iter().map(String::as_str));
         let pushed = crate::local::git(repo, &args)
@@ -735,7 +780,7 @@ async fn push_all(repo: &str, branches: &[String]) -> Vec<(String, Result<(), St
             });
         out.push((remote.to_owned(), pushed));
     }
-    out
+    Ok(out)
 }
 
 impl HandleCall<Gates> for LocalPrs {

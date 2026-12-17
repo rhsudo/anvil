@@ -545,7 +545,7 @@ test.afterAll(() => forgejo.close());
 test('red CI on a live goal\'s main is a card: each failure with its mark, and Rerun once all are known flakes', async ({ page }) => {
 	test.setTimeout(300_000);
 	await setCommands(page, fake);
-	await page.goto('/?section=connection');
+	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(forge);
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();

@@ -782,3 +782,88 @@ async fn api_a_worktree_folder_reads_the_pr_kept_under_its_main_checkout() {
         .await;
     assert_eq!(v["pr"]["title"], "Feature");
 }
+
+/// An empty bare repository added as remote `name`.
+fn bare(s: &Setup, name: &str) -> PathBuf {
+    let b = s.dir.path().join(format!("{name}.git"));
+    git(s.dir.path(), &["init", "-q", "--bare", b.to_str().unwrap()]);
+    git(&s.repo, &["remote", "add", name, b.to_str().unwrap()]);
+    b
+}
+
+async fn push(s: &Setup, remotes: &[&str]) -> Vec<(String, Result<(), String>)> {
+    s.prs()
+        .send(anvil_server::local::prs::Push {
+            repo: s.path(),
+            remotes: remotes.iter().map(|r| r.to_string()).collect(),
+        })
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn push_sends_the_default_branch_and_open_heads_to_the_chosen_remote() {
+    let s = setup().await;
+    let one = bare(&s, "one");
+    let two = bare(&s, "two");
+    s.create("feature", "main").await.unwrap();
+    let pushed = push(&s, &["one"]).await;
+    assert_eq!(pushed, vec![("one".to_string(), Ok(()))]);
+    assert_eq!(git(&one, &["rev-parse", "main"]), s.rev("main"));
+    assert_eq!(git(&one, &["rev-parse", "feature"]), s.rev("feature"));
+    assert!(
+        git(&two, &["branch", "--list"]).is_empty(),
+        "two is untouched"
+    );
+}
+
+#[tokio::test]
+async fn push_to_every_remote_when_none_is_named() {
+    let s = setup().await;
+    let one = bare(&s, "one");
+    let two = bare(&s, "two");
+    let pushed = push(&s, &[]).await;
+    assert_eq!(
+        pushed,
+        vec![("one".to_string(), Ok(())), ("two".to_string(), Ok(()))]
+    );
+    assert_eq!(git(&one, &["rev-parse", "main"]), s.rev("main"));
+    assert_eq!(git(&two, &["rev-parse", "main"]), s.rev("main"));
+    let unknown = s
+        .prs()
+        .send(anvil_server::local::prs::Push {
+            repo: s.path(),
+            remotes: vec!["three".into()],
+        })
+        .await
+        .unwrap();
+    assert!(
+        format!("{unknown:?}").contains("no remote named three"),
+        "{unknown:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_rejected_push_says_why() {
+    let s = setup().await;
+    let o = origin(&s);
+    // The remote's main moves ahead from another clone; this repository's main is now behind.
+    let other = s.dir.path().join("other");
+    git(
+        s.dir.path(),
+        &["clone", "-q", o.to_str().unwrap(), other.to_str().unwrap()],
+    );
+    git(&other, &["config", "user.name", "T"]);
+    git(&other, &["config", "user.email", "t@example.com"]);
+    std::fs::write(other.join("c.txt"), "c\n").unwrap();
+    git(&other, &["add", "."]);
+    git(&other, &["commit", "-qm", "ahead"]);
+    git(&other, &["push", "-q", "origin", "main"]);
+    std::fs::write(s.repo.join("d.txt"), "d\n").unwrap();
+    git(&s.repo, &["add", "."]);
+    git(&s.repo, &["commit", "-qm", "diverged"]);
+    let pushed = push(&s, &["origin"]).await;
+    let err = pushed[0].1.clone().unwrap_err();
+    assert!(err.contains("rejected"), "{err}");
+}

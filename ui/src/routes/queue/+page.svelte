@@ -26,6 +26,8 @@
 	import { act, failures, store, visibleRows, watchQueue } from '#lib/queue.svelte.ts';
 	import { LabelFilterSchema, type QueueFilters } from '../../client/anvil/v1/queue_pb.ts';
 	import SyncLine from '#lib/SyncLine.svelte';
+	import AdapterHint from '#lib/AdapterHint.svelte';
+	import { forgejo, loadForgejo } from '#lib/forgejo.svelte.ts';
 	import SnoozeMenu from '#lib/SnoozeMenu.svelte';
 	import BriefingBar from '#lib/BriefingBar.svelte';
 	import { localPrQuery, prParams } from '#lib/links.ts';
@@ -34,6 +36,7 @@
 	onMount(() => {
 		const abort = new AbortController();
 		void watchQueue(abort.signal);
+		void loadForgejo();
 		return () => abort.abort();
 	});
 
@@ -145,7 +148,7 @@
 			<SearchField label="Search" placeholder="Search title, number, author…" value={query} oninput={search} />
 		</div>
 		<Button onclick={() => (filtersOpen = true)}><Icon name="filter" size={12} />Filters{#if s?.chips.length}<span class="font-mono">{s.chips.length}</span>{/if}</Button>
-		<SyncLine snapshot={s} onrefresh={() => run(() => queue.refresh({}))} />
+		<SyncLine snapshot={s} quiet={forgejo.setUp === false} onrefresh={() => run(() => queue.refresh({}))} />
 	</Toolbar>
 
 	{#if s?.views}
@@ -194,6 +197,7 @@
 	</div>
 
 	<div>
+		{#if forgejo.setUp === false}<AdapterHint text="Remote pull requests come from the Forgejo adapter. Local PRs open from Local." section="forgejo" />{/if}
 		{#if store.streamError}<Banner tone="danger" icon="alert">Queue updates stopped: {store.streamError}. Retrying…</Banner>{/if}
 		{#if actionError}<Banner tone="danger" icon="alert">{actionError}</Banner>{/if}
 		{#each failures() as p (p.id)}<Banner tone="danger" icon="alert">{p.error}</Banner>{/each}

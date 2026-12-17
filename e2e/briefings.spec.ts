@@ -71,7 +71,7 @@ test.beforeAll(async () => {
 test.afterAll(() => forgejo.close());
 
 async function signIn(page: Page) {
-	await page.goto('/');
+	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(base);
 	// Another section keeps the edit above: Save saves every section.
 	await page.getByRole('link', { name: 'Briefings', exact: true }).click();
@@ -79,7 +79,7 @@ async function signIn(page: Page) {
 	await choose(page, 'Briefing model', /· local\/fast$/);
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status')).toHaveText('Saved');
-	await page.getByRole('link', { name: 'Connection', exact: true }).click();
+	await page.getByRole('link', { name: 'Forgejo', exact: true }).click();
 	await page.getByLabel(/access token/).fill(TOKEN);
 	await page.getByRole('button', { name: 'Sign in' }).click();
 	await expect(page.getByTestId('auth')).toContainText('Signed in as me');

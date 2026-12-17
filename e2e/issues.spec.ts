@@ -253,7 +253,7 @@ test.afterAll(() => forgejo.close());
 test('an approved issue is filed from beside the terminal, after a refusal; its page shows and exports the record', async ({ page }) => {
 	test.setTimeout(90_000);
 	await setCommands(page, fake);
-	await page.goto('/');
+	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(forge);
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status')).toHaveText('Saved');
@@ -456,7 +456,7 @@ test('a saved issue is typed, parked, reopened, commented on and closed with evi
 test('a PR linked on the issue page closes the issue when it merges', async ({ page }) => {
 	test.setTimeout(90_000);
 	await setCommands(page, fake);
-	await page.goto('/');
+	await page.goto('/?section=forgejo');
 	await page.getByLabel('Forgejo base URL').fill(forge);
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();

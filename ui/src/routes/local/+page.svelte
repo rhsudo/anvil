@@ -16,10 +16,10 @@
 	import type { ItsaplanLink as Link } from '../../client/anvil/v1/itsaplan_pb.ts';
 	import NewIssue from '#lib/NewIssue.svelte';
 	import NewTerminal from '#lib/NewTerminal.svelte';
-	import { btn, CheckboxField, Icon, input, PaneTitle, TextArea, Toolbar } from '@anvil/design-system';
+	import { Banner, btn, CheckboxField, Icon, input, Menu, PaneTitle, TextArea, Toolbar } from '@anvil/design-system';
 	import { starred, toggleStar } from '#lib/starred.svelte.ts';
 	import { sessions, showInDock } from '#lib/terminals.svelte.ts';
-	import type { LocalRepo, Worktree } from '../../client/anvil/v1/local_pb.ts';
+	import type { LocalRepo, RemotePush, Worktree } from '../../client/anvil/v1/local_pb.ts';
 	import type { Issue } from '../../client/anvil/v1/issue_pb.ts';
 
 	let repos = $state<LocalRepo[]>([]);
@@ -48,6 +48,22 @@
 		}
 	}
 	onMount(() => void run(async () => {}));
+
+	// Push on request: what Always sync would send, to one remote or all; each remote's result, by repository.
+	let pushed = $state<Record<string, RemotePush[]>>({});
+	let pushAnchors = $state<Record<string, HTMLElement>>({});
+	let pushing = $state('');
+	function push(r: LocalRepo, remotes: string[]) {
+		pushing = '';
+		void run(async () => {
+			pushed[r.path] = (await local.pushRepo({ path: r.path, remotes })).results;
+		});
+	}
+	const pushItems = (r: LocalRepo) => [
+		...r.remotes.map((m) => ({ label: m.name, hint: m.url, onselect: () => push(r, [m.name]) })),
+		{ separator: true },
+		{ label: 'All remotes', onselect: () => push(r, []) }
+	];
 
 	// A repository's open issues, counted: the list itself is its swimlane on the Goals board.
 	let issues = $state<Issue[]>([]);
@@ -186,6 +202,7 @@
 									<CheckboxField
 										layout="row"
 										label="Always sync"
+										help="Off: push when you ask"
 										checked={r.alwaysSync}
 										disabled={busy}
 										onchange={(always: boolean) => run(() => local.setAlwaysSync({ path: r.path, always }).then(() => {}))}
@@ -197,6 +214,19 @@
 								<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-45" disabled={busy} onclick={() => run(() => local.removeRepo({ path: r.path }).then(() => {}))}>Remove</button>
 							</span>
 						</header>
+						<div class="flex min-h-7 items-center gap-3 border-b border-[var(--ds-line)] px-3 font-sans text-[12px] text-muted-foreground" data-testid="remotes">
+							{#each r.remotes as m (m.name)}<span class="text-foreground" title={m.url}>{m.name}</span>{:else}<span>No remote · Local only</span>{/each}
+							<span>PRs: {r.forgejoRepo ? `Forgejo · ${r.forgejoRepo}` : 'Local'}</span>
+							{#if r.remotes.length === 1}
+								<button type="button" class="{btn('ghost')} ml-auto" disabled={busy} onclick={() => push(r, [r.remotes[0].name])}>Push to {r.remotes[0].name}</button>
+							{:else if r.remotes.length}
+								<button type="button" class="{btn('ghost')} ml-auto" bind:this={pushAnchors[r.path]} aria-haspopup="menu" disabled={busy} onclick={() => (pushing = r.path)}>Push</button>
+								<Menu bind:open={() => pushing === r.path, (o) => (pushing = o ? r.path : '')} anchor={pushAnchors[r.path]} align="end" items={pushItems(r)} />
+							{/if}
+						</div>
+						{#each pushed[r.path] ?? [] as p (p.remote)}
+							{#if p.error}<Banner tone="danger" icon="alert">{p.remote}: {p.error}</Banner>{:else}<Banner tone="info" icon="check">Pushed to {p.remote}</Banner>{/if}
+						{/each}
 						{@render newSession(`repo:${r.path}`, r.path)}
 						{#if starting === `pr:${r.path}`}
 							<form class="flex flex-col gap-1.5 border-b border-[var(--ds-line)] bg-card p-3" aria-label="Open a Local PR in {r.name}" onsubmit={(e) => createPr(e, r)}>

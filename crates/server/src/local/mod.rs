@@ -124,11 +124,7 @@ pub(crate) fn local_ref(r: &pb::LocalRef) -> Result<LocalRef, AppError> {
 }
 
 pub(crate) fn git_failed(args: &[&str], stderr: &[u8]) -> AppError {
-    let said = String::from_utf8_lossy(stderr);
-    let line = said
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("no message");
+    let line = anvil_core::local::remote::git_reason(&String::from_utf8_lossy(stderr));
     AppError::Precondition(format!(
         "git {} failed: {line}",
         args.first().unwrap_or(&"")
@@ -1122,6 +1118,17 @@ async fn read_repo(path: &str) -> pb::LocalRepo {
     };
     let default = default_branch(path).await;
     repo.default_branch = default.clone().unwrap_or_default();
+    let remotes = git_text(path, &["remote"]).await.unwrap_or_default();
+    for name in remotes.lines().filter(|r| !r.is_empty()) {
+        let url = git_text(path, &["remote", "get-url", "--push", name])
+            .await
+            .unwrap_or_default();
+        repo.remotes.push(pb::Remote {
+            name: name.into(),
+            url: anvil_core::local::remote::shown_url(&url),
+            ..Default::default()
+        });
+    }
     let mut worktrees = vec![];
     for (i, e) in parse_worktree_list(&String::from_utf8_lossy(&listed))
         .into_iter()

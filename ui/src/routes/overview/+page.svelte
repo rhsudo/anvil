@@ -17,6 +17,8 @@
 	import type { LocalRepo } from '../../client/anvil/v1/local_pb.ts';
 	import { failures, hidden, store, watchQueue } from '#lib/queue.svelte.ts';
 	import SyncLine from '#lib/SyncLine.svelte';
+	import AdapterHint from '#lib/AdapterHint.svelte';
+	import { forgejo, loadForgejo } from '#lib/forgejo.svelte.ts';
 	import DailyBriefing from '#lib/DailyBriefing.svelte';
 	import SnoozeMenu from '#lib/SnoozeMenu.svelte';
 	import QuickMerge from '#lib/QuickMerge.svelte';
@@ -28,6 +30,7 @@
 	let repos = $state<LocalRepo[]>([]);
 	onMount(() => {
 		void loadBoard();
+		void loadForgejo();
 		local.getLocal({}).then((r) => (repos = r.repos), () => {});
 	});
 	const cards = $derived(boardCards());
@@ -137,7 +140,7 @@
 				{/each}
 			</nav>
 		{/if}
-		<SyncLine snapshot={s} onrefresh={() => run(() => queue.refresh({}))} />
+		<SyncLine snapshot={s} quiet={forgejo.setUp === false} onrefresh={() => run(() => queue.refresh({}))} />
 	</Toolbar>
 	<div>
 		{#if store.streamError}<Banner tone="danger" icon="alert">Updates stopped: {store.streamError}. Retrying…</Banner>{/if}
@@ -209,8 +212,10 @@
 
 	<PaneTitle title="Pull requests" />
 
-	{#if s && !s.login}
-		<p class="px-3 py-4 text-muted-foreground"><a class="underline" href={resolve('/')}>Sign in to Forgejo</a> to see your PRs.</p>
+	{#if forgejo.setUp === false}
+		<AdapterHint text="Your pull requests on a Forgejo server show here with the Forgejo adapter." section="forgejo" />
+	{:else if s && !s.login}
+		<p class="px-3 py-4 text-muted-foreground"><a class="underline" href="{resolve('/')}?section=forgejo">Sign in to Forgejo</a> to see your PRs.</p>
 	{:else if o && s?.sync?.checkedAt}
 		<OverviewLanes
 			lanes={action}

@@ -102,14 +102,22 @@ fi
 [ -n "$ui_unit" ] && run+=("(cd ui && npm run -s test)")
 [ -n "$workbench" ] && run+=("(cd packages/workbench && npm run -s check && npm run -s lint && npm test -s)")
 [ -n "$design" ] && run+=("(cd packages/design-system && npm run -s check && npm run -s lint)")
-if [ -n "$e2e" ] && [ -n "$specs" ]; then
-  # The perf spec is skipped unless ANVIL_PERF is set (playwright.config.ts); a change to it means run it.
-  case "$specs" in *perf.spec.ts*) perf="ANVIL_PERF=1 " ;; *) perf="" ;; esac
+perf="" perf_note=""
+if [ -n "$e2e" ] && [[ "$specs" == *perf.spec.ts* ]]; then
+  # The perf spec runs only on request, never in CI (docs/continuous-integration.md, Performance): CI drops it. A local
+  # run (the container's included: it sets ANVIL_IN_CONTAINER) runs a changed perf spec, with ANVIL_PERF set.
+  if [ -n "${CI:-}" ] && [ -z "${ANVIL_IN_CONTAINER:-}" ]; then
+    specs=$(tr ' ' '\n' <<<"$specs" | grep -v '^e2e/perf\.spec\.ts$' | tr '\n' ' ' || true)
+    perf_note="e2e/perf.spec.ts changed: not run in CI (on request only: ANVIL_PERF=1)."
+  else perf="ANVIL_PERF=1 "; fi
+fi
+if [ -n "$e2e" ] && [ -n "${specs// /}" ]; then
   # In the container (scripts/in-container.sh) the browsers live in a volume: install them, a no-op once there. CI's
   # ci.sh installs them itself.
   [ -n "${ANVIL_IN_CONTAINER:-}" ] && run+=("npx playwright install chromium webkit")
   run+=("${perf}npx playwright test $(uniq_words "$specs")"); fi
 
+[ -n "$perf_note" ] && echo "$perf_note"
 if [ ${#run[@]} -eq 0 ]; then echo "No tests for these changes."; exit 0; fi
 # What a fresh worktree lacks (node_modules, the workbench server), first: a no-op when it's there.
 run=("scripts/prepare-worktree.sh" "${run[@]}")
