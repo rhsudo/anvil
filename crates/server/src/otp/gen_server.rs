@@ -272,8 +272,8 @@ impl<S: GenServer> Envelope<S> {
     }
 }
 
-/// A handler this slow holds up every message queued behind it: it is logged.
-const SLOW: std::time::Duration = std::time::Duration::from_secs(5);
+/// A handler this slow holds up every message queued behind it, long enough for the reader to notice: it is logged.
+const SLOW: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Where a handle's messages go now.
 pub(crate) enum State<S: GenServer> {
@@ -567,9 +567,9 @@ async fn run<S: GenServer>(
         let took = began.elapsed();
         if took >= SLOW {
             eprintln!(
-                "anvil: {} spent {:.1} s on {name}",
+                "anvil: {} spent {} ms on {name}",
                 std::any::type_name::<S>(),
-                took.as_secs_f64()
+                took.as_millis()
             );
         }
         if let Flow::Stop(reason) = flow {

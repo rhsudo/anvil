@@ -13,7 +13,9 @@ use crate::forge::{Forge, ForgeError, Forges, RepoForge, Tracker, forge_for};
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 pub use crate::local::proposals::Answer;
 use crate::local::proposals::{Board, ProposalKind};
-use crate::otp::{CallError, ChildSpec, Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
+use crate::otp::{
+    CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY, Reply,
+};
 use crate::proto::anvil::v1::{Decision, Proposal, WatchProposalsResponse};
 use crate::{casts, requests};
 
@@ -422,14 +424,22 @@ pub mod issue {
         Track => Result<Issue, AppError>, timeout = INFINITY;
         Note => Result<(), AppError>, timeout = INFINITY;
     });
-    casts!(IssuesServer, Cast {});
+    /// Read repository `.0`'s linked itsaplan project `.1`'s initiatives, unless that runs already.
+    pub struct PullInitiatives(pub String, pub String);
+
+    casts!(IssuesServer, Cast { PullInitiatives });
+}
+
+pub enum Info {
+    /// The read of this repository's initiatives ended.
+    Pulled(String),
 }
 
 impl GenServer for IssuesServer {
     type Args = (SqlitePool, Board, Ledger, Handle<Forges>);
     type Call = issue::Call;
     type Cast = issue::Cast;
-    type Info = ();
+    type Info = Info;
 
     async fn init(
         (pool, board, ledger, forges): Self::Args,
@@ -448,8 +458,29 @@ impl GenServer for IssuesServer {
             db,
             board,
             filing: HashSet::new(),
-            pulling: Default::default(),
+            pulling: HashSet::new(),
         })
+    }
+
+    async fn handle_info(&mut self, Info::Pulled(path): Info, _: &Ctx<Self>) -> Flow {
+        self.pulling.remove(&path);
+        Flow::Continue
+    }
+}
+
+impl HandleCast<issue::PullInitiatives> for IssuesServer {
+    async fn handle_cast(
+        &mut self,
+        issue::PullInitiatives(path, project): issue::PullInitiatives,
+        ctx: &Ctx<Self>,
+    ) -> Flow {
+        if self.pulling.insert(path.clone()) {
+            let (pool, me) = (self.db.pool.clone(), ctx.handle());
+            let pull = lanes::pull_initiatives(pool, me, path.clone(), project, PULL_WAIT);
+            // Monitored, so a read that panics ends too.
+            ctx.monitor(tokio::spawn(pull), move |_| Info::Pulled(path));
+        }
+        Flow::Continue
     }
 }
 
@@ -564,18 +595,14 @@ impl HandleCall<issue::ListLanes> for IssuesServer {
         issue::ListLanes(cwd): issue::ListLanes,
         ctx: &Ctx<Self>,
     ) -> Reply<Self, issue::ListLanes> {
-        let (db, me, pulling) = (self.db.clone(), ctx.handle(), self.pulling.clone());
+        let (db, me) = (self.db.clone(), ctx.handle());
         Reply::off(async move {
             let path = repo_key(&cwd).await;
             // Answered from what's kept: a new initiative shows in the next list. One read per repository at a time.
             let project = crate::itsaplan::linked_project(&db.pool, &cwd).await;
-            if !project.is_empty() && pulling.lock().unwrap().insert(path.clone()) {
-                let (pool, path) = (db.pool.clone(), path.clone());
-                tokio::spawn(async move {
-                    let pulled = lanes::pull_initiatives(pool, me, path.clone(), project);
-                    let _ = tokio::time::timeout(PULL_WAIT, pulled).await;
-                    pulling.lock().unwrap().remove(&path);
-                });
+            if !project.is_empty() {
+                me.cast(issue::PullInitiatives(path.clone(), project))
+                    .map_err(down)?;
             }
             db.lanes(&path).await
         })
@@ -593,9 +620,9 @@ impl HandleCall<issue::RefreshLanes> for IssuesServer {
             let path = repo_key(&cwd).await;
             let project = crate::itsaplan::linked_project(&db.pool, &cwd).await;
             if !project.is_empty() {
-                let pulled = lanes::pull_initiatives(db.pool.clone(), me, path.clone(), project);
                 // Slow or refused: the lanes as kept.
-                let _ = tokio::time::timeout(REFRESH_WAIT, pulled).await;
+                let pool = db.pool.clone();
+                lanes::pull_initiatives(pool, me, path.clone(), project, REFRESH_WAIT).await;
             }
             db.lanes(&path).await
         })
@@ -848,7 +875,7 @@ pub struct IssuesServer {
     /// Issues being filed now: a second File while one runs sends nothing.
     filing: HashSet<String>,
     /// Repositories whose itsaplan initiatives are being read now: a list while one runs starts no other.
-    pulling: std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
+    pulling: HashSet<String>,
 }
 
 fn now_ms() -> i64 {
@@ -2328,7 +2355,7 @@ mod tests {
             },
             board: stopped_board().await,
             filing: HashSet::new(),
-            pulling: Default::default(),
+            pulling: HashSet::new(),
         };
         let done =
             tokio::time::timeout(std::time::Duration::from_secs(5), server.discard("s")).await;

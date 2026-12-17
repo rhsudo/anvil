@@ -25,7 +25,7 @@ design-build:
 # Build the desktop app and open the fresh build. Stop the :7878 server first: two Anvils can't share the database.
 app:
     npx tauri build --bundles app
-    open "${CARGO_TARGET_DIR:-target}/release/bundle/macos/Anvil.app"
+    open --stderr ~/Library/Logs/Anvil.log "${CARGO_TARGET_DIR:-target}/release/bundle/macos/Anvil.app"
 
 # Anvil's terminals live in the detached helper, so this runs from a Shell session inside Anvil and outlives the restart.
 # Pull main, build the app, then quit the running app and open the new build
@@ -41,7 +41,7 @@ update:
     npx tauri build --bundles app
     osascript -e 'quit app "Anvil"' || true
     sleep 2
-    open "${CARGO_TARGET_DIR:-target}/release/bundle/macos/Anvil.app"
+    open --stderr ~/Library/Logs/Anvil.log "${CARGO_TARGET_DIR:-target}/release/bundle/macos/Anvil.app"
 
 # Regenerate the TS client from proto/
 gen:

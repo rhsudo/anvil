@@ -439,18 +439,30 @@ pub(super) fn itsaplan_lane(
     }
 }
 
-/// The initiatives of the project `cwd`'s repository is linked to, adopted as its lanes by the issues actor; nothing
-/// when it isn't linked or itsaplan isn't signed in. Runs off the actor's loop.
+/// The initiatives of itsaplan project `project`, adopted as repository `path`'s lanes by the issues actor, in at most
+/// `wait`; nothing when itsaplan isn't signed in. Runs off the actor's loop. A read that fails leaves the lanes as kept
+/// and is logged.
 pub(super) async fn pull_initiatives(
     pool: SqlitePool,
     me: Handle<IssuesServer>,
     path: String,
     project: String,
-) -> Result<(), AppError> {
-    let list = crate::itsaplan::Itsaplan::new(pool)
-        .initiatives(&project)
-        .await?;
-    me.send(issue::AdoptInitiatives(path, list))
-        .await
-        .map_err(down)?
+    wait: std::time::Duration,
+) {
+    let pull = async {
+        let itsaplan = crate::itsaplan::Itsaplan::new(pool);
+        match itsaplan.ready().await {
+            Err(AppError::Precondition(_)) => return Ok(()),
+            signed_in => signed_in?,
+        }
+        let list = itsaplan.initiatives(&project).await?;
+        me.send(issue::AdoptInitiatives(path.clone(), list))
+            .await
+            .map_err(down)?
+    };
+    match tokio::time::timeout(wait, pull).await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => eprintln!("anvil: reading {project}'s initiatives for {path}: {e:?}"),
+        Err(_) => eprintln!("anvil: {project}'s initiatives for {path} took over {wait:?}"),
+    }
 }
