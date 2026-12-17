@@ -178,7 +178,7 @@
 			</ul>
 		</section>
 		<section aria-label="Goals">
-			<PaneTitle title="Goals" count={cards.filter((c) => c.lane !== 'done' && c.lane !== 'parked' && c.lane !== 'ideas').length} />
+			<PaneTitle title="Goals" count={cards.filter((c) => c.lane !== 'done' && c.lane !== 'parked').length} />
 			<ul class="m-0 list-none p-0">
 				{#each BOARD as [lane, label] (lane)}
 					{@const n = cards.filter((c) => c.lane === lane).length}

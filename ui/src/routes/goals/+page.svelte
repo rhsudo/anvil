@@ -2,10 +2,10 @@
 	The Goals page as a board: every issue on its way from inbox to done (issue → goal → groups → pull requests), placed
 	by what Anvil recorded (lib/board.ts), never dragged. A card says where its work is and what waits on the reader; a
 	local issue is dashed and can be filed on Forgejo, a filed one links there. Its corrections are a count on it. Done
-	shows the last 14 days unless asked for all; open ideas and parked issues wait in folded lanes. A card opens its goal,
+	shows the last 14 days unless asked for all; an open idea is in the first column, parked issues wait in a folded row. A card opens its goal,
 	else its issue. An itsaplan issue (filed there, or assigned to the reader in a linked project) is solid and carries
 	itsaplan's mark, its key and its column there; one Anvil has no issue for opens on itsaplan's page.
-	Each repository folds, and in it each lane (Anvil's own, the Inbox last); folds are remembered. In a column, what waits on
+	Each repository folds, and in it each lane (Anvil's own, no lane last); folds are remembered. In a column, what waits on
 	the reader comes first, then by priority. The search filters every card and opens what it found.
 -->
 <script lang="ts">
@@ -82,7 +82,7 @@
 	/** An initiative's done cards older than 14 days: its own Show all counts only those. */
 	const olderDone = (repo: string, initiative: string) =>
 		shown.filter((c) => c.lane === 'done' && c.repo === repo && c.initiative === initiative && Date.now() - c.updated >= 14 * DAY).length;
-	// A swimlane per repository, by name; in each, a group per lane, in the repository's order of lanes, the Inbox last.
+	// A swimlane per repository, by name; in each, a group per lane, in the repository's order of lanes, no lane last.
 	const repos = $derived([...new Set(shown.map((c) => c.repo))].sort((a, b) => folderName(a).localeCompare(folderName(b))));
 	// The issues' folders of a repository may differ (a worktree): their lanes are the same, so any one's order does.
 	const lanesOf = (repo: string) => board.lanes[repo] ?? [];
@@ -318,7 +318,6 @@
 										</section>
 									{/each}
 								</div>
-								{@render fold('ideas', 'Ideas', repo, initiative)}
 								{@render fold('parked', 'Parked', repo, initiative)}
 							</details>
 						{/each}

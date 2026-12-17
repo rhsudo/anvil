@@ -2262,7 +2262,7 @@ async fn a_lane_set_before_filing_is_the_one_it_files_with() {
 }
 
 /// The linked project's initiatives become the repository's lanes: one Anvil has by name (with none) is mapped, the
-/// rest are added at the end, "Inbox" (no lane's name) as "Inbox (2)"; reading them again adds none.
+/// rest are added at the end, "No lane" (never a lane's name) as "No lane (2)"; reading them again adds none.
 #[tokio::test]
 async fn initiatives_become_lanes() {
     let a = support::goals::setup().await;
@@ -2275,7 +2275,7 @@ async fn initiatives_become_lanes() {
     .await;
     itsaplan.initiatives.lock().unwrap().extend([
         support::itsaplan::initiative(8, "Polish"),
-        support::itsaplan::initiative(9, "Inbox"),
+        support::itsaplan::initiative(9, "No lane"),
     ]);
     let lanes = lanes_until(&a, |l| l.len() == 3 && l.iter().all(|l| !l.2.is_empty())).await;
     let named: Vec<(&str, &str)> = lanes
@@ -2287,7 +2287,7 @@ async fn initiatives_become_lanes() {
         [
             ("polish", "8"),
             ("Workflow into Anvil", "7"),
-            ("Inbox (2)", "9")
+            ("No lane (2)", "9")
         ]
     );
     // Each list reads them again in the background: give that read its time, then look.
@@ -2389,7 +2389,7 @@ async fn lanes_answer_while_itsaplan_hangs() {
     .expect("issue_create answers while itsaplan hangs");
     assert!(
         r.contains("created: issue")
-            && r.contains("In Inbox (no lane)")
+            && r.contains("In no lane;")
             && r.contains("Workflow into Anvil"),
         "{r}"
     );

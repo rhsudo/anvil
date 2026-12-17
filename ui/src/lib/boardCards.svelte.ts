@@ -4,7 +4,7 @@
 // inbox card, or done once itsaplan says completed or canceled) that opens the itsaplan issue.
 import { ConnectError } from '@connectrpc/connect';
 import { goal as goals, issue as issues, itsaplan } from './api.ts';
-import { INBOX, goalOf, laneOf, type Lane } from './board.ts';
+import { NO_LANE, goalOf, laneOf, type Lane } from './board.ts';
 import { proposals } from './issues.svelte.ts';
 import { sessions } from './terminals.svelte.ts';
 import type { Goal, GoalGroup } from '../client/anvil/v1/goal_pb.ts';
@@ -76,8 +76,8 @@ export function boardCards() {
 			key: issue?.id ?? goal?.id ?? '',
 			repo: issue?.cwd ?? goal?.cwd ?? '',
 			title: issue?.title ?? goal?.issueTitle ?? goal?.title ?? '',
-			// Its lane (Anvil's own; the Inbox when none) and priority: the board groups and sorts by them.
-			initiative: issue?.lane || INBOX,
+			// Its lane (Anvil's own; "No lane" when none) and priority: the board groups and sorts by them.
+			initiative: issue?.lane || NO_LANE,
 			priority: issue?.priority ?? '',
 			issue,
 			goal,
@@ -97,7 +97,7 @@ export function boardCards() {
 			key: `itsaplan:${a.issue?.id}`,
 			repo: a.path,
 			title: a.issue?.title ?? '',
-			initiative: INBOX,
+			initiative: NO_LANE,
 			priority: '',
 			issue: undefined,
 			goal: undefined,

@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { INBOX, goalOf, laneOf, laneOrder, matches, mayFile, priorityRank } from './board.ts';
+import { NO_LANE, goalOf, laneOf, laneOrder, matches, mayFile, priorityRank } from './board.ts';
 
 const issue = (over: Partial<{ id: string; type: string; state: string }> = {}) => ({ id: 'i1', type: 'bug', state: 'open', ...over });
 const goal = (progress: string, over: Partial<{ issueId: string; continuedById: string }> = {}) => ({ issueId: 'i1', progress, continuedById: '', ...over });
 
-void test('an issue without a goal waits in the inbox; an idea in its own lane; a parked one in parked', () => {
+void test('an issue without a goal waits in the inbox, an idea too; a parked one in parked', () => {
 	assert.equal(laneOf(issue(), undefined, []), 'inbox');
-	assert.equal(laneOf(issue({ type: 'idea' }), undefined, []), 'ideas');
+	assert.equal(laneOf(issue({ type: 'idea' }), undefined, []), 'inbox');
 	assert.equal(laneOf(issue({ state: 'parked' }), undefined, []), 'parked');
 	assert.equal(laneOf(issue(), goal('setup_cancelled'), []), 'inbox');
 });
@@ -30,10 +30,10 @@ void test("an issue's goal is the one continuing the others", () => {
 	assert.equal(goalOf(issue({ id: 'none' }), [old]), undefined);
 });
 
-void test("lanes sort in their repository's order, names it lacks after, and the Inbox last", () => {
+void test("lanes sort in their repository's order, names it lacks after, and no lane last", () => {
 	const order = ['Later', '10 · Local forge', 'Now'];
-	const lanes = [INBOX, 'Now', 'Gone 2', 'Later', 'Gone 10', '10 · Local forge'];
-	assert.deepEqual(lanes.sort(laneOrder(order)), ['Later', '10 · Local forge', 'Now', 'Gone 2', 'Gone 10', INBOX]);
+	const lanes = [NO_LANE, 'Now', 'Gone 2', 'Later', 'Gone 10', '10 · Local forge'];
+	assert.deepEqual(lanes.sort(laneOrder(order)), ['Later', '10 · Local forge', 'Now', 'Gone 2', 'Gone 10', NO_LANE]);
 });
 
 void test("filing on itsaplan is hidden only once its status says signed out", () => {

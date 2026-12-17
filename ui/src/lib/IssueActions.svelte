@@ -2,7 +2,7 @@
 	What you can do with an approved issue (goals/new-issue): Save keeps it in Anvil's work record; File on Forgejo
 	(only when the repository's origin is on the configured Forgejo) saves it and creates it there with Anvil's token.
 	A refusal is shown and the issue stays saved, to file again. Its type (bug, idea, correction, work) can be set
-	before or after saving (goals/workflow-in-app). Its lane (one of its repository's, Anvil's own; none is the Inbox) and
+	before or after saving (goals/workflow-in-app). Its lane (one of its repository's, Anvil's own; or none) and
 	priority are picked here, and New lane… adds one. In a repository linked to an itsaplan project, filing goes there
 	instead (File on itsaplan), with that lane (its initiative) and priority; the filed issue's key opens it in Anvil's
 	itsaplan pages, and its lane and priority change here (and follow itsaplan).
@@ -129,7 +129,7 @@
 					} else setLane(BigInt(e.currentTarget.value), priority);
 				}}
 			>
-				<option value="0">Inbox</option>
+				<option value="0">No lane</option>
 				{#if issue.laneId && !lanes.some((l) => l.id === issue.laneId)}<option value={String(issue.laneId)}>{issue.lane}</option>{/if}
 				{#each lanes as l (l.id)}<option value={String(l.id)}>{l.name}</option>{/each}
 				<option value="new">New lane…</option>
