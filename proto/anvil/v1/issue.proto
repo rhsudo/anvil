@@ -83,7 +83,7 @@ message Issue {
   // The time in each state, set in lists (ListIssues) for their compact line.
   Stats stats = 24;
   // Its lane (one of the repository's, from ListLanes: id and name) and priority (urgent | high | medium | low); 0 and
-  // empty when none: no lane is the Inbox. Anvil's own; a repository linked to itsaplan maps them onto its initiatives.
+  // empty when none. Anvil's own; a repository linked to itsaplan maps them onto its initiatives.
   int64 lane_id = 25;
   string lane = 26;
   string priority = 27;
@@ -204,7 +204,7 @@ message SetIssueLaneRequest {
   reserved "initiative_id";
   // The priority: urgent | high | medium | low, or empty for none.
   string priority = 3;
-  // One of the repository's lanes (ListLanes), or 0 for none (the Inbox).
+  // One of the repository's lanes (ListLanes), or 0 for none.
   int64 lane_id = 4;
 }
 
@@ -224,7 +224,7 @@ message ListLanesRequest {
 }
 
 message ListLanesResponse {
-  // In order. No lane is the Inbox, never listed.
+  // In order. "No lane" is never one of them.
   repeated Lane lanes = 1;
 }
 

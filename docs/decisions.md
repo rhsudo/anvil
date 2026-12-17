@@ -1042,8 +1042,9 @@ issue of their own).
 An issue's lane and priority belong to Anvil, not to itsaplan: Anvil works the same with no tracker (invariant 10).
 
 - **Lanes** are per repository (keyed by its main checkout, as `itsaplan_links` is), named and ordered, in `lanes`;
-  an issue's lane and priority are in `issue_planning`. Both tables are the issues actor's. No lane is the **Inbox**,
-  so no lane may be named that; the board shows it last.
+  an issue's lane and priority are in `issue_planning`. Both tables are the issues actor's. An issue in none shows
+  under **No lane**, last on the board, so no lane may be named that (Inbox is the page of what waits on the reader).
+  An open idea is in the board's first column, like any issue not started.
 - **Priority** is `anvil_core::local::issue::Priority` (urgent, high, medium, low), parsed once where text enters (the
   wire, an agent's tool, itsaplan's JSON).
 - **itsaplan maps onto lanes.** A repository linked to an itsaplan project adopts its initiatives as lanes (by

@@ -152,7 +152,7 @@ export type Issue = Message<"anvil.v1.Issue"> & {
 
   /**
    * Its lane (one of the repository's, from ListLanes: id and name) and priority (urgent | high | medium | low); 0 and
-   * empty when none: no lane is the Inbox. Anvil's own; a repository linked to itsaplan maps them onto its initiatives.
+   * empty when none. Anvil's own; a repository linked to itsaplan maps them onto its initiatives.
    *
    * @generated from field: int64 lane_id = 25;
    */
@@ -618,7 +618,7 @@ export type SetIssueLaneRequest = Message<"anvil.v1.SetIssueLaneRequest"> & {
   priority: string;
 
   /**
-   * One of the repository's lanes (ListLanes), or 0 for none (the Inbox).
+   * One of the repository's lanes (ListLanes), or 0 for none.
    *
    * @generated from field: int64 lane_id = 4;
    */
@@ -694,7 +694,7 @@ export const ListLanesRequestSchema: GenMessage<ListLanesRequest> = /*@__PURE__*
  */
 export type ListLanesResponse = Message<"anvil.v1.ListLanesResponse"> & {
   /**
-   * In order. No lane is the Inbox, never listed.
+   * In order. "No lane" is never one of them.
    *
    * @generated from field: repeated anvil.v1.Lane lanes = 1;
    */

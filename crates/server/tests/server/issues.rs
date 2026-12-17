@@ -1489,7 +1489,7 @@ async fn issue_list_filters_by_lane_state_type_filed_and_goal() {
         [ids[1].clone()]
     );
     assert_eq!(
-        by(json!({ "lane": "inbox" })).await,
+        by(json!({ "lane": "no lane" })).await,
         [ids[0].clone(), ids[2].clone()]
     );
     assert_eq!(by(json!({ "state": "parked" })).await, [ids[2].clone()]);
@@ -1566,7 +1566,7 @@ async fn issue_find_by_prefix_title_or_key() {
     assert_eq!(both.lines().count(), 2, "{both}");
     assert!(
         both.contains(&format!(
-            "- {} \"Board columns flicker\": bug, open; lane Inbox",
+            "- {} \"Board columns flicker\": bug, open; no lane",
             ids[0]
         )),
         "{both}"
@@ -1800,7 +1800,7 @@ async fn new_issue(base: &str, cwd: &Path, title: &str) -> String {
     r["issue"]["id"].as_str().unwrap().to_owned()
 }
 
-/// With no itsaplan at all, a repository has its own lanes, in the order made; a name it has (in any case) and "Inbox"
+/// With no itsaplan at all, a repository has its own lanes, in the order made; a name it has (in any case) and "No lane"
 /// are refused. An issue takes one of its repository's lanes and a priority, and both clear; another repository's
 /// lane and a priority that isn't one are refused.
 #[tokio::test]
@@ -1828,7 +1828,7 @@ async fn lanes_and_priorities_are_anvils_own() {
         lanes(&a.base, work.path()).await,
         [("Now".into(), 0), ("Later".into(), 1)]
     );
-    for name in ["now", " LATER ", "inbox", ""] {
+    for name in ["now", " LATER ", "no lane", ""] {
         refused(
             &a.base,
             "IssueService/CreateLane",
@@ -1976,6 +1976,53 @@ async fn the_backfill_survives_a_gone_folder_and_later_edits() {
     assert_eq!(lanes(&base, work.path()).await.len(), 2);
 }
 
+/// The copied lanes are in their names' order, whichever issue came first, and migration 0060 puts back the order an
+/// earlier copy scrambled.
+#[tokio::test]
+async fn copied_lanes_are_in_their_names_order() {
+    const ORDER: [&str; 7] = [
+        "0 · Zero",
+        "1 · One",
+        "2 · Two",
+        "10 · Ten",
+        "Any time",
+        "Ideas",
+        "Later",
+    ];
+    let a = setup().await;
+    let work = checkout("");
+    let pool = a.pool().await;
+    for (n, lane) in ORDER.iter().enumerate().rev() {
+        let id = new_issue(&a.base, work.path(), lane).await;
+        sqlx::query(
+            "INSERT INTO issue_lanes (issue_id, lane_id, lane, priority) VALUES (?, ?, ?, 'low')",
+        )
+        .bind(id)
+        .bind(n as i64 + 1)
+        .bind(lane)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let base = serve(&a.dir.path().join("anvil.db")).await;
+    let names = async || -> Vec<String> {
+        let all = lanes(&base, work.path()).await;
+        all.into_iter().map(|l| l.0).collect()
+    };
+    assert_eq!(names().await, ORDER);
+
+    sqlx::query("UPDATE lanes SET position = 100 - position")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_ne!(names().await, ORDER);
+    sqlx::raw_sql(include_str!("../../migrations/0060_lane_order.sql"))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(names().await, ORDER);
+}
+
 /// A new lane `name` in `cwd`'s repository, and issue `id` in it with `priority`.
 async fn set_lane(base: &str, cwd: &Path, id: &str, name: &str, priority: &str) {
     let lane = ok(
@@ -1994,7 +2041,7 @@ async fn set_lane(base: &str, cwd: &Path, id: &str, name: &str, priority: &str) 
 }
 
 /// Without itsaplan, an agent puts an issue in one of the repository's lanes by name (any case); an unknown name is
-/// refused, naming the lanes there are; an issue given no lane is in the Inbox, and the answer names the lanes.
+/// refused, naming the lanes there are; an issue given no lane is in none, and the answer names the lanes.
 #[tokio::test]
 async fn issue_create_puts_an_issue_in_a_lane_by_name_without_itsaplan() {
     let a = setup().await;
@@ -2041,7 +2088,7 @@ async fn issue_create_puts_an_issue_in_a_lane_by_name_without_itsaplan() {
 
     let r = create(json!({ "type": "idea", "title": "Loose", "body": "B." })).await;
     assert!(
-        r.contains("In Inbox (no lane); this repository's lanes: Now; Later."),
+        r.contains("In no lane; this repository's lanes: Now; Later."),
         "{r}"
     );
 }

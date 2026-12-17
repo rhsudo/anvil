@@ -22,7 +22,7 @@ use crate::{casts, requests};
 mod lanes;
 use crate::proto::anvil::v1::Lane;
 use anvil_core::local::issue::Priority;
-pub use lanes::{INBOX, priority, repo_key};
+pub use lanes::{NO_LANE, priority, repo_key};
 
 /// The issue record and its waiting proposals: a cheap handle to the `issues` server.
 #[derive(Clone)]

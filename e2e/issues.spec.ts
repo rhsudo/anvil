@@ -660,11 +660,12 @@ test('the Goals board searches its cards and remembers a folded initiative', asy
 	const made: string[] = [];
 	try {
 		const added = await (await api(page, 'LocalService/AddRepo', { path: dir })).json();
-		for (const title of ['Board search finds me', 'Board search skips me'])
-			made.push((await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type: 'work', title, body: 'x' })).json()).issue.id);
+		// The idea shows as a card like the rest: the count in the fold's name is the cards in it.
+		for (const [type, title] of [['work', 'Board search finds me'], ['idea', 'Board search skips me']])
+			made.push((await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type, title, body: 'x' })).json()).issue.id);
 		await page.goto('/goals');
 		const lane = page.locator(`[id="${dir}"]`);
-		const inbox = (l: typeof lane) => l.getByTestId('initiative').filter({ has: page.locator('summary span', { hasText: /^Inbox$/ }) });
+		const inbox = (l: typeof lane) => l.getByTestId('initiative').filter({ has: page.locator('summary span', { hasText: /^No lane$/ }) });
 		const none = inbox(lane);
 		await expect(none).toContainText('2 open');
 
@@ -687,17 +688,17 @@ test('the Goals board searches its cards and remembers a folded initiative', asy
 });
 
 // Lanes are Anvil's own: a repository with no itsaplan has its own, made on an issue, and the board folds by them, in
-// their order, the Inbox last.
+// their order, no lane last.
 test('a lane made on an unlinked repository is its own fold on the board', async ({ page }) => {
 	const dir = repo();
 	const made: string[] = [];
 	try {
 		const added = await (await api(page, 'LocalService/AddRepo', { path: dir })).json();
-		for (const title of ['Lane me', 'Leave me in the Inbox'])
+		for (const title of ['Lane me', 'Leave me in no lane'])
 			made.push((await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type: 'work', title, body: 'x' })).json()).issue.id);
 		await page.goto(`/local/issue?id=${made[0]}`);
 		const laneRow = page.getByTestId('issue-lane');
-		await expect(laneRow.getByLabel('Lane').locator('option:checked')).toHaveText('Inbox');
+		await expect(laneRow.getByLabel('Lane').locator('option:checked')).toHaveText('No lane');
 		await laneRow.getByLabel('Lane').selectOption({ label: 'New lane…' });
 		await laneRow.getByLabel('New lane').fill('Polish');
 		await laneRow.getByRole('button', { name: 'Add' }).click();
@@ -705,7 +706,7 @@ test('a lane made on an unlinked repository is its own fold on the board', async
 
 		await page.goto('/goals');
 		const lane = page.locator(`[id="${dir}"]`);
-		await expect(lane.getByTestId('initiative').locator('summary')).toHaveText([/^\s*Polish\b/, /^\s*Inbox\b/]);
+		await expect(lane.getByTestId('initiative').locator('summary')).toHaveText([/^\s*Polish\b/, /^\s*No lane\b/]);
 		const polish = lane.getByTestId('initiative').filter({ has: page.locator('summary span', { hasText: /^Polish$/ }) });
 		await expect(polish.getByTestId('board-card')).toHaveText([/Lane me/]);
 	} finally {

@@ -1,17 +1,17 @@
 // The Goals page's board: where an issue sits on the way from inbox to done, decided from what Anvil recorded (its
 // state, the goal set up from it, that goal's groups). Nothing is dragged: a card moves when its work does.
 
-export type Lane = 'inbox' | 'shaping' | 'building' | 'review' | 'done' | 'ideas' | 'parked';
+export type Lane = 'inbox' | 'shaping' | 'building' | 'review' | 'done' | 'parked';
 
 type IssueLike = { id: string; type: string; state: string };
 type GoalLike = { issueId: string; progress: string; continuedById: string };
 type GroupLike = { state: string };
 
-/** Where an issue with no lane is: its repository's last lane on the board, never a lane's name. */
-export const INBOX = 'Inbox';
+/** The board's last group in a repository: its issues with no lane. Never a lane's name. */
+export const NO_LANE = 'No lane';
 
-/** Lanes in their repository's order (`order`: its lanes' names, from ListLanes), names it lacks after them, and the
- * Inbox last. */
+/** Lanes in their repository's order (`order`: its lanes' names, from ListLanes), names it lacks after them, and
+ * no lane last. */
 export function laneOrder(order: string[]) {
 	const at = (l: string) => {
 		const i = order.indexOf(l);
@@ -19,8 +19,8 @@ export function laneOrder(order: string[]) {
 	};
 	return (a: string, b: string): number => {
 		if (a === b) return 0;
-		if (a === INBOX) return 1;
-		if (b === INBOX) return -1;
+		if (a === NO_LANE) return 1;
+		if (b === NO_LANE) return -1;
 		return at(a) - at(b) || a.localeCompare(b, undefined, { numeric: true });
 	};
 }
@@ -59,5 +59,5 @@ export function laneOf(issue: IssueLike, goal: GoalLike | undefined, groups: Gro
 		if (groups.some((g) => g.state === 'closed')) return 'review';
 		return 'building';
 	}
-	return issue.type === 'idea' ? 'ideas' : 'inbox';
+	return 'inbox';
 }

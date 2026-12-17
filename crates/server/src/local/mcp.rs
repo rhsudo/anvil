@@ -24,7 +24,7 @@ use crate::actors::AppError;
 use crate::ai::review::AiReviews;
 use crate::forge::{Forge, Secret, forge_for};
 use crate::local::goals::{Goals, OPEN_PR_LIMIT};
-use crate::local::issues::{Answer, INBOX, Issues};
+use crate::local::issues::{Answer, Issues, NO_LANE};
 use crate::local::ledger::Actor;
 use crate::local::terminals::{Terminals, same_folder};
 use crate::otp::Handle;
@@ -968,7 +968,7 @@ fn ledger_tools() -> Vec<Tool> {
                     "replaces": { "type": "string", "description": "A correction: the plan's or a fact's wording it replaces (required for a correction)." },
                     "goal": { "type": "string", "description": "A correction to another goal than this session's: its id." },
                     "group": { "type": "integer", "description": "A correction that adds work: the group (not started or running) its steps join." },
-                    "lane": { "type": "string", "description": "One of this repository's lanes, by name; left out, the issue is in the Inbox (no lane), and the answer names the lanes." },
+                    "lane": { "type": "string", "description": "One of this repository's lanes, by name; left out, the issue is in no lane, and the answer names the lanes." },
                     "priority": { "type": "string", "enum": Priority::ALL.map(Priority::as_str) },
                     "steps": {
                         "type": "array",
@@ -987,7 +987,7 @@ fn ledger_tools() -> Vec<Tool> {
             "issue_set_lane",
             "Set an Anvil issue's lane (one of this repository's lanes, by name) and priority. In a repository linked \
              to itsaplan, a filed issue's are set on itsaplan at once, and an issue not filed yet files with them. A \
-             field left out keeps its value; an empty lane (or \"Inbox\") clears it, an empty priority too.",
+             field left out keeps its value; an empty lane (or \"No lane\") clears it, an empty priority too.",
             json!({
                 "type": "object",
                 "properties": {
@@ -1995,7 +1995,7 @@ impl Mcp {
             .unwrap_or_default();
         let lane = match args["lane"].as_str().map(str::trim) {
             None => issue.lane_id,
-            Some(name) if name.is_empty() || name.eq_ignore_ascii_case(INBOX) => 0,
+            Some(name) if name.is_empty() || name.eq_ignore_ascii_case(NO_LANE) => 0,
             Some(name) => self.lane_named(&issue.cwd, name).await?.id,
         };
         let priority = match args["priority"].as_str() {
@@ -2004,7 +2004,7 @@ impl Mcp {
         };
         let set = self.issues.set_lane(actor, id, lane, priority).await?;
         let lane = if set.lane.is_empty() {
-            INBOX
+            "none"
         } else {
             &set.lane
         };
@@ -2124,7 +2124,7 @@ impl Mcp {
                 if args.get("lane").is_none() {
                     let lanes = self.issues.lanes(&i.cwd).await?;
                     created += &format!(
-                        " In {INBOX} (no lane); this repository's lanes: {}.",
+                        " In no lane; this repository's lanes: {}.",
                         lane_names(&lanes)
                     );
                 }
@@ -2312,7 +2312,7 @@ impl Mcp {
                 for i in &all {
                     let matches = (lane.is_empty()
                         || i.lane.eq_ignore_ascii_case(&lane)
-                        || (i.lane.is_empty() && lane.eq_ignore_ascii_case(INBOX)))
+                        || (i.lane.is_empty() && lane.eq_ignore_ascii_case(NO_LANE)))
                         && (state.is_empty() || i.state == state)
                         && (kind.is_empty() || i.r#type == kind)
                         && filed.is_none_or(|f| f == (i.progress == "filed"))
@@ -3256,14 +3256,15 @@ fn find_issues<'a>(all: &'a [Issue], query: &str) -> Vec<&'a Issue> {
         .collect()
 }
 
-/// One found issue: id, title, type, state, its lane ("Inbox" for none), and its itsaplan key and priority when set.
+/// One found issue: id, title, type, state, its lane (or "no lane"), and its itsaplan key and priority when set.
 fn issue_line(i: &Issue) -> String {
     let state = if i.state.is_empty() { "none" } else { &i.state };
-    let lane = if i.lane.is_empty() { INBOX } else { &i.lane };
-    let mut line = format!(
-        "- {} \"{}\": {}, {state}; lane {lane}",
-        i.id, i.title, i.r#type
-    );
+    let lane = if i.lane.is_empty() {
+        "no lane".to_owned()
+    } else {
+        format!("lane {}", i.lane)
+    };
+    let mut line = format!("- {} \"{}\": {}, {state}; {lane}", i.id, i.title, i.r#type);
     if !i.priority.is_empty() {
         line += &format!(", priority {}", i.priority);
     }

@@ -9,7 +9,7 @@ use crate::itsaplan::mirror::Follow;
 use crate::proto::anvil::v1::Lane;
 
 /// No lane: never a lane's name.
-pub const INBOX: &str = "Inbox";
+pub const NO_LANE: &str = "No lane";
 
 type LaneRow = (i64, String, i64, Option<i64>);
 const LANE: &str = "id, name, position, itsaplan_id";
@@ -69,7 +69,7 @@ impl Db {
     }
 
     async fn taken(&self, path: &str, name: &str) -> Result<bool, AppError> {
-        if name.eq_ignore_ascii_case(INBOX) {
+        if name.eq_ignore_ascii_case(NO_LANE) {
             return Ok(true);
         }
         let n: i64 = sqlx::query_scalar(
@@ -104,7 +104,7 @@ impl Db {
         Ok(self.lane_at(id).await?.map(|(_, l)| l).unwrap_or_default())
     }
 
-    /// The reader's (or an agent's) new lane: a name the repository has already, in any case, or "Inbox", is refused.
+    /// The reader's (or an agent's) new lane: a name the repository has already, in any case, or "No lane", is refused.
     /// `path` is the repository's key (`repo_key`), resolved off the actor's loop.
     pub(super) async fn create_lane(&self, path: &str, name: &str) -> Result<Lane, AppError> {
         let name = name.trim();
@@ -112,8 +112,10 @@ impl Db {
             return Err(AppError::Invalid("Name the lane first.".into()));
         }
         if self.taken(path, name).await? {
-            return Err(AppError::Invalid(if name.eq_ignore_ascii_case(INBOX) {
-                format!("{INBOX} is where an issue with no lane is: name the lane something else.")
+            return Err(AppError::Invalid(if name.eq_ignore_ascii_case(NO_LANE) {
+                format!(
+                    "{NO_LANE} is how an issue outside every lane shows: name the lane something else."
+                )
             } else {
                 format!("This repository has a lane {name:?} already.")
             }));
@@ -122,7 +124,7 @@ impl Db {
     }
 
     /// The lane initiative `itsaplan` (titled `title`) maps onto in `path`: the one mapped already, else one of the
-    /// same name with none, else a new one at the end (" (2)" when the name is taken, or is "Inbox").
+    /// same name with none, else a new one at the end (" (2)" when the name is taken, or is "No lane").
     pub(super) async fn adopt(
         &self,
         path: &str,
@@ -382,9 +384,10 @@ impl Db {
     }
 
     /// The lanes and priorities kept before Anvil had its own (an itsaplan issue's, else one set for its filing), for
-    /// each issue that has none kept yet: insert-only, so a lane changed or cleared since is never overwritten.
+    /// each issue that has none kept yet: insert-only, so a lane changed or cleared since is never overwritten. Lanes are
+    /// made in their names' order, not the issues'.
     pub(super) async fn backfill_lanes(&self) -> Result<(), AppError> {
-        let rows: Vec<(String, i64, String, String)> = sqlx::query_as(
+        let mut rows: Vec<(String, i64, String, String)> = sqlx::query_as(
             "SELECT i.id, \
                CASE WHEN t.issue_id IS NOT NULL THEN t.lane_id ELSE l.lane_id END AS lane_id, \
                CASE WHEN t.issue_id IS NOT NULL THEN t.lane ELSE l.lane END AS lane, \
@@ -396,6 +399,7 @@ impl Db {
         )
         .fetch_all(&self.pool)
         .await?;
+        rows.sort_by(|a, b| anvil_core::collate::natural_cmp(&a.2, &b.2));
         for (id, initiative, title, priority) in rows {
             let priority = Priority::parse(&priority);
             if initiative == 0 && priority.is_none() {
