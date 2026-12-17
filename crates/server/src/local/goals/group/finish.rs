@@ -667,7 +667,7 @@ impl GoalsServer {
         // The PR's text at the push, with the notes just kept: still `WIP:`, as the goal isn't done until this group
         // closes.
         let pr = match written {
-            Ok(()) => self.pr_text(&r.goal, r.n).await,
+            Ok(()) => self.pr_text(&r.goal).await,
             Err(e) => Err(e),
         };
         let pr = match pr {

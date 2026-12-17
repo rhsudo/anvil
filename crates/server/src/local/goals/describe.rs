@@ -1,6 +1,6 @@
 //! A goal's PR description session: when its last group closes, a fresh read-only session in its worktree reads the
-//! PR's whole diff and writes the description once, through `write_pr_description`. Anvil appends the forge issue's
-//! `Closes` line and takes `WIP:` off the title in the same edit.
+//! PR's whole diff and writes its title and description once, through `write_pr_description`. Anvil appends the forge
+//! issue's `Closes` line and sets that title, out of `WIP:`, in the same edit.
 
 use super::*;
 
@@ -17,9 +17,9 @@ pub(super) fn brief(
     notes: &[String],
 ) -> String {
     let mut out = format!(
-        "Use the describer skill. You write the pull request description of \"{goal}\" in its worktree {worktree}: \
-         the whole pull request is `git diff {base}..{head}`. Call write_pr_description once. You change nothing and \
-         run no build or test.\n\n## Points a reviewer raised that stand as designed\n\n"
+        "Use the describer skill. You write the pull request title and description of \"{goal}\" in its worktree \
+         {worktree}: the whole pull request is `git diff {base}..{head}`. Call write_pr_description once, with the \
+         `title` main's squash-commit subject will be and the `body`. You change nothing and run no build or test.\n\n## Points a reviewer raised that stand as designed\n\n"
     );
     if kept.is_empty() {
         out += "None.\n";
@@ -94,9 +94,23 @@ pub(super) fn body(description: &str, issue: Option<&str>) -> String {
     }
 }
 
-/// The PR's title out of `WIP:`.
-pub(super) fn unwip(title: &str) -> &str {
-    title.strip_prefix("WIP: ").unwrap_or(title)
+/// Why a PR title the describe session gives can't be main's squash-commit subject, if it can't.
+pub(super) fn title_refusal(title: &str) -> Option<&'static str> {
+    let title = title.trim();
+    if title.is_empty() {
+        Some("The title is empty: write the commit subject in `title`.")
+    } else if title.contains(['\n', '\r']) {
+        Some("The title spans more than one line: write one subject line.")
+    } else if title.chars().count() > 72 {
+        Some("The title is longer than 72 characters: shorten it to one subject line.")
+    } else if title
+        .get(..4)
+        .is_some_and(|p| p.eq_ignore_ascii_case("WIP:"))
+    {
+        Some("The title starts with `WIP:`: leave it out, Anvil takes the PR out of WIP.")
+    } else {
+        None
+    }
 }
 
 /// No group of the goal is still to run.
@@ -333,18 +347,16 @@ impl HandleCall<goal::WriteDescription> for GoalsServer {
                     "The description is empty: write it in `body`.".into(),
                 ));
             }
+            if let Some(why) = title_refusal(&m.title) {
+                return Err(AppError::Invalid(why.into()));
+            }
             let got = self.get(&goal).await?;
             let g = got.goal.as_option().cloned().unwrap_or_default();
             let (_, issue) = self.goal_issue(&g).await?;
             let repo = crate::local::issues::repo_of(self.pool(), &g.cwd).await;
             let forgejo = crate::review::pr::client(self.pool()).await?;
-            let (title, _) = crate::forgejo::host::pull_text(&forgejo, &repo, number as u64)
-                .await
-                .map_err(|e| {
-                    AppError::Precondition(format!("Forgejo could not read the PR: {e:?}"))
-                })?;
             // One edit, body and title together; an edit starts no CI run (pr.yml has no `edited`).
-            let edit = json!({ "body": body(&m.body, issue.as_deref()), "title": unwip(&title) });
+            let edit = json!({ "body": body(&m.body, issue.as_deref()), "title": m.title.trim() });
             let edit = serde_json::from_value(edit).expect("an EditPullRequestOption");
             crate::forgejo::host::write_pull(
                 &forgejo,
@@ -454,6 +466,10 @@ mod tests {
         assert!(b.starts_with("Use the describer skill."), "{b}");
         assert!(b.contains("`git diff abc..def`"), "{b}");
         assert!(
+            b.contains("`title`") && b.contains("squash-commit subject"),
+            "{b}"
+        );
+        assert!(
             b.contains("## Points a reviewer raised that stand as designed\n\n- The line stays"),
             "{b}"
         );
@@ -493,10 +509,36 @@ mod tests {
     }
 
     #[test]
-    fn the_body_closes_the_forge_issue_only_when_there_is_one_and_the_title_loses_wip() {
+    fn the_body_closes_the_forge_issue_only_when_there_is_one() {
         assert_eq!(body("Text.\n", Some("#7")), "Text.\n\nCloses #7\n");
         assert_eq!(body("Text.", None), "Text.\n");
-        assert_eq!(unwip("WIP: Speed up reviews"), "Speed up reviews");
-        assert_eq!(unwip("Speed up reviews"), "Speed up reviews");
+    }
+
+    #[test]
+    fn a_title_is_one_short_subject_without_wip() {
+        assert!(title_refusal("").unwrap().contains("empty"));
+        assert!(title_refusal("  ").unwrap().contains("empty"));
+        assert!(
+            title_refusal("Cache diffs\nby head")
+                .unwrap()
+                .contains("one line")
+        );
+        assert!(
+            title_refusal("Cache diffs\r").is_none(),
+            "trailing whitespace is trimmed"
+        );
+        assert!(
+            title_refusal(&"x".repeat(73))
+                .unwrap()
+                .contains("72 characters")
+        );
+        assert!(title_refusal("WIP: x").unwrap().contains("WIP:"));
+        assert!(title_refusal("wip: x").unwrap().contains("WIP:"));
+        assert_eq!(title_refusal(&"x".repeat(60)), None);
+        assert_eq!(title_refusal(&"é".repeat(72)), None);
+        assert_eq!(
+            title_refusal("Cache diffs by head to speed up reviews"),
+            None
+        );
     }
 }

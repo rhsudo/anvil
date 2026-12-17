@@ -3510,18 +3510,16 @@ async fn one_shot_pr_opens_at_start_and_stays_wip_after_close() {
         .filter(|(c, _)| c.ends_with("/pulls"))
         .count();
     assert_eq!(posts, 1, "Close opens no second PR");
-    // The one group's PR stays `WIP:`, its close too: its describe session takes it off.
+    // The one group's PR keeps the title it opened with, `WIP:` and the goal's title, so its close edits no title:
+    // its describe session takes `WIP:` off.
     let titles: Vec<&str> = f
         .writes
         .iter()
         .filter(|(c, _)| c == "PATCH /api/v1/repos/rh/anvil/pulls/1")
         .filter_map(|(_, b)| b["title"].as_str())
         .collect();
-    assert_eq!(
-        titles,
-        [format!("WIP: {slug} 1: Speed up reviews")],
-        "{titles:?}"
-    );
+    assert!(titles.is_empty(), "{titles:?}");
+    assert_eq!(f.prs[0]["title"], "WIP: Speed up reviews");
     // The placeholder was there from the start, so no edit writes a body.
     assert!(
         f.writes
@@ -4922,6 +4920,9 @@ async fn describe_session(a: &Anvil) -> Value {
         .expect("no describe session started")
 }
 
+/// The commit subject the describe session writes.
+const TITLE: &str = "Cache diffs by head to speed up reviews";
+
 /// The describe session's write_pr_description, as its CLI would call it.
 async fn write_description(a: &Anvil, describe: &Value) -> String {
     let id = describe["id"].as_str().unwrap();
@@ -4930,7 +4931,7 @@ async fn write_description(a: &Anvil, describe: &Value) -> String {
         &a.token(),
         id,
         "write_pr_description",
-        json!({ "body": "## What changed\n\nReviews are faster." }),
+        json!({ "title": TITLE, "body": "## What changed\n\nReviews are faster." }),
     )
     .await;
     assert!(r.starts_with("written"), "{r}");
@@ -5044,7 +5045,7 @@ async fn write_pr_description_from_the_describe_session_un_wips_with_one_edit() 
     let edits = pr_edits(&shared);
     assert_eq!(edits.len(), before + 1, "{edits:?}");
     let edit = edits.last().unwrap();
-    assert_eq!(edit["title"], "Speed up reviews", "{edit}");
+    assert_eq!(edit["title"], TITLE, "{edit}");
     let body = edit["body"].as_str().unwrap();
     assert_eq!(
         body,
@@ -5068,7 +5069,7 @@ async fn write_pr_description_from_the_describe_session_un_wips_with_one_edit() 
         &a.token(),
         id,
         "write_pr_description",
-        json!({ "body": "Again." }),
+        json!({ "title": TITLE, "body": "Again." }),
     )
     .await;
     assert!(!again.starts_with("written"), "{again}");
@@ -5077,7 +5078,7 @@ async fn write_pr_description_from_the_describe_session_un_wips_with_one_edit() 
         &a.token(),
         &group_session,
         "write_pr_description",
-        json!({ "body": "Mine." }),
+        json!({ "title": TITLE, "body": "Mine." }),
     )
     .await;
     assert!(
@@ -5087,22 +5088,62 @@ async fn write_pr_description_from_the_describe_session_un_wips_with_one_edit() 
     assert_eq!(pr_edits(&shared).len(), before + 1, "no second edit");
 }
 
+/// A title that can't be main's squash-commit subject is refused with what to fix, and nothing is written: no edit,
+/// no `pr_described`. The session can then call again with a good one.
+#[tokio::test]
+async fn write_pr_description_refuses_a_title_that_is_not_a_subject() {
+    let a = setup().await;
+    let (goal, shared, _, _) = last_close_on_forgejo(&a).await;
+    let d = describe_session(&a).await;
+    let id = d["id"].as_str().unwrap();
+    let before = pr_edits(&shared).len();
+    let long = "x".repeat(73);
+    let bad = [
+        (json!({ "title": "", "body": "B." }), "empty"),
+        (json!({ "body": "B." }), "empty"),
+        (
+            json!({ "title": "Cache diffs\nby head", "body": "B." }),
+            "one line",
+        ),
+        (json!({ "title": long, "body": "B." }), "72 characters"),
+        (json!({ "title": "WIP: x", "body": "B." }), "WIP:"),
+    ];
+    for (args, fix) in bad {
+        let r = mcp(
+            &a.socket(),
+            &a.token(),
+            id,
+            "write_pr_description",
+            args.clone(),
+        )
+        .await;
+        assert!(!r.starts_with("written") && r.contains(fix), "{args}: {r}");
+    }
+    assert_eq!(pr_edits(&shared).len(), before, "no edit");
+    let described: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM events WHERE subject = 'goal' AND subject_id = ? AND action = 'pr_described'",
+    )
+    .bind(&goal)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap();
+    assert_eq!(described, 0);
+    write_description(&a, &d).await;
+    assert_eq!(pr_edits(&shared).last().unwrap()["title"], TITLE);
+}
+
 /// A goal of one group (a one-shot) gets its describe session at its close too.
 #[tokio::test]
 async fn a_one_group_goal_gets_a_describe_session_too() {
     let a = setup().await;
-    let (_goal, _issue, slug, shared) = one_shot_closed_on_forgejo(&a).await;
+    let (_goal, _issue, _slug, shared) = one_shot_closed_on_forgejo(&a).await;
     let d = describe_session(&a).await;
     let before = pr_edits(&shared).len();
     write_description(&a, &d).await;
     let edits = pr_edits(&shared);
     assert_eq!(edits.len(), before + 1, "{edits:?}");
     let edit = edits.last().unwrap();
-    assert_eq!(
-        edit["title"],
-        format!("{slug} 1: Speed up reviews"),
-        "{edit}"
-    );
+    assert_eq!(edit["title"], TITLE, "{edit}");
     assert!(
         edit["body"]
             .as_str()
