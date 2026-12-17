@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use crate::actors::{AppError, get};
-use crate::forgejo::host::{Secret, base_url};
+use crate::forge::{Secret, base_url};
 use crate::proto::anvil::v1::{
     GetItsaplanIssueResponse, GetProjectResponse, ItsaplanAssigned, ItsaplanChecklist,
     ItsaplanChecklistItem, ItsaplanColumn, ItsaplanCycle, ItsaplanDocumentSummary,

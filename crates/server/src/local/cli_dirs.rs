@@ -11,7 +11,7 @@ use anvil_core::local::terminal::Kind;
 use crate::local::terminals::Purpose;
 use serde_json::{Value, json};
 
-use crate::forgejo::host::Secret;
+use crate::forge::Secret;
 
 /// The skills Anvil installs: New issue's, goal setup's, group sessions' (goals/group-sessions), the review session's
 /// (.ai/review-session.md) and the orchestrator's (Orchestrate, issue b8edd650).

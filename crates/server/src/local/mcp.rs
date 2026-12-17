@@ -22,7 +22,7 @@ use tokio::net::{UnixListener, UnixStream};
 
 use crate::actors::AppError;
 use crate::ai::review::AiReviews;
-use crate::forgejo::host::Secret;
+use crate::forge::{Forge, Secret, forge_for};
 use crate::local::goals::{Goals, OPEN_PR_LIMIT};
 use crate::local::issues::{Answer, Issues};
 use crate::local::ledger::Actor;
@@ -49,8 +49,9 @@ pub struct Mcp {
     inbox: crate::local::inbox::Inbox,
     /// The PR watcher's waiting line, handed to the hooks with the inbox's text.
     notify: crate::local::notify::Notify,
-    /// For the reader's Forgejo client: a branch's head, for the CI tools' `ref`.
     pool: sqlx::SqlitePool,
+    /// The repository's forge: a branch's head, for the CI tools' `ref`, and pr_comment.
+    forges: Handle<crate::forge::Forges>,
     /// The terminal session this connection named in its hello.
     session: String,
 }
@@ -103,6 +104,7 @@ pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
         inbox: actors.inbox.clone(),
         notify: actors.notify.clone(),
         pool: actors.pool.clone(),
+        forges: actors.forges.clone(),
         session: String::new(),
     };
     tokio::spawn(async move {
@@ -2202,15 +2204,13 @@ impl Mcp {
                     ));
                 };
                 let repo = crate::local::issues::repo_of(&self.pool, &cwd).await;
-                let forgejo = crate::review::pr::client(&self.pool).await?;
-                crate::forgejo::host::write_pull(
-                    &forgejo,
-                    &repo,
-                    number as u64,
-                    crate::forgejo::host::PrWrite::Comment(body),
-                )
-                .await
-                .map_err(|e| AppError::Precondition(format!("Forgejo refused the comment: {e}")))?;
+                forge_for(&self.forges, &repo)
+                    .await?
+                    .write(&repo, number as u64, crate::forge::PrWrite::Comment(body))
+                    .await
+                    .map_err(|e| {
+                        AppError::Precondition(format!("Forgejo refused the comment: {e}"))
+                    })?;
                 Ok(format!("commented on {repo}#{number}."))
             }
             "issue_link_pr" => {
@@ -2483,8 +2483,9 @@ impl Mcp {
                 return Ok((repo, 0, sha.to_owned()));
             }
             branch => {
-                let forgejo = crate::review::pr::client(&self.pool).await?;
-                let head = crate::forgejo::host::branch_head(&forgejo, &repo, branch)
+                let head = forge_for(&self.forges, &repo)
+                    .await?
+                    .branch_head(&repo, branch)
                     .await
                     .map_err(|e| {
                         AppError::Precondition(format!("Reading {branch} on Forgejo: {e:?}"))

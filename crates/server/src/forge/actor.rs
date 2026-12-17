@@ -1,0 +1,167 @@
+//! `Forges`: resolves a repository to the forges it is on. It holds the Forgejo client, built from the base URL and
+//! token the settings actor gives it, and checks both on every resolve so a sign-out or a new token counts at once.
+
+use anvil_core::host_access::access_message;
+
+use crate::actors::{AppError, ForgejoAccess, SettingsActor};
+use crate::forge::Secret;
+use crate::forgejo::Client;
+use crate::otp::{Ctx, GenServer, Handle, HandleCall, Reply};
+use crate::{casts, requests};
+
+use super::RepoForge;
+
+pub struct Forges {
+    settings: Handle<SettingsActor>,
+    /// The base URL and token the client was built for.
+    held: Option<(String, Secret, Client)>,
+}
+
+/// The forges a repository (`owner/name`) is on: none when none is configured.
+pub struct ForRepo(pub String);
+
+/// Every configured forge, for work that spans repositories (the queue's sync).
+pub struct Configured;
+
+pub mod msg {
+    use super::*;
+    requests!(Forges, Call {
+        ForRepo => Result<Vec<RepoForge>, AppError>;
+        Configured => Result<Vec<RepoForge>, AppError>;
+    });
+    casts!(Forges, Cast {});
+}
+
+impl GenServer for Forges {
+    type Args = Handle<SettingsActor>;
+    type Call = msg::Call;
+    type Cast = msg::Cast;
+    type Info = ();
+
+    async fn init(settings: Handle<SettingsActor>, _: &Ctx<Self>) -> Result<Self, String> {
+        Ok(Self {
+            settings,
+            held: None,
+        })
+    }
+}
+
+impl Forges {
+    async fn resolve(&mut self) -> Result<Vec<RepoForge>, AppError> {
+        let access =
+            self.settings.send(ForgejoAccess).await.map_err(|_| {
+                AppError::Precondition("Anvil's settings are not running.".into())
+            })??;
+        let Some((base, token)) = access else {
+            self.held = None;
+            return Ok(vec![]);
+        };
+        let same = matches!(&self.held, Some((b, t, _)) if *b == base && t.0 == token.0);
+        if !same {
+            let client = Client::new(&base, &token)
+                .map_err(|f| AppError::Host(access_message(&f, None), f))?;
+            self.held = Some((base, token, client));
+        }
+        let (_, _, client) = self.held.as_ref().expect("held above");
+        Ok(vec![RepoForge::Forgejo(client.clone())])
+    }
+}
+
+impl HandleCall<ForRepo> for Forges {
+    async fn handle_call(&mut self, _: ForRepo, _: &Ctx<Self>) -> Reply<Self, ForRepo> {
+        // shortcut: every repository is on the one Forgejo; a local repository (`local::parse_key`) is resolved by its
+        // caller. Match by remote once Local and GitHub forges stand beside it.
+        Reply::now(self.resolve().await)
+    }
+}
+
+impl HandleCall<Configured> for Forges {
+    async fn handle_call(&mut self, _: Configured, _: &Ctx<Self>) -> Reply<Self, Configured> {
+        Reply::now(self.resolve().await)
+    }
+}
+
+/// The forge `repo` is on, or the sign-in precondition when there is none.
+pub async fn forge_for(forges: &Handle<Forges>, repo: &str) -> Result<RepoForge, AppError> {
+    let set = forges
+        .send(ForRepo(repo.to_owned()))
+        .await
+        .map_err(|_| AppError::Precondition("Anvil's forges are not running.".into()))??;
+    set.into_iter()
+        .next()
+        .ok_or_else(|| AppError::Precondition("Sign in to Forgejo to open pull requests.".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::otp::{ChildSpec, Root};
+
+    async fn start() -> (tempfile::TempDir, sqlx::SqlitePool, Root, Handle<Forges>) {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
+        let (settings, forges) = (Handle::<SettingsActor>::new(), Handle::<Forges>::new());
+        let root = Root::start(
+            crate::ROOT_FLAGS,
+            vec![
+                ChildSpec::worker("settings", &settings, pool.clone()),
+                ChildSpec::worker("forges", &forges, settings.clone()),
+            ],
+        )
+        .await
+        .unwrap();
+        (dir, pool, root, forges)
+    }
+
+    async fn configured(forges: &Handle<Forges>) -> Vec<RepoForge> {
+        forges.send(Configured).await.unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn none_configured_asks_to_sign_in() {
+        let (_dir, _pool, mut root, forges) = start().await;
+        assert!(configured(&forges).await.is_empty());
+        match forge_for(&forges, "o/r").await {
+            Err(AppError::Precondition(m)) => {
+                assert_eq!(m, "Sign in to Forgejo to open pull requests.")
+            }
+            other => panic!("expected the sign-in precondition, got {other:?}"),
+        }
+        root.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn forgejo_configured_resolves_one() {
+        let (_dir, pool, mut root, forges) = start().await;
+        crate::actors::put(&pool, "forgejo_base_url", "https://forge.example")
+            .await
+            .unwrap();
+        crate::actors::put(&pool, "forgejo_token", "t0k3n")
+            .await
+            .unwrap();
+        let set = configured(&forges).await;
+        assert_eq!(set.len(), 1);
+        let RepoForge::Forgejo(c) = &set[0];
+        assert_eq!(c.base(), "https://forge.example");
+        assert!(forge_for(&forges, "o/r").await.is_ok());
+        root.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn cleared_token_resolves_none() {
+        let (_dir, pool, mut root, forges) = start().await;
+        crate::actors::put(&pool, "forgejo_base_url", "https://forge.example")
+            .await
+            .unwrap();
+        crate::actors::put(&pool, "forgejo_token", "t0k3n")
+            .await
+            .unwrap();
+        assert_eq!(configured(&forges).await.len(), 1);
+        sqlx::query("DELETE FROM settings WHERE key = 'forgejo_token'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(configured(&forges).await.is_empty());
+        root.shutdown().await;
+    }
+}

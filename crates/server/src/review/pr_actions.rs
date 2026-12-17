@@ -3,7 +3,7 @@
 //! showed, sent once (never retried), and answered with the PR as Forgejo has it after. The queue then syncs so rows
 //! and lanes follow.
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use anvil_core::host_actors::same_login;
 use anvil_core::pr::actions::{
@@ -15,10 +15,12 @@ use anvil_core::queue::signals::{ChecksState, QueueSignals, SignalReview};
 use anvil_core::workbench::{PrState, ReviewMember, Role};
 
 use crate::actors::AppError;
-use crate::forgejo::host::{self, PrWrite};
+use crate::forge::{
+    ActionSources, Forge, MergeMethod, PrEdit, PrWrite, RepoForge, UpdateStyle, forge_for,
+};
 use crate::otp::{Ctx, Handle, HandleCall, Reply};
 use crate::proto::anvil::v1 as pb;
-use crate::review::pr::{PrActor, client, host_error};
+use crate::review::pr::{PrActor, host_error};
 use crate::review::queue::{Account, QueueActor, Resync};
 
 pub enum Op {
@@ -37,7 +39,7 @@ pub struct PrActions {
 struct Now {
     member: ReviewMember,
     state: ActionState,
-    sources: host::ActionSources,
+    sources: ActionSources,
     readiness: anvil_core::pr::merge_readiness::MergeReadiness,
     verdicts: Vec<(String, &'static str)>,
     /// Commits on the base the head lacks; `None` when Forgejo could not compare them.
@@ -55,7 +57,7 @@ enum Effect {
 impl Effect {
     fn of(w: &PrWrite) -> Option<Effect> {
         match w {
-            PrWrite::Update { .. } => Some(Effect::Updated),
+            PrWrite::Update(_) => Some(Effect::Updated),
             PrWrite::Merge {
                 when_checks_succeed: false,
                 ..
@@ -74,21 +76,14 @@ impl Effect {
     }
 }
 
-async fn read(
-    f: &forgejo_api::Forgejo,
-    repo: &str,
-    number: u64,
-    account: &str,
-) -> Result<Now, AppError> {
+async fn read(f: &RepoForge, repo: &str, number: u64, account: &str) -> Result<Now, AppError> {
     let err = host_error(repo);
-    let member = host::pull(f, repo, number, Role::Watched)
-        .await
-        .map_err(&err)?;
+    let member = f.pull(repo, number, Role::Watched).await.map_err(&err)?;
     let (sources, checks, rules, behind) = futures::try_join!(
-        host::action_sources(f, repo, number),
-        host::combined_status(f, repo, &member.head_sha),
-        host::base_rules(f, repo, &member.base_branch),
-        async { Ok(host::behind_by(f, &member).await) },
+        f.action_sources(repo, number),
+        f.combined_status(repo, &member.head_sha),
+        f.base_rules(repo, &member.base_branch),
+        async { Ok(f.behind_by(&member).await) },
     )
     .map_err(&err)?;
     let lifecycle = match (member.merged, member.state) {
@@ -103,7 +98,7 @@ async fn read(
         Some(true)
     } else {
         Some(
-            host::branch_exists(f, &head_repo, &member.head_branch)
+            f.branch_exists(&head_repo, &member.head_branch)
                 .await
                 .map_err(&err)?,
         )
@@ -148,13 +143,7 @@ async fn read(
         url: member.url.clone(),
         head_sha: member.head_sha.clone(),
         checked_at: now,
-        readiness: Some(host::readiness(
-            &member,
-            &opinions,
-            checks.state,
-            rules,
-            behind,
-        )),
+        readiness: Some(f.readiness(&member, &opinions, checks.state, rules, behind)),
         checks,
         ..Default::default()
     };
@@ -250,12 +239,6 @@ pub fn label(l: &Value) -> pb::PrLabel {
     }
 }
 
-fn edit(body: Value) -> PrWrite {
-    PrWrite::Edit(Box::new(
-        serde_json::from_value(body).expect("an EditPullRequestOption"),
-    ))
-}
-
 /// The writes one action needs, after its rule allows it.
 fn plan_action(now: &Now, r: pb::RunPrActionRequest) -> Result<Vec<PrWrite>, AppError> {
     let kind = Kind::parse(&r.kind).ok_or_else(|| AppError::Invalid("Unknown action.".into()))?;
@@ -276,8 +259,10 @@ fn plan_action(now: &Now, r: pb::RunPrActionRequest) -> Result<Vec<PrWrite>, App
                     "This repository does not allow that merge style.".into(),
                 ));
             }
+            let method = MergeMethod::parse(&r.method)
+                .ok_or_else(|| AppError::Precondition("Unknown merge style.".into()))?;
             vec![PrWrite::Merge {
-                method: r.method,
+                method,
                 title: r.title,
                 message: r.message,
                 head_sha: m.head_sha.clone(),
@@ -286,22 +271,29 @@ fn plan_action(now: &Now, r: pb::RunPrActionRequest) -> Result<Vec<PrWrite>, App
             }]
         }
         Kind::CancelAutoMerge => vec![PrWrite::CancelAutoMerge],
-        Kind::UpdateMerge => vec![PrWrite::Update { rebase: false }],
-        Kind::UpdateRebase => vec![PrWrite::Update { rebase: true }],
+        Kind::UpdateMerge => vec![PrWrite::Update(UpdateStyle::Merge)],
+        Kind::UpdateRebase => vec![PrWrite::Update(UpdateStyle::Rebase)],
         Kind::MarkReady | Kind::ConvertDraft => {
-            vec![edit(
-                json!({"title": wip_title(&m.title, kind == Kind::ConvertDraft)}),
-            )]
+            vec![PrWrite::Edit(PrEdit {
+                title: Some(wip_title(&m.title, kind == Kind::ConvertDraft)),
+                ..Default::default()
+            })]
         }
         Kind::Close => {
             let mut w = vec![];
             if !r.comment.trim().is_empty() {
                 w.push(PrWrite::Comment(r.comment));
             }
-            w.push(edit(json!({"state": "closed"})));
+            w.push(PrWrite::Edit(PrEdit {
+                state: Some(PrState::Closed),
+                ..Default::default()
+            }));
             w
         }
-        Kind::Reopen => vec![edit(json!({"state": "open"}))],
+        Kind::Reopen => vec![PrWrite::Edit(PrEdit {
+            state: Some(PrState::Open),
+            ..Default::default()
+        })],
         Kind::DeleteBranch => vec![PrWrite::DeleteBranch {
             repo: m.head_repo.clone().unwrap_or_else(|| m.repo.clone()),
             branch: m.head_branch.clone(),
@@ -310,7 +302,7 @@ fn plan_action(now: &Now, r: pb::RunPrActionRequest) -> Result<Vec<PrWrite>, App
 }
 
 async fn plan_edit(
-    f: &forgejo_api::Forgejo,
+    f: &RepoForge,
     now: &Now,
     repo: &str,
     r: pb::EditPrPeopleRequest,
@@ -347,7 +339,10 @@ async fn plan_edit(
             if next == current {
                 vec![]
             } else {
-                vec![edit(json!({"assignees": next}))]
+                vec![PrWrite::Edit(PrEdit {
+                    assignees: Some(next),
+                    ..Default::default()
+                })]
             }
         }
         "labels" => {
@@ -365,7 +360,8 @@ async fn plan_edit(
                 .flatten()
                 .filter_map(|l| l["id"].as_i64())
                 .collect();
-            let in_repo: Vec<(i64, String)> = host::candidates(f, repo)
+            let in_repo: Vec<(i64, String)> = f
+                .candidates(repo)
                 .await
                 .map_err(host_error(repo))?
                 .labels
@@ -391,7 +387,10 @@ async fn plan_edit(
             if current == r.milestone_id {
                 vec![]
             } else {
-                vec![edit(json!({"milestone": r.milestone_id}))]
+                vec![PrWrite::Edit(PrEdit {
+                    milestone: Some(r.milestone_id),
+                    ..Default::default()
+                })]
             }
         }
         _ => return Err(AppError::Invalid("Unknown field.".into())),
@@ -412,11 +411,11 @@ pub struct PrCandidates {
 
 impl HandleCall<PrActions> for PrActor {
     async fn handle_call(&mut self, msg: PrActions, _: &Ctx<Self>) -> Reply<Self, PrActions> {
-        let (pool, queue) = (self.pool.clone(), self.queue.clone());
+        let (forges, queue) = (self.forges.clone(), self.queue.clone());
         Reply::off(async move {
             let PrActions { repo, number, op } = msg;
             let account = account(&queue).await?;
-            let f = client(&pool).await?;
+            let f = forge_for(&forges, &repo).await?;
             let now = read(&f, &repo, number, &account).await?;
             let writes = match op {
                 Op::Get => return Ok(answer(&now, &repo)),
@@ -428,7 +427,7 @@ impl HandleCall<PrActions> for PrActor {
             for w in writes {
                 let effect = Effect::of(&w);
                 // Never retried: a write that failed may still have happened.
-                if let Err(e) = host::write_pull(&f, &repo, number, w).await {
+                if let Err(e) = f.write(&repo, number, w).await {
                     failed = Some((e, effect));
                     break;
                 }
@@ -453,7 +452,7 @@ impl HandleCall<PrActions> for PrActor {
             if let Some((e, _)) = &failed
                 && !shown(&after)
             {
-                return Err(AppError::Precondition(e.clone()));
+                return Err(AppError::Precondition(e.to_string()));
             }
             let after = after.map_err(|e| {
                 AppError::Precondition(format!(
@@ -468,10 +467,11 @@ impl HandleCall<PrActions> for PrActor {
 
 impl HandleCall<PrCandidates> for PrActor {
     async fn handle_call(&mut self, msg: PrCandidates, _: &Ctx<Self>) -> Reply<Self, PrCandidates> {
-        let pool = self.pool.clone();
+        let forges = self.forges.clone();
         Reply::off(async move {
-            let f = client(&pool).await?;
-            let c = host::candidates(&f, &msg.repo)
+            let f = forge_for(&forges, &msg.repo).await?;
+            let c = f
+                .candidates(&msg.repo)
                 .await
                 .map_err(host_error(&msg.repo))?;
             Ok(pb::GetPrCandidatesResponse {

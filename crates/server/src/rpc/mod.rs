@@ -18,7 +18,7 @@ use crate::actors::{
     AppError, AuthActor, ClearToken, Event, EventBus, GetAuth, GetSettings, SetToken,
     SettingsActor, Subscribe, UpdateSettings,
 };
-use crate::forgejo::host::Secret;
+use crate::forge::Secret;
 use crate::local;
 use crate::proto::anvil::v1::*;
 use crate::review::comments::{Comments, Op, Written};

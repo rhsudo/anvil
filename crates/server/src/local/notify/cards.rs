@@ -10,6 +10,7 @@ use anvil_core::ci::Failure;
 use anvil_core::host_access::HostFailure;
 
 use super::*;
+use crate::forge::ForgeError;
 use crate::review::pr::GetJobLog;
 
 /// One target's last run, as the card shows it.
@@ -124,14 +125,14 @@ impl NotifyServer {
         if cwds.is_empty() {
             return Ok((out, unread));
         }
-        let forgejo = crate::review::pr::client(&self.pool).await?;
         let base = crate::actors::load(&self.pool).await?.forgejo_base_url;
         for cwd in cwds {
             let repo = crate::local::issues::repo_of(&self.pool, &cwd).await;
             if repo.is_empty() || out.iter().any(|t| t.repo == repo && t.number == 0) {
                 continue;
             }
-            let branch = match crate::forgejo::host::default_branch(&forgejo, &repo).await {
+            let forge = forge_for(&self.forges, &repo).await?;
+            let branch = match forge.default_branch(&repo).await {
                 Ok(b) => b,
                 Err(e) => {
                     eprintln!("anvil: reading {repo}'s default branch failed: {e:?}");
@@ -183,8 +184,9 @@ impl NotifyServer {
         let sha = if t.branch.is_empty() {
             String::new()
         } else {
-            let forgejo = crate::review::pr::client(&self.pool).await?;
-            crate::forgejo::host::branch_head(&forgejo, &t.repo, &t.branch)
+            forge_for(&self.forges, &t.repo)
+                .await?
+                .branch_head(&t.repo, &t.branch)
                 .await
                 .map_err(|e| AppError::Precondition(format!("{e:?}")))?
         };
@@ -367,9 +369,9 @@ impl NotifyServer {
                 // next pass doesn't try again and a red main still gets its fix.
                 let mut rerun = vec![];
                 if !jobs.is_empty() {
-                    let forgejo = crate::review::pr::client(&self.pool).await?;
+                    let forge = forge_for(&self.forges, &t.repo).await?;
                     for job in jobs {
-                        match crate::forgejo::host::rerun_job(&forgejo, &t.repo, job).await {
+                        match forge.rerun_job(&t.repo, job).await {
                             Ok(()) => rerun.push(job),
                             Err(e) => eprintln!(
                                 "anvil: Forgejo refused to run {}'s job {job} again: {e:?}",
@@ -477,7 +479,7 @@ impl NotifyServer {
     /// Marks each failure: `touched` when its test's file is in the change, else `flake` when an open "Flaky …" issue
     /// of the repository names its test (the occurrence is commented there).
     async fn triage(&self, t: &Target, sha: &str, url: &str, failures: &mut [Value]) {
-        let changed = changed_files(&self.pool, t, sha).await;
+        let changed = changed_files(&self.forges, t, sha).await;
         let flaky: Vec<(String, String, String)> = sqlx::query_as(
             "SELECT id, title, body FROM issues WHERE cwd = ? AND state IN ('open', 'in_progress') \
              AND lower(title) LIKE 'flaky%'",
@@ -522,6 +524,7 @@ impl NotifyServer {
 /// by an empty commit pushed to the goal's branch. Recorded as `ci_rerun`; the card stays until the new run ends.
 pub(crate) async fn rerun(
     pool: &SqlitePool,
+    forges: &Handle<Forges>,
     ledger: &Ledger,
     id: &str,
 ) -> Result<String, AppError> {
@@ -555,7 +558,7 @@ pub(crate) async fn rerun(
         .collect();
     jobs.dedup();
     let pr_card = card["number"].as_u64().unwrap_or_default() > 0;
-    let forgejo = crate::review::pr::client(pool).await?;
+    let forge = forge_for(forges, repo).await?;
     let mut how = "rerun";
     // Failures from commit statuses have no Actions job to run again: a PR's CI runs again on a new commit.
     if jobs.is_empty() {
@@ -568,9 +571,9 @@ pub(crate) async fn rerun(
         how = "empty commit";
     }
     for job in &jobs {
-        match crate::forgejo::host::rerun_job(&forgejo, repo, *job).await {
+        match forge.rerun_job(repo, *job).await {
             Ok(()) => {}
-            Err(HostFailure::NotFound) if pr_card => {
+            Err(ForgeError::Host(HostFailure::NotFound)) if pr_card => {
                 empty_commit(pool, &card).await?;
                 how = "empty commit";
                 break;
@@ -661,13 +664,13 @@ async fn empty_commit(pool: &SqlitePool, card: &Value) -> Result<(), AppError> {
 
 /// The files the run's change touches, from Forgejo's diff (no git here: the watcher must not wait on a fetch): the
 /// PR's whole diff, or the branch head's commit. None when Forgejo can't say.
-async fn changed_files(pool: &SqlitePool, t: &Target, sha: &str) -> Vec<String> {
+async fn changed_files(forges: &Handle<Forges>, t: &Target, sha: &str) -> Vec<String> {
     let diff = async {
-        let forgejo = crate::review::pr::client(pool).await?;
+        let forge = forge_for(forges, &t.repo).await?;
         let got = if t.number == 0 {
-            crate::forgejo::host::commit_diff(&forgejo, &t.repo, sha).await
+            forge.commit_diff(&t.repo, sha).await
         } else {
-            crate::forgejo::host::pull_diff(&forgejo, &t.repo, t.number).await
+            forge.pull_diff(&t.repo, t.number).await
         };
         got.map_err(|e| AppError::Precondition(format!("{e:?}")))
     };

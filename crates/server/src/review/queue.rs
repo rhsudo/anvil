@@ -49,8 +49,7 @@ use sqlx::SqlitePool;
 
 use crate::actors::{self, AppError, Event, EventBus, Publish};
 use crate::ai::briefings::{Briefed, MemberOf, UpdateBriefs, ViewMembers};
-use crate::forgejo::host::{self, Secret};
-use crate::forgejo::sync::{self, Cached, Prefs};
+use crate::forge::{Cached, Configured, Forge, ForgeError, Forges, Prefs};
 use crate::otp::{Ctx, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY, Reason, Reply};
 use crate::proto::anvil::v1 as pb;
 use crate::{casts, requests};
@@ -192,6 +191,7 @@ const UNDO_LIMIT: usize = 20;
 pub struct QueueActor {
     pool: SqlitePool,
     bus: Handle<EventBus>,
+    forges: Handle<Forges>,
     now: Clock,
     sync_every: Duration,
     /// Lowercased login of the account whose state is loaded; empty before the first sign-in.
@@ -217,10 +217,17 @@ pub struct QueueActor {
 }
 
 impl QueueActor {
-    pub fn new(pool: SqlitePool, bus: Handle<EventBus>, now: Clock, sync_every: Duration) -> Self {
+    pub fn new(
+        pool: SqlitePool,
+        bus: Handle<EventBus>,
+        forges: Handle<Forges>,
+        now: Clock,
+        sync_every: Duration,
+    ) -> Self {
         QueueActor {
             pool,
             bus,
+            forges,
             now,
             sync_every,
             account: String::new(),
@@ -742,7 +749,7 @@ impl QueueActor {
         self.sync.running = true;
         self.sync.status = SyncStatus::Checking;
         self.publish();
-        let pool = self.pool.clone();
+        let (pool, forges) = (self.pool.clone(), self.forges.clone());
         let now = (self.now)();
         let mut cache = self.cache.clone();
         if std::mem::take(&mut self.sync.force) {
@@ -756,21 +763,22 @@ impl QueueActor {
         let include_watched = active_view_filters(&self.views).involvement == Default::default();
         let current = self.account.clone();
         let job = async move {
-            let (Some(base), Some(token)) = (
-                actors::base(&pool)
-                    .await
-                    .map_err(|e| SyncError::Db(e.to_string()))?,
-                actors::get(&pool, "forgejo_token")
-                    .await
-                    .map_err(|e| SyncError::Db(e.to_string()))?,
-            ) else {
+            let configured = forges
+                .send(Configured)
+                .await
+                .map_err(|e| SyncError::Db(format!("the forges are not running: {e:?}")))?
+                .map_err(|e| match e {
+                    AppError::Host(_, f) => SyncError::Host(f),
+                    e => SyncError::Db(crate::ai::guide::message(e)),
+                })?;
+            // shortcut: the queue reads the first forge; sync each and merge their PRs once there is more than one.
+            let Some(forge) = configured.into_iter().next() else {
                 return Err(SyncError::SignedOut);
             };
             let settings = actors::load(&pool)
                 .await
                 .map_err(|e| SyncError::Db(e.to_string()))?;
-            let client = host::client(&base, &Secret(token)).map_err(SyncError::Host)?;
-            let login = host::login(&client).await.map_err(SyncError::Host)?;
+            let login = forge.account().await.map_err(SyncError::forge)?;
             let account = login.to_lowercase();
             let loaded = if account == current {
                 None
@@ -788,14 +796,17 @@ impl QueueActor {
                 include_watched,
                 starred,
             };
-            let (found, watched, warnings) = sync::discover(&client, &prefs, now)
+            let (found, watched, warnings) = forge
+                .discover(&prefs, now)
                 .await
-                .map_err(SyncError::Host)?;
-            let prs = sync::refresh(&client, &login, found, watched, &cache, &prefs, now)
+                .map_err(SyncError::forge)?;
+            let prs = forge
+                .refresh(&login, found, watched, &cache, &prefs, now)
                 .await
-                .map_err(SyncError::Host)?;
-            let base_ci =
-                sync::base_ci(&client, &login, &prefs.watched, &previous_base, &base, now).await;
+                .map_err(SyncError::forge)?;
+            let base_ci = forge
+                .base_ci(&login, &prefs.watched, &previous_base, now)
+                .await;
             Ok(Done {
                 login,
                 loaded,
@@ -820,6 +831,7 @@ impl QueueActor {
                     let fresh = QueueActor::new(
                         act.pool.clone(),
                         act.bus.clone(),
+                        act.forges.clone(),
                         act.now.clone(),
                         act.sync_every,
                     );
@@ -931,6 +943,15 @@ pub enum SyncError {
     SignedOut,
     Host(HostFailure),
     Db(String),
+}
+
+impl SyncError {
+    fn forge(e: ForgeError) -> Self {
+        match e {
+            ForgeError::Host(f) => Self::Host(f),
+            ForgeError::Refused(s) => Self::Db(s),
+        }
+    }
 }
 
 pub struct Done {
@@ -1066,7 +1087,13 @@ pub enum Info {
 }
 
 /// The queue's database, the bus it publishes on, its clock and its sync interval.
-pub type QueueArgs = (SqlitePool, Handle<EventBus>, Clock, Duration);
+pub type QueueArgs = (
+    SqlitePool,
+    Handle<EventBus>,
+    Handle<Forges>,
+    Clock,
+    Duration,
+);
 
 const WAKE_EVERY: Duration = Duration::from_secs(30);
 
@@ -1077,8 +1104,11 @@ impl GenServer for QueueActor {
     type Info = Info;
 
     /// Starts empty, with the briefings from SQLite; the first sync loads the account. A restart does the same.
-    async fn init((pool, bus, now, sync_every): QueueArgs, me: &Ctx<Self>) -> Result<Self, String> {
-        let mut q = QueueActor::new(pool, bus, now, sync_every);
+    async fn init(
+        (pool, bus, forges, now, sync_every): QueueArgs,
+        me: &Ctx<Self>,
+    ) -> Result<Self, String> {
+        let mut q = QueueActor::new(pool, bus, forges, now, sync_every);
         match crate::ai::briefings::stored(&q.pool).await {
             Ok((stored, daily)) => {
                 q.briefs.stored = stored;

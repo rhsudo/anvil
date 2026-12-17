@@ -66,6 +66,7 @@ struct Work {
     agent: Agent,
     pr: Handle<PrActor>,
     queue: Handle<QueueActor>,
+    forges: Handle<crate::forge::Forges>,
 }
 
 /// The folder pi runs in, removed when the run ends, is cancelled or fails: a temporary folder, holding a worktree of
@@ -620,7 +621,7 @@ impl Work {
     /// The review's drafts (the reader's and the AI's) as Plannotator's Markdown export.
     async fn markdown(&self, repo: &str, number: u64) -> Result<String, AppError> {
         let account = self.account(repo).await?;
-        let src = source(&self.pool, repo).await?;
+        let src = source(&self.forges, repo).await?;
         let loaded = load(&src, repo, number, None).await?;
         let m = &loaded.member;
         let lines = diff_lines(&loaded);
@@ -699,6 +700,7 @@ impl AiReviews {
         agent: Agent,
         pr: Handle<PrActor>,
         queue: Handle<QueueActor>,
+        forges: Handle<crate::forge::Forges>,
     ) -> Self {
         Self {
             work: Work {
@@ -706,6 +708,7 @@ impl AiReviews {
                 agent,
                 pr,
                 queue,
+                forges,
             },
             server: Handle::new(),
         }

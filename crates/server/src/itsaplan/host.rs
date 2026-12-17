@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::forgejo::host::Secret;
+use crate::forge::Secret;
 
 /// A failed call: what to tell the reader (itsaplan's own words when it gave any), and its kind.
 #[derive(Debug)]

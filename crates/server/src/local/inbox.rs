@@ -81,6 +81,8 @@ pub struct Inbox {
     server: Handle<InboxServer>,
     /// Outlives the server's restarts, so the page's stream does too.
     list: Arc<watch::Sender<WatchInboxResponse>>,
+    /// Handed to the server at each start, for a CI card's rerun; one never started (`default`) resolves no forge.
+    forges: Handle<crate::forge::Forges>,
 }
 
 impl Default for Inbox {
@@ -88,6 +90,7 @@ impl Default for Inbox {
         Self {
             server: Handle::new(),
             list: Arc::new(watch::channel(WatchInboxResponse::default()).0),
+            forges: Handle::new(),
         }
     }
 }
@@ -101,8 +104,20 @@ impl Inbox {
         ChildSpec::worker(
             "inbox",
             &self.server,
-            (pool, ledger, terminals, self.list.clone()),
+            (
+                pool,
+                ledger,
+                terminals,
+                self.list.clone(),
+                self.forges.clone(),
+            ),
         )
+    }
+
+    /// The forges its server reruns CI jobs through.
+    pub fn with_forges(mut self, forges: Handle<crate::forge::Forges>) -> Self {
+        self.forges = forges;
+        self
     }
 
     /// Every thread, again after each change.
@@ -191,6 +206,8 @@ pub mod msg {
 
 pub struct InboxServer {
     pool: SqlitePool,
+    /// For a CI card's rerun.
+    forges: Handle<crate::forge::Forges>,
     ledger: Ledger,
     terminals: Terminals,
     list: Arc<watch::Sender<WatchInboxResponse>>,
@@ -332,13 +349,14 @@ impl GenServer for InboxServer {
         Ledger,
         Terminals,
         Arc<watch::Sender<WatchInboxResponse>>,
+        Handle<crate::forge::Forges>,
     );
     type Call = msg::Call;
     type Cast = msg::Cast;
     type Info = Info;
 
     async fn init(
-        (pool, ledger, terminals, list): Self::Args,
+        (pool, ledger, terminals, list, forges): Self::Args,
         ctx: &Ctx<Self>,
     ) -> Result<Self, String> {
         watch_ledger(ledger.watch(), ctx);
@@ -347,6 +365,7 @@ impl GenServer for InboxServer {
         let closed = closed_threads(&pool).await.map_err(|e| format!("{e:?}"))?;
         let me = Self {
             pool,
+            forges,
             ledger,
             terminals,
             list,
@@ -1365,8 +1384,10 @@ impl HandleCall<msg::RerunCi> for InboxServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, msg::RerunCi> {
         // Off the loop: Forgejo, or a push, takes a while.
-        let (pool, ledger) = (self.pool.clone(), self.ledger.clone());
-        Reply::off(async move { crate::local::notify::cards::rerun(&pool, &ledger, &id).await })
+        let (pool, ledger, forges) = (self.pool.clone(), self.ledger.clone(), self.forges.clone());
+        Reply::off(
+            async move { crate::local::notify::cards::rerun(&pool, &forges, &ledger, &id).await },
+        )
     }
 }
 
