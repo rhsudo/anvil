@@ -999,9 +999,15 @@ impl Goals {
     }
 
     /// `write_pr_description`, from the describe session.
-    pub async fn write_description(&self, session: &str, body: &str) -> Result<(), AppError> {
+    pub async fn write_description(
+        &self,
+        session: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<(), AppError> {
         let msg = goal::WriteDescription {
             session: session.to_owned(),
+            title: title.to_owned(),
             body: body.to_owned(),
         };
         self.server.send(msg).await.map_err(down)?
@@ -1404,9 +1410,10 @@ pub mod goal {
     pub struct StartDescribe {
         pub goal: String,
     }
-    /// A describe session's `write_pr_description`: the PR's description, written once.
+    /// A describe session's `write_pr_description`: the PR's title and description, written once.
     pub struct WriteDescription {
         pub session: String,
+        pub title: String,
         pub body: String,
     }
     /// A describe session ended in the dock (Cancel or Close): the reader hears once if it wrote nothing.

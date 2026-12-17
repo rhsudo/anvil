@@ -788,7 +788,7 @@ pub(super) struct Pr {
 /// The PR's text: the goal's title and one line on what is being built (`line`), and the forge's own issue reference
 /// (`issue`): `Closes` for a one-group goal, `Part of` otherwise, so no group's merge closes a goal half built. No
 /// group, fact, step, review or itsaplan key: those stay on the goal page.
-fn pr_text(got: &GetGoalResponse, n: i64, line: &str, issue: Option<&str>) -> Pr {
+fn pr_text(got: &GetGoalResponse, line: &str, issue: Option<&str>) -> Pr {
     let goal = got.goal.as_option().cloned().unwrap_or_default();
     let mut body = format!("**{}**\n", goal.title);
     if !line.is_empty() {
@@ -802,18 +802,8 @@ fn pr_text(got: &GetGoalResponse, n: i64, line: &str, issue: Option<&str>) -> Pr
         };
         body += &format!("\n{verb} {issue}\n");
     }
-    let title = if got.groups.len() > 1 {
-        goal.title
-    } else {
-        let group = got.groups.iter().find(|g| i64::from(g.n) == n);
-        format!(
-            "{} {n}: {}",
-            goal.slug,
-            group.map(|g| g.title.as_str()).unwrap_or_default()
-        )
-    };
     Pr {
-        title: format!("WIP: {title}"),
+        title: format!("WIP: {}", goal.title),
         body,
     }
 }
@@ -1007,7 +997,7 @@ impl GoalsServer {
         }))
     }
 
-    pub(super) async fn pr_text(&self, goal: &str, n: i64) -> Result<Pr, AppError> {
+    pub(super) async fn pr_text(&self, goal: &str) -> Result<Pr, AppError> {
         let got = self.get(goal).await?;
         let g = got.goal.as_option().cloned().unwrap_or_default();
         let plan_md = self
@@ -1023,7 +1013,7 @@ impl GoalsServer {
             .unwrap_or_default();
         let (body, issue) = self.goal_issue(&g).await?;
         let line = what_is_built(&plan_md, &body);
-        Ok(pr_text(&got, n, &line, issue.as_deref()))
+        Ok(pr_text(&got, &line, issue.as_deref()))
     }
 
     /// The goal's issue: its body, and its reference from the goal's PR when it was filed on that forge.
@@ -2668,7 +2658,7 @@ impl HandleCall<goal::StartGroup> for GoalsServer {
         };
         // The goal's description, written once when its PR opens.
         let described = if m.n == 1 {
-            match self.pr_text(&m.goal_id, 1).await {
+            match self.pr_text(&m.goal_id).await {
                 Ok(pr) => pr.body,
                 Err(e) => return Reply::now(Err(e)),
             }
@@ -2859,7 +2849,7 @@ impl HandleCall<goal::OneShot> for GoalsServer {
             }
         };
         let described = match m.open_pr {
-            true => match self.pr_text(&id, 1).await {
+            true => match self.pr_text(&id).await {
                 Ok(pr) => pr.body,
                 Err(e) => return Reply::now(Err(e)),
             },
@@ -3302,7 +3292,7 @@ impl HandleCall<goal::CloseGroup> for GoalsServer {
             }
             Ok(h) => h,
         };
-        let pr = match self.pr_text(&r.goal, r.n).await {
+        let pr = match self.pr_text(&r.goal).await {
             Ok(pr) => pr,
             Err(e) => return Reply::now(Err(e)),
         };
@@ -3382,7 +3372,7 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn the_description_is_a_placeholder_and_the_same_for_every_group() {
+    fn the_description_is_a_placeholder_titled_by_the_goal() {
         let got = GetGoalResponse {
             goal: Some(Goal {
                 title: "Speed up reviews".into(),
@@ -3400,9 +3390,7 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        let text = |n| pr_text(&got, n, "Cache the diffs.", Some("#7"));
-        let (one, two) = (text(1), text(2));
-        assert_eq!(one.body, two.body, "an edit would start CI again");
+        let one = pr_text(&got, "Cache the diffs.", Some("#7"));
         assert_eq!(
             one.body,
             "**Speed up reviews**\n\nCache the diffs.\n\nPart of #7\n"
@@ -3410,19 +3398,16 @@ mod tests {
         for no in ["## Groups", "## Facts", "Part 1", "Notes of", "Refs", "ANV"] {
             assert!(!one.body.contains(no), "{no} in {}", one.body);
         }
-        assert_eq!(
-            (one.title.as_str(), two.title.as_str()),
-            ("WIP: Speed up reviews", "WIP: Speed up reviews")
-        );
-        // A one-group goal: its merge closes the issue; the group's own title; still `WIP:`.
+        assert_eq!(one.title, "WIP: Speed up reviews");
+        // A one-group goal: its merge closes the issue; the goal's title too, no slug or group; still `WIP:`.
         let single = GetGoalResponse {
             groups: got.groups[..1].to_vec(),
             ..got.clone()
         };
-        let pr = pr_text(&single, 1, "", Some("#7"));
+        let pr = pr_text(&single, "", Some("#7"));
         assert_eq!(pr.body, "**Speed up reviews**\n\nCloses #7\n");
-        assert_eq!(pr.title, "WIP: speed 1: Part 1");
-        assert_eq!(pr_text(&single, 1, "", None).body, "**Speed up reviews**\n");
+        assert_eq!(pr.title, "WIP: Speed up reviews");
+        assert_eq!(pr_text(&single, "", None).body, "**Speed up reviews**\n");
     }
 
     #[test]

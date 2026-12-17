@@ -447,7 +447,10 @@ Supersedes the local tests, the base run and Skip above (goal anvil-does-the-upk
   on the review session's CLI and model, briefed with `git diff <merge-base of the PR's target and head>..<head>`, the
   findings judged Not a bug / Intended and the groups' finish notes). Its `write_pr_description` writes the body, the
   forge issue's `Closes` line and the title without `WIP:` in one edit, records `pr_described`, and only then posts
-  "Ready to merge". Its table, `describe_sessions`, is the Goals actor's. A goal without a PR is ready to merge at its
+  "Ready to merge". *Amended 2026-12-16 (ANVI-277):* the session writes the title too (`title` beside `body`): main's
+  squash-commit subject, an imperative line of at most 72 characters, no `WIP:`; Anvil refuses an empty, multi-line,
+  too long or `WIP:` title and writes nothing, so the session can call again. While WIP, every goal's title is
+  `WIP: <goal title>`, one group or several (no slug or group number). Its table, `describe_sessions`, is the Goals actor's. A goal without a PR is ready to merge at its
   last close as before. *Known limits:* the kept findings are read from free markdown by their verdict words (the
   lasting fix is `record_verdicts` storing each verdict as an enum); a describe session that crashes and is never
   cancelled sends no "ended without writing" notice, it only shows `crashing` in the dock.

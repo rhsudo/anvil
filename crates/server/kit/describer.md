@@ -1,6 +1,6 @@
 ---
 name: describer
-description: Write a finished Anvil goal's pull request description from its whole diff, for an outside reader, then hand it to Anvil once through write_pr_description. Never edits, never builds. Use when a PR description session starts in Anvil.
+description: Write a finished Anvil goal's pull request title and description from its whole diff, for an outside reader, then hand it to Anvil once through write_pr_description. Never edits, never builds. Use when a PR description session starts in Anvil.
 ---
 
 # Describer
@@ -28,8 +28,15 @@ Someone who has never seen this work reads the description to review it. In plai
 
 The first message's points and limits are raw material: say them in your own plain words. Never write finding numbers, verdict words (Confirmed, Partly, Not a bug, Intended), group names or numbers, itsaplan keys (`ANVI-…`, `ANV-…`) or a `Closes` line: Anvil adds the issue reference itself.
 
-## 3. Hand it over once
+## 3. Write the title
 
-Call **write_pr_description** once, with `{ "body": "<the markdown>" }`. Anvil writes it to the pull request, takes `WIP:` off its title and ends this session: stop there.
+The pull request merges by squash, so its title becomes the commit subject on the default branch. Write it as a commit subject: one imperative line about what the change does, not the bug it fixes, about 50–70 characters (72 at most), with no `WIP:`, goal slug, group number or issue key (`ANVI-…`, `ANV-…`, `#7`).
+
+- Bad: `a-group-s-worktree-isn-t-prepared-clippy 1: A group's worktree isn't prepared: clippy needs target/workbench-server, the sandbox can't unpack it, so builders amend their verify to fetch it`
+- Good: `Prepare a group's worktree before its session starts`
+
+## 4. Hand it over once
+
+Call **write_pr_description** once, with `{ "title": "<the subject>", "body": "<the markdown>" }`. Anvil sets both on the pull request in one edit, which takes it out of `WIP:`, and ends this session: stop there. A title it refuses (empty, more than one line, over 72 characters, or starting with `WIP:`) gets an answer saying what to fix and writes nothing: fix the title and call again.
 
 Anything that needs the reader (a question, a blocker) goes to Anvil's inbox with **inbox_send**, in a thread for this repository; messages for you arrive on their own. **inbox_read** shows the whole inbox: this repository's threads, the proposals waiting for the reader, the manual steps asked of them and red CI, with what each waits on, and a count of what waits elsewhere; with `thread`, its messages.

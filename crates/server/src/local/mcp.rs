@@ -822,9 +822,15 @@ fn group_tools() -> Vec<Tool> {
 fn write_pr_description_tool() -> Tool {
     tool(
         "write_pr_description",
-        "The goal's pull request description, once: `body` is the markdown for an outside reader. Anvil writes it to \
-         the PR, adds the forge issue's `Closes` line, takes `WIP:` off the title and ends this session.",
-        json!({ "type": "object", "properties": { "body": { "type": "string" } }, "required": ["body"] }),
+        "The goal's pull request title and description, once: `title` is main's squash-commit subject (one \
+         imperative line about what the change does, at most 72 characters, no `WIP:`, slug, group number or issue \
+         key); `body` is the markdown for an outside reader. Anvil sets both on the PR in one edit, adds the forge \
+         issue's `Closes` line and ends this session. A refused title gets an answer naming the fix: call again.",
+        json!({
+            "type": "object",
+            "properties": { "title": { "type": "string" }, "body": { "type": "string" } },
+            "required": ["title", "body"]
+        }),
     )
 }
 
@@ -1841,10 +1847,11 @@ impl Mcp {
                     .into(),
             ));
         }
+        let title = args["title"].as_str().unwrap_or_default();
         let body = args["body"].as_str().unwrap_or_default();
-        self.goals.write_description(session, body).await?;
+        self.goals.write_description(session, title, body).await?;
         self.end_after_answer(session);
-        Ok("written: the pull request has its description and is out of WIP. Stop here: Anvil ends this session.".into())
+        Ok("written: the pull request has its title and description and is out of WIP. Stop here: Anvil ends this session.".into())
     }
 
     /// Ends `session` (closed) a moment from now, so the tool's answer reaches it first.
