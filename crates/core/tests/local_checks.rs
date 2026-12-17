@@ -159,6 +159,7 @@ fn each_gate_says_its_words() {
             head_sha: "h",
             unanswered: false,
             checks,
+            contact_merges: false,
         });
         let c = g.into_iter().find(|g| g.kind == GateKind::Checks).unwrap();
         (c.passed, c.says)

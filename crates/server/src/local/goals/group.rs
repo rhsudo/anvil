@@ -8,6 +8,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use super::*;
+use crate::local::issues::{PrHome, StoredPr};
 use crate::local::terminals::{Purpose, StartSession};
 
 pub(super) mod finish;
@@ -356,11 +357,35 @@ struct Shared {
     pr: Option<(i64, String)>,
 }
 
-/// The default branch to start from, fetched from origin first when there is one.
-async fn fetched_default(cwd: &str) -> Result<String, AppError> {
-    let remotes = git_text(cwd, &["remote"]).await?;
-    if remotes.lines().any(|r| r == "origin") {
-        crate::local::git(cwd, &["fetch", "--quiet", "origin"]).await?;
+/// Whether the goal's PRs are Local: its stored PR's home, else where a new one would open.
+async fn on_local(pool: &SqlitePool, goal: &str, cwd: &str) -> Result<bool, AppError> {
+    let url: Option<String> = sqlx::query_scalar(
+        "SELECT pr_url FROM goal_groups WHERE goal_id = ? AND pr_url != '' ORDER BY n DESC LIMIT 1",
+    )
+    .bind(goal)
+    .fetch_optional(pool)
+    .await?;
+    Ok(match url {
+        Some(url) => matches!(
+            crate::local::issues::stored_pr(pool, &url).await?,
+            StoredPr::Found(PrHome::Local(_), _)
+        ),
+        None => matches!(
+            crate::local::issues::pr_home(pool, cwd).await?,
+            PrHome::Local(_)
+        ),
+    })
+}
+
+/// The branch the goal's groups start from and its PR goes into: on Local the local default branch (a Local merge
+/// moves only it, never `origin/main`), else the default branch as last fetched (`origin/main`).
+pub(super) async fn base_branch(
+    pool: &SqlitePool,
+    goal: &str,
+    cwd: &str,
+) -> Result<String, AppError> {
+    if on_local(pool, goal, cwd).await? {
+        return crate::local::local_default_branch(cwd).await;
     }
     crate::local::default_branch(cwd).await.ok_or_else(|| {
         AppError::Precondition(
@@ -369,9 +394,45 @@ async fn fetched_default(cwd: &str) -> Result<String, AppError> {
     })
 }
 
+/// `base_branch`, fetched from origin first when there is one, with a note for the brief when Local's branch is
+/// behind its remote (Anvil leaves the reader's branch alone).
+async fn start_branch(
+    pool: &SqlitePool,
+    goal: &str,
+    cwd: &str,
+) -> Result<(String, Option<String>), AppError> {
+    let origin = git_text(cwd, &["remote"])
+        .await?
+        .lines()
+        .any(|r| r == "origin");
+    if origin {
+        crate::local::git(cwd, &["fetch", "--quiet", "origin"]).await?;
+    }
+    let main = base_branch(pool, goal, cwd).await?;
+    let remote = format!("origin/{main}");
+    let behind = origin
+        && !main.starts_with("origin/")
+        && crate::local::commit_of(cwd, &format!("refs/remotes/{remote}"))
+            .await
+            .is_some()
+        && git_text(cwd, &["rev-list", "--count", &format!("{main}..{remote}")]).await? != "0";
+    let note = behind.then(|| {
+        format!(
+            "\n## Before the steps: {main} is behind {remote}\n\nThe goal's PR is Local, so this group starts from the \
+             local `{main}`, which is behind `{remote}`. Anvil leaves `{main}` alone: the reader updates it.\n"
+        )
+    });
+    Ok((main, note))
+}
+
 /// Where a group's PR goes: a group on the goal's branch has a commit as its base, so its PR goes into the default
 /// branch; otherwise into its base branch.
-pub(super) async fn pr_target(cwd: &str, base: &str) -> Result<String, AppError> {
+pub(super) async fn pr_target(
+    pool: &SqlitePool,
+    goal: &str,
+    cwd: &str,
+    base: &str,
+) -> Result<String, AppError> {
     let commit = git_text(
         cwd,
         &[
@@ -384,7 +445,7 @@ pub(super) async fn pr_target(cwd: &str, base: &str) -> Result<String, AppError>
     .await
     .is_ok_and(|sha| sha == base);
     if commit {
-        fetched_default(cwd).await
+        Ok(start_branch(pool, goal, cwd).await?.0)
     } else {
         Ok(base.to_owned())
     }
@@ -438,7 +499,11 @@ impl StartJob {
         let base = match (&shared, self.base.clone()) {
             (Some(_), _) => self.merge_default(&pool, &path_s, &branch).await?,
             (None, Some(b)) => b,
-            (None, None) => fetched_default(&self.cwd).await?,
+            (None, None) => {
+                let (main, note) = start_branch(&pool, &self.goal, &self.cwd).await?;
+                self.brief += note.as_deref().unwrap_or_default();
+                main
+            }
         };
         let pr = shared.and_then(|s| s.pr);
         // A worktree left by an earlier start (or a Cancel that kept it) is reused as it is.
@@ -538,7 +603,8 @@ impl StartJob {
         worktree: &str,
         branch: &str,
     ) -> Result<String, AppError> {
-        let main = fetched_default(&self.cwd).await?;
+        let (main, note) = start_branch(pool, &self.goal, &self.cwd).await?;
+        self.brief += note.as_deref().unwrap_or_default();
         let merged = crate::local::git(worktree, &["merge", "--no-edit", "--quiet", &main]).await;
         // The branch's work already landed (its PR squash-merged): its tree is the default branch's, and only its old
         // commits differ. It restarts at the default branch, so the goal's PR lists this group's commits alone.
@@ -1955,13 +2021,15 @@ async fn close_one(
 struct Waiting {
     n: i64,
     pr_number: i64,
+    pr_url: String,
     branch: String,
     worktree: String,
     cwd: String,
 }
 
 /// The merged check off the loop: each closed group whose PR merged is done (`done_by = merge`) and its branch
-/// deleted in the main checkout.
+/// deleted in the main checkout. Each row's PR is read where its url says (one goal may hold PRs of both homes); a
+/// Forgejo PR is skipped quietly while signed out.
 async fn check_merged(
     pool: SqlitePool,
     forges: Handle<Forges>,
@@ -1971,29 +2039,46 @@ async fn check_merged(
     waiting: Vec<Waiting>,
     data: PathBuf,
 ) -> Result<(), AppError> {
-    let repo = crate::local::issues::repo_of(&pool, &cwd).await;
-    if repo.is_empty() {
-        return Ok(());
-    }
-    let forge = forge_for(&forges, &repo).await?;
     for Waiting {
         n,
         pr_number: number,
+        pr_url,
         branch,
         worktree,
         ..
     } in waiting
     {
-        let pr = forge
-            .pull(&repo, number as u64, anvil_core::workbench::Role::Author)
-            .await;
+        let (home, at) = match crate::local::issues::stored_pr(&pool, &pr_url).await {
+            Ok(StoredPr::Found(home, at)) => (home, at),
+            Ok(StoredPr::SignedOut) => continue,
+            Err(e) => {
+                eprintln!("anvil: reading the PR {pr_url} failed: {e:?}");
+                continue;
+            }
+        };
+        let repo = home.key();
+        let pr = match forge_for(&forges, &repo).await {
+            Ok(forge) => {
+                forge
+                    .pull(&repo, at, anvil_core::workbench::Role::Author)
+                    .await
+            }
+            Err(e) => {
+                eprintln!("anvil: no forge for {pr_url}: {e:?}");
+                continue;
+            }
+        };
         // One unreadable PR (deleted, a renamed repository) doesn't hold up the others.
         let pr = match pr {
             Ok(pr) => pr,
             Err(e) => {
-                eprintln!("anvil: reading {repo}#{number} failed: {e:?}");
+                eprintln!("anvil: reading {pr_url} failed: {e:?}");
                 continue;
             }
+        };
+        let forgejo = match home {
+            PrHome::Forgejo(_) => Actor::System("forgejo"),
+            PrHome::Local(_) => Actor::System("anvil"),
         };
         if !pr.merged {
             // Closed without a merge: no later group commits to it (one still running drops it, so its Close opens a new
@@ -2013,7 +2098,6 @@ async fn check_merged(
             if pr.state == anvil_core::workbench::PrState::Closed
                 && !goal_continues(&pool, &goal, n).await?
             {
-                let forgejo = Actor::System("forgejo");
                 remove_worktree(
                     &pool,
                     &ledger,
@@ -2025,7 +2109,6 @@ async fn check_merged(
             }
             continue;
         }
-        let forgejo = Actor::System("forgejo");
         let mut tx = crate::begin(&pool).await?;
         let done = sqlx::query(
             "UPDATE goal_groups SET state = 'done', done_by = 'merge' WHERE goal_id = ? AND n = ? \
@@ -2072,7 +2155,7 @@ async fn check_merged(
             (&cwd, &worktree, data.clone()),
         )
         .await;
-        // Merged on Forgejo (often squashed), so `-D`: git can't see the merge locally.
+        // Squashed (always on Local, often on Forgejo), so `-D`: git can't see the merge locally.
         if !branch.is_empty()
             && let Err(e) = crate::local::git(&cwd, &["branch", "-D", &branch]).await
         {
@@ -2135,50 +2218,71 @@ async fn store_pr(
     ledger.commit(tx).await
 }
 
+/// What `publish` did: the PR's home when the group has commits on it (its CI to wait for), and whether the branch
+/// went to origin (never on Local).
+pub(super) struct Published {
+    pub(super) home: Option<PrHome>,
+    pub(super) pushed: bool,
+}
+
 /// The group's commits on the goal's PR: its text written (the PR opened when the goal has none, into the default
-/// branch for a group on the goal's branch), then its branch pushed. Nothing when origin isn't on the configured
-/// Forgejo or there is nothing to push. The repository it published to.
+/// branch for a group on the goal's branch), then, on Forgejo, its branch pushed. A new PR's home is Forgejo when
+/// origin is on the signed-in Forgejo, else Local (nothing pushed); an existing PR's is its stored url's. Nothing
+/// when there is nothing to publish.
 async fn publish(
     r: &Running,
     pool: &SqlitePool,
     forges: &Handle<Forges>,
     ledger: &Ledger,
     pr: &Pr,
-) -> Result<Option<String>, AppError> {
-    let repo = crate::local::issues::repo_of(pool, &r.cwd).await;
-    let opened: Option<i64> =
-        sqlx::query_scalar("SELECT pr_number FROM goal_groups WHERE goal_id = ? AND n = ?")
+) -> Result<Published, AppError> {
+    let (opened, url): (Option<i64>, Option<String>) =
+        sqlx::query_as("SELECT pr_number, pr_url FROM goal_groups WHERE goal_id = ? AND n = ?")
             .bind(&r.goal)
             .bind(r.n)
             .fetch_one(pool)
             .await?;
-    // No commits since the base (a group of manual steps): nothing to push or review; it closes as without Forgejo.
+    // No commits since the base (a group of manual steps): nothing to push or review; it closes as without a PR.
     let ahead = !git_text(&r.worktree, &["rev-list", &format!("{}..HEAD", r.base)])
         .await?
         .is_empty();
-    let publish = !repo.is_empty() && ahead;
-    // The goal's PR is updated, never a second one opened: its title before the push, only if it changed, so the PR's
-    // CI runs once, for the push. Its description stays the placeholder until Group 2's describe session writes it.
-    if !repo.is_empty()
-        && let Some(number) = opened
-    {
-        sync_pr(forges, &repo, number as u64, pr).await?;
-    }
-    if publish {
+    let url = url.filter(|u| opened.is_some() && !u.is_empty());
+    let home = match &url {
+        Some(url) => match crate::local::issues::stored_pr(pool, url).await? {
+            // The goal's PR is updated, never a second one opened: its title before the push, only if it changed, so
+            // the PR's CI runs once, for the push. Its description stays the placeholder until the describe session.
+            StoredPr::Found(home, number) => {
+                sync_pr(forges, &home.key(), number, pr).await?;
+                Some(home)
+            }
+            StoredPr::SignedOut => return Err(crate::local::issues::sign_in_for(url)),
+        },
+        None if ahead => Some(crate::local::issues::pr_home(pool, &r.cwd).await?),
+        None => None,
+    };
+    let pushed = ahead && matches!(home, Some(PrHome::Forgejo(_)));
+    if pushed {
         // Anvil's git: the reader's pre-push hooks don't run.
         crate::local::git(&r.worktree, &["push", "--quiet", "-u", "origin", &r.branch]).await?;
     }
-    if publish && opened.is_none() {
+    if ahead
+        && url.is_none()
+        && let Some(home) = &home
+    {
+        let repo = home.key();
         let forge = forge_for(forges, &repo).await?;
-        let into = pr_target(&r.cwd, &r.base).await?;
+        let into = pr_target(pool, &r.goal, &r.cwd, &r.base).await?;
         let base = into.strip_prefix("origin/").unwrap_or(&into);
         let (number, url) = forge
             .create_pull(&repo, &r.branch, base, &pr.title, &pr.body)
             .await
             .map_err(|e| {
-                AppError::Precondition(format!(
-                    "The branch is pushed, but Forgejo refused the PR: {e}"
-                ))
+                AppError::Precondition(match home {
+                    PrHome::Forgejo(_) => {
+                        format!("The branch is pushed, but Forgejo refused the PR: {e}")
+                    }
+                    PrHome::Local(_) => format!("Anvil could not open the Local PR: {e}"),
+                })
             })?;
         store_pr(
             pool,
@@ -2190,7 +2294,10 @@ async fn publish(
         )
         .await?;
     }
-    Ok(publish.then_some(repo))
+    Ok(Published {
+        home: home.filter(|_| ahead),
+        pushed,
+    })
 }
 
 /// Close off the loop: the checks; when origin is on the configured Forgejo, the push and the PR. The worktree stays,
@@ -2210,7 +2317,7 @@ async fn close(
             "There are commits since finish_group passed: the session calls finish_group again first.".into(),
         ));
     }
-    let publish = publish(&r, &pool, &forges, &ledger, &pr).await?.is_some();
+    let publish = publish(&r, &pool, &forges, &ledger, &pr).await?.pushed;
     let mut tx = crate::begin(&pool).await?;
     sqlx::query("UPDATE goal_groups SET state = 'closed' WHERE goal_id = ? AND n = ?")
         .bind(&r.goal)
@@ -2258,14 +2365,19 @@ pub(super) async fn ready_to_merge(
     .bind(goal)
     .fetch_optional(pool)
     .await?;
-    let body = match url {
-        Some(url) => format!(
-            "The last group of **{title}** closed, each group's review checked its facts and CI ran: {url} is ready \
+    // A Local PR is named by its number: its url is a folder, not a page.
+    let named = url.map(|url| match crate::forge::local::parse_pr_url(&url) {
+        Some((_, n)) => format!("Local PR #{n}"),
+        None => url,
+    });
+    let body = match named {
+        Some(pr) => format!(
+            "The last group of **{title}** closed, each group's review checked its facts and CI ran: {pr} is ready \
              to merge."
         ),
         None => format!(
             "The last group of **{title}** closed and each group's review checked its facts. The goal has no pull \
-             request on Forgejo: its branch is ready."
+             request: its branch is ready."
         ),
     };
     let message = crate::local::inbox::Message {
@@ -2335,14 +2447,16 @@ async fn rewind_remote(
     }
 }
 
-/// Closes PR `number` of the repository at `cwd` on Forgejo; closing a closed PR is no change.
-async fn close_pr(
-    pool: &SqlitePool,
-    forges: &Handle<Forges>,
-    cwd: &str,
-    number: i64,
-) -> Result<(), String> {
-    let repo = crate::local::issues::repo_of(pool, cwd).await;
+/// Closes the goal's PR at `url` where it lives; closing a closed PR is no change. Signed out of its Forgejo: refused,
+/// saying to sign in.
+async fn close_pr(pool: &SqlitePool, forges: &Handle<Forges>, url: &str) -> Result<(), String> {
+    let (repo, number) = match crate::local::issues::stored_pr(pool, url).await {
+        Ok(StoredPr::Found(home, n)) => (home.key(), n),
+        Ok(StoredPr::SignedOut) => {
+            return Err(format!("{:?}", crate::local::issues::sign_in_for(url)));
+        }
+        Err(e) => return Err(format!("{e:?}")),
+    };
     let forge = forge_for(forges, &repo)
         .await
         .map_err(|e| format!("{e:?}"))?;
@@ -2351,7 +2465,7 @@ async fn close_pr(
         ..Default::default()
     };
     forge
-        .write(&repo, number as u64, crate::forge::PrWrite::Edit(edit))
+        .write(&repo, number, crate::forge::PrWrite::Edit(edit))
         .await
         .map_err(|e| e.to_string())
 }
@@ -2430,10 +2544,10 @@ async fn cancel(
     .await?;
     // Its branch is gone from origin, so the PR has nothing left to merge: Anvil closes it (Forgejo may have already).
     if let Some((number, url)) = opened.filter(|_| !shared)
-        && let Err(e) = close_pr(&pool, &forges, &r.cwd, number).await
+        && let Err(e) = close_pr(&pool, &forges, &url).await
     {
         problems.push(format!(
-            "closing PR #{number} failed ({e}); close it on Forgejo ({url})"
+            "closing PR #{number} failed ({e}); close it at {url}"
         ));
     }
     let mut patch = String::new();
@@ -2573,19 +2687,31 @@ async fn adopt_group(
     cwd: String,
     m: goal::AdoptGroup,
 ) -> Result<(), AppError> {
-    let repo = crate::local::issues::repo_of(&pool, &cwd).await;
-    let number = m
-        .pr_url
-        .trim_end_matches('/')
-        .rsplit_once(&format!("/{repo}/pulls/"))
-        .and_then(|(_, n)| n.parse::<u64>().ok())
-        .filter(|_| !repo.is_empty())
-        .ok_or_else(|| {
-            AppError::Invalid(format!(
-                "{:?} is not a pull request of {repo} (…/{repo}/pulls/<number>).",
+    let url = m.pr_url.trim().trim_end_matches('/');
+    let (home, number) = match crate::local::issues::stored_pr(&pool, url).await {
+        Ok(StoredPr::Found(home, n)) => (home, n),
+        Ok(StoredPr::SignedOut) => return Err(crate::local::issues::sign_in_for(url)),
+        Err(_) => {
+            return Err(AppError::Invalid(format!(
+                "{:?} is not a pull request's page.",
                 m.pr_url
-            ))
-        })?;
+            )));
+        }
+    };
+    // The goal's own repository: its origin on Forgejo, or its main checkout on Local.
+    let ours = match &home {
+        PrHome::Forgejo(_) => crate::local::issues::repo_of(&pool, &cwd).await,
+        PrHome::Local(_) => crate::local::prs::main_checkout(&cwd)
+            .await
+            .unwrap_or_default(),
+    };
+    if !matches!(&home, PrHome::Forgejo(r) | PrHome::Local(r) if *r == ours) {
+        return Err(AppError::Invalid(format!(
+            "{:?} is not a pull request of {ours}.",
+            m.pr_url
+        )));
+    }
+    let repo = home.key();
     let pr = forge_for(&forges, &repo)
         .await?
         .pull(&repo, number, anvil_core::workbench::Role::Author)
@@ -3247,7 +3373,7 @@ impl HandleCall<goal::CheckMerged> for GoalsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::CheckMerged> {
         let rows: Result<Vec<Waiting>, sqlx::Error> = sqlx::query_as(
-            "SELECT gg.n, gg.pr_number, gg.branch, gg.worktree, g.cwd FROM goal_groups gg \
+            "SELECT gg.n, gg.pr_number, gg.pr_url, gg.branch, gg.worktree, g.cwd FROM goal_groups gg \
              JOIN goals g ON g.id = gg.goal_id \
              WHERE gg.goal_id = ? AND gg.state = 'closed' AND gg.pr_number IS NOT NULL",
         )

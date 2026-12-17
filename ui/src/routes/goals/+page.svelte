@@ -21,6 +21,7 @@
 	import { folderName } from '#lib/terminals.svelte.ts';
 	import { itsaplan } from '#lib/itsaplan.svelte.ts';
 	import { compact } from '#lib/duration.ts';
+	import { localPr, prHref } from '#lib/prLinks.ts';
 	import type { Issue } from '../../client/anvil/v1/issue_pb.ts';
 
 	onMount(() => void loadBoard());
@@ -211,7 +212,7 @@
 		{#if compact(c.goal?.stats ?? c.issue?.stats, now)}<span class="font-mono text-[11px] text-muted-foreground" data-testid="stats-line" title="Time in its current state, lead and cycle time">{compact(c.goal?.stats ?? c.issue?.stats, now)}</span>{/if}
 		{#each c.groups.filter((g) => g.prUrl && g.state !== 'done') as g (g.n)}
 			<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Forgejo's page, outside Anvil -->
-			<a class="truncate font-mono text-[11px] text-muted-foreground underline" href={g.prUrl} target="_blank" rel="noreferrer">PR · group {g.n}: {g.title}</a>
+			{#if localPr(g.prUrl)}<a class="truncate font-mono text-[11px] text-muted-foreground underline" href={prHref(g.prUrl, resolve('/local/pr'))}>PR · group {g.n}: {g.title}</a>{:else}<a class="truncate font-mono text-[11px] text-muted-foreground underline" href={g.prUrl} target="_blank" rel="noreferrer">PR · group {g.n}: {g.title}</a>{/if}
 		{/each}
 		{#if c.needs}<p class="m-0 font-sans text-[12px] text-primary">{c.needs}</p>{/if}
 		{#if c.issue}

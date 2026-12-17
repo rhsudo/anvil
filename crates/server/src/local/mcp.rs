@@ -52,6 +52,10 @@ pub struct Mcp {
     pool: sqlx::SqlitePool,
     /// The repository's forge: a branch's head, for the CI tools' `ref`, and pr_comment.
     forges: Handle<crate::forge::Forges>,
+    /// Local checks: finish_group waits on a Local PR's head.
+    local_checks: Handle<crate::local::checks::LocalChecks>,
+    /// Local PRs: merge_pr merges a Local goal PR.
+    local_prs: Handle<crate::local::prs::LocalPrs>,
     /// The terminal session this connection named in its hello.
     session: String,
 }
@@ -105,6 +109,8 @@ pub fn serve(path: &Path, actors: &crate::Actors) -> std::io::Result<()> {
         notify: actors.notify.clone(),
         pool: actors.pool.clone(),
         forges: actors.forges.clone(),
+        local_checks: actors.local_checks.clone(),
+        local_prs: actors.local_prs.clone(),
         session: String::new(),
     };
     tokio::spawn(async move {
@@ -1808,7 +1814,13 @@ impl Mcp {
                 }),
             _ => {
                 let finished =
-                    crate::local::goals::finish_group(&self.goals, &self.pr, &session, &field("notes"))
+                    crate::local::goals::finish_group(
+                    &self.goals,
+                    &self.pr,
+                    &self.local_checks,
+                    &session,
+                    &field("notes"),
+                )
                         .await;
                 match finished {
                     Ok(t) if t.starts_with("finished") => self.close_finished(&session, &t).await,
@@ -2234,28 +2246,35 @@ impl Mcp {
                     return Err(AppError::Invalid("The comment is empty.".into()));
                 }
                 // The goal this session builds (a group), and that goal's PR.
-                let found: Option<(String, i64)> = sqlx::query_as(
-                    "SELECT g.cwd, gg.pr_number FROM goals g JOIN goal_groups gg ON gg.goal_id = g.id \
-                     WHERE gg.pr_number IS NOT NULL AND g.id IN (SELECT goal_id FROM goal_groups WHERE session_id = ?1) \
+                let found: Option<String> = sqlx::query_scalar(
+                    "SELECT gg.pr_url FROM goals g JOIN goal_groups gg ON gg.goal_id = g.id \
+                     WHERE gg.pr_number IS NOT NULL AND gg.pr_url != '' \
+                     AND g.id IN (SELECT goal_id FROM goal_groups WHERE session_id = ?1) \
                      ORDER BY gg.n DESC LIMIT 1",
                 )
                 .bind(session)
                 .fetch_optional(&self.pool)
                 .await?;
-                let Some((cwd, number)) = found else {
+                let Some(url) = found else {
                     return Err(AppError::Precondition(
                         "This session works on no goal with a pull request yet.".into(),
                     ));
                 };
-                let repo = crate::local::issues::repo_of(&self.pool, &cwd).await;
+                let (repo, number) = match crate::local::issues::stored_pr(&self.pool, &url).await?
+                {
+                    crate::local::issues::StoredPr::Found(home, n) => (home.key(), n),
+                    crate::local::issues::StoredPr::SignedOut => {
+                        return Err(crate::local::issues::sign_in_for(&url));
+                    }
+                };
                 forge_for(&self.forges, &repo)
                     .await?
-                    .write(&repo, number as u64, crate::forge::PrWrite::Comment(body))
+                    .write(&repo, number, crate::forge::PrWrite::Comment(body))
                     .await
                     .map_err(|e| {
-                        AppError::Precondition(format!("Forgejo refused the comment: {e}"))
+                        AppError::Precondition(format!("The forge refused the comment: {e}"))
                     })?;
-                Ok(format!("commented on {repo}#{number}."))
+                Ok(format!("commented on {url}."))
             }
             "issue_link_pr" => {
                 let id = self.resolve_issue(&field("id")).await?;
@@ -2905,26 +2924,40 @@ impl Mcp {
         let issue = self
             .resolve_issue(args["issue"].as_str().unwrap_or_default())
             .await?;
-        let ready = crate::local::merge::check(&self.pool, &self.goals, &self.pr, &issue).await?;
+        let ready =
+            crate::local::merge::check(&self.pool, &self.goals, &self.pr, &self.local_prs, &issue)
+                .await?;
         let repo = crate::local::main_checkout(&cwd).await?;
         if !crate::local::terminals::same_folder(&ready.target.cwd, &repo) {
             return Err(AppError::Invalid(
                 "That item is another repository's: its own point of contact merges it.".into(),
             ));
         }
-        let after = crate::local::merge::merge(&self.pr, &ready).await?;
-        if after.state != "merged" {
-            return Err(AppError::Precondition(format!(
-                "Forgejo did not merge #{}: it is {}.",
-                ready.target.number, after.state
-            )));
-        }
+        let synced = crate::local::merge::merge(&self.pr, &self.local_prs, &ready).await?;
+        let local = matches!(ready.home, crate::local::issues::PrHome::Local(_));
+        // What "always sync" pushed after a Local merge; nothing pushed otherwise.
+        let pushed = match &synced {
+            None if local => " Nothing pushed: the repository isn't \"always sync\".".to_owned(),
+            None => String::new(),
+            Some(each) => each
+                .iter()
+                .map(|(remote, r)| match r {
+                    Ok(()) => format!(" Pushed to {remote}."),
+                    Err(e) => format!(" The push to {remote} failed: {e}"),
+                })
+                .collect(),
+        };
         let body = format!(
-            "Merged #{} ({}) at {} for goal {}, by the point of contact (session {session}): {reason}",
+            "Merged #{} ({}) at {} for goal {}, by the point of contact (session {session}){}: {reason}{pushed}",
             ready.target.number,
             ready.target.pr_url,
             &ready.head[..ready.head.len().min(10)],
-            ready.target.goal_id
+            ready.target.goal_id,
+            if local {
+                ", standing in for your approval (merges PRs)"
+            } else {
+                ""
+            },
         );
         self.post_orchestration(&repo, body).await;
         // Merged already: a failure to record it is logged, not returned (the merge isn't undone).
@@ -2936,13 +2969,14 @@ impl Mcp {
                 ready.target.number,
                 &ready.head,
                 &reason,
+                local,
             )
             .await
         {
             eprintln!("anvil: recording the contact's merge failed: {e:?}");
         }
         Ok(format!(
-            "merged: #{} at its checked head, said in the Orchestration thread.",
+            "merged: #{} at its checked head, said in the Orchestration thread.{pushed}",
             ready.target.number
         ))
     }

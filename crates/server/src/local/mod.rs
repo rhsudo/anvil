@@ -250,6 +250,23 @@ pub(crate) async fn default_branch(cwd: &str) -> Option<String> {
     None
 }
 
+/// The default branch as a local branch: `origin/main` names `main`. Refused, naming the branch, when it has no
+/// local branch here: a Local merge moves only the local one.
+pub(crate) async fn local_default_branch(path: &str) -> Result<String, AppError> {
+    let found = default_branch(path)
+        .await
+        .ok_or_else(|| AppError::Precondition("No default branch found here.".into()))?;
+    for name in [found.as_str(), found.split_once('/').map_or("", |s| s.1)] {
+        if !name.is_empty() && prs::branch_sha(path, name).await.is_ok() {
+            return Ok(name.to_owned());
+        }
+    }
+    let local = found.split_once('/').map_or(found.as_str(), |s| s.1);
+    Err(AppError::Precondition(format!(
+        "{found} has no local branch here: create `{local}` from it (git branch {local} {found}) to work on Local."
+    )))
+}
+
 /// What a review compares, worked out from the repository now.
 pub(crate) struct Resolved {
     pub top: String,

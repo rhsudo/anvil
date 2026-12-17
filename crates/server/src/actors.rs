@@ -612,6 +612,14 @@ pub(crate) async fn base(pool: &SqlitePool) -> Result<Option<String>, sqlx::Erro
     Ok(get(pool, FORGEJO_BASE_URL).await?.filter(|u| !u.is_empty()))
 }
 
+/// The Forgejo base url while signed in (a base and a token kept); sign-out clears only the token.
+pub(crate) async fn signed_in_base(pool: &SqlitePool) -> Result<Option<String>, sqlx::Error> {
+    let token = get(pool, FORGEJO_TOKEN)
+        .await?
+        .is_some_and(|t| !t.is_empty());
+    Ok(base(pool).await?.filter(|_| token))
+}
+
 /// Sign-in calls only `/user` and `/version`: a 404 there means the base URL is wrong, not that a PR is missing.
 fn auth_message(f: &HostFailure) -> String {
     match f {

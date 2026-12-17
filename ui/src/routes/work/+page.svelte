@@ -16,6 +16,7 @@
 	import { agentLabel } from '#lib/agents.ts';
 	import { byTitle, endedLabel, inboxQuery } from '#lib/since.ts';
 	import { limitNote } from '#lib/workQueue.ts';
+	import { prHref, prLabel } from '#lib/prLinks.ts';
 	import { folderName, kindLabel, sessionName, sessions } from '#lib/terminals.svelte.ts';
 	import { SincePrState, WorkControl, WorkState, type GetSinceReportResponse, WorkRepositorySchema, type Orchestration, type WorkRepository } from '../../client/anvil/v1/work_pb.ts';
 
@@ -132,7 +133,7 @@
 								<a class="min-w-0 truncate" href="{resolve('/local/issue')}?id={item.issueId}">{item.title}</a>
 								<span class={tag}>{item.state === WorkState.RUNNING ? 'running' : endedLabel(item.ended)}</span>
 								<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the PR on Forgejo -->
-								{#if item.prUrl}<a class="shrink-0" href={item.prUrl}>#{item.prNumber} {prWord[item.prState] ?? ''}</a>{:else}<span class="shrink-0 text-muted-foreground">no PR</span>{/if}
+								{#if item.prUrl}<a class="shrink-0" href={prHref(item.prUrl, resolve('/local/pr'))}>{prLabel(item.prUrl)} {prWord[item.prState] ?? ''}</a>{:else}<span class="shrink-0 text-muted-foreground">no PR</span>{/if}
 								<span class="shrink-0 text-[length:var(--type-control)] text-muted-foreground">{when(item.atMs)}</span>
 							</li>
 						{/each}

@@ -1602,7 +1602,7 @@ async fn finish_group_reviews_against_the_group_base() {
     assert!(
         r.contains("The review found")
             && r.contains("a.txt loses its first value.")
-            && r.contains("Committed changes vs `origin/main`")
+            && r.contains("Committed changes vs `main`")
             && r.contains("record_verdicts"),
         "{r}"
     );
@@ -1612,7 +1612,7 @@ async fn finish_group_reviews_against_the_group_base() {
     );
     let (_, brief) = a.review_session(0).await;
     assert!(
-        brief.contains("Use the reviewer skill") && brief.contains("git diff origin/main.."),
+        brief.contains("Use the reviewer skill") && brief.contains("git diff main.."),
         "the review session reads the group's commits against its base: {brief}"
     );
     assert!(
@@ -2064,7 +2064,8 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
     let pool = a.pool().await;
     for (n, pr) in [(1, 99), (2, 1)] {
         sqlx::query(
-            "UPDATE goal_groups SET state = 'closed', pr_number = ? WHERE goal_id = ? AND n = ?",
+            "UPDATE goal_groups SET state = 'closed', pr_number = ?1, \
+             pr_url = 'http://forge.test/rh/anvil/pulls/' || ?1 WHERE goal_id = ?2 AND n = ?3",
         )
         .bind(pr)
         .bind(&goal)
@@ -2091,11 +2092,14 @@ async fn close_pushes_and_opens_the_pr_on_forgejo_and_its_merge_finishes_the_gro
         "{i}"
     );
     assert_eq!(i["issue"]["state"], "in_progress");
-    sqlx::query("UPDATE goal_groups SET pr_number = 1 WHERE goal_id = ? AND n = 1")
-        .bind(&goal)
-        .execute(&pool)
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE goal_groups SET pr_number = 1, pr_url = 'http://forge.test/rh/anvil/pulls/1' \
+         WHERE goal_id = ? AND n = 1",
+    )
+    .bind(&goal)
+    .execute(&pool)
+    .await
+    .unwrap();
     let got = get_goal(&a, &goal).await;
     assert_eq!(got["goal"]["progress"], "done", "{got}");
     let i = a.ok("IssueService/GetIssue", json!({ "id": issue })).await;
@@ -2786,6 +2790,8 @@ async fn one_shot_creates_nothing_live_when_its_start_fails_and_waits_for_a_setu
 async fn one_shot_worktree_is_new_on_its_branch_from_the_fetched_base_without_plan_mode() {
     let a = setup().await;
     repository(&a);
+    // On Forgejo (on Local the group starts from the local main: local_goal_flow).
+    on_forgejo(&a).await;
     // origin moves on after the clone: the group starts from the fetched base, not the local main.
     let other = a.dir.path().join("other");
     git(
@@ -4900,7 +4906,7 @@ async fn an_old_goal_body_is_replaced_by_the_placeholder_once() {
 }
 
 /// The goal's describe session once it runs, as the dock lists it.
-async fn describe_session(a: &Anvil) -> Value {
+pub(crate) async fn describe_session(a: &Anvil) -> Value {
     let mut rx = stream(&a.base, "TerminalService/WatchTerminals", json!({})).await;
     let wait = async {
         while let Some(m) = rx.recv().await {
@@ -4921,10 +4927,10 @@ async fn describe_session(a: &Anvil) -> Value {
 }
 
 /// The commit subject the describe session writes.
-const TITLE: &str = "Cache diffs by head to speed up reviews";
+pub(crate) const TITLE: &str = "Cache diffs by head to speed up reviews";
 
 /// The describe session's write_pr_description, as its CLI would call it.
-async fn write_description(a: &Anvil, describe: &Value) -> String {
+pub(crate) async fn write_description(a: &Anvil, describe: &Value) -> String {
     let id = describe["id"].as_str().unwrap();
     let r = mcp(
         &a.socket(),
@@ -6283,7 +6289,7 @@ async fn a_group_session_comments_on_its_goals_pr() {
         json!({ "body": "A note for the reader." }),
     )
     .await;
-    assert_eq!(r, "commented on rh/anvil#1.");
+    assert_eq!(r, "commented on http://forge.test/rh/anvil/pulls/1.");
     assert_eq!(report_written(&shared), "A note for the reader.");
     let empty = mcp(
         &a.socket(),

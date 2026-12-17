@@ -1,0 +1,24 @@
+// A goal's PR link: a Local PR's url (`local:<main checkout>#<n>`, as the server stores it) opens Anvil's own Local PR
+// page; a Forgejo url opens as it is. The page's route is resolved by the caller, so this stays a plain function its
+// tests can run.
+
+const LOCAL = 'local:';
+
+/** The main checkout and number of a Local PR's url; `undefined` for any other url. */
+export function localPr(url: string): { path: string; n: string } | undefined {
+	if (!url.startsWith(LOCAL)) return undefined;
+	const at = url.lastIndexOf('#');
+	const n = url.slice(at + 1);
+	return at > LOCAL.length && /^\d+$/.test(n) ? { path: url.slice(LOCAL.length, at), n } : undefined;
+}
+
+/** Where the PR opens: the Local PR page (`localPage`, resolved by the caller) for a Local PR, else the url itself. */
+export function prHref(url: string, localPage = '/local/pr'): string {
+	const local = localPr(url);
+	return local ? `${localPage}?${new URLSearchParams({ path: local.path, n: local.n }).toString()}` : url;
+}
+
+/** The PR as `#n`: a Local PR's number, or a Forgejo page's last segment. */
+export function prLabel(url: string): string {
+	return `#${localPr(url)?.n ?? url.replace(/\/+$/, '').split('/').at(-1) ?? ''}`;
+}

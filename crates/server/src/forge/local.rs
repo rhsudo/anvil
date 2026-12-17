@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use serde_json::{Value, json};
 
 use anvil_core::local::checks::HeadChecks;
-use anvil_core::local::pr::{LocalPrState, refusal};
+use anvil_core::local::pr::{LocalPrState, MergedBy, refusal};
 use anvil_core::pr::actions::wip_title;
 use anvil_core::pr::base_ci::{BaseCi, Merge};
 use anvil_core::pr::review_threads::ReviewComment;
@@ -54,6 +54,15 @@ pub fn pr_url(path: &str, number: u64) -> String {
 pub fn parse_pr_url(url: &str) -> Option<(String, u64)> {
     let (path, n) = url.strip_prefix(PREFIX)?.rsplit_once('#')?;
     Some((path.to_owned(), n.parse().ok()?))
+}
+
+/// Who merged the PR, as its page names them: the local account, or the point of contact standing in for the
+/// reader's approval.
+fn merger(pr: &LocalPr) -> &'static str {
+    match pr.merged_by {
+        Some(MergedBy::Contact) => MergedBy::Contact.says(),
+        _ => LOCAL_ACCOUNT,
+    }
 }
 
 fn refused(e: AppError) -> ForgeError {
@@ -283,6 +292,7 @@ impl LocalForge {
         let gates = self
             .prs
             .send(prs::Gates {
+                contact_merges: false,
                 repo: pr.repo.clone(),
                 number: pr.number,
             })
@@ -473,6 +483,7 @@ impl super::Forge for LocalForge {
                 }
                 self.prs
                     .send(prs::Merge {
+                        contact_merges: false,
                         repo: pr.repo,
                         number,
                         head_sha,
@@ -592,16 +603,9 @@ impl super::Forge for LocalForge {
 
     /// The default branch as a local branch: `origin/main` names `main`.
     async fn default_branch(&self, repo: &str) -> Result<String, ForgeError> {
-        let path = path_of(repo)?;
-        let found = crate::local::default_branch(&path)
+        crate::local::local_default_branch(&path_of(repo)?)
             .await
-            .ok_or_else(|| no("No default branch found here."))?;
-        for name in [found.as_str(), found.split_once('/').map_or("", |s| s.1)] {
-            if !name.is_empty() && prs::branch_sha(&path, name).await.is_ok() {
-                return Ok(name.to_owned());
-            }
-        }
-        Err(no(&format!("{found} has no local branch here.")))
+            .map_err(refused)
     }
 
     async fn push_branch(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), ForgeError> {
@@ -714,7 +718,7 @@ impl super::Forge for LocalForge {
         Ok(Some(Merge {
             member: self.member(&pr, Role::Watched).await?,
             merged_at: pr.merged_ms,
-            merged_by: LOCAL_ACCOUNT.into(),
+            merged_by: merger(&pr).into(),
             merge_sha: pr.merged_sha.clone(),
             default_branch: self.default_branch(repo).await.unwrap_or_default(),
         }))
@@ -743,8 +747,12 @@ impl super::Forge for LocalForge {
         let member = self.member(&pr, Role::Watched).await?;
         let reviews = self.reviews(&pr).await?;
         let default = self.default_branch(repo).await.unwrap_or_default();
+        let mut pull = Self::pull_json(&member);
+        if pr.state == LocalPrState::Merged {
+            pull["merged_by"] = json!({ "login": merger(&pr) });
+        }
         Ok(ActionSources {
-            pull: Self::pull_json(&member),
+            pull,
             repo: json!({
                 "allow_squash_merge": true,
                 "default_merge_style": "squash",
