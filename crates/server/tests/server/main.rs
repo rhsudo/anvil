@@ -28,6 +28,7 @@ mod issues;
 mod itsaplan;
 mod live;
 mod local;
+mod local_prs;
 mod notify;
 mod otp;
 mod overview;

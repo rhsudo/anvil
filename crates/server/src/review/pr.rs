@@ -174,9 +174,9 @@ pub(crate) enum Src {
     Local(LocalRef),
 }
 
-/// The source for `repo`: a local review's key reads from Git and needs no sign-in.
+/// The source for `repo`: a local review's key reads from Git and needs no sign-in; a Local PR's is the Local forge.
 pub(crate) async fn source(forges: &Handle<Forges>, repo: &str) -> Result<Src, AppError> {
-    match local::parse_key(repo) {
+    match local::review_key(repo) {
         Some(r) => Ok(Src::Local(r)),
         None => Ok(Src::Forge(forge_for(forges, repo).await?)),
     }

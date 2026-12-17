@@ -3,6 +3,24 @@ use super::*;
 /// Local repositories (G14): added by folder, read from Git on request.
 pub struct LocalSvc {
     pub pool: sqlx::SqlitePool,
+    pub forges: Handle<crate::forge::Forges>,
+    pub local_prs: Handle<crate::local::prs::LocalPrs>,
+}
+
+impl LocalSvc {
+    /// The repositories with their "always sync" marks.
+    async fn marked(&self, mut repos: Vec<LocalRepo>) -> Result<Vec<LocalRepo>, ConnectError> {
+        let synced = self
+            .local_prs
+            .send(crate::local::prs::AlwaysSynced)
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        for r in &mut repos {
+            r.always_sync = synced.contains(&r.path);
+        }
+        Ok(repos)
+    }
 }
 
 fn local_of(l: Option<&LocalRef>) -> Result<local::LocalRef, ConnectError> {
@@ -11,13 +29,60 @@ fn local_of(l: Option<&LocalRef>) -> Result<local::LocalRef, ConnectError> {
 }
 
 impl LocalService for LocalSvc {
+    async fn create_local_pr(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, CreateLocalPrRequest>,
+    ) -> ServiceResult<CreateLocalPrResponse> {
+        use crate::forge::Forge;
+        let r = request.to_owned_message();
+        let path = crate::local::prs::main_checkout(r.path.trim())
+            .await
+            .map_err(app_error)?;
+        let key = crate::forge::local::repo_key(&path);
+        let forge = crate::forge::forge_for(&self.forges, &key)
+            .await
+            .map_err(app_error)?;
+        let (number, _) = forge
+            .create_pull(&key, r.head.trim(), r.base.trim(), &r.title, &r.body)
+            .await
+            .map_err(|e| app_error(crate::review::pr::host_error(&key)(e)))?;
+        Response::ok(CreateLocalPrResponse {
+            path,
+            number: u32::try_from(number).unwrap_or_default(),
+            ..Default::default()
+        })
+    }
+
+    async fn set_always_sync(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetAlwaysSyncRequest>,
+    ) -> ServiceResult<SetAlwaysSyncResponse> {
+        let r = request.to_owned_message();
+        let repo = crate::local::prs::main_checkout(r.path.trim())
+            .await
+            .map_err(app_error)?;
+        self.local_prs
+            .send(crate::local::prs::SetAlwaysSync {
+                repo,
+                always: r.always,
+            })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(SetAlwaysSyncResponse::default())
+    }
+
     async fn get_local(
         &self,
         _: RequestContext,
         _: ServiceRequest<'_, GetLocalRequest>,
     ) -> ServiceResult<GetLocalResponse> {
         Response::ok(GetLocalResponse {
-            repos: local::get_local(&self.pool).await.map_err(app_error)?,
+            repos: self
+                .marked(local::get_local(&self.pool).await.map_err(app_error)?)
+                .await?,
             ..Default::default()
         })
     }
@@ -84,7 +149,9 @@ impl LocalService for LocalSvc {
         _: ServiceRequest<'_, RefreshLocalRequest>,
     ) -> ServiceResult<RefreshLocalResponse> {
         Response::ok(RefreshLocalResponse {
-            repos: local::refresh(&self.pool).await.map_err(app_error)?,
+            repos: self
+                .marked(local::refresh(&self.pool).await.map_err(app_error)?)
+                .await?,
             ..Default::default()
         })
     }

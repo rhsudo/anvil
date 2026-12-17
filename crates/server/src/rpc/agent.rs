@@ -388,6 +388,8 @@ fn review_ref(repo: &str, number: u64) -> PrRef {
                 ..Default::default()
             }
             .into(),
+            // A Local PR's number; 0 for a local review.
+            index: u32::try_from(number).unwrap_or(u32::MAX),
             ..Default::default()
         },
         None => {

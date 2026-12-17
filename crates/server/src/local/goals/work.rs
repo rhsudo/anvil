@@ -641,23 +641,7 @@ impl GoalsServer {
                 "Its goal has no pull request yet.".into(),
             ));
         };
-        // A group's review with an important finding and no verdict report is unanswered.
-        let reviews: Vec<String> = sqlx::query_scalar(
-            "SELECT s.json FROM goal_stages s WHERE s.goal_id = ? AND s.stage = 'review' AND s.n = \
-             (SELECT MAX(s2.n) FROM goal_stages s2 WHERE s2.goal_id = s.goal_id AND s2.stage = 'review' \
-              AND json_extract(s2.json, '$.group') = json_extract(s.json, '$.group'))",
-        )
-        .bind(&goal_id)
-        .fetch_all(&self.pool)
-        .await?;
-        let unanswered = reviews.iter().any(|j| {
-            let j: serde_json::Value = serde_json::from_str(j).unwrap_or_default();
-            j["findings"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("[important]")
-                && j["report"].as_str().unwrap_or_default().trim().is_empty()
-        });
+        let unanswered = self.unanswered(&goal_id).await?;
         let reviewed: Option<String> = sqlx::query_scalar(
             "SELECT finished_head FROM goal_groups WHERE goal_id = ? AND state IN ('closed', 'done') \
              ORDER BY n DESC LIMIT 1",
@@ -674,6 +658,45 @@ impl GoalsServer {
             reader_merges,
             unanswered,
         })
+    }
+
+    /// A goal's group review has an important finding and no verdict report.
+    async fn unanswered(&self, goal_id: &str) -> Result<bool, AppError> {
+        // The latest review of each group.
+        let reviews: Vec<String> = sqlx::query_scalar(
+            "SELECT s.json FROM goal_stages s WHERE s.goal_id = ? AND s.stage = 'review' AND s.n = \
+             (SELECT MAX(s2.n) FROM goal_stages s2 WHERE s2.goal_id = s.goal_id AND s2.stage = 'review' \
+              AND json_extract(s2.json, '$.group') = json_extract(s.json, '$.group'))",
+        )
+        .bind(goal_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(reviews.iter().any(|j| {
+            let j: serde_json::Value = serde_json::from_str(j).unwrap_or_default();
+            j["findings"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("[important]")
+                && j["report"].as_str().unwrap_or_default().trim().is_empty()
+        }))
+    }
+
+    /// Whether a goal in `cwd` whose group worked on `branch` has an unanswered important finding (a Local PR's merge).
+    async fn unanswered_on(&self, cwd: &str, branch: &str) -> Result<bool, AppError> {
+        let goals: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT g.id FROM goals g JOIN goal_groups gg ON gg.goal_id = g.id \
+             WHERE g.cwd = ? AND gg.branch = ?",
+        )
+        .bind(cwd)
+        .bind(branch)
+        .fetch_all(&self.pool)
+        .await?;
+        for g in goals {
+            if self.unanswered(&g).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// A wire agent as a pick: `None` stays none; one must be in the pool now (its CLI and trimmed model).
@@ -992,6 +1015,16 @@ impl HandleCall<goal::AddWork> for GoalsServer {
         }
         self.run_queue(me).await;
         Reply::now(r)
+    }
+}
+
+impl HandleCall<goal::Unanswered> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        goal::Unanswered { cwd, branch }: goal::Unanswered,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::Unanswered> {
+        Reply::now(self.unanswered_on(&cwd, &branch).await)
     }
 }
 

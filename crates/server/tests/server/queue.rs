@@ -434,3 +434,71 @@ async fn a_snooze_past_the_calendar_fails_and_the_queue_lives() {
         .await;
     assert!(rows(&s).contains(&u1), "The queue still answers");
 }
+
+/// Opens Local PR 1 (feature into main) in a new repository under `dir`: its url in the queue.
+async fn local_pr(a: &Anvil, dir: &std::path::Path) -> (std::path::PathBuf, String) {
+    let repo = crate::local_prs::repo(dir);
+    let path = repo.display().to_string();
+    a.call(
+        "LocalService/CreateLocalPr",
+        json!({"path": path, "head": "feature", "base": "main", "title": "Feature", "body": ""}),
+    )
+    .await;
+    (repo, format!("local:{path}#1"))
+}
+
+#[tokio::test]
+async fn a_local_pr_is_listed_with_no_sign_in_and_leaves_once_merged() {
+    let dir = tempfile::tempdir().unwrap();
+    let (now, _) = clock(NOW);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    a.snapshot(|s| s["sync"]["status"] == "paused").await;
+    let (repo, url) = local_pr(&a, dir.path()).await;
+    a.snapshot(has(&url)).await;
+
+    let path = repo.display().to_string();
+    let pr = json!({"local": {"path": path}, "index": 1});
+    let head = crate::local_prs::git(&repo, &["rev-parse", "feature"]);
+    a.call(
+        "PrService/SubmitReview",
+        json!({"pr": pr, "event": "approve", "body": "", "headSha": head}),
+    )
+    .await;
+    a.call(
+        "PrService/RunPrAction",
+        json!({"pr": pr, "kind": "merge", "headSha": head, "method": "squash"}),
+    )
+    .await;
+    // Nothing left and no sign-in: the queue asks to sign in again.
+    a.snapshot(|s| s["sync"]["status"] == "paused" && !rows(s).contains(&url))
+        .await;
+}
+
+#[tokio::test]
+async fn a_failing_forgejo_leaves_local_prs_listed_with_its_failure_as_a_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let (now, _) = clock(NOW);
+    let a = anvil(&dir.path().join("a.db"), now).await;
+    // Signed in to a Forgejo nobody answers on.
+    let dead = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", l.local_addr().unwrap())
+    };
+    for (k, v) in [
+        ("forgejo_base_url", dead.as_str()),
+        ("forgejo_token", TOKEN),
+    ] {
+        sqlx::query("INSERT INTO settings (key, value) VALUES (?, ?)")
+            .bind(k)
+            .bind(v)
+            .execute(&a.actors.pool)
+            .await
+            .unwrap();
+    }
+    let (_, url) = local_pr(&a, dir.path()).await;
+    let s = a
+        .snapshot(|s| rows(s).contains(&url) && s["sync"]["status"] == "error")
+        .await;
+    let message = s["sync"]["message"].as_str().unwrap();
+    assert!(message.starts_with("Forgejo: "), "{message}");
+}

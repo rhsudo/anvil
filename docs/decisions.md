@@ -975,3 +975,32 @@ in three stages, plan, act and review, a one-shot the same as any group (.ai/pla
   decides.
 - *Known limit:* the dock doesn't follow from the plan session to the session that builds it; the goal page's Open
   session reaches it.
+
+## Local PRs (decided 2026-12-17; goal "Local PRs: a branch and its base, recorded")
+
+A pull request needs no forge: a head branch and its base, in one repository on this machine, recorded in Anvil's
+database only (Invariant 10). Nothing is written to the repository but the merge itself.
+- *Behind the forge trait:* `forge/local.rs` (`LocalForge`) implements `Forge` as Forgejo does, and `RepoForge::Local`
+  joins the match. A PR key is the repository's path with no mode (`local::review_key`), its url `local:<path>#<n>`;
+  the PR page, comments, reviews, actions and the queue reach it through the same calls as a Forgejo PR. It speaks
+  Forgejo's JSON shapes, so the core parsers (`commits_from_forgejo`, `forgejo_timeline::feedback`, `methods`) read it
+  unchanged. `Configured` always lists Local after Forgejo; a `local:` key always resolves to Local.
+- *One actor:* `local::prs::LocalPrs` owns `local_prs`, `local_pr_reviews` and `local_pr_sync` (migration 0057).
+  States are `LocalPrState` (open, merged, closed); a review's event is the core `ReviewEvent`. The PR's author is the
+  head commit's Git author, so the reader (`local`) can approve it.
+- *Squash by plumbing:* `git merge-tree --write-tree base head` (a conflict refuses: "does not merge cleanly"), then
+  `commit-tree -p base` with the PR's title (and message). A base not checked out moves with
+  `update-ref <new> <old>` (refused if it moved meanwhile); a checked-out base needs a clean tree and moves with
+  `merge --ff-only`, so the worktree follows. The head must still be the sha the reader merged at.
+- *Gates, in order* (`anvil_core::local::pr::gates`): open; not WIP; approved at head (the reader's last non-comment
+  review is Approve, on the current head); no unanswered finding (`Goals::unanswered`: the goal group on this branch);
+  checks not blocking. A refusal names the first that fails ("Not merged: …"); the sidebar shows it as Merge's reason.
+  Until "Local checks" (issue d91b8a40) no checks run, and the checks gate passes saying "No checks ran".
+- *No call cycle:* Merge replies off the actor's loop (`Reply::off`), asks Goals, then sends the squash back to the
+  actor, which re-checks the state and head before moving the base.
+- *Always sync:* a per-repository switch. After a merge it pushes the base and every open PR's head to each remote,
+  never forced; each remote's result is returned with the merge, not logged.
+- *The queue:* syncs every configured forge, Local first. Local PRs list with no sign-in; a Forgejo failure (or no
+  sign-in) leaves them listed with the failure as a warning ("Forgejo: …"). With no Local PR, the queue pauses as before.
+- *Limits:* `push_branch`, CI jobs, labels, assignees and the point of contact's `merge_pr` (issue edb96a4d) are
+  Forgejo-only, and refused on Local in words.

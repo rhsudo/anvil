@@ -23,6 +23,13 @@ impl ReviewEvent {
             Self::Comment => "COMMENT",
         }
     }
+
+    /// The event Forgejo's name stands for.
+    pub fn from_forgejo(s: &str) -> Option<Self> {
+        [Self::Approve, Self::RequestChanges, Self::Comment]
+            .into_iter()
+            .find(|e| e.forgejo() == s)
+    }
 }
 
 /// A comment waiting to be posted, with the head it was written on.

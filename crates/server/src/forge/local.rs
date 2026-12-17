@@ -1,0 +1,1014 @@
+//! The Local forge (issue ea8ea532): PRs between two branches of a repository on this machine, with no remote. Their
+//! records and reviews are the `LocalPrs` actor's; code is read from Git. It speaks the forge's JSON, so the readers in
+//! `anvil_core` take it as they take Forgejo's. Local runs no checks yet ("Local checks", d91b8a40): its CI documents
+//! are empty, and what needs a remote is refused in words.
+
+use std::collections::HashMap;
+
+use serde_json::{Value, json};
+
+use anvil_core::local::pr::{LocalPrState, refusal};
+use anvil_core::pr::actions::wip_title;
+use anvil_core::pr::base_ci::{BaseCi, Merge};
+use anvil_core::pr::review_threads::ReviewComment;
+use anvil_core::pr::review_write::{ReviewEvent, ReviewPlan};
+use anvil_core::queue::signals::{Checks, ChecksState, HeadActors, Readiness, SignalReview};
+use anvil_core::workbench::{PrState, ReviewMember, Role, ms_iso};
+
+use super::{
+    ActionSources, BaseRules, BranchCommit, Cached, Candidates, Discovered, ForgeError, Found,
+    MergeMethod, PrWrite, Prefs, SummarySources,
+};
+use crate::actors::AppError;
+use crate::local::prs::{self, LocalPr, LocalPrs, StoredReview};
+use crate::local::{LOCAL_ACCOUNT, LocalRef, git_text, parse_key};
+use crate::otp::Handle;
+
+/// The Local forge: the actor that keeps Local PRs.
+#[derive(Clone)]
+pub struct LocalForge {
+    pub prs: Handle<LocalPrs>,
+}
+
+const PREFIX: &str = "local:";
+
+/// The repository key a Local PR's calls carry: a local review key for the main checkout.
+pub fn repo_key(path: &str) -> String {
+    LocalRef {
+        path: path.to_owned(),
+        mode: String::new(),
+        base: String::new(),
+    }
+    .key()
+}
+
+/// A Local PR's page: `local:<main checkout>#<number>`.
+pub fn pr_url(path: &str, number: u64) -> String {
+    format!("{PREFIX}{path}#{number}")
+}
+
+/// The main checkout and number a Local PR's url names.
+pub fn parse_pr_url(url: &str) -> Option<(String, u64)> {
+    let (path, n) = url.strip_prefix(PREFIX)?.rsplit_once('#')?;
+    Some((path.to_owned(), n.parse().ok()?))
+}
+
+fn refused(e: AppError) -> ForgeError {
+    match e {
+        AppError::Host(_, f) => ForgeError::Host(f),
+        AppError::Invalid(s) | AppError::Precondition(s) => ForgeError::Refused(s),
+        AppError::Db(e) => ForgeError::Refused(e.to_string()),
+    }
+}
+
+fn no(what: &str) -> ForgeError {
+    ForgeError::Refused(what.to_owned())
+}
+
+/// The folder a repository key names.
+fn path_of(repo: &str) -> Result<String, ForgeError> {
+    parse_key(repo)
+        .map(|r| r.path)
+        .ok_or_else(|| no(&format!("{repo} is not a local repository.")))
+}
+
+async fn git(path: &str, args: &[&str]) -> Result<String, ForgeError> {
+    git_text(path, args).await.map_err(refused)
+}
+
+/// Where the PR's head left its base: what its diff and commits start from.
+async fn merge_base(pr: &LocalPr) -> Result<String, ForgeError> {
+    git(&pr.repo, &["merge-base", &pr.base, &pr.head]).await
+}
+
+/// The PR's line and file counts, as Forgejo gives them: `base...head`, a binary file counting no lines.
+async fn numstat(repo: &str, base: &str, head: &str) -> (Option<u64>, Option<u64>, Option<u64>) {
+    let Ok(out) = git(
+        repo,
+        &["diff", "--numstat", &format!("{base}...{head}"), "--"],
+    )
+    .await
+    else {
+        return (None, None, None);
+    };
+    let (mut a, mut d, mut n) = (0u64, 0u64, 0u64);
+    for line in out.lines() {
+        let mut cols = line.split('\t');
+        a += cols.next().and_then(|c| c.parse().ok()).unwrap_or(0);
+        d += cols.next().and_then(|c| c.parse().ok()).unwrap_or(0);
+        n += 1;
+    }
+    (Some(a), Some(d), Some(n))
+}
+
+/// Whether the head merges into the base with no conflict.
+async fn merges_cleanly(pr: &LocalPr) -> bool {
+    git(
+        &pr.repo,
+        &["merge-tree", "--write-tree", &pr.base, &pr.head],
+    )
+    .await
+    .is_ok()
+}
+
+fn review_json(r: &StoredReview) -> Value {
+    json!({
+        "id": r.id,
+        "user": {"login": LOCAL_ACCOUNT},
+        "state": r.event.forgejo(),
+        "body": r.body,
+        "commit_id": r.head_sha,
+        "submitted_at": ms_iso(r.at_ms),
+        "dismissed": false,
+        "official": true,
+        "stale": false,
+        "comments_count": r.comments.as_array().map_or(0, Vec::len),
+        "html_url": "",
+    })
+}
+
+/// A commit as Forgejo lists it, from `git log`'s fields.
+fn commit_json(f: &[&str]) -> Value {
+    let [
+        sha,
+        parents,
+        author,
+        authored,
+        committer,
+        committed,
+        message,
+    ] = f[..]
+    else {
+        return Value::Null;
+    };
+    json!({
+        "sha": sha,
+        "html_url": "",
+        "commit": {
+            "message": message.trim_end(),
+            "author": {"name": author, "date": authored},
+            "committer": {"name": committer, "date": committed},
+        },
+        "parents": parents.split(' ').filter(|p| !p.is_empty()).map(|p| json!({"sha": p})).collect::<Vec<_>>(),
+    })
+}
+
+/// The commits in `range`, newest first, as Forgejo lists them.
+async fn commits(path: &str, range: &str) -> Result<Vec<Value>, ForgeError> {
+    let out = git(
+        path,
+        &[
+            "log",
+            "--topo-order",
+            "-n250",
+            "--format=%H%x00%P%x00%an%x00%aI%x00%cn%x00%cI%x00%B%x1e",
+            range,
+            "--",
+        ],
+    )
+    .await?;
+    Ok(out
+        .split('\x1e')
+        .map(|rec| rec.trim_start_matches('\n'))
+        .filter(|rec| !rec.is_empty())
+        .map(|rec| commit_json(&rec.splitn(7, '\0').collect::<Vec<_>>()))
+        .filter(|c| !c.is_null())
+        .collect())
+}
+
+impl LocalForge {
+    async fn get(&self, repo: &str, number: u64) -> Result<LocalPr, ForgeError> {
+        // PRs are kept under the main checkout (as `Create` keeps them); a key may name one of its worktrees.
+        let path = path_of(repo)?;
+        let repo = prs::main_checkout(&path).await.unwrap_or(path);
+        self.prs
+            .send(prs::Get { repo, number })
+            .await
+            .map_err(prs::down)
+            .and_then(|r| r)
+            .map_err(refused)
+    }
+
+    async fn reviews(&self, pr: &LocalPr) -> Result<Vec<StoredReview>, ForgeError> {
+        self.prs
+            .send(prs::Reviews {
+                repo: pr.repo.clone(),
+                number: pr.number,
+            })
+            .await
+            .map_err(prs::down)
+            .and_then(|r| r)
+            .map_err(refused)
+    }
+
+    /// The PR as the queue and the PR page hold one.
+    async fn member(&self, pr: &LocalPr, role: Role) -> Result<ReviewMember, ForgeError> {
+        let open = pr.state == LocalPrState::Open;
+        let head_sha = match open {
+            true => prs::branch_sha(&pr.repo, &pr.head).await.map_err(refused)?,
+            // A finished PR's head branch may be gone.
+            false => prs::branch_sha(&pr.repo, &pr.head)
+                .await
+                .unwrap_or_default(),
+        };
+        let base_sha = prs::branch_sha(&pr.repo, &pr.base)
+            .await
+            .unwrap_or_default();
+        // The head commit's Git author: the local account is the reviewer, and Anvil refuses an approval of one's own
+        // PR as Forgejo does.
+        let author = match head_sha.is_empty() {
+            true => String::new(),
+            false => git(&pr.repo, &["show", "-s", "--format=%an", &head_sha, "--"])
+                .await
+                .unwrap_or_default(),
+        };
+        let mergeable = match open {
+            true => Some(merges_cleanly(pr).await),
+            false => None,
+        };
+        let (additions, deletions, files) = match head_sha.is_empty() || base_sha.is_empty() {
+            true => (None, None, None),
+            false => numstat(&pr.repo, &base_sha, &head_sha).await,
+        };
+        Ok(ReviewMember {
+            url: pr_url(&pr.repo, pr.number),
+            number: pr.number,
+            repo: std::path::Path::new(&pr.repo)
+                .file_name()
+                .map_or_else(|| pr.repo.clone(), |n| n.to_string_lossy().into_owned()),
+            role,
+            title: pr.title.clone(),
+            description: pr.body.clone(),
+            author,
+            base_branch: pr.base.clone(),
+            head_branch: pr.head.clone(),
+            base_sha,
+            head_sha,
+            merged: pr.state == LocalPrState::Merged,
+            state: match open {
+                true => PrState::Open,
+                false => PrState::Closed,
+            },
+            created_at: ms_iso(pr.created_ms),
+            updated_at: ms_iso(pr.updated_ms),
+            mergeable,
+            is_draft: wip_title(&pr.title, false) != pr.title,
+            additions,
+            deletions,
+            changed_file_count: files,
+            ..Default::default()
+        })
+    }
+
+    async fn open_members(&self, repo: Option<String>) -> Result<Vec<ReviewMember>, ForgeError> {
+        let list = self
+            .prs
+            .send(prs::List { repo, open: true })
+            .await
+            .map_err(prs::down)
+            .and_then(|r| r)
+            .map_err(refused)?;
+        let mut out = vec![];
+        for pr in &list {
+            out.push(self.member(pr, Role::Watched).await?);
+        }
+        Ok(out)
+    }
+
+    /// Why the gates hold a merge now, if they do.
+    async fn held(&self, pr: &LocalPr) -> Result<Option<String>, ForgeError> {
+        let gates = self
+            .prs
+            .send(prs::Gates {
+                repo: pr.repo.clone(),
+                number: pr.number,
+            })
+            .await
+            .map_err(prs::down)
+            .and_then(|r| r)
+            .map_err(refused)?;
+        Ok(refusal(&gates))
+    }
+
+    fn pull_json(member: &ReviewMember) -> Value {
+        json!({
+            "number": member.number,
+            "html_url": member.url,
+            "title": member.title,
+            "body": member.description,
+            "user": {"login": member.author},
+            "state": if member.state == PrState::Open { "open" } else { "closed" },
+            "merged": member.merged,
+            "draft": member.is_draft,
+            "mergeable": member.mergeable,
+            "base": {"ref": member.base_branch, "sha": member.base_sha},
+            "head": {"ref": member.head_branch, "sha": member.head_sha},
+            "milestone": null,
+            "labels": [],
+            "assignees": [],
+            "requested_reviewers": [],
+        })
+    }
+}
+
+impl super::Forge for LocalForge {
+    async fn account(&self) -> Result<String, ForgeError> {
+        Ok(LOCAL_ACCOUNT.into())
+    }
+
+    /// Every open Local PR, as watched members.
+    async fn discover(&self, _: &Prefs, _: i64) -> Result<Discovered, ForgeError> {
+        let list = self
+            .prs
+            .send(prs::List {
+                repo: None,
+                open: true,
+            })
+            .await
+            .map_err(prs::down)
+            .and_then(|r| r)
+            .map_err(refused)?;
+        let (mut members, mut warnings) = (vec![], vec![]);
+        // One PR that can't be read (its folder moved, its branch deleted) is a warning; the others still list.
+        for pr in &list {
+            match self.member(pr, Role::Author).await {
+                Ok(m) => members.push(m),
+                Err(e) => warnings.push(format!("Local PR #{} in {}: {e}", pr.number, pr.repo)),
+            }
+        }
+        Ok((vec![], members, warnings))
+    }
+
+    async fn refresh(
+        &self,
+        _: &str,
+        _: Vec<Found>,
+        watched: Vec<ReviewMember>,
+        _: &HashMap<String, Cached>,
+        _: &Prefs,
+        _: i64,
+    ) -> Result<Vec<Cached>, ForgeError> {
+        Ok(watched
+            .into_iter()
+            .map(|member| Cached {
+                member,
+                signals: None,
+            })
+            .collect())
+    }
+
+    async fn base_ci(&self, _: &str, _: &[String], _: &[BaseCi], _: i64) -> Vec<BaseCi> {
+        vec![]
+    }
+
+    async fn list_open_prs(&self, repo: &str) -> Result<Vec<ReviewMember>, ForgeError> {
+        self.open_members(Some(path_of(repo)?)).await
+    }
+
+    async fn pull(&self, repo: &str, number: u64, role: Role) -> Result<ReviewMember, ForgeError> {
+        let pr = self.get(repo, number).await?;
+        self.member(&pr, role).await
+    }
+
+    async fn pull_with_base(
+        &self,
+        repo: &str,
+        number: u64,
+        role: Role,
+    ) -> Result<(ReviewMember, String), ForgeError> {
+        let pr = self.get(repo, number).await?;
+        Ok((self.member(&pr, role).await?, merge_base(&pr).await?))
+    }
+
+    async fn pull_text(&self, repo: &str, number: u64) -> Result<(String, String), ForgeError> {
+        let pr = self.get(repo, number).await?;
+        Ok((pr.title, pr.body))
+    }
+
+    async fn create_pull(
+        &self,
+        repo: &str,
+        head: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<(i64, String), ForgeError> {
+        let pr = self
+            .prs
+            .send(prs::Create {
+                repo: path_of(repo)?,
+                head: head.into(),
+                base: base.into(),
+                title: title.into(),
+                body: body.into(),
+            })
+            .await
+            .map_err(prs::down)
+            .and_then(|r| r)
+            .map_err(refused)?;
+        Ok((pr.number as i64, pr_url(&pr.repo, pr.number)))
+    }
+
+    async fn write(&self, repo: &str, number: u64, write: PrWrite) -> Result<(), ForgeError> {
+        let pr = self.get(repo, number).await?;
+        let sent = match write {
+            PrWrite::Edit(e) => {
+                if e.assignees.is_some() || e.milestone.is_some() {
+                    return Err(no("Local PRs have no assignees or milestones."));
+                }
+                if e.title.is_some() || e.body.is_some() {
+                    self.prs
+                        .send(prs::Edit {
+                            repo: pr.repo.clone(),
+                            number,
+                            title: e.title,
+                            body: e.body,
+                        })
+                        .await
+                        .map_err(prs::down)
+                        .and_then(|r| r)
+                        .map_err(refused)?;
+                }
+                match e.state {
+                    Some(s) => self
+                        .prs
+                        .send(prs::SetState {
+                            repo: pr.repo,
+                            number,
+                            state: match s {
+                                PrState::Open => LocalPrState::Open,
+                                PrState::Closed => LocalPrState::Closed,
+                            },
+                        })
+                        .await
+                        .map_err(prs::down)
+                        .and_then(|r| r),
+                    None => Ok(()),
+                }
+            }
+            PrWrite::Merge {
+                method,
+                title,
+                message,
+                head_sha,
+                delete_branch,
+                when_checks_succeed,
+            } => {
+                if method != MergeMethod::Squash {
+                    return Err(no("Local PRs merge by squash only."));
+                }
+                if when_checks_succeed {
+                    return Err(no("Local PRs run no checks yet: merge it now instead."));
+                }
+                if delete_branch {
+                    return Err(no(
+                        "Local PRs keep their head branch: merge without deleting it.",
+                    ));
+                }
+                self.prs
+                    .send(prs::Merge {
+                        repo: pr.repo,
+                        number,
+                        head_sha,
+                        title,
+                        message,
+                    })
+                    .await
+                    .map_err(prs::down)
+                    .and_then(|r| r)
+                    // shortcut: an "always sync" push that failed is not shown; the merge stands, and the reader
+                    // pushes. Show it once the PR page has a place for it.
+                    .map(drop)
+            }
+            PrWrite::CancelAutoMerge => {
+                return Err(no("Local PRs have no auto-merge."));
+            }
+            PrWrite::Update(_) => {
+                return Err(no(
+                    "Update the head branch in Git: merge or rebase its base into it.",
+                ));
+            }
+            PrWrite::Comment(_) => {
+                return Err(no(
+                    "Local PRs keep no conversation comments yet: post a review instead.",
+                ));
+            }
+            PrWrite::RequestReviewers(_) | PrWrite::RemoveReviewers(_) => {
+                return Err(no("Local PRs have no reviewers but you."));
+            }
+            PrWrite::AddLabels(_) | PrWrite::RemoveLabel(_) => {
+                return Err(no("Local PRs have no labels."));
+            }
+            PrWrite::DeleteBranch { .. } => {
+                return Err(no("Delete a Local PR's head branch in Git."));
+            }
+        };
+        sent.map_err(refused)
+    }
+
+    async fn pull_diff(&self, repo: &str, number: u64) -> Result<String, ForgeError> {
+        let pr = self.get(repo, number).await?;
+        let from = merge_base(&pr).await?;
+        let head = prs::branch_sha(&pr.repo, &pr.head).await.map_err(refused)?;
+        crate::local::diff(&pr.repo, &[from, head])
+            .await
+            .map_err(refused)
+    }
+
+    async fn pull_commits(&self, repo: &str, number: u64) -> Result<Vec<Value>, ForgeError> {
+        let pr = self.get(repo, number).await?;
+        let from = merge_base(&pr).await?;
+        commits(&pr.repo, &format!("{from}..refs/heads/{}", pr.head)).await
+    }
+
+    async fn commit_diff(&self, repo: &str, sha: &str) -> Result<String, ForgeError> {
+        let path = path_of(repo)?;
+        let r = LocalRef {
+            path: path.clone(),
+            mode: String::new(),
+            base: String::new(),
+        };
+        let parent = crate::local::commit_of(&path, &format!("{sha}^1")).await;
+        crate::local::commit_diff(&r, sha, parent.as_deref())
+            .await
+            .map_err(refused)
+    }
+
+    async fn raw_file(&self, repo: &str, path: &str, sha: &str) -> Result<String, ForgeError> {
+        let r = LocalRef {
+            path: path_of(repo)?,
+            mode: String::new(),
+            base: String::new(),
+        };
+        crate::local::read_text(&r, path, sha)
+            .await
+            .map_err(refused)
+    }
+
+    async fn branch_head(&self, repo: &str, branch: &str) -> Result<String, ForgeError> {
+        prs::branch_sha(&path_of(repo)?, branch)
+            .await
+            .map_err(refused)
+    }
+
+    async fn branch_exists(&self, repo: &str, branch: &str) -> Result<bool, ForgeError> {
+        Ok(prs::branch_sha(&path_of(repo)?, branch).await.is_ok())
+    }
+
+    async fn branch_commits(
+        &self,
+        repo: &str,
+        branch: &str,
+        since: Option<&str>,
+    ) -> Result<Vec<BranchCommit>, ForgeError> {
+        let path = path_of(repo)?;
+        let tip = prs::branch_sha(&path, branch).await.map_err(refused)?;
+        let range = match since {
+            Some(s) => format!("{s}..{tip}"),
+            None => tip,
+        };
+        Ok(commits(&path, &range)
+            .await?
+            .iter()
+            .map(|c| BranchCommit {
+                sha: c["sha"].as_str().unwrap_or_default().into(),
+                title: c["commit"]["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .into(),
+                url: String::new(),
+            })
+            .collect())
+    }
+
+    /// The default branch as a local branch: `origin/main` names `main`.
+    async fn default_branch(&self, repo: &str) -> Result<String, ForgeError> {
+        let path = path_of(repo)?;
+        let found = crate::local::default_branch(&path)
+            .await
+            .ok_or_else(|| no("No default branch found here."))?;
+        for name in [found.as_str(), found.split_once('/').map_or("", |s| s.1)] {
+            if !name.is_empty() && prs::branch_sha(&path, name).await.is_ok() {
+                return Ok(name.to_owned());
+            }
+        }
+        Err(no(&format!("{found} has no local branch here.")))
+    }
+
+    async fn push_branch(&self, _: &str, _: &str, _: &str, _: &str) -> Result<(), ForgeError> {
+        Err(no(
+            "Local has no remote to push to; the goal flow on Local adds it.",
+        ))
+    }
+
+    async fn action_runs(&self, _: &str, _: &str) -> Result<Vec<Value>, ForgeError> {
+        Ok(vec![])
+    }
+
+    async fn run_jobs(&self, _: &str, _: &[i64]) -> Result<Vec<Value>, ForgeError> {
+        Ok(vec![])
+    }
+
+    async fn action_job(&self, _: &str, _: i64) -> Result<Value, ForgeError> {
+        Err(no("Local PRs run no checks yet."))
+    }
+
+    async fn job_log(
+        &self,
+        _: &str,
+        _: i64,
+        _: u32,
+        _: Option<u32>,
+    ) -> Result<Vec<u8>, ForgeError> {
+        Err(no("Local PRs run no checks yet."))
+    }
+
+    async fn rerun_job(&self, _: &str, _: i64) -> Result<(), ForgeError> {
+        Err(no("Local PRs run no checks yet."))
+    }
+
+    async fn commit_statuses(&self, _: &str, _: &str) -> Result<Vec<Value>, ForgeError> {
+        Ok(vec![])
+    }
+
+    async fn combined_status(&self, _: &str, _: &str) -> Result<Checks, ForgeError> {
+        Ok(Checks::default())
+    }
+
+    async fn combined_status_json(&self, _: &str, _: &str) -> Result<Value, ForgeError> {
+        Ok(json!({"statuses": []}))
+    }
+
+    async fn head_commit(
+        &self,
+        repo: &str,
+        sha: &str,
+    ) -> Result<(HeadActors, Option<String>), ForgeError> {
+        let out = git(
+            &path_of(repo)?,
+            &["show", "-s", "--format=%an%x00%cn%x00%cI", sha, "--"],
+        )
+        .await?;
+        let f: Vec<&str> = out.splitn(3, '\0').collect();
+        let at = |i: usize| f.get(i).map(|s| s.to_string()).filter(|s| !s.is_empty());
+        Ok((
+            HeadActors {
+                author: at(0),
+                committer: at(1),
+            },
+            at(2),
+        ))
+    }
+
+    async fn merged(&self, repo: &str, number: u64) -> Result<Option<Merge>, ForgeError> {
+        let pr = self.get(repo, number).await?;
+        if pr.state != LocalPrState::Merged {
+            return Ok(None);
+        }
+        Ok(Some(Merge {
+            member: self.member(&pr, Role::Watched).await?,
+            merged_at: pr.merged_ms,
+            merged_by: LOCAL_ACCOUNT.into(),
+            merge_sha: pr.merged_sha.clone(),
+            default_branch: self.default_branch(repo).await.unwrap_or_default(),
+        }))
+    }
+
+    /// The reviews, each with its timeline entry (the Summary lists reviews from there), and the commits.
+    async fn summary_sources(&self, repo: &str, number: u64) -> Result<SummarySources, ForgeError> {
+        let pr = self.get(repo, number).await?;
+        let reviews = self.reviews(&pr).await?;
+        let timeline = reviews
+            .iter()
+            .map(|r| {
+                json!({"id": r.id, "type": "review", "review_id": r.id, "created_at": ms_iso(r.at_ms),
+                       "user": {"login": LOCAL_ACCOUNT}, "html_url": ""})
+            })
+            .collect();
+        Ok(SummarySources {
+            timeline,
+            reviews: reviews.iter().map(review_json).collect(),
+            commits: self.pull_commits(repo, number).await?,
+        })
+    }
+
+    async fn action_sources(&self, repo: &str, number: u64) -> Result<ActionSources, ForgeError> {
+        let pr = self.get(repo, number).await?;
+        let member = self.member(&pr, Role::Watched).await?;
+        let reviews = self.reviews(&pr).await?;
+        let default = self.default_branch(repo).await.unwrap_or_default();
+        Ok(ActionSources {
+            pull: Self::pull_json(&member),
+            repo: json!({
+                "allow_squash_merge": true,
+                "default_merge_style": "squash",
+                "default_delete_branch_after_merge": false,
+                "permissions": {"push": true, "admin": true, "pull": true},
+                "archived": false,
+                "default_branch": default,
+            }),
+            reviews: reviews.iter().map(review_json).collect(),
+            timeline: vec![],
+            held: match pr.state {
+                LocalPrState::Open => self.held(&pr).await?,
+                _ => None,
+            },
+        })
+    }
+
+    async fn base_rules(&self, _: &str, _: &str) -> Result<BaseRules, ForgeError> {
+        Ok(BaseRules {
+            required_approvals: 1,
+            can_merge: true,
+            must_be_current: false,
+        })
+    }
+
+    async fn behind_by(&self, member: &ReviewMember) -> Option<u32> {
+        let (path, _) = parse_pr_url(&member.url)?;
+        let range = format!(
+            "refs/heads/{}..refs/heads/{}",
+            member.head_branch, member.base_branch
+        );
+        git(&path, &["rev-list", "--count", &range])
+            .await
+            .ok()?
+            .parse()
+            .ok()
+    }
+
+    /// What the queue and the PR page show of the gates they can see: approval and WIP. The actor's gates decide the
+    /// merge.
+    fn readiness(
+        &self,
+        member: &ReviewMember,
+        opinions: &[SignalReview],
+        checks: ChecksState,
+        _: BaseRules,
+        behind_by: Option<u32>,
+    ) -> Readiness {
+        let has = |state: &str| opinions.iter().any(|o| o.state == state);
+        let review_decision = if has("CHANGES_REQUESTED") {
+            "CHANGES_REQUESTED"
+        } else if has("APPROVED") {
+            "APPROVED"
+        } else {
+            "REVIEW_REQUIRED"
+        };
+        let (mergeable, merge_state) = match member.mergeable {
+            Some(true) if member.is_draft || review_decision != "APPROVED" => {
+                ("MERGEABLE", "BLOCKED")
+            }
+            Some(true) if checks == ChecksState::Failure => ("MERGEABLE", "UNSTABLE"),
+            Some(true) => ("MERGEABLE", "CLEAN"),
+            Some(false) => ("CONFLICTING", "DIRTY"),
+            None => ("UNKNOWN", "UNKNOWN"),
+        };
+        Readiness {
+            state: match (member.merged, member.state) {
+                (true, _) => "MERGED",
+                (false, PrState::Closed) => "CLOSED",
+                _ => "OPEN",
+            }
+            .into(),
+            is_draft: member.is_draft,
+            mergeable: mergeable.into(),
+            merge_state: merge_state.into(),
+            review_decision: Some(review_decision.into()),
+            base_branch: member.base_branch.clone(),
+            base_sha: member.base_sha.clone(),
+            behind_by,
+            merge_queue: false,
+            queue_state: None,
+        }
+    }
+
+    async fn candidates(&self, _: &str) -> Result<Candidates, ForgeError> {
+        Ok(Candidates {
+            reviewers: vec![],
+            assignees: vec![],
+            labels: vec![],
+            milestones: vec![],
+        })
+    }
+
+    async fn review_comments(
+        &self,
+        repo: &str,
+        number: u64,
+    ) -> Result<Vec<ReviewComment>, ForgeError> {
+        let pr = self.get(repo, number).await?;
+        let mut out = vec![];
+        for r in self.reviews(&pr).await? {
+            for (i, c) in r.comments.as_array().into_iter().flatten().enumerate() {
+                let new = c["new_position"].as_u64().unwrap_or(0);
+                let old = c["old_position"].as_u64().unwrap_or(0);
+                out.push(ReviewComment {
+                    id: r.id * 10_000 + i as i64,
+                    review_id: r.id,
+                    author: LOCAL_ACCOUNT.into(),
+                    body: c["body"].as_str().unwrap_or_default().into(),
+                    created_at: ms_iso(r.at_ms),
+                    path: c["path"].as_str().unwrap_or_default().into(),
+                    side: if new > 0 {
+                        anvil_core::diff::gaps::Side::After
+                    } else {
+                        anvil_core::diff::gaps::Side::Before
+                    },
+                    line: u32::try_from(if new > 0 { new } else { old }).unwrap_or_default(),
+                    diff_hunk: String::new(),
+                    resolver: None,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Keeps the review: an approval at the head is what the merge's gate reads.
+    async fn create_review(
+        &self,
+        repo: &str,
+        number: u64,
+        plan: &ReviewPlan,
+        head_sha: &str,
+    ) -> Result<String, ForgeError> {
+        let pr = self.get(repo, number).await?;
+        let event = ReviewEvent::from_forgejo(plan.event)
+            .ok_or_else(|| no(&format!("Unknown review event {}.", plan.event)))?;
+        let comments: Vec<Value> = plan
+            .comments
+            .iter()
+            .map(|c| {
+                json!({"path": c.path, "body": c.body, "new_position": c.new_position,
+                       "old_position": c.old_position})
+            })
+            .collect();
+        self.prs
+            .send(prs::AddReview {
+                repo: pr.repo.clone(),
+                number,
+                event,
+                body: plan.body.clone(),
+                comments: Value::Array(comments),
+                head_sha: head_sha.into(),
+            })
+            .await
+            .map_err(prs::down)
+            .and_then(|r| r)
+            .map_err(refused)?;
+        Ok(pr_url(&pr.repo, number))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::process::Command;
+
+    use anvil_core::pr::actions::{methods, reviewer_verdicts};
+    use anvil_core::pr::commits::commits_from_forgejo;
+
+    use super::*;
+    use crate::forge::{Forge, RepoForge, forge_for};
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "init.defaultBranch=main"])
+            .args(args)
+            .env_remove("GIT_DIR")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    /// `main` with a.txt; `feature` changes it in one commit; on `main`.
+    fn repo(dir: &Path) -> String {
+        let r = dir.join("repo");
+        std::fs::create_dir(&r).unwrap();
+        git(&r, &["init", "-q"]);
+        git(&r, &["config", "user.name", "T"]);
+        git(&r, &["config", "user.email", "t@example.com"]);
+        std::fs::write(r.join("a.txt"), "a1\n").unwrap();
+        git(&r, &["add", "."]);
+        git(&r, &["commit", "-qm", "base"]);
+        git(&r, &["checkout", "-qb", "feature"]);
+        std::fs::write(r.join("a.txt"), "a2\n").unwrap();
+        git(&r, &["commit", "-qam", "Change a\n\nBecause."]);
+        git(&r, &["checkout", "-q", "main"]);
+        r.display().to_string()
+    }
+
+    #[tokio::test]
+    async fn a_local_pr_through_the_trait_with_no_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = repo(dir.path());
+        let pool = crate::open_db(&dir.path().join("a.db")).await.unwrap();
+        let actors = crate::start_actors(pool, std::time::Duration::from_secs(60))
+            .await
+            .unwrap();
+        let key = repo_key(&path);
+        let f = forge_for(&actors.forges, &key).await.unwrap();
+        assert!(matches!(f, RepoForge::Local(_)), "{f:?}");
+        assert_eq!(f.account().await.unwrap(), "local");
+
+        let (n, url) = f
+            .create_pull(&key, "feature", "main", "Feature", "Why.")
+            .await
+            .unwrap();
+        assert_eq!((n, url.as_str()), (1, format!("local:{path}#1").as_str()));
+        let (member, base) = f.pull_with_base(&key, 1, Role::Watched).await.unwrap();
+        assert_eq!(
+            (
+                member.title.as_str(),
+                member.head_branch.as_str(),
+                member.base_branch.as_str()
+            ),
+            ("Feature", "feature", "main")
+        );
+        assert_eq!(
+            member.head_sha,
+            git(Path::new(&path), &["rev-parse", "feature"])
+        );
+        assert_eq!(base, git(Path::new(&path), &["rev-parse", "main"]));
+        assert_eq!(member.mergeable, Some(true));
+        // a1 -> a2: one line in, one out, one file.
+        assert_eq!(
+            (
+                member.additions,
+                member.deletions,
+                member.changed_file_count
+            ),
+            (Some(1), Some(1), Some(1))
+        );
+        assert!(f.pull_diff(&key, 1).await.unwrap().contains("+a2"));
+        let commits = commits_from_forgejo(&f.pull_commits(&key, 1).await.unwrap());
+        assert_eq!(commits.len(), 1);
+        assert_eq!(
+            (
+                commits[0].subject.as_str(),
+                commits[0].body.as_str(),
+                commits[0].author.as_str()
+            ),
+            ("Change a", "Because.", "T")
+        );
+        assert_eq!(commits[0].parents, std::slice::from_ref(&base));
+
+        // Squash only, and held until approved.
+        let s = f.action_sources(&key, 1).await.unwrap();
+        let m: Vec<&str> = methods(&s.repo).iter().map(|m| m.id).collect();
+        assert_eq!(m, ["squash"]);
+        assert!(s.held.unwrap().contains("needs your approval"));
+        let merge = || PrWrite::Merge {
+            method: MergeMethod::Squash,
+            title: String::new(),
+            message: String::new(),
+            head_sha: member.head_sha.clone(),
+            delete_branch: false,
+            when_checks_succeed: false,
+        };
+        assert!(f.write(&key, 1, merge()).await.is_err());
+
+        let plan = ReviewPlan {
+            event: ReviewEvent::Approve.forgejo(),
+            body: "Good.".into(),
+            comments: vec![],
+            folded: 0,
+        };
+        f.create_review(&key, 1, &plan, &member.head_sha)
+            .await
+            .unwrap();
+        let s = f.action_sources(&key, 1).await.unwrap();
+        assert_eq!(s.held, None);
+        assert_eq!(
+            reviewer_verdicts(&s.reviews, &[]),
+            [("local".to_string(), "approved")]
+        );
+
+        f.write(&key, 1, merge()).await.unwrap();
+        let after = f.pull(&key, 1, Role::Watched).await.unwrap();
+        assert!(after.merged);
+        let merged = f.merged(&key, 1).await.unwrap().unwrap();
+        assert_eq!(
+            merged.merge_sha,
+            git(Path::new(&path), &["rev-parse", "main"])
+        );
+        assert_eq!(
+            git(Path::new(&path), &["log", "-1", "--format=%B", "main"]),
+            "Feature\n\nWhy."
+        );
+        assert!(f.list_open_prs(&key).await.unwrap().is_empty());
+        // What Local can't do is refused in words, never a panic.
+        assert!(f.push_branch(&path, "main", "x", "y").await.is_err());
+        assert!(f.job_log(&key, 1, 0, None).await.is_err());
+        assert_eq!(f.combined_status(&key, "x").await.unwrap().passed, 0);
+    }
+}

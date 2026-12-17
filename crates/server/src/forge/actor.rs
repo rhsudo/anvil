@@ -10,17 +10,22 @@ use crate::otp::{Ctx, GenServer, Handle, HandleCall, Reply};
 use crate::{casts, requests};
 
 use super::RepoForge;
+use super::local::LocalForge;
 
 pub struct Forges {
     settings: Handle<SettingsActor>,
+    /// The Local forge's PRs.
+    local: Handle<crate::local::prs::LocalPrs>,
     /// The base URL and token the client was built for.
     held: Option<(String, Secret, Client)>,
 }
 
-/// The forges a repository (`owner/name`) is on: none when none is configured.
+/// The forges a repository is on: a local key (`local:…`) is on Local, signed in or not; `owner/name` on Forgejo,
+/// none when it is not configured.
 pub struct ForRepo(pub String);
 
-/// Every configured forge, for work that spans repositories (the queue's sync).
+/// Every configured forge, for work that spans repositories (the queue's sync): Forgejo when signed in, then Local,
+/// always.
 pub struct Configured;
 
 pub mod msg {
@@ -33,14 +38,15 @@ pub mod msg {
 }
 
 impl GenServer for Forges {
-    type Args = Handle<SettingsActor>;
+    type Args = (Handle<SettingsActor>, Handle<crate::local::prs::LocalPrs>);
     type Call = msg::Call;
     type Cast = msg::Cast;
     type Info = ();
 
-    async fn init(settings: Handle<SettingsActor>, _: &Ctx<Self>) -> Result<Self, String> {
+    async fn init((settings, local): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
         Ok(Self {
             settings,
+            local,
             held: None,
         })
     }
@@ -68,16 +74,26 @@ impl Forges {
 }
 
 impl HandleCall<ForRepo> for Forges {
-    async fn handle_call(&mut self, _: ForRepo, _: &Ctx<Self>) -> Reply<Self, ForRepo> {
-        // shortcut: every repository is on the one Forgejo; a local repository (`local::parse_key`) is resolved by its
-        // caller. Match by remote once Local and GitHub forges stand beside it.
+    async fn handle_call(&mut self, ForRepo(repo): ForRepo, _: &Ctx<Self>) -> Reply<Self, ForRepo> {
+        if crate::local::parse_key(&repo).is_some() {
+            return Reply::now(Ok(vec![RepoForge::Local(LocalForge {
+                prs: self.local.clone(),
+            })]));
+        }
+        // shortcut: every `owner/name` is on the one Forgejo. Match by remote once a GitHub forge stands beside it.
         Reply::now(self.resolve().await)
     }
 }
 
 impl HandleCall<Configured> for Forges {
     async fn handle_call(&mut self, _: Configured, _: &Ctx<Self>) -> Reply<Self, Configured> {
-        Reply::now(self.resolve().await)
+        let local = RepoForge::Local(LocalForge {
+            prs: self.local.clone(),
+        });
+        Reply::now(self.resolve().await.map(|mut set| {
+            set.push(local);
+            set
+        }))
     }
 }
 
@@ -101,11 +117,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pool = crate::open_db(&dir.path().join("anvil.db")).await.unwrap();
         let (settings, forges) = (Handle::<SettingsActor>::new(), Handle::<Forges>::new());
+        let local = Handle::<crate::local::prs::LocalPrs>::new();
         let root = Root::start(
             crate::ROOT_FLAGS,
             vec![
                 ChildSpec::worker("settings", &settings, pool.clone()),
-                ChildSpec::worker("forges", &forges, settings.clone()),
+                ChildSpec::worker("forges", &forges, (settings.clone(), local)),
             ],
         )
         .await
@@ -120,7 +137,10 @@ mod tests {
     #[tokio::test]
     async fn none_configured_asks_to_sign_in() {
         let (_dir, _pool, mut root, forges) = start().await;
-        assert!(configured(&forges).await.is_empty());
+        assert!(matches!(
+            configured(&forges).await[..],
+            [RepoForge::Local(_)]
+        ));
         match forge_for(&forges, "o/r").await {
             Err(AppError::Precondition(m)) => {
                 assert_eq!(m, "Sign in to Forgejo to open pull requests.")
@@ -140,8 +160,11 @@ mod tests {
             .await
             .unwrap();
         let set = configured(&forges).await;
-        assert_eq!(set.len(), 1);
-        let RepoForge::Forgejo(c) = &set[0];
+        assert_eq!(set.len(), 2, "Forgejo, then Local");
+        assert!(matches!(set[1], RepoForge::Local(_)));
+        let RepoForge::Forgejo(c) = &set[0] else {
+            panic!("expected Forgejo, got {:?}", set[0]);
+        };
         assert_eq!(c.base(), "https://forge.example");
         assert!(forge_for(&forges, "o/r").await.is_ok());
         root.shutdown().await;
@@ -156,12 +179,15 @@ mod tests {
         crate::actors::put(&pool, "forgejo_token", "t0k3n")
             .await
             .unwrap();
-        assert_eq!(configured(&forges).await.len(), 1);
+        assert_eq!(configured(&forges).await.len(), 2);
         sqlx::query("DELETE FROM settings WHERE key = 'forgejo_token'")
             .execute(&pool)
             .await
             .unwrap();
-        assert!(configured(&forges).await.is_empty());
+        assert!(matches!(
+            configured(&forges).await[..],
+            [RepoForge::Local(_)]
+        ));
         root.shutdown().await;
     }
 }

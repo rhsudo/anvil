@@ -1,0 +1,788 @@
+//! `LocalPrs`: the one owner of Local PRs (issue ea8ea532, "The Local forge"). A Local PR is a head branch and a base
+//! branch in a repository's main checkout, with a title, a description, a state and its reviews, in Anvil's database
+//! only: nothing is written to the repository but the merge itself. The Local forge (`forge/local.rs`) asks it.
+
+use serde_json::Value;
+use sqlx::SqlitePool;
+
+use anvil_core::local::changes::valid_ref_name;
+use anvil_core::local::pr::{Gate, GateInput, LocalPrState, gates, refusal};
+use anvil_core::pr::review_write::ReviewEvent;
+
+use crate::actors::AppError;
+use crate::local::goals::Goals;
+use crate::otp::{Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
+use crate::review::queue::{QueueActor, Resync};
+use crate::{casts, requests};
+
+/// One Local PR as its table holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalPr {
+    /// The repository's main checkout.
+    pub repo: String,
+    pub number: u64,
+    pub head: String,
+    pub base: String,
+    pub title: String,
+    pub body: String,
+    pub state: LocalPrState,
+    /// The squash commit, once merged.
+    pub merged_sha: String,
+    pub merged_ms: i64,
+    pub created_ms: i64,
+    pub updated_ms: i64,
+}
+
+/// A review posted on a Local PR.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredReview {
+    pub id: i64,
+    pub event: ReviewEvent,
+    pub body: String,
+    /// The planned code comments (`[{path, line, side, body}]`).
+    pub comments: Value,
+    pub head_sha: String,
+    pub at_ms: i64,
+}
+
+/// Opens a PR from `head` into `base` in the repository at `repo` (any folder of it): the PR as kept, its `repo` the
+/// main checkout.
+pub struct Create {
+    pub repo: String,
+    pub head: String,
+    pub base: String,
+    pub title: String,
+    pub body: String,
+}
+pub struct Get {
+    pub repo: String,
+    pub number: u64,
+}
+/// The PRs of one repository, or of every one; only the open ones with `open`.
+pub struct List {
+    pub repo: Option<String>,
+    pub open: bool,
+}
+/// Changes the title or the description, whichever is set.
+pub struct Edit {
+    pub repo: String,
+    pub number: u64,
+    pub title: Option<String>,
+    pub body: Option<String>,
+}
+/// Closes or reopens. Merged is the merge's alone.
+pub struct SetState {
+    pub repo: String,
+    pub number: u64,
+    pub state: LocalPrState,
+}
+/// Keeps a review: its id.
+pub struct AddReview {
+    pub repo: String,
+    pub number: u64,
+    pub event: ReviewEvent,
+    pub body: String,
+    pub comments: Value,
+    pub head_sha: String,
+}
+/// A PR's reviews, oldest first.
+pub struct Reviews {
+    pub repo: String,
+    pub number: u64,
+}
+
+/// A merge done: the squash commit, and how "always sync" went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Merged {
+    pub sha: String,
+    /// `None` when the repository is not marked "always sync"; otherwise each remote's push, `Err` with Git's words.
+    pub synced: Option<Vec<(String, Result<(), String>)>>,
+}
+
+/// Squash-merges the PR into its base, at `head_sha` when it is set: the squash commit. The message is `title`, a blank
+/// line and `message`; empty, the PR's own.
+pub struct Merge {
+    pub repo: String,
+    pub number: u64,
+    pub head_sha: String,
+    pub title: String,
+    pub message: String,
+}
+
+/// Marks a repository (its main checkout) "always sync", or not.
+pub struct SetAlwaysSync {
+    pub repo: String,
+    pub always: bool,
+}
+/// The repositories marked "always sync".
+pub struct AlwaysSynced;
+
+/// The gates a merge would meet now, in order.
+pub struct Gates {
+    pub repo: String,
+    pub number: u64,
+}
+
+/// `Gates`' second half, on the loop. Sent by `Gates` only.
+pub struct GatesAt {
+    repo: String,
+    number: u64,
+    unanswered: bool,
+}
+
+/// The merge's second half, on the loop, with what Goals said of the head's findings. Sent by `Merge` only.
+pub struct Squash {
+    merge: Merge,
+    unanswered: bool,
+}
+
+pub mod msg {
+    use super::*;
+    requests!(LocalPrs, Call {
+        Create => Result<LocalPr, AppError>;
+        Get => Result<LocalPr, AppError>;
+        List => Result<Vec<LocalPr>, AppError>;
+        Edit => Result<(), AppError>;
+        SetState => Result<(), AppError>;
+        AddReview => Result<i64, AppError>;
+        Reviews => Result<Vec<StoredReview>, AppError>;
+        Merge => Result<Merged, AppError>, timeout = INFINITY;
+        Squash => Result<String, AppError>, timeout = INFINITY;
+        SetAlwaysSync => Result<(), AppError>;
+        AlwaysSynced => Result<Vec<String>, AppError>;
+        Gates => Result<Vec<Gate>, AppError>, timeout = INFINITY;
+        GatesAt => Result<Vec<Gate>, AppError>, timeout = INFINITY;
+    });
+    casts!(LocalPrs, Cast {});
+}
+
+pub struct LocalPrs {
+    pool: SqlitePool,
+    /// The merge's findings gate.
+    goals: Goals,
+    queue: Handle<QueueActor>,
+}
+
+impl GenServer for LocalPrs {
+    type Args = (SqlitePool, Goals, Handle<QueueActor>);
+    type Call = msg::Call;
+    type Cast = msg::Cast;
+    type Info = ();
+
+    async fn init((pool, goals, queue): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
+        Ok(Self { pool, goals, queue })
+    }
+}
+
+/// The calls' failure when the actor is down.
+pub fn down(e: crate::otp::CallError) -> AppError {
+    AppError::Precondition(format!("Anvil's Local PRs are unavailable: {e}"))
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// The main checkout of the repository `path` is in: the first worktree Git lists.
+pub(crate) async fn main_checkout(path: &str) -> Result<String, AppError> {
+    let top = crate::local::top_level(path).await?;
+    let list = crate::local::git_text(&top, &["worktree", "list", "--porcelain"]).await?;
+    Ok(list
+        .lines()
+        .find_map(|l| l.strip_prefix("worktree "))
+        .map(str::to_owned)
+        .unwrap_or(top))
+}
+
+/// A local branch's commit, or why there is none.
+pub(crate) async fn branch_sha(repo: &str, branch: &str) -> Result<String, AppError> {
+    if !valid_ref_name(branch) {
+        return Err(AppError::Invalid(format!("{branch} is not a branch name.")));
+    }
+    crate::local::commit_of(repo, &format!("refs/heads/{branch}"))
+        .await
+        .ok_or_else(|| AppError::Invalid(format!("There is no branch {branch} here.")))
+}
+
+type Row = (
+    String,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    i64,
+    i64,
+);
+const COLUMNS: &str = "repo_path, number, head, base, title, body, state, merged_sha, merged_ms, created_ms, updated_ms";
+
+fn pr_of(r: Row) -> LocalPr {
+    LocalPr {
+        repo: r.0,
+        number: u64::try_from(r.1).unwrap_or_default(),
+        head: r.2,
+        base: r.3,
+        title: r.4,
+        body: r.5,
+        // The table holds only what `as_str` wrote.
+        state: LocalPrState::parse(&r.6).unwrap_or(LocalPrState::Closed),
+        merged_sha: r.7,
+        merged_ms: r.8,
+        created_ms: r.9,
+        updated_ms: r.10,
+    }
+}
+
+impl LocalPrs {
+    async fn get(&self, repo: &str, number: u64) -> Result<LocalPr, AppError> {
+        let row: Option<Row> = sqlx::query_as(&format!(
+            "SELECT {COLUMNS} FROM local_prs WHERE repo_path = ? AND number = ?"
+        ))
+        .bind(repo)
+        .bind(number as i64)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(pr_of)
+            .ok_or_else(|| AppError::Invalid(format!("There is no local PR #{number} here.")))
+    }
+
+    /// Another open PR from `head` in `repo`, other than `number`.
+    async fn open_on(&self, repo: &str, head: &str, number: u64) -> Result<Option<u64>, AppError> {
+        let n: Option<i64> = sqlx::query_scalar(
+            "SELECT number FROM local_prs WHERE repo_path = ? AND head = ? AND state = 'open' AND number != ?",
+        )
+        .bind(repo)
+        .bind(head)
+        .bind(number as i64)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(n.map(|n| n as u64))
+    }
+
+    /// The queue lists open Local PRs: it reads them again after each change.
+    fn changed(&self) {
+        let _ = self.queue.cast(Resync);
+    }
+
+    async fn create(&self, c: Create) -> Result<LocalPr, AppError> {
+        let title = c.title.trim();
+        if title.is_empty() {
+            return Err(AppError::Invalid("Give the PR a title.".into()));
+        }
+        if c.head == c.base {
+            return Err(AppError::Invalid(
+                "The head and the base are the same branch.".into(),
+            ));
+        }
+        let repo = main_checkout(&c.repo).await?;
+        branch_sha(&repo, &c.head).await?;
+        branch_sha(&repo, &c.base).await?;
+        if let Some(n) = self.open_on(&repo, &c.head, 0).await? {
+            return Err(AppError::Precondition(format!(
+                "Local PR #{n} is already open from {}.",
+                c.head
+            )));
+        }
+        let now = now_ms();
+        let mut tx = crate::begin(&self.pool).await?;
+        let number: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(number), 0) + 1 FROM local_prs WHERE repo_path = ?",
+        )
+        .bind(&repo)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO local_prs (repo_path, number, head, base, title, body, state, created_ms, updated_ms) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&repo)
+        .bind(number)
+        .bind(&c.head)
+        .bind(&c.base)
+        .bind(title)
+        .bind(&c.body)
+        .bind(LocalPrState::Open.as_str())
+        .bind(now)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        self.changed();
+        self.get(&repo, number as u64).await
+    }
+
+    async fn list(&self, repo: Option<String>, open: bool) -> Result<Vec<LocalPr>, AppError> {
+        let rows: Vec<Row> = sqlx::query_as(&format!(
+            "SELECT {COLUMNS} FROM local_prs WHERE (?1 IS NULL OR repo_path = ?1) AND (?2 = 0 OR state = 'open') \
+             ORDER BY repo_path, number"
+        ))
+        .bind(repo)
+        .bind(open)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(pr_of).collect())
+    }
+
+    async fn edit(&self, e: Edit) -> Result<(), AppError> {
+        self.get(&e.repo, e.number).await?;
+        if e.title.as_deref().is_some_and(|t| t.trim().is_empty()) {
+            return Err(AppError::Invalid("Give the PR a title.".into()));
+        }
+        sqlx::query(
+            "UPDATE local_prs SET title = COALESCE(?, title), body = COALESCE(?, body), updated_ms = MAX(updated_ms + 1, ?) \
+             WHERE repo_path = ? AND number = ?",
+        )
+        .bind(e.title.as_deref().map(str::trim))
+        .bind(e.body)
+        .bind(now_ms())
+        .bind(&e.repo)
+        .bind(e.number as i64)
+        .execute(&self.pool)
+        .await?;
+        self.changed();
+        Ok(())
+    }
+
+    async fn set_state(&self, s: SetState) -> Result<(), AppError> {
+        let pr = self.get(&s.repo, s.number).await?;
+        match (pr.state, s.state) {
+            (_, LocalPrState::Merged) => {
+                return Err(AppError::Invalid("Only a merge marks a PR merged.".into()));
+            }
+            (LocalPrState::Merged, _) => {
+                return Err(AppError::Precondition(format!(
+                    "Local PR #{} is merged.",
+                    s.number
+                )));
+            }
+            (from, to) if from == to => return Ok(()),
+            (_, LocalPrState::Open) => {
+                if let Some(n) = self.open_on(&pr.repo, &pr.head, pr.number).await? {
+                    return Err(AppError::Precondition(format!(
+                        "Local PR #{n} is already open from {}.",
+                        pr.head
+                    )));
+                }
+            }
+            _ => {}
+        }
+        sqlx::query(
+            "UPDATE local_prs SET state = ?, updated_ms = MAX(updated_ms + 1, ?) WHERE repo_path = ? AND number = ?",
+        )
+        .bind(s.state.as_str())
+        .bind(now_ms())
+        .bind(&s.repo)
+        .bind(s.number as i64)
+        .execute(&self.pool)
+        .await?;
+        self.changed();
+        Ok(())
+    }
+
+    async fn add_review(&self, r: AddReview) -> Result<i64, AppError> {
+        let pr = self.get(&r.repo, r.number).await?;
+        if pr.state != LocalPrState::Open {
+            return Err(AppError::Precondition(
+                "This PR is no longer open for review.".into(),
+            ));
+        }
+        let id = sqlx::query(
+            "INSERT INTO local_pr_reviews (repo_path, number, event, body, comments, head_sha, at_ms) \
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&r.repo)
+        .bind(r.number as i64)
+        .bind(r.event.forgejo())
+        .bind(&r.body)
+        .bind(r.comments.to_string())
+        .bind(&r.head_sha)
+        .bind(now_ms())
+        .execute(&self.pool)
+        .await?
+        .last_insert_rowid();
+        // A review updates the PR, as on Forgejo: what is cached by its update time is read again.
+        sqlx::query(
+            "UPDATE local_prs SET updated_ms = MAX(updated_ms + 1, ?) WHERE repo_path = ? AND number = ?",
+        )
+        .bind(now_ms())
+        .bind(&r.repo)
+        .bind(r.number as i64)
+        .execute(&self.pool)
+        .await?;
+        self.changed();
+        Ok(id)
+    }
+
+    async fn reviews(&self, repo: &str, number: u64) -> Result<Vec<StoredReview>, AppError> {
+        let rows: Vec<(i64, String, String, String, String, i64)> = sqlx::query_as(
+            "SELECT id, event, body, comments, head_sha, at_ms FROM local_pr_reviews \
+             WHERE repo_path = ? AND number = ? ORDER BY id",
+        )
+        .bind(repo)
+        .bind(number as i64)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(id, event, body, comments, head_sha, at_ms)| {
+                Some(StoredReview {
+                    id,
+                    event: ReviewEvent::from_forgejo(&event)?,
+                    body,
+                    comments: serde_json::from_str(&comments).unwrap_or(Value::Array(vec![])),
+                    head_sha,
+                    at_ms,
+                })
+            })
+            .collect())
+    }
+}
+
+impl LocalPrs {
+    /// The gates at `head`, given what Goals said of its findings.
+    async fn gates_now(
+        &self,
+        pr: &LocalPr,
+        head: &str,
+        unanswered: bool,
+    ) -> Result<Vec<Gate>, AppError> {
+        let reviews: Vec<_> = self
+            .reviews(&pr.repo, pr.number)
+            .await?
+            .into_iter()
+            .map(|r| (r.event, r.head_sha))
+            .collect();
+        Ok(gates(&GateInput {
+            state: pr.state,
+            title: &pr.title,
+            reviews: &reviews,
+            head_sha: head,
+            unanswered,
+            // shortcut: Local runs no checks yet; "Local checks" (d91b8a40) gives this its state.
+            checks: None,
+        }))
+    }
+
+    async fn merge(&self, m: Merge, unanswered: bool) -> Result<String, AppError> {
+        let pr = self.get(&m.repo, m.number).await?;
+        if pr.state != LocalPrState::Open {
+            return Err(AppError::Precondition(format!(
+                "Not merged: the PR is {}.",
+                pr.state.as_str()
+            )));
+        }
+        let head = branch_sha(&pr.repo, &pr.head).await?;
+        if !m.head_sha.is_empty() && m.head_sha != head {
+            return Err(AppError::Precondition(
+                "Not merged: the head moved since it was loaded. Reload and look again.".into(),
+            ));
+        }
+        let gates = self.gates_now(&pr, &head, unanswered).await?;
+        if let Some(why) = refusal(&gates) {
+            return Err(AppError::Precondition(why));
+        }
+        let title = match m.title.trim() {
+            "" => pr.title.clone(),
+            t => t.to_owned(),
+        };
+        let message = match m.message.trim() {
+            "" => pr.body.trim().to_owned(),
+            t => t.to_owned(),
+        };
+        let sha = squash(&pr, &head, &title, &message).await?;
+        sqlx::query(
+            "UPDATE local_prs SET state = ?, merged_sha = ?, merged_ms = ?, updated_ms = MAX(updated_ms + 1, ?) \
+             WHERE repo_path = ? AND number = ?",
+        )
+        .bind(LocalPrState::Merged.as_str())
+        .bind(&sha)
+        .bind(now_ms())
+        .bind(now_ms())
+        .bind(&pr.repo)
+        .bind(pr.number as i64)
+        .execute(&self.pool)
+        .await?;
+        self.changed();
+        Ok(sha)
+    }
+}
+
+/// Git's refusal, as the merge's.
+fn not_merged(e: AppError) -> AppError {
+    match e {
+        AppError::Precondition(s) | AppError::Invalid(s) => {
+            AppError::Precondition(format!("Not merged: {s}"))
+        }
+        e => e,
+    }
+}
+
+/// The worktree that has `branch` checked out, if any.
+async fn checked_out(repo: &str, branch: &str) -> Result<Option<String>, AppError> {
+    let list = crate::local::git_text(repo, &["worktree", "list", "--porcelain"]).await?;
+    let want = format!("branch refs/heads/{branch}");
+    let mut path = None;
+    for line in list.lines() {
+        if let Some(p) = line.strip_prefix("worktree ") {
+            path = Some(p.to_owned());
+        } else if line == want {
+            return Ok(path);
+        }
+    }
+    Ok(None)
+}
+
+/// Squashes `head` (at `head_sha`) onto the PR's base with Git's plumbing, then moves the base: one commit whose
+/// parent is the base and whose tree is the merge's. Nothing is touched when the two conflict. A checked-out base is
+/// fast-forwarded in its worktree, which must be clean; otherwise the ref moves only if it still points where the
+/// commit was built (compare-and-swap).
+async fn squash(
+    pr: &LocalPr,
+    head_sha: &str,
+    title: &str,
+    message: &str,
+) -> Result<String, AppError> {
+    let git = crate::local::git_text;
+    let base = branch_sha(&pr.repo, &pr.base).await?;
+    // A conflict exits 1 with nothing on stderr. Anything git says on stderr is a failure, even with exit 0: a tree it
+    // could not read is left out of the result, and committing that would drop the head's files.
+    let args = ["merge-tree", "--write-tree", base.as_str(), head_sha];
+    let out = crate::local::git_output(&pr.repo, &args)
+        .await
+        .map_err(not_merged)?;
+    if !out.stderr.is_empty() {
+        return Err(not_merged(crate::local::git_failed(&args, &out.stderr)));
+    }
+    if !out.status.success() {
+        return Err(AppError::Precondition(format!(
+            "Not merged: {} does not merge cleanly into {}. Merge {} into it and resolve the conflicts first.",
+            pr.head, pr.base, pr.base
+        )));
+    }
+    let tree = String::from_utf8_lossy(&out.stdout);
+    let tree = tree.lines().next().unwrap_or_default().to_owned();
+    let mut args = vec![
+        "commit-tree",
+        tree.as_str(),
+        "-p",
+        base.as_str(),
+        "-m",
+        title,
+    ];
+    if !message.is_empty() {
+        args.extend(["-m", message]);
+    }
+    let commit = git(&pr.repo, &args).await.map_err(not_merged)?;
+    match checked_out(&pr.repo, &pr.base).await? {
+        Some(wt) => {
+            let dirty = git(&wt, &["status", "--porcelain", "--untracked-files=no"]).await?;
+            if !dirty.is_empty() {
+                return Err(AppError::Precondition(format!(
+                    "Not merged: {} is checked out in {wt} with uncommitted changes. Commit or stash them first.",
+                    pr.base
+                )));
+            }
+            git(&wt, &["merge", "--ff-only", "--quiet", &commit])
+                .await
+                .map_err(not_merged)?;
+        }
+        None => {
+            let reference = format!("refs/heads/{}", pr.base);
+            let reason = format!("anvil: squash local PR #{}", pr.number);
+            git(
+                &pr.repo,
+                &["update-ref", "-m", &reason, &reference, &commit, &base],
+            )
+            .await
+            .map_err(not_merged)?;
+        }
+    }
+    Ok(commit)
+}
+
+impl HandleCall<Merge> for LocalPrs {
+    async fn handle_call(&mut self, m: Merge, me: &Ctx<Self>) -> Reply<Self, Merge> {
+        // Goals is asked off the loop: a Goals handler that asks this actor must not wait on it. The squash re-reads
+        // the PR and its head on the loop, so what Goals answered for is still what merges.
+        let (me, goals) = (me.handle(), self.goals.clone());
+        Reply::off(async move {
+            let pr = me
+                .send(Get {
+                    repo: m.repo.clone(),
+                    number: m.number,
+                })
+                .await
+                .map_err(down)??;
+            let unanswered = goals.unanswered(&pr.repo, &pr.head).await?;
+            let sha = me
+                .send(Squash {
+                    merge: m,
+                    unanswered,
+                })
+                .await
+                .map_err(down)??;
+            // Off the loop too: a push waits on the network. A failed push leaves the merge as it is.
+            let always = me.send(AlwaysSynced).await.map_err(down)??;
+            let synced = match always.contains(&pr.repo) {
+                false => None,
+                true => {
+                    let open = me
+                        .send(List {
+                            repo: Some(pr.repo.clone()),
+                            open: true,
+                        })
+                        .await
+                        .map_err(down)??;
+                    let heads = open.into_iter().map(|p| p.head);
+                    let branches: Vec<String> =
+                        std::iter::once(pr.base.clone()).chain(heads).collect();
+                    Some(push_all(&pr.repo, &branches).await)
+                }
+            };
+            Ok(Merged { sha, synced })
+        })
+    }
+}
+
+/// Pushes `branches` to each of the repository's remotes, never forced: each remote's result.
+async fn push_all(repo: &str, branches: &[String]) -> Vec<(String, Result<(), String>)> {
+    let remotes = crate::local::git_text(repo, &["remote"])
+        .await
+        .unwrap_or_default();
+    // A branch deleted meanwhile would fail the whole push: only the ones still there go.
+    let mut refspecs = vec![];
+    for b in branches {
+        if branch_sha(repo, b).await.is_ok() {
+            refspecs.push(format!("refs/heads/{b}:refs/heads/{b}"));
+        }
+    }
+    let mut out = vec![];
+    for remote in remotes.lines().filter(|r| !r.is_empty()) {
+        let mut args = vec!["push", "--quiet", remote];
+        args.extend(refspecs.iter().map(String::as_str));
+        let pushed = crate::local::git(repo, &args)
+            .await
+            .map(drop)
+            .map_err(|e| match e {
+                AppError::Precondition(s) | AppError::Invalid(s) => s,
+                e => format!("{e:?}"),
+            });
+        out.push((remote.to_owned(), pushed));
+    }
+    out
+}
+
+impl HandleCall<Gates> for LocalPrs {
+    async fn handle_call(&mut self, g: Gates, me: &Ctx<Self>) -> Reply<Self, Gates> {
+        // As `Merge`: Goals off the loop.
+        let (me, goals) = (me.handle(), self.goals.clone());
+        Reply::off(async move {
+            let pr = me
+                .send(Get {
+                    repo: g.repo.clone(),
+                    number: g.number,
+                })
+                .await
+                .map_err(down)??;
+            let unanswered = goals.unanswered(&pr.repo, &pr.head).await?;
+            me.send(GatesAt {
+                repo: g.repo,
+                number: g.number,
+                unanswered,
+            })
+            .await
+            .map_err(down)?
+        })
+    }
+}
+
+impl HandleCall<GatesAt> for LocalPrs {
+    async fn handle_call(&mut self, g: GatesAt, _: &Ctx<Self>) -> Reply<Self, GatesAt> {
+        let at = async {
+            let pr = self.get(&g.repo, g.number).await?;
+            // A finished PR's head may be gone; its gates hold on the state alone.
+            let head = match pr.state {
+                LocalPrState::Open => branch_sha(&pr.repo, &pr.head).await?,
+                _ => String::new(),
+            };
+            self.gates_now(&pr, &head, g.unanswered).await
+        };
+        Reply::now(at.await)
+    }
+}
+
+impl HandleCall<Squash> for LocalPrs {
+    async fn handle_call(&mut self, s: Squash, _: &Ctx<Self>) -> Reply<Self, Squash> {
+        Reply::now(self.merge(s.merge, s.unanswered).await)
+    }
+}
+
+impl HandleCall<SetAlwaysSync> for LocalPrs {
+    async fn handle_call(&mut self, s: SetAlwaysSync, _: &Ctx<Self>) -> Reply<Self, SetAlwaysSync> {
+        let set = sqlx::query(
+            "INSERT INTO local_pr_sync (repo_path, always) VALUES (?, ?) \
+             ON CONFLICT (repo_path) DO UPDATE SET always = excluded.always",
+        )
+        .bind(&s.repo)
+        .bind(s.always)
+        .execute(&self.pool)
+        .await;
+        Reply::now(set.map(drop).map_err(Into::into))
+    }
+}
+
+impl HandleCall<AlwaysSynced> for LocalPrs {
+    async fn handle_call(&mut self, _: AlwaysSynced, _: &Ctx<Self>) -> Reply<Self, AlwaysSynced> {
+        let rows = sqlx::query_scalar("SELECT repo_path FROM local_pr_sync WHERE always = 1")
+            .fetch_all(&self.pool)
+            .await;
+        Reply::now(rows.map_err(Into::into))
+    }
+}
+
+impl HandleCall<Create> for LocalPrs {
+    async fn handle_call(&mut self, c: Create, _: &Ctx<Self>) -> Reply<Self, Create> {
+        Reply::now(self.create(c).await)
+    }
+}
+
+impl HandleCall<Get> for LocalPrs {
+    async fn handle_call(&mut self, g: Get, _: &Ctx<Self>) -> Reply<Self, Get> {
+        Reply::now(self.get(&g.repo, g.number).await)
+    }
+}
+
+impl HandleCall<List> for LocalPrs {
+    async fn handle_call(&mut self, l: List, _: &Ctx<Self>) -> Reply<Self, List> {
+        Reply::now(self.list(l.repo, l.open).await)
+    }
+}
+
+impl HandleCall<Edit> for LocalPrs {
+    async fn handle_call(&mut self, e: Edit, _: &Ctx<Self>) -> Reply<Self, Edit> {
+        Reply::now(self.edit(e).await)
+    }
+}
+
+impl HandleCall<SetState> for LocalPrs {
+    async fn handle_call(&mut self, s: SetState, _: &Ctx<Self>) -> Reply<Self, SetState> {
+        Reply::now(self.set_state(s).await)
+    }
+}
+
+impl HandleCall<AddReview> for LocalPrs {
+    async fn handle_call(&mut self, r: AddReview, _: &Ctx<Self>) -> Reply<Self, AddReview> {
+        Reply::now(self.add_review(r).await)
+    }
+}
+
+impl HandleCall<Reviews> for LocalPrs {
+    async fn handle_call(&mut self, r: Reviews, _: &Ctx<Self>) -> Reply<Self, Reviews> {
+        Reply::now(self.reviews(&r.repo, r.number).await)
+    }
+}

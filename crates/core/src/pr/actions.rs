@@ -86,6 +86,8 @@ pub struct ActionState {
     pub head_is_default: bool,
     /// Merge styles the repository allows (`methods`).
     pub methods: Vec<Method>,
+    /// Why the forge's own gates hold a merge now (a Local PR's), in its words; `None` when they don't.
+    pub held: Option<String>,
 }
 
 /// Why `kind` cannot be done now; `None` when it can. Forgejo still has the last word on a write it refuses (branch
@@ -118,6 +120,9 @@ pub fn blocked(s: &ActionState, kind: Kind) -> Option<String> {
             }
             if s.methods.is_empty() {
                 return no("This repository allows no merge style.");
+            }
+            if let Some(why) = &s.held {
+                return Some(why.clone());
             }
             if kind == Kind::Merge {
                 if s.mergeable.is_none() {

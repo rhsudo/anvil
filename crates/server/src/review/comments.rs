@@ -79,7 +79,11 @@ fn now_ms() -> i64 {
     crate::ai::guide::now_ms()
 }
 
-async fn account(queue: &Handle<QueueActor>) -> Result<String, AppError> {
+/// Whose comments: on a Local PR (a local key), the local reader's, signed in to Forgejo or not.
+async fn account(queue: &Handle<QueueActor>, repo: &str) -> Result<String, AppError> {
+    if crate::local::parse_key(repo).is_some() {
+        return Ok(LOCAL_ACCOUNT.into());
+    }
     queue
         .send(Account)
         .await
@@ -292,7 +296,7 @@ impl HandleCall<Comments> for PrActor {
                     (LOCAL_ACCOUNT.to_string(), None, loaded)
                 }
                 Src::Forge(f) => {
-                    let account = account(&queue).await?;
+                    let account = account(&queue, &repo).await?;
                     let loaded = load_forge(&f, &repo, number, cached).await?;
                     (account, Some(f), loaded)
                 }

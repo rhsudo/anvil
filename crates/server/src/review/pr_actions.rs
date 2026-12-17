@@ -120,6 +120,7 @@ async fn read(f: &RepoForge, repo: &str, number: u64, account: &str) -> Result<N
         cross_repository,
         head_is_default: !cross_repository && r["default_branch"] == member.head_branch.as_str(),
         methods: methods(r),
+        held: sources.held.clone(),
     };
     // Readiness from what was just read: opinions are each reviewer's standing decision.
     let opinions: Vec<SignalReview> = verdicts
@@ -397,7 +398,11 @@ async fn plan_edit(
     })
 }
 
-async fn account(queue: &Handle<QueueActor>) -> Result<String, AppError> {
+/// Who acts: on a Local PR (a local key), the local reader, signed in to Forgejo or not.
+async fn account(queue: &Handle<QueueActor>, repo: &str) -> Result<String, AppError> {
+    if crate::local::parse_key(repo).is_some() {
+        return Ok(crate::local::LOCAL_ACCOUNT.into());
+    }
     queue
         .send(Account)
         .await
@@ -414,7 +419,7 @@ impl HandleCall<PrActions> for PrActor {
         let (forges, queue) = (self.forges.clone(), self.queue.clone());
         Reply::off(async move {
             let PrActions { repo, number, op } = msg;
-            let account = account(&queue).await?;
+            let account = account(&queue, &repo).await?;
             let f = forge_for(&forges, &repo).await?;
             let now = read(&f, &repo, number, &account).await?;
             let writes = match op {

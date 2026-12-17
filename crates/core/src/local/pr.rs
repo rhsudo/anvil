@@ -1,0 +1,270 @@
+//! Local PRs (issue ea8ea532, "The Local forge"): a head branch and a base branch in a repository, recorded in Anvil's
+//! database and merged locally. Their state, and the gates a merge must pass.
+
+use crate::pr::actions::wip_title;
+use crate::pr::review_write::ReviewEvent;
+use crate::queue::signals::ChecksState;
+
+/// Where a Local PR stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalPrState {
+    Open,
+    Merged,
+    Closed,
+}
+
+impl LocalPrState {
+    pub const ALL: [Self; 3] = [Self::Open, Self::Merged, Self::Closed];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Open => "open",
+            Self::Merged => "merged",
+            Self::Closed => "closed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.as_str() == s)
+    }
+}
+
+/// One gate a Local PR's merge passes, in the order `gates` checks them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GateKind {
+    Open,
+    NotWip,
+    Approved,
+    Findings,
+    Checks,
+}
+
+/// A gate and what it says: why it holds the merge, or that it lets it through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Gate {
+    pub kind: GateKind,
+    pub passed: bool,
+    pub says: String,
+}
+
+/// What the gates read.
+#[derive(Clone, Debug)]
+pub struct GateInput<'a> {
+    pub state: LocalPrState,
+    pub title: &'a str,
+    /// The reader's reviews, oldest first, each with the head it was written on.
+    pub reviews: &'a [(ReviewEvent, String)],
+    pub head_sha: &'a str,
+    /// An important review finding of a goal on this head waits for a verdict.
+    pub unanswered: bool,
+    /// The checks at the head; none until Local runs checks.
+    pub checks: Option<ChecksState>,
+}
+
+/// The last approving or change-requesting review approves, and was written on `head`.
+pub fn approved_at(reviews: &[(ReviewEvent, String)], head: &str) -> bool {
+    reviews
+        .iter()
+        .rev()
+        .find(|(e, _)| *e != ReviewEvent::Comment)
+        .is_some_and(|(e, at)| *e == ReviewEvent::Approve && at == head)
+}
+
+/// Every gate, in order: open, not WIP, approved at the head, no unanswered finding, checks. "No checks ran" does not
+/// hold the merge.
+pub fn gates(i: &GateInput) -> Vec<Gate> {
+    let gate = |kind, passed: bool, yes: &str, no: String| Gate {
+        kind,
+        passed,
+        says: if passed { yes.to_owned() } else { no },
+    };
+    let (checks_pass, checks_say) = match i.checks {
+        None | Some(ChecksState::Neutral) => (true, "No checks ran"),
+        Some(ChecksState::Success) => (true, "Checks passed at the head"),
+        Some(ChecksState::Pending) => (false, "checks are still running at the head"),
+        Some(ChecksState::Failure) => (false, "checks failed at the head"),
+    };
+    vec![
+        gate(
+            GateKind::Open,
+            i.state == LocalPrState::Open,
+            "Open",
+            format!("the PR is {}", i.state.as_str()),
+        ),
+        gate(
+            GateKind::NotWip,
+            wip_title(i.title, false) == i.title,
+            "Not WIP",
+            "the PR is WIP".into(),
+        ),
+        gate(
+            GateKind::Approved,
+            approved_at(i.reviews, i.head_sha),
+            "Approved at the head",
+            "it needs your approval at its current head".into(),
+        ),
+        gate(
+            GateKind::Findings,
+            !i.unanswered,
+            "No unanswered findings",
+            "an important review finding has no verdict yet".into(),
+        ),
+        Gate {
+            kind: GateKind::Checks,
+            passed: checks_pass,
+            says: checks_say.to_owned(),
+        },
+    ]
+}
+
+/// The first gate that holds the merge, in words: "Not merged: …".
+pub fn refusal(gates: &[Gate]) -> Option<String> {
+    gates
+        .iter()
+        .find(|g| !g.passed)
+        .map(|g| format!("Not merged: {}.", g.says))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input<'a>(reviews: &'a [(ReviewEvent, String)]) -> GateInput<'a> {
+        GateInput {
+            state: LocalPrState::Open,
+            title: "Feature",
+            reviews,
+            head_sha: "h2",
+            unanswered: false,
+            checks: None,
+        }
+    }
+
+    fn approved() -> Vec<(ReviewEvent, String)> {
+        vec![(ReviewEvent::Approve, "h2".into())]
+    }
+
+    fn held(i: &GateInput) -> Vec<GateKind> {
+        gates(i)
+            .into_iter()
+            .filter(|g| !g.passed)
+            .map(|g| g.kind)
+            .collect()
+    }
+
+    #[test]
+    fn all_pass_and_no_checks_ran_does_not_hold() {
+        let r = approved();
+        let g = gates(&input(&r));
+        assert!(g.iter().all(|g| g.passed));
+        assert_eq!(g.last().unwrap().says, "No checks ran");
+        assert_eq!(refusal(&g), None);
+        let order: Vec<GateKind> = g.iter().map(|g| g.kind).collect();
+        assert_eq!(
+            order,
+            [
+                GateKind::Open,
+                GateKind::NotWip,
+                GateKind::Approved,
+                GateKind::Findings,
+                GateKind::Checks
+            ]
+        );
+    }
+
+    #[test]
+    fn open_gate() {
+        let r = approved();
+        for s in [LocalPrState::Closed, LocalPrState::Merged] {
+            let i = GateInput {
+                state: s,
+                ..input(&r)
+            };
+            assert_eq!(held(&i), [GateKind::Open]);
+        }
+        let i = GateInput {
+            state: LocalPrState::Closed,
+            ..input(&r)
+        };
+        assert_eq!(
+            refusal(&gates(&i)).unwrap(),
+            "Not merged: the PR is closed."
+        );
+    }
+
+    #[test]
+    fn wip_gate() {
+        let r = approved();
+        for t in ["WIP: Feature", "[wip] Feature"] {
+            let i = GateInput {
+                title: t,
+                ..input(&r)
+            };
+            assert_eq!(held(&i), [GateKind::NotWip], "{t}");
+        }
+    }
+
+    #[test]
+    fn approval_gate_wants_the_last_verdict_to_approve_the_current_head() {
+        let none: Vec<(ReviewEvent, String)> = vec![];
+        assert_eq!(held(&input(&none)), [GateKind::Approved]);
+        let old = vec![(ReviewEvent::Approve, "h1".into())];
+        assert_eq!(held(&input(&old)), [GateKind::Approved]);
+        let undone = vec![
+            (ReviewEvent::Approve, "h2".into()),
+            (ReviewEvent::RequestChanges, "h2".into()),
+        ];
+        assert_eq!(held(&input(&undone)), [GateKind::Approved]);
+        let comment_after = vec![
+            (ReviewEvent::Approve, "h2".into()),
+            (ReviewEvent::Comment, "h2".into()),
+        ];
+        assert!(held(&input(&comment_after)).is_empty());
+    }
+
+    #[test]
+    fn findings_gate() {
+        let r = approved();
+        let i = GateInput {
+            unanswered: true,
+            ..input(&r)
+        };
+        assert_eq!(held(&i), [GateKind::Findings]);
+    }
+
+    #[test]
+    fn checks_gate() {
+        let r = approved();
+        for (c, hold) in [
+            (ChecksState::Success, false),
+            (ChecksState::Neutral, false),
+            (ChecksState::Pending, true),
+            (ChecksState::Failure, true),
+        ] {
+            let i = GateInput {
+                checks: Some(c),
+                ..input(&r)
+            };
+            assert_eq!(held(&i).contains(&GateKind::Checks), hold, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn the_first_held_gate_is_the_refusal() {
+        let none: Vec<(ReviewEvent, String)> = vec![];
+        let i = GateInput {
+            title: "WIP: x",
+            unanswered: true,
+            ..input(&none)
+        };
+        assert_eq!(refusal(&gates(&i)).unwrap(), "Not merged: the PR is WIP.");
+    }
+
+    #[test]
+    fn state_round_trips() {
+        for s in LocalPrState::ALL {
+            assert_eq!(LocalPrState::parse(s.as_str()), Some(s));
+        }
+        assert_eq!(LocalPrState::parse("Open"), None);
+    }
+}

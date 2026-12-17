@@ -486,6 +486,17 @@ impl Goals {
             .map_err(down)?
     }
 
+    /// Whether a goal in `cwd` whose group worked on `branch` has an important review finding with no verdict.
+    pub async fn unanswered(&self, cwd: &str, branch: &str) -> Result<bool, AppError> {
+        self.server
+            .send(goal::Unanswered {
+                cwd: cwd.to_owned(),
+                branch: branch.to_owned(),
+            })
+            .await
+            .map_err(down)?
+    }
+
     /// The queue's items the point of contact might merge: a goal with a closed group's PR, not marked by the reader.
     pub async fn merge_candidates(&self) -> Result<Vec<String>, AppError> {
         self.server
@@ -1435,6 +1446,11 @@ pub mod goal {
     /// A queued item's PR and what Anvil's own records say of merging it (`merge::check`).
     pub struct MergeTarget(pub String);
     pub struct MergeCandidates;
+    /// A goal in `cwd` whose group worked on `branch` has an important finding with no verdict (a Local PR's merge).
+    pub struct Unanswered {
+        pub cwd: String,
+        pub branch: String,
+    }
     pub struct FixSpent(pub String);
     pub struct SinceReport(pub i64);
     /// An issue's goals' timings (`timings`).
@@ -1534,6 +1550,7 @@ pub mod goal {
         SetWorkAgent => Result<(), AppError>;
         MergeTarget => Result<crate::local::merge::Target, AppError>;
         MergeCandidates => Result<Vec<String>, AppError>;
+        Unanswered => Result<bool, AppError>;
         FixSpent => Result<bool, AppError>;
         SinceReport => Result<crate::proto::anvil::v1::GetSinceReportResponse, AppError>;
         Timings => Result<Vec<Value>, AppError>;

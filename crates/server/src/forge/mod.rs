@@ -3,6 +3,7 @@
 
 pub mod actor;
 pub mod job_logs;
+pub mod local;
 mod repo;
 pub mod types;
 

@@ -41,11 +41,33 @@ fn forgejo_ref(pr: Option<&PrRef>) -> Result<(String, u64), ConnectError> {
     }
 }
 
-/// A PR, or a local review (its key stands for the repository, number 0): the reads both sources answer.
+/// A Local PR's repository key: its main checkout, named by the ref's folder.
+fn local_pr_key(l: &crate::proto::anvil::v1::LocalRef) -> Result<String, ConnectError> {
+    let path = std::path::Path::new(&l.path);
+    if !path.is_absolute() || l.path.contains('\0') || !path.is_dir() {
+        return Err(ConnectError::invalid_argument(format!(
+            "{} is not a folder.",
+            l.path
+        )));
+    }
+    Ok(crate::forge::local::repo_key(l.path.trim_end_matches('/')))
+}
+
+/// A PR, a Local PR (a folder and a number), or a local review (its key stands for the repository, number 0): the
+/// reads every source answers.
 pub(super) fn pr_ref(pr: Option<&PrRef>) -> Result<(String, u64), ConnectError> {
-    match pr.and_then(|p| p.local.as_option()) {
-        Some(l) => Ok((local::local_ref(l).map_err(app_error)?.key(), 0)),
-        None => forgejo_ref(pr),
+    match (pr.and_then(|p| p.local.as_option()), pr) {
+        (Some(l), Some(p)) if p.index > 0 => Ok((local_pr_key(l)?, p.index as u64)),
+        (Some(l), _) => Ok((local::local_ref(l).map_err(app_error)?.key(), 0)),
+        _ => forgejo_ref(pr),
+    }
+}
+
+/// A PR on a forge: Forgejo's, or a Local PR. A local review is refused (summary, actions, sending comments).
+fn forge_ref(pr: Option<&PrRef>) -> Result<(String, u64), ConnectError> {
+    match pr {
+        Some(p) if p.local.as_option().is_some() && p.index > 0 => pr_ref(pr),
+        _ => forgejo_ref(pr),
     }
 }
 
@@ -54,7 +76,7 @@ impl PrSvc {
         // A local review keeps drafts (G14b), never sent: only reading, saving and deleting them.
         let (repo, number) = match op {
             Op::Get | Op::Save(_) | Op::Delete(_) => pr_ref(pr)?,
-            _ => forgejo_ref(pr)?,
+            _ => forge_ref(pr)?,
         };
         self.actor
             .send(Comments { repo, number, op })
@@ -70,7 +92,7 @@ impl PrSvc {
         pr: Option<&PrRef>,
         op: actions::Op,
     ) -> Result<crate::proto::anvil::v1::PrActions, ConnectError> {
-        let (repo, number) = forgejo_ref(pr)?;
+        let (repo, number) = forge_ref(pr)?;
         self.actor
             .send(PrActions { repo, number, op })
             .await
@@ -424,7 +446,7 @@ impl PrService for PrSvc {
         _: RequestContext,
         request: ServiceRequest<'_, GetSummaryRequest>,
     ) -> ServiceResult<GetSummaryResponse> {
-        let (repo, number) = forgejo_ref(request.to_owned_message().pr.as_option())?;
+        let (repo, number) = forge_ref(request.to_owned_message().pr.as_option())?;
         let response = self
             .actor
             .send(GetSummary { repo, number })

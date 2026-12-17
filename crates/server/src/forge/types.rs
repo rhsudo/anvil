@@ -186,6 +186,9 @@ pub struct ActionSources {
     pub repo: serde_json::Value,
     pub reviews: Vec<serde_json::Value>,
     pub timeline: Vec<serde_json::Value>,
+    /// Why the forge's own gates hold a merge now, in its words (Local's); `None` for a forge that judges a merge
+    /// only when it is sent.
+    pub held: Option<String>,
 }
 
 /// What the pickers offer: people who can review, people who can be assigned, labels and open milestones.

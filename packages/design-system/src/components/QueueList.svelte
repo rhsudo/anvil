@@ -144,7 +144,7 @@
 						}}>{row.title}</button
 					>
 				{/if}
-				{#if row.url}
+				{#if row.url?.startsWith('http')}
 					<a href={row.url} target="_blank" rel="noreferrer" class="flex-none text-muted-foreground hover:text-foreground" aria-label="Open #{row.number} in Forgejo" onclick={(event) => event.stopPropagation()}>↗</a>
 				{/if}
 				<span class="ml-auto flex flex-none items-center gap-1 whitespace-nowrap pl-2 text-[12px] text-muted-foreground">
