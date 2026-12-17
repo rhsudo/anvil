@@ -49,7 +49,7 @@ use sqlx::SqlitePool;
 
 use crate::actors::{self, AppError, Event, EventBus, Publish};
 use crate::ai::briefings::{Briefed, MemberOf, UpdateBriefs, ViewMembers};
-use crate::forge::{Cached, Configured, Forge, ForgeError, Forges, Prefs};
+use crate::forge::{Cached, Configured, Forge, ForgeError, Forges, Prefs, RepoForge};
 use crate::otp::{Ctx, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY, Reason, Reply};
 use crate::proto::anvil::v1 as pb;
 use crate::{casts, requests};
@@ -771,50 +771,105 @@ impl QueueActor {
                     AppError::Host(_, f) => SyncError::Host(f),
                     e => SyncError::Db(crate::ai::guide::message(e)),
                 })?;
-            // shortcut: the queue reads the first forge; sync each and merge their PRs once there is more than one.
-            let Some(forge) = configured.into_iter().next() else {
-                return Err(SyncError::SignedOut);
-            };
+            // Every configured forge: Forgejo when signed in, then Local. Local's PRs list signed in or not, and a
+            // Forgejo that fails leaves them listed, with its failure as a warning.
+            let (mut forgejo, mut local) = (None, None);
+            for f in configured {
+                match f {
+                    RepoForge::Local(_) => local = Some(f),
+                    f => forgejo = forgejo.or(Some(f)),
+                }
+            }
             let settings = actors::load(&pool)
                 .await
                 .map_err(|e| SyncError::Db(e.to_string()))?;
-            let login = forge.account().await.map_err(SyncError::forge)?;
-            let account = login.to_lowercase();
-            let loaded = if account == current {
-                None
-            } else {
-                Some(
-                    load_account(&pool, &account)
-                        .await
-                        .map_err(|e| SyncError::Db(e.to_string()))?,
-                )
-            };
-            let cache = loaded.as_ref().map_or(cache, |l| l.cache.clone());
             let prefs = Prefs {
                 watched: settings.watched_repos,
                 inactivity_days: settings.pr_inactivity_days,
                 include_watched,
                 starred,
             };
-            let (found, watched, warnings) = forge
-                .discover(&prefs, now)
-                .await
-                .map_err(SyncError::forge)?;
-            let prs = forge
-                .refresh(&login, found, watched, &cache, &prefs, now)
-                .await
-                .map_err(SyncError::forge)?;
-            let base_ci = forge
-                .base_ci(&login, &prefs.watched, &previous_base, now)
-                .await;
-            Ok(Done {
-                login,
-                loaded,
-                prs,
-                warnings,
-                base_ci,
-                now,
-            })
+            let (mut local_prs, mut local_warnings) = (vec![], vec![]);
+            if let Some(l) = &local {
+                match l.discover(&prefs, now).await {
+                    Ok((found, watched, warnings)) => {
+                        local_warnings = warnings;
+                        // As discover's: Local failing never hides Forgejo's PRs.
+                        match l
+                            .refresh(LOCAL_LOGIN, found, watched, &HashMap::new(), &prefs, now)
+                            .await
+                        {
+                            Ok(rows) => local_prs = rows,
+                            Err(e) => local_warnings.push(format!("Local PRs: {e}")),
+                        }
+                    }
+                    Err(e) => local_warnings.push(format!("Local PRs: {e}")),
+                }
+            }
+            let synced = match &forgejo {
+                Some(forge) => {
+                    sync_forge(
+                        forge,
+                        &pool,
+                        &current,
+                        cache.clone(),
+                        &prefs,
+                        &previous_base,
+                        now,
+                    )
+                    .await
+                }
+                None => Err(SyncError::SignedOut),
+            };
+            match synced {
+                Ok(mut done) => {
+                    done.prs.extend(local_prs);
+                    done.warnings.extend(local_warnings);
+                    Ok(done)
+                }
+                Err(e) if local_prs.is_empty() => Err(e),
+                Err(e) => {
+                    // Local PRs only: signed out, or Forgejo failed. A failed Forgejo's rows stay as last read.
+                    let mut warnings = match &e {
+                        SyncError::SignedOut => vec![],
+                        e => vec![format!("Forgejo: {}", e.text())],
+                    };
+                    warnings.extend(local_warnings);
+                    let kept = !matches!(e, SyncError::SignedOut) && !current.is_empty();
+                    let login = if kept {
+                        current.clone()
+                    } else {
+                        LOCAL_LOGIN.to_owned()
+                    };
+                    let loaded = match login == current {
+                        true => None,
+                        false => Some(
+                            load_account(&pool, &login)
+                                .await
+                                .map_err(|e| SyncError::Db(e.to_string()))?,
+                        ),
+                    };
+                    let mut prs: Vec<Cached> = match kept {
+                        true => cache
+                            .into_values()
+                            .filter(|c| !c.member.url.starts_with("local:"))
+                            .collect(),
+                        false => vec![],
+                    };
+                    prs.extend(local_prs);
+                    Ok(Done {
+                        login,
+                        loaded,
+                        prs,
+                        warnings,
+                        base_ci: match kept {
+                            true => previous_base,
+                            false => vec![],
+                        },
+                        now,
+                    })
+                }
+            }
         };
         me.monitor(tokio::spawn(job), |r| Info::Synced(Box::new(r)));
     }
@@ -945,7 +1000,59 @@ pub enum SyncError {
     Db(String),
 }
 
+/// The queue's account when only Local PRs are synced.
+const LOCAL_LOGIN: &str = "local";
+
+/// One forge's sync: its account (and that account's stored queue when it is another), its PRs, warnings and base CI.
+async fn sync_forge(
+    forge: &RepoForge,
+    pool: &SqlitePool,
+    current: &str,
+    cache: HashMap<String, Cached>,
+    prefs: &Prefs,
+    previous_base: &[BaseCi],
+    now: i64,
+) -> Result<Done, SyncError> {
+    let login = forge.account().await.map_err(SyncError::forge)?;
+    let account = login.to_lowercase();
+    let loaded = if account == current {
+        None
+    } else {
+        Some(
+            load_account(pool, &account)
+                .await
+                .map_err(|e| SyncError::Db(e.to_string()))?,
+        )
+    };
+    let cache = loaded.as_ref().map_or(cache, |l| l.cache.clone());
+    let (found, watched, warnings) = forge.discover(prefs, now).await.map_err(SyncError::forge)?;
+    let prs = forge
+        .refresh(&login, found, watched, &cache, prefs, now)
+        .await
+        .map_err(SyncError::forge)?;
+    let base_ci = forge
+        .base_ci(&login, &prefs.watched, previous_base, now)
+        .await;
+    Ok(Done {
+        login,
+        loaded,
+        prs,
+        warnings,
+        base_ci,
+        now,
+    })
+}
+
 impl SyncError {
+    /// In words, for a warning.
+    fn text(&self) -> String {
+        match self {
+            Self::SignedOut => "Sign in to load your queue.".into(),
+            Self::Host(f) => access_message(f, None),
+            Self::Db(s) => s.clone(),
+        }
+    }
+
     fn forge(e: ForgeError) -> Self {
         match e {
             ForgeError::Host(f) => Self::Host(f),

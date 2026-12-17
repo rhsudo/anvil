@@ -424,6 +424,32 @@ impl Work {
         let source = self.source(repo, number).await.map_err(message)?;
         // `_checkout` lives until the run ends: dropping it removes the folder.
         let (_checkout, cwd, msg) = match parse_key(repo) {
+            // A Local PR: a worktree of its repository at the head, as a Forgejo PR's checkout.
+            Some(r) if r.mode.is_empty() => {
+                let (dir, lock) = temp_dir(&format!("{}-{number}", local::label(repo, number)))?;
+                let cwd = dir.join("checkout");
+                let c = Checkout {
+                    dir,
+                    cwd: cwd.clone(),
+                    repo: Some(r.path.clone()),
+                    _lock: lock,
+                };
+                let path = cwd.to_string_lossy().into_owned();
+                local::git(
+                    &r.path,
+                    &[
+                        "worktree",
+                        "add",
+                        "--quiet",
+                        "--detach",
+                        &path,
+                        &source.head_sha,
+                    ],
+                )
+                .await
+                .map_err(message)?;
+                (Some(c), cwd, pr_message(&source.url, &source.base_branch))
+            }
             Some(r) => {
                 let res = local::resolve(&r).await.map_err(message)?;
                 let msg = local_message(res.mode, &res.base_label);
@@ -625,7 +651,7 @@ impl Work {
         let loaded = load(&src, repo, number, None).await?;
         let m = &loaded.member;
         let lines = diff_lines(&loaded);
-        let local = parse_key(repo);
+        let local = local::review_key(repo);
         let notes: Vec<Note> = drafts(&self.pool, &account, &m.url)
             .await?
             .into_iter()

@@ -218,7 +218,7 @@
 									}}>{row.title}</button
 								>
 							{/if}
-							{#if row.url}
+							{#if row.url?.startsWith('http')}
 								<a
 									href={row.url}
 									target="_blank"

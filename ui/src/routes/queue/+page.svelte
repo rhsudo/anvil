@@ -28,7 +28,7 @@
 	import SyncLine from '#lib/SyncLine.svelte';
 	import SnoozeMenu from '#lib/SnoozeMenu.svelte';
 	import BriefingBar from '#lib/BriefingBar.svelte';
-	import { prParams } from '#lib/links.ts';
+	import { localPrQuery, prParams } from '#lib/links.ts';
 	import { queueRow } from '#lib/queueRows.ts';
 
 	onMount(() => {
@@ -39,8 +39,12 @@
 
 	const s = $derived(store.snapshot);
 	const f = $derived(s?.filters);
-	const prHref = (repo: string, number: number) => resolve('/pr/[owner]/[repo]/[index]', prParams(repo, number));
-	const rows = $derived(visibleRows(s).map(({ row, starred }) => queueRow(row, starred, prHref(row.member?.repo ?? '', row.member?.number ?? 0))));
+	/** A PR's page: a Local PR's by its url, a forge's by repository and number. */
+	const prHref = (m: { url: string; repo: string; number: number } | undefined) => {
+		const local = localPrQuery(m?.url ?? '');
+		return local ? `${resolve('/local/pr')}?${local}` : resolve('/pr/[owner]/[repo]/[index]', prParams(m?.repo ?? '', m?.number ?? 0));
+	};
+	const rows = $derived(visibleRows(s).map(({ row, starred }) => queueRow(row, starred, prHref(row.member))));
 	type Row = (typeof rows)[number];
 	// The server sorts and groups; consecutive rows with one group key make a band, labelled and counted by the server.
 	const groups = $derived.by(() => {
@@ -236,7 +240,8 @@
 							{@const m = p.member}
 							{#if m}
 								<li class="flex h-7 items-center gap-2">
-									<a class="truncate hover:underline" href={prHref(m.repo, m.number)}>{m.title}</a>
+									<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- prHref resolves the route; only a Local PR's query differs -->
+									<a class="truncate hover:underline" href={prHref(m)}>{m.title}</a>
 									<span class="font-mono text-[11px] text-muted-foreground">#{m.number}{'wakes' in p && p.wakes ? ` · ${p.wakes}` : ''}</span>
 									<span class="flex-1"></span>
 									{#if group.testid === 'snoozed'}

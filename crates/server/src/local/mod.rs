@@ -15,6 +15,7 @@ pub mod mcp;
 pub mod merge;
 pub mod notify;
 pub mod proposals;
+pub mod prs;
 pub mod pty;
 pub mod relay;
 pub mod session_tools;
@@ -90,6 +91,11 @@ pub(crate) fn label(repo: &str, number: u64) -> String {
     }
 }
 
+/// A local review's key; a Local PR's repository key (`forge::local::repo_key`, no mode) is not one.
+pub(crate) fn review_key(repo: &str) -> Option<LocalRef> {
+    parse_key(repo).filter(|r| !r.mode.is_empty())
+}
+
 /// A review key back into its ref; none for a Forgejo repository.
 pub(crate) fn parse_key(repo: &str) -> Option<LocalRef> {
     serde_json::from_str(repo.strip_prefix(KEY_PREFIX)?).ok()
@@ -116,7 +122,7 @@ pub(crate) fn local_ref(r: &pb::LocalRef) -> Result<LocalRef, AppError> {
     })
 }
 
-fn git_failed(args: &[&str], stderr: &[u8]) -> AppError {
+pub(crate) fn git_failed(args: &[&str], stderr: &[u8]) -> AppError {
     let said = String::from_utf8_lossy(stderr);
     let line = said
         .lines()
@@ -132,6 +138,15 @@ fn git_failed(args: &[&str], stderr: &[u8]) -> AppError {
 /// hooks, no prompts, no optional locks, pathspecs taken literally, paths unquoted. An inherited `GIT_DIR` and its
 /// kin are dropped so the folder decides the repository.
 pub(crate) async fn git(cwd: &str, args: &[&str]) -> Result<Vec<u8>, AppError> {
+    let out = git_output(cwd, args).await?;
+    if !out.status.success() {
+        return Err(git_failed(args, &out.stderr));
+    }
+    Ok(out.stdout)
+}
+
+/// As `git`, with its exit status and stderr for the caller to read.
+pub(crate) async fn git_output(cwd: &str, args: &[&str]) -> Result<std::process::Output, AppError> {
     let mut cmd = Command::new("git");
     cmd.current_dir(cwd)
         .args([
@@ -173,20 +188,17 @@ pub(crate) async fn git(cwd: &str, args: &[&str]) -> Result<Vec<u8>, AppError> {
         .await
         .map_err(|_| AppError::Precondition("Git took too long to answer.".into()))?
         .map_err(|e| AppError::Precondition(format!("Could not run git: {e}")))?;
-    if !out.status.success() {
-        return Err(git_failed(args, &out.stderr));
-    }
-    Ok(out.stdout)
+    Ok(out)
 }
 
-async fn git_text(cwd: &str, args: &[&str]) -> Result<String, AppError> {
+pub(crate) async fn git_text(cwd: &str, args: &[&str]) -> Result<String, AppError> {
     Ok(String::from_utf8_lossy(&git(cwd, args).await?)
         .trim_end()
         .to_string())
 }
 
 /// The commit a ref names, or none.
-async fn commit_of(cwd: &str, rev: &str) -> Option<String> {
+pub(crate) async fn commit_of(cwd: &str, rev: &str) -> Option<String> {
     let spec = format!("{rev}^{{commit}}");
     git_text(
         cwd,
@@ -198,7 +210,7 @@ async fn commit_of(cwd: &str, rev: &str) -> Option<String> {
 }
 
 /// The repository's empty tree (SHA-1 or SHA-256, as the repository uses).
-async fn empty_tree(cwd: &str) -> Result<String, AppError> {
+pub(crate) async fn empty_tree(cwd: &str) -> Result<String, AppError> {
     git_text(cwd, &["hash-object", "-t", "tree", "/dev/null"]).await
 }
 
@@ -360,7 +372,7 @@ const PATCH_ARGS: [&str; 7] = [
     "--dst-prefix=b/",
 ];
 
-async fn diff(top: &str, rest: &[String]) -> Result<String, AppError> {
+pub(crate) async fn diff(top: &str, rest: &[String]) -> Result<String, AppError> {
     let mut args: Vec<&str> = vec!["diff"];
     args.extend(PATCH_ARGS);
     args.extend(rest.iter().map(String::as_str));

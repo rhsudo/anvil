@@ -23,7 +23,35 @@ service LocalService {
   // The added repository a page is about, for its repository session: from a folder (a worktree resolves to its
   // repository), an issue, a goal, or a Forgejo repository (owner/name, through its remotes). Empty when none is added.
   rpc ResolveRepository(ResolveRepositoryRequest) returns (ResolveRepositoryResponse);
+  // Opens a Local PR from one branch into another of the repository holding this folder: kept in Anvil only, no
+  // remote needed. PrRef{local: {path}, index: number} names it.
+  rpc CreateLocalPr(CreateLocalPrRequest) returns (CreateLocalPrResponse);
+  // Marks a repository "always sync": after a Local PR merges, its base and open PR branches are pushed to its remotes.
+  rpc SetAlwaysSync(SetAlwaysSyncRequest) returns (SetAlwaysSyncResponse);
 }
+
+message CreateLocalPrRequest {
+  // A folder of the repository (a worktree resolves to its main checkout).
+  string path = 1;
+  string head = 2;
+  string base = 3;
+  string title = 4;
+  string body = 5;
+}
+
+message CreateLocalPrResponse {
+  // The repository's main checkout and the PR's number.
+  string path = 1;
+  uint32 number = 2;
+}
+
+message SetAlwaysSyncRequest {
+  // The repository's top level, as GetLocal lists it.
+  string path = 1;
+  bool always = 2;
+}
+
+message SetAlwaysSyncResponse {}
 
 // One of these, in this order of precedence.
 message ResolveRepositoryRequest {
@@ -52,6 +80,8 @@ message LocalRepo {
   string default_branch = 6;
   // The last fetch failed with this message.
   string fetch_error = 7;
+  // After a Local PR merges, its base and open PR branches are pushed to the remotes (SetAlwaysSync).
+  bool always_sync = 8;
 }
 
 message Worktree {

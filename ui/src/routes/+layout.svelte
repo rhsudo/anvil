@@ -306,6 +306,8 @@
 				? `${resolve('/pr/[owner]/[repo]/[index]', { owner: t.owner, repo: t.repo, index: t.index })}?tab=${t.tab}`
 				: t.to === 'local'
 					? `${resolve('/local/review')}?${t.query}`
+					: t.to === 'localPr'
+					? `${resolve('/local/pr')}?${t.query}`
 					: t.to === 'queue'
 						? resolve('/queue')
 						: undefined;

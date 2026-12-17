@@ -12,7 +12,7 @@
 		actions
 	}: {
 		pr: PrHeadData;
-		/** The PR on Forgejo: an "Open in Forgejo ↗" link before the actions. */
+		/** The PR on Forgejo: an "Open in Forgejo ↗" link before the actions (none for a Local PR's local: url). */
 		url?: string;
 		/** After the meta words: the update time, say. */
 		meta?: Snippet;
@@ -39,6 +39,6 @@
 		{#if more}{@render more()}{/if}
 	</span>
 	<span class="flex-1"></span>
-	{#if url}<a href={url} target="_blank" rel="noreferrer" class="{prMeta} hover:text-foreground hover:underline">Open in Forgejo ↗</a>{/if}
+	{#if url?.startsWith('http')}<a href={url} target="_blank" rel="noreferrer" class="{prMeta} hover:text-foreground hover:underline">Open in Forgejo ↗</a>{/if}
 	{#if actions}{@render actions()}{/if}
 </div>

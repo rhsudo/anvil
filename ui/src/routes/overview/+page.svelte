@@ -20,7 +20,7 @@
 	import DailyBriefing from '#lib/DailyBriefing.svelte';
 	import SnoozeMenu from '#lib/SnoozeMenu.svelte';
 	import QuickMerge from '#lib/QuickMerge.svelte';
-	import { prParams } from '#lib/links.ts';
+	import { localPrQuery, prParams } from '#lib/links.ts';
 	import { overviewRow } from '#lib/overviewRows.ts';
 	import type { OverviewLane, OverviewRow } from '../../client/anvil/v1/queue_pb.ts';
 
@@ -71,7 +71,10 @@
 
 	const s = $derived(store.snapshot);
 	const o = $derived(s?.overview);
-	const row = (r: OverviewRow) => overviewRow(r, resolve('/pr/[owner]/[repo]/[index]', prParams(r.member?.repo ?? '', r.member?.number ?? 0)));
+	const row = (r: OverviewRow) => {
+		const local = localPrQuery(r.member?.url ?? '');
+		return overviewRow(r, local ? `${resolve('/local/pr')}?${local}` : resolve('/pr/[owner]/[repo]/[index]', prParams(r.member?.repo ?? '', r.member?.number ?? 0)));
+	};
 	type Row = ReturnType<typeof row>;
 	// A snoozed or muted row leaves at once, before the server's next snapshot says so.
 	const lane = (l: OverviewLane): LaneData<Row> => ({

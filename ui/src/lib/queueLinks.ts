@@ -11,6 +11,7 @@ export interface QueuedCall {
 export type QueueTarget =
 	| { to: 'pr'; owner: string; repo: string; index: string; tab: 'guide' | 'review' }
 	| { to: 'local'; query: string }
+	| { to: 'localPr'; query: string }
 	| { to: 'chat'; id: string }
 	| { to: 'queue' }
 	| { to: 'none' };
@@ -22,6 +23,11 @@ export function queueTarget(call: QueuedCall): QueueTarget {
 		case 'guide':
 		case 'review': {
 			const pr = call.pr;
+			// A Local PR: a local ref with its number.
+			if (pr?.local && pr.index) {
+				const query = new URLSearchParams({ path: pr.local.path, n: String(pr.index), tab: call.kind });
+				return { to: 'localPr', query: query.toString() };
+			}
 			if (pr?.local) {
 				const query = new URLSearchParams({ path: pr.local.path, mode: pr.local.mode, base: pr.local.base, tab: call.kind });
 				return { to: 'local', query: query.toString() };

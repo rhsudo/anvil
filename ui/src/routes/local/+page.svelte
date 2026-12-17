@@ -1,10 +1,13 @@
 <!--
 	Local repositories (G14, the donor's LocalWorkNav): Git checkouts on this machine, each with its worktrees, newest
 	activity first, the rest folded under "N more". A worktree opens as a local review. Needs no Forgejo sign-in. A
-	repository's issues and goals live on the Goals board; its row links there with its open count.
+	repository's issues and goals live on the Goals board; its row links there with its open count. "Open PR" opens a
+	Local PR between two of its branches, kept in Anvil only; "Always sync" pushes its base and open PR branches to its
+	remotes after each merge.
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
 	import { issue, itsaplan as itsaplanApi, local } from '#lib/api.ts';
@@ -13,7 +16,7 @@
 	import type { ItsaplanLink as Link } from '../../client/anvil/v1/itsaplan_pb.ts';
 	import NewIssue from '#lib/NewIssue.svelte';
 	import NewTerminal from '#lib/NewTerminal.svelte';
-	import { btn, Icon, input, PaneTitle, Toolbar } from '@anvil/design-system';
+	import { btn, CheckboxField, Icon, input, PaneTitle, TextArea, Toolbar } from '@anvil/design-system';
 	import { starred, toggleStar } from '#lib/starred.svelte.ts';
 	import { sessions, showInDock } from '#lib/terminals.svelte.ts';
 	import type { LocalRepo, Worktree } from '../../client/anvil/v1/local_pb.ts';
@@ -80,6 +83,24 @@
 			adding = false;
 		});
 	}
+
+	// The Open PR form: one repository's at a time (`starting` is `pr:<path>`).
+	let pull = $state({ head: '', base: '', title: '', body: '' });
+	function openPr(r: LocalRepo) {
+		const branch = r.worktrees.find((w) => !w.main && w.branch)?.branch ?? '';
+		pull = { head: branch, base: r.defaultBranch.replace(/^[^/]+\//, ''), title: '', body: '' };
+		starting = `pr:${r.path}`;
+	}
+	function createPr(e: SubmitEvent, r: LocalRepo) {
+		e.preventDefault();
+		void run(async () => {
+			const made = await local.createLocalPr({ path: r.path, ...pull });
+			starting = '';
+			// eslint-disable-next-line svelte/no-navigation-without-resolve -- the route is resolved; only the query differs
+			await goto(`${resolve('/local/pr')}?${new URLSearchParams({ path: made.path, n: String(made.number) })}`);
+		});
+	}
+	const branches = (r: LocalRepo) => [...new Set([...r.worktrees, ...r.more].map((w) => w.branch).filter(Boolean))];
 
 	const review = (w: Worktree) => `${resolve('/local/review')}?${new URLSearchParams({ path: w.path })}`;
 	function age(ms: bigint) {
@@ -160,6 +181,16 @@
 							<span class="min-w-0 truncate font-mono text-[12px] text-muted-foreground" title={r.path}>{r.path}</span>
 							<span class="ml-auto flex flex-none items-center gap-0.5">
 								<a class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" href="{resolve('/goals')}#{encodeURIComponent(r.path)}">{openIn(r.path)} open {openIn(r.path) === 1 ? 'issue' : 'issues'}</a>
+								<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-45" onclick={() => openPr(r)} aria-label="Open PR in {r.name}">Open PR</button>
+								<span class="px-1.5">
+									<CheckboxField
+										layout="row"
+										label="Always sync"
+										checked={r.alwaysSync}
+										disabled={busy}
+										onchange={(always: boolean) => run(() => local.setAlwaysSync({ path: r.path, always }).then(() => {}))}
+									/>
+								</span>
 								<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-45" onclick={() => (starting = `issue:${r.path}`)} aria-label="New issue in {r.name}">New issue</button>
 								<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-45" onclick={() => (starting = `repo:${r.path}`)} aria-label="New session in {r.name}">New session</button>
 								{#if itsaplan.status?.signedIn}<ItsaplanLink path={r.path} name={r.name} link={links.find((l) => l.path === r.path)} onchange={loadLinks} />{/if}
@@ -167,6 +198,24 @@
 							</span>
 						</header>
 						{@render newSession(`repo:${r.path}`, r.path)}
+						{#if starting === `pr:${r.path}`}
+							<form class="flex flex-col gap-1.5 border-b border-[var(--ds-line)] bg-card p-3" aria-label="Open a Local PR in {r.name}" onsubmit={(e) => createPr(e, r)}>
+								<div class="flex items-center gap-1.5">
+									<input class="{input} w-[200px]" list="branches-{r.name}" placeholder="head branch" bind:value={pull.head} aria-label="Head branch" />
+									<span class="font-sans text-[12px] text-muted-foreground">into</span>
+									<input class="{input} w-[200px]" list="branches-{r.name}" placeholder="base branch" bind:value={pull.base} aria-label="Base branch" />
+									<datalist id="branches-{r.name}">
+										{#each branches(r) as b (b)}<option value={b}></option>{/each}
+									</datalist>
+								</div>
+								<input class="{input} w-full" placeholder="Title" bind:value={pull.title} aria-label="Title" />
+								<TextArea bind:value={pull.body} placeholder="Description" rows={3} />
+								<div class="flex items-center gap-1.5">
+									<button class={btn('primary')} disabled={busy || !pull.head.trim() || !pull.base.trim() || !pull.title.trim()}>Open PR</button>
+									<button type="button" class={btn('ghost')} onclick={() => (starting = '')}>Cancel</button>
+								</div>
+							</form>
+						{/if}
 						{#if starting === `issue:${r.path}`}
 							<div class="border-b border-[var(--ds-line)] bg-card p-3"><NewIssue cwd={r.path} onstarted={opened} oncancel={() => (starting = '')} /></div>
 						{/if}

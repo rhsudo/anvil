@@ -1,0 +1,766 @@
+//! Local PRs (issue ea8ea532, "The Local forge"): a head and a base branch recorded in Anvil's database, on real
+//! temporary Git repositories, with no Forgejo sign-in.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use anvil_core::local::pr::LocalPrState;
+use anvil_core::pr::review_write::ReviewEvent;
+use anvil_server::local::prs::{
+    AddReview, Create, Edit, Get, List, LocalPr, LocalPrs, Reviews, SetState,
+};
+use anvil_server::otp::Handle;
+use serde_json::json;
+
+pub fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "init.defaultBranch=main"])
+        .args(args)
+        .env_remove("GIT_DIR")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A repository with `main` (a.txt) and `feature` (a commit changing a.txt and adding b.txt), on `main`. Its commit
+/// identity is repo-local, as a merge's `commit-tree` needs it.
+pub fn repo(dir: &Path) -> PathBuf {
+    let r = dir.join("repo");
+    std::fs::create_dir(&r).unwrap();
+    git(&r, &["init", "-q"]);
+    git(&r, &["config", "user.name", "T"]);
+    git(&r, &["config", "user.email", "t@example.com"]);
+    std::fs::write(r.join("a.txt"), "a1\n").unwrap();
+    git(&r, &["add", "."]);
+    git(&r, &["commit", "-qm", "base"]);
+    git(&r, &["checkout", "-qb", "feature"]);
+    std::fs::write(r.join("a.txt"), "a2\n").unwrap();
+    std::fs::write(r.join("b.txt"), "b1\n").unwrap();
+    git(&r, &["add", "."]);
+    git(&r, &["commit", "-qm", "feature work"]);
+    git(&r, &["checkout", "-q", "main"]);
+    r
+}
+
+pub struct Setup {
+    pub dir: tempfile::TempDir,
+    pub repo: PathBuf,
+    pub actors: anvil_server::Actors,
+    /// Anvil's API on these actors.
+    pub base: String,
+}
+
+impl Setup {
+    pub fn path(&self) -> String {
+        self.repo.display().to_string()
+    }
+    pub fn prs(&self) -> &Handle<LocalPrs> {
+        &self.actors.local_prs
+    }
+    pub async fn create(&self, head: &str, base: &str) -> Result<LocalPr, String> {
+        self.prs()
+            .send(Create {
+                repo: self.path(),
+                head: head.into(),
+                base: base.into(),
+                title: "Feature".into(),
+                body: "Why it changes.".into(),
+            })
+            .await
+            .unwrap()
+            .map_err(|e| format!("{e:?}"))
+    }
+    pub async fn get(&self, number: u64) -> LocalPr {
+        self.prs()
+            .send(Get {
+                repo: self.path(),
+                number,
+            })
+            .await
+            .unwrap()
+            .unwrap()
+    }
+}
+
+/// Anvil's actors on a temporary database, never signed in, and the repository.
+pub async fn setup() -> Setup {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = repo(dir.path());
+    let pool = anvil_server::open_db(&dir.path().join("a.db"))
+        .await
+        .unwrap();
+    let actors = anvil_server::start_actors(pool, Duration::from_secs(60))
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = anvil_server::app(&actors);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Setup {
+        dir,
+        repo,
+        actors,
+        base,
+    }
+}
+
+#[tokio::test]
+async fn a_created_pr_reads_back_as_number_one_and_open() {
+    let s = setup().await;
+    let pr = s.create("feature", "main").await.unwrap();
+    assert_eq!(
+        (pr.number, pr.state, pr.head.as_str(), pr.base.as_str()),
+        (1, LocalPrState::Open, "feature", "main")
+    );
+    assert_eq!(pr.repo, s.path());
+    assert_eq!(
+        (pr.title.as_str(), pr.body.as_str()),
+        ("Feature", "Why it changes.")
+    );
+    assert_eq!(s.get(1).await, pr);
+    let all = s
+        .prs()
+        .send(List {
+            repo: None,
+            open: true,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(all, vec![pr]);
+}
+
+#[tokio::test]
+async fn a_second_open_pr_on_the_same_head_is_refused() {
+    let s = setup().await;
+    s.create("feature", "main").await.unwrap();
+    let e = s.create("feature", "main").await.unwrap_err();
+    assert!(e.contains("already open"), "{e}");
+}
+
+#[tokio::test]
+async fn an_unknown_head_is_refused() {
+    let s = setup().await;
+    let e = s.create("nope", "main").await.unwrap_err();
+    assert!(e.contains("no branch nope"), "{e}");
+    let e = s.create("--upload-pack=x", "main").await.unwrap_err();
+    assert!(e.contains("not a branch name"), "{e}");
+}
+
+#[tokio::test]
+async fn a_pr_from_a_worktree_folder_is_kept_under_the_main_checkout() {
+    let s = setup().await;
+    let wt = s.dir.path().join("wt");
+    git(
+        &s.repo,
+        &["worktree", "add", "-q", wt.to_str().unwrap(), "feature"],
+    );
+    let pr = s
+        .prs()
+        .send(Create {
+            repo: wt.display().to_string(),
+            head: "feature".into(),
+            base: "main".into(),
+            title: "From a worktree".into(),
+            body: String::new(),
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pr.repo, s.path());
+}
+
+#[tokio::test]
+async fn edit_close_and_reopen() {
+    let s = setup().await;
+    s.create("feature", "main").await.unwrap();
+    s.prs()
+        .send(Edit {
+            repo: s.path(),
+            number: 1,
+            title: Some("Renamed".into()),
+            body: None,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let pr = s.get(1).await;
+    assert_eq!(
+        (pr.title.as_str(), pr.body.as_str()),
+        ("Renamed", "Why it changes.")
+    );
+    let set = |state| SetState {
+        repo: s.path(),
+        number: 1,
+        state,
+    };
+    s.prs()
+        .send(set(LocalPrState::Closed))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(s.get(1).await.state, LocalPrState::Closed);
+    // Closed, its head is free for another PR; reopening the first is then refused.
+    s.create("feature", "main").await.unwrap();
+    assert!(
+        s.prs()
+            .send(set(LocalPrState::Open))
+            .await
+            .unwrap()
+            .is_err()
+    );
+    s.prs()
+        .send(SetState {
+            repo: s.path(),
+            number: 2,
+            state: LocalPrState::Closed,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    s.prs()
+        .send(set(LocalPrState::Open))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(s.get(1).await.state, LocalPrState::Open);
+    // Merged is the merge's alone.
+    assert!(
+        s.prs()
+            .send(set(LocalPrState::Merged))
+            .await
+            .unwrap()
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn a_review_is_stored_and_listed() {
+    let s = setup().await;
+    s.create("feature", "main").await.unwrap();
+    let head = git(&s.repo, &["rev-parse", "feature"]);
+    let comments = json!([{"path": "a.txt", "line": 1, "body": "Why?"}]);
+    s.prs()
+        .send(AddReview {
+            repo: s.path(),
+            number: 1,
+            event: ReviewEvent::Approve,
+            body: "Looks right.".into(),
+            comments: comments.clone(),
+            head_sha: head.clone(),
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    let reviews = s
+        .prs()
+        .send(Reviews {
+            repo: s.path(),
+            number: 1,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reviews.len(), 1);
+    let r = &reviews[0];
+    assert_eq!(
+        (r.event, r.body.as_str(), &r.comments, r.head_sha.as_str()),
+        (
+            ReviewEvent::Approve,
+            "Looks right.",
+            &comments,
+            head.as_str()
+        )
+    );
+}
+
+impl Setup {
+    pub async fn merge(&self, number: u64) -> Result<String, String> {
+        self.merged(number).await.map(|m| m.sha)
+    }
+    pub async fn merged(&self, number: u64) -> Result<anvil_server::local::prs::Merged, String> {
+        self.prs()
+            .send(anvil_server::local::prs::Merge {
+                repo: self.path(),
+                number,
+                head_sha: String::new(),
+                title: String::new(),
+                message: String::new(),
+            })
+            .await
+            .unwrap()
+            .map_err(|e| format!("{e:?}"))
+    }
+    /// The reader approves PR `number` at its head's current commit.
+    pub async fn approve(&self, number: u64) {
+        let head = self.get(number).await.head;
+        self.prs()
+            .send(AddReview {
+                repo: self.path(),
+                number,
+                event: ReviewEvent::Approve,
+                body: String::new(),
+                comments: json!([]),
+                head_sha: self.rev(&head),
+            })
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    pub fn rev(&self, spec: &str) -> String {
+        git(&self.repo, &["rev-parse", spec])
+    }
+}
+
+#[tokio::test]
+async fn squash_with_the_base_not_checked_out_moves_the_ref_by_one_commit() {
+    let s = setup().await;
+    git(&s.repo, &["checkout", "-q", "--detach"]);
+    let (old, head) = (s.rev("main"), s.rev("feature"));
+    s.create("feature", "main").await.unwrap();
+    s.approve(1).await;
+    let sha = s.merge(1).await.unwrap();
+    assert_eq!(s.rev("main"), sha);
+    assert_eq!(s.rev("main^"), old, "one commit, its parent the old base");
+    assert_eq!(
+        git(&s.repo, &["log", "-1", "--format=%B", "main"]),
+        "Feature\n\nWhy it changes."
+    );
+    assert_eq!(s.rev("main^{tree}"), s.rev(&format!("{head}^{{tree}}")));
+    assert_eq!(s.rev("feature"), head, "the head branch is left alone");
+    let pr = s.get(1).await;
+    assert_eq!(
+        (pr.state, pr.merged_sha.as_str()),
+        (LocalPrState::Merged, sha.as_str())
+    );
+}
+
+#[tokio::test]
+async fn squash_with_the_base_checked_out_and_clean_fast_forwards_its_worktree() {
+    let s = setup().await;
+    s.create("feature", "main").await.unwrap();
+    s.approve(1).await;
+    let sha = s.merge(1).await.unwrap();
+    assert_eq!(s.rev("HEAD"), sha);
+    assert_eq!(
+        std::fs::read_to_string(s.repo.join("a.txt")).unwrap(),
+        "a2\n"
+    );
+    assert_eq!(git(&s.repo, &["status", "--porcelain"]), "");
+}
+
+#[tokio::test]
+async fn squash_with_the_base_checked_out_and_dirty_is_refused_and_changes_nothing() {
+    let s = setup().await;
+    s.create("feature", "main").await.unwrap();
+    s.approve(1).await;
+    let old = s.rev("main");
+    std::fs::write(s.repo.join("a.txt"), "mine\n").unwrap();
+    let e = s.merge(1).await.unwrap_err();
+    assert!(e.contains("uncommitted changes"), "{e}");
+    assert_eq!(s.rev("main"), old);
+    assert_eq!(
+        std::fs::read_to_string(s.repo.join("a.txt")).unwrap(),
+        "mine\n"
+    );
+    assert_eq!(s.get(1).await.state, LocalPrState::Open);
+}
+
+#[tokio::test]
+async fn squash_with_a_conflict_is_refused_and_changes_nothing() {
+    let s = setup().await;
+    std::fs::write(s.repo.join("a.txt"), "a3\n").unwrap();
+    git(&s.repo, &["commit", "-qam", "main moves on"]);
+    s.create("feature", "main").await.unwrap();
+    s.approve(1).await;
+    let old = s.rev("main");
+    let e = s.merge(1).await.unwrap_err();
+    assert!(e.contains("does not merge cleanly"), "{e}");
+    assert_eq!(s.rev("main"), old);
+    assert_eq!(git(&s.repo, &["status", "--porcelain"]), "");
+    assert_eq!(s.get(1).await.state, LocalPrState::Open);
+}
+
+async fn refused(s: &Setup, number: u64, says: &str) {
+    let old = s.rev("main");
+    let e = s.merge(number).await.unwrap_err();
+    assert!(e.contains(says), "{e}");
+    assert_eq!(s.rev("main"), old, "the base did not move");
+}
+
+#[tokio::test]
+async fn gate_a_closed_pr_is_refused() {
+    let s = setup().await;
+    s.create("feature", "main").await.unwrap();
+    s.approve(1).await;
+    s.prs()
+        .send(SetState {
+            repo: s.path(),
+            number: 1,
+            state: LocalPrState::Closed,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    refused(&s, 1, "Not merged: the PR is closed.").await;
+}
+
+#[tokio::test]
+async fn gate_a_wip_pr_is_refused() {
+    let s = setup().await;
+    s.create("feature", "main").await.unwrap();
+    s.approve(1).await;
+    s.prs()
+        .send(Edit {
+            repo: s.path(),
+            number: 1,
+            title: Some("WIP: Feature".into()),
+            body: None,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    refused(&s, 1, "Not merged: the PR is WIP.").await;
+}
+
+#[tokio::test]
+async fn gate_a_pr_without_approval_is_refused() {
+    let s = setup().await;
+    s.create("feature", "main").await.unwrap();
+    refused(&s, 1, "needs your approval").await;
+}
+
+#[tokio::test]
+async fn gate_an_approval_of_an_older_head_is_refused() {
+    let s = setup().await;
+    s.create("feature", "main").await.unwrap();
+    s.approve(1).await;
+    git(&s.repo, &["checkout", "-q", "feature"]);
+    std::fs::write(s.repo.join("c.txt"), "c\n").unwrap();
+    git(&s.repo, &["add", "."]);
+    git(&s.repo, &["commit", "-qm", "more"]);
+    git(&s.repo, &["checkout", "-q", "main"]);
+    refused(&s, 1, "needs your approval").await;
+}
+
+#[tokio::test]
+async fn gate_a_head_that_moved_since_it_was_loaded_is_refused() {
+    let s = setup().await;
+    s.create("feature", "main").await.unwrap();
+    s.approve(1).await;
+    let e = s
+        .prs()
+        .send(anvil_server::local::prs::Merge {
+            repo: s.path(),
+            number: 1,
+            head_sha: s.rev("main"),
+            title: String::new(),
+            message: String::new(),
+        })
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(format!("{e:?}").contains("the head moved"), "{e:?}");
+}
+
+#[tokio::test]
+async fn gate_an_unanswered_finding_of_a_goal_on_the_head_is_refused_until_answered() {
+    let s = setup().await;
+    s.create("feature", "main").await.unwrap();
+    s.approve(1).await;
+    let pool = &s.actors.pool;
+    for q in [
+        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms) \
+         VALUES ('iss', ?1, 's', 'claude', 'T', 'B', 'saved', 0, 0)",
+        "INSERT INTO goals (id, issue_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+         VALUES ('g', 'iss', 'g', 'G', ?1, 'claude', 'ready', 0, 0)",
+        "INSERT INTO goal_groups (goal_id, n, title, state, branch) VALUES ('g', 1, 'One', 'closed', 'feature')",
+        "INSERT INTO goal_stages (goal_id, stage, n, markdown, json, created_ms) \
+         VALUES ('g', 'review', 1, '', '{\"group\":1,\"findings\":\"1. [important] x\",\"report\":\"\"}', 0)",
+    ] {
+        sqlx::query(q).bind(s.path()).execute(pool).await.unwrap();
+    }
+    refused(&s, 1, "an important review finding has no verdict yet").await;
+    sqlx::query(
+        "INSERT INTO goal_stages (goal_id, stage, n, markdown, json, created_ms) \
+         VALUES ('g', 'review', 2, '', '{\"group\":1,\"findings\":\"1. [important] x\",\"report\":\"Confirmed, fixed\"}', 0)",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    s.merge(1).await.unwrap();
+}
+
+impl Setup {
+    pub async fn ok(&self, method: &str, body: serde_json::Value) -> serde_json::Value {
+        let (status, v) = crate::support::call(&self.base, method, body.clone()).await;
+        assert_eq!(status, 200, "{method} {body} → {v}");
+        v
+    }
+    /// The wire's name for Local PR `n`.
+    pub fn pr_ref(&self, n: u32) -> serde_json::Value {
+        json!({"local": {"path": self.path()}, "index": n})
+    }
+}
+
+/// Opens Local PR 1 through the API.
+async fn api_pr(s: &Setup) {
+    let v = s
+        .ok(
+            "LocalService/CreateLocalPr",
+            json!({"path": s.path(), "head": "feature", "base": "main", "title": "Feature",
+                   "body": "Why it changes."}),
+        )
+        .await;
+    assert_eq!(
+        (v["path"].as_str(), v["number"].as_u64()),
+        (Some(s.path().as_str()), Some(1))
+    );
+}
+
+#[tokio::test]
+async fn api_get_pr_and_summary_with_no_sign_in() {
+    let s = setup().await;
+    api_pr(&s).await;
+    let v = s.ok("PrService/GetPr", json!({"pr": s.pr_ref(1)})).await;
+    assert_eq!(v["pr"]["title"], "Feature");
+    assert_eq!(v["pr"]["headSha"], s.rev("feature"));
+    let mut files: Vec<&str> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["a.txt", "b.txt"]);
+
+    let v = s
+        .ok("PrService/GetSummary", json!({"pr": s.pr_ref(1)}))
+        .await;
+    assert!(
+        v["descriptionHtml"]
+            .as_str()
+            .unwrap()
+            .contains("Why it changes."),
+        "{v}"
+    );
+    assert_eq!(v["commits"], 1);
+    s.ok(
+        "PrService/SubmitReview",
+        json!({"pr": s.pr_ref(1), "event": "approve", "body": "Good.", "headSha": s.rev("feature")}),
+    )
+    .await;
+    let v = s
+        .ok("PrService/GetSummary", json!({"pr": s.pr_ref(1)}))
+        .await;
+    let verdicts: Vec<&str> = v["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["item"]["verdict"].as_str())
+        .collect();
+    assert_eq!(verdicts, ["APPROVED"], "{v}");
+}
+
+#[tokio::test]
+async fn api_actions_offer_squash_only_and_hold_the_merge_until_approved() {
+    let s = setup().await;
+    api_pr(&s).await;
+    let v = s
+        .ok("PrService/GetPrActions", json!({"pr": s.pr_ref(1)}))
+        .await;
+    let a = &v["actions"];
+    let methods: Vec<&str> = a["methods"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(methods, ["squash"]);
+    assert!(
+        a["blocked"]["merge"].as_str().unwrap().contains("approval"),
+        "{a}"
+    );
+    // The merge is refused while held.
+    let (status, _) = crate::support::call(
+        &s.base,
+        "PrService/RunPrAction",
+        json!({"pr": s.pr_ref(1), "kind": "merge", "headSha": s.rev("feature"), "method": "squash"}),
+    )
+    .await;
+    assert_ne!(status, 200);
+
+    s.ok(
+        "PrService/SubmitReview",
+        json!({"pr": s.pr_ref(1), "event": "approve", "body": "Good.", "headSha": s.rev("feature")}),
+    )
+    .await;
+    let v = s
+        .ok("PrService/GetPrActions", json!({"pr": s.pr_ref(1)}))
+        .await;
+    assert!(v["actions"]["blocked"].get("merge").is_none(), "{v}");
+    let v = s
+        .ok(
+            "PrService/RunPrAction",
+            json!({"pr": s.pr_ref(1), "kind": "merge", "headSha": s.rev("feature"), "method": "squash"}),
+        )
+        .await;
+    assert_eq!(v["actions"]["state"], "merged", "{v}");
+    assert_eq!(
+        git(&s.repo, &["log", "-1", "--format=%B", "main"]),
+        "Feature\n\nWhy it changes."
+    );
+}
+
+#[tokio::test]
+async fn api_checks_and_job_logs_still_refuse_a_local_pr() {
+    let s = setup().await;
+    api_pr(&s).await;
+    for method in ["PrService/GetChecks", "PrService/GetJobLog"] {
+        let (status, _) = crate::support::call(&s.base, method, json!({"pr": s.pr_ref(1)})).await;
+        assert_ne!(status, 200, "{method}");
+    }
+}
+
+/// A bare `origin` with main and feature pushed, as a remote of the repository.
+fn origin(s: &Setup) -> PathBuf {
+    let o = s.dir.path().join("origin.git");
+    git(s.dir.path(), &["init", "-q", "--bare", o.to_str().unwrap()]);
+    git(&s.repo, &["remote", "add", "origin", o.to_str().unwrap()]);
+    git(&s.repo, &["push", "-q", "origin", "main", "feature"]);
+    o
+}
+
+/// A second branch with its own commit and an open PR (number 2).
+async fn other_pr(s: &Setup) {
+    git(&s.repo, &["checkout", "-q", "-b", "other", "main"]);
+    std::fs::write(s.repo.join("o.txt"), "o\n").unwrap();
+    git(&s.repo, &["add", "."]);
+    git(&s.repo, &["commit", "-qm", "other"]);
+    git(&s.repo, &["checkout", "-q", "main"]);
+    s.create("other", "main").await.unwrap();
+}
+
+async fn always(s: &Setup, on: bool) {
+    s.prs()
+        .send(anvil_server::local::prs::SetAlwaysSync {
+            repo: s.path(),
+            always: on,
+        })
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn sync_on_pushes_the_base_and_every_open_head_to_each_remote() {
+    let s = setup().await;
+    let o = origin(&s);
+    s.create("feature", "main").await.unwrap();
+    other_pr(&s).await;
+    always(&s, true).await;
+    s.approve(1).await;
+    let m = s.merged(1).await.unwrap();
+    assert_eq!(m.synced, Some(vec![("origin".to_string(), Ok(()))]));
+    assert_eq!(git(&o, &["rev-parse", "main"]), m.sha);
+    assert_eq!(git(&o, &["rev-parse", "other"]), s.rev("other"));
+}
+
+#[tokio::test]
+async fn sync_off_pushes_nothing() {
+    let s = setup().await;
+    let o = origin(&s);
+    let before = git(&o, &["rev-parse", "main"]);
+    s.create("feature", "main").await.unwrap();
+    other_pr(&s).await;
+    s.approve(1).await;
+    let m = s.merged(1).await.unwrap();
+    assert_eq!(m.synced, None);
+    assert_eq!(git(&o, &["rev-parse", "main"]), before);
+    assert!(git(&o, &["branch", "--list", "other"]).is_empty());
+}
+
+#[tokio::test]
+async fn sync_failure_is_reported_and_the_merge_stands() {
+    let s = setup().await;
+    let missing = s.dir.path().join("gone.git");
+    git(
+        &s.repo,
+        &["remote", "add", "origin", missing.to_str().unwrap()],
+    );
+    s.create("feature", "main").await.unwrap();
+    always(&s, true).await;
+    s.approve(1).await;
+    let m = s.merged(1).await.unwrap();
+    let synced = m.synced.unwrap();
+    assert_eq!(synced.len(), 1);
+    assert!(synced[0].1.is_err(), "{synced:?}");
+    assert_eq!(s.rev("main"), m.sha, "the merge stands");
+    assert_eq!(s.get(1).await.state, LocalPrState::Merged);
+}
+
+#[tokio::test]
+async fn sync_a_deleted_head_does_not_stop_the_base_reaching_the_remote() {
+    let s = setup().await;
+    let o = origin(&s);
+    s.create("feature", "main").await.unwrap();
+    other_pr(&s).await;
+    // PR 2's head is deleted in Git; Anvil still has it open.
+    git(&s.repo, &["branch", "-qD", "other"]);
+    always(&s, true).await;
+    s.approve(1).await;
+    let m = s.merged(1).await.unwrap();
+    assert_eq!(m.synced, Some(vec![("origin".to_string(), Ok(()))]));
+    assert_eq!(git(&o, &["rev-parse", "main"]), m.sha);
+}
+
+#[tokio::test]
+async fn squash_a_git_failure_is_not_called_a_conflict() {
+    let s = setup().await;
+    // main moves on without conflict, so the merge must read the head's tree.
+    std::fs::write(s.repo.join("c.txt"), "c\n").unwrap();
+    git(&s.repo, &["add", "."]);
+    git(&s.repo, &["commit", "-qm", "main moves on"]);
+    s.create("feature", "main").await.unwrap();
+    s.approve(1).await;
+    // The head's tree is gone: merge-tree says so (and still exits 0), with no conflict to resolve.
+    let tree = s.rev("feature^{tree}");
+    std::fs::remove_file(
+        s.repo
+            .join(".git/objects")
+            .join(&tree[..2])
+            .join(&tree[2..]),
+    )
+    .unwrap();
+    let old = s.rev("main");
+    let e = s.merge(1).await.unwrap_err();
+    assert!(e.contains("Not merged: git merge-tree failed"), "{e}");
+    assert!(!e.contains("does not merge cleanly"), "{e}");
+    assert_eq!(s.rev("main"), old);
+    assert_eq!(s.get(1).await.state, LocalPrState::Open);
+}
+
+#[tokio::test]
+async fn api_a_worktree_folder_reads_the_pr_kept_under_its_main_checkout() {
+    let s = setup().await;
+    api_pr(&s).await;
+    let wt = s.dir.path().join("wt");
+    git(
+        &s.repo,
+        &["worktree", "add", "-q", wt.to_str().unwrap(), "feature"],
+    );
+    let v = s
+        .ok(
+            "PrService/GetPr",
+            json!({"pr": {"local": {"path": wt.display().to_string()}, "index": 1}}),
+        )
+        .await;
+    assert_eq!(v["pr"]["title"], "Feature");
+}

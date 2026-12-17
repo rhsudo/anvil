@@ -1162,6 +1162,7 @@ pub async fn action_sources(
         repo: serde_json::to_value(repository).unwrap_or_default(),
         reviews: json_list(reviews),
         timeline: json_list(timeline),
+        held: None,
     })
 }
 

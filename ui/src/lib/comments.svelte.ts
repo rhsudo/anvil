@@ -68,8 +68,8 @@ export const outdatedThreads = () => (comments.data?.threads ?? []).filter((t) =
 export const draftsAt = (s: Spot): ReviewDraft[] => (comments.data?.drafts ?? []).filter((d) => !d.replyTo && at(s)(d));
 export const repliesTo = (id: string) => (comments.data?.drafts ?? []).filter((d) => d.replyTo === id);
 
-/** A local review's drafts are kept, never sent (G14b). */
-export const isLocal = () => !!comments.ref?.local;
+/** A local review's drafts are kept, never sent (G14b). A Local PR (a local ref with a number) sends them, as a PR. */
+export const isLocal = () => !!comments.ref?.local && !comments.ref.index;
 
 /** The new lines a range draft covers (an AI finding on lines 4–9), as `a4 a5 …`: tinted in the diff. */
 export function rangesIn(path: string): string {

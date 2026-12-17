@@ -88,6 +88,8 @@ pub struct Actors {
     pub terminals: local::terminals::Terminals,
     pub issues: local::issues::Issues,
     pub goals: local::goals::Goals,
+    /// Local PRs: the one owner of their tables.
+    pub local_prs: Handle<local::prs::LocalPrs>,
     pub inbox: local::inbox::Inbox,
     pub session_tools: local::session_tools::SessionTools,
     pub notify: local::notify::Notify,
@@ -164,13 +166,22 @@ pub async fn start_actors_with(
     );
     let guides = ai::guide::Guides::new(pool.clone(), agent.clone(), pr.clone());
     let runs_sup = Handle::<Supervisor>::new();
+    let local_prs = Handle::<local::prs::LocalPrs>::new();
     let root = Root::start(
         ROOT_FLAGS,
         vec![
             ChildSpec::worker("event_bus", &bus, tick_every),
             ChildSpec::worker("settings", &settings, pool.clone()),
-            ChildSpec::worker("forges", &forges, settings.clone()),
+            // Local PRs start later: the forges hold their handle, made above.
+            ChildSpec::worker("forges", &forges, (settings.clone(), local_prs.clone())),
             ChildSpec::worker("auth", &auth, pool.clone()),
+            // Before the queue, whose first sync reads it. It holds the queue's and Goals' handles, made above, and
+            // calls them only on a change or a merge, once they run.
+            ChildSpec::worker(
+                "local_prs",
+                &local_prs,
+                (pool.clone(), goals.clone(), queue.clone()),
+            ),
             agent.child_spec(),
             ChildSpec::worker(
                 "queue",
@@ -240,6 +251,7 @@ pub async fn start_actors_with(
         settings,
         forges,
         goals,
+        local_prs,
         inbox,
         terminals,
         issues,
@@ -302,6 +314,8 @@ pub fn app(actors: &Actors) -> Router {
     .register(connect);
     let connect = Arc::new(rpc::LocalSvc {
         pool: actors.pool.clone(),
+        forges: actors.forges.clone(),
+        local_prs: actors.local_prs.clone(),
     })
     .register(connect);
     let connect = Arc::new(rpc::GuideSvc {
