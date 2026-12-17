@@ -91,8 +91,9 @@ test('Orchestrate on the Work queue page: refused with no point of contact, then
 	test.setTimeout(120_000);
 	await setCommands(page, fake);
 	const dir = repo();
-	await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Tidy the board', body: 'x' });
-	// Nothing queued: its issue alone gives it a section, so the switch is there.
+	const tidy = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Tidy the board', body: 'x' })).json()).issue.id as string;
+	// Queued, so the section shows the server's control; no pool agents yet, so nothing starts.
+	await api(page, 'WorkService/AddWork', { issueId: tidy });
 	await page.goto('/work');
 	const section = page.getByRole('region', { name: basename(dir), exact: true });
 	await section.getByRole('button', { name: 'Orchestrate', exact: true }).click();
@@ -108,6 +109,7 @@ test('Orchestrate on the Work queue page: refused with no point of contact, then
 	await page.goto('/work');
 	await section.getByRole('button', { name: 'Orchestrate', exact: true }).click();
 	await expect(section.getByTestId('orchestrating')).toHaveText('Orchestrating');
+	await expect(section.getByTestId('work-control')).toHaveText('Started');
 	await expect(section.getByTestId('contact-agent')).toHaveText('Claude Code');
 	await expect(section.getByTestId('contact-session')).toHaveAttribute('href', /\/local\/terminal\?id=.+/);
 
@@ -134,6 +136,9 @@ test('Orchestrate on the Work queue page: refused with no point of contact, then
 	await section.getByRole('button', { name: 'Stop orchestrating' }).click();
 	await expect(section.getByRole('button', { name: 'Orchestrate', exact: true })).toBeVisible();
 	await expect(section.getByTestId('orchestrating')).toHaveCount(0);
+	// Nothing runs, so "Stop after the current goal" is Stopped at once.
+	await expect(section.getByTestId('work-control')).toHaveText('Stopped');
+	await api(page, 'WorkService/RemoveWork', { issueId: tidy });
 });
 
 test('"merges PRs" in Settings, and the queue\'s "I merge this one" mark when adding and on the queued item', async ({ page }) => {

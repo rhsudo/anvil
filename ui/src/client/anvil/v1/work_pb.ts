@@ -915,7 +915,8 @@ export const WorkService: GenService<{
   },
   /**
    * Orchestration on or off for a repository: on, its point of contact's repository session (started or reused) keeps
-   * the queue filled and fields the sessions' questions. Refused with no point of contact that answers everything.
+   * the queue filled and fields the sessions' questions. On also starts the queue; off sets a started queue to stop
+   * after its running item, never clearing it. Refused with no point of contact that answers everything.
    *
    * @generated from rpc anvil.v1.WorkService.SetOrchestration
    */
@@ -936,7 +937,7 @@ export const WorkService: GenService<{
   },
   /**
    * Starts or stops a repository's queue, or stops it once its running item leaves the queue. Stopping starts nothing
-   * new; a running item's goal carries on.
+   * new; a running item's goal carries on. Stopping either way also turns orchestration off; starting leaves it as it is.
    *
    * @generated from rpc anvil.v1.WorkService.SetWorkControl
    */

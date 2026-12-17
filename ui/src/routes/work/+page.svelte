@@ -23,7 +23,7 @@
 	let orchestrations = $state<Orchestration[]>([]);
 	// Every repository with an issue gets a section, so Orchestrate is there while its queue is empty (WatchWork sends
 	// only repositories with queued work). Read once, as the Goals board does.
-	let issueRepos = $state<string[]>([]);
+	let issueRepos = $state<string[]>();
 	let loaded = $state(false);
 	let error = $state('');
 	onMount(() => {
@@ -34,16 +34,17 @@
 	});
 	const repositories = $derived.by(() => {
 		const have = new Set(watched.map((r) => r.cwd));
-		const more = [...new Set([...issueRepos, ...orchestrations.map((o) => o.cwd)])]
+		const more = [...new Set([...(issueRepos ?? []), ...orchestrations.map((o) => o.cwd)])]
 			.filter((cwd) => !have.has(cwd))
 			.map((cwd) => create(WorkRepositorySchema, { cwd, name: folderName(cwd), control: WorkControl.STOPPED }));
 		return [...watched, ...more].sort((a, b) => a.cwd.localeCompare(b.cwd));
 	});
 	const orchestration = (cwd: string) => orchestrations.find((o) => o.cwd === cwd);
-	// A link to a repository's section (#its path, from the Goals page) arrives before it is drawn: scroll there once.
+	// A link to a repository's section (#its path, from the Goals page) arrives before it is drawn: scroll there once,
+	// after both lists, so no section drawn later pushes it out of view.
 	let jumped = false;
 	$effect(() => {
-		if (!loaded || jumped || !page.url.hash) return;
+		if (!loaded || !issueRepos || jumped || !page.url.hash) return;
 		jumped = true;
 		const id = decodeURIComponent(page.url.hash.slice(1));
 		void tick().then(() => document.getElementById(id)?.scrollIntoView());
@@ -190,9 +191,9 @@
 					<span class="font-mono text-[12px] text-muted-foreground" data-testid="orchestrating">Orchestrating</span>
 					{#if contact}<span class={tag} data-testid="contact-agent">{kindLabel(contact.kind)}</span>{/if}
 					<a class="text-[length:var(--type-control)] underline-offset-2 hover:underline" data-testid="contact-session" href="{resolve('/local/terminal')}?id={encodeURIComponent(o.sessionId)}">{contact ? sessionName(contact) : 'its session'}</a>
-					<Button onclick={() => act(() => work.setOrchestration({ cwd: r.cwd, on: false }))}>Stop orchestrating</Button>
+					<Button title="Stops adding issues and stops the queue after the current goal; nothing queued is removed" onclick={() => act(() => work.setOrchestration({ cwd: r.cwd, on: false }))}>Stop orchestrating</Button>
 				{:else}
-					<Button title="Your point of contact's session keeps the 3 most important issues queued and fields their questions, in inbox threads" onclick={() => act(() => work.setOrchestration({ cwd: r.cwd, on: true }))}>Orchestrate</Button>
+					<Button title="Starts the queue; your point of contact's session keeps the 3 most important issues queued and fields their questions, in inbox threads" onclick={() => act(() => work.setOrchestration({ cwd: r.cwd, on: true }))}>Orchestrate</Button>
 				{/if}
 			</div>
 			<ol class="m-0 list-none p-0">

@@ -247,15 +247,17 @@ impl GoalsServer {
     }
 
     /// Orchestration on (its point of contact's repository session, reused or started, keeps the queue filled) or off.
+    /// Off also sets a Started queue to "Stop after the current goal"; on starts it (issue 2759b5fe).
     async fn set_orchestration(&self, cwd: &str, on: bool) -> Result<String, AppError> {
-        let repo = crate::local::main_checkout(cwd).await?;
         if !on {
-            sqlx::query("DELETE FROM orchestration WHERE cwd = ?")
-                .bind(&repo)
-                .execute(&self.pool)
-                .await?;
+            self.orchestration_off(cwd).await?;
+            if self.control(cwd).await? == Control::Started {
+                self.set_control(cwd, Control::Stopping, &Actor::Reader)
+                    .await?;
+            }
             return Ok(String::new());
         }
+        let repo = crate::local::main_checkout(cwd).await?;
         let Some(c) = crate::actors::contact(&self.pool)
             .await?
             .filter(|c| c.decides)
@@ -298,7 +300,24 @@ impl GoalsServer {
         .bind(now_ms())
         .execute(&self.pool)
         .await?;
+        if self.control(cwd).await? != Control::Started {
+            self.set_control(cwd, Control::Started, &Actor::Reader)
+                .await?;
+        }
         Ok(session)
+    }
+
+    /// Orchestration off, and nothing else: the queue's control is the caller's.
+    async fn orchestration_off(&self, cwd: &str) -> Result<(), AppError> {
+        // A queue's folder need not be a git checkout (the restart test's isn't): fall back to it as is.
+        let repo = crate::local::main_checkout(cwd)
+            .await
+            .unwrap_or_else(|_| cwd.to_owned());
+        sqlx::query("DELETE FROM orchestration WHERE cwd = ?")
+            .bind(&repo)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// The orchestrator `session` queues an issue of its own repository.
@@ -1077,7 +1096,11 @@ impl HandleCall<goal::SetWorkControl> for GoalsServer {
         me: &Ctx<Self>,
     ) -> Reply<Self, goal::SetWorkControl> {
         let r = match Control::from_wire(m.control) {
-            Some(to) => self.set_control(&m.cwd, to, &Actor::Reader).await,
+            Some(to) => match self.set_control(&m.cwd, to, &Actor::Reader).await {
+                // The reader stopping the queue stops its orchestration too (issue 2759b5fe).
+                Ok(()) if to != Control::Started => self.orchestration_off(&m.cwd).await,
+                r => r,
+            },
             None => Err(AppError::Invalid("Name the queue's state.".into())),
         };
         self.run_queue(me).await;
@@ -1089,10 +1112,10 @@ impl HandleCall<goal::SetOrchestration> for GoalsServer {
     async fn handle_call(
         &mut self,
         m: goal::SetOrchestration,
-        _: &Ctx<Self>,
+        me: &Ctx<Self>,
     ) -> Reply<Self, goal::SetOrchestration> {
         let r = self.set_orchestration(&m.cwd, m.on).await;
-        self.publish_work().await;
+        self.run_queue(me).await;
         Reply::now(r)
     }
 }

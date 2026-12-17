@@ -19,12 +19,13 @@ service WorkService {
   // as its own goal and pull request.
   rpc FollowUp(FollowUpRequest) returns (FollowUpResponse);
   // Orchestration on or off for a repository: on, its point of contact's repository session (started or reused) keeps
-  // the queue filled and fields the sessions' questions. Refused with no point of contact that answers everything.
+  // the queue filled and fields the sessions' questions. On also starts the queue; off sets a started queue to stop
+  // after its running item, never clearing it. Refused with no point of contact that answers everything.
   rpc SetOrchestration(SetOrchestrationRequest) returns (SetOrchestrationResponse);
   // Marks a queued or running issue "I merge this one" (or clears it): the point of contact never merges its PR.
   rpc SetWorkMerge(SetWorkMergeRequest) returns (SetWorkMergeResponse);
   // Starts or stops a repository's queue, or stops it once its running item leaves the queue. Stopping starts nothing
-  // new; a running item's goal carries on.
+  // new; a running item's goal carries on. Stopping either way also turns orchestration off; starting leaves it as it is.
   rpc SetWorkControl(SetWorkControlRequest) returns (SetWorkControlResponse);
   // Names a queued issue's agent (a copy of one in the pool now), or clears it: the pool's turn picks.
   rpc SetWorkAgent(SetWorkAgentRequest) returns (SetWorkAgentResponse);
