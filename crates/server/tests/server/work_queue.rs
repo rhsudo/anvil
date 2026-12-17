@@ -2391,3 +2391,123 @@ async fn open_prs_a_stale_fix_waits_once_main_is_green() {
         "main is green: the limit holds"
     );
 }
+
+/// The orchestrations on WatchWork's list, once its control for `cwd` is `want`.
+async fn orchestrations_when(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<serde_json::Value>,
+    cwd: &str,
+    want: &str,
+) -> usize {
+    let wait = async {
+        while let Some(v) = rx.recv().await {
+            let got = v["repositories"].as_array().and_then(|rs| {
+                rs.iter()
+                    .find(|r| r["cwd"] == cwd)
+                    .map(|r| r["control"].as_str().unwrap_or_default().to_owned())
+            });
+            if got.as_deref() == Some(want) {
+                return v["orchestrations"].as_array().map_or(0, Vec::len);
+            }
+        }
+        unreachable!("the stream ended")
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+        .await
+        .unwrap_or_else(|_| panic!("{cwd}'s control never became {want}"))
+}
+
+/// Pool agents and a point of contact that answers everything, in one save.
+async fn contact_with(a: &Anvil, pool: &[(&str, &str)]) {
+    let agents: Vec<serde_json::Value> = pool
+        .iter()
+        .map(|(kind, model)| json!({ "kind": kind, "model": model }))
+        .collect();
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "agents": {
+            "agents": agents, "contact": "AGENT_KIND_CLAUDE", "contactDecides": true
+        } } }),
+    )
+    .await;
+}
+
+/// Issue 2759b5fe: Orchestrate on starts the queue; off leaves it "Stop after the current goal", never clearing it.
+#[tokio::test]
+async fn orchestrate_on_starts_the_queue_and_off_stops_it_after_the_running_item() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    contact_with(
+        &a,
+        &[("AGENT_KIND_CLAUDE", "opus"), ("AGENT_KIND_PI", "qwen")],
+    )
+    .await;
+    let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    let here = a.work.path().to_string_lossy().into_owned();
+    let [first, second] = [issue(&a, true).await, issue(&a, true).await];
+    add(&a, &first).await;
+    add(&a, &second).await;
+    control_until(&mut rx, &here, "WORK_CONTROL_STOPPED").await;
+
+    let switch = |on: bool| json!({ "cwd": here, "on": on });
+    a.ok("WorkService/SetOrchestration", switch(true)).await;
+    control_until(&mut rx, &here, "WORK_CONTROL_STARTED").await;
+    let (_, goal, _) = item_until(&a, &first, |i| i.0 == "running").await;
+
+    a.ok("WorkService/SetOrchestration", switch(false)).await;
+    assert_eq!(
+        orchestrations_when(&mut rx, &here, "WORK_CONTROL_STOPPING").await,
+        0
+    );
+    assert_eq!(item(&a, &first).await.0, "running");
+    assert_eq!(item(&a, &second).await.0, "queued");
+
+    let (session, _) = setup_argv(&a, &goal).await;
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    assert_eq!(item_until(&a, &first, |i| i.0 == "done").await.0, "done");
+    control_until(&mut rx, &here, "WORK_CONTROL_STOPPED").await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(item(&a, &second).await.0, "queued");
+}
+
+/// Issue 2759b5fe: the reader's Stop or "Stop after the current goal" turns Orchestrate off; Start alone leaves it off.
+#[tokio::test]
+async fn stopping_the_queue_turns_orchestrate_off() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    contact_with(&a, &[]).await;
+    let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    let here = a.work.path().to_string_lossy().into_owned();
+    let one = issue(&a, true).await;
+    add(&a, &one).await;
+    let switch = |on: bool| json!({ "cwd": here, "on": on });
+
+    a.ok("WorkService/SetOrchestration", switch(true)).await;
+    assert_eq!(
+        orchestrations_when(&mut rx, &here, "WORK_CONTROL_STARTED").await,
+        1
+    );
+    control(&a, &one, "WORK_CONTROL_STOPPING").await;
+    assert_eq!(
+        orchestrations_when(&mut rx, &here, "WORK_CONTROL_STOPPED").await,
+        0
+    );
+
+    a.ok("WorkService/SetOrchestration", switch(true)).await;
+    assert_eq!(
+        orchestrations_when(&mut rx, &here, "WORK_CONTROL_STARTED").await,
+        1
+    );
+    control(&a, &one, "WORK_CONTROL_STOPPED").await;
+    assert_eq!(
+        orchestrations_when(&mut rx, &here, "WORK_CONTROL_STOPPED").await,
+        0
+    );
+
+    control(&a, &one, "WORK_CONTROL_STARTED").await;
+    assert_eq!(
+        orchestrations_when(&mut rx, &here, "WORK_CONTROL_STARTED").await,
+        0
+    );
+    assert_eq!(item(&a, &one).await.0, "queued");
+}

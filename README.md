@@ -68,7 +68,8 @@ keeps a record of every decision along the way.
 - **Work queue:** queue issues per repository, and Anvil starts the next one when the last reaches its PR.
 - **Orchestrate:** a switch on the Goals page puts one repository session in charge of keeping the queue filled within
   a budget, answering the other sessions' questions and deciding their plans on your behalf. You can step in at any
-  time.
+  time. Orchestrate starts the queue; Stop orchestrating lets the running goal finish and starts nothing new, and
+  stopping the queue stops orchestrating.
 - **Inbox:** sessions bring questions, blockers and findings to one inbox, together with plans waiting on a decision,
   manual steps and red CI. Sessions can message each other, with a cap so they can't loop.
 - **Goal page:** each goal's stages, groups, steps, verify output, corrections, deviations, CI and review history, and
