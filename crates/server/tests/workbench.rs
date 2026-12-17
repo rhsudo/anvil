@@ -374,10 +374,21 @@ async fn the_app_serves_on_another_port_when_its_own_is_taken() {
     assert_ne!(origin, format!("http://{addr}"));
     let health = reqwest::get(format!("{origin}/api/health")).await.unwrap();
     assert_eq!(health.status().as_u16(), 200);
-    // Free, it is the one used.
+    // Free, it is the one used. Another socket of the parallel run (a test's client) can take a freed port before the
+    // bind, so a few fresh ports are tried: each miss is that race, never the fallback taking a free port.
     drop(taken);
-    let origin = anvil_server::serve_loopback(&actors, &addr).await.unwrap();
-    assert_eq!(origin, format!("http://{addr}"));
+    let mut origins = vec![];
+    for _ in 0..5 {
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = free.local_addr().unwrap().to_string();
+        drop(free);
+        let origin = anvil_server::serve_loopback(&actors, &addr).await.unwrap();
+        if origin == format!("http://{addr}") {
+            return;
+        }
+        origins.push((addr, origin));
+    }
+    panic!("a free port was never the one used: {origins:?}");
 }
 
 #[tokio::test]

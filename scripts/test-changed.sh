@@ -57,14 +57,14 @@ for f in $changed; do
     tests/fake-cli/*) add_server terminals ;;
     crates/server/src/ai/agent/* | tests/fake-pi/*)
       add_server agent guide ai_review briefings ;;
-    # Before the flat arms: a case `*` matches `/` too. A module's tests are named after it or after its folder and it
-    # (local/terminals.rs → terminals, ai/review.rs → ai_review), else after the nearest folder that has some
-    # (local/goals/group.rs → goals).
+    # Before the flat arms: a case `*` matches `/` too. A module's tests are named after its folder and it, or after it
+    # (ai/review.rs → ai_review, local/checks.rs → local_checks before checks, local/terminals.rs → terminals), else
+    # after the nearest folder that has some (local/goals/group.rs → goals).
     crates/server/src/*/*)
       rel=${f#crates/server/src/}; rel=${rel%.rs}; found=
       while [ -n "$rel" ] && [ -z "$found" ]; do
         up=${rel%/*}; [ "$up" = "$rel" ] && up=
-        for t in "${rel##*/}" "${up##*/}_${rel##*/}"; do
+        for t in "${up##*/}_${rel##*/}" "${rel##*/}"; do
           [ -z "$found" ] && has_server "$t" && found=$t
         done
         rel=$up

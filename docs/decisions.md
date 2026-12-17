@@ -995,12 +995,44 @@ database only (Invariant 10). Nothing is written to the repository but the merge
 - *Gates, in order* (`anvil_core::local::pr::gates`): open; not WIP; approved at head (the reader's last non-comment
   review is Approve, on the current head); no unanswered finding (`Goals::unanswered`: the goal group on this branch);
   checks not blocking. A refusal names the first that fails ("Not merged: …"); the sidebar shows it as Merge's reason.
-  Until "Local checks" (issue d91b8a40) no checks run, and the checks gate passes saying "No checks ran".
+  The checks gate is "Local checks" (below); a head with no workflow files passes saying "No checks ran".
 - *No call cycle:* Merge replies off the actor's loop (`Reply::off`), asks Goals, then sends the squash back to the
   actor, which re-checks the state and head before moving the base.
 - *Always sync:* a per-repository switch. After a merge it pushes the base and every open PR's head to each remote,
   never forced; each remote's result is returned with the merge, not logged.
 - *The queue:* syncs every configured forge, Local first. Local PRs list with no sign-in; a Forgejo failure (or no
   sign-in) leaves them listed with the failure as a warning ("Forgejo: …"). With no Local PR, the queue pauses as before.
-- *Limits:* `push_branch`, CI jobs, labels, assignees and the point of contact's `merge_pr` (issue edb96a4d) are
-  Forgejo-only, and refused on Local in words.
+- *Limits:* `push_branch`, rerunning one job, merging when checks succeed, labels, assignees and the point of contact's
+  `merge_pr` (issue edb96a4d) are Forgejo-only, and refused on Local in words.
+
+## Local checks (decided 2026-12-17; goal "Local checks: a repository's own workflow files run in CI's container")
+
+A Local PR's checks are its repository's own CI: `.forgejo/workflows/*.yml`, else `.github/workflows/*.yml`, at the
+head, run through act, so local checks and remote CI can't drift. Custom scripts from the Checks tab are left out (an
+issue of their own).
+- *One actor:* `local::checks::LocalChecks` owns `local_check_runs` and `local_check_jobs` (migration 0058): a run
+  per head commit, its jobs with their steps and logs. Local PRs ask it (`AtHead`) for the merge gate; the Local forge
+  answers `action_runs`, `run_jobs`, `action_job`, `job_log` and `combined_status` from it in Forgejo's JSON, so the
+  Checks tab, `ci_status` and `job_log` read it as they read Forgejo. States are enums (`CheckState`, `RunState`,
+  `HeadChecks` in `anvil_core::local::checks`).
+- *Containers only, nothing of the reader's:* act runs in a local `git clone --no-checkout` of the main checkout
+  (hard-linked objects, never `--shared`, never a worktree) under Anvil's data folder, removed afterwards, with
+  `--container-daemon-socket -`, `--container-options-policy restrict`, `GITHUB_TOKEN=unused`, `/dev/null` for the env,
+  secret, var and input files, and its environment cleared but PATH and DOCKER_HOST (from `docker context inspect`):
+  HOME and XDG_CONFIG_HOME are an empty folder, so no `~/.actrc` or registry credentials are read.
+- *A fixed label table* (`PLATFORMS`): `ubuntu-latest`/`-24.04`/`-22.04` to catthehacker's act images, `self-hosted`
+  to `node:24-bookworm`. None maps to the host; a job whose label is not in it is skipped by act and holds the merge.
+- *What holds the merge* (`head_checks`): not run yet (Docker was down, say), running, failed, stopped by the reader,
+  a finished run with no passing job (Empty), or a job with an unsupported label. No workflow files, or no job for
+  `pull_request`, passes as "No checks ran".
+- *Runs:* started by a Local PR's new head (polled every 10 s while it is open) or by the reader's Run; one at a time,
+  first in first out; a newer run for a PR stops its older one. Stop sends SIGINT to act's process group, then SIGKILL
+  after 90 s. No handler waits on a child process: act, git and Docker run in spawned tasks that report back.
+- *Interrupted against stopped:* at start, a run left queued or running becomes Interrupted, its clone and its jobs'
+  containers and volumes are removed, and its head runs again. A run cut short by its PR closing or merging is
+  Interrupted too, so a reopened PR runs its head again. A head the reader stopped is not run again until they ask.
+- *No cache server* (`--no-cache-server`): it would listen on the host and share one cache across every repository's
+  runs. `actions/cache` misses, so a workflow built around its cache (this repository's `pr.yml`) runs from scratch
+  each time, and one whose cache or artifact step is fatal fails locally.
+- *Docker or act missing:* nothing runs and nothing is recorded; one inbox thread per repository ("Local checks can't
+  run: Docker is not running") until a run reaches Docker again. Never on the host.

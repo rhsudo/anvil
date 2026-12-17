@@ -4,8 +4,8 @@
 	// jobs and commit statuses, attention first, superseded runs apart; a job's steps and its log, stored by Anvil once
 	// the job completes. The Graph view, reruns, annotations and stacks are not ported (docs/parity.md).
 	import { ConnectError } from '@connectrpc/connect';
-	import { pr } from '#lib/api.ts';
-	import { toneText } from '@anvil/design-system';
+	import { local, pr } from '#lib/api.ts';
+	import { btn, toneText } from '@anvil/design-system';
 	import type { CheckStep, GetChecksResponse, GetJobLogResponse, PrCheck } from '../client/anvil/v1/pr_pb.ts';
 	import type { PrRef } from '#lib/review.svelte.ts';
 
@@ -64,6 +64,28 @@
 			(e) => (error = e)
 		);
 	});
+
+	// A Local PR's checks are Anvil's own runs (act in containers): the reader runs them again, or stops them.
+	let acting = $state(false);
+	let actError = $state('');
+	async function act(run: boolean) {
+		const l = prRef.local;
+		if (!l) return;
+		acting = true;
+		actError = '';
+		try {
+			const at = { path: l.path, number: prRef.index };
+			if (run) {
+				const r = await local.runLocalChecks(at);
+				if (!r.ran) actError = 'This head has no workflow files (.forgejo/workflows or .github/workflows): there is nothing to run.';
+			} else await local.stopLocalChecks(at);
+			retry++;
+		} catch (e) {
+			actError = ConnectError.from(e).rawMessage;
+		} finally {
+			acting = false;
+		}
+	}
 
 	// No filters: the server lists failing checks first, then running ones (crates/core/src/pr/checks.rs).
 	const listed = $derived(checks?.checks ?? []);
@@ -232,6 +254,16 @@
 {/snippet}
 
 <div class="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="checks">
+	{#if prRef.local}
+		<div class="mb-3 flex flex-wrap items-center gap-3">
+			{#if checks && checks.running > 0}
+				<button type="button" class={btn()} disabled={acting} onclick={() => act(false)}>Stop</button>
+			{:else}
+				<button type="button" class={btn()} disabled={acting} onclick={() => act(true)}>Run checks</button>
+			{/if}
+			{#if actError}<p class="m-0 text-[13px] text-[var(--ds-danger)]" role="alert">{actError}</p>{/if}
+		</div>
+	{/if}
 	{#if error}
 		<p class="m-5 text-[13px] text-[var(--ds-danger)]" role="alert">
 			{error} <button type="button" class="underline underline-offset-3" onclick={() => retry++}>Retry</button>

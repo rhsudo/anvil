@@ -1,9 +1,9 @@
 //! Local PRs (issue ea8ea532, "The Local forge"): a head branch and a base branch in a repository, recorded in Anvil's
 //! database and merged locally. Their state, and the gates a merge must pass.
 
+use crate::local::checks::HeadChecks;
 use crate::pr::actions::wip_title;
 use crate::pr::review_write::ReviewEvent;
-use crate::queue::signals::ChecksState;
 
 /// Where a Local PR stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,8 +57,8 @@ pub struct GateInput<'a> {
     pub head_sha: &'a str,
     /// An important review finding of a goal on this head waits for a verdict.
     pub unanswered: bool,
-    /// The checks at the head; none until Local runs checks.
-    pub checks: Option<ChecksState>,
+    /// The checks at the head.
+    pub checks: HeadChecks,
 }
 
 /// The last approving or change-requesting review approves, and was written on `head`.
@@ -78,11 +78,18 @@ pub fn gates(i: &GateInput) -> Vec<Gate> {
         passed,
         says: if passed { yes.to_owned() } else { no },
     };
-    let (checks_pass, checks_say) = match i.checks {
-        None | Some(ChecksState::Neutral) => (true, "No checks ran"),
-        Some(ChecksState::Success) => (true, "Checks passed at the head"),
-        Some(ChecksState::Pending) => (false, "checks are still running at the head"),
-        Some(ChecksState::Failure) => (false, "checks failed at the head"),
+    let (checks_pass, checks_say) = match &i.checks {
+        HeadChecks::NoWorkflows => (true, "No checks ran".to_owned()),
+        HeadChecks::Passed => (true, "Checks passed at the head".to_owned()),
+        HeadChecks::NotRun => (false, "checks have not run at the head".to_owned()),
+        HeadChecks::Running => (false, "checks are still running at the head".to_owned()),
+        HeadChecks::Failed => (false, "checks failed at the head".to_owned()),
+        HeadChecks::Stopped => (false, "checks were stopped at the head".to_owned()),
+        HeadChecks::Empty => (false, "the checks at the head ran no job".to_owned()),
+        HeadChecks::Unsupported(label) => (
+            false,
+            format!("a job needs runs-on {label}, which has no image here"),
+        ),
     };
     vec![
         gate(
@@ -112,7 +119,7 @@ pub fn gates(i: &GateInput) -> Vec<Gate> {
         Gate {
             kind: GateKind::Checks,
             passed: checks_pass,
-            says: checks_say.to_owned(),
+            says: checks_say,
         },
     ]
 }
@@ -136,7 +143,7 @@ mod tests {
             reviews,
             head_sha: "h2",
             unanswered: false,
-            checks: None,
+            checks: HeadChecks::NoWorkflows,
         }
     }
 
@@ -236,13 +243,17 @@ mod tests {
     fn checks_gate() {
         let r = approved();
         for (c, hold) in [
-            (ChecksState::Success, false),
-            (ChecksState::Neutral, false),
-            (ChecksState::Pending, true),
-            (ChecksState::Failure, true),
+            (HeadChecks::Passed, false),
+            (HeadChecks::NoWorkflows, false),
+            (HeadChecks::NotRun, true),
+            (HeadChecks::Running, true),
+            (HeadChecks::Failed, true),
+            (HeadChecks::Stopped, true),
+            (HeadChecks::Empty, true),
+            (HeadChecks::Unsupported("x".into()), true),
         ] {
             let i = GateInput {
-                checks: Some(c),
+                checks: c.clone(),
                 ..input(&r)
             };
             assert_eq!(held(&i).contains(&GateKind::Checks), hold, "{c:?}");

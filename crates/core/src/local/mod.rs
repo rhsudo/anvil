@@ -2,6 +2,7 @@
 
 pub mod attention;
 pub mod changes;
+pub mod checks;
 pub mod goal;
 pub mod issue;
 pub mod plan;

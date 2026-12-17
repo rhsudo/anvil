@@ -28,6 +28,11 @@ service LocalService {
   rpc CreateLocalPr(CreateLocalPrRequest) returns (CreateLocalPrResponse);
   // Marks a repository "always sync": after a Local PR merges, its base and open PR branches are pushed to its remotes.
   rpc SetAlwaysSync(SetAlwaysSyncRequest) returns (SetAlwaysSyncResponse);
+  // Runs a Local PR's checks at its head now: the repository's own workflow files, through act in containers. Refused
+  // in words when Docker or act is missing.
+  rpc RunLocalChecks(RunLocalChecksRequest) returns (RunLocalChecksResponse);
+  // Stops a Local PR's queued and running checks.
+  rpc StopLocalChecks(StopLocalChecksRequest) returns (StopLocalChecksResponse);
 }
 
 message CreateLocalPrRequest {
@@ -52,6 +57,24 @@ message SetAlwaysSyncRequest {
 }
 
 message SetAlwaysSyncResponse {}
+
+message RunLocalChecksRequest {
+  // A folder of the repository and the Local PR's number.
+  string path = 1;
+  uint32 number = 2;
+}
+
+message RunLocalChecksResponse {
+  // False when the head has no workflow files: there is nothing to run.
+  bool ran = 1;
+}
+
+message StopLocalChecksRequest {
+  string path = 1;
+  uint32 number = 2;
+}
+
+message StopLocalChecksResponse {}
 
 // One of these, in this order of precedence.
 message ResolveRepositoryRequest {

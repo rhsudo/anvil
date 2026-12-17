@@ -2,7 +2,7 @@
 	// The donor's PR page (components/PrSummary.tsx) with its Summary (PrFeedbackView.tsx), Changes
 	// (PrChangesView.tsx), Commits (PrCommitsView.tsx) and Checks (PrChecksView.tsx) tabs; a PR opens on Summary, as the
 	// donor's. Opening the page marks the PR read. A Forgejo PR's route and a Local PR's (`/local/pr`) both show it; a
-	// Local PR runs no checks yet, so it has no Checks tab and no tab in the strip.
+	// Local PR's Checks are its repository's own workflows, run by Anvil, and it has no tab in the strip.
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import SummaryTab from '#lib/SummaryTab.svelte';
@@ -65,8 +65,7 @@
 			})
 			.catch((e) => current && (error = ConnectError.from(e).rawMessage));
 		// The tab's count only: a PR whose checks cannot be read shows none, and the tab says why.
-		if (!ref.local)
-			pr.getChecks({ pr: ref })
+		pr.getChecks({ pr: ref })
 			.then((c) => current && (checksTally = c.tally))
 			.catch(() => {});
 		return () => (current = false);
@@ -108,7 +107,7 @@
 	 * diffs and scroll survive a switch, as the donor keeps visited tabs. */
 	const tab = $derived.by(() => {
 		const t = page.url.searchParams.get('tab');
-		return t === 'changes' || t === 'commits' || (t === 'checks' && !local) || t === 'guide' || t === 'review' ? t : 'summary';
+		return t === 'changes' || t === 'commits' || t === 'checks' || t === 'guide' || t === 'review' ? t : 'summary';
 	});
 	/** The open commit (`?commit=`), so a reload or a link keeps it; empty: the newest. */
 	const commit = $derived(page.url.searchParams.get('commit') ?? '');
@@ -183,7 +182,7 @@
 					{ id: 'summary', label: 'Summary', href: tabHref('summary') },
 					{ id: 'changes', label: 'Changes', count: files.length, href: tabHref('changes') },
 					{ id: 'commits', label: 'Commits', count: commitCount || '', href: tabHref('commits', commit) },
-					...(local ? [] : [{ id: 'checks', label: 'Checks', count: checksTally, href: tabHref('checks', job) }]),
+					{ id: 'checks', label: 'Checks', count: checksTally, href: tabHref('checks', job) },
 					{ id: 'guide', label: 'Guide', href: tabHref('guide'), ...guideMark },
 					{ id: 'review', label: 'Review', href: tabHref('review'), ...reviewMark }
 				]}
@@ -203,11 +202,9 @@
 					<CommitsTab {prRef} bind:count={commitCount} updatedAt={p.updatedAt} selected={commit} open={tab === 'commits'} onselect={(sha: string) => show('commits', sha)} />
 				</div>
 
-				{#if !local}
-					<div class={tab === 'checks' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
-						<ChecksTab {prRef} bind:tally={checksTally} updatedAt={p.updatedAt} selected={job} open={tab === 'checks'} onselect={(id: string) => show('checks', id)} />
-					</div>
-				{/if}
+				<div class={tab === 'checks' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
+					<ChecksTab {prRef} bind:tally={checksTally} updatedAt={p.updatedAt} selected={job} open={tab === 'checks'} onselect={(id: string) => show('checks', id)} />
+				</div>
 
 				<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
 					<GuideTab bind:mark={guideMark} {prRef} {files} />

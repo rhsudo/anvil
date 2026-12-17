@@ -5,6 +5,7 @@ pub struct LocalSvc {
     pub pool: sqlx::SqlitePool,
     pub forges: Handle<crate::forge::Forges>,
     pub local_prs: Handle<crate::local::prs::LocalPrs>,
+    pub local_checks: Handle<crate::local::checks::LocalChecks>,
 }
 
 impl LocalSvc {
@@ -72,6 +73,66 @@ impl LocalService for LocalSvc {
             .map_err(unavailable)?
             .map_err(app_error)?;
         Response::ok(SetAlwaysSyncResponse::default())
+    }
+
+    async fn run_local_checks(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, RunLocalChecksRequest>,
+    ) -> ServiceResult<RunLocalChecksResponse> {
+        let r = request.to_owned_message();
+        let repo = crate::local::prs::main_checkout(r.path.trim())
+            .await
+            .map_err(app_error)?;
+        let pr = self
+            .local_prs
+            .send(crate::local::prs::Get {
+                repo,
+                number: u64::from(r.number),
+            })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        let sha = crate::local::prs::branch_sha(&pr.repo, &pr.head)
+            .await
+            .map_err(app_error)?;
+        let ran = self
+            .local_checks
+            .send(crate::local::checks::Run {
+                repo: pr.repo,
+                number: pr.number,
+                head: pr.head,
+                base: pr.base,
+                title: pr.title,
+                sha,
+            })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(RunLocalChecksResponse {
+            ran: ran.is_some(),
+            ..Default::default()
+        })
+    }
+
+    async fn stop_local_checks(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, StopLocalChecksRequest>,
+    ) -> ServiceResult<StopLocalChecksResponse> {
+        let r = request.to_owned_message();
+        let repo = crate::local::prs::main_checkout(r.path.trim())
+            .await
+            .map_err(app_error)?;
+        self.local_checks
+            .send(crate::local::checks::Stop {
+                repo,
+                number: u64::from(r.number),
+            })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(StopLocalChecksResponse::default())
     }
 
     async fn get_local(

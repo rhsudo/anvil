@@ -1,12 +1,13 @@
 //! The Local forge (issue ea8ea532): PRs between two branches of a repository on this machine, with no remote. Their
 //! records and reviews are the `LocalPrs` actor's; code is read from Git. It speaks the forge's JSON, so the readers in
-//! `anvil_core` take it as they take Forgejo's. Local runs no checks yet ("Local checks", d91b8a40): its CI documents
-//! are empty, and what needs a remote is refused in words.
+//! `anvil_core` take it as they take Forgejo's. Its CI documents are the `LocalChecks` actor's runs of the repository's
+//! own workflows ("Local checks", d91b8a40), and what needs a remote is refused in words.
 
 use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
+use anvil_core::local::checks::HeadChecks;
 use anvil_core::local::pr::{LocalPrState, refusal};
 use anvil_core::pr::actions::wip_title;
 use anvil_core::pr::base_ci::{BaseCi, Merge};
@@ -20,6 +21,7 @@ use super::{
     MergeMethod, PrWrite, Prefs, SummarySources,
 };
 use crate::actors::AppError;
+use crate::local::checks::{self, LocalChecks};
 use crate::local::prs::{self, LocalPr, LocalPrs, StoredReview};
 use crate::local::{LOCAL_ACCOUNT, LocalRef, git_text, parse_key};
 use crate::otp::Handle;
@@ -28,6 +30,7 @@ use crate::otp::Handle;
 #[derive(Clone)]
 pub struct LocalForge {
     pub prs: Handle<LocalPrs>,
+    pub checks: Handle<LocalChecks>,
 }
 
 const PREFIX: &str = "local:";
@@ -458,7 +461,10 @@ impl super::Forge for LocalForge {
                     return Err(no("Local PRs merge by squash only."));
                 }
                 if when_checks_succeed {
-                    return Err(no("Local PRs run no checks yet: merge it now instead."));
+                    // shortcut: no auto-merge on Local yet; edb96a4d merges a Local PR when its checks pass.
+                    return Err(no(
+                        "Local PRs can't merge when checks succeed yet: merge it once they pass.",
+                    ));
                 }
                 if delete_branch {
                     return Err(no(
@@ -604,38 +610,75 @@ impl super::Forge for LocalForge {
         ))
     }
 
-    async fn action_runs(&self, _: &str, _: &str) -> Result<Vec<Value>, ForgeError> {
-        Ok(vec![])
+    async fn action_runs(&self, repo: &str, sha: &str) -> Result<Vec<Value>, ForgeError> {
+        let (repo, sha) = (path_of(repo)?, sha.to_owned());
+        self.checks
+            .send(checks::Runs { repo, sha })
+            .await
+            .map_err(|e| refused(checks::down(e)))?
+            .map_err(refused)
     }
 
-    async fn run_jobs(&self, _: &str, _: &[i64]) -> Result<Vec<Value>, ForgeError> {
-        Ok(vec![])
+    async fn run_jobs(&self, repo: &str, run_ids: &[i64]) -> Result<Vec<Value>, ForgeError> {
+        let (repo, run_ids) = (path_of(repo)?, run_ids.to_vec());
+        self.checks
+            .send(checks::Jobs { repo, run_ids })
+            .await
+            .map_err(|e| refused(checks::down(e)))?
+            .map_err(refused)
     }
 
-    async fn action_job(&self, _: &str, _: i64) -> Result<Value, ForgeError> {
-        Err(no("Local PRs run no checks yet."))
+    async fn action_job(&self, repo: &str, id: i64) -> Result<Value, ForgeError> {
+        let repo = path_of(repo)?;
+        self.checks
+            .send(checks::Job { repo, id })
+            .await
+            .map_err(|e| refused(checks::down(e)))?
+            .map_err(refused)
     }
 
     async fn job_log(
         &self,
-        _: &str,
-        _: i64,
+        repo: &str,
+        job: i64,
         _: u32,
-        _: Option<u32>,
+        step: Option<u32>,
     ) -> Result<Vec<u8>, ForgeError> {
-        Err(no("Local PRs run no checks yet."))
+        let repo = path_of(repo)?;
+        self.checks
+            .send(checks::Log { repo, job, step })
+            .await
+            .map_err(|e| refused(checks::down(e)))?
+            .map_err(refused)
     }
 
     async fn rerun_job(&self, _: &str, _: i64) -> Result<(), ForgeError> {
-        Err(no("Local PRs run no checks yet."))
+        Err(no("Run the checks again from the PR's Checks tab."))
     }
 
     async fn commit_statuses(&self, _: &str, _: &str) -> Result<Vec<Value>, ForgeError> {
         Ok(vec![])
     }
 
-    async fn combined_status(&self, _: &str, _: &str) -> Result<Checks, ForgeError> {
-        Ok(Checks::default())
+    async fn combined_status(&self, repo: &str, sha: &str) -> Result<Checks, ForgeError> {
+        let path = path_of(repo)?;
+        let at = self
+            .checks
+            .send(checks::AtHead {
+                repo: path,
+                sha: sha.to_owned(),
+            })
+            .await
+            .map_err(|e| refused(checks::down(e)))?
+            .map_err(refused)?;
+        let runs = self.action_runs(repo, sha).await?;
+        let newest: Vec<i64> = runs
+            .iter()
+            .take(1)
+            .filter_map(|r| r["id"].as_i64())
+            .collect();
+        let jobs = self.run_jobs(repo, &newest).await?;
+        Ok(checks_of(&at, &jobs))
     }
 
     async fn combined_status_json(&self, _: &str, _: &str) -> Result<Value, ForgeError> {
@@ -860,6 +903,34 @@ impl super::Forge for LocalForge {
             .and_then(|r| r)
             .map_err(refused)?;
         Ok(pr_url(&pr.repo, number))
+    }
+}
+
+/// The head's checks as the queue's signal: its state, and the newest run's jobs counted.
+fn checks_of(at: &HeadChecks, jobs: &[Value]) -> Checks {
+    let count = |want: &[&str]| {
+        jobs.iter()
+            .filter(|j| want.contains(&j["status"].as_str().unwrap_or_default()))
+            .count() as u32
+    };
+    let some = |n: u32| (n > 0).then_some(n);
+    let state = match at {
+        HeadChecks::Passed => ChecksState::Success,
+        HeadChecks::Running => ChecksState::Pending,
+        HeadChecks::NoWorkflows | HeadChecks::NotRun => ChecksState::Neutral,
+        HeadChecks::Failed
+        | HeadChecks::Stopped
+        | HeadChecks::Empty
+        | HeadChecks::Unsupported(_) => ChecksState::Failure,
+    };
+    Checks {
+        state,
+        passed: count(&["success"]),
+        failed: some(count(&["failure", "cancelled"])),
+        running: some(count(&["running", "waiting"])),
+        skipped: some(count(&["skipped"])),
+        awaiting_approval: None,
+        total: jobs.len() as u32,
     }
 }
 

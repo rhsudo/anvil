@@ -620,13 +620,29 @@ async fn api_actions_offer_squash_only_and_hold_the_merge_until_approved() {
 }
 
 #[tokio::test]
-async fn api_checks_and_job_logs_still_refuse_a_local_pr() {
+async fn api_checks_and_job_logs_read_a_local_pr() {
     let s = setup().await;
     api_pr(&s).await;
-    for method in ["PrService/GetChecks", "PrService/GetJobLog"] {
-        let (status, _) = crate::support::call(&s.base, method, json!({"pr": s.pr_ref(1)})).await;
-        assert_ne!(status, 200, "{method}");
-    }
+    // No workflow files at the head: no checks, and no job of its own to read.
+    let v = s
+        .ok("PrService/GetChecks", json!({"pr": s.pr_ref(1)}))
+        .await;
+    assert_eq!(v["headSha"], s.rev("feature"));
+    assert!(v["checks"].as_array().is_none_or(|c| c.is_empty()), "{v}");
+    let (status, v) = crate::support::call(
+        &s.base,
+        "PrService/GetJobLog",
+        json!({"pr": s.pr_ref(1), "jobId": 7}),
+    )
+    .await;
+    assert_ne!(status, 200);
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no local check job 7"),
+        "{v}"
+    );
 }
 
 /// A bare `origin` with main and feature pushed, as a remote of the repository.
