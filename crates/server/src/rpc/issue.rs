@@ -82,11 +82,7 @@ impl IssueService for IssueSvc {
         request: ServiceRequest<'_, FileIssueRequest>,
     ) -> ServiceResult<FileIssueResponse> {
         let r = request.to_owned_message();
-        let issue = self
-            .issues
-            .file(&r.id, r.initiative_id, &r.priority)
-            .await
-            .map_err(app_error)?;
+        let issue = self.issues.file(&r.id).await.map_err(app_error)?;
         Response::ok(FileIssueResponse {
             issue: Some(issue).into(),
             ..Default::default()
@@ -99,13 +95,44 @@ impl IssueService for IssueSvc {
         request: ServiceRequest<'_, SetIssueLaneRequest>,
     ) -> ServiceResult<SetIssueLaneResponse> {
         let r = request.to_owned_message();
+        let priority = crate::local::issues::priority(&r.priority).map_err(app_error)?;
         let issue = self
             .issues
-            .set_lane(Actor::Reader, &r.id, r.initiative_id, &r.priority)
+            .set_lane(Actor::Reader, &r.id, r.lane_id, priority)
             .await
             .map_err(app_error)?;
         Response::ok(SetIssueLaneResponse {
             issue: Some(issue).into(),
+            ..Default::default()
+        })
+    }
+
+    async fn list_lanes(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, ListLanesRequest>,
+    ) -> ServiceResult<ListLanesResponse> {
+        let r = request.to_owned_message();
+        let lanes = self.issues.lanes(&r.cwd).await.map_err(app_error)?;
+        Response::ok(ListLanesResponse {
+            lanes,
+            ..Default::default()
+        })
+    }
+
+    async fn create_lane(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, CreateLaneRequest>,
+    ) -> ServiceResult<CreateLaneResponse> {
+        let r = request.to_owned_message();
+        let lane = self
+            .issues
+            .create_lane(&r.cwd, &r.name)
+            .await
+            .map_err(app_error)?;
+        Response::ok(CreateLaneResponse {
+            lane: Some(lane).into(),
             ..Default::default()
         })
     }

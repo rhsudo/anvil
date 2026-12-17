@@ -71,6 +71,12 @@ pub struct Fake {
     pub issue: Arc<Mutex<Value>>,
     /// The document Anvil made: `{version, content}`.
     pub doc: Arc<Mutex<Value>>,
+    /// core.ANV's initiatives, as its list answers them.
+    pub initiatives: Arc<Mutex<Vec<Value>>>,
+    /// While set, every API call waits forever: itsaplan hangs.
+    pub hang: Arc<std::sync::atomic::AtomicBool>,
+    /// Every API call's path, as it arrived (a hanging one too).
+    pub asked: Arc<Mutex<Vec<String>>>,
 }
 
 #[derive(Clone)]
@@ -80,6 +86,14 @@ struct Shared {
     down: Down,
     issue: Arc<Mutex<Value>>,
     doc: Arc<Mutex<Value>>,
+    initiatives: Arc<Mutex<Vec<Value>>>,
+}
+
+/// An initiative of core.ANV, in its list's shape.
+pub fn initiative(id: i64, title: &str) -> Value {
+    json!({"id": id, "projectId": 3, "title": title, "description": "", "status": "active", "position": 0,
+           "createdAt": "2026-12-01T10:00:00.000Z", "updatedAt": "2026-12-01T10:00:00.000Z", "labelIds": [],
+           "progress": {"completed": 1, "canceled": 0, "total": 3}, "favorite": false})
 }
 
 /// How many writes to `what` were made before this one: a made thing's id is counted from it.
@@ -135,12 +149,16 @@ pub async fn fake() -> Fake {
         Arc::new(Mutex::new(issue12())),
         Arc::new(Mutex::new(json!({}))),
     );
+    let initiatives = Arc::new(Mutex::new(vec![initiative(7, "Workflow into Anvil")]));
+    let hang: Arc<std::sync::atomic::AtomicBool> = Arc::default();
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
     let shared = Shared {
         revs: revs.clone(),
         writes: writes.clone(),
         down: down.clone(),
         issue: issue.clone(),
         doc: doc.clone(),
+        initiatives: initiatives.clone(),
     };
     let api = Router::new()
         .route(
@@ -371,12 +389,10 @@ pub async fn fake() -> Fake {
                 }
                 (StatusCode::CREATED, Json(json!({"id": 20 + made(&s, &what)}))).into_response()
             })
-            .get(|h: HeaderMap| async move {
-                guarded(h, json!({"items": [{"id": 7, "projectId": 3, "title": "Workflow into Anvil", "description": "",
-                    "status": "active", "position": 0, "createdAt": "2026-12-01T10:00:00.000Z",
-                    "updatedAt": "2026-12-01T10:00:00.000Z", "labelIds": [],
-                    "progress": {"completed": 1, "canceled": 0, "total": 3}, "favorite": false}],
-                    "total": 1, "page": 1, "pageSize": 100}))
+            .get(|h: HeaderMap, State(s): State<Shared>| async move {
+                let items = s.initiatives.lock().unwrap().clone();
+                let total = items.len();
+                guarded(h, json!({"items": items, "total": total, "page": 1, "pageSize": 100}))
             }),
         )
         .route(
@@ -415,7 +431,20 @@ pub async fn fake() -> Fake {
                 },
             ),
         )
-        .with_state(shared);
+        .with_state(shared)
+        .layer(axum::middleware::from_fn({
+            let (hang, asked) = (hang.clone(), asked.clone());
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                let hang = hang.clone();
+                asked.lock().unwrap().push(req.uri().path().to_owned());
+                async move {
+                    if hang.load(std::sync::atomic::Ordering::SeqCst) {
+                        std::future::pending::<()>().await;
+                    }
+                    next.run(req).await
+                }
+            }
+        }));
     // The web app at the root, as itsaplan serves it: `/me` sends a browser to sign in, pages are HTML.
     let page = || async { Html("<!doctype html><title>itsaplan</title>") };
     let router = Router::new()
@@ -434,6 +463,9 @@ pub async fn fake() -> Fake {
         down,
         issue,
         doc,
+        initiatives,
+        hang,
+        asked,
     }
 }
 

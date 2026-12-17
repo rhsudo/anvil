@@ -112,6 +112,11 @@ impl Ledger {
         Ok(())
     }
 
+    /// Moves the revision for a change kept without a line in any history (a new lane).
+    pub fn bump(&self) {
+        self.rev.send_modify(|r| *r += 1);
+    }
+
     pub fn watch(&self) -> watch::Receiver<u64> {
         self.rev.subscribe()
     }

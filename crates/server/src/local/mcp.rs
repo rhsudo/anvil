@@ -24,13 +24,13 @@ use crate::actors::AppError;
 use crate::ai::review::AiReviews;
 use crate::forge::{Forge, Secret, forge_for};
 use crate::local::goals::{Goals, OPEN_PR_LIMIT};
-use crate::local::issues::{Answer, Issues};
+use crate::local::issues::{Answer, INBOX, Issues};
 use crate::local::ledger::Actor;
 use crate::local::terminals::{Terminals, same_folder};
 use crate::otp::Handle;
-use crate::proto::anvil::v1::{Decision, Issue};
+use crate::proto::anvil::v1::{Decision, Issue, Lane};
 use crate::review::pr::{GetChecks, GetJobLog, PrActor};
-use anvil_core::local::issue::Evidence;
+use anvil_core::local::issue::{Evidence, Priority};
 
 #[derive(Clone)]
 pub struct Mcp {
@@ -446,8 +446,9 @@ fn setup_tools() -> Vec<Tool> {
 /// The group session tools (goals/group-sessions), for group sessions only.
 /// A repository session's own tools: it sets goals up and works on their groups itself, the reader deciding on the
 /// goal page.
-/// The tools a session of `purpose` sees.
-fn tools_for(purpose: crate::local::terminals::Purpose) -> Vec<Tool> {
+/// The tools a session of `purpose` sees; `propose_itsaplan` only when its repository is linked to itsaplan and
+/// itsaplan is signed in.
+fn tools_for(purpose: crate::local::terminals::Purpose, itsaplan: bool) -> Vec<Tool> {
     use crate::local::terminals::Purpose;
     let mut tools = vec![];
     match purpose {
@@ -481,7 +482,9 @@ fn tools_for(purpose: crate::local::terminals::Purpose) -> Vec<Tool> {
         Purpose::Ordinary => {}
     }
     tools.extend(ledger_tools());
-    tools.push(propose_itsaplan());
+    if itsaplan {
+        tools.push(propose_itsaplan());
+    }
     tools
 }
 
@@ -531,7 +534,7 @@ fn itsaplan_reply(answer: &Answer) -> String {
 
 /// The names of the tools a repository session sees: what its commands may name.
 pub fn repo_tool_names() -> Vec<String> {
-    tools_for(crate::local::terminals::Purpose::Repo)
+    tools_for(crate::local::terminals::Purpose::Repo, true)
         .into_iter()
         .map(|t| t.name.into_owned())
         .collect()
@@ -965,8 +968,8 @@ fn ledger_tools() -> Vec<Tool> {
                     "replaces": { "type": "string", "description": "A correction: the plan's or a fact's wording it replaces (required for a correction)." },
                     "goal": { "type": "string", "description": "A correction to another goal than this session's: its id." },
                     "group": { "type": "integer", "description": "A correction that adds work: the group (not started or running) its steps join." },
-                    "lane": { "type": "string", "description": "Its itsaplan lane (an initiative of the linked project, by name), for its filing." },
-                    "priority": { "type": "string", "enum": ["urgent", "high", "medium", "low"], "description": "Its itsaplan priority, for its filing." },
+                    "lane": { "type": "string", "description": "One of this repository's lanes, by name; left out, the issue is in the Inbox (no lane), and the answer names the lanes." },
+                    "priority": { "type": "string", "enum": Priority::ALL.map(Priority::as_str) },
                     "steps": {
                         "type": "array",
                         "description": "A correction that adds work: its steps, added to `group` after the group's own, so the group's finish waits for them. Leave out verify for a step checked with evidence.",
@@ -982,15 +985,15 @@ fn ledger_tools() -> Vec<Tool> {
         ),
         tool(
             "issue_set_lane",
-            "Set an Anvil issue's itsaplan lane (an initiative of the linked project, by name) and priority. Not filed \
-             yet: kept, and its filing (File on itsaplan, or File all) sets them on the new itsaplan issue. Filed: set \
-             on itsaplan at once. A field left out keeps its value; an empty lane clears it.",
+            "Set an Anvil issue's lane (one of this repository's lanes, by name) and priority. In a repository linked \
+             to itsaplan, a filed issue's are set on itsaplan at once, and an issue not filed yet files with them. A \
+             field left out keeps its value; an empty lane (or \"Inbox\") clears it, an empty priority too.",
             json!({
                 "type": "object",
                 "properties": {
                     "id": { "type": "string", "description": ID_DOC },
                     "lane": { "type": "string" },
-                    "priority": { "type": "string", "enum": ["urgent", "high", "medium", "low", ""] }
+                    "priority": { "type": "string", "enum": Priority::ALL.map(Priority::as_str).into_iter().chain([""]).collect::<Vec<_>>() }
                 },
                 "required": ["id"]
             }),
@@ -1062,17 +1065,18 @@ fn ledger_tools() -> Vec<Tool> {
         tool(
             "issue_find",
             "Find Anvil issues by id prefix, itsaplan key (ANV-12) or title words (all of them, any order): each \
-             with its id, title, type, state, itsaplan key, lane and priority.",
+             with its id, title, type, state and lane, and its priority and itsaplan key when set.",
             json!({ "type": "object", "properties": { "query": { "type": "string" } }, "required": ["query"] }),
         ),
         tool(
             "issue_list",
             "This repository's Anvil issues, newest first, from Anvil's records: each with its id, title, type, \
-             state, itsaplan key, lane and priority. Every filter is optional; given ones must all match.",
+             state and lane, and its priority and itsaplan key when set. Every filter is optional; given ones must all \
+             match.",
             json!({
                 "type": "object",
                 "properties": {
-                    "lane": { "type": "string", "description": "The itsaplan lane's name (any case)." },
+                    "lane": { "type": "string", "description": "The lane's name (any case); Inbox for issues with none." },
                     "state": { "type": "string", "description": "open | in_progress | closed | parked" },
                     "type": { "type": "string", "description": "bug | work | idea | correction" },
                     "filed": { "type": "boolean", "description": "Filed (on Forgejo or itsaplan), or only saved in Anvil." },
@@ -1201,11 +1205,19 @@ impl ServerHandler for Mcp {
     ) -> Result<ListToolsResult, McpError> {
         // The shared tools, plus proposals, setup and groups only for a session Anvil knows has a purpose: an ordinary
         // terminal session, or one it cannot confirm yet, lists only what it could call.
-        let purpose = self.terminals.agent_session(&self.session).await.map_or(
-            crate::local::terminals::Purpose::Ordinary,
-            |(purpose, _, _)| purpose,
+        let (purpose, cwd) = self.terminals.agent_session(&self.session).await.map_or(
+            (crate::local::terminals::Purpose::Ordinary, String::new()),
+            |(purpose, _, cwd)| (purpose, cwd),
         );
-        Ok(ListToolsResult::with_all_items(tools_for(purpose)))
+        // Read when the session connects: linking or signing in later shows it after the session reconnects.
+        let itsaplan = !cwd.is_empty()
+            && self.itsaplan.ready().await.is_ok()
+            && !crate::itsaplan::linked_project(&self.pool, &cwd)
+                .await
+                .is_empty();
+        Ok(ListToolsResult::with_all_items(tools_for(
+            purpose, itsaplan,
+        )))
     }
 
     /// Every call, and while it works, a progress notification at once and then every `PROGRESS_EVERY`, when the client
@@ -1948,13 +1960,26 @@ fn message_of(e: AppError) -> String {
     }
 }
 
+/// A repository's lane names, for a refusal or an answer.
+fn lane_names(lanes: &[Lane]) -> String {
+    if lanes.is_empty() {
+        return "it has none yet".into();
+    }
+    // A lane's name may hold commas ("Inbox, Phone, Jira").
+    lanes
+        .iter()
+        .map(|l| l.name.as_str())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 fn actor_of(session: &str) -> Actor {
     Actor::Session(session.to_owned())
 }
 
 impl Mcp {
-    /// `issue_set_lane`, and `issue_create`'s lane: the lane by its name in the issue's itsaplan project, and the
-    /// priority; a field left out keeps the issue's.
+    /// `issue_set_lane`, and `issue_create`'s lane: the lane by its name among the repository's ("Inbox" or empty for
+    /// none), and the priority; a field left out keeps the issue's.
     async fn lane_by_name(
         &self,
         actor: Actor,
@@ -1968,46 +1993,58 @@ impl Mcp {
             .issue
             .into_option()
             .unwrap_or_default();
-        if issue.itsaplan_project.is_empty() {
-            return Err(AppError::Precondition(
-                "This issue's repository isn't linked to an itsaplan project: it has no lane."
-                    .into(),
-            ));
-        }
-        let initiative = match args["lane"].as_str().map(str::trim) {
-            None => issue.itsaplan_lane_id,
-            Some("") => 0,
-            Some(name) => {
-                self.itsaplan
-                    .initiative_named(&issue.itsaplan_project, name)
-                    .await?
-            }
+        let lane = match args["lane"].as_str().map(str::trim) {
+            None => issue.lane_id,
+            Some(name) if name.is_empty() || name.eq_ignore_ascii_case(INBOX) => 0,
+            Some(name) => self.lane_named(&issue.cwd, name).await?.id,
         };
-        let priority = args["priority"]
-            .as_str()
-            .map_or(issue.itsaplan_priority.clone(), |p| p.trim().to_owned());
-        let set = self
-            .issues
-            .set_lane(actor, id, initiative, &priority)
-            .await?;
-        let lane = if set.itsaplan_lane.is_empty() {
+        let priority = match args["priority"].as_str() {
+            None => Priority::parse(&issue.priority),
+            Some(p) => crate::local::issues::priority(p)?,
+        };
+        let set = self.issues.set_lane(actor, id, lane, priority).await?;
+        let lane = if set.lane.is_empty() {
+            INBOX
+        } else {
+            &set.lane
+        };
+        let priority = if set.priority.is_empty() {
             "none"
         } else {
-            &set.itsaplan_lane
+            &set.priority
         };
-        let priority = if set.itsaplan_priority.is_empty() {
-            "none"
-        } else {
-            &set.itsaplan_priority
-        };
-        Ok(if set.itsaplan_key.is_empty() {
-            format!("Lane {lane}, priority {priority}: kept for its filing.")
-        } else {
+        Ok(if !set.itsaplan_key.is_empty() {
             format!(
                 "Lane {lane}, priority {priority}: set on {}.",
                 set.itsaplan_key
             )
+        } else if !set.itsaplan_project.is_empty() {
+            format!("Lane {lane}, priority {priority}: kept for its filing.")
+        } else {
+            format!("Lane {lane}, priority {priority}.")
         })
+    }
+
+    /// The repository's lane named `name`, case aside; an unknown name is refused with the lanes it has. In a
+    /// repository linked to itsaplan, a name not kept yet is looked for once more after reading its initiatives.
+    async fn lane_named(&self, cwd: &str, name: &str) -> Result<Lane, AppError> {
+        let find = |lanes: &[Lane]| {
+            lanes
+                .iter()
+                .find(|l| l.name.eq_ignore_ascii_case(name))
+                .cloned()
+        };
+        if let Some(l) = find(&self.issues.lanes(cwd).await?) {
+            return Ok(l);
+        }
+        let lanes = self.issues.refresh_lanes(cwd).await?;
+        if let Some(l) = find(&lanes) {
+            return Ok(l);
+        }
+        Err(AppError::Invalid(format!(
+            "No lane {name:?} in this repository: {}.",
+            lane_names(&lanes)
+        )))
     }
 
     /// The issue and CI tools, for any session Anvil started for an agent. Every change is the session's.
@@ -2084,6 +2121,13 @@ impl Mcp {
                 };
                 let i = self.issues.create(new).await?;
                 let mut created = format!("created: issue {} ({}, open).", i.id, i.r#type);
+                if args.get("lane").is_none() {
+                    let lanes = self.issues.lanes(&i.cwd).await?;
+                    created += &format!(
+                        " In {INBOX} (no lane); this repository's lanes: {}.",
+                        lane_names(&lanes)
+                    );
+                }
                 if args.get("lane").is_some() || args.get("priority").is_some() {
                     match self.lane_by_name(actor_of(session), &i.id, args).await {
                         Ok(set) => created += &format!(" {set}"),
@@ -2266,7 +2310,9 @@ impl Mcp {
                 }
                 let mut lines = vec![];
                 for i in &all {
-                    let matches = (lane.is_empty() || i.itsaplan_lane.eq_ignore_ascii_case(&lane))
+                    let matches = (lane.is_empty()
+                        || i.lane.eq_ignore_ascii_case(&lane)
+                        || (i.lane.is_empty() && lane.eq_ignore_ascii_case(INBOX)))
                         && (state.is_empty() || i.state == state)
                         && (kind.is_empty() || i.r#type == kind)
                         && filed.is_none_or(|f| f == (i.progress == "filed"))
@@ -3210,25 +3256,21 @@ fn find_issues<'a>(all: &'a [Issue], query: &str) -> Vec<&'a Issue> {
         .collect()
 }
 
-/// One found issue: id, title, type, state, itsaplan key, lane and priority.
+/// One found issue: id, title, type, state, its lane ("Inbox" for none), and its itsaplan key and priority when set.
 fn issue_line(i: &Issue) -> String {
-    let or_none = |s: &str| {
-        if s.is_empty() {
-            "none".to_owned()
-        } else {
-            s.to_owned()
-        }
-    };
-    format!(
-        "- {} \"{}\": {}, {}; itsaplan {}, lane {}, priority {}",
-        i.id,
-        i.title,
-        i.r#type,
-        or_none(&i.state),
-        or_none(&i.itsaplan_key),
-        or_none(&i.itsaplan_lane),
-        or_none(&i.itsaplan_priority)
-    )
+    let state = if i.state.is_empty() { "none" } else { &i.state };
+    let lane = if i.lane.is_empty() { INBOX } else { &i.lane };
+    let mut line = format!(
+        "- {} \"{}\": {}, {state}; lane {lane}",
+        i.id, i.title, i.r#type
+    );
+    if !i.priority.is_empty() {
+        line += &format!(", priority {}", i.priority);
+    }
+    if !i.itsaplan_key.is_empty() {
+        line += &format!(", itsaplan {}", i.itsaplan_key);
+    }
+    line
 }
 
 #[cfg(test)]

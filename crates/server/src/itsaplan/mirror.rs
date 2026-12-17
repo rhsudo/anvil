@@ -4,6 +4,7 @@
 //! write waits and is tried again, so itsaplan being down never stops a goal. The outbox also notices teammates'
 //! changes to the goal's issue, and only reports them.
 
+use anvil_core::local::issue::Priority;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -522,7 +523,10 @@ impl Itsaplan {
     /// changes: the number of writes made, and the lines for their Anvil issues' histories (itsaplan id, line). A
     /// write that belongs to no goal is in order with its issue's. A write waiting out its retry is sent only when
     /// `now` (a check).
-    pub async fn mirror_pass(&self, now: bool) -> Result<(usize, Vec<(i64, Value)>), AppError> {
+    pub async fn mirror_pass(
+        &self,
+        now: bool,
+    ) -> Result<(usize, Vec<(i64, Value)>, Vec<Follow>), AppError> {
         let waiting: Vec<(i64, String, String, String, i64, i64)> = sqlx::query_as(
             "SELECT id, CASE goal_id WHEN '' THEN 'issue:' || issue_id ELSE goal_id END AS k, kind, payload, \
              attempts, next_ms FROM itsaplan_outbox WHERE sent_ms IS NULL ORDER BY k, id",
@@ -533,11 +537,11 @@ impl Itsaplan {
         let lanes: Vec<(i64, i64, String, String, Option<String>)> =
             sqlx::query_as(LANES).fetch_all(&self.pool).await?;
         if waiting.is_empty() && mirrored.is_empty() && lanes.is_empty() {
-            return Ok((0, vec![]));
+            return Ok((0, vec![], vec![]));
         }
         // Signed out: the writes wait, and the goal page counts them.
         let Ok(c) = self.client().await else {
-            return Ok((0, vec![]));
+            return Ok((0, vec![], vec![]));
         };
         let (at, mut sent, mut notes) = (now_ms(), 0, vec![]);
         let mut stopped: Option<String> = None;
@@ -575,8 +579,8 @@ impl Itsaplan {
             }
         }
         self.watch_mirrored(&c).await?;
-        notes.extend(self.watch_lanes(&c, &lanes).await?);
-        Ok((sent, notes))
+        let follows = self.watch_lanes(&c, &lanes).await?;
+        Ok((sent, notes, follows))
     }
 
     /// A write that failed waits: as long as itsaplan asked (`Retry-After`), else 5 s doubling to 10 min; its reason is
@@ -604,13 +608,13 @@ impl Itsaplan {
     }
 
     /// The open Anvil issues' itsaplan issues whose marker moved since Anvil last read them: their lane and priority
-    /// as itsaplan has them now, kept, and a line for the Anvil issue's history when either changed.
+    /// as itsaplan has them now, for the Anvil issue to follow, with a line for its history when either changed.
     async fn watch_lanes(
         &self,
         c: &Client,
         lanes: &[(i64, i64, String, String, Option<String>)],
-    ) -> Result<Vec<(i64, Value)>, AppError> {
-        let mut notes = vec![];
+    ) -> Result<Vec<Follow>, AppError> {
+        let mut follows = vec![];
         for chunk in lanes.chunks(MAX_SCOPES) {
             let scopes: Vec<String> = chunk.iter().map(|l| format!("issue:{}", l.0)).collect();
             let Ok(revs) = c.revs(&scopes).await else {
@@ -636,6 +640,7 @@ impl Itsaplan {
                 .execute(&self.pool)
                 .await?;
                 // A first read (no marker kept yet) is where the lane stands, not a change made on itsaplan.
+                let mut line = None;
                 if seen.is_some() && (now.id, &now.priority) != (*lane_id, priority) {
                     let said = |t: &str| {
                         if t.is_empty() {
@@ -652,14 +657,18 @@ impl Itsaplan {
                         said(lane),
                         said(priority)
                     );
-                    notes.push((
-                        *id,
-                        json!({ "made": made, "lane": now.title, "priority": now.priority }),
-                    ));
+                    line =
+                        Some(json!({ "made": made, "lane": now.title, "priority": now.priority }));
                 }
+                follows.push(Follow {
+                    itsaplan_id: *id,
+                    initiative: (now.id > 0).then(|| (now.id, now.title.clone())),
+                    priority: Priority::parse(&now.priority),
+                    line,
+                });
             }
         }
-        Ok(notes)
+        Ok(follows)
     }
 
     /// Teammates' changes to the mirrored goals' issues: their title, description and column, compared with what
@@ -733,6 +742,15 @@ impl Itsaplan {
         }
         Ok(())
     }
+}
+
+/// An itsaplan issue's lane and priority as itsaplan has them now, read after its marker moved: its Anvil issue
+/// follows them (`Issues::follow_itsaplan_lane`), with `line` in its history when it isn't Anvil's first read.
+pub struct Follow {
+    pub itsaplan_id: i64,
+    pub initiative: Option<(i64, String)>,
+    pub priority: Option<Priority>,
+    pub line: Option<Value>,
 }
 
 /// The worker that sends the outbox: every `every`, and at once on `check`.
@@ -811,7 +829,13 @@ impl OutboxServer {
                 Ok(Ok(())) => {}
             }
         }
-        let (sent, notes) = self.itsaplan.mirror_pass(now).await?;
+        let (sent, notes, follows) = self.itsaplan.mirror_pass(now).await?;
+        for f in follows {
+            // Its marker is kept: the lane is read again only after the next change on itsaplan.
+            if let Err(e) = self.issues.follow_itsaplan_lane(f).await {
+                eprintln!("anvil: following an itsaplan issue's lane failed: {e:?}");
+            }
+        }
         for (id, to) in notes {
             // The write stands either way; only its line in the Anvil issue's history is missing.
             if let Err(e) = self

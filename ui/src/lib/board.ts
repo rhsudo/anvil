@@ -7,18 +7,29 @@ type IssueLike = { id: string; type: string; state: string };
 type GoalLike = { issueId: string; progress: string; continuedById: string };
 type GroupLike = { state: string };
 
-/** Where an issue without a lane (an itsaplan initiative) goes on the board: last. */
-export const NO_INITIATIVE = 'No initiative';
+/** Where an issue with no lane is: its repository's last lane on the board, never a lane's name. */
+export const INBOX = 'Inbox';
 
-/** Initiatives in their own numbering (2 before 10), words after numbers, and no initiative last. */
-export function initiativeOrder(a: string, b: string): number {
-	if (a === b) return 0;
-	if (a === NO_INITIATIVE) return 1;
-	if (b === NO_INITIATIVE) return -1;
-	return a.localeCompare(b, undefined, { numeric: true });
+/** Lanes in their repository's order (`order`: its lanes' names, from ListLanes), names it lacks after them, and the
+ * Inbox last. */
+export function laneOrder(order: string[]) {
+	const at = (l: string) => {
+		const i = order.indexOf(l);
+		return i < 0 ? order.length : i;
+	};
+	return (a: string, b: string): number => {
+		if (a === b) return 0;
+		if (a === INBOX) return 1;
+		if (b === INBOX) return -1;
+		return at(a) - at(b) || a.localeCompare(b, undefined, { numeric: true });
+	};
 }
 
-const PRIORITIES = ['urgent', 'high', 'medium', 'low'];
+/** Whether a repository linked to itsaplan offers filing there: unless itsaplan's status is known and signed out (not
+ * read yet, or unreadable, filing is offered and says why it fails). */
+export const mayFile = (status: { signedIn: boolean } | undefined) => !status || status.signedIn;
+
+export const PRIORITIES = ['urgent', 'high', 'medium', 'low'];
 /** Urgent first; no priority after low. */
 export const priorityRank = (p: string) => {
 	const i = PRIORITIES.indexOf(p);

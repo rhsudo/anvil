@@ -17,6 +17,11 @@ use crate::otp::{CallError, ChildSpec, Ctx, GenServer, Handle, HandleCall, INFIN
 use crate::proto::anvil::v1::{Decision, Proposal, WatchProposalsResponse};
 use crate::{casts, requests};
 
+mod lanes;
+use crate::proto::anvil::v1::Lane;
+use anvil_core::local::issue::Priority;
+pub use lanes::{INBOX, priority, repo_key};
+
 /// The issue record and its waiting proposals: a cheap handle to the `issues` server.
 #[derive(Clone)]
 pub struct Issues {
@@ -26,6 +31,11 @@ pub struct Issues {
     /// Every recorded change moves its revision.
     ledger: Ledger,
 }
+
+/// The longest a list's read of the linked project's initiatives runs, in the background.
+const PULL_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// The longest an agent's lane by name waits for the initiatives.
+const REFRESH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The server is restarting (or gone): the call is refused, not lost.
 fn down(e: CallError) -> AppError {
@@ -150,23 +160,51 @@ impl Issues {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// Saves the issue, then creates it on Forgejo (or its itsaplan project, in lane `initiative` with `priority`)
-    /// once. A refusal is the host's words, and the issue stays saved.
-    pub async fn file(&self, id: &str, initiative: i64, priority: &str) -> Result<Issue, AppError> {
-        let msg = issue::File(id.to_owned(), initiative, priority.to_owned());
+    /// Saves the issue, then creates it on Forgejo (or its itsaplan project, in its lane with its priority) once. A
+    /// refusal is the host's words, and the issue stays saved.
+    pub async fn file(&self, id: &str) -> Result<Issue, AppError> {
+        let msg = issue::File(id.to_owned());
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// An issue's lane (initiative, 0 for none) and priority (empty for none), by `actor`: a filed itsaplan issue's are
-    /// set on itsaplan, then kept; an issue not filed yet keeps them for its filing.
+    /// An issue's lane (one of its repository's; 0 for none) and priority, by `actor`: kept, and a filed itsaplan
+    /// issue's set on itsaplan first.
     pub async fn set_lane(
         &self,
         actor: Actor,
         id: &str,
-        initiative: i64,
-        priority: &str,
+        lane: i64,
+        priority: Option<Priority>,
     ) -> Result<Issue, AppError> {
-        let msg = issue::SetLane(actor, id.to_owned(), initiative, priority.to_owned());
+        let msg = issue::SetLane(actor, id.to_owned(), lane, priority);
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// The lanes of `cwd`'s repository, in order, as kept.
+    pub async fn lanes(&self, cwd: &str) -> Result<Vec<Lane>, AppError> {
+        let msg = issue::ListLanes(cwd.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// `lanes`, after reading the linked itsaplan project's initiatives once (at most `REFRESH_WAIT`): an agent's lane
+    /// by name may be an initiative made a moment ago.
+    pub async fn refresh_lanes(&self, cwd: &str) -> Result<Vec<Lane>, AppError> {
+        let msg = issue::RefreshLanes(cwd.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// An itsaplan issue's lane and priority, read on itsaplan, followed by its Anvil issue.
+    pub async fn follow_itsaplan_lane(
+        &self,
+        f: crate::itsaplan::mirror::Follow,
+    ) -> Result<(), AppError> {
+        let msg = issue::FollowItsaplanLane(f);
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// A new lane at the end of `cwd`'s repository's.
+    pub async fn create_lane(&self, cwd: &str, name: &str) -> Result<Lane, AppError> {
+        let msg = issue::CreateLane(cwd.to_owned(), name.to_owned());
         self.server.send(msg).await.map_err(down)?
     }
 
@@ -311,8 +349,19 @@ pub mod issue {
     pub struct List;
     pub struct Get(pub String);
     pub struct Save(pub String);
-    pub struct File(pub String, pub i64, pub String);
-    pub struct SetLane(pub Actor, pub String, pub i64, pub String);
+    pub struct File(pub String);
+    pub struct SetLane(pub Actor, pub String, pub i64, pub Option<Priority>);
+    pub struct ListLanes(pub String);
+    pub struct RefreshLanes(pub String);
+    pub struct CreateLane(pub String, pub String);
+    pub struct AdoptInitiatives(pub String, pub Vec<(i64, String)>);
+    pub struct FollowItsaplanLane(pub crate::itsaplan::mirror::Follow);
+    pub struct FollowAt(
+        pub String,
+        pub Option<String>,
+        pub crate::itsaplan::mirror::Follow,
+    );
+    pub struct CreateLaneAt(pub String, pub String);
     pub struct SetState {
         pub actor: Actor,
         pub id: String,
@@ -353,6 +402,13 @@ pub mod issue {
         Save => Result<Issue, AppError>, timeout = INFINITY;
         File => Result<Issue, AppError>, timeout = INFINITY;
         SetLane => Result<Issue, AppError>, timeout = INFINITY;
+        ListLanes => Result<Vec<Lane>, AppError>, timeout = INFINITY;
+        RefreshLanes => Result<Vec<Lane>, AppError>, timeout = INFINITY;
+        CreateLane => Result<Lane, AppError>, timeout = INFINITY;
+        AdoptInitiatives => Result<(), AppError>, timeout = INFINITY;
+        FollowItsaplanLane => Result<(), AppError>, timeout = INFINITY;
+        FollowAt => Result<(), AppError>, timeout = INFINITY;
+        CreateLaneAt => Result<Lane, AppError>, timeout = INFINITY;
         SetState => Result<Issue, AppError>, timeout = INFINITY;
         Comment => Result<(), AppError>, timeout = INFINITY;
         SetType => Result<Issue, AppError>, timeout = INFINITY;
@@ -379,14 +435,20 @@ impl GenServer for IssuesServer {
         (pool, board, ledger, forges): Self::Args,
         _: &Ctx<Self>,
     ) -> Result<Self, String> {
+        let db = Db {
+            pool,
+            ledger,
+            forges,
+        };
+        // A failed copy leaves those lanes unset; the next start tries again.
+        if let Err(e) = db.backfill_lanes().await {
+            eprintln!("anvil: copying the issues' lanes failed: {e:?}");
+        }
         Ok(Self {
-            db: Db {
-                pool,
-                ledger,
-                forges,
-            },
+            db,
             board,
             filing: HashSet::new(),
+            pulling: Default::default(),
         })
     }
 }
@@ -466,7 +528,7 @@ impl HandleCall<issue::Save> for IssuesServer {
 impl HandleCall<issue::File> for IssuesServer {
     async fn handle_call(
         &mut self,
-        issue::File(id, initiative, priority): issue::File,
+        issue::File(id): issue::File,
         _: &Ctx<Self>,
     ) -> Reply<Self, issue::File> {
         if !self.filing.insert(id.clone()) {
@@ -476,7 +538,7 @@ impl HandleCall<issue::File> for IssuesServer {
         }
         let db = self.db.clone();
         Reply::then(async move {
-            let filed = db.file_once(&id, initiative, &priority).await;
+            let filed = db.file_once(&id).await;
             move |s: &mut IssuesServer| {
                 s.filing.remove(&id);
                 filed
@@ -488,11 +550,120 @@ impl HandleCall<issue::File> for IssuesServer {
 impl HandleCall<issue::SetLane> for IssuesServer {
     async fn handle_call(
         &mut self,
-        issue::SetLane(actor, id, initiative, priority): issue::SetLane,
+        issue::SetLane(actor, id, lane, priority): issue::SetLane,
         _: &Ctx<Self>,
     ) -> Reply<Self, issue::SetLane> {
         let db = self.db.clone();
-        Reply::off(async move { db.set_lane(&actor, &id, initiative, &priority).await })
+        Reply::off(async move { db.set_lane(&actor, &id, lane, priority).await })
+    }
+}
+
+impl HandleCall<issue::ListLanes> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::ListLanes(cwd): issue::ListLanes,
+        ctx: &Ctx<Self>,
+    ) -> Reply<Self, issue::ListLanes> {
+        let (db, me, pulling) = (self.db.clone(), ctx.handle(), self.pulling.clone());
+        Reply::off(async move {
+            let path = repo_key(&cwd).await;
+            // Answered from what's kept: a new initiative shows in the next list. One read per repository at a time.
+            let project = crate::itsaplan::linked_project(&db.pool, &cwd).await;
+            if !project.is_empty() && pulling.lock().unwrap().insert(path.clone()) {
+                let (pool, path) = (db.pool.clone(), path.clone());
+                tokio::spawn(async move {
+                    let pulled = lanes::pull_initiatives(pool, me, path.clone(), project);
+                    let _ = tokio::time::timeout(PULL_WAIT, pulled).await;
+                    pulling.lock().unwrap().remove(&path);
+                });
+            }
+            db.lanes(&path).await
+        })
+    }
+}
+
+impl HandleCall<issue::RefreshLanes> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::RefreshLanes(cwd): issue::RefreshLanes,
+        ctx: &Ctx<Self>,
+    ) -> Reply<Self, issue::RefreshLanes> {
+        let (db, me) = (self.db.clone(), ctx.handle());
+        Reply::off(async move {
+            let path = repo_key(&cwd).await;
+            let project = crate::itsaplan::linked_project(&db.pool, &cwd).await;
+            if !project.is_empty() {
+                let pulled = lanes::pull_initiatives(db.pool.clone(), me, path.clone(), project);
+                // Slow or refused: the lanes as kept.
+                let _ = tokio::time::timeout(REFRESH_WAIT, pulled).await;
+            }
+            db.lanes(&path).await
+        })
+    }
+}
+
+impl HandleCall<issue::AdoptInitiatives> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::AdoptInitiatives(path, list): issue::AdoptInitiatives,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::AdoptInitiatives> {
+        Reply::now(self.db.adopt_all(&path, &list).await)
+    }
+}
+
+impl HandleCall<issue::FollowItsaplanLane> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::FollowItsaplanLane(f): issue::FollowItsaplanLane,
+        ctx: &Ctx<Self>,
+    ) -> Reply<Self, issue::FollowItsaplanLane> {
+        // git off the loop; the lane writes on it.
+        let (db, me) = (self.db.clone(), ctx.handle());
+        Reply::off(async move {
+            let Some((id, path)) = db.follow_where(&f).await? else {
+                return Ok(());
+            };
+            me.send(issue::FollowAt(id, path, f)).await.map_err(down)?
+        })
+    }
+}
+
+impl HandleCall<issue::FollowAt> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::FollowAt(id, path, f): issue::FollowAt,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::FollowAt> {
+        Reply::now(self.db.follow(&id, path.as_deref(), f).await)
+    }
+}
+
+impl HandleCall<issue::CreateLaneAt> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::CreateLaneAt(path, name): issue::CreateLaneAt,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::CreateLaneAt> {
+        // On the loop, with no git: two at once never make the same name twice.
+        Reply::now(self.db.create_lane(&path, &name).await)
+    }
+}
+
+impl HandleCall<issue::CreateLane> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::CreateLane(cwd, name): issue::CreateLane,
+        ctx: &Ctx<Self>,
+    ) -> Reply<Self, issue::CreateLane> {
+        // The repository through git off the loop, then the lane made on it.
+        let me = ctx.handle();
+        Reply::off(async move {
+            let path = repo_key(&cwd).await;
+            me.send(issue::CreateLaneAt(path, name))
+                .await
+                .map_err(down)?
+        })
     }
 }
 
@@ -676,6 +847,8 @@ pub struct IssuesServer {
     board: Board,
     /// Issues being filed now: a second File while one runs sends nothing.
     filing: HashSet<String>,
+    /// Repositories whose itsaplan initiatives are being read now: a list while one runs starts no other.
+    pulling: std::sync::Arc<std::sync::Mutex<HashSet<String>>>,
 }
 
 fn now_ms() -> i64 {
@@ -1023,120 +1196,17 @@ impl Db {
             issue.forgejo_repo.clear();
         }
         issue.itsaplan_project = project;
-        let found: Option<(i64, String, i64, String, String)> = sqlx::query_as(
-            "SELECT itsaplan_id, itsaplan_key, lane_id, lane, priority FROM itsaplan_issues WHERE issue_id = ?",
+        let found: Option<(i64, String)> = sqlx::query_as(
+            "SELECT itsaplan_id, itsaplan_key FROM itsaplan_issues WHERE issue_id = ?",
         )
         .bind(&issue.id)
         .fetch_optional(&self.pool)
         .await?;
-        if let Some((id, key, lane_id, lane, priority)) = found {
+        if let Some((id, key)) = found {
             (issue.itsaplan_id, issue.itsaplan_key) = (id, key);
-            (
-                issue.itsaplan_lane_id,
-                issue.itsaplan_lane,
-                issue.itsaplan_priority,
-            ) = (lane_id, lane, priority);
-        } else if let Some((lane_id, lane, priority)) = sqlx::query_as::<_, (i64, String, String)>(
-            "SELECT lane_id, lane, priority FROM issue_lanes WHERE issue_id = ?",
-        )
-        .bind(&issue.id)
-        .fetch_optional(&self.pool)
-        .await?
-        {
-            // Not filed yet: the lane and priority it files with.
-            (
-                issue.itsaplan_lane_id,
-                issue.itsaplan_lane,
-                issue.itsaplan_priority,
-            ) = (lane_id, lane, priority);
         }
+        self.with_planning(&mut issue).await?;
         Ok(issue)
-    }
-
-    /// Sets a filed itsaplan issue's lane and priority on itsaplan, keeps them, and records the change.
-    async fn set_lane(
-        &self,
-        actor: &Actor,
-        id: &str,
-        initiative: i64,
-        priority: &str,
-    ) -> Result<Issue, AppError> {
-        let issue = self.issue(id).await?;
-        if issue.itsaplan_project.is_empty() {
-            return Err(AppError::Precondition(
-                "Only an issue of a repository linked to itsaplan has a lane and a priority."
-                    .into(),
-            ));
-        }
-        let itsaplan = crate::itsaplan::Itsaplan::new(self.pool.clone());
-        let lane = itsaplan
-            .lane(&issue.itsaplan_project, initiative, priority)
-            .await?;
-        // Not filed yet: kept for its filing, which sets them on the new itsaplan issue.
-        if issue.itsaplan_id == 0 {
-            let mut tx = crate::begin(&self.pool).await?;
-            sqlx::query(
-                "INSERT INTO issue_lanes (issue_id, lane_id, lane, priority) VALUES (?, ?, ?, ?) \
-                 ON CONFLICT (issue_id) DO UPDATE SET lane_id = excluded.lane_id, lane = excluded.lane, \
-                 priority = excluded.priority",
-            )
-            .bind(id)
-            .bind(lane.id)
-            .bind(&lane.title)
-            .bind(&lane.priority)
-            .execute(&mut *tx)
-            .await?;
-            let change = Change {
-                subject: Subject::Issue,
-                id,
-                action: "lane",
-                from: json!({ "lane": issue.itsaplan_lane, "priority": issue.itsaplan_priority }),
-                to: json!({ "lane": lane.title, "priority": lane.priority }),
-            };
-            ledger::record(&mut tx, actor, change).await?;
-            self.ledger.commit(tx).await?;
-            return self.issue(id).await;
-        }
-        let rev = itsaplan.set_lane(issue.itsaplan_id, &lane).await?;
-        sqlx::query("UPDATE itsaplan_issues SET rev = ? WHERE issue_id = ?")
-            .bind(rev)
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        self.keep_lane(actor, id, &issue, &lane).await?;
-        self.issue(id).await
-    }
-
-    /// Keeps an itsaplan issue's lane and priority, and records the change on the Anvil issue when there is one.
-    async fn keep_lane(
-        &self,
-        actor: &Actor,
-        id: &str,
-        was: &Issue,
-        lane: &crate::itsaplan::host::Lane,
-    ) -> Result<(), AppError> {
-        if (was.itsaplan_lane_id, &was.itsaplan_priority) == (lane.id, &lane.priority) {
-            return Ok(());
-        }
-        let mut tx = crate::begin(&self.pool).await?;
-        sqlx::query(
-            "UPDATE itsaplan_issues SET lane_id = ?, lane = ?, priority = ? WHERE issue_id = ?",
-        )
-        .bind(lane.id)
-        .bind(&lane.title)
-        .bind(&lane.priority)
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-        let change = Change {
-            subject: Subject::Issue,
-            id,
-            action: "lane",
-            from: json!({ "lane": was.itsaplan_lane, "priority": was.itsaplan_priority }),
-            to: json!({ "lane": lane.title, "priority": lane.priority }),
-        };
-        ledger::record(&mut tx, actor, change).await?;
-        self.ledger.commit(tx).await
     }
 
     /// Issues past a proposal, newest first.
@@ -1709,18 +1779,13 @@ impl Db {
         self.issue(id).await
     }
 
-    async fn file_once(
-        &self,
-        id: &str,
-        initiative: i64,
-        priority: &str,
-    ) -> Result<Issue, AppError> {
+    async fn file_once(&self, id: &str) -> Result<Issue, AppError> {
         let saved = self.save(id).await?;
         if saved.progress == "filed" {
             return Ok(saved);
         }
         if !saved.itsaplan_project.is_empty() {
-            return self.file_on_itsaplan(saved, initiative, priority).await;
+            return self.file_on_itsaplan(saved).await;
         }
         if saved.forgejo_repo.is_empty() {
             return Err(AppError::Precondition(
@@ -1835,22 +1900,11 @@ impl Db {
     /// Files a saved issue in its repository's itsaplan project, as the itsaplan type closest to its own; Anvil keeps
     /// the new issue's id and key. Its comments follow, oldest first, once the link is kept: a refused comment never
     /// files the issue twice.
-    async fn file_on_itsaplan(
-        &self,
-        saved: Issue,
-        initiative: i64,
-        priority: &str,
-    ) -> Result<Issue, AppError> {
+    async fn file_on_itsaplan(&self, saved: Issue) -> Result<Issue, AppError> {
         let itsaplan = crate::itsaplan::Itsaplan::new(self.pool.clone());
-        // Nothing picked at filing (File all): the lane and priority set on the issue before.
-        let (initiative, priority) = if initiative == 0 && priority.trim().is_empty() {
-            (saved.itsaplan_lane_id, saved.itsaplan_priority.as_str())
-        } else {
-            (initiative, priority)
-        };
-        let lane = itsaplan
-            .lane(&saved.itsaplan_project, initiative, priority)
-            .await?;
+        // Its own lane (an unmapped one as no initiative) and priority.
+        let lane = self.lane_for(&saved, saved.lane_id).await?;
+        let lane = lanes::itsaplan_lane(lane.as_ref(), Priority::parse(&saved.priority));
         let kind = match saved.r#type.as_str() {
             "bug" => "Bug",
             "idea" => "Feature",
@@ -2274,6 +2328,7 @@ mod tests {
             },
             board: stopped_board().await,
             filing: HashSet::new(),
+            pulling: Default::default(),
         };
         let done =
             tokio::time::timeout(std::time::Duration::from_secs(5), server.discard("s")).await;

@@ -1,7 +1,7 @@
 // The screen the app reopens on (ui/src/lib/screen.ts).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { checkFor, parseSaved, reopenTo, restore, shouldSave } from './screen.ts';
+import { checkFor, isItsaplanPage, parseSaved, reopenTo, restore, shouldSave } from './screen.ts';
 import type { OpenLocal, OpenPr } from './tabs.ts';
 
 const a: OpenPr = { repo: 'rh/anvil', number: 60, title: 'A', query: 'tab=review' };
@@ -12,6 +12,20 @@ void test('a screen that loads comes back with its query', () => {
 	assert.equal(restore('/local/goal?id=g1', true, []), '/local/goal?id=g1');
 	assert.equal(restore('/pr/rh/anvil/60?tab=review', true, [a]), '/pr/rh/anvil/60?tab=review');
 	assert.equal(restore('/inbox', true, []), '/inbox');
+});
+
+void test("only an itsaplan page waits on itsaplan's status to reopen", () => {
+	assert.equal(isItsaplanPage('/itsaplan/issue?id=12'), true);
+	assert.equal(isItsaplanPage('/itsaplan'), true);
+	assert.equal(isItsaplanPage('/goals'), false);
+	assert.equal(isItsaplanPage('/local/issue?id=itsaplan'), false);
+});
+
+void test('signed out of itsaplan, a saved itsaplan page reopens on the Overview; other pages as they were', () => {
+	assert.equal(restore('/itsaplan', true, [], false), '/overview');
+	assert.equal(restore('/itsaplan/issue?id=12', true, [], false), '/overview');
+	assert.equal(restore('/itsaplan/issue?id=12', true, [], true), '/itsaplan/issue?id=12');
+	assert.equal(restore('/goals', true, [], false), '/goals');
 });
 
 void test('a gone goal or issue falls back to Goals, an itsaplan page to its list', () => {

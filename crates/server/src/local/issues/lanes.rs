@@ -1,0 +1,456 @@
+//! Lanes and priorities are Anvil's own: a repository's lanes (named, ordered) and each issue's lane and priority, in
+//! `lanes` and `issue_planning`, read and written only by the issues actor. A repository linked to itsaplan maps its
+//! lanes onto the project's initiatives; with no itsaplan they work the same.
+
+use anvil_core::local::issue::Priority;
+
+use super::*;
+use crate::itsaplan::mirror::Follow;
+use crate::proto::anvil::v1::Lane;
+
+/// No lane: never a lane's name.
+pub const INBOX: &str = "Inbox";
+
+type LaneRow = (i64, String, i64, Option<i64>);
+const LANE: &str = "id, name, position, itsaplan_id";
+
+fn lane_of((id, name, position, itsaplan): LaneRow) -> Lane {
+    Lane {
+        id,
+        name,
+        position: position as i32,
+        itsaplan_initiative_id: itsaplan.unwrap_or_default(),
+        ..Default::default()
+    }
+}
+
+/// The repository a folder is in, as lanes and itsaplan links key it: its main checkout; the folder itself when git
+/// can't read it.
+pub async fn repo_key(cwd: &str) -> String {
+    crate::local::main_checkout(cwd)
+        .await
+        .unwrap_or_else(|_| cwd.to_owned())
+}
+
+/// A priority as text comes in (the wire, an agent's tool): empty for none, else one of `Priority`'s, in any case.
+pub fn priority(text: &str) -> Result<Option<Priority>, AppError> {
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    Priority::parse(text).map(Some).ok_or_else(|| {
+        AppError::Invalid(format!(
+            "No priority {:?}: {}.",
+            text.trim(),
+            Priority::ALL.map(Priority::as_str).join(", ")
+        ))
+    })
+}
+
+impl Db {
+    /// The repository's lanes, in order.
+    pub(super) async fn lanes(&self, path: &str) -> Result<Vec<Lane>, AppError> {
+        let rows: Vec<LaneRow> = sqlx::query_as(&format!(
+            "SELECT {LANE} FROM lanes WHERE path = ? ORDER BY position, id"
+        ))
+        .bind(path)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(lane_of).collect())
+    }
+
+    /// A lane and its repository.
+    async fn lane_at(&self, id: i64) -> Result<Option<(String, Lane)>, AppError> {
+        let row: Option<(String, i64, String, i64, Option<i64>)> =
+            sqlx::query_as(&format!("SELECT path, {LANE} FROM lanes WHERE id = ?"))
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(|(path, id, name, position, it)| (path, lane_of((id, name, position, it)))))
+    }
+
+    async fn taken(&self, path: &str, name: &str) -> Result<bool, AppError> {
+        if name.eq_ignore_ascii_case(INBOX) {
+            return Ok(true);
+        }
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM lanes WHERE path = ? AND name = ? COLLATE NOCASE",
+        )
+        .bind(path)
+        .bind(name)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(n > 0)
+    }
+
+    /// A new lane at the end of the repository's, mapped onto `itsaplan` when given.
+    async fn insert_lane(
+        &self,
+        path: &str,
+        name: &str,
+        itsaplan: Option<i64>,
+    ) -> Result<Lane, AppError> {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO lanes (path, name, position, itsaplan_id, created_ms) \
+             VALUES (?, ?, (SELECT COALESCE(MAX(position) + 1, 0) FROM lanes WHERE path = ?), ?, ?) RETURNING id",
+        )
+        .bind(path)
+        .bind(name)
+        .bind(path)
+        .bind(itsaplan)
+        .bind(now_ms())
+        .fetch_one(&self.pool)
+        .await?;
+        self.ledger.bump();
+        Ok(self.lane_at(id).await?.map(|(_, l)| l).unwrap_or_default())
+    }
+
+    /// The reader's (or an agent's) new lane: a name the repository has already, in any case, or "Inbox", is refused.
+    /// `path` is the repository's key (`repo_key`), resolved off the actor's loop.
+    pub(super) async fn create_lane(&self, path: &str, name: &str) -> Result<Lane, AppError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(AppError::Invalid("Name the lane first.".into()));
+        }
+        if self.taken(path, name).await? {
+            return Err(AppError::Invalid(if name.eq_ignore_ascii_case(INBOX) {
+                format!("{INBOX} is where an issue with no lane is: name the lane something else.")
+            } else {
+                format!("This repository has a lane {name:?} already.")
+            }));
+        }
+        self.insert_lane(path, name, None).await
+    }
+
+    /// The lane initiative `itsaplan` (titled `title`) maps onto in `path`: the one mapped already, else one of the
+    /// same name with none, else a new one at the end (" (2)" when the name is taken, or is "Inbox").
+    pub(super) async fn adopt(
+        &self,
+        path: &str,
+        itsaplan: i64,
+        title: &str,
+    ) -> Result<Lane, AppError> {
+        let found: Option<LaneRow> = sqlx::query_as(&format!(
+            "SELECT {LANE} FROM lanes WHERE path = ? AND itsaplan_id = ?"
+        ))
+        .bind(path)
+        .bind(itsaplan)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(l) = found {
+            return Ok(lane_of(l));
+        }
+        let title = title.trim();
+        let named: Option<i64> = sqlx::query_scalar(
+            "SELECT id FROM lanes WHERE path = ? AND name = ? COLLATE NOCASE AND itsaplan_id IS NULL",
+        )
+        .bind(path)
+        .bind(title)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(id) = named {
+            sqlx::query("UPDATE lanes SET itsaplan_id = ? WHERE id = ?")
+                .bind(itsaplan)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+            self.ledger.bump();
+            return Ok(self.lane_at(id).await?.map(|(_, l)| l).unwrap_or_default());
+        }
+        let base = if title.is_empty() {
+            "Initiative"
+        } else {
+            title
+        };
+        let mut name = base.to_owned();
+        let mut n = 2;
+        while self.taken(path, &name).await? {
+            name = format!("{base} ({n})");
+            n += 1;
+        }
+        self.insert_lane(path, &name, Some(itsaplan)).await
+    }
+
+    /// The repository an issue's lanes are in: its folder's main checkout; for a folder that's gone, its goal's
+    /// repository, else (a filed itsaplan issue) the repository linked to its project; else the folder.
+    pub(super) async fn issue_repo(&self, issue: &Issue) -> Result<String, AppError> {
+        if let Ok(main) = crate::local::main_checkout(&issue.cwd).await {
+            return Ok(main);
+        }
+        let goal: Option<String> = sqlx::query_scalar("SELECT cwd FROM goals WHERE id = ?")
+            .bind(&issue.goal_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        if let Some(cwd) = goal.filter(|c| c != &issue.cwd) {
+            return Ok(repo_key(&cwd).await);
+        }
+        if let Some((prefix, _)) = issue.itsaplan_key.rsplit_once('-') {
+            let linked: Option<String> = sqlx::query_scalar(
+                "SELECT path FROM itsaplan_links WHERE project_key = ? OR project_key LIKE '%.' || ? \
+                 ORDER BY path LIMIT 1",
+            )
+            .bind(prefix)
+            .bind(prefix)
+            .fetch_optional(&self.pool)
+            .await?;
+            if let Some(path) = linked {
+                return Ok(path);
+            }
+        }
+        Ok(issue.cwd.clone())
+    }
+
+    /// The issue's lane and priority, as kept.
+    pub(super) async fn with_planning(&self, issue: &mut Issue) -> Result<(), AppError> {
+        let found: Option<(Option<i64>, Option<String>, String)> = sqlx::query_as(
+            "SELECT p.lane_id, l.name, p.priority FROM issue_planning p LEFT JOIN lanes l ON l.id = p.lane_id \
+             WHERE p.issue_id = ?",
+        )
+        .bind(&issue.id)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some((lane_id, lane, priority)) = found {
+            issue.lane_id = lane_id.unwrap_or_default();
+            issue.lane = lane.unwrap_or_default();
+            issue.priority = Priority::parse(&priority)
+                .map(|p| p.as_str().to_owned())
+                .unwrap_or_default();
+        }
+        Ok(())
+    }
+
+    /// The lane `lane` (0: none) checked to be the issue's repository's.
+    pub(super) async fn lane_for(
+        &self,
+        issue: &Issue,
+        lane: i64,
+    ) -> Result<Option<Lane>, AppError> {
+        if lane == 0 {
+            return Ok(None);
+        }
+        let (path, found) = self
+            .lane_at(lane)
+            .await?
+            .ok_or_else(|| AppError::Invalid(format!("No lane {lane}.")))?;
+        if path != self.issue_repo(issue).await? {
+            return Err(AppError::Invalid(format!(
+                "Lane {} is another repository's.",
+                found.name
+            )));
+        }
+        Ok(Some(found))
+    }
+
+    /// Keeps the issue's lane and priority, with a line in its history by `actor` when there is one; nothing when
+    /// neither moved.
+    pub(super) async fn keep_planning(
+        &self,
+        actor: Option<&Actor>,
+        was: &Issue,
+        lane: Option<&Lane>,
+        priority: Option<Priority>,
+    ) -> Result<(), AppError> {
+        let (lane_id, name) = lane.map_or((0, ""), |l| (l.id, l.name.as_str()));
+        let priority = priority.map_or("", Priority::as_str);
+        if (was.lane_id, was.priority.as_str()) == (lane_id, priority) {
+            return Ok(());
+        }
+        let mut tx = crate::begin(&self.pool).await?;
+        sqlx::query(
+            "INSERT INTO issue_planning (issue_id, lane_id, priority) VALUES (?, ?, ?) \
+             ON CONFLICT (issue_id) DO UPDATE SET lane_id = excluded.lane_id, priority = excluded.priority",
+        )
+        .bind(&was.id)
+        .bind((lane_id != 0).then_some(lane_id))
+        .bind(priority)
+        .execute(&mut *tx)
+        .await?;
+        let change = Change {
+            subject: Subject::Issue,
+            id: &was.id,
+            action: "lane",
+            from: json!({ "lane": was.lane, "priority": was.priority }),
+            to: json!({ "lane": name, "priority": priority }),
+        };
+        if let Some(actor) = actor {
+            ledger::record(&mut tx, actor, change).await?;
+        }
+        self.ledger.commit(tx).await
+    }
+
+    /// Sets an issue's lane (0: none) and priority: a filed itsaplan issue's on itsaplan first (an unmapped lane as no
+    /// initiative), then kept.
+    pub(super) async fn set_lane(
+        &self,
+        actor: &Actor,
+        id: &str,
+        lane: i64,
+        priority: Option<Priority>,
+    ) -> Result<Issue, AppError> {
+        let issue = self.issue(id).await?;
+        let lane = self.lane_for(&issue, lane).await?;
+        if issue.itsaplan_id != 0 {
+            let to = itsaplan_lane(lane.as_ref(), priority);
+            let rev = crate::itsaplan::Itsaplan::new(self.pool.clone())
+                .set_lane(issue.itsaplan_id, &to)
+                .await?;
+            sqlx::query(
+                "UPDATE itsaplan_issues SET lane_id = ?, lane = ?, priority = ?, rev = ? WHERE issue_id = ?",
+            )
+            .bind(to.id)
+            .bind(&to.title)
+            .bind(&to.priority)
+            .bind(rev)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        }
+        self.keep_planning(Some(actor), &issue, lane.as_ref(), priority)
+            .await?;
+        self.issue(id).await
+    }
+
+    /// Each initiative of the project linked to `path` as a lane (`adopt`).
+    pub(super) async fn adopt_all(
+        &self,
+        path: &str,
+        initiatives: &[(i64, String)],
+    ) -> Result<(), AppError> {
+        for (id, title) in initiatives {
+            self.adopt(path, *id, title).await?;
+        }
+        Ok(())
+    }
+
+    /// A filed itsaplan issue's Anvil issue follows its lane and priority as itsaplan has them: an initiative becomes
+    /// its lane (mapped, or adopted); no initiative clears only a lane that maps onto one, so an Anvil-only lane stays.
+    /// `line`, when given, goes in its history.
+    ///
+    /// Off the loop (it reads git): the Anvil issue and, with an initiative, the repository its lanes are in.
+    pub(super) async fn follow_where(
+        &self,
+        f: &Follow,
+    ) -> Result<Option<(String, Option<String>)>, AppError> {
+        let found: Option<String> =
+            sqlx::query_scalar("SELECT issue_id FROM itsaplan_issues WHERE itsaplan_id = ?")
+                .bind(f.itsaplan_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some(id) = found else { return Ok(None) };
+        let path = match f.initiative {
+            Some(_) => Some(self.issue_repo(&self.issue(&id).await?).await?),
+            None => None,
+        };
+        Ok(Some((id, path)))
+    }
+
+    /// On the loop, with no git: issue `id` (in repository `path`) follows `f`.
+    pub(super) async fn follow(
+        &self,
+        id: &str,
+        path: Option<&str>,
+        f: Follow,
+    ) -> Result<(), AppError> {
+        let mut issue = Issue {
+            id: id.to_owned(),
+            ..Default::default()
+        };
+        self.with_planning(&mut issue).await?;
+        let lane = match (&f.initiative, path) {
+            (Some((initiative, title)), Some(path)) => {
+                Some(self.adopt(path, *initiative, title).await?)
+            }
+            (Some(_), None) => return Ok(()),
+            (None, _) => self
+                .lane_at(issue.lane_id)
+                .await?
+                .map(|(_, l)| l)
+                .filter(|l| l.itsaplan_initiative_id == 0),
+        };
+        self.keep_planning(None, &issue, lane.as_ref(), f.priority)
+            .await?;
+        let Some(line) = f.line else { return Ok(()) };
+        let mut tx = crate::begin(&self.pool).await?;
+        let change = Change {
+            subject: Subject::Issue,
+            id,
+            action: "itsaplan",
+            from: Value::Null,
+            to: line,
+        };
+        ledger::record(&mut tx, &Actor::System("itsaplan"), change).await?;
+        self.ledger.commit(tx).await
+    }
+
+    /// The lanes and priorities kept before Anvil had its own (an itsaplan issue's, else one set for its filing), for
+    /// each issue that has none kept yet: insert-only, so a lane changed or cleared since is never overwritten.
+    pub(super) async fn backfill_lanes(&self) -> Result<(), AppError> {
+        let rows: Vec<(String, i64, String, String)> = sqlx::query_as(
+            "SELECT i.id, \
+               CASE WHEN t.issue_id IS NOT NULL THEN t.lane_id ELSE l.lane_id END AS lane_id, \
+               CASE WHEN t.issue_id IS NOT NULL THEN t.lane ELSE l.lane END AS lane, \
+               CASE WHEN t.issue_id IS NOT NULL THEN t.priority ELSE l.priority END AS priority \
+             FROM issues i LEFT JOIN itsaplan_issues t ON t.issue_id = i.id \
+               LEFT JOIN issue_lanes l ON l.issue_id = i.id \
+             WHERE NOT EXISTS (SELECT 1 FROM issue_planning p WHERE p.issue_id = i.id) \
+               AND (t.issue_id IS NOT NULL OR l.issue_id IS NOT NULL)",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for (id, initiative, title, priority) in rows {
+            let priority = Priority::parse(&priority);
+            if initiative == 0 && priority.is_none() {
+                continue;
+            }
+            let lane = if initiative == 0 {
+                None
+            } else {
+                let issue = self.issue(&id).await?;
+                let path = self.issue_repo(&issue).await?;
+                Some(self.adopt(&path, initiative, &title).await?.id)
+            };
+            sqlx::query(
+                "INSERT INTO issue_planning (issue_id, lane_id, priority) VALUES (?, ?, ?) \
+                 ON CONFLICT (issue_id) DO NOTHING",
+            )
+            .bind(&id)
+            .bind(lane)
+            .bind(priority.map_or("", Priority::as_str))
+            .execute(&self.pool)
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+/// The lane and priority as itsaplan takes them: an unmapped lane (or none) is no initiative.
+pub(super) fn itsaplan_lane(
+    lane: Option<&Lane>,
+    priority: Option<Priority>,
+) -> crate::itsaplan::host::Lane {
+    let (id, title) = lane
+        .filter(|l| l.itsaplan_initiative_id != 0)
+        .map_or((0, String::new()), |l| {
+            (l.itsaplan_initiative_id, l.name.clone())
+        });
+    crate::itsaplan::host::Lane {
+        id,
+        title,
+        priority: priority.map_or("", Priority::as_str).to_owned(),
+    }
+}
+
+/// The initiatives of the project `cwd`'s repository is linked to, adopted as its lanes by the issues actor; nothing
+/// when it isn't linked or itsaplan isn't signed in. Runs off the actor's loop.
+pub(super) async fn pull_initiatives(
+    pool: SqlitePool,
+    me: Handle<IssuesServer>,
+    path: String,
+    project: String,
+) -> Result<(), AppError> {
+    let list = crate::itsaplan::Itsaplan::new(pool)
+        .initiatives(&project)
+        .await?;
+    me.send(issue::AdoptInitiatives(path, list))
+        .await
+        .map_err(down)?
+}
