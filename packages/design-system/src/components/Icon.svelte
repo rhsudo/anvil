@@ -41,12 +41,18 @@
 		monitor: 'M3 4h18v12H3zM8 20h8M12 16v4',
 		copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
 		trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5',
+		archive: 'M3 4h18v4H3zM5 8v12h14V8M10 12h4',
 		play: 'M7 4l13 8-13 8z',
 		stop: 'M6 6h12v12H6z',
 		'arrow-up': 'M12 20V4M5 11l7-7 7 7',
 		'arrow-down': 'M12 4v16M5 13l7 7 7-7',
 		clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18ZM12 7v5l3 2',
 		edit: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4',
+		'split-right': 'M3 4h18v16H3zM12 4v16',
+		pin: 'M9 4h6M10 4v6l-3 4h10l-3-4V4M12 14v6',
+		'split-down': 'M3 4h18v16H3zM3 12h18',
+		maximize: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
+		minimize: 'M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5',
 		flask: 'M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.7 3h10.6a2 2 0 0 0 1.7-3l-5-9V3M7.5 14h9'
 	};
 

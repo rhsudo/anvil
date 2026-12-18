@@ -13,7 +13,8 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
-	import { btn, input, menuItem, paneTitle, tag, EmptyState } from '@anvil/design-system';
+	import { btn, EmptyState, Icon, iconBtn, input, menuItem, SelectField, tag, type IconName } from '@anvil/design-system';
+	import { short } from '#lib/duration.ts';
 	import Editor from '#lib/Editor.svelte';
 	import SessionPanels from '#lib/SessionPanels.svelte';
 	import { proposals } from '#lib/issues.svelte.ts';
@@ -69,6 +70,20 @@
 	const KIND: Record<string, string> = { issue: 'Issue', interview: 'Interview', facts: 'Facts', plan: 'Plan', draft: 'Plan', verify: 'Verify correction', itsaplan: 'itsaplan write' };
 	const proposalName = $derived(proposal ? `${KIND[proposal.p.kind] ?? 'Proposal'}: ${proposal.p.title || sessionName(proposal.s)}` : undefined);
 	const thread = $derived(inboxList.threads.find((t) => t.id === selected));
+	// What is open goes when the reader leaves its list: another repository picked, or Closed toggled away from it. The
+	// first run is the page's arrival: a link may open a closed thread, or one of another repository.
+	let arrived = false;
+	$effect(() => {
+		void [repoFilter, showClosed];
+		untrack(() => {
+			if (!arrived) {
+				arrived = true;
+				return;
+			}
+			const repo = thread?.repo ?? step?.repo ?? ci?.repo ?? asked.find((a) => a.p.sessionId === opened)?.s.repo;
+			if ((repo !== undefined && !inRepo(repo)) || (thread && thread.closed !== showClosed)) void goto(resolve('/inbox'));
+		});
+	});
 	// The Anvil key of each named goal's issue, read once per goal (a key, once set, never changes); a goal tried once
 	// is never read again, found or not.
 	let goalKeys = $state<Record<string, string>>({});
@@ -196,89 +211,102 @@
 		);
 	const author = (m: InboxMessage) => (m.author === 'reader' ? 'You' : m.sender || m.authorName);
 	const time = (iso: string) => new Date(iso).toLocaleString();
+	// A thread opens at its newest message; a new one keeps the view at the bottom when the reader was there.
+	let pane = $state<HTMLElement>();
+	let seen = { id: '', count: 0 };
+	$effect(() => {
+		const id = thread?.id ?? '';
+		const count = thread?.messages.length ?? 0;
+		const el = pane;
+		untrack(() => {
+			if (!el || !id) return;
+			const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+			const jump = id !== seen.id || (count > seen.count && atBottom);
+			seen = { id, count };
+			if (jump) requestAnimationFrame(() => el.scrollTo({ top: el.scrollHeight }));
+		});
+	});
+	const caption = 'px-4 pt-3 pb-1 text-[11.5px] font-medium tracking-wide text-muted-foreground uppercase';
 </script>
 
-<div class="grid h-full min-h-0 grid-cols-[minmax(260px,340px)_1fr]">
+<div class="grid h-full min-h-0 grid-cols-[minmax(280px,380px)_1fr]">
 	<aside class="flex min-h-0 flex-col border-r border-[var(--ds-line)]" aria-label="Threads">
-		<div class={paneTitle}>Inbox</div>
-		<div class="flex items-center gap-1.5 p-2">
-			<select class="{input} w-auto min-w-0 flex-1" aria-label="Repository" bind:value={repoFilter}>
-				<option value="">All repositories</option>
-				{#each repos as r (r)}<option value={r}>{folderName(r)}</option>{/each}
-			</select>
-			<button type="button" class={btn('ghost')} aria-pressed={showClosed} onclick={() => (showClosed = !showClosed)}>Closed</button>
-			<a class={btn()} href="{resolve('/inbox')}?new">New thread</a>
-		</div>
+		<header class="flex h-11 flex-none items-center gap-1 border-b border-[var(--ds-line)] pr-2 pl-4">
+			<h1 class="m-0 text-[14px] font-semibold">{showClosed ? 'Closed' : 'Inbox'}</h1>
+			<span class="ml-1 font-mono text-[12px] text-muted-foreground" data-testid="inbox-count">{askedShown.length + stepsShown.length + ciShown.length + shown.length}</span>
+			<span class="flex-1"></span>
+			{#if repos.length > 1}
+				<div class="w-40">
+					<SelectField ariaLabel="Repository" bind:value={repoFilter} options={[{ value: '', label: 'All repositories' }, ...repos.map((r) => ({ value: r, label: folderName(r) }))]} />
+				</div>
+			{:else}
+				<!-- One repository: nothing to filter, but the control stays where the reader expects it. -->
+				<div class="hidden"><SelectField ariaLabel="Repository" bind:value={repoFilter} options={[{ value: '', label: 'All repositories' }, ...repos.map((r) => ({ value: r, label: folderName(r) }))]} /></div>
+			{/if}
+			<button type="button" class={iconBtn} aria-pressed={showClosed} aria-label="Closed" title={showClosed ? 'Back to open threads' : 'Closed threads'} onclick={() => (showClosed = !showClosed)}
+				><Icon name="archive" size={15} /></button
+			>
+			<a class={iconBtn} href="{resolve('/inbox')}?new" aria-label="New thread" title="New thread"><Icon name="plus" size={15} /></a>
+		</header>
 		<ul class="min-h-0 flex-1 overflow-auto">
 			{#if askedShown.length || stepsShown.length || ciShown.length}
-				<li class="px-3 pt-2 pb-1 font-mono text-[10.5px] tracking-wide text-muted-foreground uppercase">Waiting for you</li>
+				<li class={caption}>Waiting for you</li>
 				{#each askedShown as a (a.p.sessionId)}
 					<li>
-						<a
-							class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] px-3 py-2 hover:bg-accent aria-[current=page]:bg-accent"
-							href="{resolve('/inbox')}?proposal={encodeURIComponent(a.p.sessionId)}"
-							aria-current={a.p.sessionId === opened ? 'page' : undefined}
-							data-testid="inbox-proposal"
-						>
-							<span class="flex items-center gap-1.5">
-								<span class="size-[7px] flex-none rounded-full bg-[var(--ds-warning)]" title="Waits for you"></span>
-								<span class="truncate text-[13px] font-medium">{KIND[a.p.kind] ?? 'Proposal'}: {a.p.title || sessionName(a.s)}</span>
-							</span>
-							<span class="truncate font-mono text-[10.5px] text-muted-foreground">{folderName(a.s.repo)} · {sessionName(a.s)}</span>
-						</a>
+						{@render row({
+							query: `proposal=${encodeURIComponent(a.p.sessionId)}`,
+							current: a.p.sessionId === opened,
+							testid: 'inbox-proposal',
+							icon: 'file',
+							title: `${KIND[a.p.kind] ?? 'Proposal'}: ${a.p.title || sessionName(a.s)}`,
+							sub: `${folderName(a.s.repo)} · ${sessionName(a.s)}`,
+							dot: 'warning'
+						})}
 					</li>
 				{/each}
 				{#each stepsShown as s (stepKey(s))}
 					<li>
-						<a
-							class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] px-3 py-2 hover:bg-accent aria-[current=page]:bg-accent"
-							href="{resolve('/inbox')}?step={encodeURIComponent(stepKey(s))}"
-							aria-current={stepKey(s) === openedStep ? 'page' : undefined}
-							data-testid="inbox-step"
-						>
-							<span class="flex items-center gap-1.5">
-								<span class="size-[7px] flex-none rounded-full bg-[var(--ds-warning)]" title="Waits for you"></span>
-								<span class="truncate text-[13px] font-medium">Check step {s.stepId}: {s.text}</span>
-							</span>
-							<span class="truncate font-mono text-[10.5px] text-muted-foreground">{folderName(s.repo)} · group {s.groupN} of {s.goalTitle}</span>
-						</a>
+						{@render row({
+							query: `step=${encodeURIComponent(stepKey(s))}`,
+							current: stepKey(s) === openedStep,
+							testid: 'inbox-step',
+							icon: 'check',
+							title: `Check step ${s.stepId}: ${s.text}`,
+							sub: `${folderName(s.repo)} · group ${s.groupN} of ${s.goalTitle}`,
+							at: s.at,
+							dot: 'warning'
+						})}
 					</li>
 				{/each}
 				{#each ciShown as c (c.id)}
 					<li>
-						<a
-							class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] px-3 py-2 hover:bg-accent aria-[current=page]:bg-accent"
-							href="{resolve('/inbox')}?ci={encodeURIComponent(c.id)}"
-							aria-current={c.id === openedCi ? 'page' : undefined}
-							data-testid="inbox-ci"
-						>
-							<span class="flex items-center gap-1.5">
-								<span class="size-[7px] flex-none rounded-full bg-[var(--ds-danger)]" title="CI is red"></span>
-								<span class="truncate text-[13px] font-medium">CI red on {c.target}: {c.failures.length} {c.failures.length === 1 ? 'failure' : 'failures'}</span>
-							</span>
-							<span class="truncate font-mono text-[10.5px] text-muted-foreground">{folderName(c.repo)} · {c.sha.slice(0, 10)}</span>
-						</a>
+						{@render row({
+							query: `ci=${encodeURIComponent(c.id)}`,
+							current: c.id === openedCi,
+							testid: 'inbox-ci',
+							icon: 'alert',
+							title: `CI red on ${c.target}: ${c.failures.length} ${c.failures.length === 1 ? 'failure' : 'failures'}`,
+							sub: `${folderName(c.repo)} · ${c.sha.slice(0, 10)}`,
+							at: c.at,
+							dot: 'danger'
+						})}
 					</li>
 				{/each}
-				<li class="px-3 pt-2 pb-1 font-mono text-[10.5px] tracking-wide text-muted-foreground uppercase">Threads</li>
+				<li class={caption}>Threads</li>
 			{/if}
 			{#each shown as t (t.id)}
 				{@const last = t.messages.at(-1)}
 				<li>
-					<a
-						class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] px-3 py-2 hover:bg-accent aria-[current=page]:bg-accent"
-						href="{resolve('/inbox')}?thread={encodeURIComponent(t.id)}"
-						aria-current={t.id === selected ? 'page' : undefined}
-						data-testid="inbox-thread"
-					>
-						<span class="flex items-center gap-1.5">
-							{#if t.waiting}<span class="size-[7px] flex-none rounded-full bg-[var(--ds-warning)]" title="Waits for you"></span>{/if}
-							<span class="truncate text-[13px] font-medium">{t.subject}</span>
-						</span>
-						<span class="truncate font-mono text-[10.5px] text-muted-foreground">
-							{folderName(t.repo)} · {last ? author(last) : ''}
-						</span>
-					</a>
+					{@render row({
+						query: `thread=${encodeURIComponent(t.id)}`,
+						current: t.id === selected,
+						testid: 'inbox-thread',
+						icon: 'chat',
+						title: t.subject,
+						sub: `${folderName(t.repo)} · ${last ? `${author(last)}: ${last.body.replace(/[*_`#>]+/g, '').replace(/\s+/g, ' ')}` : ''}`,
+						at: last?.at,
+						dot: t.waiting ? 'warning' : undefined
+					})}
 				</li>
 			{:else}
 				<li class="p-3">
@@ -289,7 +317,7 @@
 		</ul>
 	</aside>
 
-	<section class="flex min-h-0 flex-col overflow-auto" aria-label={proposalName ?? (opened ? 'Proposal' : openedStep ? 'Manual step' : openedCi ? 'Red CI' : creating ? 'New thread' : (thread?.subject ?? 'Thread'))}>
+	<section class="flex min-h-0 flex-col overflow-auto" bind:this={pane} aria-label={proposalName ?? (opened ? 'Proposal' : openedStep ? 'Manual step' : openedCi ? 'Red CI' : creating ? 'New thread' : (thread?.subject ?? 'Thread'))}>
 		{#if error}<p role="alert" class="m-3 text-[12.5px] text-[var(--ds-danger)]">{error}</p>{/if}
 		{#if ci}
 			<header class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] p-3">
@@ -386,28 +414,40 @@
 		{:else if creating}
 			<div class="flex flex-col gap-2 p-3">
 				<h2 class="text-[15px] font-semibold">New thread</h2>
-				<select class="{input} w-auto" aria-label="New thread's repository" bind:value={newRepo}>
-					<option value="" disabled>Repository…</option>
-					{#each added as r (r.path)}<option value={r.path}>{r.name}</option>{/each}
-				</select>
+				<div class="w-72">
+					<SelectField ariaLabel="New thread's repository" bind:value={newRepo} options={[{ value: '', label: 'Repository…', disabled: true }, ...added.map((r) => ({ value: r.path, label: r.name }))]} />
+				</div>
 				<input class={input} aria-label="Subject" placeholder="Subject" bind:value={subject} />
 				{@render composer('Start thread', start, !newRepo)}
 			</div>
 		{:else if thread}
-			<header class="flex items-start gap-2 border-b border-[var(--ds-line)] p-3">
+			<header class="sticky top-0 z-10 flex items-center gap-2 border-b border-[var(--ds-line)] bg-background px-6 py-3">
 				<div class="flex min-w-0 flex-1 flex-col gap-0.5">
-					<h2 class="text-[15px] font-semibold">{thread.subject}</h2>
-					<span class="font-mono text-[10.5px] text-muted-foreground">{folderName(thread.repo)}{thread.closed ? ' · closed: writing here reopens it' : ''}</span>
+					<h2 class="m-0 truncate text-[16px] font-semibold">{thread.subject}</h2>
+					<span class="text-[12px] text-muted-foreground">{folderName(thread.repo)}{thread.closed ? ' · closed: writing here reopens it' : ''}</span>
 				</div>
 				{#if !thread.closed}
 					{@const id = thread.id}
-					<button type="button" class={btn('ghost')} disabled={busy} onclick={() => run(() => inbox.closeThread({ threadId: id }))}>Close</button>
+					<button
+						type="button"
+						class={btn('ghost')}
+						disabled={busy}
+						onclick={async () => {
+							// A closed thread leaves the open list, and the screen with it.
+							if ((await run(() => inbox.closeThread({ threadId: id }))) && !showClosed) await goto(resolve('/inbox'));
+						}}>Close</button
+					>
 				{/if}
 			</header>
-			<ol class="flex flex-col gap-3 p-3">
+			<ol class="flex flex-1 flex-col px-6 py-2">
 				{#each thread.messages as m (m.id)}
-					<li class="flex flex-col gap-1.5 rounded-md border border-[var(--ds-line)] p-2.5" data-testid="inbox-message">
-						<div class="flex items-center gap-2 text-[12px]">
+					<li class="flex gap-3 py-3" data-testid="inbox-message">
+						<span
+							class="mt-0.5 grid size-6 flex-none place-items-center rounded-full text-[11px] font-semibold {m.author === 'reader' ? 'bg-primary text-primary-foreground' : 'bg-muted text-foreground'}"
+							aria-hidden="true">{author(m).replace(/^[^A-Za-z0-9]*/, '').charAt(0).toUpperCase()}</span
+						>
+						<div class="flex min-w-0 flex-1 flex-col gap-1.5">
+						<div class="flex flex-wrap items-baseline gap-x-2 text-[12.5px]">
 							{#if m.author === 'reader'}
 								<span class="font-medium">You</span>
 							{:else}
@@ -418,7 +458,7 @@
 									>
 								{/if}
 							{/if}
-							<time class="font-mono text-[10.5px] text-muted-foreground" datetime={m.at}>{time(m.at)}</time>
+							<time class="text-[12px] text-muted-foreground" datetime={m.at} title={time(m.at)}>{short(Date.now() - Date.parse(m.at))} ago</time>
 							{#if m.info}<span class={tag} title="Asks you nothing">info</span>{/if}
 						</div>
 						<div class="anvil-markdown text-[13px]">
@@ -455,15 +495,36 @@
 								<button type="button" class={btn()} disabled={busy} onclick={() => run(() => inbox.releaseMessage({ messageId: m.id }))}>Let it through</button>
 							</div>
 						{/if}
+						</div>
 					</li>
 				{/each}
 			</ol>
-			<div class="border-t border-[var(--ds-line)] p-3">{@render composer('Send', send, false)}</div>
+			<div class="sticky bottom-0 border-t border-[var(--ds-line)] bg-background px-6 py-3">{@render composer('Send', send, false)}</div>
 		{:else}
-			<div class="p-6"><EmptyState title="Pick a thread" text="Or start a new one." /></div>
+			<p class="m-auto text-[13px] text-muted-foreground">Pick a thread, or start a new one.</p>
 		{/if}
 	</section>
 </div>
+
+<!-- A row of the list: what it is, its title and when, then where it is and its last words; a dot when it waits. -->
+{#snippet row(r: { query: string; current: boolean; testid: string; icon: IconName; title: string; sub: string; at?: string; dot?: 'warning' | 'danger' })}
+	<a
+		class="flex gap-3 border-b border-[var(--ds-line)] py-3 pr-4 pl-4 hover:bg-accent aria-[current=page]:bg-accent"
+		href="{resolve('/inbox')}?{r.query}"
+		aria-current={r.current ? 'page' : undefined}
+		data-testid={r.testid}
+	>
+		<span class="mt-0.5 flex-none text-muted-foreground"><Icon name={r.icon} size={15} /></span>
+		<span class="flex min-w-0 flex-1 flex-col gap-1">
+			<span class="flex items-center gap-2">
+				<span class="min-w-0 flex-1 truncate text-[13.5px] {r.dot ? 'font-semibold text-foreground' : 'text-muted-foreground'}">{r.title}</span>
+				{#if r.at}<time class="flex-none text-[12px] text-muted-foreground" datetime={r.at} title={time(r.at)}>{short(Date.now() - Date.parse(r.at))}</time>{/if}
+				{#if r.dot}<span class="size-[7px] flex-none rounded-full {r.dot === 'danger' ? 'bg-[var(--ds-danger)]' : 'bg-[var(--ds-warning)]'}" title={r.dot === 'danger' ? 'CI is red' : 'Waits for you'}></span>{/if}
+			</span>
+			<span class="truncate text-[12px] text-muted-foreground">{r.sub}</span>
+		</span>
+	</a>
+{/snippet}
 
 {#snippet composer(label: string, go: () => Promise<void>, blocked: boolean)}
 	<div class="flex flex-col gap-2">

@@ -5,6 +5,7 @@
 		Badge,
 		Banner,
 		Button,
+		Checkbox,
 		CheckboxField,
 		CommandPalette,
 		EmptyState,
@@ -166,7 +167,7 @@
 </script>
 
 <div class="flex flex-col gap-8">
-	<StorySection title="Button" note="A 26px chrome control: mono, uppercase, tracked. One primary per screen; a toggle carries aria-pressed.">
+	<StorySection title="Button" note="A 32px control in sentence case. One primary per screen; a toggle carries aria-pressed.">
 		<div class="flex flex-wrap items-center gap-2">
 			<Button>Refresh</Button>
 			<Button variant="primary">Merge</Button>
@@ -265,6 +266,12 @@
 			/>
 			<TextArea bind:value={areaValue} label="Commit message" help="Empty uses Forgejo's default." />
 			<CheckboxField bind:checked={checkbox} label="Delete branch" />
+			<SelectField label="Priority" quiet value="high" options={[{ value: 'high', label: 'High' }, { value: 'low', label: 'Low' }]} />
+			<div class="flex flex-wrap items-center gap-4">
+				<Checkbox checked>Viewed</Checkbox>
+				<Checkbox>Step 2.1</Checkbox>
+				<Checkbox disabled>Done elsewhere</Checkbox>
+			</div>
 		</div>
 	</StorySection>
 
@@ -287,7 +294,7 @@
 		</div>
 	</StorySection>
 
-	<StorySection title="Toolbar and pane title" note="Every screen's actions in one 36px line; every pane's caption in 26px of mono caps.">
+	<StorySection title="Toolbar and pane title" note="Every screen's actions in one 44px line; every pane's caption a quiet 12px label.">
 		<div class="flex flex-col gap-3">
 			<Toolbar title="Queue" sub="Review requested · 6 of 10">
 				<SegmentedControl

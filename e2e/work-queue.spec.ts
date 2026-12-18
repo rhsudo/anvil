@@ -152,17 +152,21 @@ test('Orchestrate on the Work queue page: refused with no point of contact, then
 	await expect(section.getByTestId('contact-session')).toHaveAttribute('href', /\/local\/terminal\?id=.+/);
 
 	// The Goals lane has no switch: only "Orchestrating", a link to its section here.
-	await page.goto('/goals');
+	await page.goto('/issues');
 	const lane = page.getByTestId('swimlane').filter({ hasText: basename(dir) });
 	await expect(lane.getByRole('button', { name: 'Orchestrate', exact: true })).toHaveCount(0);
 	const link = lane.getByTestId('orchestrating');
 	await expect(link).toHaveAttribute('href', `/work#${encodeURIComponent(dir)}`);
-	// Repositories listed above it and a short window put the section below the fold: the link scrolls the page to it.
+	// Repositories added and listed above it, and a short window, put the section below the fold: the link scrolls
+	// the page to it.
+	const aboves: string[] = [];
 	for (let i = 0; i < 6; i++) {
 		const above = join(dirname(dir), `0-${basename(dir)}-${i}`);
 		mkdirSync(above);
-		execFileSync('git', ['init', '-q'], { cwd: above });
-		await api(page, 'IssueService/CreateIssue', { cwd: above, type: 'work', title: 'Above it', body: 'x' });
+		execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', 'init', '-q'], { cwd: above });
+		execFileSync('git', ['-c', 'user.name=T', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'base'], { cwd: above });
+		expect((await api(page, 'LocalService/AddRepo', { path: above })).ok()).toBe(true);
+		aboves.push(above);
 	}
 	const size = page.viewportSize()!;
 	await page.setViewportSize({ width: size.width, height: 240 });
@@ -177,6 +181,16 @@ test('Orchestrate on the Work queue page: refused with no point of contact, then
 	// Nothing runs, so "Stop after the current goal" is Stopped at once.
 	await expect(section.getByTestId('work-control')).toHaveText('Stopped');
 	await api(page, 'WorkService/RemoveWork', { issueId: tidy });
+	for (const path of aboves) await api(page, 'LocalService/RemoveRepo', { path });
+
+	// A folder that isn't an added repository (an old issue filed from a goal's worktree) gets no section of its own.
+	const stray = join(dirname(dir), `stray-${basename(dir)}`);
+	mkdirSync(stray);
+	execFileSync('git', ['init', '-q'], { cwd: stray });
+	await api(page, 'IssueService/CreateIssue', { cwd: stray, type: 'work', title: 'Filed from a worktree', body: 'x' });
+	await page.goto('/work');
+	await expect(page.getByTestId('work-repository').or(page.getByText('Nothing queued')).first()).toBeVisible();
+	await expect(page.getByRole('region', { name: basename(stray), exact: true })).toHaveCount(0);
 });
 
 test('"merges PRs" in Settings, and the queue\'s "I merge this one" mark when adding and on the queued item', async ({ page }) => {

@@ -6,15 +6,14 @@
 	import { resolve } from '$app/paths';
 	import { AppShell, Banner, Brand, Sidebar, StatusBar, TabStrip, type NavGroupData, type NavItemData, type StatusItemData } from '@anvil/design-system';
 	import favicon from '#lib/assets/favicon.svg';
-	import { dock, dockRepository, folderName, sessionName, sessions, setDockOpen, showAllSessions, showInDock, watchTerminals } from '#lib/terminals.svelte.ts';
+	import { dock, dockRepository, sessionName, sessions, setDockOpen, showAllSessions, showInDock, watchTerminals } from '#lib/terminals.svelte.ts';
 	import { proposals } from '#lib/issues.svelte.ts';
 	import { inboxList } from '#lib/inbox.svelte.ts';
 	import { modelQueue, watchModelQueue } from '#lib/modelQueue.svelte.ts';
 	import { pollHealth, server } from '#lib/health.svelte.ts';
 	import { unreachable } from '#lib/health.ts';
-	import { closeTab, tabs as openPrs, updateTab } from '#lib/tabs.svelte.ts';
-	import { tabKey, type OpenTab } from '#lib/tabs.ts';
-	import { prParams } from '#lib/links.ts';
+	import { activate, closeTabs, openBeside, openNew, pin, tabs as openTabs, unpin, updateTab, visit } from '#lib/tabs.svelte.ts';
+	import { pageName, tabKey, tabUrl, workKey, type Tab } from '#lib/tabs.ts';
 	import { queueTarget } from '#lib/queueLinks.ts';
 	import type { QueueCall } from '../client/anvil/v1/agent_pb.ts';
 	import { inTauri, openExternal } from '#lib/ipc.ts';
@@ -80,7 +79,7 @@
 				)
 			: Promise.resolve(true);
 		void Promise.all([loads(reopen), signedIn]).then(async ([ok, signed]) => {
-			const to = reopenTo(page.url.pathname + page.url.search, reopen, ok, openPrs.list, signed);
+			const to = reopenTo(page.url.pathname + page.url.search, reopen, ok, openTabs.list, signed);
 			// eslint-disable-next-line svelte/no-navigation-without-resolve -- a saved path of this app, checked by parseSaved
 			if (to) await goto(to, { replaceState: true }).catch(() => {});
 			restoring = false;
@@ -110,15 +109,16 @@
 			focused.contentWindow?.postMessage({ type: 'menu', id }, new URL(focused.src).origin);
 			return;
 		}
-		if (id === 'close-tab' && showing) close(showing);
+		if (id === 'close-tab' && openTabs.active) close(openTabs.active);
 		else if (id === 'settings') void goto(resolve('/'));
 	}
 
 
 	// The inbox first, its badge live: everything that waits for the reader there: threads, proposals and manual steps.
 	const waiting = $derived(inboxList.waiting + proposals.list.length + inboxList.steps.length + inboxList.ci.length);
-	const work: NavGroupData = $derived({
-		caption: 'Work',
+	// itsaplan's shape: the inbox and the overview first, uncaptioned; then the work, then review.
+	const top: NavGroupData = $derived({
+		caption: '',
 		items: [
 			{
 				id: resolve('/inbox'),
@@ -129,28 +129,36 @@
 				hot: waiting > 0,
 				title: waiting ? `${waiting} waiting for you` : undefined
 			},
-			{ id: resolve('/overview'), label: 'Overview', icon: 'overview', href: resolve('/overview') },
-			{ id: resolve('/queue'), label: 'Pull requests', icon: 'queue', href: resolve('/queue') },
-			{ id: resolve('/local'), label: 'Local', icon: 'folder', href: resolve('/local') },
-			{ id: resolve('/goals'), label: 'Goals', icon: 'target', href: resolve('/goals') },
-			{ id: resolve('/work'), label: 'Work queue', icon: 'play', href: resolve('/work') }
+			{ id: resolve('/overview'), label: 'Overview', icon: 'overview', href: resolve('/overview') }
 		]
 	});
+	const work: NavGroupData = {
+		caption: 'Work',
+		items: [
+			{ id: resolve('/issues'), label: 'Issues', icon: 'file', href: resolve('/issues') },
+			{ id: resolve('/goals'), label: 'Goals', icon: 'target', href: resolve('/goals') },
+			{ id: resolve('/work'), label: 'Work queue', icon: 'play', href: resolve('/work') },
+			{ id: resolve('/local'), label: 'Local', icon: 'folder', href: resolve('/local') }
+		]
+	};
+	const review: NavGroupData = { caption: 'Review', items: [{ id: resolve('/queue'), label: 'Pull requests', icon: 'queue', href: resolve('/queue') }] };
 	// itsaplan's section, only while signed in to it.
 	const groups: NavGroupData[] = $derived(
 		itsaplan.status?.signedIn
-			? [work, { caption: 'itsaplan', items: [{ id: resolve('/itsaplan'), label: 'Projects', icon: 'panel', href: resolve('/itsaplan') }] }]
-			: [work]
+			? [top, work, review, { caption: 'itsaplan', items: [{ id: resolve('/itsaplan'), label: 'Projects', icon: 'panel', href: resolve('/itsaplan') }] }]
+			: [top, work, review]
 	);
 	const pinned: NavItemData[] = [{ id: resolve('/'), label: 'Settings', icon: 'settings', href: resolve('/') }];
 
 	// The terminal dock beside every page, about the repository this page is about (a review's folder, an issue, a
 	// goal, a PR's repository), else the last one. A session's own page shows it at full width, so no dock there.
-	// An issue's or a goal's page belongs to Goals, where they are listed; an itsaplan page to itsaplan's Projects.
+	// An issue's page belongs to Issues and a goal's to Goals, where they are listed; an itsaplan page to its Projects.
 	const railCurrent = $derived(
-		page.route.id === '/local/issue' || page.route.id === '/local/goal'
-			? resolve('/goals')
-			: page.route.id?.startsWith('/itsaplan')
+		page.route.id === '/local/issue'
+			? resolve('/issues')
+			: page.route.id === '/local/goal'
+				? resolve('/goals')
+				: page.route.id?.startsWith('/itsaplan')
 				? resolve('/itsaplan')
 				: page.url.pathname
 	);
@@ -221,8 +229,8 @@
 	function toggleRail(event: KeyboardEvent) {
 		if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
 		// In the app, ⌘1–8 a tab by place, ⌘9 the last; ⌘⇧[ and ⌘⇧] the one before and after. A browser keeps these for its own tabs.
-		const list = openPrs.list;
-		const at = list.findIndex((t) => tabKey(t) === showing);
+		const list = openTabs.list;
+		const at = list.findIndex((t) => t.id === openTabs.active);
 		const to = !inTauri()
 			? -2
 			: /^Digit[1-9]$/.test(event.code) && !event.shiftKey
@@ -240,68 +248,105 @@
 		collapsed = !collapsed;
 	}
 
-	// The open tabs; the one showing is the PR route's, or the local review's folder.
-	const showing = $derived(
-		page.route.id === '/pr/[owner]/[repo]/[index]'
-			? tabKey({ repo: `${page.params.owner}/${page.params.repo}`, number: Number(page.params.index) })
-			: page.route.id === '/local/review'
-				? tabKey({ path: page.url.searchParams.get('path') ?? '' })
-				: null
-	);
-	function show(t: OpenTab) {
-		if ('path' in t) void goto(resolve(`/local/review?${t.query}`));
-		// eslint-disable-next-line svelte/no-navigation-without-resolve -- the route is resolved; only the query (the sub-tab it was left on) is added
-		else void goto(`${resolve('/pr/[owner]/[repo]/[index]', prParams(t.repo, t.number))}${t.query ? `?${t.query}` : ''}`);
+	// The tabs: each is a page. A visit changes the tab showing, unless it is held (pinned, or AI work runs for its page):
+	// then the visit opens in a new tab beside it (tabs.ts). A tab's name is its page's own title.
+	function show(t: Tab) {
+		activate(t.id);
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- a path of this app, kept by the tab
+		void goto(t.url);
 	}
+	const here = () => tabUrl(page.url.pathname + page.url.search);
+	const held = (t: Tab) => !!t.pinned || busy.includes(workKey(t.url) ?? '');
+	afterNavigate(({ type }) => {
+		// The window's first load at `/` while the restore runs is not a visit: the restore's own navigation is.
+		if (bare || (type === 'enter' && restoring)) return;
+		visit(here(), held);
+	});
+	onMount(() => {
+		if (bare) return;
+		// The page's title names its tab ("… · Anvil" without the app's name); a page without one is named by its address.
+		const name = () => {
+			const t = openTabs.list.find((x) => x.id === openTabs.active);
+			if (!t || t.url !== here()) return;
+			const own = document.title.replace(/ · Anvil$/, '');
+			updateTab(t.id, { title: own && own !== 'Anvil' ? own : '' });
+		};
+		const titles = new MutationObserver(name);
+		titles.observe(document.head, { subtree: true, childList: true, characterData: true });
+		// ⌘-click or middle-click on a link of the app opens it in a new tab beside this one.
+		const aside = (event: MouseEvent) => {
+			const newTab = event.button === 1 || (event.button === 0 && (event.metaKey || event.ctrlKey));
+			const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+			if (!newTab || !(link instanceof HTMLAnchorElement) || link.target || link.hasAttribute('download')) return;
+			const url = new URL(link.href);
+			if (url.origin !== location.origin) return;
+			event.preventDefault();
+			openBeside(url.pathname + url.search);
+		};
+		document.addEventListener('click', aside, true);
+		document.addEventListener('auxclick', aside, true);
+		return () => {
+			titles.disconnect();
+			document.removeEventListener('click', aside, true);
+			document.removeEventListener('auxclick', aside, true);
+		};
+	});
 
-	// Each tab's dot: AI work for it running or waiting (from the model queue), a session in its folder wanting you,
-	// work that finished while another tab showed, else plain.
+	// Each tab's dot: AI work for its page running or waiting (from the model queue), a session in its folder wanting you,
+	// work that finished while another tab showed, else none.
 	const busy = $derived(
 		[...modelQueue.running, ...modelQueue.waiting].flatMap((call) =>
 			call.pr && (call.kind === 'guide' || call.kind === 'review')
-				? [call.pr.local ? tabKey({ path: call.pr.local.path }) : tabKey({ repo: `${call.pr.owner}/${call.pr.repo}`, number: call.pr.index })]
+				? [call.pr.local ? tabKey({ path: call.pr.local.path, number: call.pr.index }) : tabKey({ repo: `${call.pr.owner}/${call.pr.repo}`, number: call.pr.index })]
 				: []
 		)
 	);
-	// Work running in a tab keeps it (no longer a preview); when it ends while another tab shows, that tab is marked.
+	// When work ends while another tab shows, its tabs are marked.
 	let wasBusy: string[] = [];
 	$effect(() => {
 		const now = busy;
 		untrack(() => {
-			for (const key of now) updateTab(key, { preview: false });
-			for (const key of wasBusy) if (!now.includes(key) && key !== showing) updateTab(key, { fresh: true });
+			for (const t of openTabs.list) {
+				const key = workKey(t.url);
+				if (key && wasBusy.includes(key) && !now.includes(key) && t.id !== openTabs.active) updateTab(t.id, { fresh: true });
+			}
 		});
 		wasBusy = now;
 	});
 	$effect(() => {
-		const key = showing;
-		if (key) untrack(() => updateTab(key, { fresh: false }));
+		const id = openTabs.active;
+		if (id) untrack(() => updateTab(id, { fresh: false }));
 	});
-	const status = (t: OpenTab) =>
-		busy.includes(tabKey(t))
-			? ('running' as const)
-			: 'path' in t && sessions.list.some((x) => x.attention && x.cwd === t.path)
-				? ('attention' as const)
-				: t.fresh
-					? ('ready' as const)
-					: ('open' as const);
-	const strip = $derived(
-		openPrs.list.map((t) =>
-			'path' in t
-				? { id: tabKey(t), title: t.title || folderName(t.path), status: status(t), preview: t.preview }
-				: { id: tabKey(t), title: t.title || `${t.repo} #${t.number}`, number: t.number, status: status(t), preview: t.preview }
-		)
-	);
+	function status(t: Tab) {
+		const key = workKey(t.url);
+		if (key && busy.includes(key)) return 'running' as const;
+		// A local review's folder (a Local PR's tab is about its PR, not the folder's sessions).
+		const path = key?.startsWith('local:') && !/#\d+$/.test(key) ? key.slice(6) : null;
+		if (path && sessions.list.some((x) => x.attention && x.cwd === path)) return 'attention' as const;
+		return t.fresh ? ('ready' as const) : undefined;
+	}
+	const strip = $derived(openTabs.list.map((t) => ({ id: t.id, title: t.title || pageName(t.url), status: status(t), pinned: t.pinned })));
 
-	function select(key: string) {
-		const t = openPrs.list.find((x) => tabKey(x) === key);
+	function select(id: string) {
+		const t = openTabs.list.find((x) => x.id === id);
 		if (t) show(t);
 	}
 
-	function close(key: string) {
-		const next = closeTab(key, showing);
-		if (next === null) void goto(resolve('/overview'));
-		else if (next) show(next);
+	/** Closes the tabs `pick` picks; `focus` shows first (Close others keeps the right-clicked tab showing). */
+	function closing(pick: (t: Tab) => boolean, focus?: string) {
+		if (focus) activate(focus);
+		const next = closeTabs(pick);
+		if (!next) {
+			// Nothing left: a new tab on the Overview, as a browser opens its start page.
+			openNew('/overview');
+			void goto(resolve('/overview'));
+		} else if (next.url !== here()) show(next);
+	}
+	const close = (id: string) => closing((t) => t.id === id);
+
+	function newTab() {
+		openNew('/overview');
+		void goto(resolve('/overview'));
 	}
 
 	// The status bar: what runs, and a way to each of it.
@@ -417,11 +462,14 @@
 			{#snippet tabs()}
 				<TabStrip
 					tabs={strip}
-					active={showing ?? undefined}
+					active={openTabs.active || undefined}
 					onSelect={select}
 					onClose={close}
-					onNew={() => void goto(resolve('/overview'))}
-					onPin={(key: string) => updateTab(key, { preview: false })}
+					onNew={newTab}
+					onPin={pin}
+					onUnpin={unpin}
+					onCloseOthers={(id: string) => closing((t) => t.id !== id, id)}
+					onCloseAll={() => closing(() => true)}
 				/>
 			{/snippet}
 			{#snippet status()}
@@ -435,13 +483,16 @@
 					{/if}
 				</div>
 				<div class="flex min-h-0 min-w-0">
-					<div class="min-h-0 min-w-0 flex-1">{#if !restoring}{@render children()}{/if}</div>
+					<!-- The console expanded covers the page; the page stays drawn under it, as it was. -->
+					<div class="min-h-0 min-w-0 flex-1 {dock.open && dock.expanded && !onSessionPage ? 'hidden' : ''}">{#if !restoring}{@render children()}{/if}</div>
 					{#if !onSessionPage}
-						{#if dock.open}
+						<!-- Folded, the console stays drawn (hidden): opening it again shows its layout as it was. -->
+						<div class="min-h-0 {dock.open ? (dock.expanded ? 'flex min-w-0 flex-1' : 'flex') : 'hidden'}">
 							<TerminalDock path={repoPath} folder={page.route.id === '/local/review' ? (page.url.searchParams.get('path') ?? '') : ''} {unadded} {repos} onpick={pick} oncollapse={() => setDockOpen(false)} />
-						{:else}
-							<button type="button" class="shrink-0 border-l px-1 text-[length:var(--type-caption)] text-muted-foreground [writing-mode:vertical-rl]" onclick={() => setDockOpen(true)} aria-label="Open the terminal dock">
-								Terminal
+						</div>
+						{#if !dock.open}
+							<button type="button" class="shrink-0 bg-sidebar px-1.5 text-[12px] text-muted-foreground [writing-mode:vertical-rl] hover:text-foreground" onclick={() => setDockOpen(true)} aria-label="Open the console">
+								Console
 							</button>
 						{/if}
 					{/if}

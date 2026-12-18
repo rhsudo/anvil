@@ -7,12 +7,12 @@ const seen = new Set<string>();
  *  start, the dock can still show the previous one. Returns the session's id. */
 export async function toSessionPage(page: Page): Promise<string> {
 	const dock = page.getByTestId('repo-side-panel');
-	const expand = dock.getByRole('link', { name: 'Expand' });
+	const expand = dock.getByRole('link', { name: 'Session page' });
 	const id = async () => new URL((await expand.getAttribute('href')) ?? '', 'http://x').searchParams.get('id') ?? '';
 	await expect.poll(async () => ((await expand.count()) ? !seen.has(await id()) : false)).toBe(true);
 	const href = (await expand.getAttribute('href'))!;
 	seen.add(await id());
-	await dock.getByRole('button', { name: 'Collapse Terminal' }).click();
+	await dock.getByRole('button', { name: 'Collapse Console' }).click();
 	await page.goto(href);
 	return new URL(page.url()).searchParams.get('id')!;
 }

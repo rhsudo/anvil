@@ -20,7 +20,7 @@
 			{#each tabs as entry (entry.id)}
 				<button
 					type="button"
-					class="h-[26px] rounded-[var(--ds-radius)] border px-2.5 font-mono text-[10.5px] font-medium uppercase tracking-[.06em] {tab === entry.id
+					class="h-[26px] rounded-[var(--ds-radius)] border px-2.5 font-sans text-[12px] font-medium {tab === entry.id
 						? 'border-primary bg-primary text-primary-foreground'
 						: 'border-border bg-card text-foreground hover:bg-muted'}"
 					aria-pressed={tab === entry.id}

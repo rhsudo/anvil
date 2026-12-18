@@ -1,5 +1,6 @@
 import { editorText, typeIn } from './editor.ts';
 import { expect, test } from './anvil.ts';
+import { choose } from './combobox.ts';
 import type { Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -55,7 +56,7 @@ test('threads: the reader and a session write, tag, answer and release, filtered
 
 		// The reader starts a thread and tags a running session; the tag list offers running sessions only.
 		await page.goto('/inbox?new');
-		await page.getByLabel("New thread's repository").selectOption({ label: basename(dir) });
+		await choose(page, "New thread's repository", basename(dir));
 		await page.getByLabel('Subject').fill('Flaky spec');
 		await typeIn(page, page, 'Message', 'Look at **this**.');
 		const tagging = page.getByRole('group', { name: 'Tag sessions' });
@@ -82,7 +83,7 @@ test('threads: the reader and a session write, tag, answer and release, filtered
 		expect((await api(page, 'InboxService/StartThread', { repo: other, subject: 'Elsewhere', body: 'Hi', tags: [] })).ok()).toBe(true);
 		const threads = page.getByTestId('inbox-thread');
 		await expect(threads.filter({ hasText: 'Elsewhere' })).toBeVisible();
-		await page.getByLabel('Repository', { exact: true }).selectOption({ label: basename(dir) });
+		await choose(page, 'Repository', basename(dir));
 		await expect(threads.filter({ hasText: 'Elsewhere' })).toHaveCount(0);
 		await expect(threads.filter({ hasText: 'Flaky spec' })).toBeVisible();
 
@@ -114,7 +115,7 @@ test('threads: the reader and a session write, tag, answer and release, filtered
 		await setCommands(page, '');
 		// Last, and not swallowed: a filter that can't be reset is a failure with its own reason (ANVI-204).
 		await page.goto('/inbox');
-		await page.getByLabel('Repository', { exact: true }).selectOption('');
+		await choose(page, 'Repository', 'All repositories');
 	}
 });
 
@@ -129,7 +130,7 @@ test('delivery: a tagged working session gets the message through its hook and r
 		session = (await r.json()).session.id;
 
 		await page.goto('/inbox?new');
-		await page.getByLabel("New thread's repository").selectOption({ label: basename(dir) });
+		await choose(page, "New thread's repository", basename(dir));
 		await page.getByLabel('Subject').fill('Handover');
 		await typeIn(page, page, 'Message', 'Use the staging database.');
 		await page.getByRole('group', { name: 'Tag sessions' }).getByRole('button', { name: '@inbox-gamma' }).click();
@@ -184,7 +185,7 @@ test('composer: Send clears the text and the tags, a typed @name tags its sessio
 
 		// A new thread: the tag typed, not set, still reaches the session; the composer is empty afterwards.
 		await page.goto('/inbox?new');
-		await page.getByLabel("New thread's repository").selectOption({ label: basename(dir) });
+		await choose(page, "New thread's repository", basename(dir));
 		await page.getByLabel('Subject').fill('Typed tag');
 		await typeIn(page, page, 'Message', `@${name} did you get this?`);
 		await page.getByRole('button', { name: 'Start thread' }).click();
@@ -244,16 +245,23 @@ test('close: a closed thread leaves the list and the badge, the Closed filter sh
 		await page.getByRole('button', { name: 'Close', exact: true }).click();
 		await expect(rows).toHaveCount(0);
 		await expect(inboxLink).not.toContainText(/\d/);
+		// Closed, it leaves the screen too.
+		await expect(page).toHaveURL(/\/inbox$/);
+		await expect(page.getByTestId('inbox-message')).toHaveCount(0);
 
-		// The Closed filter shows it.
+		// The Closed filter shows it; opened there, it goes from the screen when the filter goes back to open threads.
 		const closedFilter = page.getByRole('button', { name: 'Closed', exact: true });
 		await closedFilter.click();
 		await expect(closedFilter).toHaveAttribute('aria-pressed', 'true');
 		await expect(rows).toHaveCount(1);
+		await rows.click();
+		await expect(page.getByTestId('inbox-message').first()).toBeVisible();
 		await closedFilter.click();
 		await expect(rows).toHaveCount(0);
+		await expect(page.getByTestId('inbox-message')).toHaveCount(0);
 
-		// Someone writes in it: it is back in the list.
+		// Someone writes in it (a link opens it, closed or not): it is back in the list.
+		await page.goto(`/inbox?thread=${thread}`);
 		await typeIn(page, page, 'Message', 'One more thing.');
 		await page.getByRole('button', { name: 'Send' }).click();
 		await expect(rows).toHaveCount(1);
@@ -282,11 +290,11 @@ test('@ list: typing @ offers the repository session, filtered as typed; arrows 
 
 		await page.goto('/inbox?new');
 		// Another repository's thread: its sessions only, so none here.
-		await page.getByLabel("New thread's repository").selectOption({ label: basename(other) });
+		await choose(page, "New thread's repository", basename(other));
 		await typeIn(page, page, 'Message', '@');
 		await expect(list).toHaveCount(0);
 
-		await page.getByLabel("New thread's repository").selectOption({ label: basename(dir) });
+		await choose(page, "New thread's repository", basename(dir));
 		await typeIn(page, page, 'Message', 'Hi @');
 		await expect(option).toHaveAttribute('aria-selected', 'true');
 		// Typing filters it.
@@ -340,13 +348,13 @@ test('@ list: the pick stays within the list when it shrinks under it (another r
 		}
 		const list = page.getByRole('listbox', { name: 'Sessions to tag' });
 		await page.goto('/inbox?new');
-		await page.getByLabel("New thread's repository").selectOption({ label: basename(two) });
+		await choose(page, "New thread's repository", basename(two));
 		await typeIn(page, page, 'Message', '@');
 		await expect(list.getByRole('option')).toHaveCount(2);
 		await page.keyboard.press('ArrowDown');
 		await expect(list.getByRole('option').nth(1)).toHaveAttribute('aria-selected', 'true');
 
-		await page.getByLabel("New thread's repository").selectOption({ label: basename(one) });
+		await choose(page, "New thread's repository", basename(one));
 		await expect(list.getByRole('option')).toHaveCount(1);
 		await expect(list.getByRole('option')).toHaveAttribute('aria-selected', 'true');
 		await page.getByTestId('editor').locator('.monaco-editor').click();
@@ -391,10 +399,13 @@ test('proposals: a waiting proposal is an inbox row, decided there or beside its
 		await expect(rows).toHaveCount(1);
 		await expect(rows).toContainText('Issue: Inbox first proposal');
 		await expect(rows).toContainText(basename(dir));
-		const filter = page.getByLabel('Repository', { exact: true });
-		await filter.selectOption({ label: basename(other) });
+		// Opened, it goes from the screen when another repository is picked.
+		await rows.click();
+		await expect(page).toHaveURL(/proposal=/);
+		await choose(page, 'Repository', basename(other));
 		await expect(rows).toHaveCount(0);
-		await filter.selectOption({ label: basename(dir) });
+		await expect(page).not.toHaveURL(/proposal=/);
+		await choose(page, 'Repository', basename(dir));
 		await expect(rows).toHaveCount(1);
 
 		// Decided from the row with the same panel as beside the terminal: the row goes, the session has its answer.
@@ -426,7 +437,7 @@ test('proposals: a waiting proposal is an inbox row, decided there or beside its
 		await expect(page.getByText('Waiting for you')).toBeHidden();
 		await expect(rows).toHaveCount(0);
 	} finally {
-		await page.getByLabel('Repository', { exact: true }).selectOption('').catch(() => {});
+		await choose(page, 'Repository', 'All repositories').catch(() => {});
 		for (const id of sessions) await api(page, 'TerminalService/CancelSession', { id });
 		await api(page, 'TerminalService/StopAllTerminals', {});
 		for (const id of sessions) await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id })).ok()).toBe(true);

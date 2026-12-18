@@ -50,7 +50,7 @@
 	</div>
 {:else}
 	<details open class="group/stats px-6 py-3" data-testid="stats">
-		<summary class="flex cursor-pointer list-none items-center gap-2 font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground">
+		<summary class="flex cursor-pointer list-none items-center gap-2 font-sans text-[12px] text-muted-foreground">
 			<span class="transition-transform group-open/stats:rotate-90" aria-hidden="true">›</span>Stats
 			<button type="button" class="{link} ml-auto normal-case tracking-normal" aria-pressed={timeline} onclick={(e) => (e.preventDefault(), (timeline = !timeline))}>Timeline</button>
 		</summary>

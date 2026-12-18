@@ -1,4 +1,5 @@
 import { expect, test } from './anvil.ts';
+import { combobox } from './combobox.ts';
 import type { Page } from '@playwright/test';
 import { api, repo } from './goal.ts';
 
@@ -18,7 +19,7 @@ test('the reader manages lanes on the board and sees their progress', async ({ p
 		const shipping = await issue('Ship the lanes');
 		const tidy = await issue('Keep the board tidy');
 
-		await page.goto('/goals');
+		await page.goto('/issues');
 		const swimlane = page.locator(`[id="${dir}"]`);
 		const names = swimlane.getByTestId('lane-name');
 		const row = (name: string) => swimlane.getByTestId('lane-row').filter({ has: page.getByTestId('lane-name').getByText(name, { exact: true }) });
@@ -86,16 +87,86 @@ test('the reader manages lanes on the board and sees their progress', async ({ p
 		await archived.locator('summary').click();
 		await expect(archived.getByTestId('archived-lane')).toContainText(['Alpha']);
 		await page.goto(`/local/issue?id=${tidy}`);
-		const picker = page.getByTestId('issue-lane').getByLabel('Lane');
-		await expect(picker.getByRole('option', { name: 'Second' })).toBeAttached();
-		await expect(picker.getByRole('option', { name: 'Alpha' })).toHaveCount(0);
+		await combobox(page, 'Lane').click();
+		await expect(page.getByRole('option', { name: 'Second', exact: true })).toBeVisible();
+		await expect(page.getByRole('option', { name: 'Alpha', exact: true })).toHaveCount(0);
+		await page.keyboard.press('Escape');
 
 		// Restored at the end.
-		await page.goto('/goals');
+		await page.goto('/issues');
 		await archived.locator('summary').click();
 		await archived.getByRole('button', { name: 'Restore' }).click();
 		await expect(names).toHaveText(['Second', 'Alpha', 'No lane']);
 		await expect(swimlane.getByTestId('archived-lanes')).toHaveCount(0);
+	} finally {
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+	}
+});
+
+test("Issues › Done reaches issues finished more than 14 days ago through their lane's Show all", async ({ page }) => {
+	const dir = repo();
+	try {
+		const added = await (await api(page, 'LocalService/AddRepo', { path: dir })).json();
+		const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type: 'work', title: 'Finished long ago', body: 'B.' })).json()).issue.id as string;
+		expect((await api(page, 'IssueService/SetIssueState', { id, state: 'closed', evidenceKind: 'note', evidence: 'Done.' })).ok()).toBe(true);
+		// Three weeks on, the page's clock says: the issue is past the Done tab's 14 days.
+		await page.clock.install({ time: new Date(Date.now() + 21 * 86_400_000) });
+		await page.goto('/issues');
+		await page.getByRole('tab', { name: /^Done/ }).click();
+		const swimlane = page.locator(`[id="${dir}"]`);
+		const card = swimlane.getByTestId('board-card').filter({ hasText: 'Finished long ago' });
+		await expect(card).toHaveCount(0);
+		await swimlane.getByRole('button', { name: 'Show all (1 older)' }).click();
+		await expect(card).toBeVisible();
+	} finally {
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+	}
+});
+
+test('Issues shows three cards a lane, then three more or all, in the list and on the board', async ({ page }) => {
+	const dir = repo();
+	try {
+		const added = await (await api(page, 'LocalService/AddRepo', { path: dir })).json();
+		for (let n = 1; n <= 7; n++) await api(page, 'IssueService/CreateIssue', { cwd: added.path, type: 'work', title: `Piece ${n}`, body: 'B.' });
+		const shelved = (await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type: 'idea', title: 'Shelved piece', body: 'B.' })).json()).issue.id as string;
+		expect((await api(page, 'IssueService/SetIssueState', { id: shelved, state: 'parked', reason: 'Later.' })).ok()).toBe(true);
+		await page.goto('/issues');
+		const swimlane = page.locator(`[id="${dir}"]`);
+		const cards = swimlane.getByTestId('board-card');
+
+		// The list, Open: three, then three more, then all.
+		await expect(page.getByRole('tab', { name: /^Open/ })).toHaveAttribute('aria-selected', 'true');
+		await expect(cards).toHaveCount(3);
+		await swimlane.getByRole('button', { name: 'Show 3 more' }).click();
+		await expect(cards).toHaveCount(6);
+		await swimlane.getByRole('button', { name: 'Show all (7)' }).click();
+		await expect(cards).toHaveCount(7);
+		await expect(swimlane.getByRole('button', { name: /^Show/ })).toHaveCount(0);
+
+		// Fold all folds this tab's lanes; another tab still shows what it filters.
+		await page.getByRole('button', { name: 'Fold all', exact: true }).click();
+		await expect(cards.filter({ hasText: 'Piece 1' })).toBeHidden();
+		await page.getByRole('tab', { name: /^Parked/ }).click();
+		await expect(cards.filter({ hasText: 'Shelved piece' })).toBeVisible();
+		await page.getByRole('tab', { name: /^Open/ }).click();
+		await expect(cards.filter({ hasText: 'Piece 1' })).toBeHidden();
+		await page.getByRole('button', { name: 'Unfold all' }).click();
+		await expect(cards.filter({ hasText: 'Piece 1' })).toBeVisible();
+
+		// The board, picked and remembered: the Inbox column starts at three too.
+		await page.getByRole('button', { name: 'Board', exact: true }).click();
+		await page.reload();
+		await expect(page.getByRole('button', { name: 'Board', exact: true })).toHaveAttribute('aria-pressed', 'true');
+		await expect(cards).toHaveCount(3);
+		await swimlane.getByRole('button', { name: 'Show all (7)' }).click();
+		await expect(cards).toHaveCount(7);
+		// Parked cards wait behind the lane's "1 parked", not in a row of their own.
+		await expect(cards.filter({ hasText: 'Shelved piece' })).toHaveCount(0);
+		await swimlane.getByRole('button', { name: '1 parked' }).click();
+		await expect(cards.filter({ hasText: 'Shelved piece' })).toBeVisible();
+		await swimlane.getByRole('button', { name: '1 parked' }).click();
+		await expect(cards.filter({ hasText: 'Shelved piece' })).toHaveCount(0);
+		await page.getByRole('button', { name: 'List', exact: true }).click();
 	} finally {
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
 	}

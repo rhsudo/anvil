@@ -1,6 +1,6 @@
 <script lang="ts">
 	// An on/off setting drawn as a switch: still a real checkbox (role="switch"), so Space, forms and screen readers
-	// work as they should. Stacked, the label sits beside it; as a row, the label and help are on the left.
+	// work as they should. Its label always comes first, the switch after it: stacked, beside the label; as a row, at the row's right edge.
 	import { fieldHelp, fieldLabel, fieldRow, toggle } from '../classes.ts';
 
 	let {
@@ -40,9 +40,9 @@
 {:else}
 	<div class="grid gap-1 py-1">
 		<span class="flex items-center gap-2.5">
-			<input id={inputId} type="checkbox" role="switch" {name} {disabled} bind:checked class={toggle} onchange={() => onchange?.(checked)} />
 			<label for={inputId} class="{fieldLabel} {disabled ? 'opacity-50' : 'cursor-pointer'}">{label}</label>
+			<input id={inputId} type="checkbox" role="switch" {name} {disabled} bind:checked class={toggle} onchange={() => onchange?.(checked)} />
 		</span>
-		{#if help}<p class="{fieldHelp} pl-[40px]">{help}</p>{/if}
+		{#if help}<p class={fieldHelp}>{help}</p>{/if}
 	</div>
 {/if}

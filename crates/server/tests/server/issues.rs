@@ -1039,7 +1039,7 @@ async fn a_saved_issue_keeps_its_history_and_its_watchers_see_each_change() {
     call(
         &a.base,
         "IssueService/AddIssueComment",
-        json!({ "id": id, "body": "Seen on the Changes tab." }),
+        json!({ "id": id, "body": "Seen on the **Changes** tab." }),
     )
     .await;
     let next = tokio::time::timeout(Duration::from_secs(5), watch.recv())
@@ -1057,7 +1057,15 @@ async fn a_saved_issue_keeps_its_history_and_its_watchers_see_each_change() {
         last["toJson"]
             .as_str()
             .unwrap()
-            .contains("Seen on the Changes tab.")
+            .contains("Seen on the **Changes** tab.")
+    );
+    // The page shows a comment as markdown, rendered by the server.
+    assert!(
+        last["bodyHtml"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("<strong>Changes</strong>"),
+        "{last}"
     );
 
     for (to, extra, refusal) in [

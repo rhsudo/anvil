@@ -17,8 +17,8 @@
 	import IssueActions from '#lib/IssueActions.svelte';
 	import IssueState from '#lib/IssueState.svelte';
 	import Stats from '#lib/Stats.svelte';
-	import { compact } from '#lib/duration.ts';
-	import { btn, input, SelectField, SplitButton, tag, toneText, Toolbar } from '@anvil/design-system';
+	import { compact, short } from '#lib/duration.ts';
+	import { btn, Checkbox, Copyable, Icon, IconButton, input, PanelSection, PRTabs, SelectField, SplitButton, tag, toneText, toolbar, toolbarSpacer, type IconName, type Tone } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
 	import { fences } from '#lib/diagrams/fences.ts';
 	import type { GetIssueResponse, Issue, IssueEvent } from '../../../client/anvil/v1/issue_pb.ts';
@@ -62,9 +62,9 @@
 	const who = (e: IssueEvent) => (e.actor === 'reader' ? 'You' : e.actor === 'session' ? `Session ${e.actorRef.slice(0, 8)}` : e.actorRef);
 
 	type Entry =
-		| { kind: 'proposal'; at: number; n: number; html: string; decision: string; feedback: string; by: string }
-		| { kind: 'conversation'; at: number; html: string }
-		| { kind: 'event'; at: number; by: string; text: string; body: string };
+		| { kind: 'proposal'; at: number; n: number; html: string; markdown: string; decision: string; feedback: string; by: string }
+		| { kind: 'conversation'; at: number; html: string; markdown: string }
+		| { kind: 'event'; at: number; by: string; action: string; text: string; body: string; html: string };
 
 	/** One event in words: what changed, and the text it carries (a comment, a reason, evidence). */
 	function describe(e: IssueEvent): { text: string; body: string } {
@@ -96,6 +96,8 @@
 				return { text: 'archived it', body: text(to.why) };
 			case 'created':
 				return { text: `recorded it: ${words(to.type)}, open`, body: text(to.replaces) ? `Was: ${text(to.replaces)}` : '' };
+			case 'merge_mark':
+				return { text: to.readerMerges === true ? 'will merge its PR' : 'left its merge to the point of contact', body: '' };
 			case 'linked':
 				return { text: `linked PR #${text(to.pr)}`, body: text(to.url) };
 			default:
@@ -116,22 +118,24 @@
 					at: Number(s.createdMs),
 					n: s.n,
 					html: s.html,
+					markdown: s.markdown,
 					decision: words(j.decision ?? 'not decided'),
 					feedback: text(j.feedback),
 					by: proposedBy.get(s.n) ?? ''
 				};
 			});
 		const talk = got.stages.find((s) => s.stage === 'interview');
-		if (talk) out.push({ kind: 'conversation', at: Number(talk.createdMs), html: talk.html });
+		if (talk) out.push({ kind: 'conversation', at: Number(talk.createdMs), html: talk.html, markdown: talk.markdown });
 		for (const e of got.events) {
 			if (e.action === 'proposed' || e.action === 'decided') continue;
-			out.push({ kind: 'event', at: Number(e.atMs), by: who(e), ...describe(e) });
+			out.push({ kind: 'event', at: Number(e.atMs), by: who(e), action: e.action, html: e.bodyHtml, ...describe(e) });
 		}
 		return out.sort((a, b) => a.at - b.at);
 	});
 
 	// A goal being set up or worked on hides the split button (Anvil refuses a second one).
 	const live = $derived(goals.some((g) => ['setup', 'facts_accepted', 'ready'].includes(g.progress)));
+	const startable = $derived(!!got?.issue && (got.issue.progress === 'saved' || got.issue.progress === 'filed') && (got.issue.state === 'open' || got.issue.state === 'in_progress') && !live);
 
 	// The split button's choices: set up a goal or one-shot it, with which CLI, and (one-shot only) a PR at start.
 	let mode = $state<'setup' | 'oneshot'>('setup');
@@ -233,11 +237,54 @@
 	/** Link PR opens its field on request, as + Comment. */
 	let linking = $state(false);
 	/** A section's header: tinted, with a border under it, as the guide's and the goal's. */
-	const bar = 'flex h-11 items-center gap-3 border-b border-border bg-[color-mix(in_oklab,var(--card)_85%,var(--muted))] px-6';
-	const row = 'flex h-11 items-center gap-3 px-6';
-	const heading = 'm-0 min-w-0 flex-1 text-[15px] font-semibold';
-	const caption = 'text-[length:var(--type-control)] text-muted-foreground';
-	const pill = 'inline-flex h-[18px] flex-none items-center rounded-[var(--ds-radius)] border border-current/40 px-1.5 font-sans text-[11px] leading-none';
+	const caption = 'text-[13px] text-muted-foreground';
+	/** A section of the reading column, and of the properties panel: quiet headings, no bands. */
+	const sectionHead = 'm-0 text-[13px] font-medium text-muted-foreground';
+	const propLabel = 'text-[13px] text-muted-foreground';
+
+	/** Activity's filter: everything, the comments alone, or the recorded changes. */
+	let view = $state('all');
+	/** A comment's avatar: its author's first letter. */
+	const initial = (by: string) => by.charAt(0).toUpperCase();
+	/** A short date and time; the full one is the title. */
+	const when = (at: number) => new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+	const isComment = (e: Entry) => e.kind === 'event' && e.text === 'commented';
+	const views = $derived([
+		{ id: 'all', label: 'All', count: timeline.length },
+		{ id: 'comments', label: 'Comments', count: timeline.filter(isComment).length },
+		{ id: 'history', label: 'History', count: timeline.filter((e) => !isComment(e)).length }
+	]);
+	/** Grouped under the state the issue was in (itsaplan's Status), and newest first; both the reader's choice. */
+	let byState = $state(true);
+	let newest = $state(true);
+	const STATE_WORDS: Record<string, string> = { open: 'Open', in_progress: 'In progress', closed: 'Closed', parked: 'Parked' };
+	const STATE_TONES: Record<string, Tone> = { open: 'muted', in_progress: 'warn', closed: 'open', parked: 'draft' };
+	const ICONS: Record<string, IconName> = {
+		state: 'target',
+		ready: 'check',
+		type: 'edit',
+		saved: 'plus',
+		created: 'plus',
+		filed: 'external',
+		itsaplan: 'external',
+		lane: 'folder',
+		conversation: 'chat',
+		archived: 'archive',
+		linked: 'branch',
+		queued: 'play',
+		merge_mark: 'play'
+	};
+	type Group = { key: string; state: string; from: number; to: number; entries: Entry[] };
+	const groups = $derived.by((): Group[] => {
+		const order = <T,>(xs: T[]) => (newest ? [...xs].reverse() : xs);
+		const stretches = got?.stats?.timeline ?? [];
+		if (!byState || !stretches.length) return [{ key: 'all', state: '', from: 0, to: 0, entries: order(shown) }];
+		const out: Group[] = stretches.map((st, k) => ({ key: String(k), state: st.state, from: Number(st.startedMs), to: Number(st.endedMs), entries: [] }));
+		// Each entry under the stretch it happened in; one before the first (its proposal) under the first.
+		for (const e of shown) out[Math.max(0, out.findLastIndex((g) => g.from <= e.at))].entries.push(e);
+		return order(out.filter((g) => g.entries.length).map((g) => ({ ...g, entries: order(g.entries) })));
+	});
+	const shown = $derived(view === 'all' ? timeline : timeline.filter((e) => isComment(e) === (view === 'comments')));
 	let commenting = $state(false);
 	async function addComment() {
 		commenting = true;
@@ -291,203 +338,254 @@
 <svelte:head><title>{got?.issue?.title ?? 'Issue'} · Anvil</title></svelte:head>
 
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
-	<Toolbar title={got?.issue?.title ?? 'Issue'}>
-		{#snippet lead()}<a class="whitespace-nowrap font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground hover:text-foreground" href={resolve('/goals')}>← Goals</a>{/snippet}
+	<!-- A breadcrumb bar: the title is the page's own heading, below; the issue's actions at its right. -->
+	<div class={toolbar}>
+		<a class="whitespace-nowrap text-[13px] text-muted-foreground hover:text-foreground" href={resolve('/issues')}>← Issues</a>
+		{#if got?.issue?.key}<span class="text-muted-foreground" aria-hidden="true">/</span><span class="font-mono text-[13px]" data-testid="issue-key">{got.issue.key}</span>{/if}
+		<span class={toolbarSpacer}></span>
 		{#if got?.issue}
-			{#if !got.issue.archivedMs}<button type="button" class={btn()} onclick={archive}>Archive</button>{/if}
-			<button type="button" class={btn()} onclick={copyMarkdown}>{copied ? 'Copied' : 'Copy as Markdown'}</button>
+			<div class="-mr-1 flex gap-0.5">
+				<IconButton icon="copy" label={copied ? 'Copied' : 'Copy as Markdown'} onclick={copyMarkdown} />
+				{#if !got.issue.archivedMs}<IconButton icon="archive" label="Archive" onclick={archive} />{/if}
+			</div>
 		{/if}
-	</Toolbar>
-	<div class="min-h-0 overflow-y-auto">
-		{#if error}<p role="alert" class="px-6 pt-3 text-[var(--ds-danger)]">{error}</p>{/if}
-		{#if streamError}<p role="status" class="px-6 pt-3 text-[length:var(--type-caption)] text-[var(--ds-warning)]">Reconnecting: {streamError}</p>{/if}
+	</div>
+	<div class="@container min-h-0 overflow-y-auto">
+		{#if error}<p role="alert" class="px-10 pt-3 text-[var(--ds-danger)]">{error}</p>{/if}
+		{#if streamError}<p role="status" class="px-10 pt-3 text-[13px] text-[var(--ds-warning)]">Reconnecting: {streamError}</p>{/if}
 		{#if got?.issue}
 			{@const i = got.issue}
-			<!-- Where the issue stands, as pills: its folder, when it was written, its goals with their states. -->
-			<div class="flex flex-wrap items-center gap-1.5 border-b border-border px-6 py-2.5">
-				{#if i.key}<span class="{tag} font-mono" title="Anvil's key" data-testid="issue-key">{i.key}</span>{/if}
-				{#if i.itsaplanKey}<a class="{tag} font-mono hover:bg-accent" href="{resolve('/itsaplan/issue')}?id={i.itsaplanId}" title="itsaplan's key">itsaplan {i.itsaplanKey}</a>{/if}
-				<span class="{tag} font-mono" title="Folder">{i.cwd}</span>
-				<span class={tag}>{new Date(Number(i.createdMs)).toLocaleString()}</span>
-				{#if i.archivedMs}<span class="{pill} {toneText('muted')}">archived {new Date(Number(i.archivedMs)).toLocaleString()}</span>{/if}
-				{#each goals as g (g.id)}
-					<!-- A link, and looks it: the brand colour and an arrow, underlined on hover. -->
-					<a class="{tag} group/l min-w-0 hover:bg-accent" href="{resolve('/local/goal')}?id={encodeURIComponent(g.id)}" aria-label="Goal: {g.title}"
-						><span class="text-muted-foreground">Goal</span><span class="truncate text-[var(--ds-brand)] group-hover/l:underline">{g.title}</span><span class="text-muted-foreground"
-							>· {g.progress.replaceAll('_', ' ')}</span
-						>{#if compact(g.stats, Date.now())}<span class="text-muted-foreground" data-testid="stats-line">· {compact(g.stats, Date.now())}</span>{/if}<span class="text-[var(--ds-brand)]" aria-hidden="true">→</span></a
-					>
-				{/each}
-			</div>
+			<!-- itsaplan's issue page: a reading column capped near 100 characters, and the properties in a panel beside it;
+			     narrower (a terminal docked beside the page), one column: the issue, its properties, then its activity. -->
+			<div class="grid min-h-full grid-cols-1 @3xl:grid-cols-[minmax(0,1fr)_340px] @3xl:grid-rows-[auto_1fr]">
+				<div class="min-w-0 px-6 pt-8 pb-9 @3xl:col-start-1 @3xl:row-start-1 @3xl:px-10">
+					<div class="mx-auto flex max-w-[760px] flex-col gap-9">
+						<header class="flex flex-col gap-2">
+							<h1 class="m-0 text-[24px] font-semibold leading-tight tracking-[-.01em]">{i.title}</h1>
+							{#if i.archivedMs}<p class="m-0 {caption}">Archived {new Date(Number(i.archivedMs)).toLocaleString()}</p>{/if}
+						</header>
 
-			<section aria-label="Status" class="border-b border-border/50">
-				<div class={bar}><h2 class={heading}>Status</h2></div>
-				<div class="flex flex-col gap-2.5 px-6 py-3.5">
-					<IssueActions issue={i} onchange={(x: Issue) => { if (got) got.issue = x; }} />
-					{#if i.state}<IssueState issue={i} />{/if}
-					<!-- The PRs that close the issue when all have merged; + Link PR opens its field below, as Close… does. -->
-					<div class="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-4" aria-label="Pull requests" role="group">
-						<span class="font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground">PRs</span>
-						<ul class="m-0 flex list-none flex-wrap items-center gap-1.5 pl-0">
-							{#each got.links as l (l.url)}
-								<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the PR on Forgejo -->
-								<li data-testid="issue-link"><a class="{tag} text-[var(--ds-brand)] hover:bg-accent hover:underline" href={l.url} target="_blank" rel="noreferrer">{l.repo}#{l.number} ↗</a></li>
-							{:else}
-								<li class={caption}>None linked.</li>
-							{/each}
-							<li><button type="button" class={btn()} aria-pressed={linking} onclick={() => ((linking = !linking), (prUrl = ''))}>+ Link PR</button></li>
-						</ul>
+						<section aria-label="Issue">
+							<Copyable text={i.body}>
+								<div {@attach fences} class="anvil-markdown text-[15px]" data-testid="issue-body">
+									<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
+									{@html got.bodyHtml}
+								</div>
+							</Copyable>
+							{#if i.replaces}<p class="m-0 mt-3 {caption}" data-testid="issue-replaces">Was: {i.replaces}</p>{/if}
+						</section>
 					</div>
-					{#if linking}
-						<form
-							class="grid grid-cols-[88px_minmax(0,1fr)] gap-x-4"
-							onsubmit={(e) => {
-								e.preventDefault();
-								void linkPr();
-							}}
-						>
-							<span></span>
-							<div class="flex flex-wrap gap-2">
-								<input class="{input} min-w-80 flex-1" aria-label="Pull request url" placeholder="The PR's page on Forgejo. The issue closes when all its PRs have merged." bind:value={prUrl} {@attach (el: HTMLInputElement) => el.focus()} />
-								<button type="submit" class={btn('primary')} disabled={!prUrl.trim()}>Link PR</button>
-								<button type="button" class={btn('ghost')} onclick={() => ((linking = false), (prUrl = ''))}>Cancel</button>
-							</div>
-						</form>
+				</div>
+
+				<aside aria-label="Properties" class="flex flex-col gap-6 border-y border-border px-5 py-5 @3xl:col-start-2 @3xl:row-span-2 @3xl:row-start-1 @3xl:border-y-0 @3xl:border-l">
+					<PanelSection title="Properties" id="issue.properties">
+						<IssueActions issue={i} onchange={(x: Issue) => { if (got) got.issue = x; }} />
+						{#if i.state}<IssueState issue={i} />{/if}
+					</PanelSection>
+					{#if goals.length || startable}
+						<PanelSection title="Goal" id="issue.goal" count={goals.length || undefined}>
+							<section aria-label="Goal" class="flex flex-col gap-2">
+								{#each goals as g (g.id)}
+									<a class="group/l -mx-2 flex min-w-0 flex-col gap-0.5 rounded-[var(--ds-radius)] px-2 py-1.5 hover:bg-accent" href="{resolve('/local/goal')}?id={encodeURIComponent(g.id)}" aria-label="Goal: {g.title}">
+										<span class="line-clamp-2 text-[13px] group-hover/l:underline">{g.title}</span>
+										<span class={caption}>{g.progress.replaceAll('_', ' ')}{#if compact(g.stats, Date.now())}&nbsp;·&nbsp;<span data-testid="stats-line">{compact(g.stats, Date.now())}</span>{/if}</span>
+									</a>
+								{/each}
+								{#if startable}<div class="w-fit"><SplitButton label={startLabel} items={startItems} disabled={starting} onclick={start} /></div>{/if}
+							</section>
+						</PanelSection>
 					{/if}
-					{#if (i.progress === 'saved' || i.progress === 'filed') && (i.state === 'open' || i.state === 'in_progress') && !live}
-						<div class="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-4">
-							<span class="font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground">Goal</span>
-							<div class="w-fit"><SplitButton label={startLabel} items={startItems} disabled={starting} onclick={start} /></div>
-						</div>
+					<PanelSection title="Pull requests" id="issue.prs" count={got.links.length || undefined}>
+						<!-- The PRs that close the issue when all have merged; + Link PR opens its field below. -->
+						<section aria-label="Pull requests" role="group" class="flex flex-col gap-2">
+							<ul class="m-0 flex list-none flex-wrap items-center gap-1.5 pl-0">
+								{#each got.links as l (l.url)}
+									<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the PR on Forgejo -->
+									<li data-testid="issue-link"><a class="{tag} hover:bg-accent hover:underline" href={l.url} target="_blank" rel="noreferrer">{l.repo}#{l.number} ↗</a></li>
+								{/each}
+								<li><button type="button" class={btn('ghost')} aria-pressed={linking} onclick={() => ((linking = !linking), (prUrl = ''))}>+ Link PR</button></li>
+							</ul>
+							{#if linking}
+								<form
+									class="flex flex-wrap gap-2"
+									onsubmit={(e) => {
+										e.preventDefault();
+										void linkPr();
+									}}
+								>
+									<input class="{input} w-full" aria-label="Pull request url" placeholder="The PR's page on Forgejo. The issue closes when all its PRs have merged." bind:value={prUrl} {@attach (el: HTMLInputElement) => el.focus()} />
+									<button type="submit" class={btn('primary')} disabled={!prUrl.trim()}>Link PR</button>
+									<button type="button" class={btn('ghost')} onclick={() => ((linking = false), (prUrl = ''))}>Cancel</button>
+								</form>
+							{/if}
+						</section>
+					</PanelSection>
+					{#if got.stats?.timeline.length}
+						<section aria-label="Stats" class="-mx-6 -my-2">
+							<Stats stats={got.stats} tones={STATE_TONES} words={STATE_WORDS} />
+						</section>
 					{/if}
 					{#if (i.progress === 'saved' || i.progress === 'filed') && (i.state === 'open' || i.state === 'in_progress')}
-						<div class="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-4">
-							<span class="font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground">Queue</span>
-							<div class="flex items-center gap-2">
+						<PanelSection title="Queue" id="issue.queue">
+							<div class="flex flex-col gap-2.5" role="group" aria-label="Queue">
+								{#if place >= 0}<a data-testid="queued" class="{caption} hover:text-foreground" href={resolve('/work')}>{place === 0 ? 'Running from the work queue' : `Queued: ${place === 1 ? 'next' : `number ${place}`} in its repository`}{queuedOneShot ? ', as a one-shot' : ''}</a>{/if}
 								<!-- A queued item stays queued when its mark is cleared. -->
-								{#if !i.ready && place < 0}
-									<button type="button" class={btn('secondary')} onclick={() => markReady(true)}>Mark ready for work</button>
-								{:else}
-									{#if place < 0}
+								<div class="flex flex-wrap items-center gap-1.5">
+									{#if !i.ready}<button type="button" class={btn('secondary')} onclick={() => markReady(true)}>Mark ready for work</button>{/if}
+									{#if (i.ready || place >= 0) && place < 0}
 										<button type="button" class={btn('secondary')} onclick={() => enqueue(false)}>Queue</button>
 										<button type="button" class={btn('ghost')} onclick={() => enqueue(true)}>Queue next</button>
 										<!-- A goal set up already runs as it is when its turn comes. -->
 										{#if !live}<button type="button" class={btn('ghost')} title="One group, no interview or facts" onclick={() => enqueue(false, true)}>Queue as one-shot</button>{/if}
-									{:else}
-										{#if !i.ready}<button type="button" class={btn('secondary')} onclick={() => markReady(true)}>Mark ready for work</button>{/if}
-										<a data-testid="queued" class={caption} href={resolve('/work')}>{place === 0 ? 'Running from the work queue' : `Queued: ${place === 1 ? 'next' : `number ${place}`} in its repository`}{queuedOneShot ? ', as a one-shot' : ''}</a>
 									{/if}
-									<label class="flex items-center gap-1 {caption}" title="You merge its PR, never the point of contact"
-										><input
-											type="checkbox"
-											checked={readerMerges}
-											onchange={async (e) => {
-												readerMerges = e.currentTarget.checked;
-												if (place < 0) return;
-												error = '';
-												try {
-													await work.setWorkMerge({ issueId: id, readerMerges });
-												} catch (err) {
-													error = ConnectError.from(err).rawMessage;
-												}
-											}}
-										/> I merge this one</label
+									{#if i.ready}<button type="button" class={btn('ghost')} title="Only an issue marked ready can be queued" onclick={() => markReady(false)}>Not ready</button>{/if}
+								</div>
+								{#if i.ready || place >= 0}
+									<Checkbox
+										full
+										class={caption}
+										title="You merge its PR, never the point of contact"
+										checked={readerMerges}
+										onchange={async (on: boolean) => {
+											readerMerges = on;
+											if (place < 0) return;
+											error = '';
+											try {
+												await work.setWorkMerge({ issueId: id, readerMerges });
+											} catch (err) {
+												error = ConnectError.from(err).rawMessage;
+											}
+										}}>I merge this one</Checkbox
 									>
 									<!-- A running item's agent is set; a pool run clears the pick. -->
-									<SelectField
-										label="Agent"
-										layout="row"
-										compact
-										disabled={place === 0}
-										value={picked ? agentKey(picked) : ''}
-										options={[{ value: '', label: "The pool's turn" }, ...agentOptions]}
-										onchange={pickAgent}
-									/>
-									{#if i.ready}<button type="button" class={btn('ghost')} title="Only an issue marked ready can be queued" onclick={() => markReady(false)}>Not ready</button>{/if}
+									<div class="grid min-h-8 grid-cols-[76px_minmax(0,1fr)] items-center gap-x-3">
+										<span class={propLabel}>Agent</span>
+										<SelectField ariaLabel="Agent" quiet disabled={place === 0} value={picked ? agentKey(picked) : ''} options={[{ value: '', label: "The pool's turn" }, ...agentOptions]} onchange={pickAgent} />
+									</div>
 								{/if}
 							</div>
-						</div>
+						</PanelSection>
 					{/if}
-				</div>
-				{#if got.stats?.timeline.length}
-					<Stats stats={got.stats} tones={{ open: 'muted', in_progress: 'warn', closed: 'open', parked: 'draft' }} words={{ open: 'Open', in_progress: 'In progress', closed: 'Closed', parked: 'Parked' }} />
-				{/if}
-			</section>
+					<PanelSection title="Details" id="issue.details">
+						<dl class="m-0 grid grid-cols-[76px_minmax(0,1fr)] gap-x-3 gap-y-2.5 text-[13px]">
+							<dt class={propLabel}>Folder</dt><dd class="m-0 min-w-0 truncate font-mono text-[12px]" title={i.cwd}>{i.cwd}</dd>
+							<dt class={propLabel}>Created</dt><dd class="m-0">{new Date(Number(i.createdMs)).toLocaleString()}</dd>
+						</dl>
+					</PanelSection>
+				</aside>
 
-			<section aria-label="Issue" class="border-b border-border/50">
-				<div class={bar}><h2 class={heading}>Issue</h2></div>
-				<div {@attach fences} class="anvil-markdown px-6 py-4" data-testid="issue-body">
-					<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
-					{@html got.bodyHtml}
-				</div>
-				{#if i.replaces}<p class="m-0 px-6 pb-3 {caption}" data-testid="issue-replaces">Was: {i.replaces}</p>{/if}
-			</section>
-
-
-			<section aria-label="Timeline">
-				<div class={bar}>
-					<h2 class={heading}>Timeline <span class="font-mono text-[12px] text-muted-foreground">{timeline.length}</span></h2>
-					{#if !commentOpen}<button type="button" class={btn()} onclick={() => (commentOpen = true)}>+ Comment</button>{/if}
-				</div>
-				<ol class="m-0 list-none pl-0">
-					{#each timeline as entry, k (k)}
-						<li class="border-b border-border/50" data-testid="timeline-entry">
-							{#if entry.kind === 'proposal' || entry.kind === 'conversation'}
-								<details class="group/t">
-									<summary class="{row} cursor-pointer list-none hover:bg-muted/40 [&::-webkit-details-marker]:hidden">
-										<svg class="size-3.5 flex-none -rotate-90 text-muted-foreground group-open/t:rotate-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
-										{#if entry.kind === 'proposal'}
-											<span class="min-w-0 flex-1 truncate font-medium">Proposal {entry.n}: {entry.decision}</span>
-											{#if entry.by}<span class={caption}>{entry.by}</span>{/if}
-										{:else}
-											<span class="min-w-0 flex-1 font-medium">Conversation</span>
-										{/if}
-									</summary>
-									{#if entry.kind === 'proposal'}
-										<div {@attach fences} class="anvil-markdown px-6 pb-3 pl-12">
-											<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
-											{@html entry.html}
-										</div>
-										{#if entry.feedback}<pre class="mx-6 mb-3 ml-12 whitespace-pre-wrap rounded bg-muted p-2 font-sans" data-testid="feedback">{entry.feedback}</pre>{/if}
-									{:else}
-										<div {@attach fences} class="anvil-markdown px-6 pb-3 pl-12" data-testid="conversation">
-											<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
-											{@html entry.html}
-										</div>
-									{/if}
-								</details>
+				<div class="min-w-0 px-6 py-8 @3xl:col-start-1 @3xl:row-start-2 @3xl:px-10 @3xl:pt-0">
+					<div class="mx-auto max-w-[760px]">
+						<section aria-label="Timeline" class="flex flex-col gap-3">
+							<h2 class={sectionHead}>Activity</h2>
+							<div class="flex items-end gap-2">
+								<div class="min-w-0 flex-1"><PRTabs label="Activity" bind:value={view} items={views} /></div>
+								<button type="button" class="{btn('ghost')} h-7" aria-pressed={byState} title="Group the activity by the state the issue was in" onclick={() => (byState = !byState)}>Status</button>
+								<button type="button" class="{btn('ghost')} h-7" onclick={() => (newest = !newest)}>{newest ? 'Newest first' : 'Oldest first'}</button>
+							</div>
+							{#if commentOpen}
+								<form
+									class="flex flex-col gap-2"
+									onsubmit={(e) => {
+										e.preventDefault();
+										void addComment();
+									}}
+								>
+									<Editor bind:value={comment} label="Comment on the issue" placeholder="Comment (markdown)" />
+									<div class="flex gap-2">
+										<button type="submit" class={btn('primary')} disabled={commenting || !comment.trim()}>Comment</button>
+										<button type="button" class={btn('ghost')} onclick={() => ((commentOpen = false), (comment = ''))}>Cancel</button>
+									</div>
+								</form>
 							{:else}
-								<div class="flex flex-col gap-1 px-6 py-2.5">
-									<p class="m-0 text-[length:var(--type-control)]">
-										<span class="font-medium">{entry.by}</span>
-										{entry.text}
-										<span class="text-[length:var(--type-caption)] text-muted-foreground"> · {new Date(entry.at).toLocaleString()}</span>
-									</p>
-									{#if entry.body}<pre class="m-0 whitespace-pre-wrap font-sans">{entry.body}</pre>{/if}
-								</div>
+								<button type="button" aria-label="+ Comment" class="{input} flex items-center text-left text-muted-foreground hover:bg-accent" onclick={() => (commentOpen = true)}>Write a comment…</button>
 							{/if}
-						</li>
-					{/each}
-				</ol>
-				{#if got.issue.sessionId && !got.stages.some((s) => s.stage === 'interview')}
-					<p class="m-0 border-b border-border/50 px-6 py-2.5 {caption}">The conversation is read from the session's transcript when the issue is saved.</p>
-				{/if}
-				{#if commentOpen}
-				<form
-					class="flex flex-col gap-2 px-6 py-3"
-					onsubmit={(e) => {
-						e.preventDefault();
-						void addComment();
-					}}
-				>
-					<Editor bind:value={comment} label="Comment on the issue" placeholder="Comment (markdown)" />
-					<div class="flex gap-2">
-						<button type="submit" class={btn('primary')} disabled={commenting || !comment.trim()}>Comment</button>
-						<button type="button" class={btn('ghost')} onclick={() => ((commentOpen = false), (comment = ''))}>Cancel</button>
+							{#each groups as group (group.key)}
+								{#if group.state}
+									<!-- The state the issue was in while these happened: its dot, how long, and when. -->
+									<div class="mt-2 flex items-center gap-2 border-b border-border pb-2 text-[14px]" data-testid="activity-state">
+										<span class="size-2 flex-none rounded-full bg-current {toneText(STATE_TONES[group.state] ?? 'muted')}" aria-hidden="true"></span>
+										<span class="font-medium">{STATE_WORDS[group.state] ?? group.state}</span>
+										<span class="rounded bg-secondary px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">{short((group.to || Date.now()) - group.from)}</span>
+										<span class="flex-1"></span>
+										<span class="text-[12px] text-muted-foreground">{group.to ? `${when(group.from)} → ${when(group.to)}` : `since ${when(group.from)}`}</span>
+									</div>
+								{/if}
+															<!-- A timeline: a rule down the left, a dot for each recorded change, a card for each comment. -->
+								<ol class="relative m-0 flex list-none flex-col gap-1 pl-0 before:absolute before:top-3 before:bottom-3 before:left-[13px] before:w-px before:bg-border">
+									{#each group.entries as entry, k (k)}
+										<li class="relative pl-10" data-testid="timeline-entry">
+											{#if entry.kind === 'event' && entry.text === 'commented'}
+												<span class="absolute top-2 left-0 grid size-7 place-items-center rounded-full bg-secondary text-[12px] font-medium" aria-hidden="true">{initial(entry.by)}</span>
+												<div class="my-1.5 overflow-hidden rounded-lg border border-border bg-card">
+													<p class="m-0 flex items-center gap-1.5 border-b border-border px-4 py-2 text-[13px]">
+														<span class="font-medium">{entry.by}</span> commented
+														<span class="text-muted-foreground" title={new Date(entry.at).toLocaleString()}>· {when(entry.at)}</span>
+													</p>
+													<Copyable text={entry.body}>
+														{#if entry.html}
+															<div {@attach fences} class="anvil-markdown px-4 py-3 text-[14px]">
+																<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
+																{@html entry.html}
+															</div>
+														{:else}
+															<pre class="m-0 px-4 py-3 font-sans text-[14px] whitespace-pre-wrap">{entry.body}</pre>
+														{/if}
+													</Copyable>
+												</div>
+											{:else if entry.kind === 'event'}
+												<span class="absolute top-1.5 left-0 grid size-7 place-items-center rounded-full bg-secondary text-muted-foreground ring-4 ring-background" aria-hidden="true"><Icon name={ICONS[entry.action] ?? 'info'} size={13} /></span>
+												<div class="flex flex-col gap-1 py-2.5">
+													<p class="m-0 flex items-baseline gap-3 text-[13px] text-muted-foreground">
+														<span class="min-w-0 flex-1"><span class="font-medium text-foreground">{entry.by}</span> {entry.text}</span>
+														<span class="flex-none" title={new Date(entry.at).toLocaleString()}>{when(entry.at)}</span>
+													</p>
+													{#if entry.body}<Copyable text={entry.body}><pre class="m-0 rounded-[var(--ds-radius)] bg-muted px-3 py-2 font-sans text-[13px] whitespace-pre-wrap">{entry.body}</pre></Copyable>{/if}
+												</div>
+											{:else}
+												<span class="absolute top-2 left-0 grid size-7 place-items-center rounded-full bg-secondary text-muted-foreground" aria-hidden="true">
+													<svg class="size-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 4h10M3 8h10M3 12h6" /></svg>
+												</span>
+												<details class="group/t my-1.5 overflow-hidden rounded-lg border border-border bg-card">
+													<summary class="flex cursor-pointer list-none items-center gap-2 px-4 py-2 text-[13px] hover:bg-accent [&::-webkit-details-marker]:hidden">
+														<svg class="size-3.5 flex-none -rotate-90 text-muted-foreground group-open/t:rotate-0" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
+														{#if entry.kind === 'proposal'}
+															<span class="min-w-0 flex-1 truncate font-medium">Proposal {entry.n}: {entry.decision}</span>
+															{#if entry.by}<span class={caption}>{entry.by}</span>{/if}
+														{:else}
+															<span class="min-w-0 flex-1 font-medium">Conversation</span>
+														{/if}
+														<span class={caption} title={new Date(entry.at).toLocaleString()}>{when(entry.at)}</span>
+													</summary>
+													{#if entry.kind === 'proposal'}
+														<Copyable text={entry.markdown}>
+															<div {@attach fences} class="anvil-markdown border-t border-border px-4 py-3">
+																<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
+																{@html entry.html}
+															</div>
+														</Copyable>
+														{#if entry.feedback}<Copyable text={entry.feedback} class="mx-4 mb-3"><pre class="m-0 whitespace-pre-wrap rounded bg-muted p-2 font-sans" data-testid="feedback">{entry.feedback}</pre></Copyable>{/if}
+													{:else}
+														<Copyable text={entry.markdown}>
+															<div {@attach fences} class="anvil-markdown border-t border-border px-4 py-3" data-testid="conversation">
+																<!-- eslint-disable-next-line svelte/no-at-html-tags -- rendered and sanitized on the server (anvil_core::markdown) -->
+																{@html entry.html}
+															</div>
+														</Copyable>
+													{/if}
+												</details>
+											{/if}
+										</li>
+									{/each}
+								</ol>
+							{/each}
+							{#if got.issue.sessionId && !got.stages.some((s) => s.stage === 'interview')}
+								<p class="m-0 py-2.5 {caption}">The conversation is read from the session's transcript when the issue is saved.</p>
+							{/if}
+						</section>
 					</div>
-				</form>
-				{/if}
-			</section>
+				</div>
+			</div>
 		{/if}
 	</div>
 </div>

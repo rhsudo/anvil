@@ -1,6 +1,7 @@
 <script lang="ts">
 	// A select drawn in the theme, not the OS list: a combobox button and a listbox popover. The keys a native select
 	// has: arrows open and move, Enter or Space chooses, Escape closes, Home/End, and a letter jumps to an option.
+	import { untrack } from 'svelte';
 	import { menu, menuCaption, select, selectOption } from '../classes.ts';
 	import Field from './Field.svelte';
 	import Icon from './Icon.svelte';
@@ -15,6 +16,7 @@
 		ariaLabel,
 		layout = 'stacked',
 		compact = false,
+		quiet = false,
 		onchange
 	}: {
 		value?: string;
@@ -28,6 +30,8 @@
 		layout?: 'stacked' | 'row';
 		/** 26px tall, for a toolbar. */
 		compact?: boolean;
+		/** No border until hovered, as a property's value in a side panel. */
+		quiet?: boolean;
 		onchange?: (value: string) => void;
 	} = $props();
 
@@ -92,6 +96,16 @@
 		}
 	}
 
+	// The list is at least as wide as the field and may be wider: one that would run past the window's right edge
+	// lines up with the field's right edge instead (a field at the right of the screen).
+	$effect(() => {
+		if (!open || !list || !button) return;
+		const rect = button.getBoundingClientRect();
+		const width = list.offsetWidth;
+		// Untracked: this effect writes the position, so reading it here would run it again.
+		if (rect.left + width > window.innerWidth - 8) position = { ...untrack(() => position), left: Math.max(8, rect.right - width) };
+	});
+
 	$effect(() => {
 		if (!open) return;
 		list?.querySelector(`#${CSS.escape(`${listId}-${active}`)}`)?.scrollIntoView({ block: 'nearest' });
@@ -126,7 +140,7 @@
 		bind:this={button}
 		id={inputId}
 		type="button"
-		class="{select} {compact ? 'h-[26px]' : ''}"
+		class="{select} {compact ? 'h-[26px]' : ''} {quiet ? '-ml-[11px] h-8 w-[calc(100%+11px)] border-transparent bg-transparent hover:bg-accent' : ''}"
 		title={current?.title}
 		role="combobox"
 		aria-haspopup="listbox"

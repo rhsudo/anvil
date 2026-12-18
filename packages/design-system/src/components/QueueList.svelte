@@ -77,7 +77,7 @@
 </script>
 
 <div class="min-h-0 overflow-auto">
-	<div class="sticky top-0 z-[1] flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--ds-line)] bg-[var(--ds-panel)] px-3 py-1.5 font-mono text-[10px] uppercase tracking-[.07em] text-muted-foreground" role="group" aria-label="Sort">
+	<div class="sticky top-0 z-[1] flex flex-wrap items-center gap-x-2 gap-y-1 border-b border-[var(--ds-line)] bg-[var(--ds-panel)] px-3 py-1.5 font-sans text-[12px] text-muted-foreground" role="group" aria-label="Sort">
 		<span>Sort</span>
 		{#each sorts as by (by.key)}
 			<button type="button" class="{sortBtn} {sort.key === by.key ? 'text-foreground' : ''}" aria-pressed={sort.key === by.key} onclick={() => sortBy(by.key)}>

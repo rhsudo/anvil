@@ -1,74 +1,108 @@
 // The tab strip's rules (ui/src/lib/tabs.ts).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { closed, opened, retitled, tabKey, updated, type OpenPr } from './tabs.ts';
+import { closed, openedBeside, pageName, parseTabs, pinned, samePage, tabKey, tabUrl, unpinned, updated, visited, workKey, type Tab } from './tabs.ts';
 
-const a: OpenPr = { repo: 'rh/anvil', number: 60, title: 'Group sessions 3a' };
-const b: OpenPr = { repo: 'rh/anvil', number: 66, title: 'Tauri 3' };
-const c: OpenPr = { repo: 'rh/other', number: 60, title: 'Another repo' };
+const t = (id: string, url: string, pin = false): Tab => ({ id, url, title: id, ...(pin ? { pinned: true } : {}) });
+const ids = (list: Tab[]) => list.map((x) => x.id);
+const never = () => false;
 
-void test('a PR opens at the end, once, and the same number in another repository is another tab', () => {
-	const list = opened(opened(opened([], a), b), c);
-	assert.deepEqual(list.map(tabKey), ['rh/anvil#60', 'rh/anvil#66', 'rh/other#60']);
-	assert.deepEqual(opened(list, a).map(tabKey), list.map(tabKey));
+void test('a visit changes the tab showing, and its title waits for the new page; another view of the page keeps it', () => {
+	const list = [t('a', '/issues'), t('b', '/goals')];
+	const r = visited(list, 'a', '/local/issue?id=1', never, 'n');
+	assert.equal(r.active, 'a');
+	assert.deepEqual(r.list[0], { id: 'a', url: '/local/issue?id=1', title: '' });
+	const pr = [t('p', '/pr/rh/anvil/6')];
+	assert.equal(visited(pr, 'p', '/pr/rh/anvil/6?tab=review', never, 'n').list[0].title, 'p');
+	assert.equal(visited(list, 'a', '/issues', never, 'n').list, list);
 });
 
-void test('opening again keeps the place and learns the title, but an empty title never erases one', () => {
-	const list = opened([{ ...a, title: '' }, b], a);
-	assert.deepEqual(list, [a, b]);
-	assert.equal(opened(list, { ...a, title: '' }), list);
+void test('a held tab keeps its page: a visit away opens beside it, after the pinned tabs when it is pinned', () => {
+	const list = [t('p', '/issues', true), t('q', '/goals', true), t('a', '/work')];
+	const r = visited(list, 'p', '/local/issue?id=1', (x) => !!x.pinned, 'n');
+	assert.equal(r.active, 'n');
+	assert.deepEqual(ids(r.list), ['p', 'q', 'n', 'a']);
+	assert.equal(r.list[0].url, '/issues');
+	// Another view of its own page stays in it.
+	assert.equal(visited(list, 'p', '/issues?view=board', (x) => !!x.pinned, 'n').list[0].url, '/issues?view=board');
+	// An ordinary tab held (a review running) opens the visit right after it.
+	const busy = visited(list, 'a', '/inbox', (x) => x.id === 'a', 'n');
+	assert.deepEqual(ids(busy.list), ['p', 'q', 'a', 'n']);
+	assert.deepEqual(ids(openedBeside(list, 'p', '/inbox', 'm')), ['p', 'q', 'm', 'a']);
 });
 
-void test('closing another tab stays put; closing the one showing moves to the next, else the previous, else none', () => {
-	const list = [a, b, c];
-	assert.deepEqual(closed(list, tabKey(b), tabKey(a)), { list: [a, c], next: undefined });
-	assert.deepEqual(closed(list, tabKey(b), tabKey(b)).next, c);
-	assert.deepEqual(closed(list, tabKey(c), tabKey(c)).next, b);
-	assert.equal(closed([a], tabKey(a), tabKey(a)).next, null);
-	assert.deepEqual(closed(list, 'rh/anvil#1', tabKey(a)), { list, next: undefined });
+void test('the same page is the same path and the same issue, goal, folder or project; a view may differ', () => {
+	assert.ok(samePage('/local/review?path=%2Fa&mode=branch', '/local/review?path=%2Fa'));
+	assert.ok(!samePage('/local/review?path=%2Fa', '/local/review?path=%2Fb'));
+	assert.ok(!samePage('/local/issue?id=1', '/local/issue?id=2'));
+	assert.ok(samePage('/issues', '/issues?view=board'));
+	// Two Local PRs in one folder are two pages.
+	assert.ok(!samePage('/local/pr?path=%2Fa&n=1', '/local/pr?path=%2Fa&n=2'));
+	assert.ok(samePage('/local/pr?path=%2Fa&n=1&tab=review', '/local/pr?path=%2Fa&n=1'));
 });
 
-void test('a title names an open tab but never reopens a closed one', () => {
-	assert.deepEqual(retitled([{ ...a, title: '' }, b], a), [a, b]);
-	const list = [b];
-	assert.equal(retitled(list, a), list);
+void test('pinning moves the tab after the pinned ones, and nothing else; unpinning returns it', () => {
+	const list = [t('p', '/inbox', true), t('a', '/work'), t('b', '/issues')];
+	const r = pinned(list, 'b');
+	assert.deepEqual(ids(r), ['p', 'b', 'a']);
+	assert.deepEqual(r[1], { id: 'b', url: '/issues', title: 'b', pinned: true });
+	assert.equal(pinned(r, 'b'), r);
+	const u = unpinned(r, 'p');
+	assert.deepEqual(ids(u), ['b', 'p', 'a']);
+	assert.equal(u[1].pinned, undefined);
 });
 
-void test('a local review is one tab per folder: it keeps its place, follows the last address, and keeps its name', () => {
-	const r = { path: '/work/anvil', query: 'path=%2Fwork%2Fanvil', title: '' };
-	const list = opened([a], r);
-	assert.deepEqual(list.map(tabKey), ['rh/anvil#60', 'local:/work/anvil']);
-	const named = retitled(list, { ...r, title: 'main · anvil' });
-	const moved = opened(named, { ...r, query: 'path=%2Fwork%2Fanvil&tab=guide' });
-	assert.deepEqual(moved[1], { path: '/work/anvil', query: 'path=%2Fwork%2Fanvil&tab=guide', title: 'main · anvil' });
-	assert.equal(moved.length, 2);
+void test('closing skips pinned tabs and shows the neighbour, else the last pinned, else none', () => {
+	const list = [t('p', '/inbox', true), t('a', '/work'), t('b', '/issues'), t('c', '/goals')];
+	assert.deepEqual(closed(list, (x) => x.id === 'b', 'a'), { list: [list[0], list[1], list[3]], next: 'a' });
+	assert.equal(closed(list, (x) => x.id === 'b', 'b').next, 'c');
+	assert.equal(closed(list, (x) => x.id === 'c', 'c').next, 'b');
+	// Close others, then Close all: the pinned tab stays and shows.
+	assert.deepEqual(ids(closed(list, (x) => x.id !== 'b', 'b').list), ['p', 'b']);
+	const all = closed(list, () => true, 'b');
+	assert.deepEqual(all, { list: [list[0]], next: 'p' });
+	assert.equal(closed(list, (x) => x.id === 'p', 'p').next, 'p');
+	assert.equal(closed([t('a', '/work')], () => true, 'a').next, null);
 });
 
-void test('a preview takes the place of the last preview; a kept tab is never replaced', () => {
-	const list = opened(opened([a], { ...b, preview: true }), { ...c, preview: true });
-	assert.deepEqual(list.map(tabKey), ['rh/anvil#60', 'rh/other#60']);
-	assert.equal(list[1].preview, true);
-	const kept = updated(list, tabKey(c), { preview: false });
-	assert.deepEqual(opened(kept, { ...b, preview: true }).map(tabKey), ['rh/anvil#60', 'rh/other#60', 'rh/anvil#66']);
+void test('a title and work finished are noted; nothing changed is the same list', () => {
+	const list = [t('a', '/work')];
+	assert.equal(updated(list, 'a', { title: 'a' }), list);
+	assert.equal(updated(list, 'a', { fresh: true })[0].fresh, true);
+	assert.equal('fresh' in updated(updated(list, 'a', { fresh: true }), 'a', { fresh: false })[0], false);
 });
 
-void test('visiting a kept tab leaves it kept; another sub-tab of a preview keeps it', () => {
-	const list = opened([a], { ...a, preview: true });
-	assert.equal(list[0].preview, undefined);
-	const shown = opened([], { ...b, query: 'tab=changes', preview: true });
-	assert.equal(opened(shown, { ...b, query: 'tab=changes', preview: true })[0].preview, true);
-	assert.equal(opened(shown, { ...b, query: 'tab=review', preview: true })[0].preview, undefined);
+void test('saved tabs load, older PR and review tabs included; damaged ones drop and pinned ones come first', () => {
+	let n = 0;
+	const list = parseTabs(
+		[
+			{ repo: 'rh/anvil', number: 6, title: 'Six', query: 'tab=review' },
+			{ path: '/w/a', query: 'path=%2Fw%2Fa', title: 'main · a' },
+			{ id: 'x', url: '/issues', title: 'Issues', pinned: true },
+			{ id: 'y', url: '//evil' },
+			7
+		],
+		() => `n${n++}`
+	);
+	assert.deepEqual(list, [
+		{ id: 'x', url: '/issues', title: 'Issues', pinned: true },
+		{ id: 'n0', url: '/pr/rh/anvil/6?tab=review', title: 'Six' },
+		{ id: 'n1', url: '/local/review?path=%2Fw%2Fa', title: 'main · a' }
+	]);
+	assert.deepEqual(parseTabs('no', () => ''), []);
 });
 
-void test('a title arriving later keeps a preview a preview', () => {
-	const list = opened([], { ...b, title: '', preview: true });
-	assert.equal(retitled(list, b)[0].preview, true);
-});
-
-void test('updated marks work finished and returns the same list when nothing changes', () => {
-	const list = [a];
-	const fresh = updated(list, tabKey(a), { fresh: true });
-	assert.equal(fresh[0].fresh, true);
-	assert.equal(updated(list, tabKey(a), { fresh: false }), list);
-	assert.equal(updated(list, 'nope#1', { fresh: true }), list);
+void test('a tab is named by its page until the page titles it, and its work is found by its address', () => {
+	assert.equal(pageName('/work'), 'Work queue');
+	assert.equal(pageName('/pr/rh/anvil/6?tab=review'), 'anvil #6');
+	assert.equal(workKey('/pr/rh/anvil/6?tab=review'), 'rh/anvil#6');
+	assert.equal(workKey('/local/review?path=%2Fw%2Fa&mode=all'), 'local:/w/a');
+	assert.equal(workKey('/issues'), null);
+	// A Local PR's work is its own, not its folder's review's.
+	assert.equal(workKey('/local/pr?path=%2Fw%2Fa&n=3&tab=review'), 'local:/w/a#3');
+	assert.equal(tabKey({ path: '/w/a', number: 3 }), 'local:/w/a#3');
+	assert.equal(tabKey({ path: '/w/a', number: 0 }), 'local:/w/a');
+	// A one-off `terminal` is not kept.
+	assert.equal(tabUrl('/local/review?path=%2Fa&terminal=x'), '/local/review?path=%2Fa');
+	assert.equal(tabUrl('/issues'), '/issues');
 });

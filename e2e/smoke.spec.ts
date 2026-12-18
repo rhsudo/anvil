@@ -55,6 +55,16 @@ test('deep URLs get the app shell', async ({ request }) => {
 
 // model-settings-flow and the failed-save check (donor browser checks): the model and its thinking level are saved
 // together; a stored model pi no longer lists still shows; a save the server refuses says so and keeps what was typed.
+test('a page that does not exist shows the error page in the shell, with Reload and the inbox', async ({ page }) => {
+	await page.goto('/no-such-page');
+	const err = page.getByTestId('error-page');
+	await expect(err.getByRole('heading', { name: 'No page here' })).toBeVisible();
+	await expect(err).toContainText('/no-such-page');
+	await expect(err.getByRole('button', { name: 'Reload' })).toBeVisible();
+	await expect(err.getByRole('link', { name: 'Go to the inbox' })).toHaveAttribute('href', '/inbox');
+	await expect(page.getByRole('navigation', { name: 'Anvil' })).toBeVisible();
+});
+
 test('model and thinking save together, a model pi no longer has still shows, a refused save keeps the form', async ({ page }) => {
 	await page.goto('/?section=ai');
 	await expect(combobox(page, 'Model')).toBeEnabled();

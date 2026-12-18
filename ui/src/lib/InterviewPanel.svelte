@@ -135,7 +135,7 @@
 						{#if q.recommended?.length && !complete}
 							<div class="mb-2.5 flex items-start gap-2.5 rounded-md bg-muted/40 px-3 py-2" data-testid="recommendation">
 								<div class="min-w-0 flex-1">
-									<span class="text-[10px] font-medium tracking-wider text-[var(--ds-success)] uppercase">Recommended</span>
+									<span class="text-[12px] font-medium text-[var(--ds-success)]">Recommended</span>
 									<p class="m-0 mt-1 text-[13px] leading-relaxed text-muted-foreground">{recommendation(q)}</p>
 								</div>
 								<button type="button" class="mt-0.5 shrink-0 rounded-md bg-primary/15 px-2.5 py-1 text-[12px] font-medium text-primary hover:bg-primary/25" onclick={() => use(q)}>Use</button>

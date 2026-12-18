@@ -3698,6 +3698,38 @@ fn created(reply: &str) -> String {
 }
 
 #[tokio::test]
+async fn an_issue_a_session_files_from_a_worktree_belongs_to_its_repository() {
+    let a = setup().await;
+    repository(&a);
+    let linked = a.dir.path().join("elsewhere");
+    git(
+        a.work.path(),
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "aside",
+            linked.to_str().unwrap(),
+        ],
+    );
+    let session = start(&a, &linked, "").await;
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "issue_create",
+        json!({ "type": "bug", "title": "Found in a worktree", "body": "b" }),
+    )
+    .await;
+    assert!(r.starts_with("created: issue "), "{r}");
+    let id = r["created: issue ".len()..].split(' ').next().unwrap();
+    let i = a.ok("IssueService/GetIssue", json!({ "id": id })).await;
+    // Not the worktree's folder: its repository's, so the issue sits with the repository's other issues.
+    assert_eq!(i["issue"]["cwd"], json!(a.work.path()), "{i}");
+}
+
+#[tokio::test]
 async fn a_repository_session_sets_up_a_goal_and_works_on_its_group_itself() {
     let a = setup().await;
     repository(&a);

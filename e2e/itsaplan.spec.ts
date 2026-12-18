@@ -1,4 +1,5 @@
 import { expect, test } from './anvil.ts';
+import { choose, combobox } from './combobox.ts';
 import type { Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -181,8 +182,7 @@ test('read: sign in, link a repository, read a project, an issue and a doc, foll
 	await page.getByRole('button', { name: 'Add', exact: true }).click();
 	const header = page.getByRole('region', { name: basename(dir), exact: true });
 	await header.getByRole('button', { name: `Link ${basename(dir)} to itsaplan` }).click();
-	await expect(header.getByLabel(`itsaplan project for ${basename(dir)}`)).toHaveValue('core.ANV');
-	await expect(header.getByRole('option', { name: 'ANV · Anvil (this repository)' })).toBeAttached();
+	await expect(combobox(page, `itsaplan project for ${basename(dir)}`)).toHaveText('ANV · Anvil (this repository)');
 	await header.getByRole('button', { name: 'Link', exact: true }).click();
 	await expect(header.getByRole('link', { name: 'itsaplan ANV' })).toBeVisible();
 
@@ -257,7 +257,7 @@ test('act: comment, move, board cards, set up a goal, file, and a write an agent
 	let session = '';
 	try {
 		// The board: the reader's itsaplan issue in the linked project, with its key and column; ANV-13 isn't theirs.
-		await page.goto('/goals');
+		await page.goto('/issues');
 		const mark = page.getByTestId('itsaplan-mark');
 		await expect(mark).toHaveText(['itsaplan · ANV-12']);
 		const card = page.getByTestId('board-card').filter({ has: mark });
@@ -276,8 +276,8 @@ test('act: comment, move, board cards, set up a goal, file, and a write an agent
 		await expect(refused).toBeVisible();
 		await page.waitForTimeout(1500);
 		await expect(refused).toBeVisible();
-		await page.getByLabel('Column').selectOption('Backlog');
-		await expect(page.getByLabel('Column')).toHaveValue('10');
+		await choose(page, 'Column', 'Backlog');
+		await expect(combobox(page, 'Column')).toHaveText('Backlog');
 		// The picker shows the new column at once; the write reaches itsaplan a moment later.
 		await expect.poll(() => fake.writes).toEqual(['POST /issues/12/comments {"body":"Shipped in **#112**."}', 'PATCH /issues/12 {"columnId":10}']);
 
@@ -286,7 +286,7 @@ test('act: comment, move, board cards, set up a goal, file, and a write an agent
 		await expect(page).toHaveURL(/\/local\/issue\?id=/);
 		issues.push(new URL(page.url()).searchParams.get('id')!);
 		await expect(page.getByTestId('itsaplan-key')).toHaveText('ANV-12');
-		await page.goto('/goals');
+		await page.goto('/issues');
 		await expect(mark).toHaveText(['itsaplan · ANV-12']);
 		await expect(page.getByTestId('board-card').filter({ has: mark })).toContainText('Backlog');
 
@@ -303,7 +303,7 @@ test('act: comment, move, board cards, set up a goal, file, and a write an agent
 		await expect(page.getByTestId('itsaplan-key')).toHaveText('ANV-40');
 		// Filing leaves Anvil's key as it was, shown beside itsaplan's; the board card has both.
 		await expect(page.getByTestId('issue-key')).toHaveText('AV-2');
-		await page.goto('/goals');
+		await page.goto('/issues');
 		const filed = page.getByTestId('board-card').filter({ hasText: 'Cards flicker' });
 		await expect(filed.getByTestId('issue-key')).toHaveText('AV-2');
 		await expect(filed.getByTestId('itsaplan-mark')).toHaveText('itsaplan · ANV-40');
@@ -454,7 +454,7 @@ test('file all: unfiled issues of a repository go to itsaplan in one go, with th
 		await api(page, 'IssueService/AddIssueComment', { id: made[0], body: 'Decided: **yes**.' });
 		const before = fake.writes.length;
 
-		await page.goto('/goals');
+		await page.goto('/issues');
 		const lane = page.getByTestId('swimlane').filter({ hasText: basename(dir) });
 		await lane.getByRole('button', { name: 'File all on itsaplan (3)' }).click();
 		await expect(lane).toContainText('File 3 issues on itsaplan, with their comments?');

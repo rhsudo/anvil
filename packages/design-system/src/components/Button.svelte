@@ -1,5 +1,5 @@
 <script lang="ts">
-	// A 26px chrome button: mono, uppercase, tracked. One primary per screen; everything else is secondary or ghost.
+	// A 32px button in sentence case. One primary per screen (near-white); everything else is an outline, secondary or ghost.
 	import { btn } from '../classes.ts';
 	import type { ButtonVariant } from '../types.ts';
 	import type { Snippet } from 'svelte';

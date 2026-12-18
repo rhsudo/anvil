@@ -12,7 +12,7 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { issue as issues } from './api.ts';
 	import { itsaplan } from './itsaplan.svelte.ts';
-	import { btn, input, SegmentedControl } from '@anvil/design-system';
+	import { btn, input, SelectField } from '@anvil/design-system';
 	import type { Issue, Lane } from '../client/anvil/v1/issue_pb.ts';
 	import { PRIORITIES, mayFile } from './board.ts';
 
@@ -20,7 +20,7 @@
 	// before it lands would send the stale lane.
 	let { issue, onchange }: { issue: Issue; onchange: (issue: Issue) => void } = $props();
 
-	const types = ['bug', 'idea', 'correction', 'work'].map((t) => ({ id: t, label: t[0].toUpperCase() + t.slice(1) }));
+	const types = ['bug', 'idea', 'correction', 'work'].map((t) => ({ value: t, label: t[0].toUpperCase() + t.slice(1) }));
 
 	let busy = $state('');
 	let error = $state('');
@@ -36,6 +36,14 @@
 	});
 	const lane = $derived(issue.laneId);
 	const priority = $derived(issue.priority);
+	// The lane picker: none, the issue's own lane when it is no longer listed (archived), the repository's, then New lane….
+	const laneOptions = $derived([
+		{ value: '0', label: 'No lane' },
+		...(issue.laneId && !lanes.some((l) => l.id === issue.laneId) ? [{ value: String(issue.laneId), label: issue.lane }] : []),
+		...lanes.map((l) => ({ value: String(l.id), label: l.name })),
+		{ value: 'new', label: 'New lane…' }
+	]);
+	const priorityOptions = [{ value: '', label: 'No priority' }, ...PRIORITIES.map((p) => ({ value: p, label: p[0].toUpperCase() + p.slice(1) }))];
 	function setLane(to: bigint, p: string) {
 		void act('Setting', () => issues.setIssueLane({ id: issue.id, laneId: to, priority: p }));
 	}
@@ -69,21 +77,21 @@
 			busy = '';
 		}
 	}
-	const row = 'grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-4';
-	const label = 'font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground';
+	const row = 'grid min-h-8 grid-cols-[76px_minmax(0,1fr)] items-center gap-x-3';
+	const label = 'text-[13px] text-muted-foreground';
 </script>
 
 <!-- Labelled rows (Type, Forgejo), aligned with the issue page's State and Goal rows. -->
 <div class="flex flex-col gap-2.5" role="group" aria-label="Issue actions">
 	<div class={row}>
 		<span class={label}>Type</span>
-		<div class="w-fit"><SegmentedControl label="Type" items={types} value={issue.type} onchange={(t: string) => act('Typing', () => issues.setIssueType({ id: issue.id, type: t }))} /></div>
+		<SelectField ariaLabel="Type" quiet value={issue.type} options={types} onchange={(t: string) => act('Typing', () => issues.setIssueType({ id: issue.id, type: t }))} />
 	</div>
 	<div class={row}>
 		<span class={label}>{issue.itsaplanKey || issue.itsaplanProject ? 'itsaplan' : 'Forgejo'}</span>
 		{#if issue.itsaplanKey}
 			<p class="m-0 min-w-0 truncate text-[length:var(--type-control)]" data-testid="itsaplan-key">
-				<a class="underline" href="{resolve('/itsaplan/issue')}?id={issue.itsaplanId}">{issue.itsaplanKey}</a>
+				<a class="font-mono text-[13px] hover:underline" href="{resolve('/itsaplan/issue')}?id={issue.itsaplanId}">{issue.itsaplanKey}</a>
 			</p>
 		{:else if issue.progress === 'filed'}
 			<p class="m-0 min-w-0 truncate text-[length:var(--type-control)]">
@@ -113,46 +121,44 @@
 			</div>
 		{/if}
 	</div>
-	<!-- The lane and priority: Anvil's own; on a filed itsaplan issue, set on itsaplan too. -->
-	<div class={row}>
-		<span class={label}>Lane</span>
-		<div class="flex flex-wrap items-center gap-2" data-testid="issue-lane">
-			<select
-				class="{input} w-auto"
-				aria-label="Lane"
-				value={String(lane)}
-				disabled={!!busy}
-				onchange={(e) => {
-					if (e.currentTarget.value === 'new') {
-						naming = true;
-						e.currentTarget.value = String(lane);
-					} else setLane(BigInt(e.currentTarget.value), priority);
-				}}
-			>
-				<option value="0">No lane</option>
-				{#if issue.laneId && !lanes.some((l) => l.id === issue.laneId)}<option value={String(issue.laneId)}>{issue.lane}</option>{/if}
-				{#each lanes as l (l.id)}<option value={String(l.id)}>{l.name}</option>{/each}
-				<option value="new">New lane…</option>
-			</select>
-			{#if naming}
-				<form
-					class="flex items-center gap-2"
-					onsubmit={(e) => {
-						e.preventDefault();
-						addLane();
+	<!-- The lane and priority, a row each: Anvil's own; on a filed itsaplan issue, set on itsaplan too. -->
+	<div class="contents" data-testid="issue-lane">
+		<div class={row}>
+			<span class={label}>Lane</span>
+			<div class="flex min-w-0 flex-col gap-2">
+				<SelectField
+					ariaLabel="Lane"
+					quiet
+					value={naming ? 'new' : String(lane)}
+					disabled={!!busy}
+					options={laneOptions}
+					onchange={(v: string) => {
+						if (v === 'new') naming = true;
+						else setLane(BigInt(v), priority);
 					}}
-				>
-					<input class="{input} w-40" aria-label="New lane" placeholder="Lane name" bind:value={name} />
-					<button type="submit" class={btn()} disabled={!!busy || !name.trim()}>Add</button>
-					<button type="button" class={btn('ghost')} onclick={() => (naming = false)}>Cancel</button>
-				</form>
-			{/if}
-			<select class="{input} w-auto" aria-label="Priority" value={priority} disabled={!!busy} onchange={(e) => setLane(lane, e.currentTarget.value)}>
-				<option value="">No priority</option>
-				{#each PRIORITIES as p (p)}<option value={p}>{p[0].toUpperCase() + p.slice(1)}</option>{/each}
-			</select>
-			{#if busy === 'Setting'}<span class="text-[length:var(--type-caption)] text-muted-foreground" role="status">Setting…</span>{/if}
+				/>
+				{#if naming}
+					<form
+						class="flex items-center gap-2"
+						onsubmit={(e) => {
+							e.preventDefault();
+							addLane();
+						}}
+					>
+						<input class="{input} w-40" aria-label="New lane" placeholder="Lane name" bind:value={name} />
+						<button type="submit" class={btn()} disabled={!!busy || !name.trim()}>Add</button>
+						<button type="button" class={btn('ghost')} onclick={() => (naming = false)}>Cancel</button>
+					</form>
+				{/if}
+			</div>
+		</div>
+		<div class={row}>
+			<span class={label}>Priority</span>
+			<div class="flex min-w-0 items-center gap-2">
+				<div class="min-w-0 flex-1"><SelectField ariaLabel="Priority" quiet value={priority} disabled={!!busy} options={priorityOptions} onchange={(v: string) => setLane(lane, v)} /></div>
+				{#if busy === 'Setting'}<span class="text-[12px] text-muted-foreground" role="status">Setting…</span>{/if}
+			</div>
 		</div>
 	</div>
-	{#if error}<p role="alert" class="m-0 pl-[104px] text-[var(--ds-danger)]">{error}</p>{/if}
+	{#if error}<p role="alert" class="m-0 pl-[88px] text-[var(--ds-danger)]">{error}</p>{/if}
 </div>

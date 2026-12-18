@@ -1,5 +1,5 @@
 <script lang="ts">
-	// What is running, and when it last looked: 24px, always visible, nothing else pinned.
+	// What is running, and when it last looked: 28px on the sidebar's surface, always visible, nothing else pinned.
 	import { beacon, beaconTone, statusBar, statusItem, statusSep } from '../classes.ts';
 	import Icon from './Icon.svelte';
 	import Menu from './Menu.svelte';

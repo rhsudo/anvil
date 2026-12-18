@@ -63,7 +63,9 @@
 		pickerOpen = true;
 	}
 	const review = (path: string) => `${resolve('/local/review')}?${new URLSearchParams({ path })}`;
-	const item = 'flex h-[var(--ds-row-h)] min-w-0 items-center gap-2 px-3 font-sans text-[12px] hover:bg-muted';
+	const item = 'flex h-8 min-w-0 items-center gap-2 px-3 font-sans text-[12.5px] hover:bg-muted';
+	// Each part of the page is a card, as the Issues list's lanes are.
+	const card = 'overflow-hidden rounded-lg border border-[var(--ds-line)] bg-card';
 
 	// The server builds every PR lane.
 	onMount(() => {
@@ -149,14 +151,13 @@
 		{#if board.error}<Banner tone="danger" icon="alert">{board.error}</Banner>{/if}
 	</div>
 
-	<div class="min-h-0 overflow-y-auto">
-	{#if s?.daily}<DailyBriefing daily={s.daily} canRun={s.rows.length > 0} running={!!s.briefings?.running} runError={s.briefings?.error ?? ''} />{/if}
+	<div class="flex min-h-0 flex-col gap-3 overflow-y-auto p-4">
+	{#if s?.daily}<div class={card}><DailyBriefing daily={s.daily} canRun={s.rows.length > 0} running={!!s.briefings?.running} runError={s.briefings?.error ?? ''} /></div>{/if}
 
-	<!-- Four panes: two by two, or one row when the page is wide; never a part-filled row, so every divider runs the
-	     full height. -->
-	<div class="@container border-b border-border">
-	<div class="grid grid-cols-2 @3xl:grid-cols-4 [&>section]:border-r [&>section]:border-[var(--ds-line)] [&>section:nth-child(-n+2)]:border-b @3xl:[&>section:nth-child(-n+2)]:border-b-0" data-testid="snapshot">
-		<section aria-label="Needs you">
+	<!-- Four cards: two by two, or one row when the page is wide. -->
+	<div class="@container">
+	<div class="grid grid-cols-2 gap-3 @3xl:grid-cols-4" data-testid="snapshot">
+		<section class={card} aria-label="Needs you">
 			<PaneTitle title="Needs you" count={needs.length + issueProposals.length} />
 			<ul class="m-0 max-h-[220px] list-none overflow-y-auto p-0">
 				{#each issueProposals as p (p.sessionId)}
@@ -170,7 +171,7 @@
 				{/each}
 			</ul>
 		</section>
-		<section aria-label="Sessions running">
+		<section class={card} aria-label="Sessions running">
 			<PaneTitle title="Sessions running" count={live.length} />
 			<ul class="m-0 max-h-[220px] list-none overflow-y-auto p-0">
 				{#each live as t (t.id)}
@@ -180,16 +181,16 @@
 				{/each}
 			</ul>
 		</section>
-		<section aria-label="Goals">
+		<section class={card} aria-label="Goals">
 			<PaneTitle title="Goals" count={cards.filter((c) => c.lane !== 'done' && c.lane !== 'parked').length} />
 			<ul class="m-0 list-none p-0">
 				{#each BOARD as [lane, label] (lane)}
 					{@const n = cards.filter((c) => c.lane === lane).length}
-					<li><a class={item} href={resolve('/goals')}><span class="flex-1 {n ? 'text-foreground' : 'text-muted-foreground'}">{label}</span><span class="font-mono {n ? 'text-foreground' : 'text-muted-foreground'}">{n}</span></a></li>
+					<li><a class={item} href={resolve('/issues')}><span class="flex-1 {n ? 'text-foreground' : 'text-muted-foreground'}">{label}</span><span class="font-mono {n ? 'text-foreground' : 'text-muted-foreground'}">{n}</span></a></li>
 				{/each}
 			</ul>
 		</section>
-		<section aria-label="Starred repositories">
+		<section class={card} aria-label="Starred repositories">
 			<PaneTitle title="Starred repositories" count={stars.length} />
 			<ul class="m-0 max-h-[220px] list-none overflow-y-auto p-0">
 				{#each stars as r (r.path)}
@@ -210,6 +211,7 @@
 	</div>
 	</div>
 
+	<section class={card} aria-label="Pull requests">
 	<PaneTitle title="Pull requests" />
 
 	{#if forgejo.setUp === false}
@@ -224,7 +226,7 @@
 			onToggleWaiting={() => setWaiting(!waitingOpen)}
 			onQueue={showLane}
 			allClear={action.every((l) => l.rows.length === 0)}
-			summary={o.briefing || undefined}
+			summary={action.every((l) => l.rows.length === 0) ? undefined : o.briefing || undefined}
 			footnote={o.unchecked > 0 ? `Status not checked yet for ${o.unchecked} of your PRs. They join a lane when Forgejo reports it.` : undefined}
 		>
 			{#snippet actions(r: Row)}
@@ -237,5 +239,6 @@
 		<!-- Before the first sync the lanes are empty, which is not the same as all clear. -->
 		<p class="px-3 py-4 text-muted-foreground">{s.sync?.message || 'Loading…'}</p>
 	{/if}
+	</section>
 	</div>
 </div>

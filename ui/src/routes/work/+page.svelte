@@ -12,7 +12,7 @@
 	import { page } from '$app/state';
 	import { ConnectError } from '@connectrpc/connect';
 	import { Banner, Button, EmptyState, IconButton, Toolbar, tag } from '@anvil/design-system';
-	import { issue, work } from '#lib/api.ts';
+	import { local, work } from '#lib/api.ts';
 	import { agentLabel } from '#lib/agents.ts';
 	import { byTitle, endedLabel, inboxQuery } from '#lib/since.ts';
 	import { limitNote } from '#lib/workQueue.ts';
@@ -22,14 +22,15 @@
 
 	let watched = $state<WorkRepository[]>([]);
 	let orchestrations = $state<Orchestration[]>([]);
-	// Every repository with an issue gets a section, so Orchestrate is there while its queue is empty (WatchWork sends
-	// only repositories with queued work). Read once, as the Goals board does.
+	// Every added repository gets a section, so Orchestrate is there while its queue is empty (WatchWork sends only
+	// repositories with queued work). Read once. (Not every folder an issue names: an old issue filed from a goal's
+	// worktree named that worktree, a second, empty "anvil".)
 	let issueRepos = $state<string[]>();
 	let loaded = $state(false);
 	let error = $state('');
 	onMount(() => {
-		issue.listIssues({}).then(
-			(r) => (issueRepos = [...new Set(r.issues.map((i) => i.cwd).filter(Boolean))]),
+		local.getLocal({}).then(
+			(r) => (issueRepos = r.repos.map((x) => x.path)),
 			(e) => (error = ConnectError.from(e).rawMessage)
 		);
 	});

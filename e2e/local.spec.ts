@@ -66,6 +66,7 @@ test('a local checkout is reviewed without Forgejo, mode by mode', async ({ page
 	// The review has its own tab, named branch · folder, and the tab returns to it as it was last left (this mode).
 	const tabs = page.getByRole('tablist', { name: 'Open tabs' });
 	await expect(tabs.getByRole('tab', { name: `feature · ${basename(dir)}` })).toHaveCount(1);
+	await page.getByRole('button', { name: 'New tab' }).click();
 	await page.getByRole('link', { name: 'Local', exact: true }).click();
 	await tabs.getByRole('tab', { name: `feature · ${basename(dir)}` }).click();
 	await expect(page.getByTestId('local-title')).toHaveText('Uncommitted on feature');
@@ -90,7 +91,7 @@ test('a local checkout is reviewed without Forgejo, mode by mode', async ({ page
 	await expect(files).toHaveCount(5);
 });
 
-test("a local review's tab keeps no one-off terminal and needs a folder", async ({ page }) => {
+test("a local review's tab keeps no one-off terminal, and a review without a folder says so", async ({ page }) => {
 	const dir = repo();
 	await page.goto('/local');
 	await page.getByRole('button', { name: '+ Repository' }).click();
@@ -102,6 +103,7 @@ test("a local review's tab keeps no one-off terminal and needs a folder", async 
 	// The terminal page's Collapse arrives with `terminal`; the tab returns without it.
 	await page.goto(`/local/review?path=${encodeURIComponent(dir)}&terminal=gone`);
 	await expect(page.getByTestId('local-title')).toHaveText('feature vs main');
+	await page.getByRole('button', { name: 'New tab' }).click();
 	await page.getByRole('link', { name: 'Local', exact: true }).click();
 	// On Local before the tab is clicked: clicked while the review still shows, it would stay at the address it has.
 	await expect(page).toHaveURL(/\/local$/);
@@ -109,8 +111,8 @@ test("a local review's tab keeps no one-off terminal and needs a folder", async 
 	await expect(page.getByTestId('local-title')).toHaveText('feature vs main');
 	expect(new URL(page.url()).searchParams.has('terminal')).toBe(false);
 
-	// No folder, no tab.
+	// No folder: the page says so, in the tab showing.
 	await page.goto('/local/review');
 	await expect(page.getByRole('alert')).toBeVisible();
-	await expect(tabs.getByRole('tab')).toHaveCount(1);
+	await expect(tabs.getByRole('tab', { selected: true })).toHaveText('Local review');
 });

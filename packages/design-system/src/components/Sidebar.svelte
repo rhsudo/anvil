@@ -1,5 +1,5 @@
 <script lang="ts">
-	// The persistent target for every destination: 164px, or a 78px icon rail.
+	// The persistent target for every destination: 240px, darker than the page with no border, or a 48px icon rail.
 	// It starts under the title bar; the brand lives in the bar's corner (AppShell). Its foot holds the collapse toggle.
 	import { nav, navBadge, navBadgeHot, navCaption, navItem, sideFoot, sidebar } from '../classes.ts';
 	import Icon from './Icon.svelte';
@@ -37,9 +37,9 @@
 
 <nav class={sidebar} style:width aria-label="Anvil">
 	<div class={nav}>
-		{#each groups as group, i (group.caption)}
-			<!-- Beside the rail a rule stands in for the caption between groups. -->
-			{#if !collapsed}<p class={navCaption}>{group.caption}</p>{:else if i > 0}<div class="mx-2 my-1.5 border-t border-border" role="separator"></div>{/if}
+		{#each groups as group, i (i)}
+			<!-- A group without a caption leads, as itsaplan's does. Beside the rail a rule stands in for the caption between groups. -->
+			{#if !collapsed}{#if group.caption}<p class={navCaption}>{group.caption}</p>{/if}{:else if i > 0}<div class="mx-2 my-1.5 border-t border-border" role="separator"></div>{/if}
 			{#each group.items as item (item.id)}{@render navButton(item)}{/each}
 		{/each}
 	</div>

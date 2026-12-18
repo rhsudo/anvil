@@ -77,7 +77,7 @@ test('Nothing configured shows no error', async ({ page }) => {
 	await expect(page.getByTestId('adapter-hint').locator('..').getByRole('link')).toHaveAttribute('href', /\?section=forgejo$/);
 	await expect(page.getByTestId('sync')).not.toContainText('Sign in');
 	await noAlert(page, '/local', (p) => p.getByRole('button', { name: '+ Repository' }));
-	await noAlert(page, '/goals', (p) => p.getByRole('heading', { level: 2 }));
+	await noAlert(page, '/issues', (p) => p.getByRole('heading', { level: 2 }));
 	await noAlert(page, '/work', (p) => p.getByText('Nothing queued'));
 	await noAlert(page, '/inbox', (p) => p.getByText('No threads'));
 });
@@ -142,8 +142,8 @@ test('a repository with no origin, then two remotes, pushes on request', async (
 	await expect(remotes).toContainText('No remote · Local only');
 	await expect(remotes).toContainText('PRs: Local');
 	await expect(remotes.getByRole('button', { name: /^Push/ })).toHaveCount(0);
-	await noAlert(page, '/goals', (p) => p.getByRole('heading', { level: 2 }));
-	await noAlert(page, '/work', (p) => p.getByText('Nothing queued'));
+	await noAlert(page, '/issues', (p) => p.getByRole('heading', { level: 2 }));
+	await noAlert(page, '/work', (p) => p.getByTestId('work-repository').or(p.getByText('Nothing queued')));
 
 	// (2) Two bare remotes, added with git: both show after Fetch and refresh.
 	const bare = (name: string) => {
