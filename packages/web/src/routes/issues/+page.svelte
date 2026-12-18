@@ -230,11 +230,14 @@
 	];
 	let tab = $state('open');
 	const tabOf = $derived(TABS.find((t) => t.id === tab) ?? TABS[0]);
+	// Ready for work: marked ready and not started yet (an issue in progress keeps its mark).
+	const fits = (t: (typeof TABS)[number], c: { issue?: { ready: boolean; state: string } }) =>
+		!t.ready || (!!c.issue?.ready && c.issue.state === 'open');
 	const inTab = (t: (typeof TABS)[number], repo?: string, initiative?: string) =>
-		t.lanes.flatMap((l) => inLane(l, repo, initiative)).filter((c) => !t.ready || !!c.issue?.ready);
+		t.lanes.flatMap((l) => inLane(l, repo, initiative)).filter((c) => fits(t, c));
 	// A tab's count is every issue in it: Done's older ones too, which its lanes hide until Show all.
 	const tabItems = $derived(
-		TABS.map((t) => ({ id: t.id, label: t.label, count: shown.filter((c) => t.lanes.some((l) => l === c.lane) && (!t.ready || !!c.issue?.ready)).length }))
+		TABS.map((t) => ({ id: t.id, label: t.label, count: shown.filter((c) => t.lanes.some((l) => l === c.lane) && fits(t, c)).length }))
 	);
 	/** The board's five columns, even, each wide enough for a card: the board scrolls sideways when the window is narrower. */
 	const columnsTemplate = 'repeat(5, minmax(280px, 1fr))';

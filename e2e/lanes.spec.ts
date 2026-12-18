@@ -103,6 +103,27 @@ test('the reader manages lanes on the board and sees their progress', async ({ p
 	}
 });
 
+test('Issues › Ready for work lists ready issues not started yet, never one in progress', async ({ page }) => {
+	const dir = repo();
+	try {
+		const added = await (await api(page, 'LocalService/AddRepo', { path: dir })).json();
+		const made = async (title: string) =>
+			(await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type: 'work', title, body: 'B.' })).json()).issue.id as string;
+		const waiting = await made('Waiting to start');
+		const started = await made('Started already');
+		for (const id of [waiting, started]) expect((await api(page, 'IssueService/SetIssueReady', { id, ready: true })).ok()).toBe(true);
+		expect((await api(page, 'IssueService/SetIssueState', { id: started, state: 'in_progress' })).ok()).toBe(true);
+		await page.goto('/issues');
+		await page.getByRole('tab', { name: /^Ready for work/ }).click();
+		const cards = page.locator(`[id="${dir}"]`).getByTestId('board-card');
+		await expect(cards.filter({ hasText: 'Waiting to start' })).toBeVisible();
+		await expect(cards.filter({ hasText: 'Started already' })).toHaveCount(0);
+		await expect(page.getByRole('tab', { name: /^Ready for work/ })).toContainText('1');
+	} finally {
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+	}
+});
+
 test("Issues › Done reaches issues finished more than 14 days ago through their lane's Show all", async ({ page }) => {
 	const dir = repo();
 	try {
