@@ -13,7 +13,7 @@
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
-	import { Badge, Banner, PRTabs, ProgressBar, Toolbar, btn, input, textarea, toneText, type Tone } from '@anvil/design-system';
+	import { Badge, Banner, btn, ProgressBar, PRTabs, SelectField, textarea, toneText, Toolbar, type Tone } from '@anvil/design-system';
 	import { goal as goals, issue as issues } from '#lib/api.ts';
 	import { short } from '#lib/duration.ts';
 	import { ciHref, issuePrHref, prLabel } from '#lib/prLinks.ts';
@@ -109,9 +109,10 @@
 
 <svelte:head><title>{lane?.name ?? 'Lane'} · Anvil</title></svelte:head>
 
-<div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_auto_minmax(0,1fr)]">
+<!-- Five rows: the toolbar, the error, the header, the tabs, then the tab that scrolls. -->
+<div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_auto_auto_minmax(0,1fr)]">
 	<Toolbar title={lane?.name ?? 'Lane'} sub={got?.path ?? ''}>
-		<a class={btn('ghost')} href={resolve('/goals')}>Board</a>
+		<a class={btn('ghost')} href={resolve('/issues')}>Board</a>
 	</Toolbar>
 	<div>{#if error}<Banner tone="danger" icon="alert">{error}</Banner>{/if}</div>
 	{#if got && lane}
@@ -168,19 +169,15 @@
 							<div class="flex flex-wrap items-center gap-2">
 								<a class="font-sans text-[13px] font-medium text-foreground hover:underline" href="{resolve('/local/issue')}?id={encodeURIComponent(i.id)}">{i.title}</a>
 								<Badge tone={i.state === 'closed' ? 'closed' : i.state === 'in_progress' ? 'info' : 'open'}>{i.state.replaceAll('_', ' ')}</Badge>
-								<select
-									class="{input} ml-auto w-48"
-									aria-label="Move {i.title}"
-									value=""
-									onchange={(e) => {
-										const to = e.currentTarget.value;
-										if (to) void setLane(i, BigInt(to));
-									}}
-								>
-									<option value="" disabled>Move to…</option>
-									{#each others as o (o.id)}<option value={String(o.id)}>{o.name}</option>{/each}
-									<option value="0">No lane</option>
-								</select>
+								<div class="ml-auto w-48">
+									<SelectField
+										compact
+										ariaLabel="Move {i.title}"
+										value=""
+										options={[{ value: '', label: 'Move to…', disabled: true }, ...others.map((o) => ({ value: String(o.id), label: o.name })), { value: '0', label: 'No lane' }]}
+										onchange={(to: string) => void setLane(i, BigInt(to))}
+									/>
+								</div>
 							</div>
 							<div class="flex flex-wrap items-center gap-3 font-mono text-[11px] text-muted-foreground">
 								{#each runningGoals(live, i.id) as g (g.id)}
@@ -206,10 +203,9 @@
 						if (i) void setLane(i, BigInt(id)).then(() => (adding = ''));
 					}}
 				>
-					<select class="{input} w-80" aria-label="Add an issue" bind:value={adding}>
-						<option value="">Add an issue from No lane…</option>
-						{#each got.unlaned as u (u.id)}<option value={u.id}>{u.title}</option>{/each}
-					</select>
+					<div class="w-80">
+						<SelectField ariaLabel="Add an issue" bind:value={adding} options={[{ value: '', label: 'Add an issue from No lane…' }, ...got.unlaned.map((u) => ({ value: u.id, label: u.title }))]} />
+					</div>
 					<button type="submit" class={btn()} disabled={!adding}>Add</button>
 				</form>
 			{:else if tab === 'progress' && got.progress}
@@ -266,13 +262,13 @@
 					{/if}
 					{#if p.time}
 						<div>
-							<h3 class="m-0 font-mono text-[11px] tracking-[.06em] text-muted-foreground uppercase">Total time in each state</h3>
+							<h3 class="m-0 font-sans text-[12px] text-muted-foreground">Total time in each state</h3>
 							<Stats stats={p.time} tones={TONES} words={WORDS} compact />
 							{#if p.time.cycleMs > 0n}<p class="mt-2 mb-0 font-sans text-[12px] text-muted-foreground" data-testid="lane-cycle">Cycle time {short(Number(p.time.cycleMs))} (mean)</p>{/if}
 						</div>
 					{/if}
 					<div>
-						<h3 class="m-0 font-mono text-[11px] tracking-[.06em] text-muted-foreground uppercase">People</h3>
+						<h3 class="m-0 font-sans text-[12px] text-muted-foreground">People</h3>
 						<ul class="m-0 mt-2 grid list-none gap-1 p-0">
 							{#each p.people as person (person.actor + person.actorRef)}
 								<li class="flex gap-3 font-sans text-[12px]" data-testid="lane-person">

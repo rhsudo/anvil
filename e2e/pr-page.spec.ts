@@ -205,27 +205,63 @@ test('the shell: Settings sits at the sidebar foot, and each PR visited stays op
 	expect(settings && goals && viewport && settings.y > goals.y + 100 && settings.y + settings.height > viewport.height - 80).toBe(true);
 
 	const tabs = page.getByRole('tablist', { name: 'Open tabs' });
+	const showing = tabs.getByRole('tab', { selected: true });
 	await page.goto('/pr/team/page/1');
-	await expect(tabs.getByRole('tab', { name: /State 1/ })).toHaveAttribute('aria-selected', 'true');
-	// A visit opens a preview that the next visit replaces; a double click keeps it.
-	await tabs.getByRole('tab', { name: /State 1/ }).dblclick();
+	await expect(showing).toHaveText(/State 1/);
+	// Every tab is a page, as a browser's: a visit changes the tab showing.
+	const count = await tabs.getByRole('tab').count();
 	await page.goto('/pr/team/page/3');
-	await expect(tabs.getByRole('tab')).toHaveText([/State 1/, /State 3/]);
-	await expect(tabs.getByRole('tab', { name: /State 3/ })).toHaveAttribute('aria-selected', 'true');
+	await expect(showing).toHaveText(/State 3/);
+	await expect(tabs.getByRole('tab')).toHaveCount(count);
+	// + opens a new tab on the Overview; a visit there leaves the first tab as it was.
+	await page.getByRole('button', { name: 'New tab' }).click();
+	await expect(page).toHaveURL(/\/overview$/);
+	await expect(showing).toHaveText('Overview');
+	await page.goto('/pr/team/page/1');
+	await expect(tabs.getByRole('tab').filter({ hasText: /State/ })).toHaveText([/State 3/, /State 1/]);
 	// ⌘1 picks a tab only in the app: a browser tab keeps it for its own tabs.
 	await page.keyboard.press('ControlOrMeta+1');
 	await page.waitForTimeout(300);
-	await expect(page).toHaveURL(/\/pr\/team\/page\/3$/);
-
-	// A tab goes to its PR; closing the one showing goes to its neighbour, closing the last to the queue.
-	await tabs.getByRole('tab', { name: /State 1/ }).click();
 	await expect(page).toHaveURL(/\/pr\/team\/page\/1$/);
-	await tabs.getByRole('button', { name: 'Close #1' }).click();
-	await expect(page).toHaveURL(/\/pr\/team\/page\/3$/);
-	await expect(tabs.getByRole('tab')).toHaveText([/State 3/]);
-	await tabs.getByRole('button', { name: 'Close #3' }).click();
+	// ⌘-click on a link opens it in a new tab beside this one, which keeps showing.
+	await page.getByRole('navigation', { name: 'Anvil' }).getByRole('link', { name: 'Goals', exact: true }).click({ modifiers: ['ControlOrMeta'] });
+	await expect(tabs.getByRole('tab', { name: 'Goals' })).toHaveCount(1);
+	await expect(page).toHaveURL(/\/pr\/team\/page\/1$/);
+
+	// Pin (right-click): the tab moves first, still showing, with no close control.
+	await tabs.getByRole('tab', { name: /State 1/ }).click({ button: 'right' });
+	await page.getByRole('menuitem', { name: /^Pin/ }).click();
+	const pinned = tabs.locator('[data-pinned]');
+	await expect(pinned).toHaveText(/State 1/);
+	await expect(tabs.getByRole('tab').first()).toHaveAttribute('data-pinned', '');
+	await expect(showing).toHaveAttribute('data-pinned', '');
+	await expect(tabs.getByRole('button', { name: /^Close State 1/ })).toHaveCount(0);
+	// A visit from the pinned tab opens beside it; the pinned tab keeps its page.
+	await page.getByRole('navigation', { name: 'Anvil' }).getByRole('link', { name: 'Inbox' }).click();
+	await expect(page).toHaveURL(/\/inbox$/);
+	await expect(showing).toHaveText(/Inbox/);
+	await expect(pinned).toHaveText(/State 1/);
+	await expect(tabs.getByRole('tab').nth(1)).toHaveText(/Inbox/);
+	// A reload keeps the tabs and the pin.
+	await page.reload();
+	await expect(pinned).toHaveText(/State 1/);
+	await expect(showing).toHaveText(/Inbox/);
+
+	// Close others keeps the pinned tab; Close all leaves only it, showing.
+	await showing.click({ button: 'right' });
+	await page.getByRole('menuitem', { name: 'Close others' }).click();
+	await expect(tabs.getByRole('tab')).toHaveCount(2);
+	await showing.click({ button: 'right' });
+	await page.getByRole('menuitem', { name: /^Close all/ }).click();
+	await expect(tabs.getByRole('tab')).toHaveCount(1);
+	await expect(page).toHaveURL(/\/pr\/team\/page\/1$/);
+	// Unpinned, it closes; closing the last tab opens a new one on the Overview.
+	await pinned.click({ button: 'right' });
+	await expect(page.getByRole('menuitem', { name: 'Close Unpin it first' })).toBeDisabled();
+	await page.getByRole('menuitem', { name: 'Unpin', exact: true }).click();
+	await tabs.getByRole('button', { name: /^Close State 1/ }).click();
 	await expect(page).toHaveURL(/\/overview$/);
-	await expect(tabs.getByRole('tab')).toHaveCount(0);
+	await expect(tabs.getByRole('tab')).toHaveText(['Overview']);
 });
 
 test('the shell: ⌘B and its chip narrow the sidebar to icons; no palette chip until the palette exists', async ({ page }) => {

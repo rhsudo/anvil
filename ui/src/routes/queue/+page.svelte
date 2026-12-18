@@ -293,7 +293,7 @@
 				<SelectField label="Created within" value={String(f.createdWithin)} onchange={(v: string) => edit({ createdWithin: Number(v) })} options={within} />
 				<CheckboxField label="Starred only" checked={f.starredOnly} onchange={(v: boolean) => edit({ starredOnly: v })} />
 			</div>
-			<h3 class="mt-4 mb-2 font-mono text-[10px] uppercase tracking-[.07em] text-muted-foreground">Arrange</h3>
+			<h3 class="mt-4 mb-2 font-sans text-[12px] text-muted-foreground">Arrange</h3>
 			<div class="grid grid-cols-2 gap-3">
 				<SelectField
 					label="Sort"

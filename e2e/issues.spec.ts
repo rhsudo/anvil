@@ -1,6 +1,7 @@
 import { toSessionPage } from './dock.ts';
 import { editor, editorText, focusedEditor, typeIn } from './editor.ts';
 import { expect, test } from './anvil.ts';
+import { choose, combobox } from './combobox.ts';
 import type { Page } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -302,7 +303,7 @@ test('an approved issue is filed from beside the terminal, after a refusal; its 
 		expect(md).toContain('## Conversation');
 
 		// Goals shows it in its repository's lane, filed.
-		await page.goto('/goals');
+		await page.goto('/issues');
 		const listed = page.locator(`[id="${dir}"]`).getByTestId('board-card');
 		await expect(listed).toHaveCount(1);
 		await expect(listed).toContainText('Speed up reviews');
@@ -344,7 +345,7 @@ test('a New issue session comes back after exit; Close saves its issue, Cancel d
 		await page.getByRole('button', { name: 'Close', exact: true }).click();
 		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
 		const listed = () => page.locator(`[id="${dir}"]`).getByTestId('board-card');
-		await page.goto('/goals');
+		await page.goto('/issues');
 		await expect(listed()).toHaveCount(1);
 		await expect(listed()).toContainText('Keep this one');
 		const kept = (await (await api(page, 'IssueService/ListIssues', {})).json()).issues.find((i: { title: string }) => i.title === 'Keep this one');
@@ -357,7 +358,7 @@ test('a New issue session comes back after exit; Close saves its issue, Cancel d
 		await expect(screen(page)).toContainText('answer: approved');
 		await page.getByRole('button', { name: 'Cancel', exact: true }).click();
 		await expect(page.getByRole('status').filter({ hasText: /^Cancelled/ })).toBeVisible();
-		await page.goto('/goals');
+		await page.goto('/issues');
 		await expect(listed()).toHaveCount(1);
 		await expect(listed()).toContainText('Keep this one');
 	} finally {
@@ -386,9 +387,9 @@ test('a saved issue is typed, parked, reopened, commented on and closed with evi
 		await say(page, 'propose Track every change');
 		await page.getByRole('region', { name: 'Proposed issue' }).getByRole('button', { name: 'Approve', exact: true }).click();
 		const approved = page.getByRole('complementary', { name: 'Approved issue' });
-		await expect(approved.getByRole('button', { name: 'Idea' })).toHaveAttribute('aria-pressed', 'true');
-		await approved.getByRole('button', { name: 'Bug' }).click();
-		await expect(approved.getByRole('button', { name: 'Bug' })).toHaveAttribute('aria-pressed', 'true');
+		await expect(approved.getByRole('combobox', { name: 'Type' })).toHaveText('Idea');
+		await choose(page, 'Type', 'Bug');
+		await expect(approved.getByRole('combobox', { name: 'Type' })).toHaveText('Bug');
 		await approved.getByRole('button', { name: 'Save' }).click();
 		await expect(approved.getByTestId('issue-progress')).toHaveText('Saved in Anvil, not filed.');
 		await approved.getByRole('link', { name: 'Open the issue' }).click();
@@ -413,6 +414,18 @@ test('a saved issue is typed, parked, reopened, commented on and closed with evi
 		// A change made elsewhere shows without a reload.
 		expect((await api(page, 'IssueService/AddIssueComment', { id, body: 'From elsewhere.' })).ok()).toBe(true);
 		await expect(page.getByTestId('timeline-entry').filter({ hasText: 'From elsewhere.' })).toBeVisible();
+		// Each section copies its Markdown as written, and a code block in it copies just its code.
+		await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+		const fenced = 'Run this:\n\n```sh\njust check\n```';
+		expect((await api(page, 'IssueService/AddIssueComment', { id, body: fenced })).ok()).toBe(true);
+		const comment = page.getByTestId('timeline-entry').filter({ hasText: 'just check' });
+		await comment.hover();
+		await comment.getByRole('button', { name: 'Copy', exact: true }).click();
+		await expect(comment.getByRole('button', { name: 'Copied' })).toBeVisible();
+		expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(fenced);
+		await comment.locator('pre').hover();
+		await comment.getByRole('button', { name: 'Copy code' }).click();
+		expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('just check');
 
 		await state.getByRole('button', { name: 'Close…' }).click();
 		await typeIn(page, state, 'Evidence or reason', 'Fixed by hand.');
@@ -435,7 +448,9 @@ test('a saved issue is typed, parked, reopened, commented on and closed with evi
 		await expect(stats.getByRole('list', { name: 'Stats timeline' }).getByRole('listitem')).toHaveCount(4);
 
 		// Goals shows it in its repository's lane as a closed bug; archived, it leaves the board.
-		await page.goto('/goals');
+		await page.goto('/issues');
+		// Closed, it is under the list's Done tab.
+		await page.getByRole('tab', { name: /^Done/ }).click();
 		const listed = page.locator(`[id="${dir}"]`).getByTestId('board-card').filter({ hasText: 'Track every change' });
 		await expect(listed).toContainText('bug');
 		await expect(listed).toContainText('closed');
@@ -443,7 +458,7 @@ test('a saved issue is typed, parked, reopened, commented on and closed with evi
 		await listed.getByRole('link', { name: 'Track every change' }).click();
 		await page.getByRole('button', { name: 'Archive' }).click();
 		await expect(page.getByText(/archived/).first()).toBeVisible();
-		await page.goto('/goals');
+		await page.goto('/issues');
 		await expect(page.getByTestId('board-card').filter({ hasText: 'Track every change' })).toHaveCount(0);
 	} finally {
 		await cleanup(page, dir);
@@ -522,9 +537,9 @@ test('Save as written keeps the reader’s own issue and opens it', async ({ pag
 		await expect(page.getByTestId('issue-state')).toHaveText('open');
 		// No session, so no transcript to read.
 		await expect(page.getByText("The conversation is read from the session's transcript")).toHaveCount(0);
-		await expect(page.getByRole('group', { name: 'Issue actions' }).getByRole('button', { name: 'Work' })).toHaveAttribute('aria-pressed', 'true');
-		await page.getByRole('link', { name: '← Goals' }).click();
-		await expect(page).toHaveURL(/\/goals$/);
+		await expect(page.getByRole('group', { name: 'Issue actions' }).getByRole('combobox', { name: 'Type' })).toHaveText('Work');
+		await page.getByRole('link', { name: '← Issues' }).click();
+		await expect(page).toHaveURL(/\/issues$/);
 		// Local's "1 open issue" lands on the repository's lane in Goals, scrolled into view: here below another
 		// repository's lane that is taller than the window.
 		const above = scratch('a-');
@@ -532,7 +547,7 @@ test('Save as written keeps the reader’s own issue and opens it', async ({ pag
 		await page.setViewportSize({ width: 1280, height: 500 });
 		await page.goto('/local');
 		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('link', { name: '1 open issue' }).click();
-		await expect(page).toHaveURL(/\/goals#/);
+		await expect(page).toHaveURL(/\/issues#/);
 		const lane = page.locator(`[id="${dir}"]`);
 		await expect(lane).toContainText('The review reads its own dependencies');
 		await expect(lane).toBeInViewport();
@@ -618,19 +633,20 @@ test('an issue is filed on itsaplan with a lane and a priority, and its lane cha
 
 		// Picked beside File on itsaplan, and set in the same create.
 		const laneRow = page.getByTestId('issue-lane');
-		const picked = laneRow.getByLabel('Lane').locator('option:checked');
-		await expect(laneRow.getByLabel('Lane').getByRole('option', { name: 'Upkeep' })).toBeAttached();
-		await laneRow.getByLabel('Lane').selectOption({ label: 'Workflow into Anvil' });
-		await laneRow.getByLabel('Priority').selectOption({ label: 'High' });
+		const picked = combobox(page, 'Lane');
+		await picked.click();
+		await expect(page.getByRole('option', { name: 'Upkeep', exact: true })).toBeVisible();
+		await page.getByRole('option', { name: 'Workflow into Anvil', exact: true }).click();
+		await choose(page, 'Priority', 'High');
 		await page.getByRole('button', { name: 'File on itsaplan' }).click();
 		await expect(page.getByTestId('itsaplan-key')).toHaveText('ANV-41');
 		expect(lanes.writes[0]).toContain('POST /projects/core.ANV/issues');
 		expect(JSON.parse(lanes.writes[0].split(' ').slice(2).join(' '))).toMatchObject({ initiativeId: 7, priority: 'high' });
 		await expect(picked).toHaveText('Workflow into Anvil');
-		await expect(laneRow.getByLabel('Priority')).toHaveValue('high');
+		await expect(combobox(page, 'Priority')).toHaveText('High');
 
 		// Changed on the issue: written to itsaplan, and the issue shows it.
-		await laneRow.getByLabel('Lane').selectOption({ label: 'Upkeep' });
+		await choose(page, 'Lane', 'Upkeep');
 		await expect.poll(() => lanes.writes.at(-1)).toBe('PATCH /issues/41 {"initiativeId":9,"priority":"high"}');
 		await expect(picked).toHaveText('Upkeep');
 		await expect(page.getByTestId('timeline-entry').filter({ hasText: 'Upkeep' })).toBeVisible();
@@ -643,7 +659,7 @@ test('an issue is filed on itsaplan with a lane and a priority, and its lane cha
 		await expect(page.getByRole('alert')).toHaveCount(0);
 
 		// Goals groups it under its initiative, inside its repository.
-		await page.goto('/goals');
+		await page.goto('/issues');
 		const upkeep = page.locator(`[id="${dir}"]`).getByTestId('initiative').filter({ hasText: 'Upkeep' });
 		await expect(upkeep.getByTestId('board-card').filter({ hasText: 'Tidy the board' })).toBeVisible();
 	} finally {
@@ -663,15 +679,15 @@ test('the Goals board searches its cards and remembers a folded initiative', asy
 		// The idea shows as a card like the rest: the count in the fold's name is the cards in it.
 		for (const [type, title] of [['work', 'Board search finds me'], ['idea', 'Board search skips me']])
 			made.push((await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type, title, body: 'x' })).json()).issue.id);
-		await page.goto('/goals');
+		await page.goto('/issues');
 		const lane = page.locator(`[id="${dir}"]`);
 		const inbox = (l: typeof lane) => l.getByTestId('initiative').filter({ has: page.getByTestId('lane-name').filter({ hasText: /^No lane$/ }) });
 		const none = inbox(lane);
 		await expect(none).toContainText('2 open');
 
-		await page.getByTestId('board-search').fill('finds');
+		await page.getByLabel('Search issues').fill('finds');
 		await expect(lane.getByTestId('board-card')).toHaveText([/Board search finds me/]);
-		await page.getByTestId('board-search').fill('');
+		await page.getByLabel('Search issues').fill('');
 		await expect(lane.getByTestId('board-card')).toHaveCount(2);
 
 		// Folded, its cards hide; the fold is kept across a reload, and a search opens it again.
@@ -679,7 +695,7 @@ test('the Goals board searches its cards and remembers a folded initiative', asy
 		await expect(lane.getByTestId('board-card').first()).toBeHidden();
 		await page.reload();
 		await expect(inbox(lane)).not.toHaveAttribute('open');
-		await page.getByTestId('board-search').fill('skips');
+		await page.getByLabel('Search issues').fill('skips');
 		await expect(lane.getByTestId('board-card').filter({ hasText: 'Board search skips me' })).toBeVisible();
 	} finally {
 		for (const id of made) await api(page, 'IssueService/ArchiveIssue', { id });
@@ -698,13 +714,17 @@ test('a lane made on an unlinked repository is its own fold on the board', async
 			made.push((await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type: 'work', title, body: 'x' })).json()).issue.id);
 		await page.goto(`/local/issue?id=${made[0]}`);
 		const laneRow = page.getByTestId('issue-lane');
-		await expect(laneRow.getByLabel('Lane').locator('option:checked')).toHaveText('No lane');
-		await laneRow.getByLabel('Lane').selectOption({ label: 'New lane…' });
+		await expect(combobox(page, 'Lane')).toHaveText('No lane');
+		// Cancel puts the picker back on the issue's lane, and New lane… opens the form again.
+		await choose(page, 'Lane', 'New lane…');
+		await laneRow.getByRole('button', { name: 'Cancel' }).click();
+		await expect(combobox(page, 'Lane')).toHaveText('No lane');
+		await choose(page, 'Lane', 'New lane…');
 		await laneRow.getByLabel('New lane').fill('Polish');
 		await laneRow.getByRole('button', { name: 'Add' }).click();
-		await expect(laneRow.getByLabel('Lane').locator('option:checked')).toHaveText('Polish');
+		await expect(combobox(page, 'Lane')).toHaveText('Polish');
 
-		await page.goto('/goals');
+		await page.goto('/issues');
 		const lane = page.locator(`[id="${dir}"]`);
 		await expect(lane.getByTestId('initiative').locator('summary')).toHaveText([/^\s*Polish\b/, /^\s*No lane\b/]);
 		const polish = lane.getByTestId('initiative').filter({ has: page.getByTestId('lane-name').filter({ hasText: /^Polish$/ }) });

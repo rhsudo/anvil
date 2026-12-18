@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { Checkbox } from '@anvil/design-system';
 	// The donor's DiffFileHeader: path (old → new on a rename), status and line counts. It pins above the file's hunks.
 	// With its Viewed tick; or, given `fold` (the guide), a caret that folds the diff in this view only.
 	import { fileViewed, review, tick } from '#lib/review.svelte.ts';
@@ -63,20 +64,13 @@
 			<svg class="size-3.5 transition-transform {fold.open ? '' : '-rotate-90'}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4" /></svg>
 		</button>
 	{:else}
-	<!-- The donor's .changes-file-actions Viewed: a box drawn for the dark header, a 3:1 outline unchecked, the ring's
-	     blue with a dark check when checked. -->
-	<label
-		class="-my-1 flex cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 font-sans text-[length:var(--type-caption)] leading-none whitespace-nowrap hover:bg-white/10"
+	<!-- Viewed: the design system's box, on the dark header. -->
+	<Checkbox
+		class="-my-1 rounded-md px-1.5 py-1 font-sans text-[length:var(--type-caption)] leading-none whitespace-nowrap hover:bg-white/10"
+		checked={viewed}
+		aria-label="Viewed {file.path}"
+		data-testid="file-viewed"
+		onchange={() => (commit ? commit.toggle() : tick(prRef, [file.path], [], !viewed))}>Viewed</Checkbox
 	>
-		<input
-			type="checkbox"
-			class="m-0 grid size-[15px] flex-none cursor-pointer appearance-none place-content-center rounded-[4px] border-[1.5px] border-[color-mix(in_oklab,#c5ccd6_55%,#2d333b)] bg-transparent before:size-[9px] before:scale-0 before:bg-[#2d333b] before:[clip-path:polygon(14%_44%,0_65%,50%_100%,100%_16%,80%_0%,43%_62%)] before:content-[''] checked:border-[color:var(--code-ring)] checked:bg-[color:var(--code-ring)] checked:before:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[color:var(--code-ring)]"
-			checked={viewed}
-			aria-label="Viewed {file.path}"
-			data-testid="file-viewed"
-			onchange={() => (commit ? commit.toggle() : tick(prRef, [file.path], [], !viewed))}
-		/>
-		Viewed
-	</label>
 	{/if}
 </header>

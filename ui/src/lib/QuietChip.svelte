@@ -3,7 +3,7 @@
 	// how many lines that hides in the files read so far. The server classifies; this only chooses the filter.
 	import { appearance, saveAppearance, type Quiet } from '#lib/diff.svelte.ts';
 	import { review } from '#lib/review.svelte.ts';
-	import { btn } from '@anvil/design-system';
+	import { btn, Checkbox } from '@anvil/design-system';
 
 	const kinds: { key: keyof Quiet; label: string }[] = [
 		{ key: 'whitespace', label: 'Hide whitespace-only changes' },
@@ -31,17 +31,10 @@
 		<p class="font-medium">Quiet changes</p>
 		{#each kinds as k (k.key)}
 			{@const covered = k.key === 'whitespace' && appearance.quiet.formatting}
-			<label class="flex items-center gap-2 {covered ? 'text-muted-foreground' : ''}">
-				<input
-					type="checkbox"
-					class="accent-[color:var(--primary)]"
-					checked={covered || appearance.quiet[k.key]}
-					disabled={covered}
-					onchange={(e) => set(k.key, e.currentTarget.checked)}
-				/>
+			<Checkbox full class={covered ? 'text-muted-foreground' : ''} checked={covered || appearance.quiet[k.key]} disabled={covered} onchange={(on: boolean) => set(k.key, on)}>
 				{k.label}
 				{#if covered}<span class="ml-auto">Included in formatting</span>{/if}
-			</label>
+			</Checkbox>
 		{/each}
 		{#if quietFiles}<p class="text-muted-foreground">{quietFiles} {quietFiles === 1 ? 'file is' : 'files are'} only quiet changes</p>{/if}
 		<p class="text-muted-foreground">Press <kbd>w</kbd> to show or hide them all.</p>

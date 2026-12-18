@@ -182,6 +182,8 @@ message IssueEvent {
   // JSON snapshots: text to read, with ids where a row stands behind them; null where there was nothing.
   string from_json = 5;
   string to_json = 6;
+  // A comment's body as sanitized HTML; empty for every other action.
+  string body_html = 7;
 }
 
 // What an issue was closed with.

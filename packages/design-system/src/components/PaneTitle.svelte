@@ -1,5 +1,5 @@
 <script lang="ts">
-	// A pane's 26px header: a mono caption, an optional count, and tools at the right edge; `lead` goes before the caption.
+	// A pane's 26px header: a quiet caption, an optional count, and tools at the right edge; `lead` goes before the caption.
 	import { paneCount, paneTitle } from '../classes.ts';
 	import type { Snippet } from 'svelte';
 

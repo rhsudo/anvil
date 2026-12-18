@@ -7,7 +7,7 @@
 	import Editor from './Editor.svelte';
 	import { ConnectError } from '@connectrpc/connect';
 	import { terminal } from './api.ts';
-	import { btn, fieldLabel, TextField } from '@anvil/design-system';
+	import { btn, seg, segItem, TextField } from '@anvil/design-system';
 
 	let { cwd, onstarted, oncancel }: { cwd: string; onstarted: (id: string) => void; oncancel?: () => void } = $props();
 
@@ -15,6 +15,9 @@
 	let prompt = $state('');
 	let resume = $state('');
 	let busy = $state(false);
+	/** The reader asked to resume a conversation by its id (Resume by id…). */
+	let asking = $state(false);
+	const choice = `${segItem} relative inline-flex cursor-pointer items-center has-checked:bg-card has-checked:font-medium has-checked:text-foreground has-checked:shadow-[0_0_0_1px_var(--border)] has-focus-visible:ring-2 has-focus-visible:ring-ring`;
 	let error = $state('');
 
 	async function start(e: SubmitEvent) {
@@ -31,6 +34,7 @@
 			});
 			prompt = '';
 			resume = '';
+			asking = false;
 			onstarted(r.session?.id ?? '');
 		} catch (err) {
 			error = ConnectError.from(err).rawMessage;
@@ -40,28 +44,33 @@
 	}
 </script>
 
-<form class="flex flex-col gap-2" onsubmit={start} aria-label="New session">
-	<fieldset class="flex items-center gap-3 text-[length:var(--type-control)]">
+<form class="flex flex-col gap-3" onsubmit={start} aria-label="New session">
+	<!-- The CLI: a segmented switch over radios (the keyboard and labels work as a radio group's). -->
+	<fieldset class="{seg} self-start">
 		<legend class="sr-only">Run</legend>
 		{#each [['claude', 'Claude Code'], ['pi', 'pi'], ['shell', 'Shell']] as [value, text] (value)}
-			<label class="flex items-center gap-1"><input type="radio" name="kind" {value} bind:group={kind} />{text}</label>
+			<label class={choice}><input class="absolute inset-0 cursor-pointer opacity-0" type="radio" name="kind" {value} bind:group={kind} />{text}</label>
 		{/each}
 	</fieldset>
 	{#if kind !== 'shell'}
-		<TextField bind:value={resume} label="Resume a conversation (optional)" placeholder="Its id, from your {kind === 'claude' ? 'Claude Code' : 'pi'} setup" />
+		{#if asking || resume.trim()}
+			<TextField bind:value={resume} label="Resume a conversation (optional)" placeholder="Its id, from your {kind === 'claude' ? 'Claude Code' : 'pi'} setup" />
+		{/if}
 		{#if !resume.trim()}
-			<div class="flex flex-col gap-1">
-				<span class={fieldLabel}>First prompt (optional)</span>
-				<Editor bind:value={prompt} label="First prompt" placeholder="What should it do? You can keep talking to it afterwards." height={90} autofocus={false} />
-			</div>
+			<Editor bind:value={prompt} label="First prompt" placeholder="First prompt (optional): what should it do? You can keep talking to it afterwards." height={72} autofocus={false} />
 		{/if}
 	{/if}
-	<p class="text-[length:var(--type-caption)] text-muted-foreground">
-		Runs in {cwd} as you, with your own skills, plugins and MCP servers{kind === 'shell' ? '' : ", plus Anvil's tools (issues, CI)"}. Model calls it makes are not in Anvil's model queue.
-	</p>
 	{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}
-	<div class="flex gap-2">
-		<button class={btn('primary')} disabled={busy}>Start</button>
+	<div class="flex items-center gap-2">
+		<span
+			class="mr-auto min-w-0 truncate text-[length:var(--type-caption)] text-muted-foreground"
+			title="Runs in {cwd} as you, with your own skills, plugins and MCP servers{kind === 'shell' ? '' : ", plus Anvil's tools (issues, CI)"}. Model calls it makes are not in Anvil's model queue."
+			>Runs in {cwd.split('/').filter(Boolean).pop()} as you</span
+		>
+		{#if kind !== 'shell' && !asking && !resume.trim()}
+			<button type="button" class="text-[length:var(--type-caption)] text-muted-foreground underline hover:text-foreground" onclick={() => (asking = true)}>Resume by id…</button>
+		{/if}
 		{#if oncancel}<button type="button" class={btn('ghost')} onclick={oncancel}>Cancel</button>{/if}
+		<button class={btn('primary')} disabled={busy}>Start</button>
 	</div>
 </form>

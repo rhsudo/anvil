@@ -19,7 +19,6 @@
 	import type { ReviewThread } from '../client/anvil/v1/pr_pb.ts';
 	import { resetReview, type Place, type PrRef } from '#lib/review.svelte.ts';
 	import { untrack } from 'svelte';
-	import { openTab, retitleTab } from '#lib/tabs.svelte.ts';
 	import type { GetPrResponse } from '../client/anvil/v1/pr_pb.ts';
 
 	let {
@@ -69,23 +68,6 @@
 			.then((c) => current && (checksTally = c.tally))
 			.catch(() => {});
 		return () => (current = false);
-	});
-
-	// The tab strip holds this PR: opened by its number on arrival, then named once loaded. Naming never reopens it,
-	// so a tab closed while its PR still loads stays closed.
-	// A visit opens a preview; the query keeps the sub-tab it is on, and another sub-tab keeps the tab (tabs.ts, `opened`).
-	// shortcut: a Local PR gets no tab in the strip (its tabs are Forgejo PRs and local reviews); add one if missed.
-	$effect(() => {
-		if (local) return;
-		const repo = `${prRef.owner}/${prRef.repo}`;
-		const number = prRef.index;
-		const query = page.url.search.slice(1);
-		untrack(() => openTab({ repo, number, title: '', query, preview: true }));
-	});
-	$effect(() => {
-		if (local) return;
-		const title = detail?.pr?.title ?? '';
-		untrack(() => retitleTab({ repo: `${prRef.owner}/${prRef.repo}`, number: prRef.index, title }));
 	});
 
 	/** After an action: the PR again (state, title, update time), keeping what the page shows. */

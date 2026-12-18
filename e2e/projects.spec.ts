@@ -40,7 +40,7 @@ test('projects: a project keys its repository issues, shown on every screen', as
 		const two = await create('Write the readme');
 		expect([one.key, two.key]).toEqual(['ANVI-1', 'ANVI-2']);
 
-		await page.goto('/goals');
+		await page.goto('/issues');
 		const card = (title: string) => page.getByTestId('board-card').filter({ hasText: title });
 		await expect(card('Read the board').getByTestId('issue-key')).toHaveText('ANVI-1');
 		await expect(card('Write the readme').getByTestId('issue-key')).toHaveText('ANVI-2');

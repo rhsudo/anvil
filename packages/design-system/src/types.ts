@@ -15,6 +15,7 @@ export type ButtonVariant = 'default' | 'primary' | 'secondary' | 'ghost' | 'dan
 export type ControlSize = 'sm' | 'md';
 
 export type IconName =
+	| 'archive'
 	| 'overview'
 	| 'queue'
 	| 'folder'
@@ -30,6 +31,7 @@ export type IconName =
 	| 'chevron-right'
 	| 'external'
 	| 'star'
+	| 'pin'
 	| 'check'
 	| 'x'
 	| 'comment'
@@ -51,7 +53,11 @@ export type IconName =
 	| 'arrow-down'
 	| 'clock'
 	| 'edit'
-	| 'flask';
+	| 'flask'
+	| 'split-right'
+	| 'split-down'
+	| 'maximize'
+	| 'minimize';
 
 export interface NavItemData {
 	id: string;
@@ -66,6 +72,7 @@ export interface NavItemData {
 }
 
 export interface NavGroupData {
+	/** The group's heading; empty for the leading group, which shows none. */
 	caption: string;
 	items: NavItemData[];
 }
@@ -73,13 +80,14 @@ export interface NavGroupData {
 export interface TabData {
 	id: string;
 	title: string;
-	/** A PR's number; a tab without one (a local review) shows its title only. */
+	/** A PR's number, shown after its title. */
 	number?: number;
-	/** What the tab's dot says: the PR's state, running checks, AI work running, work finished there, or a session wanting you. */
-	status: 'open' | 'draft' | 'merged' | 'closed' | 'checks' | 'running' | 'ready' | 'attention';
+	/** What the tab's dot says: the PR's state, running checks, AI work running, work finished there, or a session
+	 * wanting you. None: no dot. */
+	status?: 'open' | 'draft' | 'merged' | 'closed' | 'checks' | 'running' | 'ready' | 'attention';
 	selected?: boolean;
-	/** A preview tab: its title in italics; the next visit replaces it until it is kept (a double-click keeps it). */
-	preview?: boolean;
+	/** Stays on its page; shown compact on the left, with no close control until unpinned. */
+	pinned?: boolean;
 }
 
 export interface StatusItemData {

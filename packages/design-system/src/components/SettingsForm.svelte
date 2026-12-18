@@ -15,7 +15,7 @@
 		{#each sections as section (section.title)}
 			<section class="grid gap-2">
 				<div class="grid gap-1 px-1">
-					<h2 class="m-0 font-mono text-[11px] font-medium uppercase leading-none tracking-[.08em] text-muted-foreground">{section.title}</h2>
+					<h2 class="m-0 font-sans text-[12px] font-medium leading-none text-muted-foreground">{section.title}</h2>
 					{#if section.description}
 						<p class="m-0 font-sans text-[12px] leading-[1.5] text-muted-foreground">{section.description}</p>
 					{/if}

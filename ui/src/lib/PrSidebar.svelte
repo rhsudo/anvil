@@ -4,7 +4,7 @@
 	// says what each action may do now and why not; every action waits for Forgejo, then shows the PR as it is after.
 	import { ConnectError } from '@connectrpc/connect';
 	import { pr } from '#lib/api.ts';
-	import { Button, Inspector, SelectField, TextArea, btn, input, type InspectorAction, type InspectorField, type Tone } from '@anvil/design-system';
+	import { btn, Button, Checkbox, input, Inspector, SelectField, TextArea, type InspectorAction, type InspectorField, type Tone } from '@anvil/design-system';
 	import MergeSheet from '#lib/MergeSheet.svelte';
 	import type { GetPrCandidatesResponse, PrActions } from '../client/anvil/v1/pr_pb.ts';
 
@@ -187,11 +187,10 @@
 		<ul class="m-0 max-h-48 list-none overflow-auto p-0">
 			{#each items.filter((i) => matches(i.text)) as i (i.id)}
 				<li>
-					<label class="flex items-center gap-2 py-0.5 {small}">
-						<input type="checkbox" checked={i.on} disabled={busy === name} onchange={() => edit(name, i.on ? [] : [i.id], i.on ? [i.id] : [])} />
+					<Checkbox full class="py-0.5 {small}" checked={i.on} disabled={busy === name} onchange={() => edit(name, i.on ? [] : [i.id], i.on ? [i.id] : [])}>
 						{#if i.color}<span class="size-2.5 rounded-full" style="background:#{i.color}"></span>{/if}
 						{i.text}
-					</label>
+					</Checkbox>
 				</li>
 			{:else}
 				<li class="{small} text-muted-foreground">Nothing to choose.</li>

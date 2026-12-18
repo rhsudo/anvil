@@ -12,7 +12,19 @@
 	import { sessions, socketToken } from './terminals.svelte.ts';
 	import { inTauri, IpcSocket } from './ipc.ts';
 
-	let { id, flush = false }: { id: string; /** Edge to edge, square corners: the view fills its page. */ flush?: boolean } = $props();
+	let {
+		id,
+		flush = false,
+		shown = true
+	}: {
+		id: string;
+		/** Edge to edge, square corners: the view fills its page. */
+		flush?: boolean;
+		/** On screen. A view drawn but hidden (a console tab not shown) connects, and tells Anvil the reader looked, once shown. */
+		shown?: boolean;
+	} = $props();
+	/** Shows the view: connects the first time, else fits it and gives the session its size again. */
+	let wake: (() => void) | undefined;
 
 	let box: HTMLDivElement;
 	/** Why the view has no live session. */
@@ -32,7 +44,6 @@
 		term.open(box);
 		fit.fit();
 		const seen = () => void terminal.markTerminalSeen({ id }).catch(() => {});
-		seen();
 		box.addEventListener('focusin', seen);
 
 		let ws: WebSocket | IpcSocket | undefined;
@@ -101,7 +112,19 @@
 				closed = 'The session has ended.';
 			};
 		}
-		void connect(false);
+		let connected = false;
+		wake = () => {
+			seen();
+			if (!connected) {
+				connected = true;
+				void connect(false);
+			} else {
+				fitNow();
+				resize();
+			}
+			term.focus();
+		};
+		if (shown) wake();
 
 		const typed = term.onData((d) => send(encoder.encode(d)));
 		// xterm sends \r for Shift+Enter as for Enter. ESC CR (Option+Enter's bytes) is what Claude Code and pi read as a
@@ -115,9 +138,9 @@
 		const sized = term.onResize(resize);
 		const observer = new ResizeObserver(fitNow);
 		observer.observe(box);
-		term.focus();
 
 		return () => {
+			wake = undefined;
 			stopped = true;
 			observer.disconnect();
 			typed.dispose();
@@ -127,6 +150,11 @@
 			ws?.close();
 			term.dispose();
 		};
+	});
+	let wasShown = false;
+	$effect(() => {
+		if (shown && !wasShown) wake?.();
+		wasShown = shown;
 	});
 </script>
 

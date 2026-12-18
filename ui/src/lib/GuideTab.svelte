@@ -15,7 +15,7 @@
 	import { startRequest } from '#lib/optimistic.ts';
 	import type { Place } from '#lib/review.svelte.ts';
 	import { tick as rendered } from 'svelte';
-	import { btn, fieldLabel, input, PaneTitle, SegmentedControl, SelectField } from '@anvil/design-system';
+	import { btn, Checkbox, fieldLabel, input, PaneTitle, SegmentedControl, SelectField } from '@anvil/design-system';
 	import ChangesDiff from '#lib/ChangesDiff.svelte';
 	import SvgIllustration from '#lib/illustration/SvgIllustration.svelte';
 	import DiffFileHeader from '#lib/DiffFileHeader.svelte';
@@ -232,31 +232,11 @@
 <!-- A section's Reviewed tick as a pill: a ring to fill, then green with its check. Still a checkbox to the keyboard and a screen reader. -->
 <!-- An on/off setup option, drawn as the sections' Reviewed pill, square. -->
 {#snippet pill(text: string, on: boolean, set: (on: boolean) => void)}
-	<label
-		class="flex shrink-0 cursor-pointer items-center gap-1.5 self-start border px-2.5 py-1 text-[11.5px] font-medium transition-colors select-none has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-[var(--ring)] {on
-			? 'border-[var(--ds-success)]/40 bg-[var(--ds-success)]/15 text-[var(--ds-success)] hover:bg-[var(--ds-success)]/25'
-			: 'border-border text-muted-foreground hover:border-foreground/30 hover:bg-muted hover:text-foreground'}"
-	>
-		<input type="checkbox" class="sr-only" checked={on} onchange={(e) => set(e.currentTarget.checked)} />
-		<span class="grid size-3.5 place-content-center rounded-full border-[1.5px] {on ? 'border-transparent bg-[var(--ds-success)] text-[var(--background)]' : 'border-current'}" aria-hidden="true">
-			{#if on}<svg class="size-2.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-7" /></svg>{/if}
-		</span>
-		{text}
-	</label>
+	<Checkbox class="text-[13px]" checked={on} onchange={set}>{text}</Checkbox>
 {/snippet}
 
 {#snippet reviewedToggle(i: number, done: boolean)}
-	<label
-		class="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors select-none has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-[var(--ring)] {done
-			? 'border-[var(--ds-success)]/40 bg-[var(--ds-success)]/15 text-[var(--ds-success)] hover:bg-[var(--ds-success)]/25'
-			: 'border-border text-muted-foreground hover:border-foreground/30 hover:bg-muted hover:text-foreground'}"
-	>
-		<input type="checkbox" class="sr-only" checked={done} aria-busy={!!ticks[i] && !ticks[i].error} onchange={() => toggle(i)} />
-		<span class="grid size-3.5 place-content-center rounded-full border-[1.5px] {done ? 'border-transparent bg-[var(--ds-success)] text-[var(--background)]' : 'border-current'}" aria-hidden="true">
-			{#if done}<svg class="size-2.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m3.5 8.5 3 3 6-7" /></svg>{/if}
-		</span>
-		{done ? 'Reviewed' : 'Mark reviewed'}
-	</label>
+	<Checkbox class="text-[13px]" checked={done} aria-busy={!!ticks[i] && !ticks[i].error} onchange={() => toggle(i)}>{done ? 'Reviewed' : 'Mark reviewed'}</Checkbox>
 {/snippet}
 
 <div class="flex min-h-0 flex-1 flex-col">
@@ -499,7 +479,7 @@
 															{#if f.deletions}<span class="text-[color:var(--code-deleted)]">-{f.deletions}</span>{/if}</span
 														>
 													{:else}
-														<span class="shrink-0 font-mono text-[9px] tracking-wider text-muted-foreground/50 uppercase">outdated</span>
+														<span class="shrink-0 font-sans text-[12px] text-muted-foreground/50">outdated</span>
 													{/if}
 												</a>
 											</li>

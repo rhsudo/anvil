@@ -7,7 +7,7 @@
 -->
 <script lang="ts">
 	import { ConnectError } from '@connectrpc/connect';
-	import { Button, btn, input } from '@anvil/design-system';
+	import { btn, Button, Checkbox, Icon, input } from '@anvil/design-system';
 	import { goal } from './api.ts';
 	import { tickedLabel } from './ticked.ts';
 	import type { GoalStep } from '../client/anvil/v1/goal_pb.ts';
@@ -43,30 +43,37 @@
 	}
 </script>
 
-<ul class="flex flex-col gap-1 text-[length:var(--type-control)]">
+<!-- A checklist: each step its own line, its verify command (or "evidence") on a quiet mono line under it. -->
+<ul class="m-0 flex list-none flex-col gap-3.5 pl-0 text-[14px]">
 	{#each steps as st (st.id)}
-		<li class="flex flex-col gap-0.5" data-testid="step">
-			<span>
+		<li class="flex flex-col gap-1" data-testid="step">
+			<div class="flex items-start gap-2.5">
 				{#if running && st.manual && st.id === next}
-					<label class="inline-flex items-center gap-1.5"><input type="checkbox" disabled={ticking} onchange={() => tick(st.id)} />{st.id} {st.text}</label>
+					<Checkbox full disabled={ticking} onchange={() => tick(st.id)}><span class="font-mono text-[12px] text-muted-foreground">{st.id}</span> {st.text}</Checkbox>
 				{:else}
-					<span aria-label={st.doneMs ? 'done' : 'open'}>{st.doneMs ? '✓' : '○'}</span>
-					{st.id} {st.text}
+					<span
+						class="mt-[3px] grid size-4 flex-none place-items-center rounded-full border {st.doneMs ? 'border-[var(--ds-success)] bg-[var(--ds-success)] text-background' : st.id === next ? 'border-foreground' : 'border-muted-foreground/60'}"
+						aria-label={st.doneMs ? 'done' : 'open'}
+						>{#if st.doneMs}<Icon name="check" size={10} />{/if}</span
+					>
+					<span class="min-w-0 flex-1 leading-[1.5] {st.doneMs ? 'text-muted-foreground' : ''}"><span class="font-mono text-[12px] text-muted-foreground">{st.id}</span> {st.text}</span>
 				{/if}
-				<span class="text-muted-foreground">— {st.manual ? 'evidence' : st.verify}</span>
+			</div>
+			<div class="flex flex-wrap items-center gap-x-3 gap-y-1 pl-[26px]">
+				<code class="min-w-0 font-mono text-[12px] break-all text-muted-foreground">{st.manual ? 'evidence' : st.verify}</code>
 				{#if running && st.id === verifying}
-					<span role="status" class="text-muted-foreground">Checking… the agent is running its verify.</span>
+					<span role="status" class="text-[13px] text-muted-foreground">Checking… the agent is running its verify.</span>
 				{:else if running && !st.manual && st.id === next && past !== st.id}
 					<button type="button" class={btn('ghost')} onclick={() => (past = st.id)}>Tick with a reason…</button>
 				{/if}
-			</span>
+			</div>
 			{#if past === st.id && st.id !== verifying}
-				<p class="m-0 text-muted-foreground">
+				<p class="m-0 pl-[26px] text-[13px] text-muted-foreground">
 					Mark this step done without its verify. Use it only when the verify can't pass (wrong for this machine, say): your
 					reason goes in the pull request instead of "verify passed".
 				</p>
 				<form
-					class="flex items-center gap-1.5"
+					class="flex items-center gap-1.5 pl-[26px]"
 					onsubmit={(e) => {
 						e.preventDefault();
 						void tick(st.id, reason);
@@ -77,9 +84,9 @@
 					<Button type="button" variant="ghost" onclick={() => ((past = undefined), (reason = ''))}>Cancel</Button>
 				</form>
 			{/if}
-			{#if tickedLabel(st)}<span class="text-muted-foreground">{tickedLabel(st)}</span>{/if}
+			{#if tickedLabel(st)}<span class="pl-[26px] text-[13px] text-muted-foreground">{tickedLabel(st)}</span>{/if}
 			{#if st.output}
-				<details>
+				<details class="pl-[26px] text-[13px]">
 					<summary class="cursor-pointer text-muted-foreground">Output</summary>
 					<pre class="max-h-60 overflow-auto rounded-md bg-muted p-2 font-code text-[12px] whitespace-pre-wrap">{st.output}</pre>
 				</details>

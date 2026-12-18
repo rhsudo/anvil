@@ -8,7 +8,7 @@
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { goto } from '$app/navigation';
-	import { Banner, Badge, PaneTitle, Toolbar, btn, input, textarea } from '@anvil/design-system';
+	import { Badge, Banner, btn, Checkbox, PaneTitle, SelectField, textarea, Toolbar } from '@anvil/design-system';
 	import { fences } from '#lib/diagrams/fences.ts';
 	import { itsaplan as api } from '#lib/api.ts';
 	import { reason, watchItsaplan } from '#lib/itsaplan.svelte.ts';
@@ -89,12 +89,10 @@
 		{#if got}
 			<div class="flex flex-wrap items-center gap-2 border-b border-[var(--ds-line)] px-6 py-2 font-sans text-[12px] text-muted-foreground">
 				<Badge tone="info">{got.column}</Badge>
-				<label class="flex items-center gap-1.5"
+				<span class="flex items-center gap-1.5"
 					>Move to
-					<select class="{input} w-auto" aria-label="Column" disabled={!!busy} value={String(got.issue?.columnId ?? '')} onchange={(e) => move(e.currentTarget.value)}>
-						{#each got.columns as c (c.id)}<option value={String(c.id)}>{c.name}</option>{/each}
-					</select>
-				</label>
+					<span class="w-44"><SelectField compact ariaLabel="Column" disabled={!!busy} value={String(got.issue?.columnId ?? '')} options={got.columns.map((c) => ({ value: String(c.id), label: c.name }))} onchange={move} /></span>
+				</span>
 				{#if busy}<span role="status">{busy}…</span>{/if}
 				<span data-testid="assignee">{got.issue?.assignee ? `Assigned to ${got.issue.assignee}` : 'Unassigned'}</span>
 			</div>
@@ -122,7 +120,7 @@
 					<ul class="m-0 list-none px-6 py-2">
 						{#each list.items as item, k (k)}
 							<li class="flex items-center gap-2 py-0.5 font-sans text-[13px]">
-								<input type="checkbox" checked={item.done} disabled aria-label={item.content} />{item.content}
+								<Checkbox full checked={item.done} disabled aria-label={item.content}>{item.content}</Checkbox>
 							</li>
 						{/each}
 					</ul>

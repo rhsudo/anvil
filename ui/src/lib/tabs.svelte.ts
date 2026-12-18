@@ -1,47 +1,64 @@
-// The open tabs (pull requests and local reviews), as the tab strip shows them: kept in localStorage, so a reload and a
-// restart of the app keep them. The rules live in tabs.ts.
-import { closed, opened, retitled, updated, type OpenTab } from './tabs.ts';
+// The open tabs and the one showing, as the tab strip shows them: kept in localStorage, so a reload and a restart of the
+// app keep them. The rules live in tabs.ts.
+import { closed, openedBeside, parseTabs, pinned, unpinned, updated, visited, type Tab } from './tabs.ts';
 
 const KEY = 'anvil.tabs';
+const ACTIVE = 'anvil.tabs.active';
 
-function load(): OpenTab[] {
+const newId = () => crypto.randomUUID();
+
+function load(): { list: Tab[]; active: string } {
 	try {
-		const saved: unknown = JSON.parse(localStorage.getItem(KEY) ?? '[]');
-		return Array.isArray(saved) ? (saved as OpenTab[]) : [];
+		const list = parseTabs(JSON.parse(localStorage.getItem(KEY) ?? '[]'), newId);
+		const active = localStorage.getItem(ACTIVE) ?? '';
+		return { list, active: list.some((t) => t.id === active) ? active : (list.at(-1)?.id ?? '') };
 	} catch {
 		// No storage (a private window) or a damaged entry: start empty.
-		return [];
+		return { list: [], active: '' };
 	}
 }
 
-export const tabs = $state({ list: typeof localStorage === 'undefined' ? [] : load() });
+export const tabs = $state(typeof localStorage === 'undefined' ? { list: [] as Tab[], active: '' } : load());
 
-function save() {
+function set(list: Tab[], active = tabs.active) {
+	if (list === tabs.list && active === tabs.active) return;
+	tabs.list = list;
+	tabs.active = active;
 	try {
-		localStorage.setItem(KEY, JSON.stringify(tabs.list));
+		localStorage.setItem(KEY, JSON.stringify(list));
+		localStorage.setItem(ACTIVE, active);
 	} catch {
 		// Storage full or refused: the tabs still work for this page's life.
 	}
 }
 
-function set(list: OpenTab[]) {
-	if (list === tabs.list) return;
-	tabs.list = list;
-	save();
+/** The page showing is now `url`: the tab showing follows, or a new one opens when it is held (see `visited`). */
+export function visit(url: string, held: (t: Tab) => boolean) {
+	const r = visited(tabs.list, tabs.active, url, held, newId());
+	set(r.list, r.active);
 }
 
-export const openTab = (tab: OpenTab) => set(opened(tabs.list, tab));
+/** Shows `id`; the caller goes to its address. */
+export const activate = (id: string) => set(tabs.list, id);
 
-/** Names an open tab; never opens one (see `retitled`). */
-export const retitleTab = (tab: OpenTab) => set(retitled(tabs.list, tab));
+/** A new tab at `url` beside the one showing, which keeps showing. */
+export const openBeside = (url: string) => set(openedBeside(tabs.list, tabs.active, url, newId()));
 
-/** Keeps a preview tab (the reader acted in it), or marks work finished in it; see `updated`. */
-export const updateTab = (key: string, change: { preview?: boolean; fresh?: boolean }) => set(updated(tabs.list, key, change));
+/** A new tab showing `url`, at the end; the caller goes there. */
+export function openNew(url: string) {
+	const id = newId();
+	set([...tabs.list, { id, url, title: '' }], id);
+}
 
-/** Closes `key`; returns the tab to show instead when it was the one showing (see `closed`). */
-export function closeTab(key: string, current: string | null): OpenTab | null | undefined {
-	const result = closed(tabs.list, key, current);
-	tabs.list = result.list;
-	save();
-	return result.next;
+export const updateTab = (id: string, change: Partial<Pick<Tab, 'title' | 'fresh'>>) => set(updated(tabs.list, id, change));
+
+export const pin = (id: string) => set(pinned(tabs.list, id));
+
+export const unpin = (id: string) => set(unpinned(tabs.list, id));
+
+/** Closes the tabs `close` picks (never a pinned one); returns the tab to show next, or null when none is left. */
+export function closeTabs(close: (t: Tab) => boolean): Tab | null {
+	const r = closed(tabs.list, close, tabs.active);
+	set(r.list, r.next ?? '');
+	return r.list.find((t) => t.id === r.next) ?? null;
 }

@@ -35,8 +35,18 @@ export default defineConfig(
 		}
 	},
 	{
-		// Override or add rule settings here, such as:
-		// 'svelte/button-has-type': 'error'
-		rules: {}
+		// The OS's select and checkbox ignore the theme: the design system's SelectField, CheckboxField (a switch) and
+		// Checkbox (a list's tick) wrap them. They kept coming back one screen at a time, so the linter refuses them.
+		files: ['**/*.svelte'],
+		rules: {
+			'no-restricted-syntax': [
+				'error',
+				{ selector: "SvelteElement[kind='html'][name.name='select']", message: 'Use SelectField from @anvil/design-system, not a native <select>.' },
+				{
+					selector: "SvelteElement[kind='html'][name.name='input']:has(SvelteAttribute[key.name='type'] > SvelteLiteral[value='checkbox'])",
+					message: 'Use Checkbox or CheckboxField from @anvil/design-system, not a native checkbox.'
+				}
+			]
+		}
 	}
 );

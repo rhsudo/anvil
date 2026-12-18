@@ -17,7 +17,7 @@
     @apply bg-background text-foreground antialiased;
     font-family: var(--font-sans);
     font-size: var(--type-body);
-    line-height: 1.55;
+    line-height: 1.45;
   }
 
   .tabular,
@@ -43,6 +43,10 @@
   }
   .anvil-markdown > :first-child {
     margin-top: 0;
+  }
+  /* A task list's boxes: the app's one switch. Read-only here, so not dimmed. */
+  .anvil-markdown input[type='checkbox'] {
+    @apply ds-switch mr-1.5 align-[-3px] disabled:cursor-default disabled:opacity-100;
   }
   .anvil-markdown :is(p, ul, ol, blockquote, table, pre) {
     margin: 0.75em 0;

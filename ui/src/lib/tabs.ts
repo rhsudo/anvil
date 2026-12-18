@@ -1,84 +1,166 @@
-// The tab strip's tabs: open pull requests and local reviews, which are open, in what order, and which to show when one
-// closes. Plain functions over a list, so the rules are tested without a browser (tabs.test.ts); tabs.svelte.ts holds
-// the state.
+// The tab strip: every tab is a page of the app, as a browser's are. A visit changes the tab showing; a pinned tab
+// stays on its page, so a visit from it opens in a new tab beside it, and it closes only once unpinned. Plain functions
+// over a list, so the rules are tested without a browser (tabs.test.ts); tabs.svelte.ts holds the state.
 
-export interface OpenPr {
-	/** `owner/name`. */
-	repo: string;
-	number: number;
-	/** Empty until the PR's page has loaded it. */
+export interface Tab {
+	id: string;
+	/** Path and query: the page as it was last left (a PR's sub-tab, a review's mode). */
+	url: string;
+	/** The page's own title; empty until it has loaded (then `pageName` names it). */
 	title: string;
-	/** The page's query (`tab=review`), so the tab returns to the sub-tab it was left on. */
-	query?: string;
-	/** A preview: the next tab opened by a visit replaces it, until the reader acts in it. */
-	preview?: boolean;
+	pinned?: boolean;
 	/** Work finished here while another tab showed (a guide or a review); cleared when the tab shows. */
 	fresh?: boolean;
 }
 
-/** A local review: one tab per checkout folder, showing the review as it was last left (its compare mode and base). */
-export interface OpenLocal {
-	path: string;
-	/** The review's query (`path=…&mode=…`), so the tab returns to the review as it was last left. */
-	query: string;
-	/** "branch · folder"; empty until the review has loaded. */
-	title: string;
-	preview?: boolean;
-	fresh?: boolean;
+const ORIGIN = 'http://x';
+
+/** What names a page apart from its view: another issue, goal, folder or Local PR (`n`) is another page; another
+ * sub-tab is not. */
+const IDENTITY = ['id', 'path', 'key', 'project', 'n'];
+
+/** Whether `a` and `b` are the same page (a PR's sub-tab or a review's mode may differ). */
+export function samePage(a: string, b: string): boolean {
+	const x = new URL(a, ORIGIN);
+	const y = new URL(b, ORIGIN);
+	return x.pathname === y.pathname && IDENTITY.every((k) => x.searchParams.get(k) === y.searchParams.get(k));
 }
 
-export type OpenTab = OpenPr | OpenLocal;
+const NAMES: Record<string, string> = {
+	'/': 'Settings',
+	'/inbox': 'Inbox',
+	'/overview': 'Overview',
+	'/queue': 'Pull requests',
+	'/issues': 'Issues',
+	'/goals': 'Goals',
+	'/work': 'Work queue',
+	'/lanes': 'Initiatives',
+	'/local': 'Local',
+	'/local/review': 'Local review',
+	'/local/terminal': 'Session'
+};
 
-/** A tab's identity: a PR by repository and number (numbers restart at 1 in each), a local review by its folder. */
-export const tabKey = (t: Pick<OpenPr, 'repo' | 'number'> | Pick<OpenLocal, 'path'>) => ('path' in t ? `local:${t.path}` : `${t.repo}#${t.number}`);
+/** The address a tab keeps for the page at `url`: without a one-off `terminal` (the terminal page's Collapse adds it to
+ * a local review; kept, it would reopen a panel closed since). */
+export function tabUrl(url: string): string {
+	const u = new URL(url, ORIGIN);
+	if (!u.searchParams.has('terminal')) return url;
+	u.searchParams.delete('terminal');
+	return u.pathname + u.search;
+}
 
-/** The list with `tab` open: added at the end when new, its place kept. A new preview takes the old preview's place
- * instead. A known title (and an address) replaces the old one; an empty title never erases one. An open tab stays a
- * preview only while each visit is one and its address holds: a changed address (another sub-tab, mode or base) is the
- * reader acting in it. `preview` and `fresh` left out keep what the tab had. */
-export function opened(list: OpenTab[], tab: OpenTab): OpenTab[] {
-	const at = list.findIndex((t) => tabKey(t) === tabKey(tab));
-	if (at < 0) {
-		const p = tab.preview ? list.findIndex((t) => t.preview) : -1;
-		return p < 0 ? [...list, tab] : list.map((t, i) => (i === p ? tab : t));
+/** A tab's name before its page has titled it, from its address. */
+export function pageName(url: string): string {
+	const { pathname } = new URL(url, ORIGIN);
+	const pr = /^\/pr\/([^/]+)\/([^/]+)\/(\d+)$/.exec(pathname);
+	if (pr) return `${decodeURIComponent(pr[2])} #${pr[3]}`;
+	return NAMES[pathname] ?? pathname.split('/').filter(Boolean).pop() ?? 'Anvil';
+}
+
+/** Where a new tab beside the one at `at` goes: right after it, or after the pinned ones when it is pinned. */
+const besideAt = (list: Tab[], at: number) => (at < 0 ? list.length : list[at].pinned ? list.filter((t) => t.pinned).length : at + 1);
+
+const inserted = (list: Tab[], where: number, tab: Tab) => [...list.slice(0, where), tab, ...list.slice(where)];
+
+/**
+ * The reader visited `url` while `active` showed. The tab showing follows the visit, unless it is held (pinned, or a
+ * review runs in it) and the visit leaves its page: then the visit opens in a new tab beside it. Returns the list and
+ * the tab now showing.
+ */
+export function visited(list: Tab[], active: string, url: string, held: (t: Tab) => boolean, newId: string): { list: Tab[]; active: string } {
+	const at = list.findIndex((t) => t.id === active);
+	const tab = at < 0 ? undefined : list[at];
+	if (tab?.url === url) return { list, active };
+	if (tab && (samePage(tab.url, url) || !held(tab))) {
+		const title = samePage(tab.url, url) ? tab.title : '';
+		return { list: list.map((t, i) => (i === at ? { ...t, url, title } : t)), active };
 	}
-	const old = list[at];
-	const moved = 'query' in tab && tab.query !== undefined && 'query' in old && old.query !== undefined && tab.query !== old.query;
-	const next: OpenTab = { ...old, ...tab, title: tab.title || old.title };
-	// Flags are kept only when set, so a tab that never was a preview reads as it did before.
-	const preview = tab.preview === undefined ? old.preview : !!old.preview && tab.preview && !moved;
-	const fresh = tab.fresh ?? old.fresh;
-	delete next.preview;
-	delete next.fresh;
-	if (preview) next.preview = true;
-	if (fresh) next.fresh = true;
-	if (JSON.stringify(next) === JSON.stringify(old)) return list;
-	return list.map((t, i) => (i === at ? next : t));
+	return { list: inserted(list, besideAt(list, at), { id: newId, url, title: '' }), active: newId };
 }
 
-/** The list with `pr`'s title known, when its tab is open. A closed tab stays closed: a page that finishes loading
- * just after its tab was closed must not bring the tab back. */
-export function retitled(list: OpenTab[], tab: OpenTab): OpenTab[] {
-	return list.some((t) => tabKey(t) === tabKey(tab)) ? opened(list, tab) : list;
-}
+/** `url` in a new tab beside `active`, which keeps showing (a ⌘-click or middle-click on a link). */
+export const openedBeside = (list: Tab[], active: string, url: string, newId: string): Tab[] =>
+	inserted(
+		list,
+		besideAt(
+			list,
+			list.findIndex((t) => t.id === active)
+		),
+		{ id: newId, url, title: '' }
+	);
 
-/** The list with `key` changed by `change` (a preview kept, work marked fresh), or the same list when nothing differs. */
-export function updated(list: OpenTab[], key: string, change: { preview?: boolean; fresh?: boolean }): OpenTab[] {
-	const at = list.findIndex((t) => tabKey(t) === key);
+/** The list with `id` changed (its title learnt, work marked fresh), or the same list when nothing differs. */
+export function updated(list: Tab[], id: string, change: Partial<Pick<Tab, 'title' | 'fresh'>>): Tab[] {
+	const at = list.findIndex((t) => t.id === id);
 	if (at < 0) return list;
 	const old = list[at];
 	const next = { ...old, ...change };
-	return !!next.preview === !!old.preview && !!next.fresh === !!old.fresh ? list : list.map((t, i) => (i === at ? next : t));
+	if (!next.fresh) delete next.fresh;
+	return next.title === old.title && !!next.fresh === !!old.fresh ? list : list.map((t, i) => (i === at ? next : t));
+}
+
+/** Pins `id`: it joins the pinned tabs on the left and stays on its page (a visit from it opens a new tab). */
+export function pinned(list: Tab[], id: string): Tab[] {
+	const tab = list.find((t) => t.id === id);
+	if (!tab || tab.pinned) return list;
+	const rest = list.filter((t) => t.id !== id);
+	return inserted(rest, rest.filter((t) => t.pinned).length, { ...tab, pinned: true });
+}
+
+/** Unpins `id`: it becomes the first ordinary tab, which can be closed. */
+export function unpinned(list: Tab[], id: string): Tab[] {
+	const tab = list.find((t) => t.id === id);
+	if (!tab?.pinned) return list;
+	const next: Tab = { ...tab };
+	delete next.pinned;
+	const rest = list.filter((t) => t.id !== id);
+	return inserted(rest, rest.filter((t) => t.pinned).length, next);
 }
 
 /**
- * The list without `key`, and where to go: `next` is undefined when the closed tab was not the one showing, the
- * neighbour that takes its place (the one after it, else the one before) when it was, and null when none is left.
+ * The list without the tabs `close` picks (never a pinned one), and what shows next: `active` when it stays, else its
+ * neighbour (the next ordinary tab, else the one before), else the last pinned tab. With nothing left, `next` is null:
+ * the caller opens a new tab.
  */
-export function closed(list: OpenTab[], key: string, current: string | null): { list: OpenTab[]; next: OpenTab | null | undefined } {
-	const at = list.findIndex((t) => tabKey(t) === key);
-	if (at < 0) return { list, next: undefined };
-	const rest = list.filter((_, i) => i !== at);
-	if (key !== current) return { list: rest, next: undefined };
-	return { list: rest, next: rest[at] ?? rest[at - 1] ?? null };
+export function closed(list: Tab[], close: (t: Tab) => boolean, active: string): { list: Tab[]; next: string | null } {
+	const shut = (t: Tab) => !t.pinned && close(t);
+	const rest = list.filter((t) => !shut(t));
+	if (rest.some((t) => t.id === active)) return { list: rest, next: active };
+	const at = list.findIndex((t) => t.id === active);
+	const stays = (t: Tab) => !shut(t) && !t.pinned;
+	const after = list.slice(at + 1).find(stays);
+	const before = list.slice(0, Math.max(at, 0)).findLast(stays);
+	return { list: rest, next: (after ?? before ?? rest.findLast((t) => t.pinned))?.id ?? null };
 }
+
+/** A saved list (this shape, or the older pull request and local review tabs), cleaned: a damaged entry is dropped,
+ * and the pinned tabs come first. */
+export function parseTabs(raw: unknown, newId: () => string): Tab[] {
+	if (!Array.isArray(raw)) return [];
+	const list = raw.flatMap((t: unknown): Tab[] => {
+		if (typeof t !== 'object' || t === null) return [];
+		const o = t as Record<string, unknown>;
+		const title = typeof o.title === 'string' ? o.title : '';
+		if (typeof o.id === 'string' && typeof o.url === 'string' && o.url.startsWith('/') && !o.url.startsWith('//'))
+			return [{ id: o.id, url: o.url, title, ...(o.pinned === true ? { pinned: true } : {}) }];
+		// Before every page had a tab: a local review by its folder, a PR by its repository and number.
+		const query = typeof o.query === 'string' && o.query ? `?${o.query}` : '';
+		if (typeof o.path === 'string') return [{ id: newId(), url: `/local/review${query}`, title }];
+		if (typeof o.repo === 'string' && typeof o.number === 'number') return [{ id: newId(), url: `/pr/${o.repo}/${o.number}${query}`, title }];
+		return [];
+	});
+	return [...list.filter((t) => t.pinned), ...list.filter((t) => !t.pinned)];
+}
+
+/** What a tab's dot reads its work by: a PR by its repository and number, a local review by its folder. */
+export function workKey(url: string): string | null {
+	const u = new URL(url, ORIGIN);
+	if (u.pathname === '/local/review') return `local:${u.searchParams.get('path') ?? ''}`;
+	if (u.pathname === '/local/pr') return `local:${u.searchParams.get('path') ?? ''}#${u.searchParams.get('n') ?? ''}`;
+	const pr = /^\/pr\/([^/]+)\/([^/]+)\/(\d+)$/.exec(u.pathname);
+	return pr ? `${decodeURIComponent(pr[1])}/${decodeURIComponent(pr[2])}#${pr[3]}` : null;
+}
+
+/** A PR's work key, by repository and number; a local review's, by folder; a Local PR's, by folder and number. */
+export const tabKey = (t: { repo: string; number: number } | { path: string; number?: number }) =>
+	'path' in t ? `local:${t.path}${t.number ? `#${t.number}` : ''}` : `${t.repo}#${t.number}`;

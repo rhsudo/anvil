@@ -16,7 +16,7 @@
 	import type { ItsaplanLink as Link } from '../../client/anvil/v1/itsaplan_pb.ts';
 	import NewIssue from '#lib/NewIssue.svelte';
 	import NewTerminal from '#lib/NewTerminal.svelte';
-	import { Banner, btn, CheckboxField, Icon, input, Menu, PaneTitle, TextArea, Toolbar } from '@anvil/design-system';
+	import { Banner, btn, Checkbox, Icon, IconButton, input, Menu, PaneTitle, TextArea, Toolbar } from '@anvil/design-system';
 	import { starred, toggleStar } from '#lib/starred.svelte.ts';
 	import { sessions, showInDock } from '#lib/terminals.svelte.ts';
 	import type { LocalRepo, RemotePush, Worktree } from '../../client/anvil/v1/local_pb.ts';
@@ -184,7 +184,7 @@
 
 				{#each repos as r (r.path)}
 					<section aria-label={r.name}>
-						<header class="flex h-8 items-center gap-2.5 border-b border-border bg-[var(--ds-panel)] px-3">
+						<header class="flex h-11 items-center gap-2.5 border-b border-border bg-[var(--ds-panel)] px-3">
 							<button
 								type="button"
 								class="-mr-1 flex-none rounded-[var(--ds-radius)] p-0.5 hover:bg-muted {starred.paths.includes(r.path) ? 'text-[var(--ds-warning)]' : 'text-muted-foreground'}"
@@ -195,32 +195,31 @@
 							>
 							<h2 class="m-0 font-sans text-[13px] font-medium text-foreground">{r.name}</h2>
 							<span class="min-w-0 truncate font-mono text-[12px] text-muted-foreground" title={r.path}>{r.path}</span>
-							<span class="ml-auto flex flex-none items-center gap-0.5">
-								<a class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" href="{resolve('/goals')}#{encodeURIComponent(r.path)}">{openIn(r.path)} open {openIn(r.path) === 1 ? 'issue' : 'issues'}</a>
-								<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-45" onclick={() => openPr(r)} aria-label="Open PR in {r.name}">Open PR</button>
-								<span class="px-1.5">
-									<CheckboxField
-										layout="row"
-										label="Always sync"
-										help="Off: push when you ask"
-										checked={r.alwaysSync}
-										disabled={busy}
-										onchange={(always: boolean) => run(() => local.setAlwaysSync({ path: r.path, always }).then(() => {}))}
-									/>
-								</span>
-								<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-45" onclick={() => (starting = `issue:${r.path}`)} aria-label="New issue in {r.name}">New issue</button>
-								<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-45" onclick={() => (starting = `repo:${r.path}`)} aria-label="New session in {r.name}">New session</button>
+							<span class="ml-auto flex flex-none items-center gap-2">
+								<a class="mr-1 font-sans text-[12px] text-muted-foreground hover:text-foreground hover:underline" href="{resolve('/issues')}#{encodeURIComponent(r.path)}">{openIn(r.path)} open {openIn(r.path) === 1 ? 'issue' : 'issues'}</a>
+								<button type="button" class={btn('ghost')} onclick={() => (starting = `repo:${r.path}`)} aria-label="New session in {r.name}">New session</button>
+								<button type="button" class={btn('ghost')} onclick={() => (starting = `issue:${r.path}`)} aria-label="New issue in {r.name}">New issue</button>
+								<button type="button" class={btn('ghost')} onclick={() => openPr(r)} aria-label="Open PR in {r.name}">Open PR</button>
 								{#if itsaplan.status?.signedIn}<ItsaplanLink path={r.path} name={r.name} link={links.find((l) => l.path === r.path)} onchange={loadLinks} />{/if}
-								<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-45" disabled={busy} onclick={() => run(() => local.removeRepo({ path: r.path }).then(() => {}))}>Remove</button>
+								<IconButton icon="trash" label="Remove {r.name} from Anvil (its folder stays)" disabled={busy} onclick={() => run(() => local.removeRepo({ path: r.path }).then(() => {}))} />
 							</span>
 						</header>
-						<div class="flex min-h-7 items-center gap-3 border-b border-[var(--ds-line)] px-3 font-sans text-[12px] text-muted-foreground" data-testid="remotes">
+						<div class="flex min-h-10 items-center gap-3 border-b border-[var(--ds-line)] px-3 font-sans text-[12px] text-muted-foreground" data-testid="remotes">
 							{#each r.remotes as m (m.name)}<span class="text-foreground" title={m.url}>{m.name}</span>{:else}<span>No remote · Local only</span>{/each}
 							<span>PRs: {r.forgejoRepo ? `Forgejo · ${r.forgejoRepo}` : 'Local'}</span>
+							{#if r.remotes.length}
+								<Checkbox
+									class="ml-auto gap-1.5 text-[12px]"
+									title="On: Anvil pushes the base and open PR branches as they change. Off: push when you ask."
+									checked={r.alwaysSync}
+									disabled={busy}
+									onchange={(always: boolean) => run(() => local.setAlwaysSync({ path: r.path, always }).then(() => {}))}>Always sync</Checkbox
+								>
+							{/if}
 							{#if r.remotes.length === 1}
-								<button type="button" class="{btn('ghost')} ml-auto" disabled={busy} onclick={() => push(r, [r.remotes[0].name])}>Push to {r.remotes[0].name}</button>
+								<button type="button" class="{btn('ghost')}" disabled={busy} onclick={() => push(r, [r.remotes[0].name])}>Push to {r.remotes[0].name}</button>
 							{:else if r.remotes.length}
-								<button type="button" class="{btn('ghost')} ml-auto" bind:this={pushAnchors[r.path]} aria-haspopup="menu" disabled={busy} onclick={() => (pushing = r.path)}>Push</button>
+								<button type="button" class={btn('ghost')} bind:this={pushAnchors[r.path]} aria-haspopup="menu" disabled={busy} onclick={() => (pushing = r.path)}>Push</button>
 								<Menu bind:open={() => pushing === r.path, (o) => (pushing = o ? r.path : '')} anchor={pushAnchors[r.path]} align="end" items={pushItems(r)} />
 							{/if}
 						</div>

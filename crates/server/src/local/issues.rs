@@ -1658,17 +1658,31 @@ impl Db {
         .await?;
         Ok(rows
             .into_iter()
-            .map(
-                |(at_ms, actor, actor_ref, action, from_json, to_json)| IssueEvent {
+            .map(|(at_ms, actor, actor_ref, action, from_json, to_json)| {
+                // A comment reads as markdown, as the issue's body does.
+                let body_html = if action == "comment" {
+                    serde_json::from_str::<serde_json::Value>(&to_json)
+                        .ok()
+                        .and_then(|v| {
+                            v["body"]
+                                .as_str()
+                                .map(|b| anvil_core::markdown::render(b, &Default::default(), 3))
+                        })
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                IssueEvent {
                     at_ms,
                     actor,
                     actor_ref,
                     action,
                     from_json,
                     to_json,
+                    body_html,
                     ..Default::default()
-                },
-            )
+                }
+            })
             .collect())
     }
 
@@ -1765,10 +1779,11 @@ impl Db {
             .fetch_optional(&mut *tx)
             .await?;
         }
+        // Any other session in a worktree (a plan, review or ordinary one) files it under the worktree's repository.
         let (mut goal, mut group_n, cwd) = match (group, setup) {
             (Some((g, n, cwd)), _) => (Some(g), Some(n), cwd),
-            (None, Some(g)) => (Some(g), None, n.cwd.clone()),
-            (None, None) => (None, None, n.cwd.clone()),
+            (None, Some(g)) => (Some(g), None, repo.clone()),
+            (None, None) => (None, None, repo.clone()),
         };
         let named = n.goal.trim();
         if !named.is_empty() && goal.as_deref() != Some(named) {

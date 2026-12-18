@@ -35,28 +35,33 @@
 			busy = false;
 		}
 	}
-	const row = 'grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-4';
-	const label = 'font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground';
+	const row = 'grid min-h-8 grid-cols-[76px_minmax(0,1fr)] items-center gap-x-3';
+	/** The moves: quiet text buttons beside the state, not boxes. */
+	const moveBtn = `${btn('ghost')} h-7 px-2.5`;
+	const label = 'text-[13px] text-muted-foreground';
 </script>
 
 <div class="flex flex-col gap-2.5" role="group" aria-label="Issue state">
-	<div class={row}>
-		<span class={label}>State</span>
-		<div class="flex flex-wrap items-center gap-2">
-			<span class={pill(tones[issue.state])} data-testid="issue-state">{issue.state.replaceAll('_', ' ')}</span>
+	<div class="{row} items-start">
+		<span class="{label} leading-8">State</span>
+		<div class="flex flex-wrap items-center gap-1">
+			<span class="{pill(tones[issue.state])} my-1 mr-1" data-testid="issue-state">{issue.state.replaceAll('_', ' ')}</span>
+			<!-- The moves on a line of their own under the state, aligned with it. -->
+			<span class="flex basis-full flex-wrap gap-1.5 pt-1">
 			{#if issue.state === 'open'}
-				<button type="button" class={btn()} disabled={busy} onclick={() => move('in_progress')}>Start work</button>
+				<button type="button" class={moveBtn} disabled={busy} onclick={() => move('in_progress')}>Start work</button>
 			{/if}
 			{#if issue.state === 'open' || issue.state === 'in_progress'}
-				<button type="button" class={btn()} aria-pressed={pending === 'closed'} disabled={busy} onclick={() => (pending = pending === 'closed' ? '' : 'closed')}>Close…</button>
-				<button type="button" class={btn()} aria-pressed={pending === 'parked'} disabled={busy} onclick={() => (pending = pending === 'parked' ? '' : 'parked')}>Park…</button>
+				<button type="button" class={moveBtn} aria-pressed={pending === 'closed'} disabled={busy} onclick={() => (pending = pending === 'closed' ? '' : 'closed')}>Close…</button>
+				<button type="button" class={moveBtn} aria-pressed={pending === 'parked'} disabled={busy} onclick={() => (pending = pending === 'parked' ? '' : 'parked')}>Park…</button>
 			{:else}
-				<button type="button" class={btn()} disabled={busy} onclick={() => move('open')}>Reopen</button>
+				<button type="button" class={moveBtn} disabled={busy} onclick={() => move('open')}>Reopen</button>
 			{/if}
+			</span>
 		</div>
 	</div>
 	{#if pending && (issue.state === 'open' || issue.state === 'in_progress')}
-		<div class="grid grid-cols-[88px_minmax(0,1fr)] gap-x-4">
+		<div class="grid grid-cols-[76px_minmax(0,1fr)] gap-x-3">
 			<span class="{label} pt-2">{pending === 'closed' ? 'Evidence' : 'Reason'}</span>
 			<div class="flex flex-col gap-2">
 				<Editor
@@ -74,5 +79,5 @@
 			</div>
 		</div>
 	{/if}
-	{#if error}<p role="alert" class="m-0 pl-[104px] text-[var(--ds-danger)]">{error}</p>{/if}
+	{#if error}<p role="alert" class="m-0 pl-[88px] text-[var(--ds-danger)]">{error}</p>{/if}
 </div>

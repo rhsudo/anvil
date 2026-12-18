@@ -6,7 +6,6 @@
 <script lang="ts">
 	import { Banner, PRTabs, SelectField, Spinner, toolbar, toolbarSpacer, toolbarTitle } from '@anvil/design-system';
 	import { onMount, untrack } from 'svelte';
-	import { SvelteURLSearchParams } from 'svelte/reactivity';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
@@ -17,7 +16,6 @@
 	import CommitsTab from '#lib/CommitsTab.svelte';
 	import GuideTab from '#lib/GuideTab.svelte';
 	import { loadThreads } from '#lib/comments.svelte.ts';
-	import { openTab, retitleTab } from '#lib/tabs.svelte.ts';
 	import { folderName } from '#lib/terminals.svelte.ts';
 	import ReviewTab from '#lib/ReviewTab.svelte';
 	import WorkbenchPane from '#lib/WorkbenchPane.svelte';
@@ -34,27 +32,6 @@
 		return { owner: '', repo: '', index: 0, local: { path, mode, base } };
 	});
 	const workspace = $derived(prRef.local!);
-
-	// The tab strip holds this review: one tab per folder, opened on arrival and kept at the address last shown (its
-	// compare mode, base and tab), then named "branch · folder" once loaded. Naming never reopens a closed tab.
-	// The address the tab returns to. The terminal page's Collapse adds `terminal`, a one-off: kept, it would reopen
-	// a panel closed since.
-	const tabQuery = $derived.by(() => {
-		const params = new SvelteURLSearchParams(page.url.search);
-		params.delete('terminal');
-		return params.toString();
-	});
-	$effect(() => {
-		const path = workspace.path;
-		const query = tabQuery;
-		// A visit opens a preview; another view of it (mode, base, sub-tab) keeps it (tabs.ts, `opened`).
-		if (path) untrack(() => openTab({ path, query, title: '', preview: true }));
-	});
-	$effect(() => {
-		// Only this folder's detail names it: on a switch the last folder's is still held until the load clears it.
-		const branch = loadedPath === workspace.path ? (detail?.pr?.headBranch ?? '') : '';
-		untrack(() => retitleTab({ path: workspace.path, query: tabQuery, title: branch ? `${branch} · ${folderName(workspace.path)}` : '' }));
-	});
 
 	let detail = $state<GetPrResponse>();
 	/** The folder `detail` was read from. */
@@ -162,7 +139,9 @@
 	]);
 </script>
 
-<svelte:head><title>{p?.title ?? 'Local review'} · Anvil</title></svelte:head>
+<!-- Its tab's name too: "branch · folder". Only this folder's detail names it: on a switch the last folder's is held
+     until the load clears it. -->
+<svelte:head><title>{loadedPath === workspace.path && detail?.pr?.headBranch ? `${detail.pr.headBranch} · ${folderName(workspace.path)}` : 'Local review'} · Anvil</title></svelte:head>
 
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)]">
 	<div class="flex min-h-0 min-w-0 flex-col">

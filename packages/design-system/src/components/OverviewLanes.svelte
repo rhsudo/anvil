@@ -36,7 +36,7 @@
 	} = $props();
 
 	let parkedOpen = $state<Record<string, boolean>>({});
-	const band = 'h-8 border-y border-border bg-[var(--ds-panel)] px-2.5 text-left font-mono text-[10px] font-medium uppercase leading-none tracking-[.07em] text-foreground';
+	const band = 'h-8 border-y border-border bg-[var(--ds-panel)] px-2.5 text-left font-sans text-[12px] font-medium leading-none text-foreground';
 	const words = 'font-sans text-[12px] font-normal normal-case tracking-normal text-muted-foreground';
 	const COLS = 6;
 </script>
@@ -75,7 +75,7 @@
 				<span class="flex items-center gap-2">
 					<span id="lane-{lane.id}-heading" role="heading" aria-level="2">
 						{#if toggle && lane.rows.length}
-							<button type="button" class="border-0 bg-transparent p-0 uppercase {focusRing}" aria-expanded={open} onclick={toggle}>{open ? '▾' : '▸'} {lane.label}</button>
+							<button type="button" class="border-0 bg-transparent p-0 {focusRing}" aria-expanded={open} onclick={toggle}>{open ? '▾' : '▸'} {lane.label}</button>
 						{:else}{lane.label}{/if}
 					</span>
 					{#if lane.rows.length}

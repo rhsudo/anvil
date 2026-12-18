@@ -8,7 +8,7 @@
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
 	import { terminal } from './api.ts';
-	import { sessionName, sessionPlace, sessions, showInDock } from './terminals.svelte.ts';
+	import { dismissable, sessionName, sessionPlace, sessions, showInDock } from './terminals.svelte.ts';
 	import { waiting } from './issues.svelte.ts';
 	import { btn, PaneTitle } from '@anvil/design-system';
 
@@ -24,7 +24,6 @@
 		}
 	}
 	const when = (iso: string) => (iso ? new Date(iso).toLocaleString() : '');
-	const settled = (state: string) => !state || state === 'closed' || state === 'cancelled';
 </script>
 
 <!-- A pane in the dock, in place of a terminal: its title row, then the sessions scroll. -->
@@ -61,7 +60,7 @@
 							{#if !s.state}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => act(() => terminal.stopTerminal({ id: s.id }))}>Stop</button>{/if}
 						{:else}
 							{#if s.resumable}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => act(() => terminal.resumeTerminal({ id: s.id }))}>Resume</button>{/if}
-							{#if settled(s.state)}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => act(() => terminal.dismissTerminal({ id: s.id }))}>Dismiss</button>{/if}
+							{#if dismissable(s)}<button type="button" class="rounded-[var(--ds-radius)] px-1.5 font-sans text-[12px] text-muted-foreground hover:bg-muted hover:text-foreground" onclick={() => act(() => terminal.dismissTerminal({ id: s.id }))}>Dismiss</button>{/if}
 						{/if}
 					</div>
 					{#if waiting(s.id)}<span class="font-sans text-[12px] font-medium text-[var(--ds-warning)]">waiting for you</span>{/if}

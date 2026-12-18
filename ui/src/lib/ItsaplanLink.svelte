@@ -5,7 +5,7 @@
 -->
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import { btn } from '@anvil/design-system';
+	import { btn, SelectField } from '@anvil/design-system';
 	import { itsaplan as api } from './api.ts';
 	import { reason } from './itsaplan.svelte.ts';
 	import type { ItsaplanLink, ItsaplanProject } from '../client/anvil/v1/itsaplan_pb.ts';
@@ -56,12 +56,14 @@
 	<a class={small} href="{resolve('/itsaplan/project')}?key={encodeURIComponent(link.project.ref)}" title="Linked to itsaplan's {link.project.name}">itsaplan {link.project.key}</a>
 	<button type="button" class={small} disabled={busy} onclick={unlink} aria-label="Unlink {name} from itsaplan">Unlink</button>
 {:else if choosing}
-	<select class="rounded-[var(--ds-radius)] border border-border bg-card px-1 font-sans text-[12px]" bind:value={chosen} aria-label="itsaplan project for {name}">
-		<option value="" disabled>Choose a project…</option>
-		{#each projects as p, i (p.id)}
-			<option value={p.ref}>{p.key} · {p.name}{i === 0 && matched ? ' (this repository)' : ''}</option>
-		{/each}
-	</select>
+	<div class="w-64">
+		<SelectField
+			compact
+			ariaLabel="itsaplan project for {name}"
+			bind:value={chosen}
+			options={[{ value: '', label: 'Choose a project…', disabled: true }, ...projects.map((p, i) => ({ value: p.ref, label: `${p.key} · ${p.name}${i === 0 && matched ? ' (this repository)' : ''}` }))]}
+		/>
+	</div>
 	<button type="button" class={btn('primary')} disabled={busy || !chosen} onclick={confirm}>Link</button>
 	<button type="button" class={small} onclick={() => (choosing = false)}>Cancel</button>
 {:else}

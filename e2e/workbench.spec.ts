@@ -194,9 +194,9 @@ test('switch folders: another tab reopens the one workbench on its folder; going
 	const wb = page.frameLocator('iframe[title="Workbench"]');
 	const editorTab = (name: string) => wb.locator('.tabs-container .tab', { hasText: name });
 
-	// Both folders' tabs, kept (not previews, which the next folder would replace).
+	// Each folder in its own tab.
 	await openWorkbench(page, a);
-	await tab(a).dblclick();
+	await page.getByRole('button', { name: 'New tab' }).click();
 	await openWorkbench(page, b);
 	await tab(b).dblclick();
 	await expect(wb.getByRole('treeitem', { name: 'only-b.txt' })).toBeVisible();

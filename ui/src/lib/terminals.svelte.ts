@@ -5,6 +5,7 @@ import { terminal } from './api.ts';
 import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 import { proposals } from './issues.svelte.ts';
 import { inboxList } from './inbox.svelte.ts';
+import { detach, insert, keepsTab, newTab, parseTabs, sessionsOf, settle, type Side, type Tab } from './consoleLayout.ts';
 
 export const sessions = $state({
 	list: [] as TerminalSession[],
@@ -19,6 +20,8 @@ export async function watchTerminals(signal: AbortSignal) {
 			for await (const r of terminal.watchTerminals({}, { signal })) {
 				sessions.list = r.sessions;
 				sessions.problem = r.helperProblem;
+				loaded = true;
+				settleConsole();
 				proposals.list = r.proposals;
 				inboxList.threads = r.inbox?.threads ?? [];
 				inboxList.waiting = r.inbox?.waiting ?? 0;
@@ -59,33 +62,70 @@ export function socketToken(fresh = false) {
 }
 
 const DOCK = 'anvil.repoPanel.open';
-// The pick survives a reload of the window, not a restart: a session it names may have ended, and then the dock falls back.
-const PICK = 'anvil.dock.pick';
-const saved = (key: string) => globalThis.sessionStorage?.getItem(`${PICK}.${key}`) ?? '';
-const savePick = () => {
-	sessionStorage.setItem(`${PICK}.shown`, dock.shown);
-	sessionStorage.setItem(`${PICK}.for`, dock.pickedFor);
-	sessionStorage.setItem(`${PICK}.split`, dock.split);
-};
-/** The terminal dock, the right panel on every page: open or not, and the session the reader picked in it. */
-export const dock = $state({
+const LAYOUT = 'anvil.console.layout';
+const stored = (() => {
+	try {
+		return JSON.parse(globalThis.localStorage?.getItem(LAYOUT) ?? '{}') as { tabs?: unknown; active?: unknown; expanded?: unknown };
+	} catch {
+		return {};
+	}
+})();
+/** The console, the right panel on every page: open or not, expanded over the page or beside it, and its tabs. */
+export const dock: {
+	open: boolean;
+	expanded: boolean;
+	tabs: Tab[];
+	active: string;
+	repo: string;
+	all: boolean;
+	adding: false | 'tab' | Side;
+} = $state({
 	open: globalThis.localStorage?.getItem(DOCK) === '1',
-	/** The picked session's id; empty: the page's repository session. */
-	shown: saved('shown'),
-	/** The repository the pick was made on; empty: the next one a page names. */
-	pickedFor: saved('for'),
-	/** The repository the dock is about (the page's, else the last). */
+	/** Over the whole page, not beside it. */
+	expanded: stored.expanded === true,
+	tabs: parseTabs(stored.tabs),
+	/** The shown tab's key. */
+	active: typeof stored.active === 'string' ? stored.active : '',
+	/** The repository the page is about (the last one named): where a new session starts. */
 	repo: '',
-	/** The dock shows every session, ended ones too, in place of a terminal. */
+	/** The console shows every session, ended ones too, in place of its tabs. */
 	all: false,
-	/** A second session pinned beside the shown one (Split); empty: one session. */
-	split: saved('split')
+	/** The console shows New session in place of its tabs; with a side, the new one joins the shown tab there. */
+	adding: false
 });
+/** Sessions put in a tab before the list has them; `show`: the one to bring forward once it is there. */
+let placed: string[] = [];
+let show = '';
+/** The session list has come once: before it, no tab is judged (every session would look ended). */
+let loaded = false;
 
-/** Pins `id` beside the session the dock shows, or (empty) ends the split. */
-export function splitDock(id: string) {
-	dock.split = id;
-	savePick();
+function save() {
+	localStorage.setItem(LAYOUT, JSON.stringify({ tabs: dock.tabs, active: dock.active, expanded: dock.expanded }));
+}
+
+/** The tabs as the session list allows (an ended session leaves, a new running one gets a tab), then saved. */
+export function settleConsole() {
+	if (!loaded) return;
+	const known = sessions.list.map((s) => s.id);
+	placed = placed.filter((id) => !known.includes(id));
+	dock.tabs = settle(
+		dock.tabs,
+		sessions.list.filter(keepsTab).map((s) => s.id),
+		known,
+		placed
+	);
+	const holder = show && dock.tabs.find((t) => sessionsOf(t.root).includes(show));
+	if (holder) {
+		dock.active = holder.key;
+		holder.focus = show;
+		show = '';
+	}
+	if (!dock.tabs.some((t) => t.key === dock.active)) dock.active = dock.tabs[0]?.key ?? '';
+	save();
+}
+
+export function saveConsole() {
+	save();
 }
 
 export function setDockOpen(open: boolean) {
@@ -93,18 +133,81 @@ export function setDockOpen(open: boolean) {
 	localStorage.setItem(DOCK, open ? '1' : '0');
 }
 
-/** Shows a session in the dock and opens it (empty: the repository's session). It stays until a page about another repository. */
+export function setExpanded(on: boolean) {
+	dock.expanded = on;
+	save();
+}
+
+/** Opens the console on a session: its tab, with it focused (it gets a tab of its own once the list has it). */
 export function showInDock(id: string) {
 	dock.all = false;
-	dock.shown = id;
-	dock.pickedFor = dock.repo;
-	savePick();
+	dock.adding = false;
+	show = id;
 	setDockOpen(true);
+	settleConsole();
+}
+
+/** `session` joins the shown tab beside its focused session (on `side`), out of whichever tab had it. */
+export function joinShown(session: string, side: Side) {
+	const tab = dock.tabs.find((t) => t.key === dock.active);
+	if (!tab) return showInDock(session);
+	if (!sessions.list.some((s) => s.id === session)) placed = [...placed, session];
+	const target = tab.focus;
+	dock.tabs = detach(dock.tabs, session);
+	const into = dock.tabs.find((t) => t.key === tab.key);
+	if (!into) return;
+	into.root = insert(into.root, target, { session }, side);
+	into.focus = session;
+	dock.active = into.key;
+	dock.adding = false;
+	save();
+}
+
+/** A whole tab joins a session's pane, on `side` of it (a tab dragged onto a terminal's edge). */
+export function joinTab(key: string, target: string, side: Side) {
+	const from = dock.tabs.find((t) => t.key === key);
+	const into = dock.tabs.find((t) => t !== from && sessionsOf(t.root).includes(target));
+	if (!from || !into) return;
+	into.root = insert(into.root, target, from.root, side);
+	dock.tabs = dock.tabs.filter((t) => t !== from);
+	dock.active = into.key;
+	save();
+}
+
+/** The shown group comes apart: each of its sessions in a tab of its own, where the group was. */
+export function unsplit() {
+	const at = dock.tabs.findIndex((t) => t.key === dock.active);
+	if (at < 0) return;
+	const group = dock.tabs[at];
+	const own = sessionsOf(group.root).map((s) => (s === group.focus ? { ...group, root: { session: s } } : newTab({ session: s })));
+	dock.tabs = [...dock.tabs.slice(0, at), ...own, ...dock.tabs.slice(at + 1)];
+	save();
+}
+
+/** One session leaves its group for a tab of its own, beside it. */
+export function separate(session: string) {
+	const at = dock.tabs.findIndex((t) => sessionsOf(t.root).includes(session));
+	if (at < 0) return;
+	const rest = detach([dock.tabs[at]], session);
+	const own = newTab({ session });
+	dock.tabs = [...dock.tabs.slice(0, at), ...rest, own, ...dock.tabs.slice(at + 1)];
+	dock.active = own.key;
+	save();
+}
+
+/** An ended session that can leave the list: not running, and (a purpose session) closed or cancelled. */
+export const dismissable = (s: { running: boolean; state: string }) => !s.running && (!s.state || s.state === 'closed' || s.state === 'cancelled');
+
+/** Dismisses every dismissable session; the first refusal is thrown. */
+export async function dismissEnded() {
+	const failed = (await Promise.allSettled(sessions.list.filter(dismissable).map((s) => terminal.dismissTerminal({ id: s.id })))).find((r) => r.status === 'rejected');
+	if (failed) throw failed.reason;
 }
 
 /** Lists every session in the dock, ended ones too (Local's list until the dock). */
 export function showAllSessions() {
 	dock.all = true;
+	dock.adding = false;
 	setDockOpen(true);
 }
 
@@ -115,10 +218,7 @@ export function openSession(id: string) {
 	void goto(`${resolve('/local/terminal')}?id=${encodeURIComponent(id)}`);
 }
 
-/** The page is about `repo` now: a pick made on another repository gives way to this one's session. */
+/** The page is about `repo` now: a new session starts there. The console's tabs stay as they are. */
 export function dockRepository(repo: string) {
-	if (dock.shown && dock.pickedFor && dock.pickedFor !== repo) dock.shown = '';
-	else if (dock.shown) dock.pickedFor = repo;
-	savePick();
 	dock.repo = repo;
 }

@@ -76,8 +76,8 @@ async function dismissAll(page: Page) {
   if (!(await dock.isVisible())) {
     // A session's own page has no dock: Local has it, folded or open.
     await page.goto("/local");
-    const opener = page.getByRole("button", { name: "Open the terminal dock" });
-    await expect(dock.or(opener)).toBeVisible();
+    const opener = page.getByRole("button", { name: "Open the console" });
+    await expect(dock.filter({ visible: true }).or(opener)).toBeVisible();
     if (await opener.isVisible()) await opener.click();
   }
   await dock.getByRole("button", { name: "Switch session" }).click();
@@ -154,7 +154,7 @@ test("an agent terminal runs in the dock, survives a reload and a second tab, an
 
     // Expand gives it its own page; a second tab there shows the same session, and what one types, both see.
     const expand = (await dock
-      .getByRole("link", { name: "Expand" })
+      .getByRole("link", { name: "Session page" })
       .getAttribute("href"))!;
     const second = await context.newPage();
     await second.goto(expand);
@@ -181,45 +181,77 @@ test("an agent terminal runs in the dock, survives a reload and a second tab, an
     await dock.getByRole("button", { name: "New session" }).click();
     await dock.getByLabel("Shell").check();
     await expect(editor(dock, "First prompt")).toHaveCount(0);
-    await dock.getByRole("button", { name: "Start" }).click();
+    await dock.getByRole("button", { name: "Start", exact: true }).click();
     await expect(
       dock.getByRole("button", { name: "Switch session" }),
     ).toContainText("Shell");
     await expect(page.getByTestId("terminal-count")).toHaveText("terminals 2");
 
-    // Tabs reach each running session in one click; Split pins the shown one and shows another beside it.
+    // Tabs reach each running session in one click. Split right: a running session joins the shown tab, a group of two.
     const tabsRow = dock.getByRole("tablist", { name: "Running sessions" });
     await expect(tabsRow.getByRole("tab")).toHaveCount(2);
     await tabsRow.getByRole("tab", { name: "fix the bug" }).click();
     await expect(
       dock.getByRole("button", { name: "Switch session" }),
     ).toContainText("fix the bug");
-    await dock.getByRole("button", { name: "Split the dock" }).click();
-    await tabsRow.getByRole("tab", { name: "Shell" }).click();
-    const split = dock.getByTestId("dock-split");
+    // Escape closes the Split menu, and the next click opens it again.
+    const splitRight = dock.getByRole("button", { name: "Split right" });
+    await splitRight.click();
+    await expect(page.getByRole("menuitem", { name: /Shell/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(splitRight).toHaveAttribute("aria-expanded", "false");
+    await splitRight.click();
+    await page.getByRole("menuitem", { name: /Shell/ }).click();
+    const split = dock.getByTestId("console-split");
+    await expect(split).toHaveAttribute("data-dir", "row");
     await expect(split.getByTestId("terminal")).toHaveCount(2);
     await expect(
       split.getByRole("region", { name: "fix the bug" }),
     ).toBeVisible();
-    await expect(
-      tabsRow.getByRole("tab", { name: "fix the bug" }),
-    ).toContainText("⇆");
-    await dock.getByRole("button", { name: "Unsplit the dock" }).click();
+    await expect(tabsRow.getByRole("tab")).toHaveCount(1);
+    await expect(tabsRow.getByRole("tab")).toContainText("fix the bug + ");
+
+    // The group is the reader's layout: a reload keeps it, and expanding the console over the page keeps it.
+    await page.reload();
+    await expect(split.getByTestId("terminal")).toHaveCount(2);
+    await dock.getByRole("button", { name: "Expand the console" }).click();
+    await expect(split.getByTestId("terminal")).toHaveCount(2);
+    await dock.getByRole("button", { name: "Restore the console" }).click();
+
+    // Zoom fills the console with one pane at the console's width (not the page's); Restore shows the group again.
+    const fix = split.getByRole("region", { name: "fix the bug" });
+    const consoleWidth = (await split.boundingBox({ timeout: 5_000 }))!.width;
+    await dock.getByRole("button", { name: "Zoom: fix the bug" }).click({ timeout: 5_000 });
+    await expect(split.getByTestId("console-pane").filter({ visible: true })).toHaveCount(1);
+    await expect.poll(async () => Math.round((await fix.boundingBox({ timeout: 2_000 }))?.width ?? 0)).toBe(Math.round(consoleWidth));
+    await expect(dock.getByRole("button", { name: "Expand the console" })).toBeVisible();
+    await dock.getByRole("button", { name: "Restore the group: fix the bug" }).click({ timeout: 5_000 });
+    await expect(split.getByTestId("console-pane").filter({ visible: true })).toHaveCount(2);
+
+    // Unsplit: each in a tab of its own again.
+    await dock.getByRole("button", { name: "Unsplit the group" }).click();
     await expect(split).toHaveCount(0);
+    await expect(tabsRow.getByRole("tab")).toHaveCount(2);
     await expect(dock.getByTestId("terminal")).toHaveCount(1);
 
-    // Split, each half ends its own session: Stop in the pinned Shell's half stops Shell, not the one shown.
-    await tabsRow.getByRole("tab", { name: "Shell" }).click();
-    await dock.getByRole("button", { name: "Split the dock" }).click();
+    // A tab dragged onto the shown terminal's lower edge joins it there, one above the other.
     await tabsRow.getByRole("tab", { name: "fix the bug" }).click();
+    const pane = dock.getByRole("region", { name: "fix the bug" });
+    const box = (await pane.boundingBox())!;
+    await tabsRow.getByRole("tab", { name: /Shell/ }).dragTo(pane, {
+      targetPosition: { x: box.width / 2, y: box.height - 8 },
+    });
+    await expect(split).toHaveAttribute("data-dir", "col");
     await expect(split.getByTestId("terminal")).toHaveCount(2);
+
+    // In a group, each pane ends its own session: Stop in Shell's stops Shell, and the group is one session again.
     await expect(
       split
         .getByRole("region", { name: "fix the bug" })
         .getByRole("button", { name: "Stop" }),
     ).toBeVisible();
     await split
-      .getByRole("region", { name: "Shell" })
+      .getByRole("region", { name: /Shell/ })
       .getByRole("button", { name: "Stop" })
       .click();
     await expect(page.getByTestId("terminal-count")).toHaveText("terminals 1");
@@ -231,7 +263,7 @@ test("an agent terminal runs in the dock, survives a reload and a second tab, an
     // A second shell, so two run again.
     await dock.getByRole("button", { name: "New session" }).click();
     await dock.getByLabel("Shell").check();
-    await dock.getByRole("button", { name: "Start" }).click();
+    await dock.getByRole("button", { name: "Start", exact: true }).click();
     await expect(page.getByTestId("terminal-count")).toHaveText("terminals 2");
 
     // The status bar's terminals menu shows any running session in the dock.
@@ -247,10 +279,12 @@ test("an agent terminal runs in the dock, survives a reload and a second tab, an
     await dock.getByRole("button", { name: "Stop all" }).click();
     await expect(row.filter({ hasText: "ended" })).toHaveCount(3);
     await expect(page.getByTestId("terminal-count")).toHaveCount(0);
-    for (let n = 3; n > 0; n--) {
-      await row.first().getByRole("button", { name: "Dismiss" }).click();
-      await expect(row).toHaveCount(n - 1);
-    }
+    // One by one, or every ended one at once from beside Close.
+    await row.first().getByRole("button", { name: "Dismiss", exact: true }).click();
+    await expect(row).toHaveCount(2);
+    await dock.getByRole("button", { name: "Dismiss ended (2)" }).click();
+    await expect(row).toHaveCount(0);
+    await expect(dock.getByRole("button", { name: /^Dismiss ended/ })).toHaveCount(0);
   } finally {
     await setCommands(page, "");
   }
@@ -353,6 +387,7 @@ test("New session resumes a conversation by its id", async ({ page }) => {
       .getByRole("region", { name: basename(dir), exact: true })
       .getByRole("button", { name: "New session in main" })
       .click();
+    await page.getByRole("button", { name: "Resume by id…" }).click();
     await page.getByLabel("Resume a conversation (optional)").fill("conv-42");
     await expect(editor(page, "First prompt")).toHaveCount(0);
     await page.getByRole("button", { name: "Start" }).click();
@@ -406,7 +441,7 @@ test("after the terminal helper crashes, an agent session shows its last screen 
     // An ended session shows on its own page: its last screen, and Resume.
     const expand = (await page
       .getByTestId("repo-side-panel")
-      .getByRole("link", { name: "Expand" })
+      .getByRole("link", { name: "Session page" })
       .getAttribute("href"))!;
     // The dock folds away, so the page's own Stop and Resume are the only ones.
     await page

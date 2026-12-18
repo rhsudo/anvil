@@ -1,4 +1,5 @@
 import { expect, test } from './anvil.ts';
+import { choose } from './combobox.ts';
 import type { Page } from '@playwright/test';
 import { api, repo } from './goal.ts';
 
@@ -21,7 +22,7 @@ test("a lane's page shows its progress and moves its issues", async ({ page }) =
 		expect((await api(page, 'IssueService/LinkIssuePr', { id: a, url: 'https://forge.test/rh/anvil/pulls/7' })).ok()).toBe(true);
 
 		// From the board's row to the lane's page: its header.
-		await page.goto('/goals');
+		await page.goto('/issues');
 		await page.locator(`[id="${dir}"]`).getByTestId('lane-name').getByText('Alpha', { exact: true }).click();
 		await expect(page).toHaveURL(new RegExp(`/lane\\?id=${alpha}$`));
 		await expect(page.getByTestId('lane-state')).toHaveText('planned');
@@ -45,7 +46,7 @@ test("a lane's page shows its progress and moves its issues", async ({ page }) =
 		await tabs.getByRole('tab', { name: /Issues/ }).click();
 
 		// Add B from No lane.
-		await page.getByLabel('Add an issue').selectOption({ label: 'Link it from the board' });
+		await choose(page, 'Add an issue', 'Link it from the board');
 		await page.getByRole('button', { name: 'Add', exact: true }).click();
 		await expect(page.getByTestId('lane-issue')).toHaveCount(2);
 		await expect(page.getByTestId('lane-progress')).toHaveText('0 of 2');
@@ -59,9 +60,9 @@ test("a lane's page shows its progress and moves its issues", async ({ page }) =
 
 		// Issues: A to Beta, B to No lane; the lane is empty and the issues are where they were moved.
 		await tabs.getByRole('tab', { name: /Issues/ }).click();
-		await page.getByLabel('Move Write the lane page').selectOption({ label: 'Beta' });
+		await choose(page, 'Move Write the lane page', 'Beta');
 		await expect(page.getByTestId('lane-issue')).toHaveCount(1);
-		await page.getByLabel('Move Link it from the board').selectOption({ label: 'No lane' });
+		await choose(page, 'Move Link it from the board', 'No lane');
 		await expect(page.getByTestId('lane-issue')).toHaveCount(0);
 		expect((await json(page, 'IssueService/GetIssue', { id: a })).issue.laneId).toBe(beta);
 		expect((await json(page, 'IssueService/GetIssue', { id: b })).issue.laneId).toBeUndefined();
@@ -108,7 +109,7 @@ test("a lane's Progress tab shows its burnup, states and people", async ({ page 
 
 		// A change made on Issues shows on the hovered day after the reload.
 		await tabs.getByRole('tab', { name: /Issues/ }).click();
-		await page.getByLabel('Move Count the states').selectOption({ label: 'No lane' });
+		await choose(page, 'Move Count the states', 'No lane');
 		await expect(page.getByTestId('lane-issue')).toHaveCount(2);
 		await tabs.getByRole('tab', { name: 'Progress' }).click();
 		await expect(page.getByTestId('burnup-value')).toHaveText(/: scope 2, done 1$/);

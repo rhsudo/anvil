@@ -76,7 +76,7 @@
 	<div class="max-h-[46vh] overflow-y-auto p-1.5" role="listbox" aria-label="Results">
 		{#each shown as result, index (result.id)}
 			{#if index === 0 || shown[index - 1].group !== result.group}
-				<div class="px-2 pb-1 pt-2 font-mono text-[10px] font-medium uppercase leading-none tracking-[.07em] text-[var(--ds-meta)]">{result.group}</div>
+				<div class="px-2 pb-1 pt-2 font-sans text-[12px] font-medium leading-none text-[var(--ds-meta)]">{result.group}</div>
 			{/if}
 			<button
 				type="button"
@@ -87,7 +87,7 @@
 			>
 				{#if result.icon}<Icon name={result.icon} size={14} class="text-muted-foreground" />{/if}
 				<span class="min-w-0 truncate">{result.label}</span>
-				<span class="ml-auto font-mono text-[10px] uppercase tracking-[.06em] text-[var(--ds-meta)]">{result.group}</span>
+				<span class="ml-auto font-sans text-[12px] text-[var(--ds-meta)]">{result.group}</span>
 			</button>
 		{:else}
 			<div class="px-3 py-6 text-center font-sans text-[13px] text-muted-foreground">Nothing matches.</div>

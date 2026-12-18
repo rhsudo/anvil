@@ -2,11 +2,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { checkFor, isItsaplanPage, parseSaved, reopenTo, restore, shouldSave } from './screen.ts';
-import type { OpenLocal, OpenPr } from './tabs.ts';
+import type { Tab } from './tabs.ts';
 
-const a: OpenPr = { repo: 'rh/anvil', number: 60, title: 'A', query: 'tab=review' };
-const b: OpenPr = { repo: 'rh/anvil', number: 66, title: 'B' };
-const l: OpenLocal = { path: '/w/anvil', query: 'path=%2Fw%2Fanvil&mode=branch', title: 'main · anvil' };
+const a: Tab = { id: 'a', url: '/pr/rh/anvil/60?tab=review', title: 'A' };
+const b: Tab = { id: 'b', url: '/pr/rh/anvil/66', title: 'B' };
+const l: Tab = { id: 'l', url: '/local/review?path=%2Fw%2Fanvil&mode=branch', title: 'main · anvil' };
 
 void test('a screen that loads comes back with its query', () => {
 	assert.equal(restore('/local/goal?id=g1', true, []), '/local/goal?id=g1');
@@ -30,7 +30,7 @@ void test('signed out of itsaplan, a saved itsaplan page reopens on the Overview
 
 void test('a gone goal or issue falls back to Goals, an itsaplan page to its list', () => {
 	assert.equal(restore('/local/goal?id=gone', false, []), '/goals');
-	assert.equal(restore('/local/issue?id=gone', false, []), '/goals');
+	assert.equal(restore('/local/issue?id=gone', false, []), '/issues');
 	assert.equal(restore('/itsaplan/issue?id=X-1', false, []), '/itsaplan');
 	assert.equal(restore('/itsaplan/doc?project=X&id=d', false, []), '/itsaplan');
 	assert.equal(restore('/itsaplan/project?key=X', false, []), '/itsaplan');
@@ -43,6 +43,9 @@ void test('a gone PR or local review falls back to the tab closing it would show
 	assert.equal(restore('/pr/rh/anvil/1', false, [a]), '/overview');
 	assert.equal(restore('/local/review?path=%2Fw%2Fanvil', false, [b, l]), '/pr/rh/anvil/66');
 	assert.equal(restore('/local/review?path=%2Fw%2Fanvil', false, [l, a]), '/pr/rh/anvil/60?tab=review');
+	// A gone page's pinned tab still falls back: never to its own dead address.
+	assert.equal(restore('/pr/rh/anvil/60', false, [{ ...a, pinned: true }, b]), '/pr/rh/anvil/66');
+	assert.equal(restore('/pr/rh/anvil/60', false, [{ ...a, pinned: true }]), '/overview');
 });
 
 void test('an unknown route goes to the Overview', () => {

@@ -1,6 +1,14 @@
-/* Geist and Geist Mono: one family for copy and for chrome and data, bundled so the app works offline. */
-@import "@fontsource-variable/geist";
+/* Inter for copy and chrome, Geist Mono for keys, code and numbers: bundled so the app works offline. */
+@import "@fontsource-variable/inter";
 @import "@fontsource-variable/geist-mono";
+
+/*
+  The one switch: every checkbox in the app draws it (Checkbox, CheckboxField, and a markdown task list), so it is a
+  utility here rather than a class string, and CSS can give it to a checkbox no component renders.
+*/
+@utility ds-switch {
+	@apply relative h-[18px] w-[30px] flex-none cursor-pointer appearance-none rounded-[var(--ds-radius)] border border-input bg-muted transition-colors duration-[var(--ds-motion)] ease-[var(--ds-ease)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background before:absolute before:left-[2px] before:top-[2px] before:size-3 before:rounded-[2px] before:bg-muted-foreground before:transition-transform before:duration-[var(--ds-motion)] before:ease-[var(--ds-ease)] checked:border-primary checked:bg-primary checked:before:translate-x-3 checked:before:bg-primary-foreground disabled:cursor-not-allowed disabled:opacity-50;
+}
 
 /*
   Anvil desktop design system — layout scale and semantic aliases.
@@ -13,19 +21,21 @@
 */
 :root {
 	/* Desktop scale: compact tiers, not a fluid marketing page. */
-	--ds-radius: 3px;
+	--ds-radius: 6px;
 	/* A row: compact, but with room for a title over its number. Anvil shows a handful of things at once, not hundreds. */
-	--ds-row-h: 40px;
-	--ds-bar-h: 38px;
-	--ds-tool-h: 36px;
-	--ds-status-h: 24px;
-	--ds-sidebar-w: 164px;
+	--ds-row-h: 44px;
+	--ds-bar-h: 44px;
+	--ds-tool-h: 44px;
+	--ds-status-h: 28px;
+	--ds-sidebar-w: 240px;
 	--ds-rail-w: 48px; /* icons only; the traffic lights sit in the title bar's corner, which keeps the full sidebar width */
 	--ds-inspector-w: 292px;
 	--ds-tree-w: 232px;
 
 	/* The anvil mark is the primary colour: one orange for the brand and the one filled control, never a status. */
 	--ds-brand: var(--primary);
+	/* The anvil mark keeps its orange in every palette: the one colour that is not a state. */
+	--ds-mark: #ff6400;
 
 	/* The one motion curve: chrome settles quickly, never bounces. */
 	--ds-motion: 140ms;
@@ -79,12 +89,45 @@
 }
 
 /*
-  Anvil is dark only: the app and the storybook always set `dark` on <html>. This palette overrides the host's dark
-  workbench pair (ui/src/tokens.css, kept as the donor's): near-black neutrals instead of blue-grey, lighter text, and
-  hairlines with more contrast. The status inks and the blue primary stay the host's.
+  Anvil is dark only: the app and the storybook always set `dark` on <html>. The default palette is neutral grey with
+  no brand hue: hierarchy from lightness steps (sidebar < page < card < popover), a near-white primary for the one main
+  action, and colour only for state. The previous palette stays as "Anvil classic" below.
 */
 .dark {
 	color-scheme: dark;
+	--background: oklch(0.185 0 0);
+	--card: oklch(0.225 0 0);
+	--sidebar: oklch(0.155 0 0);
+	--popover: oklch(0.24 0 0);
+	--secondary: oklch(0.29 0 0);
+	--muted: oklch(0.255 0 0);
+	--foreground: oklch(0.965 0 0);
+	--card-foreground: oklch(0.965 0 0);
+	--popover-foreground: oklch(0.965 0 0);
+	--secondary-foreground: oklch(0.965 0 0);
+	--sidebar-foreground: oklch(0.965 0 0);
+	--muted-foreground: oklch(0.74 0 0);
+	--border: oklch(1 0 0 / 11%);
+	--input: oklch(1 0 0 / 17%);
+	--primary: oklch(0.93 0 0);
+	--primary-foreground: oklch(0.18 0 0);
+	--accent: oklch(0.27 0 0);
+	--accent-foreground: oklch(0.965 0 0);
+	--ring: oklch(0.62 0 0);
+	--chart-1: oklch(0.707 0.165 254.6);
+	--status-success-bg: oklch(0.24 0.04 150);
+	--status-danger-bg: oklch(0.24 0.04 20);
+	--status-warning-bg: oklch(0.24 0.04 80);
+	--status-info-bg: oklch(0.24 0.04 290);
+
+	--font-sans: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+	--font-mono: 'Geist Mono Variable', ui-monospace, monospace;
+	/* Code you read (diffs, code blocks, logs, the terminal): the editor's stack, apart from the chrome's mono. */
+	--font-code: Menlo, Monaco, 'Courier New', monospace;
+}
+
+/* Anvil classic: the palette before the 2026-12 redesign, kept as a choice (Settings). Only colours differ. */
+.dark[data-palette="anvil"] {
 	--background: #0c0d0f;
 	--card: #131418;
 	--sidebar: #101114;
@@ -110,9 +153,4 @@
 	--status-danger-bg: #2d1a1f;
 	--status-warning-bg: #29230f;
 	--status-info-bg: #231d31;
-
-	--font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
-	--font-mono: 'Geist Mono Variable', ui-monospace, monospace;
-	/* Code you read (diffs, code blocks, logs, the terminal): the editor's stack, apart from the chrome's mono. */
-	--font-code: Menlo, Monaco, 'Courier New', monospace;
 }
