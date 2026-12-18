@@ -1,7 +1,7 @@
 //! Illustrations (G8): Gnosis's purpose-designed SVG pictures for a Guide section, ported from `lib/svg-illustration.ts`,
 //! `lib/diagram-exploration.ts`, `lib/illustration-review.ts` and `normalizeDiagramBrief` (`lib/diagram-spec.ts`).
 //! Model output is untrusted: everything goes through `normalize` before it is stored or shown. The texts are the
-//! donor's, verbatim. `diagramFocus` lives in the UI (`ui/src/lib/illustration/exploration.ts`), where selection
+//! donor's, verbatim. `diagramFocus` lives in the UI (`packages/web/src/lib/illustration/exploration.ts`), where selection
 //! happens.
 
 use std::sync::LazyLock;

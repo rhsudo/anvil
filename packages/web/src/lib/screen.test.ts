@@ -1,4 +1,4 @@
-// The screen the app reopens on (ui/src/lib/screen.ts).
+// The screen the app reopens on (packages/web/src/lib/screen.ts).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { checkFor, isItsaplanPage, parseSaved, reopenTo, restore, shouldSave } from './screen.ts';

@@ -10,10 +10,10 @@ import { diagramFocus } from './exploration.ts';
 import type { Exploration } from '../../client/anvil/v1/guide_pb.ts';
 
 // The frozen fixture imports a donor type by a path that exists only there: loaded by URL, so type checking skips it.
-const fixture = new URL('../../../../tests/fixtures/diagram-exploration.ts', import.meta.url).href;
+const fixture = new URL('../../../../../tests/fixtures/diagram-exploration.ts', import.meta.url).href;
 const { EXPLORATION_FIXTURE } = (await import(fixture)) as { EXPLORATION_FIXTURE: { exploration: Exploration } };
 
-const generated = JSON.parse(readFileSync(new URL('../../../../tests/fixtures/illustration-generated.json', import.meta.url), 'utf8')) as {
+const generated = JSON.parse(readFileSync(new URL('../../../../../tests/fixtures/illustration-generated.json', import.meta.url), 'utf8')) as {
 	id: string;
 	slide: { svgIllustration: Illustration };
 }[];

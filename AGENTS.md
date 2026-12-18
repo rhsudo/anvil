@@ -8,9 +8,9 @@ Plans and progress notes for each goal are local and not in this repository (`/g
 
 1. No Electron. A Tauri window or a browser tab talks to the local service.
 2. Domain state lives in Rust and is pushed to the UI as events. The UI keeps a projection plus one XState machine per optimistic action; it never decides a domain transition.
-3. Proto-first: `proto/anvil/v1/*.proto` is the single source of truth. Never hand-edit `ui/src/client/`.
+3. Proto-first: `proto/anvil/v1/*.proto` is the single source of truth. Never hand-edit `packages/web/src/client/`.
 4. Fixtures in `tests/fixtures/` are frozen copies from the donor; never regenerate them, so a mismatch is a bug.
-5. The UI is styled with Tailwind v4 on the donor's design tokens (`ui/src/tokens.css`). Use utility classes; no component `<style>` blocks. The desktop design system lives in `packages/design-system` (Tailwind v4 only): its `src/classes.ts` is the class layer (`btn`, `input`, `toneText`, …). The app imports its components; `just design` serves its storybook on its own port (5174), apart from Anvil.
+5. The UI is styled with Tailwind v4 on the donor's design tokens (`packages/web/src/tokens.css`). Use utility classes; no component `<style>` blocks. The desktop design system lives in `packages/design-system` (Tailwind v4 only): its `src/classes.ts` is the class layer (`btn`, `input`, `toneText`, …). The app imports its components; `just design` serves its storybook on its own port (5174), apart from Anvil.
 6. AI runs only when the user asks, and every run can be seen and stopped: no hidden background model work.
 7. Never log, print or return the Forgejo token, the itsaplan API key or the MCP token. The itsaplan key never reaches a session (`docs/decisions.md`, itsaplan). The terminal WebSocket's token is the one returned, by `GetTerminalToken` only, and is never logged or printed (`docs/decisions.md`, Agent terminals). The MCP token reaches only the terminal agents Anvil starts (Claude Code or pi, any purpose; never a shell or a scripted agent), through their environment (`docs/decisions.md`, "Terminal agents get Anvil's tools").
 8. Every server component with state is an OTP `gen_server` (`docs/decisions.md`, OTP actors). Its tables are read and written only through its messages: never by another component's query, an MCP tool's query or a free function no actor owns.
@@ -56,8 +56,8 @@ Still the reader's: approving a plan and a PR (with Orchestrate on, the point of
 cargo fmt                                    # CI checks it
 cargo clippy --all-targets -- -D warnings     # CI: --workspace --exclude anvil-app; the app's clippy runs in full CI
 scripts/in-container.sh cargo test -p anvil-core -p anvil-server   # tests run only in CI's container (Tests)
-ui/node_modules/.bin/buf lint && ui/node_modules/.bin/buf breaking --against '.git#branch=main'   # when protos change
-cd ui && npm run check && npm run lint       # when the UI changes
+packages/web/node_modules/.bin/buf lint && packages/web/node_modules/.bin/buf breaking --against '.git#branch=main'   # when protos change
+cd packages/web && npm run check && npm run lint       # when the UI changes
 scripts/test-changed.sh                      # the tests a change touches (-n prints the plan)
 just perf                                    # the perf spec, on request only
 ```
@@ -103,7 +103,7 @@ The repo is on Forgejo (`origin` = `git.example.com/rh/anvil`). You may commit, 
 ## Running Anvil locally
 
 - The user's own Anvil runs on `127.0.0.1:7878`: never touch it. Demos use `ANVIL_ADDR=127.0.0.1:7879 ANVIL_DB=<temp dir>/anvil.db` (the user's database is locked by their Anvil, and a demo must never write to it) and are stopped by PID or port, never by process name.
-- Never share `CARGO_TARGET_DIR` between a git worktree and the main checkout: debug builds read `ui/build` from the path they were built at.
+- Never share `CARGO_TARGET_DIR` between a git worktree and the main checkout: debug builds read `packages/web/build` from the path they were built at.
 
 ## Docs (read when)
 
@@ -118,15 +118,16 @@ The repo is on Forgejo (`origin` = `git.example.com/rh/anvil`). You may commit, 
 ## Layout
 
 ```
-proto/anvil/v1/     ConnectRPC schema
-crates/core/         domain logic, no I/O: queue/, pr/, diff/, code/, ai/, local/
-crates/server/       axum + SQLite: rpc/ (a ConnectRPC controller per service), forgejo/, review/, ai/ (pi), local/, otp/
-ui/                  SvelteKit (static adapter), XState
-packages/design-system/  the desktop design system: Tailwind v4 components, theme.css, its own storybook (just design)
-app/src-tauri/       the Tauri app (`anvil-app`): the server in-process, the window loads ui/
-ui/src/client/       generated ConnectRPC client, never edited
-tests/fixtures/      frozen fixtures copied from the donor
-e2e/                 Playwright
+proto/anvil/v1/            ConnectRPC schema
+crates/core/               domain logic, no I/O: queue/, pr/, diff/, code/, ai/, local/
+crates/server/             axum + SQLite: rpc/ (a ConnectRPC controller per service), forgejo/, review/, ai/ (pi), local/, otp/
+crates/desktop/            the Tauri app (`anvil-app`): the server in-process, the window loads packages/web/
+packages/web/              SvelteKit (static adapter), XState
+packages/web/src/client/   generated ConnectRPC client, never edited
+packages/design-system/    the desktop design system: Tailwind v4 components, theme.css, its own storybook (just design)
+packages/workbench/        the VS Code workbench (monaco-vscode-api) the web app embeds
+tests/fixtures/            frozen fixtures copied from the donor
+e2e/                       Playwright
 ```
 
 ## Donor repo

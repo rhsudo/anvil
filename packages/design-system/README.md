@@ -5,14 +5,14 @@ every component in the app's own window chrome.
 
 ## Use it in the app
 
-The package is a source package in this repo. Vite resolves it through the alias in `ui/vite.config.ts`, so an import
+The package is a source package in this repo. Vite resolves it through the alias in `packages/web/vite.config.ts`, so an import
 is all a screen needs:
 
 ```ts
 import { Button, QueueTable, badge } from '@anvil/design-system';
 ```
 
-Load the theme once, after the host's tokens (`ui/src/app.css` already does):
+Load the theme once, after the host's tokens (`packages/web/src/app.css` already does):
 
 ```css
 @import "tailwindcss";
@@ -23,7 +23,7 @@ Load the theme once, after the host's tokens (`ui/src/app.css` already does):
 
 `theme.css` adds the desktop scale (`--ds-row-h`, `--ds-bar-h`, `--ds-radius` …), aliases the prototype's surface
 names onto the host's semantic tokens, bundles the fonts (Geist and Geist Mono), and sets Anvil's one theme: dark. It overrides the
-dark pair in `ui/src/tokens.css` (darker neutrals, lighter text, stronger hairlines) and applies under `<html
+dark pair in `packages/web/src/tokens.css` (darker neutrals, lighter text, stronger hairlines) and applies under `<html
 class="dark">`, which the app and the storybook always set. There is no light mode.
 
 ## See it
@@ -39,12 +39,12 @@ just design     # http://127.0.0.1:5174
 - **Components** — every component with its states (default, hover, focus, disabled, loading, empty, error, success).
 - **Tokens** — the palette, type scale, spacing and the status inks.
 
-The storybook imports `ui/src/tokens.css` directly, so the two cannot drift.
+The storybook imports `packages/web/src/tokens.css` directly, so the two cannot drift.
 
 ## What belongs here
 
 The chrome and the controls: the shell, sidebar, tab strip, status bar, toolbars, fields, the grid, the inspector's
-sections, the sheet, the menu and the palette. The views `ui/` already does well stay there and only take the theme:
+sections, the sheet, the menu and the palette. The views `packages/web/` already does well stay there and only take the theme:
 the diff, the file tree, chat, the terminal, the checks and their logs, the briefing bar.
 
 Every screen is ported (the UI redesign), so the app is the reference for layouts: the storybook holds the components

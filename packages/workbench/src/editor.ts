@@ -1,4 +1,4 @@
-// Anvil's own: the plain editors on Anvil's pages (ui/src/lib/Editor.svelte), from monaco-vscode-api's editor package,
+// Anvil's own: the plain editors on Anvil's pages (packages/web/src/lib/Editor.svelte), from monaco-vscode-api's editor package,
 // the Monaco the workbench runs, so the bundle carries one Monaco. The workbench's services never start on these pages
 // (it runs in its own iframe), so this one stays the standalone editor with its own worker and markdown.
 import EditorWorker from '@codingame/monaco-vscode-editor-api/esm/vs/editor/editor.worker?worker';

@@ -585,7 +585,8 @@ async fn the_webview_host_serves_only_the_built_assets() {
         }
         async move { req.send().await.unwrap().status().as_u16() }
     };
-    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/build/_app/immutable/assets");
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../packages/web/build/_app/immutable/assets");
     if let Some(asset) = std::fs::read_dir(&assets).ok().and_then(|mut d| d.next()) {
         let name = asset.unwrap().file_name().into_string().unwrap();
         assert_eq!(

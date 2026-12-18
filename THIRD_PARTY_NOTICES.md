@@ -157,7 +157,7 @@ SOFTWARE.
 ## Bundled libraries under the Mozilla Public License 2.0
 
 The UI bundles these unmodified npm packages (G8, diagrams). Their source is available from the npm registry at the
-versions in `ui/package-lock.json`; the license text is at https://mozilla.org/MPL/2.0/.
+versions in `packages/web/package-lock.json`; the license text is at https://mozilla.org/MPL/2.0/.
 
 - `@d2lang/d2` (MPL-2.0): draws ```d2 fences.
 - `dompurify` (MPL-2.0 or Apache-2.0, used under Apache-2.0): sanitizes drawn diagrams.

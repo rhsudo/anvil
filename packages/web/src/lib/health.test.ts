@@ -1,4 +1,4 @@
-// The failed banner's state (ui/src/lib/health.ts).
+// The failed banner's state (packages/web/src/lib/health.ts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Health, onHealthCheck, onHealthEvent, onHealthMissed, unreachable } from "./health.ts";

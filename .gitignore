@@ -3,8 +3,8 @@
 /goals/
 /.ai/
 /target/
-/ui/build/
-/ui/.svelte-kit/
+/packages/web/build/
+/packages/web/.svelte-kit/
 /packages/design-system/dist/
 node_modules/
 *.db

@@ -170,10 +170,10 @@ Sign in with a Forgejo token in Settings. `just` lists every other task (tests, 
 proto/anvil/v1/          the API schema
 crates/core/             domain logic, no I/O
 crates/server/           axum, ConnectRPC services, actors, SQLite migrations, the MCP server
-ui/                      SvelteKit app (static build embedded in the binary)
+packages/web/                      SvelteKit app (static build embedded in the binary)
 packages/design-system/  Tailwind v4 components and their storybook
 packages/workbench/      the VS Code workbench
-app/src-tauri/           the desktop app
+crates/desktop/           the desktop app
 e2e/                     Playwright
 docs/                    decisions, CI, how to add a feature
 ```

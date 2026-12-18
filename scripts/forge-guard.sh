@@ -2,7 +2,7 @@
 # Fails when code outside crates/server/src/forge/ and forgejo/ names Forgejo's client, reads its token or builds a client (facts 4 and 6 of the forge interface). Run: scripts/forge-guard.sh
 set -uo pipefail
 cd "$(dirname "$0")/.."
-src=(crates/server/src app/src-tauri/src)
+src=(crates/server/src crates/desktop/src)
 outside=(':!crates/server/src/forge/' ':!crates/server/src/forgejo/')
 fail=0
 # --untracked: a new file counts before it is committed.

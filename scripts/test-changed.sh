@@ -43,7 +43,7 @@ everything() { all_core=1 all_server=1; }
 for f in $changed; do
   name=$(basename "$f"); stem=${name%%.*}
   case "$f" in
-    proto/* | crates/server/migrations/* | Cargo.* | crates/*/Cargo.toml | package*.json | ui/package*.json \
+    proto/* | crates/server/migrations/* | Cargo.* | crates/*/Cargo.toml | package*.json | packages/web/package*.json \
       | crates/server/src/lib.rs | crates/server/src/rpc/* | crates/server/src/actors.rs \
       | crates/server/src/main.rs | crates/core/src/lib.rs)
       everything ;;
@@ -82,7 +82,7 @@ for f in $changed; do
     packages/workbench/*) workbench=1 ;;
     # The design system: its source guards run with the UI unit tests, and its own checks.
     packages/*) ui_unit=1; design=1 ;;
-    ui/src/*) case "$f" in *.test.ts | ui/src/lib/diagrams/* | ui/src/lib/illustration/*) ui_unit=1 ;; esac ;;
+    packages/web/src/*) case "$f" in *.test.ts | packages/web/src/lib/diagrams/* | packages/web/src/lib/illustration/*) ui_unit=1 ;; esac ;;
     *) ;; # docs, scripts, goals: no tests
   esac
 done
@@ -99,7 +99,7 @@ else
   # A module's tests by its path prefix (`goals::`); a prefix inside another name (ci:: in base_ci::) runs those too.
   [ -n "$server_mods" ] && run+=("cargo test -q -p anvil-server --test server -- $(for t in $(uniq_words "$server_mods"); do printf '%s:: ' "$t"; done)")
 fi
-[ -n "$ui_unit" ] && run+=("(cd ui && npm run -s test)")
+[ -n "$ui_unit" ] && run+=("(cd packages/web && npm run -s test)")
 [ -n "$workbench" ] && run+=("(cd packages/workbench && npm run -s check && npm run -s lint && npm test -s)")
 [ -n "$design" ] && run+=("(cd packages/design-system && npm run -s check && npm run -s lint)")
 perf="" perf_note=""

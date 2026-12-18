@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import { webviewPatch } from './src/webview/patch.ts';
 
-const packageRoot = fileURLToPath(new URL('../packages/design-system', import.meta.url));
-const workbenchRoot = fileURLToPath(new URL('../packages/workbench', import.meta.url));
+const packageRoot = fileURLToPath(new URL('../design-system', import.meta.url));
+const workbenchRoot = fileURLToPath(new URL('../workbench', import.meta.url));
 
 // Ported from Chase's app/vite.config.ts (MIT, Pascal Seeber; THIRD_PARTY_NOTICES.md): what monaco-vscode-api needs.
 /** monaco-vscode-api injects its CSS itself, so its stylesheets load as strings. */

@@ -33,7 +33,7 @@ const WORKER_NEEDS = [
 function check(file: string, source: string, needs: string[]): void {
 	const missing = needs.filter((n) => !source.includes(n));
 	if (missing.length) {
-		throw new Error(`VS Code's ${file} changed: Anvil's WebKit workaround (ui/src/webview/) needs ${missing.map((m) => JSON.stringify(m)).join(', ')}`);
+		throw new Error(`VS Code's ${file} changed: Anvil's WebKit workaround (packages/web/src/webview/) needs ${missing.map((m) => JSON.stringify(m)).join(', ')}`);
 	}
 }
 

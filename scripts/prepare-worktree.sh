@@ -4,7 +4,7 @@
 # there. scripts/test-changed.sh plans it before any tests.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for dir in . ui packages/design-system packages/workbench; do
+for dir in . packages/web packages/design-system packages/workbench; do
   if [ "$dir/package-lock.json" -nt "$dir/node_modules/.package-lock.json" ]; then
     echo "npm ci in $dir"
     (cd "$dir" && npm ci --no-audit --no-fund --loglevel=error)

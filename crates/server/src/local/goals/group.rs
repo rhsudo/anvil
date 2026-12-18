@@ -98,7 +98,7 @@ fn tail(s: &str) -> String {
 /// What a new worktree starts with from the main checkout at `main`, as a branch there would: each ignored `node_modules`
 /// and the debug build (`target/debug`, the build scripts' downloads and output included), copied on write (APFS
 /// clones on macOS, reflinks where the filesystem has them), so nothing is installed, downloaded or rebuilt again.
-/// Only the build is copied, never `target` itself: a debug build reads `ui/build` from the path it was built at.
+/// Only the build is copied, never `target` itself: a debug build reads `packages/web/build` from the path it was built at.
 async fn seed(main: &str, worktree: &Path) -> Result<(), AppError> {
     let ignored = git_text(
         main,

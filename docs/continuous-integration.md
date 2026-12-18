@@ -35,7 +35,7 @@ A PR whose title starts with `WIP:` (as Anvil opens a goal's PR) or `[WIP]` is a
 `changed` mode:
 - **The checks above run as usual:** the client diff, `buf lint`, fmt and clippy.
 - **Tests:** only the tests the change touches (`scripts/test-changed.sh` against the PR's base), the Playwright specs
-  it changed included, plus the UI's check and lint when `ui/` or `proto/` changed. The specs are a review session's
+  it changed included, plus the UI's check and lint when `packages/web/` or `proto/` changed. The specs are a review session's
   evidence: its sandbox can't start a browser (decisions.md, A group's review is a review session). *Changed 2026-12-13:* a draft ran
   no Playwright (`--no-e2e`).
 
@@ -52,7 +52,7 @@ run after the merge covers those.
 
 ## The Tauri app
 
-`app/src-tauri` (`anvil-app`) is a workspace member, but it needs WebKit's development packages to compile on Linux. Light CI leaves it out (`cargo clippy --workspace --exclude anvil-app`), so pull requests don't pay for WebKit; full CI installs `libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev` (`main.yml`) and runs `cargo clippy -p anvil-app`. A change that breaks only the app therefore passes a PR and fails on `main`; run `cargo clippy -p anvil-app --all-targets -- -D warnings` locally (macOS has WebKit) when touching it. The `.app` bundle is built locally with `just app`, never in CI.
+`crates/desktop` (`anvil-app`) is a workspace member, but it needs WebKit's development packages to compile on Linux. Light CI leaves it out (`cargo clippy --workspace --exclude anvil-app`), so pull requests don't pay for WebKit; full CI installs `libwebkit2gtk-4.1-dev librsvg2-dev libxdo-dev` (`main.yml`) and runs `cargo clippy -p anvil-app`. A change that breaks only the app therefore passes a PR and fails on `main`; run `cargo clippy -p anvil-app --all-targets -- -D warnings` locally (macOS has WebKit) when touching it. The `.app` bundle is built locally with `just app`, never in CI.
 
 ## Runner
 
@@ -70,7 +70,7 @@ the Rust cache keeps. The job installs `lsof` for the test's no-TCP-port check.
 `actions/cache` keeps two entries, served by the runner's cache server (`cache:` in the runner's `config.yaml`):
 
 - `rust-v2-<hash of rust-toolchain.toml and Cargo.lock>` (bump `v2` when build settings change, or the old entry keeps matching): `~/.rustup`, `~/.cargo/{bin,registry/index,registry/cache,git}` (not `registry/src`: cargo re-extracts it), `target/`
-- `node-<hash of the three package-lock.json files>` (the root's, `ui/`'s and `packages/design-system/`'s): `~/.npm`, `~/.cache/ms-playwright`
+- `node-<hash of the three package-lock.json files>` (the root's, `packages/web/`'s and `packages/design-system/`'s): `~/.npm`, `~/.cache/ms-playwright`
 
 Entries are zstd-compressed: the first step installs `zstd`, without which `actions/cache` falls back to single-core gzip (saving the 4.8 GB Rust entry took over 8 minutes). The compression is part of an entry's version, so gzip entries from before never match.
 

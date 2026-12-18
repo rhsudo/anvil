@@ -1,4 +1,4 @@
-// Plan mode's bash filter (run by `cd ui && npm test`; not installed with the extension).
+// Plan mode's bash filter (run by `cd packages/web && npm test`; not installed with the extension).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readOnly } from './anvil-plan.ts';

@@ -5,5 +5,5 @@ import { join } from 'node:path';
 
 export default function build() {
 	const root = join(import.meta.dirname, '..');
-	execSync('npm --prefix ui run build && cargo build -q -p anvil-server', { cwd: root, stdio: 'inherit' });
+	execSync('npm --prefix packages/web run build && cargo build -q -p anvil-server', { cwd: root, stdio: 'inherit' });
 }

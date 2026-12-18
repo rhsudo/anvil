@@ -8,7 +8,7 @@ run: ui-build
 
 # Vite dev server with hot reload (run `just serve` alongside)
 dev:
-    cd ui && npm run dev
+    cd packages/web && npm run dev
 
 # Run the service without rebuilding the UI
 serve:
@@ -16,7 +16,7 @@ serve:
 
 # Build the Svelte static bundle
 ui-build:
-    cd ui && npm run build
+    cd packages/web && npm run build
 
 # Build the design system's storybook (a static bundle in packages/design-system/dist)
 design-build:
@@ -35,7 +35,7 @@ update:
     set -euo pipefail
     before=$(git rev-parse HEAD)
     git pull --ff-only
-    for d in . ui packages/design-system packages/workbench; do
+    for d in . packages/web packages/design-system packages/workbench; do
       if [ ! -d "$d/node_modules" ] || ! git diff --quiet "$before" HEAD -- "$d/package-lock.json"; then (cd "$d" && npm ci); fi
     done
     npx tauri build --bundles app
@@ -45,7 +45,7 @@ update:
 
 # Regenerate the TS client from proto/
 gen:
-    cd ui && npm run gen
+    cd packages/web && npm run gen
 
 # Build the workbench's server (Code - OSS reh) for a platform, upload it to Forgejo and print its sha256 for
 # packages/workbench/server.json. Once per version bump, on the Mac (docs/decisions.md, Workbench server).
@@ -67,8 +67,8 @@ fmt:
 # Clippy, buf lint, svelte-check, eslint
 lint:
     cargo clippy --all-targets -- -D warnings
-    ui/node_modules/.bin/buf lint
-    cd ui && npm run check && npm run lint
+    packages/web/node_modules/.bin/buf lint
+    cd packages/web && npm run check && npm run lint
 
 # Playwright browser flows
 e2e:
@@ -100,7 +100,7 @@ design:
 
 # Install UI, design system and Playwright dependencies
 setup:
-    cd ui && npm ci
+    cd packages/web && npm ci
     cd packages/design-system && npm ci
     cd packages/workbench && npm ci
     npm ci

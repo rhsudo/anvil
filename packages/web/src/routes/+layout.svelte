@@ -95,7 +95,7 @@
 		void watchModelQueue(abort.signal);
 		void pollHealth(abort.signal);
 		void loadItsaplan();
-		// The app's menu bar (app/src-tauri/src/main.rs): ⌘W and ⌘, arrive here even when nothing has focus.
+		// The app's menu bar (crates/desktop/src/main.rs): ⌘W and ⌘, arrive here even when nothing has focus.
 		const unlisten = inTauri() ? listen<string>('menu', (event) => menu(event.payload)) : undefined;
 		return () => {
 			abort.abort();

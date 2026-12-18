@@ -4,7 +4,7 @@
 @import "./tokens.css";
 /* The desktop design system's scale and status aliases (packages/design-system). */
 @import "@anvil/design-system/theme.css";
-@source "../../packages/design-system/src";
+@source "../../design-system/src";
 
 @custom-variant dark (&:is(.dark *));
 
