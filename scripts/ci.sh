@@ -41,6 +41,8 @@ if git grep -n 'CARGO_MANIFEST_DIR' -- crates/core/src crates/server/src app/src
 fi
 # Forgejo stays behind the Forge trait: no code outside forge/ and forgejo/ names its client or reads its token.
 scripts/forge-guard.sh
+# The guard's own test: a probe outside forge/ must make it fail, so it can't quietly stop catching anything.
+bash scripts/forge-guard.test.sh
 if [ "$mode" = changed ]; then
   base="origin/${BASE_REF:-main}"
   # The UI's own checks when it or its client changed; the specs build the UI themselves (playwright.config.ts).

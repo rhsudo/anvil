@@ -14,38 +14,11 @@ use serde_json::Value;
 /// The fake `act`: replays its workdir's committed `.fake-act`, one line at a time. `sleep N`, `stderr TEXT` and
 /// `exit N` do what they say; `env`, `pwd` and `base` write act's environment, its working directory and
 /// `origin/<base>` as job `CI/env`'s output; any other line is written as it is.
-const FAKE_ACT: &str = r#"#!/usr/bin/env node
-const fs = require('fs'), cp = require('child_process');
-const a = process.argv.slice(2), arg = k => a[a.indexOf(k) + 1];
-const dir = arg('-C'), event = JSON.parse(fs.readFileSync(arg('-e'), 'utf8'));
-let script = '';
-try { script = fs.readFileSync(dir + '/.fake-act', 'utf8'); } catch {}
-const put = s => fs.writeSync(1, s + '\n');
-const out = msg => put(JSON.stringify({ job: 'CI/env', step: 'env', msg, raw_output: true }));
-(async () => {
-  for (const line of script.split('\n')) {
-    const [cmd, ...rest] = line.split(' '), text = rest.join(' ');
-    if (!line) continue;
-    else if (cmd === 'sleep') await new Promise(r => setTimeout(r, Number(text) * 1000));
-    else if (cmd === 'stderr') fs.writeSync(2, text + '\n');
-    else if (cmd === 'exit') process.exit(Number(text));
-    else if (cmd === 'env') for (const [k, v] of Object.entries(process.env)) out(`${k}=${v}\n`);
-    else if (cmd === 'pwd') out(`pwd=${process.cwd()}\n`);
-    else if (cmd === 'base') out('base=' + cp.execSync(`git rev-parse origin/${event.pull_request.base.ref}`, { cwd: dir }));
-    else put(line);
-  }
-})();
-"#;
+const FAKE_ACT: &str = include_str!("../../../tests/fake-act/act");
 
-/// The fake `docker`: logs its arguments; `info` fails when `.docker-down` is in its working directory.
-const FAKE_DOCKER: &str = r#"#!/bin/sh
-echo "$*" >> "$FAKE_DOCKER_LOG"
-case "$1" in
-  info) if [ -e .docker-down ]; then echo "Cannot connect to the Docker daemon" >&2; exit 1; fi; echo 27.0 ;;
-  context) echo unix:///fake/docker.sock ;;
-esac
-exit 0
-"#;
+/// The fake `docker`: logs its arguments to `$FAKE_DOCKER_LOG` when set; `info` fails when `.docker-down` is in its
+/// working directory.
+const FAKE_DOCKER: &str = include_str!("../../../tests/fake-act/docker");
 
 /// The fakes' folder, first on PATH, and the markers set once before any test reads the environment.
 fn fakes() -> &'static Path {

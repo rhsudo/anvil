@@ -1,0 +1,22 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import cp from 'node:child_process';
+const a = process.argv.slice(2), arg = k => a[a.indexOf(k) + 1];
+const dir = arg('-C'), event = JSON.parse(fs.readFileSync(arg('-e'), 'utf8'));
+let script = '';
+try { script = fs.readFileSync(dir + '/.fake-act', 'utf8'); } catch {}
+const put = s => fs.writeSync(1, s + '\n');
+const out = msg => put(JSON.stringify({ job: 'CI/env', step: 'env', msg, raw_output: true }));
+(async () => {
+  for (const line of script.split('\n')) {
+    const [cmd, ...rest] = line.split(' '), text = rest.join(' ');
+    if (!line) continue;
+    else if (cmd === 'sleep') await new Promise(r => setTimeout(r, Number(text) * 1000));
+    else if (cmd === 'stderr') fs.writeSync(2, text + '\n');
+    else if (cmd === 'exit') process.exit(Number(text));
+    else if (cmd === 'env') for (const [k, v] of Object.entries(process.env)) out(`${k}=${v}\n`);
+    else if (cmd === 'pwd') out(`pwd=${process.cwd()}\n`);
+    else if (cmd === 'base') out('base=' + cp.execSync(`git rev-parse origin/${event.pull_request.base.ref}`, { cwd: dir }));
+    else put(line);
+  }
+})();

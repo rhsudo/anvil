@@ -29,7 +29,7 @@ function freePort(): Promise<number> {
 	});
 }
 
-async function start(file: string): Promise<Server> {
+async function start(file: string, extra: Record<string, string>): Promise<Server> {
 	const data = mkdtempSync(join(tmpdir(), 'anvil-e2e-'));
 	// Scratch repositories, the pty socket and the workbench's data live here, removed with the server.
 	process.env.ANVIL_E2E_DATA = data;
@@ -53,7 +53,8 @@ async function start(file: string): Promise<Server> {
 			ANVIL_DB: join(data, 'anvil.db'),
 			ANVIL_PI: join(root, 'tests/fake-pi/fake-pi.mjs'),
 			ANVIL_PI_DIR: pi,
-			ANVIL_WORKBENCH_SERVER: join(root, 'target/workbench-server', pin.vscode.version)
+			ANVIL_WORKBENCH_SERVER: join(root, 'target/workbench-server', pin.vscode.version),
+			...extra
 		}
 	});
 	const url = `http://${addr}`;
@@ -82,7 +83,9 @@ async function stop(s: Server) {
 // A worker killed outright still takes its server with it.
 process.on('exit', () => current?.process.kill('SIGKILL'));
 
-export const test = base.extend<{ anvil: string }, { anvilWorker: void }>({
+export const test = base.extend<{ anvil: string; serverEnv: Record<string, string> }, { anvilWorker: void }>({
+	// Variables a spec file adds to its server's environment (`test.use({ serverEnv })`), set when the server starts.
+	serverEnv: [{}, { option: true }],
 	// The worker's last server stops with the worker.
 	anvilWorker: [
 		async ({}, use) => {
@@ -94,11 +97,11 @@ export const test = base.extend<{ anvil: string }, { anvilWorker: void }>({
 	],
 	// This file's server, started by its first test.
 	anvil: [
-		async ({}, use, info) => {
+		async ({ serverEnv }, use, info) => {
 			if (current?.file !== info.file) {
 				if (current) await stop(current);
 				current = undefined;
-				current = await start(info.file);
+				current = await start(info.file, serverEnv);
 			}
 			await use(current.url);
 			// A failed test keeps its server's output so far (CI prints it with the error context).
