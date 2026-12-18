@@ -655,3 +655,90 @@ async fn a_local_start_with_no_local_default_branch_refuses_naming_it() {
     assert!(body.to_string().contains("create `main`"), "{body}");
     assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "not_started");
 }
+
+/// `a.work` linked to project ANVIL, then a ready goal on a new issue there (filed on itsaplan as ANV-99 when
+/// `itsaplan`): its id, slug and the issue's Anvil key.
+async fn keyed(a: &Anvil, itsaplan: bool) -> (String, String, String) {
+    let p = a
+        .ok(
+            "IssueService/CreateProject",
+            json!({ "name": "Anvil", "prefix": "ANVIL" }),
+        )
+        .await;
+    a.ok(
+        "IssueService/LinkProjectRepo",
+        json!({ "projectId": p["project"]["id"], "path": a.work.path() }),
+    )
+    .await;
+    let issue = issue(a, true).await;
+    if itsaplan {
+        sqlx::query(
+            "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES (?, 99, 'ANV-99')",
+        )
+        .bind(&issue)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    }
+    let key = a.ok("IssueService/GetIssue", json!({ "id": issue })).await["issue"]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(key.starts_with("ANVIL-"), "{key}");
+    let (goal, session) = start_setup(a, &issue).await;
+    through_plan_with(a, &session, "DECISION_APPROVE", GROUPS).await;
+    session_until(&a.base, &session, |s| s["state"] == "closed").await;
+    let slug = get_goal(a, &goal).await["goal"]["slug"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    (goal, slug, key)
+}
+
+/// Group 1 finished on Local: the goal's slug, its issue's key, and its Local PR's head and body.
+async fn finished_keyed(a: &Anvil, itsaplan: bool) -> (String, String, String, String) {
+    bare_repository(a);
+    let (goal, slug, key) = keyed(a, itsaplan).await;
+    let session = start_group(a, &goal, 1).await;
+    group_one_done(a, &goal, &session, "a\n").await;
+    let r = finish(a, &session, "Adds a.txt.").await;
+    assert!(r.starts_with("finished"), "{r}");
+    let (head, body): (String, String) =
+        sqlx::query_as("SELECT head, body FROM local_prs ORDER BY number LIMIT 1")
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    let got = get_goal(a, &goal).await;
+    assert_eq!(group(&got, 1)["branch"], head.as_str(), "{got}");
+    (slug, key, head, body)
+}
+
+#[tokio::test]
+async fn branch_key_starts_a_keyed_goals_branch() {
+    let a = setup().await;
+    let (slug, key, head, _) = finished_keyed(&a, false).await;
+    assert_eq!(head, format!("{key}-{slug}-1"));
+}
+
+#[tokio::test]
+async fn branch_key_follows_with_the_itsaplan_key() {
+    let a = setup().await;
+    let (slug, key, head, _) = finished_keyed(&a, true).await;
+    // itsaplan links a key right after a `/`.
+    assert_eq!(head, format!("{key}/ANV-99-{slug}-1"));
+}
+
+#[tokio::test]
+async fn pr_key_names_the_anvil_key() {
+    let a = setup().await;
+    let (_, key, _, body) = finished_keyed(&a, false).await;
+    assert!(body.contains(&format!("Anvil issue {key}")), "{body}");
+}
+
+#[tokio::test]
+async fn pr_key_names_no_itsaplan_key() {
+    let a = setup().await;
+    let (_, key, _, body) = finished_keyed(&a, true).await;
+    assert!(body.contains(&format!("Anvil issue {key}")), "{body}");
+    assert!(!body.contains("ANV-99"), "{body}");
+}

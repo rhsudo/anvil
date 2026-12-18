@@ -59,7 +59,56 @@ service IssueService {
   rpc WatchIssue(WatchIssueRequest) returns (stream WatchIssueResponse);
   // Links a pull request on the configured Forgejo to the issue, by its url. Its merge closes the issue.
   rpc LinkIssuePr(LinkIssuePrRequest) returns (LinkIssuePrResponse);
+  // Every project (Anvil's own: no forge or itsaplan), with its repositories.
+  rpc ListAnvilProjects(ListAnvilProjectsRequest) returns (ListAnvilProjectsResponse);
+  // A new project: a name and a key prefix (1 to 10 upper-case letters) no other project has, fixed once made.
+  rpc CreateProject(CreateProjectRequest) returns (CreateProjectResponse);
+  // Links a local repository (any folder of it) to a project; one in another project is refused. Its issues without
+  // a key get one, oldest first.
+  rpc LinkProjectRepo(LinkProjectRepoRequest) returns (LinkProjectRepoResponse);
+  // Unlinks a repository from its project; its issues keep their keys.
+  rpc UnlinkProjectRepo(UnlinkProjectRepoRequest) returns (UnlinkProjectRepoResponse);
 }
+
+message Project {
+  int64 id = 1;
+  string name = 2;
+  // Upper-case letters: its issues' keys are PREFIX-N.
+  string prefix = 3;
+  // Its repositories' main checkouts.
+  repeated string repos = 4;
+}
+
+message ListAnvilProjectsRequest {}
+
+message ListAnvilProjectsResponse {
+  repeated Project projects = 1;
+}
+
+message CreateProjectRequest {
+  string name = 1;
+  string prefix = 2;
+}
+
+message CreateProjectResponse {
+  Project project = 1;
+}
+
+message LinkProjectRepoRequest {
+  int64 project_id = 1;
+  // A folder of the repository (its main checkout or a worktree).
+  string path = 2;
+}
+
+message LinkProjectRepoResponse {
+  Project project = 1;
+}
+
+message UnlinkProjectRepoRequest {
+  string path = 1;
+}
+
+message UnlinkProjectRepoResponse {}
 
 message Issue {
   string id = 1;
@@ -107,6 +156,9 @@ message Issue {
   string priority = 27;
   // Marked ready for work by the reader; only a ready issue can be queued. False for every new issue.
   bool ready = 28;
+  // Anvil's own key (PREFIX-N), set at creation in a repository linked to a project and kept for life; empty when
+  // none. Independent of itsaplan_key.
+  string key = 29;
 }
 
 // A pull request linked to an issue: a goal's group PR, or one the reader linked.

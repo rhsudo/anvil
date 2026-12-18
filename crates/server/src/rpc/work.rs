@@ -32,7 +32,8 @@ impl WorkService for WorkSvc {
         let inbox = self.inbox.watch().borrow().clone();
         let proposals = self.issues.watch().borrow().proposals.clone();
         let sessions = self.terminals.watch().borrow().sessions.clone();
-        report.waits = crate::local::mcp::inbox_items(&inbox, &proposals, &sessions)
+        let keys = self.issues.keys().await.map_err(app_error)?;
+        report.waits = crate::local::mcp::inbox_items(&inbox, &proposals, &sessions, &keys)
             .into_iter()
             // An open thread the reader wrote last waits on no one.
             .filter(|i| i.waiting)

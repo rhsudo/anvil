@@ -44,6 +44,8 @@ pub enum Subject {
     Repo,
     /// A repository's lane, by its id: made, renamed, its goal, moved, archived, restored.
     Lane,
+    /// A project, by its id: made, a repository linked or unlinked.
+    Project,
 }
 
 impl Subject {
@@ -55,6 +57,7 @@ impl Subject {
             Subject::Ci => "ci",
             Subject::Repo => "repo",
             Subject::Lane => "lane",
+            Subject::Project => "project",
         }
     }
 }
@@ -154,6 +157,7 @@ mod tests {
         let mut writes = 0;
         for (file, source) in [
             ("issues.rs", include_str!("issues.rs")),
+            ("issues/projects.rs", include_str!("issues/projects.rs")),
             ("goals.rs", include_str!("goals.rs")),
             ("goals/group.rs", include_str!("goals/group.rs")),
             (

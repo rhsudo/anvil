@@ -24,13 +24,14 @@ use crate::actors::AppError;
 use crate::ai::review::AiReviews;
 use crate::forge::{Forge, Secret, forge_for};
 use crate::local::goals::{Goals, OPEN_PR_LIMIT};
-use crate::local::issues::{Answer, Issues, NO_LANE};
+use crate::local::issues::{Answer, Issues, NO_LANE, Resolved};
 use crate::local::ledger::Actor;
 use crate::local::terminals::{Terminals, same_folder};
 use crate::otp::Handle;
 use crate::proto::anvil::v1::{Decision, Issue, Lane};
 use crate::review::pr::{GetChecks, GetJobLog, PrActor};
 use anvil_core::local::issue::{Evidence, Priority};
+use std::collections::HashMap;
 
 #[derive(Clone)]
 pub struct Mcp {
@@ -67,7 +68,8 @@ const HELLO_MAX: u64 = 64 * 1024;
 const PROGRESS_EVERY: Duration = Duration::from_secs(30);
 const HELLO_WAIT: Duration = Duration::from_secs(10);
 /// How an issue tool's `id` may name an issue (`Mcp::resolve_issue`).
-const ID_DOC: &str = "Its id, a prefix of it, or its itsaplan key (ANV-12).";
+const ID_DOC: &str =
+    "Its Anvil key (ANVI-12, any case), its id, a prefix of it, or its itsaplan key (ANV-12).";
 
 /// The first line of every connection (`relay` writes it).
 #[derive(Serialize, Deserialize)]
@@ -651,7 +653,7 @@ fn repo_tools() -> Vec<Tool> {
              plan is approved, the goal is ready.",
             json!({
                 "type": "object",
-                "properties": { "issue": { "type": "string", "description": "The issue's id." } },
+                "properties": { "issue": { "type": "string", "description": ID_DOC } },
                 "required": ["issue"]
             }),
         ),
@@ -1044,9 +1046,9 @@ fn ledger_tools() -> Vec<Tool> {
         tool(
             "issue_history",
             "An Anvil issue's whole record as markdown: the issue, its type and state, evidence, each proposal and \
-             decision, the conversation it came from, and every change and comment with who made it. `id` is its id, \
-             a prefix of it, or its itsaplan key (ANV-12).",
-            json!({ "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] }),
+             decision, the conversation it came from, and every change and comment with who made it. `id` is its Anvil \
+             key (ANVI-12), its id, a prefix of it, or its itsaplan key (ANV-12).",
+            json!({ "type": "object", "properties": { "id": { "type": "string", "description": ID_DOC } }, "required": ["id"] }),
         ),
         tool(
             "timings",
@@ -1059,7 +1061,7 @@ fn ledger_tools() -> Vec<Tool> {
              build, review, ci; started_ms, ended_ms) and counts (plan_denials, failed_verifies by step, \
              verify_corrections, findings by severity), and its sessions (id, purpose, started_ms, ended_ms). A \
              final state (closed, done, ended) is a point: its stretch ends where it starts. Times are 0 while not \
-             reached. `id` is its id, a prefix of it, or its itsaplan key (ANV-12).",
+             reached. `id` is its Anvil key (ANVI-12), its id, a prefix of it, or its itsaplan key (ANV-12).",
             json!({ "type": "object", "properties": { "id": { "type": "string", "description": ID_DOC } }, "required": ["id"] }),
         ),
         tool(
@@ -1141,7 +1143,7 @@ fn ledger_tools() -> Vec<Tool> {
                 "type": "object",
                 "properties": {
                     "goal": { "type": "string", "description": "A goal id." },
-                    "issue": { "type": "string", "description": "An issue (its id, a prefix of it, or its itsaplan key): its live goal, else its latest." }
+                    "issue": { "type": "string", "description": "An issue (its Anvil key, its id, a prefix of it, or its itsaplan key): its live goal, else its latest." }
                 }
             }),
         ),
@@ -1647,10 +1649,14 @@ impl Mcp {
             );
         }
         // The folder the issue or goal belongs to must be this session's repository.
+        let issue = match name {
+            "goal_create" => self.resolve_issue(&field("issue")).await?,
+            _ => String::new(),
+        };
         let cwd = match name {
             "goal_create" => self
                 .issues
-                .get(&field("issue"))
+                .get(&issue)
                 .await?
                 .issue
                 .as_option()
@@ -1681,7 +1687,7 @@ impl Mcp {
             "goal_create" => {
                 let goal = self
                     .goals
-                    .create_goal(&field("issue"), kind.as_str(), session)
+                    .create_goal(&issue, kind.as_str(), session)
                     .await?;
                 Ok(format!(
                     "created goal {} ({}). Read {} and follow it: propose_interview, propose_facts and propose_plan \
@@ -2133,7 +2139,11 @@ impl Mcp {
                     replaces: field("replaces"),
                 };
                 let i = self.issues.create(new).await?;
-                let mut created = format!("created: issue {} ({}, open).", i.id, i.r#type);
+                let mut created = format!(
+                    "created: issue {} ({}, open).",
+                    named(&i.id, &i.key),
+                    i.r#type
+                );
                 if args.get("lane").is_none() {
                     let lanes = self.issues.lanes(&i.cwd, false, false).await?;
                     created += &format!(
@@ -2194,7 +2204,7 @@ impl Mcp {
                     .issues
                     .set_state(actor, &id, &to, &field("reason"), evidence)
                     .await?;
-                let done = format!("{}: issue {}.", i.state, i.id);
+                let done = format!("{}: issue {}.", i.state, named(&i.id, &i.key));
                 if i.state != "closed" || i.itsaplan_key.is_empty() {
                     return Ok(done);
                 }
@@ -2288,15 +2298,12 @@ impl Mcp {
             }
             "timings" => {
                 let id = self.resolve_issue(&field("id")).await?;
-                let s = self
-                    .issues
-                    .get(&id)
-                    .await?
-                    .stats
-                    .into_option()
-                    .unwrap_or_default();
+                let got = self.issues.get(&id).await?;
+                let key = got.issue.as_option().map(|i| i.key.clone());
+                let s = got.stats.into_option().unwrap_or_default();
                 let mut out = crate::local::issues::stats_json(&s);
                 out["issue"] = json!(id);
+                out["key"] = json!(key.unwrap_or_default());
                 out["goals"] = json!(self.goals.timings(&id).await?);
                 Ok(out.to_string())
             }
@@ -2399,7 +2406,10 @@ impl Mcp {
                     .collect::<Vec<_>>()
                     .join("\n"))
             }
-            "work_queue" => Ok(work_queue(&self.goals.watch_work().borrow())),
+            "work_queue" => {
+                let keys = self.issues.keys().await?;
+                Ok(work_queue(&self.goals.watch_work().borrow(), &keys))
+            }
             "goal_status" => {
                 let all = self.goals.list().await?;
                 let (goal, issue) = (field("goal"), field("issue"));
@@ -2423,7 +2433,8 @@ impl Mcp {
                 let got = self.goals.get(&id).await?;
                 let inbox = self.inbox.watch().borrow().clone();
                 let thread = waiting_thread(&got, &inbox.threads);
-                Ok(goal_status(&got, &self.goals.waiting(&id), thread))
+                let keys = self.issues.keys().await?;
+                Ok(goal_status(&got, &self.goals.waiting(&id), thread, &keys))
             }
             "review_status" | "review_findings" => {
                 let (repo, number) = self.review_ref(&cwd, args).await?;
@@ -2642,13 +2653,14 @@ fn goal_status(
     got: &crate::proto::anvil::v1::GetGoalResponse,
     waiting: &[String],
     thread: Option<&crate::proto::anvil::v1::InboxThread>,
+    keys: &HashMap<String, String>,
 ) -> String {
     let Some(g) = got.goal.as_option() else {
         return "No such goal.\n".into();
     };
     let mut out = goal_line(g);
     if !g.issue_id.is_empty() {
-        out += &format!("issue {}: {}\n", g.issue_id, g.issue_title);
+        out += &format!("issue {}: {}\n", keyed(&g.issue_id, keys), g.issue_title);
     }
     let mut next = None;
     // The goal's PR waits on the reader once no group is left to run.
@@ -2709,7 +2721,10 @@ fn goal_status(
 
 /// The `work_queue` tool's answer: each repository's queue state, then its items in order (running first), each with
 /// its state, goal and agent (its named pick, or the pool's turn).
-fn work_queue(list: &crate::proto::anvil::v1::WatchWorkResponse) -> String {
+fn work_queue(
+    list: &crate::proto::anvil::v1::WatchWorkResponse,
+    keys: &HashMap<String, String>,
+) -> String {
     use crate::proto::anvil::v1::{AgentKind, WorkControl, WorkState};
     if list.repositories.is_empty() {
         return "The work queue is empty.".into();
@@ -2728,7 +2743,11 @@ fn work_queue(list: &crate::proto::anvil::v1::WatchWorkResponse) -> String {
                 _ => "queued",
             };
             let how = if i.one_shot { "one-shot" } else { "goal" };
-            out += &format!("- {state} · {how} · {} \"{}\"", i.issue_id, i.title);
+            out += &format!(
+                "- {state} · {how} · {} \"{}\"",
+                keyed(&i.issue_id, keys),
+                i.title
+            );
             if !i.goal_id.is_empty() {
                 out += &format!(" · goal {}", i.goal_id);
             }
@@ -3174,6 +3193,7 @@ impl Mcp {
                     .iter()
                     .find(|r| same_folder(&r.cwd, &o.cwd))
                     .map_or((0, OPEN_PR_LIMIT as u32), |r| (r.open_prs, r.pr_limit));
+                let keys = self.issues.keys().await?;
                 let mut out = format!("Work queue of {}: {open} of {limit} PRs open.\n", o.cwd);
                 if items.is_empty() {
                     out += "(empty)\n";
@@ -3184,7 +3204,11 @@ impl Mcp {
                         _ => "queued",
                     };
                     let how = if i.one_shot { "one-shot" } else { "goal" };
-                    out += &format!("- {state} · {how} · {} \"{}\"\n", i.issue_id, i.title);
+                    out += &format!(
+                        "- {state} · {how} · {} \"{}\"\n",
+                        keyed(&i.issue_id, &keys),
+                        i.title
+                    );
                 }
                 Ok(out)
             }
@@ -3242,51 +3266,43 @@ impl Mcp {
         ))
     }
 
-    /// An issue's id from its id, a prefix of it, or its itsaplan key; several matches are refused, with each named.
+    /// An issue's id from its Anvil key, its id, a prefix of it, or its itsaplan key; a name several issues match
+    /// is refused, with each named.
     async fn resolve_issue(&self, named: &str) -> Result<String, AppError> {
-        let q = named.trim();
-        // A key names one issue, archived or not (the list leaves archived ones out).
-        let keyed: Option<String> = sqlx::query_scalar(
-            "SELECT issue_id FROM itsaplan_issues WHERE itsaplan_key = ? COLLATE NOCASE",
-        )
-        .bind(q)
-        .fetch_optional(&self.pool)
-        .await?;
-        if let Some(id) = keyed {
-            return Ok(id);
-        }
-        let all = self.issues.list().await?;
-        let found: Vec<&Issue> = all
-            .iter()
-            .filter(|i| {
-                i.id.starts_with(q)
-                    || (!i.itsaplan_key.is_empty() && i.itsaplan_key.eq_ignore_ascii_case(q))
-            })
-            .collect();
-        match found.as_slice() {
-            // An exact id, or none matched: the id as given (an archived issue is not in the list).
-            [] => Ok(q.to_owned()),
-            [one] => Ok(one.id.clone()),
-            many if many.iter().any(|i| i.id == q) => Ok(q.to_owned()),
-            many => Err(AppError::Invalid(format!(
-                "{q:?} names {} issues; give more of the id:\n{}",
+        match self.issues.resolve(named).await? {
+            Resolved::One(id) => Ok(id),
+            Resolved::Ambiguous(many) => Err(AppError::Invalid(format!(
+                "{:?} names {} issues; name one by its key or more of its id:\n{}",
+                named.trim(),
                 many.len(),
-                many.iter()
-                    .map(|i| issue_line(i))
-                    .collect::<Vec<_>>()
-                    .join("\n")
+                many.iter().map(issue_line).collect::<Vec<_>>().join("\n")
             ))),
         }
     }
 }
 
-/// The issues `query` names: its id prefix, its itsaplan key, or every word of it in the title (any case).
+/// An issue as tool outputs name it: its Anvil key first, when it has one.
+fn named(id: &str, key: &str) -> String {
+    match key {
+        "" => id.to_owned(),
+        key => format!("{key} ({id})"),
+    }
+}
+
+/// `named`, with the key from `keys` (`Issues::keys`).
+fn keyed(id: &str, keys: &HashMap<String, String>) -> String {
+    named(id, keys.get(id).map_or("", String::as_str))
+}
+
+/// The issues `query` names: its Anvil key, its id prefix, its itsaplan key, or every word of it in the title (any
+/// case).
 fn find_issues<'a>(all: &'a [Issue], query: &str) -> Vec<&'a Issue> {
     let q = query.trim().to_lowercase();
     let words: Vec<&str> = q.split_whitespace().collect();
     all.iter()
         .filter(|i| {
             i.id.starts_with(&q)
+                || (!i.key.is_empty() && i.key.eq_ignore_ascii_case(&q))
                 || (!i.itsaplan_key.is_empty() && i.itsaplan_key.eq_ignore_ascii_case(&q))
                 || {
                     let title = i.title.to_lowercase();
@@ -3296,7 +3312,7 @@ fn find_issues<'a>(all: &'a [Issue], query: &str) -> Vec<&'a Issue> {
         .collect()
 }
 
-/// One found issue: id, title, type, state, its lane (or "no lane"), and its itsaplan key and priority when set.
+/// One found issue: its key and id, title, type, state, its lane (or "no lane"), and its itsaplan key and priority when set.
 fn issue_line(i: &Issue) -> String {
     let state = if i.state.is_empty() { "none" } else { &i.state };
     let lane = if i.lane.is_empty() {
@@ -3311,7 +3327,9 @@ fn issue_line(i: &Issue) -> String {
     };
     let mut line = format!(
         "- {} \"{}\": {}, {state}, {ready}; {lane}",
-        i.id, i.title, i.r#type
+        named(&i.id, &i.key),
+        i.title,
+        i.r#type
     );
     if !i.priority.is_empty() {
         line += &format!(", priority {}", i.priority);
@@ -3354,6 +3372,18 @@ mod goal_status_tests {
     }
 
     #[test]
+    fn tool_output_key_in_goal_status() {
+        let keys = [("i1".to_owned(), "ANVI-7".to_owned())].into();
+        let out = goal_status(&goal(vec![]), &[], None, &keys);
+        assert!(out.contains("issue ANVI-7 (i1): Issue\n"), "{out}");
+        let out = goal_status(&goal(vec![]), &[], None, &Default::default());
+        assert!(
+            out.contains("issue i1: Issue\n"),
+            "keyless as before: {out}"
+        );
+    }
+
+    #[test]
     fn each_group_shows_its_state_and_the_goal_what_it_waits_on() {
         let closed = GoalGroup {
             n: 1,
@@ -3373,7 +3403,12 @@ mod goal_status_tests {
             steps: vec![step("2.1", true), step("2.2", false)],
             ..Default::default()
         };
-        let out = goal_status(&goal(vec![closed.clone(), running]), &[], None);
+        let out = goal_status(
+            &goal(vec![closed.clone(), running]),
+            &[],
+            None,
+            &Default::default(),
+        );
         assert!(
             out.starts_with("goal g1 (s): ready: T\nissue i1: Issue\n"),
             "{out}"
@@ -3402,7 +3437,12 @@ mod goal_status_tests {
             steps: vec![step("2.1", true)],
             ..Default::default()
         };
-        let out = goal_status(&goal(vec![done.clone(), all_done]), &[], None);
+        let out = goal_status(
+            &goal(vec![done.clone(), all_done]),
+            &[],
+            None,
+            &Default::default(),
+        );
         assert!(
             out.ends_with("waits on: the reader to close group 2\n"),
             "{out}"
@@ -3413,7 +3453,12 @@ mod goal_status_tests {
             steps: vec![step("2.2", false)],
             ..Default::default()
         };
-        let out = goal_status(&goal(vec![done.clone(), open]), &[], None);
+        let out = goal_status(
+            &goal(vec![done.clone(), open]),
+            &[],
+            None,
+            &Default::default(),
+        );
         assert!(
             out.ends_with("waits on: group 2's session: step 2.2 do 2.2\n"),
             "{out}"
@@ -3422,7 +3467,7 @@ mod goal_status_tests {
             state: "closed".into(),
             ..done.clone()
         };
-        let out = goal_status(&goal(vec![on_pr.clone()]), &[], None);
+        let out = goal_status(&goal(vec![on_pr.clone()]), &[], None, &Default::default());
         assert!(
             out.ends_with(
                 "waits on: the reader's approval and merge of the goal's PR: https://f/pulls/9\n"
@@ -3434,7 +3479,7 @@ mod goal_status_tests {
             pr_open: false,
             ..on_pr.clone()
         };
-        let out = goal_status(&goal(vec![no_pr]), &[], None);
+        let out = goal_status(&goal(vec![no_pr]), &[], None, &Default::default());
         assert!(
             out.ends_with("waits on: the reader's Group done for group 1\n"),
             "{out}"
@@ -3444,13 +3489,18 @@ mod goal_status_tests {
             pr_open: false,
             ..on_pr
         };
-        let out = goal_status(&goal(vec![pr_closed]), &[], None);
+        let out = goal_status(&goal(vec![pr_closed]), &[], None, &Default::default());
         assert!(
             out.ends_with("waits on: the reader's Group done for group 1\n"),
             "{out}"
         );
         // A proposal waiting for the reader comes first.
-        let out = goal_status(&goal(vec![done.clone()]), &["draft".into()], None);
+        let out = goal_status(
+            &goal(vec![done.clone()]),
+            &["draft".into()],
+            None,
+            &Default::default(),
+        );
         assert!(
             out.ends_with("waits on: the reader's decision on the draft\n"),
             "{out}"
@@ -3474,7 +3524,7 @@ mod goal_status_tests {
         let threads = [thread("other"), thread("s1")];
         let t = super::waiting_thread(&asked, &threads);
         assert_eq!(t.map(|t| &t.messages[0].session_id), Some(&"s1".to_owned()));
-        let out = goal_status(&asked, &[], t);
+        let out = goal_status(&asked, &[], t, &Default::default());
         assert!(
             out.ends_with("waits on: an answer in inbox thread t1 \"Which port?\"\n"),
             "{out}"
@@ -3709,7 +3759,8 @@ impl Mcp {
         };
         let sessions = self.terminals.watch().borrow().sessions.clone();
         let proposals = self.issues.watch().borrow().proposals.clone();
-        let items = inbox_items(&inbox, &proposals, &sessions);
+        let keys = self.issues.keys().await?;
+        let items = inbox_items(&inbox, &proposals, &sessions, &keys);
         let mut out =
             format!("Inbox of {repo}: everything the Inbox page shows for it, oldest first.\n");
         let here: Vec<_> = items
@@ -3839,6 +3890,7 @@ pub(crate) fn inbox_items(
     inbox: &crate::proto::anvil::v1::WatchInboxResponse,
     proposals: &[crate::proto::anvil::v1::Proposal],
     sessions: &[crate::proto::anvil::v1::TerminalSession],
+    keys: &HashMap<String, String>,
 ) -> Vec<InboxItem> {
     let mut items = vec![];
     for t in inbox.threads.iter().filter(|t| !t.closed) {
@@ -3880,13 +3932,16 @@ pub(crate) fn inbox_items(
         use crate::local::proposals::ProposalKind;
         let goal = || format!("goal {}", p.goal_id);
         let (kind, subject) = match ProposalKind::of(p) {
-            Some(ProposalKind::Issue) => ("issue proposal", format!("issue {}", p.issue_id)),
+            Some(ProposalKind::Issue) => (
+                "issue proposal",
+                format!("issue {}", keyed(&p.issue_id, keys)),
+            ),
             Some(ProposalKind::Interview) => ("interview", goal()),
             Some(ProposalKind::Facts) => ("facts proposal", goal()),
             Some(ProposalKind::Plan | ProposalKind::Draft) => ("plan proposal", goal()),
             Some(ProposalKind::Verify) => ("verify correction", goal()),
             Some(ProposalKind::Itsaplan) => ("itsaplan write", "itsaplan".to_owned()),
-            None => ("proposal", format!("issue {}", p.issue_id)),
+            None => ("proposal", format!("issue {}", keyed(&p.issue_id, keys))),
         };
         let from = match s.title.is_empty() {
             true => s.id.clone(),
@@ -3989,12 +4044,33 @@ mod work_queue_tests {
             ..Default::default()
         };
         assert_eq!(
-            work_queue(&list),
+            work_queue(&list, &Default::default()),
             "## r (/w/r): stopping after the current goal\n\
              - running · goal · one \"T one\" · goal g1 · agent: the pool's turn\n\
              - queued · goal · two \"T two\" · agent: pi qwen (named)\n\
              - queued · one-shot · three \"T three\" · agent: the pool's turn\n"
         );
+    }
+
+    #[test]
+    fn tool_output_key_in_work_queue() {
+        let list = WatchWorkResponse {
+            repositories: vec![repo(
+                WorkControl::WORK_CONTROL_STARTED,
+                vec![
+                    item("one", WorkState::WORK_STATE_QUEUED),
+                    item("two", WorkState::WORK_STATE_QUEUED),
+                ],
+            )],
+            ..Default::default()
+        };
+        let keys = [("one".to_owned(), "ANVI-3".to_owned())].into();
+        let out = work_queue(&list, &keys);
+        assert!(
+            out.contains("- queued · goal · ANVI-3 (one) \"T one\""),
+            "{out}"
+        );
+        assert!(out.contains("- queued · goal · two \"T two\""), "{out}");
     }
 
     #[test]
@@ -4008,7 +4084,10 @@ mod work_queue_tests {
                 repositories: vec![repo(control, vec![])],
                 ..Default::default()
             };
-            assert_eq!(work_queue(&list), format!("## r (/w/r): {word}\n"));
+            assert_eq!(
+                work_queue(&list, &Default::default()),
+                format!("## r (/w/r): {word}\n")
+            );
         }
     }
 
@@ -4031,7 +4110,7 @@ mod work_queue_tests {
             ..Default::default()
         };
         assert_eq!(
-            work_queue(&list),
+            work_queue(&list, &Default::default()),
             "## r (/w/r): stopped\n\
              - queued · goal · a \"T a\" · agent: the pool's turn\n\
              ## s (/w/s): started\n\
@@ -4042,7 +4121,7 @@ mod work_queue_tests {
     #[test]
     fn an_empty_queue_says_so() {
         assert_eq!(
-            work_queue(&WatchWorkResponse::default()),
+            work_queue(&WatchWorkResponse::default(), &Default::default()),
             "The work queue is empty."
         );
     }

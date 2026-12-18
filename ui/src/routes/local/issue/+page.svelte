@@ -305,6 +305,8 @@
 			{@const i = got.issue}
 			<!-- Where the issue stands, as pills: its folder, when it was written, its goals with their states. -->
 			<div class="flex flex-wrap items-center gap-1.5 border-b border-border px-6 py-2.5">
+				{#if i.key}<span class="{tag} font-mono" title="Anvil's key" data-testid="issue-key">{i.key}</span>{/if}
+				{#if i.itsaplanKey}<a class="{tag} font-mono hover:bg-accent" href="{resolve('/itsaplan/issue')}?id={i.itsaplanId}" title="itsaplan's key">itsaplan {i.itsaplanKey}</a>{/if}
 				<span class="{tag} font-mono" title="Folder">{i.cwd}</span>
 				<span class={tag}>{new Date(Number(i.createdMs)).toLocaleString()}</span>
 				{#if i.archivedMs}<span class="{pill} {toneText('muted')}">archived {new Date(Number(i.archivedMs)).toLocaleString()}</span>{/if}

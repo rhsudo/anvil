@@ -73,7 +73,7 @@
 	// A card in an archived lane is hidden with its lane.
 	const archivedLane = (c: Card) => lanesOf(c.repo).some((l) => l.archived && l.name === c.initiative);
 	const shown = $derived(
-		cards.filter((c) => !archivedLane(c) && matches([c.title, c.itsaplan?.key ?? '', c.key, c.initiative, c.issue?.type ?? '', c.issue?.state ?? '', c.priority], query))
+		cards.filter((c) => !archivedLane(c) && matches([c.title, c.issue?.key ?? '', c.itsaplan?.key ?? '', c.key, c.initiative, c.issue?.type ?? '', c.issue?.state ?? '', c.priority], query))
 	);
 	// What waits on the reader first, then by priority, then the newest.
 	const inLane = (lane: Lane, repo?: string, initiative?: string) =>
@@ -269,6 +269,7 @@
 			{:else}
 				<span class="inline-flex items-center gap-1 rounded-[var(--ds-radius)] border border-border px-1.5 uppercase tracking-[.06em]">Issue</span>
 			{/if}
+			{#if c.issue?.key}<span class="font-medium text-foreground" data-testid="issue-key">{c.issue.key}</span>{/if}
 			{#if c.itsaplan}
 				<a class="inline-flex items-center gap-1 hover:underline" href="{resolve('/itsaplan/issue')}?id={c.itsaplan.id}" data-testid="itsaplan-mark"
 					><Icon name="panel" size={11} />itsaplan · {c.itsaplan.key}</a

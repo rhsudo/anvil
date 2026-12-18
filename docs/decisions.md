@@ -586,8 +586,10 @@ from the server, like Forgejo: rendering what itsaplan holds is a fixed step, so
   why (it reads the goal again every 5 s while any do). Plan approved (at Close of the setup, when the groups exist):
   the facts and plan as one doc linked to the issue, the issue moved to the first `started` column, a subtask per
   group with its steps as a checklist. Ids itsaplan answers are kept (`itsaplan_mirror_refs`), so a retry never makes
-  a thing twice and a step's tick finds its item. A group's branch starts with the key (itsaplan links a branch by
-  it); its PR says `Refs KEY`, the last group's `Closes KEY`. A correction rewrites the doc at the version Anvil
+  a thing twice and a step's tick finds its item. A group's branch starts with the issue's Anvil key, then the
+  itsaplan key right after a `/` (`ANVIL-12/ANV-99-slug-1`: itsaplan links a key at a branch's start or after a `/`).
+  The PR names the Anvil key (`Anvil issue ANVIL-12`) and never the itsaplan key: no `Refs`/`Closes <itsaplan key>`,
+  because after a closing word itsaplan would close its issue at the merge without the reader. A correction rewrites the doc at the version Anvil
   made; a 409 means a teammate edited it, so nothing is overwritten and the goal page says so. Each pass also polls
   `issue:<id>` for running goals and reports a teammate's edit, move or close on the goal page; nothing in the goal
   changes.

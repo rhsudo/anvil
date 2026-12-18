@@ -1,6 +1,8 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
-	import { auth, health, settings } from '#lib/api.ts';
+	import { onMount, untrack } from 'svelte';
+	import { auth, health, issue, local, settings } from '#lib/api.ts';
+	import type { Project } from '../client/anvil/v1/issue_pb.ts';
+	import type { LocalRepo } from '../client/anvil/v1/local_pb.ts';
 	import ItsaplanSignIn from '#lib/ItsaplanSignIn.svelte';
 	import { itsaplan } from '#lib/itsaplan.svelte.ts';
 	import { ai, loadAi } from '#lib/ai.svelte.ts';
@@ -121,8 +123,38 @@
 		}
 	}
 
+	// Settings › Projects: Anvil's own, saved by each action (no Save). The server checks every prefix and link.
+	let projects = $state<Project[]>([]);
+	let repos = $state<LocalRepo[]>([]);
+	let projectName = $state('');
+	let projectPrefix = $state('');
+	let projectMessage = $state('');
+	/** The repository picked to link, by project id. */
+	let linkPick = $state<Record<string, string>>({});
+	const unlinked = $derived(repos.filter((r) => !projects.some((p) => p.repos.includes(r.path))));
+	const folder = (path: string) => path.split('/').filter(Boolean).pop() ?? path;
+	/** Runs one project action; its refusal is the server's words. Then reads the projects and repositories again. */
+	async function projectCall(action: () => Promise<unknown>) {
+		projectMessage = '';
+		try {
+			await action();
+		} catch (e) {
+			projectMessage = ConnectError.from(e).rawMessage;
+		}
+		try {
+			const [p, l] = await Promise.all([issue.listAnvilProjects({}), local.getLocal({})]);
+			[projects, repos] = [p.projects, l.repos];
+		} catch (e) {
+			projectMessage ||= ConnectError.from(e).rawMessage;
+		}
+	}
+	$effect(() => {
+		if (current.title === 'Projects') untrack(() => void projectCall(async () => {}));
+	});
+
 	const sections: SettingsSection[] = [
 		{ title: 'Adapters', description: 'Each adds a service to Anvil. Anvil works with none of them: issues, Local PRs, checks, goals and the editor live on this machine.' },
+		{ title: 'Projects', description: "Anvil's own: each issue in a linked repository gets a key, PREFIX-N. No forge, itsaplan or model needed." },
 		{ title: 'Forgejo', description: 'Optional. Your pull requests and their reviews on a Forgejo server, beside Local PRs.' },
 		{ title: 'itsaplan', description: 'Optional. A project tracker with docs. Signed in, the sidebar shows its projects, and a repository on Local can be linked to one of them.' },
 		{
@@ -346,6 +378,61 @@
 								<span class="text-[12px] text-muted-foreground">{a.state}</span>
 							</span>
 							{#if a.section}<a class={btn()} href="{resolve('/')}?section={a.section}">Set up</a>{/if}
+						</li>
+					{/each}
+				</ul>
+			{:else if section.title === 'Projects'}
+				<div role="group" aria-label="New project" class="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] items-end gap-3 border-b border-[var(--ds-line)] py-3.5">
+					<TextField id="project-name" label="Project name" bind:value={projectName} />
+					<TextField id="project-prefix" label="Key prefix" placeholder="ANVI" bind:value={projectPrefix} />
+					<button
+						type="button"
+						class={btn()}
+						onclick={() =>
+							projectCall(async () => {
+								await issue.createProject({ name: projectName, prefix: projectPrefix });
+								[projectName, projectPrefix] = ['', ''];
+							})}>Create</button
+					>
+				</div>
+				{#if projectMessage}<p role="alert" class="m-0 pt-3.5 font-sans text-[12px] text-[var(--ds-danger)]">{projectMessage}</p>{/if}
+				<ul class="m-0 grid list-none p-0" aria-label="Projects">
+					{#each projects as p (p.id)}
+						{@const id = String(p.id)}
+						<li class="grid gap-2 border-b border-[var(--ds-line)] py-3.5 font-sans" data-testid="project-{p.prefix}">
+							<span class="text-[13px] font-medium text-foreground">{p.name} · <span class="font-mono">{p.prefix}</span></span>
+							{#each p.repos as path (path)}
+								<span class="flex items-center gap-3 text-[12px]">
+									<span class="text-foreground">{folder(path)}</span>
+									<span class="min-w-0 truncate font-mono text-muted-foreground" title={path}>{path}</span>
+									<button type="button" class="{btn()} ml-auto" aria-label="Unlink {folder(path)}" onclick={() => projectCall(() => issue.unlinkProjectRepo({ path }))}
+										>Unlink</button
+									>
+								</span>
+							{:else}
+								<span class="text-[12px] text-muted-foreground">No repositories yet.</span>
+							{/each}
+							<span class="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3">
+								<SelectField
+									id="link-{id}"
+									label="Repository for {p.name}"
+									value={linkPick[id] ?? ''}
+									options={[{ value: '', label: unlinked.length ? 'Pick a repository' : 'Every repository is in a project' }, ...unlinked.map((r) => ({ value: r.path, label: `${r.name} · ${r.path}` }))]}
+									onchange={(v: string) => {
+										linkPick[id] = v;
+									}}
+								/>
+								<button
+									type="button"
+									class={btn()}
+									disabled={!linkPick[id]}
+									onclick={() =>
+										projectCall(async () => {
+											await issue.linkProjectRepo({ projectId: p.id, path: linkPick[id] });
+											linkPick[id] = '';
+										})}>Link</button
+								>
+							</span>
 						</li>
 					{/each}
 				</ul>

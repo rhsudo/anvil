@@ -20,9 +20,11 @@ use crate::proto::anvil::v1::{Decision, Proposal, WatchProposalsResponse};
 use crate::{casts, requests};
 
 mod lanes;
+mod projects;
 use crate::proto::anvil::v1::Lane;
 use anvil_core::local::issue::Priority;
 pub use lanes::{LaneEdit, NO_LANE, priority, repo_key};
+pub use projects::Resolved;
 
 /// The issue record and its waiting proposals: a cheap handle to the `issues` server.
 #[derive(Clone)]
@@ -295,6 +297,50 @@ impl Issues {
         self.server.send(issue::Create(new)).await.map_err(down)?
     }
 
+    /// The issue a tool's `id` names (`Db::resolve`).
+    pub async fn resolve(&self, named: &str) -> Result<Resolved, AppError> {
+        let msg = issue::Resolve(named.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Every keyed issue's Anvil key, by its id.
+    pub async fn keys(&self) -> Result<HashMap<String, String>, AppError> {
+        self.server.send(issue::Keys).await.map_err(down)?
+    }
+
+    /// Every project, with its repositories.
+    pub async fn projects(&self) -> Result<Vec<Project>, AppError> {
+        self.server.send(issue::ListProjects).await.map_err(down)?
+    }
+
+    /// A new project by `actor`: a name and a key prefix (upper-case letters) no other project has.
+    pub async fn create_project(
+        &self,
+        actor: Actor,
+        name: &str,
+        prefix: &str,
+    ) -> Result<Project, AppError> {
+        let msg = issue::CreateProject(actor, name.to_owned(), prefix.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Links the repository `path` is in to `project`, numbering its keyless issues oldest first.
+    pub async fn link_repo(
+        &self,
+        actor: Actor,
+        project: i64,
+        path: &str,
+    ) -> Result<Project, AppError> {
+        let msg = issue::LinkRepo(actor, project, path.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Unlinks the repository `path` is in from its project; its issues keep their keys.
+    pub async fn unlink_repo(&self, actor: Actor, path: &str) -> Result<(), AppError> {
+        let msg = issue::UnlinkRepo(actor, path.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
     /// Links a pull request to the issue; its merge closes it.
     pub async fn link(
         &self,
@@ -431,6 +477,14 @@ pub mod issue {
     pub struct Repo(pub String);
     pub struct Track(pub super::Tracked);
     pub struct Note(pub Actor, pub i64, pub serde_json::Value);
+    pub struct ListProjects;
+    pub struct Resolve(pub String);
+    pub struct Keys;
+    /// By the actor: name, prefix.
+    pub struct CreateProject(pub Actor, pub String, pub String);
+    /// By the actor: project, a folder of the repository.
+    pub struct LinkRepo(pub Actor, pub i64, pub String);
+    pub struct UnlinkRepo(pub Actor, pub String);
 
     requests!(IssuesServer, Call {
         // Infinity: git and Forgejo bound them, and a call may queue behind a Save reading origins with git.
@@ -466,6 +520,12 @@ pub mod issue {
         Repo => String, timeout = INFINITY;
         Track => Result<Issue, AppError>, timeout = INFINITY;
         Note => Result<(), AppError>, timeout = INFINITY;
+        ListProjects => Result<Vec<Project>, AppError>, timeout = INFINITY;
+        Resolve => Result<Resolved, AppError>, timeout = INFINITY;
+        Keys => Result<HashMap<String, String>, AppError>, timeout = INFINITY;
+        CreateProject => Result<Project, AppError>, timeout = INFINITY;
+        LinkRepo => Result<Project, AppError>, timeout = INFINITY;
+        UnlinkRepo => Result<(), AppError>, timeout = INFINITY;
     });
     /// Read repository `.0`'s linked itsaplan project `.1`'s initiatives, unless that runs already.
     pub struct PullInitiatives(pub String, pub String);
@@ -949,6 +1009,79 @@ impl HandleCall<issue::LinkUrl> for IssuesServer {
     }
 }
 
+impl HandleCall<issue::ListProjects> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        _: issue::ListProjects,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::ListProjects> {
+        let db = self.db.clone();
+        Reply::off(async move { db.projects().await })
+    }
+}
+
+impl HandleCall<issue::Resolve> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::Resolve(named): issue::Resolve,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::Resolve> {
+        let db = self.db.clone();
+        Reply::off(async move { db.resolve(&named).await })
+    }
+}
+
+impl HandleCall<issue::Keys> for IssuesServer {
+    async fn handle_call(&mut self, _: issue::Keys, _: &Ctx<Self>) -> Reply<Self, issue::Keys> {
+        let db = self.db.clone();
+        Reply::off(async move { db.keys().await })
+    }
+}
+
+impl HandleCall<issue::CreateProject> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::CreateProject(actor, name, prefix): issue::CreateProject,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::CreateProject> {
+        let db = self.db.clone();
+        Reply::off(async move { db.create_project(&actor, &name, &prefix).await })
+    }
+}
+
+impl HandleCall<issue::LinkRepo> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::LinkRepo(actor, project, folder): issue::LinkRepo,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::LinkRepo> {
+        // git off the loop; the link and the numbering in one transaction.
+        let db = self.db.clone();
+        Reply::off(async move {
+            let path = crate::local::main_checkout(&folder)
+                .await
+                .map_err(|_| AppError::Invalid(format!("{folder} is not a git repository.")))?;
+            // Only issues from before `issues.repo` need git; every newer one is found by its repository.
+            let cwds = db.keyless_cwds(&path).await?;
+            db.link_repo(&actor, project, &path, &cwds).await
+        })
+    }
+}
+
+impl HandleCall<issue::UnlinkRepo> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::UnlinkRepo(actor, folder): issue::UnlinkRepo,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::UnlinkRepo> {
+        let db = self.db.clone();
+        Reply::off(async move {
+            let path = repo_key(&folder).await;
+            db.unlink_repo(&actor, &path).await
+        })
+    }
+}
+
 /// `owner/name` and the number of a PR page on the Forgejo at `base`.
 pub fn pr_of_url(base: &str, url: &str) -> Option<(String, i64)> {
     let rest = url
@@ -1031,6 +1164,8 @@ impl Db {
             return Err(AppError::Invalid("The issue needs a title.".into()));
         }
         let now = now_ms();
+        // git before the transaction.
+        let repo = repo_key(cwd).await;
         let mut tx = crate::begin(&self.pool).await?;
         let existing: Option<(String, String, String, Option<String>)> = sqlx::query_as(
             "SELECT id, title, progress, state FROM issues WHERE session_id = ? AND archived_ms IS NULL \
@@ -1043,6 +1178,7 @@ impl Db {
             serde_json::Value::Null,
             |(_, t, p, s)| json!({ "title": t, "progress": p, "state": s }),
         );
+        let mut key = None;
         let id = match existing {
             // A proposal again: it has no state until it is saved again (the old one is in the event).
             Some((id, _, _, _)) => {
@@ -1064,12 +1200,13 @@ impl Db {
                 let id = uuid_v4(bytes);
                 // The type chosen on the New issue form (the session's row); 'work' for a session without one.
                 sqlx::query(
-                    "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms, \
-                     type) VALUES (?, ?, ?, ?, ?, ?, 'drafted', ?, ?, \
+                    "INSERT INTO issues (id, cwd, repo, session_id, kind, title, body, progress, created_ms, \
+                     updated_ms, type) VALUES (?, ?, ?, ?, ?, ?, ?, 'drafted', ?, ?, \
                      COALESCE(NULLIF((SELECT issue_type FROM terminals WHERE id = ?), ''), 'work'))",
                 )
                 .bind(&id)
                 .bind(cwd)
+                .bind(&repo)
                 .bind(session)
                 .bind(kind)
                 .bind(title)
@@ -1079,6 +1216,8 @@ impl Db {
                 .bind(session)
                 .execute(&mut *tx)
                 .await?;
+                // A draft takes its key now: a cancelled session leaves a gap in the numbers.
+                key = projects::assign_key(&mut tx, &id, &repo).await?;
                 id
             }
         };
@@ -1103,7 +1242,7 @@ impl Db {
             id: &id,
             action: "proposed",
             from: before,
-            to: json!({ "title": title, "progress": "drafted", "proposal": n }),
+            to: json!({ "title": title, "progress": "drafted", "proposal": n, "key": key }),
         };
         ledger::record(&mut tx, &Actor::Session(session.to_owned()), change).await?;
         self.ledger.commit(tx).await?;
@@ -1235,7 +1374,7 @@ impl IssuesServer {
 // ---- Saving, filing and reading the record (PR C) ----
 
 use crate::proto::anvil::v1::{
-    GetIssueResponse, Issue, IssueEvent, IssueEvidence, IssueLink, IssueStage,
+    GetIssueResponse, Issue, IssueEvent, IssueEvidence, IssueLink, IssueStage, Project,
 };
 use anvil_core::local::issue::{Evidence, State, Type};
 use anvil_core::local::transcript;
@@ -1426,11 +1565,16 @@ impl Db {
         }
         issue.itsaplan_project = project;
         // Read beside Row: it is at sqlx's 16-column tuple limit.
-        issue.ready = sqlx::query_scalar("SELECT ready FROM issues WHERE id = ?")
-            .bind(&issue.id)
-            .fetch_optional(&self.pool)
-            .await?
-            .unwrap_or(false);
+        let beside: Option<(bool, Option<String>)> = sqlx::query_as(
+            "SELECT i.ready, p.prefix || '-' || i.key_n FROM issues i LEFT JOIN projects p ON p.id = i.project_id \
+             WHERE i.id = ?",
+        )
+        .bind(&issue.id)
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some((ready, key)) = beside {
+            (issue.ready, issue.key) = (ready, key.unwrap_or_default());
+        }
         let found: Option<(i64, String)> = sqlx::query_as(
             "SELECT itsaplan_id, itsaplan_key FROM itsaplan_issues WHERE issue_id = ?",
         )
@@ -1599,6 +1743,8 @@ impl Db {
         if title.is_empty() {
             return Err(AppError::Invalid("The issue needs a title.".into()));
         }
+        // git before the transaction. A group's worktree is in its goal's repository.
+        let repo = repo_key(&n.cwd).await;
         let mut tx = crate::begin(&self.pool).await?;
         // The session's goal: the group it runs, or the goal it sets up.
         // A group session runs in a worktree that Close removes: its issues keep the goal's folder instead.
@@ -1648,11 +1794,12 @@ impl Db {
         let id = uuid_v4(bytes);
         let now = now_ms();
         sqlx::query(
-            "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, state, type, goal_id, group_n, \
-             replaces, created_ms, updated_ms) VALUES (?, ?, ?, ?, ?, ?, 'saved', 'open', ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO issues (id, cwd, repo, session_id, kind, title, body, progress, state, type, goal_id, \
+             group_n, replaces, created_ms, updated_ms) VALUES (?, ?, ?, ?, ?, ?, ?, 'saved', 'open', ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(&cwd)
+        .bind(&repo)
         .bind(&n.session)
         .bind(&n.kind)
         .bind(title)
@@ -1665,6 +1812,7 @@ impl Db {
         .bind(now)
         .execute(&mut *tx)
         .await?;
+        let key = projects::assign_key(&mut tx, &id, &repo).await?;
         // A goal's correction reaches the doc its plan was published as, if it was.
         if let (Some(goal), "correction") = (&goal, ty.as_str()) {
             crate::itsaplan::mirror::enqueue(&mut tx, goal, "doc_update", json!({})).await?;
@@ -1675,7 +1823,7 @@ impl Db {
             action: "created",
             from: serde_json::Value::Null,
             to: json!({ "type": ty.as_str(), "title": title, "state": "open", "goal": goal, "group": group_n,
-                        "replaces": replaces }),
+                        "replaces": replaces, "key": key }),
         };
         ledger::record(&mut tx, &n.actor, change).await?;
         self.ledger.commit(tx).await?;

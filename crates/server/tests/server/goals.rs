@@ -7182,3 +7182,38 @@ async fn with_docker_down_verify_and_run_tests_fail_at_once_and_the_inbox_hears_
     assert!(r.starts_with("failed"), "{r}");
     inbox_until(&a, |i| notices(i) == 2).await;
 }
+
+/// goal_create takes the issue by its Anvil key, as every issue tool does.
+#[tokio::test]
+async fn goal_create_takes_the_issues_anvil_key() {
+    let a = setup().await;
+    repository(&a);
+    let (status, p) = call(
+        &a.base,
+        "IssueService/CreateProject",
+        json!({ "name": "Anvil", "prefix": "ANVI" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{p}");
+    let (status, r) = call(
+        &a.base,
+        "IssueService/LinkProjectRepo",
+        json!({ "projectId": p["project"]["id"], "path": a.work.path() }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    let issue = issue(&a, true).await;
+    let (_, got) = call(&a.base, "IssueService/GetIssue", json!({ "id": issue })).await;
+    let key = got["issue"]["key"].as_str().unwrap().to_lowercase();
+    assert!(key.starts_with("anvi-"), "{got}");
+    let repo = start(&a, a.work.path(), "repo").await;
+    let r = mcp(
+        &a.socket(),
+        &a.token(),
+        &repo,
+        "goal_create",
+        json!({ "issue": key }),
+    )
+    .await;
+    created(&r);
+}
