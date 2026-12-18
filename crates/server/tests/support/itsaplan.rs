@@ -307,6 +307,12 @@ pub async fn fake() -> Fake {
                 };
                 guarded(h, json!({"id": id, "projectId": project, "title": title, "description": "", "status": "active",
                                   "ownerUserId": null, "priority": null, "startDate": null}))
+            })
+            .patch(|h: HeaderMap, State(s): State<Shared>, UrlPath(id): UrlPath<i64>, Json(b): Json<Value>| async move {
+                let answer = json!({"id": id, "projectId": 3}).as_object().cloned().into_iter().flatten()
+                    .chain(b.as_object().cloned().into_iter().flatten()).collect::<serde_json::Map<_, _>>();
+                wrote(&h, &s, format!("PATCH /initiatives/{id}"), b)
+                    .unwrap_or_else(|| Json(Value::Object(answer)).into_response())
             }),
         )
         .route(

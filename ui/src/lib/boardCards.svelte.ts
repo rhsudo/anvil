@@ -8,7 +8,7 @@ import { NO_LANE, goalOf, laneOf, type Lane } from './board.ts';
 import { proposals } from './issues.svelte.ts';
 import { sessions } from './terminals.svelte.ts';
 import type { Goal, GoalGroup } from '../client/anvil/v1/goal_pb.ts';
-import type { Issue } from '../client/anvil/v1/issue_pb.ts';
+import type { Issue, Lane as RepoLane } from '../client/anvil/v1/issue_pb.ts';
 import type { ItsaplanAssigned } from '../client/anvil/v1/itsaplan_pb.ts';
 
 type Board = {
@@ -18,8 +18,9 @@ type Board = {
 	groups: Record<string, GoalGroup[]>;
 	/** The reader's itsaplan issues in linked projects; none when signed out or unreachable. */
 	assigned: ItsaplanAssigned[];
-	/** Each repository's lanes (by an issue's folder), in order: the board's groups follow it. */
-	lanes: Record<string, string[]>;
+	/** Each repository's lanes (by an issue's folder), in the reader's order, archived ones after: the board's groups
+	 * follow it. */
+	lanes: Record<string, RepoLane[]>;
 	loaded: boolean;
 	error: string;
 };
@@ -41,10 +42,10 @@ export async function loadBoard() {
 		const folders = i.issues.map((x) => x.cwd).filter((c, n, all) => all.indexOf(c) === n);
 		const lanes = await Promise.all(
 			folders.map((cwd) =>
-				issues.listLanes({ cwd }).then(
-					(r) => [cwd, r.lanes.map((l) => l.name)] as const,
+				issues.listLanes({ cwd, archived: true }).then(
+					(r) => [cwd, r.lanes] as const,
 					// A folder that's gone: its cards' lanes sort by name.
-					() => [cwd, [] as string[]] as const
+					() => [cwd, [] as RepoLane[]] as const
 				)
 			)
 		);

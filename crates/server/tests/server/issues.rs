@@ -1516,7 +1516,7 @@ async fn issue_list_filters_by_lane_state_type_filed_and_goal() {
     assert!(
         list(json!({ "type": "bug", "state": "parked" }))
             .await
-            .starts_with("No issue"),
+            .contains("\nNo issue in this repository matches."),
     );
     // A wrong state or type is refused, naming the right ones, never answered with "no issue".
     let got = list(json!({ "state": "Open" })).await;
@@ -2251,4 +2251,602 @@ async fn no_mcp_tool_marks_an_issue_ready() {
     assert!(called.to_string().contains("No tool named"), "{called}");
     let got = ok(&a.base, "IssueService/GetIssue", json!({ "id": id })).await;
     assert_ne!(got["issue"]["ready"], json!(true), "{got}");
+}
+
+// ---- The reader manages lanes ----
+
+/// A new lane `name` in `cwd`'s repository: its id.
+async fn new_lane(base: &str, cwd: &Path, name: &str) -> Value {
+    ok(
+        base,
+        "IssueService/CreateLane",
+        json!({ "cwd": cwd, "name": name }),
+    )
+    .await["lane"]["id"]
+        .clone()
+}
+
+/// `cwd`'s lanes as listed, archived ones too when `archived`.
+async fn lane_list(base: &str, cwd: &Path, archived: bool) -> Vec<Value> {
+    ok(
+        base,
+        "IssueService/ListLanes",
+        json!({ "cwd": cwd, "archived": archived }),
+    )
+    .await["lanes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn names_of(lanes: &[Value]) -> Vec<String> {
+    lanes
+        .iter()
+        .map(|l| l["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// `(action, from, to)` of each lane event, oldest first.
+async fn lane_events(pool: &sqlx::SqlitePool) -> Vec<(String, String, String)> {
+    sqlx::query_as(
+        "SELECT action, from_json, to_json FROM events WHERE subject = 'lane' AND actor = 'reader' ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn close(base: &str, id: &str) {
+    ok(
+        base,
+        "IssueService/SetIssueState",
+        json!({ "id": id, "state": "closed", "evidenceKind": "note", "evidence": "Done." }),
+    )
+    .await;
+}
+
+/// The reader makes, renames, writes the goal of and moves lanes: a new lane goes at the end, a taken name (any case)
+/// and "No lane" are refused with the reason, a change of case is allowed, a move renumbers from 0 with no gaps, and
+/// each change is one event in the ledger.
+#[tokio::test]
+async fn lane_manage_edits_are_checked_and_recorded() {
+    let a = setup().await;
+    let work = checkout("");
+    let (alpha, beta, gamma) = (
+        new_lane(&a.base, work.path(), "Alpha").await,
+        new_lane(&a.base, work.path(), "Beta").await,
+        new_lane(&a.base, work.path(), "Gamma").await,
+    );
+    assert_eq!(
+        lanes(&a.base, work.path()).await,
+        [("Alpha".into(), 0), ("Beta".into(), 1), ("Gamma".into(), 2)]
+    );
+    let r = refused(
+        &a.base,
+        "IssueService/RenameLane",
+        json!({ "id": beta, "name": "alpha" }),
+    )
+    .await;
+    assert!(r.contains("has a lane \\\"alpha\\\" already"), "{r}");
+    let r = refused(
+        &a.base,
+        "IssueService/RenameLane",
+        json!({ "id": beta, "name": "No lane" }),
+    )
+    .await;
+    assert!(r.contains("outside every lane"), "{r}");
+    let r = ok(
+        &a.base,
+        "IssueService/RenameLane",
+        json!({ "id": beta, "name": " Second " }),
+    )
+    .await;
+    assert_eq!(r["lane"]["name"], "Second", "{r}");
+    ok(
+        &a.base,
+        "IssueService/RenameLane",
+        json!({ "id": beta, "name": "SECOND" }),
+    )
+    .await;
+    let r = ok(
+        &a.base,
+        "IssueService/SetLaneGoal",
+        json!({ "id": alpha, "goal": "# Ship lanes\n\nMore." }),
+    )
+    .await;
+    assert_eq!(r["lane"]["goal"], "# Ship lanes\n\nMore.", "{r}");
+    let r = ok(
+        &a.base,
+        "IssueService/MoveLane",
+        json!({ "id": gamma, "position": 0 }),
+    )
+    .await;
+    assert_eq!(
+        names_of(r["lanes"].as_array().unwrap()),
+        ["Gamma", "Alpha", "SECOND"]
+    );
+    ok(
+        &a.base,
+        "IssueService/MoveLane",
+        json!({ "id": gamma, "position": 99 }),
+    )
+    .await;
+    assert_eq!(
+        lanes(&a.base, work.path()).await,
+        [
+            ("Alpha".into(), 0),
+            ("SECOND".into(), 1),
+            ("Gamma".into(), 2)
+        ]
+    );
+    new_lane(&a.base, work.path(), "Delta").await;
+    assert_eq!(lanes(&a.base, work.path()).await[3], ("Delta".into(), 3));
+
+    let events = lane_events(&a.pool().await).await;
+    let actions: Vec<&str> = events.iter().map(|e| e.0.as_str()).collect();
+    assert_eq!(
+        actions,
+        [
+            "created", "created", "created", "renamed", "renamed", "goal", "moved", "moved",
+            "created"
+        ]
+    );
+    assert_eq!(events[3].1, "\"Beta\"");
+    assert_eq!(events[3].2, "\"Second\"");
+}
+
+/// A lane with open issues can't be archived: the refusal counts them. Once they are closed or parked it archives,
+/// leaves the list and goes after the others; a restore brings it back at the end.
+#[tokio::test]
+async fn lane_manage_archive_waits_for_open_issues_then_restores() {
+    let a = setup().await;
+    let work = checkout("");
+    let now = new_lane(&a.base, work.path(), "Now").await;
+    new_lane(&a.base, work.path(), "Later").await;
+    let (one, two) = (
+        new_issue(&a.base, work.path(), "One").await,
+        new_issue(&a.base, work.path(), "Two").await,
+    );
+    for id in [&one, &two] {
+        ok(
+            &a.base,
+            "IssueService/SetIssueLane",
+            json!({ "id": id, "laneId": now }),
+        )
+        .await;
+    }
+    let r = refused(&a.base, "IssueService/ArchiveLane", json!({ "id": now })).await;
+    assert!(r.contains("2 open issues"), "{r}");
+    close(&a.base, &one).await;
+    let r = refused(&a.base, "IssueService/ArchiveLane", json!({ "id": now })).await;
+    assert!(r.contains("1 open issue:"), "{r}");
+    ok(
+        &a.base,
+        "IssueService/SetIssueState",
+        json!({ "id": two, "state": "parked", "reason": "Later." }),
+    )
+    .await;
+    let r = ok(&a.base, "IssueService/ArchiveLane", json!({ "id": now })).await;
+    assert_eq!(r["lane"]["archived"], true, "{r}");
+    assert_eq!(lanes(&a.base, work.path()).await, [("Later".into(), 0)]);
+    ok(&a.base, "IssueService/RestoreLane", json!({ "id": now })).await;
+    assert_eq!(
+        lanes(&a.base, work.path()).await,
+        [("Later".into(), 0), ("Now".into(), 1)]
+    );
+    let actions: Vec<String> = lane_events(&a.pool().await)
+        .await
+        .into_iter()
+        .map(|e| e.0)
+        .collect();
+    assert_eq!(actions[2..], ["archived", "restored"]);
+}
+
+/// A lane's progress is done of total (closed of its saved issues not parked), its age since it was made, and its
+/// lead time only once every issue is done.
+#[tokio::test]
+async fn lane_progress_counts_done_and_lead_time() {
+    let a = setup().await;
+    let work = checkout("");
+    let lane = new_lane(&a.base, work.path(), "Now").await;
+    let ids = [
+        new_issue(&a.base, work.path(), "One").await,
+        new_issue(&a.base, work.path(), "Two").await,
+        new_issue(&a.base, work.path(), "Parked").await,
+    ];
+    for id in &ids {
+        ok(
+            &a.base,
+            "IssueService/SetIssueLane",
+            json!({ "id": id, "laneId": lane }),
+        )
+        .await;
+    }
+    ok(
+        &a.base,
+        "IssueService/SetIssueState",
+        json!({ "id": ids[2], "state": "parked", "reason": "Later." }),
+    )
+    .await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    close(&a.base, &ids[0]).await;
+    let l = &lane_list(&a.base, work.path(), false).await[0];
+    assert_eq!(
+        (l["done"].as_i64(), l["total"].as_i64()),
+        (Some(1), Some(2)),
+        "{l}"
+    );
+    assert_eq!(l.get("leadMs"), None, "not all done: {l}");
+    assert!(
+        l["ageMs"].as_str().unwrap().parse::<i64>().unwrap() > 0,
+        "{l}"
+    );
+    close(&a.base, &ids[1]).await;
+    let l = &lane_list(&a.base, work.path(), false).await[0];
+    assert_eq!(
+        (l["done"].as_i64(), l["total"].as_i64()),
+        (Some(2), Some(2)),
+        "{l}"
+    );
+    assert!(
+        l["leadMs"].as_str().unwrap().parse::<i64>().unwrap() >= 20,
+        "{l}"
+    );
+}
+
+/// An archived lane leaves the list and every agent's lane by name (issue_set_lane, issue_create), and is listed after
+/// the others, marked, when archived lanes are asked for. Its issues keep it, its events stay, and the order the
+/// reader set survives a restart.
+#[tokio::test]
+async fn lane_archived_leaves_the_pickers_and_the_order_survives_a_restart() {
+    let a = setup().await;
+    let work = checkout("");
+    let session = start(&a.base, "claude", work.path(), "").await;
+    let done = new_lane(&a.base, work.path(), "Done lane").await;
+    let later = new_lane(&a.base, work.path(), "Later").await;
+    new_lane(&a.base, work.path(), "Now").await;
+    let id = new_issue(&a.base, work.path(), "Finished").await;
+    ok(
+        &a.base,
+        "IssueService/SetIssueLane",
+        json!({ "id": id, "laneId": done }),
+    )
+    .await;
+    close(&a.base, &id).await;
+    ok(&a.base, "IssueService/ArchiveLane", json!({ "id": done })).await;
+    ok(
+        &a.base,
+        "IssueService/MoveLane",
+        json!({ "id": later, "position": 1 }),
+    )
+    .await;
+
+    assert_eq!(
+        names_of(&lane_list(&a.base, work.path(), false).await),
+        ["Now", "Later"]
+    );
+    let all = lane_list(&a.base, work.path(), true).await;
+    assert_eq!(names_of(&all), ["Now", "Later", "Done lane"]);
+    assert_eq!(all[2]["archived"], true, "{all:?}");
+    assert_eq!(all[0].get("archived"), None, "{all:?}");
+
+    let tool = |name: &str, args: Value| {
+        let (socket, token, session) = (a.socket(), a.token(), session.clone());
+        let name = name.to_owned();
+        async move {
+            let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": name, "arguments": args,
+                            "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                       "io.modelcontextprotocol/clientCapabilities": {} } } });
+            answer(&mcp(&socket, Some(&token), &session, body).await)
+        }
+    };
+    let other = new_issue(&a.base, work.path(), "Other").await;
+    let r = tool(
+        "issue_set_lane",
+        json!({ "id": other, "lane": "done lane" }),
+    )
+    .await;
+    assert!(r.contains("No lane \"done lane\""), "{r}");
+    let r = tool(
+        "issue_create",
+        json!({ "type": "work", "title": "New", "body": "B.", "lane": "Done lane" }),
+    )
+    .await;
+    assert!(r.contains("Its lane wasn't set"), "{r}");
+    assert_eq!(planning(&a.base, &other).await.0, "");
+
+    assert_eq!(planning(&a.base, &id).await.0, "Done lane");
+    let events: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM events WHERE subject = 'issue' AND subject_id = ?",
+    )
+    .bind(&id)
+    .fetch_one(&a.pool().await)
+    .await
+    .unwrap();
+    assert!(events >= 3, "{events}");
+
+    let base = serve(&a.dir.path().join("anvil.db")).await;
+    assert_eq!(
+        lanes(&base, work.path()).await,
+        [("Now".into(), 0), ("Later".into(), 1)]
+    );
+    assert_eq!(
+        names_of(&lane_list(&base, work.path(), true).await)[2],
+        "Done lane"
+    );
+}
+
+/// issue_list starts with the repository's lanes in the reader's order, archived ones left out: the number in a name
+/// orders nothing.
+#[tokio::test]
+async fn lane_order_in_issue_list() {
+    let a = setup().await;
+    let work = checkout("");
+    let session = start(&a.base, "claude", work.path(), "").await;
+    new_lane(&a.base, work.path(), "10 · Later").await;
+    let now = new_lane(&a.base, work.path(), "2 · Now").await;
+    let gone = new_lane(&a.base, work.path(), "Gone").await;
+    ok(&a.base, "IssueService/ArchiveLane", json!({ "id": gone })).await;
+    let list = || async {
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "issue_list", "arguments": {},
+                        "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                                   "io.modelcontextprotocol/clientCapabilities": {} } } });
+        answer(&mcp(&a.socket(), Some(&a.token()), &session, body).await)
+    };
+    let r = list().await;
+    assert!(
+        r.starts_with("Lanes, in order: 10 · Later; 2 · Now.\n"),
+        "{r}"
+    );
+    ok(
+        &a.base,
+        "IssueService/MoveLane",
+        json!({ "id": now, "position": 0 }),
+    )
+    .await;
+    let r = list().await;
+    assert!(
+        r.starts_with("Lanes, in order: 2 · Now; 10 · Later.\n"),
+        "{r}"
+    );
+}
+
+// ---- A lane's page ----
+
+async fn lane_page(base: &str, id: &Value) -> Value {
+    ok(base, "IssueService/GetLane", json!({ "id": id })).await
+}
+
+fn issue_ids(list: &Value) -> Vec<String> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .map(|i| {
+            i.get("issue").unwrap_or(i)["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+async fn put_in(base: &str, id: &str, lane: &Value) {
+    ok(
+        base,
+        "IssueService/SetIssueLane",
+        json!({ "id": id, "laneId": lane }),
+    )
+    .await;
+}
+
+/// A lane's page lists its issues (oldest first) with their PRs and its progress; what can be added is the
+/// repository's open issues in no lane, never another lane's or another repository's.
+#[tokio::test]
+async fn lane_page_shows_its_issues_with_their_links_and_progress() {
+    let a = setup().await;
+    let (work, other) = (checkout(""), checkout(""));
+    let (alpha, beta) = (
+        new_lane(&a.base, work.path(), "Alpha").await,
+        new_lane(&a.base, work.path(), "Beta").await,
+    );
+    let one = new_issue(&a.base, work.path(), "One").await;
+    let two = new_issue(&a.base, work.path(), "Two").await;
+    let elsewhere = new_issue(&a.base, work.path(), "In Beta").await;
+    let loose = new_issue(&a.base, work.path(), "Loose").await;
+    let closed = new_issue(&a.base, work.path(), "Closed loose").await;
+    new_issue(&a.base, other.path(), "Other repository").await;
+    put_in(&a.base, &one, &alpha).await;
+    put_in(&a.base, &two, &alpha).await;
+    put_in(&a.base, &elsewhere, &beta).await;
+    close(&a.base, &closed).await;
+    close(&a.base, &two).await;
+    ok(
+        &a.base,
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "forgejoBaseUrl": "https://forge.test" } }),
+    )
+    .await;
+    ok(
+        &a.base,
+        "IssueService/LinkIssuePr",
+        json!({ "id": one, "url": "https://forge.test/rh/anvil/pulls/7" }),
+    )
+    .await;
+
+    let r = lane_page(&a.base, &alpha).await;
+    assert_eq!(r["lane"]["name"], "Alpha", "{r}");
+    assert_eq!(issue_ids(&r["issues"]), [one.clone(), two.clone()]);
+    let links = &r["issues"][0]["links"];
+    assert_eq!(links[0]["repo"], "rh/anvil", "{r}");
+    assert_eq!(links[0]["number"], "7", "{r}");
+    assert_eq!(
+        (r["lane"]["done"].as_i64(), r["lane"]["total"].as_i64()),
+        (Some(1), Some(2)),
+        "{r}"
+    );
+    assert_eq!(issue_ids(&r["unlaned"]), [loose]);
+}
+
+/// A lane's state follows its issues: planned, active (with its start) once one works, done once all are closed,
+/// archived once the reader archives it.
+#[tokio::test]
+async fn lane_page_state_follows_its_issues() {
+    let a = setup().await;
+    let work = checkout("");
+    let lane = new_lane(&a.base, work.path(), "Alpha").await;
+    let state = || async { lane_page(&a.base, &lane).await };
+    let r = state().await;
+    assert_eq!(
+        (r["state"].as_str(), r.get("startedMs")),
+        (Some("planned"), None),
+        "{r}"
+    );
+    let id = new_issue(&a.base, work.path(), "One").await;
+    put_in(&a.base, &id, &lane).await;
+    assert_eq!(state().await["state"], "planned");
+    ok(
+        &a.base,
+        "IssueService/SetIssueState",
+        json!({ "id": id, "state": "in_progress" }),
+    )
+    .await;
+    let r = state().await;
+    assert_eq!(r["state"], "active", "{r}");
+    assert!(
+        r["startedMs"].as_str().unwrap().parse::<i64>().unwrap() > 0,
+        "{r}"
+    );
+    close(&a.base, &id).await;
+    assert_eq!(state().await["state"], "done");
+    ok(&a.base, "IssueService/ArchiveLane", json!({ "id": lane })).await;
+    assert_eq!(state().await["state"], "archived");
+}
+
+/// The page's activity is the lane's own changes and its issues', newest first; an issue moved out takes its history
+/// with it.
+#[tokio::test]
+async fn lane_page_activity_is_newest_first() {
+    let a = setup().await;
+    let work = checkout("");
+    let (alpha, beta) = (
+        new_lane(&a.base, work.path(), "Alpha").await,
+        new_lane(&a.base, work.path(), "Beta").await,
+    );
+    let (one, two) = (
+        new_issue(&a.base, work.path(), "One").await,
+        new_issue(&a.base, work.path(), "Two").await,
+    );
+    ok(
+        &a.base,
+        "IssueService/SetLaneGoal",
+        json!({ "id": alpha, "goal": "Ship." }),
+    )
+    .await;
+    put_in(&a.base, &one, &alpha).await;
+    put_in(&a.base, &two, &alpha).await;
+    put_in(&a.base, &two, &beta).await;
+    let r = lane_page(&a.base, &alpha).await;
+    let events = r["events"].as_array().unwrap();
+    let first = &events[0];
+    assert_eq!(
+        (
+            first["issueId"].as_str(),
+            first["issueTitle"].as_str(),
+            first["event"]["action"].as_str()
+        ),
+        (Some(one.as_str()), Some("One"), Some("lane")),
+        "{r}"
+    );
+    let mine = |e: &&Value| e.get("issueId").is_none();
+    let own: Vec<&str> = events
+        .iter()
+        .filter(mine)
+        .map(|e| e["event"]["action"].as_str().unwrap())
+        .collect();
+    assert_eq!(own, ["goal", "created"], "{r}");
+    assert!(
+        events.iter().all(|e| e["issueId"] != json!(two)),
+        "an issue moved out takes its history: {r}"
+    );
+    let at: Vec<i64> = events
+        .iter()
+        .map(|e| e["event"]["atMs"].as_str().unwrap().parse().unwrap())
+        .collect();
+    assert!(at.windows(2).all(|w| w[0] >= w[1]), "{at:?}");
+}
+
+#[tokio::test]
+async fn lane_page_refuses_an_unknown_lane() {
+    let a = setup().await;
+    let r = refused(&a.base, "IssueService/GetLane", json!({ "id": "999" })).await;
+    assert!(r.contains("No lane 999"), "{r}");
+}
+
+/// A lane made today with two issues, one closed by the reader: one burnup day (scope 2, done 1), a pace and a finish
+/// ahead, its states counted, time per state, and the reader as the one who closed it.
+#[tokio::test]
+async fn lane_page_progress_counts_today_and_the_reader() {
+    let a = setup().await;
+    let work = checkout("");
+    let lane = new_lane(&a.base, work.path(), "Alpha").await;
+    let (one, two) = (
+        new_issue(&a.base, work.path(), "One").await,
+        new_issue(&a.base, work.path(), "Two").await,
+    );
+    put_in(&a.base, &one, &lane).await;
+    put_in(&a.base, &two, &lane).await;
+    close(&a.base, &one).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let p = lane_page(&a.base, &lane).await["progress"].clone();
+    let days = p["burnup"].as_array().unwrap();
+    assert_eq!(days.len(), 1, "{p}");
+    assert_eq!(
+        (days[0]["scope"].as_i64(), days[0]["done"].as_i64()),
+        (Some(2), Some(1)),
+        "{p}"
+    );
+    assert!(p["perWeek"].as_f64().unwrap() > 0.0, "{p}");
+    assert!(
+        p["finishMs"].as_str().unwrap().parse::<i64>().unwrap() > now,
+        "{p}"
+    );
+    assert_eq!(
+        p["states"],
+        json!([{ "state": "open", "count": 1 }, { "state": "closed", "count": 1 }]),
+        "{p}"
+    );
+    let totals: Vec<&str> = p["time"]["totals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["state"].as_str().unwrap())
+        .collect();
+    assert!(totals.contains(&"open"), "{p}");
+    assert_eq!(
+        p["people"],
+        json!([{ "actor": "reader", "count": 1, "share": 1.0 }]),
+        "{p}"
+    );
+}
+
+/// Nothing done yet: no pace, no finish, nobody who closed or decided.
+#[tokio::test]
+async fn lane_page_progress_without_done_has_no_pace() {
+    let a = setup().await;
+    let work = checkout("");
+    let lane = new_lane(&a.base, work.path(), "Alpha").await;
+    let id = new_issue(&a.base, work.path(), "One").await;
+    put_in(&a.base, &id, &lane).await;
+    let p = lane_page(&a.base, &lane).await["progress"].clone();
+    assert_eq!(
+        (p.get("perWeek"), p.get("finishMs"), p.get("people")),
+        (None, None, None),
+        "{p}"
+    );
+    assert_eq!(p["burnup"][0]["scope"], 1, "{p}");
 }

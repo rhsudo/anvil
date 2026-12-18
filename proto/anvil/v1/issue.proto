@@ -23,8 +23,23 @@ service IssueService {
   rpc SetIssueLane(SetIssueLaneRequest) returns (SetIssueLaneResponse);
   // A repository's lanes, in order, as Anvil keeps them.
   rpc ListLanes(ListLanesRequest) returns (ListLanesResponse);
-  // A new lane at the end of the repository's; a name it has already, or "Inbox", is refused.
+  // A new lane at the end of the repository's; a name it has already, or "No lane", is refused. In a repository linked
+  // to itsaplan it makes and maps a new initiative first; a refusal there keeps nothing.
   rpc CreateLane(CreateLaneRequest) returns (CreateLaneResponse);
+  // A lane's new name; a name the repository has already, or "No lane", is refused. A mapped initiative's title first.
+  rpc RenameLane(RenameLaneRequest) returns (RenameLaneResponse);
+  // A lane's goal statement (markdown). A mapped initiative's description first.
+  rpc SetLaneGoal(SetLaneGoalRequest) returns (SetLaneGoalResponse);
+  // Moves a lane to a place among the repository's shown lanes. Never written to itsaplan.
+  rpc MoveLane(MoveLaneRequest) returns (MoveLaneResponse);
+  // Hides a lane whose issues are all done or parked; refused with the count of open ones. A mapped initiative is
+  // marked completed first.
+  rpc ArchiveLane(ArchiveLaneRequest) returns (ArchiveLaneResponse);
+  // Shows an archived lane again, at the end. Never written to itsaplan.
+  rpc RestoreLane(RestoreLaneRequest) returns (RestoreLaneResponse);
+  // One lane's page: the lane, its state and start, its issues with their PRs, the repository's open issues in no
+  // lane (to add), and the activity of the lane and its issues, newest first.
+  rpc GetLane(GetLaneRequest) returns (GetLaneResponse);
   // The ledger (goals/workflow-in-app): a saved issue's state. A close needs evidence, a park a reason; a refusal is
   // the reader's message.
   rpc SetIssueState(SetIssueStateRequest) returns (SetIssueStateResponse);
@@ -221,16 +236,76 @@ message Lane {
   int32 position = 3;
   // The itsaplan initiative it maps onto; 0 when none.
   int64 itsaplan_initiative_id = 4;
+  // Its goal statement, markdown.
+  string goal = 5;
+  // Archived: hidden from the board and every lane picker.
+  bool archived = 6;
+  int64 created_ms = 7;
+  // Its closed issues, of `total`: its saved issues not archived or parked.
+  int32 done = 8;
+  int32 total = 9;
+  // Since it was made.
+  int64 age_ms = 10;
+  // From its making to its last issue's close, once all are done; 0 until then.
+  int64 lead_ms = 11;
 }
 
 message ListLanesRequest {
   // A folder of the repository (its main checkout or a worktree).
   string cwd = 1;
+  // The archived lanes too, after the others.
+  bool archived = 2;
 }
 
 message ListLanesResponse {
   // In order. "No lane" is never one of them.
   repeated Lane lanes = 1;
+}
+
+message RenameLaneRequest {
+  int64 id = 1;
+  string name = 2;
+}
+
+message RenameLaneResponse {
+  Lane lane = 1;
+}
+
+message SetLaneGoalRequest {
+  int64 id = 1;
+  // Markdown.
+  string goal = 2;
+}
+
+message SetLaneGoalResponse {
+  Lane lane = 1;
+}
+
+message MoveLaneRequest {
+  int64 id = 1;
+  // Its new place among the repository's shown lanes, from 0; past the end is the end.
+  int32 position = 2;
+}
+
+message MoveLaneResponse {
+  // The repository's lanes in their new order, archived ones after.
+  repeated Lane lanes = 1;
+}
+
+message ArchiveLaneRequest {
+  int64 id = 1;
+}
+
+message ArchiveLaneResponse {
+  Lane lane = 1;
+}
+
+message RestoreLaneRequest {
+  int64 id = 1;
+}
+
+message RestoreLaneResponse {
+  Lane lane = 1;
 }
 
 message CreateLaneRequest {
@@ -373,3 +448,83 @@ message LinkIssuePrRequest {
 }
 
 message LinkIssuePrResponse {}
+
+message GetLaneRequest {
+  int64 id = 1;
+}
+
+// An issue in a lane, with the pull requests linked to it (its goals' PRs and the ones the reader linked).
+message LaneIssue {
+  Issue issue = 1;
+  repeated IssueLink links = 2;
+}
+
+// One change on a lane's page: to one of its issues, or (issue_id empty) to the lane itself.
+message LaneEvent {
+  string issue_id = 1;
+  string issue_title = 2;
+  IssueEvent event = 3;
+}
+
+message GetLaneResponse {
+  // With its progress.
+  Lane lane = 1;
+  // Its repository's main checkout.
+  string path = 2;
+  // Derived from its issues: planned | active | done | archived.
+  string state = 3;
+  // When its first issue went in progress or closed; 0 before.
+  int64 started_ms = 4;
+  // Its goal statement, rendered.
+  string goal_html = 5;
+  // Its issues (saved or filed, not archived), oldest first.
+  repeated LaneIssue issues = 6;
+  // The repository's saved or filed issues in no lane, not archived or closed: what the reader can add.
+  repeated Issue unlaned = 7;
+  // The lane's own changes and its issues' changes, newest first.
+  repeated LaneEvent events = 8;
+  // Its Progress tab, computed by Anvil.
+  LaneProgress progress = 9;
+}
+
+// One UTC day of a lane's burnup, counted at its end (today: now).
+message BurnupDay {
+  // The day's start, UTC.
+  int64 day_ms = 1;
+  // Its issues by then, parked ones left out.
+  int32 scope = 2;
+  // Of those, closed then.
+  int32 done = 3;
+}
+
+message LaneStateCount {
+  // open | in_progress | closed | parked
+  string state = 1;
+  int32 count = 2;
+}
+
+// Someone who closed or decided the lane's issues, as the ledger names them.
+message LanePerson {
+  // reader | session | system
+  string actor = 1;
+  // The session id or the system's name; empty for the reader.
+  string actor_ref = 2;
+  int32 count = 3;
+  // Of all closes and decisions, from 0 to 1.
+  double share = 4;
+}
+
+message LaneProgress {
+  // One day per UTC day from the lane's making to today.
+  repeated BurnupDay burnup = 1;
+  // Issues done per week over the lane's life; 0 before one is done.
+  double per_week = 2;
+  // When the rest is done at that pace; 0 without a pace or with nothing left.
+  int64 finish_ms = 3;
+  // Its issues by state (parked included); states with none left out.
+  repeated LaneStateCount states = 4;
+  // Total time per state over its issues (no timeline, no lead); cycle_ms is the mean of the closed ones'.
+  Stats time = 5;
+  // Most first.
+  repeated LanePerson people = 6;
+}

@@ -22,7 +22,7 @@ use crate::{casts, requests};
 mod lanes;
 use crate::proto::anvil::v1::Lane;
 use anvil_core::local::issue::Priority;
-pub use lanes::{NO_LANE, priority, repo_key};
+pub use lanes::{LaneEdit, NO_LANE, priority, repo_key};
 
 /// The issue record and its waiting proposals: a cheap handle to the `issues` server.
 #[derive(Clone)]
@@ -182,9 +182,15 @@ impl Issues {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// The lanes of `cwd`'s repository, in order, as kept.
-    pub async fn lanes(&self, cwd: &str) -> Result<Vec<Lane>, AppError> {
-        let msg = issue::ListLanes(cwd.to_owned());
+    /// The lanes of `cwd`'s repository, in order, as kept; the archived ones too, after, when `archived`. Their
+    /// progress (done, total, lead time) only when `progress`: it reads every issue's history.
+    pub async fn lanes(
+        &self,
+        cwd: &str,
+        archived: bool,
+        progress: bool,
+    ) -> Result<Vec<Lane>, AppError> {
+        let msg = issue::ListLanes(cwd.to_owned(), archived, progress);
         self.server.send(msg).await.map_err(down)?
     }
 
@@ -204,9 +210,30 @@ impl Issues {
         self.server.send(msg).await.map_err(down)?
     }
 
-    /// A new lane at the end of `cwd`'s repository's.
-    pub async fn create_lane(&self, cwd: &str, name: &str) -> Result<Lane, AppError> {
-        let msg = issue::CreateLane(cwd.to_owned(), name.to_owned());
+    /// A new lane at the end of `cwd`'s repository's, by `actor`. In a repository linked to itsaplan, a new initiative
+    /// it maps onto is made first; a refusal there keeps nothing.
+    pub async fn create_lane(&self, actor: Actor, cwd: &str, name: &str) -> Result<Lane, AppError> {
+        let msg = issue::CreateLane(actor, cwd.to_owned(), name.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Lane `id`'s page (`GetLane`).
+    pub async fn lane(
+        &self,
+        id: i64,
+    ) -> Result<crate::proto::anvil::v1::GetLaneResponse, AppError> {
+        self.server.send(issue::GetLane(id)).await.map_err(down)?
+    }
+
+    /// `actor`'s change to lane `id`: a mapped initiative's written first (`LaneEdit::itsaplan_patch`), and a refusal
+    /// there keeps nothing. Its repository's lanes after, archived ones last.
+    pub async fn edit_lane(
+        &self,
+        actor: Actor,
+        id: i64,
+        edit: LaneEdit,
+    ) -> Result<Vec<Lane>, AppError> {
+        let msg = issue::EditLane(actor, id, edit);
         self.server.send(msg).await.map_err(down)?
     }
 
@@ -359,9 +386,12 @@ pub mod issue {
     pub struct Save(pub String);
     pub struct File(pub String);
     pub struct SetLane(pub Actor, pub String, pub i64, pub Option<Priority>);
-    pub struct ListLanes(pub String);
+    pub struct ListLanes(pub String, pub bool, pub bool);
     pub struct RefreshLanes(pub String);
-    pub struct CreateLane(pub String, pub String);
+    pub struct CreateLane(pub Actor, pub String, pub String);
+    pub struct EditLane(pub Actor, pub i64, pub LaneEdit);
+    pub struct GetLane(pub i64);
+    pub struct EditLaneAt(pub Actor, pub i64, pub LaneEdit);
     pub struct AdoptInitiatives(pub String, pub Vec<(i64, String)>);
     pub struct FollowItsaplanLane(pub crate::itsaplan::mirror::Follow);
     pub struct FollowAt(
@@ -369,7 +399,8 @@ pub mod issue {
         pub Option<String>,
         pub crate::itsaplan::mirror::Follow,
     );
-    pub struct CreateLaneAt(pub String, pub String);
+    /// By the actor, in the repository, named, mapped onto the initiative made for it.
+    pub struct CreateLaneAt(pub Actor, pub String, pub String, pub Option<i64>);
     pub struct SetState {
         pub actor: Actor,
         pub id: String,
@@ -415,6 +446,9 @@ pub mod issue {
         ListLanes => Result<Vec<Lane>, AppError>, timeout = INFINITY;
         RefreshLanes => Result<Vec<Lane>, AppError>, timeout = INFINITY;
         CreateLane => Result<Lane, AppError>, timeout = INFINITY;
+        EditLane => Result<Vec<Lane>, AppError>, timeout = INFINITY;
+        GetLane => Result<crate::proto::anvil::v1::GetLaneResponse, AppError>, timeout = INFINITY;
+        EditLaneAt => Result<String, AppError>, timeout = INFINITY;
         AdoptInitiatives => Result<(), AppError>, timeout = INFINITY;
         FollowItsaplanLane => Result<(), AppError>, timeout = INFINITY;
         FollowAt => Result<(), AppError>, timeout = INFINITY;
@@ -468,6 +502,7 @@ impl GenServer for IssuesServer {
             board,
             filing: HashSet::new(),
             pulling: HashSet::new(),
+            creating: HashSet::new(),
         })
     }
 
@@ -601,7 +636,7 @@ impl HandleCall<issue::SetLane> for IssuesServer {
 impl HandleCall<issue::ListLanes> for IssuesServer {
     async fn handle_call(
         &mut self,
-        issue::ListLanes(cwd): issue::ListLanes,
+        issue::ListLanes(cwd, archived, progress): issue::ListLanes,
         ctx: &Ctx<Self>,
     ) -> Reply<Self, issue::ListLanes> {
         let (db, me) = (self.db.clone(), ctx.handle());
@@ -613,7 +648,7 @@ impl HandleCall<issue::ListLanes> for IssuesServer {
                 me.cast(issue::PullInitiatives(path.clone(), project))
                     .map_err(down)?;
             }
-            db.lanes(&path).await
+            db.lanes(&path, archived, progress).await
         })
     }
 }
@@ -633,7 +668,7 @@ impl HandleCall<issue::RefreshLanes> for IssuesServer {
                 let pool = db.pool.clone();
                 lanes::pull_initiatives(pool, me, path.clone(), project, REFRESH_WAIT).await;
             }
-            db.lanes(&path).await
+            db.lanes(&path, false, false).await
         })
     }
 }
@@ -678,28 +713,102 @@ impl HandleCall<issue::FollowAt> for IssuesServer {
 impl HandleCall<issue::CreateLaneAt> for IssuesServer {
     async fn handle_call(
         &mut self,
-        issue::CreateLaneAt(path, name): issue::CreateLaneAt,
+        issue::CreateLaneAt(actor, path, name, itsaplan): issue::CreateLaneAt,
         _: &Ctx<Self>,
     ) -> Reply<Self, issue::CreateLaneAt> {
         // On the loop, with no git: two at once never make the same name twice.
-        Reply::now(self.db.create_lane(&path, &name).await)
+        Reply::now(self.db.create_lane(&actor, &path, &name, itsaplan).await)
     }
 }
 
 impl HandleCall<issue::CreateLane> for IssuesServer {
     async fn handle_call(
         &mut self,
-        issue::CreateLane(cwd, name): issue::CreateLane,
+        issue::CreateLane(actor, cwd, name): issue::CreateLane,
         ctx: &Ctx<Self>,
     ) -> Reply<Self, issue::CreateLane> {
-        // The repository through git off the loop, then the lane made on it.
-        let me = ctx.handle();
-        Reply::off(async move {
-            let path = repo_key(&cwd).await;
-            me.send(issue::CreateLaneAt(path, name))
-                .await
-                .map_err(down)?
+        // The repository through git, and a linked one's initiative, off the loop; then the lane made on it.
+        let key = (cwd.clone(), name.trim().to_lowercase());
+        if !self.creating.insert(key.clone()) {
+            return Reply::now(Err(AppError::Precondition(format!(
+                "The lane {:?} is being made already.",
+                name.trim()
+            ))));
+        }
+        let (db, me) = (self.db.clone(), ctx.handle());
+        Reply::then(async move {
+            let made = async {
+                let path = repo_key(&cwd).await;
+                let project = crate::itsaplan::linked_project(&db.pool, &cwd).await;
+                let itsaplan = if project.is_empty() {
+                    None
+                } else {
+                    let name = db.lane_name(&path, &name, 0).await?;
+                    let it = crate::itsaplan::Itsaplan::new(db.pool.clone());
+                    it.ready().await?;
+                    Some(it.create_initiative(&project, &name).await?)
+                };
+                me.send(issue::CreateLaneAt(actor, path, name, itsaplan))
+                    .await
+                    .map_err(down)?
+            }
+            .await;
+            move |s: &mut IssuesServer| {
+                s.creating.remove(&key);
+                made
+            }
         })
+    }
+}
+
+impl HandleCall<issue::EditLane> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::EditLane(actor, id, edit): issue::EditLane,
+        ctx: &Ctx<Self>,
+    ) -> Reply<Self, issue::EditLane> {
+        // A mapped initiative written off the loop, only once the edit would be kept; then the lane on it.
+        let (db, me) = (self.db.clone(), ctx.handle());
+        Reply::off(async move {
+            let (path, lane) = db.lane_or_refuse(id).await?;
+            if let Some(patch) = edit
+                .itsaplan_patch()
+                .filter(|_| lane.itsaplan_initiative_id != 0)
+            {
+                db.check_edit(&path, &lane, &edit).await?;
+                let it = crate::itsaplan::Itsaplan::new(db.pool.clone());
+                it.ready().await?;
+                it.update_initiative(lane.itsaplan_initiative_id, patch)
+                    .await?;
+            }
+            let path = me
+                .send(issue::EditLaneAt(actor, id, edit))
+                .await
+                .map_err(down)??;
+            db.lanes(&path, true, true).await
+        })
+    }
+}
+
+impl HandleCall<issue::GetLane> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::GetLane(id): issue::GetLane,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::GetLane> {
+        // Off the loop: the repository's folders are read through git.
+        let db = self.db.clone();
+        Reply::off(async move { db.lane_page(id).await })
+    }
+}
+
+impl HandleCall<issue::EditLaneAt> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::EditLaneAt(actor, id, edit): issue::EditLaneAt,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::EditLaneAt> {
+        Reply::now(self.db.edit_lane(&actor, id, &edit).await)
     }
 }
 
@@ -896,6 +1005,9 @@ pub struct IssuesServer {
     filing: HashSet<String>,
     /// Repositories whose itsaplan initiatives are being read now: a list while one runs starts no other.
     pulling: HashSet<String>,
+    /// Lanes being made now, by folder and name (case aside): a second create while one runs makes no second
+    /// initiative on itsaplan.
+    creating: HashSet<(String, String)>,
 }
 
 fn now_ms() -> i64 {
@@ -2481,6 +2593,7 @@ mod tests {
             board: stopped_board().await,
             filing: HashSet::new(),
             pulling: HashSet::new(),
+            creating: HashSet::new(),
         };
         let done =
             tokio::time::timeout(std::time::Duration::from_secs(5), server.discard("s")).await;

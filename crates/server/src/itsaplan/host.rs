@@ -296,6 +296,13 @@ impl Client {
         Ok(made.id)
     }
 
+    /// Changes an initiative: `patch` is a part of its create body (`title`, `description`, `status`).
+    pub async fn update_initiative(&self, id: i64, patch: Value) -> Result<()> {
+        self.write::<Value>(Method::PATCH, &format!("/initiatives/{id}"), patch)
+            .await
+            .map(drop)
+    }
+
     /// One change applied to several issues of a project, named by key: how many itsaplan updated.
     pub async fn bulk_update(&self, r#ref: &str, keys: &[String], patch: Value) -> Result<i64> {
         let done: Updated = self

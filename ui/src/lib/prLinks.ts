@@ -22,3 +22,16 @@ export function prHref(url: string, localPage = '/local/pr'): string {
 export function prLabel(url: string): string {
 	return `#${localPr(url)?.n ?? url.replace(/\/+$/, '').split('/').at(-1) ?? ''}`;
 }
+
+/** Where an issue's linked PR opens in Anvil: a Local PR's page, else Anvil's own PR page for its `owner/name` and
+ * number (`prPage`: the caller's resolved route, `/pr/owner/name/n` by default). */
+export function issuePrHref(
+	link: { url: string; repo: string; number: bigint },
+	prPage = (repo: string, n: bigint) => `/pr/${repo}/${n}`,
+	localPage = '/local/pr'
+): string {
+	return localPr(link.url) ? prHref(link.url, localPage) : prPage(link.repo, link.number);
+}
+
+/** The same PR page on its CI (the Checks tab). */
+export const ciHref = (href: string) => `${href}${href.includes('?') ? '&' : '?'}tab=checks`;
