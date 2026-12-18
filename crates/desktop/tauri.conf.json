@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "com.rhsudo.anvil",
   "build": {
-    "beforeDevCommand": "\"$(git rev-parse --show-toplevel)/scripts/fetch-workbench-server.sh\" && npm --prefix \"$(git rev-parse --show-toplevel)/ui\" run dev",
+    "beforeDevCommand": "\"$(git rev-parse --show-toplevel)/scripts/fetch-workbench-server.sh\" && npm --prefix \"$(git rev-parse --show-toplevel)/packages/web\" run dev",
     "devUrl": "http://localhost:5173",
-    "beforeBuildCommand": "\"$(git rev-parse --show-toplevel)/scripts/fetch-workbench-server.sh\" && npm --prefix \"$(git rev-parse --show-toplevel)/ui\" run build",
+    "beforeBuildCommand": "\"$(git rev-parse --show-toplevel)/scripts/fetch-workbench-server.sh\" && npm --prefix \"$(git rev-parse --show-toplevel)/packages/web\" run build",
     "frontendDist": "../../packages/web/build"
   },
   "app": {
