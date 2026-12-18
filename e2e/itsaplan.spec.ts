@@ -150,7 +150,7 @@ test('read: a wrong key is refused and the sidebar has no itsaplan', async ({ pa
 	await page.getByRole('button', { name: 'Sign in' }).click();
 	await expect(page.getByTestId('itsaplan-auth')).toContainText('rejected the API key');
 	await expect(page.getByLabel('itsaplan API key')).toHaveValue('wrong');
-	await expect(page.getByRole('link', { name: 'Projects' })).toHaveCount(0);
+	await expect(itsaplanProjects(page)).toHaveCount(0);
 });
 
 test('read: a link whose id is not a number says so instead of failing', async ({ page }) => {
@@ -171,6 +171,7 @@ test('read: sign in, link a repository, read a project, an issue and a doc, foll
 	await expect(page.getByTestId('itsaplan-auth')).toHaveText(`Signed in to ${url} as Rae Holt.`);
 	await expect(page.getByLabel('itsaplan API key')).toHaveValue('');
 	expect(await page.content()).not.toContain(KEY);
+	await expect(itsaplanProjects(page)).toHaveCount(1);
 
 	// The sidebar's itsaplan section, and a repository linked to the project its origin matches.
 	const dir = repo();
@@ -219,7 +220,7 @@ test('read: sign in, link a repository, read a project, an issue and a doc, foll
 	await page.goto('/?section=itsaplan');
 	await page.getByRole('button', { name: 'Sign out' }).click();
 	await expect(page.getByTestId('itsaplan-auth')).toHaveText('Not signed in.');
-	await expect(page.getByRole('link', { name: 'Projects' })).toHaveCount(0);
+	await expect(itsaplanProjects(page)).toHaveCount(0);
 });
 
 const cli = `node ${JSON.stringify(join(import.meta.dirname, '../tests/fake-cli/fake-cli.mjs'))}`;
@@ -231,6 +232,9 @@ async function setCommands(page: Page, command: string) {
 	await page.getByRole('button', { name: 'Save' }).click();
 	await expect(page.getByRole('status').filter({ hasText: 'Saved' })).toBeVisible();
 }
+
+// The sidebar's itsaplan Projects link, not Settings › Projects (Anvil's own projects).
+const itsaplanProjects = (page: Page) => page.getByRole('link', { name: 'Projects' }).and(page.locator('[href$="/itsaplan"]'));
 
 const api = (page: Page, method: string, data: object) => page.request.post(`/api/anvil.v1.${method}`, { data });
 
@@ -286,12 +290,23 @@ test('act: comment, move, board cards, set up a goal, file, and a write an agent
 		await expect(mark).toHaveText(['itsaplan · ANV-12']);
 		await expect(page.getByTestId('board-card').filter({ has: mark })).toContainText('Backlog');
 
+		// The repository in an Anvil project too: its issues get Anvil's keys, independent of itsaplan's.
+		const project = await (await api(page, 'IssueService/CreateProject', { name: 'Anvil e2e', prefix: 'AV' })).json();
+		expect((await api(page, 'IssueService/LinkProjectRepo', { projectId: project.project.id, path: dir })).ok()).toBe(true);
 		// An issue of the linked repository files in its itsaplan project, not on Forgejo.
 		const made = await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'bug', title: 'Cards flicker', body: 'On reload.' })).json();
 		issues.push(made.issue.id);
+		// The Set up goal issue, keyless until the link, took AV-1.
+		expect(made.issue.key).toBe('AV-2');
 		await page.goto(`/local/issue?id=${made.issue.id}`);
 		await page.getByRole('button', { name: 'File on itsaplan' }).click();
 		await expect(page.getByTestId('itsaplan-key')).toHaveText('ANV-40');
+		// Filing leaves Anvil's key as it was, shown beside itsaplan's; the board card has both.
+		await expect(page.getByTestId('issue-key')).toHaveText('AV-2');
+		await page.goto('/goals');
+		const filed = page.getByTestId('board-card').filter({ hasText: 'Cards flicker' });
+		await expect(filed.getByTestId('issue-key')).toHaveText('AV-2');
+		await expect(filed.getByTestId('itsaplan-mark')).toHaveText('itsaplan · ANV-40');
 		expect(fake.writes.at(-1)).toBe('POST /projects/core.ANV/issues {"columnId":10,"description":"On reload.","title":"Cards flicker","typeId":2}');
 
 		// An agent asks to comment; the reader sees the write beside its terminal and approves it; Anvil makes it.
@@ -322,6 +337,7 @@ test('act: comment, move, board cards, set up a goal, file, and a write an agent
 			await expect.poll(async () => (await api(page, 'TerminalService/DismissTerminal', { id: session })).ok()).toBe(true);
 		}
 		for (const id of issues) await api(page, 'IssueService/ArchiveIssue', { id });
+		await api(page, 'IssueService/UnlinkProjectRepo', { path: dir });
 		await setCommands(page, '');
 		await page.goto('/local');
 		await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: 'Remove' }).click();

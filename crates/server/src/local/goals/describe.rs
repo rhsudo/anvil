@@ -85,13 +85,14 @@ fn refusal(written: bool, ended: bool) -> Option<&'static str> {
     }
 }
 
-/// The PR's description: the session's text, and `Closes` the goal's forge issue when it has one.
-pub(super) fn body(description: &str, issue: Option<&str>) -> String {
+/// The PR's description: the session's text, `Closes` the goal's forge issue when it has one, and the Anvil key.
+pub(super) fn body(description: &str, issue: &super::group::GoalIssue) -> String {
     let description = description.trim_end();
-    match issue {
-        Some(issue) => format!("{description}\n\nCloses {issue}\n"),
-        None => format!("{description}\n"),
-    }
+    let forge = match &issue.forge {
+        Some(forge) => format!("\nCloses {forge}\n"),
+        None => String::new(),
+    };
+    format!("{description}\n{forge}{}", issue.line())
 }
 
 /// Why a PR title the describe session gives can't be main's squash-commit subject, if it can't.
@@ -352,7 +353,7 @@ impl HandleCall<goal::WriteDescription> for GoalsServer {
             }
             let got = self.get(&goal).await?;
             let g = got.goal.as_option().cloned().unwrap_or_default();
-            let (_, issue) = self.goal_issue(&g).await?;
+            let issue = self.goal_issue(&g).await?;
             let url: String = sqlx::query_scalar(
                 "SELECT pr_url FROM goal_groups WHERE goal_id = ? AND pr_number = ? AND pr_url != '' \
                  ORDER BY n DESC LIMIT 1",
@@ -371,7 +372,7 @@ impl HandleCall<goal::WriteDescription> for GoalsServer {
             let forge = forge_for(&self.forges, &repo).await?;
             // One edit, body and title together; an edit starts no CI run (pr.yml has no `edited`).
             let edit = crate::forge::PrEdit {
-                body: Some(body(&m.body, issue.as_deref())),
+                body: Some(body(&m.body, &issue)),
                 title: Some(m.title.trim().to_owned()),
                 ..Default::default()
             };
@@ -523,8 +524,23 @@ mod tests {
 
     #[test]
     fn the_body_closes_the_forge_issue_only_when_there_is_one() {
-        assert_eq!(body("Text.\n", Some("#7")), "Text.\n\nCloses #7\n");
-        assert_eq!(body("Text.", None), "Text.\n");
+        use super::super::group::GoalIssue;
+        let forge = |f: Option<&str>, key: &str| GoalIssue {
+            forge: f.map(str::to_owned),
+            key: key.into(),
+            itsaplan_key: "ANV-99".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            body("Text.\n", &forge(Some("#7"), "")),
+            "Text.\n\nCloses #7\n"
+        );
+        assert_eq!(body("Text.", &forge(None, "")), "Text.\n");
+        // The Anvil key, never itsaplan's.
+        assert_eq!(
+            body("Text.", &forge(Some("#7"), "ANVIL-12")),
+            "Text.\n\nCloses #7\n\nAnvil issue ANVIL-12\n"
+        );
     }
 
     #[test]

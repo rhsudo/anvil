@@ -125,23 +125,15 @@ pub(super) async fn forget_seen(pool: &SqlitePool, id: i64) -> Result<(), AppErr
     Ok(())
 }
 
-/// The key of the itsaplan issue a goal runs on, if it does.
-pub async fn issue_key(pool: &SqlitePool, goal: &str) -> Result<Option<String>, AppError> {
-    Ok(sqlx::query_scalar(
-        "SELECT ii.itsaplan_key FROM goals g JOIN itsaplan_issues ii ON ii.issue_id = g.issue_id WHERE g.id = ?",
-    )
-    .bind(goal)
-    .fetch_optional(pool)
-    .await?)
-}
-
-/// What a group's branch starts with: the itsaplan key and a dash (itsaplan links a branch to the issue whose key
-/// starts it), or nothing.
-pub async fn branch_prefix(pool: &SqlitePool, goal: &str) -> Result<String, AppError> {
-    Ok(issue_key(pool, goal)
-        .await?
-        .map(|k| format!("{k}-"))
-        .unwrap_or_default())
+/// What a group's branch starts with: the goal issue's Anvil key, then its itsaplan key after a `/` (itsaplan links a
+/// branch to a key at its start or right after a `/`), then a dash; either alone and a dash; or nothing.
+pub fn branch_prefix(key: &str, itsaplan_key: &str) -> String {
+    match (key, itsaplan_key) {
+        ("", "") => String::new(),
+        (key, "") => format!("{key}-"),
+        ("", it) => format!("{it}-"),
+        (key, it) => format!("{key}/{it}-"),
+    }
 }
 
 /// A goal's mirror as its page shows it; none when the goal mirrors nothing.
@@ -887,6 +879,15 @@ impl HandleCall<outbox::Check> for OutboxServer {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn branch_prefix_puts_the_itsaplan_key_after_a_slash() {
+        use super::branch_prefix;
+        assert_eq!(branch_prefix("ANVIL-12", "ANV-99"), "ANVIL-12/ANV-99-");
+        assert_eq!(branch_prefix("ANVIL-12", ""), "ANVIL-12-");
+        assert_eq!(branch_prefix("", "ANV-99"), "ANV-99-");
+        assert_eq!(branch_prefix("", ""), "");
+    }
+
     use super::*;
 
     fn col(id: i64, state_type: &str) -> super::super::host::Column {

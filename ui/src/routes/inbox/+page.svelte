@@ -17,7 +17,7 @@
 	import Editor from '#lib/Editor.svelte';
 	import SessionPanels from '#lib/SessionPanels.svelte';
 	import { proposals } from '#lib/issues.svelte.ts';
-	import { goal, inbox, local } from '#lib/api.ts';
+	import { goal, inbox, issue, local } from '#lib/api.ts';
 	import { inboxList } from '#lib/inbox.svelte.ts';
 	import { mentionAt, mentionCandidates, stillShut, tagLabel } from '#lib/mentions.ts';
 	import { folderName, kindLabel, sessionName, sessions } from '#lib/terminals.svelte.ts';
@@ -69,6 +69,26 @@
 	const KIND: Record<string, string> = { issue: 'Issue', interview: 'Interview', facts: 'Facts', plan: 'Plan', draft: 'Plan', verify: 'Verify correction', itsaplan: 'itsaplan write' };
 	const proposalName = $derived(proposal ? `${KIND[proposal.p.kind] ?? 'Proposal'}: ${proposal.p.title || sessionName(proposal.s)}` : undefined);
 	const thread = $derived(inboxList.threads.find((t) => t.id === selected));
+	// The Anvil key of each named goal's issue, read once per goal (a key, once set, never changes); a goal tried once
+	// is never read again, found or not.
+	let goalKeys = $state<Record<string, string>>({});
+	// Not reactive on purpose: adding to it must not run the effect again.
+	// eslint-disable-next-line svelte/prefer-svelte-reactivity
+	const triedGoals = new Set<string>();
+	$effect(() => {
+		const named = [...(thread?.messages.map((m) => m.goalId) ?? []), step?.goalId ?? ''];
+		const fresh = [...new Set(named)].filter((id) => id && !triedGoals.has(id));
+		if (!fresh.length) return;
+		fresh.forEach((id) => triedGoals.add(id));
+		Promise.all([goal.listGoals({}), issue.listIssues({})])
+			.then(([gs, is]) => {
+				const keyOf = new Map(is.issues.map((i) => [i.id, i.key]));
+				const next = { ...goalKeys };
+				for (const g of gs.goals) if (keyOf.get(g.issueId)) next[g.id] = keyOf.get(g.issueId) ?? '';
+				goalKeys = next;
+			})
+			.catch(() => {});
+	});
 	// Only running agent sessions can be tagged.
 	const taggable = $derived(sessions.list.filter((s) => s.running && s.kind !== 'shell'));
 
@@ -313,7 +333,7 @@
 			<header class="flex flex-col gap-0.5 border-b border-[var(--ds-line)] p-3">
 				<h2 class="text-[15px] font-semibold">Check step {step.stepId}: {step.text}</h2>
 				<a class="font-mono text-[10.5px] text-muted-foreground underline-offset-2 hover:underline" href="{resolve('/local/goal')}?id={encodeURIComponent(step.goalId)}"
-					>{folderName(step.repo)} · group {step.groupN}: {step.groupTitle} · {step.goalTitle}</a
+					>{folderName(step.repo)} · group {step.groupN}: {step.groupTitle} · {#if goalKeys[step.goalId]}<span data-testid="issue-key">{goalKeys[step.goalId]}</span> · {/if}{step.goalTitle}</a
 				>
 			</header>
 			<ol class="flex flex-col gap-3 p-3">
@@ -393,7 +413,9 @@
 							{:else}
 								<a class="font-medium underline-offset-2 hover:underline" href="{resolve('/local/terminal')}?id={encodeURIComponent(m.sessionId)}">{m.sender || m.authorName}</a>
 								{#if m.goalId}
-									<a class="text-muted-foreground underline-offset-2 hover:underline" href="{resolve('/local/goal')}?id={encodeURIComponent(m.goalId)}">{m.goalTitle}</a>
+									<a class="text-muted-foreground underline-offset-2 hover:underline" href="{resolve('/local/goal')}?id={encodeURIComponent(m.goalId)}"
+										>{#if goalKeys[m.goalId]}<span data-testid="issue-key">{goalKeys[m.goalId]}</span> · {/if}{m.goalTitle}</a
+									>
 								{/if}
 							{/if}
 							<time class="font-mono text-[10.5px] text-muted-foreground" datetime={m.at}>{time(m.at)}</time>

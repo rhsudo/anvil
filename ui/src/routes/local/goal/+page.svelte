@@ -14,7 +14,7 @@
 	import { inboxList } from '#lib/inbox.svelte.ts';
 	import { ConnectError } from '@connectrpc/connect';
 	import { fences } from '#lib/diagrams/fences.ts';
-	import { goal, work } from '#lib/api.ts';
+	import { goal, issue, work } from '#lib/api.ts';
 	import GroupSteps from '#lib/GroupSteps.svelte';
 	import Stats from '#lib/Stats.svelte';
 	import { btn, fieldLabel, tag, toneText, Toolbar, type Tone } from '@anvil/design-system';
@@ -127,6 +127,24 @@
 	});
 
 	const g = $derived(got?.goal);
+	// The goal's issue's Anvil key, read once per issue (not on each poll): a key, once set, never changes.
+	let issueKey = $state('');
+	const issueId = $derived(g?.issueId ?? '');
+	$effect(() => {
+		const id = issueId;
+		issueKey = '';
+		if (!id) return;
+		let gone = false;
+		issue
+			.getIssue({ id })
+			.then((r) => {
+				if (!gone) issueKey = r.issue?.key ?? '';
+			})
+			.catch(() => {});
+		return () => {
+			gone = true;
+		};
+	});
 	// The group Start goal / Resume goal starts: the first that can start, while none runs.
 	const next = $derived(working ? undefined : got?.groups.find((x) => x.state === 'not_started' && !x.locked));
 	// Every group's work is in: the goal's open PR (a closed group's) waits for the reader's review.
@@ -203,7 +221,7 @@
 				<span data-testid="goal-state" class="{pill} {toneText(PROGRESS[g.progress])}">{g.progress.replaceAll('_', ' ')}</span>
 				<span class="{tag} font-mono" title="Folder">{g.cwd}</span>
 				<a class="{tag} group/l min-w-0 hover:bg-accent" href="{resolve('/local/issue')}?id={encodeURIComponent(g.issueId)}" aria-label="Issue: {g.issueTitle}"
-					><span class="text-muted-foreground">Issue</span><span class="truncate text-[var(--ds-brand)] group-hover/l:underline">{g.issueTitle}</span><span class="text-[var(--ds-brand)]" aria-hidden="true">→</span></a
+					><span class="text-muted-foreground">Issue</span>{#if issueKey}<span class="font-mono text-foreground" data-testid="issue-key">{issueKey}</span>{/if}<span class="truncate text-[var(--ds-brand)] group-hover/l:underline">{g.issueTitle}</span><span class="text-[var(--ds-brand)]" aria-hidden="true">→</span></a
 				>
 				<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- goalLink() resolves the route -->
 				{#if g.continuesId}<a class="{tag} text-[var(--ds-brand)] hover:bg-accent hover:underline" href={goalLink(g.continuesId)}>← Continues an earlier goal</a>{/if}

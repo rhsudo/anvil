@@ -408,4 +408,62 @@ impl IssueService for IssueSvc {
             .map_err(app_error)?;
         Response::ok(LinkIssuePrResponse::default())
     }
+    async fn list_anvil_projects(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, ListAnvilProjectsRequest>,
+    ) -> ServiceResult<ListAnvilProjectsResponse> {
+        let projects = self.issues.projects().await.map_err(app_error)?;
+        Response::ok(ListAnvilProjectsResponse {
+            projects,
+            ..Default::default()
+        })
+    }
+
+    async fn create_project(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, CreateProjectRequest>,
+    ) -> ServiceResult<CreateProjectResponse> {
+        let r = request.to_owned_message();
+        let project = self
+            .issues
+            .create_project(Actor::Reader, &r.name, &r.prefix)
+            .await
+            .map_err(app_error)?;
+        Response::ok(CreateProjectResponse {
+            project: Some(project).into(),
+            ..Default::default()
+        })
+    }
+
+    async fn link_project_repo(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, LinkProjectRepoRequest>,
+    ) -> ServiceResult<LinkProjectRepoResponse> {
+        let r = request.to_owned_message();
+        let project = self
+            .issues
+            .link_repo(Actor::Reader, r.project_id, &r.path)
+            .await
+            .map_err(app_error)?;
+        Response::ok(LinkProjectRepoResponse {
+            project: Some(project).into(),
+            ..Default::default()
+        })
+    }
+
+    async fn unlink_project_repo(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, UnlinkProjectRepoRequest>,
+    ) -> ServiceResult<UnlinkProjectRepoResponse> {
+        let r = request.to_owned_message();
+        self.issues
+            .unlink_repo(Actor::Reader, &r.path)
+            .await
+            .map_err(app_error)?;
+        Response::ok(UnlinkProjectRepoResponse::default())
+    }
 }

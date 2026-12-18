@@ -2850,3 +2850,434 @@ async fn lane_page_progress_without_done_has_no_pace() {
     );
     assert_eq!(p["burnup"][0]["scope"], 1, "{p}");
 }
+
+// ---- Projects and keys are Anvil's own ----
+
+async fn new_project(base: &str, name: &str, prefix: &str) -> String {
+    let r = ok(
+        base,
+        "IssueService/CreateProject",
+        json!({ "name": name, "prefix": prefix }),
+    )
+    .await;
+    r["project"]["id"].as_str().unwrap().to_owned()
+}
+
+async fn link_repo(base: &str, project: &str, path: &Path) -> Value {
+    ok(
+        base,
+        "IssueService/LinkProjectRepo",
+        json!({ "projectId": project, "path": path }),
+    )
+    .await
+}
+
+async fn key_of(base: &str, id: &str) -> String {
+    let r = ok(base, "IssueService/GetIssue", json!({ "id": id })).await;
+    r["issue"]["key"].as_str().unwrap_or_default().to_owned()
+}
+
+/// A checkout with one commit and a worktree of it (in its own folder): `(checkout, worktree's parent, worktree)`.
+fn with_worktree() -> (tempfile::TempDir, tempfile::TempDir, std::path::PathBuf) {
+    let repo = checkout("");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
+            .args(args)
+            .current_dir(repo.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {out:?}");
+    };
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    let parent = tempfile::tempdir().unwrap();
+    let wt = parent.path().join("wt");
+    git(&["worktree", "add", "-q", "-b", "wt", wt.to_str().unwrap()]);
+    (repo, parent, wt)
+}
+
+fn real(p: &Path) -> String {
+    std::fs::canonicalize(p)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// With nothing set up, a project is made with a name and a prefix of upper-case letters no other project has.
+#[tokio::test]
+async fn projects_are_made_with_a_unique_upper_case_prefix() {
+    let a = setup().await;
+    let id = new_project(&a.base, "Anvil", "ANVI").await;
+    let r = ok(&a.base, "IssueService/ListAnvilProjects", json!({})).await;
+    assert_eq!(
+        r["projects"],
+        json!([{ "id": id, "name": "Anvil", "prefix": "ANVI" }]),
+        "{r}"
+    );
+    for (name, prefix) in [
+        ("Lower", "anvi"),
+        ("Dash", "AN-1"),
+        ("Empty", ""),
+        ("Again", "ANVI"),
+        ("", "NEW"),
+    ] {
+        refused(
+            &a.base,
+            "IssueService/CreateProject",
+            json!({ "name": name, "prefix": prefix }),
+        )
+        .await;
+    }
+    let r = refused(
+        &a.base,
+        "IssueService/CreateProject",
+        json!({ "name": "Again", "prefix": "ANVI" }),
+    )
+    .await;
+    assert!(r.contains("Anvil"), "names the project that has it: {r}");
+    let r = ok(&a.base, "IssueService/ListAnvilProjects", json!({})).await;
+    assert_eq!(r["projects"].as_array().unwrap().len(), 1, "{r}");
+}
+
+/// A project holds several repositories, a repository is in at most one (a worktree is its repository), and after an
+/// unlink it can join another.
+#[tokio::test]
+async fn projects_hold_repositories_one_project_each() {
+    let a = setup().await;
+    let (one, _parent, wt) = with_worktree();
+    let two = checkout("");
+    let pa = new_project(&a.base, "Alpha", "ALPHA").await;
+    let pb = new_project(&a.base, "Beta", "BETA").await;
+    link_repo(&a.base, &pa, one.path()).await;
+    let r = link_repo(&a.base, &pa, two.path()).await;
+    let mut want = vec![real(one.path()), real(two.path())];
+    want.sort();
+    assert_eq!(r["project"]["repos"], json!(want), "{r}");
+    // Again to its own project: nothing changes.
+    link_repo(&a.base, &pa, &wt).await;
+
+    for path in [one.path(), wt.as_path()] {
+        let r = refused(
+            &a.base,
+            "IssueService/LinkProjectRepo",
+            json!({ "projectId": pb, "path": path }),
+        )
+        .await;
+        assert!(r.contains("Alpha"), "names the project it is in: {r}");
+    }
+    let not_git = tempfile::tempdir().unwrap();
+    refused(
+        &a.base,
+        "IssueService/LinkProjectRepo",
+        json!({ "projectId": pb, "path": not_git.path() }),
+    )
+    .await;
+
+    ok(
+        &a.base,
+        "IssueService/UnlinkProjectRepo",
+        json!({ "path": wt }),
+    )
+    .await;
+    let r = link_repo(&a.base, &pb, one.path()).await;
+    assert_eq!(r["project"]["repos"], json!([real(one.path())]), "{r}");
+    let r = ok(&a.base, "IssueService/ListAnvilProjects", json!({})).await;
+    assert_eq!(r["projects"][0]["repos"], json!([real(two.path())]), "{r}");
+}
+
+/// Keys count up per project from its counter, never reused after an archive; a worktree's issue is keyed by its
+/// repository's project; a repository in no project gives no key.
+#[tokio::test]
+async fn keys_count_up_per_project_and_are_never_reused() {
+    let a = setup().await;
+    let (repo, _parent, wt) = with_worktree();
+    let plain = checkout("");
+    let p = new_project(&a.base, "Anvil", "ANVI").await;
+    link_repo(&a.base, &p, repo.path()).await;
+
+    let first = new_issue(&a.base, repo.path(), "One").await;
+    let second = new_issue(&a.base, repo.path(), "Two").await;
+    assert_eq!(key_of(&a.base, &first).await, "ANVI-1");
+    assert_eq!(key_of(&a.base, &second).await, "ANVI-2");
+    ok(
+        &a.base,
+        "IssueService/ArchiveIssue",
+        json!({ "id": second }),
+    )
+    .await;
+    let third = new_issue(&a.base, repo.path(), "Three").await;
+    assert_eq!(key_of(&a.base, &third).await, "ANVI-3");
+    assert_eq!(
+        key_of(&a.base, &second).await,
+        "ANVI-2",
+        "kept when archived"
+    );
+    let in_wt = new_issue(&a.base, &wt, "From a worktree").await;
+    assert_eq!(key_of(&a.base, &in_wt).await, "ANVI-4");
+
+    let none = new_issue(&a.base, plain.path(), "Elsewhere").await;
+    let r = ok(&a.base, "IssueService/GetIssue", json!({ "id": none })).await;
+    assert_eq!(r["issue"].get("key"), None, "{r}");
+}
+
+/// Linking a repository keys its keyless issues oldest first, archived ones and a worktree's included; a new one
+/// follows; unlinking and linking again renumbers nothing.
+#[tokio::test]
+async fn keys_number_a_linked_repositorys_issues_oldest_first() {
+    let a = setup().await;
+    let (repo, _parent, wt) = with_worktree();
+    let old = new_issue(&a.base, repo.path(), "Oldest").await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let mid = new_issue(&a.base, &wt, "Middle").await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let gone = new_issue(&a.base, repo.path(), "Archived").await;
+    ok(&a.base, "IssueService/ArchiveIssue", json!({ "id": gone })).await;
+    assert_eq!(key_of(&a.base, &old).await, "");
+
+    let p = new_project(&a.base, "Anvil", "ANVI").await;
+    link_repo(&a.base, &p, repo.path()).await;
+    assert_eq!(key_of(&a.base, &old).await, "ANVI-1");
+    assert_eq!(key_of(&a.base, &mid).await, "ANVI-2");
+    assert_eq!(key_of(&a.base, &gone).await, "ANVI-3");
+    let new = new_issue(&a.base, repo.path(), "New").await;
+    assert_eq!(key_of(&a.base, &new).await, "ANVI-4");
+
+    ok(
+        &a.base,
+        "IssueService/UnlinkProjectRepo",
+        json!({ "path": repo.path() }),
+    )
+    .await;
+    let between = new_issue(&a.base, repo.path(), "Unlinked").await;
+    assert_eq!(key_of(&a.base, &between).await, "");
+    assert_eq!(key_of(&a.base, &old).await, "ANVI-1", "kept after unlink");
+    link_repo(&a.base, &p, repo.path()).await;
+    assert_eq!(key_of(&a.base, &old).await, "ANVI-1");
+    assert_eq!(key_of(&a.base, &new).await, "ANVI-4");
+    assert_eq!(key_of(&a.base, &between).await, "ANVI-5");
+}
+
+/// Filing on itsaplan gives the issue its itsaplan key beside Anvil's, which stays.
+#[tokio::test]
+async fn keys_stay_when_filed_on_itsaplan() {
+    let (a, forge, _) = signed_in().await;
+    let itsaplan = support::itsaplan::fake().await;
+    ok(
+        &a.base,
+        "ItsaplanService/SignIn",
+        json!({ "url": itsaplan.url, "key": support::itsaplan::key() }),
+    )
+    .await;
+    let linked = checkout(&format!("{forge}/rh/anvil.git"));
+    let r = ok(
+        &a.base,
+        "LocalService/AddRepo",
+        json!({ "path": linked.path() }),
+    )
+    .await;
+    let path = r["path"].as_str().unwrap().to_owned();
+    ok(
+        &a.base,
+        "ItsaplanService/LinkRepository",
+        json!({ "path": path, "project": "core.ANV" }),
+    )
+    .await;
+    let p = new_project(&a.base, "Anvil", "ANVI").await;
+    link_repo(&a.base, &p, linked.path()).await;
+    let id = new_issue(&a.base, linked.path(), "Read the board").await;
+    assert_eq!(key_of(&a.base, &id).await, "ANVI-1");
+    let r = ok(&a.base, "IssueService/FileIssue", json!({ "id": id })).await;
+    assert_eq!(
+        (&r["issue"]["key"], &r["issue"]["itsaplanKey"]),
+        (&json!("ANVI-1"), &json!("ANV-40")),
+        "{r}"
+    );
+}
+
+/// A tool's text answer, called by `session` through the relay.
+async fn tool(a: &Anvil, session: &str, name: &str, args: Value) -> String {
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": name, "arguments": args,
+                    "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                               "io.modelcontextprotocol/clientCapabilities": {} } } });
+    answer(&mcp(&a.socket(), Some(&a.token()), session, body).await)
+}
+
+/// A repository linked to project ANVI, with a session in it.
+async fn keyed_repo(a: &Anvil) -> (tempfile::TempDir, String) {
+    let work = checkout("");
+    let p = new_project(&a.base, "Anvil", "ANVI").await;
+    link_repo(&a.base, &p, work.path()).await;
+    let session = start(&a.base, "claude", work.path(), "").await;
+    (work, session)
+}
+
+async fn mark_itsaplan(a: &Anvil, id: &str, n: i64, key: &str) {
+    sqlx::query(
+        "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES (?, ?, ?)",
+    )
+    .bind(id)
+    .bind(n)
+    .bind(key)
+    .execute(&a.pool().await)
+    .await
+    .unwrap();
+}
+
+/// Every issue tool's `id` takes the Anvil key in any case, the id, a prefix of it, or the itsaplan key; an archived
+/// issue is still found by its keys.
+#[tokio::test]
+async fn resolve_by_anvil_key_any_case_uuid_prefix_or_itsaplan_key() {
+    let a = setup().await;
+    let (work, session) = keyed_repo(&a).await;
+    let id = new_issue(&a.base, work.path(), "Read the board").await;
+    new_issue(&a.base, work.path(), "Another").await;
+    mark_itsaplan(&a, &id, 40, "ANV-40").await;
+    for named in ["anvi-1", "ANVI-1", " Anvi-1 ", &id, &id[..8], "anv-40"] {
+        let md = tool(&a, &session, "issue_history", json!({ "id": named })).await;
+        assert!(md.contains("Read the board"), "{named}: {md}");
+    }
+    ok(&a.base, "IssueService/ArchiveIssue", json!({ "id": id })).await;
+    for named in ["anvi-1", "ANV-40"] {
+        let md = tool(&a, &session, "issue_history", json!({ "id": named })).await;
+        assert!(md.contains("Read the board"), "archived, {named}: {md}");
+    }
+    let r = tool(
+        &a,
+        &session,
+        "issue_comment",
+        json!({ "id": "anvi-2", "body": "By key." }),
+    )
+    .await;
+    assert_eq!(r, "commented.");
+}
+
+/// A name that is one issue's Anvil key and another's itsaplan key is refused, naming both; both keys on one issue
+/// name it.
+#[tokio::test]
+async fn resolve_refuses_a_name_two_issues_share() {
+    let a = setup().await;
+    let (work, session) = keyed_repo(&a).await;
+    let x = new_issue(&a.base, work.path(), "Anvil's twelve").await;
+    let y = new_issue(&a.base, work.path(), "Itsaplan's twelve").await;
+    mark_itsaplan(&a, &y, 12, "ANVI-1").await;
+    let r = tool(&a, &session, "issue_history", json!({ "id": "anvi-1" })).await;
+    assert!(r.contains("names 2 issues"), "{r}");
+    for (id, title) in [(&x, "Anvil's twelve"), (&y, "Itsaplan's twelve")] {
+        assert!(r.contains(id.as_str()) && r.contains(title), "{r}");
+    }
+    let r = tool(
+        &a,
+        &session,
+        "issue_comment",
+        json!({ "id": "ANVI-1", "body": "x" }),
+    )
+    .await;
+    assert!(r.contains("names 2 issues"), "{r}");
+
+    let z = new_issue(&a.base, work.path(), "Both keys").await;
+    mark_itsaplan(&a, &z, 13, "ANVI-3").await;
+    let md = tool(&a, &session, "issue_history", json!({ "id": "anvi-3" })).await;
+    assert!(md.contains("Both keys"), "{md}");
+}
+
+/// Every tool output that names an issue leads with its Anvil key; a repository without a project keeps today's text.
+#[tokio::test]
+async fn tool_output_key_leads_every_issue_line() {
+    let a = setup().await;
+    let (_work, session) = keyed_repo(&a).await;
+    let created = tool(
+        &a,
+        &session,
+        "issue_create",
+        json!({ "type": "work", "title": "Read the board", "body": "B." }),
+    )
+    .await;
+    assert!(created.starts_with("created: issue ANVI-1 ("), "{created}");
+    let id = created["created: issue ANVI-1 (".len()..][..36].to_owned();
+    assert!(
+        created.starts_with(&format!("created: issue ANVI-1 ({id}) (work, open).")),
+        "{created}"
+    );
+
+    let r = tool(
+        &a,
+        &session,
+        "issue_set_state",
+        json!({ "id": "anvi-1", "state": "in_progress" }),
+    )
+    .await;
+    assert_eq!(r, format!("in_progress: issue ANVI-1 ({id})."));
+    let line = format!("- ANVI-1 ({id}) \"Read the board\": work, in_progress, not ready; no lane");
+    let list = tool(&a, &session, "issue_list", json!({})).await;
+    assert_eq!(list.lines().last(), Some(line.as_str()), "{list}");
+    assert_eq!(
+        tool(&a, &session, "issue_find", json!({ "query": "anvi-1" })).await,
+        line
+    );
+    let t: Value =
+        serde_json::from_str(&tool(&a, &session, "timings", json!({ "id": "ANVI-1" })).await)
+            .unwrap();
+    assert_eq!(
+        (&t["key"], &t["issue"]),
+        (&json!("ANVI-1"), &json!(id)),
+        "{t}"
+    );
+
+    let plain = checkout("");
+    let other = start(&a.base, "claude", plain.path(), "").await;
+    let created = tool(
+        &a,
+        &other,
+        "issue_create",
+        json!({ "type": "bug", "title": "Elsewhere", "body": "B." }),
+    )
+    .await;
+    let id = created["created: issue ".len()..][..36].to_owned();
+    assert!(
+        created.starts_with(&format!("created: issue {id} (bug, open).")),
+        "{created}"
+    );
+    let line = format!("- {id} \"Elsewhere\": bug, open, not ready; no lane");
+    assert_eq!(
+        tool(&a, &other, "issue_find", json!({ "query": "elsewhere" })).await,
+        line
+    );
+}
+
+/// A link keys an issue made before it by the repository the issue was made in, with no git read: one made while
+/// a link's git read ran is keyed too. Its folder is one git can't place, so only `issues.repo` names the repository.
+#[tokio::test]
+async fn link_keys_an_issue_by_the_repository_it_was_made_in() {
+    let a = setup().await;
+    let repo = checkout("");
+    let p = new_project(&a.base, "Anvil", "ANVI").await;
+    let id = new_issue(&a.base, repo.path(), "Made before the link").await;
+    sqlx::query("UPDATE issues SET cwd = '/nowhere' WHERE id = ?")
+        .bind(&id)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    link_repo(&a.base, &p, repo.path()).await;
+    assert_eq!(key_of(&a.base, &id).await, "ANVI-1");
+}
+
+/// An issue left keyless in a linked repository (made while the link ran) is keyed by the next link to the same
+/// project; keyed issues keep theirs.
+#[tokio::test]
+async fn keys_given_to_a_straggler_by_linking_again() {
+    let a = setup().await;
+    let repo = checkout("");
+    let p = new_project(&a.base, "Anvil", "ANVI").await;
+    link_repo(&a.base, &p, repo.path()).await;
+    let first = new_issue(&a.base, repo.path(), "Keyed").await;
+    let late = new_issue(&a.base, repo.path(), "Straggler").await;
+    sqlx::query("UPDATE issues SET project_id = NULL, key_n = NULL WHERE id = ?")
+        .bind(&late)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    link_repo(&a.base, &p, repo.path()).await;
+    assert_eq!(key_of(&a.base, &first).await, "ANVI-1");
+    assert_eq!(key_of(&a.base, &late).await, "ANVI-3");
+}

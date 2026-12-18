@@ -348,6 +348,8 @@ struct StartJob {
     /// The goal's worktree, branch and open PR from an earlier group: every group of a goal works in them.
     shared: Option<Shared>,
     forges: Handle<Forges>,
+    /// What a new branch starts with: the issue's keys (`mirror::branch_prefix`).
+    prefix: String,
 }
 
 /// What a goal's groups share: one worktree on one branch, and its PR while that is open.
@@ -489,12 +491,7 @@ impl StartJob {
         let path_s = path.to_string_lossy().into_owned();
         let branch = match &shared {
             Some(s) => s.branch.clone(),
-            None => format!(
-                "{}{}-{}",
-                crate::itsaplan::mirror::branch_prefix(&pool, &self.goal).await?,
-                self.slug,
-                self.n
-            ),
+            None => format!("{}{}-{}", self.prefix, self.slug, self.n),
         };
         let base = match (&shared, self.base.clone()) {
             (Some(_), _) => self.merge_default(&pool, &path_s, &branch).await?,
@@ -857,23 +854,45 @@ pub(super) struct Pr {
     pub(super) body: String,
 }
 
-/// The PR's text: the goal's title and one line on what is being built (`line`), and the forge's own issue reference
-/// (`issue`): `Closes` for a one-group goal, `Part of` otherwise, so no group's merge closes a goal half built. No
-/// group, fact, step, review or itsaplan key: those stay on the goal page.
-fn pr_text(got: &GetGoalResponse, line: &str, issue: Option<&str>) -> Pr {
+/// The goal's issue as its PR and branch name it: its body, its reference on the PR's forge when it was filed there,
+/// and its Anvil and itsaplan keys.
+#[derive(Default)]
+pub(super) struct GoalIssue {
+    pub(super) body: String,
+    pub(super) forge: Option<String>,
+    pub(super) key: String,
+    pub(super) itsaplan_key: String,
+}
+
+impl GoalIssue {
+    /// The PR's line naming the Anvil key, or "". Never the itsaplan key: after a closing word itsaplan would close
+    /// its issue at the merge without the reader, and `issue` is no word itsaplan reads.
+    pub(super) fn line(&self) -> String {
+        match self.key.as_str() {
+            "" => String::new(),
+            key => format!("\nAnvil issue {key}\n"),
+        }
+    }
+}
+
+/// The PR's text: the goal's title and one line on what is being built (`line`), the forge's own issue reference
+/// (`issue.forge`): `Closes` for a one-group goal, `Part of` otherwise, so no group's merge closes a goal half built;
+/// and the Anvil key. No group, fact, step, review or itsaplan key: those stay on the goal page.
+fn pr_text(got: &GetGoalResponse, line: &str, issue: &GoalIssue) -> Pr {
     let goal = got.goal.as_option().cloned().unwrap_or_default();
     let mut body = format!("**{}**\n", goal.title);
     if !line.is_empty() {
         body += &format!("\n{line}\n");
     }
-    if let Some(issue) = issue {
+    if let Some(forge) = &issue.forge {
         let verb = if got.groups.len() == 1 {
             "Closes"
         } else {
             "Part of"
         };
-        body += &format!("\n{verb} {issue}\n");
+        body += &format!("\n{verb} {forge}\n");
     }
+    body += &issue.line();
     Pr {
         title: format!("WIP: {}", goal.title),
         body,
@@ -1083,16 +1102,16 @@ impl GoalsServer {
             })
             .and_then(|(_, j)| j["proposal"]["markdown"].as_str().map(str::to_owned))
             .unwrap_or_default();
-        let (body, issue) = self.goal_issue(&g).await?;
-        let line = what_is_built(&plan_md, &body);
-        Ok(pr_text(&got, &line, issue.as_deref()))
+        let issue = self.goal_issue(&g).await?;
+        let line = what_is_built(&plan_md, &issue.body);
+        Ok(pr_text(&got, &line, &issue))
     }
 
-    /// The goal's issue: its body, and its reference from the goal's PR when it was filed on that forge.
+    /// The goal's issue, read through the issues actor (`GoalIssue`).
     pub(super) async fn goal_issue(
         &self,
         g: &crate::proto::anvil::v1::Goal,
-    ) -> Result<(String, Option<String>), AppError> {
+    ) -> Result<GoalIssue, AppError> {
         if g.issue_id.is_empty() {
             return Ok(Default::default());
         }
@@ -1105,8 +1124,12 @@ impl GoalsServer {
             .cloned()
             .unwrap_or_default();
         let repo = crate::local::issues::repo_of(self.pool(), &g.cwd).await;
-        let reference = issue_ref(&issue.forgejo_url, &repo);
-        Ok((issue.body, reference))
+        Ok(GoalIssue {
+            forge: issue_ref(&issue.forgejo_url, &repo),
+            body: issue.body,
+            key: issue.key,
+            itsaplan_key: issue.itsaplan_key,
+        })
     }
 
     /// The group's next open step: its id and verify command (`None`: manual).
@@ -1192,7 +1215,10 @@ impl GoalsServer {
                 // A merged PR is finished: the branch's next commits open a new one at Close.
                 pr: number.filter(|_| done_by != "merge").map(|n| (n, url)),
             });
+        let keys = self.goal_issue(&goal).await?;
+        let prefix = crate::itsaplan::mirror::branch_prefix(&keys.key, &keys.itsaplan_key);
         Ok(StartJob {
+            prefix,
             goal: m.goal_id.clone(),
             n: m.n,
             kind,
@@ -3010,16 +3036,10 @@ impl HandleCall<goal::OneShot> for GoalsServer {
         let (cwd, worktree) = (job.cwd.clone(), job.path());
         let open_pr = m.open_pr;
         Reply::then(async move {
-            // The key in the branch: looked up here, so a failure is handled as any failed start.
-            let prefix = crate::itsaplan::mirror::branch_prefix(&pool, &job.goal).await;
-            let branch = format!("{}{}-1", prefix.as_deref().unwrap_or_default(), job.slug);
-            let started_run = match prefix {
-                Ok(_) => {
-                    job.run(pool.clone(), ledger.clone(), terminals.clone())
-                        .await
-                }
-                Err(e) => Err(e),
-            };
+            let branch = format!("{}{}-1", job.prefix, job.slug);
+            let started_run = job
+                .run(pool.clone(), ledger.clone(), terminals.clone())
+                .await;
             if started_run.is_ok() {
                 spans::begin_group(&pool, &id, 1).await;
             }
@@ -3517,8 +3537,8 @@ async fn verifying(
 #[cfg(test)]
 mod tests {
     use super::{
-        CONTAINER, Ran, issue_ref, locked, pr_text, prune_volumes, run_verify, verify_command,
-        what_is_built,
+        CONTAINER, GoalIssue, Ran, issue_ref, locked, pr_text, prune_volumes, run_verify,
+        verify_command, what_is_built,
     };
     use crate::proto::anvil::v1::{GetGoalResponse, Goal, GoalGroup};
     use anvil_core::local::goal::Progress;
@@ -3543,7 +3563,17 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        let one = pr_text(&got, "Cache the diffs.", Some("#7"));
+        let forge = |f: Option<&str>, key: &str| GoalIssue {
+            forge: f.map(str::to_owned),
+            key: key.into(),
+            itsaplan_key: if key.is_empty() {
+                String::new()
+            } else {
+                "ANV-99".into()
+            },
+            ..Default::default()
+        };
+        let one = pr_text(&got, "Cache the diffs.", &forge(Some("#7"), ""));
         assert_eq!(
             one.body,
             "**Speed up reviews**\n\nCache the diffs.\n\nPart of #7\n"
@@ -3557,10 +3587,24 @@ mod tests {
             groups: got.groups[..1].to_vec(),
             ..got.clone()
         };
-        let pr = pr_text(&single, "", Some("#7"));
+        let pr = pr_text(&single, "", &forge(Some("#7"), ""));
         assert_eq!(pr.body, "**Speed up reviews**\n\nCloses #7\n");
         assert_eq!(pr.title, "WIP: Speed up reviews");
-        assert_eq!(pr_text(&single, "", None).body, "**Speed up reviews**\n");
+        assert_eq!(
+            pr_text(&single, "", &forge(None, "")).body,
+            "**Speed up reviews**\n"
+        );
+        // A keyed issue: the Anvil key, after the forge line; never its itsaplan key, in the body or the title.
+        let keyed = pr_text(&single, "", &forge(Some("#7"), "ANVIL-12"));
+        assert_eq!(
+            keyed.body,
+            "**Speed up reviews**\n\nCloses #7\n\nAnvil issue ANVIL-12\n"
+        );
+        assert!(
+            !keyed.body.contains("ANV-99") && !keyed.title.contains("ANVIL"),
+            "{}",
+            keyed.body
+        );
     }
 
     #[test]
