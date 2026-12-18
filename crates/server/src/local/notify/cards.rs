@@ -305,7 +305,8 @@ impl NotifyServer {
 
     /// Main's CI as the work queue reads it: `base_ci` (pending, passed or failed at its head) when it changes; the
     /// queue holds while it is pending or red. Red is rerun once (its failing Actions jobs); red again (or nothing to
-    /// rerun), a fix issue is queued as a one-shot at the head of the queue (`base_fix`), once per commit.
+    /// rerun), a fix issue is filed (`base_fix`), once per commit, and the inbox asks the reader to mark it ready and
+    /// queue it: nothing is queued that the reader didn't mark ready. Queued, it runs despite the hold.
     async fn base(&self, t: &Target, got: &GetChecksResponse) -> Result<(), AppError> {
         let id = t.id();
         let sha = got.head_sha.as_str();
@@ -398,7 +399,8 @@ impl NotifyServer {
             }
             Some(_) => {}
         }
-        // One fix per commit, while it runs or its PR waits; a spent one (no PR left open) gets another.
+        // One fix per commit, while it waits to be queued, runs or its PR waits; a spent one (queued, done and no PR
+        // left open) gets another.
         if let Some(fix) = self
             .last_event(&id, "base_fix")
             .await?
@@ -437,12 +439,27 @@ impl NotifyServer {
                 replaces: String::new(),
             })
             .await?;
-        self.goals
-            .add_work(&issue.id, true, true, false, None)
-            .await?;
         let to = json!({ "cwd": t.cwd, "sha": sha, "issue": issue.id });
         self.record_ci(&id, "base_fix", Actor::System("anvil"), to)
-            .await
+            .await?;
+        let subject = format!("Fix {}'s CI", t.branch);
+        let message = crate::local::inbox::Message {
+            actor: Actor::System("anvil"),
+            body: format!(
+                "Anvil filed {} \"{}\". Mark it ready for work and queue it to fix {branch}'s CI: the queue holds until \
+                 {branch} is green.",
+                issue.id,
+                issue.title,
+                branch = t.branch
+            ),
+            tags: vec![],
+            questions: vec![],
+            info: false,
+        };
+        if let Err(e) = self.inbox.start_thread(&t.cwd, &subject, message).await {
+            eprintln!("anvil: posting \"{subject}\" to the inbox failed: {e:?}");
+        }
+        Ok(())
     }
 
     /// The failing tests a job's log names (none when it can't be read).

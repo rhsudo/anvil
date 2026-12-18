@@ -401,6 +401,12 @@ impl GoalsServer {
         let agent = self.in_pool(agent).await?;
         // A goal the reader set up already is adopted when the issue's turn comes (`tick`).
         let got = self.workable(issue_id).await?;
+        // Here and not in `workable`: clearing the mark leaves an item already queued where it is.
+        if !got.issue.as_option().is_some_and(|i| i.ready) {
+            return Err(AppError::Precondition(
+                "This issue isn't marked ready for work: the reader marks it on its page.".into(),
+            ));
+        }
         let cwd = got
             .issue
             .as_option()
@@ -1779,7 +1785,7 @@ impl GoalsServer {
     }
 
     /// Whether main's CI holds a repository's queue: its last `base_ci` (the watcher's, at the default branch's head)
-    /// is pending or red. The fix one-shot the watcher queued for a red main runs anyway.
+    /// is pending or red. A red main's fix (the watcher's `base_fix` ticket, once the reader queues it) runs anyway.
     async fn base_held(&self, cwd: &str, issue_id: &str) -> Result<bool, sqlx::Error> {
         sqlx::query_scalar(
             "SELECT COALESCE((SELECT json_extract(to_json, '$.state') IN ('pending', 'failed') FROM events \
@@ -1806,19 +1812,19 @@ impl GoalsServer {
         .await
     }
 
-    /// Whether a red main's fix is spent: it is neither queued nor running, and left no PR still open (none at all, or
-    /// one that merged or closed). Main red at the same commit then gets another fix, so the hold always has a way out.
+    /// Whether a red main's fix is spent: the reader queued it, it ran to done, and it left no PR still open (none at
+    /// all, or one that merged or closed). Main red at the same commit then gets another fix, so the hold always has a
+    /// way out; a fix never queued isn't spent, so it isn't filed again on every pass.
     async fn fix_spent(&self, issue_id: &str) -> Result<bool, sqlx::Error> {
         sqlx::query_scalar(
-            "SELECT NOT EXISTS (SELECT 1 FROM work_queue WHERE issue_id = ? AND state IN (?, ?)) \
+            "SELECT EXISTS (SELECT 1 FROM work_queue WHERE issue_id = ? AND state = ?) \
              AND NOT EXISTS (SELECT 1 FROM work_queue w JOIN goal_groups gg ON gg.goal_id = w.goal_id \
                WHERE w.issue_id = ? AND gg.pr_number IS NOT NULL AND NOT EXISTS (SELECT 1 FROM events e \
                  WHERE e.subject = 'goal' AND e.subject_id = w.goal_id AND e.action = 'pr_event' \
                  AND json_extract(e.to_json, '$.kind') IN ('merged', 'closed')))",
         )
         .bind(issue_id)
-        .bind(Stage::Queued.as_str())
-        .bind(Stage::Running.as_str())
+        .bind(Stage::Done.as_str())
         .bind(issue_id)
         .fetch_one(&self.pool)
         .await

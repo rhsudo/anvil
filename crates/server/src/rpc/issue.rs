@@ -177,6 +177,23 @@ impl IssueService for IssueSvc {
         Response::ok(AddIssueCommentResponse::default())
     }
 
+    async fn set_issue_ready(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetIssueReadyRequest>,
+    ) -> ServiceResult<SetIssueReadyResponse> {
+        let r = request.to_owned_message();
+        let issue = self
+            .issues
+            .set_ready(&r.id, r.ready)
+            .await
+            .map_err(app_error)?;
+        Response::ok(SetIssueReadyResponse {
+            issue: Some(issue).into(),
+            ..Default::default()
+        })
+    }
+
     async fn set_issue_type(
         &self,
         _: RequestContext,

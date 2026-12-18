@@ -14,6 +14,7 @@ use sqlx::SqlitePool;
 use crate::actors::AppError;
 use crate::forge::{Forge, Forges, forge_for};
 use crate::local::goals::{Goals, OPEN_PR_LIMIT};
+use crate::local::inbox::Inbox;
 use crate::local::issues::Issues;
 use crate::local::ledger::{self, Actor, Change, Ledger, Subject};
 use crate::local::terminals::{Purpose, Terminals};
@@ -70,6 +71,7 @@ impl Notify {
         terminals: Terminals,
         goals: Goals,
         issues: Issues,
+        inbox: Inbox,
         every: Duration,
     ) -> ChildSpec {
         ChildSpec::worker(
@@ -82,6 +84,7 @@ impl Notify {
                 terminals,
                 goals,
                 issues,
+                inbox,
                 every,
                 self.forges.clone(),
                 self.local_prs.clone(),
@@ -172,6 +175,8 @@ pub struct NotifyServer {
     goals: Goals,
     /// For a known flake's occurrence, commented on its issue.
     issues: Issues,
+    /// Where a red main's fix ticket is announced, for the reader to mark ready and queue.
+    inbox: Inbox,
     every: Duration,
     /// What each session is still to be told, waiting for it to be idle.
     pending: HashMap<String, Vec<String>>,
@@ -194,6 +199,7 @@ impl GenServer for NotifyServer {
         Terminals,
         Goals,
         Issues,
+        Inbox,
         Duration,
         Handle<Forges>,
         Handle<crate::local::prs::LocalPrs>,
@@ -203,7 +209,7 @@ impl GenServer for NotifyServer {
     type Info = Info;
 
     async fn init(
-        (pool, ledger, pr, terminals, goals, issues, every, forges, local_prs): Self::Args,
+        (pool, ledger, pr, terminals, goals, issues, inbox, every, forges, local_prs): Self::Args,
         me: &Ctx<Self>,
     ) -> Result<Self, String> {
         // Once now: what changed while Anvil was stopped.
@@ -228,6 +234,7 @@ impl GenServer for NotifyServer {
             terminals,
             goals,
             issues,
+            inbox,
             every,
             pending: HashMap::new(),
             contacts: HashSet::new(),

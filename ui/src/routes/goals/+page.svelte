@@ -203,6 +203,7 @@
 			{#if c.issue?.type}<span>{c.issue.type}</span>{/if}
 			{#if c.goal && c.issue}<a class="text-[var(--ds-brand)] hover:underline" href="{resolve('/local/issue')}?id={encodeURIComponent(c.issue.id)}">Issue →</a>{/if}
 			{#if c.issue?.state}<Badge tone={STATE[c.issue.state] ?? 'draft'}>{c.issue.state.replaceAll('_', ' ')}</Badge>{/if}
+			{#if c.issue?.ready}<Badge tone="open" title="Marked ready for work: it can be queued">ready</Badge>{/if}
 			{#if c.goal && c.goal.progress !== 'ready'}<Badge tone={c.goal.progress === 'done' ? 'merged' : c.goal.progress === 'setup' ? 'info' : 'draft'}>{c.goal.progress.replaceAll('_', ' ')}</Badge>{/if}
 			{#if c.groups.length}<span title="Groups done">{c.groups.filter((g) => g.state === 'done').length}/{c.groups.length} groups</span>{/if}
 			{#if c.corrections}<span>{c.corrections} {c.corrections === 1 ? 'correction' : 'corrections'}</span>{/if}

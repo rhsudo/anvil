@@ -245,6 +245,12 @@ impl Issues {
         self.server.send(msg).await.map_err(down)?
     }
 
+    /// The reader's mark that the issue is ready for work; only a ready issue can be queued.
+    pub async fn set_ready(&self, id: &str, ready: bool) -> Result<Issue, AppError> {
+        let msg = issue::SetReady(id.to_owned(), ready);
+        self.server.send(msg).await.map_err(down)?
+    }
+
     /// Hides the issue from the lists; it is kept, with its history.
     pub async fn archive(&self, id: &str) -> Result<Issue, AppError> {
         let msg = issue::Archive(id.to_owned());
@@ -377,6 +383,8 @@ pub mod issue {
         pub body: String,
     }
     pub struct SetType(pub String, pub String);
+    /// The reader's ready-for-work mark; recorded as the reader's, so no session can pass itself.
+    pub struct SetReady(pub String, pub bool);
     pub struct Archive(pub String);
     pub struct Create(pub NewIssue);
     pub struct Link {
@@ -414,6 +422,7 @@ pub mod issue {
         SetState => Result<Issue, AppError>, timeout = INFINITY;
         Comment => Result<(), AppError>, timeout = INFINITY;
         SetType => Result<Issue, AppError>, timeout = INFINITY;
+        SetReady => Result<Issue, AppError>, timeout = INFINITY;
         Archive => Result<Issue, AppError>, timeout = INFINITY;
         Create => Result<Issue, AppError>, timeout = INFINITY;
         Link => Result<(), AppError>, timeout = INFINITY;
@@ -726,6 +735,17 @@ impl HandleCall<issue::SetType> for IssuesServer {
     ) -> Reply<Self, issue::SetType> {
         let db = self.db.clone();
         Reply::off(async move { db.set_type(&id, &to).await })
+    }
+}
+
+impl HandleCall<issue::SetReady> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::SetReady(id, ready): issue::SetReady,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::SetReady> {
+        let db = self.db.clone();
+        Reply::off(async move { db.set_ready(&id, ready).await })
     }
 }
 
@@ -1293,6 +1313,12 @@ impl Db {
             issue.forgejo_repo.clear();
         }
         issue.itsaplan_project = project;
+        // Read beside Row: it is at sqlx's 16-column tuple limit.
+        issue.ready = sqlx::query_scalar("SELECT ready FROM issues WHERE id = ?")
+            .bind(&issue.id)
+            .fetch_optional(&self.pool)
+            .await?
+            .unwrap_or(false);
         let found: Option<(i64, String)> = sqlx::query_as(
             "SELECT itsaplan_id, itsaplan_key FROM itsaplan_issues WHERE issue_id = ?",
         )
@@ -2192,6 +2218,35 @@ impl Db {
                 action: "type",
                 from: json!(from),
                 to: json!(to.as_str()),
+            };
+            ledger::record(&mut tx, &Actor::Reader, change).await?;
+        }
+        self.ledger.commit(tx).await?;
+        self.issue(id).await
+    }
+
+    async fn set_ready(&self, id: &str, to: bool) -> Result<Issue, AppError> {
+        let mut tx = crate::begin(&self.pool).await?;
+        let from: Option<bool> = sqlx::query_scalar("SELECT ready FROM issues WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let Some(from) = from else {
+            return Err(AppError::Invalid("No such issue.".into()));
+        };
+        if from != to {
+            sqlx::query("UPDATE issues SET ready = ?, updated_ms = ? WHERE id = ?")
+                .bind(to)
+                .bind(now_ms())
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            let change = Change {
+                subject: Subject::Issue,
+                id,
+                action: "ready",
+                from: json!(from),
+                to: json!(to),
             };
             ledger::record(&mut tx, &Actor::Reader, change).await?;
         }

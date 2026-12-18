@@ -1071,14 +1071,15 @@ fn ledger_tools() -> Vec<Tool> {
         tool(
             "issue_find",
             "Find Anvil issues by id prefix, itsaplan key (ANV-12) or title words (all of them, any order): each \
-             with its id, title, type, state and lane, and its priority and itsaplan key when set.",
+             with its id, title, type, state, whether it is ready for work (only the reader marks it; only a ready \
+             issue can be queued) and lane, and its priority and itsaplan key when set.",
             json!({ "type": "object", "properties": { "query": { "type": "string" } }, "required": ["query"] }),
         ),
         tool(
             "issue_list",
             "This repository's Anvil issues, newest first, from Anvil's records: each with its id, title, type, \
-             state and lane, and its priority and itsaplan key when set. Every filter is optional; given ones must all \
-             match.",
+             state, whether it is ready for work (only the reader marks it; only a ready issue can be queued) and \
+             lane, and its priority and itsaplan key when set. Every filter is optional; given ones must all match.",
             json!({
                 "type": "object",
                 "properties": {
@@ -3298,7 +3299,15 @@ fn issue_line(i: &Issue) -> String {
     } else {
         format!("lane {}", i.lane)
     };
-    let mut line = format!("- {} \"{}\": {}, {state}; {lane}", i.id, i.title, i.r#type);
+    let ready = if i.ready {
+        "ready for work"
+    } else {
+        "not ready"
+    };
+    let mut line = format!(
+        "- {} \"{}\": {}, {state}, {ready}; {lane}",
+        i.id, i.title, i.r#type
+    );
     if !i.priority.is_empty() {
         line += &format!(", priority {}", i.priority);
     }

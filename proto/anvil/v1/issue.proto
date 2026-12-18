@@ -32,6 +32,9 @@ service IssueService {
   rpc AddIssueComment(AddIssueCommentRequest) returns (AddIssueCommentResponse);
   // What the issue is about.
   rpc SetIssueType(SetIssueTypeRequest) returns (SetIssueTypeResponse);
+  // The reader's mark that an issue is ready for work: only a ready issue can be queued. Set and cleared by the
+  // reader only, never an agent's (no MCP tool sets it).
+  rpc SetIssueReady(SetIssueReadyRequest) returns (SetIssueReadyResponse);
   // An issue the reader writes themselves, with no session (New issue's Save as written): saved and open at once.
   rpc CreateIssue(CreateIssueRequest) returns (CreateIssueResponse);
   // Hides it from the lists; it is kept, with its history.
@@ -87,6 +90,8 @@ message Issue {
   int64 lane_id = 25;
   string lane = 26;
   string priority = 27;
+  // Marked ready for work by the reader; only a ready issue can be queued. False for every new issue.
+  bool ready = 28;
 }
 
 // A pull request linked to an issue: a goal's group PR, or one the reader linked.
@@ -105,7 +110,7 @@ message IssueEvent {
   string actor = 2;
   // The session id, or the system's name (forgejo); empty for the reader.
   string actor_ref = 3;
-  // proposed | decided | saved | filed | state | comment | type | archived | conversation
+  // proposed | decided | saved | filed | state | comment | type | ready | archived | conversation
   string action = 4;
   // JSON snapshots: text to read, with ids where a row stands behind them; null where there was nothing.
   string from_json = 5;
@@ -275,6 +280,15 @@ message SetIssueTypeRequest {
 }
 
 message SetIssueTypeResponse {
+  Issue issue = 1;
+}
+
+message SetIssueReadyRequest {
+  string id = 1;
+  bool ready = 2;
+}
+
+message SetIssueReadyResponse {
   Issue issue = 1;
 }
 
