@@ -8,7 +8,7 @@ import { D2 } from '@d2lang/d2';
 import { prepareD2Source } from './d2-source.ts';
 import { compileD2Source } from './d2-compile.ts';
 import { resolveD2Icons } from './d2-icons.ts';
-import { STABLE_D2_SOURCE } from '../../../../tests/fixtures/d2-stable.ts';
+import { STABLE_D2_SOURCE } from '../../../../../tests/fixtures/d2-stable.ts';
 
 void test('diagram resources stay local', () => {
 	assert.match(prepareD2Source('data: Payload\nfile: Source', false), /Payload/);

@@ -11,18 +11,18 @@ cd "$(dirname "$0")/.."
 # The runner shares 16 GB with Forgejo: linking the server's test binaries all at once ran it out (the linker killed by
 # SIGKILL, PR #105, 2026-12-08). Four at a time; a reader's own setting wins.
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
-buf=ui/node_modules/.bin/buf
+buf=packages/web/node_modules/.bin/buf
 
 # The root's too: the kit's pi extension tests (run by the UI's) resolve sandbox-runtime from it.
 npm ci
-(cd ui && npm ci)
+(cd packages/web && npm ci)
 (cd packages/design-system && npm ci)
 # The workbench: its own dependencies (monaco-vscode-api), which the UI's build reads from there.
 (cd packages/workbench && npm ci)
 
 # Proto-first: the committed TS client must match the proto.
-(cd ui && npm run -s gen)
-git diff --exit-code -- ui/src/client
+(cd packages/web && npm run -s gen)
+git diff --exit-code -- packages/web/src/client
 "$buf" lint
 
 # Ghostty's VT library (libghostty-vt, agent terminals) builds only with Zig 0.15.2, which scripts/ci-setup.sh puts in
@@ -35,7 +35,7 @@ cargo clippy --workspace --exclude anvil-app --all-targets -- -D warnings
 # The workbench's server, for crates/server/tests/workbench.rs: unpacked into target/, so the Rust cache keeps it.
 scripts/fetch-workbench-server.sh
 # The built app runs away from its source: no runtime code may bake the checkout's path in.
-if git grep -n 'CARGO_MANIFEST_DIR' -- crates/core/src crates/server/src app/src-tauri/src; then
+if git grep -n 'CARGO_MANIFEST_DIR' -- crates/core/src crates/server/src crates/desktop/src; then
   echo "runtime code above names the checkout (CARGO_MANIFEST_DIR); the app must not depend on it" >&2
   exit 1
 fi
@@ -46,8 +46,8 @@ bash scripts/forge-guard.test.sh
 if [ "$mode" = changed ]; then
   base="origin/${BASE_REF:-main}"
   # The UI's own checks when it or its client changed; the specs build the UI themselves (playwright.config.ts).
-  if git diff --name-only "$(git merge-base HEAD "$base")" | grep -qE '^(ui/|proto/)'; then
-    (cd ui && npm run check && npm run lint)
+  if git diff --name-only "$(git merge-base HEAD "$base")" | grep -qE '^(packages/web/|proto/)'; then
+    (cd packages/web && npm run check && npm run lint)
   fi
   # The Playwright specs the draft touches run too: its checks are the verifier's evidence, and a sandboxed verifier
   # can't start a browser. The whole suite still runs on main after merge.
@@ -65,7 +65,7 @@ fi
 
 cargo test -p anvil-core -p anvil-server
 
-(cd ui && npm run check && npm run lint && npm run test && npm run build)
+(cd packages/web && npm run check && npm run lint && npm run test && npm run build)
 # The design system: its own dependencies (the UI's check reads its sources), checks and storybook build.
 (cd packages/design-system && npm run check && npm run lint && npm test && npm run build)
 (cd packages/workbench && npm run check && npm run lint && npm test)

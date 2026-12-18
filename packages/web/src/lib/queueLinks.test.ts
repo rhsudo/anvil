@@ -1,4 +1,4 @@
-// Where the status bar links each model call (ui/src/lib/queueLinks.ts).
+// Where the status bar links each model call (packages/web/src/lib/queueLinks.ts).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { queueTarget, type QueuedCall } from './queueLinks.ts';

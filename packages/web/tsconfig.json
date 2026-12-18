@@ -1,0 +1,23 @@
+{
+	"extends": "$app/tsconfig",
+	"compilerOptions": {
+		"strict": true,
+		"allowImportingTsExtensions": true,
+		"types": [
+			"$app/types",
+			"node"
+		],
+		"paths": {
+			"@anvil/design-system": ["../design-system/src/index.ts"],
+			"@anvil/design-system/classes": ["../design-system/src/classes.ts"],
+			"@anvil/workbench": ["../workbench/src/index.ts"],
+			"@anvil/workbench/editor": ["../workbench/src/editor.ts"]
+		}
+	},
+	"include": [
+		"src",
+		"../design-system/src",
+		"vite.config.ts",
+		"eslint.config.js"
+	]
+}

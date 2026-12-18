@@ -18,8 +18,8 @@ rows that changed.
    types then convert to and from proto messages through proto3 JSON: `convert` in `crates/server/src/review/queue.rs:52`.
    Use `uint32` for counts the core holds as numbers; 64-bit proto ints are JSON strings and `bigint` in the browser.
 3. List the file in `crates/server/build.rs:3` (`.files(&[…])`).
-4. `cd ui && npm run gen` regenerates `ui/src/client/` (checked in; never edit it). Then
-   `ui/node_modules/.bin/buf lint && ui/node_modules/.bin/buf breaking --against '.git#branch=main'`.
+4. `cd packages/web && npm run gen` regenerates `packages/web/src/client/` (checked in; never edit it). Then
+   `packages/web/node_modules/.bin/buf lint && packages/web/node_modules/.bin/buf breaking --against '.git#branch=main'`.
 
 ## 2. Domain code (`crates/core`)
 
@@ -232,20 +232,20 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
 
 ## 5. UI
 
-1. One line in `ui/src/lib/api.ts` (`queue`, `:13`).
-2. Streams: a `$state` store fed by one `for await` loop that reconnects (`ui/src/lib/queue.svelte.ts`).
-3. Optimistic actions: one XState actor per action (`ui/src/lib/optimistic.ts:24,72`). It shows the expected value,
+1. One line in `packages/web/src/lib/api.ts` (`queue`, `:13`).
+2. Streams: a `$state` store fed by one `for await` loop that reconnects (`packages/web/src/lib/queue.svelte.ts`).
+3. Optimistic actions: one XState actor per action (`packages/web/src/lib/optimistic.ts:24,72`). It shows the expected value,
    settles when a snapshot reflects it, reverts on error, and never decides a domain result. An action whose own
    response is the answer (Viewed) uses `requestMachine` / `startRequest` in the same file
-   (`ui/src/lib/review.svelte.ts`).
+   (`packages/web/src/lib/review.svelte.ts`).
    Keyboard shortcuts: a `<svelte:window onkeydown>` on the page that owns them (the PR page's `v` / `n`); skip keys
    typed into inputs and keys with Ctrl / Meta / Alt.
-4. Styling: Tailwind v4 utilities on the donor's tokens (`ui/src/app.css`, `ui/src/tokens.css`), shared control classes
+4. Styling: Tailwind v4 utilities on the donor's tokens (`packages/web/src/app.css`, `packages/web/src/tokens.css`), shared control classes
    and components from `@anvil/design-system` (`classes.ts`: `btn`, `input`, `textarea`, `toneText`). No component `<style>` blocks. Look at how the donor styles the screen first.
 5. Shared pieces: `SyncLine.svelte` (sync state + Refresh), `SnoozeMenu.svelte` (snooze presets for one PR), `toneText` in
    `@anvil/design-system`. A screen that reads the queue stream calls `watchQueue` in `onMount`, as `/queue` and
    `/overview` do; `hidden(url)` hides PRs with a mute or snooze in flight.
-6. Diffs: `ui/src/lib/diff.svelte.ts` `slice()` is a Svelte attachment that renders one patch string with Pierre's
+6. Diffs: `packages/web/src/lib/diff.svelte.ts` `slice()` is a Svelte attachment that renders one patch string with Pierre's
    `FileDiff` and cleans up when its inputs change. The server does the parsing, gaps and slicing (`PrService.GetFileParts`);
    the UI only sends gap clicks back. Pierre's CSS goes through `unsafeCSS`, not a `<style>` block.
    Marking rows after a render (dimmed quiet or moved lines): `slice()` takes them as space-separated `a12` / `b7` keys
@@ -254,17 +254,17 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    strings: the attachment redraws when an input changes identity, and strings compare by value.
 7. Markdown (PR descriptions, comment bodies) is rendered and sanitized on the server by `anvil_core::markdown::render`
    (`pulldown-cmark` + `ammonia`) and shown with one `{@html}` behind an `eslint-disable-next-line
-   svelte/no-at-html-tags` comment naming that function; descendant styles live in `ui/src/app.css` (`.anvil-markdown`).
+   svelte/no-at-html-tags` comment naming that function; descendant styles live in `packages/web/src/app.css` (`.anvil-markdown`).
    Never `{@html}` anything else.
 8. PR page tabs are a `?tab=` query on the same route (`tabHref` in the PR page; links resolve the route, so a
    lint disable names that). Every tab stays mounted and is hidden with a class, so its state and scroll survive a
    switch; key handlers check the tab first.
-9. Links to a PR use `resolve('/pr/[owner]/[repo]/[index]', prParams(repo, number))` (`ui/src/lib/links.ts`).
+9. Links to a PR use `resolve('/pr/[owner]/[repo]/[index]', prParams(repo, number))` (`packages/web/src/lib/links.ts`).
 10. Lint rules to expect: `svelte/no-navigation-without-resolve` (use `resolve()` from `$app/paths`; external Forgejo
    links get a disable comment), and wrapping `<label>`s pull option text into accessible names, so give controls an
    explicit `aria-label`.
 11. Diagrams in markdown (G8): the server leaves ```d2 / ```mermaid as `<pre><code class="language-…">`; add
-   `{@attach fences}` (`ui/src/lib/diagrams/fences.ts`) to the element holding the `{@html}` and the blocks render
+   `{@attach fences}` (`packages/web/src/lib/diagrams/fences.ts`) to the element holding the `{@html}` and the blocks render
    (d2 wasm and mermaid load lazily; mermaid `strict` plus DOMPurify). The diagram mounts inside the `<pre>`, so it stays
-   within `{@html}`'s nodes. A picture plays in a sandboxed iframe (`ui/src/lib/illustration/document.ts`); model SVG
+   within `{@html}`'s nodes. A picture plays in a sandboxed iframe (`packages/web/src/lib/illustration/document.ts`); model SVG
    never enters the page. UI unit tests: `npm run test` (`node --test`, `src/**/*.test.ts`).

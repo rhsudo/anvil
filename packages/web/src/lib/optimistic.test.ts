@@ -1,4 +1,4 @@
-// The optimistic star/mute/snooze machine (ui/src/lib/optimistic.ts). Ported in spirit from the donor's
+// The optimistic star/mute/snooze machine (packages/web/src/lib/optimistic.ts). Ported in spirit from the donor's
 // tests/optimistic-patches.test.ts: its rollback, replace and expire cases, against Anvil's machine, which settles on
 // the server's next snapshot instead of patching local state. Left out: the donor's reply, review and metadata patches
 // (Anvil waits for Forgejo on those, G10/G11).

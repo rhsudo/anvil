@@ -1,4 +1,4 @@
-// The feedback format ported from Plannotator's exportAnnotations (ui/src/lib/annotations.ts).
+// The feedback format ported from Plannotator's exportAnnotations (packages/web/src/lib/annotations.ts).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { exportAnnotations, type Annotation } from './annotations.ts';

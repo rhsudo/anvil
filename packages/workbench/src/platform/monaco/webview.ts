@@ -21,7 +21,7 @@ export async function getWebviewServiceOverride(origin: string): Promise<IEditor
 				const key = `${WEBVIEW_PRE}/${file}` as const;
 				const built = new URL(FileAccess.asBrowserUri(key).toString(true), location.href).pathname;
 				// Under its own name: in WebKit, a webview without scripts waits for a frame whose path ends in `/fake.html`,
-				// and the build renames it (ui/src/webview/patch.ts adds it under both).
+				// and the build renames it (packages/web/src/webview/patch.ts adds it under both).
 				return [key, `${origin}${file === 'fake.html' ? built.replace(/[^/]*$/, file) : built}`];
 			})
 		)

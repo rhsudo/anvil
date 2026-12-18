@@ -1,4 +1,4 @@
-// The sandbox extension's confinement, through real writes (run by `cd ui && npm test`; not installed with the
+// The sandbox extension's confinement, through real writes (run by `cd packages/web && npm test`; not installed with the
 // extension). The write cases need an OS sandbox: macOS, or Linux with bubblewrap; elsewhere they are skipped and the
 // refusal cases still run.
 import { test, after } from 'node:test';

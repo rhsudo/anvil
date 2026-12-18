@@ -514,7 +514,7 @@ async fn loopback_only(request: Request, next: Next) -> Response {
 }
 
 #[derive(RustEmbed)]
-#[folder = "../../ui/build"]
+#[folder = "../../packages/web/build"]
 #[allow_missing = true]
 struct Ui;
 
@@ -530,7 +530,7 @@ async fn ui(uri: Uri) -> impl IntoResponse {
     ([(header::CONTENT_SECURITY_POLICY, FRAMED_BY)], page(uri))
 }
 
-/// A file of the UI build, embedded (`ui/build` at compile time). Every UI file Anvil serves (its pages and the webview
+/// A file of the UI build, embedded (`packages/web/build` at compile time). Every UI file Anvil serves (its pages and the webview
 /// host's assets) comes from here, so both serve one build. A path that is empty or climbs out of the build is none.
 fn ui_file(path: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
     if path.is_empty() || path.split('/').any(|s| s == "..") {
@@ -548,7 +548,7 @@ fn page(uri: Uri) -> Response {
             None => {
                 return (
                     StatusCode::NOT_FOUND,
-                    "UI not built: run `npm run build` in ui/",
+                    "UI not built: run `npm run build` in packages/web/",
                 )
                     .into_response();
             }

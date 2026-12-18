@@ -2,7 +2,7 @@ version: v2
 inputs:
   - directory: proto
 plugins:
-  - local: ui/node_modules/.bin/protoc-gen-es
-    out: ui/src/client
+  - local: packages/web/node_modules/.bin/protoc-gen-es
+    out: packages/web/src/client
     opt: target=ts
 clean: true

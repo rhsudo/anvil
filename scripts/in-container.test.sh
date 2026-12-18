@@ -1,14 +1,14 @@
 #!/bin/sh
 # Checks scripts/in-container.sh: a second run reuses the image and volumes, the container's build leaves the Mac's
-# target/ and ui/node_modules untouched, and without Docker it fails at once and runs nothing here. Needs Docker and
+# target/ and packages/web/node_modules untouched, and without Docker it fails at once and runs nothing here. Needs Docker and
 # act. Run: sh scripts/in-container.test.sh
 set -eu
 cd "$(dirname "$0")/.."
 fail=0
 bad() { echo "FAIL: $*" >&2; fail=1; }
-mkdir -p .scratch target ui/node_modules
+mkdir -p .scratch target packages/web/node_modules
 out=.scratch/in-container.out
-trap 'rm -f e2e/zz-in-container-probe.spec.ts .scratch/stamp .scratch/ran-on-host "$out" target/.mac-probe ui/node_modules/.mac-probe' EXIT
+trap 'rm -f e2e/zz-in-container-probe.spec.ts .scratch/stamp .scratch/ran-on-host "$out" target/.mac-probe packages/web/node_modules/.mac-probe' EXIT
 
 # Reuse: the second run builds nothing and finds what the first wrote in a volume.
 scripts/in-container.sh sh -c 'touch /root/.cargo/.probe' >"$out" 2>&1 || { cat "$out"; bad "first run failed"; }
@@ -52,14 +52,14 @@ sleep 2
 docker rm -f "$decoy" >/dev/null 2>&1 || true
 
 # The Mac untouched: the container sees volumes, not the Mac's folders, and writes nothing into them.
-touch target/.mac-probe ui/node_modules/.mac-probe
+touch target/.mac-probe packages/web/node_modules/.mac-probe
 sleep 1
 touch .scratch/stamp
-scripts/in-container.sh sh -c 'test ! -e target/.mac-probe && test ! -e ui/node_modules/.mac-probe &&
-  cargo build -q -p anvil-core && (cd ui && npm ci --no-audit --no-fund --loglevel=error)' >"$out" 2>&1 ||
+scripts/in-container.sh sh -c 'test ! -e target/.mac-probe && test ! -e packages/web/node_modules/.mac-probe &&
+  cargo build -q -p anvil-core && (cd packages/web && npm ci --no-audit --no-fund --loglevel=error)' >"$out" 2>&1 ||
   { tail -40 "$out"; bad "containerised cargo build and npm ci failed, or saw the Mac's folders"; }
-[ -e target/.mac-probe ] && [ -e ui/node_modules/.mac-probe ] || bad "a Mac probe file is gone"
-changed=$(find target ui/node_modules -newer .scratch/stamp ! -name .mac-probe | head -5)
+[ -e target/.mac-probe ] && [ -e packages/web/node_modules/.mac-probe ] || bad "a Mac probe file is gone"
+changed=$(find target packages/web/node_modules -newer .scratch/stamp ! -name .mac-probe | head -5)
 [ -z "$changed" ] || bad "the container wrote into the Mac's folders: $changed"
 
 # Fails fast, with the message, and nothing runs here.

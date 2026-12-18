@@ -15,8 +15,8 @@
 		"check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
 		"lint": "eslint .",
-		"gen": "cd .. && buf generate",
-		"test": "node --test 'src/**/*.test.ts' '../packages/design-system/src/**/*.test.ts' '../crates/server/kit/**/*.test.ts'"
+		"gen": "cd ../.. && buf generate",
+		"test": "node --test 'src/**/*.test.ts' '../design-system/src/**/*.test.ts' '../../crates/server/kit/**/*.test.ts'"
 	},
 	"devDependencies": {
 		"@bufbuild/buf": "^1.75.0",

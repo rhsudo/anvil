@@ -1,4 +1,4 @@
-// The branch guard's matcher; the same cases as relay.rs's `git_guard` tests (run by `cd ui && npm test`).
+// The branch guard's matcher; the same cases as relay.rs's `git_guard` tests (run by `cd packages/web && npm test`).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { refused } from './anvil-git.ts';

@@ -54,7 +54,7 @@ vols=(
   "anvil-ci-build-cache:/root/.cache/anvil"
   "anvil-ci-$wt-target:$root/target"
   "anvil-ci-$wt-nm-root:$root/node_modules"
-  "anvil-ci-$wt-nm-ui:$root/ui/node_modules"
+  "anvil-ci-$wt-nm-web:$root/packages/web/node_modules"
   "anvil-ci-$wt-nm-ds:$root/packages/design-system/node_modules"
   "anvil-ci-$wt-nm-wb:$root/packages/workbench/node_modules"
 )

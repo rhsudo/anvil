@@ -1,7 +1,7 @@
 /* Tailwind v4, the Anvil tokens it is built on, and the package's desktop scale. This is the only stylesheet the
    storybook loads; components carry utilities, never their own <style> blocks. */
 @import "tailwindcss";
-@import "../../../ui/src/tokens.css";
+@import "../../web/src/tokens.css";
 @import "./theme.css";
 
 @custom-variant dark (&:is(.dark *));

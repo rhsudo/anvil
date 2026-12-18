@@ -1,7 +1,7 @@
 // Prevents an extra console window on Windows in release.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! Anvil's desktop app: the server runs in this process and the window loads `ui/`. The page reaches the API over IPC
+//! Anvil's desktop app: the server runs in this process and the window loads `packages/web/`. The page reaches the API over IPC
 //! (`rpc_fetch`, `rpc_cancel` → `anvil_server::ipc`) and the agent sessions reach Anvil on its Unix socket
 //! (`anvil_server::local::mcp`). The Workbench sub-tab's iframe is the exception: VS Code needs an `http` origin, so
 //! the app also serves Anvil on loopback (`anvil_server::serve_loopback`), as the command-line server does, and the iframe loads from it.
@@ -46,7 +46,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .plugin(tauri_plugin_dialog::init())
         .menu(menu)
         .on_menu_event(|app, event| {
-            // The page acts on its own items (`ui/src/routes/+layout.svelte`, `menu()`); the predefined ones act natively.
+            // The page acts on its own items (`packages/web/src/routes/+layout.svelte`, `menu()`); the predefined ones act natively.
             if let Err(e) = app.emit("menu", event.id().as_ref()) {
                 eprintln!("anvil: the menu's {:?}: {e}", event.id());
             }
@@ -166,7 +166,7 @@ struct FetchArgs {
     body: Vec<u8>,
 }
 
-/// One API call from the page (`ui/src/lib/ipc.ts`).
+/// One API call from the page (`packages/web/src/lib/ipc.ts`).
 #[tauri::command]
 async fn rpc_fetch(app: AppHandle, request: FetchArgs, channel: Channel<InvokeResponseBody>) {
     // No backend when startup failed: the dialog is up and the app is quitting.
@@ -210,7 +210,7 @@ async fn rpc_cancel(app: AppHandle, id: u64) {
     }
 }
 
-/// A terminal view (`IpcSocket` in `ui/src/lib/ipc.ts`): the same frames as a call, for as long as it's open.
+/// A terminal view (`IpcSocket` in `packages/web/src/lib/ipc.ts`): the same frames as a call, for as long as it's open.
 #[tauri::command]
 async fn terminal_open(
     app: AppHandle,

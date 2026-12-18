@@ -1,4 +1,4 @@
-// Source checks over ui/src, ported from the donor's tests/tailwind-has.test.ts and tests/banned-icons.test.ts.
+// Source checks over packages/web/src, ported from the donor's tests/tailwind-has.test.ts and tests/banned-icons.test.ts.
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';

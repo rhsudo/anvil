@@ -1,4 +1,4 @@
-// The tab strip's rules (ui/src/lib/tabs.ts).
+// The tab strip's rules (packages/web/src/lib/tabs.ts).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { closed, openedBeside, pageName, parseTabs, pinned, samePage, tabKey, tabUrl, unpinned, updated, visited, workKey, type Tab } from './tabs.ts';

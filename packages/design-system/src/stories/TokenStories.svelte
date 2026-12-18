@@ -54,7 +54,7 @@
 		<h2 class="m-0 font-sans text-[15px] font-semibold">Colour</h2>
 		<p class="m-0 max-w-[70ch] font-sans text-[12px] leading-[1.5] text-muted-foreground">
 			Anvil is dark only. The palette is the app's dark “review workbench” tokens from
-			<code class="font-mono">ui/src/tokens.css</code>, darkened and neutralised in
+			<code class="font-mono">packages/web/src/tokens.css</code>, darkened and neutralised in
 			<code class="font-mono">theme.css</code>; the components read semantic names only.
 		</p>
 		<div class="grid gap-2 min-[900px]:grid-cols-2">

@@ -13,11 +13,11 @@
 /*
   Anvil desktop design system — layout scale and semantic aliases.
 
-  Colour values stay in the host's Anvil tokens (`ui/src/tokens.css`); this file only adds the desktop
+  Colour values stay in the host's Anvil tokens (`packages/web/src/tokens.css`); this file only adds the desktop
   measurements the redesign introduced (40px rows, 38px bars, 3px controls) and aliases the prototype's
   surface names onto the app's semantic tokens, so components read the same in light and dark mode.
 
-  Import it once in the host: `@import "@anvil/design-system/theme.css";` (or in Anvil, from `ui/src/app.css`).
+  Import it once in the host: `@import "@anvil/design-system/theme.css";` (or in Anvil, from `packages/web/src/app.css`).
 */
 :root {
 	/* Desktop scale: compact tiers, not a fluid marketing page. */

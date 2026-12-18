@@ -1,5 +1,5 @@
 // Source checks over the design system: invariant 5 (Tailwind v4 utilities only, no component <style> blocks) and
-// the package's public surface. Run with the UI's tests: `cd ui && npm test`.
+// the package's public surface. Run with the UI's tests: `cd packages/web && npm test`.
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';

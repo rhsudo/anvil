@@ -486,7 +486,7 @@ test('webviews in the app: WebKit renders them under a window on another site, o
 // WebKit under the app's `tauri://` window breaks a frame's service worker (docs/decisions.md, "Workbench on loopback
 // HTTP"): it sees no clients, takes no page, and its messages to pages are lost. CI can't have a `tauri://` window, so
 // VS Code's worker is broken that way before it runs (in Chromium: Playwright routes no worker script in WebKit), and
-// Anvil's workaround (ui/src/webview/) must still deliver a webview's files: Markdown Preview, and an extension's page.
+// Anvil's workaround (packages/web/src/webview/) must still deliver a webview's files: Markdown Preview, and an extension's page.
 test("webviews in the app: they render with WebKit's tauri:// service-worker faults", async ({ page }) => {
 	test.setTimeout(240_000);
 	installTheme();

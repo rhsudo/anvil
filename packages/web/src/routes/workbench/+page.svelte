@@ -12,7 +12,7 @@
 
 	let host: HTMLDivElement;
 
-	/** The app menu's items (app/src-tauri/src/main.rs) and the workbench commands they mean here. */
+	/** The app menu's items (crates/desktop/src/main.rs) and the workbench commands they mean here. */
 	const MENU: Record<string, string> = { 'close-tab': 'workbench.action.closeActiveEditor', settings: 'workbench.action.openSettings' };
 
 	/** The pane's origin: this one in a browser tab; the app's window (`tauri://localhost`) in the app. Only those may

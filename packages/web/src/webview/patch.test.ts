@@ -5,7 +5,7 @@ import { HOST_SCRIPT, patchHostPage, patchWorker } from './patch.ts';
 
 // The files the build patches, as the installed VS Code ships them.
 const pre = new URL(
-	'../../../packages/workbench/node_modules/@codingame/monaco-vscode-view-common-service-override/service-override/viewCommon/vs/workbench/contrib/webview/browser/pre/',
+	'../../../workbench/node_modules/@codingame/monaco-vscode-view-common-service-override/service-override/viewCommon/vs/workbench/contrib/webview/browser/pre/',
 	import.meta.url
 );
 const page = readFileSync(new URL('index.html', pre), 'utf8');

@@ -4,7 +4,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { openUrl } from '@tauri-apps/plugin-opener';
 
-/** What `rpc_fetch` sends back (app/src-tauri/src/main.rs): raw body chunks, and JSON for the rest. */
+/** What `rpc_fetch` sends back (crates/desktop/src/main.rs): raw body chunks, and JSON for the rest. */
 export type Message =
 	| ArrayBuffer
 	| { head: { status: number; headers: [string, string][] } }
