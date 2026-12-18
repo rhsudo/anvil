@@ -10,8 +10,8 @@ type GroupLike = { state: string };
 /** The board's last group in a repository: its issues with no lane. Never a lane's name. */
 export const NO_LANE = 'No lane';
 
-/** Lanes in their repository's order (`order`: its lanes' names, from ListLanes), names it lacks after them, and
- * no lane last. */
+/** Lanes in their repository's order (`order`: its lanes' names, from ListLanes; the reader's, never a number in a
+ * name), names it lacks after them by name, and no lane last. */
 export function laneOrder(order: string[]) {
 	const at = (l: string) => {
 		const i = order.indexOf(l);
@@ -21,9 +21,22 @@ export function laneOrder(order: string[]) {
 		if (a === b) return 0;
 		if (a === NO_LANE) return 1;
 		if (b === NO_LANE) return -1;
-		return at(a) - at(b) || a.localeCompare(b, undefined, { numeric: true });
+		return at(a) - at(b) || a.localeCompare(b);
 	};
 }
+
+/** A lane's goal statement in one line: its first line with words, without a heading's `#`s. */
+export const laneLine = (goal: string) =>
+	goal
+		.split('\n')
+		.map((l) => l.replace(/^\s*#+\s*/, '').trim())
+		.find((l) => l) ?? '';
+
+/** A goal still running (being set up or built), as Anvil's progress names it. */
+const RUNNING = ['setup', 'facts_accepted', 'ready'];
+
+/** The issue's running goals, from every goal listed. */
+export const runningGoals = <G extends GoalLike>(goals: G[], issueId: string) => goals.filter((g) => g.issueId === issueId && RUNNING.includes(g.progress));
 
 /** Whether a repository linked to itsaplan offers filing there: unless itsaplan's status is known and signed out (not
  * read yet, or unreadable, filing is offered and says why it fails). */

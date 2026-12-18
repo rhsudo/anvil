@@ -5,24 +5,26 @@
 	shows the last 14 days unless asked for all; an open idea is in the first column, parked issues wait in a folded row. A card opens its goal,
 	else its issue. An itsaplan issue (filed there, or assigned to the reader in a linked project) is solid and carries
 	itsaplan's mark, its key and its column there; one Anvil has no issue for opens on itsaplan's page.
-	Each repository folds, and in it each lane (Anvil's own, no lane last); folds are remembered. In a column, what waits on
-	the reader comes first, then by priority. The search filters every card and opens what it found.
+	Each repository folds, and in it each lane (Anvil's own, in the reader's order, empty ones too, no lane last); folds are
+	remembered. A lane's row shows its goal's first line, done of total, its age and its lead time; its menu renames it,
+	edits its goal or archives it, and it moves by drag or Alt+Up/Down. Archived lanes wait in a fold with Restore. In a
+	column, what waits on the reader comes first, then by priority. The search filters every card and opens what it found.
 -->
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import { ConnectError } from '@connectrpc/connect';
-	import { Badge, Banner, EmptyState, Icon, Toolbar, btn, input, paneTitle, type Tone } from '@anvil/design-system';
+	import { Badge, Banner, EmptyState, Icon, Menu, ProgressBar, Toolbar, btn, input, paneTitle, textarea, type Tone } from '@anvil/design-system';
 	import { issue as issues, work } from '#lib/api.ts';
 	import type { Orchestration } from '../../client/anvil/v1/work_pb.ts';
-	import { laneOrder, matches, mayFile, priorityRank, type Lane } from '#lib/board.ts';
+	import { laneLine, laneOrder, matches, mayFile, priorityRank, type Lane } from '#lib/board.ts';
 	import { board, boardCards, cardHref, loadBoard, type Card } from '#lib/boardCards.svelte.ts';
 	import { folderName } from '#lib/terminals.svelte.ts';
 	import { itsaplan } from '#lib/itsaplan.svelte.ts';
-	import { compact } from '#lib/duration.ts';
+	import { compact, short } from '#lib/duration.ts';
 	import { localPr, prHref } from '#lib/prLinks.ts';
-	import type { Issue } from '../../client/anvil/v1/issue_pb.ts';
+	import type { Issue, Lane as RepoLane } from '../../client/anvil/v1/issue_pb.ts';
 
 	onMount(() => void loadBoard());
 	// Orchestrate (issue b8edd650): the repositories whose session keeps the work queue filled, live.
@@ -68,7 +70,11 @@
 	];
 	// Search: every word in the card's title, key, id, initiative, type or state.
 	let query = $state('');
-	const shown = $derived(cards.filter((c) => matches([c.title, c.itsaplan?.key ?? '', c.key, c.initiative, c.issue?.type ?? '', c.issue?.state ?? '', c.priority], query)));
+	// A card in an archived lane is hidden with its lane.
+	const archivedLane = (c: Card) => lanesOf(c.repo).some((l) => l.archived && l.name === c.initiative);
+	const shown = $derived(
+		cards.filter((c) => !archivedLane(c) && matches([c.title, c.itsaplan?.key ?? '', c.key, c.initiative, c.issue?.type ?? '', c.issue?.state ?? '', c.priority], query))
+	);
 	// What waits on the reader first, then by priority, then the newest.
 	const inLane = (lane: Lane, repo?: string, initiative?: string) =>
 		shown
@@ -84,10 +90,22 @@
 	const olderDone = (repo: string, initiative: string) =>
 		shown.filter((c) => c.lane === 'done' && c.repo === repo && c.initiative === initiative && Date.now() - c.updated >= 14 * DAY).length;
 	// A swimlane per repository, by name; in each, a group per lane, in the repository's order of lanes, no lane last.
-	const repos = $derived([...new Set(shown.map((c) => c.repo))].sort((a, b) => folderName(a).localeCompare(folderName(b))));
+	// A repository with lanes keeps its swimlane (not while searching), so its archived ones can be restored.
+	const repos = $derived(
+		[...new Set([...shown.map((c) => c.repo), ...(query.trim() ? [] : Object.keys(board.lanes).filter((r) => lanesOf(r).length))])].sort((a, b) =>
+			folderName(a).localeCompare(folderName(b))
+		)
+	);
 	// The issues' folders of a repository may differ (a worktree): their lanes are the same, so any one's order does.
-	const lanesOf = (repo: string) => board.lanes[repo] ?? [];
-	const initiativesOf = (repo: string) => [...new Set(shown.filter((c) => c.repo === repo).map((c) => c.initiative))].sort(laneOrder(lanesOf(repo)));
+	const lanesOf = (repo: string): RepoLane[] => board.lanes[repo] ?? [];
+	const liveLanes = (repo: string) => lanesOf(repo).filter((l) => !l.archived);
+	// Every shown lane, empty ones too (not while searching), then the cards' lanes it lacks, no lane last.
+	const initiativesOf = (repo: string) =>
+		[...new Set([...(query.trim() ? [] : liveLanes(repo).map((l) => l.name)), ...shown.filter((c) => c.repo === repo).map((c) => c.initiative)])].sort(
+			laneOrder(liveLanes(repo).map((l) => l.name))
+		);
+	const archivedOf = (repo: string) => lanesOf(repo).filter((l) => l.archived);
+	const laneNamed = (repo: string, name: string) => liveLanes(repo).find((l) => l.name === name);
 	/** Open cards: not done, not parked. An initiative's count says how much is still to do. */
 	const openIn = (repo: string, initiative: string) =>
 		shown.filter((c) => c.repo === repo && c.initiative === initiative && c.lane !== 'done' && c.lane !== 'parked').length;
@@ -124,6 +142,63 @@
 	function foldAll(fold: boolean) {
 		folded = fold ? repos.flatMap((r) => initiativesOf(r).map((i) => initiativeKey(r, i))) : [];
 		save();
+	}
+
+	// Lane actions: each calls Anvil, then reads the board again; a refusal (a taken name, open issues, itsaplan's words)
+	// shows in the banner.
+	let laneBusy = $state(false);
+	async function laneCall(call: () => Promise<unknown>) {
+		let refused = '';
+		laneBusy = true;
+		try {
+			await call();
+			editing = undefined;
+		} catch (e) {
+			refused = ConnectError.from(e).rawMessage;
+		}
+		await loadBoard();
+		laneBusy = false;
+		// After the reload, which clears the banner.
+		if (refused) board.error = refused;
+	}
+	/** The open editor: a new lane in a repository, or a lane's name or goal. */
+	let editing = $state<{ repo: string; id?: bigint; what: 'new' | 'name' | 'goal'; value: string }>();
+	function saveEdit() {
+		const e = editing;
+		if (!e) return;
+		if (e.what === 'new') void laneCall(() => issues.createLane({ cwd: e.repo, name: e.value }));
+		else if (e.what === 'name') void laneCall(() => issues.renameLane({ id: e.id, name: e.value }));
+		else void laneCall(() => issues.setLaneGoal({ id: e.id, goal: e.value }));
+	}
+	const moveLane = (l: RepoLane, position: number) => laneCall(() => issues.moveLane({ id: l.id, position }));
+	let menuOpen = $state('');
+	let menuAnchors = $state<Record<string, HTMLElement>>({});
+	// The lane's editor is in its fold: editing unfolds it.
+	function edit(next: NonNullable<typeof editing>, key: string) {
+		editing = next;
+		folded = folded.filter((k) => k !== key);
+		save();
+	}
+	const laneItems = (repo: string, l: RepoLane, key: string) => [
+		{ label: 'Rename', onselect: () => edit({ repo, id: l.id, what: 'name', value: l.name }, key) },
+		{ label: 'Goal', onselect: () => edit({ repo, id: l.id, what: 'goal', value: l.goal }, key) },
+		{ separator: true },
+		{ label: 'Archive', hint: l.done < l.total ? `${l.total - l.done} open` : '', onselect: () => void laneCall(() => issues.archiveLane({ id: l.id })) }
+	];
+	// Drag a lane's row onto another's to put it there; Alt+Up/Down moves it by one.
+	let dragging = $state<RepoLane>();
+	function laneKey(e: KeyboardEvent, repo: string, l: RepoLane) {
+		if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+		e.preventDefault();
+		const at = liveLanes(repo).findIndex((x) => x.id === l.id);
+		void moveLane(l, Math.max(0, at + (e.key === 'ArrowUp' ? -1 : 1)));
+	}
+	function laneDrop(e: DragEvent, repo: string, onto: RepoLane) {
+		e.preventDefault();
+		const l = dragging;
+		dragging = undefined;
+		if (!l || l.id === onto.id) return;
+		void moveLane(l, liveLanes(repo).findIndex((x) => x.id === onto.id));
 	}
 
 	const STATE: Record<string, Tone> = { open: 'open', in_progress: 'info', closed: 'closed', parked: 'draft' };
@@ -233,6 +308,30 @@
 	</li>
 {/snippet}
 
+{#snippet editor(repo: string, id?: bigint)}
+	{#if editing && editing.repo === repo && editing.id === id}
+		{@const e = editing}
+		<form
+			class="sticky left-0 flex w-[100cqw] items-start gap-2 bg-background py-2 pr-3 pl-6"
+			data-testid="lane-editor"
+			onsubmit={(ev) => {
+				ev.preventDefault();
+				saveEdit();
+			}}
+		>
+			{#if e.what === 'goal'}
+				<!-- svelte-ignore a11y_autofocus -->
+				<textarea class="{textarea} w-[480px]" aria-label="Lane goal (markdown)" bind:value={e.value} autofocus></textarea>
+			{:else}
+				<!-- svelte-ignore a11y_autofocus -->
+				<input class="{input} w-64" aria-label={e.what === 'new' ? 'New lane name' : 'Lane name'} bind:value={e.value} autofocus />
+			{/if}
+			<button type="submit" class={btn()} disabled={laneBusy}>Save</button>
+			<button type="button" class={btn('ghost')} onclick={() => (editing = undefined)}>Cancel</button>
+		</form>
+	{/if}
+{/snippet}
+
 {#snippet fold(lane: Lane, title: string, repo: string, initiative: string)}
 	{@const list = inLane(lane, repo, initiative)}
 	{#if list.length}
@@ -280,6 +379,7 @@
 							<span class="min-w-0 truncate font-mono text-[12px] text-muted-foreground" title={repo}>{repo}</span>
 							<span class="ml-auto flex flex-none items-center gap-2">
 								<!-- Orchestrate is switched on the Work queue page. -->
+								<button type="button" class={btn('ghost')} data-testid="new-lane" onclick={() => (editing = { repo, what: 'new', value: '' })}>New lane</button>
 								{#if orchestrating(repo)}
 									<a class="font-mono text-[12px] text-muted-foreground hover:underline" data-testid="orchestrating" href="{resolve('/work')}#{encodeURIComponent(repo)}">Orchestrating</a>
 								{/if}
@@ -298,14 +398,49 @@
 							<Icon name="chevron-down" size={14} class="flex-none text-muted-foreground transition-transform group-[:not([open])]:-rotate-90" />
 						</summary>
 						<!-- An initiative per group, folded on its name; its cards in the same five columns. -->
+						{@render editor(repo)}
 						{#each initiativesOf(repo) as initiative (initiative)}
 							{@const key = initiativeKey(repo, initiative)}
+							{@const l = laneNamed(repo, initiative)}
 							<details open={isOpen(key)} class="group/initiative border-b border-[var(--ds-line)] last:border-b-0" data-testid="initiative">
-								<summary onclick={(e) => flip(e, key)} class="sticky left-0 flex h-7 w-[100cqw] cursor-pointer list-none items-center gap-2 bg-background pr-3 pl-6 hover:bg-muted [&::-webkit-details-marker]:hidden">
+								<summary
+									onclick={(e) => flip(e, key)}
+									onkeydown={(e) => l && laneKey(e, repo, l)}
+									draggable={!!l}
+									ondragstart={() => (dragging = l)}
+									ondragover={(e) => l && dragging && e.preventDefault()}
+									ondrop={(e) => l && laneDrop(e, repo, l)}
+									aria-keyshortcuts={l ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+									class="sticky left-0 flex h-7 w-[100cqw] cursor-pointer list-none items-center gap-2 bg-background pr-3 pl-6 hover:bg-muted [&::-webkit-details-marker]:hidden"
+									data-testid="lane-row"
+								>
 									<Icon name="chevron-down" size={12} class="flex-none text-muted-foreground transition-transform group-[:not([open])]/initiative:-rotate-90" />
-									<span class="font-sans text-[12px] font-medium text-foreground">{initiative}</span>
+									{#if l}
+										<a class="font-sans text-[12px] font-medium text-foreground hover:underline" href="{resolve('/lane')}?id={l.id}" data-testid="lane-name">{initiative}</a>
+									{:else}
+										<span class="font-sans text-[12px] font-medium text-foreground" data-testid="lane-name">{initiative}</span>
+									{/if}
 									<span class="font-mono text-[11px] text-[var(--ds-meta)]" title="Open issues: not done or parked">{openIn(repo, initiative)} open</span>
+									{#if l}
+										{#if laneLine(l.goal)}<span class="min-w-0 truncate font-sans text-[12px] text-muted-foreground" data-testid="lane-goal" title={l.goal}>{laneLine(l.goal)}</span>{/if}
+										<span class="ml-auto flex flex-none items-center gap-2 font-mono text-[11px] text-[var(--ds-meta)]">
+											<span data-testid="lane-progress">{l.done} of {l.total}</span>
+											<span class="w-20"><ProgressBar value={l.total ? (100 * l.done) / l.total : 0} label="{initiative}: {l.done} of {l.total} done" /></span>
+											<span data-testid="lane-age" title="Since the lane was made">{short(Number(l.ageMs))} old</span>
+											{#if l.leadMs > 0n}<span data-testid="lane-lead" title="From the lane's making to its last issue's close">lead {short(Number(l.leadMs))}</span>{/if}
+											<button
+												type="button"
+												class={btn('ghost')}
+												aria-haspopup="menu"
+												aria-label="Lane actions: {initiative}"
+												bind:this={menuAnchors[key]}
+												onclick={() => (menuOpen = key)}><Icon name="chevron-down" size={12} /></button
+											>
+										</span>
+									{/if}
 								</summary>
+								{#if l}<Menu bind:open={() => menuOpen === key, (o) => (menuOpen = o ? key : '')} anchor={menuAnchors[key]} align="end" items={laneItems(repo, l, key)} />{/if}
+								{#if l}{@render editor(repo, l.id)}{/if}
 								<div class="grid grid-cols-5">
 									{#each COLUMNS as col, i (col.lane)}
 										<section class="flex min-w-0 flex-col {i ? 'border-l border-[var(--ds-line)]' : ''}" aria-label="{col.title} · {folderName(repo)} · {initiative}">
@@ -323,6 +458,21 @@
 								{@render fold('parked', 'Parked', repo, initiative)}
 							</details>
 						{/each}
+						{#if archivedOf(repo).length}
+							{@const archived = archivedOf(repo)}
+							<details class="border-t border-[var(--ds-line)]" data-testid="archived-lanes">
+								<summary class="{paneTitle} sticky left-0 w-[100cqw] cursor-pointer border-b-0 pl-6">Archived <span class="text-[var(--ds-meta)]">{archived.length}</span></summary>
+								<ul class="m-0 grid list-none gap-1 py-2 pr-3 pl-6">
+									{#each archived as a (a.id)}
+										<li class="flex items-center gap-2 font-sans text-[12px] text-muted-foreground" data-testid="archived-lane">
+											<span class="text-foreground">{a.name}</span>
+											<span class="font-mono text-[11px]">{a.done} of {a.total}</span>
+											<button type="button" class={btn('ghost')} onclick={() => void laneCall(() => issues.restoreLane({ id: a.id }))}>Restore</button>
+										</li>
+									{/each}
+								</ul>
+							</details>
+						{/if}
 					</details>
 				{/each}
 			</div>

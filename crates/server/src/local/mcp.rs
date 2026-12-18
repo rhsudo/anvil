@@ -2047,7 +2047,7 @@ impl Mcp {
                 .find(|l| l.name.eq_ignore_ascii_case(name))
                 .cloned()
         };
-        if let Some(l) = find(&self.issues.lanes(cwd).await?) {
+        if let Some(l) = find(&self.issues.lanes(cwd, false, false).await?) {
             return Ok(l);
         }
         let lanes = self.issues.refresh_lanes(cwd).await?;
@@ -2135,7 +2135,7 @@ impl Mcp {
                 let i = self.issues.create(new).await?;
                 let mut created = format!("created: issue {} ({}, open).", i.id, i.r#type);
                 if args.get("lane").is_none() {
-                    let lanes = self.issues.lanes(&i.cwd).await?;
+                    let lanes = self.issues.lanes(&i.cwd, false, false).await?;
                     created += &format!(
                         " In no lane; this repository's lanes: {}.",
                         lane_names(&lanes)
@@ -2348,10 +2348,15 @@ impl Mcp {
                         lines.push(issue_line(i));
                     }
                 }
+                // The reader's backlog order comes first: the queue ranks by it, never by a number in a name.
+                let order = format!(
+                    "Lanes, in order: {}.",
+                    lane_names(&self.issues.lanes(&here, false, false).await?)
+                );
                 Ok(if lines.is_empty() {
-                    "No issue in this repository matches.".into()
+                    format!("{order}\nNo issue in this repository matches.")
                 } else {
-                    lines.join("\n")
+                    format!("{order}\n{}", lines.join("\n"))
                 })
             }
             "issue_find" => {

@@ -1,9 +1,22 @@
 use super::*;
+use crate::local::issues::LaneEdit;
 use crate::local::ledger::Actor;
 use anvil_core::local::issue::Evidence;
 
 pub struct IssueSvc {
     pub issues: crate::local::issues::Issues,
+}
+
+impl IssueSvc {
+    /// The reader's change to lane `id`: the lane after it.
+    async fn edit_lane(&self, id: i64, edit: LaneEdit) -> Result<Lane, ConnectError> {
+        let lanes = self
+            .issues
+            .edit_lane(Actor::Reader, id, edit)
+            .await
+            .map_err(app_error)?;
+        Ok(lanes.into_iter().find(|l| l.id == id).unwrap_or_default())
+    }
 }
 
 impl IssueService for IssueSvc {
@@ -113,7 +126,11 @@ impl IssueService for IssueSvc {
         request: ServiceRequest<'_, ListLanesRequest>,
     ) -> ServiceResult<ListLanesResponse> {
         let r = request.to_owned_message();
-        let lanes = self.issues.lanes(&r.cwd).await.map_err(app_error)?;
+        let lanes = self
+            .issues
+            .lanes(&r.cwd, r.archived, true)
+            .await
+            .map_err(app_error)?;
         Response::ok(ListLanesResponse {
             lanes,
             ..Default::default()
@@ -128,10 +145,88 @@ impl IssueService for IssueSvc {
         let r = request.to_owned_message();
         let lane = self
             .issues
-            .create_lane(&r.cwd, &r.name)
+            .create_lane(Actor::Reader, &r.cwd, &r.name)
             .await
             .map_err(app_error)?;
         Response::ok(CreateLaneResponse {
+            lane: Some(lane).into(),
+            ..Default::default()
+        })
+    }
+
+    async fn get_lane(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, GetLaneRequest>,
+    ) -> ServiceResult<GetLaneResponse> {
+        let r = request.to_owned_message();
+        Response::ok(self.issues.lane(r.id).await.map_err(app_error)?)
+    }
+
+    async fn rename_lane(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, RenameLaneRequest>,
+    ) -> ServiceResult<RenameLaneResponse> {
+        let r = request.to_owned_message();
+        let lane = self.edit_lane(r.id, LaneEdit::Rename(r.name)).await?;
+        Response::ok(RenameLaneResponse {
+            lane: Some(lane).into(),
+            ..Default::default()
+        })
+    }
+
+    async fn set_lane_goal(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, SetLaneGoalRequest>,
+    ) -> ServiceResult<SetLaneGoalResponse> {
+        let r = request.to_owned_message();
+        let lane = self.edit_lane(r.id, LaneEdit::Goal(r.goal)).await?;
+        Response::ok(SetLaneGoalResponse {
+            lane: Some(lane).into(),
+            ..Default::default()
+        })
+    }
+
+    async fn move_lane(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, MoveLaneRequest>,
+    ) -> ServiceResult<MoveLaneResponse> {
+        let r = request.to_owned_message();
+        let lanes = self
+            .issues
+            .edit_lane(Actor::Reader, r.id, LaneEdit::Move(r.position))
+            .await
+            .map_err(app_error)?;
+        Response::ok(MoveLaneResponse {
+            lanes,
+            ..Default::default()
+        })
+    }
+
+    async fn archive_lane(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, ArchiveLaneRequest>,
+    ) -> ServiceResult<ArchiveLaneResponse> {
+        let r = request.to_owned_message();
+        let lane = self.edit_lane(r.id, LaneEdit::Archive).await?;
+        Response::ok(ArchiveLaneResponse {
+            lane: Some(lane).into(),
+            ..Default::default()
+        })
+    }
+
+    async fn restore_lane(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, RestoreLaneRequest>,
+    ) -> ServiceResult<RestoreLaneResponse> {
+        let r = request.to_owned_message();
+        let lane = self.edit_lane(r.id, LaneEdit::Restore).await?;
+        Response::ok(RestoreLaneResponse {
             lane: Some(lane).into(),
             ..Default::default()
         })

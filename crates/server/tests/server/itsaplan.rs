@@ -2049,6 +2049,27 @@ async fn lanes_until(
     panic!("the lanes never got there");
 }
 
+/// A lane `name` of the linked work folder with no initiative: made while it is unlinked, as one made before the link.
+async fn anvil_only_lane(a: &support::goals::Anvil, name: &str) -> Value {
+    let path = a.ok("ItsaplanService/ListLinks", json!({})).await["links"][0]["path"].clone();
+    a.ok("ItsaplanService/UnlinkRepository", json!({ "path": path }))
+        .await;
+    let lane = a
+        .ok(
+            "IssueService/CreateLane",
+            json!({ "cwd": a.work.path(), "name": name }),
+        )
+        .await["lane"]
+        .clone();
+    assert_eq!(lane.get("itsaplanInitiativeId"), None, "{lane}");
+    a.ok(
+        "ItsaplanService/LinkRepository",
+        json!({ "path": path, "project": "core.ANV" }),
+    )
+    .await;
+    lane["id"].clone()
+}
+
 /// The id of the work folder's lane named `name`, waiting for it to be adopted.
 async fn lane_id(a: &support::goals::Anvil, name: &str) -> String {
     lanes_until(a, |l| l.iter().any(|l| l.0 == name))
@@ -2087,13 +2108,7 @@ async fn filing_sets_the_lane_and_priority() {
     };
     let (id, other) = (new("Read the board").await, new("Polish the board").await);
     let workflow = lane_id(&a, "Workflow into Anvil").await;
-    let polish = a
-        .ok(
-            "IssueService/CreateLane",
-            json!({ "cwd": a.work.path(), "name": "Polish" }),
-        )
-        .await["lane"]["id"]
-        .clone();
+    let polish = anvil_only_lane(&a, "Polish").await;
     let refused = a
         .refused(
             "IssueService/SetIssueLane",
@@ -2269,11 +2284,7 @@ async fn initiatives_become_lanes() {
     let a = support::goals::setup().await;
     let itsaplan = fake().await;
     support::goals::tracked_issue(&a, &itsaplan).await;
-    a.ok(
-        "IssueService/CreateLane",
-        json!({ "cwd": a.work.path(), "name": "polish" }),
-    )
-    .await;
+    anvil_only_lane(&a, "polish").await;
     itsaplan.initiatives.lock().unwrap().extend([
         support::itsaplan::initiative(8, "Polish"),
         support::itsaplan::initiative(9, "No lane"),
@@ -2305,13 +2316,7 @@ async fn an_anvil_only_lane_survives_itsaplan_reads() {
     let itsaplan = fake().await;
     let issue = support::goals::tracked_issue(&a, &itsaplan).await;
     a.outbox.check().await.unwrap();
-    let polish = a
-        .ok(
-            "IssueService/CreateLane",
-            json!({ "cwd": a.work.path(), "name": "Polish" }),
-        )
-        .await["lane"]["id"]
-        .clone();
+    let polish = anvil_only_lane(&a, "Polish").await;
     a.ok(
         "IssueService/SetIssueLane",
         json!({ "id": issue, "laneId": polish, "priority": "" }),
@@ -2419,4 +2424,198 @@ async fn lists_share_one_initiatives_read() {
         .filter(|p| p.ends_with("/initiatives"))
         .count();
     assert_eq!(reads, 1);
+}
+
+// ---- The reader's lane edits in a linked repository ----
+
+/// The itsaplan writes to initiatives, as `method path body` lines.
+fn initiative_writes(itsaplan: &Fake) -> Vec<String> {
+    support::goals::wrote(itsaplan)
+        .into_iter()
+        .filter(|w| w.contains("/initiatives"))
+        .collect()
+}
+
+/// `(action)` of each lane event the reader made.
+async fn lane_actions(a: &support::goals::Anvil) -> Vec<String> {
+    let pool = sqlx::SqlitePool::connect(&format!(
+        "sqlite://{}",
+        a.dir.path().join("anvil.db").display()
+    ))
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "SELECT action FROM events WHERE subject = 'lane' AND actor = 'reader' ORDER BY id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap()
+}
+
+/// In a linked repository the reader's new lane makes and maps a new initiative, and a rename, a goal and an archive
+/// write it at once; a move and a restore write nothing, and neither does an agent setting an issue's lane.
+#[tokio::test]
+async fn lane_edit_writes_the_mapped_initiative_first() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    support::goals::tracked_issue(&a, &itsaplan).await;
+    lane_id(&a, "Workflow into Anvil").await;
+    let lane = a
+        .ok(
+            "IssueService/CreateLane",
+            json!({ "cwd": a.work.path(), "name": "Polish" }),
+        )
+        .await["lane"]
+        .clone();
+    assert_eq!(lane["itsaplanInitiativeId"], "20", "{lane}");
+    let id = lane["id"].clone();
+    let edit = |method: &'static str, body: Value| {
+        let a = &a;
+        async move { a.ok(&format!("IssueService/{method}"), body).await }
+    };
+    edit("RenameLane", json!({ "id": id, "name": "Shine" })).await;
+    edit(
+        "SetLaneGoal",
+        json!({ "id": id, "goal": "Make it *shine*." }),
+    )
+    .await;
+    edit("MoveLane", json!({ "id": id, "position": 0 })).await;
+    edit("ArchiveLane", json!({ "id": id })).await;
+    edit("RestoreLane", json!({ "id": id })).await;
+    assert_eq!(
+        initiative_writes(&itsaplan),
+        [
+            r#"POST /projects/core.ANV/initiatives {"title":"Polish"}"#,
+            r#"PATCH /initiatives/20 {"title":"Shine"}"#,
+            r#"PATCH /initiatives/20 {"description":"Make it *shine*."}"#,
+            r#"PATCH /initiatives/20 {"status":"completed"}"#,
+        ]
+    );
+    assert_eq!(
+        lane_actions(&a).await,
+        [
+            "created", "renamed", "goal", "moved", "archived", "restored"
+        ]
+    );
+
+    let session = support::goals::start(&a, a.work.path(), "repo").await;
+    let r = support::goals::mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "issue_create",
+        json!({ "type": "work", "title": "Shine it", "body": "B.", "lane": "Shine" }),
+    )
+    .await;
+    assert!(r.contains("Lane Shine"), "{r}");
+    assert_eq!(
+        initiative_writes(&itsaplan).len(),
+        4,
+        "an agent writes no initiative"
+    );
+}
+
+/// When itsaplan refuses, the reader's create and rename keep nothing: no lane, no new name, no event, and the refusal
+/// says itsaplan's words.
+#[tokio::test]
+async fn lane_edit_refused_by_itsaplan_keeps_nothing() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    support::goals::tracked_issue(&a, &itsaplan).await;
+    let id = a
+        .ok(
+            "IssueService/CreateLane",
+            json!({ "cwd": a.work.path(), "name": "Polish" }),
+        )
+        .await["lane"]["id"]
+        .clone();
+    let before = lanes_until(&a, |l| l.iter().any(|l| l.0 == "Workflow into Anvil")).await;
+    *itsaplan.down.lock().unwrap() = Some((503, None));
+    let r = a
+        .refused(
+            "IssueService/CreateLane",
+            json!({ "cwd": a.work.path(), "name": "Later" }),
+        )
+        .await;
+    assert!(r.contains("maintenance"), "{r}");
+    let r = a
+        .refused(
+            "IssueService/RenameLane",
+            json!({ "id": id, "name": "Shine" }),
+        )
+        .await;
+    assert!(r.contains("maintenance"), "{r}");
+    let r = a
+        .refused("IssueService/ArchiveLane", json!({ "id": id }))
+        .await;
+    assert!(r.contains("maintenance"), "{r}");
+    assert_eq!(lanes_until(&a, |_| true).await, before);
+    assert_eq!(lane_actions(&a).await, ["created"]);
+}
+
+/// Signed in to itsaplan but in a repository not linked to it, every lane edit stays in Anvil: nothing reaches an
+/// initiative.
+#[tokio::test]
+async fn lane_edit_in_an_unlinked_repository_never_reaches_itsaplan() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    a.ok(
+        "ItsaplanService/SignIn",
+        json!({ "url": itsaplan.url, "key": key() }),
+    )
+    .await;
+    let git = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(a.work.path())
+        .status()
+        .unwrap();
+    assert!(git.success());
+    let id = a
+        .ok(
+            "IssueService/CreateLane",
+            json!({ "cwd": a.work.path(), "name": "Polish" }),
+        )
+        .await["lane"]["id"]
+        .clone();
+    for (method, body) in [
+        ("RenameLane", json!({ "id": id, "name": "Shine" })),
+        ("SetLaneGoal", json!({ "id": id, "goal": "Shine." })),
+        ("MoveLane", json!({ "id": id, "position": 0 })),
+        ("ArchiveLane", json!({ "id": id })),
+        ("RestoreLane", json!({ "id": id })),
+    ] {
+        a.ok(&format!("IssueService/{method}"), body).await;
+    }
+    let asked = itsaplan.asked.lock().unwrap().clone();
+    assert!(
+        !asked.iter().any(|p| p.contains("/initiatives")),
+        "{asked:?}"
+    );
+    assert_eq!(lane_actions(&a).await.len(), 6);
+}
+
+/// Two creates of the same lane at once (a double click, two tabs) in a linked repository make one initiative: the
+/// second is refused before itsaplan is asked, so no initiative is left without a lane.
+#[tokio::test]
+async fn lane_edit_concurrent_creates_make_one_initiative() {
+    let a = support::goals::setup().await;
+    let itsaplan = fake().await;
+    support::goals::tracked_issue(&a, &itsaplan).await;
+    let create = || {
+        call(
+            &a.base,
+            "IssueService/CreateLane",
+            json!({ "cwd": a.work.path(), "name": "Polish" }),
+        )
+    };
+    let (one, two) = tokio::join!(create(), create());
+    let made = [&one, &two]
+        .iter()
+        .filter(|(status, _)| *status == 200)
+        .count();
+    assert_eq!(made, 1, "{one:?} {two:?}");
+    assert_eq!(
+        initiative_writes(&itsaplan),
+        [r#"POST /projects/core.ANV/initiatives {"title":"Polish"}"#]
+    );
 }

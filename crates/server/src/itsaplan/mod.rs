@@ -688,6 +688,20 @@ impl Itsaplan {
         Ok(all.into_iter().map(|i| (i.id, i.title)).collect())
     }
 
+    /// A new initiative in a project, as the reader's lane: its id.
+    pub async fn create_initiative(&self, r#ref: &str, title: &str) -> Result<i64, AppError> {
+        Ok(self.client().await?.create_initiative(r#ref, title).await?)
+    }
+
+    /// Changes an initiative, as the reader's lane edit (`LaneEdit::itsaplan_patch`).
+    pub async fn update_initiative(
+        &self,
+        id: i64,
+        patch: serde_json::Value,
+    ) -> Result<(), AppError> {
+        Ok(self.client().await?.update_initiative(id, patch).await?)
+    }
+
     /// Sets an issue's lane and priority on itsaplan: its marker after the write, so the mirror doesn't read Anvil's
     /// own change back as a teammate's.
     pub async fn set_lane(

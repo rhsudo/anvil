@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { localPr, prHref, prLabel } from './prLinks.ts';
+import { ciHref, issuePrHref, localPr, prHref, prLabel } from './prLinks.ts';
 
 void test('a Local PR opens the Local PR page with its folder and number', () => {
 	const url = 'local:/Users/me/My Repo#12';
@@ -24,4 +24,13 @@ void test('a Forgejo PR opens as it is, labelled by its number', () => {
 void test('a local: url with no number is not a Local PR', () => {
 	assert.equal(localPr('local:/w/a'), undefined);
 	assert.equal(localPr('local:#3'), undefined);
+});
+
+void test("an issue's Forgejo PR opens Anvil's own PR page, a Local one the Local PR page; CI is its Checks tab", () => {
+	const forgejo = { url: 'https://forge.test/rh/anvil/pulls/7', repo: 'rh/anvil', number: 7n };
+	assert.equal(issuePrHref(forgejo), '/pr/rh/anvil/7');
+	assert.equal(ciHref(issuePrHref(forgejo)), '/pr/rh/anvil/7?tab=checks');
+	const local = { url: 'local:/w/repo#3', repo: '', number: 3n };
+	assert.equal(issuePrHref(local), '/local/pr?path=%2Fw%2Frepo&n=3');
+	assert.equal(ciHref(issuePrHref(local)), '/local/pr?path=%2Fw%2Frepo&n=3&tab=checks');
 });

@@ -1,0 +1,102 @@
+import { expect, test } from './anvil.ts';
+import type { Page } from '@playwright/test';
+import { api, repo } from './goal.ts';
+
+// Lanes on the Goals board (initiatives are first-class, group 1), with no itsaplan: the reader makes, renames, writes
+// the goal of, reorders (by drag and by keyboard), archives and restores a repository's lanes, and each row shows its
+// goal's first line, done of total, its age and its lead time.
+
+const laneId = async (page: Page, cwd: string, name: string): Promise<string> =>
+	((await (await api(page, 'IssueService/ListLanes', { cwd, archived: true })).json()).lanes as { id: string; name: string }[]).find((l) => l.name === name)!.id;
+
+test('the reader manages lanes on the board and sees their progress', async ({ page }) => {
+	const dir = repo();
+	try {
+		const added = await (await api(page, 'LocalService/AddRepo', { path: dir })).json();
+		const issue = async (title: string) =>
+			(await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type: 'work', title, body: 'B.' })).json()).issue.id as string;
+		const shipping = await issue('Ship the lanes');
+		const tidy = await issue('Keep the board tidy');
+
+		await page.goto('/goals');
+		const swimlane = page.locator(`[id="${dir}"]`);
+		const names = swimlane.getByTestId('lane-name');
+		const row = (name: string) => swimlane.getByTestId('lane-row').filter({ has: page.getByTestId('lane-name').getByText(name, { exact: true }) });
+		const newLane = async (name: string) => {
+			await swimlane.getByTestId('new-lane').click();
+			await swimlane.getByLabel('New lane name').fill(name);
+			await swimlane.getByRole('button', { name: 'Save' }).click();
+		};
+
+		// Made at the end, before No lane; a taken name is refused with the reason.
+		await newLane('Alpha');
+		await expect(names).toHaveText(['Alpha', 'No lane']);
+		await newLane('Beta');
+		await expect(names).toHaveText(['Alpha', 'Beta', 'No lane']);
+		await newLane('alpha');
+		await expect(page.getByText('This repository has a lane "alpha" already.')).toBeVisible();
+		await swimlane.getByRole('button', { name: 'Cancel' }).click();
+
+		// Renamed and given a goal from the row's menu: the goal's first line shows on the row.
+		await swimlane.getByRole('button', { name: 'Lane actions: Beta' }).click();
+		await page.getByRole('menuitem', { name: 'Rename' }).click();
+		await swimlane.getByLabel('Lane name', { exact: true }).fill('Second');
+		await swimlane.getByRole('button', { name: 'Save' }).click();
+		await expect(names).toHaveText(['Alpha', 'Second', 'No lane']);
+		await swimlane.getByRole('button', { name: 'Lane actions: Alpha' }).click();
+		await page.getByRole('menuitem', { name: 'Goal' }).click();
+		await swimlane.getByLabel('Lane goal (markdown)').fill('# Ship lanes\n\nEvery lane managed on the board.');
+		await swimlane.getByRole('button', { name: 'Save' }).click();
+		await expect(row('Alpha').getByTestId('lane-goal')).toHaveText('Ship lanes');
+
+		// Reordered by drag, then by keyboard; the order survives a reload.
+		await row('Second').dragTo(row('Alpha'));
+		await expect(names).toHaveText(['Second', 'Alpha', 'No lane']);
+		await row('Second').focus();
+		await page.keyboard.press('Alt+ArrowDown');
+		await expect(names).toHaveText(['Alpha', 'Second', 'No lane']);
+		await row('Second').focus();
+		await page.keyboard.press('Alt+ArrowUp');
+		await expect(names).toHaveText(['Second', 'Alpha', 'No lane']);
+		await page.reload();
+		await expect(names).toHaveText(['Second', 'Alpha', 'No lane']);
+
+		// An archive waits for the lane's open issues, counted.
+		expect((await api(page, 'IssueService/SetIssueLane', { id: shipping, laneId: await laneId(page, added.path, 'Alpha') })).ok()).toBe(true);
+		await page.reload();
+		await expect(row('Alpha').getByTestId('lane-progress')).toHaveText('0 of 1');
+		await swimlane.getByRole('button', { name: 'Lane actions: Alpha' }).click();
+		await page.getByRole('menuitem', { name: 'Archive' }).click();
+		await expect(page.getByText('Alpha has 1 open issue: close or park it first.')).toBeVisible();
+		await expect(names).toHaveText(['Second', 'Alpha', 'No lane']);
+
+		// Done of total, age and lead time once its issue is closed.
+		expect((await api(page, 'IssueService/SetIssueState', { id: shipping, state: 'closed', evidenceKind: 'note', evidence: 'Shipped.' })).ok()).toBe(true);
+		await page.reload();
+		await expect(row('Alpha').getByTestId('lane-progress')).toHaveText('1 of 1');
+		await expect(row('Alpha').getByTestId('lane-age')).toHaveText(/^\d+[smhd] old$/);
+		await expect(row('Alpha').getByTestId('lane-lead')).toHaveText(/^lead \d+[smhd]$/);
+
+		// Archived: off the board and out of another issue's lane picker (its own issue still shows it as its lane),
+		// listed in Archived.
+		await swimlane.getByRole('button', { name: 'Lane actions: Alpha' }).click();
+		await page.getByRole('menuitem', { name: 'Archive' }).click();
+		await expect(names).toHaveText(['Second', 'No lane']);
+		const archived = swimlane.getByTestId('archived-lanes');
+		await archived.locator('summary').click();
+		await expect(archived.getByTestId('archived-lane')).toContainText(['Alpha']);
+		await page.goto(`/local/issue?id=${tidy}`);
+		const picker = page.getByTestId('issue-lane').getByLabel('Lane');
+		await expect(picker.getByRole('option', { name: 'Second' })).toBeAttached();
+		await expect(picker.getByRole('option', { name: 'Alpha' })).toHaveCount(0);
+
+		// Restored at the end.
+		await page.goto('/goals');
+		await archived.locator('summary').click();
+		await archived.getByRole('button', { name: 'Restore' }).click();
+		await expect(names).toHaveText(['Second', 'Alpha', 'No lane']);
+		await expect(swimlane.getByTestId('archived-lanes')).toHaveCount(0);
+	} finally {
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+	}
+});

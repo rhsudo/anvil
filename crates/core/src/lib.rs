@@ -7,6 +7,7 @@ pub mod collate;
 pub mod diff;
 pub mod host_access;
 pub mod host_actors;
+pub mod lanes;
 pub mod local;
 pub mod markdown;
 pub mod pr;

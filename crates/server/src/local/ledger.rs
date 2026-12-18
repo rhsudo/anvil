@@ -42,16 +42,19 @@ pub enum Subject {
     Ci,
     /// A repository's work queue, by its folder: its Start/Stop control.
     Repo,
+    /// A repository's lane, by its id: made, renamed, its goal, moved, archived, restored.
+    Lane,
 }
 
 impl Subject {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Subject::Issue => "issue",
             Subject::Goal => "goal",
             Subject::Thread => "thread",
             Subject::Ci => "ci",
             Subject::Repo => "repo",
+            Subject::Lane => "lane",
         }
     }
 }

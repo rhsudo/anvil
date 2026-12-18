@@ -6,20 +6,53 @@ use anvil_core::local::issue::Priority;
 
 use super::*;
 use crate::itsaplan::mirror::Follow;
-use crate::proto::anvil::v1::Lane;
+use crate::proto::anvil::v1::{
+    BurnupDay, GetLaneResponse, IssueEvent, Lane, LaneEvent, LaneIssue, LanePerson, LaneProgress,
+    LaneStateCount,
+};
+use anvil_core::lanes::Person;
 
 /// No lane: never a lane's name.
 pub const NO_LANE: &str = "No lane";
 
-type LaneRow = (i64, String, i64, Option<i64>);
-const LANE: &str = "id, name, position, itsaplan_id";
+/// The reader's change to a lane.
+pub enum LaneEdit {
+    Rename(String),
+    /// Its goal statement, markdown.
+    Goal(String),
+    /// To this place among the repository's shown lanes, from 0.
+    Move(i32),
+    Archive,
+    Restore,
+}
 
-fn lane_of((id, name, position, itsaplan): LaneRow) -> Lane {
+impl LaneEdit {
+    /// What the change writes to the initiative a lane maps onto: nothing for a move or a restore.
+    pub fn itsaplan_patch(&self) -> Option<Value> {
+        match self {
+            LaneEdit::Rename(name) => Some(json!({ "title": name.trim() })),
+            LaneEdit::Goal(goal) => Some(json!({ "description": goal })),
+            LaneEdit::Archive => Some(json!({ "status": "completed" })),
+            LaneEdit::Move(_) | LaneEdit::Restore => None,
+        }
+    }
+}
+
+/// An event as a lane's page reads it: subject, subject id, then the `IssueEvent` columns.
+type EventRow = (String, String, i64, String, String, String, String, String);
+type LaneRow = (i64, String, i64, Option<i64>, String, Option<i64>, i64);
+const LANE: &str = "id, name, position, itsaplan_id, goal, archived_ms, created_ms";
+
+fn lane_of((id, name, position, itsaplan, goal, archived, created_ms): LaneRow) -> Lane {
     Lane {
         id,
         name,
         position: position as i32,
         itsaplan_initiative_id: itsaplan.unwrap_or_default(),
+        goal,
+        archived: archived.is_some(),
+        created_ms,
+        age_ms: (now_ms() - created_ms).max(0),
         ..Default::default()
     }
 }
@@ -47,48 +80,277 @@ pub fn priority(text: &str) -> Result<Option<Priority>, AppError> {
 }
 
 impl Db {
-    /// The repository's lanes, in order.
-    pub(super) async fn lanes(&self, path: &str) -> Result<Vec<Lane>, AppError> {
+    /// The repository's lanes, in order, with their progress when `progress`; the archived ones after the others when
+    /// `archived`.
+    pub(super) async fn lanes(
+        &self,
+        path: &str,
+        archived: bool,
+        progress: bool,
+    ) -> Result<Vec<Lane>, AppError> {
         let rows: Vec<LaneRow> = sqlx::query_as(&format!(
-            "SELECT {LANE} FROM lanes WHERE path = ? ORDER BY position, id"
+            "SELECT {LANE} FROM lanes WHERE path = ? AND (? OR archived_ms IS NULL) \
+             ORDER BY archived_ms IS NOT NULL, position, id"
         ))
         .bind(path)
+        .bind(archived)
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows.into_iter().map(lane_of).collect())
+        let mut lanes: Vec<Lane> = rows.into_iter().map(lane_of).collect();
+        for lane in lanes.iter_mut().filter(|_| progress) {
+            self.progress(lane).await?;
+        }
+        Ok(lanes)
+    }
+
+    /// A lane's done of total (its saved issues, not archived or parked), and its lead time once all are done: from
+    /// its making to the last close, the start of each issue's last stretch.
+    async fn progress(&self, lane: &mut Lane) -> Result<(), AppError> {
+        let issues: Vec<(String, Option<String>)> = sqlx::query_as(
+            "SELECT i.id, i.state FROM issue_planning p JOIN issues i ON i.id = p.issue_id \
+             WHERE p.lane_id = ? AND i.progress IN ('saved', 'filed') AND i.archived_ms IS NULL",
+        )
+        .bind(lane.id)
+        .fetch_all(&self.pool)
+        .await?;
+        let states: Vec<(String, Option<State>)> = issues
+            .into_iter()
+            .map(|(id, s)| (id, s.as_deref().and_then(State::parse)))
+            .filter(|(_, s)| *s != Some(State::Parked))
+            .collect();
+        lane.total = states.len() as i32;
+        lane.done = states
+            .iter()
+            .filter(|(_, s)| *s == Some(State::Closed))
+            .count() as i32;
+        if lane.total == 0 || lane.done < lane.total {
+            return Ok(());
+        }
+        let mut end = 0;
+        for (id, _) in &states {
+            let changes: Vec<(i64, State)> = self
+                .events(id)
+                .await?
+                .iter()
+                .filter_map(|e| Some((e.at_ms, state_of(&e.to_json)?)))
+                .collect();
+            let stats = anvil_core::stats::stats(&changes, now_ms());
+            end = end.max(stats.timeline.last().map_or(0, |t| t.started_ms));
+        }
+        lane.lead_ms = (end - lane.created_ms).max(0);
+        Ok(())
+    }
+
+    /// Lane `id`'s page: the lane with its progress, its state and start, its issues with their PRs, the repository's
+    /// open issues in no lane, and the activity of the lane and its issues, newest first. Off the loop: it reads git.
+    pub(super) async fn lane_page(&self, id: i64) -> Result<GetLaneResponse, AppError> {
+        let (path, mut lane) = self.lane_or_refuse(id).await?;
+        self.progress(&mut lane).await?;
+        const MINE: &str = "SELECT i.id FROM issue_planning p JOIN issues i ON i.id = p.issue_id \
+             WHERE p.lane_id = ? AND i.progress IN ('saved', 'filed') AND i.archived_ms IS NULL";
+        let ids: Vec<String> = sqlx::query_scalar(&format!(
+            "SELECT id FROM issues WHERE id IN ({MINE}) ORDER BY created_ms, id"
+        ))
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await?;
+        let (mut issues, mut states, mut changes, mut per_issue, mut titles) =
+            (vec![], vec![], vec![], vec![], HashMap::new());
+        for issue_id in &ids {
+            let issue = self.issue(issue_id).await?;
+            states.extend(State::parse(&issue.state));
+            let mine: Vec<(i64, State)> = self
+                .events(issue_id)
+                .await?
+                .iter()
+                .filter_map(|e| Some((e.at_ms, state_of(&e.to_json)?)))
+                .collect();
+            changes.extend(mine.iter().copied());
+            per_issue.push(mine);
+            titles.insert(issue_id.clone(), issue.title.clone());
+            let links = self.links(issue_id).await?;
+            issues.push(LaneIssue {
+                issue: Some(issue).into(),
+                links,
+                ..Default::default()
+            });
+        }
+        let rows: Vec<EventRow> =
+            sqlx::query_as(&format!(
+                "SELECT subject, subject_id, at_ms, actor, actor_ref, action, from_json, to_json FROM events \
+                 WHERE (subject = 'issue' AND subject_id IN ({MINE})) OR (subject = 'lane' AND subject_id = ?) \
+                 ORDER BY at_ms DESC, id DESC"
+            ))
+            .bind(id)
+            .bind(id.to_string())
+            .fetch_all(&self.pool)
+            .await?;
+        // Who closed or decided its issues, oldest first.
+        let acts: Vec<Person> = rows
+            .iter()
+            .rev()
+            .filter(|r| r.0 == Subject::Issue.as_str())
+            .filter(|r| {
+                r.5 == "decided" || (r.5 == "state" && state_of(&r.7) == Some(State::Closed))
+            })
+            .filter_map(|r| Person::parse(&r.3, &r.4))
+            .collect();
+        let events = rows
+            .into_iter()
+            .map(
+                |(subject, subject_id, at_ms, actor, actor_ref, action, from_json, to_json)| {
+                    let issue_id = if subject == Subject::Lane.as_str() {
+                        String::new()
+                    } else {
+                        subject_id
+                    };
+                    LaneEvent {
+                        issue_title: titles.get(&issue_id).cloned().unwrap_or_default(),
+                        issue_id,
+                        event: Some(IssueEvent {
+                            at_ms,
+                            actor,
+                            actor_ref,
+                            action,
+                            from_json,
+                            to_json,
+                            ..Default::default()
+                        })
+                        .into(),
+                        ..Default::default()
+                    }
+                },
+            )
+            .collect();
+        let loose: Vec<(String, String)> = sqlx::query_as(
+            "SELECT i.id, i.cwd FROM issues i LEFT JOIN issue_planning p ON p.issue_id = i.id \
+             WHERE p.lane_id IS NULL AND i.progress IN ('saved', 'filed') AND i.archived_ms IS NULL \
+               AND COALESCE(i.state, '') != ? ORDER BY i.created_ms, i.id",
+        )
+        .bind(State::Closed.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        let mut unlaned = vec![];
+        for (issue_id, cwd) in loose {
+            if repo_key(&cwd).await == path {
+                unlaned.push(self.issue(&issue_id).await?);
+            }
+        }
+        let state = anvil_core::lanes::LaneState::of(lane.archived, &states);
+        let p = anvil_core::lanes::progress(lane.created_ms, &per_issue, &acts, now_ms());
+        let progress = LaneProgress {
+            burnup: p
+                .burnup
+                .iter()
+                .map(|d| BurnupDay {
+                    day_ms: d.day_ms,
+                    scope: d.scope as i32,
+                    done: d.done as i32,
+                    ..Default::default()
+                })
+                .collect(),
+            per_week: p.per_week.unwrap_or_default(),
+            finish_ms: p.finish_ms.unwrap_or_default(),
+            states: p
+                .states
+                .iter()
+                .map(|(s, n)| LaneStateCount {
+                    state: s.as_str().to_owned(),
+                    count: *n as i32,
+                    ..Default::default()
+                })
+                .collect(),
+            time: Some(stats_proto(p.time)).into(),
+            people: p
+                .people
+                .iter()
+                .map(|(who, n, share)| LanePerson {
+                    actor: who.kind().to_owned(),
+                    actor_ref: who.reference().to_owned(),
+                    count: *n as i32,
+                    share: *share,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        Ok(GetLaneResponse {
+            path,
+            state: state.as_str().to_owned(),
+            started_ms: anvil_core::lanes::started(&changes).unwrap_or_default(),
+            goal_html: anvil_core::markdown::render(&lane.goal, &Default::default(), 3),
+            lane: Some(lane).into(),
+            issues,
+            unlaned,
+            events,
+            progress: Some(progress).into(),
+            ..Default::default()
+        })
+    }
+
+    /// The open issues (open or in progress, not archived) in lane `id`.
+    async fn open_in(&self, id: i64) -> Result<i64, AppError> {
+        Ok(sqlx::query_scalar(
+            "SELECT COUNT(*) FROM issue_planning p JOIN issues i ON i.id = p.issue_id \
+             WHERE p.lane_id = ? AND i.state IN (?, ?) AND i.archived_ms IS NULL",
+        )
+        .bind(id)
+        .bind(State::Open.as_str())
+        .bind(State::InProgress.as_str())
+        .fetch_one(&self.pool)
+        .await?)
     }
 
     /// A lane and its repository.
     async fn lane_at(&self, id: i64) -> Result<Option<(String, Lane)>, AppError> {
-        let row: Option<(String, i64, String, i64, Option<i64>)> =
+        type Row = (
+            String,
+            i64,
+            String,
+            i64,
+            Option<i64>,
+            String,
+            Option<i64>,
+            i64,
+        );
+        let row: Option<Row> =
             sqlx::query_as(&format!("SELECT path, {LANE} FROM lanes WHERE id = ?"))
                 .bind(id)
                 .fetch_optional(&self.pool)
                 .await?;
-        Ok(row.map(|(path, id, name, position, it)| (path, lane_of((id, name, position, it)))))
+        Ok(
+            row.map(|(path, id, name, pos, it, goal, archived, created)| {
+                (path, lane_of((id, name, pos, it, goal, archived, created)))
+            }),
+        )
     }
 
-    async fn taken(&self, path: &str, name: &str) -> Result<bool, AppError> {
+    /// Another lane of `path` than `except` has the name, in any case, or it is "No lane".
+    async fn taken(&self, path: &str, name: &str, except: i64) -> Result<bool, AppError> {
         if name.eq_ignore_ascii_case(NO_LANE) {
             return Ok(true);
         }
         let n: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM lanes WHERE path = ? AND name = ? COLLATE NOCASE",
+            "SELECT COUNT(*) FROM lanes WHERE path = ? AND name = ? COLLATE NOCASE AND id != ?",
         )
         .bind(path)
         .bind(name)
+        .bind(except)
         .fetch_one(&self.pool)
         .await?;
         Ok(n > 0)
     }
 
-    /// A new lane at the end of the repository's, mapped onto `itsaplan` when given.
+    /// A new lane at the end of the repository's, mapped onto `itsaplan` when given; recorded as made by `actor`
+    /// when given.
     async fn insert_lane(
         &self,
+        actor: Option<&Actor>,
         path: &str,
         name: &str,
         itsaplan: Option<i64>,
     ) -> Result<Lane, AppError> {
+        let mut tx = crate::begin(&self.pool).await?;
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO lanes (path, name, position, itsaplan_id, created_ms) \
              VALUES (?, ?, (SELECT COALESCE(MAX(position) + 1, 0) FROM lanes WHERE path = ?), ?, ?) RETURNING id",
@@ -98,20 +360,35 @@ impl Db {
         .bind(path)
         .bind(itsaplan)
         .bind(now_ms())
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *tx)
         .await?;
-        self.ledger.bump();
+        if let Some(actor) = actor {
+            let change = Change {
+                subject: Subject::Lane,
+                id: &id.to_string(),
+                action: "created",
+                from: Value::Null,
+                to: json!({ "name": name, "path": path, "itsaplan_id": itsaplan }),
+            };
+            ledger::record(&mut tx, actor, change).await?;
+        }
+        self.ledger.commit(tx).await?;
         Ok(self.lane_at(id).await?.map(|(_, l)| l).unwrap_or_default())
     }
 
-    /// The reader's (or an agent's) new lane: a name the repository has already, in any case, or "No lane", is refused.
-    /// `path` is the repository's key (`repo_key`), resolved off the actor's loop.
-    pub(super) async fn create_lane(&self, path: &str, name: &str) -> Result<Lane, AppError> {
+    /// `name` as a lane of `path` other than `except` (0: none) can have it, trimmed: empty, "No lane" or a name
+    /// another lane has, in any case, is refused with the reason.
+    pub(super) async fn lane_name(
+        &self,
+        path: &str,
+        name: &str,
+        except: i64,
+    ) -> Result<String, AppError> {
         let name = name.trim();
         if name.is_empty() {
             return Err(AppError::Invalid("Name the lane first.".into()));
         }
-        if self.taken(path, name).await? {
+        if self.taken(path, name, except).await? {
             return Err(AppError::Invalid(if name.eq_ignore_ascii_case(NO_LANE) {
                 format!(
                     "{NO_LANE} is how an issue outside every lane shows: name the lane something else."
@@ -120,7 +397,138 @@ impl Db {
                 format!("This repository has a lane {name:?} already.")
             }));
         }
-        self.insert_lane(path, name, None).await
+        Ok(name.to_owned())
+    }
+
+    /// A new lane by `actor`, mapped onto initiative `itsaplan` when given (made on itsaplan already). `path` is the
+    /// repository's key (`repo_key`), resolved off the actor's loop.
+    pub(super) async fn create_lane(
+        &self,
+        actor: &Actor,
+        path: &str,
+        name: &str,
+        itsaplan: Option<i64>,
+    ) -> Result<Lane, AppError> {
+        let name = self.lane_name(path, name, 0).await?;
+        self.insert_lane(Some(actor), path, &name, itsaplan).await
+    }
+
+    /// The lane and its repository, or refused.
+    pub(super) async fn lane_or_refuse(&self, id: i64) -> Result<(String, Lane), AppError> {
+        self.lane_at(id)
+            .await?
+            .ok_or_else(|| AppError::Invalid(format!("No lane {id}.")))
+    }
+
+    /// Refused when `edit` can't be made to `lane` (of `path`): a taken name, open issues, a move of an archived lane.
+    /// Checked off the loop before itsaplan is written, and again on it before the write.
+    pub(super) async fn check_edit(
+        &self,
+        path: &str,
+        lane: &Lane,
+        edit: &LaneEdit,
+    ) -> Result<(), AppError> {
+        match edit {
+            LaneEdit::Rename(name) => self.lane_name(path, name, lane.id).await.map(drop),
+            LaneEdit::Move(_) if lane.archived => Err(AppError::Precondition(format!(
+                "{} is archived: restore it first.",
+                lane.name
+            ))),
+            LaneEdit::Archive => match self.open_in(lane.id).await? {
+                0 => Ok(()),
+                n => Err(AppError::Precondition(format!(
+                    "{} has {n} open issue{}: close or park {} first.",
+                    lane.name,
+                    if n == 1 { "" } else { "s" },
+                    if n == 1 { "it" } else { "them" },
+                ))),
+            },
+            _ => Ok(()),
+        }
+    }
+
+    /// The reader's (`actor`'s) change to lane `id`, in one transaction with its event: its repository's key.
+    pub(super) async fn edit_lane(
+        &self,
+        actor: &Actor,
+        id: i64,
+        edit: &LaneEdit,
+    ) -> Result<String, AppError> {
+        let (path, lane) = self.lane_or_refuse(id).await?;
+        self.check_edit(&path, &lane, edit).await?;
+        let mut tx = crate::begin(&self.pool).await?;
+        // The repository's shown lanes, then its archived ones, each in order.
+        let ids: Vec<(i64, bool)> = sqlx::query_as(
+            "SELECT id, archived_ms IS NOT NULL FROM lanes WHERE path = ? \
+             ORDER BY archived_ms IS NOT NULL, position, id",
+        )
+        .bind(&path)
+        .fetch_all(&mut *tx)
+        .await?;
+        let (mut shown, mut archived): (Vec<_>, Vec<_>) = ids.into_iter().partition(|(_, a)| !a);
+        let (action, from, to) = match edit {
+            LaneEdit::Rename(name) => {
+                let name = name.trim();
+                sqlx::query("UPDATE lanes SET name = ? WHERE id = ?")
+                    .bind(name)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                ("renamed", json!(lane.name), json!(name))
+            }
+            LaneEdit::Goal(goal) => {
+                sqlx::query("UPDATE lanes SET goal = ? WHERE id = ?")
+                    .bind(goal)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                ("goal", json!(lane.goal), json!(goal))
+            }
+            LaneEdit::Move(to) => {
+                let from = shown.iter().position(|(l, _)| *l == id).unwrap_or_default();
+                shown.retain(|(l, _)| *l != id);
+                let to = (*to).clamp(0, shown.len() as i32) as usize;
+                shown.insert(to, (id, false));
+                ("moved", json!(from), json!(to))
+            }
+            LaneEdit::Archive => {
+                sqlx::query("UPDATE lanes SET archived_ms = ? WHERE id = ?")
+                    .bind(now_ms())
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                shown.retain(|(l, _)| *l != id);
+                archived.insert(0, (id, true));
+                ("archived", Value::Null, Value::Null)
+            }
+            LaneEdit::Restore => {
+                sqlx::query("UPDATE lanes SET archived_ms = NULL WHERE id = ?")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                archived.retain(|(l, _)| *l != id);
+                shown.push((id, false));
+                ("restored", Value::Null, Value::Null)
+            }
+        };
+        // Renumbered from 0 with no gaps: shown lanes first.
+        for (n, (lane, _)) in shown.iter().chain(&archived).enumerate() {
+            sqlx::query("UPDATE lanes SET position = ? WHERE id = ?")
+                .bind(n as i64)
+                .bind(lane)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let change = Change {
+            subject: Subject::Lane,
+            id: &id.to_string(),
+            action,
+            from,
+            to,
+        };
+        ledger::record(&mut tx, actor, change).await?;
+        self.ledger.commit(tx).await?;
+        Ok(path)
     }
 
     /// The lane initiative `itsaplan` (titled `title`) maps onto in `path`: the one mapped already, else one of the
@@ -165,11 +573,11 @@ impl Db {
         };
         let mut name = base.to_owned();
         let mut n = 2;
-        while self.taken(path, &name).await? {
+        while self.taken(path, &name, 0).await? {
             name = format!("{base} ({n})");
             n += 1;
         }
-        self.insert_lane(path, &name, Some(itsaplan)).await
+        self.insert_lane(None, path, &name, Some(itsaplan)).await
     }
 
     /// The repository an issue's lanes are in: its folder's main checkout; for a folder that's gone, its goal's
