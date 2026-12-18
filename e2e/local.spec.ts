@@ -67,7 +67,7 @@ test('a local checkout is reviewed without Forgejo, mode by mode', async ({ page
 	const tabs = page.getByRole('tablist', { name: 'Open tabs' });
 	await expect(tabs.getByRole('tab', { name: `feature · ${basename(dir)}` })).toHaveCount(1);
 	await page.getByRole('button', { name: 'New tab' }).click();
-	await page.getByRole('link', { name: 'Local', exact: true }).click();
+	await page.getByRole('navigation', { name: 'Anvil' }).getByRole('link', { name: 'Local', exact: true }).click();
 	await tabs.getByRole('tab', { name: `feature · ${basename(dir)}` }).click();
 	await expect(page.getByTestId('local-title')).toHaveText('Uncommitted on feature');
 	await expect(files).toHaveCount(3);
@@ -104,7 +104,7 @@ test("a local review's tab keeps no one-off terminal, and a review without a fol
 	await page.goto(`/local/review?path=${encodeURIComponent(dir)}&terminal=gone`);
 	await expect(page.getByTestId('local-title')).toHaveText('feature vs main');
 	await page.getByRole('button', { name: 'New tab' }).click();
-	await page.getByRole('link', { name: 'Local', exact: true }).click();
+	await page.getByRole('navigation', { name: 'Anvil' }).getByRole('link', { name: 'Local', exact: true }).click();
 	// On Local before the tab is clicked: clicked while the review still shows, it would stay at the address it has.
 	await expect(page).toHaveURL(/\/local$/);
 	await tabs.getByRole('tab', { name: `feature · ${basename(dir)}` }).click();

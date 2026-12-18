@@ -254,7 +254,7 @@ test('a local review opened after a PR shows none of its threads, and keeps draf
 	await expect(page.getByRole('button', { name: 'Comment now' })).toHaveCount(0);
 	await expect(page.getByTestId('review-button')).toHaveCount(0);
 	// Later specs add their own checkout.
-	await page.getByRole('link', { name: 'Local', exact: true }).click();
+	await page.getByRole('navigation', { name: 'Anvil' }).getByRole('link', { name: 'Local', exact: true }).click();
 	await page.getByRole('region', { name: basename(dir), exact: true }).getByRole('button', { name: 'Remove' }).click();
 	await expect(page.getByRole('region', { name: basename(dir), exact: true })).toHaveCount(0);
 });
