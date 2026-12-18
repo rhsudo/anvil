@@ -1440,6 +1440,12 @@ async fn issue_list_filters_by_lane_state_type_filed_and_goal() {
         ids.push(r["issue"]["id"].as_str().unwrap().to_owned());
     }
     set_lane(&a.base, work.path(), &ids[1], "Workflow into Anvil", "high").await;
+    ok(
+        &a.base,
+        "IssueService/SetIssueReady",
+        json!({ "id": ids[1], "ready": true }),
+    )
+    .await;
     let pool = a.pool().await;
     sqlx::query(
         "INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES (?, 12, 'ANV-12')",
@@ -1478,8 +1484,15 @@ async fn issue_list_filters_by_lane_state_type_filed_and_goal() {
     assert_eq!(ids_of(all.clone()), ids[..3], "this repository only: {all}");
     assert!(
         all.contains(&format!(
-            "- {} \"Read the board\": work, open; lane Workflow into Anvil, priority high, itsaplan ANV-12",
+            "- {} \"Read the board\": work, open, ready for work; lane Workflow into Anvil, priority high, itsaplan ANV-12",
             ids[1]
+        )),
+        "{all}"
+    );
+    assert!(
+        all.contains(&format!(
+            "- {} \"Board columns flicker\": bug, open, not ready;",
+            ids[0]
         )),
         "{all}"
     );
@@ -1549,7 +1562,7 @@ async fn issue_find_by_prefix_title_or_key() {
         }
     };
     let read = format!(
-        "- {} \"Read the board\": work, open; lane Workflow into Anvil, priority high, itsaplan ANV-12",
+        "- {} \"Read the board\": work, open, not ready; lane Workflow into Anvil, priority high, itsaplan ANV-12",
         ids[1]
     );
     // By key (any case), by an id prefix, and by title words in any order.
@@ -1566,7 +1579,7 @@ async fn issue_find_by_prefix_title_or_key() {
     assert_eq!(both.lines().count(), 2, "{both}");
     assert!(
         both.contains(&format!(
-            "- {} \"Board columns flicker\": bug, open; no lane",
+            "- {} \"Board columns flicker\": bug, open, not ready; no lane",
             ids[0]
         )),
         "{both}"
@@ -2142,4 +2155,100 @@ async fn propose_itsaplan_is_listed_only_when_linked() {
     .await;
     let linked = start(&a.base, "claude", work.path(), "repo").await;
     assert!(listed(&names(linked).await), "linked and signed in");
+}
+
+/// Every issue starts not ready; the reader sets and clears the mark through SetIssueReady, recorded as theirs.
+#[tokio::test]
+async fn the_reader_marks_an_issue_ready_for_work_and_clears_it() {
+    let a = setup().await;
+    let work = tempfile::tempdir().unwrap();
+    let id = new_issue(&a.base, work.path(), "Ready me").await;
+    let ready = |id: String| {
+        let base = a.base.clone();
+        async move {
+            let got = ok(&base, "IssueService/GetIssue", json!({ "id": id })).await;
+            let list = ok(&base, "IssueService/ListIssues", json!({})).await;
+            let listed = list["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["id"] == json!(id))
+                .unwrap_or_else(|| panic!("{list}"))["ready"]
+                == json!(true);
+            assert_eq!(got["issue"]["ready"] == json!(true), listed, "{got} {list}");
+            listed
+        }
+    };
+    assert!(!ready(id.clone()).await);
+    let r = ok(
+        &a.base,
+        "IssueService/SetIssueReady",
+        json!({ "id": id, "ready": true }),
+    )
+    .await;
+    assert_eq!(r["issue"]["ready"], true, "{r}");
+    assert!(ready(id.clone()).await);
+    let got = ok(&a.base, "IssueService/GetIssue", json!({ "id": id })).await;
+    let event = got["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["action"] == "ready")
+        .unwrap_or_else(|| panic!("{got}"))
+        .clone();
+    assert_eq!(
+        (&event["actor"], &event["toJson"]),
+        (&json!("reader"), &json!("true"))
+    );
+    ok(
+        &a.base,
+        "IssueService/SetIssueReady",
+        json!({ "id": id, "ready": false }),
+    )
+    .await;
+    assert!(!ready(id.clone()).await);
+    refused(
+        &a.base,
+        "IssueService/SetIssueReady",
+        json!({ "id": "no-such-issue", "ready": true }),
+    )
+    .await;
+}
+
+/// No MCP tool sets the ready mark: none is listed, a call by name is refused, and the issue stays not ready.
+#[tokio::test]
+async fn no_mcp_tool_marks_an_issue_ready() {
+    let a = setup().await;
+    let work = tempfile::tempdir().unwrap();
+    let session = start(&a.base, "claude", work.path(), "").await;
+    let id = new_issue(&a.base, work.path(), "Not by an agent").await;
+    let meta = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                       "io.modelcontextprotocol/clientCapabilities": {} });
+    let list = mcp(
+        &a.socket(),
+        Some(&a.token()),
+        &session,
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": { "_meta": meta } }),
+    )
+    .await;
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{list}"))
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"issue_create"), "{names:?}");
+    assert!(!names.iter().any(|n| n.contains("ready")), "{names:?}");
+    let called = mcp(
+        &a.socket(),
+        Some(&a.token()),
+        &session,
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": { "name": "issue_set_ready", "_meta": meta,
+                            "arguments": { "id": id, "ready": true } } }),
+    )
+    .await;
+    assert!(called.to_string().contains("No tool named"), "{called}");
+    let got = ok(&a.base, "IssueService/GetIssue", json!({ "id": id })).await;
+    assert_ne!(got["issue"]["ready"], json!(true), "{got}");
 }

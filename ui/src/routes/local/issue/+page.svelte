@@ -77,6 +77,8 @@
 			}
 			case 'comment':
 				return { text: 'commented', body: text(to.body) };
+			case 'ready':
+				return { text: value(e.toJson) === true ? 'marked it ready for work' : 'marked it not ready', body: '' };
 			case 'type':
 				return { text: `type ${words(value(e.fromJson))} → ${words(value(e.toJson))}`, body: '' };
 			case 'saved':
@@ -207,6 +209,15 @@
 		})();
 		return () => stop.abort();
 	});
+	/** The reader's mark: only an issue marked ready for work can be queued. */
+	async function markReady(ready: boolean) {
+		error = '';
+		try {
+			await issues.setIssueReady({ id, ready });
+		} catch (e) {
+			error = ConnectError.from(e).rawMessage;
+		}
+	}
 	async function enqueue(next: boolean, oneShot = false) {
 		error = '';
 		try {
@@ -351,40 +362,47 @@
 						<div class="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-4">
 							<span class="font-mono text-[11px] uppercase tracking-[.06em] text-muted-foreground">Queue</span>
 							<div class="flex items-center gap-2">
-								{#if place < 0}
-									<button type="button" class={btn('secondary')} onclick={() => enqueue(false)}>Queue</button>
-									<button type="button" class={btn('ghost')} onclick={() => enqueue(true)}>Queue next</button>
-									<!-- A goal set up already runs as it is when its turn comes. -->
-									{#if !live}<button type="button" class={btn('ghost')} title="One group, no interview or facts" onclick={() => enqueue(false, true)}>Queue as one-shot</button>{/if}
+								<!-- A queued item stays queued when its mark is cleared. -->
+								{#if !i.ready && place < 0}
+									<button type="button" class={btn('secondary')} onclick={() => markReady(true)}>Mark ready for work</button>
 								{:else}
-									<a data-testid="queued" class={caption} href={resolve('/work')}>{place === 0 ? 'Running from the work queue' : `Queued: ${place === 1 ? 'next' : `number ${place}`} in its repository`}{queuedOneShot ? ', as a one-shot' : ''}</a>
+									{#if place < 0}
+										<button type="button" class={btn('secondary')} onclick={() => enqueue(false)}>Queue</button>
+										<button type="button" class={btn('ghost')} onclick={() => enqueue(true)}>Queue next</button>
+										<!-- A goal set up already runs as it is when its turn comes. -->
+										{#if !live}<button type="button" class={btn('ghost')} title="One group, no interview or facts" onclick={() => enqueue(false, true)}>Queue as one-shot</button>{/if}
+									{:else}
+										{#if !i.ready}<button type="button" class={btn('secondary')} onclick={() => markReady(true)}>Mark ready for work</button>{/if}
+										<a data-testid="queued" class={caption} href={resolve('/work')}>{place === 0 ? 'Running from the work queue' : `Queued: ${place === 1 ? 'next' : `number ${place}`} in its repository`}{queuedOneShot ? ', as a one-shot' : ''}</a>
+									{/if}
+									<label class="flex items-center gap-1 {caption}" title="You merge its PR, never the point of contact"
+										><input
+											type="checkbox"
+											checked={readerMerges}
+											onchange={async (e) => {
+												readerMerges = e.currentTarget.checked;
+												if (place < 0) return;
+												error = '';
+												try {
+													await work.setWorkMerge({ issueId: id, readerMerges });
+												} catch (err) {
+													error = ConnectError.from(err).rawMessage;
+												}
+											}}
+										/> I merge this one</label
+									>
+									<!-- A running item's agent is set; a pool run clears the pick. -->
+									<SelectField
+										label="Agent"
+										layout="row"
+										compact
+										disabled={place === 0}
+										value={picked ? agentKey(picked) : ''}
+										options={[{ value: '', label: "The pool's turn" }, ...agentOptions]}
+										onchange={pickAgent}
+									/>
+									{#if i.ready}<button type="button" class={btn('ghost')} title="Only an issue marked ready can be queued" onclick={() => markReady(false)}>Not ready</button>{/if}
 								{/if}
-								<label class="flex items-center gap-1 {caption}" title="You merge its PR, never the point of contact"
-									><input
-										type="checkbox"
-										checked={readerMerges}
-										onchange={async (e) => {
-											readerMerges = e.currentTarget.checked;
-											if (place < 0) return;
-											error = '';
-											try {
-												await work.setWorkMerge({ issueId: id, readerMerges });
-											} catch (err) {
-												error = ConnectError.from(err).rawMessage;
-											}
-										}}
-									/> I merge this one</label
-								>
-								<!-- A running item's agent is set; a pool run clears the pick. -->
-								<SelectField
-									label="Agent"
-									layout="row"
-									compact
-									disabled={place === 0}
-									value={picked ? agentKey(picked) : ''}
-									options={[{ value: '', label: "The pool's turn" }, ...agentOptions]}
-									onchange={pickAgent}
-								/>
 							</div>
 						</div>
 					{/if}

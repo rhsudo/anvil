@@ -164,6 +164,30 @@ struct Queue {
 }
 
 impl Queue {
+    /// The repository's queued items, in order: (issue, one-shot).
+    async fn queued(&self) -> Vec<(String, bool)> {
+        sqlx::query_as(
+            "SELECT issue_id, one_shot FROM work_queue WHERE cwd = ? AND state = 'queued' ORDER BY position",
+        )
+        .bind(self.repo.to_str().unwrap())
+        .fetch_all(&self.a.actors.pool)
+        .await
+        .unwrap()
+    }
+
+    /// The inbox's threads with this subject.
+    async fn threads(&self, subject: &str) -> Vec<Value> {
+        let mut inbox = stream(&self.a.base, "InboxService/WatchInbox", json!({})).await;
+        let got = inbox.recv().await.unwrap_or_default();
+        got["threads"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|t| t["subject"] == subject)
+            .cloned()
+            .collect()
+    }
+
     fn main_run(&self, status: &str, attempt: i64) {
         let mut f = self.forge.lock().unwrap();
         f.runs.insert(
@@ -243,8 +267,8 @@ async fn queue_setup() -> Queue {
         );
     }
     sqlx::query(
-        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms, type, state) \
-         VALUES ('waiting', ?, '', 'claude', 'Waiting', 'x', 'saved', 0, 0, 'work', 'open')",
+        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms, type, state, ready) \
+         VALUES ('waiting', ?, '', 'claude', 'Waiting', 'x', 'saved', 0, 0, 'work', 'open', 1)",
     )
     .bind(repo.to_str().unwrap())
     .execute(&a.actors.pool)
@@ -266,7 +290,7 @@ async fn queue_setup() -> Queue {
 }
 
 #[tokio::test]
-async fn a_red_main_is_rerun_once_then_a_fix_is_queued_at_the_head_once_and_green_releases_the_queue()
+async fn a_red_main_is_rerun_once_then_a_fix_is_filed_once_for_the_reader_and_green_releases_the_queue()
  {
     let q = queue_setup().await;
     q.main_run("running", 1);
@@ -282,22 +306,41 @@ async fn a_red_main_is_rerun_once_then_a_fix_is_queued_at_the_head_once_and_gree
     assert_eq!(q.reruns(), 1, "once per commit");
     assert!(q.events("base_fix").await.is_empty());
 
-    // Red again after the rerun: a fix one-shot at the head of the queue, once.
+    // Red again after the rerun: a fix filed once, and the inbox asks the reader to mark it ready; nothing queued.
     q.main_run("failure", 2);
+    q.check().await;
     q.check().await;
     q.check().await;
     assert_eq!(q.reruns(), 1);
     let fixes = q.events("base_fix").await;
     assert_eq!(fixes.len(), 1, "{fixes:?}");
     let fix = fixes[0]["issue"].as_str().unwrap().to_owned();
-    let items: Vec<(String, bool)> = sqlx::query_as(
-        "SELECT issue_id, one_shot FROM work_queue WHERE cwd = ? AND state = 'queued' ORDER BY position",
+    assert_eq!(q.queued().await, [("waiting".to_owned(), false)]);
+    let told = q.threads("Fix main's CI").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    let body = told[0]["messages"][0]["body"].as_str().unwrap();
+    assert!(
+        body.contains(&fix)
+            && body.contains("Mark it ready for work and queue it to fix main's CI"),
+        "{body}"
+    );
+    // Marked ready and queued by the reader, it joins the queue.
+    q.a.call(
+        "IssueService/SetIssueReady",
+        json!({ "id": fix, "ready": true }),
     )
-    .bind(q.repo.to_str().unwrap())
-    .fetch_all(&q.a.actors.pool)
-    .await
-    .unwrap();
-    assert_eq!(items, [(fix.clone(), true), ("waiting".into(), false)]);
+    .await;
+    q.a.call(
+        "WorkService/AddWork",
+        json!({ "issueId": fix, "next": true, "oneShot": true }),
+    )
+    .await;
+    let queued: Vec<String> = sqlx::query_scalar("SELECT issue_id FROM work_queue WHERE cwd = ?")
+        .bind(q.repo.to_str().unwrap())
+        .fetch_all(&q.a.actors.pool)
+        .await
+        .unwrap();
+    assert!(queued.contains(&fix), "{queued:?}");
     let title: String = sqlx::query_scalar("SELECT title FROM issues WHERE id = ?")
         .bind(&fix)
         .fetch_one(&q.a.actors.pool)
@@ -341,7 +384,7 @@ async fn a_head_no_workflow_runs_on_stops_holding_the_queue_after_a_few_passes()
 }
 
 #[tokio::test]
-async fn a_rerun_forgejo_refuses_still_queues_the_fix_and_is_not_tried_again() {
+async fn a_rerun_forgejo_refuses_still_files_the_fix_and_is_not_tried_again() {
     let q = queue_setup().await;
     q.forge.lock().unwrap().refuse.insert(
         "POST /api/v1/repos/o/r/actions/jobs/80/rerun".into(),
@@ -352,7 +395,7 @@ async fn a_rerun_forgejo_refuses_still_queues_the_fix_and_is_not_tried_again() {
     assert_eq!(
         q.events("base_fix").await.len(),
         1,
-        "the fix is queued at once"
+        "the fix is filed at once"
     );
     q.check().await;
     assert_eq!(q.reruns(), 1, "tried once");
@@ -370,6 +413,23 @@ async fn a_fix_that_ends_with_no_pr_open_gets_another_while_main_stays_red() {
     q.check().await;
     let fixes = q.events("base_fix").await;
     assert_eq!(fixes.len(), 1);
+    q.check().await;
+    assert_eq!(
+        q.events("base_fix").await.len(),
+        1,
+        "not queued yet: no second fix"
+    );
+    let fix = fixes[0]["issue"].as_str().unwrap();
+    q.a.call(
+        "IssueService/SetIssueReady",
+        json!({ "id": fix, "ready": true }),
+    )
+    .await;
+    q.a.call(
+        "WorkService/AddWork",
+        json!({ "issueId": fix, "next": true, "oneShot": true }),
+    )
+    .await;
     q.check().await;
     assert_eq!(q.events("base_fix").await.len(), 1, "queued: no second fix");
     // Its one-shot ends with no PR (the reader cancelled it, or it opened none): main is still red at the same commit.

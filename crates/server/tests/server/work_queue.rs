@@ -105,6 +105,9 @@ async fn add_next_move_and_remove_keep_each_repositorys_order_and_the_list_is_li
             json!({ "issueId": id, "next": next }),
         )
     };
+    for id in [&one, &two, &three, &other] {
+        ready(&a, id).await;
+    }
     add(&one, false).await;
     add(&two, false).await;
     add(&other, false).await;
@@ -151,6 +154,7 @@ async fn work_queue_refuses_an_unsaved_issue_a_second_add_and_an_unknown_item() 
         .await;
     assert!(r.contains("Save the issue"), "{r}");
     let saved = issue(&a, true).await;
+    ready(&a, &saved).await;
     a.ok("WorkService/AddWork", json!({ "issueId": saved }))
         .await;
     let r = a
@@ -172,6 +176,7 @@ async fn the_live_list_follows_an_issues_edits_and_a_move_is_in_its_history() {
     let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
     let [one, two] = [issue(&a, true).await, issue(&a, true).await];
     for id in [&one, &two] {
+        ready(&a, id).await;
         a.ok("WorkService/AddWork", json!({ "issueId": id })).await;
     }
     // Any recorded change to an issue (here a comment, after its title changed) reaches the open queue page.
@@ -424,6 +429,7 @@ async fn a_one_shot_runs_its_group_and_lets_the_next_issue_start_once_it_closes(
     crate::goals::repository(&a);
     agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
     let [first, second] = [issue(&a, true).await, issue(&a, true).await];
+    ready(&a, &first).await;
     a.ok(
         "WorkService/AddWork",
         json!({ "issueId": first, "oneShot": true }),
@@ -480,6 +486,7 @@ async fn a_queued_group_the_reader_cancels_leaves_the_queue() {
     crate::goals::repository(&a);
     agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
     let [first, second] = [issue(&a, true).await, issue(&a, true).await];
+    ready(&a, &first).await;
     a.ok(
         "WorkService/AddWork",
         json!({ "issueId": first, "oneShot": true }),
@@ -863,6 +870,63 @@ async fn a_follow_up_that_cant_be_queued_is_told() {
     assert_eq!(told.len(), 1, "{told:?}");
 }
 
+/// Only an issue the reader marked ready for work joins the queue; clearing the mark leaves a queued item where it is,
+/// and it still starts.
+#[tokio::test]
+async fn only_a_ready_issue_is_queued_and_clearing_the_mark_keeps_it_queued() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    let id = issue(&a, true).await;
+    let r = a
+        .refused("WorkService/AddWork", json!({ "issueId": id }))
+        .await;
+    assert!(r.contains("isn't marked ready for work"), "{r}");
+    ready(&a, &id).await;
+    a.ok("WorkService/AddWork", json!({ "issueId": id })).await;
+    a.ok(
+        "IssueService/SetIssueReady",
+        json!({ "id": id, "ready": false }),
+    )
+    .await;
+    assert_eq!(item(&a, &id).await.0, "queued");
+    control(&a, &id, "WORK_CONTROL_STARTED").await;
+    item_until(&a, &id, |i| i.0 == "running").await;
+}
+
+/// A follow-up's issue isn't ready when its session files it, so it isn't queued, and the inbox says why.
+#[tokio::test]
+async fn a_follow_up_not_marked_ready_is_not_queued_and_is_told_why() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    let (goal, _) = start_setup(&a, &issue(&a, true).await).await;
+    let follow = issue(&a, true).await;
+    let pool = a.pool().await;
+    let session: String = sqlx::query_scalar("SELECT session_id FROM issues WHERE id = ?")
+        .bind(&follow)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO work_follow_ups (session_id, goal_id) VALUES (?, ?)")
+        .bind(&session)
+        .bind(&goal)
+        .execute(&pool)
+        .await
+        .unwrap();
+    passes(&a, &follow).await;
+    let told = threads(&a, "A follow-up wasn't queued").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    let body = told[0]["messages"][0]["body"].as_str().unwrap();
+    assert!(body.contains("isn't marked ready for work"), "{body}");
+    let queued: Option<String> =
+        sqlx::query_scalar("SELECT state FROM work_queue WHERE issue_id = ?")
+            .bind(&follow)
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+    assert_eq!(queued, None);
+}
+
 /// Main's CI as the watcher records it (`base_ci`) for the repository at `dir`, then any recorded change, which runs
 /// the queue.
 async fn base_ci(a: &Anvil, dir: &std::path::Path, issue: &str, state: &str) {
@@ -908,6 +972,7 @@ async fn a_red_mains_fix_runs_while_the_queue_holds_even_behind_another_item() {
         issue_in(&a, repo.path()).await,
     );
     base_ci(&a, repo.path(), &fix, "failed").await;
+    ready(&a, &fix).await;
     a.ok(
         "WorkService/AddWork",
         json!({ "issueId": fix, "oneShot": true }),
@@ -922,6 +987,7 @@ async fn a_red_mains_fix_runs_while_the_queue_holds_even_behind_another_item() {
     .execute(&a.pool().await)
     .await
     .unwrap();
+    ready(&a, &other).await;
     a.ok(
         "WorkService/AddWork",
         json!({ "issueId": other, "next": true }),
@@ -1257,6 +1323,7 @@ async fn queue_control_is_stopped_by_default_and_set_work_control_shows_on_the_l
 
 /// Queues `issue` without touching its repository's control.
 async fn add(a: &Anvil, issue: &str) {
+    ready(a, issue).await;
     a.ok("WorkService/AddWork", json!({ "issueId": issue }))
         .await;
 }
@@ -1305,8 +1372,8 @@ async fn queue_control_kept_after_a_restart() {
     let (now, _) = support::clock(0);
     let first = support::anvil(&db, now.clone()).await;
     sqlx::query(
-        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms, type, state) \
-         VALUES ('kept', ?, '', 'claude', 'Kept', 'x', 'saved', 0, 0, 'work', 'open')",
+        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms, type, state, ready) \
+         VALUES ('kept', ?, '', 'claude', 'Kept', 'x', 'saved', 0, 0, 'work', 'open', 1)",
     )
     .bind(&cwd)
     .execute(&first.actors.pool)
@@ -1815,6 +1882,7 @@ async fn named_agent_pick_is_a_copy_shown_on_the_list_and_cleared() {
     .await;
     let [one, other] = [issue(&a, true).await, issue(&a, true).await];
     let pi = json!({ "kind": "AGENT_KIND_PI", "model": "qwen" });
+    ready(&a, &one).await;
     a.ok(
         "WorkService/AddWork",
         json!({ "issueId": one, "agent": pi }),
@@ -1861,6 +1929,7 @@ async fn named_agent_pick_is_a_copy_shown_on_the_list_and_cleared() {
 
 /// Queues `issue` naming its agent (kind, model), without touching its repository's control.
 async fn add_named(a: &Anvil, issue: &str, agent: (&str, &str)) {
+    ready(a, issue).await;
     a.ok(
         "WorkService/AddWork",
         json!({ "issueId": issue, "agent": { "kind": agent.0, "model": agent.1 } }),
@@ -2341,6 +2410,7 @@ async fn open_prs_a_red_mains_fix_runs_past_the_limit() {
     }
     let fix = issue_in(&a, repo.path()).await;
     base_ci(&a, repo.path(), &fix, "failed").await;
+    ready(&a, &fix).await;
     a.ok(
         "WorkService/AddWork",
         json!({ "issueId": fix, "oneShot": true }),
@@ -2368,6 +2438,7 @@ async fn open_prs_a_stale_fix_waits_once_main_is_green() {
     }
     let fix = issue_in(&a, repo.path()).await;
     base_ci(&a, repo.path(), &fix, "failed").await;
+    ready(&a, &fix).await;
     a.ok(
         "WorkService/AddWork",
         json!({ "issueId": fix, "oneShot": true }),

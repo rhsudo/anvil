@@ -18,7 +18,7 @@ Anything for the reader goes to Anvil's inbox with **inbox_send**, in a thread f
 ## Fill the queue
 
 - **What's there:** `queue_list` shows this repository's queue, running first, and "N of 3 PRs open". Anvil starts the next item on its own while fewer than 3 PRs from queued work are open, a running item included. A merged or closed PR frees a slot, and a red main's fix runs regardless.
-- **Candidates:** `issue_list` (state open) gives the open issues. Rank them by the reader's backlog order (the repository's lanes in their order, issues with no lane last, then priority), urgent and high first. Bugs in the way of queued work come before new features.
+- **Candidates:** `issue_list` (state open) gives the open issues; only those it shows as `ready for work` can be queued. Only the reader marks an issue ready, and `queue_add` refuses any other. When too few are ready to fill the queue, ask the reader in the inbox (`inbox_send`) to mark the ones you would queue, by id, and queue them once they are. Rank them by the reader's backlog order (the repository's lanes in their order, issues with no lane last, then priority), urgent and high first. Bugs in the way of queued work come before new features.
 - **Check each one before queueing it.** Read its body with `issue_history`, then check main's code and `git log` for the fix. An issue already done is closed with `issue_set_state` (state closed), with the commit or PR as evidence, and is never queued.
 - **Queue it:** `queue_add`. Use a one-shot (`one_shot: true`) for a bug or a change of a few files, and a goal for work that needs an interview, facts and several groups. Use `queue_move` and `queue_remove` to fix the order.
 

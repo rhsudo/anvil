@@ -4258,7 +4258,19 @@ async fn the_orchestrator_queues_without_a_budget_and_no_other_session_can() {
     for _ in 0..7 {
         queued.push(issue(&a, true).await);
     }
+    // Only an issue the reader marked ready joins: the point of contact can't queue another.
+    let not_ready = call(
+        orchestrator.clone(),
+        "queue_add",
+        json!({ "issue": queued[0], "one_shot": true }),
+    )
+    .await;
+    assert!(
+        not_ready.contains("isn't marked ready for work"),
+        "{not_ready}"
+    );
     for id in &queued {
+        ready(&a, id).await;
         let got = call(
             orchestrator.clone(),
             "queue_add",

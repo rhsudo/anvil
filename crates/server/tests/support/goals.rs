@@ -522,8 +522,18 @@ pub async fn setup_argv(a: &Anvil, goal: &str) -> (String, String) {
     .unwrap()
 }
 
-/// Queues `issue` and starts its repository's queue.
+/// The reader marks `issue` ready for work, as its page's button does; only a ready issue can be queued.
+pub async fn ready(a: &Anvil, issue: &str) {
+    a.ok(
+        "IssueService/SetIssueReady",
+        json!({ "id": issue, "ready": true }),
+    )
+    .await;
+}
+
+/// Marks `issue` ready, queues it and starts its repository's queue.
 pub async fn queue(a: &Anvil, issue: &str) {
+    ready(a, issue).await;
     a.ok("WorkService/AddWork", json!({ "issueId": issue }))
         .await;
     control(a, issue, "WORK_CONTROL_STARTED").await;

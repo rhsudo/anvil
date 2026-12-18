@@ -505,7 +505,7 @@ impl Goals {
             .map_err(down)?
     }
 
-    /// Whether a red main's fix one-shot is spent: out of the queue, with no PR still open.
+    /// Whether a red main's fix is spent: queued by the reader, done, with no PR still open.
     pub async fn fix_spent(&self, issue_id: &str) -> Result<bool, AppError> {
         self.server
             .send(goal::FixSpent(issue_id.to_owned()))
