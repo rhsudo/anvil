@@ -665,7 +665,7 @@ test('the Goals board searches its cards and remembers a folded initiative', asy
 			made.push((await (await api(page, 'IssueService/CreateIssue', { cwd: added.path, type, title, body: 'x' })).json()).issue.id);
 		await page.goto('/goals');
 		const lane = page.locator(`[id="${dir}"]`);
-		const inbox = (l: typeof lane) => l.getByTestId('initiative').filter({ has: page.locator('summary span', { hasText: /^No lane$/ }) });
+		const inbox = (l: typeof lane) => l.getByTestId('initiative').filter({ has: page.getByTestId('lane-name').filter({ hasText: /^No lane$/ }) });
 		const none = inbox(lane);
 		await expect(none).toContainText('2 open');
 
@@ -707,7 +707,7 @@ test('a lane made on an unlinked repository is its own fold on the board', async
 		await page.goto('/goals');
 		const lane = page.locator(`[id="${dir}"]`);
 		await expect(lane.getByTestId('initiative').locator('summary')).toHaveText([/^\s*Polish\b/, /^\s*No lane\b/]);
-		const polish = lane.getByTestId('initiative').filter({ has: page.locator('summary span', { hasText: /^Polish$/ }) });
+		const polish = lane.getByTestId('initiative').filter({ has: page.getByTestId('lane-name').filter({ hasText: /^Polish$/ }) });
 		await expect(polish.getByTestId('board-card')).toHaveText([/Lane me/]);
 	} finally {
 		for (const id of made) await api(page, 'IssueService/ArchiveIssue', { id });
