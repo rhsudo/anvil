@@ -14,6 +14,7 @@
 	import ChangesTab from '#lib/ChangesTab.svelte';
 	import DiffSkeleton from '#lib/DiffSkeleton.svelte';
 	import CommitsTab from '#lib/CommitsTab.svelte';
+	import ChecksTab from '#lib/ChecksTab.svelte';
 	import GuideTab from '#lib/GuideTab.svelte';
 	import { loadThreads } from '#lib/comments.svelte.ts';
 	import { folderName } from '#lib/terminals.svelte.ts';
@@ -98,7 +99,7 @@
 	// this page doesn't know.
 	const tab = $derived.by(() => {
 		const t = q.get('tab');
-		return t === 'workbench' || t === 'commits' || (assistant() && (t === 'guide' || t === 'review')) ? t : 'changes';
+		return t === 'workbench' || t === 'commits' || t === 'checks' || (assistant() && (t === 'guide' || t === 'review')) ? t : 'changes';
 	});
 	/** The workbench mounts on first view and then stays, hidden: leaving the sub-tab must not reload it. */
 	let workbenchShown = $state(false);
@@ -106,6 +107,8 @@
 		if (tab === 'workbench') workbenchShown = true;
 	});
 	const commit = $derived(q.get('commit') ?? '');
+	const job = $derived(q.get('job') ?? '');
+	let checksTally = $state('');
 	function href(change: Record<string, string>) {
 		// eslint-disable-next-line svelte/prefer-svelte-reactivity -- a one-off copy to build a link, never reactive
 		const next = new URLSearchParams(q.toString());
@@ -198,6 +201,8 @@
 									{ id: 'review', label: 'Review', href: href({ tab: 'review' }), ...reviewMark }
 								]
 							: []),
+						// Checks run only when the reader presses Run: no AI, so not hidden in Quiet mode.
+						{ id: 'checks', label: 'Checks', count: checksTally, href: href({ tab: 'checks' }) },
 						{ id: 'workbench', label: 'Workbench', href: href({ tab: 'workbench' }) }
 					]}
 				/>
@@ -224,6 +229,9 @@
 			{:else}
 				<div class={tab === 'commits' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
 					<CommitsTab {prRef} bind:count={commitCount} updatedAt={readAt} selected={commit} open={tab === 'commits'} onselect={(sha: string) => go({ tab: 'commits', commit: sha })} />
+				</div>
+				<div class={tab === 'checks' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
+					<ChecksTab {prRef} bind:tally={checksTally} updatedAt={readAt} selected={job} open={tab === 'checks'} onselect={(id: string) => go({ tab: 'checks', job: id })} />
 				</div>
 				{#if assistant()}
 					<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>

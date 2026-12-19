@@ -258,7 +258,7 @@ export const RemotePushSchema: GenMessage<RemotePush> = /*@__PURE__*/
  */
 export type RunLocalChecksRequest = Message<"anvil.v1.RunLocalChecksRequest"> & {
   /**
-   * A folder of the repository and the Local PR's number.
+   * A folder of the repository and the Local PR's number; 0 runs the folder's working tree as `git status` shows it.
    *
    * @generated from field: string path = 1;
    */
@@ -306,6 +306,8 @@ export type StopLocalChecksRequest = Message<"anvil.v1.StopLocalChecksRequest"> 
   path: string;
 
   /**
+   * The Local PR's number; 0 stops the folder's working-tree run.
+   *
    * @generated from field: uint32 number = 2;
    */
   number: number;

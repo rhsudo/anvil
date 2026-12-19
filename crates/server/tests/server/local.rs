@@ -492,11 +492,11 @@ async fn a_repositorys_config_never_runs_a_command() {
 #[tokio::test]
 async fn forgejo_only_reads_refuse_a_local_review() {
     let l = setup().await;
-    // GetThreads answers since G14b (local drafts); sending them still is not.
+    // GetThreads answers since G14b (local drafts); sending them still is not. GetChecks answers too: the folder's
+    // local check runs (tests/local_checks.rs, `local_changes_*`).
     for method in [
         "PrService/SubmitReview",
         "PrService/GetSummary",
-        "PrService/GetChecks",
         "PrService/GetPrActions",
     ] {
         let (status, v) = call(&l.base, method, json!({"pr": l.pr("all", "")})).await;

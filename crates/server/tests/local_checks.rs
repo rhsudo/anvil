@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use anvil_core::local::checks::{HeadChecks, act_container};
-use anvil_server::local::checks::{AtHead, DOCKER_DOWN, Jobs, Log, Run, Runs, Stop};
+use anvil_server::local::checks::{AtHead, DOCKER_DOWN, Jobs, Latest, Log, Run, Runs, Stop};
 use serde_json::Value;
 
 /// The fake `act`: replays its workdir's committed `.fake-act`, one line at a time. `sleep N`, `stderr TEXT` and
@@ -132,6 +132,8 @@ impl S {
                 base: "main".into(),
                 title: "T".into(),
                 sha: sha.into(),
+                folder: String::new(),
+                tree: String::new(),
             })
             .await
             .unwrap()
@@ -226,10 +228,59 @@ impl S {
             .send(Stop {
                 repo: self.repo(),
                 number,
+                folder: String::new(),
             })
             .await
             .unwrap()
             .unwrap();
+    }
+
+    /// The folder's newest working-tree run: its commit, and whether the files changed since.
+    async fn latest(&self) -> Option<(String, bool)> {
+        self.actors
+            .local_checks
+            .send(Latest {
+                repo: self.repo(),
+                folder: self.repo(),
+            })
+            .await
+            .unwrap()
+            .unwrap()
+            .map(|l| (l.sha, l.stale))
+    }
+
+    /// Stops the main checkout's working-tree run.
+    async fn stop_folder(&self) {
+        self.actors
+            .local_checks
+            .send(Stop {
+                repo: self.repo(),
+                number: 0,
+                folder: self.repo(),
+            })
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    /// Commits these files on the checked-out branch.
+    fn commit(&self, files: &[(&str, &str)]) {
+        for (path, body) in files {
+            let p = self.repo.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        }
+        git(&self.repo, &["add", "."]);
+        git(&self.repo, &["commit", "-qm", "files"]);
+    }
+
+    /// Anvil's API on a port of its own: its base URL.
+    async fn serve(&self) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = anvil_server::app(&self.actors);
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        base
     }
 
     fn checks_dir(&self) -> PathBuf {
@@ -932,4 +983,372 @@ async fn forge_closing_and_reopening_runs_the_head_again() {
     s.runs_reach(&sha, 2).await;
     assert_eq!(s.runs(&sha).await[1]["status"], "interrupted");
     s.stop(n).await;
+}
+
+/// Calls `Service/Method` on Anvil's API: the status and the JSON answer.
+async fn post(base: &str, method: &str, body: Value) -> (u16, Value) {
+    let res = reqwest::Client::new()
+        .post(format!("{base}/api/anvil.v1.{method}"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    (res.status().as_u16(), res.json::<Value>().await.unwrap())
+}
+
+/// Runs the folder's working tree through the API: `ran`.
+async fn run_folder(base: &str, s: &S) -> bool {
+    let at = serde_json::json!({"path": s.repo(), "number": 0});
+    let (status, v) = post(base, "LocalService/RunLocalChecks", at).await;
+    assert_eq!(status, 200, "{v}");
+    v["ran"].as_bool().unwrap_or(false)
+}
+
+/// Every file under `dir` but `.git`, with its bytes.
+fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = vec![];
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.file_name().unwrap() == ".git" {
+            continue;
+        }
+        if p.is_dir() {
+            out.extend(files(&p));
+        } else {
+            out.push((p.clone(), std::fs::read(&p).unwrap()));
+        }
+    }
+    out.sort();
+    out
+}
+
+#[tokio::test]
+async fn local_changes_run_runs_the_working_tree() {
+    let s = setup().await;
+    s.commit(&[WORKFLOW]);
+    // The fake act reads `.fake-act` from the run's clone: untracked here, so only the snapshot carries it.
+    std::fs::write(s.repo.join(".fake-act"), BUILD_PASSES).unwrap();
+    let base = s.serve().await;
+    assert!(run_folder(&base, &s).await);
+
+    let (sha, stale) = s.latest().await.expect("a run of the folder");
+    assert!(!stale);
+    assert_eq!(s.settle(&sha).await, HeadChecks::Passed);
+    assert_eq!(job(&s.jobs(&sha).await, "CI/build")["status"], "success");
+    // A commit on HEAD that no ref names.
+    assert_eq!(
+        git(&s.repo, &["rev-parse", &format!("{sha}^")]),
+        git(&s.repo, &["rev-parse", "HEAD"])
+    );
+    assert!(git(&s.repo, &["for-each-ref", "--contains", &sha]).is_empty());
+}
+
+#[tokio::test]
+async fn local_changes_leaves_the_folder_untouched() {
+    let s = setup().await;
+    s.commit(&[WORKFLOW, ("b.txt", "b\n"), (".gitignore", "*.log\n")]);
+    // A stash entry, a staged change, an unstaged change, an ignored file, and the untracked act script.
+    std::fs::write(s.repo.join("a.txt"), "stashed\n").unwrap();
+    git(&s.repo, &["stash", "-q"]);
+    std::fs::write(s.repo.join("a.txt"), "staged\n").unwrap();
+    git(&s.repo, &["add", "a.txt"]);
+    std::fs::write(s.repo.join("b.txt"), "unstaged\n").unwrap();
+    std::fs::write(s.repo.join("x.log"), "ignored\n").unwrap();
+    let script = BUILD_PASSES.replace("built it", "untracked says hi");
+    std::fs::write(s.repo.join(".fake-act"), &script).unwrap();
+    let state = |s: &S| {
+        let g = |args: &[&str]| git(&s.repo, args);
+        (
+            g(&["for-each-ref"]),
+            g(&["stash", "list"]),
+            g(&["diff", "--cached"]),
+            g(&["ls-files", "-s"]),
+            g(&["status", "--porcelain"]),
+            files(&s.repo),
+        )
+    };
+    let before = state(&s);
+
+    let base = s.serve().await;
+    assert!(run_folder(&base, &s).await);
+    let (sha, _) = s.latest().await.unwrap();
+    assert_eq!(s.settle(&sha).await, HeadChecks::Passed);
+    let build = job(&s.jobs(&sha).await, "CI/build").clone();
+    assert!(s.log(&build, None).await.contains("untracked says hi"));
+
+    assert_eq!(state(&s), before);
+    let tree = git(&s.repo, &["ls-tree", "-r", "--name-only", &sha]);
+    let names: Vec<&str> = tree.lines().collect();
+    assert!(names.contains(&".fake-act"), "{names:?}");
+    assert!(!names.contains(&"x.log"), "{names:?}");
+    assert_eq!(git(&s.repo, &["show", &format!("{sha}:a.txt")]), "staged");
+    assert_eq!(git(&s.repo, &["show", &format!("{sha}:b.txt")]), "unstaged");
+    // No temporary index is left behind.
+    let left = std::fs::read_dir(s.checks_dir().join("snapshots")).map_or(0, |d| d.count());
+    assert_eq!(left, 0);
+}
+
+/// The folder's checks, as the Checks tab of Local changes reads them.
+async fn folder_checks(base: &str, s: &S) -> Value {
+    let pr = serde_json::json!({"local": {"path": s.repo()}, "index": 0});
+    let (status, v) = post(base, "PrService/GetChecks", serde_json::json!({ "pr": pr })).await;
+    assert_eq!(status, 200, "{v}");
+    v
+}
+
+#[tokio::test]
+async fn local_changes_reads_the_latest_run_and_marks_it_stale() {
+    let s = setup().await;
+    s.commit(&[WORKFLOW]);
+    std::fs::write(s.repo.join(".fake-act"), BUILD_PASSES).unwrap();
+    let base = s.serve().await;
+    // No run yet: nothing to show, not an error.
+    let none = folder_checks(&base, &s).await;
+    assert!(
+        none["checks"].as_array().is_none_or(Vec::is_empty),
+        "{none}"
+    );
+
+    assert!(run_folder(&base, &s).await);
+    let (sha, _) = s.latest().await.unwrap();
+    s.settle(&sha).await;
+    let checks = folder_checks(&base, &s).await;
+    assert_eq!(checks["headSha"], sha.as_str(), "{checks}");
+    assert!(!checks["stale"].as_bool().unwrap_or(false), "{checks}");
+    let build = checks["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "CI/build")
+        .unwrap_or_else(|| panic!("{checks}"))
+        .clone();
+    let pr = serde_json::json!({"local": {"path": s.repo()}, "index": 0});
+    let (status, log) = post(
+        &base,
+        "PrService/GetJobLog",
+        serde_json::json!({ "pr": pr, "jobId": build["jobId"] }),
+    )
+    .await;
+    assert_eq!(status, 200, "{log}");
+    assert!(log.to_string().contains("built it"), "{log}");
+
+    // The files change: the same run, marked stale, and reading it writes nothing to the repository's objects.
+    let objects = git(&s.repo, &["count-objects", "-v"]);
+    std::fs::write(s.repo.join("a.txt"), "changed\n").unwrap();
+    std::fs::write(s.repo.join("new.txt"), "new\n").unwrap();
+    let after = folder_checks(&base, &s).await;
+    assert_eq!(after["headSha"], sha.as_str(), "{after}");
+    assert_eq!(after["stale"], true, "{after}");
+    folder_checks(&base, &s).await;
+    assert_eq!(git(&s.repo, &["count-objects", "-v"]), objects);
+    let left = std::fs::read_dir(s.checks_dir().join("snapshots")).map_or(0, |d| d.count());
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn local_changes_nothing_runs_without_run() {
+    let s = setup().await;
+    s.commit(&[WORKFLOW]);
+    std::fs::write(s.repo.join(".fake-act"), BUILD_PASSES).unwrap();
+    let base = s.serve().await;
+    folder_checks(&base, &s).await;
+    std::fs::write(s.repo.join("a.txt"), "changed\n").unwrap();
+    // Past the watcher's 10 s poll: still no run, by reading or by the change.
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    let checks = folder_checks(&base, &s).await;
+    assert!(
+        checks["checks"].as_array().is_none_or(Vec::is_empty),
+        "{checks}"
+    );
+    assert_eq!(s.latest().await, None);
+}
+
+#[tokio::test]
+async fn local_changes_stop_leaves_the_run_stopped() {
+    let s = setup().await;
+    s.commit(&[WORKFLOW]);
+    std::fs::write(s.repo.join(".fake-act"), SLOW).unwrap();
+    let base = s.serve().await;
+    assert!(run_folder(&base, &s).await);
+    let (sha, _) = s.latest().await.unwrap();
+    s.wait_job(&sha).await;
+    let at = serde_json::json!({"path": s.repo(), "number": 0});
+    let stop = post(&base, "LocalService/StopLocalChecks", at);
+    let (status, v) = tokio::time::timeout(Duration::from_secs(2), stop)
+        .await
+        .expect("Stop waited on act");
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(s.at_head(&sha).await, HeadChecks::Stopped);
+    assert_eq!(job(&s.jobs(&sha).await, "CI/slow")["status"], "cancelled");
+    assert_eq!(s.runs(&sha).await[0]["status"], "stopped");
+}
+
+#[tokio::test]
+async fn local_changes_without_workflows_has_nothing_to_run() {
+    let s = setup().await;
+    std::fs::write(s.repo.join(".fake-act"), BUILD_PASSES).unwrap();
+    let base = s.serve().await;
+    let objects = git(&s.repo, &["count-objects", "-v"]);
+    assert!(!run_folder(&base, &s).await);
+    assert_eq!(s.latest().await, None);
+    // Nothing to run writes nothing to the repository.
+    assert_eq!(git(&s.repo, &["count-objects", "-v"]), objects);
+}
+
+#[tokio::test]
+async fn local_changes_docker_down_is_refused_like_a_local_pr() {
+    let s = setup().await;
+    s.commit(&[WORKFLOW]);
+    std::fs::write(s.repo.join(".fake-act"), BUILD_PASSES).unwrap();
+    std::fs::write(s.repo.join(".docker-down"), "").unwrap();
+    let base = s.serve().await;
+    let objects = git(&s.repo, &["count-objects", "-v"]);
+    let at = serde_json::json!({"path": s.repo(), "number": 0});
+    let (status, v) = post(&base, "LocalService/RunLocalChecks", at).await;
+    assert_ne!(status, 200);
+    assert_eq!(git(&s.repo, &["count-objects", "-v"]), objects);
+    // The inbox notice fits a folder too: no PR's Checks tab to go back to.
+    let start = Instant::now();
+    let body = loop {
+        let threads = s.actors.inbox.watch().borrow().threads.clone();
+        if let Some(t) = threads.iter().find(|t| t.subject == DOCKER_DOWN) {
+            break t.messages[0].body.clone();
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "no notice");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(!body.contains("the PR's Checks tab"), "{body}");
+    // The Local PR's refusal, word for word.
+    let said = v["message"].as_str().unwrap_or_default();
+    assert!(
+        said.starts_with("Local checks can't run: Docker is not running or act is missing."),
+        "{v}"
+    );
+    assert_eq!(s.latest().await, None);
+}
+
+#[tokio::test]
+async fn local_changes_two_worktrees_keep_their_own_runs() {
+    let s = setup().await;
+    s.commit(&[WORKFLOW]);
+    let other = s.dir.path().join("other");
+    git(
+        &s.repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "other",
+            other.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(s.repo.join(".fake-act"), SLOW).unwrap();
+    std::fs::write(other.join(".fake-act"), BUILD_PASSES).unwrap();
+    let base = s.serve().await;
+    assert!(run_folder(&base, &s).await);
+    let (slow, _) = s.latest().await.unwrap();
+    s.wait_job(&slow).await;
+    // The other worktree's run and its Stop leave the main checkout's run going.
+    let at = serde_json::json!({"path": other.to_str().unwrap(), "number": 0});
+    let (status, v) = post(&base, "LocalService/RunLocalChecks", at.clone()).await;
+    assert_eq!((status, v["ran"].as_bool()), (200, Some(true)), "{v}");
+    let (status, _) = post(&base, "LocalService/StopLocalChecks", at).await;
+    assert_eq!(status, 200);
+    assert_eq!(s.at_head(&slow).await, HeadChecks::Running);
+    let theirs = s
+        .actors
+        .local_checks
+        .send(Latest {
+            repo: s.repo(),
+            folder: other.to_str().unwrap().to_owned(),
+        })
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_ne!(theirs.sha, slow);
+    // Theirs was queued behind the running one: stopped all the same.
+    assert_eq!(s.runs(&theirs.sha).await[0]["status"], "stopped");
+    s.stop_folder().await;
+    assert_eq!(s.at_head(&slow).await, HeadChecks::Stopped);
+}
+
+#[tokio::test]
+async fn local_changes_checks_say_queued_then_stopped() {
+    let s = setup().await;
+    s.commit(&[WORKFLOW]);
+    let other = s.dir.path().join("other");
+    git(
+        &s.repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "other",
+            other.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(s.repo.join(".fake-act"), SLOW).unwrap();
+    std::fs::write(other.join(".fake-act"), BUILD_PASSES).unwrap();
+    let base = s.serve().await;
+    assert!(run_folder(&base, &s).await);
+    let (slow, _) = s.latest().await.unwrap();
+    s.wait_job(&slow).await;
+    assert_eq!(
+        folder_checks(&base, &s).await["runState"],
+        "LOCAL_RUN_STATE_RUNNING"
+    );
+
+    // The other folder's run waits behind it: no job yet, and the tab still learns it is queued.
+    let at = serde_json::json!({"path": other.to_str().unwrap(), "number": 0});
+    let (status, v) = post(&base, "LocalService/RunLocalChecks", at.clone()).await;
+    assert_eq!((status, v["ran"].as_bool()), (200, Some(true)), "{v}");
+    let theirs = |base: String| {
+        let pr = serde_json::json!({"local": {"path": other.to_str().unwrap()}, "index": 0});
+        async move {
+            post(
+                &base,
+                "PrService/GetChecks",
+                serde_json::json!({ "pr": pr }),
+            )
+            .await
+            .1
+        }
+    };
+    let queued = theirs(base.clone()).await;
+    assert_eq!(queued["runState"], "LOCAL_RUN_STATE_QUEUED", "{queued}");
+    let (status, _) = post(&base, "LocalService/StopLocalChecks", at).await;
+    assert_eq!(status, 200);
+    let stopped = theirs(base.clone()).await;
+    assert_eq!(stopped["runState"], "LOCAL_RUN_STATE_STOPPED", "{stopped}");
+    s.stop_folder().await;
+    assert_eq!(
+        folder_checks(&base, &s).await["runState"],
+        "LOCAL_RUN_STATE_STOPPED"
+    );
+}
+
+#[tokio::test]
+async fn local_changes_a_restart_reads_back_as_interrupted() {
+    let mut s = setup().await;
+    s.commit(&[WORKFLOW]);
+    std::fs::write(s.repo.join(".fake-act"), SLOW).unwrap();
+    let base = s.serve().await;
+    assert!(run_folder(&base, &s).await);
+    let (sha, _) = s.latest().await.unwrap();
+    s.wait_job(&sha).await;
+
+    std::sync::Arc::get_mut(&mut s.actors.root)
+        .unwrap()
+        .shutdown()
+        .await;
+    s.actors = start(s.dir.path()).await;
+    let base = s.serve().await;
+    let checks = folder_checks(&base, &s).await;
+    assert_eq!(
+        checks["runState"], "LOCAL_RUN_STATE_INTERRUPTED",
+        "{checks}"
+    );
 }

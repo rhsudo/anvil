@@ -60,7 +60,7 @@ message PrRef {
   string owner = 1;
   string repo = 2;
   uint32 index = 3;
-  // A local review instead of a PR: owner, repo and index are empty. Summary, checks, comments and actions refuse it.
+  // A local review instead of a PR: owner, repo and index are empty. Summary, comments and actions refuse it; checks read the folder's latest local check run.
   LocalRef local = 4;
 }
 
@@ -442,6 +442,19 @@ message GetChecksResponse {
   uint32 running = 6;
   string warning = 7;
   string tally = 8; // "5/6" for the tab: passed of the checks that decide; empty when none do
+  bool stale = 9; // a local review's run ran on an earlier state of the files
+  LocalRunState run_state = 10; // a local review's run; UNSPECIFIED for a PR, or a folder with no run
+}
+
+// A local check run's state (a folder's working tree on Local changes).
+enum LocalRunState {
+  LOCAL_RUN_STATE_UNSPECIFIED = 0;
+  LOCAL_RUN_STATE_QUEUED = 1; // waits for the run ahead of it
+  LOCAL_RUN_STATE_RUNNING = 2;
+  LOCAL_RUN_STATE_FINISHED = 3; // act exited; its jobs say how
+  LOCAL_RUN_STATE_STOPPED = 4; // the reader stopped it
+  LOCAL_RUN_STATE_INTERRUPTED = 5; // Anvil stopped while it was queued or running
+  LOCAL_RUN_STATE_NO_JOBS = 6; // act found no job for the event
 }
 
 message PrCheck {
