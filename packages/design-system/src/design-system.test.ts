@@ -71,3 +71,25 @@ void test('pull request rows are keyed by repository and number, never by number
 	const hits = components.filter((s) => /\(\w+\.number\)\}/.test(s.text)).map((s) => s.path);
 	assert.deepEqual(hits, []);
 });
+
+void test('every chart is an SVG image with a text alternative; bars and donut also carry their data as a table', () => {
+	const charts = ['BarChart', 'Donut', 'Heatmap', 'Sparkline'].map((name) => {
+		const s = components.find((c) => c.path === join('components', `${name}.svelte`));
+		assert.ok(s, name);
+		return { name, text: s.text };
+	});
+	const svg = charts.filter((c) => !/<svg\b[^>]*\brole="img"[^>]*\baria-label=/s.test(c.text)).map((c) => c.name);
+	assert.deepEqual(svg, [], 'an <svg role="img" aria-label=…>');
+	const tables = charts
+		.filter((c) => ['BarChart', 'Donut'].includes(c.name) && !/<table class="sr-only">/.test(c.text))
+		.map((c) => c.name);
+	assert.deepEqual(tables, [], 'an sr-only <table>');
+});
+
+void test('a chart keys its legend and table rows by position, never by label: two equal labels must not crash it', () => {
+	const hits = components
+		.filter((s) => /components.(BarChart|Donut|Heatmap|Sparkline)\.svelte$/.test(s.path))
+		.filter((s) => /\{#each [^}]*\(\w+\.label\)\}/.test(s.text))
+		.map((s) => s.path);
+	assert.deepEqual(hits, []);
+});

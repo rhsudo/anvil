@@ -42,6 +42,7 @@ mod quiet_moves;
 mod repositories;
 mod session_tools;
 mod socket;
+mod stats;
 mod structure;
 mod summary;
 mod sync;

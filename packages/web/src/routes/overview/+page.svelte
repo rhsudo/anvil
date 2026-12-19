@@ -1,14 +1,15 @@
 <!--
-	The Overview: a snapshot of everything worth seeing in Anvil, each item one click from its place. What waits on the
-	reader (goals, proposals), the sessions running, the goals board's lanes, the repositories' worktrees, then the pull
-	request lanes (the donor's lanes page before it became the "morning" page, docs/parity.md).
+	The Overview: a dashboard of everything worth seeing in Anvil, each item one click from its place. Top to bottom: the
+	Briefing, the PR lane counts, the tiles, Active work, what waits on the reader with the sessions and starred
+	repositories, the charts, recent issues beside the activity feed, then the pull request lanes. The server counts
+	every number (OverviewService.WatchStats); the page only narrows the lists it holds to the chosen repository.
 -->
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
-	import { Icon, Menu, OverviewLanes, PaneTitle, Toolbar, Banner, type LaneData } from '@anvil/design-system';
+	import { Icon, Menu, OverviewLanes, PaneTitle, SelectField, Toolbar, Banner, type LaneData } from '@anvil/design-system';
 	import { local, queue } from '#lib/api.ts';
 	import { board, boardCards, cardHref, loadBoard } from '#lib/boardCards.svelte.ts';
 	import { proposals } from '#lib/issues.svelte.ts';
@@ -26,6 +27,32 @@
 	import { localPrQuery, prParams } from '#lib/links.ts';
 	import { overviewRow } from '#lib/overviewRows.ts';
 	import type { OverviewLane, OverviewRow } from '../../client/anvil/v1/queue_pb.ts';
+	import { setRepo, stats, watchStats } from '#lib/stats.svelte.ts';
+	import { inRepo, prRowInRepo } from '#lib/overview.ts';
+	import Tiles from '#lib/overview/Tiles.svelte';
+	import ActiveWork from '#lib/overview/ActiveWork.svelte';
+	import Charts from '#lib/overview/Charts.svelte';
+	import RecentActivity from '#lib/overview/RecentActivity.svelte';
+
+	// The dashboard's numbers: one stream, for the chosen repository (kept across reloads by the store).
+	onMount(() => {
+		const abort = new AbortController();
+		void watchStats(abort.signal);
+		return () => abort.abort();
+	});
+	const d = $derived(stats.latest);
+	const filter = $derived(stats.repo);
+	const forge = $derived(d?.repositories.find((r) => r.path === filter)?.forge ?? '');
+	const repoOptions = $derived([
+		{ value: '', label: 'All repositories' },
+		...(d?.repositories ?? []).map((r) => ({ value: r.path, label: r.name, title: r.path }))
+	]);
+	// For "for how long" and "ago": the minute is enough.
+	let nowMs = $state(Date.now());
+	onMount(() => {
+		const t = setInterval(() => (nowMs = Date.now()), 60_000);
+		return () => clearInterval(t);
+	});
 
 	// Local work: the board's cards, the repositories.
 	let repos = $state<LocalRepo[]>([]);
@@ -36,20 +63,18 @@
 	});
 	const cards = $derived(boardCards());
 	// Quiet mode: no goal's or agent's ask, and no Claude Code or pi session (kept, and back in Assistant mode).
-	const needs = $derived(assistant() ? cards.filter((c) => c.needs) : []);
+	const needs = $derived(assistant() ? cards.filter((c) => c.needs && inRepo(filter, c.repo)) : []);
 	// A proposal for a new issue, or a write to itsaplan an agent asks for, has no goal (and so no card): it waits in
 	// its session.
-	const issueProposals = $derived(assistant() ? proposals.list.filter((p) => !p.goalId) : []);
-	const live = $derived(sessions.list.filter((s) => s.running && (assistant() || s.kind === 'shell')));
-	const BOARD = [
-		['inbox', 'Inbox'],
-		['shaping', 'Shaping'],
-		['building', 'Building'],
-		['review', 'In review']
-	] as const;
+	// Under a repository, it follows its session's repository; with no session, it shows under All only.
+	const proposalRepo = (sessionId: string) => sessions.list.find((t) => t.id === sessionId)?.repo ?? '';
+	const issueProposals = $derived(
+		assistant() ? proposals.list.filter((p) => !p.goalId && inRepo(filter, proposalRepo(p.sessionId))) : []
+	);
+	const live = $derived(sessions.list.filter((s) => s.running && (assistant() || s.kind === 'shell') && inRepo(filter, s.repo)));
 	const cardLink = (c: (typeof cards)[number]) => cardHref({ goal: resolve('/local/goal'), issue: resolve('/local/issue'), itsaplan: resolve('/itsaplan/issue') }, c);
 	// Starred repositories (Local's star), each with a menu of its branches: a branch opens its local changes.
-	const stars = $derived(repos.filter((r) => starred.paths.includes(r.path)));
+	const stars = $derived(repos.filter((r) => starred.paths.includes(r.path) && inRepo(filter, r.path)));
 	let anchors = $state<Record<string, HTMLElement>>({});
 	let picking = $state('');
 	let pickerOpen = $state(false);
@@ -83,15 +108,18 @@
 		return overviewRow(r, local ? `${resolve('/local/pr')}?${local}` : resolve('/pr/[owner]/[repo]/[index]', prParams(r.member?.repo ?? '', r.member?.number ?? 0)));
 	};
 	type Row = ReturnType<typeof row>;
-	// A snoozed or muted row leaves at once, before the server's next snapshot says so.
+	// A snoozed or muted row leaves at once, before the server's next snapshot says so; a row of another repository
+	// than the chosen one doesn't show.
+	const keep = (r: OverviewRow) =>
+		!hidden(r.member?.url ?? '') && prRowInRepo(filter, forge, r.member?.repo ?? '', r.member?.url ?? '');
 	const lane = (l: OverviewLane): LaneData<Row> => ({
 		id: l.id,
 		label: l.label,
 		short: l.countLabel,
 		empty: l.empty,
 		summary: l.summary || undefined,
-		rows: l.rows.filter((r) => !hidden(r.member?.url ?? '')).map(row),
-		parked: l.parked.filter((r) => !hidden(r.member?.url ?? '')).map(row)
+		rows: l.rows.filter(keep).map(row),
+		parked: l.parked.filter(keep).map(row)
 	});
 	const lanes = $derived((o?.lanes ?? []).map(lane));
 	const action = $derived(lanes.filter((l) => l.id !== 'waiting'));
@@ -132,18 +160,15 @@
 
 <div class="grid h-full min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]">
 	<Toolbar title="Overview">
-		{#if o && s?.sync?.checkedAt}
-			<nav aria-label="Lanes" class="flex items-center gap-0.5 font-sans text-[12px]">
-				{#each lanes as l (l.id)}
-					<button
-						type="button"
-						class="flex gap-1.5 rounded-[var(--ds-radius)] px-1.5 py-0.5 hover:bg-muted {l.rows.length ? 'text-foreground' : 'text-muted-foreground'}"
-						aria-label="{l.label}: {l.rows.length}. Go to the lane."
-						onclick={() => jump(l.id)}><span>{l.short}</span><span class="font-mono font-semibold">{l.rows.length}</span></button
-					>
-				{/each}
-			</nav>
-		{/if}
+		<div class="w-56">
+			<SelectField
+				ariaLabel="Repository"
+				compact
+				value={filter}
+				options={repoOptions}
+				onchange={(v: string) => setRepo(v)}
+			/>
+		</div>
 		<SyncLine snapshot={s} quiet={forgejo.setUp === false} onrefresh={() => run(() => queue.refresh({}))} />
 	</Toolbar>
 	<div>
@@ -153,12 +178,42 @@
 		{#if board.error}<Banner tone="danger" icon="alert">{board.error}</Banner>{/if}
 	</div>
 
-	<div class="flex min-h-0 flex-col gap-3 overflow-y-auto p-4">
-	{#if s?.daily && assistant()}<div class={card}><DailyBriefing daily={s.daily} canRun={s.rows.length > 0} running={!!s.briefings?.running} runError={s.briefings?.error ?? ''} /></div>{/if}
+	<!-- Block layout, not flex or grid: in a fixed-height scroller those squeeze each overflow-hidden section to fit. -->
+	<div class="min-h-0 space-y-3 overflow-y-auto p-4">
+	<!-- A fixed height: a briefing that arrives, or a long one, never moves the page below; it scrolls inside. -->
+	{#if assistant()}
+		<section class="{card} h-[220px] overflow-y-auto" aria-label="Briefing box" data-section="briefing" data-testid="briefing-box">
+			{#if s?.daily}<DailyBriefing daily={s.daily} canRun={s.rows.length > 0} running={!!s.briefings?.running} runError={s.briefings?.error ?? ''} />
+			{:else}<p class="px-3 py-4 font-sans text-[12px] text-muted-foreground">No briefing yet.</p>{/if}
+		</section>
+	{/if}
 
-	<!-- Four cards: two by two, or one row when the page is wide. -->
-	<div class="@container">
-	<div class="grid grid-cols-2 gap-3 @3xl:grid-cols-4" data-testid="snapshot">
+	<section aria-label="Lane counts" data-section="lanes">
+		{#if o && s?.sync?.checkedAt}
+			<nav aria-label="Lanes" class="flex flex-wrap items-center gap-0.5 font-sans text-[12px]">
+				{#each lanes as l (l.id)}
+					<button
+						type="button"
+						class="flex gap-1.5 rounded-[var(--ds-radius)] px-1.5 py-0.5 hover:bg-muted {l.rows.length ? 'text-foreground' : 'text-muted-foreground'}"
+						aria-label="{l.label}: {l.rows.length}. Go to the lane."
+						onclick={() => jump(l.id)}><span>{l.short}</span><span class="font-mono font-semibold">{l.rows.length}</span></button
+					>
+				{/each}
+			</nav>
+		{:else}
+			<p class="m-0 font-sans text-[12px] text-muted-foreground">The PR lanes count after the first sync.</p>
+		{/if}
+	</section>
+
+	<section aria-label="Tiles" data-section="tiles"><Tiles tiles={d?.tiles} repositories={d?.repositories ?? []} /></section>
+
+	<section aria-label="Active work" data-section="active">
+		<ActiveWork now={d?.now ?? []} next={d?.next ?? []} priorities={d?.priorities ?? []} {nowMs} />
+	</section>
+
+	<!-- Three cards: what waits on the reader, the sessions, the starred repositories. -->
+	<div class="@container" data-section="today">
+	<div class="grid grid-cols-1 gap-3 @3xl:grid-cols-3" data-testid="snapshot">
 		<section class={card} aria-label="Needs you">
 			<PaneTitle title="Needs you" count={needs.length + issueProposals.length} />
 			<ul class="m-0 max-h-[220px] list-none overflow-y-auto p-0">
@@ -173,22 +228,13 @@
 				{/each}
 			</ul>
 		</section>
-		<section class={card} aria-label="Sessions running">
+		<section class={card} aria-label="Sessions running" id="sessions-running">
 			<PaneTitle title="Sessions running" count={live.length} />
 			<ul class="m-0 max-h-[220px] list-none overflow-y-auto p-0">
 				{#each live as t (t.id)}
 					<li><button type="button" class="{item} w-full text-left" onclick={() => showInDock(t.id)}><i class="block size-[7px] flex-none rounded-full bg-[var(--ds-success)]"></i><span class="min-w-0 flex-1 truncate">{sessionName(t)}</span>{#if t.title}<span class="flex-none text-muted-foreground">{sessionPlace(t)}</span>{/if}</button></li>
 				{:else}
 					<li class="px-3 py-2 font-sans text-[12px] text-muted-foreground">No session is running.</li>
-				{/each}
-			</ul>
-		</section>
-		<section class={card} aria-label="Goals">
-			<PaneTitle title="Goals" count={cards.filter((c) => c.lane !== 'done' && c.lane !== 'parked').length} />
-			<ul class="m-0 list-none p-0">
-				{#each BOARD as [lane, label] (lane)}
-					{@const n = cards.filter((c) => c.lane === lane).length}
-					<li><a class={item} href={resolve('/issues')}><span class="flex-1 {n ? 'text-foreground' : 'text-muted-foreground'}">{label}</span><span class="font-mono {n ? 'text-foreground' : 'text-muted-foreground'}">{n}</span></a></li>
 				{/each}
 			</ul>
 		</section>
@@ -213,7 +259,13 @@
 	</div>
 	</div>
 
-	<section class={card} aria-label="Pull requests">
+	<section aria-label="Charts" data-section="charts"><Charts stats={d} /></section>
+
+	<section aria-label="Recent" data-section="recent">
+		<RecentActivity issues={d?.recentIssues ?? []} activity={d?.activity ?? []} {nowMs} />
+	</section>
+
+	<section class={card} aria-label="Pull requests" data-section="prs">
 	<PaneTitle title="Pull requests" />
 
 	{#if forgejo.setUp === false}

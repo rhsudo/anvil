@@ -1,5 +1,8 @@
 import { expect, test } from './anvil.ts';
 import type { Page } from '@playwright/test';
+import { basename } from 'node:path';
+import { choose, combobox } from './combobox.ts';
+import { api, fake, repo, setCommands, setUpGoal } from './goal.ts';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -135,6 +138,9 @@ test('the Overview puts each PR in its lane, opens a lane in the queue, and snoo
 
 	// Snooze #1 from its Overview row: it leaves Review; unsnooze it from the queue to leave the account clean.
 	await page.getByRole('link', { name: 'Overview', exact: true }).click();
+	// The menu closes on a scroll: let the dashboard's numbers arrive (and the page settle) before opening it.
+	await expect(page.getByRole('table', { name: /per week/ }).getByRole('row').nth(1)).toBeVisible();
+	await laneRow(page, 'review', 1).evaluate((row) => row.scrollIntoView({ block: 'center' }));
 	await laneRow(page, 'review', 1).getByText('Snooze…').click();
 	await laneRow(page, 'review', 1).getByRole('button', { name: /^Tomorrow morning/ }).click();
 	await expect(laneRow(page, 'review', 1)).toHaveCount(0);
@@ -143,4 +149,156 @@ test('the Overview puts each PR in its lane, opens a lane in the queue, and snoo
 	await page.getByText(/^Snoozed \(1\)/).click();
 	await page.getByTestId('snoozed').getByRole('button', { name: 'Unsnooze' }).click();
 	await expect(page.getByTestId('queue-row')).toHaveCount(4);
+});
+
+// The dashboard (goal "Overview becomes a dashboard"): the sections in order, the tiles, Active work, and the
+// repository filter. These run after the lanes test, signed in, on the same server: each seeds through the RPCs.
+
+const section = (page: Page, name: string) => page.getByRole('region', { name, exact: true });
+const tile = (page: Page, label: string) =>
+	page.locator('[data-section="tiles"] a').filter({ has: page.getByText(label, { exact: true }) });
+
+test('the dashboard keeps every element of the page, in order, and drops the Goals card', async ({ page }) => {
+	await page.goto('/overview');
+	await expect(page.locator('[data-section]')).toHaveCount(8);
+	const order = await page.locator('[data-section]').evaluateAll((els) => els.map((e) => e.getAttribute('data-section')));
+	expect(order).toEqual(['briefing', 'lanes', 'tiles', 'active', 'today', 'charts', 'recent', 'prs']);
+	await expect(page.getByRole('navigation', { name: 'Lanes' })).toContainText('Merge');
+	for (const name of ['Briefing box', 'Needs you', 'Sessions running', 'Starred repositories', 'Pull requests', 'Now', 'Next', 'Priorities', 'Recent issues', 'Activity'])
+		await expect(section(page, name)).toBeVisible();
+	await expect(lane(page, 'waiting')).toBeVisible();
+	await expect(section(page, 'Goals')).toHaveCount(0);
+});
+
+// Two repositories, seeded once for the tests below: Alpha's two issues, Bravo's four; one queued in each.
+type Seed = { alpha: string; bravo: string };
+let seeded: Seed | undefined;
+async function seed(page: Page): Promise<Seed> {
+	if (seeded) return seeded;
+	const [alpha, bravo] = [repo(), repo()];
+	for (const path of [alpha, bravo]) expect((await api(page, 'LocalService/AddRepo', { path })).ok()).toBe(true);
+	const issue = async (cwd: string, title: string) =>
+		(await (await api(page, 'IssueService/CreateIssue', { cwd, type: 'work', title, body: 'x' })).json()).issue.id as string;
+	const ok = async (method: string, body: object) => expect((await api(page, method, body)).ok()).toBe(true);
+	const queue = async (id: string) => {
+		await ok('IssueService/SetIssueReady', { id, ready: true });
+		await ok('WorkService/AddWork', { issueId: id });
+	};
+	await ok('IssueService/SetIssueLane', { id: await issue(alpha, 'Alpha high'), priority: 'high', laneId: 0 });
+	await queue(await issue(alpha, 'Alpha queued'));
+	await ok('IssueService/SetIssueState', { id: await issue(bravo, 'Bravo parked'), state: 'parked', reason: 'Later.' });
+	await ok('IssueService/SetIssueLane', { id: await issue(bravo, 'Bravo high'), priority: 'high', laneId: 0 });
+	await ok('IssueService/SetIssueLane', { id: await issue(bravo, 'Bravo urgent'), priority: 'urgent', laneId: 0 });
+	const queued = await issue(bravo, 'Bravo queued');
+	await ok('IssueService/SetIssueLane', { id: queued, priority: 'urgent', laneId: 0 });
+	await queue(queued);
+	return (seeded = { alpha, bravo });
+}
+
+test('each tile shows its number and links to the page that lists its items', async ({ page }) => {
+	await seed(page);
+	await page.goto('/overview');
+	const expected: [string, string, string][] = [
+		['Open', '5', '/issues'],
+		['In progress', '0', '/issues'],
+		['Queued', '2', '/work'],
+		['Parked', '1', '/issues'],
+		['Needs you', '0', '/inbox'],
+		['PRs open', '4', '/queue'],
+		['Sessions running', '0', '#sessions-running'],
+		["Main's CI", 'No runs', '/inbox']
+	];
+	for (const [label, value, href] of expected) {
+		await expect(tile(page, label)).toContainText(value);
+		await expect(tile(page, label)).toHaveAttribute('href', href);
+	}
+	await expect(tile(page, 'PRs open')).toContainText('1 wait on your review');
+});
+
+test('Active work: Now has the running goal, Next the queue, Priorities the unqueued urgent then high', async ({ page }) => {
+	test.setTimeout(150_000);
+	const { alpha } = await seed(page);
+	await setCommands(page, fake);
+	await setUpGoal(page, alpha, []);
+	await page.goto('/overview');
+	const card = section(page, 'Now').getByTestId('now-card');
+	await expect(card).toHaveCount(1);
+	await expect(card).toContainText('Add the file');
+	await expect(card).toContainText(/Group 1 of 2/);
+	await expect(card.getByRole('progressbar')).toHaveAccessibleName(/^\d+ of \d+ steps$/);
+	await expect(section(page, 'Next').getByTestId('next-repo').filter({ hasText: basename(alpha) })).toContainText('Alpha queued');
+	// Urgent first, then high newest first; "Bravo queued" is urgent but queued, so not here.
+	await expect(section(page, 'Priorities').getByTestId('priority')).toHaveText([/Bravo urgent/, /Bravo high/, /Alpha high/]);
+});
+
+test('choosing a repository narrows every section, and the choice survives a reload', async ({ page }) => {
+	const { bravo } = await seed(page);
+	await page.goto('/overview');
+	await expect(laneRow(page, 'review', 1)).toBeVisible();
+	await expect(section(page, 'Recent issues')).toContainText('Alpha high');
+	await choose(page, 'Repository', basename(bravo));
+	const narrowed = async () => {
+		await expect(combobox(page, 'Repository')).toContainText(basename(bravo));
+		await expect(tile(page, 'Open')).toContainText('3');
+		await expect(tile(page, 'Queued')).toContainText('1');
+		await expect(tile(page, 'PRs open')).toContainText('0');
+		await expect(section(page, 'Now').getByTestId('now-card')).toHaveCount(0);
+		await expect(section(page, 'Next').getByTestId('next-repo')).toHaveCount(1);
+		await expect(section(page, 'Next').getByTestId('next-repo')).toContainText('Bravo queued');
+		await expect(section(page, 'Priorities').getByTestId('priority')).toHaveText([/Bravo urgent/, /Bravo high/]);
+		await expect(section(page, 'Recent issues').getByTestId('recent-issue')).toHaveCount(4);
+		await expect(section(page, 'Recent issues')).not.toContainText('Alpha');
+		await expect(section(page, 'Activity').getByTestId('activity').first()).toBeVisible();
+		await expect(section(page, 'Activity')).not.toContainText('Alpha');
+		await expect(section(page, 'Activity')).not.toContainText('Add the file');
+		await expect(lane(page, 'review').getByTestId('overview-row')).toHaveCount(0);
+		await expect(lane(page, 'waiting').getByTestId('overview-row')).toHaveCount(0);
+	};
+	await narrowed();
+	await page.reload();
+	await narrowed();
+	await choose(page, 'Repository', 'All repositories');
+	await expect(section(page, 'Recent issues')).toContainText('Alpha high');
+	await expect(laneRow(page, 'review', 1)).toBeVisible();
+});
+
+test('Priorities shows five, and Show all the rest', async ({ page }) => {
+	const { bravo } = await seed(page);
+	for (const title of ['Bravo high 2', 'Bravo high 3', 'Bravo high 4']) {
+		const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: bravo, type: 'work', title, body: 'x' })).json()).issue.id as string;
+		expect((await api(page, 'IssueService/SetIssueLane', { id, priority: 'high', laneId: 0 })).ok()).toBe(true);
+	}
+	await page.goto('/overview');
+	const rows = section(page, 'Priorities').getByTestId('priority');
+	await expect(rows).toHaveCount(5);
+	await section(page, 'Priorities').getByRole('button', { name: 'Show all 6' }).click();
+	await expect(rows).toHaveCount(6);
+	await section(page, 'Priorities').getByRole('button', { name: 'Show fewer' }).click();
+	await expect(rows).toHaveCount(5);
+});
+
+test('the Burnup shows scope and done per day for the chosen repository, over 2, 4 or 12 weeks', async ({ page }) => {
+	// Its own repository, so the earlier tests' issues don't move its numbers.
+	const dir = repo();
+	expect((await api(page, 'LocalService/AddRepo', { path: dir })).ok()).toBe(true);
+	const issue = async (title: string) =>
+		(await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title, body: 'x' })).json()).issue.id as string;
+	await issue('Burnup open');
+	const done = await issue('Burnup done');
+	for (const body of [
+		{ id: done, state: 'in_progress' },
+		{ id: done, state: 'closed', evidenceKind: 'note', evidence: 'Done.' }
+	])
+		expect((await api(page, 'IssueService/SetIssueState', body)).ok()).toBe(true);
+
+	await page.goto('/overview');
+	await choose(page, 'Repository', basename(dir));
+	const rows = section(page, 'Burnup').locator('tbody tr');
+	await expect(rows).toHaveCount(28);
+	await expect(rows.last().locator('td')).toHaveText(['2', '1']);
+	await section(page, 'Burnup').getByRole('button', { name: '2 weeks', exact: true }).click();
+	await expect(rows).toHaveCount(14);
+	await section(page, 'Burnup').getByRole('button', { name: '12 weeks', exact: true }).click();
+	await expect(rows).toHaveCount(84);
+	await choose(page, 'Repository', 'All repositories');
 });

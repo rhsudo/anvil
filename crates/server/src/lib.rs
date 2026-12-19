@@ -36,8 +36,8 @@ use otp::{ChildSpec, Flags, Handle, Root, Strategy, Supervisor};
 use proto::anvil::v1::{
     AgentServiceExt, AiReviewServiceExt, AuthServiceExt, GoalServiceExt, GuideServiceExt,
     HealthServiceExt, InboxServiceExt, IssueServiceExt, ItsaplanServiceExt, LocalServiceExt,
-    PrServiceExt, QueueServiceExt, SettingsServiceExt, TerminalServiceExt, WorkServiceExt,
-    WorkbenchServiceExt,
+    OverviewServiceExt, PrServiceExt, QueueServiceExt, SettingsServiceExt, TerminalServiceExt,
+    WorkServiceExt, WorkbenchServiceExt,
 };
 use review::pr::PrActor;
 use review::queue::QueueActor;
@@ -108,6 +108,8 @@ pub struct Actors {
     pub inbox: local::inbox::Inbox,
     pub session_tools: local::session_tools::SessionTools,
     pub notify: local::notify::Notify,
+    /// The Overview dashboard's numbers, asked of each owner.
+    pub stats: local::stats::Stats,
     pub outbox: itsaplan::mirror::Outbox,
     /// The repositories' code indexes, for the agents' code_search.
     pub code_index: local::code_index::CodeIndex,
@@ -167,6 +169,7 @@ pub async fn start_actors_with(
     let inbox = local::inbox::Inbox::default().with_forges(forges.clone());
     let outbox = itsaplan::mirror::Outbox::default();
     let code_index = local::code_index::CodeIndex::default();
+    let stats = local::stats::Stats::default();
     // Beside the database, as the workbench's data is.
     let data_dir = pool
         .connect_options()
@@ -224,7 +227,13 @@ pub async fn start_actors_with(
             ChildSpec::worker(
                 "queue",
                 &queue,
-                (pool.clone(), bus.clone(), forges.clone(), now, sync_every),
+                (
+                    pool.clone(),
+                    bus.clone(),
+                    forges.clone(),
+                    now.clone(),
+                    sync_every,
+                ),
             ),
             ChildSpec::worker("pr", &pr, (pool.clone(), queue.clone(), forges.clone())),
             // Each run a monitored task of its server; one server's crash leaves the others' runs alone.
@@ -271,6 +280,18 @@ pub async fn start_actors_with(
                 sync_every / 12,
             ),
             code_index.child_spec(data_dir.join("code-index")),
+            // Last: it asks the owners above.
+            stats.child_spec(local::stats::Owners {
+                pool: pool.clone(),
+                issues: issues.clone(),
+                goals: goals.clone(),
+                local_prs: local_prs.clone(),
+                queue: queue.clone(),
+                inbox: inbox.clone(),
+                terminals: terminals.clone(),
+                bus: bus.clone(),
+                now: now.clone(),
+            }),
         ],
     )
     .await?;
@@ -297,6 +318,7 @@ pub async fn start_actors_with(
         issues,
         session_tools,
         notify,
+        stats,
         outbox,
         auth,
         ai_reviews,
@@ -406,6 +428,10 @@ pub fn app(actors: &Actors) -> Router {
         inbox: actors.inbox.clone(),
         issues: actors.issues.clone(),
         terminals: actors.terminals.clone(),
+    })
+    .register(connect);
+    let connect = Arc::new(rpc::OverviewSvc {
+        stats: actors.stats.clone(),
     })
     .register(connect);
     let connect = Arc::new(rpc::IssueSvc {

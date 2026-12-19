@@ -304,3 +304,15 @@ export interface SettingsSection {
 	title: string;
 	description?: string;
 }
+
+/** One named chart series: a value per category. */
+export interface ChartSeries {
+	label: string;
+	values: number[];
+}
+
+/** One named share of a whole (a donut slice). */
+export interface ChartSlice {
+	label: string;
+	count: number;
+}

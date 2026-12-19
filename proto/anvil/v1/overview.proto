@@ -1,0 +1,211 @@
+syntax = "proto3";
+
+package anvil.v1;
+
+import "anvil/v1/issue.proto";
+import "anvil/v1/work.proto";
+
+// The Overview dashboard's numbers. The server counts them, each from the actor that owns its table, and pushes them
+// again as they change (a burst of changes sends one update). Works with no forge and no model: forge PRs only add to
+// the PR counts when a forge is set up.
+service OverviewService {
+  // The dashboard for one repository (or all), then again on every change.
+  rpc WatchStats(WatchStatsRequest) returns (stream WatchStatsResponse);
+}
+
+message WatchStatsRequest {
+  // An added repository's folder (DashboardRepository.path); empty for all.
+  string repo = 1;
+  // The browser's offset from UTC (minutes east), for day and week edges.
+  int32 utc_offset_minutes = 2;
+}
+
+message WatchStatsResponse {
+  // Every added repository, for the filter.
+  repeated DashboardRepository repositories = 1;
+  DashboardTiles tiles = 2;
+  // Running goals and one-shots.
+  repeated DashboardNow now = 3;
+  // Each repository's next three queued items, as the work queue holds them.
+  repeated WorkRepository next = 4;
+  // Urgent, then high, open issues not in the queue, most urgent first, then newest.
+  repeated DashboardIssue priorities = 5;
+  // The last 12 weeks, oldest first; each starts on a Monday.
+  repeated DashboardWeek throughput = 6;
+  // Open issues (open, in progress, parked) by state.
+  repeated DashboardSlice breakdown_state = 7;
+  // Open issues by lane ("" for none: the Inbox).
+  repeated DashboardSlice breakdown_lane = 8;
+  DashboardPulse pulse = 9;
+  DashboardSpeed speed = 10;
+  // The newest 10 issues, newest first.
+  repeated DashboardIssue recent_issues = 11;
+  // The newest 20 recorded changes, newest first.
+  repeated DashboardActivity activity = 12;
+  // The burnup of the filtered issues over the last 12 weeks (84 days), oldest first, today last. Each day starts at
+  // the request's offset (not UTC, as the lane's BurnupDay says) and is counted at its end, today at now. Scope: every
+  // issue not last parked, closed ones included; done: those closed then. The page shows the range it picks.
+  repeated BurnupDay burnup = 13;
+}
+
+message DashboardRepository {
+  string path = 1;
+  string name = 2;
+  // Its origin's `owner/name` on the configured forge; empty with none. A forge PR follows the filter by it.
+  string forge = 3;
+}
+
+// The overall state of a repository's main branch CI, as its last base CI run recorded.
+enum MainCiState {
+  MAIN_CI_STATE_UNSPECIFIED = 0;
+  // No run recorded.
+  MAIN_CI_STATE_NONE = 1;
+  MAIN_CI_STATE_PENDING = 2;
+  MAIN_CI_STATE_PASSED = 3;
+  MAIN_CI_STATE_FAILED = 4;
+}
+
+message DashboardMainCi {
+  // The repository's folder.
+  string repo = 1;
+  MainCiState state = 2;
+}
+
+message DashboardTiles {
+  uint32 open = 1;
+  uint32 in_progress = 2;
+  // Queued (ready, in the work queue, not running).
+  uint32 queued = 3;
+  uint32 parked = 4;
+  // Inbox threads waiting on the reader plus proposals waiting for a decision.
+  uint32 needs_you = 5;
+  // Open PRs: Local and goal PRs, plus the forge's when one is set up.
+  uint32 prs_open = 6;
+  // Of prs_open, those waiting on the reader's review.
+  uint32 prs_review = 7;
+  uint32 sessions_running = 8;
+  // 0: no limit.
+  uint32 session_limit = 9;
+  repeated DashboardMainCi main_ci = 10;
+}
+
+// A goal PR's last CI result.
+enum PrCiState {
+  PR_CI_STATE_UNSPECIFIED = 0;
+  // No PR, or no CI run on it yet.
+  PR_CI_STATE_NONE = 1;
+  PR_CI_STATE_PASSED = 2;
+  PR_CI_STATE_FAILED = 3;
+}
+
+// A running goal (or one-shot).
+message DashboardNow {
+  string goal_id = 1;
+  string issue_id = 2;
+  string title = 3;
+  // Its repository's folder.
+  string repo = 4;
+  // Its running group, of `groups`.
+  uint32 group_n = 5;
+  uint32 groups = 6;
+  uint32 steps_done = 7;
+  uint32 steps_total = 8;
+  // The terminal session working it; empty when none runs.
+  string session_id = 9;
+  // When that session started; 0 when none.
+  int64 started_ms = 10;
+  // What it waits on (its session's state); empty when it works.
+  string waits = 11;
+  string pr_url = 12;
+  PrCiState pr_ci = 13;
+  bool one_shot = 14;
+}
+
+enum DashboardIssueState {
+  DASHBOARD_ISSUE_STATE_UNSPECIFIED = 0;
+  DASHBOARD_ISSUE_STATE_OPEN = 1;
+  DASHBOARD_ISSUE_STATE_IN_PROGRESS = 2;
+  DASHBOARD_ISSUE_STATE_CLOSED = 3;
+  DASHBOARD_ISSUE_STATE_PARKED = 4;
+}
+
+enum DashboardPriority {
+  DASHBOARD_PRIORITY_UNSPECIFIED = 0; // none set
+  DASHBOARD_PRIORITY_URGENT = 1;
+  DASHBOARD_PRIORITY_HIGH = 2;
+  DASHBOARD_PRIORITY_MEDIUM = 3;
+  DASHBOARD_PRIORITY_LOW = 4;
+}
+
+message DashboardIssue {
+  string id = 1;
+  // Anvil's key (PREFIX-N); empty when none.
+  string key = 2;
+  string title = 3;
+  DashboardIssueState state = 4;
+  DashboardPriority priority = 5;
+  string repo = 6;
+  int64 created_ms = 7;
+}
+
+message DashboardWeek {
+  // Monday 00:00 at the request's offset.
+  int64 week_start_ms = 1;
+  uint32 created = 2;
+  uint32 closed = 3;
+  // PRs merged: Local PRs and goal PRs.
+  uint32 merged = 4;
+}
+
+message DashboardSlice {
+  string label = 1;
+  uint32 count = 2;
+}
+
+message DashboardPulse {
+  // The first day's midnight at the request's offset.
+  int64 first_day_ms = 1;
+  // Recorded events per day, oldest first (182 days, today last).
+  repeated uint32 days = 2;
+  uint32 total = 3;
+  uint32 active_days = 4;
+}
+
+message DashboardSpeedStat {
+  // The median over the last 30 days; 0 with none.
+  int64 median_ms = 1;
+  // The median of each of the last 30 days (0 for a day with none), oldest first.
+  repeated int64 points = 2;
+  // How many finished in the 30 days.
+  uint32 count = 3;
+}
+
+message DashboardSpeed {
+  // An issue's time from opened to closed.
+  DashboardSpeedStat issue = 1;
+  // A PR's time from opened to merged.
+  DashboardSpeedStat pr = 2;
+  // A goal's time from setup to its PR.
+  DashboardSpeedStat goal = 3;
+}
+
+enum DashboardSubject {
+  DASHBOARD_SUBJECT_UNSPECIFIED = 0;
+  DASHBOARD_SUBJECT_ISSUE = 1;
+  DASHBOARD_SUBJECT_GOAL = 2;
+  DASHBOARD_SUBJECT_PR = 3;
+}
+
+message DashboardActivity {
+  int64 at_ms = 1;
+  // "reader", a session's id, or the system part's name.
+  string who = 2;
+  // The recorded action (created, state, progress, merged…).
+  string what = 3;
+  DashboardSubject subject = 4;
+  string subject_id = 5;
+  string title = 6;
+  // The issue's key; empty when none.
+  string key = 7;
+  string repo = 8;
+}

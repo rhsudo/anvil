@@ -349,6 +349,50 @@ impl QueueActor {
             .collect()
     }
 
+    /// Every open PR the queue holds, before its filters, muted and snoozed ones included (the Overview dashboard).
+    fn open_prs(&self) -> Vec<OpenPr> {
+        let now = (self.now)();
+        let all = self.items(now);
+        let signal_of = |m: &ReviewMember| self.signals(&m.url);
+        let model = overview_model(&OverviewInput {
+            items: &all,
+            signals: &signal_of,
+            login: &self.login,
+            now,
+            team_requests: false,
+            excluded: None,
+            base_ci: &self.base_ci,
+        });
+        let review: HashSet<&String> = model
+            .urls
+            .get(&anvil_core::ai::overview::OverviewLane::Review)
+            .into_iter()
+            .flatten()
+            .collect();
+        let mut seen = HashSet::new();
+        let cached = self.cache.values().map(|c| &c.member);
+        let starred = self.starred.iter().map(|s| &s.member);
+        let muted = self.muted.iter().map(|(m, _)| m);
+        cached
+            .chain(starred)
+            .chain(muted)
+            .filter(|m| is_open_pr(m) && seen.insert(m.url.clone()))
+            .map(|m| {
+                let local = crate::forge::local::parse_pr_url(&m.url);
+                OpenPr {
+                    url: m.url.clone(),
+                    review_waits: review.contains(&m.url),
+                    repo: local
+                        .as_ref()
+                        .map_or_else(|| m.repo.clone(), |(path, _)| path.clone()),
+                    local: local.is_some(),
+                    number: m.number,
+                    created_ms: iso_ms(&m.created_at).unwrap_or_default(),
+                }
+            })
+            .collect()
+    }
+
     /// The PRs the queue shows now, in order.
     pub(crate) fn shown_members(&self) -> Vec<ReviewMember> {
         self.snapshot((self.now)())
@@ -1163,6 +1207,29 @@ async fn load_account(pool: &SqlitePool, account: &str) -> Result<Loaded, sqlx::
     })
 }
 
+/// Every open PR the queue holds (`QueueActor::open_prs`).
+pub struct OpenPrs;
+
+/// An open PR, for the Overview dashboard.
+#[derive(Clone, Debug)]
+pub struct OpenPr {
+    pub url: String,
+    /// A forge PR's `owner/name`; a Local PR's main checkout.
+    pub repo: String,
+    pub number: u64,
+    pub created_ms: i64,
+    /// A Local PR.
+    pub local: bool,
+    /// In the Overview's Review lane: it waits on the reader's review.
+    pub review_waits: bool,
+}
+
+impl HandleCall<OpenPrs> for QueueActor {
+    async fn handle_call(&mut self, _: OpenPrs, _: &Ctx<Self>) -> Reply<Self, OpenPrs> {
+        Reply::now(self.open_prs())
+    }
+}
+
 // The queue's messages. Resync and MarkRead are casts: nobody waits for them.
 requests!(QueueActor, Call {
     RefreshAll => ();
@@ -1181,6 +1248,7 @@ requests!(QueueActor, Call {
     ViewMembers => Vec<ReviewMember>;
     MemberOf => Option<ReviewMember>;
     Briefed => Vec<(ReviewMember, Brief)>;
+    OpenPrs => Vec<OpenPr>;
 });
 
 casts!(QueueActor, Cast { Resync, MarkRead });

@@ -11,7 +11,7 @@ const RECENT: &str = "2026-11-17T08:00:00Z";
 
 /// #1 asks the user for review; #2 is the user's with a failing check; #3 is the user's, approved and mergeable;
 /// #4 is the user's, waiting on a requested reviewer.
-async fn forge_with_lanes() -> (String, Shared) {
+pub(crate) async fn forge_with_lanes() -> (String, Shared) {
     let (base, forge) = start().await;
     {
         let mut f = forge.lock().unwrap();
