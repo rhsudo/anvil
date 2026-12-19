@@ -27,10 +27,10 @@ function repo(): string {
 const review = (dir: string, query = '&tab=workbench') => `/local/review?path=${encodeURIComponent(dir)}${query}`;
 const subTabs = (page: Page) => page.getByRole('navigation', { name: 'Local review' }).getByRole('link');
 
-test('sub-tab: Changes is leftmost and the default; Commits, Guide, Review and the Workbench follow', async ({ page }) => {
+test('sub-tab: Changes is leftmost and the default; Commits, Guide, Review, Checks and the Workbench follow', async ({ page }) => {
 	const dir = repo();
 	await page.goto(review(dir, ''));
-	await expect(subTabs(page)).toHaveText([/^Changes/, /^Commits/, /^Guide/, /^Review/, 'Workbench']);
+	await expect(subTabs(page)).toHaveText([/^Changes/, /^Commits/, /^Guide/, /^Review/, /^Checks/, 'Workbench']);
 	await expect(subTabs(page).first()).toHaveAttribute('aria-current', 'page');
 	await expect(page.getByTestId('workbench')).toHaveCount(0);
 
