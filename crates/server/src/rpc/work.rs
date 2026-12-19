@@ -45,13 +45,27 @@ impl WorkService for WorkSvc {
         _: ServiceRequest<'_, WatchWorkRequest>,
     ) -> ServiceResult<ServiceStream<WatchWorkResponse>> {
         let lists = futures::stream::unfold(
-            (self.goals.watch_work(), true),
-            |(mut rx, first)| async move {
+            (self.goals.watch_work(), self.issues.clone(), true),
+            |(mut rx, issues, first)| async move {
                 if !first {
                     rx.changed().await.ok()?;
                 }
-                let r = rx.borrow_and_update().clone();
-                Some((Ok(r), (rx, false)))
+                let mut r = rx.borrow_and_update().clone();
+                // The issues actor's Anvil key (ANVIL-12) wins over the itsaplan key the queue row carries.
+                let keys = issues.keys().await.unwrap_or_else(|e| {
+                    eprintln!("anvil: reading issue keys for the work queue failed: {e:?}");
+                    Default::default()
+                });
+                for item in r
+                    .repositories
+                    .iter_mut()
+                    .flat_map(|repo| repo.items.iter_mut())
+                {
+                    if let Some(k) = keys.get(&item.issue_id) {
+                        item.key.clone_from(k);
+                    }
+                }
+                Some((Ok(r), (rx, issues, false)))
             },
         );
         Response::stream_ok(lists)
