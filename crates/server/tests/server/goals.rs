@@ -322,6 +322,20 @@ async fn interview_facts_and_plan_wait_for_the_reader_and_close_stores_the_group
         got.contains("## Which tab?\n\nChanges") && got.contains("Note: big diffs only"),
         "{got}"
     );
+    // The goal page's Decisions tab shows what was decided below the questions: the answers and their notes.
+    let page = get_goal(&a, &goal).await;
+    let stage = page["stages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["stage"] == "interview")
+        .unwrap();
+    let md = stage["markdown"].as_str().unwrap();
+    assert!(
+        md.contains("# The answers\n\n## Which tab?\n\nChanges")
+            && md.contains("Note: big diffs only"),
+        "{md}"
+    );
 
     // No plan before the facts are accepted.
     let got = mcp(
