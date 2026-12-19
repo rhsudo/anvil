@@ -369,6 +369,9 @@ impl QueueActor {
             .flatten()
             .collect();
         let mut seen = HashSet::new();
+        let hidden = |url: &String| {
+            self.snoozes.contains_key(url) || self.muted.iter().any(|(m, _)| &m.url == url)
+        };
         let cached = self.cache.values().map(|c| &c.member);
         let starred = self.starred.iter().map(|s| &s.member);
         let muted = self.muted.iter().map(|(m, _)| m);
@@ -381,6 +384,7 @@ impl QueueActor {
                 OpenPr {
                     url: m.url.clone(),
                     review_waits: review.contains(&m.url),
+                    hidden: hidden(&m.url),
                     repo: local
                         .as_ref()
                         .map_or_else(|| m.repo.clone(), |(path, _)| path.clone()),
@@ -1221,6 +1225,8 @@ pub struct OpenPr {
     pub local: bool,
     /// In the Overview's Review lane: it waits on the reader's review.
     pub review_waits: bool,
+    /// Muted or snoozed: the queue hides it, so the briefing leaves it out (the dashboard still counts it).
+    pub hidden: bool,
 }
 
 impl HandleCall<OpenPrs> for QueueActor {
