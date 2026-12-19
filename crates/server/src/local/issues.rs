@@ -337,6 +337,25 @@ impl Issues {
             .map_err(down)?
     }
 
+    /// Every issue event since `since_ms`, newest first: what the Overview's briefing reports.
+    pub async fn events_since(&self, since_ms: i64) -> Result<Vec<dashboard::Event>, AppError> {
+        self.server
+            .send(issue::EventsSince(since_ms))
+            .await
+            .map_err(down)?
+    }
+
+    /// Every lane and project event since `since_ms`, newest first: what the Overview's briefing reports.
+    pub async fn plan_events_since(
+        &self,
+        since_ms: i64,
+    ) -> Result<Vec<dashboard::PlanEvent>, AppError> {
+        self.server
+            .send(issue::PlanEventsSince(since_ms))
+            .await
+            .map_err(down)?
+    }
+
     /// Every project, with its repositories.
     pub async fn projects(&self) -> Result<Vec<Project>, AppError> {
         self.server.send(issue::ListProjects).await.map_err(down)?
@@ -553,6 +572,8 @@ pub mod issue {
     pub struct Resolve(pub String);
     pub struct Keys;
     pub struct Dashboard(pub i64);
+    pub struct EventsSince(pub i64);
+    pub struct PlanEventsSince(pub i64);
     /// By the actor: name, prefix.
     pub struct CreateProject(pub Actor, pub String, pub String);
     /// By the actor: project, a folder of the repository.
@@ -611,6 +632,8 @@ pub mod issue {
         Resolve => Result<Resolved, AppError>, timeout = INFINITY;
         Keys => Result<HashMap<String, String>, AppError>, timeout = INFINITY;
         Dashboard => Result<super::dashboard::Dashboard, AppError>, timeout = INFINITY;
+        EventsSince => Result<Vec<super::dashboard::Event>, AppError>, timeout = INFINITY;
+        PlanEventsSince => Result<Vec<super::dashboard::PlanEvent>, AppError>, timeout = INFINITY;
         CreateProject => Result<Project, AppError>, timeout = INFINITY;
         LinkRepo => Result<Project, AppError>, timeout = INFINITY;
         UnlinkRepo => Result<(), AppError>, timeout = INFINITY;
@@ -1152,6 +1175,28 @@ impl HandleCall<issue::Dashboard> for IssuesServer {
     ) -> Reply<Self, issue::Dashboard> {
         let db = self.db.clone();
         Reply::off(async move { db.dashboard(since).await })
+    }
+}
+
+impl HandleCall<issue::EventsSince> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::EventsSince(since): issue::EventsSince,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::EventsSince> {
+        let db = self.db.clone();
+        Reply::off(async move { db.events_since(since, -1).await })
+    }
+}
+
+impl HandleCall<issue::PlanEventsSince> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::PlanEventsSince(since): issue::PlanEventsSince,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::PlanEventsSince> {
+        let db = self.db.clone();
+        Reply::off(async move { db.plan_events_since(since).await })
     }
 }
 

@@ -397,7 +397,7 @@ fn down(e: CallError) -> AppError {
 }
 
 /// Ends a chat whose run is over or cancelled; its saved session stays on disk. Off the caller's way, and reported.
-fn close_chat(agent: &Agent, chat: String) {
+pub(crate) fn close_chat(agent: &Agent, chat: String) {
     let agent = agent.clone();
     tokio::spawn(async move {
         if let Err(e) = agent.close(&chat).await {

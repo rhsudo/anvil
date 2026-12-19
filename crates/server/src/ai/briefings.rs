@@ -1,5 +1,5 @@
 //! Briefings (G7b): pi reads one PR at a time and writes a short briefing (prompt and parsing in
-//! `anvil_core::ai::briefing`); after Brief all, a daily briefing across the view's briefed PRs. Nothing runs unless the
+//! `anvil_core::ai::briefing`), and the Overview's briefing across all of Anvil. Nothing runs unless the
 //! user asks. The queue shows them: `BriefState` lives in the `QueueActor`, and the runner updates it with
 //! `UpdateBriefs`, so every change goes out in the next snapshot. The latest briefing per PR is kept in SQLite.
 
@@ -11,7 +11,8 @@ use sqlx::SqlitePool;
 use tokio::task::AbortHandle;
 
 use anvil_core::ai::briefing::{
-    self, Brief, DAILY_SYSTEM, DailyInput, SYSTEM, daily_prompt, evidence, parse, parse_daily,
+    self, Brief, OVERVIEW_SYSTEM, Overview, SYSTEM, Window, evidence, link_overview,
+    overview_markdown, overview_prompt, parse, parse_overview,
 };
 use anvil_core::ai::provider_limits::briefing_model_timeout_ms;
 use anvil_core::queue::filters::BriefingCounts;
@@ -19,7 +20,8 @@ use anvil_core::workbench::{Briefing, BriefingStatus, ReviewMember};
 
 use crate::actors::{self, AppError};
 use crate::ai::agent::{Agent, Place, QueueCall};
-use crate::ai::guide::{message, nonce, now_ms};
+use crate::ai::guide::{close_chat, message, nonce, now_ms};
+use crate::ai::overview_report::{self, Local};
 use crate::otp::{
     CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, INFINITY, Reason, Reply,
 };
@@ -28,8 +30,9 @@ use crate::review::pr::{GetGuideSource, PrActor};
 use crate::review::queue::QueueActor;
 use crate::{casts, requests};
 
-/// The settings key of the latest daily briefing.
-const DAILY: &str = "daily_briefing";
+/// The settings key of the Overview's latest briefing, and of the window last asked for.
+const OVERVIEW: &str = "overview_briefing";
+const OVERVIEW_WINDOW: &str = "overview_briefing_window";
 
 /// A PR's latest briefing as stored.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -44,14 +47,48 @@ pub struct Stored {
     pub updated_ms: i64,
 }
 
+/// The Overview's latest briefing as stored: its sections linked, and rendered.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct DailyStored {
-    pub summary: String,
-    /// (owner/repo#n, URL, line)
-    pub items: Vec<(String, String, String)>,
+pub struct OverviewStored {
+    pub briefing: Overview,
+    pub html: String,
+    /// `Window::as_str` of the window it covered.
+    pub window: String,
+    pub from_ms: i64,
     pub written_ms: i64,
-    pub prs: u32,
     pub model: String,
+}
+
+/// The Overview's briefing: the latest one, and its run.
+#[derive(Clone, Debug, Default)]
+pub struct OverviewState {
+    pub stored: Option<OverviewStored>,
+    pub running: bool,
+    /// The run's chat, while it runs.
+    pub chat_id: String,
+    /// The window last asked for.
+    pub chosen: Window,
+    /// Why the last run ended without a briefing.
+    pub error: String,
+}
+
+fn window_pb(w: Window) -> pb::BriefingWindow {
+    match w {
+        Window::Day => pb::BriefingWindow::BRIEFING_WINDOW_DAY,
+        Window::ThreeDays => pb::BriefingWindow::BRIEFING_WINDOW_THREE_DAYS,
+        Window::Week => pb::BriefingWindow::BRIEFING_WINDOW_WEEK,
+        Window::SinceLast => pb::BriefingWindow::BRIEFING_WINDOW_SINCE_LAST,
+    }
+}
+
+/// The window a request names; unspecified is 24 hours.
+pub fn window_of(w: pb::BriefingWindow) -> Window {
+    match w {
+        pb::BriefingWindow::BRIEFING_WINDOW_THREE_DAYS => Window::ThreeDays,
+        pb::BriefingWindow::BRIEFING_WINDOW_WEEK => Window::Week,
+        pb::BriefingWindow::BRIEFING_WINDOW_SINCE_LAST => Window::SinceLast,
+        _ => Window::Day,
+    }
 }
 
 /// A run in progress: the PR being briefed and those still to come.
@@ -68,13 +105,9 @@ pub struct Progress {
 pub struct BriefState {
     pub stored: HashMap<String, Stored>,
     pub run: Option<Progress>,
-    /// Why the last run's daily briefing was not written.
+    /// Why the last run stopped, when it crashed.
     pub error: String,
-    pub daily: Option<DailyStored>,
-}
-
-fn pr_ref(m: &ReviewMember) -> String {
-    format!("{}#{}", m.repo, m.number)
+    pub overview: OverviewState,
 }
 
 impl BriefState {
@@ -156,25 +189,37 @@ impl BriefState {
         }
     }
 
-    pub fn daily_proto(&self) -> Option<pb::DailyBriefing> {
-        let d = self.daily.as_ref()?;
-        Some(pb::DailyBriefing {
-            summary: d.summary.clone(),
-            items: d
-                .items
-                .iter()
-                .map(|(pr, url, line)| pb::DailyItem {
-                    pr: pr.clone(),
-                    url: url.clone(),
-                    line: line.clone(),
+    pub fn overview_proto(&self) -> pb::OverviewBriefing {
+        let o = &self.overview;
+        let s = o.stored.clone().unwrap_or_default();
+        pb::OverviewBriefing {
+            in_short: s.briefing.in_short,
+            happened: s.briefing.happened,
+            now: s.briefing.now,
+            next: s.briefing.next,
+            priorities: s
+                .briefing
+                .priorities
+                .into_iter()
+                .map(|p| pb::OverviewPriority {
+                    text: p.text,
+                    why: p.why,
                     ..Default::default()
                 })
                 .collect(),
-            written_ms: d.written_ms,
-            prs: d.prs,
-            model: d.model.clone(),
+            html: s.html,
+            window: Window::parse(&s.window)
+                .map_or(pb::BriefingWindow::BRIEFING_WINDOW_UNSPECIFIED, window_pb)
+                .into(),
+            from_ms: s.from_ms,
+            written_ms: s.written_ms,
+            model: s.model,
+            running: o.running,
+            chat_id: o.chat_id.clone(),
+            chosen: window_pb(o.chosen).into(),
+            error: o.error.clone(),
             ..Default::default()
-        })
+        }
     }
 }
 
@@ -188,9 +233,6 @@ pub struct ViewMembers {
 
 /// A PR the queue knows, by URL.
 pub struct MemberOf(pub String);
-
-/// The view's briefed PRs, for the daily briefing.
-pub struct Briefed;
 
 /// The queue's handlers for these (`queue::Call`).
 impl QueueActor {
@@ -209,22 +251,12 @@ impl QueueActor {
     fn member_of(&mut self, MemberOf(url): MemberOf) -> Option<ReviewMember> {
         self.known(&url)
     }
-
-    fn briefed(&mut self, _: Briefed) -> Vec<(ReviewMember, Brief)> {
-        self.shown_members()
-            .into_iter()
-            .filter_map(|m| {
-                let s = self.briefs.stored.get(&m.url)?;
-                (s.status == "ready").then(|| (m.clone(), s.brief.clone()))
-            })
-            .collect()
-    }
 }
 
-/// The stored briefings and the latest daily briefing, as the queue holds them.
+/// The stored briefings and the Overview's, as the queue holds them.
 pub(crate) async fn stored(
     pool: &SqlitePool,
-) -> Result<(HashMap<String, Stored>, Option<DailyStored>), AppError> {
+) -> Result<(HashMap<String, Stored>, OverviewState), AppError> {
     let rows: Vec<(String, String, String, String, String, String, i64)> =
         sqlx::query_as("SELECT url, key, status, body, error, model, updated_ms FROM briefings")
             .fetch_all(pool)
@@ -244,10 +276,21 @@ pub(crate) async fn stored(
             (url, s)
         })
         .collect();
-    let daily = actors::get(pool, DAILY)
+    let overview = OverviewState {
+        stored: stored_overview(pool).await?,
+        chosen: actors::get(pool, OVERVIEW_WINDOW)
+            .await?
+            .and_then(|w| Window::parse(&w))
+            .unwrap_or_default(),
+        ..Default::default()
+    };
+    Ok((stored, overview))
+}
+
+async fn stored_overview(pool: &SqlitePool) -> Result<Option<OverviewStored>, AppError> {
+    Ok(actors::get(pool, OVERVIEW)
         .await?
-        .and_then(|d| serde_json::from_str::<DailyStored>(&d).ok());
-    Ok((stored, daily))
+        .and_then(|o| serde_json::from_str::<OverviewStored>(&o).ok()))
 }
 
 /// The briefings: a cheap handle to the `briefings` server, which owns the one run writing them (a monitored task).
@@ -271,9 +314,45 @@ impl Briefings {
                 agent,
                 pr,
                 queue,
+                local: None,
             },
             server: Handle::new(),
         }
+    }
+
+    /// The same briefings, with the owners the Overview's briefing reports from.
+    pub fn with_local(mut self, local: Local) -> Self {
+        self.work.local = Some(local);
+        self
+    }
+
+    /// The report the Overview's briefing for `window` would be written from now.
+    pub async fn overview_report(
+        &self,
+        window: Window,
+    ) -> Result<overview_report::Report, AppError> {
+        self.work.overview_report(window).await
+    }
+
+    /// Writes the Overview's briefing for `window`: needs no PR and no forge. Only when the reader asks.
+    pub async fn brief_overview(&self, window: Window) -> Result<(), AppError> {
+        self.work
+            .agent
+            .refuse_quiet()
+            .map_err(AppError::Precondition)?;
+        let msg = run::Overview {
+            window,
+            work: self.work.clone(),
+        };
+        self.server.send(msg).await.map_err(mailbox)?
+    }
+
+    /// Stops the Overview's briefing; the previous briefing stays.
+    pub async fn cancel_overview(&self) -> Result<(), AppError> {
+        self.server
+            .send(run::CancelOverview(self.work.clone()))
+            .await
+            .map_err(mailbox)?
     }
 
     pub fn child_spec(&self) -> ChildSpec {
@@ -287,12 +366,12 @@ impl Briefings {
         me
     }
 
-    /// Hands the stored briefings and the daily briefing to the queue (its `init` reads them too).
+    /// Hands the stored briefings and the Overview's to the queue (its `init` reads them too).
     pub async fn load(&self) -> Result<(), AppError> {
         self.work.load().await
     }
 
-    /// Briefs the view's PRs that need it, then writes the daily briefing.
+    /// Briefs the view's PRs that need it.
     pub async fn brief_all(&self) -> Result<(), AppError> {
         self.work
             .agent
@@ -304,7 +383,7 @@ impl Briefings {
             .send(ViewMembers { needing: true })
             .await
             .map_err(mailbox)?;
-        self.start(members, true).await
+        self.start(members).await
     }
 
     pub async fn brief(&self, url: &str) -> Result<(), AppError> {
@@ -319,7 +398,7 @@ impl Briefings {
             .await
             .map_err(mailbox)?
             .ok_or_else(|| AppError::Invalid(format!("The queue has no PR {url}.")))?;
-        self.start(vec![m], false).await
+        self.start(vec![m]).await
     }
 
     /// Stops the run; what is written stays.
@@ -330,19 +409,20 @@ impl Briefings {
             .map_err(mailbox)?
     }
 
-    async fn start(&self, members: Vec<ReviewMember>, daily: bool) -> Result<(), AppError> {
+    async fn start(&self, members: Vec<ReviewMember>) -> Result<(), AppError> {
         let msg = run::Start {
             members,
-            daily,
             work: self.work.clone(),
         };
         self.server.send(msg).await.map_err(mailbox)?
     }
 }
 
-/// The `briefings` server: the run writing briefings, numbered so a cancelled one's end changes nothing.
+/// The `briefings` server: the run writing PR briefings and the Overview's run (its chat beside it), each in its own
+/// slot so neither blocks the other, numbered so a cancelled one's end changes nothing.
 pub struct BriefingsServer {
     task: Option<(u64, AbortHandle, Work)>,
+    overview: Option<(u64, AbortHandle, Work, String)>,
     started: u64,
 }
 
@@ -351,15 +431,21 @@ pub mod run {
 
     pub struct Start {
         pub members: Vec<ReviewMember>,
-        pub daily: bool,
         pub(super) work: Work,
     }
     pub struct Cancel(pub(super) Work);
+    pub struct Overview {
+        pub window: Window,
+        pub(super) work: Work,
+    }
+    pub struct CancelOverview(pub(super) Work);
 
     // The queue answers both (it shows the run): it may be busy syncing.
     requests!(BriefingsServer, Call {
         Start => Result<(), AppError>, timeout = INFINITY;
         Cancel => Result<(), AppError>, timeout = INFINITY;
+        Overview => Result<(), AppError>, timeout = INFINITY;
+        CancelOverview => Result<(), AppError>, timeout = INFINITY;
     });
     casts!(BriefingsServer, Cast {});
 }
@@ -374,11 +460,31 @@ impl GenServer for BriefingsServer {
     async fn init(_: (), _: &Ctx<Self>) -> Result<Self, String> {
         Ok(Self {
             task: None,
+            overview: None,
             started: 0,
         })
     }
 
     async fn handle_info(&mut self, (n, ended): (u64, Result<(), Reason>), _: &Ctx<Self>) -> Flow {
+        if let Some((m, ..)) = &self.overview
+            && *m == n
+        {
+            let Some((_, _, work, chat)) = self.overview.take() else {
+                return Flow::Continue;
+            };
+            if let Err(reason) = ended {
+                // A crashed run keeps the previous briefing and says why it ended.
+                close_chat(&work.agent, chat);
+                let error = one_line(&format!("Briefing stopped: {reason}"));
+                work.show(move |s| {
+                    s.overview.running = false;
+                    s.overview.chat_id.clear();
+                    s.overview.error = error;
+                })
+                .await;
+            }
+            return Flow::Continue;
+        }
         let work = match self.task.take() {
             Some((m, _, work)) if m == n => work,
             // Cancelled, and perhaps followed by a newer run: that one owns the task now.
@@ -388,7 +494,7 @@ impl GenServer for BriefingsServer {
             }
         };
         if let Err(reason) = ended {
-            // A crashed run shows why, as a finished one shows its daily briefing's error.
+            // A crashed run shows why.
             let error = format!("Briefing stopped: {reason}");
             work.show(move |s| {
                 s.run = None;
@@ -424,8 +530,8 @@ impl HandleCall<run::Start> for BriefingsServer {
             return Reply::now(Err(e));
         }
         self.started += 1;
-        let (n, work, members, daily) = (self.started, m.work.clone(), m.members, m.daily);
-        let task = tokio::spawn(async move { work.run(members, daily).await });
+        let (n, work, members) = (self.started, m.work.clone(), m.members);
+        let task = tokio::spawn(async move { work.run(members).await });
         self.task = Some((n, task.abort_handle(), m.work));
         me.monitor(task, move |ended| (n, ended));
         Reply::now(Ok(()))
@@ -442,6 +548,91 @@ impl HandleCall<run::Cancel> for BriefingsServer {
     }
 }
 
+impl HandleCall<run::Overview> for BriefingsServer {
+    async fn handle_call(
+        &mut self,
+        m: run::Overview,
+        me: &Ctx<Self>,
+    ) -> Reply<Self, run::Overview> {
+        if self.overview.is_some() {
+            return Reply::now(Err(AppError::Precondition(
+                "The briefing is already running.".into(),
+            )));
+        }
+        let window = m.window;
+        if let Err(e) = actors::put(&m.work.pool, OVERVIEW_WINDOW, window.as_str()).await {
+            return Reply::now(Err(e.into()));
+        }
+        self.started += 1;
+        let n = self.started;
+        // Named here, so a cancel can close it.
+        let chat = format!("overview-{:x}-{n}", now_ms());
+        let shown_chat = chat.clone();
+        let shown = m
+            .work
+            .update(move |s| {
+                s.overview.running = true;
+                s.overview.chat_id = shown_chat;
+                s.overview.chosen = window;
+                s.overview.error.clear();
+            })
+            .await;
+        if let Err(e) = shown {
+            return Reply::now(Err(e));
+        }
+        let (work, run_chat) = (m.work.clone(), chat.clone());
+        let task = tokio::spawn(async move {
+            let ended = work.overview(window, &run_chat).await;
+            close_chat(&work.agent, run_chat);
+            work.show(move |s| {
+                s.overview.running = false;
+                s.overview.chat_id.clear();
+                if let Err(e) = ended {
+                    s.overview.error = one_line(&e);
+                }
+            })
+            .await;
+        });
+        self.overview = Some((n, task.abort_handle(), m.work, chat));
+        me.monitor(task, move |ended| (n, ended));
+        Reply::now(Ok(()))
+    }
+}
+
+impl HandleCall<run::CancelOverview> for BriefingsServer {
+    async fn handle_call(
+        &mut self,
+        m: run::CancelOverview,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, run::CancelOverview> {
+        let stopped = self.overview.take().map(|(_, task, work, chat)| {
+            task.abort();
+            close_chat(&work.agent, chat);
+        });
+        // Always: the queue may show a run this server no longer holds (one left by a restart).
+        Reply::now(
+            m.0.update(move |s| {
+                if stopped.is_some() || s.overview.running {
+                    s.overview.error = "Stopped.".into();
+                }
+                s.overview.running = false;
+                s.overview.chat_id.clear();
+            })
+            .await,
+        )
+    }
+}
+
+/// An error as the one line the Overview shows.
+fn one_line(e: &str) -> String {
+    let line = e
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("The briefing failed.");
+    line.chars().take(300).collect()
+}
+
 /// What a briefing run reads and calls: no state of its own, so a handle and the running task each hold a copy.
 #[derive(Clone)]
 struct Work {
@@ -449,6 +640,8 @@ struct Work {
     agent: Agent,
     pr: Handle<PrActor>,
     queue: Handle<QueueActor>,
+    /// The owners the Overview's briefing reports from; none in a test that briefs PRs only.
+    local: Option<Local>,
 }
 
 impl Work {
@@ -470,17 +663,73 @@ impl Work {
         }
     }
 
-    /// Hands the stored briefings and the daily briefing to the queue (its `init` reads them too).
+    /// Hands the stored briefings and the Overview's to the queue (its `init` reads them too).
     async fn load(&self) -> Result<(), AppError> {
-        let (stored, daily) = stored(&self.pool).await?;
+        let (stored, overview) = stored(&self.pool).await?;
         self.update(move |s| {
             s.stored = stored;
-            s.daily = daily;
+            // A run in progress keeps showing.
+            s.overview.stored = overview.stored;
+            s.overview.chosen = overview.chosen;
         })
         .await
     }
 
-    async fn run(&self, members: Vec<ReviewMember>, daily: bool) {
+    async fn overview_report(&self, window: Window) -> Result<overview_report::Report, AppError> {
+        let local = self.local.as_ref().ok_or_else(|| {
+            AppError::Precondition("The Overview's briefing is unavailable here.".into())
+        })?;
+        let last = stored_overview(&self.pool).await?.map(|o| o.written_ms);
+        overview_report::build(local, window, last).await
+    }
+
+    /// The Overview's briefing for `window` in the chat `chat`: replaces the stored one only when it is written.
+    async fn overview(&self, window: Window, chat: &str) -> Result<(), String> {
+        let report = self.overview_report(window).await.map_err(message)?;
+        let ai = self.model().await;
+        self.agent
+            .open_chat_with(chat, &ai.model, &ai.thinking, Some(OVERVIEW_SYSTEM.into()))
+            .await?;
+        self.agent
+            .set_call(
+                chat,
+                QueueCall {
+                    label: "Briefing".into(),
+                    place: Place::Overview,
+                },
+            )
+            .await;
+        let nonce = nonce();
+        let prompt = overview_prompt(&report.text, window.label(), &nonce);
+        let answer =
+            crate::ai::guide::ask(&self.agent, chat, &prompt, limit(&ai.thinking), || {}).await?;
+        let linked = link_overview(&parse_overview(&answer, &nonce)?, &report.refs);
+        let html = anvil_core::markdown::render(
+            &overview_markdown(&linked),
+            &anvil_core::markdown::Links::default(),
+            3,
+        );
+        let stored = OverviewStored {
+            briefing: linked,
+            html,
+            window: window.as_str().into(),
+            from_ms: report.from_ms,
+            written_ms: report.now,
+            model: ai.model,
+        };
+        actors::put(
+            &self.pool,
+            OVERVIEW,
+            &serde_json::to_string(&stored).unwrap_or_default(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        self.update(move |s| s.overview.stored = Some(stored))
+            .await
+            .map_err(|e| format!("The briefing was written but not shown: {e:?}"))
+    }
+
+    async fn run(&self, members: Vec<ReviewMember>) {
         for (i, m) in members.into_iter().enumerate() {
             let url = m.url.clone();
             let current = url.clone();
@@ -493,7 +742,7 @@ impl Work {
             .await;
             let stored = self.brief_one(&m).await;
             if stored.error == crate::actors::QUIET_REFUSAL {
-                // Going Quiet ends the run as a cancel does: this PR's briefing stays as it was, and no daily one.
+                // Going Quiet ends the run as a cancel does: this PR's briefing stays as it was.
                 self.show(|s| s.run = None).await;
                 return;
             }
@@ -509,16 +758,7 @@ impl Work {
             })
             .await;
         }
-        let error = if daily {
-            self.daily().await.err().unwrap_or_default()
-        } else {
-            String::new()
-        };
-        self.show(move |s| {
-            s.run = None;
-            s.error = error;
-        })
-        .await;
+        self.show(|s| s.run = None).await;
     }
 
     /// One PR's briefing, or why it failed.
@@ -611,74 +851,6 @@ impl Work {
         .await?;
         Ok(())
     }
-
-    /// The daily briefing from the view's briefed PRs.
-    async fn daily(&self) -> Result<(), String> {
-        let briefed = self.queue.send(Briefed).await.map_err(|e| e.to_string())?;
-        if briefed.is_empty() {
-            return Err("No PR in this view has a briefing to write a daily briefing from.".into());
-        }
-        let inputs: Vec<DailyInput> = briefed
-            .iter()
-            .map(|(m, b)| DailyInput {
-                pr: pr_ref(m),
-                title: m.title.clone(),
-                author: m.author.clone(),
-                summary: b.summary.clone(),
-                priorities: b.priorities.clone(),
-            })
-            .collect();
-        let known: Vec<String> = inputs.iter().map(|i| i.pr.clone()).collect();
-        let ai = self.model().await;
-        let nonce = nonce();
-        let answer = self
-            .agent
-            .quick(
-                &daily_prompt(&inputs, &nonce),
-                DAILY_SYSTEM,
-                &ai.model,
-                &ai.thinking,
-                limit(&ai.thinking),
-                QueueCall {
-                    label: "Briefing".into(),
-                    place: Place::Briefing,
-                },
-            )
-            .await?;
-        let d = parse_daily(&answer, &nonce, &known)?;
-        let url_of = |pr: &str| {
-            briefed
-                .iter()
-                .find(|(m, _)| pr_ref(m) == pr)
-                .map(|(m, _)| m.url.clone())
-                .unwrap_or_default()
-        };
-        let daily = DailyStored {
-            items: d
-                .items
-                .into_iter()
-                .map(|(pr, line)| {
-                    let url = url_of(&pr);
-                    (pr, url, line)
-                })
-                .collect(),
-            summary: d.summary,
-            written_ms: now_ms(),
-            prs: briefed.len() as u32,
-            model: ai.model,
-        };
-        actors::put(
-            &self.pool,
-            DAILY,
-            &serde_json::to_string(&daily).unwrap_or_default(),
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        self.update(move |s| s.daily = Some(daily))
-            .await
-            .map_err(|e| format!("The daily briefing was written but not shown: {e:?}"))?;
-        Ok(())
-    }
 }
 
 fn failed(stored: Stored, error: String) -> Stored {
@@ -716,12 +888,6 @@ impl HandleCall<MemberOf> for QueueActor {
     }
 }
 
-impl HandleCall<Briefed> for QueueActor {
-    async fn handle_call(&mut self, m: Briefed, _: &Ctx<Self>) -> Reply<Self, Briefed> {
-        Reply::now(self.briefed(m))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -740,7 +906,7 @@ mod tests {
         let mut root = crate::otp::Root::start(crate::ROOT_FLAGS, vec![briefings.child_spec()])
             .await
             .unwrap();
-        assert!(briefings.start(vec![], false).await.is_err());
+        assert!(briefings.start(vec![]).await.is_err());
         // Cancel clears the queue's run even with no task here, so it reaches the (stopped) queue.
         assert!(briefings.cancel().await.is_err());
         root.shutdown().await;

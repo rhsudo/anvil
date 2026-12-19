@@ -5,7 +5,7 @@
 // (`streamingBehavior` "steer" or "followUp"), taking it in before the run settles. Environment:
 //   FAKE_PI_LOG         append {pid, argv, cwd, deny (ANVIL_DENY_BASH)} here on start
 //   FAKE_PI_TRANSCRIPT  the transcript to replay (default: plain.jsonl)
-//   FAKE_PI_DELAY_MS    pause between replayed events (a slow reply, for Stop)
+//   FAKE_PI_DELAY_MS    pause between replayed events (a slow reply, for Stop); a prompt's `slow-reply:<ms>` too
 //   FAKE_PI_START_FAIL  print this on stderr and exit 1 before answering
 //   FAKE_PI_REJECT      refuse every prompt with this error
 //   FAKE_PI_SILENT      read commands, answer none (a pi that hangs)
@@ -15,8 +15,6 @@
 //                       critic, picture-review-reply.txt here), `{NONCE}` replaced by the id and `{CWD}` by
 //                       the folder pi runs in: separated by a line `=====`, the first, or one per prompt in
 //                       order across runs when FAKE_PI_REPLIES_N names a file to count in (the last repeats)
-//   FAKE_PI_DAILY       the answer to a daily briefing prompt (`<anvil-daily:id>`; default: daily-reply.txt here),
-//                       `{NONCE}` replaced by the id and `{PR}` by the first PR the prompt lists
 //   FAKE_PI_PROMPTS     append {pid, prompt} here for each prompt
 // A message containing "exit 1" makes it print to stderr and exit 1 mid-reply; one containing "slowly" replays slowly.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -69,16 +67,11 @@ function keep(message) {
 let running = false;
 const queue = { steering: [], followUp: [] };
 
-const MARKER = /<anvil-(guide|briefing|daily|review|picture):([0-9a-z]+)>/;
+const MARKER = /<anvil-(guide|briefing|review|picture|overview):([0-9a-z]+)>/;
 
 /** The next scripted answer, with the prompt's marker id filled in. */
 function scripted(prompt) {
 	const [, tag, nonce] = MARKER.exec(prompt);
-	if (tag === 'daily') {
-		const pr = /"pr":"([^"]+)"/.exec(prompt)?.[1] ?? '';
-		const text = readFileSync(process.env.FAKE_PI_DAILY ?? join(here, 'daily-reply.txt'), 'utf8');
-		return text.replaceAll('{NONCE}', nonce).replaceAll('{PR}', pr);
-	}
 	// A picture's critic is sent {"illustration", "source"}; its writer {"brief", "source"}.
 	const sample = tag === 'picture' && prompt.startsWith('{"illustration"') ? 'picture-review' : tag;
 	const file = process.env.FAKE_PI_REPLIES ?? join(here, `${sample}-reply.txt`);
@@ -86,7 +79,12 @@ function scripted(prompt) {
 	const counter = process.env.FAKE_PI_REPLIES_N;
 	const n = counter && existsSync(counter) ? Number(readFileSync(counter, 'utf8')) : 0;
 	if (counter) writeFileSync(counter, String(n + 1));
-	return replies[Math.min(n, replies.length - 1)].replaceAll('{NONCE}', nonce).replaceAll('{CWD}', process.cwd());
+	// An overview's reply names the report's first issue key.
+	const ref = /\b[A-Z][A-Z0-9]*-\d+\b/.exec(prompt.split('The report:')[1] ?? '')?.[0] ?? '';
+	return replies[Math.min(n, replies.length - 1)]
+		.replaceAll('{NONCE}', nonce)
+		.replaceAll('{CWD}', process.cwd())
+		.replaceAll('{REF}', ref);
 }
 
 /** A reply as pi streams it: one text block, then the message. */
@@ -131,7 +129,10 @@ async function takeIn(text, delay) {
 
 async function run(text) {
 	running = true;
-	const delay = Number(process.env.FAKE_PI_DELAY_MS ?? (text.includes('slowly') ? 50 : 0));
+	// Anvil runs pi with a cleared environment, so a server-level test slows a reply from inside the prompt instead
+	// (`slow-reply:<ms>`, e.g. in an issue title the report carries).
+	const asked = /slow-reply:(\d+)/.exec(text)?.[1];
+	const delay = Number(process.env.FAKE_PI_DELAY_MS ?? asked ?? (text.includes('slowly') ? 50 : 0));
 	send({ type: 'agent_start' });
 	await takeIn(text, delay);
 	// Steering is taken in before the run ends, follow-ups after it would have: both within this run here.

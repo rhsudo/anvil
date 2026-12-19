@@ -20,7 +20,7 @@
 	import SyncLine from '#lib/SyncLine.svelte';
 	import AdapterHint from '#lib/AdapterHint.svelte';
 	import { forgejo, loadForgejo } from '#lib/forgejo.svelte.ts';
-	import DailyBriefing from '#lib/DailyBriefing.svelte';
+	import OverviewBriefing from '#lib/OverviewBriefing.svelte';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import SnoozeMenu from '#lib/SnoozeMenu.svelte';
 	import QuickMerge from '#lib/QuickMerge.svelte';
@@ -180,11 +180,10 @@
 
 	<!-- Block layout, not flex or grid: in a fixed-height scroller those squeeze each overflow-hidden section to fit. -->
 	<div class="min-h-0 space-y-3 overflow-y-auto p-4">
-	<!-- A fixed height: a briefing that arrives, or a long one, never moves the page below; it scrolls inside. -->
+	<!-- The briefing's body has a fixed height: a briefing that arrives, or a long one, never moves the page below. -->
 	{#if assistant()}
-		<section class="{card} h-[220px] overflow-y-auto" aria-label="Briefing box" data-section="briefing" data-testid="briefing-box">
-			{#if s?.daily}<DailyBriefing daily={s.daily} canRun={s.rows.length > 0} running={!!s.briefings?.running} runError={s.briefings?.error ?? ''} />
-			{:else}<p class="px-3 py-4 font-sans text-[12px] text-muted-foreground">No briefing yet.</p>{/if}
+		<section class={card} aria-label="Briefing box" data-section="briefing" data-testid="briefing-box">
+			<OverviewBriefing briefing={s?.overviewBriefing} />
 		</section>
 	{/if}
 

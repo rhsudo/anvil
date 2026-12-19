@@ -174,6 +174,14 @@ impl Inbox {
         self.server.send(m).await.map_err(down)?
     }
 
+    /// Every finished CI run recorded since `since_ms`, newest first: what the Overview's briefing reports.
+    pub async fn ci_since(&self, since_ms: i64) -> Result<Vec<CiRun>, AppError> {
+        self.server
+            .send(msg::CiSince(since_ms))
+            .await
+            .map_err(down)?
+    }
+
     /// Rerun on a red CI card of known flakes alone: how it ran again.
     pub async fn rerun_ci(&self, id: &str) -> Result<String, AppError> {
         let m = msg::RerunCi(id.to_owned());
@@ -191,8 +199,10 @@ pub mod msg {
     pub struct Take(pub String);
     pub struct RerunCi(pub String);
     pub struct Close(pub String);
+    pub struct CiSince(pub i64);
 
     requests!(InboxServer, Call {
+        CiSince => Result<Vec<CiRun>, AppError>;
         Close => Result<(), AppError>;
         Start => Result<Sent, AppError>;
         Send => Result<Sent, AppError>;
@@ -282,6 +292,48 @@ async fn asked_steps(pool: &SqlitePool) -> Result<Vec<InboxStep>, AppError> {
                 }
             },
         )
+        .collect())
+}
+
+/// A finished CI run, as its card recorded it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CiRun {
+    pub at_ms: i64,
+    /// The repository's main checkout.
+    pub repo: String,
+    /// What ran: `#12` for a PR, or the default branch.
+    pub target: String,
+    pub url: String,
+    pub passed: bool,
+}
+
+/// The CI runs recorded since `since_ms`, newest first; a result other than passed or failed is left out.
+async fn ci_since(pool: &SqlitePool, since_ms: i64) -> Result<Vec<CiRun>, AppError> {
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT at_ms, to_json FROM events WHERE subject = 'ci' AND action = 'ci_card' AND at_ms >= ? \
+         ORDER BY at_ms DESC, id DESC",
+    )
+    .bind(since_ms)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(at_ms, j)| {
+            let j: Value = serde_json::from_str(&j).ok()?;
+            let passed = match j["result"].as_str()? {
+                "passed" => true,
+                "failed" => false,
+                _ => return None,
+            };
+            let text = |k: &str| j[k].as_str().unwrap_or_default().to_owned();
+            Some(CiRun {
+                at_ms,
+                repo: text("repo"),
+                target: text("target"),
+                url: text("url"),
+                passed,
+            })
+        })
         .collect())
 }
 
@@ -1374,6 +1426,17 @@ impl HandleCall<msg::Answer> for InboxServer {
             }
         }
         Reply::now(self.done(r).await)
+    }
+}
+
+impl HandleCall<msg::CiSince> for InboxServer {
+    async fn handle_call(
+        &mut self,
+        msg::CiSince(since): msg::CiSince,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, msg::CiSince> {
+        let pool = self.pool.clone();
+        Reply::off(async move { ci_since(&pool, since).await })
     }
 }
 

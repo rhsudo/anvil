@@ -1,6 +1,6 @@
 <!--
-	Briefings on the queue: Brief all (only when asked; it briefs what is missing or out of date, then writes the daily
-	briefing, which shows on the Overview), its progress and Cancel, and the briefing chips (each sets the Briefing filter).
+	Briefings on the queue: Brief all (only when asked; it briefs what is missing or out of date, and shows only while
+	there is some), its progress and Cancel, and the briefing chips (each sets the Briefing filter).
 	Briefings are plain text: model output is never rendered as Markdown.
 -->
 <script lang="ts">
@@ -8,7 +8,6 @@
 	import { queue } from './api.ts';
 	import type { QueueFilters, QueueSnapshot } from '../client/anvil/v1/queue_pb.ts';
 	import { btn } from '@anvil/design-system';
-	import { resolve } from '$app/paths';
 	import { onMount } from 'svelte';
 	import AdapterHint from './AdapterHint.svelte';
 	import { ai, aiOff, loadAi } from './ai.svelte.ts';
@@ -29,9 +28,6 @@
 		}
 	}
 
-	const label = $derived(
-		b?.toBrief ? `Brief ${b.toBrief} PR${b.toBrief === 1 ? '' : 's'}` : 'Write briefing'
-	);
 	const chips = $derived([
 		{ value: 'all', label: 'All', n: undefined },
 		{ value: 'ready', label: 'Ready', n: b?.ready ?? 0 },
@@ -55,9 +51,10 @@
 			<button type="button" class={btn('ghost')} onclick={() => call(() => queue.cancelBriefing({}))}>Cancel</button>
 		{:else if aiOff()}
 			<AdapterHint text="Briefings are off: no model is set up." section="ai" caption={ai.unavailable} />
-		{:else}
-			<button type="button" class={btn('primary')} disabled={!s.rows.length} onclick={() => call(() => queue.briefAll({}))}>{label}</button>
-			<a class="text-[length:var(--type-caption)] text-muted-foreground hover:text-foreground hover:underline" href={resolve('/overview')}>Briefing → Overview</a>
+		{:else if b?.toBrief}
+			<button type="button" class={btn('primary')} onclick={() => call(() => queue.briefAll({}))}
+				>Brief {b.toBrief} PR{b.toBrief === 1 ? '' : 's'}</button
+			>
 		{/if}
 		<div role="group" aria-label="Briefing" class="flex flex-wrap gap-1">
 			{#each chips as c (c.value)}

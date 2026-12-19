@@ -367,6 +367,7 @@ pub(super) fn queue_call(c: &crate::ai::agent::QueueCall) -> QueueCall {
             ("review", Some(review_ref(repo, *number)), String::new())
         }
         Place::Briefing => ("briefing", None, String::new()),
+        Place::Overview => ("overview", None, String::new()),
     };
     QueueCall {
         label: c.label.clone(),
@@ -457,5 +458,6 @@ mod tests {
         );
 
         assert_eq!(call(Place::Briefing).kind, "briefing");
+        assert_eq!(call(Place::Overview).kind, "overview");
     }
 }

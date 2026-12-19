@@ -13,9 +13,10 @@ void test('a guide or review links to its PR tab, or to its local review with th
 	assert.deepEqual(queueTarget(call('review', { pr: local })), { to: 'local', query: 'path=%2Fwork%2Fapp&mode=staged&base=main&tab=review' });
 });
 
-void test('a chat links to itself; a briefing, a PR\'s or the daily one, to the queue where both show', () => {
+void test('a chat links to itself; a PR\'s briefing to the queue, the Overview\'s to the Overview', () => {
 	assert.deepEqual(queueTarget(call('chat', { chatId: 'c1' })), { to: 'chat', id: 'c1' });
 	assert.deepEqual(queueTarget(call('briefing')), { to: 'queue' });
+	assert.deepEqual(queueTarget(call('overview')), { to: 'overview' });
 });
 
 void test('a call with nowhere to go links nowhere, rather than to a broken page', () => {

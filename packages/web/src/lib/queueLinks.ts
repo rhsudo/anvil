@@ -14,6 +14,7 @@ export type QueueTarget =
 	| { to: 'localPr'; query: string }
 	| { to: 'chat'; id: string }
 	| { to: 'queue' }
+	| { to: 'overview' }
 	| { to: 'none' };
 
 export function queueTarget(call: QueuedCall): QueueTarget {
@@ -36,6 +37,8 @@ export function queueTarget(call: QueuedCall): QueueTarget {
 		}
 		case 'briefing':
 			return { to: 'queue' };
+		case 'overview':
+			return { to: 'overview' };
 		default:
 			return { to: 'none' };
 	}

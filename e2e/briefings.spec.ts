@@ -4,7 +4,7 @@ import { choose, combobox } from './combobox.ts';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-// Briefings on the queue: Brief all with the fake pi (tests/fake-pi/briefing-reply.txt and daily-reply.txt).
+// Briefings on the queue: Brief all with the fake pi (tests/fake-pi/briefing-reply.txt).
 const TOKEN = 'e2e-briefings-token-71c2';
 let forgejo: Server;
 let base = '';
@@ -85,13 +85,8 @@ async function signIn(page: Page) {
 	await expect(page.getByTestId('auth')).toContainText('Signed in as me');
 }
 
-test('Brief all briefs the queue and writes a daily briefing; a second click only writes the daily briefing', async ({ page }) => {
+test('Brief all briefs the queue, then goes away with nothing left to brief', async ({ page }) => {
 	await signIn(page);
-	// The Overview's Briefing box before any briefing: its height stays when the daily briefing arrives.
-	await page.goto('/overview');
-	const box = page.getByTestId('briefing-box');
-	await expect(box).toContainText('No briefing yet.');
-	const empty = (await box.boundingBox())!.height;
 	await page.goto('/queue');
 	const rows = page.getByTestId('queue-row');
 	await expect(rows).toHaveCount(2);
@@ -99,14 +94,9 @@ test('Brief all briefs the queue and writes a daily briefing; a second click onl
 	await briefings.getByRole('button', { name: 'Brief 2 PRs' }).click();
 
 	await expect(rows.getByTestId('briefing').first()).toContainText('Uploads now retry three times', { timeout: 15_000 });
-	// With every PR briefed, the button writes the daily briefing only; that briefing tops the Overview.
-	await expect(briefings.getByRole('button', { name: 'Write briefing' })).toBeVisible();
-	await briefings.getByRole('link', { name: 'Briefing → Overview' }).click();
-	await expect(page.getByTestId('daily-briefing')).toContainText('start with the upload retries');
-	await expect(page.getByTestId('daily-briefing').getByRole('link', { name: /^team\/brief#/ })).toHaveCount(1);
-	await expect(box.getByTestId('daily-briefing')).toBeVisible();
-	expect((await box.boundingBox())!.height).toBe(empty);
-	await page.goto('/queue');
+	// With every PR briefed there is nothing for it to do (the daily briefing it wrote is gone: the Overview's replaced it).
+	await expect(rows.getByTestId('briefing').nth(1)).toContainText('Uploads now retry three times');
+	await expect(briefings.getByRole('button', { name: /^(Brief \d|Write briefing)/ })).toHaveCount(0);
 
 	// The summary line opens the briefing inside its PR's card.
 	await rows.first().getByTestId('briefing').getByRole('button').first().click();

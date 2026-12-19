@@ -28,8 +28,10 @@ pub enum Place {
     Guide { repo: String, number: u64 },
     /// An AI review on a PR or a local review.
     Review { repo: String, number: u64 },
-    /// A briefing: a PR's (in its queue row) or the daily one (the queue's briefing bar); both show on the queue.
+    /// A PR's briefing, in its queue row.
     Briefing,
+    /// The Overview's briefing.
+    Overview,
 }
 
 /// What runs and what waits; `T` is how a call is named (`QueueCall` in the server).

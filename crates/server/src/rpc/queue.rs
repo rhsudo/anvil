@@ -66,6 +66,29 @@ impl QueueService for QueueSvc {
         Response::ok(CancelBriefingResponse::default())
     }
 
+    async fn brief_overview(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, BriefOverviewRequest>,
+    ) -> ServiceResult<BriefOverviewResponse> {
+        let r = request.to_owned_message();
+        let window = crate::ai::briefings::window_of(r.window.as_known().unwrap_or_default());
+        self.briefings
+            .brief_overview(window)
+            .await
+            .map_err(app_error)?;
+        Response::ok(BriefOverviewResponse::default())
+    }
+
+    async fn cancel_overview_briefing(
+        &self,
+        _: RequestContext,
+        _: ServiceRequest<'_, CancelOverviewBriefingRequest>,
+    ) -> ServiceResult<CancelOverviewBriefingResponse> {
+        self.briefings.cancel_overview().await.map_err(app_error)?;
+        Response::ok(CancelOverviewBriefingResponse::default())
+    }
+
     async fn set_starred(
         &self,
         _: RequestContext,

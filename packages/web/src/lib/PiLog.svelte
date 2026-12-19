@@ -9,8 +9,14 @@
 	import { agent } from './api.ts';
 	import type { ChatEvent, Turn } from '../client/anvil/v1/agent_pb.ts';
 
-	/** `model`: reopen the saved session (pi has ended) with it before reading. */
-	let { chatId, model = '', fill = false, flush = false }: { chatId: string; model?: string; fill?: boolean; flush?: boolean } = $props();
+	/** `model`: reopen the saved session (pi has ended) with it before reading. `prompt`: what a long prompt is called. */
+	let {
+		chatId,
+		model = '',
+		fill = false,
+		flush = false,
+		prompt = 'the pull request'
+	}: { chatId: string; model?: string; fill?: boolean; flush?: boolean; prompt?: string } = $props();
 
 	type Kind = 'sent' | 'thinking' | 'tool' | 'text' | 'error';
 	let entries = $state<{ kind: Kind; text: string }[]>([]);
@@ -19,8 +25,8 @@
 	let read = $state(false);
 	let following = true;
 
-	/** A message to pi: short ones in full, the PR prompt as its size. */
-	const sent = (text: string) => (text.length > 300 ? `Sent the pull request to pi (${text.split('\n').length} lines)` : text);
+	/** A message to pi: short ones in full, a long prompt as its size. */
+	const sent = (text: string) => (text.length > 300 ? `Sent ${prompt} to pi (${text.split('\n').length} lines)` : text);
 	/** A tool call: its name and the path or pattern it was given. */
 	function tool(name: string, args: string) {
 		try {
