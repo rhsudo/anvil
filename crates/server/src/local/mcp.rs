@@ -2715,6 +2715,17 @@ fn goal_status(
                 "group {}'s session: step {} {}",
                 gr.n, s.id, s.text
             )),
+            // Every step done but finish_group still running: it waits on that, not on the reader.
+            ("running", None) if !gr.finishing.is_empty() => Some(format!(
+                "group {}'s finish_group: {}",
+                gr.n,
+                match gr.finishing.as_str() {
+                    "push" => "pushing to the PR",
+                    "ci" => "the PR's CI and the AI review (it returns when both are done)",
+                    "tests" => "running tests in the container",
+                    other => other,
+                }
+            )),
             ("running", None) => Some(format!("the reader to close group {}", gr.n)),
             // Closed without a PR (no commits, or not on Forgejo): only the reader's Group done ends it.
             // Closed without an open PR (no commits, not on Forgejo, or its PR closed unmerged): only the reader's
@@ -3540,6 +3551,24 @@ mod goal_status_tests {
         );
         assert!(
             out.ends_with("waits on: the reader to close group 2\n"),
+            "{out}"
+        );
+        // Still in finish_group: it waits on CI and the review, not on the reader.
+        let finishing = GoalGroup {
+            n: 2,
+            state: "running".into(),
+            steps: vec![step("2.1", true)],
+            finishing: "ci".into(),
+            ..Default::default()
+        };
+        let out = goal_status(
+            &goal(vec![done.clone(), finishing]),
+            &[],
+            None,
+            &Default::default(),
+        );
+        assert!(
+            out.ends_with("waits on: group 2's finish_group: the PR's CI and the AI review (it returns when both are done)\n"),
             "{out}"
         );
         let open = GoalGroup {
