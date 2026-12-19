@@ -392,6 +392,29 @@ async fn one_per_repository_the_next_starts_when_the_last_group_closes_and_repos
     );
 }
 
+/// A goal the reader set up for an issue queued further down doesn't hold the head: the head starts (it waited for
+/// good, as the queue did on 2026-12-18).
+#[tokio::test]
+async fn a_goal_set_up_for_a_later_queued_issue_doesnt_hold_the_head() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
+    crate::goals::repository(&a);
+    let first = issue(&a, true).await;
+    let later = issue(&a, true).await;
+    // Set up and approved by the reader: its setup session is over, its goal ready.
+    let (_, session) = start_setup(&a, &later).await;
+    through_plan_with(&a, &session, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    for id in [&first, &later] {
+        ready(&a, id).await;
+        a.ok("WorkService/AddWork", json!({ "issueId": id })).await;
+    }
+    control(&a, &first, "WORK_CONTROL_STARTED").await;
+    assert_eq!(
+        item_until(&a, &first, |i| i.0 == "running").await.0,
+        "running"
+    );
+}
+
 /// 28e7c740: an issue whose goal the reader set up is queued, and when its turn comes the queue runs that goal (no
 /// second setup, no agent taken), starting its group 1 once the plan is approved.
 #[tokio::test]

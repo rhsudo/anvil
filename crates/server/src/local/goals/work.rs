@@ -1936,12 +1936,13 @@ impl GoalsServer {
     }
 
     /// Whether a repository runs a goal: a queued one, or any goal in setup or ready not [`FINISHED`] for the queue. A
-    /// goal set up ahead (its issue still queued) runs nothing yet.
+    /// goal set up for an issue or lane still queued (ahead by the queue, or by the reader) runs nothing yet.
     async fn repository_busy(&self, cwd: &str) -> Result<bool, sqlx::Error> {
         let sql = format!(
             "SELECT EXISTS (SELECT 1 FROM work_queue WHERE cwd = ?1 AND state = ?2) OR EXISTS (\
              SELECT 1 FROM goals g WHERE g.cwd = ?3 AND g.progress IN (?5, ?6) AND NOT {FINISHED} \
              AND NOT EXISTS (SELECT 1 FROM work_queue x WHERE x.goal_id = g.id AND x.state = ?4) \
+             AND NOT EXISTS (SELECT 1 FROM work_queue x WHERE x.issue_id = g.issue_id AND x.state = ?4) \
              AND NOT EXISTS (SELECT 1 FROM work_queue x WHERE x.lane_id = g.lane_id AND x.state = ?4))"
         );
         sqlx::query_scalar(&sql)
