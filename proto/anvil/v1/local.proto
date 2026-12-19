@@ -99,7 +99,7 @@ message RemotePush {
 }
 
 message RunLocalChecksRequest {
-  // A folder of the repository and the Local PR's number.
+  // A folder of the repository and the Local PR's number; 0 runs the folder's working tree as `git status` shows it.
   string path = 1;
   uint32 number = 2;
 }
@@ -111,6 +111,7 @@ message RunLocalChecksResponse {
 
 message StopLocalChecksRequest {
   string path = 1;
+  // The Local PR's number; 0 stops the folder's working-tree run.
   uint32 number = 2;
 }
 

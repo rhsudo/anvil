@@ -6,7 +6,7 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { local, pr } from '#lib/api.ts';
 	import { btn, toneText } from '@anvil/design-system';
-	import type { CheckStep, GetChecksResponse, GetJobLogResponse, PrCheck } from '../client/anvil/v1/pr_pb.ts';
+	import { LocalRunState, type CheckStep, type GetChecksResponse, type GetJobLogResponse, type PrCheck } from '../client/anvil/v1/pr_pb.ts';
 	import type { PrRef } from '#lib/review.svelte.ts';
 
 	let {
@@ -49,11 +49,14 @@
 	let checks = $state<GetChecksResponse>();
 	let error = $state('');
 	let retry = $state(0);
+	// Run and Stop close the tab's streams while they are on their way: a browser allows six connections to Anvil, each
+	// stream holds one, and a page with Guide, Review and a live log would leave Stop waiting for a free one.
+	let acting = $state(false);
 	$effect(() => {
 		const ref = prRef;
 		void updatedAt;
 		void retry;
-		if (!open) return;
+		if (!open || acting) return;
 		error = '';
 		return follow(
 			(signal) => pr.watchChecks({ pr: ref }, { signal }),
@@ -66,7 +69,6 @@
 	});
 
 	// A Local PR's checks are Anvil's own runs (act in containers): the reader runs them again, or stops them.
-	let acting = $state(false);
 	let actError = $state('');
 	async function act(run: boolean) {
 		const l = prRef.local;
@@ -77,7 +79,8 @@
 			const at = { path: l.path, number: prRef.index };
 			if (run) {
 				const r = await local.runLocalChecks(at);
-				if (!r.ran) actError = 'This head has no workflow files (.forgejo/workflows or .github/workflows): there is nothing to run.';
+				if (!r.ran)
+					actError = `${folder ? 'These files have' : 'This head has'} no workflow files (.forgejo/workflows or .github/workflows): there is nothing to run.`;
 			} else await local.stopLocalChecks(at);
 			retry++;
 		} catch (e) {
@@ -86,6 +89,18 @@
 			acting = false;
 		}
 	}
+
+	// A local review (Local changes): the folder's working tree, number 0. Its run's state comes from the server.
+	const folder = $derived(prRef.index === 0 && !!prRef.local);
+	const runState = $derived(checks?.runState ?? LocalRunState.UNSPECIFIED);
+	/** Stop while a run is queued (no job yet) or running. */
+	const live = $derived(!!checks && (checks.running > 0 || runState === LocalRunState.QUEUED || runState === LocalRunState.RUNNING));
+	const runLine: Partial<Record<LocalRunState, string>> = {
+		[LocalRunState.QUEUED]: 'Queued: it starts when the run ahead of it ends.',
+		[LocalRunState.STOPPED]: 'Stopped: this run was stopped before it finished.',
+		[LocalRunState.INTERRUPTED]: 'Interrupted: Anvil stopped while this run was queued or running.',
+		[LocalRunState.NO_JOBS]: 'No jobs: the workflows have none for this event.'
+	};
 
 	// No filters: the server lists failing checks first, then running ones (crates/core/src/pr/checks.rs).
 	const listed = $derived(checks?.checks ?? []);
@@ -119,7 +134,7 @@
 	let log = $state<GetJobLogResponse>();
 	let stepLogs = $state<Record<number, string>>({});
 	let logError = $state('');
-	const logKey = $derived(open && check?.kind === 'actions' ? `${check.jobId}:${check.attempt}` : '');
+	const logKey = $derived(open && !acting && check?.kind === 'actions' ? `${check.jobId}:${check.attempt}` : '');
 	$effect(() => {
 		const [ref, key] = [prRef, logKey];
 		void retry;
@@ -256,11 +271,13 @@
 <div class="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="checks">
 	{#if prRef.local}
 		<div class="mb-3 flex flex-wrap items-center gap-3">
-			{#if checks && checks.running > 0}
+			{#if live}
 				<button type="button" class={btn()} disabled={acting} onclick={() => act(false)}>Stop</button>
 			{:else}
-				<button type="button" class={btn()} disabled={acting} onclick={() => act(true)}>Run checks</button>
+				<button type="button" class={btn()} disabled={acting} onclick={() => act(true)}>{checks?.stale ? 'Run again' : 'Run checks'}</button>
 			{/if}
+			{#if checks?.stale}<p class="m-0 text-[13px] text-muted-foreground" role="status">Ran on an earlier state of the files.</p>{/if}
+			{#if runLine[runState]}<p class="m-0 text-[13px] text-muted-foreground" role="status" data-testid="run-state">{runLine[runState]}</p>{/if}
 			{#if actError}<p class="m-0 text-[13px] text-[var(--ds-danger)]" role="alert">{actError}</p>{/if}
 		</div>
 	{/if}
@@ -271,7 +288,14 @@
 	{:else if !checks}
 		<p class="m-5 text-[13px] text-muted-foreground" role="status">Loading checks…</p>
 	{:else if !checks.checks.length && !checks.superseded.length}
-		<p class="m-5 text-[13px] text-muted-foreground">No checks reported for this commit.</p>
+		{#if checks.warning}<p class="mx-5 mt-3 text-[13px] text-muted-foreground" role="status">{checks.warning}</p>{/if}
+		<p class="m-5 text-[13px] text-muted-foreground">
+			{folder && !checks.headSha
+				? "No checks have run on these files yet. Run checks runs the repository's workflows on the working tree."
+				: folder
+					? 'No checks reported for these files.'
+					: 'No checks reported for this commit.'}
+		</p>
 	{:else}
 		{#if checks.warning}<p class="mx-5 mt-3 text-[13px] text-muted-foreground" role="status">{checks.warning}</p>{/if}
 		<div class="min-h-0 flex-1 overflow-auto overscroll-contain pb-4">

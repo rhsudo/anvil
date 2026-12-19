@@ -40,6 +40,9 @@ const POLL_EVERY: Duration = Duration::from_secs(10);
 /// Runs the workflows of a Local PR's head at `sha` (in `repo`, its main checkout): the run's id, or none when the
 /// commit has no workflow files. A newer run for the PR stops its older one. Refused, with nothing recorded, when act
 /// or Docker is missing.
+///
+/// With `folder` set (a worktree's top level, `number` 0), the run is the folder's working tree as `git status` shows
+/// it: `sha` and `tree` are left empty and filled from a snapshot of it, taken off the loop.
 pub struct Run {
     pub repo: String,
     pub number: u64,
@@ -47,11 +50,28 @@ pub struct Run {
     pub base: String,
     pub title: String,
     pub sha: String,
+    /// The worktree's top level for a folder's run; empty for a Local PR's.
+    pub folder: String,
+    /// The snapshot's tree for a folder's run.
+    pub tree: String,
 }
-/// Stops the PR's queued and running runs.
+/// Stops the PR's (or, with `folder` set, the folder's) queued and running runs.
 pub struct Stop {
     pub repo: String,
     pub number: u64,
+    pub folder: String,
+}
+/// The newest run of a folder's working tree. None when the folder has had no run. Never starts one.
+pub struct Latest {
+    pub repo: String,
+    pub folder: String,
+}
+/// `Latest`'s answer: the run's commit, whether the files have changed since (stale), and its state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LatestRun {
+    pub sha: String,
+    pub stale: bool,
+    pub state: RunState,
 }
 /// What the checks at `sha` mean for a merge.
 pub struct AtHead {
@@ -113,6 +133,7 @@ pub mod msg {
         Run => Result<Option<i64>, AppError>, timeout = INFINITY;
         Enqueue => Result<Option<i64>, AppError>;
         Stop => Result<(), AppError>;
+        Latest => Result<Option<LatestRun>, AppError>, timeout = INFINITY;
         AtHead => Result<HeadChecks, AppError>, timeout = INFINITY;
         HeadAt => Result<HeadChecks, AppError>;
         Runs => Result<Vec<Value>, AppError>;
@@ -159,6 +180,7 @@ struct Current {
     id: i64,
     repo: String,
     number: u64,
+    folder: String,
     stopped: bool,
     /// Sent: stop. Dropped (Anvil stopping): kill.
     stop: Option<oneshot::Sender<()>>,
@@ -231,6 +253,8 @@ impl GenServer for LocalChecks {
         }
         let clones = gone.into_iter().map(|(_, c)| c).collect();
         tokio::spawn(clean_up(clones, jobs));
+        // Temporary indexes a stopped Anvil left behind.
+        let _ = std::fs::remove_dir_all(snapshots(&dir));
         me.send_after(POLL_EVERY, Info::Tick);
         Ok(Self {
             pool,
@@ -294,7 +318,6 @@ fn iso(ms: i64) -> String {
 
 /// The folder of workflow files at `sha`: `.forgejo/workflows` wins over `.github/workflows`.
 async fn workflows_at(repo: &str, sha: &str) -> Option<&'static str> {
-    const DIRS: [&str; 2] = [".forgejo/workflows", ".github/workflows"];
     // With the trailing slash, ls-tree lists a folder's files rather than the folder.
     let args = [
         "ls-tree",
@@ -304,7 +327,12 @@ async fn workflows_at(repo: &str, sha: &str) -> Option<&'static str> {
         ".forgejo/workflows/",
         ".github/workflows/",
     ];
-    let out = crate::local::git_text(repo, &args).await.ok()?;
+    workflows_in(&crate::local::git_text(repo, &args).await.ok()?)
+}
+
+/// The workflows' folder in `ls-tree --name-only <tree> -- .forgejo/workflows/ .github/workflows/`'s output.
+fn workflows_in(out: &str) -> Option<&'static str> {
+    const DIRS: [&str; 2] = [".forgejo/workflows", ".github/workflows"];
     DIRS.into_iter().find(|d| {
         out.lines().any(|l| {
             l.strip_prefix(*d)
@@ -346,9 +374,14 @@ async fn docker(cwd: &str, args: &[&str]) -> (bool, String) {
 /// What a run needs, found off the loop: none when the commit has no workflow files; why not when act or Docker is
 /// missing.
 async fn ready(repo: &str, sha: &str) -> Result<Option<Ready>, String> {
-    let Some(workflows) = workflows_at(repo, sha).await else {
-        return Ok(None);
-    };
+    match workflows_at(repo, sha).await {
+        Some(workflows) => tools(repo, workflows).await.map(Some),
+        None => Ok(None),
+    }
+}
+
+/// act and Docker, for workflows found: why not when either is missing.
+async fn tools(repo: &str, workflows: &'static str) -> Result<Ready, String> {
     if !on_path("act") {
         return Err("act is not installed: it is not on Anvil's PATH.".into());
     }
@@ -370,10 +403,139 @@ async fn ready(repo: &str, sha: &str) -> Result<Option<Ready>, String> {
         h if h.starts_with("unix://") || h.starts_with("tcp://") => h.to_owned(),
         _ => std::env::var("DOCKER_HOST").unwrap_or_default(),
     };
-    Ok(Some(Ready {
+    Ok(Ready {
         workflows,
         docker_host,
-    }))
+    })
+}
+
+/// Where folder snapshots' temporary indexes go: Anvil's own data folder, never the repository's `.git`.
+fn snapshots(dir: &Path) -> PathBuf {
+    dir.join("local-checks").join("snapshots")
+}
+
+/// The working tree of `folder` as `git status` shows it (tracked changes and untracked files that aren't ignored)
+/// written as a tree, and with `commit` a commit of it on HEAD: `(commit, tree)`. The folder's index, refs and files are
+/// untouched: the temporary index in `scratch` is removed on every path. Only a commit (a Run) writes objects to the
+/// repository; without one (the stale check, on every read) they go to a temporary object folder, removed with it.
+async fn snapshot(folder: &str, scratch: &Path, commit: bool) -> Result<Snapshot, AppError> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    tokio::fs::create_dir_all(scratch)
+        .await
+        .map_err(|e| AppError::Precondition(format!("Could not make a temporary index: {e}")))?;
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let index = scratch.join(format!("{}-{n}", std::process::id()));
+    let objects = index.with_extension("objects");
+    if !commit {
+        tokio::fs::create_dir_all(&objects).await.map_err(|e| {
+            AppError::Precondition(format!("Could not make a temporary object folder: {e}"))
+        })?;
+    }
+    let made = snapshot_with(folder, &index, (!commit).then_some(&*objects)).await;
+    let _ = tokio::fs::remove_file(&index).await;
+    let _ = tokio::fs::remove_file(index.with_extension("lock")).await;
+    let _ = tokio::fs::remove_dir_all(&objects).await;
+    made
+}
+
+/// With `objects`, the tree only, its objects written there (the repository's read as alternates); without, a commit too.
+async fn snapshot_with(
+    folder: &str,
+    index: &Path,
+    objects: Option<&Path>,
+) -> Result<Snapshot, AppError> {
+    use crate::local::{commit_of, git_text, git_with_index};
+    let head = commit_of(folder, "HEAD").await;
+    let (own_objects, temp_objects);
+    let env: &[(&str, &str)] = match objects {
+        Some(dir) => {
+            own_objects = git_text(
+                folder,
+                &[
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-path",
+                    "objects",
+                ],
+            )
+            .await?;
+            temp_objects = dir.to_str().ok_or_else(|| {
+                AppError::Precondition("The temporary object folder's path is not UTF-8.".into())
+            })?;
+            &[
+                ("GIT_OBJECT_DIRECTORY", temp_objects),
+                ("GIT_ALTERNATE_OBJECT_DIRECTORIES", own_objects.as_str()),
+            ]
+        }
+        None => &[],
+    };
+    let own = git_text(
+        folder,
+        &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+    )
+    .await?;
+    // A copy of the folder's index keeps `add` to the changed files; one it can't read (a split or sparse index) is
+    // rebuilt from HEAD instead, slower but the same tree.
+    let copied = tokio::fs::copy(&own, index).await.is_ok();
+    if !copied
+        || git_with_index(folder, index, &["add", "-A"], env)
+            .await
+            .is_err()
+    {
+        let _ = tokio::fs::remove_file(index).await;
+        if head.is_some() {
+            git_with_index(folder, index, &["read-tree", "HEAD"], env).await?;
+        }
+        git_with_index(folder, index, &["add", "-A"], env).await?;
+    }
+    let tree = git_with_index(folder, index, &["write-tree"], env).await?;
+    let listed = git_with_index(
+        folder,
+        index,
+        &[
+            "ls-tree",
+            "--name-only",
+            &tree,
+            "--",
+            ".forgejo/workflows/",
+            ".github/workflows/",
+        ],
+        env,
+    )
+    .await?;
+    let workflows = workflows_in(&listed);
+    if objects.is_some() || workflows.is_none() {
+        return Ok(Snapshot {
+            sha: String::new(),
+            tree,
+            workflows,
+        });
+    }
+    let mut args = vec!["commit-tree", "--no-gpg-sign", "-m", "Local changes"];
+    if let Some(h) = &head {
+        args.extend(["-p", h.as_str()]);
+    }
+    args.push(&tree);
+    let who = [
+        ("GIT_AUTHOR_NAME", "Anvil"),
+        ("GIT_AUTHOR_EMAIL", "anvil@localhost"),
+        ("GIT_COMMITTER_NAME", "Anvil"),
+        ("GIT_COMMITTER_EMAIL", "anvil@localhost"),
+    ];
+    let sha = git_with_index(folder, index, &args, &who).await?;
+    Ok(Snapshot {
+        sha,
+        tree,
+        workflows,
+    })
+}
+
+/// A folder's snapshot: its commit (empty when none was asked for or it has no workflow files), its tree, and its
+/// workflows' folder.
+struct Snapshot {
+    sha: String,
+    tree: String,
+    workflows: Option<&'static str>,
 }
 
 /// Removes interrupted runs' clones (and their event files) and their recorded jobs' containers and volumes.
@@ -645,8 +807,8 @@ impl LocalChecks {
             actor: Actor::System("anvil"),
             body: format!(
                 "Local checks run this repository's workflows in containers through act, never on this Mac, and \
-                 could not reach them, so nothing ran and the PR's merge waits on its checks. Start Docker (`colima \
-                 start`), or install act, then run them again from the PR's Checks tab.\n\n```\n{}\n```",
+                 could not reach them, so nothing ran (a Local PR's merge waits on its checks). Start Docker \
+                 (`colima start`), or install act, then run them again from the Checks tab.\n\n```\n{}\n```",
                 why.trim()
             ),
             tags: vec![],
@@ -678,9 +840,11 @@ impl LocalChecks {
         let Some(ready) = ready else {
             return Ok(None);
         };
-        self.stop_pr(&r.repo, r.number, RunState::Stopped).await?;
+        self.stop_pr(&r.repo, r.number, &r.folder, RunState::Stopped)
+            .await?;
         let id = sqlx::query(
-            "INSERT INTO local_check_runs (repo_path, sha, number, head, base, title, state) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO local_check_runs (repo_path, sha, number, head, base, title, state, folder, tree) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&r.repo)
         .bind(&r.sha)
@@ -689,6 +853,8 @@ impl LocalChecks {
         .bind(&r.base)
         .bind(&r.title)
         .bind(RunState::Queued.as_str())
+        .bind(&r.folder)
+        .bind(&r.tree)
         .execute(&self.pool)
         .await?
         .last_insert_rowid();
@@ -719,6 +885,7 @@ impl LocalChecks {
             id: p.id,
             repo: p.run.repo.clone(),
             number: p.run.number,
+            folder: p.run.folder.clone(),
             stopped: false,
             stop: Some(tx),
             jobs: vec![],
@@ -735,12 +902,18 @@ impl LocalChecks {
         Ok(())
     }
 
-    /// Stops the PR's queued and running runs, recorded as `state`: Stopped when the reader or a newer run stopped them,
-    /// Interrupted when the PR closed or merged, so a reopen runs its head again.
-    async fn stop_pr(&mut self, repo: &str, number: u64, state: RunState) -> Result<(), AppError> {
+    /// Stops the PR's (or the folder's) queued and running runs, recorded as `state`: Stopped when the reader or a newer
+    /// run stopped them, Interrupted when the PR closed or merged, so a reopen runs its head again.
+    async fn stop_pr(
+        &mut self,
+        repo: &str,
+        number: u64,
+        folder: &str,
+        state: RunState,
+    ) -> Result<(), AppError> {
         let (gone, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.queue)
             .into_iter()
-            .partition(|p| p.run.repo == repo && p.run.number == number);
+            .partition(|p| p.run.repo == repo && p.run.number == number && p.run.folder == folder);
         self.queue = keep.into();
         for p in gone {
             self.set_run(p.id, state).await?;
@@ -749,7 +922,7 @@ impl LocalChecks {
         let Some(cur) = self
             .current
             .as_mut()
-            .filter(|c| c.repo == repo && c.number == number && !c.stopped)
+            .filter(|c| c.repo == repo && c.number == number && c.folder == folder && !c.stopped)
         else {
             return Ok(());
         };
@@ -947,6 +1120,8 @@ impl LocalChecks {
                     base: base.clone(),
                     title: title.clone(),
                     sha,
+                    folder: String::new(),
+                    tree: String::new(),
                 });
             }
         }
@@ -1028,10 +1203,28 @@ impl LocalChecks {
 }
 
 impl HandleCall<Run> for LocalChecks {
-    async fn handle_call(&mut self, r: Run, me: &Ctx<Self>) -> Reply<Self, Run> {
+    async fn handle_call(&mut self, mut r: Run, me: &Ctx<Self>) -> Reply<Self, Run> {
         let me = me.handle();
+        let scratch = snapshots(&self.dir);
         Reply::off(async move {
-            let ready = ready(&r.repo, &r.sha).await;
+            let ready = if r.folder.is_empty() {
+                ready(&r.repo, &r.sha).await
+            } else {
+                // Nothing is written to the repository until the run will go: the workflows are read from a tree in
+                // a temporary object folder, then act and Docker are checked, then the snapshot is committed.
+                match snapshot(&r.folder, &scratch, false).await?.workflows {
+                    None => Ok(None),
+                    Some(w) => match tools(&r.repo, w).await {
+                        Err(why) => Err(why),
+                        Ok(ready) => {
+                            let s = snapshot(&r.folder, &scratch, true).await?;
+                            (r.sha, r.tree) = (s.sha, s.tree);
+                            // The files may have changed between the two: the committed snapshot decides.
+                            Ok(s.workflows.map(|workflows| Ready { workflows, ..ready }))
+                        }
+                    },
+                }
+            };
             me.send(Enqueue { run: r, ready }).await.map_err(down)?
         })
     }
@@ -1045,7 +1238,37 @@ impl HandleCall<Enqueue> for LocalChecks {
 
 impl HandleCall<Stop> for LocalChecks {
     async fn handle_call(&mut self, s: Stop, _: &Ctx<Self>) -> Reply<Self, Stop> {
-        Reply::now(self.stop_pr(&s.repo, s.number, RunState::Stopped).await)
+        Reply::now(
+            self.stop_pr(&s.repo, s.number, &s.folder, RunState::Stopped)
+                .await,
+        )
+    }
+}
+
+impl HandleCall<Latest> for LocalChecks {
+    async fn handle_call(&mut self, l: Latest, _: &Ctx<Self>) -> Reply<Self, Latest> {
+        let row: Result<Option<(String, String, String)>, _> = sqlx::query_as(
+            "SELECT sha, tree, state FROM local_check_runs WHERE repo_path = ? AND folder = ? ORDER BY id DESC LIMIT 1",
+        )
+        .bind(&l.repo)
+        .bind(&l.folder)
+        .fetch_optional(&self.pool)
+        .await;
+        let (sha, tree, state) = match row {
+            Ok(Some(r)) => r,
+            Ok(None) => return Reply::now(Ok(None)),
+            Err(e) => return Reply::now(Err(e.into())),
+        };
+        let scratch = snapshots(&self.dir);
+        Reply::off(async move {
+            let now = snapshot(&l.folder, &scratch, false).await?;
+            Ok(Some(LatestRun {
+                sha,
+                stale: now.tree != tree,
+                // The table holds only what `as_str` wrote.
+                state: RunState::parse(&state).unwrap_or(RunState::Interrupted),
+            }))
+        })
     }
 }
 
@@ -1138,7 +1361,10 @@ impl HandleCast<Watch> for LocalChecks {
 impl HandleCast<Unwatch> for LocalChecks {
     async fn handle_cast(&mut self, u: Unwatch, _: &Ctx<Self>) -> Flow {
         self.watched.remove(&(u.repo.clone(), u.number));
-        if let Err(e) = self.stop_pr(&u.repo, u.number, RunState::Interrupted).await {
+        if let Err(e) = self
+            .stop_pr(&u.repo, u.number, "", RunState::Interrupted)
+            .await
+        {
             eprintln!("anvil: local checks: stopping #{} failed: {e:?}", u.number);
         }
         Flow::Continue

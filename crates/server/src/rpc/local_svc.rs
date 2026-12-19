@@ -28,6 +28,43 @@ impl LocalSvc {
         }
         Ok(repos)
     }
+
+    /// Runs a folder's working tree (number 0): its runs are keyed by the worktree's top level, and the snapshot is
+    /// taken by the run itself.
+    async fn run_folder_checks(&self, path: &str) -> ServiceResult<RunLocalChecksResponse> {
+        let folder = crate::local::top_level(path).await.map_err(app_error)?;
+        let repo = crate::local::prs::main_checkout(&folder)
+            .await
+            .map_err(app_error)?;
+        let head = crate::local::git_text(&folder, &["symbolic-ref", "-q", "--short", "HEAD"])
+            .await
+            .ok()
+            .filter(|b| !b.is_empty())
+            .unwrap_or_else(|| "HEAD".into());
+        // The base only names `origin/<base>` in the run's event: a folder without a local default branch still runs.
+        let base = crate::local::local_default_branch(&folder)
+            .await
+            .unwrap_or_default();
+        let ran = self
+            .local_checks
+            .send(crate::local::checks::Run {
+                repo,
+                number: 0,
+                head,
+                base,
+                title: "Local changes".into(),
+                sha: String::new(),
+                folder,
+                tree: String::new(),
+            })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(RunLocalChecksResponse {
+            ran: ran.is_some(),
+            ..Default::default()
+        })
+    }
 }
 
 fn local_of(l: Option<&LocalRef>) -> Result<local::LocalRef, ConnectError> {
@@ -151,6 +188,9 @@ impl LocalService for LocalSvc {
         request: ServiceRequest<'_, RunLocalChecksRequest>,
     ) -> ServiceResult<RunLocalChecksResponse> {
         let r = request.to_owned_message();
+        if r.number == 0 {
+            return self.run_folder_checks(r.path.trim()).await;
+        }
         let repo = crate::local::prs::main_checkout(r.path.trim())
             .await
             .map_err(app_error)?;
@@ -175,6 +215,8 @@ impl LocalService for LocalSvc {
                 base: pr.base,
                 title: pr.title,
                 sha,
+                folder: String::new(),
+                tree: String::new(),
             })
             .await
             .map_err(unavailable)?
@@ -191,6 +233,14 @@ impl LocalService for LocalSvc {
         request: ServiceRequest<'_, StopLocalChecksRequest>,
     ) -> ServiceResult<StopLocalChecksResponse> {
         let r = request.to_owned_message();
+        // Number 0 is the folder's working tree: its runs are keyed by the worktree's top level.
+        let folder = if r.number == 0 {
+            crate::local::top_level(r.path.trim())
+                .await
+                .map_err(app_error)?
+        } else {
+            String::new()
+        };
         let repo = crate::local::prs::main_checkout(r.path.trim())
             .await
             .map_err(app_error)?;
@@ -198,6 +248,7 @@ impl LocalService for LocalSvc {
             .send(crate::local::checks::Stop {
                 repo,
                 number: u64::from(r.number),
+                folder,
             })
             .await
             .map_err(unavailable)?

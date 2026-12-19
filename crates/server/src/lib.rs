@@ -406,6 +406,7 @@ pub fn app(actors: &Actors) -> Router {
     .register(connect);
     let connect = Arc::new(rpc::PrSvc {
         actor: actors.pr.clone(),
+        local_checks: actors.local_checks.clone(),
     })
     .register(connect);
     let connect = Arc::new(rpc::TerminalSvc {

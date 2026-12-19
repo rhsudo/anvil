@@ -145,6 +145,34 @@ pub(crate) async fn git(cwd: &str, args: &[&str]) -> Result<Vec<u8>, AppError> {
 
 /// As `git`, with its exit status and stderr for the caller to read.
 pub(crate) async fn git_output(cwd: &str, args: &[&str]) -> Result<std::process::Output, AppError> {
+    git_output_env(cwd, args, &[]).await
+}
+
+/// As `git`, with `GIT_INDEX_FILE` set to `index` (a temporary index, never the repository's own) and these variables
+/// set on top: the command's trimmed output.
+pub(crate) async fn git_with_index(
+    cwd: &str,
+    index: &std::path::Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Result<String, AppError> {
+    let index = index
+        .to_str()
+        .ok_or_else(|| AppError::Precondition("The temporary index's path is not UTF-8.".into()))?;
+    let mut all = vec![("GIT_INDEX_FILE", index)];
+    all.extend_from_slice(env);
+    let out = git_output_env(cwd, args, &all).await?;
+    if !out.status.success() {
+        return Err(git_failed(args, &out.stderr));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
+async fn git_output_env(
+    cwd: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> Result<std::process::Output, AppError> {
     let mut cmd = Command::new("git");
     cmd.current_dir(cwd)
         .args([
@@ -178,6 +206,7 @@ pub(crate) async fn git_output(cwd: &str, args: &[&str]) -> Result<std::process:
     ] {
         cmd.env_remove(v);
     }
+    cmd.envs(env.iter().copied());
     // A reader's own SSH command wins; otherwise a fetch never waits on a passphrase prompt.
     if std::env::var_os("GIT_SSH_COMMAND").is_none() {
         cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");

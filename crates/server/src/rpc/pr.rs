@@ -1,4 +1,5 @@
 use super::*;
+use anvil_core::local::checks::RunState;
 
 /// How often a stream reads again: while something runs, and otherwise.
 const LIVE_EVERY: Duration = Duration::from_secs(2);
@@ -15,6 +16,96 @@ struct Following {
 
 pub struct PrSvc {
     pub actor: Handle<PrActor>,
+    pub local_checks: Handle<crate::local::checks::LocalChecks>,
+}
+
+/// What a checks read names: the repository and number, the commit (empty: the PR's head) and, for a local review,
+/// whether its run is stale.
+struct ChecksAt {
+    repo: String,
+    number: u64,
+    sha: String,
+    stale: bool,
+    /// A folder run's state; none for a PR.
+    state: Option<RunState>,
+}
+
+/// The wire's state for a folder run's.
+fn run_state_wire(s: Option<RunState>) -> LocalRunState {
+    match s {
+        None => LocalRunState::LOCAL_RUN_STATE_UNSPECIFIED,
+        Some(RunState::Queued) => LocalRunState::LOCAL_RUN_STATE_QUEUED,
+        Some(RunState::Running) => LocalRunState::LOCAL_RUN_STATE_RUNNING,
+        Some(RunState::Finished) => LocalRunState::LOCAL_RUN_STATE_FINISHED,
+        Some(RunState::Stopped) => LocalRunState::LOCAL_RUN_STATE_STOPPED,
+        Some(RunState::Interrupted) => LocalRunState::LOCAL_RUN_STATE_INTERRUPTED,
+        Some(RunState::NoJobs) => LocalRunState::LOCAL_RUN_STATE_NO_JOBS,
+    }
+}
+
+/// A PR's checks, or a local review's (index 0): the folder's newest working-tree run, read through the Local forge.
+/// None: the folder has had no run. Reading never starts one.
+async fn checks_at(
+    local_checks: &Handle<crate::local::checks::LocalChecks>,
+    pr: Option<&PrRef>,
+) -> Result<Option<ChecksAt>, ConnectError> {
+    let Some(l) = pr
+        .filter(|p| p.index == 0)
+        .and_then(|p| p.local.as_option())
+    else {
+        let (repo, number) = forge_ref(pr)?;
+        return Ok(Some(ChecksAt {
+            repo,
+            number,
+            sha: String::new(),
+            stale: false,
+            state: None,
+        }));
+    };
+    local_pr_key(l)?;
+    let folder = crate::local::top_level(l.path.trim_end_matches('/'))
+        .await
+        .map_err(app_error)?;
+    let main = crate::local::prs::main_checkout(&folder)
+        .await
+        .map_err(app_error)?;
+    let latest = local_checks
+        .send(crate::local::checks::Latest {
+            repo: main.clone(),
+            folder,
+        })
+        .await
+        .map_err(unavailable)?
+        .map_err(app_error)?;
+    Ok(latest.map(|l| ChecksAt {
+        repo: crate::forge::local::repo_key(&main),
+        number: 0,
+        sha: l.sha,
+        stale: l.stale,
+        state: Some(l.state),
+    }))
+}
+
+/// The checks at `at`, or none for a folder with no run yet.
+async fn read_checks(
+    actor: &Handle<PrActor>,
+    at: Option<ChecksAt>,
+) -> Result<GetChecksResponse, ConnectError> {
+    let Some(at) = at else {
+        return Ok(GetChecksResponse::default());
+    };
+    let mut checks = actor
+        .send(GetChecks {
+            repo: at.repo,
+            number: at.number,
+            sha: at.sha,
+        })
+        .await
+        .map_err(unavailable)?
+        .map_err(app_error)?;
+    checks.stale = at.stale;
+    checks.run_state = run_state_wire(at.state).into();
+    Ok(checks)
 }
 
 /// `owner/name` and the index, refusing what cannot name a repository.
@@ -260,18 +351,12 @@ impl PrService for PrSvc {
         _: RequestContext,
         request: ServiceRequest<'_, GetChecksRequest>,
     ) -> ServiceResult<GetChecksResponse> {
-        let (repo, number) = forge_ref(request.to_owned_message().pr.as_option())?;
-        let response = self
-            .actor
-            .send(GetChecks {
-                repo,
-                number,
-                sha: String::new(),
-            })
-            .await
-            .map_err(unavailable)?
-            .map_err(app_error)?;
-        Response::ok(response)
+        let at = checks_at(
+            &self.local_checks,
+            request.to_owned_message().pr.as_option(),
+        )
+        .await?;
+        Response::ok(read_checks(&self.actor, at).await?)
     }
 
     async fn get_job_log(
@@ -280,7 +365,11 @@ impl PrService for PrSvc {
         request: ServiceRequest<'_, GetJobLogRequest>,
     ) -> ServiceResult<GetJobLogResponse> {
         let r = request.to_owned_message();
-        let (repo, number) = forge_ref(r.pr.as_option())?;
+        let ChecksAt {
+            repo, number, sha, ..
+        } = checks_at(&self.local_checks, r.pr.as_option())
+            .await?
+            .ok_or_else(|| ConnectError::not_found("No local checks have run here."))?;
         let response = self
             .actor
             .send(GetJobLog {
@@ -290,7 +379,7 @@ impl PrService for PrSvc {
                 attempt: r.attempt,
                 checked: false,
                 skip: vec![],
-                sha: String::new(),
+                sha,
             })
             .await
             .map_err(unavailable)?
@@ -303,36 +392,42 @@ impl PrService for PrSvc {
         _: RequestContext,
         request: ServiceRequest<'_, WatchChecksRequest>,
     ) -> ServiceResult<ServiceStream<WatchChecksResponse>> {
-        let (repo, number) = forge_ref(request.to_owned_message().pr.as_option())?;
-        let actor = self.actor.clone();
+        let pr = request.to_owned_message().pr.into_option();
+        // Refused at once when the request names nothing readable.
+        checks_at(&self.local_checks, pr.as_ref()).await?;
+        let (actor, local_checks) = (self.actor.clone(), self.local_checks.clone());
         let stream = futures::stream::unfold(Some(Duration::ZERO), move |wait| {
-            let (actor, repo) = (actor.clone(), repo.clone());
+            let (actor, local_checks, pr) = (actor.clone(), local_checks.clone(), pr.clone());
             async move {
                 tokio::time::sleep(wait?).await;
-                let read = actor
-                    .send(GetChecks {
-                        repo,
-                        number,
-                        sha: String::new(),
-                    })
-                    .await;
-                Some(
-                    match read.map_err(unavailable).and_then(|r| r.map_err(app_error)) {
-                        Ok(checks) => {
-                            let next = if checks.running > 0 {
-                                LIVE_EVERY
-                            } else {
-                                IDLE_EVERY
-                            };
-                            let item = WatchChecksResponse {
-                                checks: checks.into(),
-                                ..Default::default()
-                            };
-                            (Ok(item), Some(next))
-                        }
-                        Err(e) => (Err(e), None),
-                    },
-                )
+                // A local review's newest run, and whether it is stale, read again on each tick.
+                let read = match checks_at(&local_checks, pr.as_ref()).await {
+                    Ok(at) => read_checks(&actor, at).await,
+                    Err(e) => Err(e),
+                };
+                Some(match read {
+                    Ok(checks) => {
+                        // A folder run queued behind another has no job yet, and is live all the same.
+                        let live = checks.run_state.as_known().is_some_and(|s| {
+                            matches!(
+                                s,
+                                LocalRunState::LOCAL_RUN_STATE_QUEUED
+                                    | LocalRunState::LOCAL_RUN_STATE_RUNNING
+                            )
+                        });
+                        let next = if checks.running > 0 || live {
+                            LIVE_EVERY
+                        } else {
+                            IDLE_EVERY
+                        };
+                        let item = WatchChecksResponse {
+                            checks: checks.into(),
+                            ..Default::default()
+                        };
+                        (Ok(item), Some(next))
+                    }
+                    Err(e) => (Err(e), None),
+                })
             }
         });
         Response::stream_ok(stream)
@@ -344,12 +439,16 @@ impl PrService for PrSvc {
         request: ServiceRequest<'_, WatchJobLogRequest>,
     ) -> ServiceResult<ServiceStream<WatchJobLogResponse>> {
         let r = request.to_owned_message();
-        let (repo, number) = forge_ref(r.pr.as_option())?;
+        let ChecksAt {
+            repo, number, sha, ..
+        } = checks_at(&self.local_checks, r.pr.as_option())
+            .await?
+            .ok_or_else(|| ConnectError::not_found("No local checks have run here."))?;
         let (job_id, attempt) = (r.job_id, r.attempt);
         let actor = self.actor.clone();
         // Sends only the steps whose log changed; a finished step is not read again.
         let stream = futures::stream::unfold(Some(Following::default()), move |state| {
-            let (actor, repo) = (actor.clone(), repo.clone());
+            let (actor, repo, sha) = (actor.clone(), repo.clone(), sha.clone());
             async move {
                 let mut state = state?;
                 if state.checked {
@@ -363,7 +462,7 @@ impl PrService for PrSvc {
                         attempt,
                         checked: state.checked,
                         skip: state.done.clone(),
-                        sha: String::new(),
+                        sha,
                     })
                     .await;
                 let log = match read.map_err(unavailable).and_then(|r| r.map_err(app_error)) {
