@@ -4,6 +4,12 @@
 	import {
 		Badge,
 		Banner,
+		BarChart,
+		LineChart,
+		Donut,
+		Heatmap,
+		Sparkline,
+		StatTile,
 		Button,
 		Checkbox,
 		CheckboxField,
@@ -48,6 +54,17 @@
 	} from '../index.ts';
 	import StorySection from './StorySection.svelte';
 	import {
+		laneSlices,
+		pulseActive,
+		pulseDays,
+		pulseTotal,
+		speedPoints,
+		burnupDays,
+		burnupSeries,
+		stateSlices,
+		throughputBars,
+		throughputMerged,
+		weeks,
 		filterChips,
 		lanes,
 		paletteResults,
@@ -487,5 +504,60 @@
 		<Menu bind:open={menuOpen} items={menuItems} anchor={menuAnchor} />
 		<CommandPalette bind:open={paletteOpen} results={paletteResults} onSelect={() => {}} />
 		<Toast message={toastMessage} />
+	</StorySection>
+	<StorySection title="Stat tile" note="A big number with its label: plain, with a detail line, and linked to the page that lists its items.">
+		<div class="grid grid-cols-3 gap-3">
+			<StatTile label="Open" value={14} />
+			<StatTile label="PRs open" value={5} detail="2 wait on your review" />
+			<StatTile label="Needs you" value={3} detail="Open the inbox" href="#inbox" />
+		</div>
+	</StorySection>
+
+	<StorySection title="Bar chart" note="Issues created and closed per week as bars, PRs merged as a line on the same scale, with a legend; the data is also a table for screen readers. Empty, one week, and twelve.">
+		<div class="grid grid-cols-3 gap-6">
+			<BarChart label="Throughput, no data" categories={[]} bars={[]} />
+			<BarChart label="Throughput, one week" categories={['Week 1']} bars={[{ label: 'Created', values: [3] }]} />
+			<BarChart label="Throughput, 12 weeks" categories={weeks} bars={throughputBars} line={throughputMerged} />
+		</div>
+	</StorySection>
+
+	<StorySection title="Donut" note="Open issues as shares of a ring with each word and count; past five slices the rest fold into Other. Empty, one slice (a full ring), by state, and by lane.">
+		<div class="grid grid-cols-2 gap-6">
+			<Donut label="Open issues, none" slices={[]} />
+			<Donut label="Open issues, one state" slices={[{ label: 'Open', count: 6 }]} />
+			<Donut label="Open issues by state" slices={stateSlices} />
+			<Donut label="Open issues by lane" slices={laneSlices} />
+		</div>
+	</StorySection>
+
+	<StorySection title="Heatmap" note="Recorded events per day for 26 weeks, Monday first, with the total, the active days and a Less–More scale. Empty, one day, and 182 days.">
+		<div class="grid gap-6">
+			<Heatmap label="Pulse, no events" days={Array(182).fill(0)} firstWeekday={1} total={0} activeDays={0} />
+			<Heatmap label="Pulse, one day" days={[3]} firstWeekday={3} total={3} activeDays={1} />
+			<Heatmap
+				label="Pulse"
+				days={pulseDays}
+				firstWeekday={1}
+				total={pulseTotal}
+				activeDays={pulseActive}
+				dayLabel={(i) => `day ${i + 1}`}
+			/>
+		</div>
+	</StorySection>
+
+	<StorySection title="Line chart" note="Issues in scope and done per day as lines on one scale, with a legend; the data is also a table for screen readers. Empty, one day (flat lines), and 84 days.">
+		<div class="grid grid-cols-3 gap-6">
+			<LineChart label="Burnup, no data" categories={[]} series={[]} />
+			<LineChart label="Burnup, one day" categories={['Day 1']} series={[{ label: 'Scope', values: [4] }, { label: 'Done', values: [1] }]} />
+			<LineChart label="Burnup, 84 days" categories={burnupDays} series={burnupSeries} />
+		</div>
+	</StorySection>
+
+	<StorySection title="Sparkline" note="A small trend, its summary as its text alternative. Empty, one value (a flat line), and 30 days.">
+		<div class="grid grid-cols-3 gap-6">
+			<Sparkline label="Issue time to close, no data" values={[]} />
+			<Sparkline label="Issue time to close, one day" values={[12]} format={(v) => `${v}h`} />
+			<Sparkline label="Issue time to close" values={speedPoints} format={(v) => `${v}h`} />
+		</div>
 	</StorySection>
 </div>

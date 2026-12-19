@@ -346,3 +346,42 @@ export const paletteResults: PaletteResultData[] = [
 	{ id: 'refresh', label: 'Refresh the queue', group: 'Action', icon: 'refresh' },
 	{ id: 'palette', label: 'Keyboard shortcuts', group: 'Action', icon: 'command' }
 ];
+
+// The dashboard's charts: sample numbers, fixed (no randomness) so the gallery reads the same every time.
+const wave = (i: number, a: number, b: number) => Math.max(0, Math.round(a + b * Math.sin(i * 1.7) + (i % 3)));
+
+export const weeks = Array.from({ length: 12 }, (_, i) => `Week ${i + 1}`);
+export const throughputBars = [
+	{ label: 'Created', values: weeks.map((_, i) => wave(i, 5, 3)) },
+	{ label: 'Closed', values: weeks.map((_, i) => wave(i + 2, 4, 3)) }
+];
+export const throughputMerged = { label: 'Merged', values: weeks.map((_, i) => wave(i + 5, 3, 2)) };
+
+export const stateSlices = [
+	{ label: 'Open', count: 14 },
+	{ label: 'In progress', count: 4 },
+	{ label: 'Parked', count: 3 }
+];
+export const laneSlices = [
+	{ label: 'Inbox', count: 9 },
+	{ label: 'Goal lifecycle', count: 5 },
+	{ label: 'Review quality', count: 4 },
+	{ label: 'Terminal quality', count: 2 },
+	{ label: 'Finding things', count: 1 },
+	{ label: 'Ideas', count: 1 }
+];
+
+/** 182 days, oldest first, quiet at weekends; the first is a Monday. */
+export const pulseDays = Array.from({ length: 182 }, (_, i) => (i % 7 > 4 ? i % 2 : wave(i, 4, 4) * (i % 5 === 0 ? 0 : 1)));
+export const pulseTotal = pulseDays.reduce((n, d) => n + d, 0);
+export const pulseActive = pulseDays.filter((d) => d > 0).length;
+
+/** 30 daily medians of hours to close, 0 on days with none. */
+export const speedPoints = Array.from({ length: 30 }, (_, i) => (i % 4 === 3 ? 0 : wave(i, 20, 12)));
+
+/** 84 days of a burnup: scope grows in steps, done follows it. */
+export const burnupDays = Array.from({ length: 84 }, (_, i) => `Day ${i + 1}`);
+export const burnupSeries = [
+	{ label: 'Scope', values: burnupDays.map((_, i) => 6 + Math.floor(i / 10) * 2) },
+	{ label: 'Done', values: burnupDays.map((_, i) => Math.floor(i / 6)) }
+];

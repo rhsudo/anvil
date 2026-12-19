@@ -2,6 +2,7 @@
 //! (optional), the facts and the plan through Anvil's MCP tools; each waits on the shared proposal board for the
 //! reader, and every proposal and decision is kept as a stage. Close stores the approved plan's groups and steps.
 
+pub mod dashboard;
 mod describe;
 mod group;
 mod review;
@@ -537,6 +538,14 @@ impl Goals {
     pub async fn timings(&self, issue_id: &str) -> Result<Vec<Value>, AppError> {
         self.server
             .send(goal::Timings(issue_id.to_owned()))
+            .await
+            .map_err(down)?
+    }
+
+    /// The Overview dashboard's goal rows; its events since `since_ms`.
+    pub async fn dashboard(&self, since_ms: i64) -> Result<dashboard::Dashboard, AppError> {
+        self.server
+            .send(goal::Dashboard(since_ms))
             .await
             .map_err(down)?
     }
@@ -1512,6 +1521,8 @@ pub mod goal {
     pub struct SinceReport(pub i64);
     /// An issue's goals' timings (`timings`).
     pub struct Timings(pub String);
+    /// The Overview dashboard's rows, with the events since `.0`.
+    pub struct Dashboard(pub i64);
     pub struct ContactMerged {
         pub goal: String,
         pub session: String,
@@ -1617,6 +1628,7 @@ pub mod goal {
         Unanswered => Result<bool, AppError>;
         SinceReport => Result<crate::proto::anvil::v1::GetSinceReportResponse, AppError>;
         Timings => Result<Vec<Value>, AppError>;
+        Dashboard => Result<super::dashboard::Dashboard, AppError>, timeout = INFINITY;
         ContactMerged => Result<(), AppError>;
         MoveWork => Result<(), AppError>;
         RemoveWork => Result<(), AppError>;

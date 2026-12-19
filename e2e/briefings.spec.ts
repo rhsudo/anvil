@@ -87,6 +87,11 @@ async function signIn(page: Page) {
 
 test('Brief all briefs the queue and writes a daily briefing; a second click only writes the daily briefing', async ({ page }) => {
 	await signIn(page);
+	// The Overview's Briefing box before any briefing: its height stays when the daily briefing arrives.
+	await page.goto('/overview');
+	const box = page.getByTestId('briefing-box');
+	await expect(box).toContainText('No briefing yet.');
+	const empty = (await box.boundingBox())!.height;
 	await page.goto('/queue');
 	const rows = page.getByTestId('queue-row');
 	await expect(rows).toHaveCount(2);
@@ -99,6 +104,8 @@ test('Brief all briefs the queue and writes a daily briefing; a second click onl
 	await briefings.getByRole('link', { name: 'Briefing → Overview' }).click();
 	await expect(page.getByTestId('daily-briefing')).toContainText('start with the upload retries');
 	await expect(page.getByTestId('daily-briefing').getByRole('link', { name: /^team\/brief#/ })).toHaveCount(1);
+	await expect(box.getByTestId('daily-briefing')).toBeVisible();
+	expect((await box.boundingBox())!.height).toBe(empty);
 	await page.goto('/queue');
 
 	// The summary line opens the briefing inside its PR's card.

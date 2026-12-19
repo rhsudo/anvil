@@ -6,6 +6,8 @@
 // measurements and status aliases exist. Components use Tailwind v4 utilities only; no component <style> blocks.
 
 export { default as AppShell } from './components/AppShell.svelte';
+export { default as BarChart } from './components/BarChart.svelte';
+export { default as LineChart } from './components/LineChart.svelte';
 export { default as Banner } from './components/Banner.svelte';
 export { default as Brand } from './components/Brand.svelte';
 export { default as Badge } from './components/Badge.svelte';
@@ -13,8 +15,10 @@ export { default as Button } from './components/Button.svelte';
 export { default as Checkbox } from './components/Checkbox.svelte';
 export { default as CheckboxField } from './components/CheckboxField.svelte';
 export { default as CommandPalette } from './components/CommandPalette.svelte';
+export { default as Donut } from './components/Donut.svelte';
 export { default as EmptyState } from './components/EmptyState.svelte';
 export { default as Field } from './components/Field.svelte';
+export { default as Heatmap } from './components/Heatmap.svelte';
 export { default as FilterChips } from './components/FilterChips.svelte';
 export { default as Icon } from './components/Icon.svelte';
 export { default as IconButton } from './components/IconButton.svelte';
@@ -39,6 +43,8 @@ export { default as SearchField } from './components/SearchField.svelte';
 export { default as SegmentedControl } from './components/SegmentedControl.svelte';
 export { default as SelectField } from './components/SelectField.svelte';
 export { default as SettingsForm } from './components/SettingsForm.svelte';
+export { default as Sparkline } from './components/Sparkline.svelte';
+export { default as StatTile } from './components/StatTile.svelte';
 export { default as Sheet } from './components/Sheet.svelte';
 export { default as Sidebar } from './components/Sidebar.svelte';
 export { default as StatusBar } from './components/StatusBar.svelte';
@@ -49,6 +55,7 @@ export { default as TextField } from './components/TextField.svelte';
 export { default as Toast } from './components/Toast.svelte';
 export { default as Toolbar } from './components/Toolbar.svelte';
 
+export * from './charts.ts';
 export * from './classes.ts';
 export * from './pr.ts';
 export type * from './types.ts';

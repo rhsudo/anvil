@@ -21,6 +21,7 @@ use crate::proto::anvil::v1::{
 };
 use crate::{casts, requests};
 
+pub mod dashboard;
 mod lanes;
 mod projects;
 pub mod start;
@@ -328,6 +329,14 @@ impl Issues {
         self.server.send(issue::Keys).await.map_err(down)?
     }
 
+    /// The Overview dashboard's issue rows; its events since `since_ms`.
+    pub async fn dashboard(&self, since_ms: i64) -> Result<dashboard::Dashboard, AppError> {
+        self.server
+            .send(issue::Dashboard(since_ms))
+            .await
+            .map_err(down)?
+    }
+
     /// Every project, with its repositories.
     pub async fn projects(&self) -> Result<Vec<Project>, AppError> {
         self.server.send(issue::ListProjects).await.map_err(down)?
@@ -543,6 +552,7 @@ pub mod issue {
     pub struct ListProjects;
     pub struct Resolve(pub String);
     pub struct Keys;
+    pub struct Dashboard(pub i64);
     /// By the actor: name, prefix.
     pub struct CreateProject(pub Actor, pub String, pub String);
     /// By the actor: project, a folder of the repository.
@@ -600,6 +610,7 @@ pub mod issue {
         ListProjects => Result<Vec<Project>, AppError>, timeout = INFINITY;
         Resolve => Result<Resolved, AppError>, timeout = INFINITY;
         Keys => Result<HashMap<String, String>, AppError>, timeout = INFINITY;
+        Dashboard => Result<super::dashboard::Dashboard, AppError>, timeout = INFINITY;
         CreateProject => Result<Project, AppError>, timeout = INFINITY;
         LinkRepo => Result<Project, AppError>, timeout = INFINITY;
         UnlinkRepo => Result<(), AppError>, timeout = INFINITY;
@@ -1130,6 +1141,17 @@ impl HandleCall<issue::Keys> for IssuesServer {
     async fn handle_call(&mut self, _: issue::Keys, _: &Ctx<Self>) -> Reply<Self, issue::Keys> {
         let db = self.db.clone();
         Reply::off(async move { db.keys().await })
+    }
+}
+
+impl HandleCall<issue::Dashboard> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::Dashboard(since): issue::Dashboard,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::Dashboard> {
+        let db = self.db.clone();
+        Reply::off(async move { db.dashboard(since).await })
     }
 }
 
