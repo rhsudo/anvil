@@ -21,7 +21,9 @@ forgejo-api = "=0.12.0"
 futures = "0.3.34"
 getrandom = "0.4.3"
 libc = "0.2"
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream", "query", "default-tls"] }
+regex = "1.13.2"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "stream", "query", "default-tls", "gzip", "deflate", "brotli", "zstd"] }
+scraper = "0.23.1"
 rmcp = { version = "3.12", default-features = false, features = ["server", "transport-async-rw"] }
 libghostty-vt = "=0.2.2"
 mime_guess = "2.0.5"
@@ -49,7 +51,7 @@ connectrpc-build = "0.9"
 [dev-dependencies]
 # The tests' container guard runs before main (tests/support/container.rs): the declarative form, no proc macro.
 ctor = { version = "1.0.14", default-features = false }
-regex = "1.13.2"
 similar = "3.2.1"
 tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["test-util"] }
 tokio-tungstenite = "0.29"

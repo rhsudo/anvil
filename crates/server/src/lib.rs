@@ -11,6 +11,7 @@ pub mod local;
 pub mod otp;
 pub mod review;
 pub mod rpc;
+pub mod search;
 pub mod startup;
 pub mod workbench;
 
@@ -39,8 +40,8 @@ use otp::{ChildSpec, Flags, Handle, Root, Strategy, Supervisor};
 use proto::anvil::v1::{
     AgentServiceExt, AiReviewServiceExt, AuthServiceExt, GoalServiceExt, GuideServiceExt,
     HealthServiceExt, InboxServiceExt, IssueServiceExt, ItsaplanServiceExt, LocalServiceExt,
-    OverviewServiceExt, PrServiceExt, QueueServiceExt, SettingsServiceExt, TerminalServiceExt,
-    WorkServiceExt, WorkbenchServiceExt,
+    OverviewServiceExt, PrServiceExt, QueueServiceExt, SearchServiceExt, SettingsServiceExt,
+    TerminalServiceExt, WorkServiceExt, WorkbenchServiceExt,
 };
 use review::pr::PrActor;
 use review::queue::QueueActor;
@@ -97,6 +98,8 @@ pub struct Actors {
     pub bus: Handle<EventBus>,
     pub queue: Handle<QueueActor>,
     pub pr: Handle<PrActor>,
+    /// Built-in web search: the one owner of its cache and engine health.
+    pub search: Handle<search::actor::SearchActor>,
     pub agent: ai::agent::Agent,
     pub guides: ai::guide::Guides,
     pub briefings: ai::briefings::Briefings,
@@ -146,6 +149,46 @@ pub async fn start_actors_with(
     now: review::queue::Clock,
     sync_every: Duration,
 ) -> Result<Actors, String> {
+    start_actors_with_engines(
+        pool,
+        tick_every,
+        now,
+        sync_every,
+        Arc::new(search::engines::HttpEngines::new()),
+    )
+    .await
+}
+
+/// As `start_actors_with`, with the search engine set chosen by the caller (tests inject fake engines and never reach
+/// the internet).
+pub async fn start_actors_with_engines(
+    pool: SqlitePool,
+    tick_every: Duration,
+    now: review::queue::Clock,
+    sync_every: Duration,
+    engines: Arc<dyn search::engines::EngineSet>,
+) -> Result<Actors, String> {
+    start_actors_with_search(
+        pool,
+        tick_every,
+        now,
+        sync_every,
+        engines,
+        Arc::new(search::fetch::HttpFetch::new()),
+    )
+    .await
+}
+
+/// As `start_actors_with_engines`, with the guarded fetch transport chosen by the caller (tests inject a fake
+/// fetcher and never reach the internet).
+pub async fn start_actors_with_search(
+    pool: SqlitePool,
+    tick_every: Duration,
+    now: review::queue::Clock,
+    sync_every: Duration,
+    engines: Arc<dyn search::engines::EngineSet>,
+    fetcher: Arc<dyn search::fetch::Fetcher>,
+) -> Result<Actors, String> {
     let (bus, settings, forges, auth, queue, pr) = (
         Handle::<EventBus>::new(),
         Handle::<SettingsActor>::new(),
@@ -154,6 +197,7 @@ pub async fn start_actors_with(
         Handle::<QueueActor>::new(),
         Handle::<PrActor>::new(),
     );
+    let search_actor = Handle::<search::actor::SearchActor>::new();
     // The mode as stored, before any server starts: the supervisor's first tick already sees Quiet mode.
     let mode = actors::mode(&pool).await.map_err(|e| format!("{e:?}"))?;
     let (mode_tx, mode_rx) = tokio::sync::watch::channel(mode);
@@ -214,6 +258,8 @@ pub async fn start_actors_with(
                 (settings.clone(), local_prs.clone(), local_checks.clone()),
             ),
             ChildSpec::worker("auth", &auth, pool.clone()),
+            // Built-in web search: cache and engine health in one server; engine work runs off its loop.
+            ChildSpec::worker("search", &search_actor, (engines, fetcher, now.clone())),
             // Before Local PRs, whose merge gate asks it. It posts to the inbox, which starts later, only off the loop.
             ChildSpec::worker(
                 "local_checks",
@@ -335,6 +381,7 @@ pub async fn start_actors_with(
         guides,
         briefings,
         pr,
+        search: search_actor,
         agent,
         queue,
         bus,
@@ -382,6 +429,10 @@ pub fn app(actors: &Actors) -> Router {
         actor: actors.queue.clone(),
         bus: actors.bus.clone(),
         briefings: actors.briefings.clone(),
+    })
+    .register(connect);
+    let connect = Arc::new(rpc::SearchSvc {
+        actor: actors.search.clone(),
     })
     .register(connect);
     let connect = Arc::new(rpc::AgentSvc {

@@ -1095,3 +1095,64 @@ An issue's lane and priority belong to Anvil, not to itsaplan: Anvil works the s
 - The old `issue_lanes` and `itsaplan_issues` lane columns are copied into `issue_planning` at each start, insert-only
   (a lane changed or cleared since is never overwritten); `issue_lanes` is no longer read. Renaming, reordering and
   archiving lanes, and making an initiative from a lane, are issue 4c8b965a's.
+
+## Web search and fetch
+
+Anvil has its own in-process web search and fetch, needing no external server, no Python and no process to start; one
+`SearchActor` owns both. No SearXNG or degoog integration or code is included.
+- *The search and postsearch port* comes from metasearch2 0.2.4 (CC0-1.0, credited in `THIRD_PARTY_NOTICES.md`):
+  Bing's and RightDao's request recipes and parsers, URL normalization (`src/urls.rs`), result ranking
+  (`src/engines/ranking.rs`), and the StackExchange, docs.rs, GitHub and MDN postsearch enrichers
+  (`src/engines/postsearch/`). DuckDuckGo is our own plain HTML request. metasearch2's `answer/`,
+  `postsearch/minecraft_wiki.rs` and `web/` are left out. The starting set is Bing, RightDao and DuckDuckGo, chosen by
+  the Group 1 spike (`docs/search-engines.md`).
+- *HTTP*: `reqwest` with `gzip`, `deflate`, `brotli` and `zstd` decompression features, the probe's exact explicit
+  default headers (Firefox 159 desktop UA, Firefox `Accept`, `Accept-Language: en-US,en;q=0.5`,
+  `Accept-Encoding: gzip, deflate, br, zstd`), a 15 s request timeout, and no retries, captcha solving or identity
+  rotation. Each engine has one pacer worker task serializing its requests with at least a 3 s gap since its last
+  request; engines run concurrently. Response HTML is parsed with `scraper`.
+- *Classification*: a final-URL challenge marker always wins; on non-2xx statuses a body challenge marker wins over the
+  status (`BenchReason::Captcha`); HTTP 429 is `RateLimited`; every other non-2xx (403, 503 and the rest) is `Refused`;
+  a transport error or timeout, a missing worker or a crashed monitor task is `Unreachable`, so one engine never fails
+  the query. On 2xx the page is parsed first:
+  a body marker benches only when no results parse (engines echo the query, so an answered page stays `Answered` even
+  when the query contains a marker word), and a 2xx page parsed to no results is answered (empty list), not benched.
+  The probe's 503+`Retry-After`/"rate limit" rate-limited branch is not ported, since the group brief names 403/503 as
+  refused.
+- *The pure domain* (`crates/core/src/search.rs`): `Engine` and `BenchReason` are Rust enums with `as_str`/`name`/`parse`;
+  the RPC maps them to the proto `Engine` and `BenchReason` enums (BenchReason has Captcha, Refused, RateLimited and
+  Unreachable). Each engine's position `i` (1-based) contributes `1 / i` (equal engine weight); duplicate
+  normalized URLs merge, keep one title/snippet from the first engine in `Engine::ALL` order, collect the engines that
+  returned it and add their scores. Results sort by score descending, then best position ascending, then URL ascending.
+- *One `SearchActor`* (`crates/server/src/search/actor.rs`) owns the 60 s query cache (swept and capped at 64 entries),
+  identical in-flight query coalescing, per-engine health and fetch. The cache and clock are injected (`Clock`), so
+  tests control TTL and backoff; a cached reply recomputes retry seconds from the current clock. A bench records the
+  reason and a deadline with exponential backoff from 60 s, doubling per consecutive bench up to 30 min; a benched
+  engine is skipped while its deadline is ahead, the others still answer the same query, and a successful outcome
+  clears the bench and streak. Engine work fans out off the actor's loop as monitored tasks and reports back as
+  messages; a `Fetch` request runs off the loop with `Reply::off`, fetching every URL concurrently and answering in
+  input order with a per-URL `Result<ExtractedPage, FetchError>`. Fetches are not cached. When every engine is benched a
+  query answers at once without caching. Cache and health are in memory, so a restart forgets them.
+- *The egress guard* (pure in `crates/core/src/search.rs`, used by fetch) refuses IPv4 `127.0.0.0/8`, `10.0.0.0/8`,
+  `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `169.254.0.0/16` and unspecified; IPv6 loopback/unspecified, ULA
+  `fc00::/7`, link-local `fe80::/10` and all IPv4-mapped `::ffff:0:0/96` addresses; and hosts (case-insensitive,
+  trailing-dot tolerant) `localhost` and its subdomains, the `.local` suffix, and the `.ts.net` suffix and its
+  subdomains. Search requests go only to the engines' fixed public hosts.
+- *Guarded fetch* (`crates/server/src/search/fetch.rs`): http/https only; an IP literal is checked with
+  `is_refused_ip`; a domain is checked with `is_refused_host`, resolved, and refused if any resolved address is refused
+  (a mixed public/private answer refuses the whole URL). The transport receives only the validated resolved socket
+  addresses while the URL keeps the original hostname for TLS SNI: each hop builds a fresh no-redirect reqwest client
+  with `resolve_to_addrs(host, &validated)` rather than a raw-IP URL. Auto-redirects are disabled; at most 5 `Location`
+  hops are followed by joining against the current URL and re-checking scheme, host and resolution on every hop (304
+  and 3xx without `Location` are not followed). A 15 s total deadline covers the whole loop; the decompressed body is
+  streamed under a 5 MB cap; non-2xx final statuses are `HttpStatus(u16)`. Per-URL `FetchError` is a Rust enum
+  (`InvalidUrl`, `UnsupportedScheme`, `RefusedHost`, `RefusedAddress`, `ResolveFailed`, `TooManyRedirects`, `Timeout`,
+  `TooLarge`, `HttpStatus(u16)`, `Transport`), so one URL's failure never fails another.
+- *Markdown extraction* (`anvil_core::search::extract_markdown`, `dom_smoothie` Readability + `htmd`): returns the
+  title and main-content Markdown. When Readability errors or yields no content (a JavaScript-only page), it converts
+  the full document with `script`/`style` skipped, so the static HTML is returned; malformed or empty HTML never panics.
+- *Postsearch* (`crates/server/src/search/engines/postsearch/`) ports metasearch2's StackExchange, docs.rs, GitHub and
+  MDN enrichers over the same guarded `Fetcher`. `enrich` scans the first 8 results, picks the first match in that
+  enricher order, and replaces its snippet with the site-specific plain text; failed fetches or unparsable pages leave
+  snippets unchanged. It is a library helper, not yet wired into `SearchActor::Search` (no network wait on a search
+  reply).

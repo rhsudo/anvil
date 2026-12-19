@@ -1,30 +1,48 @@
-// The console's layout: tabs, each one session or a group of sessions split side by side (row) or one above the other
-// (col), nested. Plain data, so it is kept in the browser and survives a restart; the server knows nothing of it.
+// The console's layout: tabs, each one pane or a group of panes split side by side (row) or one above the other
+// (col), nested. A pane is a terminal session or the built-in Search pane. Plain data, so it is kept in the browser
+// and survives a restart; the server knows nothing of it.
 
-export type Pane = { session: string };
+export type SessionPane = { kind: 'session'; session: string };
+export type SearchPane = { kind: 'search'; key: string };
+export type Pane = SessionPane | SearchPane;
 export type Split = { dir: 'row' | 'col'; ratio: number; a: Node; b: Node };
 export type Node = Pane | Split;
 export type Tab = { key: string; root: Node; focus: string };
-/** Where a session joins a pane: beside it (left, right) or above or below it. */
+/** Where a pane joins another: beside it (left, right) or above or below it. */
 export type Side = 'left' | 'right' | 'top' | 'bottom';
 
-export const isPane = (n: Node): n is Pane => 'session' in n;
+/** The singleton Search pane's key. */
+export const SEARCH_PANE_KEY = 'search';
+export const sessionPane = (session: string): SessionPane => ({ kind: 'session', session });
+export const searchPane = (key = SEARCH_PANE_KEY): SearchPane => ({ kind: 'search', key });
 
-/** The sessions in a node, left to right, top to bottom. */
-export const sessionsOf = (n: Node): string[] => (isPane(n) ? [n.session] : [...sessionsOf(n.a), ...sessionsOf(n.b)]);
+export const isPane = (n: Node): n is Pane => 'kind' in n;
+export const isSearchPane = (p: Pane): p is SearchPane => p.kind === 'search';
+
+/** Stable pane identity: a session's id or a search pane's key. */
+export const paneId = (p: Pane): string => (p.kind === 'session' ? p.session : p.key);
+
+/** All panes in a node, left to right, top to bottom. */
+export const panesOf = (n: Node): Pane[] => (isPane(n) ? [n] : [...panesOf(n.a), ...panesOf(n.b)]);
+
+/** Pane identities in a node, left to right, top to bottom. */
+export const paneIdsOf = (n: Node): string[] => panesOf(n).map(paneId);
+
+/** The sessions in a node, left to right, top to bottom (search panes have none). */
+export const sessionsOf = (n: Node): string[] => panesOf(n).flatMap((p) => (p.kind === 'session' ? [p.session] : []));
 
 /** The node without `keep`'s rejects: a split that loses one side becomes the other. */
-export function prune(n: Node, keep: (session: string) => boolean): Node | undefined {
-	if (isPane(n)) return keep(n.session) ? n : undefined;
+export function prune(n: Node, keep: (pane: Pane) => boolean): Node | undefined {
+	if (isPane(n)) return keep(n) ? n : undefined;
 	const a = prune(n.a, keep);
 	const b = prune(n.b, keep);
 	return a && b ? { ...n, a, b } : (a ?? b);
 }
 
-/** `add` joins `node` at the pane showing `target`, on `side` of it, half and half. */
+/** `add` joins `node` at the pane with identity `target`, on `side` of it, half and half. */
 export function insert(node: Node, target: string, add: Node, side: Side): Node {
 	if (isPane(node)) {
-		if (node.session !== target) return node;
+		if (paneId(node) !== target) return node;
 		const dir = side === 'left' || side === 'right' ? 'row' : 'col';
 		const first = side === 'left' || side === 'top';
 		return { dir, ratio: 0.5, a: first ? add : node, b: first ? node : add };
@@ -39,42 +57,46 @@ export function insert(node: Node, target: string, add: Node, side: Side): Node 
 export const keepsTab = (s: { running: boolean; state: string }) => (s.state ? ['running', 'paused', 'crashing'].includes(s.state) : s.running);
 
 let made = 0;
-export const newTab = (root: Node): Tab => ({ key: `t${Date.now().toString(36)}${(made++).toString(36)}`, root, focus: sessionsOf(root)[0] });
+export const newTab = (root: Node): Tab => ({ key: `t${Date.now().toString(36)}${(made++).toString(36)}`, root, focus: paneIdsOf(root)[0] ?? '' });
 
-/** Takes `session` out of whichever tab holds it; a tab left empty goes. */
-export function detach(tabs: Tab[], session: string): Tab[] {
+/** Takes the pane with identity `id` out of whichever tab holds it; a tab left empty goes. */
+export function detach(tabs: Tab[], id: string): Tab[] {
 	return tabs.flatMap((t) => {
-		const root = prune(t.root, (s) => s !== session);
+		const root = prune(t.root, (pane) => paneId(pane) !== id);
 		if (!root) return [];
-		return [{ ...t, root, focus: sessionsOf(root).includes(t.focus) ? t.focus : sessionsOf(root)[0] }];
+		const ids = paneIdsOf(root);
+		return [{ ...t, root, focus: ids.includes(t.focus) ? t.focus : (ids[0] ?? '') }];
 	});
 }
 
 /**
- * The tabs as the running sessions allow: an ended one leaves its pane (and a tab with none left goes), and a running
- * one in no tab gets its own, at the end. `placed`: sessions put in a tab that the list doesn't have yet (just started).
+ * The tabs as the running sessions allow: an ended session leaves its pane (and a tab with none left goes), a search
+ * pane stays, and a running session in no tab gets a tab of its own, at the end. `placed`: sessions put in a tab that
+ * the list doesn't have yet (just started).
  */
 export function settle(tabs: Tab[], runningIds: string[], knownIds: string[], placedIds: string[]): Tab[] {
 	const running = new Set(runningIds);
 	const known = new Set(knownIds);
 	const placed = new Set(placedIds);
-	const keep = (s: string) => running.has(s) || (!known.has(s) && placed.has(s));
+	const keep = (pane: Pane) => pane.kind === 'search' || running.has(pane.session) || (!known.has(pane.session) && placed.has(pane.session));
 	const kept = tabs.flatMap((t) => {
 		const root = prune(t.root, keep);
 		if (!root) return [];
-		const left = sessionsOf(root);
-		return [{ ...t, root, focus: left.includes(t.focus) ? t.focus : left[0] }];
+		const left = paneIdsOf(root);
+		return [{ ...t, root, focus: left.includes(t.focus) ? t.focus : (left[0] ?? '') }];
 	});
-	const shown = new Set(kept.flatMap((t) => sessionsOf(t.root)));
-	return [...kept, ...[...running].filter((s) => !shown.has(s)).map((s) => newTab({ session: s }))];
+	const shown = new Set(kept.flatMap((t) => paneIdsOf(t.root)));
+	return [...kept, ...[...running].filter((s) => !shown.has(s)).map((s) => newTab(sessionPane(s)))];
 }
 
-/** A tab read back from storage, or nothing when it isn't one. */
+/** A tab read back from storage, or nothing when it isn't one; old stored session panes get their kind. */
 export function parseTabs(raw: unknown): Tab[] {
 	const node = (n: unknown): Node | undefined => {
 		if (!n || typeof n !== 'object') return undefined;
 		const o = n as Record<string, unknown>;
-		if (typeof o.session === 'string') return { session: o.session };
+		if (o.kind === 'session' && typeof o.session === 'string') return sessionPane(o.session);
+		if (o.kind === 'search' && typeof o.key === 'string') return searchPane(o.key);
+		if (o.kind === undefined && typeof o.session === 'string') return sessionPane(o.session);
 		const a = node(o.a);
 		const b = node(o.b);
 		if (!a || !b || (o.dir !== 'row' && o.dir !== 'col')) return undefined;
@@ -86,7 +108,8 @@ export function parseTabs(raw: unknown): Tab[] {
 		const o = (t ?? {}) as Record<string, unknown>;
 		const root = node(o.root);
 		if (!root || typeof o.key !== 'string') return [];
-		const focus = typeof o.focus === 'string' && sessionsOf(root).includes(o.focus) ? o.focus : sessionsOf(root)[0];
+		const ids = paneIdsOf(root);
+		const focus = typeof o.focus === 'string' && ids.includes(o.focus) ? o.focus : (ids[0] ?? '');
 		return [{ key: o.key, root, focus }];
 	});
 }

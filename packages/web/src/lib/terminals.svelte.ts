@@ -6,7 +6,7 @@ import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 import { proposals } from './issues.svelte.ts';
 import { inboxList } from './inbox.svelte.ts';
 import { applyMode } from './mode.svelte.ts';
-import { detach, insert, keepsTab, newTab, parseTabs, sessionsOf, settle, type Side, type Tab } from './consoleLayout.ts';
+import { detach, insert, keepsTab, newTab, paneId, paneIdsOf, panesOf, parseTabs, searchPane, sessionPane, sessionsOf, settle, SEARCH_PANE_KEY, type Pane, type Side, type Tab } from './consoleLayout.ts';
 
 export const sessions = $state({
 	list: [] as TerminalSession[],
@@ -149,7 +149,57 @@ export function showInDock(id: string) {
 	settleConsole();
 }
 
-/** `session` joins the shown tab beside its focused session (on `side`), out of whichever tab had it. */
+const clonePane = (pane: Pane): Pane => (pane.kind === 'search' ? searchPane(pane.key) : sessionPane(pane.session));
+
+/** The tab and pane identity holding the single Search pane, if it is already in a tab. */
+function searchHolder() {
+	for (const tab of dock.tabs) {
+		const pane = panesOf(tab.root).find((p) => p.kind === 'search');
+		if (pane) return { tab, id: paneId(pane) };
+	}
+	return undefined;
+}
+
+/** Opens the console on the single Search pane, focusing it if it already has a tab. */
+export function openSearch() {
+	dock.all = false;
+	dock.adding = false;
+	setDockOpen(true);
+	const holder = searchHolder();
+	if (holder) {
+		dock.active = holder.tab.key;
+		holder.tab.focus = holder.id;
+		save();
+		return;
+	}
+	const tab = newTab(searchPane());
+	dock.tabs = [...dock.tabs, tab];
+	dock.active = tab.key;
+	save();
+}
+
+/** The single Search pane joins the shown tab beside its focused pane (on `side`), out of whichever tab had it. */
+export function joinSearch(side: Side) {
+	const tab = dock.tabs.find((t) => t.key === dock.active);
+	if (!tab) return openSearch();
+	const existing = searchHolder();
+	if (existing && existing.tab.key === tab.key && tab.focus === existing.id) return openSearch();
+	const tabKey = tab.key;
+	const target = tab.focus;
+	const searchId = existing?.id ?? SEARCH_PANE_KEY;
+	dock.tabs = detach(dock.tabs, searchId);
+	const into = dock.tabs.find((t) => t.key === tabKey);
+	if (!into) return openSearch();
+	into.root = insert(into.root, target, searchPane(searchId), side);
+	into.focus = searchId;
+	dock.active = into.key;
+	dock.all = false;
+	dock.adding = false;
+	setDockOpen(true);
+	save();
+}
+
+/** `session` joins the shown tab beside its focused pane (on `side`), out of whichever tab had it. */
 export function joinShown(session: string, side: Side) {
 	const tab = dock.tabs.find((t) => t.key === dock.active);
 	if (!tab) return showInDock(session);
@@ -158,17 +208,17 @@ export function joinShown(session: string, side: Side) {
 	dock.tabs = detach(dock.tabs, session);
 	const into = dock.tabs.find((t) => t.key === tab.key);
 	if (!into) return;
-	into.root = insert(into.root, target, { session }, side);
+	into.root = insert(into.root, target, sessionPane(session), side);
 	into.focus = session;
 	dock.active = into.key;
 	dock.adding = false;
 	save();
 }
 
-/** A whole tab joins a session's pane, on `side` of it (a tab dragged onto a terminal's edge). */
+/** A whole tab joins a pane, on `side` of it (a tab dragged onto a terminal's or Search pane's edge). */
 export function joinTab(key: string, target: string, side: Side) {
 	const from = dock.tabs.find((t) => t.key === key);
-	const into = dock.tabs.find((t) => t !== from && sessionsOf(t.root).includes(target));
+	const into = dock.tabs.find((t) => t !== from && paneIdsOf(t.root).includes(target));
 	if (!from || !into) return;
 	into.root = insert(into.root, target, from.root, side);
 	dock.tabs = dock.tabs.filter((t) => t !== from);
@@ -176,22 +226,27 @@ export function joinTab(key: string, target: string, side: Side) {
 	save();
 }
 
-/** The shown group comes apart: each of its sessions in a tab of its own, where the group was. */
+/** The shown group comes apart: each of its panes in a tab of its own, where the group was. */
 export function unsplit() {
 	const at = dock.tabs.findIndex((t) => t.key === dock.active);
 	if (at < 0) return;
 	const group = dock.tabs[at];
-	const own = sessionsOf(group.root).map((s) => (s === group.focus ? { ...group, root: { session: s } } : newTab({ session: s })));
+	const own = panesOf(group.root).map((pane) => {
+		const id = paneId(pane);
+		return id === group.focus ? { ...group, root: clonePane(pane), focus: id } : newTab(clonePane(pane));
+	});
 	dock.tabs = [...dock.tabs.slice(0, at), ...own, ...dock.tabs.slice(at + 1)];
 	save();
 }
 
-/** One session leaves its group for a tab of its own, beside it. */
-export function separate(session: string) {
-	const at = dock.tabs.findIndex((t) => sessionsOf(t.root).includes(session));
+/** One pane leaves its group for a tab of its own, beside it. */
+export function separate(id: string) {
+	const at = dock.tabs.findIndex((t) => paneIdsOf(t.root).includes(id));
 	if (at < 0) return;
-	const rest = detach([dock.tabs[at]], session);
-	const own = newTab({ session });
+	const pane = panesOf(dock.tabs[at].root).find((p) => paneId(p) === id);
+	if (!pane) return;
+	const rest = detach([dock.tabs[at]], id);
+	const own = newTab(clonePane(pane));
 	dock.tabs = [...dock.tabs.slice(0, at), ...rest, own, ...dock.tabs.slice(at + 1)];
 	dock.active = own.key;
 	save();
