@@ -3326,3 +3326,53 @@ async fn status_quiet_mode() {
     let st = status_until(&a, &dir, |s| s["text"] == "Queue paused (Quiet mode)").await;
     assert_eq!(st["kind"], "WORK_STATUS_KIND_NO_AGENT", "{st}");
 }
+
+#[tokio::test]
+async fn a_queued_issue_shows_its_anvil_key_not_its_itsaplan_key() {
+    let a = setup().await;
+    let id = issue(&a, true).await;
+    let init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(a.work.path())
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let project = a
+        .ok(
+            "IssueService/CreateProject",
+            json!({ "name": "Work", "prefix": "WQ" }),
+        )
+        .await;
+    a.ok(
+        "IssueService/LinkProjectRepo",
+        json!({ "projectId": project["project"]["id"], "path": a.work.path() }),
+    )
+    .await;
+    // Filed on itsaplan too: the queue row's own key is the itsaplan one.
+    sqlx::query("INSERT INTO itsaplan_issues (issue_id, itsaplan_id, itsaplan_key) VALUES (?, 40, 'ANVI-40')")
+        .bind(&id)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    ready(&a, &id).await;
+    let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    a.ok("WorkService/AddWork", json!({ "issueId": id })).await;
+    let mut last = String::new();
+    let wait = async {
+        while let Some(v) = rx.recv().await {
+            last = v["repositories"][0]["items"][0]["key"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned();
+            if last == "WQ-1" {
+                return;
+            }
+        }
+    };
+    if tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+        .await
+        .is_err()
+    {
+        panic!("the queued issue's key never became WQ-1; last {last:?}");
+    }
+}
