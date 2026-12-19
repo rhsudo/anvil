@@ -4,6 +4,7 @@
 	import CommentComposer from '#lib/CommentComposer.svelte';
 	import { comments, deleteDraft, isLocal, open } from '#lib/comments.svelte.ts';
 	import { btn } from '@anvil/design-system';
+	import { assistant } from '#lib/mode.svelte.ts';
 	import type { ReviewDraft } from '../client/anvil/v1/pr_pb.ts';
 
 	let { draft }: { draft: ReviewDraft } = $props();
@@ -24,7 +25,7 @@
 		<div class="flex items-center gap-2 text-[length:var(--type-caption)] text-muted-foreground">
 			<span class="rounded-full border px-2 font-medium">Draft</span>
 			{#if draft.severity}<span class="rounded-full border px-2 font-medium {tone[draft.severity] ?? ''}" data-testid="severity">{draft.severity.replace('_', ' ')}</span>{/if}
-			{#if draft.ai}<span>AI review</span>{/if}
+			{#if draft.ai && assistant()}<span>AI review</span>{/if}
 			{#if range}<span class="font-mono" data-testid="draft-range">{range}</span>{/if}
 			{#if earlier}<span>Written on an earlier commit: the review adds it to its text.</span>{/if}
 			<button

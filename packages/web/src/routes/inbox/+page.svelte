@@ -20,6 +20,7 @@
 	import { proposals } from '#lib/issues.svelte.ts';
 	import { goal, inbox, issue, local } from '#lib/api.ts';
 	import { inboxList } from '#lib/inbox.svelte.ts';
+	import { assistant } from '#lib/mode.svelte.ts';
 	import { mentionAt, mentionCandidates, stillShut, tagLabel } from '#lib/mentions.ts';
 	import { folderName, kindLabel, sessionName, sessions } from '#lib/terminals.svelte.ts';
 	import type { InboxMessage, InboxQuestion } from '../../client/anvil/v1/inbox_pb.ts';
@@ -31,7 +32,9 @@
 	// A manual step opened from its row: `<goal id> <step id>`.
 	const stepKey = (s: { goalId: string; stepId: string }) => `${s.goalId} ${s.stepId}`;
 	const openedStep = $derived(page.url.searchParams.get('step') ?? '');
-	const step = $derived(inboxList.steps.find((s) => stepKey(s) === openedStep));
+	// Quiet mode hides the agents' proposals and a goal's manual steps (kept, and back in Assistant mode); red CI stays.
+	const steps = $derived(assistant() ? inboxList.steps : []);
+	const step = $derived(steps.find((s) => stepKey(s) === openedStep));
 	// A red CI card opened from its row: its id.
 	const openedCi = $derived(page.url.searchParams.get('ci') ?? '');
 	const ci = $derived(inboxList.ci.find((c) => c.id === openedCi));
@@ -50,19 +53,19 @@
 	const stepSession = $derived(step ? sessionOf(step.sessionId) : undefined);
 	// What waits for the reader outside the threads: each proposal.
 	const asked = $derived(
-		proposals.list.flatMap((p) => {
+		(assistant() ? proposals.list : []).flatMap((p) => {
 			const s = sessionOf(p.sessionId);
 			return s ? [{ p, s }] : [];
 		})
 	);
 	const repos = $derived(
-		[...new Set([...added.map((r) => r.path), ...inboxList.threads.map((t) => t.repo), ...asked.map((a) => a.s.repo), ...inboxList.steps.map((s) => s.repo), ...inboxList.ci.map((c) => c.repo)])]
+		[...new Set([...added.map((r) => r.path), ...inboxList.threads.map((t) => t.repo), ...asked.map((a) => a.s.repo), ...steps.map((s) => s.repo), ...inboxList.ci.map((c) => c.repo)])]
 			.filter(Boolean)
 			.sort((a, b) => folderName(a).localeCompare(folderName(b)))
 	);
 	const shown = $derived(inboxList.threads.filter((t) => inRepo(t.repo) && t.closed === showClosed));
 	const askedShown = $derived(asked.filter((a) => inRepo(a.s.repo)));
-	const stepsShown = $derived(inboxList.steps.filter((s) => inRepo(s.repo)));
+	const stepsShown = $derived(steps.filter((s) => inRepo(s.repo)));
 	const ciShown = $derived(inboxList.ci.filter((c) => inRepo(c.repo)));
 	const MARK: Record<string, string> = { touched: 'touched by the change', flake: 'known flake' };
 	const proposal = $derived(asked.find((a) => a.p.sessionId === opened));
@@ -452,7 +455,7 @@
 								<span class="font-medium">You</span>
 							{:else}
 								<a class="font-medium underline-offset-2 hover:underline" href="{resolve('/local/terminal')}?id={encodeURIComponent(m.sessionId)}">{m.sender || m.authorName}</a>
-								{#if m.goalId}
+								{#if m.goalId && assistant()}
 									<a class="text-muted-foreground underline-offset-2 hover:underline" href="{resolve('/local/goal')}?id={encodeURIComponent(m.goalId)}"
 										>{#if goalKeys[m.goalId]}<span data-testid="issue-key">{goalKeys[m.goalId]}</span> · {/if}{m.goalTitle}</a
 									>

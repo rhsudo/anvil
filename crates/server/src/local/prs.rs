@@ -12,6 +12,7 @@ use anvil_core::pr::review_write::ReviewEvent;
 use crate::actors::AppError;
 use crate::local::checks::{self, AtHead, LocalChecks, Unwatch, Watch};
 use crate::local::goals::Goals;
+use crate::local::issues::Issues;
 use crate::otp::{Ctx, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::review::queue::{QueueActor, Resync};
 use crate::{casts, requests};
@@ -178,20 +179,32 @@ pub struct LocalPrs {
     queue: Handle<QueueActor>,
     /// The checks gate's answer, and the runs of each open PR's head.
     checks: Handle<LocalChecks>,
+    /// A PR from a Start work branch links itself to its issue; a merge closes the issues it was linked to.
+    issues: Issues,
 }
 
 impl GenServer for LocalPrs {
-    type Args = (SqlitePool, Goals, Handle<QueueActor>, Handle<LocalChecks>);
+    type Args = (
+        SqlitePool,
+        Goals,
+        Handle<QueueActor>,
+        Handle<LocalChecks>,
+        Issues,
+    );
     type Call = msg::Call;
     type Cast = msg::Cast;
     type Info = ();
 
-    async fn init((pool, goals, queue, checks): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
+    async fn init(
+        (pool, goals, queue, checks, issues): Self::Args,
+        _: &Ctx<Self>,
+    ) -> Result<Self, String> {
         let me = Self {
             pool,
             goals,
             queue,
             checks,
+            issues,
         };
         // Started before this actor: it runs again what a restart interrupted.
         for pr in me.list(None, true).await.map_err(|e| format!("{e:?}"))? {
@@ -678,7 +691,7 @@ impl HandleCall<Merge> for LocalPrs {
     async fn handle_call(&mut self, m: Merge, me: &Ctx<Self>) -> Reply<Self, Merge> {
         // Goals is asked off the loop: a Goals handler that asks this actor must not wait on it. The squash re-reads
         // the PR and its head on the loop, so what Goals answered for is still what merges.
-        let (me, goals) = (me.handle(), self.goals.clone());
+        let (me, goals, issues) = (me.handle(), self.goals.clone(), self.issues.clone());
         Reply::off(async move {
             let pr = me
                 .send(Get {
@@ -695,6 +708,14 @@ impl HandleCall<Merge> for LocalPrs {
                 })
                 .await
                 .map_err(down)??;
+            // The issues it was linked to close now, without their pages open. A failure leaves the merge.
+            let key = crate::forge::local::repo_key(&pr.repo);
+            if let Err(e) = issues.pr_merged(&key, pr.number as i64).await {
+                eprintln!(
+                    "anvil: closing the issues of Local PR #{}: {e:?}",
+                    pr.number
+                );
+            }
             // Off the loop too: a push waits on the network. A failed push leaves the merge as it is.
             let always = me.send(AlwaysSynced).await.map_err(down)??;
             let synced = match always.contains(&pr.repo) {
@@ -855,7 +876,14 @@ impl HandleCall<AlwaysSynced> for LocalPrs {
 
 impl HandleCall<Create> for LocalPrs {
     async fn handle_call(&mut self, c: Create, _: &Ctx<Self>) -> Reply<Self, Create> {
-        Reply::now(self.create(c).await)
+        let created = self.create(c).await;
+        if let Ok(pr) = &created {
+            // Issues answers it off its loop and never waits on this actor there. A failure never fails the PR.
+            if let Err(e) = self.issues.branch_pr(&pr.repo, &pr.head, pr.number).await {
+                eprintln!("anvil: linking Local PR #{} to its issue: {e:?}", pr.number);
+            }
+        }
+        Reply::now(created)
     }
 }
 

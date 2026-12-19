@@ -16,6 +16,7 @@
 	import { agentLabel } from '#lib/agents.ts';
 	import { byTitle, endedLabel, inboxQuery } from '#lib/since.ts';
 	import { limitNote } from '#lib/workQueue.ts';
+	import { assistant } from '#lib/mode.svelte.ts';
 	import { prHref, prLabel } from '#lib/prLinks.ts';
 	import { folderName, kindLabel, sessionName, sessions } from '#lib/terminals.svelte.ts';
 	import { SincePrState, WorkControl, WorkState, type GetSinceReportResponse, WorkRepositorySchema, type Orchestration, type WorkRepository } from '../../client/anvil/v1/work_pb.ts';
@@ -132,7 +133,7 @@
 						<!-- A lane's item has no issue: it is its goal. -->
 						{#each report.items as item (item.issueId || item.goalId)}
 							<li data-testid="since-item" class="flex items-center gap-2">
-								{#if item.issueId}<a class="min-w-0 truncate" href="{resolve('/local/issue')}?id={item.issueId}">{item.title}</a>{:else}<a class="min-w-0 truncate" href="{resolve('/local/goal')}?id={item.goalId}">{item.title}</a>{/if}
+								{#if item.issueId}<a class="min-w-0 truncate" href="{resolve('/local/issue')}?id={item.issueId}">{item.title}</a>{:else if assistant()}<a class="min-w-0 truncate" href="{resolve('/local/goal')}?id={item.goalId}">{item.title}</a>{:else}<span class="min-w-0 truncate">{item.title}</span>{/if}
 								<span class={tag}>{item.state === WorkState.RUNNING ? 'running' : endedLabel(item.ended)}</span>
 								<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the PR on Forgejo -->
 								{#if item.prUrl}<a class="shrink-0" href={prHref(item.prUrl, resolve('/local/pr'))}>{prLabel(item.prUrl)} {prWord[item.prState] ?? ''}</a>{:else}<span class="shrink-0 text-muted-foreground">no PR</span>{/if}
@@ -141,7 +142,8 @@
 						{/each}
 					</ul>
 				{/if}
-				{#if report.decisions.length}
+				<!-- What the point of contact decided is an agent's: Quiet mode hides it (kept, and back in Assistant mode). -->
+				{#if report.decisions.length && assistant()}
 					<h3 class="m-0 mt-2 text-[13px] font-semibold">Decided for you</h3>
 					{#each byTitle(report.decisions) as [title, list] (title)}
 						<div data-testid="since-decisions" class="flex flex-col">
@@ -173,7 +175,10 @@
 		</section>
 	{/if}
 	{#if loaded && !repositories.length}
-		<EmptyState title="Nothing queued" text="Queue an issue from its page, then Start its repository's queue: an agent takes each repository's next one in turn." />
+		<EmptyState
+			title="Nothing queued"
+			text={assistant() ? "Queue an issue from its page, then Start its repository's queue: an agent takes each repository's next one in turn." : 'Queue an issue from its page: the queue keeps its order.'}
+		/>
 	{/if}
 	{#each repositories as r (r.cwd)}
 		{@const queued = queuedOf(r)}
@@ -183,6 +188,8 @@
 		<section id={r.cwd} aria-label={r.name} data-testid="work-repository" class="flex flex-col rounded-[var(--ds-radius)] border border-border">
 			<div class="flex items-center gap-2 border-b border-border px-4 py-2">
 				<h2 class="m-0 min-w-0 flex-1 truncate text-[15px] font-semibold" title={r.cwd}>{r.name}</h2>
+				<!-- Quiet mode: the queue is a list to order by hand; what runs it (and its budget) is an agent's. -->
+				{#if assistant()}
 				{#if r.prLimit > 0}<span class="font-mono text-[12px] text-muted-foreground" data-testid="open-prs">{r.openPrs} of {r.prLimit} PRs open</span>{/if}
 				{#if note}<span class="font-mono text-[12px] text-foreground" data-testid="pr-limit-note">{note}</span>{/if}
 				<!-- No control set is Stopped. -->
@@ -197,6 +204,7 @@
 					<Button title="Stops adding issues and stops the queue after the current goal; nothing queued is removed" onclick={() => act(() => work.setOrchestration({ cwd: r.cwd, on: false }))}>Stop orchestrating</Button>
 				{:else}
 					<Button title="Starts the queue; your point of contact's session keeps the 3 most important issues queued and fields their questions, in inbox threads" onclick={() => act(() => work.setOrchestration({ cwd: r.cwd, on: true }))}>Orchestrate</Button>
+				{/if}
 				{/if}
 			</div>
 			<ol class="m-0 list-none p-0">
@@ -213,13 +221,13 @@
 						{/if}
 						{#if item.automated}<span class={tag} data-testid="work-automated" title="Anvil made this issue">automated</span>{/if}
 						{#if item.key}<span class="font-mono text-[11px] text-muted-foreground">{item.key}</span>{/if}
-						{#if item.agent}<span class={tag} data-testid="work-agent" title="Its named agent">{agentLabel(item.agent)}</span>{/if}
+						{#if item.agent && assistant()}<span class={tag} data-testid="work-agent" title="Its named agent">{agentLabel(item.agent)}</span>{/if}
 						{#if item.state === WorkState.RUNNING}
-							<span class={tag}>running</span>
-							{#if item.goalId}<a class="text-[length:var(--type-control)]" href="{resolve('/local/goal')}?id={item.goalId}">Goal</a>{/if}
+							{#if assistant()}<span class={tag}>running</span>{/if}
+							{#if item.goalId && assistant()}<a class="text-[length:var(--type-control)]" href="{resolve('/local/goal')}?id={item.goalId}">Goal</a>{/if}
 						{:else}
 							<!-- Its goal set up ahead of its turn: its setup runs, or its facts wait for the turn. -->
-							{#if item.goalProgress in AHEAD}
+							{#if item.goalProgress in AHEAD && assistant()}
 								<span class={tag}>{AHEAD[item.goalProgress]}</span>
 								<a class="text-[length:var(--type-control)]" href="{resolve('/local/goal')}?id={item.goalId}">Goal</a>
 							{/if}

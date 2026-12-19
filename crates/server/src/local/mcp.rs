@@ -1288,6 +1288,11 @@ impl Mcp {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        // Quiet mode: every tool is refused. Only terminal agents hold the token, and Quiet mode pauses them all.
+        if self.terminals.is_quiet() {
+            let refusal = ContentBlock::text(crate::actors::QUIET_REFUSAL.to_owned());
+            return Ok(CallToolResult::error(vec![refusal]).into());
+        }
         let session = self.session.clone();
         let name = request.name.to_string();
         if matches!(

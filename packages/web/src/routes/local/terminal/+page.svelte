@@ -14,11 +14,14 @@
 	import Terminal from '#lib/Terminal.svelte';
 	import SessionPanels from '#lib/SessionPanels.svelte';
 	import { sessionName, sessionPlace, sessions, showInDock } from '#lib/terminals.svelte.ts';
-	import { btn, Checkbox, Toolbar } from '@anvil/design-system';
+	import { btn, Checkbox, EmptyState, Toolbar } from '@anvil/design-system';
+	import { assistant, mode } from '#lib/mode.svelte.ts';
 	import { ConnectError } from '@connectrpc/connect';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
-	const s = $derived(sessions.list.find((x) => x.id === id));
+	// Quiet mode hides a Claude Code or pi session (kept, and back in Assistant mode); a shell shows as ever.
+	const hidden = $derived(!assistant() && sessions.list.some((x) => x.id === id && x.kind !== 'shell'));
+	const s = $derived(hidden ? undefined : sessions.list.find((x) => x.id === id));
 
 	// A setup or group session's goal, for the link to its page. A group session carries its own.
 	let setupGoal = $state('');
@@ -43,6 +46,10 @@
 </script>
 
 <svelte:head><title>{s ? sessionName(s) : 'Terminal'} · Anvil</title></svelte:head>
+
+{#if hidden}
+	{#if mode.known}<EmptyState title="This session is hidden in Quiet mode." text="It is kept, and shows again in Assistant mode." />{/if}
+{:else}
 
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
 	<Toolbar title={s ? sessionName(s) : 'Terminal'} sub={s?.cwd}>
@@ -78,3 +85,4 @@
 		{/if}
 	</div>
 </div>
+{/if}

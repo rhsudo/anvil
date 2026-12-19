@@ -25,6 +25,7 @@
 	import { itsaplan } from '#lib/itsaplan.svelte.ts';
 	import { compact, short } from '#lib/duration.ts';
 	import { localPr, prHref } from '#lib/prLinks.ts';
+	import { assistant } from '#lib/mode.svelte.ts';
 	import type { Issue, Lane as RepoLane } from '../../client/anvil/v1/issue_pb.ts';
 
 	onMount(() => void loadBoard());
@@ -322,11 +323,12 @@
 {/snippet}
 
 {#snippet extras(c: Card)}
-	{#each c.groups.filter((g) => g.prUrl && g.state !== 'done') as g (g.n)}
+	<!-- Quiet mode: no goal group's PR, and no agent's ask (kept, and back in Assistant mode). -->
+	{#each assistant() ? c.groups.filter((g) => g.prUrl && g.state !== 'done') : [] as g (g.n)}
 		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Forgejo's page, outside Anvil -->
 		{#if localPr(g.prUrl)}<a class="truncate text-[12px] text-muted-foreground underline" href={prHref(g.prUrl, resolve('/local/pr'))}>PR · group {g.n}: {g.title}</a>{:else}<a class="truncate text-[12px] text-muted-foreground underline" href={g.prUrl} target="_blank" rel="noreferrer">PR · group {g.n}: {g.title}</a>{/if}
 	{/each}
-	{#if c.needs}<p class="m-0 text-[12px] text-primary">{c.needs}</p>{/if}
+	{#if c.needs && assistant()}<p class="m-0 text-[12px] text-primary">{c.needs}</p>{/if}
 	{#if c.issue}
 		{@const i = c.issue}
 		{@const filed = !!i.forgejoUrl || !!c.itsaplan}
@@ -460,7 +462,7 @@
 							<span class="ml-auto flex flex-none items-center gap-2">
 								<!-- Orchestrate is switched on the Work queue page. -->
 								<button type="button" class={btn('ghost')} data-testid="new-lane" onclick={() => (editing = { repo, what: 'new', value: '' })}>New lane</button>
-								{#if orchestrating(repo)}
+								{#if orchestrating(repo) && assistant()}
 									<a class="font-mono text-[12px] text-muted-foreground hover:underline" data-testid="orchestrating" href="{resolve('/work')}#{encodeURIComponent(repo)}">Orchestrating</a>
 								{/if}
 								{#if bulk.repo === repo}

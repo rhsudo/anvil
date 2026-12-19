@@ -49,21 +49,27 @@ impl TerminalService for TerminalSvc {
             self.terminals.watch(),
             self.issues.watch(),
             self.inbox.watch(),
+            self.terminals.mode(),
             true,
         );
-        let lists = futures::stream::unfold(state, |(mut rx, mut px, mut ix, first)| async move {
-            if !first {
-                tokio::select! {
-                    r = rx.changed() => r.ok()?,
-                    r = px.changed() => r.ok()?,
-                    r = ix.changed() => r.ok()?,
+        let lists = futures::stream::unfold(
+            state,
+            |(mut rx, mut px, mut ix, mut mx, first)| async move {
+                if !first {
+                    tokio::select! {
+                        r = rx.changed() => r.ok()?,
+                        r = px.changed() => r.ok()?,
+                        r = ix.changed() => r.ok()?,
+                        r = mx.changed() => r.ok()?,
+                    }
                 }
-            }
-            let mut r = rx.borrow_and_update().clone();
-            r.proposals = px.borrow_and_update().proposals.clone();
-            r.inbox = Some(ix.borrow_and_update().clone()).into();
-            Some((Ok(r), (rx, px, ix, false)))
-        });
+                let mut r = rx.borrow_and_update().clone();
+                r.proposals = px.borrow_and_update().proposals.clone();
+                r.inbox = Some(ix.borrow_and_update().clone()).into();
+                r.mode = mx.borrow_and_update().wire().into();
+                Some((Ok(r), (rx, px, ix, mx, false)))
+            },
+        );
         Response::stream_ok(lists)
     }
 

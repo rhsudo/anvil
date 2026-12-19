@@ -138,6 +138,8 @@ pub struct Agent {
     server: Handle<AgentServer>,
     chats: Handle<Supervisor>,
     sup: Handle<Supervisor>,
+    /// Quiet mode refuses every model call (Settings' pushed copy; never written here).
+    mode: watch::Receiver<crate::actors::Mode>,
 }
 
 /// A chat that crashes this often within the period takes the chats supervisor, and so every chat, down with it.
@@ -162,6 +164,23 @@ impl Agent {
             server: Handle::new(),
             chats: Handle::new(),
             sup: Handle::new(),
+            mode: watch::channel(crate::actors::Mode::Assistant).1,
+        }
+    }
+
+    /// The same agent, following the mode Settings pushes.
+    pub fn with_mode(&self, mode: watch::Receiver<crate::actors::Mode>) -> Self {
+        Self {
+            mode,
+            ..self.clone()
+        }
+    }
+
+    /// Refused in Quiet mode, saying so: no model call starts.
+    pub fn refuse_quiet(&self) -> Result<(), String> {
+        match *self.mode.borrow() {
+            crate::actors::Mode::Quiet => Err(crate::actors::QUIET_REFUSAL.to_owned()),
+            crate::actors::Mode::Assistant => Ok(()),
         }
     }
 
@@ -293,6 +312,7 @@ impl Agent {
         system: Option<String>,
         profile: Profile,
     ) -> Result<String, String> {
+        self.refuse_quiet()?;
         if !id.is_empty() && !valid_id(id) {
             return Err(format!("not a chat id: {id:?}"));
         }
@@ -343,6 +363,7 @@ impl Agent {
     /// The slot is waited for in the caller's future: a caller that goes away (a cancelled run, a closed page) drops it
     /// with its place in the line, and nothing is sent.
     pub async fn send(&self, id: &str, text: &str, follow_up: bool) -> Result<(), String> {
+        self.refuse_quiet()?;
         let chat = self.chat(id).await?;
         let begin = chat::Begin {
             text: text.to_owned(),
@@ -371,6 +392,11 @@ impl Agent {
     /// Stops the reply by ending the pi process; the next message restarts it on the same session.
     pub async fn stop(&self, id: &str) -> Result<(), String> {
         self.chat(id).await?.send(chat::Stop).await.map_err(down)
+    }
+
+    /// Stops every chat's turn in progress (Quiet mode): its reply so far is dropped; what pi saved stays.
+    pub async fn stop_all(&self) -> Result<(), String> {
+        self.server.send(registry::StopAll).await.map_err(down)
     }
 
     /// Ends the chat's process. The saved session stays on disk; the chat can be reopened by its id.
@@ -423,6 +449,7 @@ impl Agent {
             call,
             priority,
         } = q;
+        self.refuse_quiet()?;
         let (model, thinking) = self.checked(model, thinking).await?;
         let _slot = self.gate.acquire(priority, &model, call, |_| {}).await;
         let args: Vec<String> = vec![
@@ -458,9 +485,16 @@ impl Agent {
             }
             Err("pi exited".into())
         };
-        let result = tokio::time::timeout(limit, run)
-            .await
-            .unwrap_or_else(|_| Err(format!("pi did not finish within {} s", limit.as_secs())));
+        // Going quiet ends the run at once, its partial text dropped.
+        let mut mode = self.mode.clone();
+        let result = tokio::select! {
+            r = tokio::time::timeout(limit, run) => {
+                r.unwrap_or_else(|_| Err(format!("pi did not finish within {} s", limit.as_secs())))
+            }
+            Ok(_) = mode.wait_for(|m| *m == crate::actors::Mode::Quiet) => {
+                Err(crate::actors::QUIET_REFUSAL.to_owned())
+            }
+        };
         pi.kill().await;
         result
     }
@@ -493,12 +527,15 @@ pub mod registry {
     pub struct Open(pub ChatArgs);
     pub struct Lookup(pub String);
     pub struct Close(pub String);
+    pub struct StopAll;
 
     requests!(AgentServer, Call {
         Open => Result<(), String>;
         Lookup => Option<Handle<ChatServer>>;
         // Waits for the chat to end its pi.
         Close => Result<(), String>, timeout = INFINITY;
+        // Waits for every chat to stop its turn.
+        StopAll => (), timeout = INFINITY;
     });
     casts!(AgentServer, Cast {});
 }
@@ -562,6 +599,23 @@ impl HandleCall<registry::Close> for AgentServer {
         // lookups must not wait for that. Its `terminate` ends pi.
         let chats = self.chats.clone();
         Reply::off(async move { chats.terminate_child(&child).await })
+    }
+}
+
+impl HandleCall<registry::StopAll> for AgentServer {
+    async fn handle_call(
+        &mut self,
+        _: registry::StopAll,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, registry::StopAll> {
+        // Off the loop, as `Close`: a chat busy in a pi request answers when it's done.
+        let chats: Vec<Handle<ChatServer>> = self.open.values().map(|(h, _)| h.clone()).collect();
+        Reply::off(async move {
+            for chat in chats {
+                // A chat that stopped meanwhile has nothing to stop.
+                let _ = chat.send(chat::Stop).await;
+            }
+        })
     }
 }
 

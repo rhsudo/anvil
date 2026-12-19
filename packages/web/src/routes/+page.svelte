@@ -15,6 +15,7 @@
 	import { beforeNavigate } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import type { SettingsSection } from '@anvil/design-system';
+	import { assistant } from '#lib/mode.svelte.ts';
 
 	let status = $state('connecting…');
 	let version = $state('');
@@ -152,9 +153,9 @@
 		if (current.title === 'Projects') untrack(() => void projectCall(async () => {}));
 	});
 
-	const sections: SettingsSection[] = [
+	const allSections: SettingsSection[] = [
 		{ title: 'Adapters', description: 'Each adds a service to Anvil. Anvil works with none of them: issues, Local PRs, checks, goals and the editor live on this machine.' },
-		{ title: 'Projects', description: "Anvil's own: each issue in a linked repository gets a key, PREFIX-N. No forge, itsaplan or model needed." },
+		{ title: 'Projects', description: "Anvil's own: each issue in a linked repository gets a key, PREFIX-N. No forge or itsaplan needed." },
 		{ title: 'Forgejo', description: 'Optional. Your pull requests and their reviews on a Forgejo server, beside Local PRs.' },
 		{ title: 'itsaplan', description: 'Optional. A project tracker with docs. Signed in, the sidebar shows its projects, and a repository on Local can be linked to one of them.' },
 		{
@@ -177,6 +178,10 @@
 		{ title: 'Code intelligence', description: 'Saved as you switch.' },
 		{ title: 'Diagnostics' }
 	];
+
+	// Quiet mode leaves out the AI's sections (their settings are kept, and show again in Assistant mode).
+	const AI_SECTIONS = ['AI', 'Briefings', 'Terminals', 'Session tools'];
+	const sections = $derived(assistant() ? allSections : allSections.filter((x) => !AI_SECTIONS.includes(x.title)));
 
 	// One section at a time, picked in the inner sidebar and named in the URL (`?section=ai`); the fields stay in this one
 	// page, so an edit survives a switch and Save still saves every section.
@@ -220,13 +225,18 @@
 			state: itsaplan.status?.signedIn ? `Signed in${itsaplan.status.userName ? ` as ${itsaplan.status.userName}` : ''}` : 'Not set up',
 			section: 'itsaplan'
 		},
-		{
-			id: 'models',
-			name: 'Models',
-			adds: 'AI reviews, guides, chats and briefings through pi.',
-			state: models.length ? `${models.length} ${models.length === 1 ? 'model' : 'models'}` : `Off${piUnavailable ? `: ${piUnavailable}` : ''}`,
-			section: 'ai'
-		}
+		// Quiet mode: no Models adapter (its settings are kept).
+		...(assistant()
+			? [
+					{
+						id: 'models',
+						name: 'Models',
+						adds: 'AI reviews, guides, chats and briefings through pi.',
+						state: models.length ? `${models.length} ${models.length === 1 ? 'model' : 'models'}` : `Off${piUnavailable ? `: ${piUnavailable}` : ''}`,
+						section: 'ai'
+					}
+				]
+			: [])
 	]);
 
 	/** True when the call succeeded. */

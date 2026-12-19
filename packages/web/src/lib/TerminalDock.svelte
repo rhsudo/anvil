@@ -20,6 +20,7 @@
 	import { isPane, sessionsOf, type Node, type Side, type Split, type Tab } from './consoleLayout.ts';
 	import TerminalList from './TerminalList.svelte';
 	import { short } from './duration.ts';
+	import { assistant } from './mode.svelte.ts';
 	import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 
 	let {
@@ -44,9 +45,11 @@
 		{ kind: 'claude', label: 'Claude Code' },
 		{ kind: 'pi', label: 'pi' }
 	];
+	// Quiet mode leaves Claude Code and pi sessions out of the console (kept, and back with Assistant mode).
+	const visible = $derived(assistant() ? sessions.list : sessions.list.filter((s) => s.kind === 'shell'));
 	const isLive = (s: { state: string }) => s.state === 'running' || s.state === 'paused' || s.state === 'crashing';
 	// The repository's sessions, newest first. Each CLI's: its live one, else its newest ended one (Resume reopens it).
-	const mine = $derived(sessions.list.filter((s) => s.purpose === 'repo' && s.cwd === path));
+	const mine = $derived(visible.filter((s) => s.purpose === 'repo' && s.cwd === path));
 	const perKind = $derived(
 		KINDS.map((k) => {
 			const of = mine.filter((s) => s.kind === k.kind);
@@ -54,13 +57,15 @@
 		})
 	);
 
-	const byId = $derived(new Map(sessions.list.map((s) => [s.id, s])));
+	const byId = $derived(new Map(visible.map((s) => [s.id, s])));
 	// A pane zoomed in its group, by tab: it fills the console at its width until restored. The other panes are only
 	// hidden, so their terminals keep running and need no reconnect.
 	let zoomed = $state<Record<string, string>>({});
 	const zoomOf = (t: Tab) => (zoomed[t.key] && sessionsOf(t.root).includes(zoomed[t.key]) ? zoomed[t.key] : '');
 	const zoom = (t: Tab, session: string) => (zoomed[t.key] = zoomOf(t) === session ? '' : session);
-	const active = $derived(dock.tabs.find((t) => t.key === dock.active));
+	const shownTabs = $derived(dock.tabs.filter((t) => sessionsOf(t.root).every((id) => byId.has(id) || !sessions.list.some((s) => s.id === id))));
+	// A hidden active tab (a Claude Code session in Quiet mode) shows the first shown one instead.
+	const active = $derived(shownTabs.find((t) => t.key === dock.active) ?? shownTabs[0]);
 	const focused = $derived(active ? byId.get(active.focus) : undefined);
 	const grouped = $derived(!!active && !isPane(active.root));
 	const tabName = (t: Tab) =>
@@ -79,13 +84,13 @@
 			})
 			.join(' + ');
 	/** The console shows its tabs (not New session, not the list of every session). */
-	const showingTabs = $derived(!dock.adding && !dock.all && dock.tabs.length > 0);
+	const showingTabs = $derived(!dock.adding && !dock.all && shownTabs.length > 0);
 
 	// The switcher: this page's running sessions first, then the rest.
 	const here = (s: TerminalSession) => [path, folder].some((f) => f && (s.cwd === f || s.worktree === f));
 	const PURPOSE: Record<string, string> = { repo: 'repository', issue: 'new issue', setup: 'goal setup', group: 'group' };
 	const purposeOf = (s: TerminalSession) => PURPOSE[s.purpose] ?? kindLabel(s.kind);
-	const running = $derived(sessions.list.filter((s) => s.running));
+	const running = $derived(visible.filter((s) => s.running));
 	const row = (s: TerminalSession): MenuItemData => ({
 		label: `${s.id === focused?.id && showingTabs ? '✓ ' : ''}${sessionName(s)}`,
 		hint: `${purposeOf(s)}${s.attention ? ' · wants you' : ''}`,
@@ -99,7 +104,7 @@
 	]);
 	const title = $derived(dock.adding ? 'New session' : dock.all ? 'All sessions' : focused ? sessionName(focused) : 'Console');
 	// Another session waits for the reader: a dot on the closed switcher.
-	const waiting = $derived(sessions.list.some((s) => s.attention && s.id !== focused?.id));
+	const waiting = $derived(visible.some((s) => s.attention && s.id !== focused?.id));
 	let switcher = $state<HTMLButtonElement>();
 	let listing = $state(false);
 
@@ -382,16 +387,16 @@
 		>
 	{/snippet}
 	{#snippet trailing()}
-		{#if dock.all && !dock.adding && sessions.list.some(dismissable)}
-			<button type="button" class="{btn('ghost')}" disabled={busy} title="Remove every ended session from the list" onclick={() => act(dismissEnded)}
-				>Dismiss ended ({sessions.list.filter(dismissable).length})</button
+		{#if dock.all && !dock.adding && visible.some(dismissable)}
+			<button type="button" class="{btn('ghost')}" disabled={busy} title="Remove every ended session from the list" onclick={() => act(() => dismissEnded(visible))}
+				>Dismiss ended ({visible.filter(dismissable).length})</button
 			>
 		{/if}
 	{/snippet}
 	{#snippet header()}
-		{#if dock.tabs.length}
+		{#if shownTabs.length}
 			<div class="{tabs} -mx-2.5" role="tablist" aria-label="Running sessions">
-				{#each dock.tabs as t (t.key)}
+				{#each shownTabs as t (t.key)}
 					{@const wants = sessionsOf(t.root).some((id) => byId.get(id)?.attention)}
 					<button
 						type="button"
@@ -425,12 +430,12 @@
 	{/snippet}
 	<div class="flex min-h-0 flex-1 flex-col" data-testid="repo-panel">
 		{#if dock.all && !dock.adding}
-			<TerminalList />
-		{:else if !dock.open && (dock.adding || !dock.tabs.length)}
+			<TerminalList list={visible} />
+		{:else if !dock.open && (dock.adding || !shownTabs.length)}
 			<!-- Collapsed, the New session view keeps nothing worth drawing: its editor would load on every page. -->
-		{:else if dock.adding || !dock.tabs.length}
+		{:else if dock.adding || !shownTabs.length}
 			<div class="flex flex-col gap-7 overflow-auto pt-4 pr-3 pb-4 pl-4">
-				{#if dock.adding !== 'right' && dock.adding !== 'bottom'}{@render repository()}{/if}
+				{#if dock.adding !== 'right' && dock.adding !== 'bottom' && assistant()}{@render repository()}{/if}
 				<section class="flex flex-col gap-2" aria-label="Another session">
 				<div class="flex min-h-8 items-center border-b border-[var(--ds-line)] pb-1">
 					{@render caption(dock.adding === 'right' || dock.adding === 'bottom' ? `New session, ${dock.adding === 'right' ? 'beside' : 'below'} the shown one` : 'New session')}

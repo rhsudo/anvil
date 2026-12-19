@@ -34,6 +34,49 @@ const REVIEW_SESSION: &str = "review_session";
 const TERMINALS: &str = "terminals";
 const AGENTS: &str = "agents";
 const CONTACT: &str = "contact";
+const MODE: &str = "mode";
+
+/// Assistant mode runs AI when the reader asks; Quiet mode starts no model or agent, whoever asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Mode {
+    #[default]
+    Assistant,
+    Quiet,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Assistant => "assistant",
+            Mode::Quiet => "quiet",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Mode> {
+        [Mode::Assistant, Mode::Quiet]
+            .into_iter()
+            .find(|m| m.as_str() == s)
+    }
+
+    pub(crate) fn wire(self) -> crate::proto::anvil::v1::Mode {
+        match self {
+            Mode::Assistant => crate::proto::anvil::v1::Mode::MODE_ASSISTANT,
+            Mode::Quiet => crate::proto::anvil::v1::Mode::MODE_QUIET,
+        }
+    }
+}
+
+/// Every refusal of a model or agent start in Quiet mode.
+pub const QUIET_REFUSAL: &str = "Anvil is in Quiet mode: switch to Assistant mode to start AI.";
+
+/// The stored mode; Assistant when unset.
+pub(crate) async fn mode(pool: &SqlitePool) -> Result<Mode, sqlx::Error> {
+    Ok(get(pool, MODE)
+        .await?
+        .as_deref()
+        .and_then(Mode::parse)
+        .unwrap_or_default())
+}
 
 /// Why an actor refused a request. Controllers map each kind to a ConnectRPC code.
 #[derive(Debug)]
@@ -73,7 +116,12 @@ pub(crate) async fn put(pool: &SqlitePool, key: &str, value: &str) -> Result<(),
 /// Owns settings persistence: one writer, so updates never interleave.
 pub struct SettingsActor {
     pub pool: SqlitePool,
+    /// The mode's pushed copy, for the agent and the terminals; only `SetMode` sends on it, after the row is written.
+    mode: tokio::sync::watch::Sender<Mode>,
 }
+
+/// The new mode: the settings after it, and the mode before.
+pub struct SetMode(pub Mode);
 
 pub struct GetSettings;
 
@@ -89,18 +137,30 @@ pub mod settings {
         GetSettings => Result<Settings, sqlx::Error>;
         ForgejoAccess => Result<Option<(String, Secret)>, sqlx::Error>;
         UpdateSettings => Result<Settings, AppError>;
+        SetMode => Result<(Settings, Mode), AppError>;
     });
     casts!(SettingsActor, Cast {});
 }
 
 impl GenServer for SettingsActor {
-    type Args = SqlitePool;
+    type Args = (SqlitePool, tokio::sync::watch::Sender<Mode>);
     type Call = settings::Call;
     type Cast = settings::Cast;
     type Info = ();
 
-    async fn init(pool: SqlitePool, _: &Ctx<Self>) -> Result<Self, String> {
-        Ok(Self { pool })
+    async fn init((pool, mode): Self::Args, _: &Ctx<Self>) -> Result<Self, String> {
+        Ok(Self { pool, mode })
+    }
+}
+
+impl HandleCall<SetMode> for SettingsActor {
+    async fn handle_call(&mut self, SetMode(to): SetMode, _: &Ctx<Self>) -> Reply<Self, SetMode> {
+        let set = async {
+            put(&self.pool, MODE, to.as_str()).await?;
+            let before = self.mode.send_replace(to);
+            Ok((load(&self.pool).await?, before))
+        };
+        Reply::now(set.await)
     }
 }
 
@@ -187,6 +247,7 @@ pub(crate) async fn load(pool: &SqlitePool) -> Result<Settings, sqlx::Error> {
             }
             .into()
         },
+        mode: mode(pool).await?.wire().into(),
         ..Default::default()
     })
 }

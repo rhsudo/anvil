@@ -22,3 +22,34 @@ void test('no sparkles icon on AI actions', () => {
 void test('the scan sees the UI', () => {
 	assert.ok(sources.some((s) => s.path.endsWith('GuideTab.svelte')));
 });
+
+void test('every AI surface reads the mode store, so Quiet mode hides it', () => {
+	const surfaces = [
+		'lib/PrPage.svelte',
+		'routes/local/review/+page.svelte',
+		'lib/DraftView.svelte',
+		'routes/queue/+page.svelte',
+		'routes/overview/+page.svelte',
+		'routes/+layout.svelte',
+		'lib/NewTerminal.svelte',
+		'lib/TerminalDock.svelte',
+		'lib/NewIssue.svelte',
+		'routes/goals/+page.svelte',
+		'routes/local/goal/+page.svelte',
+		'routes/local/issue/+page.svelte',
+		'routes/lane/+page.svelte',
+		'routes/issues/+page.svelte',
+		'lib/boardCards.svelte.ts',
+		'lib/SessionPanels.svelte',
+		'routes/inbox/+page.svelte',
+		'routes/local/terminal/+page.svelte',
+		'routes/work/+page.svelte',
+		'routes/+page.svelte'
+	];
+	const missing = surfaces.filter((path) => {
+		const source = sources.find((s) => s.path.split('\\').join('/') === path);
+		assert.ok(source, `${path} exists`);
+		return !/import \{[^}]*\bassistant\b[^}]*\} from '(#lib|\.)\/mode\.svelte\.ts'/.test(source.text);
+	});
+	assert.deepEqual(missing, []);
+});

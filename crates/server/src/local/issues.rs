@@ -23,6 +23,7 @@ use crate::{casts, requests};
 
 mod lanes;
 mod projects;
+pub mod start;
 use crate::proto::anvil::v1::Lane;
 use anvil_core::local::issue::{Grooming, Priority, TicketDecision};
 pub use lanes::{LaneEdit, NO_LANE, priority, repo_key};
@@ -393,6 +394,42 @@ impl Issues {
         self.server.send(msg).await.map_err(down)?
     }
 
+    /// Records the branch and worktree Start work made for issue `id`, and moves it in progress (by the reader).
+    pub async fn started(&self, m: issue::Started) -> Result<Issue, AppError> {
+        self.server.send(m).await.map_err(down)?
+    }
+
+    /// The branch Start work made for issue `id`, if any: (main checkout, branch, worktree).
+    pub async fn started_branch(
+        &self,
+        id: &str,
+    ) -> Result<Option<(String, String, String)>, AppError> {
+        let msg = issue::StartedBranch(id.to_owned());
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// A Local PR opened from `branch` of the repository at `repo` (its main checkout): linked to the issue Start work
+    /// made that branch for, by Anvil. Another branch: nothing.
+    pub async fn branch_pr(&self, repo: &str, branch: &str, number: u64) -> Result<(), AppError> {
+        let msg = issue::BranchPr(repo.to_owned(), branch.to_owned(), number);
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// PR `number` of `repo` (its forge's repository key) merged: each open issue linked to it closes when all its
+    /// linked PRs have merged.
+    pub async fn pr_merged(&self, repo: &str, number: i64) -> Result<(), AppError> {
+        let msg = issue::PrMerged(repo.to_owned(), number);
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Reads every open issue's linked PRs (the PR watcher's tick): an issue whose linked PRs have all merged closes.
+    pub async fn check_open_links(&self) -> Result<(), AppError> {
+        self.server
+            .send(issue::CheckOpenLinks)
+            .await
+            .map_err(down)?
+    }
+
     /// Reads the default branch of each repository linked to an itsaplan project since it was last read: a commit
     /// whose title names issue keys closes those issues, by Forgejo. Not signed in: nothing.
     pub async fn read_main(&self) -> Result<(), AppError> {
@@ -511,6 +548,19 @@ pub mod issue {
     /// By the actor: project, a folder of the repository.
     pub struct LinkRepo(pub Actor, pub i64, pub String);
     pub struct UnlinkRepo(pub Actor, pub String);
+    /// Start work made this branch and worktree for the issue (by the reader).
+    pub struct Started {
+        pub id: String,
+        pub repo_path: String,
+        pub branch: String,
+        pub worktree: String,
+    }
+    pub struct StartedBranch(pub String);
+    /// A PR merged: (its forge's repository key, number).
+    pub struct PrMerged(pub String, pub i64);
+    pub struct CheckOpenLinks;
+    /// A Local PR opened: (main checkout, head branch, number).
+    pub struct BranchPr(pub String, pub String, pub u64);
 
     requests!(IssuesServer, Call {
         // Infinity: git and Forgejo bound them, and a call may queue behind a Save reading origins with git.
@@ -553,6 +603,11 @@ pub mod issue {
         CreateProject => Result<Project, AppError>, timeout = INFINITY;
         LinkRepo => Result<Project, AppError>, timeout = INFINITY;
         UnlinkRepo => Result<(), AppError>, timeout = INFINITY;
+        Started => Result<Issue, AppError>, timeout = INFINITY;
+        StartedBranch => Result<Option<(String, String, String)>, AppError>, timeout = INFINITY;
+        BranchPr => Result<(), AppError>, timeout = INFINITY;
+        PrMerged => Result<(), AppError>, timeout = INFINITY;
+        CheckOpenLinks => Result<(), AppError>, timeout = INFINITY;
     });
     /// Read repository `.0`'s linked itsaplan project `.1`'s initiatives, unless that runs already.
     pub struct PullInitiatives(pub String, pub String);
@@ -1025,6 +1080,11 @@ impl HandleCall<issue::LinkUrl> for IssuesServer {
         issue::LinkUrl(actor, id, url): issue::LinkUrl,
         _: &Ctx<Self>,
     ) -> Reply<Self, issue::LinkUrl> {
+        if let Some((path, number)) = crate::forge::local::parse_pr_url(url.trim()) {
+            // A Local PR: git and the Local forge, off the loop. No Forgejo needed.
+            let db = self.db.clone();
+            return Reply::off(async move { db.link_local(&actor, &id, &path, number).await });
+        }
         let base = match crate::actors::base(&self.db.pool).await {
             Ok(Some(b)) => b,
             Ok(None) => {
@@ -1114,6 +1174,63 @@ impl HandleCall<issue::UnlinkRepo> for IssuesServer {
             let path = repo_key(&folder).await;
             db.unlink_repo(&actor, &path).await
         })
+    }
+}
+
+impl HandleCall<issue::Started> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        m: issue::Started,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::Started> {
+        let db = self.db.clone();
+        Reply::off(async move { db.started(&m).await })
+    }
+}
+
+impl HandleCall<issue::StartedBranch> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::StartedBranch(id): issue::StartedBranch,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::StartedBranch> {
+        let db = self.db.clone();
+        Reply::off(async move { db.started_branch(&id).await })
+    }
+}
+
+impl HandleCall<issue::BranchPr> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::BranchPr(repo, branch, number): issue::BranchPr,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::BranchPr> {
+        // Off the loop: LocalPrs waits on it from its own.
+        let db = self.db.clone();
+        Reply::off(async move { db.branch_pr(&repo, &branch, number).await })
+    }
+}
+
+impl HandleCall<issue::PrMerged> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        issue::PrMerged(repo, number): issue::PrMerged,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::PrMerged> {
+        // The forges off the loop: LocalPrs waits on it from a merge.
+        let db = self.db.clone();
+        Reply::off(async move { db.check_linked(Some((&repo, number))).await })
+    }
+}
+
+impl HandleCall<issue::CheckOpenLinks> for IssuesServer {
+    async fn handle_call(
+        &mut self,
+        _: issue::CheckOpenLinks,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, issue::CheckOpenLinks> {
+        let db = self.db.clone();
+        Reply::off(async move { db.check_linked(None).await })
     }
 }
 
@@ -1940,6 +2057,47 @@ impl Db {
         self.ledger.commit(tx).await
     }
 
+    /// Links Local PR `number` of `repo` (a main checkout) to the issue Start work made `branch` for, if any.
+    async fn branch_pr(&self, repo: &str, branch: &str, number: u64) -> Result<(), AppError> {
+        let issue: Option<String> = sqlx::query_scalar(
+            "SELECT issue_id FROM issue_branches WHERE repo_path = ? AND branch = ?",
+        )
+        .bind(repo)
+        .bind(branch)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(id) = issue else {
+            return Ok(());
+        };
+        let key = crate::forge::local::repo_key(repo);
+        let url = crate::forge::local::pr_url(repo, number);
+        self.link(&Actor::System("anvil"), &id, &key, number as i64, &url)
+            .await
+    }
+
+    /// Links Local PR `number` of the repository `path` is in, once it is found there.
+    async fn link_local(
+        &self,
+        actor: &Actor,
+        id: &str,
+        path: &str,
+        number: u64,
+    ) -> Result<(), AppError> {
+        let main = crate::local::prs::main_checkout(path).await?;
+        let key = crate::forge::local::repo_key(&main);
+        let forge = forge_for(&self.forges, &key).await?;
+        if let Err(e) = forge
+            .pull(&key, number, anvil_core::workbench::Role::Author)
+            .await
+        {
+            return Err(AppError::Invalid(format!(
+                "No Local PR #{number} in {main}: {e:?}"
+            )));
+        }
+        let url = crate::forge::local::pr_url(&main, number);
+        self.link(actor, id, &key, number as i64, &url).await
+    }
+
     async fn check_links(&self, id: &str) -> Result<(), AppError> {
         let state: Option<Option<String>> =
             sqlx::query_scalar("SELECT state FROM issues WHERE id = ?")
@@ -1953,11 +2111,11 @@ impl Db {
         let Some(last) = links.last() else {
             return Ok(());
         };
-        // Not signed in: nothing to read the PRs with.
-        let Ok(forge) = forge_for(&self.forges, &last.repo).await else {
-            return Ok(());
-        };
         for l in &links {
+            // Each through its own forge: a Local PR needs no sign-in. Not signed in: nothing to read a Forgejo PR with.
+            let Ok(forge) = forge_for(&self.forges, &l.repo).await else {
+                return Ok(());
+            };
             let pr = forge
                 .pull(
                     &l.repo,
@@ -1974,15 +2132,42 @@ impl Db {
                 }
             }
         }
+        // A Local PR's merge is Anvil's own.
+        let by = match crate::forge::local::parse_pr_url(&last.url) {
+            Some(_) => Actor::System("anvil"),
+            None => Actor::System("forgejo"),
+        };
         let evidence = Evidence::Pr(last.url.clone());
-        match self
-            .set_state(&Actor::System("forgejo"), id, "closed", "", Some(&evidence))
-            .await
-        {
+        match self.set_state(&by, id, "closed", "", Some(&evidence)).await {
             // Closed meanwhile (by the reader, or a second check): nothing to do.
             Err(AppError::Precondition(_)) => Ok(()),
             done => done.map(|_| ()),
         }
+    }
+
+    /// The open or in-progress issues linked to PR `number` of `repo` (a forge's repository key), or to any PR.
+    async fn linked_open(&self, pr: Option<(&str, i64)>) -> Result<Vec<String>, AppError> {
+        let (repo, number) = pr.unzip();
+        Ok(sqlx::query_scalar(
+            "SELECT DISTINCT l.issue_id FROM issue_links l JOIN issues i ON i.id = l.issue_id \
+             WHERE i.state IN (?, ?) AND (?3 IS NULL OR (l.repo = ?3 AND l.number = ?4)) ORDER BY l.issue_id",
+        )
+        .bind(State::Open.as_str())
+        .bind(State::InProgress.as_str())
+        .bind(repo)
+        .bind(number)
+        .fetch_all(&self.pool)
+        .await?)
+    }
+
+    /// `check_links` for each issue `linked_open` finds; one failure doesn't hold up the others.
+    async fn check_linked(&self, pr: Option<(&str, i64)>) -> Result<(), AppError> {
+        for id in self.linked_open(pr).await? {
+            if let Err(e) = self.check_links(&id).await {
+                eprintln!("anvil: checking {id}'s linked PRs failed: {e:?}");
+            }
+        }
+        Ok(())
     }
 
     async fn read_main(&self) -> Result<(), AppError> {
@@ -2437,69 +2622,132 @@ impl Db {
         reason: &str,
         evidence: Option<&Evidence>,
     ) -> Result<Issue, AppError> {
-        let to = State::parse(to).ok_or_else(|| AppError::Invalid(format!("No state {to}.")))?;
         let mut tx = crate::begin(&self.pool).await?;
-        let from: Option<Option<String>> =
-            sqlx::query_scalar("SELECT state FROM issues WHERE id = ?")
-                .bind(id)
-                .fetch_optional(&mut *tx)
-                .await?;
-        let Some(from) = from else {
-            return Err(AppError::Invalid("No such issue.".into()));
-        };
-        let Some(from) = from.as_deref().and_then(State::parse) else {
-            return Err(AppError::Precondition(
-                "Save the issue before changing its state.".into(),
-            ));
-        };
-        anvil_core::local::issue::transition(from, to, reason, evidence)
-            .map_err(AppError::Precondition)?;
-        let now = now_ms();
-        sqlx::query("UPDATE issues SET state = ?, updated_ms = ? WHERE id = ?")
-            .bind(to.as_str())
-            .bind(now)
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-        if let (State::Closed, Some(e)) = (to, evidence) {
-            let (reference, text) = match e {
-                Evidence::Note(t) => ("", t.trim()),
-                Evidence::Pr(u) | Evidence::Verify(u) | Evidence::Commit(u) => (u.trim(), ""),
-            };
-            sqlx::query(
-                "INSERT INTO issue_evidence (issue_id, kind, ref, text, at_ms) VALUES (?, ?, ?, ?, ?)",
-            )
-            .bind(id)
-            .bind(e.kind())
-            .bind(reference)
-            .bind(text)
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
-        }
-        // A deterministic close moves its itsaplan issue by itself; an agent's asks the reader first (issue_set_state).
-        if to == State::Closed && !matches!(actor, Actor::Session(_)) {
-            crate::itsaplan::mirror::enqueue_issue(&mut tx, id).await?;
-        }
-        let mut after = json!({ "state": to.as_str() });
-        if !reason.trim().is_empty() {
-            after["reason"] = json!(reason.trim());
-        }
-        if let (State::Closed, Some(e)) = (to, evidence) {
-            after["evidence"] = json!({ "kind": e.kind(), "text": e.text().trim() });
-        }
-        let change = Change {
-            subject: Subject::Issue,
-            id,
-            action: "state",
-            from: json!({ "state": from.as_str() }),
-            to: after,
-        };
-        ledger::record(&mut tx, actor, change).await?;
+        set_state_in(&mut tx, actor, id, to, reason, evidence).await?;
         self.ledger.commit(tx).await?;
         self.issue(id).await
     }
 
+    /// The branch and worktree Start work made for issue `id`: (main checkout, branch, worktree).
+    async fn started_branch(&self, id: &str) -> Result<Option<(String, String, String)>, AppError> {
+        Ok(sqlx::query_as(
+            "SELECT repo_path, branch, worktree FROM issue_branches WHERE issue_id = ? ORDER BY started_ms DESC",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?)
+    }
+
+    /// Start work by the reader: the branch and worktree recorded, and the issue moved Open → InProgress, at once.
+    async fn started(&self, s: &issue::Started) -> Result<Issue, AppError> {
+        let mut tx = crate::begin(&self.pool).await?;
+        let added = sqlx::query(
+            "INSERT OR IGNORE INTO issue_branches (issue_id, repo_path, branch, worktree, started_ms) \
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(&s.id)
+        .bind(&s.repo_path)
+        .bind(&s.branch)
+        .bind(&s.worktree)
+        .bind(now_ms())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        if added {
+            let change = Change {
+                subject: Subject::Issue,
+                id: &s.id,
+                action: "started_work",
+                from: serde_json::Value::Null,
+                to: json!({ "branch": s.branch, "worktree": s.worktree }),
+            };
+            ledger::record(&mut tx, &Actor::Reader, change).await?;
+        }
+        let state: Option<String> = sqlx::query_scalar("SELECT state FROM issues WHERE id = ?")
+            .bind(&s.id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
+        if state.as_deref().and_then(State::parse) == Some(State::Open) {
+            let to = State::InProgress.as_str();
+            set_state_in(&mut tx, &Actor::Reader, &s.id, to, "", None).await?;
+        }
+        self.ledger.commit(tx).await?;
+        self.issue(&s.id).await
+    }
+}
+
+/// An issue's state change inside `tx`, recorded by `actor`; the caller commits.
+async fn set_state_in(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    actor: &Actor,
+    id: &str,
+    to: &str,
+    reason: &str,
+    evidence: Option<&Evidence>,
+) -> Result<(), AppError> {
+    let to = State::parse(to).ok_or_else(|| AppError::Invalid(format!("No state {to}.")))?;
+    let from: Option<Option<String>> = sqlx::query_scalar("SELECT state FROM issues WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?;
+    let Some(from) = from else {
+        return Err(AppError::Invalid("No such issue.".into()));
+    };
+    let Some(from) = from.as_deref().and_then(State::parse) else {
+        return Err(AppError::Precondition(
+            "Save the issue before changing its state.".into(),
+        ));
+    };
+    anvil_core::local::issue::transition(from, to, reason, evidence)
+        .map_err(AppError::Precondition)?;
+    let now = now_ms();
+    sqlx::query("UPDATE issues SET state = ?, updated_ms = ? WHERE id = ?")
+        .bind(to.as_str())
+        .bind(now)
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    if let (State::Closed, Some(e)) = (to, evidence) {
+        let (reference, text) = match e {
+            Evidence::Note(t) => ("", t.trim()),
+            Evidence::Pr(u) | Evidence::Verify(u) | Evidence::Commit(u) => (u.trim(), ""),
+        };
+        sqlx::query(
+            "INSERT INTO issue_evidence (issue_id, kind, ref, text, at_ms) VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(e.kind())
+        .bind(reference)
+        .bind(text)
+        .bind(now)
+        .execute(&mut **tx)
+        .await?;
+    }
+    // A deterministic close moves its itsaplan issue by itself; an agent's asks the reader first (issue_set_state).
+    if to == State::Closed && !matches!(actor, Actor::Session(_)) {
+        crate::itsaplan::mirror::enqueue_issue(tx, id).await?;
+    }
+    let mut after = json!({ "state": to.as_str() });
+    if !reason.trim().is_empty() {
+        after["reason"] = json!(reason.trim());
+    }
+    if let (State::Closed, Some(e)) = (to, evidence) {
+        after["evidence"] = json!({ "kind": e.kind(), "text": e.text().trim() });
+    }
+    let change = Change {
+        subject: Subject::Issue,
+        id,
+        action: "state",
+        from: json!({ "state": from.as_str() }),
+        to: after,
+    };
+    ledger::record(tx, actor, change).await?;
+    Ok(())
+}
+
+impl Db {
     async fn comment(&self, actor: &Actor, id: &str, body: &str) -> Result<(), AppError> {
         let body = body.trim();
         if body.is_empty() {

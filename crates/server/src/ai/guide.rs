@@ -466,6 +466,10 @@ impl Guides {
         number: u64,
         options: GuideOptions,
     ) -> Result<(), AppError> {
+        self.work
+            .agent
+            .refuse_quiet()
+            .map_err(AppError::Precondition)?;
         let models = self
             .work
             .agent
@@ -499,6 +503,10 @@ impl Guides {
     /// Draws the guide's pictures that stopped before they finished (no stored picture, though planned), as after a
     /// guide is written: in order, in the background, cancellable. Only for the guide of the PR's current head.
     pub async fn draw_again(&self, repo: &str, number: u64) -> Result<(), AppError> {
+        self.work
+            .agent
+            .refuse_quiet()
+            .map_err(AppError::Precondition)?;
         self.watch(repo, number).await?;
         let key = format!("{repo}#{number}");
         // Claimed before the slow reads, so a second click is refused instead of starting a second drawing.
@@ -523,6 +531,12 @@ impl Guides {
     /// Ends the guide being written and its pi (the session stays on disk); the last guide stays.
     pub async fn cancel(&self, repo: &str, number: u64) -> Result<(), AppError> {
         let msg = guides::Cancel(format!("{repo}#{number}"), self.work.agent.clone());
+        self.server.send(msg).await.map_err(down)
+    }
+
+    /// Cancels every guide being written (Quiet mode), as `cancel` does one.
+    pub async fn cancel_all(&self) -> Result<(), AppError> {
+        let msg = guides::CancelAll(self.work.agent.clone());
         self.server.send(msg).await.map_err(down)
     }
 
@@ -951,6 +965,7 @@ pub mod guides {
         pub(super) work: Work,
     }
     pub struct Cancel(pub String, pub Agent);
+    pub struct CancelAll(pub Agent);
     pub struct Reviewed {
         pub key: String,
         pub section: usize,
@@ -964,6 +979,7 @@ pub mod guides {
         Claim => Result<(), AppError>;
         Draw => Result<(), AppError>;
         Cancel => ();
+        CancelAll => ();
         Reviewed => ();
     });
     casts!(GuidesServer, Cast {});
@@ -1220,22 +1236,41 @@ impl HandleCall<guides::Cancel> for GuidesServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, guides::Cancel> {
         if let Some(run) = self.runs.get_mut(&key) {
-            if let Some((_, task)) = run.task.take() {
-                task.abort();
-            }
-            // A Draw again whose caller went away mid-read never sends its Draw: its claim ends here.
-            run.claimed = false;
-            run.stop_pictures();
-            // Pictures still being drawn stop with the guide (`Leftovers`); the drawn ones stay.
-            run.state.send_modify(|s| {
-                if let Some(pb::watch_guide_response::State::Writing(w)) = &s.state {
-                    close_chat(&agent, w.chat_id.clone());
-                }
-                s.state = None;
-            });
+            cancel_run(run, &agent);
         }
         Reply::now(())
     }
+}
+
+impl HandleCall<guides::CancelAll> for GuidesServer {
+    async fn handle_call(
+        &mut self,
+        guides::CancelAll(agent): guides::CancelAll,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, guides::CancelAll> {
+        // A drawing alone ends by itself: its quick run stops on Quiet mode.
+        for run in self.runs.values_mut().filter(|r| r.task.is_some()) {
+            cancel_run(run, &agent);
+        }
+        Reply::now(())
+    }
+}
+
+/// Ends a guide's run: its task aborted, its pictures stopped and its chat closed.
+fn cancel_run(run: &mut Run, agent: &Agent) {
+    if let Some((_, task)) = run.task.take() {
+        task.abort();
+    }
+    // A Draw again whose caller went away mid-read never sends its Draw: its claim ends here.
+    run.claimed = false;
+    run.stop_pictures();
+    // Pictures still being drawn stop with the guide (`Leftovers`); the drawn ones stay.
+    run.state.send_modify(|s| {
+        if let Some(pb::watch_guide_response::State::Writing(w)) = &s.state {
+            close_chat(agent, w.chat_id.clone());
+        }
+        s.state = None;
+    });
 }
 
 impl HandleCall<guides::Reviewed> for GuidesServer {

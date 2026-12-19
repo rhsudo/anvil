@@ -24,6 +24,7 @@
 		emptyText: emptyTextValue = 'Clear a filter, or widen the search. Nothing here is hidden by Anvil itself.',
 		actions,
 		briefingDetail,
+		briefings = true,
 		grouped = false
 	}: {
 		rows: Row[];
@@ -49,6 +50,8 @@
 		actions?: Snippet<[Row]>;
 		/** More in an open briefing, after its text (a Brief button, the model). */
 		briefingDetail?: Snippet<[Row]>;
+		/** Each card's briefing line and its detail; off, neither shows (Anvil's Quiet mode). */
+		briefings?: boolean;
 		grouped?: boolean;
 	} = $props();
 
@@ -179,6 +182,7 @@
 				>
 			</div>
 			{#if row.backLine}<div class="truncate font-sans text-[11px] leading-none text-[var(--ds-info)]">{row.backLine}</div>{/if}
+			{#if briefings}
 			<div class="flex min-w-0" data-testid="briefing">
 				<button
 					type="button"
@@ -214,6 +218,7 @@
 						{#if briefingDetail}{@render briefingDetail(row)}{/if}
 					</div>
 				</div>
+			{/if}
 			{/if}
 		</div>
 		{#if actions}

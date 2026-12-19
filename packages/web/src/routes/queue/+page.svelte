@@ -30,6 +30,7 @@
 	import { forgejo, loadForgejo } from '#lib/forgejo.svelte.ts';
 	import SnoozeMenu from '#lib/SnoozeMenu.svelte';
 	import BriefingBar from '#lib/BriefingBar.svelte';
+	import { assistant } from '#lib/mode.svelte.ts';
 	import { localPrQuery, prParams } from '#lib/links.ts';
 	import { queueRow } from '#lib/queueRows.ts';
 
@@ -201,7 +202,7 @@
 		{#if store.streamError}<Banner tone="danger" icon="alert">Queue updates stopped: {store.streamError}. Retrying…</Banner>{/if}
 		{#if actionError}<Banner tone="danger" icon="alert">{actionError}</Banner>{/if}
 		{#each failures() as p (p.id)}<Banner tone="danger" icon="alert">{p.error}</Banner>{/each}
-		{#if f && s}<div class="px-3 py-2 empty:hidden"><BriefingBar {s} {edit} /></div>{/if}
+		{#if f && s && assistant()}<div class="px-3 py-2 empty:hidden"><BriefingBar {s} {edit} /></div>{/if}
 	</div>
 
 	{#if f && s}
@@ -210,6 +211,7 @@
 			{rows}
 			{groups}
 			{grouped}
+			briefings={assistant()}
 			sort={{ key: f.sort?.key ?? 'priority', dir: f.sort?.direction === 'desc' ? 'desc' : 'asc' }}
 			onSort={(next: { key: string; dir: 'asc' | 'desc' }) => sortBy({ key: next.key, direction: next.dir })}
 			{expanded}

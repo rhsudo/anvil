@@ -61,6 +61,39 @@ impl LocalService for LocalSvc {
         })
     }
 
+    async fn list_local_prs(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, ListLocalPrsRequest>,
+    ) -> ServiceResult<ListLocalPrsResponse> {
+        let r = request.to_owned_message();
+        let repo = crate::local::prs::main_checkout(r.path.trim())
+            .await
+            .map_err(app_error)?;
+        let prs = self
+            .local_prs
+            .send(crate::local::prs::List {
+                repo: Some(repo),
+                open: true,
+            })
+            .await
+            .map_err(unavailable)?
+            .map_err(app_error)?;
+        Response::ok(ListLocalPrsResponse {
+            prs: prs
+                .into_iter()
+                .map(|p| LocalPrItem {
+                    url: crate::forge::local::pr_url(&p.repo, p.number),
+                    number: u32::try_from(p.number).unwrap_or_default(),
+                    title: p.title,
+                    head: p.head,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        })
+    }
+
     async fn set_always_sync(
         &self,
         _: RequestContext,

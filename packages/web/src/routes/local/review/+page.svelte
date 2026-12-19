@@ -22,6 +22,7 @@
 	import { resetReview, type Place, type PrRef } from '#lib/review.svelte.ts';
 	import type { GetPrResponse } from '../../../client/anvil/v1/pr_pb.ts';
 	import type { GetBasesResponse } from '../../../client/anvil/v1/local_pb.ts';
+	import { assistant } from '#lib/mode.svelte.ts';
 
 	const q = $derived(page.url.searchParams);
 	/** Bumped by Refresh: the same review read again. */
@@ -97,7 +98,7 @@
 	// this page doesn't know.
 	const tab = $derived.by(() => {
 		const t = q.get('tab');
-		return t === 'workbench' || t === 'commits' || t === 'guide' || t === 'review' ? t : 'changes';
+		return t === 'workbench' || t === 'commits' || (assistant() && (t === 'guide' || t === 'review')) ? t : 'changes';
 	});
 	/** The workbench mounts on first view and then stays, hidden: leaving the sub-tab must not reload it. */
 	let workbenchShown = $state(false);
@@ -190,8 +191,13 @@
 					items={[
 						{ id: 'changes', label: 'Changes', count: files.length, href: href({ tab: '' }) },
 						{ id: 'commits', label: 'Commits', count: commitCount || '', href: href({ tab: 'commits' }) },
-						{ id: 'guide', label: 'Guide', href: href({ tab: 'guide' }), ...guideMark },
-						{ id: 'review', label: 'Review', href: href({ tab: 'review' }), ...reviewMark },
+						// Quiet mode: no AI tab; what they wrote stays on the server and shows again in Assistant mode.
+						...(assistant()
+							? [
+									{ id: 'guide', label: 'Guide', href: href({ tab: 'guide' }), ...guideMark },
+									{ id: 'review', label: 'Review', href: href({ tab: 'review' }), ...reviewMark }
+								]
+							: []),
 						{ id: 'workbench', label: 'Workbench', href: href({ tab: 'workbench' }) }
 					]}
 				/>
@@ -219,12 +225,14 @@
 				<div class={tab === 'commits' ? 'flex min-h-0 flex-1 flex-col px-6 pt-4' : 'hidden'}>
 					<CommitsTab {prRef} bind:count={commitCount} updatedAt={readAt} selected={commit} open={tab === 'commits'} onselect={(sha: string) => go({ tab: 'commits', commit: sha })} />
 				</div>
-				<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-					<GuideTab bind:mark={guideMark} {prRef} {files} />
-				</div>
-				<div class={tab === 'review' ? 'flex min-h-0 flex-1 flex-col px-3 pt-3' : 'hidden'}>
-					<ReviewTab bind:mark={reviewMark} {prRef} open={tab === 'review'} onjump={findingAt} />
-				</div>
+				{#if assistant()}
+					<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+						<GuideTab bind:mark={guideMark} {prRef} {files} />
+					</div>
+					<div class={tab === 'review' ? 'flex min-h-0 flex-1 flex-col px-3 pt-3' : 'hidden'}>
+						<ReviewTab bind:mark={reviewMark} {prRef} open={tab === 'review'} onjump={findingAt} />
+					</div>
+				{/if}
 			{/if}
 		{/if}
 	</div>

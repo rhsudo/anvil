@@ -294,6 +294,10 @@ impl Briefings {
 
     /// Briefs the view's PRs that need it, then writes the daily briefing.
     pub async fn brief_all(&self) -> Result<(), AppError> {
+        self.work
+            .agent
+            .refuse_quiet()
+            .map_err(AppError::Precondition)?;
         let members = self
             .work
             .queue
@@ -304,6 +308,10 @@ impl Briefings {
     }
 
     pub async fn brief(&self, url: &str) -> Result<(), AppError> {
+        self.work
+            .agent
+            .refuse_quiet()
+            .map_err(AppError::Precondition)?;
         let m = self
             .work
             .queue
@@ -484,6 +492,11 @@ impl Work {
             })
             .await;
             let stored = self.brief_one(&m).await;
+            if stored.error == crate::actors::QUIET_REFUSAL {
+                // Going Quiet ends the run as a cancel does: this PR's briefing stays as it was, and no daily one.
+                self.show(|s| s.run = None).await;
+                return;
+            }
             if let Err(e) = self.save(&url, &stored).await {
                 eprintln!("anvil: saving a briefing failed: {e}");
             }

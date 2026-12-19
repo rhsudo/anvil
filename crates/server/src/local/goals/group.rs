@@ -95,6 +95,31 @@ fn tail(s: &str) -> String {
     lines[lines.len().saturating_sub(OUTPUT_LINES)..].join("\n")
 }
 
+/// A new worktree at `path` on a new branch `branch` from `base`, in the repository at `cwd`, seeded as `seed` says.
+pub(crate) async fn add_worktree(
+    cwd: &str,
+    path: &Path,
+    branch: &str,
+    base: &str,
+) -> Result<(), AppError> {
+    let path_s = path.to_string_lossy();
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| AppError::Precondition(format!("Cannot make {path_s}: {e}")))?;
+    }
+    crate::local::git(
+        cwd,
+        &["worktree", "add", "--quiet", "-b", branch, &path_s, base],
+    )
+    .await?;
+    // A slower first build is all a failed seed costs: the start goes on.
+    if let Err(e) = seed(cwd, path).await {
+        eprintln!("anvil: seeding worktree {path_s} from {cwd}: {e:?}");
+    }
+    Ok(())
+}
+
 /// What a new worktree starts with from the main checkout at `main`, as a branch there would: each ignored `node_modules`
 /// and the debug build (`target/debug`, the build scripts' downloads and output included), copied on write (APFS
 /// clones on macOS, reflinks where the filesystem has them), so nothing is installed, downloaded or rebuilt again.
@@ -505,20 +530,7 @@ impl StartJob {
         let pr = shared.and_then(|s| s.pr);
         // A worktree left by an earlier start (or a Cancel that kept it) is reused as it is.
         if !path.is_dir() {
-            if let Some(parent) = path.parent() {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .map_err(|e| AppError::Precondition(format!("Cannot make {path_s}: {e}")))?;
-            }
-            crate::local::git(
-                &self.cwd,
-                &["worktree", "add", "--quiet", "-b", &branch, &path_s, &base],
-            )
-            .await?;
-            // A slower first build is all a failed seed costs: the start goes on.
-            if let Err(e) = seed(&self.cwd, &path).await {
-                eprintln!("anvil: seeding worktree {path_s} from {}: {e:?}", self.cwd);
-            }
+            add_worktree(&self.cwd, &path, &branch, &base).await?;
         }
         self.prepare(&pool, &path).await;
         self.write_copy(&path).await?;

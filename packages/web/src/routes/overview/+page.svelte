@@ -20,6 +20,7 @@
 	import AdapterHint from '#lib/AdapterHint.svelte';
 	import { forgejo, loadForgejo } from '#lib/forgejo.svelte.ts';
 	import DailyBriefing from '#lib/DailyBriefing.svelte';
+	import { assistant } from '#lib/mode.svelte.ts';
 	import SnoozeMenu from '#lib/SnoozeMenu.svelte';
 	import QuickMerge from '#lib/QuickMerge.svelte';
 	import { localPrQuery, prParams } from '#lib/links.ts';
@@ -34,11 +35,12 @@
 		local.getLocal({}).then((r) => (repos = r.repos), () => {});
 	});
 	const cards = $derived(boardCards());
-	const needs = $derived(cards.filter((c) => c.needs));
+	// Quiet mode: no goal's or agent's ask, and no Claude Code or pi session (kept, and back in Assistant mode).
+	const needs = $derived(assistant() ? cards.filter((c) => c.needs) : []);
 	// A proposal for a new issue, or a write to itsaplan an agent asks for, has no goal (and so no card): it waits in
 	// its session.
-	const issueProposals = $derived(proposals.list.filter((p) => !p.goalId));
-	const live = $derived(sessions.list.filter((s) => s.running));
+	const issueProposals = $derived(assistant() ? proposals.list.filter((p) => !p.goalId) : []);
+	const live = $derived(sessions.list.filter((s) => s.running && (assistant() || s.kind === 'shell')));
 	const BOARD = [
 		['inbox', 'Inbox'],
 		['shaping', 'Shaping'],
@@ -152,7 +154,7 @@
 	</div>
 
 	<div class="flex min-h-0 flex-col gap-3 overflow-y-auto p-4">
-	{#if s?.daily}<div class={card}><DailyBriefing daily={s.daily} canRun={s.rows.length > 0} running={!!s.briefings?.running} runError={s.briefings?.error ?? ''} /></div>{/if}
+	{#if s?.daily && assistant()}<div class={card}><DailyBriefing daily={s.daily} canRun={s.rows.length > 0} running={!!s.briefings?.running} runError={s.briefings?.error ?? ''} /></div>{/if}
 
 	<!-- Four cards: two by two, or one row when the page is wide. -->
 	<div class="@container">

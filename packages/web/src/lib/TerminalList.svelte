@@ -12,8 +12,12 @@
 	import { waiting } from './issues.svelte.ts';
 	import { btn, PaneTitle } from '@anvil/design-system';
 
+	import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
+
+	/** The sessions to list: what the console shows (Quiet mode: shells only). */
+	let { list }: { list: TerminalSession[] } = $props();
 	let error = $state('');
-	const running = $derived(sessions.list.filter((s) => s.running).length);
+	const running = $derived(list.filter((s) => s.running).length);
 
 	async function act(call: () => Promise<unknown>) {
 		error = '';
@@ -28,7 +32,7 @@
 
 <!-- A pane in the dock, in place of a terminal: its title row, then the sessions scroll. -->
 <section class="grid min-h-0 grid-rows-[auto_auto_minmax(0,1fr)]" aria-label="Terminal sessions">
-	<PaneTitle title="Terminal sessions" count={sessions.list.length}>
+	<PaneTitle title="Terminal sessions" count={list.length}>
 		{#if running > 1}<button type="button" class={btn('ghost')} onclick={() => act(() => terminal.stopAllTerminals({}))}>Stop all</button>{/if}
 	</PaneTitle>
 	<div>
@@ -41,11 +45,11 @@
 		{/if}
 	</div>
 	<div class="min-h-0 overflow-y-auto">
-		{#if !sessions.list.length}
+		{#if !list.length}
 			<p class="m-0 px-3 py-3 font-sans text-[12px] text-muted-foreground">None. Start one with New session on a repository or worktree.</p>
 		{/if}
 		<ul class="m-0 list-none p-0">
-			{#each sessions.list as s (s.id)}
+			{#each list as s (s.id)}
 				<li class="grid gap-0.5 border-b border-[var(--ds-line)] px-3 py-1.5" data-testid="terminal-session">
 					<div class="flex min-w-0 items-center gap-2">
 						{#if s.attention}<span class="size-[7px] flex-none rounded-full bg-[var(--ds-warning)]" title="Wants you" aria-label="Wants you"></span>{/if}

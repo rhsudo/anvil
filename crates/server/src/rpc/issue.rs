@@ -5,6 +5,9 @@ use anvil_core::local::issue::Evidence;
 
 pub struct IssueSvc {
     pub issues: crate::local::issues::Issues,
+    pub terminals: crate::local::terminals::Terminals,
+    /// Anvil's data folder (beside the database): Start work's worktrees go in it.
+    pub data: std::path::PathBuf,
 }
 
 impl IssueSvc {
@@ -407,6 +410,29 @@ impl IssueService for IssueSvc {
             .await
             .map_err(app_error)?;
         Response::ok(LinkIssuePrResponse::default())
+    }
+
+    async fn start_work(
+        &self,
+        _: RequestContext,
+        request: ServiceRequest<'_, StartWorkRequest>,
+    ) -> ServiceResult<StartWorkResponse> {
+        let r = request.to_owned_message();
+        let s = crate::local::issues::start::start_work(
+            &self.issues,
+            &self.terminals,
+            &self.data,
+            &r.id,
+        )
+        .await
+        .map_err(app_error)?;
+        Response::ok(StartWorkResponse {
+            issue: Some(s.issue).into(),
+            session_id: s.session_id,
+            branch: s.branch,
+            worktree: s.worktree,
+            ..Default::default()
+        })
     }
     async fn list_anvil_projects(
         &self,

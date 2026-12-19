@@ -131,7 +131,14 @@ mod tests {
         let root = Root::start(
             crate::ROOT_FLAGS,
             vec![
-                ChildSpec::worker("settings", &settings, pool.clone()),
+                ChildSpec::worker(
+                    "settings",
+                    &settings,
+                    (
+                        pool.clone(),
+                        tokio::sync::watch::channel(crate::actors::Mode::Assistant).0,
+                    ),
+                ),
                 ChildSpec::worker(
                     "forges",
                     &forges,

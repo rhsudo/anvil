@@ -778,6 +778,10 @@ impl AiReviews {
 
     /// Starts a review; refused while one runs for the same review.
     pub async fn start(&self, repo: &str, number: u64, options: Options) -> Result<(), AppError> {
+        self.work
+            .agent
+            .refuse_quiet()
+            .map_err(AppError::Precondition)?;
         let models = self
             .work
             .agent
@@ -807,6 +811,12 @@ impl AiReviews {
     pub async fn cancel(&self, repo: &str, number: u64) -> Result<(), AppError> {
         let source = self.work.source(repo, number).await?;
         let msg = ai_reviews::Cancel(source.url, self.work.agent.clone());
+        self.server.send(msg).await.map_err(down)
+    }
+
+    /// Cancels every running review (Quiet mode), as `cancel` does one.
+    pub async fn cancel_all(&self) -> Result<(), AppError> {
+        let msg = ai_reviews::CancelAll(self.work.agent.clone());
         self.server.send(msg).await.map_err(down)
     }
 
@@ -858,11 +868,13 @@ pub mod ai_reviews {
         pub(super) work: Work,
     }
     pub struct Cancel(pub String, pub Agent);
+    pub struct CancelAll(pub Agent);
 
     requests!(AiReviewsServer, Call {
         Attach => watch::Receiver<pb::WatchAiReviewResponse>;
         Begin => Result<(), AppError>, timeout = INFINITY;
         Cancel => ();
+        CancelAll => ();
     });
     casts!(AiReviewsServer, Cast {});
 }
@@ -1041,16 +1053,34 @@ impl HandleCall<ai_reviews::Cancel> for AiReviewsServer {
         _: &Ctx<Self>,
     ) -> Reply<Self, ai_reviews::Cancel> {
         if let Some(run) = self.runs.get_mut(&key) {
-            if let Some((_, task)) = run.task.take() {
-                task.abort();
-            }
-            run.state.send_modify(|s| {
-                if let Some(pb::watch_ai_review_response::State::Running(r)) = &s.state {
-                    close_chat(&agent, r.chat_id.clone());
-                }
-                s.state = None;
-            });
+            cancel_run(run, &agent);
         }
         Reply::now(())
     }
+}
+
+impl HandleCall<ai_reviews::CancelAll> for AiReviewsServer {
+    async fn handle_call(
+        &mut self,
+        ai_reviews::CancelAll(agent): ai_reviews::CancelAll,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, ai_reviews::CancelAll> {
+        for run in self.runs.values_mut().filter(|r| r.task.is_some()) {
+            cancel_run(run, &agent);
+        }
+        Reply::now(())
+    }
+}
+
+/// Ends a run: its task aborted (nothing is saved until the end, so no partial result is kept) and its chat closed.
+fn cancel_run(run: &mut Run, agent: &Agent) {
+    if let Some((_, task)) = run.task.take() {
+        task.abort();
+    }
+    run.state.send_modify(|s| {
+        if let Some(pb::watch_ai_review_response::State::Running(r)) = &s.state {
+            close_chat(agent, r.chat_id.clone());
+        }
+        s.state = None;
+    });
 }

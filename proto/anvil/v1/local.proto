@@ -36,6 +36,8 @@ service LocalService {
   rpc RunLocalChecks(RunLocalChecksRequest) returns (RunLocalChecksResponse);
   // Stops a Local PR's queued and running checks.
   rpc StopLocalChecks(StopLocalChecksRequest) returns (StopLocalChecksResponse);
+  // The open Local PRs of the repository holding this folder, for an issue's Link PR.
+  rpc ListLocalPrs(ListLocalPrsRequest) returns (ListLocalPrsResponse);
 }
 
 message CreateLocalPrRequest {
@@ -51,6 +53,24 @@ message CreateLocalPrResponse {
   // The repository's main checkout and the PR's number.
   string path = 1;
   uint32 number = 2;
+}
+
+message ListLocalPrsRequest {
+  // Any folder of the repository.
+  string path = 1;
+}
+
+message ListLocalPrsResponse {
+  repeated LocalPrItem prs = 1;
+}
+
+message LocalPrItem {
+  uint32 number = 1;
+  string title = 2;
+  // The head branch.
+  string head = 3;
+  // local:<main checkout>#<number>, as LinkIssuePr takes it.
+  string url = 4;
 }
 
 message SetAlwaysSyncRequest {

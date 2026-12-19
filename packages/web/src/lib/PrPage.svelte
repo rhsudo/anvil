@@ -19,6 +19,7 @@
 	import type { ReviewThread } from '../client/anvil/v1/pr_pb.ts';
 	import { resetReview, type Place, type PrRef } from '#lib/review.svelte.ts';
 	import { untrack } from 'svelte';
+	import { assistant } from '#lib/mode.svelte.ts';
 	import type { GetPrResponse } from '../client/anvil/v1/pr_pb.ts';
 
 	let {
@@ -89,7 +90,7 @@
 	 * diffs and scroll survive a switch, as the donor keeps visited tabs. */
 	const tab = $derived.by(() => {
 		const t = page.url.searchParams.get('tab');
-		return t === 'changes' || t === 'commits' || t === 'checks' || t === 'guide' || t === 'review' ? t : 'summary';
+		return t === 'changes' || t === 'commits' || t === 'checks' || (assistant() && (t === 'guide' || t === 'review')) ? t : 'summary';
 	});
 	/** The open commit (`?commit=`), so a reload or a link keeps it; empty: the newest. */
 	const commit = $derived(page.url.searchParams.get('commit') ?? '');
@@ -165,8 +166,13 @@
 					{ id: 'changes', label: 'Changes', count: files.length, href: tabHref('changes') },
 					{ id: 'commits', label: 'Commits', count: commitCount || '', href: tabHref('commits', commit) },
 					{ id: 'checks', label: 'Checks', count: checksTally, href: tabHref('checks', job) },
-					{ id: 'guide', label: 'Guide', href: tabHref('guide'), ...guideMark },
-					{ id: 'review', label: 'Review', href: tabHref('review'), ...reviewMark }
+					// Quiet mode: no AI tab; what they wrote stays on the server and shows again in Assistant mode.
+					...(assistant()
+						? [
+								{ id: 'guide', label: 'Guide', href: tabHref('guide'), ...guideMark },
+								{ id: 'review', label: 'Review', href: tabHref('review'), ...reviewMark }
+							]
+						: [])
 				]}
 			/>
 		</div>
@@ -188,12 +194,14 @@
 					<ChecksTab {prRef} bind:tally={checksTally} updatedAt={p.updatedAt} selected={job} open={tab === 'checks'} onselect={(id: string) => show('checks', id)} />
 				</div>
 
-				<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
-					<GuideTab bind:mark={guideMark} {prRef} {files} />
-				</div>
-				<div class={tab === 'review' ? 'flex min-h-0 flex-1 flex-col px-3 pt-3' : 'hidden'}>
-					<ReviewTab bind:mark={reviewMark} {prRef} open={tab === 'review'} onjump={findingAt} />
-				</div>
+				{#if assistant()}
+					<div class={tab === 'guide' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+						<GuideTab bind:mark={guideMark} {prRef} {files} />
+					</div>
+					<div class={tab === 'review' ? 'flex min-h-0 flex-1 flex-col px-3 pt-3' : 'hidden'}>
+						<ReviewTab bind:mark={reviewMark} {prRef} open={tab === 'review'} onjump={findingAt} />
+					</div>
+				{/if}
 
 				<div class={tab === 'changes' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
 					<ChangesTab bind:this={changes} {prRef} {files} additions={p.additions} deletions={p.deletions} {moved} active={tab === 'changes'} onthread={openThread} />

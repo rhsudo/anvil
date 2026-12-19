@@ -4,7 +4,7 @@
 	import { page } from '$app/state';
 	import { afterNavigate, goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { AppShell, Banner, Brand, Sidebar, StatusBar, TabStrip, type NavGroupData, type NavItemData, type StatusItemData } from '@anvil/design-system';
+	import { AppShell, Banner, Brand, Button, Sheet, Sidebar, StatusBar, TabStrip, btn, statusItem, type NavGroupData, type NavItemData, type StatusItemData } from '@anvil/design-system';
 	import favicon from '#lib/assets/favicon.svg';
 	import { dock, dockRepository, sessionName, sessions, setDockOpen, showAllSessions, showInDock, watchTerminals } from '#lib/terminals.svelte.ts';
 	import { proposals } from '#lib/issues.svelte.ts';
@@ -19,10 +19,12 @@
 	import { inTauri, openExternal } from '#lib/ipc.ts';
 	import { listen } from '@tauri-apps/api/event';
 	import TerminalDock from '#lib/TerminalDock.svelte';
-	import { goal, issue, itsaplan as itsaplanApi, local, pr, terminal } from '#lib/api.ts';
+	import { goal, issue, itsaplan as itsaplanApi, local, pr, settings, terminal } from '#lib/api.ts';
 	import { SCREEN_KEY, checkFor, isItsaplanPage, parseSaved, reopenTo, shouldSave } from '#lib/screen.ts';
 	import { aiSessions, type Stop } from '#lib/aiSessions.ts';
 	import { itsaplan, loadItsaplan } from '#lib/itsaplan.svelte.ts';
+	import { assistant, mode, setMode } from '#lib/mode.svelte.ts';
+	import type { QuietItem } from '../client/anvil/v1/settings_pb.ts';
 	import type { LayoutProps } from './$types';
 
 	let { children }: LayoutProps = $props();
@@ -115,7 +117,8 @@
 
 
 	// The inbox first, its badge live: everything that waits for the reader there: threads, proposals and manual steps.
-	const waiting = $derived(inboxList.waiting + proposals.list.length + inboxList.steps.length + inboxList.ci.length);
+	// Quiet mode hides proposals and manual steps, so they don't count.
+	const waiting = $derived(inboxList.waiting + (assistant() ? proposals.list.length + inboxList.steps.length : 0) + inboxList.ci.length);
 	// itsaplan's shape: the inbox and the overview first, uncaptioned; then the work, then review.
 	const top: NavGroupData = $derived({
 		caption: '',
@@ -132,15 +135,16 @@
 			{ id: resolve('/overview'), label: 'Overview', icon: 'overview', href: resolve('/overview') }
 		]
 	});
-	const work: NavGroupData = {
+	// Goals are AI work: Quiet mode leaves them out of the rail.
+	const work: NavGroupData = $derived({
 		caption: 'Work',
 		items: [
 			{ id: resolve('/issues'), label: 'Issues', icon: 'file', href: resolve('/issues') },
-			{ id: resolve('/goals'), label: 'Goals', icon: 'target', href: resolve('/goals') },
+			...(assistant() ? [{ id: resolve('/goals'), label: 'Goals', icon: 'target' as const, href: resolve('/goals') }] : []),
 			{ id: resolve('/work'), label: 'Work queue', icon: 'play', href: resolve('/work') },
 			{ id: resolve('/local'), label: 'Local', icon: 'folder', href: resolve('/local') }
 		]
-	};
+	});
 	const review: NavGroupData = { caption: 'Review', items: [{ id: resolve('/queue'), label: 'Pull requests', icon: 'queue', href: resolve('/queue') }] };
 	// itsaplan's section, only while signed in to it.
 	const groups: NavGroupData[] = $derived(
@@ -296,7 +300,7 @@
 	// work that finished while another tab showed, else none.
 	const busy = $derived(
 		[...modelQueue.running, ...modelQueue.waiting].flatMap((call) =>
-			call.pr && (call.kind === 'guide' || call.kind === 'review')
+			assistant() && call.pr && (call.kind === 'guide' || call.kind === 'review')
 				? [call.pr.local ? tabKey({ path: call.pr.local.path, number: call.pr.index }) : tabKey({ repo: `${call.pr.owner}/${call.pr.repo}`, number: call.pr.index })]
 				: []
 		)
@@ -383,10 +387,36 @@
 		pause: (s) => terminal.pauseSession({ id: s.id }),
 		stop: (s) => terminal.stopTerminal({ id: s.id })
 	};
+	// The mode toggle: going quiet with AI running asks first, listing what pauses and what stops (the server's
+	// preview); with nothing running, and going back to Assistant, it switches at once.
+	let quietAsk = $state<{ pause: QuietItem[]; stop: QuietItem[] } | null>(null);
+	let quietOpen = $state(false);
+	let modeError = $state('');
+	async function switching(run: () => Promise<void>) {
+		modeError = '';
+		try {
+			await run();
+		} catch (e) {
+			modeError = (e as Error).message;
+		}
+	}
+	const toggleMode = () =>
+		switching(async () => {
+			if (mode.quiet) return setMode(false);
+			const r = await settings.previewQuiet({});
+			if (!r.pause.length && !r.stop.length) return setMode(true);
+			quietAsk = { pause: r.pause, stop: r.stop };
+			quietOpen = true;
+		});
+	const goQuiet = () =>
+		switching(async () => {
+			quietOpen = false;
+			await setMode(true);
+		});
 	const ai = $derived(aiSessions(sessions.list, now));
 	const statusItems = $derived.by(() => {
 		const running = sessions.list.filter((s) => s.running);
-		const wanting = sessions.list.filter((s) => s.attention);
+		const wanting = sessions.list.filter((s) => s.attention && (assistant() || s.kind === 'shell'));
 		// In the app the server runs inside the window's process, so its health says nothing; the terminal helper (the
 		// separate process that keeps sessions alive) is what can fail there, and its dot leads the terminals item.
 		const app = inTauri();
@@ -399,6 +429,7 @@
 			items.push({
 				id: 'model',
 				testid: 'model-queue',
+				hidden: !assistant(),
 				label: `model: ${now.map((c) => c.label).join(', ')}${waiting.length ? ` · ${waiting.length} waiting` : ''}`,
 				menu: [{ caption: 'Running' }, ...now.map(callItem), ...(waiting.length ? [{ caption: 'Waiting' }, ...waiting.map(callItem)] : [])]
 			});
@@ -416,6 +447,7 @@
 			items.push({
 				id: 'ai',
 				testid: 'ai-sessions',
+				hidden: !assistant(),
 				label: `AI ${ai.length}`,
 				title: 'AI sessions running',
 				menu: ai.flatMap(({ s, elapsed, stop }) => [
@@ -423,14 +455,15 @@
 					...(stop ? [{ label: `Stop ${sessionName(s)}`, onselect: () => void stopping[stop](s).catch(() => {}) }] : [])
 				])
 			});
-		if (proposals.list.length || wanting.length)
+		const proposed = assistant() ? proposals.list.length : 0;
+		if (proposed || wanting.length)
 			items.push({
 				id: 'attention',
 				testid: 'attention',
 				separator: true,
-				label: proposals.list.length ? '● A proposal waits for you' : '● A session wants you',
+				label: proposed ? '● A proposal waits for you' : '● A session wants you',
 				menu: [
-					...(proposals.list.length ? [{ label: 'Proposals', onselect: allSessions }] : []),
+					...(proposed ? [{ label: 'Proposals', onselect: allSessions }] : []),
 					...wanting.map(sessionItem)
 				]
 			});
@@ -473,11 +506,28 @@
 				/>
 			{/snippet}
 			{#snippet status()}
-				<StatusBar items={statusItems} />
+				<StatusBar items={statusItems}>
+					{#snippet right()}
+						{#if mode.known}
+							<button
+								type="button"
+								class="{statusItem} font-semibold tracking-wide {mode.quiet ? 'text-muted-foreground' : 'text-primary'}"
+								data-testid="mode-toggle"
+								title={mode.quiet ? 'Quiet mode: no AI starts or shows. Click for Assistant mode.' : 'Assistant mode. Click for Quiet mode.'}
+								onclick={() => void toggleMode()}
+							>
+								{mode.quiet ? 'QUIET MODE' : 'ASSISTANT MODE'}
+							</button>
+						{/if}
+					{/snippet}
+				</StatusBar>
 			{/snippet}
 
 			<div class="grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
 				<div data-testid={server.failed ? 'server-failed' : undefined}>
+					{#if modeError}
+						<Banner tone="danger" icon="alert">Switching the mode failed: {modeError}</Banner>
+					{/if}
 					{#if server.failed}
 						<Banner tone="danger" icon="alert">Anvil's server stopped working: {server.failed}. Restart Anvil.</Banner>
 					{/if}
@@ -500,4 +550,26 @@
 			</div>
 		</AppShell>
 	</div>
+	<Sheet bind:open={quietOpen} title="Go quiet?">
+		{#if quietAsk}
+			<div class="flex flex-col gap-3 font-sans text-[13px]" data-testid="quiet-preview">
+				{#if quietAsk.pause.length}
+					<div>
+						<p class="m-0 mb-1 text-muted-foreground">These sessions pause, and start again when you switch back:</p>
+						<ul class="m-0 list-disc pl-5">{#each quietAsk.pause as item, i (i)}<li>{item.label}</li>{/each}</ul>
+					</div>
+				{/if}
+				{#if quietAsk.stop.length}
+					<div>
+						<p class="m-0 mb-1 text-muted-foreground">These stop, and what they wrote so far is dropped:</p>
+						<ul class="m-0 list-disc pl-5">{#each quietAsk.stop as item, i (i)}<li>{item.label}</li>{/each}</ul>
+					</div>
+				{/if}
+			</div>
+		{/if}
+		{#snippet footer()}
+			<Button onclick={() => (quietOpen = false)}>Cancel</Button>
+			<button type="button" class={btn('primary')} onclick={() => void goQuiet()}>Go quiet</button>
+		{/snippet}
+	</Sheet>
 {/if}

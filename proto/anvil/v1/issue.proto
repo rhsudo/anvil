@@ -57,8 +57,12 @@ service IssueService {
   // One issue as GetIssue reads it, then again after each recorded change. Opening it checks its linked PRs: one
   // merged last closes the issue, with the PR as evidence.
   rpc WatchIssue(WatchIssueRequest) returns (stream WatchIssueResponse);
-  // Links a pull request on the configured Forgejo to the issue, by its url. Its merge closes the issue.
+  // Links a pull request to the issue, by its url: a Local PR (`local:<main checkout>#<n>`) or a PR on the configured
+  // Forgejo. Its merge closes the issue.
   rpc LinkIssuePr(LinkIssuePrRequest) returns (LinkIssuePrResponse);
+  // Start work by hand: a worktree on a new branch named from the issue's key, a shell there, and the issue in
+  // progress. An issue already started gets its branch and worktree again, with a new shell. No model runs.
+  rpc StartWork(StartWorkRequest) returns (StartWorkResponse);
   // Every project (Anvil's own: no forge or itsaplan), with its repositories.
   rpc ListAnvilProjects(ListAnvilProjectsRequest) returns (ListAnvilProjectsResponse);
   // A new project: a name and a key prefix (1 to 10 upper-case letters) no other project has, fixed once made.
@@ -521,11 +525,25 @@ message DecideProposalResponse {}
 
 message LinkIssuePrRequest {
   string id = 1;
-  // The PR's page on the configured Forgejo: <base>/<owner>/<name>/pulls/<n>.
+  // A Local PR's url, local:<main checkout>#<n>, or the PR's page on the configured Forgejo:
+  // <base>/<owner>/<name>/pulls/<n>.
   string url = 2;
 }
 
 message LinkIssuePrResponse {}
+
+message StartWorkRequest {
+  string id = 1;
+}
+
+message StartWorkResponse {
+  Issue issue = 1;
+  // The shell session started in the worktree.
+  string session_id = 2;
+  string branch = 3;
+  // The worktree's folder.
+  string worktree = 4;
+}
 
 message GetLaneRequest {
   int64 id = 1;
