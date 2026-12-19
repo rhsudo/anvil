@@ -773,6 +773,42 @@ async fn overview_report_lists_ci_runs_and_lane_changes_in_the_window() {
 }
 
 #[tokio::test]
+async fn overview_report_keeps_now_and_next_after_a_day_of_long_decisions() {
+    let (a, _dir) = local_anvil().await;
+    seed(&a).await;
+    let feedback = format!("Approved: first line.\n\n{}", "A long note. ".repeat(400));
+    for i in 0..30 {
+        sqlx::query(
+            "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
+             VALUES (?, 'session', 's1', 'goal', 'parser-goal', 'decided', '{\"stage\":\"draft\"}', ?)",
+        )
+        .bind(NOW - 60_000 + i)
+        .bind(json!({"decision": "approved", "feedback": feedback}).to_string())
+        .execute(&a.actors.pool)
+        .await
+        .unwrap();
+    }
+    let t = a
+        .actors
+        .briefings
+        .overview_report(Window::Day)
+        .await
+        .unwrap()
+        .text;
+    assert!(!t.contains("The report was cut"), "{}", t.len());
+    assert!(t.contains("# Now") && t.contains("ANVI-13"), "{t}");
+    assert!(
+        t.contains("(10 older decisions in the window are not listed.)"),
+        "{t}"
+    );
+    assert!(
+        t.contains("approved the draft proposal for") && t.contains(": Approved: first line."),
+        "{t}"
+    );
+    assert!(!t.contains("A long note."), "{t}");
+}
+
+#[tokio::test]
 async fn overview_report_lists_the_whole_work_queue() {
     let (a, dir) = local_anvil().await;
     let at = dir.path().join("r");
