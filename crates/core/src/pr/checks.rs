@@ -246,6 +246,8 @@ fn group_of(c: &PrCheck) -> CheckGroup {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CheckCounts {
     pub attention: usize,
+    /// Of `attention`: cancelled, not failed (a newer run replaced it, or someone stopped it).
+    pub cancelled: usize,
     pub running: usize,
     pub passed: usize,
     pub skipped: usize,
@@ -255,7 +257,10 @@ pub fn check_counts(checks: &[PrCheck]) -> CheckCounts {
     let mut n = CheckCounts::default();
     for c in checks {
         match group_of(c) {
-            CheckGroup::Attention => n.attention += 1,
+            CheckGroup::Attention => {
+                n.attention += 1;
+                n.cancelled += usize::from(c.conclusion.as_deref() == Some("cancelled"));
+            }
             CheckGroup::Running => n.running += 1,
             CheckGroup::Passed => n.passed += 1,
             CheckGroup::Skipped => n.skipped += 1,

@@ -444,6 +444,7 @@ message GetChecksResponse {
   string tally = 8; // "5/6" for the tab: passed of the checks that decide; empty when none do
   bool stale = 9; // a local review's run ran on an earlier state of the files
   LocalRunState run_state = 10; // a local review's run; UNSPECIFIED for a PR, or a folder with no run
+  uint32 cancelled = 11; // of `attention`: cancelled, not failed (a newer run replaced it, or someone stopped it)
 }
 
 // A local check run's state (a folder's working tree on Local changes).
