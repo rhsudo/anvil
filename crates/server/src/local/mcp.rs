@@ -918,14 +918,14 @@ fn ledger_tools() -> Vec<Tool> {
              interview, facts, plan, itsaplan write), the manual steps groups asked the reader to tick and red CI \
              cards, each with its kind, its issue, PR or goal, when it arrived and what it waits on; then the threads \
              elsewhere that tag you, the running sessions you can tag, and a last line counting what waits in other \
-             repositories. With `thread`: its messages, oldest first. With `proposal` (the point of contact that \
-             answers everything): that session's waiting proposal in full, to decide with decide.",
+             repositories. With `thread`: its messages, oldest first. With `proposal`: that session's waiting \
+             proposal in full (read-only; only the point of contact that answers everything decides it, with decide).",
             json!({
                 "type": "object",
                 "properties": {
                     "thread": { "type": "string", "description": "A thread's id, to read its messages." },
                     "repository": { "type": "string", "description": "A folder in the repository whose threads to list; this session's when left out." },
-                    "proposal": { "type": "string", "description": "The point of contact that answers everything: a proposing session's id, to read its waiting proposal in full (the plan, the interview's questions, the facts) before you decide it." }
+                    "proposal": { "type": "string", "description": "A proposing session's id in this repository, to read its waiting proposal in full (the plan, the interview's questions, the facts)." }
                 }
             }),
         ),
@@ -3726,8 +3726,8 @@ impl Mcp {
         let thread = field("thread");
         let proposal = field("proposal");
         if name == "inbox_read" && !proposal.is_empty() {
-            let cwd = self.contact_cwd(session).await?;
-            let p = self.contact_proposal(session, &cwd, &proposal).await?;
+            // Reading is open to any session of the repository (to advise the reader); only `decide` is the contact's.
+            let p = self.contact_proposal(session, cwd, &proposal).await?;
             if crate::local::proposals::ProposalKind::of(&p)
                 == Some(crate::local::proposals::ProposalKind::Itsaplan)
             {

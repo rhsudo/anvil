@@ -6830,8 +6830,12 @@ async fn the_point_of_contact_decides_a_waiting_proposal_only_when_it_answers_ev
             .await
         }
     };
-    let refused = read(contact.clone()).await;
-    assert!(refused.contains("Only the point of contact"), "{refused}");
+    // Reading is open to any session of the repository, so it can advise the reader; deciding stays refused.
+    let got = read(contact.clone()).await;
+    assert!(
+        got.starts_with(&format!("interview proposal from session {session}")),
+        "{got}"
+    );
 
     set(true).await;
     // It reads what it decides: the questions, each with the id decide takes.
