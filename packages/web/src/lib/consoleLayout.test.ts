@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { detach, insert, keepsTab, newTab, parseTabs, settle, sessionsOf, type Node } from './consoleLayout.ts';
+import { SEARCH_PANE_KEY, detach, insert, keepsTab, newTab, paneIdsOf, parseTabs, searchPane, sessionPane, sessionsOf, settle, type Node } from './consoleLayout.ts';
 
-const p = (session: string): Node => ({ session });
+const p = (session: string): Node => sessionPane(session);
 
 void test('a split nests: right of a, then below b', () => {
 	const row = insert(p('a'), 'a', p('b'), 'right');
@@ -52,4 +52,59 @@ void test('a crashing or paused session keeps its tab without a process; a cance
 	assert.equal(keepsTab({ running: true, state: 'cancelled' }), false);
 	assert.equal(keepsTab({ running: true, state: '' }), true);
 	assert.equal(keepsTab({ running: false, state: '' }), false);
+});
+
+
+void test('a search pane survives settle while dead session panes leave', () => {
+	const mixed = newTab(insert(p('a'), 'a', searchPane(), 'right'));
+	const dead = newTab(p('gone'));
+	const out = settle([mixed, dead], ['a'], ['a', 'gone'], []);
+	assert.deepEqual(
+		out.map((t) => paneIdsOf(t.root)),
+		[['a', SEARCH_PANE_KEY]]
+	);
+	assert.equal(out[0].focus, 'a');
+
+	const only = newTab(searchPane());
+	assert.deepEqual(
+		settle([only], [], [], []).map((t) => paneIdsOf(t.root)),
+		[[SEARCH_PANE_KEY]]
+	);
+});
+
+void test('search panes round-trip and old stored session panes normalize', () => {
+	const tab = newTab(insert(p('a'), 'a', searchPane(), 'right'));
+	assert.deepEqual(parseTabs(JSON.parse(JSON.stringify([tab]))), [tab]);
+	assert.deepEqual(parseTabs([{ key: 'k', root: { session: 'a' }, focus: 'a' }]), [
+		{ key: 'k', root: { kind: 'session', session: 'a' }, focus: 'a' }
+	]);
+	const oldSplit = parseTabs([
+		{
+			key: 'k',
+			root: { dir: 'row', ratio: 0.4, a: { session: 'a' }, b: { kind: 'search', key: SEARCH_PANE_KEY } },
+			focus: SEARCH_PANE_KEY
+		}
+	]);
+	assert.deepEqual(paneIdsOf(oldSplit[0].root), ['a', SEARCH_PANE_KEY]);
+	assert.equal(oldSplit[0].focus, SEARCH_PANE_KEY);
+});
+
+void test('pane identities drive insert and detach geometry for search panes', () => {
+	const mixed = newTab(insert(p('a'), 'a', searchPane(), 'right'));
+	const more = insert(mixed.root, SEARCH_PANE_KEY, p('b'), 'bottom');
+	assert.deepEqual(paneIdsOf(more), ['a', SEARCH_PANE_KEY, 'b']);
+	assert.deepEqual(paneIdsOf(insert(searchPane(), SEARCH_PANE_KEY, p('c'), 'left')), ['c', SEARCH_PANE_KEY]);
+
+	assert.deepEqual(
+		detach([mixed], SEARCH_PANE_KEY).map((t) => paneIdsOf(t.root)),
+		[['a']]
+	);
+	assert.deepEqual(
+		detach([mixed], 'a').map((t) => paneIdsOf(t.root)),
+		[[SEARCH_PANE_KEY]]
+	);
+	assert.deepEqual(
+		detach([newTab(searchPane())], SEARCH_PANE_KEY),
+		[]
+	);
 });

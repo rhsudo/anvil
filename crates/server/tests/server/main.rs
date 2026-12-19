@@ -40,6 +40,7 @@ mod queue;
 mod quiet_mode;
 mod quiet_moves;
 mod repositories;
+mod search;
 mod session_tools;
 mod socket;
 mod stats;

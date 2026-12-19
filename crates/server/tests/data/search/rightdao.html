@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>rust std vec documentation - Right Dao</title>
+  <style type="text/css">body {font: 16px/140% arial, sans-serif;margin: 10px 50px;}header > div {display: inline-block;vertical-align: middle;}header .help {font-size: 12px;margin-left: 5px;}.homepage_logo {margin-top: 5%;min-width: 360px;text-align: center;}.search_box {margin-top:26px;max-width: 400px;min-width: 300px;margin: 26px auto 10px auto;}.search input {font-size: 15px;height: 30px;width: 75px;}.search .textbox {width: 100%;height: 24px;border: 1px solid gray;border-radius: 5px;padding: 3px 5px;box-sizing: content-box;}.form_with_icon {display: block;position: relative;border: 1px solid gray;border-radius: 6px;margin: auto;padding-right: 75px;}.search_text_with_icon {border-right: 0px !important;border-bottom-right-radius: 0px !important;border-top-right-radius: 0px !important;-webkit-appearance: none;-moz-appearance: none;appearance: none;position: relative;border: 0px !important;}.search_text_with_icon:focus {outline: none;}.search_icon {width: 35px !important;border: 0px;border-radius: 0px;border-bottom-right-radius: 5px;border-top-right-radius: 5px;position: absolute;top: 0px;bottom: 0px;left: auto;right: 0px;background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='dimgray' width='14' height='24' viewBox='0 0 24 24' %3E%3Cpath d='M21.172 24l-7.387-7.387c-1.388.874-3.024 1.387-4.785 1.387-4.971 0-9-4.029-9-9s4.029-9 9-9 9 4.029 9 9c0 1.761-.514 3.398-1.387 4.785l7.387 7.387-2.828 2.828zm-12.172-8c3.859 0 7-3.14 7-7s-3.141-7-7-7-7 3.14-7 7 3.141 7 7 7z'%3E%3C/path%3E%3C/svg%3E") center / contain no-repeat;}.search_icon:hover {cursor: pointer;background-color: rgb(34, 72, 202, 0.75) !important;background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='white' width='14' height='24' viewBox='0 0 24 24' %3E%3Cpath d='M21.172 24l-7.387-7.387c-1.388.874-3.024 1.387-4.785 1.387-4.971 0-9-4.029-9-9s4.029-9 9-9 9 4.029 9 9c0 1.761-.514 3.398-1.387 4.785l7.387 7.387-2.828 2.828zm-12.172-8c3.859 0 7-3.14 7-7s-3.141-7-7-7-7 3.14-7 7 3.141 7 7 7z'%3E%3C/path%3E%3C/svg%3E") center / contain no-repeat;}.search_icon:focus {outline: none;}.search_clear {visibility: hidden;border: 0px;width: 35px !important;margin-right: 35px;;position: absolute;left: auto;right: 0px;top: 0px;bottom: 0px;color: dimgray;cursor: pointer;opacity: 0.9;outline: none;background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='dimgray' width='10' height='24' viewBox='0 0 24 24' %3E%3Cpath d='M23.954 21.03l-9.184-9.095 9.092-9.174-2.832-2.807-9.09 9.179-9.176-9.088-2.81 2.81 9.186 9.105-9.095 9.184 2.81 2.81 9.112-9.192 9.18 9.1z'%3E%3C/path%3E%3C/svg%3E") center / contain no-repeat;}.search_clear:hover {background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='black' width='10' height='24' viewBox='0 0 24 24' %3E%3Cpath d='M23.954 21.03l-9.184-9.095 9.092-9.174-2.832-2.807-9.09 9.179-9.176-9.088-2.81 2.81 9.186 9.105-9.095 9.184 2.81 2.81 9.112-9.192 9.18 9.1z'%3E%3C/path%3E%3C/svg%3E") center / contain no-repeat;}.search_clear_line {height:20px;margin-top: 5px;width:1px;border:0px;border-right:1px solid gray;float:right;}.help_block {margin-top: 15px;}a:link {color: #2248ca;text-decoration: none;}a:hover {text-decoration: underline;}a:visited {color: #808;}.tab {overflow: hidden;padding: 0px 16px 0px 0px;margin: 10px 0px;border-bottom: 1px solid #ccc;white-space: nowrap;max-width: 750px;font-size: 14px;}.tab a {background-color: inherit;float: left;border: none;outline: none;cursor: pointer;padding: 5px 10px;transition: 0.3s;color: #2248ca;}.tab a:visited {color: #2248ca;}.tab a svg {fill: #2248ca;}.tab a.active {color: #1a73e8;border-bottom: 3px solid #1a73e8;}.tab a.active svg {fill: #1a73e8;}.tab a.right {float: right;}.main_logo {width: 200px;}.main_logo img {width: 100%;}.summary {padding: 5px 8px;text-align: right;max-width: 750px;font-size: 14px;}.summary > div {display: inline;}.summary .right {float: right;}.explain {background: #e5ecf9;display: none;}.suggestion {background: #e5ecf9;padding: 2px 8px;max-width: 750px;}.results {max-width: 750px;padding: 0.5em;}.result_logo {width: 200px;height: 50px;overflow: hidden;margin-right: 20px;vertical-align: bottom;}.result_logo img {width: 100%;}.item {margin: 0em auto 1.5em auto;width: 100%;}.item .title {font-size: 18px;margin-bottom: 2px;}.item .em {font-weight: bold;}.item .date {color: #606060;}.item .info {text-overflow: ellipsis;white-space: nowrap;overflow: hidden;}.item .url {color: #606060;}.item .image_area {width: calc(50% - 20px);max-width: 320px;float: left;margin-right: 20px;}.item .thumbnail {max-height: 240px;overflow: hidden;border-radius: 5px;}.thumbnail img {width: 100%;min-width: 100%;min-height: 50px;border-radius: 5px;}.item .duration {float: right;margin-top: -40px;margin-right: 10px;color: white;background-color: rgba(0, 0, 0, 0.6);padding: 2px 5px;border-radius: 5px;opacity: 0.85;}.item .views {margin-top: 10px;}.item .author {font-weight: bold;opacity: 0.8;}.newsarea_header {margin: 15px 0px;font-size: 19px;border-bottom: 1px solid #ccc;padding-bottom: 5px;}.newsarea_header > div {float: right;padding-right: 5px;font-size: 16px;margin-top: 3px;}.newsarea_footer {border-bottom: 1px solid #ccc;}.pager {text-align: right;}.pager > span {padding: 2px;margin-left: 2px;}.related {background: #e5ecf9;padding: 5px;margin-bottom: 1em;}.search_footer {text-align: center;}.search_footer a {margin-right: 7px;}footer {margin-top: 1em;text-align: center;}footer .copyright {color: #2248ca;}.niche table {padding: 6px;border: 1px solid #000;width: 360px;}@media only screen and (max-width: 500px) {header {margin-bottom: 0.5em;}header > div {display: inherit;text-align: center;}.form_with_icon {padding-right: 5px;}.search_text_with_icon {padding-right: 75px !important;}header .help, .tab a.help {display: none;}.summary {padding: 5px 16x;}.summary .right {display: none;}.suggestion {padding: 2px 16px;}.results {padding: 8px 16px;}.search {display: flex;margin: 0 auto 1em auto;width: 80%;min-width: 300px;}.search .textbox {flex: 1;min-width: initial;}.item .image_area {width: 100%;max-width: 100%;float: none;margin-bottom: 10px;}}@media only screen and (max-width: 1024px) {.pager {text-align: center;}}@media only screen and (min-width: 720px) {.ellipsis-lg {text-overflow: ellipsis;white-space: nowrap;overflow: hidden;}}@media only screen and (max-width: 720px) {body {margin: 0;}.result_logo {margin: 0 auto;}}@media (prefers-color-scheme: light) {}@media (prefers-color-scheme: dark) {body {background-color: #1c1c1c;color: #cccccc;}.form_with_icon {background-color: #333;}.search .textbox {background-color: #333;color: #cccccc;}.main_logo {background-color: #ccc;}.result_logo {background-color: #ccc;}.search_icon {background-color: #1c1c1c;}.search_clear:hover {background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' fill='white' width='10' height='24' viewBox='0 0 24 24' %3E%3Cpath d='M23.954 21.03l-9.184-9.095 9.092-9.174-2.832-2.807-9.09 9.179-9.176-9.088-2.81 2.81 9.186 9.105-9.095 9.184 2.81 2.81 9.112-9.192 9.18 9.1z'%3E%3C/path%3E%3C/svg%3E") center / contain no-repeat;}.description .em {color: #eee;}.item .url {color: #999;}.item .date {color: #909090;}a:link {color: #2c7de8;}.tab a {color: #cccccc;}.tab a:visited {color: #cccccc;}.tab a svg {fill: #cccccc;}.tab a.active {color: #1a73e8;}}
+</style>
+  <script>function searchTextOnChange(e,t,n){document.getElementById(e).value.length>0?(document.getElementById(t).classList.add("search_icon_active"),document.getElementById(n).style.visibility="visible"):(document.getElementById(t).classList.remove("search_icon_active"),document.getElementById(n).style.visibility="hidden")}function resetSearchText(e){var t=document.getElementById(e);t.value="",t.onchange(),t.focus()}
+</script>
+  <script>
+    function toggleDisplay(id) {
+      var s = document.getElementById(id).style;
+      s.display = s.display ? '' : "block";
+    }
+  </script>
+  
+</head>
+
+<body onload="document.f1.q.onchange();document.f2.q.onchange()">
+  <header>
+    <div class="result_logo"><a href="/"><img src="/images/logo_small.png" alt="Home"></a></div>
+    <div class="search_box">
+      <form action="/search" name="f1" method="GET" class="search form_with_icon">
+        <input id="search_text1" type="text" name="q" value="rust std vec documentation" class="search_text_with_icon textbox" onchange="searchTextOnChange('search_text1', 'search_icon1', 'search_clear1');" onkeypress="this.onchange();" onpaste="this.onchange();" oninput="this.onchange();">
+        
+        <input id="search_icon1" align="center" type="submit" class="search_icon" value="&nbsp;">
+        <div id="search_clear1" class="search_clear" onclick="resetSearchText('search_text1');"><div class="search_clear_line"></div></div>
+      </form>
+    </div>
+    <!--
+    <div class="help"><a href="/search/advanced">Advanced Search</a><br><a href="/search/help">User Guide</a></div>
+    -->
+  </header>
+  <div class="tab">
+    <a class="active" href="/search?q=rust+std+vec+documentation"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" style="vertical-align:text-bottom;" viewBox="0 0 24 24"><path d="M23.111 20.058l-4.977-4.977c.965-1.52 1.523-3.322 1.523-5.251 0-5.42-4.409-9.83-9.829-9.83-5.42 0-9.828 4.41-9.828 9.83s4.408 9.83 9.829 9.83c1.834 0 3.552-.505 5.022-1.383l5.021 5.021c2.144 2.141 5.384-1.096 3.239-3.24zm-20.064-10.228c0-3.739 3.043-6.782 6.782-6.782s6.782 3.042 6.782 6.782-3.043 6.782-6.782 6.782-6.782-3.043-6.782-6.782zm2.01-1.764c1.984-4.599 8.664-4.066 9.922.749-2.534-2.974-6.993-3.294-9.922-.749z"/></svg> Web</a>
+    
+    <a class="" href="/search?q=rust+std+vec+documentation&type=news"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" style="vertical-align:text-bottom;" viewBox="0 0 24 24"><path d="M7 15h13v1h-13v-1zm4-4v3h5v-3h-5zm-1 0h-3v1h3v-1zm-3 3h3v-1h-3v1zm13-1h-3v1h3v-1zm-6.951-6.573v-.396h-1.215v1.941h1.255v-.396h-.78v-.406h.698v-.393h-.698v-.35h.74zm1.396.261l.238 1.284h.5l.501-1.941h-.482l-.249 1.32-.238-1.32h-.492l-.27 1.345-.24-1.345h-.505l.46 1.941h.506l.271-1.284zm1.901.916c-.149 0-.324-.043-.466-.116l-.024-.013-.098.398.015.008c.102.058.318.119.547.119.581 0 .788-.328.788-.61 0-.272-.161-.458-.507-.586-.254-.096-.338-.145-.338-.247 0-.098.1-.161.254-.161.136 0 .266.03.388.088l.023.011.107-.39-.015-.007c-.145-.065-.311-.098-.495-.098-.442 0-.739.239-.739.593 0 .262.181.458.535.581.227.081.304.144.304.247 0 .117-.102.183-.279.183zm-5.325.368h.485v-1.941h-.438v1.189l-.641-1.189h-.535v1.941h.438v-1.327l.691 1.327zm8.979 1.028h-13v1h13v-1zm0 2h-3v1h3v-1zm-17-9v17.199c0 .771-1 .771-1 0v-15.199h-2v15.98c0 1.115.905 2.02 2.02 2.02h19.958c1.117 0 2.022-.904 2.022-2.02v-17.98h-21zm19 16h-17v-14h17v14z"/></svg> News</a>
+    
+    
+    
+    <a class="help right" href="/search/help">User Guide</a>
+    <a class="help right" href="/search/advanced">Advanced Search</a>
+  </div>
+
+
+  <div class="summary">
+    <div>Page <b>1</b> of total 42,729 items (0.170 seconds)
+      
+    </div>
+  </div>
+
+
+
+
+
+
+
+  <div class="results">
+
+
+
+<div class="niche">
+
+</div>
+
+<div class="niche">
+
+</div>
+
+
+
+
+
+
+
+
+
+  
+
+
+
+    <div class="item" >
+      
+      <div class="title"><a href="https://doc.rust-lang.org/std/vec/struct.Vec.html" target="_blank"><div class="ellipsis-lg" >Vec in std::vec - Rust<s></s></div></a></div>
+      
+      
+      
+      <div class="description"><span class="date"></span>Struct <span class="em">std</span>​...In <span class="em">Rust</span>, it’s more common to pass slices as arguments rathe​...See the safety <span class="em">documentation</span> of These requirements are alway...​</div>
+      <div class="info"><span class="url">https://doc.rust-lang.org/std/vec/struct.Vec.html</span>
+      
+
+      </div>
+
+    </div>
+
+    <div class="item" >
+      
+      <div class="title"><a href="https://dev-doc.rust-lang.org/std/vec/index.html" target="_blank"><div class="ellipsis-lg" >std::vec - Rust<s></s></div></a></div>
+      
+      
+      
+      <div class="description"><span class="date"></span>Module <span class="em">std</span> :: <span class="em">vec</span> A contiguous growable array type with heap-allocated contents, written <span class="em">Vec</span>&lt;T&gt;. <span class="em">Vec</span>...​</div>
+      <div class="info"><span class="url">https://dev-doc.rust-lang.org/std/vec/index.html</span>
+      
+
+      </div>
+
+    </div>
+
+    <div class="item" >
+      
+      <div class="title"><a href="https://doc.servo.org/std/vec/index.html" target="_blank"><div class="ellipsis-lg" >std::vec - Rust<s></s></div></a></div>
+      
+      
+      
+      <div class="description"><span class="date"></span>Module <span class="em">std</span> :: <span class="em">vec</span> A contiguous growable array type with heap-allocated contents, written <span class="em">Vec</span>&lt;T&gt;. <span class="em">Vec</span>...​</div>
+      <div class="info"><span class="url">https://doc.servo.org/std/vec/index.html</span>
+      
+
+      </div>
+
+    </div>
+
+    <div class="item" >
+      
+      <div class="title"><a href="https://doc.servo.org/std/vec/struct.Vec.html" target="_blank"><div class="ellipsis-lg" >Vec in std::vec - Rust<s></s></div></a></div>
+      
+      
+      
+      <div class="description"><span class="date"></span>Struct <span class="em">std</span>​...In <span class="em">Rust</span>, it’s more common to pass slices as arguments rathe​...See the safety <span class="em">documentation</span> of These requirements are alway...​</div>
+      <div class="info"><span class="url">https://doc.servo.org/std/vec/struct.Vec.html</span>
+      
+
+      </div>
+
+    </div>
+
+    <div class="item" >
+      
+      <div class="title"><a href="http://web.mit.edu/rust-lang_v1.26.0/arch/amd64_ubuntu1404/share/doc/rust/html/std/vec/struct.Drain.html" target="_blank"><div class="ellipsis-lg" ><span class="em">rust</span> <span class="em">vec</span> drain<s></s></div></a></div>
+      
+      
+      
+      <div class="description"><span class="date"></span></div>
+      <div class="info"><span class="url">http://web.mit.edu/rust-lang_v1.26.0/arch/amd64_ubuntu1404/share/doc/rust/html/std/vec/struct.Drain.html</span>
+      
+
+      </div>
+
+    </div>
+
+    <div class="item" >
+      
+      <div class="title"><a href="https://doc.servo.org/std/macro.vec.html" target="_blank"><div class="ellipsis-lg" >vec in std - Rust<s></s></div></a></div>
+      
+      
+      
+      <div class="description"><span class="date"></span>Macro <span class="em">std</span> :: <span class="em">vec</span> macro_rules! <span class="em">vec</span> { () =&gt; { ... }; ($elem:expr; $n:expr) =&gt; { ... }; ($($x:expr),+ ...​</div>
+      <div class="info"><span class="url">https://doc.servo.org/std/macro.vec.html</span>
+      
+
+      </div>
+
+    </div>
+
+    <div class="item" >
+      
+      <div class="title"><a href="https://www.cs.brandeis.edu/~cs146a/rust/doc-02-21-2015/std/vec/struct.Drain.html" target="_blank"><div class="ellipsis-lg" ><span class="em">rust</span> <span class="em">vec</span> drain<s></s></div></a></div>
+      
+      
+      
+      <div class="description"><span class="date"></span></div>
+      <div class="info"><span class="url">https://www.cs.brandeis.edu/~cs146a/rust/doc-02-21-2015/std/vec/struct.Drain.html</span>
+      
+
+      </div>
+
+    </div>
+
+    <div class="item" >
+      
+      <div class="title"><a href="https://github.com/async-rs/async-std" target="_blank"><div class="ellipsis-lg" >GitHub - async-rs/async-std: Async version of the Rust standard library<s></s></div></a></div>
+      
+      
+      
+      <div class="description"><span class="date"></span>Search code, repositories, users, issues, pull requests.</div>
+      <div class="info"><span class="url">https://github.com/async-rs/async-std</span>
+      
+
+      </div>
+
+    </div>
+
+    <div class="item" >
+      
+      <div class="title"><a href="https://edp.fortanix.com/docs/api/std/vec/struct.Drain.html" target="_blank"><div class="ellipsis-lg" >Drain in std::vec - Rust<s></s></div></a></div>
+      
+      
+      
+      <div class="description"><span class="date"></span>Struct <span class="em">std</span> :: <span class="em">vec</span> :: Drain 1.6.0 [−] [src] pub struct Drain&lt;'a, T, A = Global &gt; where T: 'a, A: 'a ...​</div>
+      <div class="info"><span class="url">https://edp.fortanix.com/docs/api/std/vec/struct.Drain.html</span>
+      
+
+      </div>
+
+    </div>
+
+    <div class="item" >
+      
+      <div class="title"><a href="https://api.rocket.rs/master/rocket/mtls/oid/asn1_rs/nom/lib/std/vec/struct.Vec.html" target="_blank"><div class="ellipsis-lg" >Vec in rocket::mtls::oid::asn1_rs::nom::lib::std::vec - Rust<s></s></div></a></div>
+      
+      
+      
+      <div class="description"><span class="date"></span><span class="em">std</span>​...In <span class="em">Rust</span>, it’s more common to pass slices as arguments rathe​...See the safety <span class="em">documentation</span> of These requirements are alway...​</div>
+      <div class="info"><span class="url">https://api.rocket.rs/master/rocket/mtls/oid/asn1_rs/nom/lib/std/vec/struct.Vec.html</span>
+      
+
+      </div>
+
+    </div>
+
+
+
+    <div class="pager">
+      
+      <span><font size="+2">1</font></span><span>
+      <a href="/search?q=rust+std+vec+documentation&start=13">2</a>
+      </span><span>
+      <a href="/search?q=rust+std+vec+documentation&start=25">3</a>
+      </span><span>
+      <a href="/search?q=rust+std+vec+documentation&start=37">4</a>
+      </span><span>
+      <a href="/search?q=rust+std+vec+documentation&start=49">5</a>
+      </span><span>
+      <a href="/search?q=rust+std+vec+documentation&start=61">6</a>
+      </span><span>
+      <a href="/search?q=rust+std+vec+documentation&start=73">7</a>
+      </span><span>
+      <a href="/search?q=rust+std+vec+documentation&start=85">8</a>
+      </span><span>
+      <a href="/search?q=rust+std+vec+documentation&start=97">9</a>
+      </span><span>
+      <a href="/search?q=rust+std+vec+documentation&start=109">10</a>
+      </span><span>
+      <a href="/search?q=rust+std+vec+documentation&start=121">11</a>
+      </span>
+      <span><a href="/search?q=rust+std+vec+documentation&start=13">Next</a></span>
+    </div>
+
+  </div>
+
+  <div class="related"></div>
+
+  <div class ="search_footer search_box">
+    <form action="/search" name="f2" method="GET" class="search form_with_icon">
+      <input id="search_text2" type="text" name="q" value="rust std vec documentation" class="search_text_with_icon textbox" onchange="searchTextOnChange('search_text2', 'search_icon2', 'search_clear2');" onkeypress="this.onchange();" onpaste="this.onchange();" oninput="this.onchange();">
+      
+      <input id="search_icon2" align="center" type="submit" class="search_icon" value="&nbsp;">
+      <div id="search_clear2" class="search_clear" onclick="resetSearchText('search_text2');"><div class="search_clear_line"></div></div>
+    </form>
+  </div>
+  <footer>
+  <div>
+  <a href="/search/about">About Us</a>
+  &nbsp;
+  <a href="/search/privacy">Privacy</a>
+  &nbsp;
+  <a href="/search/tos">Terms of Service</a>
+  </div>
+  <span class="copyright">&copy; 2023 All Rights Reserved</span>
+  </footer>
+  
+
+</body>
+
+</html>

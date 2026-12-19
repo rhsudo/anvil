@@ -15,9 +15,10 @@
 	import Terminal from './Terminal.svelte';
 	import SessionPanels from './SessionPanels.svelte';
 	import NewTerminal from './NewTerminal.svelte';
+	import SearchPane from './SearchPane.svelte';
 	import SidePanel from './SidePanel.svelte';
-	import { dismissable, dismissEnded, dock, folderName, joinShown, joinTab, kindLabel, saveConsole, separate, sessionName, sessions, setExpanded, showAllSessions, showInDock, unsplit } from './terminals.svelte.ts';
-	import { isPane, sessionsOf, type Node, type Side, type Split, type Tab } from './consoleLayout.ts';
+	import { dismissable, dismissEnded, dock, folderName, joinSearch, joinShown, joinTab, kindLabel, openSearch, saveConsole, separate, sessionName, sessions, setExpanded, showAllSessions, showInDock, unsplit } from './terminals.svelte.ts';
+	import { isPane, isSearchPane, paneId, paneIdsOf, panesOf, sessionsOf, type Node, type Pane, type Side, type Split, type Tab } from './consoleLayout.ts';
 	import TerminalList from './TerminalList.svelte';
 	import { short } from './duration.ts';
 	import { assistant } from './mode.svelte.ts';
@@ -61,28 +62,28 @@
 	// A pane zoomed in its group, by tab: it fills the console at its width until restored. The other panes are only
 	// hidden, so their terminals keep running and need no reconnect.
 	let zoomed = $state<Record<string, string>>({});
-	const zoomOf = (t: Tab) => (zoomed[t.key] && sessionsOf(t.root).includes(zoomed[t.key]) ? zoomed[t.key] : '');
-	const zoom = (t: Tab, session: string) => (zoomed[t.key] = zoomOf(t) === session ? '' : session);
+	const zoomOf = (t: Tab) => (zoomed[t.key] && paneIdsOf(t.root).includes(zoomed[t.key]) ? zoomed[t.key] : '');
+	const zoom = (t: Tab, id: string) => (zoomed[t.key] = zoomOf(t) === id ? '' : id);
 	const shownTabs = $derived(dock.tabs.filter((t) => sessionsOf(t.root).every((id) => byId.has(id) || !sessions.list.some((s) => s.id === id))));
 	// A hidden active tab (a Claude Code session in Quiet mode) shows the first shown one instead.
 	const active = $derived(shownTabs.find((t) => t.key === dock.active) ?? shownTabs[0]);
-	const focused = $derived(active ? byId.get(active.focus) : undefined);
+	const focusedPane = $derived(active ? panesOf(active.root).find((pane) => paneId(pane) === active.focus) : undefined);
+	const focused = $derived(focusedPane?.kind === 'session' ? byId.get(focusedPane.session) : undefined);
+	const focusedSearch = $derived(focusedPane?.kind === 'search');
 	const grouped = $derived(!!active && !isPane(active.root));
-	const tabName = (t: Tab) =>
-		sessionsOf(t.root)
-			.map((id) => {
-				const s = byId.get(id);
-				return s ? sessionName(s) : '…';
-			})
-			.join(' + ');
-	/** A tab's tooltip: each session's name and what it is for. */
-	const tabTitle = (t: Tab) =>
-		sessionsOf(t.root)
-			.map((id) => {
-				const s = byId.get(id);
-				return s ? `${sessionName(s)} · ${purposeOf(s)}` : '…';
-			})
-			.join(' + ');
+	const paneName = (pane: Pane) => {
+		if (isSearchPane(pane)) return 'Search';
+		const s = byId.get(pane.session);
+		return s ? sessionName(s) : '…';
+	};
+	/** A pane's tooltip: a session's name and what it is for, or the Search pane's purpose. */
+	const paneTitle = (pane: Pane) => {
+		if (isSearchPane(pane)) return 'Search · the web';
+		const s = byId.get(pane.session);
+		return s ? `${sessionName(s)} · ${purposeOf(s)}` : '…';
+	};
+	const tabName = (t: Tab) => panesOf(t.root).map(paneName).join(' + ');
+	const tabTitle = (t: Tab) => panesOf(t.root).map(paneTitle).join(' + ');
 	/** The console shows its tabs (not New session, not the list of every session). */
 	const showingTabs = $derived(!dock.adding && !dock.all && shownTabs.length > 0);
 
@@ -100,9 +101,11 @@
 		...(running.some(here) ? [{ caption: path ? `This repository · ${folderName(path)}` : 'This page' }, ...running.filter(here).map(row)] : []),
 		...(running.some((s) => !here(s)) ? [{ separator: true }, { caption: 'Elsewhere' }, ...running.filter((s) => !here(s)).map(row)] : []),
 		{ separator: true },
+		{ label: 'Search', hint: 'Search the web', onselect: openSearch },
+		{ separator: true },
 		{ label: `${dock.all ? '✓ ' : ''}All sessions, ended ones too`, onselect: showAllSessions }
 	]);
-	const title = $derived(dock.adding ? 'New session' : dock.all ? 'All sessions' : focused ? sessionName(focused) : 'Console');
+	const title = $derived(dock.adding ? 'New session' : dock.all ? 'All sessions' : focusedSearch ? 'Search' : focused ? sessionName(focused) : 'Console');
 	// Another session waits for the reader: a dot on the closed switcher.
 	const waiting = $derived(visible.some((s) => s.attention && s.id !== focused?.id));
 	let switcher = $state<HTMLButtonElement>();
@@ -112,9 +115,11 @@
 	let splitting = $state<false | 'right' | 'bottom'>(false);
 	let splitAnchor = $state<Record<string, HTMLButtonElement | undefined>>({});
 	const splitItems = (side: Side): MenuItemData[] => {
-		const shown = new Set(active ? sessionsOf(active.root) : []);
+		const shown = new Set(active ? paneIdsOf(active.root) : []);
 		const others = running.filter((s) => !shown.has(s.id));
 		return [
+			{ label: 'Search', hint: 'Search the web', onselect: () => joinSearch(side) },
+			{ separator: true },
 			...(others.length ? [{ caption: 'A running session' }, ...others.map((s) => ({ label: sessionName(s), hint: purposeOf(s), onselect: () => joinShown(s.id, side) }))] : []),
 			...(others.length ? [{ separator: true }] : []),
 			{ label: 'New session…', onselect: () => (dock.adding = side) }
@@ -153,7 +158,7 @@
 
 	// A tab dragged onto a terminal: the edge nearest the pointer is where it joins.
 	let dragging = $state('');
-	let dropAt = $state<{ session: string; side: Side } | undefined>();
+	let dropAt = $state<{ target: string; side: Side } | undefined>();
 	function edge(e: DragEvent, box: HTMLElement): Side {
 		const r = box.getBoundingClientRect();
 		const x = (e.clientX - r.left) / r.width;
@@ -161,14 +166,14 @@
 		const near = Math.min(x, 1 - x, y, 1 - y);
 		return near === x ? 'left' : near === 1 - x ? 'right' : near === y ? 'top' : 'bottom';
 	}
-	function over(e: DragEvent, t: Tab, session: string) {
+	function over(e: DragEvent, t: Tab, target: string) {
 		if (!dragging || dragging === t.key) return;
 		e.preventDefault();
-		dropAt = { session, side: edge(e, e.currentTarget as HTMLElement) };
+		dropAt = { target, side: edge(e, e.currentTarget as HTMLElement) };
 	}
 	function drop(e: DragEvent) {
 		e.preventDefault();
-		if (dragging && dropAt) joinTab(dragging, dropAt.session, dropAt.side);
+		if (dragging && dropAt) joinTab(dragging, dropAt.target, dropAt.side);
 		dragging = '';
 		dropAt = undefined;
 	}
@@ -189,9 +194,9 @@
 		addEventListener('pointermove', move);
 		addEventListener('pointerup', up);
 	}
-	function focusPane(t: Tab, session: string) {
-		if (t.focus === session) return;
-		t.focus = session;
+	function focusPane(t: Tab, id: string) {
+		if (t.focus === id) return;
+		t.focus = id;
 		saveConsole();
 	}
 </script>
@@ -212,56 +217,70 @@
 	<a class={iconBtn} href="{resolve('/local/terminal')}?id={encodeURIComponent(s.id)}" aria-label="Session page" title="The session on its own page"><Icon name="external" size={14} /></a>
 {/snippet}
 
-<!-- A tab's layout: one session's pane, or a group split in two, each side a layout again. -->
+<!-- A pane's zoom and own-tab actions, for a session or the Search pane. -->
+{#snippet paneButtons(t: Tab, id: string, name: string)}
+	<button
+		type="button"
+		class={iconBtn}
+		aria-label="{zoomOf(t) === id ? 'Restore the group' : 'Zoom'}: {name}"
+		aria-pressed={zoomOf(t) === id}
+		title={zoomOf(t) === id ? 'Show the whole group again' : 'Fill the console with this pane'}
+		onclick={() => zoom(t, id)}><Icon name={zoomOf(t) === id ? 'minimize' : 'maximize'} size={13} /></button
+	>
+	<button type="button" class={iconBtn} aria-label="Own tab: {name}" title="Take it out of the group, into a tab of its own" onclick={() => separate(id)}><Icon name="close" size={13} /></button>
+{/snippet}
+
+<!-- A tab's layout: one pane, or a group split in two, each side a layout again. -->
 {#snippet layout(t: Tab, n: Node, shown: boolean)}
 	{#if isPane(n)}
-		{@const s = byId.get(n.session)}
+		{@const id = paneId(n)}
+		{@const s = n.kind === 'session' ? byId.get(n.session) : undefined}
 		<section
-			class="relative flex min-h-0 min-w-0 flex-1 flex-col {!isPane(t.root) && t.focus === n.session ? 'shadow-[inset_0_2px_0_var(--primary)]' : ''}"
-			aria-label={s ? sessionName(s) : 'Starting'}
+			class="relative flex min-h-0 min-w-0 flex-1 flex-col {!isPane(t.root) && t.focus === id ? 'shadow-[inset_0_2px_0_var(--primary)]' : ''}"
+			aria-label={isSearchPane(n) ? 'Search pane' : s ? sessionName(s) : 'Starting'}
 			data-testid="console-pane"
-			onfocusin={() => focusPane(t, n.session)}
-			onpointerdown={() => focusPane(t, n.session)}
-			ondragover={(e) => over(e, t, n.session)}
+			onfocusin={() => focusPane(t, id)}
+			onpointerdown={() => focusPane(t, id)}
+			ondragover={(e) => over(e, t, id)}
 			ondragleave={() => (dropAt = undefined)}
 			ondrop={drop}
 		>
-			{#key n.session}{#if s}
-				<!-- A narrow pane scrolls its header sideways: its buttons never spill under the next pane's. -->
-				<div class="flex h-[29px] min-w-0 flex-none items-center gap-2 overflow-x-auto border-b border-[var(--ds-line)] px-2 text-[length:var(--type-control)] [scrollbar-width:none] [&>*]:shrink-0">
-					{#if !isPane(t.root)}
-						<span class="min-w-0 truncate font-semibold">{sessionName(s)}</span>
-						<span class="flex-none font-mono text-[11px] text-muted-foreground">{purposeOf(s)}</span>
+			{#key id}
+				{#if isSearchPane(n)}
+					<div class="flex h-[29px] min-w-0 flex-none items-center gap-2 overflow-x-auto border-b border-[var(--ds-line)] px-2 text-[length:var(--type-control)] [scrollbar-width:none] [&>*]:shrink-0">
+						<span class="min-w-0 truncate font-semibold">Search</span>
+						{#if !isPane(t.root)}
+							<div class="ml-auto flex items-center gap-1">{@render paneButtons(t, id, 'Search')}</div>
+						{/if}
+					</div>
+					<SearchPane paneKey={n.key} />
+				{:else if s}
+					<!-- A narrow pane scrolls its header sideways: its buttons never spill under the next pane's. -->
+					<div class="flex h-[29px] min-w-0 flex-none items-center gap-2 overflow-x-auto border-b border-[var(--ds-line)] px-2 text-[length:var(--type-control)] [scrollbar-width:none] [&>*]:shrink-0">
+						{#if !isPane(t.root)}
+							<span class="min-w-0 truncate font-semibold">{sessionName(s)}</span>
+							<span class="flex-none font-mono text-[11px] text-muted-foreground">{purposeOf(s)}</span>
+						{/if}
+						{@render actions(s)}
+						{#if !isPane(t.root)}{@render paneButtons(t, s.id, sessionName(s))}{/if}
+					</div>
+					{#if s.state === 'crashing'}
+						<p role="alert" class="flex-none border-b border-[var(--ds-line)] bg-[color-mix(in_oklab,var(--ds-warning)_12%,transparent)] px-3 py-2 text-[length:var(--type-control)] text-[var(--ds-warning)]">
+							{kindLabel(s.kind)} keeps exiting{s.exitCode ? ` (exit ${s.exitCode})` : ''}; Anvil keeps restarting it. Check its command in Settings › Terminals, or Cancel it.
+						</p>
 					{/if}
-					{@render actions(s)}
-					{#if !isPane(t.root)}
-						<button
-							type="button"
-							class={iconBtn}
-							aria-label="{zoomOf(t) === s.id ? 'Restore the group' : 'Zoom'}: {sessionName(s)}"
-							aria-pressed={zoomOf(t) === s.id}
-							title={zoomOf(t) === s.id ? 'Show the whole group again' : 'Fill the console with this pane'}
-							onclick={() => zoom(t, s.id)}><Icon name={zoomOf(t) === s.id ? 'minimize' : 'maximize'} size={13} /></button
-						>
-						<button type="button" class={iconBtn} aria-label="Own tab: {sessionName(s)}" title="Take it out of the group, into a tab of its own" onclick={() => separate(s.id)}><Icon name="close" size={13} /></button>
-					{/if}
-				</div>
-				{#if s.state === 'crashing'}
-					<p role="alert" class="flex-none border-b border-[var(--ds-line)] bg-[color-mix(in_oklab,var(--ds-warning)_12%,transparent)] px-3 py-2 text-[length:var(--type-control)] text-[var(--ds-warning)]">
-						{kindLabel(s.kind)} keeps exiting{s.exitCode ? ` (exit ${s.exitCode})` : ''}; Anvil keeps restarting it. Check its command in Settings › Terminals, or Cancel it.
-					</p>
+					<Terminal id={s.id} flush {shown} />
+					<SessionPanels id={s.id} {s} below />
+				{:else}
+					<p class="p-4 text-[length:var(--type-control)] text-muted-foreground">Starting…</p>
 				{/if}
-				<Terminal id={s.id} flush {shown} />
-				<SessionPanels id={s.id} {s} below />
-			{:else}
-				<p class="p-4 text-[length:var(--type-control)] text-muted-foreground">Starting…</p>
-			{/if}{/key}
-			{#if dropAt?.session === n.session}<div class="pointer-events-none absolute rounded-sm bg-primary/20 ring-2 ring-primary {DROP[dropAt.side]}"></div>{/if}
+			{/key}
+			{#if dropAt?.target === id}<div class="pointer-events-none absolute rounded-sm bg-primary/20 ring-2 ring-primary {DROP[dropAt.side]}"></div>{/if}
 		</section>
 	{:else}
 		{@const z = zoomOf(t)}
-		{@const inA = !z || sessionsOf(n.a).includes(z)}
-		{@const inB = !z || sessionsOf(n.b).includes(z)}
+		{@const inA = !z || paneIdsOf(n.a).includes(z)}
+		{@const inB = !z || paneIdsOf(n.b).includes(z)}
 		<div class="flex min-h-0 min-w-0 flex-1 {n.dir === 'row' ? 'flex-row' : 'flex-col'}" data-testid="console-split" data-dir={n.dir}>
 			<div class="flex min-h-0 min-w-0 {inA ? '' : 'hidden'}" style:flex={inB ? `${n.ratio} 1 0%` : '1 1 0%'}>{@render layout(t, n.a, shown && inA)}</div>
 			<div
@@ -347,7 +366,7 @@
 			aria-label="Switch session"
 			onclick={() => (listing = !listing)}
 		>
-			<span class="size-[7px] flex-none rounded-full {focused && showingTabs ? 'bg-[var(--ds-success)]' : 'bg-[var(--ds-meta)]'}"></span>
+			<span class="size-[7px] flex-none rounded-full {(focused || focusedSearch) && showingTabs ? 'bg-[var(--ds-success)]' : 'bg-[var(--ds-meta)]'}"></span>
 			<span class="min-w-0 truncate font-semibold">{title}</span>
 			{#if focused && showingTabs}<span class="flex-none font-mono text-[11px] text-muted-foreground">{purposeOf(focused)}</span>{/if}
 			{#if waiting}<span class="size-[7px] flex-none rounded-full bg-[var(--ds-warning)]" title="Another session wants you"></span>{/if}

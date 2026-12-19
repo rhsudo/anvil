@@ -1,0 +1,50 @@
+syntax = "proto3";
+
+package anvil.v1;
+
+// The built-in web search: plain HTTP requests to the ported engines, merged by agreement and position.
+service SearchService {
+  // Searches the web for the query. An empty query is refused.
+  rpc Search(SearchRequest) returns (SearchResponse);
+}
+
+// A search engine in the built-in starting set.
+enum Engine {
+  ENGINE_UNSPECIFIED = 0;
+  ENGINE_BING = 1;
+  ENGINE_RIGHTDAO = 2;
+  ENGINE_DUCKDUCKGO = 3;
+}
+
+// Why an engine was benched.
+enum BenchReason {
+  BENCH_REASON_UNSPECIFIED = 0;
+  BENCH_REASON_CAPTCHA = 1;
+  BENCH_REASON_REFUSED = 2;
+  BENCH_REASON_RATE_LIMITED = 3;
+  BENCH_REASON_UNREACHABLE = 4;
+}
+
+message SearchRequest {
+  string query = 1;
+}
+
+message SearchResult {
+  string title = 1;
+  string url = 2;
+  string snippet = 3;
+  // Engines that returned this result.
+  repeated Engine engines = 4;
+}
+
+message BenchedEngine {
+  Engine engine = 1;
+  BenchReason reason = 2;
+  uint32 retry_seconds = 3; // seconds until this engine is asked again (0 when due)
+}
+
+message SearchResponse {
+  repeated SearchResult results = 1;
+  repeated Engine answered = 2; // engines that answered this query
+  repeated BenchedEngine benched = 3; // engines skipped or benched for this query
+}

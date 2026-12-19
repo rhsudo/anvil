@@ -13,6 +13,7 @@ import { LocalService } from '../client/anvil/v1/local_pb.ts';
 import { OverviewService } from '../client/anvil/v1/overview_pb.ts';
 import { PrService } from '../client/anvil/v1/pr_pb.ts';
 import { QueueService } from '../client/anvil/v1/queue_pb.ts';
+import { SearchService } from '../client/anvil/v1/search_pb.ts';
 import { SettingsService } from '../client/anvil/v1/settings_pb.ts';
 import { TerminalService } from '../client/anvil/v1/terminal_pb.ts';
 import { WorkService } from '../client/anvil/v1/work_pb.ts';
@@ -24,6 +25,7 @@ const transport = createConnectTransport({ baseUrl: '/api', fetch: inTauri() ? i
 
 export const health = createClient(HealthService, transport);
 export const settings = createClient(SettingsService, transport);
+export const search = createClient(SearchService, transport);
 export const auth = createClient(AuthService, transport);
 export const queue = createClient(QueueService, transport);
 export const pr = createClient(PrService, transport);

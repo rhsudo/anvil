@@ -14,6 +14,7 @@ fn main() {
             "../../proto/anvil/v1/overview.proto",
             "../../proto/anvil/v1/pr.proto",
             "../../proto/anvil/v1/queue.proto",
+            "../../proto/anvil/v1/search.proto",
             "../../proto/anvil/v1/settings.proto",
             "../../proto/anvil/v1/terminal.proto",
             "../../proto/anvil/v1/work.proto",

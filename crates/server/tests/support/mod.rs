@@ -828,6 +828,63 @@ pub async fn anvil(db: &std::path::Path, now: anvil_server::review::queue::Clock
     anvil_with(db, now, None).await
 }
 
+/// A fetcher that always fails, so search-only tests never reach the network.
+pub struct OfflineFetcher;
+
+impl anvil_server::search::fetch::Fetcher for OfflineFetcher {
+    fn fetch_html(
+        &self,
+        _url: String,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        anvil_server::search::fetch::FetchedHtml,
+                        anvil_server::search::fetch::FetchError,
+                    >,
+                > + Send,
+        >,
+    > {
+        Box::pin(async { Err(anvil_server::search::fetch::FetchError::Transport) })
+    }
+}
+
+/// Anvil on `db` with injected search engines and clock, and an offline fetcher (search tests never reach the
+/// internet).
+pub async fn anvil_search(
+    db: &std::path::Path,
+    now: anvil_server::review::queue::Clock,
+    engines: Arc<dyn anvil_server::search::engines::EngineSet>,
+) -> Anvil {
+    anvil_search_fetch(db, now, engines, Arc::new(OfflineFetcher)).await
+}
+
+/// As `anvil_search`, with the guarded fetch transport chosen by the test.
+pub async fn anvil_search_fetch(
+    db: &std::path::Path,
+    now: anvil_server::review::queue::Clock,
+    engines: Arc<dyn anvil_server::search::engines::EngineSet>,
+    fetcher: Arc<dyn anvil_server::search::fetch::Fetcher>,
+) -> Anvil {
+    anvil_server::startup::raise_open_files();
+    let pool = anvil_server::open_db(db).await.unwrap();
+    let actors = anvil_server::start_actors_with_search(
+        pool,
+        Duration::from_secs(60),
+        now,
+        Duration::from_secs(3600),
+        engines,
+        fetcher,
+    )
+    .await
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = anvil_server::app(&actors);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    Anvil { base, actors }
+}
+
 /// As `anvil`, running pi with `config` (the fake) when given.
 #[allow(dead_code)]
 pub async fn anvil_with(
