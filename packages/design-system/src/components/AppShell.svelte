@@ -15,8 +15,10 @@
 	}: { sidebar: Snippet; corner?: Snippet; tabs?: Snippet; status?: Snippet; children: Snippet } = $props();
 </script>
 
+<!-- Relative, so an absolute element with no other positioned ancestor (an sr-only table deep in a scrolled page)
+     is placed and clipped here, never below the window where it would make the window scroll. -->
 <div
-	class="grid h-full grid-cols-[auto_minmax(0,1fr)] grid-rows-[var(--ds-bar-h)_minmax(0,1fr)_var(--ds-status-h)] overflow-hidden bg-background text-foreground"
+	class="relative grid h-full grid-cols-[auto_minmax(0,1fr)] grid-rows-[var(--ds-bar-h)_minmax(0,1fr)_var(--ds-status-h)] overflow-hidden bg-background text-foreground"
 >
 	<!-- The window's drag region in the app, with the tab strip beside it. -->
 	<div class="col-span-2 flex min-w-0">

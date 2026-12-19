@@ -300,5 +300,7 @@ test('the Burnup shows scope and done per day for the chosen repository, over 2,
 	await expect(rows).toHaveCount(14);
 	await section(page, 'Burnup').getByRole('button', { name: '12 weeks', exact: true }).click();
 	await expect(rows).toHaveCount(84);
+	// Its hidden table, far down the page, stays inside the app: the window itself never scrolls.
+	expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBeLessThanOrEqual(0);
 	await choose(page, 'Repository', 'All repositories');
 });
