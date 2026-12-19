@@ -1817,7 +1817,8 @@ async fn stop_cancels_finish_group() {
 
     // Stopped while the review runs: the review ends, nothing is stored, and the next call reviews again.
     let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
-    session_until(&a.base, &session, |s| s["finishing"] == "ci").await;
+    // No CI here: CI is done at once and the review is left.
+    session_until(&a.base, &session, |s| s["finishing"] == "review_left").await;
     a.ok("GoalService/StopFinish", json!({ "goalId": goal }))
         .await;
     let r = tokio::time::timeout(Duration::from_secs(10), call)
@@ -1833,7 +1834,8 @@ async fn stop_cancels_finish_group() {
 
     // Cancel while finish_group runs stops it too.
     let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
-    session_until(&a.base, &session, |s| s["finishing"] == "ci").await;
+    // No CI here: CI is done at once and the review is left.
+    session_until(&a.base, &session, |s| s["finishing"] == "review_left").await;
     a.ok("TerminalService/CancelSession", json!({ "id": session }))
         .await;
     let r = tokio::time::timeout(Duration::from_secs(10), call)
@@ -5636,7 +5638,8 @@ async fn group_done_is_refused_while_finish_group_runs() {
     let session = start_group(&a, &goal, 1).await;
     group_one_done(&a, &goal, &session, "a\n").await;
     let call = a.tool(&session, "finish_group", json!({ "notes": "" }));
-    session_until(&a.base, &session, |s| s["finishing"] == "ci").await;
+    // No CI here: CI is done at once and the review is left.
+    session_until(&a.base, &session, |s| s["finishing"] == "review_left").await;
     let r = a
         .refused("GoalService/GroupDone", json!({ "goalId": goal, "n": 1 }))
         .await;
@@ -5933,6 +5936,34 @@ async fn finish_group_answers_with_ci_and_the_review_together() {
     assert_eq!(stage["ci"], "red", "{stage}");
     let g1 = group(&get_goal(&a, &goal).await, 1);
     assert_eq!(g1["state"], "running", "red CI: not closed");
+}
+
+/// While finish_group waits, the session page names what is left: the review done first leaves "ci_left".
+#[tokio::test]
+async fn finish_group_says_ci_is_left_once_the_review_is_done() {
+    let a = setup().await;
+    let (goal, _, shared) = ready_groups_on_forgejo(&a).await;
+    a.review_reply(FINDING);
+    let session = start_group(&a, &goal, 1).await;
+    let wt = worktree(&a, &goal, 1);
+    group_one_done(&a, &goal, &session, "a\n").await;
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    shared.lock().unwrap().statuses.insert(
+        head.clone(),
+        vec![support::status(&head, "checks", "pending")],
+    );
+    let call = a.tool(&session, "finish_group", json!({ "notes": "Adds a.txt." }));
+    session_until(&a.base, &session, |s| s["finishing"] == "ci_left").await;
+    shared.lock().unwrap().statuses.insert(
+        head.clone(),
+        vec![support::status(&head, "checks", "success")],
+    );
+    let r = tokio::time::timeout(Duration::from_secs(30), call)
+        .await
+        .expect("CI done ends the call")
+        .unwrap();
+    assert!(r.contains("a.txt loses its first value."), "{r}");
+    session_until(&a.base, &session, |s| s["finishing"].is_null()).await;
 }
 
 /// A group closes itself, with no Close click, once every step is done, CI is green at its head and every finding

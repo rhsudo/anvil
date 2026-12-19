@@ -14,6 +14,7 @@ use crate::local::issues::PrHome;
 use crate::otp::Handle;
 use crate::review::pr::{GetChecks, PrActor};
 use anvil_core::local::checks::{FinishCi, HeadChecks, finish_ci};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// What a finish_group call runs: the first, CI and the review; after the verdicts, CI only.
@@ -64,10 +65,52 @@ impl Ci {
     }
 }
 
+/// What a group runs now, for the session page and goal_status (`goal_groups.finishing`; '' when nothing).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finishing {
+    Nothing,
+    /// finish_group pushes (set by finish_begin).
+    Push,
+    /// finish_group waits for the PR's CI and the review, both still running.
+    Ci,
+    /// The review is done; CI still runs.
+    CiLeft,
+    /// CI is done; the review still runs.
+    ReviewLeft,
+    /// run_tests runs.
+    Tests,
+}
+
+impl Finishing {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Finishing::Nothing => "",
+            Finishing::Push => "push",
+            Finishing::Ci => "ci",
+            Finishing::CiLeft => "ci_left",
+            Finishing::ReviewLeft => "review_left",
+            Finishing::Tests => "tests",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [
+            Finishing::Nothing,
+            Finishing::Push,
+            Finishing::Ci,
+            Finishing::CiLeft,
+            Finishing::ReviewLeft,
+            Finishing::Tests,
+        ]
+        .into_iter()
+        .find(|f| f.as_str() == s)
+    }
+}
+
 /// What a finish_group call reports as it goes.
 pub enum Step {
-    /// What runs now, for the session page: push (set by finish_begin) | ci.
-    Phase(&'static str),
+    /// What runs now, for the session page.
+    Phase(Finishing),
     /// The first round's review, as markdown ('' when it found nothing), with CI at `head`.
     Reviewed {
         head: String,
@@ -138,7 +181,11 @@ pub(in crate::local::goals) fn shown(
     let skipped = |c: &String| skips.iter().any(|s| s["command"] == c.as_str());
     let fails: Vec<String> = serde_json::from_str(&fails).unwrap_or_default();
     (
-        finishing,
+        // Parsed where it leaves the database: an unknown phase shows as none.
+        Finishing::parse(&finishing)
+            .unwrap_or(Finishing::Nothing)
+            .as_str()
+            .to_owned(),
         !head.is_empty(),
         fails.into_iter().filter(|c| !skipped(c)).collect(),
         skips
@@ -195,8 +242,9 @@ pub(in crate::local::goals) async fn write_finishing(
     actor: &Actor,
     goal: &str,
     n: i64,
-    phase: &str,
+    phase: Finishing,
 ) -> Result<(), AppError> {
+    let phase = phase.as_str();
     let mut tx = crate::begin(pool).await?;
     sqlx::query("UPDATE goal_groups SET finishing = ? WHERE goal_id = ? AND n = ?")
         .bind(phase)
@@ -473,13 +521,33 @@ async fn finish(
         Round::Retest => None,
     };
     let limit = crate::actors::review_minutes(&job.pool).await?;
-    goals.finish_step(session, &job, Step::Phase("ci")).await?;
     let (pool, goal, n) = (job.pool.clone(), job.goal.clone(), job.n);
+    let first = if review.is_some() {
+        Finishing::Ci
+    } else {
+        Finishing::CiLeft
+    };
+    goals.phase(session, &goal, n, first).await?;
+    // Whichever of CI and the review ends first says so, so the session page names the one still running.
+    let (ci_done, review_done) = (AtomicBool::new(false), AtomicBool::new(false));
+    let left = |done: &AtomicBool, other: &AtomicBool, phase: Finishing| {
+        done.store(true, Ordering::Relaxed);
+        let (goal, other) = (goal.clone(), other.load(Ordering::Relaxed));
+        async move {
+            if !other && let Err(e) = goals.phase(session, &goal, n, phase).await {
+                eprintln!("anvil: noting finish_group's phase failed: {e:?}");
+            }
+        }
+    };
     let reviewed = async {
         let got = match review {
             Some(session) => reviewed(goals, &session, limit).await.map(Some),
-            None => return Ok(None),
+            None => {
+                review_done.store(true, Ordering::Relaxed);
+                return Ok(None);
+            }
         };
+        left(&review_done, &ci_done, Finishing::CiLeft).await;
         let outcome = match &got {
             Ok(Some(md)) if md.is_empty() => spans::Review::Clean,
             Ok(_) => spans::Review::Findings,
@@ -492,6 +560,7 @@ async fn finish(
     let waited = async {
         let waiting = spans::now_ms();
         let got = ci_at(pr, checks, published.home, &head).await;
+        left(&ci_done, &review_done, Finishing::ReviewLeft).await;
         let outcome = match &got {
             Ok((Ci::Green, _)) => spans::Ci::Green,
             Ok((Ci::Red, _)) => spans::Ci::Red,
@@ -650,13 +719,13 @@ impl GoalsServer {
         Ok(())
     }
 
-    /// What finish_group runs now (push | ci; '' when it ends), or run_tests (tests), for the session page.
+    /// What finish_group or run_tests runs now, for the session page.
     pub(in crate::local::goals) async fn set_finishing(
         &self,
         actor: &Actor,
         goal: &str,
         n: i64,
-        phase: &str,
+        phase: Finishing,
     ) -> Result<(), AppError> {
         write_finishing(&self.pool, &self.ledger, actor, goal, n, phase).await
     }
@@ -719,10 +788,11 @@ impl GoalsServer {
             // notes are the first round's, when it had any; the fixes list under "Fixed after the review" (bug
             // f0746de4). The event records the notes kept.
             let stored: String = sqlx::query_scalar(
-                "UPDATE goal_groups SET finishing = 'push', finished_head = '', base_fails = '[]', \
+                "UPDATE goal_groups SET finishing = ?, finished_head = '', base_fails = '[]', \
                  notes = CASE WHEN ? = '' OR (? AND notes != '') THEN notes ELSE ? END WHERE goal_id = ? AND n = ? \
                  RETURNING notes",
             )
+            .bind(Finishing::Push.as_str())
             .bind(notes.trim())
             .bind(round == Round::Retest)
             .bind(notes.trim())
@@ -753,7 +823,10 @@ impl GoalsServer {
                 self.busy.remove(&r.goal);
                 // The phase written above ends with the call: the pages don't show a push that never runs.
                 let actor = Actor::Session(session.to_owned());
-                if let Err(u) = self.set_finishing(&actor, &r.goal, r.n, "").await {
+                if let Err(u) = self
+                    .set_finishing(&actor, &r.goal, r.n, Finishing::Nothing)
+                    .await
+                {
                     eprintln!("anvil: clearing finish_group's state failed: {u:?}");
                 }
                 return Err(e);
@@ -868,7 +941,10 @@ impl GoalsServer {
         self.busy.remove(goal);
         self.stops.remove(goal);
         let actor = Actor::Session(session.to_owned());
-        if let Err(e) = self.set_finishing(&actor, goal, n, "").await {
+        if let Err(e) = self
+            .set_finishing(&actor, goal, n, Finishing::Nothing)
+            .await
+        {
             eprintln!("anvil: clearing finish_group's state failed: {e:?}");
         }
     }
@@ -1039,6 +1115,23 @@ impl Goals {
         let msg = goal::FinishBegin {
             session: session.to_owned(),
             notes: notes.to_owned(),
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
+    /// Notes what group `n`'s finish_group waits on now.
+    async fn phase(
+        &self,
+        session: &str,
+        goal: &str,
+        n: i64,
+        phase: Finishing,
+    ) -> Result<(), AppError> {
+        let msg = goal::FinishStep {
+            session: session.to_owned(),
+            goal: goal.to_owned(),
+            n,
+            step: Step::Phase(phase),
         };
         self.server.send(msg).await.map_err(down)?
     }

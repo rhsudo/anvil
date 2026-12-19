@@ -55,6 +55,8 @@
 		}
 	}
 	const finishing: Record<string, string> = { push: "Pushing to the goal's PR", ci: 'Waiting for CI and the review',
+		ci_left: "Review done · waiting for the PR's CI (other runs may be ahead of it)",
+		review_left: 'CI done · waiting for the review',
 		tests: 'Running tests in the container'
 	};
 
