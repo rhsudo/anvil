@@ -567,12 +567,10 @@ impl HandleCall<run::Overview> for BriefingsServer {
         let n = self.started;
         // Named here, so a cancel can close it.
         let chat = format!("overview-{:x}-{n}", now_ms());
-        let shown_chat = chat.clone();
         let shown = m
             .work
             .update(move |s| {
                 s.overview.running = true;
-                s.overview.chat_id = shown_chat;
                 s.overview.chosen = window;
                 s.overview.error.clear();
             })
@@ -690,6 +688,9 @@ impl Work {
         self.agent
             .open_chat_with(chat, &ai.model, &ai.thinking, Some(OVERVIEW_SYSTEM.into()))
             .await?;
+        // Shown only once open: the Overview's log watches it at once, and a chat not open yet is "no chat".
+        let shown = chat.to_string();
+        self.show(move |s| s.overview.chat_id = shown).await;
         self.agent
             .set_call(
                 chat,
