@@ -12,16 +12,21 @@ command -v docker >/dev/null || die "docker is not installed: brew install docke
 command -v act >/dev/null || die "act is not installed: brew install act"
 docker info >/dev/null 2>&1 || die "Docker is not running: start it (colima start)"
 [ $# -gt 0 ] || { echo "usage: $me <command…> | --prune" >&2; exit 2; }
-# --prune: drop the per-worktree volumes whose worktree is gone (each is labelled with its worktree's path).
-if [ "$1" = --prune ]; then
+# Drops the per-worktree volumes whose worktree is gone (each is labelled with its worktree's path). Every run does
+# it first: a removed worktree's target volume holds several GB, and Docker's disk filled up on 2026-12-19.
+prune() {
   for v in $(docker volume ls -q --filter label=anvil.worktree); do
     p="$(docker volume inspect -f '{{index .Labels "anvil.worktree"}}' "$v")"
     [ -d "$p" ] && continue
     docker volume rm "$v" >/dev/null && echo "in-container: removed $v ($p is gone)" ||
       echo "in-container: $v is in use, kept" >&2
   done
+}
+if [ "$1" = --prune ]; then
+  prune
   exit 0
 fi
+prune
 
 cd "$(dirname "$0")/.."
 root="$(pwd -P)"
