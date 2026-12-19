@@ -1,3 +1,6 @@
+// `briefings::Work` holds the Overview report's owners: the lib test's `Send` proofs nest past the default 128.
+#![recursion_limit = "256"]
+
 pub mod actors;
 pub mod ai;
 pub mod forge;
@@ -182,7 +185,14 @@ pub async fn start_actors_with(
     ))
     .with_mode(mode_rx);
     let briefings =
-        ai::briefings::Briefings::new(pool.clone(), agent.clone(), pr.clone(), queue.clone());
+        ai::briefings::Briefings::new(pool.clone(), agent.clone(), pr.clone(), queue.clone())
+            .with_local(ai::overview_report::Local {
+                stats: stats.clone(),
+                issues: issues.clone(),
+                goals: goals.clone(),
+                inbox: inbox.clone(),
+                terminals: terminals.clone(),
+            });
     let ai_reviews = ai::review::AiReviews::new(
         pool.clone(),
         agent.clone(),

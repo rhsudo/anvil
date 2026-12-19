@@ -887,7 +887,7 @@ export type QueueCall = Message<"anvil.v1.QueueCall"> & {
   label: string;
 
   /**
-   * chat, guide (its text or pictures), review or briefing (a PR's or the daily one; both show on the queue).
+   * chat, guide (its text or pictures), review, briefing (a PR's, on the queue) or overview (the Overview's briefing).
    *
    * @generated from field: string kind = 2;
    */

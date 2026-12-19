@@ -93,7 +93,7 @@ Tests go in `crates/core/tests/<module>.rs`, translated from the donor test, wit
    sees: `BriefState` lives in `QueueActor`, the runner changes it with `UpdateBriefs` (then a snapshot goes out), and
    the snapshot computes "out of date" by comparing the stored key (head, title, description) with the row's. Model
    output is shown as plain text, never Markdown. The fake pi answers `<anvil-briefing:id>` from
-   `briefing-reply.txt` and `<anvil-daily:id>` from `daily-reply.txt` (`{PR}` is the first PR the prompt lists).
+   `briefing-reply.txt` and `<anvil-overview:id>` from `overview-reply.txt`.
 
 11. **Writes to Forgejo** (G10): a write is a `forgejo/host.rs` function that returns Forgejo's own refusal text
    (`create_review`), since a 403 or 422 from a write means something to the user. A write never retries. The page

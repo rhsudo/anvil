@@ -5,4 +5,5 @@ pub mod briefings;
 pub mod guide;
 pub mod illustration_check;
 pub mod illustrations;
+pub mod overview_report;
 pub mod review;

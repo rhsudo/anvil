@@ -1,0 +1,4 @@
+The briefing; more at https://example.com/x.
+<anvil-overview:{NONCE}>
+{"in_short": "Work moves on {REF}. See https://example.com/x and [x](https://example.com/y).", "happened": "- r: {REF} was looked at.", "now": "One goal runs.", "next": "Finish {REF}.", "priorities": [{"text": "Review {REF}", "why": "It is urgent."}]}
+</anvil-overview:{NONCE}>

@@ -550,6 +550,14 @@ impl Goals {
             .map_err(down)?
     }
 
+    /// Every goal event since `since_ms`, newest first: what the Overview's briefing reports.
+    pub async fn events_since(&self, since_ms: i64) -> Result<Vec<dashboard::Event>, AppError> {
+        self.server
+            .send(goal::EventsSince(since_ms))
+            .await
+            .map_err(down)?
+    }
+
     /// The point of contact merged a goal's PR: recorded as its decision, with its reason.
     pub async fn contact_merged(
         &self,
@@ -1523,6 +1531,7 @@ pub mod goal {
     pub struct Timings(pub String);
     /// The Overview dashboard's rows, with the events since `.0`.
     pub struct Dashboard(pub i64);
+    pub struct EventsSince(pub i64);
     pub struct ContactMerged {
         pub goal: String,
         pub session: String,
@@ -1629,6 +1638,7 @@ pub mod goal {
         SinceReport => Result<crate::proto::anvil::v1::GetSinceReportResponse, AppError>;
         Timings => Result<Vec<Value>, AppError>;
         Dashboard => Result<super::dashboard::Dashboard, AppError>, timeout = INFINITY;
+        EventsSince => Result<Vec<super::dashboard::Event>, AppError>, timeout = INFINITY;
         ContactMerged => Result<(), AppError>;
         MoveWork => Result<(), AppError>;
         RemoveWork => Result<(), AppError>;

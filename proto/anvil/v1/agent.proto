@@ -231,7 +231,7 @@ message WatchModelQueueResponse {
 message QueueCall {
   // How the queue names it ("Guide · team/app#12").
   string label = 1;
-  // chat, guide (its text or pictures), review or briefing (a PR's or the daily one; both show on the queue).
+  // chat, guide (its text or pictures), review, briefing (a PR's, on the queue) or overview (the Overview's briefing).
   string kind = 2;
   // A guide's or a review's PR, or local review (`PrRef.local`); unset otherwise.
   PrRef pr = 3;

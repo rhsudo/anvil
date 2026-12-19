@@ -1230,6 +1230,52 @@ pub(crate) async fn save_chat(
     Ok(())
 }
 
+/// "Since you left" from `since_ms`: the queue items that ran and the sessions' decisions (from the goals' ledger),
+/// and what waits on the reader now, as the Inbox shows it.
+pub async fn since_report(
+    goals: &goals::Goals,
+    issues: &issues::Issues,
+    inbox: &inbox::Inbox,
+    terminals: &terminals::Terminals,
+    since_ms: i64,
+) -> Result<pb::GetSinceReportResponse, AppError> {
+    let mut report = goals.since_report(since_ms).await?;
+    // An issue proposal's decision has no goal: its title is the issue's.
+    if report
+        .decisions
+        .iter()
+        .any(|d| d.title.is_empty() && !d.issue_id.is_empty())
+    {
+        let issues = issues.list().await?;
+        for d in report.decisions.iter_mut().filter(|d| d.title.is_empty()) {
+            if let Some(i) = issues.iter().find(|i| i.id == d.issue_id) {
+                d.title.clone_from(&i.title);
+            }
+        }
+    }
+    let threads = inbox.watch().borrow().clone();
+    let proposals = issues.watch().borrow().proposals.clone();
+    let sessions = terminals.watch().borrow().sessions.clone();
+    let keys = issues.keys().await?;
+    report.waits = mcp::inbox_items(&threads, &proposals, &sessions, &keys)
+        .into_iter()
+        // An open thread the reader wrote last waits on no one.
+        .filter(|i| i.waiting)
+        .map(|i| pb::SinceWait {
+            repo: i.repo,
+            kind: i.kind.into(),
+            subject: i.subject,
+            what: i.what,
+            waits: i.waits,
+            at: i.at,
+            title: i.title,
+            open: i.open,
+            ..Default::default()
+        })
+        .collect();
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::expand_home;

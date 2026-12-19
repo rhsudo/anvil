@@ -23,13 +23,18 @@ service QueueService {
   // Sets one active filter (a chip's key) back to its default, or every filter when the key is empty.
   rpc ClearQueueFilter(ClearQueueFilterRequest) returns (ClearQueueFilterResponse);
   rpc ViewAction(ViewActionRequest) returns (ViewActionResponse);
-  // Briefs every PR in the current view whose briefing is missing or out of date, then writes the daily briefing.
+  // Briefs every PR in the current view whose briefing is missing or out of date.
   // Returns at once; progress arrives on Watch. Only when the user asks: nothing is briefed on its own.
   rpc BriefAll(BriefAllRequest) returns (BriefAllResponse);
-  // Briefs one PR (again, if it has a briefing). No daily briefing.
+  // Briefs one PR (again, if it has a briefing).
   rpc Brief(BriefRequest) returns (BriefResponse);
   // Stops the run; what is written stays.
   rpc CancelBriefing(CancelBriefingRequest) returns (CancelBriefingResponse);
+  // Writes the Overview's briefing across all of Anvil for a window, from a report Anvil builds. Returns at once;
+  // progress arrives on Watch. Only when the user asks. Needs no forge and no PR.
+  rpc BriefOverview(BriefOverviewRequest) returns (BriefOverviewResponse);
+  // Stops the Overview's briefing; the previous briefing stays.
+  rpc CancelOverviewBriefing(CancelOverviewBriefingRequest) returns (CancelOverviewBriefingResponse);
 }
 
 message PrListSort {
@@ -138,7 +143,7 @@ message BriefingStatus {
   uint32 done = 2;
   uint32 total = 3;
   string current = 4; // the PR being briefed, as owner/repo#n
-  string error = 5; // why the last run's daily briefing failed
+  string error = 5; // why the last run stopped, when it crashed
   uint32 ready = 6;
   uint32 stale = 7;
   uint32 failed = 8;
@@ -146,13 +151,45 @@ message BriefingStatus {
   uint32 to_brief = 10; // rows in the view that Brief all would brief
 }
 
-// A briefing across the queue's briefed PRs, written after Brief all.
+// deprecated: no longer written (the Overview briefing replaced it)
 message DailyBriefing {
   string summary = 1;
   repeated DailyItem items = 2; // in the order to look at them
   int64 written_ms = 3;
   uint32 prs = 4; // briefings it was written from
   string model = 5;
+}
+
+// The window an Overview briefing covers.
+enum BriefingWindow {
+  BRIEFING_WINDOW_UNSPECIFIED = 0;
+  BRIEFING_WINDOW_DAY = 1;
+  BRIEFING_WINDOW_THREE_DAYS = 2;
+  BRIEFING_WINDOW_WEEK = 3;
+  BRIEFING_WINDOW_SINCE_LAST = 4; // since the last briefing; 24 hours with none
+}
+
+// The Overview's briefing across all of Anvil: only the latest is kept.
+message OverviewBriefing {
+  string in_short = 1; // Anvil's markdown, its refs linked
+  string happened = 2;
+  string now = 3;
+  string next = 4;
+  repeated OverviewPriority priorities = 5; // ranked, at most 5; suggestions only
+  string html = 6; // the five sections rendered
+  BriefingWindow window = 7; // the window it covered
+  int64 from_ms = 8; // the window's start
+  int64 written_ms = 9; // 0 when none is written yet
+  string model = 10;
+  bool running = 11;
+  string chat_id = 12; // while running
+  BriefingWindow chosen = 13; // the last window asked for
+  string error = 14; // why the last run ended without a briefing
+}
+
+message OverviewPriority {
+  string text = 1;
+  string why = 2;
 }
 
 message DailyItem {
@@ -225,8 +262,9 @@ message QueueSnapshot {
   uint32 total = 11; // rows before filtering
   Overview overview = 12; // the Overview lanes, from the same PRs before the queue's filters
   BriefingStatus briefings = 13;
-  DailyBriefing daily = 14; // absent until written
+  DailyBriefing daily = 14; // deprecated: no longer written (the Overview briefing replaced it)
   repeated FilterChip chips = 15; // the active filters, one removable chip each, in words
+  OverviewBriefing overview_briefing = 16;
 }
 
 message FilterChip {
@@ -304,6 +342,16 @@ message BriefResponse {}
 message CancelBriefingRequest {}
 
 message CancelBriefingResponse {}
+
+message BriefOverviewRequest {
+  BriefingWindow window = 1;
+}
+
+message BriefOverviewResponse {}
+
+message CancelOverviewBriefingRequest {}
+
+message CancelOverviewBriefingResponse {}
 
 message RefreshRequest {}
 

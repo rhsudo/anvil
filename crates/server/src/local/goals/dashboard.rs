@@ -217,13 +217,45 @@ async fn dashboard(pool: &SqlitePool, since_ms: i64) -> Result<Dashboard, AppErr
     .fetch_all(pool)
     .await?;
     events.sort_by_key(|e| e.0);
-    let recent: Vec<(i64, String, String, String, String, String, String)> = sqlx::query_as(&format!(
-        "SELECT e.at_ms, {WHO}, e.action, e.to_json, g.id, g.title, g.cwd FROM events e \
-         JOIN goals g ON g.id = e.subject_id WHERE e.subject = 'goal' ORDER BY e.at_ms DESC, e.id DESC LIMIT 20"
-    ))
+    let recent = events_since(pool, i64::MIN, 20).await?;
+    let main: Vec<(String, String)> = sqlx::query_as(
+        "SELECT json_extract(to_json, '$.cwd'), COALESCE(json_extract(to_json, '$.state'), '') FROM events \
+         WHERE id IN (SELECT MAX(id) FROM events WHERE subject = 'ci' AND action = 'base_ci' \
+           GROUP BY json_extract(to_json, '$.cwd')) AND json_extract(to_json, '$.cwd') IS NOT NULL",
+    )
     .fetch_all(pool)
     .await?;
-    let recent = recent
+    let main_ci = main
+        .into_iter()
+        .map(|(cwd, state)| (cwd, MainCi::parse(&state)))
+        .collect();
+    Ok(Dashboard {
+        running,
+        to_pr,
+        merged,
+        events,
+        recent,
+        main_ci,
+    })
+}
+
+/// The goal events since `since_ms`, newest first; at most `limit` (-1: all).
+async fn events_since(
+    pool: &SqlitePool,
+    since_ms: i64,
+    limit: i64,
+) -> Result<Vec<Event>, AppError> {
+    let rows: Vec<(i64, String, String, String, String, String, String)> =
+        sqlx::query_as(&format!(
+            "SELECT e.at_ms, {WHO}, e.action, e.to_json, g.id, g.title, g.cwd FROM events e \
+         JOIN goals g ON g.id = e.subject_id WHERE e.subject = 'goal' AND e.at_ms >= ? \
+         ORDER BY e.at_ms DESC, e.id DESC LIMIT ?"
+        ))
+        .bind(since_ms)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows
         .into_iter()
         .map(|(at_ms, who, action, to, goal_id, title, cwd)| {
             let pr = matches!(action.as_str(), "pr" | "pr_event");
@@ -244,26 +276,18 @@ async fn dashboard(pool: &SqlitePool, since_ms: i64) -> Result<Dashboard, AppErr
                 cwd,
             }
         })
-        .collect();
-    let main: Vec<(String, String)> = sqlx::query_as(
-        "SELECT json_extract(to_json, '$.cwd'), COALESCE(json_extract(to_json, '$.state'), '') FROM events \
-         WHERE id IN (SELECT MAX(id) FROM events WHERE subject = 'ci' AND action = 'base_ci' \
-           GROUP BY json_extract(to_json, '$.cwd')) AND json_extract(to_json, '$.cwd') IS NOT NULL",
-    )
-    .fetch_all(pool)
-    .await?;
-    let main_ci = main
-        .into_iter()
-        .map(|(cwd, state)| (cwd, MainCi::parse(&state)))
-        .collect();
-    Ok(Dashboard {
-        running,
-        to_pr,
-        merged,
-        events,
-        recent,
-        main_ci,
-    })
+        .collect())
+}
+
+impl HandleCall<goal::EventsSince> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        goal::EventsSince(since): goal::EventsSince,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::EventsSince> {
+        let pool = self.pool.clone();
+        Reply::off(async move { events_since(&pool, since, -1).await })
+    }
 }
 
 impl HandleCall<goal::Dashboard> for GoalsServer {

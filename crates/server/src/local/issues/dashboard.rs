@@ -42,6 +42,27 @@ pub struct Event {
     pub repo: String,
 }
 
+/// What a lane or project event changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Planned {
+    Lane,
+    Project,
+}
+
+/// A recorded change to a lane or a project.
+#[derive(Clone, Debug)]
+pub struct PlanEvent {
+    pub at_ms: i64,
+    /// "reader", the session's id, or the system's name.
+    pub who: String,
+    pub subject: Planned,
+    pub action: String,
+    /// The lane's or project's name.
+    pub name: String,
+    /// A lane's repository; empty for a project.
+    pub repo: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Dashboard {
     pub issues: Vec<Item>,
@@ -131,26 +152,7 @@ impl Db {
         .bind(since_ms)
         .fetch_all(&self.pool)
         .await?;
-        let recent: Vec<(i64, String, String, String, String, String, String)> =
-            sqlx::query_as(&format!(
-                "SELECT e.at_ms, {WHO}, e.action, i.id, i.title, {KEY}, {REPO} FROM events e \
-                 JOIN issues i ON i.id = e.subject_id LEFT JOIN projects p ON p.id = i.project_id \
-                 WHERE e.subject = 'issue' ORDER BY e.at_ms DESC, e.id DESC LIMIT 20"
-            ))
-            .fetch_all(&self.pool)
-            .await?;
-        let recent = recent
-            .into_iter()
-            .map(|(at_ms, who, action, id, title, key, repo)| Event {
-                at_ms,
-                who,
-                action,
-                id,
-                title,
-                key,
-                repo,
-            })
-            .collect();
+        let recent = self.events_since(i64::MIN, 20).await?;
         let repo_of = sqlx::query_as::<_, (String, String)>(&format!(
             "SELECT i.id, {REPO} FROM issues i WHERE i.archived_ms IS NULL"
         ))
@@ -164,5 +166,70 @@ impl Db {
             recent,
             repo_of,
         })
+    }
+
+    /// The issue events since `since_ms`, newest first; at most `limit` (-1: all).
+    pub(super) async fn events_since(
+        &self,
+        since_ms: i64,
+        limit: i64,
+    ) -> Result<Vec<Event>, AppError> {
+        let rows: Vec<(i64, String, String, String, String, String, String)> =
+            sqlx::query_as(&format!(
+                "SELECT e.at_ms, {WHO}, e.action, i.id, i.title, {KEY}, {REPO} FROM events e \
+             JOIN issues i ON i.id = e.subject_id LEFT JOIN projects p ON p.id = i.project_id \
+             WHERE e.subject = 'issue' AND e.at_ms >= ? ORDER BY e.at_ms DESC, e.id DESC LIMIT ?"
+            ))
+            .bind(since_ms)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(at_ms, who, action, id, title, key, repo)| Event {
+                at_ms,
+                who,
+                action,
+                id,
+                title,
+                key,
+                repo,
+            })
+            .collect())
+    }
+
+    /// The lane and project events since `since_ms`, newest first.
+    pub(super) async fn plan_events_since(
+        &self,
+        since_ms: i64,
+    ) -> Result<Vec<PlanEvent>, AppError> {
+        let rows: Vec<(i64, String, String, String, String, String)> = sqlx::query_as(&format!(
+            "SELECT e.at_ms, {WHO}, e.subject, e.action, COALESCE(l.name, p.name, ''), COALESCE(l.path, '') \
+             FROM events e \
+             LEFT JOIN lanes l ON e.subject = 'lane' AND CAST(l.id AS TEXT) = e.subject_id \
+             LEFT JOIN projects p ON e.subject = 'project' AND CAST(p.id AS TEXT) = e.subject_id \
+             WHERE e.subject IN ('lane', 'project') AND e.at_ms >= ? ORDER BY e.at_ms DESC, e.id DESC"
+        ))
+        .bind(since_ms)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(at_ms, who, subject, action, name, repo)| {
+                let subject = match subject.as_str() {
+                    "lane" => Planned::Lane,
+                    "project" => Planned::Project,
+                    _ => return None,
+                };
+                Some(PlanEvent {
+                    at_ms,
+                    who,
+                    subject,
+                    action,
+                    name,
+                    repo,
+                })
+            })
+            .collect())
     }
 }

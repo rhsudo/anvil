@@ -378,7 +378,7 @@ fn issue_of(i: &issues_board::Item) -> pb::DashboardIssue {
     }
 }
 
-fn name_of(path: &str) -> String {
+pub(crate) fn name_of(path: &str) -> String {
     std::path::Path::new(path)
         .file_name()
         .map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned())

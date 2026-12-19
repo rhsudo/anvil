@@ -366,6 +366,8 @@
 					? `${resolve('/local/pr')}?${t.query}`
 					: t.to === 'queue'
 						? resolve('/queue')
+						: t.to === 'overview'
+						? resolve('/overview')
 						: undefined;
 		return { label: call.label, href, disabled: !href };
 	}

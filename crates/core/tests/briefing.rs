@@ -111,24 +111,6 @@ fn an_answer_without_a_block_or_a_summary_is_an_error() {
 }
 
 #[test]
-fn the_daily_briefing_keeps_only_the_prs_it_was_given() {
-    let input = [DailyInput {
-        pr: "o/r#1".into(),
-        title: "Retry uploads".into(),
-        author: "ann".into(),
-        summary: "Retries".into(),
-        priorities: vec![],
-    }];
-    let p = daily_prompt(&input, "cd34");
-    assert!(p.contains("<anvil-daily:cd34>") && p.contains("o/r#1"));
-    let answer = r#"<anvil-daily:cd34>{"summary": "One PR waits.", "items": [
-        {"pr": "o/r#1", "line": "Start here"}, {"pr": "o/r#9", "line": "Made up"}]}</anvil-daily:cd34>"#;
-    let d = parse_daily(answer, "cd34", &["o/r#1".into()]).unwrap();
-    assert_eq!(d.summary, "One PR waits.");
-    assert_eq!(d.items, [("o/r#1".to_string(), "Start here".to_string())]);
-}
-
-#[test]
 fn repeated_list_entries_are_kept_once() {
     let b = parse(
         r#"<anvil-briefing:ab12>{"summary": "s", "systems": ["api", "api ", "ui"], "priorities": ["x", "x"]}</anvil-briefing:ab12>"#,
@@ -137,11 +119,4 @@ fn repeated_list_entries_are_kept_once() {
     .unwrap();
     assert_eq!(b.systems, ["api", "ui"]);
     assert_eq!(b.priorities, ["x"]);
-    let d = parse_daily(
-        r#"<anvil-daily:cd34>{"summary": "s", "items": [{"pr": "o/r#1", "line": "a"}, {"pr": "o/r#1", "line": "b"}]}</anvil-daily:cd34>"#,
-        "cd34",
-        &["o/r#1".into()],
-    )
-    .unwrap();
-    assert_eq!(d.items, [("o/r#1".to_string(), "a".to_string())]);
 }

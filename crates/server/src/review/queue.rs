@@ -48,12 +48,11 @@ use crate::ai::briefings::BriefState;
 use sqlx::SqlitePool;
 
 use crate::actors::{self, AppError, Event, EventBus, Publish};
-use crate::ai::briefings::{Briefed, MemberOf, UpdateBriefs, ViewMembers};
+use crate::ai::briefings::{MemberOf, UpdateBriefs, ViewMembers};
 use crate::forge::{Cached, Configured, Forge, ForgeError, Forges, Prefs, RepoForge};
 use crate::otp::{Ctx, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY, Reason, Reply};
 use crate::proto::anvil::v1 as pb;
 use crate::{casts, requests};
-use anvil_core::ai::briefing::Brief;
 
 /// Epoch milliseconds. Injected so tests control time.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -554,7 +553,7 @@ impl QueueActor {
         pb::QueueSnapshot {
             overview: overview.into(),
             briefings: Some(briefings).into(),
-            daily: self.briefs.daily_proto().into(),
+            overview_briefing: Some(self.briefs.overview_proto()).into(),
             sync: pb::SyncStatus {
                 status: match self.sync.status {
                     SyncStatus::Idle => "idle",
@@ -1247,7 +1246,6 @@ requests!(QueueActor, Call {
     UpdateBriefs => (), timeout = INFINITY;
     ViewMembers => Vec<ReviewMember>;
     MemberOf => Option<ReviewMember>;
-    Briefed => Vec<(ReviewMember, Brief)>;
     OpenPrs => Vec<OpenPr>;
 });
 
@@ -1285,9 +1283,9 @@ impl GenServer for QueueActor {
     ) -> Result<Self, String> {
         let mut q = QueueActor::new(pool, bus, forges, now, sync_every);
         match crate::ai::briefings::stored(&q.pool).await {
-            Ok((stored, daily)) => {
+            Ok((stored, overview)) => {
                 q.briefs.stored = stored;
-                q.briefs.daily = daily;
+                q.briefs.overview = overview;
             }
             Err(e) => eprintln!("anvil: reading briefings failed: {e:?}"),
         }

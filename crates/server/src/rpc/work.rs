@@ -27,40 +27,15 @@ impl WorkService for WorkSvc {
         request: ServiceRequest<'_, GetSinceReportRequest>,
     ) -> ServiceResult<GetSinceReportResponse> {
         let since = request.to_owned_message().since_ms;
-        let mut report = self.goals.since_report(since).await.map_err(app_error)?;
-        // An issue proposal's decision has no goal: its title is the issue's.
-        if report
-            .decisions
-            .iter()
-            .any(|d| d.title.is_empty() && !d.issue_id.is_empty())
-        {
-            let issues = self.issues.list().await.map_err(app_error)?;
-            for d in report.decisions.iter_mut().filter(|d| d.title.is_empty()) {
-                if let Some(i) = issues.iter().find(|i| i.id == d.issue_id) {
-                    d.title.clone_from(&i.title);
-                }
-            }
-        }
-        let inbox = self.inbox.watch().borrow().clone();
-        let proposals = self.issues.watch().borrow().proposals.clone();
-        let sessions = self.terminals.watch().borrow().sessions.clone();
-        let keys = self.issues.keys().await.map_err(app_error)?;
-        report.waits = crate::local::mcp::inbox_items(&inbox, &proposals, &sessions, &keys)
-            .into_iter()
-            // An open thread the reader wrote last waits on no one.
-            .filter(|i| i.waiting)
-            .map(|i| SinceWait {
-                repo: i.repo,
-                kind: i.kind.into(),
-                subject: i.subject,
-                what: i.what,
-                waits: i.waits,
-                at: i.at,
-                title: i.title,
-                open: i.open,
-                ..Default::default()
-            })
-            .collect();
+        let report = crate::local::since_report(
+            &self.goals,
+            &self.issues,
+            &self.inbox,
+            &self.terminals,
+            since,
+        )
+        .await
+        .map_err(app_error)?;
         Response::ok(report)
     }
 

@@ -1,3 +1,0 @@
-<anvil-daily:{NONCE}>
-{"summary": "One change waits on you: start with the upload retries.", "items": [{"pr": "{PR}", "line": "Retries could duplicate uploads."}, {"pr": "made/up#9", "line": "Not in the queue."}]}
-</anvil-daily:{NONCE}>
