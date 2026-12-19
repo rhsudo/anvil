@@ -629,6 +629,20 @@ async fn overview_stop_keeps_the_old_briefing() {
 }
 
 #[tokio::test]
+async fn overview_shows_its_chat_only_once_it_is_open() {
+    // The Overview's log watches the chat as soon as it is shown: one not open yet reads "no chat".
+    let l = local_setup(None, &[("FAKE_PI_DELAY_MS", "300")]).await;
+    l.briefings.brief_overview(Window::Day).await.unwrap();
+    let v = l.a.snapshot(|v| overview(v)["chatId"].is_string()).await;
+    let chat = overview(&v)["chatId"].as_str().unwrap();
+    assert!(
+        l.a.actors.agent.is_open(chat).await.unwrap(),
+        "{chat} shown before it was open"
+    );
+    l.a.snapshot(settled).await;
+}
+
+#[tokio::test]
 async fn overview_nothing_runs_without_a_request() {
     let l = local_setup(None, &[]).await;
     // As long as a run would take to start and answer.
