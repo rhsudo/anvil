@@ -4300,23 +4300,12 @@ async fn the_orchestrator_queues_without_a_budget_and_no_other_session_can() {
         "{refused}"
     );
 
+    // The reader approved these proposals, so they are groomed and the point of contact queues them.
     let mut queued = vec![];
     for _ in 0..7 {
         queued.push(issue(&a, true).await);
     }
-    // Only an issue the reader marked ready joins: the point of contact can't queue another.
-    let not_ready = call(
-        orchestrator.clone(),
-        "queue_add",
-        json!({ "issue": queued[0], "one_shot": true }),
-    )
-    .await;
-    assert!(
-        not_ready.contains("isn't marked ready for work"),
-        "{not_ready}"
-    );
     for id in &queued {
-        ready(&a, id).await;
         let got = call(
             orchestrator.clone(),
             "queue_add",
@@ -4324,6 +4313,10 @@ async fn the_orchestrator_queues_without_a_budget_and_no_other_session_can() {
         )
         .await;
         assert!(got.starts_with("queued"), "{got}");
+        assert_eq!(
+            last_actor(&a, id, "queued").await,
+            ("session".to_owned(), orchestrator.clone())
+        );
     }
     let list = call(orchestrator.clone(), "queue_list", json!({})).await;
     assert!(
@@ -4337,6 +4330,88 @@ async fn the_orchestrator_queues_without_a_budget_and_no_other_session_can() {
         list,
         "the switch resets nothing"
     );
+
+    // Only the reader grooms: the contact's own issue and a proposal the contact approved in the reader's place are
+    // not ready, and queue_add refuses them, saying why.
+    let created = call(
+        orchestrator.clone(),
+        "issue_create",
+        json!({ "type": "work", "title": "The contact's own", "body": "B." }),
+    )
+    .await;
+    assert!(created.starts_with("created"), "{created}");
+    let own: String =
+        sqlx::query_scalar("SELECT id FROM issues WHERE title = 'The contact''s own'")
+            .fetch_one(&a.pool().await)
+            .await
+            .unwrap();
+    let asker = start(&a, a.work.path(), "issue").await;
+    let asked = a.tool(
+        &asker,
+        "propose_issue",
+        json!({ "title": "Approved by the contact", "body": "B." }),
+    );
+    let p = proposals_until(&a.base, |p| {
+        p.iter().any(|p| p["sessionId"] == asker.as_str())
+    })
+    .await;
+    let theirs = p.iter().find(|p| p["sessionId"] == asker.as_str()).unwrap()["issueId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let got = call(
+        orchestrator.clone(),
+        "decide",
+        json!({ "session": asker, "decision": "approve" }),
+    )
+    .await;
+    assert!(got.starts_with("decided"), "{got}");
+    assert!(asked.await.unwrap().starts_with("approved"));
+    a.ok("IssueService/SaveIssue", json!({ "id": theirs }))
+        .await;
+    for id in [&own, &theirs] {
+        let refused = call(orchestrator.clone(), "queue_add", json!({ "issue": id })).await;
+        assert!(
+            refused.contains("isn't marked ready for work, and only the reader grooms an issue"),
+            "{refused}"
+        );
+        let got = a.ok("IssueService/GetIssue", json!({ "id": id })).await;
+        assert_ne!(got["issue"]["ready"], json!(true), "{got}");
+    }
+    // Once the reader marks it, the contact queues it; its move and removal read as the contact's too.
+    ready(&a, &own).await;
+    let got = call(orchestrator.clone(), "queue_add", json!({ "issue": own })).await;
+    assert!(got.starts_with("queued"), "{got}");
+    let got = call(
+        orchestrator.clone(),
+        "queue_move",
+        json!({ "issue": own, "to": 0 }),
+    )
+    .await;
+    assert!(got.starts_with("moved"), "{got}");
+    let got = call(
+        orchestrator.clone(),
+        "queue_remove",
+        json!({ "issue": own }),
+    )
+    .await;
+    assert!(got.starts_with("removed"), "{got}");
+    for action in ["queued", "requeued", "unqueued"] {
+        assert_eq!(
+            last_actor(&a, &own, action).await,
+            ("session".to_owned(), orchestrator.clone()),
+            "{action}"
+        );
+    }
+    // The reader's own Add reads as the reader's.
+    ready(&a, &theirs).await;
+    a.ok("WorkService/AddWork", json!({ "issueId": theirs }))
+        .await;
+    assert_eq!(
+        last_actor(&a, &theirs, "queued").await,
+        ("reader".to_owned(), String::new())
+    );
+
     let got = call(
         orchestrator.clone(),
         "queue_remove",
@@ -4348,6 +4423,142 @@ async fn the_orchestrator_queues_without_a_budget_and_no_other_session_can() {
     a.ok("WorkService/SetOrchestration", switch(false)).await;
     let off = call(orchestrator, "queue_list", json!({})).await;
     assert!(off.contains("Only the orchestrating session"), "{off}");
+}
+
+/// With Orchestrate on, the point of contact decides each automated ticket of its repository: block, defer or fix,
+/// recorded on the issue under its session. Fix asks the reader in the inbox to groom it and queues nothing. Only the
+/// orchestrating session decides, only Anvil's own tickets, only its repository's, and only a known decision.
+#[tokio::test]
+async fn the_point_of_contact_decides_an_automated_ticket() {
+    let a = setup().await;
+    repository(&a);
+    a.ok(
+        "SettingsService/UpdateSettings",
+        json!({ "settings": { "agents": { "contact": "AGENT_KIND_CLAUDE", "contactDecides": true } } }),
+    )
+    .await;
+    let r = a
+        .ok(
+            "WorkService/SetOrchestration",
+            json!({ "cwd": a.work.path(), "on": true }),
+        )
+        .await;
+    let contact = r["sessionId"].as_str().unwrap().to_owned();
+    let call = |who: String, args: Value| {
+        let (socket, token) = (a.socket(), a.token());
+        async move { mcp(&socket, &token, &who, "ticket_decide", args).await }
+    };
+    let made = |cwd: String, title: &'static str, automated: bool| {
+        let a = &a;
+        async move {
+            let id = a
+                .ok(
+                    "IssueService/CreateIssue",
+                    json!({ "cwd": cwd, "type": "bug", "title": title, "body": "x" }),
+                )
+                .await["issue"]["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            if automated {
+                sqlx::query(
+                    "UPDATE issues SET automated = 1, ready = 0, groomed = '' WHERE id = ?",
+                )
+                .bind(&id)
+                .execute(&a.pool().await)
+                .await
+                .unwrap();
+            }
+            id
+        }
+    };
+    let here = a.work.path().to_string_lossy().into_owned();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let ticket = made(here.clone(), "Fix main's CI at abc1234", true).await;
+    let readers = made(here, "The reader's own", false).await;
+    let theirs = made(
+        elsewhere.path().to_string_lossy().into_owned(),
+        "Fix main's CI elsewhere",
+        true,
+    )
+    .await;
+    let decision = |id: String| {
+        let a = &a;
+        async move {
+            a.ok("IssueService/GetIssue", json!({ "id": id })).await["issue"]["ticketDecision"]
+                .clone()
+        }
+    };
+
+    let other = start_repo(&a, "pi", a.work.path()).await;
+    let r = call(other, json!({ "issue": ticket, "decision": "defer" })).await;
+    assert!(r.contains("Only the orchestrating session"), "{r}");
+    for (id, why) in [(&readers, "automated"), (&theirs, "this repository")] {
+        let r = call(contact.clone(), json!({ "issue": id, "decision": "defer" })).await;
+        assert!(r.contains(why), "{r}");
+    }
+    let r = call(
+        contact.clone(),
+        json!({ "issue": ticket, "decision": "later" }),
+    )
+    .await;
+    assert!(r.contains("block, defer or fix"), "{r}");
+    assert_eq!(decision(ticket.clone()).await, Value::Null);
+
+    let r = call(
+        contact.clone(),
+        json!({ "issue": ticket, "decision": "defer" }),
+    )
+    .await;
+    assert!(r.starts_with("deferred"), "{r}");
+    assert_eq!(
+        decision(ticket.clone()).await,
+        json!("TICKET_DECISION_DEFER")
+    );
+    assert_eq!(
+        last_actor(&a, &ticket, "triage").await,
+        ("session".to_owned(), contact.clone())
+    );
+
+    let r = call(
+        contact.clone(),
+        json!({ "issue": ticket, "decision": "fix" }),
+    )
+    .await;
+    assert!(r.contains("asked the reader"), "{r}");
+    assert_eq!(decision(ticket.clone()).await, json!("TICKET_DECISION_FIX"));
+    let mut inbox = stream(&a.base, "InboxService/WatchInbox", json!({})).await;
+    let got = inbox.recv().await.unwrap_or_default();
+    let asked: Vec<&Value> = got["threads"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["messages"].to_string().contains(&ticket))
+        .collect();
+    assert_eq!(asked.len(), 1, "{got}");
+    assert!(
+        asked[0]["messages"].to_string().contains("mark it ready"),
+        "{got}"
+    );
+    let got = a.ok("IssueService/GetIssue", json!({ "id": ticket })).await;
+    assert_ne!(got["issue"]["ready"], json!(true), "{got}");
+    let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM work_queue WHERE issue_id = ?")
+        .bind(&ticket)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(queued, 0);
+
+    let r = call(
+        contact.clone(),
+        json!({ "issue": ticket, "decision": "block" }),
+    )
+    .await;
+    assert!(r.starts_with("blocked"), "{r}");
+    assert_eq!(
+        decision(ticket.clone()).await,
+        json!("TICKET_DECISION_BLOCK")
+    );
 }
 
 /// A repository session of `kind` started from `cwd`.

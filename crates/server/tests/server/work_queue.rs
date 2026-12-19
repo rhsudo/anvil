@@ -901,10 +901,14 @@ async fn only_a_ready_issue_is_queued_and_clearing_the_mark_keeps_it_queued() {
     crate::goals::repository(&a);
     agents(&a, &[("AGENT_KIND_CLAUDE", "")]).await;
     let id = issue(&a, true).await;
+    unready(&a, &id).await;
     let r = a
         .refused("WorkService/AddWork", json!({ "issueId": id }))
         .await;
-    assert!(r.contains("isn't marked ready for work"), "{r}");
+    assert!(
+        r.contains("isn't marked ready for work, and only the reader grooms an issue"),
+        "{r}"
+    );
     ready(&a, &id).await;
     a.ok("WorkService/AddWork", json!({ "issueId": id })).await;
     a.ok(
@@ -917,13 +921,59 @@ async fn only_a_ready_issue_is_queued_and_clearing_the_mark_keeps_it_queued() {
     item_until(&a, &id, |i| i.0 == "running").await;
 }
 
-/// A follow-up's issue isn't ready when its session files it, so it isn't queued, and the inbox says why.
+/// The reader clears an issue's mark (`SetIssueReady` false).
+async fn unready(a: &Anvil, issue: &str) {
+    a.ok(
+        "IssueService/SetIssueReady",
+        json!({ "id": issue, "ready": false }),
+    )
+    .await;
+}
+
+/// A follow-up the reader approved is groomed, so it joins the head of the queue, queued as Anvil's.
+#[tokio::test]
+async fn a_follow_up_the_reader_approved_joins_the_head_as_anvils() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    let (goal, _) = start_setup(&a, &issue(&a, true).await).await;
+    let waiting = issue(&a, true).await;
+    a.ok("WorkService/AddWork", json!({ "issueId": waiting }))
+        .await;
+    let follow = issue(&a, true).await;
+    let pool = a.pool().await;
+    let session: String = sqlx::query_scalar("SELECT session_id FROM issues WHERE id = ?")
+        .bind(&follow)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO work_follow_ups (session_id, goal_id) VALUES (?, ?)")
+        .bind(&session)
+        .bind(&goal)
+        .execute(&pool)
+        .await
+        .unwrap();
+    passes(&a, &follow).await;
+    let order: Vec<String> = sqlx::query_scalar(
+        "SELECT issue_id FROM work_queue WHERE state = 'queued' ORDER BY position",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(order, [follow.clone(), waiting], "the follow-up leads");
+    assert_eq!(
+        crate::goals::last_actor(&a, &follow, "queued").await,
+        ("system".to_owned(), "anvil".to_owned())
+    );
+}
+
+/// A follow-up whose mark the reader cleared isn't queued, and the inbox says why.
 #[tokio::test]
 async fn a_follow_up_not_marked_ready_is_not_queued_and_is_told_why() {
     let a = setup().await;
     crate::goals::repository(&a);
     let (goal, _) = start_setup(&a, &issue(&a, true).await).await;
     let follow = issue(&a, true).await;
+    unready(&a, &follow).await;
     let pool = a.pool().await;
     let session: String = sqlx::query_scalar("SELECT session_id FROM issues WHERE id = ?")
         .bind(&follow)
@@ -953,11 +1003,16 @@ async fn a_follow_up_not_marked_ready_is_not_queued_and_is_told_why() {
 /// Main's CI as the watcher records it (`base_ci`) for the repository at `dir`, then any recorded change, which runs
 /// the queue.
 async fn base_ci(a: &Anvil, dir: &std::path::Path, issue: &str, state: &str) {
+    base_ci_at(a, dir, issue, state, "m1").await;
+}
+
+/// `base_ci` at main's commit `sha`.
+async fn base_ci_at(a: &Anvil, dir: &std::path::Path, issue: &str, state: &str, sha: &str) {
     sqlx::query(
         "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
          VALUES (0, 'system', 'forgejo', 'ci', 'o/r:main', 'base_ci', 'null', ?)",
     )
-    .bind(json!({ "cwd": dir.to_string_lossy(), "sha": "m1", "state": state }).to_string())
+    .bind(json!({ "cwd": dir.to_string_lossy(), "sha": sha, "state": state }).to_string())
     .execute(&a.pool().await)
     .await
     .unwrap();
@@ -1019,6 +1074,73 @@ async fn a_red_mains_fix_runs_while_the_queue_holds_even_behind_another_item() {
     control(&a, &fix, "WORK_CONTROL_STARTED").await;
     item_until(&a, &fix, |i| i.0 == "running").await;
     assert_eq!(item(&a, &other).await.0, "queued", "main holds it");
+}
+
+/// A deferred ticket lifts the hold only at the red commits it was filed or commented at: a new red commit holds the
+/// queue again, block keeps it held, and the latest decision, a defer, lets the next item start.
+#[tokio::test]
+async fn a_deferred_ticket_lifts_the_hold_for_its_red_commit_only() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let repo = tempfile::tempdir().unwrap();
+    let cwd = repo.path().to_string_lossy().into_owned();
+    let (next, first, second) = (
+        issue_in(&a, repo.path()).await,
+        issue_in(&a, repo.path()).await,
+        issue_in(&a, repo.path()).await,
+    );
+    let fix = |ticket: String, sha: &'static str| {
+        let (a, cwd) = (&a, cwd.clone());
+        async move {
+            event(
+                a,
+                0,
+                ("system", "anvil"),
+                ("ci", "o/r:main"),
+                "base_fix",
+                serde_json::Value::Null,
+                json!({ "cwd": cwd, "sha": sha, "issue": ticket }),
+            )
+            .await;
+        }
+    };
+    let decide = |ticket: String, decision: &'static str| {
+        let a = &a;
+        async move {
+            event(
+                a,
+                0,
+                ("session", "contact"),
+                ("issue", &ticket),
+                "triage",
+                serde_json::Value::Null,
+                json!({ "decision": decision }),
+            )
+            .await;
+        }
+    };
+    let held = |why: &'static str| {
+        let (a, next) = (&a, next.clone());
+        async move {
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            assert_eq!(item(a, &next).await.0, "queued", "{why}");
+        }
+    };
+    // The first ticket, at m1, deferred: main red again at m2 still holds.
+    fix(first.clone(), "m1").await;
+    decide(first.clone(), "defer").await;
+    base_ci_at(&a, repo.path(), &next, "failed", "m2").await;
+    queue(&a, &next).await;
+    held("a defer at m1 lifts nothing at m2").await;
+    // The ticket at m2, blocked: still held.
+    fix(second.clone(), "m2").await;
+    decide(second.clone(), "block").await;
+    base_ci_at(&a, repo.path(), &next, "failed", "m2").await;
+    held("blocked").await;
+    // Deferred: the next item starts while main stays red at m2.
+    decide(second.clone(), "defer").await;
+    base_ci_at(&a, repo.path(), &next, "failed", "m2").await;
+    item_until(&a, &next, |i| i.0 == "running").await;
 }
 
 /// One ledger event, as recorded.

@@ -154,11 +154,35 @@ message Issue {
   int64 lane_id = 25;
   string lane = 26;
   string priority = 27;
-  // Marked ready for work by the reader; only a ready issue can be queued. False for every new issue.
+  // Groomed (ready for work) by the reader; only a ready issue can be queued. Only the reader grooms: by creating it,
+  // approving its proposal, setting its lane and priority, or marking it ready. `groomed` says how.
   bool ready = 28;
   // Anvil's own key (PREFIX-N), set at creation in a repository linked to a project and kept for life; empty when
   // none. Independent of itsaplan_key.
   string key = 29;
+  // Anvil made it (a watcher, automation), not the reader or an agent.
+  bool automated = 30;
+  // How the reader groomed it; UNSPECIFIED while it is not ready.
+  IssueGrooming groomed = 31;
+  // An automated ticket: the point of contact's last decision on it; UNSPECIFIED (none yet) holds like BLOCK.
+  TicketDecision ticket_decision = 32;
+}
+
+// The point of contact's decision on an automated ticket (a red main's fix).
+enum TicketDecision {
+  TICKET_DECISION_UNSPECIFIED = 0; // none yet
+  TICKET_DECISION_BLOCK = 1; // the queue holds until main is green
+  TICKET_DECISION_DEFER = 2; // the queue runs past the ticket's red commit; the ticket stays open
+  TICKET_DECISION_FIX = 3; // the reader is asked to groom it
+}
+
+// How the reader groomed an issue (marked it ready for work).
+enum IssueGrooming {
+  ISSUE_GROOMING_UNSPECIFIED = 0; // not groomed
+  ISSUE_GROOMING_CREATED = 1; // the reader created it
+  ISSUE_GROOMING_APPROVED = 2; // the reader approved its proposal
+  ISSUE_GROOMING_LANE_PRIORITY = 3; // the reader set its lane and priority
+  ISSUE_GROOMING_MARKED = 4; // the reader marked it ready on its page
 }
 
 // A pull request linked to an issue: a goal's group PR, or one the reader linked.

@@ -8,6 +8,7 @@ use std::path::Path;
 
 use anvil_core::ci::Failure;
 use anvil_core::host_access::HostFailure;
+use anvil_core::local::issue::State;
 
 use super::*;
 use crate::forge::ForgeError;
@@ -305,8 +306,9 @@ impl NotifyServer {
 
     /// Main's CI as the work queue reads it: `base_ci` (pending, passed or failed at its head) when it changes; the
     /// queue holds while it is pending or red. Red is rerun once (its failing Actions jobs); red again (or nothing to
-    /// rerun), a fix issue is filed (`base_fix`), once per commit, and the inbox asks the reader to mark it ready and
-    /// queue it: nothing is queued that the reader didn't mark ready. Queued, it runs despite the hold.
+    /// rerun), an automated ticket is filed (`base_fix`), and the inbox asks the reader to mark it ready and queue it:
+    /// nothing is queued that the reader didn't mark ready. Queued, it runs despite the hold. A ticket is never filed
+    /// again at its commit; while it is open and not deferred, a new red commit comments on it instead of filing.
     async fn base(&self, t: &Target, got: &GetChecksResponse) -> Result<(), AppError> {
         let id = t.id();
         let sha = got.head_sha.as_str();
@@ -399,17 +401,9 @@ impl NotifyServer {
             }
             Some(_) => {}
         }
-        // One fix per commit, while it waits to be queued, runs or its PR waits; a spent one (queued, done and no PR
-        // left open) gets another.
-        if let Some(fix) = self
-            .last_event(&id, "base_fix")
-            .await?
-            .filter(|j| j["sha"] == sha)
-            && !self
-                .goals
-                .fix_spent(fix["issue"].as_str().unwrap_or_default())
-                .await?
-        {
+        // A ticket already covers this commit (filed or commented at it), whatever became of it.
+        let last_fix = self.last_event(&id, "base_fix").await?;
+        if last_fix.as_ref().is_some_and(|j| j["sha"] == sha) {
             return Ok(());
         }
         let short = &sha[..sha.len().min(10)];
@@ -419,6 +413,44 @@ impl NotifyServer {
             .filter(|c| c.group == "attention")
             .map(|c| format!("- {}", c.name))
             .collect();
+        // A ticket of the branch still open and not deferred, the newest first, takes the new red commit as a comment.
+        let tickets: Vec<String> = sqlx::query_scalar(
+            "SELECT json_extract(to_json, '$.issue') FROM events WHERE subject = 'ci' AND action = 'base_fix' \
+             AND subject_id = ? GROUP BY 1 ORDER BY MAX(id) DESC",
+        )
+        .bind(&id)
+        .fetch_all(&self.pool)
+        .await?;
+        for open in &tickets {
+            let i = self
+                .issues
+                .get(open)
+                .await?
+                .issue
+                .into_option()
+                .unwrap_or_default();
+            let live = matches!(
+                State::parse(&i.state),
+                Some(State::Open | State::InProgress)
+            );
+            let deferred = i.ticket_decision.as_known()
+                == Some(crate::proto::anvil::v1::TicketDecision::TICKET_DECISION_DEFER);
+            if live && !deferred {
+                let body = format!(
+                    "{}'s CI is red again at `{sha}` ({}{sha}). Failing:\n\n{}",
+                    t.branch,
+                    t.url,
+                    failing.join("\n")
+                );
+                self.issues
+                    .comment(Actor::System("anvil"), open, &body)
+                    .await?;
+                let to = json!({ "cwd": t.cwd, "sha": sha, "issue": open, "comment": true });
+                return self
+                    .record_ci(&id, "base_fix", Actor::System("anvil"), to)
+                    .await;
+            }
+        }
         let issue = self
             .issues
             .create(crate::local::issues::NewIssue {

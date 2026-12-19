@@ -62,8 +62,7 @@ test('an issue runs as a one-shot to a Local PR with local checks, merged locall
 		await expect(page).toHaveURL(/\/local\/issue\?id=/);
 		const issueId = new URL(page.url()).searchParams.get('id')!;
 
-		// Queued as a one-shot, then started on the Work queue.
-		await page.getByRole('button', { name: 'Mark ready for work' }).click();
+		// Approved by the reader, so ready for work: queued as a one-shot, then started on the Work queue.
 		await page.getByRole('button', { name: 'Queue as one-shot' }).click();
 		await expect(page.getByTestId('queued')).toHaveText('Queued: next in its repository, as a one-shot');
 		await page.goto('/work');

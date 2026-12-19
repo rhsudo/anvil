@@ -476,6 +476,7 @@ impl Goals {
         one_shot: bool,
         reader_merges: bool,
         agent: Option<crate::proto::anvil::v1::Agent>,
+        actor: Actor,
     ) -> Result<(), AppError> {
         let msg = goal::AddWork {
             item: item.clone(),
@@ -483,6 +484,7 @@ impl Goals {
             one_shot,
             reader_merges,
             agent,
+            actor,
         };
         self.server.send(msg).await.map_err(down)?
     }
@@ -513,14 +515,6 @@ impl Goals {
     pub async fn merge_candidates(&self) -> Result<Vec<String>, AppError> {
         self.server
             .send(goal::MergeCandidates)
-            .await
-            .map_err(down)?
-    }
-
-    /// Whether a red main's fix is spent: queued by the reader, done, with no PR still open.
-    pub async fn fix_spent(&self, issue_id: &str) -> Result<bool, AppError> {
-        self.server
-            .send(goal::FixSpent(issue_id.to_owned()))
             .await
             .map_err(down)?
     }
@@ -572,10 +566,12 @@ impl Goals {
         &self,
         issue_id: &str,
         reader_merges: bool,
+        actor: Actor,
     ) -> Result<(), AppError> {
         let msg = goal::SetWorkMerge {
             issue_id: issue_id.to_owned(),
             reader_merges,
+            actor,
         };
         self.server.send(msg).await.map_err(down)?
     }
@@ -607,10 +603,11 @@ impl Goals {
     }
 
     /// Moves a queued issue to index `to` among its repository's queued issues.
-    pub async fn move_work(&self, item: &Owner, to: usize) -> Result<(), AppError> {
+    pub async fn move_work(&self, item: &Owner, to: usize, actor: Actor) -> Result<(), AppError> {
         let msg = goal::MoveWork {
             item: item.clone(),
             to,
+            actor,
         };
         self.server.send(msg).await.map_err(down)?
     }
@@ -657,8 +654,11 @@ impl Goals {
     }
 
     /// Takes a queued issue out of the queue.
-    pub async fn remove_work(&self, item: &Owner) -> Result<(), AppError> {
-        let msg = goal::RemoveWork { item: item.clone() };
+    pub async fn remove_work(&self, item: &Owner, actor: Actor) -> Result<(), AppError> {
+        let msg = goal::RemoveWork {
+            item: item.clone(),
+            actor,
+        };
         self.server.send(msg).await.map_err(down)?
     }
 
@@ -1497,6 +1497,8 @@ pub mod goal {
         pub one_shot: bool,
         pub reader_merges: bool,
         pub agent: Option<crate::proto::anvil::v1::Agent>,
+        /// Who queues it: recorded on its `queued` event.
+        pub actor: Actor,
     }
     /// A queued item's PR and what Anvil's own records say of merging it (`merge::check`).
     pub struct MergeTarget(pub String);
@@ -1506,7 +1508,6 @@ pub mod goal {
         pub cwd: String,
         pub branch: String,
     }
-    pub struct FixSpent(pub String);
     pub struct SinceReport(pub i64);
     /// An issue's goals' timings (`timings`).
     pub struct Timings(pub String);
@@ -1522,6 +1523,7 @@ pub mod goal {
     pub struct SetWorkMerge {
         pub issue_id: String,
         pub reader_merges: bool,
+        pub actor: Actor,
     }
     pub struct SetWorkAgent {
         pub issue_id: String,
@@ -1534,6 +1536,7 @@ pub mod goal {
     pub struct MoveWork {
         pub item: Owner,
         pub to: usize,
+        pub actor: Actor,
     }
     pub struct SetOrchestration {
         pub cwd: String,
@@ -1547,6 +1550,7 @@ pub mod goal {
     }
     pub struct RemoveWork {
         pub item: Owner,
+        pub actor: Actor,
     }
     pub struct FollowUp {
         pub goal_id: String,
@@ -1610,7 +1614,6 @@ pub mod goal {
         MergeTarget => Result<crate::local::merge::Target, AppError>;
         MergeCandidates => Result<Vec<String>, AppError>;
         Unanswered => Result<bool, AppError>;
-        FixSpent => Result<bool, AppError>;
         SinceReport => Result<crate::proto::anvil::v1::GetSinceReportResponse, AppError>;
         Timings => Result<Vec<Value>, AppError>;
         ContactMerged => Result<(), AppError>;

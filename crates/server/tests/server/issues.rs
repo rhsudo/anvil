@@ -267,7 +267,7 @@ async fn save_as_written_keeps_the_readers_own_issue_with_no_session() {
         .iter()
         .map(|e| e["action"].as_str().unwrap())
         .collect();
-    assert_eq!(actions, ["created"], "{got}");
+    assert_eq!(actions, ["created", "ready"], "{got}");
     let sessions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM terminals")
         .fetch_one(&a.pool().await)
         .await
@@ -1122,6 +1122,7 @@ async fn a_saved_issue_keeps_its_history_and_its_watchers_see_each_change() {
         [
             ("proposed".to_owned(), "session".to_owned(), session.clone()),
             reader("decided"),
+            reader("ready"),
             reader("saved"),
             reader("comment"),
             reader("state"),
@@ -1469,6 +1470,10 @@ async fn issue_list_filters_by_lane_state_type_filed_and_goal() {
             "UPDATE issues SET goal_id = 'goal-abc123' WHERE id = ?",
             &ids[0],
         ),
+        (
+            "UPDATE issues SET automated = 1, ready = 0, groomed = '' WHERE id = ?",
+            &ids[0],
+        ),
     ] {
         sqlx::query(sql).bind(id).execute(&pool).await.unwrap();
     }
@@ -1492,14 +1497,15 @@ async fn issue_list_filters_by_lane_state_type_filed_and_goal() {
     assert_eq!(ids_of(all.clone()), ids[..3], "this repository only: {all}");
     assert!(
         all.contains(&format!(
-            "- {} \"Read the board\": work, open, ready for work; lane Workflow into Anvil, priority high, itsaplan ANV-12",
+            "- {} \"Read the board\": work, open, ready for work (the reader created it); lane Workflow into Anvil, \
+             priority high, itsaplan ANV-12",
             ids[1]
         )),
         "{all}"
     );
     assert!(
         all.contains(&format!(
-            "- {} \"Board columns flicker\": bug, open, not ready;",
+            "- {} \"Board columns flicker\": bug, open, automated, not ready;",
             ids[0]
         )),
         "{all}"
@@ -1570,7 +1576,8 @@ async fn issue_find_by_prefix_title_or_key() {
         }
     };
     let read = format!(
-        "- {} \"Read the board\": work, open, not ready; lane Workflow into Anvil, priority high, itsaplan ANV-12",
+        "- {} \"Read the board\": work, open, ready for work (the reader created it); lane Workflow into Anvil, \
+         priority high, itsaplan ANV-12",
         ids[1]
     );
     // By key (any case), by an id prefix, and by title words in any order.
@@ -1587,7 +1594,7 @@ async fn issue_find_by_prefix_title_or_key() {
     assert_eq!(both.lines().count(), 2, "{both}");
     assert!(
         both.contains(&format!(
-            "- {} \"Board columns flicker\": bug, open, not ready; no lane",
+            "- {} \"Board columns flicker\": bug, open, ready for work (the reader created it); no lane",
             ids[0]
         )),
         "{both}"
@@ -2165,12 +2172,14 @@ async fn propose_itsaplan_is_listed_only_when_linked() {
     assert!(listed(&names(linked).await), "linked and signed in");
 }
 
-/// Every issue starts not ready; the reader sets and clears the mark through SetIssueReady, recorded as theirs.
+/// The reader's own issue starts ready (groomed as created); the reader clears and sets the mark through
+/// SetIssueReady, each recorded as theirs with how.
 #[tokio::test]
 async fn the_reader_marks_an_issue_ready_for_work_and_clears_it() {
     let a = setup().await;
     let work = tempfile::tempdir().unwrap();
     let id = new_issue(&a.base, work.path(), "Ready me").await;
+    // Ready and how, from GetIssue and ListIssues alike.
     let ready = |id: String| {
         let base = a.base.clone();
         async move {
@@ -2181,32 +2190,31 @@ async fn the_reader_marks_an_issue_ready_for_work_and_clears_it() {
                 .unwrap()
                 .iter()
                 .find(|i| i["id"] == json!(id))
-                .unwrap_or_else(|| panic!("{list}"))["ready"]
-                == json!(true);
-            assert_eq!(got["issue"]["ready"] == json!(true), listed, "{got} {list}");
-            listed
+                .unwrap_or_else(|| panic!("{list}"))
+                .clone();
+            let of = |i: &Value| (i["ready"] == json!(true), i["groomed"].clone());
+            assert_eq!(of(&got["issue"]), of(&listed), "{got} {list}");
+            of(&listed)
         }
     };
-    assert!(!ready(id.clone()).await);
-    let r = ok(
-        &a.base,
-        "IssueService/SetIssueReady",
-        json!({ "id": id, "ready": true }),
-    )
-    .await;
-    assert_eq!(r["issue"]["ready"], true, "{r}");
-    assert!(ready(id.clone()).await);
-    let got = ok(&a.base, "IssueService/GetIssue", json!({ "id": id })).await;
-    let event = got["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|e| e["action"] == "ready")
-        .unwrap_or_else(|| panic!("{got}"))
-        .clone();
+    let last_ready = |id: String| {
+        let base = a.base.clone();
+        async move {
+            let got = ok(&base, "IssueService/GetIssue", json!({ "id": id })).await;
+            let e = got["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .rfind(|e| e["action"] == "ready")
+                .unwrap_or_else(|| panic!("{got}"))
+                .clone();
+            let to: Value = serde_json::from_str(e["toJson"].as_str().unwrap()).unwrap();
+            (e["actor"].clone(), to)
+        }
+    };
     assert_eq!(
-        (&event["actor"], &event["toJson"]),
-        (&json!("reader"), &json!("true"))
+        ready(id.clone()).await,
+        (true, json!("ISSUE_GROOMING_CREATED"))
     );
     ok(
         &a.base,
@@ -2214,13 +2222,155 @@ async fn the_reader_marks_an_issue_ready_for_work_and_clears_it() {
         json!({ "id": id, "ready": false }),
     )
     .await;
-    assert!(!ready(id.clone()).await);
+    assert_eq!(ready(id.clone()).await, (false, Value::Null));
+    assert_eq!(
+        last_ready(id.clone()).await,
+        (json!("reader"), json!({ "ready": false }))
+    );
+    let r = ok(
+        &a.base,
+        "IssueService/SetIssueReady",
+        json!({ "id": id, "ready": true }),
+    )
+    .await;
+    assert_eq!(r["issue"]["ready"], true, "{r}");
+    assert_eq!(
+        ready(id.clone()).await,
+        (true, json!("ISSUE_GROOMING_MARKED"))
+    );
+    assert_eq!(
+        last_ready(id.clone()).await,
+        (json!("reader"), json!({ "ready": true, "how": "marked" }))
+    );
     refused(
         &a.base,
         "IssueService/SetIssueReady",
         json!({ "id": "no-such-issue", "ready": true }),
     )
     .await;
+}
+
+/// Only the reader grooms: their CreateIssue, their approval of a proposal and their lane with a priority each make it
+/// ready with how, under a reader `ready` event. An agent's issue_create and issue_set_lane leave it not ready; Anvil's
+/// own issue is marked automated in GetIssue and ListIssues.
+#[tokio::test]
+async fn only_the_reader_grooms_an_issue_and_each_says_how() {
+    let a = setup().await;
+    let work = checkout("");
+    let session = start(&a.base, "claude", work.path(), "").await;
+    let get = |id: String| {
+        let base = a.base.clone();
+        async move { ok(&base, "IssueService/GetIssue", json!({ "id": id })).await }
+    };
+    let groomed = |got: &Value| {
+        let e = got["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["action"] == "ready")
+            .map(|e| {
+                let to: Value = serde_json::from_str(e["toJson"].as_str().unwrap()).unwrap();
+                (e["actor"].clone(), to)
+            })
+            .collect::<Vec<_>>();
+        (
+            got["issue"]["ready"].clone(),
+            got["issue"]["groomed"].clone(),
+            e,
+        )
+    };
+    let by_reader = |how: &str| vec![(json!("reader"), json!({ "ready": true, "how": how }))];
+
+    let created = new_issue(&a.base, work.path(), "Mine").await;
+    assert_eq!(
+        groomed(&get(created).await),
+        (
+            json!(true),
+            json!("ISSUE_GROOMING_CREATED"),
+            by_reader("created")
+        )
+    );
+
+    let (_, proposed) = approved(&a, "claude", work.path()).await;
+    assert_eq!(
+        groomed(&get(proposed).await),
+        (
+            json!(true),
+            json!("ISSUE_GROOMING_APPROVED"),
+            by_reader("approved")
+        )
+    );
+
+    let lane = ok(
+        &a.base,
+        "IssueService/CreateLane",
+        json!({ "cwd": work.path(), "name": "Now" }),
+    )
+    .await["lane"]["id"]
+        .clone();
+    let r = tool(
+        &a,
+        &session,
+        "issue_create",
+        json!({ "type": "work", "title": "An agent's", "body": "B." }),
+    )
+    .await;
+    let agents = r["created: issue ".len()..][..36].to_owned();
+    let r = tool(
+        &a,
+        &session,
+        "issue_set_lane",
+        json!({ "id": agents, "lane": "Now", "priority": "high" }),
+    )
+    .await;
+    assert!(!r.contains("No lane"), "{r}");
+    assert_eq!(
+        planning(&a.base, &agents).await,
+        ("Now".into(), "high".into())
+    );
+    assert_eq!(
+        groomed(&get(agents.clone()).await),
+        (Value::Null, Value::Null, vec![])
+    );
+    // The reader's lane alone doesn't groom it; with a priority it does.
+    ok(
+        &a.base,
+        "IssueService/SetIssueLane",
+        json!({ "id": agents, "laneId": lane }),
+    )
+    .await;
+    assert_eq!(groomed(&get(agents.clone()).await).0, Value::Null);
+    ok(
+        &a.base,
+        "IssueService/SetIssueLane",
+        json!({ "id": agents, "laneId": lane, "priority": "low" }),
+    )
+    .await;
+    assert_eq!(
+        groomed(&get(agents.clone()).await),
+        (
+            json!(true),
+            json!("ISSUE_GROOMING_LANE_PRIORITY"),
+            by_reader("lane_priority")
+        )
+    );
+
+    // Anvil's own: the migration's column, set at create for Actor::System (proved end to end in base_ci).
+    sqlx::query("UPDATE issues SET automated = 1 WHERE id = ?")
+        .bind(&agents)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(get(agents.clone()).await["issue"]["automated"], json!(true));
+    let list = ok(&a.base, "IssueService/ListIssues", json!({})).await;
+    let automated: Vec<&Value> = list["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["automated"] == json!(true))
+        .map(|i| &i["id"])
+        .collect();
+    assert_eq!(automated, [&json!(agents)], "{list}");
 }
 
 /// No MCP tool sets the ready mark: none is listed, a call by name is refused, and the issue stays not ready.
@@ -2230,6 +2380,12 @@ async fn no_mcp_tool_marks_an_issue_ready() {
     let work = tempfile::tempdir().unwrap();
     let session = start(&a.base, "claude", work.path(), "").await;
     let id = new_issue(&a.base, work.path(), "Not by an agent").await;
+    ok(
+        &a.base,
+        "IssueService/SetIssueReady",
+        json!({ "id": id, "ready": false }),
+    )
+    .await;
     let meta = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28",
                        "io.modelcontextprotocol/clientCapabilities": {} });
     let list = mcp(
@@ -3288,4 +3444,62 @@ async fn keys_given_to_a_straggler_by_linking_again() {
     link_repo(&a.base, &p, repo.path()).await;
     assert_eq!(key_of(&a.base, &first).await, "ANVI-1");
     assert_eq!(key_of(&a.base, &late).await, "ANVI-3");
+}
+
+/// A database migrated up to 0066 keeps its marks through 0067: a ready issue was marked by the reader, an issue the
+/// system created is automated, and the rest are neither.
+#[tokio::test]
+async fn grooming_backfill_marks_ready_issues_and_anvils_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("migrations");
+    std::fs::create_dir(&old).unwrap();
+    let all = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    for e in std::fs::read_dir(&all).unwrap() {
+        let name = e.unwrap().file_name().into_string().unwrap();
+        if name.ends_with(".sql") && name.as_str() < "0067" {
+            std::fs::copy(all.join(&name), old.join(&name)).unwrap();
+        }
+    }
+    let db = dir.path().join("a.db");
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&db)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    sqlx::migrate::Migrator::new(old.as_path())
+        .await
+        .unwrap()
+        .run(&pool)
+        .await
+        .unwrap();
+    for sql in [
+        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms, ready) VALUES \
+         ('ready', '/r', '', 'claude', 'Ready', 'x', 'saved', 0, 0, 1), \
+         ('fix', '/r', '', 'claude', 'Fix', 'x', 'saved', 0, 0, 0), \
+         ('plain', '/r', '', 'claude', 'Plain', 'x', 'saved', 0, 0, 0)",
+        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) VALUES \
+         (0, 'system', 'anvil', 'issue', 'fix', 'created', 'null', '{}'), \
+         (0, 'reader', '', 'issue', 'plain', 'created', 'null', '{}'), \
+         (0, 'system', 'forgejo', 'issue', 'plain', 'state', 'null', '{}')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    pool.close().await;
+
+    let pool = anvil_server::open_db(&db).await.unwrap();
+    let rows: Vec<(String, bool, String, bool)> =
+        sqlx::query_as("SELECT id, ready, groomed, automated FROM issues ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        [
+            ("fix".into(), false, String::new(), true),
+            ("plain".into(), false, String::new(), false),
+            ("ready".into(), true, "marked".into(), false),
+        ]
+    );
 }

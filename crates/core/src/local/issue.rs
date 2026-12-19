@@ -97,6 +97,72 @@ impl Priority {
     }
 }
 
+/// How the reader groomed an issue (marked it ready for work). Only the reader grooms; an issue not groomed has none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grooming {
+    /// The reader created it.
+    Created,
+    /// The reader approved its proposal.
+    Approved,
+    /// The reader set its lane and priority.
+    LanePriority,
+    /// The reader marked it ready on its page.
+    Marked,
+}
+
+impl Grooming {
+    pub const ALL: [Grooming; 4] = [
+        Grooming::Created,
+        Grooming::Approved,
+        Grooming::LanePriority,
+        Grooming::Marked,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Grooming::Created => "created",
+            Grooming::Approved => "approved",
+            Grooming::LanePriority => "lane_priority",
+            Grooming::Marked => "marked",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Grooming> {
+        Grooming::ALL.into_iter().find(|g| g.as_str() == s)
+    }
+}
+
+/// The point of contact's decision on an automated ticket (a red main's fix). None decided holds like `Block`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TicketDecision {
+    /// The queue stays held until main is green.
+    Block,
+    /// The queue runs past the ticket's red commit; the ticket stays open.
+    Defer,
+    /// The reader is asked to groom it.
+    Fix,
+}
+
+impl TicketDecision {
+    pub const ALL: [TicketDecision; 3] = [
+        TicketDecision::Block,
+        TicketDecision::Defer,
+        TicketDecision::Fix,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TicketDecision::Block => "block",
+            TicketDecision::Defer => "defer",
+            TicketDecision::Fix => "fix",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<TicketDecision> {
+        TicketDecision::ALL.into_iter().find(|d| d.as_str() == s)
+    }
+}
+
 /// What a close rests on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Evidence {
@@ -202,4 +268,31 @@ pub fn title_pr(title: &str) -> Option<u64> {
         .skip(1)
         .filter_map(|g| g.split_once(')')?.0.parse().ok())
         .last()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Grooming, TicketDecision};
+
+    #[test]
+    fn grooming_round_trips_through_its_text() {
+        for g in Grooming::ALL {
+            assert_eq!(Grooming::parse(g.as_str()), Some(g));
+        }
+        assert_eq!(
+            Grooming::parse("lane_priority"),
+            Some(Grooming::LanePriority)
+        );
+        assert_eq!(Grooming::parse(""), None);
+        assert_eq!(Grooming::parse("Marked"), None);
+    }
+
+    #[test]
+    fn ticket_decision_round_trips_through_its_text() {
+        for d in TicketDecision::ALL {
+            assert_eq!(TicketDecision::parse(d.as_str()), Some(d));
+        }
+        assert_eq!(TicketDecision::parse("Defer"), None);
+        assert_eq!(TicketDecision::parse(""), None);
+    }
 }

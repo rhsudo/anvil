@@ -21,7 +21,7 @@
 	import { btn, Checkbox, Copyable, Icon, IconButton, input, PanelSection, PRTabs, SelectField, SplitButton, tag, toneText, toolbar, toolbarSpacer, type IconName, type Tone } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
 	import { fences } from '#lib/diagrams/fences.ts';
-	import type { GetIssueResponse, Issue, IssueEvent } from '../../../client/anvil/v1/issue_pb.ts';
+	import { IssueGrooming, TicketDecision, type GetIssueResponse, type Issue, type IssueEvent } from '../../../client/anvil/v1/issue_pb.ts';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	let got = $state<GetIssueResponse>();
@@ -55,6 +55,20 @@
 
 	/** An event's snapshot: an object, a plain value (a type), or null. */
 	const value = (json: string): unknown => JSON.parse(json || 'null');
+	/** The point of contact's decision on an automated ticket, as its `triage` event names it. */
+	const TRIAGED: Record<string, string> = {
+		block: 'blocked it: the queue holds until main is green',
+		defer: 'deferred it: the queue runs past its red commit',
+		fix: 'asked you to groom it'
+	};
+	/** How the reader groomed it, as its `ready` event names it. */
+	const GROOMED_BY: Record<string, string> = { created: 'created it', approved: 'approved its proposal', lane_priority: 'set its lane and priority' };
+	const GROOMED: Record<number, string> = {
+		[IssueGrooming.CREATED]: 'you created it',
+		[IssueGrooming.APPROVED]: 'you approved its proposal',
+		[IssueGrooming.LANE_PRIORITY]: 'you set its lane and priority',
+		[IssueGrooming.MARKED]: 'you marked it ready'
+	};
 	const fields = (json: string) => (value(json) ?? {}) as Record<string, unknown>;
 	/** A snapshot's field as text: strings and numbers only. */
 	const text = (v: unknown) => (typeof v === 'string' || typeof v === 'number' ? String(v) : '');
@@ -77,8 +91,14 @@
 			}
 			case 'comment':
 				return { text: 'commented', body: text(to.body) };
-			case 'ready':
-				return { text: value(e.toJson) === true ? 'marked it ready for work' : 'marked it not ready', body: '' };
+			case 'ready': {
+				// `{ready, how}` since grooming was recorded; a plain true/false before.
+				const on = value(e.toJson) === true || to.ready === true;
+				const how = GROOMED_BY[text(to.how)];
+				return { text: on ? `marked it ready for work${how ? `: ${how}` : ''}` : 'marked it not ready', body: '' };
+			}
+			case 'triage':
+				return { text: TRIAGED[text(to.decision)] ?? `decided it: ${text(to.decision)}`, body: '' };
 			case 'type':
 				return { text: `type ${words(value(e.fromJson))} → ${words(value(e.toJson))}`, body: '' };
 			case 'saved':
@@ -362,6 +382,8 @@
 					<div class="mx-auto flex max-w-[760px] flex-col gap-9">
 						<header class="flex flex-col gap-2">
 							<h1 class="m-0 text-[24px] font-semibold leading-tight tracking-[-.01em]">{i.title}</h1>
+							{#if i.automated}<span class="{tag} self-start" data-testid="issue-automated" title="Anvil made this issue; only you groom it for work">automated</span>{/if}
+							{#if i.ticketDecision === TicketDecision.DEFER}<span class="{tag} self-start" data-testid="issue-deferred" title="The point of contact deferred it: the queue runs past its red commit">deferred</span>{/if}
 							{#if i.archivedMs}<p class="m-0 {caption}">Archived {new Date(Number(i.archivedMs)).toLocaleString()}</p>{/if}
 						</header>
 
@@ -429,6 +451,7 @@
 						<PanelSection title="Queue" id="issue.queue">
 							<div class="flex flex-col gap-2.5" role="group" aria-label="Queue">
 								{#if place >= 0}<a data-testid="queued" class="{caption} hover:text-foreground" href={resolve('/work')}>{place === 0 ? 'Running from the work queue' : `Queued: ${place === 1 ? 'next' : `number ${place}`} in its repository`}{queuedOneShot ? ', as a one-shot' : ''}</a>{/if}
+								{#if i.ready && GROOMED[i.groomed]}<p class="m-0 {caption}" data-testid="issue-groomed">Ready for work: {GROOMED[i.groomed]}</p>{/if}
 								<!-- A queued item stays queued when its mark is cleared. -->
 								<div class="flex flex-wrap items-center gap-1.5">
 									{#if !i.ready}<button type="button" class={btn('secondary')} onclick={() => markReady(true)}>Mark ready for work</button>{/if}

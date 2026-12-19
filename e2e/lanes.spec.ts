@@ -118,7 +118,16 @@ test('Issues › Ready for work lists ready issues not started yet, never one in
 		const cards = page.locator(`[id="${dir}"]`).getByTestId('board-card');
 		await expect(cards.filter({ hasText: 'Waiting to start' })).toBeVisible();
 		await expect(cards.filter({ hasText: 'Started already' })).toHaveCount(0);
-		await expect(page.getByRole('tab', { name: /^Ready for work/ })).toContainText('1');
+		// The reader's own issues start ready, so earlier tests' count too: the tab counts this one, and drops it unmarked.
+		const tab = page.getByRole('tab', { name: /^Ready for work/ });
+		const count = async () => Number((await tab.textContent())?.match(/\d+/)?.[0] ?? 0);
+		const before = await count();
+		expect(before).toBeGreaterThan(0);
+		expect((await api(page, 'IssueService/SetIssueReady', { id: waiting, ready: false })).ok()).toBe(true);
+		await page.reload();
+		await tab.click();
+		await expect(cards.filter({ hasText: 'Waiting to start' })).toHaveCount(0);
+		await expect.poll(count).toBe(before - 1);
 	} finally {
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
 	}

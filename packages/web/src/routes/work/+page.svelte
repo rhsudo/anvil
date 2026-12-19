@@ -211,6 +211,7 @@
 						{:else}
 							<a class="min-w-0 flex-1 truncate" href="{resolve('/local/issue')}?id={item.issueId}">{item.title}</a>
 						{/if}
+						{#if item.automated}<span class={tag} data-testid="work-automated" title="Anvil made this issue">automated</span>{/if}
 						{#if item.key}<span class="font-mono text-[11px] text-muted-foreground">{item.key}</span>{/if}
 						{#if item.agent}<span class={tag} data-testid="work-agent" title="Its named agent">{agentLabel(item.agent)}</span>{/if}
 						{#if item.state === WorkState.RUNNING}

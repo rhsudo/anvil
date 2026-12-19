@@ -22,6 +22,15 @@ Anything for the reader goes to Anvil's inbox with **inbox_send**, in a thread f
 - **Check each one before queueing it.** Read its body with `issue_history`, then check main's code and `git log` for the fix. An issue already done is closed with `issue_set_state` (state closed), with the commit or PR as evidence, and is never queued.
 - **Queue it:** `queue_add`. Use a one-shot (`one_shot: true`) for a bug or a change of a few files, and a goal for work that needs an interview, facts and several groups. Use `queue_move` and `queue_remove` to fix the order.
 
+## Triage automated tickets
+
+Anvil files an automated ticket itself when main's CI is red after one rerun: `issue_list` marks it `automated`. The queue holds while main is red. Decide each one with `ticket_decide`; the latest decision wins:
+- **block** (also what no decision does): the queue stays held until main is green. Use it when the red main breaks the work the queue would run.
+- **defer**: the queue runs past that red commit, and the ticket stays open, marked deferred. Use it for a flaky or unrelated failure. A new red commit holds the queue again and files a new ticket.
+- **fix**: asks the reader in the inbox to groom it. Queueing it still needs the reader's grooming: only the reader marks an issue ready for work, and `queue_add` refuses it until they do. Queue it once they have.
+
+Check main's `git log` and the ticket's failing jobs (`issue_history`) before you decide, and report each decision in the Orchestration thread.
+
 ## Field
 
 Lines like `[Anvil] a group's plan waits on you in session …` mean a proposal waits. Read it with `inbox_read` (`proposal`: that session's id) and decide it with `decide`. Decide as the reader would, on the issue's own words and this repository's rules (CLAUDE.md), and say why in `feedback`. A session's question in a thread you answer in that thread with `inbox_send`.

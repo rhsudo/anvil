@@ -1,4 +1,5 @@
 use super::*;
+use crate::local::ledger::Actor;
 
 pub struct WorkSvc {
     pub goals: crate::local::goals::Goals,
@@ -95,6 +96,7 @@ impl WorkService for WorkSvc {
                 r.one_shot,
                 r.reader_merges,
                 r.agent.as_option().cloned(),
+                Actor::Reader,
             )
             .await
             .map_err(app_error)?;
@@ -108,7 +110,7 @@ impl WorkService for WorkSvc {
     ) -> ServiceResult<MoveWorkResponse> {
         let r = request.to_owned_message();
         self.goals
-            .move_work(&owner(r.issue_id, r.lane_id)?, r.to as usize)
+            .move_work(&owner(r.issue_id, r.lane_id)?, r.to as usize, Actor::Reader)
             .await
             .map_err(app_error)?;
         Response::ok(MoveWorkResponse::default())
@@ -134,7 +136,7 @@ impl WorkService for WorkSvc {
     ) -> ServiceResult<RemoveWorkResponse> {
         let r = request.to_owned_message();
         self.goals
-            .remove_work(&owner(r.issue_id, r.lane_id)?)
+            .remove_work(&owner(r.issue_id, r.lane_id)?, Actor::Reader)
             .await
             .map_err(app_error)?;
         Response::ok(RemoveWorkResponse::default())
@@ -147,7 +149,7 @@ impl WorkService for WorkSvc {
     ) -> ServiceResult<SetWorkMergeResponse> {
         let r = request.to_owned_message();
         self.goals
-            .set_work_merge(&r.issue_id, r.reader_merges)
+            .set_work_merge(&r.issue_id, r.reader_merges, Actor::Reader)
             .await
             .map_err(app_error)?;
         Response::ok(SetWorkMergeResponse::default())
