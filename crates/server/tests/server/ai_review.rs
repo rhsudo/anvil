@@ -60,16 +60,16 @@ fn repo(dir: &Path) -> PathBuf {
     r.canonicalize().unwrap()
 }
 
-struct T {
-    a: Anvil,
+pub(crate) struct T {
+    pub(crate) a: Anvil,
     forge: Shared,
     forge_url: String,
-    dir: tempfile::TempDir,
+    pub(crate) dir: tempfile::TempDir,
     repo: PathBuf,
 }
 
 /// Anvil signed in to the mock Forgejo, with pi the fake (`env` added to its environment).
-async fn setup(env: &[(&str, String)]) -> T {
+pub(crate) async fn setup(env: &[(&str, String)]) -> T {
     let dir = tempfile::tempdir().unwrap();
     let repo = repo(dir.path());
     let (forge_url, forge) = start().await;
@@ -102,10 +102,10 @@ async fn setup(env: &[(&str, String)]) -> T {
 }
 
 impl T {
-    fn local(&self) -> Value {
+    pub(crate) fn local(&self) -> Value {
         json!({"local": {"path": self.repo.display().to_string(), "mode": "all", "base": ""}})
     }
-    fn log(&self, name: &str) -> Vec<Value> {
+    pub(crate) fn log(&self, name: &str) -> Vec<Value> {
         std::fs::read_to_string(self.dir.path().join(name))
             .unwrap_or_default()
             .lines()
@@ -138,7 +138,7 @@ impl T {
             .await;
     }
     /// Waits for the run to end: its state with no `running`.
-    async fn settled(&self, pr: &Value) -> Value {
+    pub(crate) async fn settled(&self, pr: &Value) -> Value {
         let mut rx = stream(
             &self.a.base,
             "AiReviewService/WatchAiReview",

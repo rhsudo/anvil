@@ -9,6 +9,7 @@
 	import { EmptyState, pill, PRTabs, SearchField, toolbar, toolbarSpacer, type Tone } from '@anvil/design-system';
 	import { goal as goals, issue as issues } from '#lib/api.ts';
 	import { short } from '#lib/duration.ts';
+	import { assistant, mode } from '#lib/mode.svelte.ts';
 	import type { Goal } from '../../client/anvil/v1/goal_pb.ts';
 
 	let list = $state<Goal[]>([]);
@@ -48,6 +49,7 @@
 
 <svelte:head><title>Goals · Anvil</title></svelte:head>
 
+{#if assistant()}
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
 	<div class={toolbar}>
 		<h1 class="m-0 text-[14px] font-medium">Goals</h1>
@@ -86,3 +88,6 @@
 		</div>
 	</div>
 </div>
+{:else if mode.known}
+	<EmptyState title="Goals are hidden in Quiet mode." text="They are kept, and show again in Assistant mode." />
+{/if}

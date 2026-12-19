@@ -25,6 +25,7 @@
 	import { prParams } from '#lib/links.ts';
 	import { runningGoals } from '#lib/board.ts';
 	import Stats from '#lib/Stats.svelte';
+	import { assistant } from '#lib/mode.svelte.ts';
 	import type { GetLaneGoalResponse, Goal } from '../../client/anvil/v1/goal_pb.ts';
 	import type { BurnupDay, GetLaneResponse, Issue, Lane, LaneEvent, LanePerson } from '../../client/anvil/v1/issue_pb.ts';
 
@@ -145,7 +146,7 @@
 <!-- Five rows: the toolbar, the error, the header, the tabs, then the tab that scrolls. -->
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_auto_auto_minmax(0,1fr)]">
 	<Toolbar title={lane?.name ?? 'Lane'} sub={got?.path ?? ''}>
-		{#if canSetUp}<SplitButton label="Set up goal with {cli === 'claude' ? 'Claude Code' : 'pi'}" items={setUpItems} disabled={starting} onclick={setUpGoal} />{/if}
+		{#if canSetUp && assistant()}<SplitButton label="Set up goal with {cli === 'claude' ? 'Claude Code' : 'pi'}" items={setUpItems} disabled={starting} onclick={setUpGoal} />{/if}
 		{#if canQueue}<button class={btn('ghost')} onclick={() => act(() => work.addWork({ laneId: BigInt(id) }))}>Add to queue</button>{/if}
 		<a class={btn('ghost')} href={resolve('/issues')}>Board</a>
 	</Toolbar>
@@ -196,7 +197,8 @@
 					</div>
 					<button type="button" class="{btn('ghost')} mt-3" onclick={() => (goalDraft = lane.goal)}>Edit</button>
 				{/if}
-				{#if laneGoal?.goal?.goal}
+				<!-- Quiet mode hides the lane's goal (kept, and back in Assistant mode). -->
+				{#if laneGoal?.goal?.goal && assistant()}
 					{@const g = laneGoal.goal}
 					{@const running = g.groups.find((x) => x.state === 'running')}
 					<section class="mt-6 grid max-w-[720px] gap-2 rounded-[var(--ds-radius)] border border-border p-3" data-testid="lane-goal-panel">
@@ -249,7 +251,7 @@
 								</div>
 							</div>
 							<div class="flex flex-wrap items-center gap-3 font-mono text-[11px] text-muted-foreground">
-								{#each runningGoals(live, i.id) as g (g.id)}
+								{#each assistant() ? runningGoals(live, i.id) : [] as g (g.id)}
 									<a class="text-[var(--ds-brand)] hover:underline" href="{resolve('/local/goal')}?id={encodeURIComponent(g.id)}" data-testid="lane-goal-link">Goal: {g.title || g.issueTitle} ({g.progress.replaceAll('_', ' ')})</a>
 								{/each}
 								{#each li.links as l (l.url)}

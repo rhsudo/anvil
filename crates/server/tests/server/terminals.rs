@@ -22,7 +22,7 @@ type Socket =
 /// Whether this process may open a PTY. A Claude Code session's sandbox denies `openpty` (EPERM) and has no setting
 /// to allow it, so there the terminal tests skip, saying so; CI and the reader's terminal run them, and pi's sandbox
 /// allows PTYs (`allowPty`). Any other failure, or EPERM in CI, fails the test: a skip there would hide a broken PTY.
-fn may_open_pty() -> bool {
+pub(crate) fn may_open_pty() -> bool {
     let (mut master, mut slave) = (0, 0);
     // SAFETY: openpty writes two descriptors into the given ints; the null name, termios and winsize are allowed.
     let r = unsafe {
@@ -147,7 +147,7 @@ async fn type_in(s: &mut Socket, text: &str) {
 }
 
 /// Waits for the session list to satisfy `ok`.
-async fn list_until(base: &str, ok: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+pub(crate) async fn list_until(base: &str, ok: impl Fn(&[Value]) -> bool) -> Vec<Value> {
     let mut rx = stream(base, "TerminalService/WatchTerminals", json!({})).await;
     let wait = async {
         while let Some(m) = rx.recv().await {
@@ -1409,4 +1409,168 @@ async fn each_running_ai_session_carries_its_purpose_goal_and_start() {
     let group = list.iter().find(|s| s["purpose"] == "group").unwrap();
     assert_eq!(group["goalId"], goal.as_str(), "{group}");
     finishing.abort();
+}
+
+#[tokio::test]
+async fn quiet_mode_refuses_a_claude_terminal() {
+    pty_or_skip!();
+    let (_dir, base) = setup().await;
+    let work = tempfile::tempdir().unwrap();
+    let mode = |m: &'static str| {
+        let base = base.clone();
+        async move {
+            let (status, r) = call(&base, "SettingsService/SetMode", json!({ "mode": m })).await;
+            assert_eq!(status, 200, "{r}");
+        }
+    };
+    let open = |kind: &'static str| {
+        call(
+            &base,
+            "TerminalService/StartTerminal",
+            json!({ "kind": kind, "cwd": work.path(), "prompt": "", "cols": 100, "rows": 30 }),
+        )
+    };
+    mode("MODE_QUIET").await;
+    let (status, r) = open("claude").await;
+    assert_ne!(status, 200, "{r}");
+    assert!(r.to_string().contains("Quiet mode"), "{r}");
+    let (status, r) = open("shell").await;
+    assert_eq!(status, 200, "a shell still starts: {r}");
+
+    mode("MODE_ASSISTANT").await;
+    let (status, r) = open("claude").await;
+    assert_eq!(status, 200, "{r}");
+}
+
+#[tokio::test]
+async fn quiet_mode_supervisor_leaves_sessions_down_after_a_restart() {
+    pty_or_skip!();
+    anvil_server::local::terminals::use_helper_bin(env!("CARGO_BIN_EXE_anvil"));
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("anvil.db");
+    // What the last Anvil left: Quiet mode, and a running issue session.
+    let pool = anvil_server::open_db(&db).await.unwrap();
+    for (key, value) in [
+        (
+            "terminals",
+            json!({ "claude": FAKE, "pi": FAKE }).to_string(),
+        ),
+        ("mode", "quiet".to_owned()),
+    ] {
+        sqlx::query("INSERT INTO settings (key, value) VALUES (?, ?)")
+            .bind(key)
+            .bind(value)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO terminals (id, kind, cwd, argv, agent_session_id, started_ms, purpose, state) \
+         VALUES ('run', 'claude', ?, '[]', 'run', 1, 'issue', 'running')",
+    )
+    .bind(dir.path().to_str().unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+    pool.close().await;
+
+    let base = serve(&db).await;
+    // Past the supervisor's passes and the crash count's three tries.
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    let s = session_until(&base, "run", |_| true).await;
+    assert!(s.get("running").is_none(), "left down: {s}");
+    assert_ne!(s["state"], "crashing", "{s}");
+
+    let (status, r) = call(
+        &base,
+        "SettingsService/SetMode",
+        json!({ "mode": "MODE_ASSISTANT" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    until_resumed(&base, "run").await;
+}
+
+#[tokio::test]
+async fn quiet_mode_switch_relaunches_only_what_it_paused() {
+    pty_or_skip!();
+    let (dir, base) = setup().await;
+    let (quieted, rested) = (
+        start_issue(&base, dir.path()).await,
+        start_issue(&base, dir.path()).await,
+    );
+    for id in [&quieted, &rested] {
+        read_until(&mut view(&base, id).await, "ready").await;
+    }
+    let (status, r) = call(
+        &base,
+        "TerminalService/PauseSession",
+        json!({ "id": rested }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    let mode = |m: &'static str| {
+        let base = base.clone();
+        async move {
+            let (status, r) = call(&base, "SettingsService/SetMode", json!({ "mode": m })).await;
+            assert_eq!(status, 200, "{r}");
+        }
+    };
+
+    mode("MODE_QUIET").await;
+    for id in [&quieted, &rested] {
+        session_until(&base, id, |s| {
+            s["state"] == "paused" && s["endedAt"].is_string()
+        })
+        .await;
+    }
+
+    mode("MODE_ASSISTANT").await;
+    until_resumed(&base, &quieted).await;
+    tokio::time::sleep(Duration::from_millis(4500)).await;
+    let r = session_until(&base, &rested, |_| true).await;
+    assert_eq!(r["state"], "paused", "the reader's pause stays: {r}");
+    assert!(r.get("running").is_none(), "{r}");
+}
+
+/// Quiet then Assistant at once: the ordinary session Quiet mode killed is still dying when Assistant mode comes back,
+/// and is relaunched once its exit is in, not lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn quiet_mode_quick_toggle_relaunches_an_ordinary_session() {
+    pty_or_skip!();
+    let (dir, base) = setup().await;
+    let id = start(&base, dir.path(), "hello").await;
+    read_until(&mut view(&base, &id).await, "ready").await;
+    for m in ["MODE_QUIET", "MODE_ASSISTANT"] {
+        let (status, r) = call(&base, "SettingsService/SetMode", json!({ "mode": m })).await;
+        assert_eq!(status, 200, "{r}");
+    }
+    until_resumed(&base, &id).await;
+}
+
+/// Switches sent together take effect one at a time: whatever order they land in, the session Quiet mode paused runs
+/// again when the last word is Assistant mode.
+#[tokio::test(flavor = "multi_thread")]
+async fn quiet_mode_overlapping_switches_end_in_the_last_mode() {
+    pty_or_skip!();
+    let (dir, base) = setup().await;
+    let id = start_issue(&base, dir.path()).await;
+    read_until(&mut view(&base, &id).await, "ready").await;
+    for _ in 0..3 {
+        let set = |m: &'static str| {
+            let base = base.clone();
+            async move { call(&base, "SettingsService/SetMode", json!({ "mode": m })).await }
+        };
+        let (a, b) = tokio::join!(set("MODE_QUIET"), set("MODE_ASSISTANT"));
+        assert_eq!((a.0, b.0), (200, 200), "{} {}", a.1, b.1);
+    }
+    let (status, r) = call(
+        &base,
+        "SettingsService/SetMode",
+        json!({ "mode": "MODE_ASSISTANT" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    let r = session_until(&base, &id, |s| s["state"] == "running").await;
+    assert_eq!(r["state"], "running", "{r}");
 }

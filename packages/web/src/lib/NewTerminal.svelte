@@ -8,10 +8,13 @@
 	import { ConnectError } from '@connectrpc/connect';
 	import { terminal } from './api.ts';
 	import { btn, seg, segItem, TextField } from '@anvil/design-system';
+	import { assistant } from './mode.svelte.ts';
 
 	let { cwd, onstarted, oncancel }: { cwd: string; onstarted: (id: string) => void; oncancel?: () => void } = $props();
 
-	let kind = $state('claude');
+	let picked = $state('claude');
+	// Quiet mode offers a shell only; the reader's pick comes back with Assistant mode.
+	const kind = $derived(assistant() ? picked : 'shell');
 	let prompt = $state('');
 	let resume = $state('');
 	let busy = $state(false);
@@ -48,8 +51,8 @@
 	<!-- The CLI: a segmented switch over radios (the keyboard and labels work as a radio group's). -->
 	<fieldset class="{seg} self-start">
 		<legend class="sr-only">Run</legend>
-		{#each [['claude', 'Claude Code'], ['pi', 'pi'], ['shell', 'Shell']] as [value, text] (value)}
-			<label class={choice}><input class="absolute inset-0 cursor-pointer opacity-0" type="radio" name="kind" {value} bind:group={kind} />{text}</label>
+		{#each assistant() ? [['claude', 'Claude Code'], ['pi', 'pi'], ['shell', 'Shell']] : [['shell', 'Shell']] as [value, text] (value)}
+			<label class={choice}><input class="absolute inset-0 cursor-pointer opacity-0" type="radio" name="kind" {value} checked={kind === value} onchange={() => (picked = value)} />{text}</label>
 		{/each}
 	</fieldset>
 	{#if kind !== 'shell'}
@@ -64,7 +67,7 @@
 	<div class="flex items-center gap-2">
 		<span
 			class="mr-auto min-w-0 truncate text-[length:var(--type-caption)] text-muted-foreground"
-			title="Runs in {cwd} as you, with your own skills, plugins and MCP servers{kind === 'shell' ? '' : ", plus Anvil's tools (issues, CI)"}. Model calls it makes are not in Anvil's model queue."
+			title="Runs in {cwd} as you, with your own skills, plugins and MCP servers{kind === 'shell' ? '.' : ", plus Anvil's tools (issues, CI). Model calls it makes are not in Anvil's model queue."}"
 			>Runs in {cwd.split('/').filter(Boolean).pop()} as you</span
 		>
 		{#if kind !== 'shell' && !asking && !resume.trim()}

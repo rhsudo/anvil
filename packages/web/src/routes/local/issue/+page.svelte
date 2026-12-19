@@ -10,7 +10,10 @@
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
 	import { showInDock } from '#lib/terminals.svelte.ts';
-	import { goal, issue as issues, settings, work } from '#lib/api.ts';
+	import { goal, issue as issues, local, settings, work } from '#lib/api.ts';
+	import { issuePrHref } from '#lib/prLinks.ts';
+	import { prParams } from '#lib/links.ts';
+	import type { LocalPrItem } from '../../../client/anvil/v1/local_pb.ts';
 	import { agentKey, agentLabel, type AgentLike } from '#lib/agents.ts';
 	import { WorkState } from '../../../client/anvil/v1/work_pb.ts';
 	import type { Goal } from '../../../client/anvil/v1/goal_pb.ts';
@@ -22,6 +25,7 @@
 	import Editor from '#lib/Editor.svelte';
 	import { fences } from '#lib/diagrams/fences.ts';
 	import { IssueGrooming, TicketDecision, type GetIssueResponse, type Issue, type IssueEvent } from '../../../client/anvil/v1/issue_pb.ts';
+	import { assistant } from '#lib/mode.svelte.ts';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	let got = $state<GetIssueResponse>();
@@ -186,6 +190,22 @@
 		}
 	}
 
+	// Start work by hand: a worktree on a new branch, a shell there (shown in the dock), the issue in progress.
+	const workable = $derived(!!got?.issue && (got.issue.progress === 'saved' || got.issue.progress === 'filed') && (got.issue.state === 'open' || got.issue.state === 'in_progress'));
+	let working = $state(false);
+	async function startWork() {
+		working = true;
+		error = '';
+		try {
+			const r = await issues.startWork({ id });
+			showInDock(r.sessionId);
+		} catch (e) {
+			error = ConnectError.from(e).rawMessage;
+		} finally {
+			working = false;
+		}
+	}
+
 	// Where this issue is in its repository's work queue: 0 running, 1 next, …; -1 not queued.
 	let place = $state(-1);
 	let queuedOneShot = $state(false);
@@ -321,10 +341,25 @@
 	}
 
 	let prUrl = $state('');
-	async function linkPr() {
+	/** The repository's open Local PRs not linked yet, read when Link PR opens. */
+	let localPrs = $state<LocalPrItem[]>([]);
+	async function openLinking() {
+		linking = !linking;
+		prUrl = '';
+		localPrs = [];
+		if (!linking || !got?.issue) return;
+		try {
+			const linked = new Set(got.links.map((l) => l.url));
+			localPrs = (await local.listLocalPrs({ path: got.issue.cwd })).prs.filter((p) => !linked.has(p.url));
+		} catch (e) {
+			error = ConnectError.from(e).rawMessage;
+		}
+	}
+	const prPage = (repo: string, n: bigint) => resolve('/pr/[owner]/[repo]/[index]', prParams(repo, n));
+	async function linkPr(url = prUrl) {
 		error = '';
 		try {
-			await issues.linkIssuePr({ id, url: prUrl });
+			await issues.linkIssuePr({ id, url });
 			prUrl = '';
 			linking = false;
 		} catch (e) {
@@ -403,8 +438,9 @@
 					<PanelSection title="Properties" id="issue.properties">
 						<IssueActions issue={i} onchange={(x: Issue) => { if (got) got.issue = x; }} />
 						{#if i.state}<IssueState issue={i} />{/if}
+						{#if workable}<button type="button" class="{btn('default')} w-fit" disabled={working} onclick={startWork} title="A worktree on a new branch for this issue, with a shell there">Start work</button>{/if}
 					</PanelSection>
-					{#if goals.length || startable}
+					{#if (goals.length || startable) && assistant()}
 						<PanelSection title="Goal" id="issue.goal" count={goals.length || undefined}>
 							<section aria-label="Goal" class="flex flex-col gap-2">
 								{#each goals as g (g.id)}
@@ -422,12 +458,19 @@
 						<section aria-label="Pull requests" role="group" class="flex flex-col gap-2">
 							<ul class="m-0 flex list-none flex-wrap items-center gap-1.5 pl-0">
 								{#each got.links as l (l.url)}
-									<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- the PR on Forgejo -->
-									<li data-testid="issue-link"><a class="{tag} hover:bg-accent hover:underline" href={l.url} target="_blank" rel="noreferrer">{l.repo}#{l.number} ↗</a></li>
+									<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- issuePrHref resolves the route -->
+									<li data-testid="issue-link"><a class="{tag} hover:bg-accent hover:underline" href={issuePrHref(l, prPage, resolve('/local/pr'))}>{l.url.startsWith('local:') ? 'Local PR' : l.repo}#{l.number}</a></li>
 								{/each}
-								<li><button type="button" class={btn('ghost')} aria-pressed={linking} onclick={() => ((linking = !linking), (prUrl = ''))}>+ Link PR</button></li>
+								<li><button type="button" class={btn('ghost')} aria-pressed={linking} onclick={openLinking}>+ Link PR</button></li>
 							</ul>
 							{#if linking}
+								{#if localPrs.length}
+									<ul class="m-0 flex list-none flex-col gap-1 pl-0" aria-label="Open Local PRs">
+										{#each localPrs as p (p.url)}
+											<li><button type="button" class="{btn('ghost')} w-full justify-start" data-testid="local-pr-choice" onclick={() => linkPr(p.url)}>#{p.number} {p.title} <span class="text-muted-foreground">{p.head}</span></button></li>
+										{/each}
+									</ul>
+								{/if}
 								<form
 									class="flex flex-wrap gap-2"
 									onsubmit={(e) => {
@@ -435,7 +478,7 @@
 										void linkPr();
 									}}
 								>
-									<input class="{input} w-full" aria-label="Pull request url" placeholder="The PR's page on Forgejo. The issue closes when all its PRs have merged." bind:value={prUrl} {@attach (el: HTMLInputElement) => el.focus()} />
+									<input class="{input} w-full" aria-label="Pull request url" placeholder="A Local PR above, or a PR's page on Forgejo. The issue closes when all its PRs have merged." bind:value={prUrl} {@attach (el: HTMLInputElement) => el.focus()} />
 									<button type="submit" class={btn('primary')} disabled={!prUrl.trim()}>Link PR</button>
 									<button type="button" class={btn('ghost')} onclick={() => ((linking = false), (prUrl = ''))}>Cancel</button>
 								</form>
@@ -450,7 +493,7 @@
 					{#if (i.progress === 'saved' || i.progress === 'filed') && (i.state === 'open' || i.state === 'in_progress')}
 						<PanelSection title="Queue" id="issue.queue">
 							<div class="flex flex-col gap-2.5" role="group" aria-label="Queue">
-								{#if place >= 0}<a data-testid="queued" class="{caption} hover:text-foreground" href={resolve('/work')}>{place === 0 ? 'Running from the work queue' : `Queued: ${place === 1 ? 'next' : `number ${place}`} in its repository`}{queuedOneShot ? ', as a one-shot' : ''}</a>{/if}
+								{#if place >= 0}<a data-testid="queued" class="{caption} hover:text-foreground" href={resolve('/work')}>{place === 0 ? 'Running from the work queue' : `Queued: ${place === 1 ? 'next' : `number ${place}`} in its repository`}{queuedOneShot && assistant() ? ', as a one-shot' : ''}</a>{/if}
 								{#if i.ready && GROOMED[i.groomed]}<p class="m-0 {caption}" data-testid="issue-groomed">Ready for work: {GROOMED[i.groomed]}</p>{/if}
 								<!-- A queued item stays queued when its mark is cleared. -->
 								<div class="flex flex-wrap items-center gap-1.5">
@@ -459,7 +502,7 @@
 										<button type="button" class={btn('secondary')} onclick={() => enqueue(false)}>Queue</button>
 										<button type="button" class={btn('ghost')} onclick={() => enqueue(true)}>Queue next</button>
 										<!-- A goal set up already runs as it is when its turn comes. -->
-										{#if !live}<button type="button" class={btn('ghost')} title="One group, no interview or facts" onclick={() => enqueue(false, true)}>Queue as one-shot</button>{/if}
+										{#if !live && assistant()}<button type="button" class={btn('ghost')} title="One group, no interview or facts" onclick={() => enqueue(false, true)}>Queue as one-shot</button>{/if}
 									{/if}
 									{#if i.ready}<button type="button" class={btn('ghost')} title="Only an issue marked ready can be queued" onclick={() => markReady(false)}>Not ready</button>{/if}
 								</div>
@@ -481,10 +524,12 @@
 										}}>I merge this one</Checkbox
 									>
 									<!-- A running item's agent is set; a pool run clears the pick. -->
-									<div class="grid min-h-8 grid-cols-[76px_minmax(0,1fr)] items-center gap-x-3">
-										<span class={propLabel}>Agent</span>
-										<SelectField ariaLabel="Agent" quiet disabled={place === 0} value={picked ? agentKey(picked) : ''} options={[{ value: '', label: "The pool's turn" }, ...agentOptions]} onchange={pickAgent} />
-									</div>
+									{#if assistant()}
+										<div class="grid min-h-8 grid-cols-[76px_minmax(0,1fr)] items-center gap-x-3">
+											<span class={propLabel}>Agent</span>
+											<SelectField ariaLabel="Agent" quiet disabled={place === 0} value={picked ? agentKey(picked) : ''} options={[{ value: '', label: "The pool's turn" }, ...agentOptions]} onchange={pickAgent} />
+										</div>
+									{/if}
 								{/if}
 							</div>
 						</PanelSection>

@@ -18,8 +18,9 @@
 	import GroupSteps from '#lib/GroupSteps.svelte';
 	import Stats from '#lib/Stats.svelte';
 	import { STAGE_TONES, STAGE_WORDS } from '#lib/goalStages.ts';
-	import { btn, Copyable, fieldLabel, IconButton, PanelSection, pill, PRTabs, SegmentedControl, SplitButton, tag, toneText, toolbar, toolbarSpacer, type Tone } from '@anvil/design-system';
+	import { btn, Copyable, EmptyState, fieldLabel, IconButton, PanelSection, pill, PRTabs, SegmentedControl, SplitButton, tag, toneText, toolbar, toolbarSpacer, type Tone } from '@anvil/design-system';
 	import Editor from '#lib/Editor.svelte';
+	import { assistant, mode } from '#lib/mode.svelte.ts';
 	import type { GetGoalResponse, GoalGroupCounts } from '../../../client/anvil/v1/goal_pb.ts';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
@@ -231,6 +232,7 @@
 
 <svelte:head><title>{g?.title ?? 'Goal'} · Anvil</title></svelte:head>
 
+{#if assistant()}
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)]">
 	<!-- A breadcrumb bar, as on the issue page: the title is the page's own heading, below; the goal's actions at its right. -->
 	<div class={toolbar}>
@@ -575,3 +577,6 @@
 		{/if}
 	</div>
 </div>
+{:else if mode.known}
+	<EmptyState title="Goals are hidden in Quiet mode." text="They are kept, and show again in Assistant mode." />
+{/if}

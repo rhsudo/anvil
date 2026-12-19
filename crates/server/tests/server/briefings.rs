@@ -311,3 +311,22 @@ async fn with_no_model_saved_anywhere_briefings_use_pis_first_model() {
     assert_eq!(row(&v, 1)["briefing"]["model"], "local/fast");
     assert_eq!(v["daily"]["model"], "local/fast");
 }
+
+#[tokio::test]
+async fn going_quiet_stops_a_briefing_run() {
+    let s = setup(None, &[("FAKE_PI_DELAY_MS", "1500")]).await;
+    s.briefings.brief_all().await.unwrap();
+    s.a.snapshot(|v| running(v) && row(v, 1)["briefing"]["status"] == "generating")
+        .await;
+    let (status, r) = call(
+        &s.a.base,
+        "SettingsService/SetMode",
+        json!({"mode": "MODE_QUIET"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{r}");
+    let v = s.a.snapshot(|v| !running(v)).await;
+    assert!(row(&v, 1)["briefing"].is_null(), "{}", row(&v, 1));
+    assert!(row(&v, 2)["briefing"].is_null(), "{}", row(&v, 2));
+    assert!(v["daily"].is_null());
+}

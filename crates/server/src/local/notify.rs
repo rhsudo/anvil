@@ -412,6 +412,10 @@ impl NotifyServer {
                 me.send_after(Duration::ZERO, Info::Flush);
             }
         }
+        // A linked PR merged on a forge closes its issue here, without its page open.
+        if let Err(e) = self.issues.check_open_links().await {
+            eprintln!("anvil: checking the issues' linked PRs failed: {e:?}");
+        }
         if let Err(e) = self.tell_contact(me).await {
             eprintln!("anvil: telling the point of contact what waits failed: {e:?}");
         }

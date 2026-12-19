@@ -149,8 +149,11 @@ pub async fn start_actors_with(
         Handle::<QueueActor>::new(),
         Handle::<PrActor>::new(),
     );
+    // The mode as stored, before any server starts: the supervisor's first tick already sees Quiet mode.
+    let mode = actors::mode(&pool).await.map_err(|e| format!("{e:?}"))?;
+    let (mode_tx, mode_rx) = tokio::sync::watch::channel(mode);
     // rest_for_one, in dependency order: everything after the bus publishes on it, and the PR server asks the queue.
-    let terminals = local::terminals::Terminals::new(pool.clone())?;
+    let terminals = local::terminals::Terminals::new(pool.clone())?.with_mode(mode_rx.clone());
     let board = local::proposals::Board::default();
     let session_tools = local::session_tools::SessionTools::default();
     let ledger = local::ledger::Ledger::default();
@@ -173,7 +176,8 @@ pub async fn start_actors_with(
         .to_path_buf();
     let agent = ai::agent::Agent::new(ai::agent::PiConfig::new(
         &dirs::data_dir().unwrap_or_default().join("anvil"),
-    ));
+    ))
+    .with_mode(mode_rx);
     let briefings =
         ai::briefings::Briefings::new(pool.clone(), agent.clone(), pr.clone(), queue.clone());
     let ai_reviews = ai::review::AiReviews::new(
@@ -189,7 +193,7 @@ pub async fn start_actors_with(
         ROOT_FLAGS,
         vec![
             ChildSpec::worker("event_bus", &bus, tick_every),
-            ChildSpec::worker("settings", &settings, pool.clone()),
+            ChildSpec::worker("settings", &settings, (pool.clone(), mode_tx)),
             // Local PRs start later: the forges hold their handle, made above.
             ChildSpec::worker(
                 "forges",
@@ -203,8 +207,8 @@ pub async fn start_actors_with(
                 &local_checks,
                 (pool.clone(), inbox.clone(), data_dir.clone()),
             ),
-            // Before the queue, whose first sync reads it. It holds the queue's and Goals' handles, made above, and
-            // calls them only on a change or a merge, once they run.
+            // Before the queue, whose first sync reads it. It holds the queue's, Goals' and Issues' handles, made above,
+            // and calls them only on a change, a create or a merge, once they run.
             ChildSpec::worker(
                 "local_prs",
                 &local_prs,
@@ -213,6 +217,7 @@ pub async fn start_actors_with(
                     goals.clone(),
                     queue.clone(),
                     local_checks.clone(),
+                    issues.clone(),
                 ),
             ),
             agent.child_spec(),
@@ -329,6 +334,11 @@ pub fn app(actors: &Actors) -> Router {
         queue: actors.queue.clone(),
         agent: actors.agent.clone(),
         session_tools: actors.session_tools.clone(),
+        terminals: actors.terminals.clone(),
+        ai_reviews: actors.ai_reviews.clone(),
+        guides: actors.guides.clone(),
+        briefings: actors.briefings.clone(),
+        switching: Default::default(),
     })
     .register(connect);
     let connect = Arc::new(rpc::AuthSvc {
@@ -378,6 +388,7 @@ pub fn app(actors: &Actors) -> Router {
         goals: actors.goals.clone(),
         inbox: actors.inbox.clone(),
         notify: actors.notify.clone(),
+        terminals: actors.terminals.clone(),
     })
     .register(connect);
     let connect = Arc::new(rpc::ItsaplanSvc {
@@ -399,6 +410,14 @@ pub fn app(actors: &Actors) -> Router {
     .register(connect);
     let connect = Arc::new(rpc::IssueSvc {
         issues: actors.issues.clone(),
+        terminals: actors.terminals.clone(),
+        data: actors
+            .pool
+            .connect_options()
+            .get_filename()
+            .parent()
+            .unwrap_or(Path::new("."))
+            .to_path_buf(),
     })
     .register(connect);
     let connect = Arc::new(rpc::WorkbenchSvc {

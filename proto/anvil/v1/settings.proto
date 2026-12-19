@@ -11,6 +11,40 @@ service SettingsService {
   // Installs the missing ones, or with `update` updates every one, each with its project's documented commands.
   // Refused while a run is going; answers when the run is done.
   rpc RunSessionTools(RunSessionToolsRequest) returns (RunSessionToolsResponse);
+  // Assistant or Quiet mode (AI off), kept by the server. Unspecified is refused.
+  rpc SetMode(SetModeRequest) returns (SetModeResponse);
+  // What going quiet would pause (running Claude Code and pi sessions) and stop (running and waiting model calls), for
+  // the toggle's confirmation.
+  rpc PreviewQuiet(PreviewQuietRequest) returns (PreviewQuietResponse);
+}
+
+message PreviewQuietRequest {}
+
+message PreviewQuietResponse {
+  repeated QuietItem pause = 1;
+  repeated QuietItem stop = 2;
+}
+
+// One thing going quiet pauses or stops.
+message QuietItem {
+  // A session's id, or a chat's; empty for another model call.
+  string id = 1;
+  string label = 2;
+}
+
+// Assistant mode runs AI on request; Quiet mode starts no model or agent, whoever asks.
+enum Mode {
+  MODE_UNSPECIFIED = 0;
+  MODE_ASSISTANT = 1;
+  MODE_QUIET = 2;
+}
+
+message SetModeRequest {
+  Mode mode = 1;
+}
+
+message SetModeResponse {
+  Settings settings = 1;
 }
 
 message Settings {
@@ -38,6 +72,8 @@ message Settings {
   // The CLI and model a group's review session runs (.ai/review-session.md): pi by default; an empty model is Settings
   // › AI's for pi, the CLI's own default for Claude Code. Unset in an update: left as it is.
   Agent review_session = 12;
+  // Assistant (the default) or Quiet mode. Read only here: SetMode changes it, UpdateSettings ignores it.
+  Mode mode = 13;
 }
 // How long one AI review (a PR's, a folder's or a group's at finish) may run before Anvil ends it, in minutes; 0 means
 // the default, 120.

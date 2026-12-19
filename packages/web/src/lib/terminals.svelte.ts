@@ -5,6 +5,7 @@ import { terminal } from './api.ts';
 import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 import { proposals } from './issues.svelte.ts';
 import { inboxList } from './inbox.svelte.ts';
+import { applyMode } from './mode.svelte.ts';
 import { detach, insert, keepsTab, newTab, parseTabs, sessionsOf, settle, type Side, type Tab } from './consoleLayout.ts';
 
 export const sessions = $state({
@@ -27,6 +28,7 @@ export async function watchTerminals(signal: AbortSignal) {
 				inboxList.waiting = r.inbox?.waiting ?? 0;
 				inboxList.steps = r.inbox?.steps ?? [];
 				inboxList.ci = r.inbox?.ci ?? [];
+				applyMode(r.mode);
 			}
 		} catch {
 			if (signal.aborted) return;
@@ -199,8 +201,9 @@ export function separate(session: string) {
 export const dismissable = (s: { running: boolean; state: string }) => !s.running && (!s.state || s.state === 'closed' || s.state === 'cancelled');
 
 /** Dismisses every dismissable session; the first refusal is thrown. */
-export async function dismissEnded() {
-	const failed = (await Promise.allSettled(sessions.list.filter(dismissable).map((s) => terminal.dismissTerminal({ id: s.id })))).find((r) => r.status === 'rejected');
+/** Dismisses the ended sessions of `list` (the console's: in Quiet mode, shells only). */
+export async function dismissEnded(list = sessions.list) {
+	const failed = (await Promise.allSettled(list.filter(dismissable).map((s) => terminal.dismissTerminal({ id: s.id })))).find((r) => r.status === 'rejected');
 	if (failed) throw failed.reason;
 }
 

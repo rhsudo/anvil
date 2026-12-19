@@ -189,6 +189,19 @@ pub struct Shared {
     /// Anvil's CLI directories and MCP token, for purpose sessions.
     cli: CliDirs,
     list: watch::Sender<WatchTerminalsResponse>,
+    /// Quiet mode refuses every agent start and relaunch (Settings' pushed copy; never written here).
+    mode: watch::Receiver<crate::actors::Mode>,
+}
+
+impl Shared {
+    fn quiet(&self) -> bool {
+        *self.mode.borrow() == crate::actors::Mode::Quiet
+    }
+}
+
+/// The refusal of an agent start or relaunch in Quiet mode.
+fn quiet_refusal() -> AppError {
+    AppError::Precondition(crate::actors::QUIET_REFUSAL.into())
 }
 
 /// The terminal sessions: a cheap handle to the `terminals` server and what never changes.
@@ -228,11 +241,38 @@ impl Terminals {
                 socket,
                 cli,
                 list: watch::channel(WatchTerminalsResponse::default()).0,
+                mode: watch::channel(crate::actors::Mode::Assistant).1,
             }),
             server: Handle::new(),
             sessions: Handle::new(),
             sup: Handle::new(),
         })
+    }
+
+    /// The same handle, following the mode Settings pushes. Called once, right after `new`, before any clone.
+    pub fn with_mode(mut self, mode: watch::Receiver<crate::actors::Mode>) -> Self {
+        Arc::get_mut(&mut self.shared)
+            .expect("with_mode before the handle is cloned")
+            .mode = mode;
+        self
+    }
+
+    /// The mode Settings pushes, for a stream that carries it.
+    pub fn mode(&self) -> watch::Receiver<crate::actors::Mode> {
+        self.shared.mode.clone()
+    }
+
+    /// Whether Anvil is in Quiet mode now.
+    pub fn is_quiet(&self) -> bool {
+        self.shared.quiet()
+    }
+
+    /// Refused in Quiet mode, saying so: no agent starts.
+    pub fn refuse_quiet(&self) -> Result<(), AppError> {
+        match self.is_quiet() {
+            true => Err(quiet_refusal()),
+            false => Ok(()),
+        }
     }
 
     /// `terminals_sup`: the sessions supervisor first, since the server starts its children.
@@ -489,6 +529,16 @@ impl Terminals {
     pub async fn restart_helper(&self) -> Result<(), AppError> {
         self.server.send(RestartHelper).await.map_err(down)
     }
+
+    /// Going quiet: pauses every running agent session, marked so `quiet_resume` relaunches it. Shells keep running.
+    pub async fn quiet_pause(&self) -> Result<(), AppError> {
+        self.server.send(QuietPause).await.map_err(down)?
+    }
+
+    /// Back in Assistant mode: relaunches only what `quiet_pause` paused.
+    pub async fn quiet_resume(&self) -> Result<(), AppError> {
+        self.server.send(QuietResume).await.map_err(down)?
+    }
 }
 
 async fn command(pool: &SqlitePool, kind: Kind) -> Result<String, sqlx::Error> {
@@ -527,6 +577,8 @@ pub struct Running(pub String);
 pub struct ActivityOf(pub String);
 pub struct SyncNow;
 pub struct RestartHelper;
+pub struct QuietPause;
+pub struct QuietResume;
 
 // Every call may wait on the helper, whose requests have their own timeouts (`request_at`), or on a call queued behind
 // one that does.
@@ -542,6 +594,8 @@ requests!(TerminalsServer, Call {
     ActivityOf => Option<Activity>, timeout = INFINITY;
     SyncNow => (), timeout = INFINITY;
     RestartHelper => (), timeout = INFINITY;
+    QuietPause => Result<(), AppError>, timeout = INFINITY;
+    QuietResume => Result<(), AppError>, timeout = INFINITY;
 });
 
 /// A supervised session's worker asks for its CLI: adopted if it runs, else its conversation is resumed.
@@ -659,6 +713,22 @@ impl HandleCall<StopAll> for TerminalsServer {
     }
 }
 
+impl HandleCall<QuietPause> for TerminalsServer {
+    async fn handle_call(&mut self, _: QuietPause, _: &Ctx<Self>) -> Reply<Self, QuietPause> {
+        let r = self.quiet_pause().await;
+        self.publish().await;
+        Reply::now(r)
+    }
+}
+
+impl HandleCall<QuietResume> for TerminalsServer {
+    async fn handle_call(&mut self, _: QuietResume, me: &Ctx<Self>) -> Reply<Self, QuietResume> {
+        let r = self.quiet_resume(me).await;
+        self.publish().await;
+        Reply::now(r)
+    }
+}
+
 impl HandleCall<Dismiss> for TerminalsServer {
     async fn handle_call(&mut self, Dismiss(id): Dismiss, _: &Ctx<Self>) -> Reply<Self, Dismiss> {
         Reply::now(self.dismiss(&id).await)
@@ -772,6 +842,10 @@ impl TerminalsServer {
                     if let Err(e) = self.supervise(me).await {
                         eprintln!("anvil: supervising terminal sessions failed: {e}");
                     }
+                    // What a quick Quiet → Assistant switch found still dying is relaunched once its exit is in.
+                    if let Err(e) = self.relaunch_quiet_paused(me).await {
+                        eprintln!("anvil: relaunching sessions after Quiet mode failed: {e:?}");
+                    }
                 }
                 Ok(false) => {}
                 Err(e) => eprintln!("anvil: updating terminal sessions failed: {e}"),
@@ -795,6 +869,10 @@ impl TerminalsServer {
     /// Supervises every running purpose session that is not yet (after an Anvil restart, or one that gave up
     /// meanwhile). Its worker then asks for its CLI (`Ensure`).
     async fn supervise(&mut self, me: &Ctx<Self>) -> Result<(), sqlx::Error> {
+        // Quiet mode: nothing relaunches; Assistant mode's next tick picks them up.
+        if self.shared.quiet() {
+            return Ok(());
+        }
         let running: Vec<String> = sqlx::query_scalar(
             "SELECT id FROM terminals WHERE purpose != '' AND state = 'running'",
         )
@@ -858,6 +936,10 @@ impl TerminalsServer {
             // Ended meanwhile, or waiting for the reader to restart the helper.
             return Ok(());
         }
+        // Quiet mode: left down, never counted as a crash.
+        if self.shared.quiet() && !self.live.contains_key(id) {
+            return Ok(());
+        }
         let result = if self.live.contains_key(id) {
             Ok(())
         } else {
@@ -914,9 +996,92 @@ impl TerminalsServer {
         Ok(())
     }
 
+    /// Going quiet: every running purpose session is paused, every running ordinary agent session hung up on, each
+    /// marked as Quiet mode's so Assistant mode relaunches it. Shells keep running.
+    async fn quiet_pause(&mut self) -> Result<(), AppError> {
+        let purpose: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM terminals WHERE purpose != '' AND state = 'running'",
+        )
+        .fetch_all(&self.shared.pool)
+        .await?;
+        let mut ordinary = vec![];
+        for id in self.live.keys() {
+            let row: Option<(String, String)> =
+                sqlx::query_as("SELECT kind, purpose FROM terminals WHERE id = ?")
+                    .bind(id)
+                    .fetch_optional(&self.shared.pool)
+                    .await?;
+            if let Some((kind, p)) = row
+                && p.is_empty()
+                && Kind::parse(&kind).is_some_and(|k| k != Kind::Shell)
+            {
+                ordinary.push(id.clone());
+            }
+        }
+        for id in purpose.iter().chain(&ordinary) {
+            sqlx::query("UPDATE terminals SET quiet_paused = 1 WHERE id = ?")
+                .bind(id)
+                .execute(&self.shared.pool)
+                .await?;
+        }
+        for id in &purpose {
+            if let Err(e) = self.end(id, "paused").await {
+                eprintln!("anvil: pausing session {id} for Quiet mode failed: {e:?}");
+            }
+        }
+        for id in &ordinary {
+            if let Err(e) = self.kill(id).await {
+                eprintln!("anvil: stopping session {id} for Quiet mode failed: {e:?}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Back in Assistant mode: what Quiet mode paused or stopped is relaunched; a session paused, cancelled or closed
+    /// by the reader meanwhile stays as it is.
+    async fn quiet_resume(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
+        self.relaunch_quiet_paused(me).await
+    }
+
+    /// Relaunches each row Quiet mode marked, clearing its mark once handled. An ordinary session still dying (its
+    /// exit not yet recorded by a sync round) keeps the mark: the next round's pass relaunches it.
+    async fn relaunch_quiet_paused(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
+        if self.shared.quiet() {
+            return Ok(());
+        }
+        let rows: Vec<(String, String, Option<String>, Option<i64>)> = sqlx::query_as(
+            "SELECT id, purpose, state, ended_ms FROM terminals WHERE quiet_paused = 1",
+        )
+        .fetch_all(&self.shared.pool)
+        .await?;
+        for (id, purpose, state, ended) in rows {
+            let dying = purpose.is_empty() && (ended.is_none() || self.live.contains_key(&id));
+            if dying {
+                continue;
+            }
+            sqlx::query("UPDATE terminals SET quiet_paused = 0 WHERE id = ?")
+                .bind(&id)
+                .execute(&self.shared.pool)
+                .await?;
+            let r = match (purpose.is_empty(), state.as_deref()) {
+                (false, Some("paused")) => self.resume_purpose(&id, me).await,
+                (true, _) => self.respawn(&id).await,
+                _ => Ok(()),
+            };
+            if let Err(e) = r {
+                eprintln!("anvil: relaunching session {id} after Quiet mode failed: {e:?}");
+            }
+        }
+        Ok(())
+    }
+
     /// Resumes a paused session: supervised again, and its CLI started here so a failure reaches the reader (the
     /// worker's own `Ensure` then finds it running).
     async fn resume_purpose(&mut self, id: &str, me: &Ctx<Self>) -> Result<(), AppError> {
+        // Before `running` is set: a refused resume leaves the row as it was. Purpose sessions are all agents.
+        if self.shared.quiet() {
+            return Err(quiet_refusal());
+        }
         self.set_state(id, "running").await?;
         if !self.supervised.contains_key(id) {
             self.supervise_one(id.to_owned(), me).await;
@@ -1219,6 +1384,9 @@ impl TerminalsServer {
         );
         let kind = Kind::parse(kind)
             .ok_or_else(|| AppError::Invalid(format!("Unknown terminal kind: {kind}")))?;
+        if kind != Kind::Shell && self.shared.quiet() {
+            return Err(quiet_refusal());
+        }
         if purpose != Purpose::Ordinary && kind == Kind::Shell {
             return Err(AppError::Invalid(
                 "A shell cannot run a New issue, goal setup, plan, group, review or repository session.".into(),
@@ -1401,6 +1569,9 @@ impl TerminalsServer {
             return Err(AppError::Precondition(format!("Its folder is gone: {cwd}")));
         }
         let kind = Kind::parse(&kind).unwrap_or(Kind::Shell);
+        if kind != Kind::Shell && self.shared.quiet() {
+            return Err(quiet_refusal());
+        }
         let purpose = Purpose::parse(&purpose)
             .ok_or_else(|| AppError::Invalid(format!("Unknown purpose: {purpose}")))?;
         let command = command(&self.shared.pool, kind).await?;

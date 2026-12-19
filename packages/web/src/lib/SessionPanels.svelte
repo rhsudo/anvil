@@ -16,6 +16,7 @@
 	import GroupSteps from './GroupSteps.svelte';
 	import IssueActions from './IssueActions.svelte';
 	import { proposals } from './issues.svelte.ts';
+	import { assistant } from './mode.svelte.ts';
 	import type { Issue } from '../client/anvil/v1/issue_pb.ts';
 	import type { TerminalSession } from '../client/anvil/v1/terminal_pb.ts';
 
@@ -104,7 +105,8 @@
 	}
 </script>
 
-{#if proposal || steps || approved}
+<!-- Quiet mode: no agent's proposal or step shows; they are kept, and show again in Assistant mode. -->
+{#if (proposal || steps || approved) && assistant()}
 	<div
 		bind:this={box}
 		class={fill

@@ -499,7 +499,8 @@ test('a PR linked on the issue page closes the issue when it merges', async ({ p
 		await expect(page.getByRole('alert').filter({ hasText: 'Not a pull request on' })).toBeVisible();
 		await page.getByLabel('Pull request url').fill(`${forge}/rh/anvil/pulls/5`);
 		await page.getByRole('button', { name: 'Link PR', exact: true }).click();
-		await expect(page.getByTestId('issue-link')).toHaveText('rh/anvil#5 ↗');
+		await expect(page.getByTestId('issue-link')).toHaveText('rh/anvil#5');
+		await expect(page.getByTestId('issue-link').getByRole('link')).toHaveAttribute('href', /\/pr\/rh\/anvil\/5$/);
 		await expect(page.getByTestId('timeline-entry').filter({ hasText: 'linked PR #5' })).toContainText('You');
 
 		prMerged = true;

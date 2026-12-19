@@ -68,6 +68,8 @@ async fn settings_survive_reopening_the_database() {
             ..Default::default()
         }
         .into(),
+        // Assistant mode unless SetMode says otherwise.
+        mode: anvil_server::proto::anvil::v1::Mode::MODE_ASSISTANT.into(),
         ..Default::default()
     };
 
@@ -195,7 +197,8 @@ async fn health_and_settings_over_http() {
         "reviewLimit": {"minutes": 120},
         "reviewSession": {"kind": "AGENT_KIND_PI"},
         "terminals": {},
-        "agents": {}
+        "agents": {},
+        "mode": "MODE_ASSISTANT"
     }});
     assert_eq!(
         call(&base, "SettingsService/UpdateSettings", set).await,

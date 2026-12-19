@@ -5,6 +5,7 @@ package anvil.v1;
 import "anvil/v1/goal.proto";
 import "anvil/v1/inbox.proto";
 import "anvil/v1/issue.proto";
+import "anvil/v1/settings.proto";
 
 // Terminal sessions in the Local tab: an agent CLI or a shell in a real PTY, run as the reader in a worktree, owned by
 // the `anvil pty` helper so they outlive an Anvil restart. This service lists and controls them; a session's bytes and resizes travel over the WebSocket at /terminal/{id}
@@ -98,6 +99,8 @@ message WatchTerminalsResponse {
   repeated Proposal proposals = 3;
   // The inbox (the same as InboxService.WatchInbox), carried here for the same reason.
   WatchInboxResponse inbox = 4;
+  // Quiet or Assistant mode (the same as Settings.mode), carried here so every window follows a switch live.
+  Mode mode = 5;
 }
 
 message StartTerminalRequest {

@@ -8,6 +8,7 @@ mod review;
 mod timings;
 mod work;
 
+pub(crate) use group::add_worktree;
 pub use group::finish::finish_group;
 pub(crate) use work::OPEN_PR_LIMIT;
 

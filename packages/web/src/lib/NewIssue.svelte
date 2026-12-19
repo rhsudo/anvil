@@ -11,6 +11,7 @@
 	import { issue, terminal } from './api.ts';
 	import Editor from './Editor.svelte';
 	import { btn, SegmentedControl, TextField } from '@anvil/design-system';
+	import { assistant } from './mode.svelte.ts';
 
 	let { cwd, onstarted, oncancel }: { cwd: string; onstarted: (id: string) => void; oncancel?: () => void } = $props();
 
@@ -26,6 +27,8 @@
 		idea: 'The idea, in your words. The agent asks the rest, one question at a time.'
 	};
 	let issueType = $state('bug');
+	// Quiet mode: no agent, so Save as written is the way, and nothing names one.
+	const placeholder = $derived(assistant() ? placeholders[issueType] : placeholders[issueType].replace(/ The agent .*$/, ''));
 	let problem = $state('');
 	// Save as written only: an agent writes its own title.
 	let title = $state('');
@@ -61,16 +64,20 @@
 
 <div class="flex flex-col gap-2" role="form" aria-label="New issue">
 	<SegmentedControl items={types} bind:value={issueType} label="Type" />
-	<TextField bind:value={title} label="Title" placeholder="Only for Save as written: an agent writes its own." />
-	<Editor bind:value={problem} label="The problem" placeholder={placeholders[issueType]} />
-	<p class="text-[length:var(--type-caption)] text-muted-foreground">
-		Runs in {cwd} with Anvil's own setup for the CLI (its issue skill and MCP tools). Nothing is saved or filed until you decide.
-	</p>
+	<TextField bind:value={title} label="Title" placeholder={assistant() ? 'Only for Save as written: an agent writes its own.' : 'The issue\'s title.'} />
+	<Editor bind:value={problem} label="The problem" {placeholder} />
+	{#if assistant()}
+		<p class="text-[length:var(--type-caption)] text-muted-foreground">
+			Runs in {cwd} with Anvil's own setup for the CLI (its issue skill and MCP tools). Nothing is saved or filed until you decide.
+		</p>
+	{/if}
 	{#if error}<p role="alert" class="text-[var(--ds-danger)]">{error}</p>{/if}
 	<div class="flex gap-2">
-		<button type="button" class={btn('primary')} disabled={busy || !problem.trim()} onclick={() => start('claude')}>Start with Claude Code</button>
-		<button type="button" class={btn()} disabled={busy || !problem.trim()} onclick={() => start('pi')}>Start with pi</button>
-		<button type="button" class={btn()} disabled={busy || !title.trim() || !problem.trim()} onclick={save}>Save as written</button>
+		{#if assistant()}
+			<button type="button" class={btn('primary')} disabled={busy || !problem.trim()} onclick={() => start('claude')}>Start with Claude Code</button>
+			<button type="button" class={btn()} disabled={busy || !problem.trim()} onclick={() => start('pi')}>Start with pi</button>
+		{/if}
+		<button type="button" class={btn(assistant() ? 'default' : 'primary')} disabled={busy || !title.trim() || !problem.trim()} onclick={save}>Save as written</button>
 		{#if oncancel}<button type="button" class={btn('ghost')} onclick={oncancel}>Cancel</button>{/if}
 	</div>
 </div>

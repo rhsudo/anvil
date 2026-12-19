@@ -2,6 +2,7 @@
 // groups, its column (board.ts) and what waits on the reader. Signed in to itsaplan, the reader's assigned issues in
 // linked projects join it: one Anvil works on carries its key and column, one it doesn't yet is a card of its own (an
 // inbox card, or done once itsaplan says completed or canceled) that opens the itsaplan issue.
+import { assistant } from './mode.svelte.ts';
 import { ConnectError } from '@connectrpc/connect';
 import { goal as goals, issue as issues, itsaplan } from './api.ts';
 import { NO_LANE, goalOf, laneOf, type Lane } from './board.ts';
@@ -110,13 +111,15 @@ export function boardCards() {
 			live: false,
 			corrections: 0
 		}));
-	return [...cards, ...untracked];
+	// Quiet mode hides goals: a goal with no issue of its own (a lane's) has no card then; it comes back in Assistant mode.
+	return [...(assistant() ? cards : cards.filter((c) => c.issue)), ...untracked];
 }
 export type Card = ReturnType<typeof boardCards>[number];
 
-/** Where a card opens: its goal, else its issue, else (an itsaplan issue Anvil has no issue for) itsaplan's. */
+/** Where a card opens: its goal (not in Quiet mode, which hides goals), else its issue, else (an itsaplan issue Anvil
+ * has no issue for) itsaplan's. */
 export const cardHref = (base: { goal: string; issue: string; itsaplan: string }, c: Card) =>
-	c.goal
+	c.goal && assistant()
 		? `${base.goal}?id=${encodeURIComponent(c.goal.id)}`
 		: c.issue || !c.itsaplan
 			? `${base.issue}?id=${encodeURIComponent(c.issue?.id ?? '')}`

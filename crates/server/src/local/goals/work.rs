@@ -18,6 +18,7 @@ use crate::proto::anvil::v1::{
     WorkItem, WorkRepository, WorkState,
 };
 use anvil_core::local::goal::{Owner, Progress};
+use anvil_core::local::issue::State as IssueState;
 use anvil_core::local::terminal::Kind;
 use tokio::sync::watch;
 
@@ -284,6 +285,9 @@ impl GoalsServer {
     /// Orchestration on (its point of contact's repository session, reused or started, keeps the queue filled) or off.
     /// Off also sets a Started queue to "Stop after the current goal"; on starts it (issue 2759b5fe).
     async fn set_orchestration(&self, cwd: &str, on: bool) -> Result<String, AppError> {
+        if on {
+            self.terminals.refuse_quiet()?;
+        }
         if !on {
             self.orchestration_off(cwd).await?;
             if self.control(cwd).await? == Control::Started {
@@ -1280,6 +1284,7 @@ impl HandleCall<goal::SetWorkControl> for GoalsServer {
         me: &Ctx<Self>,
     ) -> Reply<Self, goal::SetWorkControl> {
         let r = match Control::from_wire(m.control) {
+            Some(Control::Started) if self.terminals.is_quiet() => self.terminals.refuse_quiet(),
             Some(to) => match self.set_control(&m.cwd, to, &Actor::Reader).await {
                 // The reader stopping the queue stops its orchestration too (issue 2759b5fe).
                 Ok(()) if to != Control::Started => self.orchestration_off(&m.cwd).await,
@@ -1497,7 +1502,12 @@ impl GoalsServer {
     }
 
     async fn run_queue_once(&mut self, me: &Ctx<Self>) -> Result<(), AppError> {
+        self.drop_closed().await?;
         self.queue_follow_ups().await?;
+        // Quiet mode: nothing starts and nothing is finished as "couldn't start"; Assistant mode's next run goes on.
+        if self.terminals.is_quiet() {
+            return Ok(());
+        }
         let agents = crate::actors::agents(&self.pool).await?;
         let rows: Vec<RunningRow> = sqlx::query_as(
             "SELECT issue_id, lane_id, cwd, goal_id, agent, agent_kind, agent_model FROM work_queue WHERE state = ?",
@@ -2439,6 +2449,29 @@ impl GoalsServer {
         };
         ledger::record(&mut tx, &Actor::System("anvil"), change).await?;
         self.ledger.commit(tx).await
+    }
+
+    /// A queued issue closed meanwhile (its linked PR merged, or closed by hand) leaves the queue. A running one ends
+    /// through `settle`, so its session isn't hidden; one with a goal set up ahead waits for its turn, which cancels
+    /// that goal and says so in the inbox.
+    async fn drop_closed(&self) -> Result<(), AppError> {
+        let queued: Vec<String> = sqlx::query_scalar(
+            "SELECT issue_id FROM work_queue WHERE state = ? AND issue_id IS NOT NULL AND goal_id = ''",
+        )
+        .bind(Stage::Queued.as_str())
+        .fetch_all(&self.pool)
+        .await?;
+        for id in queued {
+            // An issue that can't be read stays queued: the next run reads it again.
+            let Ok(got) = self.issues.get(&id).await else {
+                continue;
+            };
+            let state = got.issue.as_option().map(|i| i.state.as_str());
+            if state.and_then(IssueState::parse) == Some(IssueState::Closed) {
+                self.finish_item(&Owner::Issue(id), "closed").await?;
+            }
+        }
+        Ok(())
     }
 
     /// The item leaves the queue: its goal is done (or stopped), or it couldn't start.
