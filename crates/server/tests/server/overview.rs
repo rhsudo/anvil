@@ -103,6 +103,27 @@ async fn each_pr_lands_in_its_lane_and_leaves_when_snoozed_or_muted() {
         .snapshot(|s| lane_urls(s, "review").is_empty() && lane_urls(s, "fix").is_empty())
         .await;
     assert_eq!(lane_urls(&s, "merge"), vec![u(3)]);
+
+    // The briefing's report leaves the snoozed and the muted PR out of its open PRs too.
+    let prs = |t: &str| {
+        let open = t.split("## Open PRs").nth(1).unwrap_or_default();
+        open.split("\n#").next().unwrap_or_default().to_owned()
+    };
+    let mut open = String::new();
+    for _ in 0..100 {
+        let r = a
+            .actors
+            .briefings
+            .overview_report(anvil_core::ai::briefing::Window::Day)
+            .await
+            .unwrap();
+        open = prs(&r.text);
+        if !open.contains("#1") && !open.contains("#2") && open.contains("#3") {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the report's open PRs still list a muted or snoozed PR:\n{open}");
 }
 
 #[tokio::test]

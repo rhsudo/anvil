@@ -412,7 +412,8 @@ pub async fn build(
         let _ = writeln!(out, "- {r} \"{}\"", p.title);
         prs += 1;
     }
-    for p in data.open_prs.iter().filter(|p| !p.local) {
+    // The queue's muted and snoozed PRs are the reader's "not now": the briefing leaves them out.
+    for p in data.open_prs.iter().filter(|p| !p.local && !p.hidden) {
         let r = n.pr(&p.url);
         let waits = if p.review_waits {
             " (waits on the reader's review)"
