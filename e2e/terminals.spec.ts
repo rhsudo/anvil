@@ -530,7 +530,9 @@ test("Settings keeps an ordered list of agents: add, set the CLI and model, move
   await page.getByLabel("Agent 1 model").fill("opus");
   await page.getByRole("combobox", { name: "Agent 2 CLI" }).click();
   await page.getByRole("option", { name: "pi" }).click();
-  await page.getByLabel("Agent 2 model").fill("rhcr/qwen");
+  // pi's model is picked from pi's own list, never typed.
+  await page.getByRole("combobox", { name: "Agent 2 model" }).click();
+  await page.getByRole("option", { name: "Fast · local/fast" }).click();
   await page.getByRole("button", { name: "Move agent 2 up" }).click();
   await page.getByRole("button", { name: "Save" }).click();
   await expect(
@@ -543,7 +545,9 @@ test("Settings keeps an ordered list of agents: add, set the CLI and model, move
   await expect(page.getByRole("combobox", { name: "Agent 1 CLI" })).toHaveText(
     /pi/,
   );
-  await expect(page.getByLabel("Agent 1 model")).toHaveValue("rhcr/qwen");
+  await expect(
+    page.getByRole("combobox", { name: "Agent 1 model" }),
+  ).toHaveText(/local\/fast/);
   await expect(page.getByRole("combobox", { name: "Agent 2 CLI" })).toHaveText(
     /Claude Code/,
   );
