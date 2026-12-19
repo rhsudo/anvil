@@ -158,6 +158,25 @@ test('the Search item opens a pane: empty state, loading, a result turn, history
 	await expect(status).toContainText('DuckDuckGo (Unreachable, retry 120s)');
 });
 
+test('a new turn shows from its top: a long answer does not scroll the box to its end', async ({ page }) => {
+	const results = Array.from({ length: 40 }, (_, i) => ({
+		title: `Long result ${i + 1}`,
+		url: `https://example.com/long/${i + 1}`,
+		snippet: 'A result long enough to push the list well past the pane.',
+		engines: ['ENGINE_BING']
+	}));
+	await page.route(SEARCH, (route) => route.fulfill({ json: { results, answered: ['ENGINE_BING'], benched: [] } }));
+	await openSearch(page);
+	await input(page).fill('long answer');
+	await input(page).press('Enter');
+	const last = turns(page).last();
+	await expect(last.getByRole('link', { name: 'Long result 40' })).toBeAttached();
+	// The query and the first result are in view; the last result is below the fold, not scrolled to.
+	await expect(last.getByText('long answer', { exact: true })).toBeInViewport();
+	await expect(last.getByRole('link', { name: 'Long result 1', exact: true })).toBeInViewport();
+	await expect(last.getByRole('link', { name: 'Long result 40' })).not.toBeInViewport();
+});
+
 test('Split right and Split down offer Search beside a shell terminal and render both panes', async ({ page }) => {
 	test.setTimeout(60_000);
 	const dir = repo();
