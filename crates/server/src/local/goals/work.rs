@@ -189,7 +189,8 @@ impl GoalsServer {
              COALESCE(i.title, (SELECT l.title FROM goals l WHERE l.lane_id = w.lane_id \
                ORDER BY l.created_ms DESC LIMIT 1), '') AS title, \
              w.state, w.goal_id, k.itsaplan_key, w.one_shot, w.reader_merges, \
-             COALESCE(g.progress, '') AS goal_progress, w.agent_kind, w.agent_model FROM work_queue w \
+             COALESCE(g.progress, '') AS goal_progress, w.agent_kind, w.agent_model, \
+             COALESCE(i.automated, 0) AS automated FROM work_queue w \
              LEFT JOIN issues i ON i.id = w.issue_id LEFT JOIN itsaplan_issues k ON k.issue_id = w.issue_id \
              LEFT JOIN goals g ON g.id = w.goal_id \
              WHERE w.state != ? AND (w.lane_id IS NOT NULL OR i.id IS NOT NULL) ORDER BY w.cwd, w.position",
@@ -211,6 +212,7 @@ impl GoalsServer {
             goal_progress,
             agent_kind,
             agent_model,
+            automated,
         } in rows
         {
             if out.repositories.last().is_none_or(|r| r.cwd != cwd) {
@@ -236,6 +238,7 @@ impl GoalsServer {
                     reader_merges,
                     goal_progress,
                     agent: named(&agent_kind, agent_model)?.map(wire_agent).into(),
+                    automated,
                     ..Default::default()
                 });
             }
@@ -388,6 +391,7 @@ impl GoalsServer {
             one_shot,
             false,
             None,
+            &Actor::Session(session.to_owned()),
         )
         .await?;
         Ok("queued.".into())
@@ -437,6 +441,7 @@ impl GoalsServer {
         one_shot: bool,
         reader_merges: bool,
         agent: Option<Agent>,
+        actor: &Actor,
     ) -> Result<(), AppError> {
         let agent = self.in_pool(agent).await?;
         let cwd = match item {
@@ -446,7 +451,8 @@ impl GoalsServer {
                 // Here and not in `workable`: clearing the mark leaves an item already queued where it is.
                 if !got.issue.as_option().is_some_and(|i| i.ready) {
                     return Err(AppError::Precondition(
-                        "This issue isn't marked ready for work: the reader marks it on its page."
+                        "This issue isn't marked ready for work, and only the reader grooms an issue: by creating \
+                         it, approving its proposal, setting its lane and priority, or marking it ready on its page."
                             .into(),
                     ));
                 }
@@ -516,7 +522,7 @@ impl GoalsServer {
                 "agent": agent.as_ref().map(|(k, m)| json!({ "kind": k.as_str(), "model": m })),
             }),
         };
-        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        ledger::record(&mut tx, actor, change).await?;
         self.ledger.commit(tx).await?;
         Ok(())
     }
@@ -863,7 +869,12 @@ impl GoalsServer {
     }
 
     /// "I merge this one" on a queued or running item, or off: recorded as the reader's.
-    async fn set_work_merge(&self, issue_id: &str, reader_merges: bool) -> Result<(), AppError> {
+    async fn set_work_merge(
+        &self,
+        issue_id: &str,
+        reader_merges: bool,
+        actor: &Actor,
+    ) -> Result<(), AppError> {
         let mut tx = crate::begin(&self.pool).await?;
         let changed = sqlx::query(
             "UPDATE work_queue SET reader_merges = ? WHERE issue_id = ? AND state != ?",
@@ -884,12 +895,12 @@ impl GoalsServer {
             from: serde_json::Value::Null,
             to: json!({ "readerMerges": reader_merges }),
         };
-        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        ledger::record(&mut tx, actor, change).await?;
         self.ledger.commit(tx).await?;
         Ok(())
     }
 
-    async fn move_work(&self, item: &Owner, to: usize) -> Result<(), AppError> {
+    async fn move_work(&self, item: &Owner, to: usize, actor: &Actor) -> Result<(), AppError> {
         let cwd = self.queued_cwd(item).await?;
         let mut order = self.queued(&cwd).await?;
         order.retain(|i| i != item);
@@ -904,12 +915,12 @@ impl GoalsServer {
             from: serde_json::Value::Null,
             to: json!({ "to": to }),
         };
-        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        ledger::record(&mut tx, actor, change).await?;
         self.ledger.commit(tx).await?;
         Ok(())
     }
 
-    async fn remove_work(&self, item: &Owner) -> Result<(), AppError> {
+    async fn remove_work(&self, item: &Owner, actor: &Actor) -> Result<(), AppError> {
         self.queued_cwd(item).await?;
         // Its goal set up ahead goes with it, as Cancel on its setup: the session ends, the goal is cancelled.
         let ahead: Option<(String, String)> = sqlx::query_as(
@@ -945,7 +956,7 @@ impl GoalsServer {
             from: serde_json::Value::Null,
             to: serde_json::Value::Null,
         };
-        ledger::record(&mut tx, &Actor::Reader, change).await?;
+        ledger::record(&mut tx, actor, change).await?;
         self.ledger.commit(tx).await?;
         Ok(())
     }
@@ -1076,7 +1087,14 @@ impl GoalsServer {
         .await?;
         for (session, issue) in saved {
             match self
-                .add_work(&Owner::Issue(issue.clone()), true, false, false, None)
+                .add_work(
+                    &Owner::Issue(issue.clone()),
+                    true,
+                    false,
+                    false,
+                    None,
+                    &Actor::System("anvil"),
+                )
                 .await
             {
                 Ok(()) => {}
@@ -1133,7 +1151,14 @@ impl HandleCall<goal::AddWork> for GoalsServer {
         me: &Ctx<Self>,
     ) -> Reply<Self, goal::AddWork> {
         let r = self
-            .add_work(&m.item, m.next, m.one_shot, m.reader_merges, m.agent)
+            .add_work(
+                &m.item,
+                m.next,
+                m.one_shot,
+                m.reader_merges,
+                m.agent,
+                &m.actor,
+            )
             .await;
         // Queued anew: a pick that still can't run is told again.
         if r.is_ok()
@@ -1222,23 +1247,15 @@ impl HandleCall<goal::MergeCandidates> for GoalsServer {
     }
 }
 
-impl HandleCall<goal::FixSpent> for GoalsServer {
-    async fn handle_call(
-        &mut self,
-        m: goal::FixSpent,
-        _: &Ctx<Self>,
-    ) -> Reply<Self, goal::FixSpent> {
-        Reply::now(self.fix_spent(&m.0).await.map_err(AppError::from))
-    }
-}
-
 impl HandleCall<goal::SetWorkMerge> for GoalsServer {
     async fn handle_call(
         &mut self,
         m: goal::SetWorkMerge,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::SetWorkMerge> {
-        let r = self.set_work_merge(&m.issue_id, m.reader_merges).await;
+        let r = self
+            .set_work_merge(&m.issue_id, m.reader_merges, &m.actor)
+            .await;
         self.publish_work().await;
         Reply::now(r)
     }
@@ -1307,7 +1324,7 @@ impl HandleCall<goal::MoveWork> for GoalsServer {
         m: goal::MoveWork,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::MoveWork> {
-        let r = self.move_work(&m.item, m.to).await;
+        let r = self.move_work(&m.item, m.to, &m.actor).await;
         self.publish_work().await;
         Reply::now(r)
     }
@@ -1335,7 +1352,7 @@ impl HandleCall<goal::RemoveWork> for GoalsServer {
         m: goal::RemoveWork,
         _: &Ctx<Self>,
     ) -> Reply<Self, goal::RemoveWork> {
-        let r = self.remove_work(&m.item).await;
+        let r = self.remove_work(&m.item, &m.actor).await;
         self.publish_work().await;
         Reply::now(r)
     }
@@ -1395,6 +1412,7 @@ struct ListRow {
     goal_progress: String,
     agent_kind: String,
     agent_model: String,
+    automated: bool,
 }
 
 /// An issue's named agent: its CLI and model, as picked.
@@ -1959,15 +1977,24 @@ impl GoalsServer {
     /// Whether main's CI holds a repository's queue: its last `base_ci` (the watcher's, at the default branch's head)
     /// is pending or red. A red main's fix (the watcher's `base_fix` ticket, once the reader queues it) runs anyway.
     async fn base_held(&self, cwd: &str, issue_id: &str) -> Result<bool, sqlx::Error> {
+        // Held while main's latest CI is pending or red, unless the item is a fix, or the point of contact's latest
+        // decision on a ticket filed (or commented) at that red commit is a defer.
         sqlx::query_scalar(
-            "SELECT COALESCE((SELECT json_extract(to_json, '$.state') IN ('pending', 'failed') FROM events \
-               WHERE subject = 'ci' AND action = 'base_ci' AND json_extract(to_json, '$.cwd') = ? \
-               ORDER BY id DESC LIMIT 1), 0) \
+            "WITH last AS (SELECT json_extract(to_json, '$.state') AS state, json_extract(to_json, '$.sha') AS sha \
+               FROM events WHERE subject = 'ci' AND action = 'base_ci' AND json_extract(to_json, '$.cwd') = ?1 \
+               ORDER BY id DESC LIMIT 1) \
+             SELECT COALESCE((SELECT state IN ('pending', 'failed') FROM last), 0) \
              AND NOT EXISTS (SELECT 1 FROM events WHERE subject = 'ci' AND action = 'base_fix' \
-               AND json_extract(to_json, '$.issue') = ?)",
+               AND json_extract(to_json, '$.issue') = ?2) \
+             AND NOT EXISTS (SELECT 1 FROM events f JOIN last ON json_extract(f.to_json, '$.sha') = last.sha \
+               WHERE f.subject = 'ci' AND f.action = 'base_fix' AND json_extract(f.to_json, '$.cwd') = ?1 \
+               AND (SELECT json_extract(t.to_json, '$.decision') FROM events t WHERE t.subject = 'issue' \
+                 AND t.subject_id = json_extract(f.to_json, '$.issue') AND t.action = 'triage' \
+                 ORDER BY t.id DESC LIMIT 1) = ?3)",
         )
         .bind(cwd)
         .bind(issue_id)
+        .bind(anvil_core::local::issue::TicketDecision::Defer.as_str())
         .fetch_one(&self.pool)
         .await
     }
@@ -1980,24 +2007,6 @@ impl GoalsServer {
                ORDER BY id DESC LIMIT 1), 0)",
         )
         .bind(cwd)
-        .fetch_one(&self.pool)
-        .await
-    }
-
-    /// Whether a red main's fix is spent: the reader queued it, it ran to done, and it left no PR still open (none at
-    /// all, or one that merged or closed). Main red at the same commit then gets another fix, so the hold always has a
-    /// way out; a fix never queued isn't spent, so it isn't filed again on every pass.
-    async fn fix_spent(&self, issue_id: &str) -> Result<bool, sqlx::Error> {
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM work_queue WHERE issue_id = ? AND state = ?) \
-             AND NOT EXISTS (SELECT 1 FROM work_queue w JOIN goal_groups gg ON gg.goal_id = w.goal_id \
-               WHERE w.issue_id = ? AND gg.pr_number IS NOT NULL AND NOT EXISTS (SELECT 1 FROM events e \
-                 WHERE e.subject = 'goal' AND e.subject_id = w.goal_id AND e.action = 'pr_event' \
-                 AND json_extract(e.to_json, '$.kind') IN ('merged', 'closed')))",
-        )
-        .bind(issue_id)
-        .bind(Stage::Done.as_str())
-        .bind(issue_id)
         .fetch_one(&self.pool)
         .await
     }

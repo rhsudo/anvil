@@ -309,6 +309,7 @@
 				><Icon name="target" size={11} />goal{#if c.goal.progress !== 'ready'}&nbsp;· {c.goal.progress.replaceAll('_', ' ')}{/if}{#if c.groups.length}&nbsp;· {c.groups.filter((g) => g.state === 'done').length}/{c.groups.length} groups{/if}</span
 			>
 		{/if}
+		{#if c.issue?.automated}<span class="text-[var(--ds-warning)]" data-testid="issue-automated" title="Anvil made this issue; only you groom it for work">automated</span>{/if}
 		{#if c.issue?.ready}<span class="text-[var(--ds-success)]" title="Marked ready for work: it can be queued">ready</span>{/if}
 		{#if c.itsaplan}
 			<a class="inline-flex items-center gap-1 hover:underline" href="{resolve('/itsaplan/issue')}?id={c.itsaplan.id}" data-testid="itsaplan-mark"><Icon name="panel" size={11} />itsaplan · {c.itsaplan.key}</a>

@@ -16,13 +16,15 @@ use crate::local::proposals::{Board, ProposalKind};
 use crate::otp::{
     CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, HandleCast, INFINITY, Reply,
 };
-use crate::proto::anvil::v1::{Decision, Proposal, WatchProposalsResponse};
+use crate::proto::anvil::v1::{
+    Decision, IssueGrooming, Proposal, TicketDecision as WireDecision, WatchProposalsResponse,
+};
 use crate::{casts, requests};
 
 mod lanes;
 mod projects;
 use crate::proto::anvil::v1::Lane;
-use anvil_core::local::issue::Priority;
+use anvil_core::local::issue::{Grooming, Priority, TicketDecision};
 pub use lanes::{LaneEdit, NO_LANE, priority, repo_key};
 pub use projects::Resolved;
 
@@ -274,6 +276,23 @@ impl Issues {
         self.server.send(msg).await.map_err(down)?
     }
 
+    /// `actor` decides automated ticket `id` of the repository at `cwd`: block, defer or fix. Recorded on its history.
+    pub async fn triage(
+        &self,
+        actor: Actor,
+        cwd: &str,
+        id: &str,
+        decision: TicketDecision,
+    ) -> Result<Issue, AppError> {
+        let msg = issue::Triage {
+            actor,
+            cwd: cwd.to_owned(),
+            id: id.to_owned(),
+            decision,
+        };
+        self.server.send(msg).await.map_err(down)?
+    }
+
     /// The reader's mark that the issue is ready for work; only a ready issue can be queued.
     pub async fn set_ready(&self, id: &str, ready: bool) -> Result<Issue, AppError> {
         let msg = issue::SetReady(id.to_owned(), ready);
@@ -460,6 +479,13 @@ pub mod issue {
         pub body: String,
     }
     pub struct SetType(pub String, pub String);
+    /// The point of contact's decision on an automated ticket of the repository at `cwd`.
+    pub struct Triage {
+        pub actor: Actor,
+        pub cwd: String,
+        pub id: String,
+        pub decision: TicketDecision,
+    }
     /// The reader's ready-for-work mark; recorded as the reader's, so no session can pass itself.
     pub struct SetReady(pub String, pub bool);
     pub struct Archive(pub String);
@@ -510,6 +536,7 @@ pub mod issue {
         SetState => Result<Issue, AppError>, timeout = INFINITY;
         Comment => Result<(), AppError>, timeout = INFINITY;
         SetType => Result<Issue, AppError>, timeout = INFINITY;
+        Triage => Result<Issue, AppError>, timeout = INFINITY;
         SetReady => Result<Issue, AppError>, timeout = INFINITY;
         Archive => Result<Issue, AppError>, timeout = INFINITY;
         Create => Result<Issue, AppError>, timeout = INFINITY;
@@ -904,6 +931,14 @@ impl HandleCall<issue::SetType> for IssuesServer {
     ) -> Reply<Self, issue::SetType> {
         let db = self.db.clone();
         Reply::off(async move { db.set_type(&id, &to).await })
+    }
+}
+
+impl HandleCall<issue::Triage> for IssuesServer {
+    async fn handle_call(&mut self, m: issue::Triage, _: &Ctx<Self>) -> Reply<Self, issue::Triage> {
+        let db = self.db.clone();
+        // Off the loop: placing the issue's folder reads git.
+        Reply::off(async move { db.triage(&m.actor, &m.cwd, &m.id, m.decision).await })
     }
 }
 
@@ -1323,6 +1358,10 @@ impl IssuesServer {
             to: json!({ "decision": word, "feedback": feedback.trim() }),
         };
         ledger::record(&mut tx, by, change).await?;
+        // Only the reader grooms: the point of contact approving in their place does not.
+        if decision != Decision::DECISION_DENY && *by == Actor::Reader {
+            groom(&mut tx, &p.issue_id, Grooming::Approved).await?;
+        }
         self.db.ledger.commit(tx).await?;
         let answer = Answer::Decided {
             decision,
@@ -1565,15 +1604,20 @@ impl Db {
         }
         issue.itsaplan_project = project;
         // Read beside Row: it is at sqlx's 16-column tuple limit.
-        let beside: Option<(bool, Option<String>)> = sqlx::query_as(
-            "SELECT i.ready, p.prefix || '-' || i.key_n FROM issues i LEFT JOIN projects p ON p.id = i.project_id \
-             WHERE i.id = ?",
+        let beside: Option<(bool, Option<String>, String, bool)> = sqlx::query_as(
+            "SELECT i.ready, p.prefix || '-' || i.key_n, i.groomed, i.automated FROM issues i \
+             LEFT JOIN projects p ON p.id = i.project_id WHERE i.id = ?",
         )
         .bind(&issue.id)
         .fetch_optional(&self.pool)
         .await?;
-        if let Some((ready, key)) = beside {
-            (issue.ready, issue.key) = (ready, key.unwrap_or_default());
+        if let Some((ready, key, groomed, automated)) = beside {
+            (issue.ready, issue.key, issue.automated) = (ready, key.unwrap_or_default(), automated);
+            issue.groomed = grooming_wire(Grooming::parse(&groomed)).into();
+        }
+        if issue.automated {
+            let mut conn = self.pool.acquire().await?;
+            issue.ticket_decision = decision_wire(last_triage(&mut conn, &issue.id).await?).into();
         }
         let found: Option<(i64, String)> = sqlx::query_as(
             "SELECT itsaplan_id, itsaplan_key FROM itsaplan_issues WHERE issue_id = ?",
@@ -1841,6 +1885,16 @@ impl Db {
                         "replaces": replaces, "key": key }),
         };
         ledger::record(&mut tx, &n.actor, change).await?;
+        if matches!(n.actor, Actor::System(_)) {
+            sqlx::query("UPDATE issues SET automated = 1 WHERE id = ?")
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+        }
+        // A correction is a goal's note, not work to queue.
+        if n.actor == Actor::Reader && ty != Type::Correction {
+            groom(&mut tx, &id, Grooming::Created).await?;
+        }
         self.ledger.commit(tx).await?;
         self.issue(&id).await
     }
@@ -2500,6 +2554,46 @@ impl Db {
         self.issue(id).await
     }
 
+    async fn triage(
+        &self,
+        actor: &Actor,
+        cwd: &str,
+        id: &str,
+        decision: TicketDecision,
+    ) -> Result<Issue, AppError> {
+        let found: Option<(String, bool)> =
+            sqlx::query_as("SELECT cwd, automated FROM issues WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some((theirs, automated)) = found else {
+            return Err(AppError::Invalid("No such issue.".into()));
+        };
+        if !automated {
+            return Err(AppError::Invalid(
+                "Only an automated ticket (one Anvil made) is decided this way.".into(),
+            ));
+        }
+        let theirs = crate::local::main_checkout(&theirs).await.unwrap_or(theirs);
+        if !crate::local::terminals::same_folder(&theirs, cwd) {
+            return Err(AppError::Invalid(
+                "That ticket is another repository's: decide only this repository's.".into(),
+            ));
+        }
+        let mut tx = crate::begin(&self.pool).await?;
+        let from = last_triage(&mut tx, id).await?;
+        let change = Change {
+            subject: Subject::Issue,
+            id,
+            action: "triage",
+            from: from.map_or(Value::Null, |d| json!({ "decision": d.as_str() })),
+            to: json!({ "decision": decision.as_str() }),
+        };
+        ledger::record(&mut tx, actor, change).await?;
+        self.ledger.commit(tx).await?;
+        self.issue(id).await
+    }
+
     async fn set_ready(&self, id: &str, to: bool) -> Result<Issue, AppError> {
         let mut tx = crate::begin(&self.pool).await?;
         let from: Option<bool> = sqlx::query_scalar("SELECT ready FROM issues WHERE id = ?")
@@ -2509,9 +2603,10 @@ impl Db {
         let Some(from) = from else {
             return Err(AppError::Invalid("No such issue.".into()));
         };
-        if from != to {
-            sqlx::query("UPDATE issues SET ready = ?, updated_ms = ? WHERE id = ?")
-                .bind(to)
+        if to {
+            groom(&mut tx, id, Grooming::Marked).await?;
+        } else if from {
+            sqlx::query("UPDATE issues SET ready = 0, groomed = '', updated_ms = ? WHERE id = ?")
                 .bind(now_ms())
                 .bind(id)
                 .execute(&mut *tx)
@@ -2520,8 +2615,8 @@ impl Db {
                 subject: Subject::Issue,
                 id,
                 action: "ready",
-                from: json!(from),
-                to: json!(to),
+                from: json!(true),
+                to: json!({ "ready": false }),
             };
             ledger::record(&mut tx, &Actor::Reader, change).await?;
         }
@@ -2830,5 +2925,70 @@ mod pr_of_url_tests {
         assert_eq!(pr("https://git.examplex/rh/anvil/pulls/12"), None);
         assert_eq!(pr("https://git.example/rh/anvil/pulls/0"), None);
         assert_eq!(pr("https://git.example/rh/anvil/pulls/x"), None);
+    }
+}
+
+/// The reader grooms issue `id` (marks it ready for work) `how`, in `tx`: a no-op on an issue ready already. Only the
+/// reader grooms, so the `ready` event is always the reader's.
+async fn groom(
+    tx: &mut sqlx::Transaction<'static, sqlx::Sqlite>,
+    id: &str,
+    how: Grooming,
+) -> Result<(), AppError> {
+    let done = sqlx::query(
+        "UPDATE issues SET ready = 1, groomed = ?, updated_ms = ? WHERE id = ? AND ready = 0",
+    )
+    .bind(how.as_str())
+    .bind(now_ms())
+    .bind(id)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    if done > 0 {
+        let change = Change {
+            subject: Subject::Issue,
+            id,
+            action: "ready",
+            from: json!(false),
+            to: json!({ "ready": true, "how": how.as_str() }),
+        };
+        ledger::record(tx, &Actor::Reader, change).await?;
+    }
+    Ok(())
+}
+
+/// The wire's grooming for the database's; `None` (not groomed) is UNSPECIFIED.
+fn grooming_wire(g: Option<Grooming>) -> IssueGrooming {
+    match g {
+        None => IssueGrooming::ISSUE_GROOMING_UNSPECIFIED,
+        Some(Grooming::Created) => IssueGrooming::ISSUE_GROOMING_CREATED,
+        Some(Grooming::Approved) => IssueGrooming::ISSUE_GROOMING_APPROVED,
+        Some(Grooming::LanePriority) => IssueGrooming::ISSUE_GROOMING_LANE_PRIORITY,
+        Some(Grooming::Marked) => IssueGrooming::ISSUE_GROOMING_MARKED,
+    }
+}
+
+/// The point of contact's last decision on ticket `id`, from its `triage` events; `None` before any.
+async fn last_triage(
+    conn: &mut sqlx::SqliteConnection,
+    id: &str,
+) -> Result<Option<TicketDecision>, AppError> {
+    let last: Option<String> = sqlx::query_scalar(
+        "SELECT json_extract(to_json, '$.decision') FROM events WHERE subject = 'issue' AND subject_id = ? \
+         AND action = 'triage' ORDER BY id DESC LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(last.as_deref().and_then(TicketDecision::parse))
+}
+
+/// The wire's decision; `None` (not decided) is UNSPECIFIED.
+fn decision_wire(d: Option<TicketDecision>) -> WireDecision {
+    match d {
+        None => WireDecision::TICKET_DECISION_UNSPECIFIED,
+        Some(TicketDecision::Block) => WireDecision::TICKET_DECISION_BLOCK,
+        Some(TicketDecision::Defer) => WireDecision::TICKET_DECISION_DEFER,
+        Some(TicketDecision::Fix) => WireDecision::TICKET_DECISION_FIX,
     }
 }

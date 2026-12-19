@@ -31,7 +31,7 @@ use crate::otp::Handle;
 use crate::proto::anvil::v1::{Decision, Issue, Lane};
 use crate::review::pr::{GetChecks, GetJobLog, PrActor};
 use anvil_core::local::goal::Owner;
-use anvil_core::local::issue::{Evidence, Priority};
+use anvil_core::local::issue::{Evidence, Priority, TicketDecision};
 use std::collections::HashMap;
 
 #[derive(Clone)]
@@ -585,6 +585,21 @@ fn repo_tools() -> Vec<Tool> {
             "queue_remove",
             "For the orchestrator: take a queued issue of this repository out of the queue (a running one stays).",
             json!({ "type": "object", "properties": { "issue": issue }, "required": ["issue"] }),
+        ),
+        tool(
+            "ticket_decide",
+            "For the orchestrator: decide an automated ticket of this repository (one Anvil made, as for a red main; \
+             issue_list marks it `automated`). block: the queue stays held until main is green (also what no decision \
+             does). defer: the queue runs past that red commit, and the ticket stays open. fix: asks the reader in the \
+             inbox to groom it (only the reader makes an issue ready for work). The latest decision wins.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "issue": issue,
+                    "decision": { "type": "string", "enum": TicketDecision::ALL.map(TicketDecision::as_str) }
+                },
+                "required": ["issue", "decision"]
+            }),
         ),
         tool(
             "decide",
@@ -1306,7 +1321,7 @@ impl Mcp {
                 Err(e) => Err(McpError::internal_error(format!("{e:?}"), None)),
             };
         }
-        if name.starts_with("queue_") {
+        if name.starts_with("queue_") || name == "ticket_decide" {
             let args = serde_json::Value::Object(request.arguments.unwrap_or_default());
             return match self.queue_tool(&name, &args, &session).await {
                 Ok(t) => text(t),
@@ -3228,7 +3243,11 @@ impl Mcp {
                 )?;
                 let to = args["to"].as_u64().unwrap_or_default();
                 self.goals
-                    .move_work(&Owner::Issue(id), usize::try_from(to).unwrap_or(usize::MAX))
+                    .move_work(
+                        &Owner::Issue(id),
+                        usize::try_from(to).unwrap_or(usize::MAX),
+                        Actor::Session(session.to_owned()),
+                    )
                     .await?;
                 Ok("moved.".into())
             }
@@ -3238,8 +3257,50 @@ impl Mcp {
                         .resolve_issue(args["issue"].as_str().unwrap_or_default())
                         .await?,
                 )?;
-                self.goals.remove_work(&Owner::Issue(id)).await?;
+                self.goals
+                    .remove_work(&Owner::Issue(id), Actor::Session(session.to_owned()))
+                    .await?;
                 Ok("removed from the queue.".into())
+            }
+            "ticket_decide" => {
+                let decision = TicketDecision::parse(args["decision"].as_str().unwrap_or_default())
+                    .ok_or_else(|| {
+                        AppError::Invalid("`decision` is block, defer or fix.".into())
+                    })?;
+                let id = self
+                    .resolve_issue(args["issue"].as_str().unwrap_or_default())
+                    .await?;
+                let actor = Actor::Session(session.to_owned());
+                let i = self
+                    .issues
+                    .triage(actor.clone(), &o.cwd, &id, decision)
+                    .await?;
+                let named = named(&i.id, &i.key);
+                Ok(match decision {
+                    TicketDecision::Block => {
+                        format!("blocked: {named}. The queue holds until main is green.")
+                    }
+                    TicketDecision::Defer => format!(
+                        "deferred: {named}. The queue runs past its red commit; the ticket stays open."
+                    ),
+                    TicketDecision::Fix => {
+                        let message = crate::local::inbox::Message {
+                            actor,
+                            body: format!(
+                                "Automated ticket {named} \"{}\" should be fixed. Only you groom an issue: mark it \
+                                 ready for work on its page, then queue it.",
+                                i.title
+                            ),
+                            tags: vec![],
+                            questions: vec![],
+                            info: false,
+                        };
+                        self.inbox
+                            .start_thread(&o.cwd, &format!("Groom \"{}\"", i.title), message)
+                            .await?;
+                        format!("fix: {named}. I asked the reader in the inbox to groom it.")
+                    }
+                })
             }
             _ => Err(AppError::Invalid(format!("No tool named {name}"))),
         }
@@ -3321,13 +3382,26 @@ fn issue_line(i: &Issue) -> String {
     } else {
         format!("lane {}", i.lane)
     };
-    let ready = if i.ready {
-        "ready for work"
-    } else {
-        "not ready"
+    use crate::proto::anvil::v1::IssueGrooming as G;
+    let ready = match (i.ready, i.groomed.as_known()) {
+        (false, _) => "not ready",
+        (true, Some(G::ISSUE_GROOMING_CREATED)) => "ready for work (the reader created it)",
+        (true, Some(G::ISSUE_GROOMING_APPROVED)) => "ready for work (the reader approved it)",
+        (true, Some(G::ISSUE_GROOMING_LANE_PRIORITY)) => {
+            "ready for work (the reader set its lane and priority)"
+        }
+        (true, _) => "ready for work (the reader marked it)",
+    };
+    use crate::proto::anvil::v1::TicketDecision as D;
+    let automated = match (i.automated, i.ticket_decision.as_known()) {
+        (false, _) => "",
+        (true, Some(D::TICKET_DECISION_BLOCK)) => ", automated, blocked",
+        (true, Some(D::TICKET_DECISION_DEFER)) => ", automated, deferred",
+        (true, Some(D::TICKET_DECISION_FIX)) => ", automated, fix asked",
+        (true, _) => ", automated",
     };
     let mut line = format!(
-        "- {} \"{}\": {}, {state}, {ready}; {lane}",
+        "- {} \"{}\": {}, {state}{automated}, {ready}; {lane}",
         named(&i.id, &i.key),
         i.title,
         i.r#type

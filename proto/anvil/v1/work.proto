@@ -132,6 +132,8 @@ message WorkItem {
   Agent agent = 9;
   // A lane's item (its goal, set up on the lane page; `issue_id` is empty, `title` is its goal's); 0 for an issue's.
   int64 lane_id = 10;
+  // Its issue was made by Anvil (Issue.automated); false for a lane's item.
+  bool automated = 11;
 }
 
 // One repository's queue: running first, then queued, in order.

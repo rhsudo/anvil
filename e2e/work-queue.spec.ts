@@ -5,6 +5,7 @@ import { toSessionPage } from './dock.ts';
 import { api, fake, repo, say, screen, setCommands, setUpGoal } from './goal.ts';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { basename, dirname, join } from 'node:path';
 import type { Page } from '@playwright/test';
 
@@ -63,9 +64,11 @@ test('a dropped queue stream shows its error only until it reconnects', async ({
 	await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
-test('a new issue shows only Mark ready for work; marked, the queue options and Not ready appear', async ({ page }) => {
+test('an issue not ready shows only Mark ready for work; marked, the queue options and Not ready appear', async ({ page }) => {
 	const dir = repo();
 	const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'work', title: 'Not yet ready', body: 'x' })).json()).issue.id as string;
+	// The reader's own issue starts ready; cleared, it is as one Anvil or an agent made.
+	await api(page, 'IssueService/SetIssueReady', { id, ready: false });
 	await page.goto(`/local/issue?id=${id}`);
 	const mark = page.getByRole('button', { name: 'Mark ready for work' });
 	const options = ['Queue', 'Queue next', 'Queue as one-shot', 'Not ready'].map((name) => page.getByRole('button', { name, exact: true }));
@@ -87,7 +90,7 @@ test('a new issue shows only Mark ready for work; marked, the queue options and 
 	await api(page, 'WorkService/RemoveWork', { issueId: id });
 });
 
-test('Follow-up on a goal page: its saved issue, not marked ready, stays out of the queue and the inbox says why', async ({ page }) => {
+test('Follow-up on a goal page: the issue the reader approved and saved joins the head of the queue', async ({ page }) => {
 	test.setTimeout(120_000);
 	await setCommands(page, fake);
 	const dir = repo();
@@ -108,10 +111,41 @@ test('Follow-up on a goal page: its saved issue, not marked ready, stays out of 
 
 	await page.goto('/work');
 	const queue = page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('work-item');
-	await expect(queue).toHaveText([/Waiting already/]);
-	await page.goto('/inbox');
-	await page.getByTestId('inbox-thread').filter({ hasText: "A follow-up wasn't queued" }).click();
-	await expect(page.getByText(/isn't marked ready for work/).first()).toBeVisible();
+	await expect(queue).toHaveText([/Tidy the follow-up/, /Waiting already/]);
+});
+
+test("Anvil's own issue shows automated on its page, on Issues and in the Work queue, and waits for the reader's mark", async ({ page }) => {
+	const dir = repo();
+	const id = (await (await api(page, 'IssueService/CreateIssue', { cwd: dir, type: 'bug', title: "Fix main's CI at abc1234", body: 'x' })).json()).issue.id as string;
+	// shortcut: no RPC makes an Anvil-made issue, so this spec's own database (never the reader's) is written directly.
+	const db = new DatabaseSync(join(process.env.ANVIL_E2E_DATA!, 'anvil.db'), { timeout: 5000 });
+	try {
+		db.prepare("UPDATE issues SET automated = 1, ready = 0, groomed = '' WHERE id = ?").run(id);
+		// A `ready` event as it was recorded before grooming: a plain true.
+		db.prepare("INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) VALUES (?, 'reader', '', 'issue', ?, 'ready', 'false', 'true')").run(Date.now(), id);
+	} finally {
+		db.close();
+	}
+	await page.goto(`/local/issue?id=${id}`);
+	await expect(page.getByTestId('issue-automated')).toHaveText('automated');
+	await expect(page.getByText('You marked it ready for work', { exact: true })).toHaveCount(1);
+	await expect(page.getByText('You marked it ready for work: created it', { exact: true })).toHaveCount(1);
+	await expect(page.getByRole('button', { name: 'Mark ready for work' })).toBeVisible();
+	for (const name of ['Queue', 'Queue next', 'Queue as one-shot', 'Not ready']) await expect(page.getByRole('button', { name, exact: true })).toHaveCount(0);
+	await expect(page.getByTestId('issue-groomed')).toHaveCount(0);
+
+	await page.goto('/issues');
+	await expect(page.getByTestId('board-card').filter({ hasText: "Fix main's CI at abc1234" }).getByTestId('issue-automated')).toBeVisible();
+
+	await page.goto(`/local/issue?id=${id}`);
+	await page.getByRole('button', { name: 'Mark ready for work' }).click();
+	await expect(page.getByTestId('issue-groomed')).toHaveText('Ready for work: you marked it ready');
+	await page.getByRole('button', { name: 'Queue', exact: true }).click();
+	await page.goto('/work');
+	const row = page.getByRole('region', { name: basename(dir), exact: true }).getByTestId('work-item');
+	await expect(row).toHaveText([/Fix main's CI at abc1234/]);
+	await expect(row.getByTestId('work-automated')).toHaveText('automated');
+	await api(page, 'WorkService/RemoveWork', { issueId: id });
 });
 
 test('Queue as one-shot on the issue page: the queue says so', async ({ page }) => {

@@ -189,21 +189,63 @@ impl Queue {
     }
 
     fn main_run(&self, status: &str, attempt: i64) {
+        self.main_at("mq1", 8, status, attempt);
+    }
+
+    /// Main's head at `sha`, its one run `run` with job `run * 10` (named `test`) `status` on `attempt`.
+    fn main_at(&self, sha: &str, run: i64, status: &str, attempt: i64) {
         let mut f = self.forge.lock().unwrap();
+        f.branches.insert(
+            "o/r:main".into(),
+            json!({ "name": "main", "commit": { "id": sha } }),
+        );
         f.runs.insert(
-            "mq1".into(),
+            sha.into(),
             vec![
-                json!({"id": 8, "index_in_repo": 8, "workflow_id": "main.yml", "event": "push",
-                        "title": "Merge", "commit_sha": "mq1"}),
+                json!({"id": run, "index_in_repo": run, "workflow_id": "main.yml", "event": "push",
+                        "title": "Merge", "commit_sha": sha}),
             ],
         );
         f.jobs.insert(
-            8,
+            run,
             vec![
-                json!({"id": 80, "run_id": 8, "name": "test", "status": status, "attempt": attempt,
+                json!({"id": run * 10, "run_id": run, "name": "test", "status": status, "attempt": attempt,
                         "steps": []}),
             ],
         );
+    }
+
+    /// Forgejo refuses to rerun main's jobs (80 at mq1, 90 at mq2), so a red main files at once.
+    fn no_reruns(&self) {
+        let mut f = self.forge.lock().unwrap();
+        for job in [80, 90] {
+            f.refuse.insert(
+                format!("POST /api/v1/repos/o/r/actions/jobs/{job}/rerun"),
+                (404, "not found".into()),
+            );
+        }
+    }
+
+    /// The point of contact's decision on `issue`, as `ticket_decide` records it.
+    async fn decide(&self, issue: &str, decision: &str) {
+        sqlx::query(
+            "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
+             VALUES (0, 'session', 'contact', 'issue', ?, 'triage', 'null', ?)",
+        )
+        .bind(issue)
+        .bind(json!({ "decision": decision }).to_string())
+        .execute(&self.a.actors.pool)
+        .await
+        .unwrap();
+    }
+
+    /// The issues the watcher's `base_fix` events name, in order.
+    async fn fixes(&self) -> Vec<String> {
+        self.events("base_fix")
+            .await
+            .iter()
+            .map(|j| j["issue"].as_str().unwrap().to_owned())
+            .collect()
     }
 
     async fn events(&self, action: &str) -> Vec<Value> {
@@ -324,7 +366,41 @@ async fn a_red_main_is_rerun_once_then_a_fix_is_filed_once_for_the_reader_and_gr
             && body.contains("Mark it ready for work and queue it to fix main's CI"),
         "{body}"
     );
-    // Marked ready and queued by the reader, it joins the queue.
+    // Anvil's own ticket: automated and not groomed, created as Anvil's; the reader's Add refuses it until marked.
+    let got =
+        q.a.call("IssueService/GetIssue", json!({ "id": fix }))
+            .await;
+    assert_eq!(
+        (
+            &got["issue"]["automated"],
+            &got["issue"]["ready"],
+            &got["issue"]["groomed"]
+        ),
+        (&json!(true), &Value::Null, &Value::Null),
+        "{got}"
+    );
+    let created = got["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["action"] == "created")
+        .unwrap();
+    assert_eq!(
+        (&created["actor"], &created["actorRef"]),
+        (&json!("system"), &json!("anvil"))
+    );
+    let refused =
+        q.a.refused(
+            "WorkService/AddWork",
+            json!({ "issueId": fix, "next": true, "oneShot": true }),
+        )
+        .await;
+    assert!(
+        refused.contains("isn't marked ready for work, and only the reader grooms an issue"),
+        "{refused}"
+    );
+    assert_eq!(q.queued().await, [("waiting".to_owned(), false)]);
+    // Marked ready and queued by the reader, it joins the queue, its row still marked automated.
     q.a.call(
         "IssueService/SetIssueReady",
         json!({ "id": fix, "ready": true }),
@@ -335,6 +411,16 @@ async fn a_red_main_is_rerun_once_then_a_fix_is_filed_once_for_the_reader_and_gr
         json!({ "issueId": fix, "next": true, "oneShot": true }),
     )
     .await;
+    let mut work = stream(&q.a.base, "WorkService/WatchWork", json!({})).await;
+    let list = work.recv().await.unwrap_or_default();
+    let row = list["repositories"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|r| r["items"].as_array().cloned().unwrap_or_default())
+        .find(|i| i["issueId"] == json!(fix))
+        .unwrap_or_else(|| panic!("{list}"));
+    assert_eq!(row["automated"], json!(true), "{row}");
     let queued: Vec<String> = sqlx::query_scalar("SELECT issue_id FROM work_queue WHERE cwd = ?")
         .bind(q.repo.to_str().unwrap())
         .fetch_all(&q.a.actors.pool)
@@ -402,46 +488,121 @@ async fn a_rerun_forgejo_refuses_still_files_the_fix_and_is_not_tried_again() {
     assert_eq!(q.events("base_fix").await.len(), 1);
 }
 
+/// A ticket closed or deferred is never filed again at its red commit; a new red commit after a close files a new one.
 #[tokio::test]
-async fn a_fix_that_ends_with_no_pr_open_gets_another_while_main_stays_red() {
+async fn a_closed_or_deferred_ticket_is_never_filed_again_at_its_commit() {
+    for end in ["closed", "deferred"] {
+        let q = queue_setup().await;
+        q.no_reruns();
+        q.main_run("failure", 1);
+        q.check().await;
+        let first = q.fixes().await;
+        assert_eq!(first.len(), 1, "{end}");
+        match end {
+            "closed" => {
+                sqlx::query("UPDATE issues SET state = 'closed' WHERE id = ?")
+                    .bind(&first[0])
+                    .execute(&q.a.actors.pool)
+                    .await
+                    .unwrap();
+            }
+            _ => q.decide(&first[0], "defer").await,
+        }
+        q.check().await;
+        q.check().await;
+        assert_eq!(q.fixes().await, first, "{end}: none filed again at mq1");
+        if end == "closed" {
+            q.main_at("mq2", 9, "failure", 1);
+            q.check().await;
+            let now = q.fixes().await;
+            assert_eq!(now.len(), 2, "{now:?}");
+            assert_ne!(now[1], first[0], "a new ticket at mq2");
+        }
+    }
+}
+
+/// While its ticket is open and not deferred, a new red commit comments on it (naming the commit and its failing
+/// jobs) instead of filing a second ticket, and the inbox hears nothing new.
+#[tokio::test]
+async fn a_new_red_commit_comments_on_the_open_ticket() {
     let q = queue_setup().await;
-    q.forge.lock().unwrap().refuse.insert(
-        "POST /api/v1/repos/o/r/actions/jobs/80/rerun".into(),
-        (404, "not found".into()),
-    );
+    q.no_reruns();
     q.main_run("failure", 1);
     q.check().await;
-    let fixes = q.events("base_fix").await;
-    assert_eq!(fixes.len(), 1);
+    q.decide(&q.fixes().await[0], "block").await;
+    q.main_at("mq2", 9, "failure", 1);
     q.check().await;
+    q.check().await;
+    let fixes = q.fixes().await;
+    assert_eq!(fixes.len(), 2, "{fixes:?}");
+    assert_eq!(fixes[0], fixes[1], "the same ticket at mq2");
+    assert_eq!(q.events("base_fix").await[1]["sha"], "mq2");
+    assert_eq!(q.threads("Fix main's CI").await.len(), 1);
+    let got =
+        q.a.call("IssueService/GetIssue", json!({ "id": fixes[0] }))
+            .await;
+    let comments: Vec<&Value> = got["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["action"] == "comment")
+        .collect();
+    assert_eq!(comments.len(), 1, "{got}");
     assert_eq!(
-        q.events("base_fix").await.len(),
-        1,
-        "not queued yet: no second fix"
+        (&comments[0]["actor"], &comments[0]["actorRef"]),
+        (&json!("system"), &json!("anvil"))
     );
-    let fix = fixes[0]["issue"].as_str().unwrap();
-    q.a.call(
-        "IssueService/SetIssueReady",
-        json!({ "id": fix, "ready": true }),
-    )
-    .await;
-    q.a.call(
-        "WorkService/AddWork",
-        json!({ "issueId": fix, "next": true, "oneShot": true }),
-    )
-    .await;
+    let body = comments[0]["toJson"].as_str().unwrap();
+    assert!(body.contains("mq2") && body.contains("- test"), "{body}");
+}
+
+/// The comment goes to any open, undeferred ticket of the branch, not only the last one filed: a deferred ticket
+/// blocked again takes a new red commit after a later ticket closed.
+#[tokio::test]
+async fn a_new_red_commit_comments_on_an_earlier_open_ticket() {
+    let q = queue_setup().await;
+    q.no_reruns();
+    q.main_run("failure", 1);
     q.check().await;
-    assert_eq!(q.events("base_fix").await.len(), 1, "queued: no second fix");
-    // Its one-shot ends with no PR (the reader cancelled it, or it opened none): main is still red at the same commit.
-    sqlx::query("UPDATE work_queue SET state = 'done' WHERE issue_id = ?")
-        .bind(fixes[0]["issue"].as_str().unwrap())
+    let first = q.fixes().await[0].clone();
+    q.decide(&first, "defer").await;
+    q.main_at("mq2", 9, "failure", 1);
+    q.check().await;
+    let second = q.fixes().await[1].clone();
+    assert_ne!(second, first);
+    sqlx::query("UPDATE issues SET state = 'closed' WHERE id = ?")
+        .bind(&second)
         .execute(&q.a.actors.pool)
         .await
         .unwrap();
+    q.decide(&first, "block").await;
+    q.main_at("mq3", 10, "failure", 1);
+    q.forge.lock().unwrap().refuse.insert(
+        "POST /api/v1/repos/o/r/actions/jobs/100/rerun".into(),
+        (404, "not found".into()),
+    );
     q.check().await;
-    let again = q.events("base_fix").await;
-    assert_eq!(again.len(), 2, "{again:?}");
-    assert_ne!(again[1]["issue"], fixes[0]["issue"]);
+    let fixes = q.fixes().await;
+    assert_eq!(fixes.len(), 3, "{fixes:?}");
+    assert_eq!(fixes[2], first, "commented on the open one, none filed");
+    let got =
+        q.a.call("IssueService/GetIssue", json!({ "id": first }))
+            .await;
+    assert!(got["events"].to_string().contains("mq3"), "{got}");
+}
+
+/// After a defer, a new red commit files a new ticket.
+#[tokio::test]
+async fn after_a_defer_a_new_red_commit_files_a_new_ticket() {
+    let q = queue_setup().await;
+    q.no_reruns();
+    q.main_run("failure", 1);
     q.check().await;
-    assert_eq!(q.events("base_fix").await.len(), 2);
+    let first = q.fixes().await;
+    q.decide(&first[0], "defer").await;
+    q.main_at("mq2", 9, "failure", 1);
+    q.check().await;
+    let now = q.fixes().await;
+    assert_eq!(now.len(), 2, "{now:?}");
+    assert_ne!(now[1], first[0]);
 }

@@ -716,6 +716,12 @@ impl Db {
         }
         self.keep_planning(Some(actor), &issue, lane.as_ref(), priority)
             .await?;
+        // The reader's lane and priority groom it; an agent's never do.
+        if *actor == Actor::Reader && lane.is_some() && priority.is_some() {
+            let mut tx = crate::begin(&self.pool).await?;
+            super::groom(&mut tx, id, Grooming::LanePriority).await?;
+            self.ledger.commit(tx).await?;
+        }
         self.issue(id).await
     }
 
