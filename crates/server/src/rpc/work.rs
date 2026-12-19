@@ -8,6 +8,17 @@ pub struct WorkSvc {
     pub terminals: crate::local::terminals::Terminals,
 }
 
+/// A queue request's item: exactly one of an issue (`issue_id` non-empty) and a lane (`lane_id` above 0).
+fn owner(issue_id: String, lane_id: i64) -> Result<anvil_core::local::goal::Owner, ConnectError> {
+    let issue = Some(issue_id).filter(|i| !i.is_empty());
+    let lane = Some(lane_id).filter(|l| *l > 0);
+    anvil_core::local::goal::Owner::of(issue, lane).ok_or_else(|| {
+        app_error(crate::actors::AppError::Invalid(
+            "Name one queue item: an issue or a lane.".into(),
+        ))
+    })
+}
+
 impl WorkService for WorkSvc {
     async fn get_since_report(
         &self,
@@ -76,9 +87,10 @@ impl WorkService for WorkSvc {
         request: ServiceRequest<'_, AddWorkRequest>,
     ) -> ServiceResult<AddWorkResponse> {
         let r = request.to_owned_message();
+        let item = owner(r.issue_id, r.lane_id)?;
         self.goals
             .add_work(
-                &r.issue_id,
+                &item,
                 r.next,
                 r.one_shot,
                 r.reader_merges,
@@ -96,7 +108,7 @@ impl WorkService for WorkSvc {
     ) -> ServiceResult<MoveWorkResponse> {
         let r = request.to_owned_message();
         self.goals
-            .move_work(&r.issue_id, r.to as usize)
+            .move_work(&owner(r.issue_id, r.lane_id)?, r.to as usize)
             .await
             .map_err(app_error)?;
         Response::ok(MoveWorkResponse::default())
@@ -122,7 +134,7 @@ impl WorkService for WorkSvc {
     ) -> ServiceResult<RemoveWorkResponse> {
         let r = request.to_owned_message();
         self.goals
-            .remove_work(&r.issue_id)
+            .remove_work(&owner(r.issue_id, r.lane_id)?)
             .await
             .map_err(app_error)?;
         Response::ok(RemoveWorkResponse::default())

@@ -6,27 +6,33 @@
 	board and the issue page use; Activity is the lane's own changes and its issues', newest first. Progress shows done of
 	total, the pace per week and the expected finish, a burnup (scope and done per UTC day, a dashed projection, today
 	marked, a day's values on hover), its issues by state, the total time in each state with the mean cycle time, and who
-	closed or decided its issues. Every number is Anvil's (anvil_core::lanes); this page only draws it. Each action calls
-	Anvil, then reads the lane again.
+	closed or decided its issues. Overview also shows the lane's goal (GetLaneGoal): its stage, the running group, a stage
+	bar per group and each group's PR and CI; Issues marks each issue against it (covered by a group, added after, or
+	running separately), as Anvil computes it. Every number is Anvil's (anvil_core::lanes); this page only draws it. Set up goal (shown
+	while the lane isn't archived and has no goal being set up or worked on) starts a setup session for the whole lane, with
+	Claude Code or pi, and shows it in the dock. Each action calls Anvil, then reads the lane again.
 -->
 <script lang="ts">
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
 	import { ConnectError } from '@connectrpc/connect';
-	import { Badge, Banner, btn, ProgressBar, PRTabs, SelectField, textarea, toneText, Toolbar, type Tone } from '@anvil/design-system';
-	import { goal as goals, issue as issues } from '#lib/api.ts';
+	import { Badge, Banner, btn, ProgressBar, PRTabs, SelectField, SplitButton, textarea, toneText, Toolbar, type Tone } from '@anvil/design-system';
+	import { showInDock } from '#lib/terminals.svelte.ts';
+	import { goal as goals, issue as issues, work } from '#lib/api.ts';
 	import { short } from '#lib/duration.ts';
-	import { ciHref, issuePrHref, prLabel } from '#lib/prLinks.ts';
+	import { ciHref, goalPrHref, issuePrHref, prLabel } from '#lib/prLinks.ts';
+	import { STAGE_TONES, STAGE_WORDS } from '#lib/goalStages.ts';
 	import { prParams } from '#lib/links.ts';
 	import { runningGoals } from '#lib/board.ts';
 	import Stats from '#lib/Stats.svelte';
-	import type { Goal } from '../../client/anvil/v1/goal_pb.ts';
+	import type { GetLaneGoalResponse, Goal } from '../../client/anvil/v1/goal_pb.ts';
 	import type { BurnupDay, GetLaneResponse, Issue, Lane, LaneEvent, LanePerson } from '../../client/anvil/v1/issue_pb.ts';
 
 	const id = $derived(page.url.searchParams.get('id') ?? '');
 	let got = $state<GetLaneResponse>();
 	let others = $state<Lane[]>([]);
 	let live = $state<Goal[]>([]);
+	let laneGoal = $state<GetLaneGoalResponse>();
 	let error = $state('');
 	let tab = $state('overview');
 
@@ -35,9 +41,10 @@
 		try {
 			got = await issues.getLane({ id: BigInt(id) });
 			const path = got.path;
-			const [lanes, all] = await Promise.all([issues.listLanes({ cwd: path }), goals.listGoals({})]);
+			const [lanes, all, mine] = await Promise.all([issues.listLanes({ cwd: path }), goals.listGoals({}), goals.getLaneGoal({ laneId: BigInt(id) })]);
 			others = lanes.lanes.filter((l) => String(l.id) !== id);
 			live = all.goals;
+			laneGoal = mine;
 		} catch (e) {
 			error = ConnectError.from(e).rawMessage;
 		}
@@ -56,6 +63,27 @@
 			error = ConnectError.from(e).rawMessage;
 		}
 		await load();
+	}
+
+	// Set up goal: shown while the lane isn't archived and no goal of its own is being set up or worked on.
+	const LIVE = ['setup', 'facts_accepted', 'ready'];
+	const canSetUp = $derived(!!got?.lane && !got.lane.archived && !live.some((g) => String(g.laneId) === id && LIVE.includes(g.progress)));
+	// Add to queue: once the lane's goal is ready (its plan approved); Anvil refuses a second add with its reason.
+	const canQueue = $derived(!!got?.lane && !got.lane.archived && live.some((g) => String(g.laneId) === id && g.progress === 'ready'));
+	let cli = $state<'claude' | 'pi'>('claude');
+	let starting = $state(false);
+	const setUpItems = $derived([
+		{ caption: 'CLI' },
+		{ label: 'Claude Code', hint: cli === 'claude' ? '✓' : undefined, onselect: () => (cli = 'claude') },
+		{ label: 'pi', hint: cli === 'pi' ? '✓' : undefined, onselect: () => (cli = 'pi') }
+	]);
+	async function setUpGoal() {
+		starting = true;
+		await act(async () => {
+			const r = await goals.startLaneSetup({ laneId: BigInt(id), kind: cli });
+			showInDock(r.sessionId);
+		});
+		starting = false;
 	}
 
 	let goalDraft = $state<string>();
@@ -103,8 +131,13 @@
 	const lane = $derived(got?.lane);
 	const day = (ms: bigint) => new Date(Number(ms)).toLocaleDateString();
 	const who = (e: LaneEvent) => (e.event?.actor === 'reader' ? 'You' : e.event?.actor === 'session' ? `Session ${e.event.actorRef.slice(0, 8)}` : (e.event?.actorRef ?? ''));
-	const prHref = (l: { url: string; repo: string; number: bigint }) =>
-		issuePrHref(l, (repo, n) => resolve('/pr/[owner]/[repo]/[index]', prParams(repo, n)), resolve('/local/pr'));
+	const prPage = (repo: string, n: bigint) => resolve('/pr/[owner]/[repo]/[index]', prParams(repo, n));
+	const prHref = (l: { url: string; repo: string; number: bigint }) => issuePrHref(l, prPage, resolve('/local/pr'));
+	const groupPr = (url: string) => goalPrHref(url, prPage, resolve('/local/pr'));
+	const marks = $derived(new Map((laneGoal?.marks ?? []).map((m) => [m.issueId, m])));
+	const MARK_WORDS: Record<string, string> = { covered: 'Covered', added_after: 'Added after', running_separately: 'Running separately' };
+	const markText = (m: { mark: string; group: number; goalSlug: string }) =>
+		m.mark === 'covered' ? `Covered · group ${m.group}` : m.mark === 'running_separately' ? `Running separately (${m.goalSlug})` : (MARK_WORDS[m.mark] ?? m.mark);
 </script>
 
 <svelte:head><title>{lane?.name ?? 'Lane'} · Anvil</title></svelte:head>
@@ -112,6 +145,8 @@
 <!-- Five rows: the toolbar, the error, the header, the tabs, then the tab that scrolls. -->
 <div class="grid h-full min-h-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_auto_auto_auto_minmax(0,1fr)]">
 	<Toolbar title={lane?.name ?? 'Lane'} sub={got?.path ?? ''}>
+		{#if canSetUp}<SplitButton label="Set up goal with {cli === 'claude' ? 'Claude Code' : 'pi'}" items={setUpItems} disabled={starting} onclick={setUpGoal} />{/if}
+		{#if canQueue}<button class={btn('ghost')} onclick={() => act(() => work.addWork({ laneId: BigInt(id) }))}>Add to queue</button>{/if}
 		<a class={btn('ghost')} href={resolve('/issues')}>Board</a>
 	</Toolbar>
 	<div>{#if error}<Banner tone="danger" icon="alert">{error}</Banner>{/if}</div>
@@ -161,6 +196,39 @@
 					</div>
 					<button type="button" class="{btn('ghost')} mt-3" onclick={() => (goalDraft = lane.goal)}>Edit</button>
 				{/if}
+				{#if laneGoal?.goal?.goal}
+					{@const g = laneGoal.goal}
+					{@const running = g.groups.find((x) => x.state === 'running')}
+					<section class="mt-6 grid max-w-[720px] gap-2 rounded-[var(--ds-radius)] border border-border p-3" data-testid="lane-goal-panel">
+						<div class="flex flex-wrap items-center gap-2 font-sans text-[13px]">
+							<a class="font-medium text-foreground hover:underline" href="{resolve('/local/goal')}?id={encodeURIComponent(g.goal!.id)}">{g.goal!.title}</a>
+							<Badge tone="info">{g.goal!.progress.replaceAll('_', ' ')}</Badge>
+							{#if running}<span class="text-muted-foreground" data-testid="lane-goal-running">Group {running.n} running</span>{/if}
+						</div>
+						<ol class="m-0 grid list-none gap-1.5 p-0">
+							{#each g.groups as x (x.n)}
+								<li class="grid grid-cols-[2rem_minmax(0,1fr)_auto] items-center gap-2 font-sans text-[12px]" data-testid="lane-goal-group">
+									<span class="font-mono text-muted-foreground">{x.n}</span>
+									<div class="grid min-w-0 gap-1">
+										<div class="flex items-center gap-2">
+											<span class="truncate text-foreground">{x.title}</span>
+											<span class="font-mono text-[11px] text-muted-foreground">{x.state.replaceAll('_', ' ')}</span>
+										</div>
+										{#if x.stats}<Stats compact stats={x.stats} tones={STAGE_TONES} words={STAGE_WORDS} />{/if}
+									</div>
+									<span class="flex gap-2 font-mono text-[11px]">
+										{#if x.prUrl}
+											<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- goalPrHref resolves the route -->
+											<a class="underline" href={groupPr(x.prUrl)} data-testid="lane-goal-pr">PR {prLabel(x.prUrl)}</a>
+											<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- goalPrHref resolves the route -->
+											<a class="underline" href={ciHref(groupPr(x.prUrl))} data-testid="lane-goal-ci">CI</a>
+										{/if}
+									</span>
+								</li>
+							{/each}
+						</ol>
+					</section>
+				{/if}
 			{:else if tab === 'issues'}
 				<ul class="m-0 grid list-none gap-2 p-0">
 					{#each got.issues as li (li.issue?.id)}
@@ -169,6 +237,7 @@
 							<div class="flex flex-wrap items-center gap-2">
 								<a class="font-sans text-[13px] font-medium text-foreground hover:underline" href="{resolve('/local/issue')}?id={encodeURIComponent(i.id)}">{i.title}</a>
 								<Badge tone={i.state === 'closed' ? 'closed' : i.state === 'in_progress' ? 'info' : 'open'}>{i.state.replaceAll('_', ' ')}</Badge>
+								{#if marks.get(i.id)}{@const m = marks.get(i.id)!}<span data-testid="lane-mark"><Badge tone={m.mark === 'covered' ? 'ok' : m.mark === 'added_after' ? 'warn' : 'draft'}>{markText(m)}</Badge></span>{/if}
 								<div class="ml-auto w-48">
 									<SelectField
 										compact

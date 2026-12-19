@@ -130,6 +130,8 @@ message WorkItem {
   string goal_progress = 8;
   // Its named agent, as picked (a copy: later pool edits don't change it); unset: the pool's turn picks.
   Agent agent = 9;
+  // A lane's item (its goal, set up on the lane page; `issue_id` is empty, `title` is its goal's); 0 for an issue's.
+  int64 lane_id = 10;
 }
 
 // One repository's queue: running first, then queued, in order.
@@ -201,6 +203,8 @@ message AddWorkRequest {
   bool reader_merges = 4;
   // Its named agent, one in the pool now; unset: the pool's turn picks.
   Agent agent = 5;
+  // A lane instead of an issue (`issue_id` empty): its goal, once its plan is approved. No one-shot or agent.
+  int64 lane_id = 6;
 }
 
 message AddWorkResponse {}
@@ -223,12 +227,16 @@ message SetWorkMergeResponse {}
 message MoveWorkRequest {
   string issue_id = 1;
   uint32 to = 2;
+  // A lane's item instead (`issue_id` empty).
+  int64 lane_id = 3;
 }
 
 message MoveWorkResponse {}
 
 message RemoveWorkRequest {
   string issue_id = 1;
+  // A lane's item instead (`issue_id` empty).
+  int64 lane_id = 2;
 }
 
 message RemoveWorkResponse {}

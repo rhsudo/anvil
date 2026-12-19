@@ -7249,3 +7249,713 @@ async fn goal_create_takes_the_issues_anvil_key() {
     .await;
     created(&r);
 }
+
+/// A goal row with `issue_id` and `lane_id` as given.
+async fn insert_owned(
+    pool: &sqlx::SqlitePool,
+    id: &str,
+    issue: Option<&str>,
+    lane: Option<i64>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO goals (id, issue_id, lane_id, slug, title, cwd, kind, progress, created_ms, updated_ms) \
+         VALUES (?, ?, ?, ?, 't', '/r', 'claude', 'setup', 0, 0)",
+    )
+    .bind(id)
+    .bind(issue)
+    .bind(lane)
+    .bind(id)
+    .execute(pool)
+    .await
+    .map(drop)
+}
+
+#[tokio::test]
+async fn goal_owner_check_refuses_neither_and_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = anvil_server::open_db(&dir.path().join("a.db"))
+        .await
+        .unwrap();
+    let neither = insert_owned(&pool, "n", None, None).await.unwrap_err();
+    assert!(neither.to_string().contains("CHECK"), "{neither}");
+    let both = insert_owned(&pool, "b", Some("i"), Some(1))
+        .await
+        .unwrap_err();
+    assert!(both.to_string().contains("CHECK"), "{both}");
+    insert_owned(&pool, "i", Some("i"), None).await.unwrap();
+    insert_owned(&pool, "l", None, Some(1)).await.unwrap();
+}
+
+/// A database migrated up to 0064 with an issue's goal and its children keeps every row and reference through 0065's
+/// rebuild of `goals`, and the children still cascade from the rebuilt table.
+#[tokio::test]
+async fn goal_owner_rebuild_keeps_every_row_and_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("migrations");
+    std::fs::create_dir(&old).unwrap();
+    let all = Path::new(env!("CARGO_MANIFEST_DIR")).join("migrations");
+    for e in std::fs::read_dir(&all).unwrap() {
+        let name = e.unwrap().file_name().into_string().unwrap();
+        if name.ends_with(".sql") && name.as_str() < "0065" {
+            std::fs::copy(all.join(&name), old.join(&name)).unwrap();
+        }
+    }
+    let db = dir.path().join("a.db");
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&db)
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    sqlx::migrate::Migrator::new(old.as_path())
+        .await
+        .unwrap()
+        .run(&pool)
+        .await
+        .unwrap();
+    for sql in [
+        "INSERT INTO issues (id, cwd, session_id, kind, title, body, progress, created_ms, updated_ms) \
+         VALUES ('i', '/r', '', 'claude', 'Own', 'x', 'saved', 0, 0), ('c', '/r', '', 'claude', 'Covered', 'x', \
+         'saved', 0, 0)",
+        "INSERT INTO goals (id, issue_id, slug, title, cwd, kind, progress, created_ms, updated_ms, model) \
+         VALUES ('g', 'i', 'own', 'Own', '/r', 'claude', 'ready', 1, 2, 'm')",
+        "INSERT INTO goal_stages (goal_id, stage, n, markdown, json, created_ms) VALUES ('g', 'plan', 1, '# P', '{}', 3)",
+        "INSERT INTO goal_groups (goal_id, n, title) VALUES ('g', 1, 'One')",
+        "INSERT INTO goal_steps (goal_id, group_n, id, text) VALUES ('g', 1, '1.1', 'Do')",
+        "INSERT INTO goal_covers (goal_id, issue_id) VALUES ('g', 'c')",
+    ] {
+        sqlx::query(sql).execute(&pool).await.unwrap();
+    }
+    pool.close().await;
+
+    let pool = anvil_server::open_db(&db).await.unwrap();
+    let goal: (
+        String,
+        Option<String>,
+        Option<i64>,
+        String,
+        String,
+        i64,
+        i64,
+        String,
+    ) = sqlx::query_as(
+        "SELECT id, issue_id, lane_id, slug, progress, created_ms, updated_ms, model FROM goals",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        goal,
+        (
+            "g".into(),
+            Some("i".into()),
+            None,
+            "own".into(),
+            "ready".into(),
+            1,
+            2,
+            "m".into()
+        )
+    );
+    let count = |table: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(&format!(
+                "SELECT COUNT(*) FROM {table} WHERE goal_id = 'g'"
+            ))
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let children = ["goal_stages", "goal_groups", "goal_steps", "goal_covers"];
+    for t in children {
+        assert_eq!(count(t).await, 1, "{t} kept its row");
+    }
+    let broken: Vec<(String,)> = sqlx::query_as("PRAGMA foreign_key_check")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(broken.is_empty(), "{broken:?}");
+    // The children reference the rebuilt table: deleting the goal cascades.
+    sqlx::query("DELETE FROM goals WHERE id = 'g'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    for t in children {
+        assert_eq!(count(t).await, 0, "{t} cascaded");
+    }
+}
+
+/// A lane in the test's repository, with `issues` in it in order; its id.
+pub async fn lane_with(a: &Anvil, name: &str, issues: &[&str]) -> String {
+    let r = a
+        .ok(
+            "IssueService/CreateLane",
+            json!({ "cwd": a.work.path(), "name": name }),
+        )
+        .await;
+    let lane = r["lane"]["id"].as_str().unwrap().to_owned();
+    for id in issues {
+        a.ok(
+            "IssueService/SetIssueLane",
+            json!({ "id": id, "laneId": lane, "priority": "" }),
+        )
+        .await;
+    }
+    lane
+}
+
+/// Three saved issues, titled and described apart, oldest first.
+pub async fn three_issues(a: &Anvil) -> Vec<String> {
+    let pool = a.pool().await;
+    let mut ids = vec![];
+    for n in 1..=3 {
+        let id = issue(a, true).await;
+        sqlx::query("UPDATE issues SET title = ?, body = ? WHERE id = ?")
+            .bind(format!("Lane issue {n}"))
+            .bind(format!("Body of issue {n}."))
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    ids
+}
+
+#[tokio::test]
+async fn lane_goal_setup_prompt_holds_the_lane_and_marks_issues_running_separately() {
+    let a = setup().await;
+    let ids = three_issues(&a).await;
+    let lane = lane_with(
+        &a,
+        "Faster reviews",
+        &ids.iter().map(String::as_str).collect::<Vec<_>>(),
+    )
+    .await;
+    a.ok(
+        "IssueService/SetLaneGoal",
+        json!({ "id": lane, "goal": "Reviews take a minute, not ten." }),
+    )
+    .await;
+    // The second issue has a goal of its own, set up before the lane's.
+    let (own, _) = start_setup(&a, &ids[1]).await;
+    let before = [
+        issue_state(&a, &ids[0]).await,
+        issue_state(&a, &ids[2]).await,
+    ];
+
+    let r = a
+        .ok(
+            "GoalService/StartLaneSetup",
+            json!({ "laneId": lane, "kind": "claude" }),
+        )
+        .await;
+    assert_eq!(r["goal"]["laneId"].as_str(), Some(lane.as_str()), "{r}");
+    assert_eq!(r["goal"]["issueId"].as_str().unwrap_or_default(), "");
+    let session = r["sessionId"].as_str().unwrap();
+    let s = session_until(&a.base, session, |s| s["prompt"].as_str().is_some()).await;
+    let prompt = s["prompt"].as_str().unwrap();
+    assert!(
+        prompt.starts_with("Use the goal-setup skill. Set up a goal for the lane"),
+        "{prompt}"
+    );
+    for want in [
+        "# Lane: Faster reviews",
+        "Reviews take a minute, not ten.",
+        "Body of issue 1.",
+        "Body of issue 3.",
+        &format!("(id {}, ", ids[0]),
+    ] {
+        assert!(prompt.contains(want), "{want:?} missing: {prompt}");
+    }
+    let at = |n: usize| {
+        prompt
+            .find(&format!(": Lane issue {n} (id {}", ids[n - 1]))
+            .unwrap()
+    };
+    assert!(at(1) < at(2) && at(2) < at(3), "the lane's order: {prompt}");
+    let open = format!("Lane issue 1 (id {}, {})", ids[0], before[0]);
+    assert!(prompt.contains(&open), "its state: {prompt}");
+    let marked = prompt[at(2)..at(3)].to_owned();
+    assert!(
+        marked.contains("Running separately (goal ")
+            && marked.contains("never name it in an `Issues:` line"),
+        "{marked}"
+    );
+    assert!(
+        !prompt[at(1)..at(2)].contains("Running separately"),
+        "{prompt}"
+    );
+    // The issue's own goal is left alone, and the lane's moved no issue.
+    assert_eq!(get_goal(&a, &own).await["goal"]["progress"], "setup");
+    for (id, was) in [&ids[0], &ids[2]].iter().zip(&before) {
+        assert_eq!(&issue_state(&a, id).await, was);
+    }
+}
+
+#[tokio::test]
+async fn lane_goal_setup_is_refused_for_an_unknown_archived_or_already_set_up_lane() {
+    let a = setup().await;
+    let r = a
+        .refused(
+            "GoalService/StartLaneSetup",
+            json!({ "laneId": "987654", "kind": "claude" }),
+        )
+        .await;
+    assert!(r.contains("No lane 987654"), "{r}");
+
+    let empty = lane_with(&a, "Done already", &[]).await;
+    a.ok("IssueService/ArchiveLane", json!({ "id": empty }))
+        .await;
+    let r = a
+        .refused(
+            "GoalService/StartLaneSetup",
+            json!({ "laneId": empty, "kind": "claude" }),
+        )
+        .await;
+    assert!(r.contains("archived"), "{r}");
+
+    let id = issue(&a, true).await;
+    let lane = lane_with(&a, "Now", &[&id]).await;
+    a.ok(
+        "GoalService/StartLaneSetup",
+        json!({ "laneId": lane, "kind": "claude" }),
+    )
+    .await;
+    let r = a
+        .refused(
+            "GoalService/StartLaneSetup",
+            json!({ "laneId": lane, "kind": "claude" }),
+        )
+        .await;
+    assert!(r.contains("already has a goal"), "{r}");
+}
+
+/// `PLAN` with an `Issues:` line under each group's Facts line; `None` leaves that group without one.
+fn lane_plan(one: Option<&str>, two: Option<&str>) -> String {
+    let line = |l: Option<&str>| l.map(|l| format!("\nIssues: {l}")).unwrap_or_default();
+    PLAN.replace("Facts: 1", &format!("Facts: 1{}", line(one)))
+        .replace("Facts: 2", &format!("Facts: 2{}", line(two)))
+}
+
+/// The setup session's facts proposed and accepted, ready for its plan.
+async fn facts_accepted(a: &Anvil, session: &str) {
+    let f = a.tool(session, "propose_facts", json!({ "facts": facts() }));
+    waiting(a, session, "facts").await;
+    decide(a, session, "DECISION_APPROVE", "", accepted()).await;
+    assert!(f.await.unwrap().starts_with("accepted"));
+}
+
+#[tokio::test]
+async fn lane_goal_plan_checks_each_issues_line_against_the_lane_and_stores_them_per_group() {
+    let a = setup().await;
+    let ids = three_issues(&a).await;
+    let outside = issue(&a, true).await;
+    let lane = lane_with(
+        &a,
+        "Faster reviews",
+        &ids.iter().map(String::as_str).collect::<Vec<_>>(),
+    )
+    .await;
+    start_setup(&a, &ids[2]).await;
+    let r = a
+        .ok(
+            "GoalService/StartLaneSetup",
+            json!({ "laneId": lane, "kind": "claude" }),
+        )
+        .await;
+    let (goal, session) = (
+        r["goal"]["id"].as_str().unwrap().to_owned(),
+        r["sessionId"].as_str().unwrap().to_owned(),
+    );
+    facts_accepted(&a, &session).await;
+    let propose = |md: String| a.tool(&session, "propose_plan", json!({ "markdown": md }));
+
+    let got = propose(lane_plan(Some(&ids[0]), Some(&outside)))
+        .await
+        .unwrap();
+    assert!(
+        got.contains(&format!("Issue {outside} is not in the lane")),
+        "{got}"
+    );
+    let got = propose(lane_plan(Some(&ids[0]), Some(&ids[2])))
+        .await
+        .unwrap();
+    assert!(
+        got.contains(&format!("Issue {} is running separately", ids[2])),
+        "{got}"
+    );
+    let got = propose(lane_plan(Some(&ids[0]), Some(&ids[0])))
+        .await
+        .unwrap();
+    assert!(got.contains("named by group 1 and group 2"), "{got}");
+
+    // Named by key in the plan, stored by id. The work folder is in no project: the first issue gets a key here.
+    let pool = a.pool().await;
+    sqlx::query("INSERT INTO projects (id, name, prefix, next_n, created_ms) VALUES (1, 'Anvil', 'ANVI', 2, 0)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE issues SET project_id = 1, key_n = 1 WHERE id = ?")
+        .bind(&ids[0])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let key = a.ok("IssueService/GetIssue", json!({ "id": ids[0] })).await["issue"]["key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(key, "ANVI-1");
+    let p = propose(lane_plan(Some(&key.to_lowercase()), Some(&ids[1])));
+    waiting(&a, &session, "plan").await;
+    decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
+    assert!(p.await.unwrap().starts_with("approved"));
+    assert_eq!(get_goal(&a, &goal).await["goal"]["progress"], "ready");
+    let stored: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT group_n, issue_id FROM goal_group_issues WHERE goal_id = ? ORDER BY group_n",
+    )
+    .bind(&goal)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, [(1, ids[0].clone()), (2, ids[1].clone())]);
+}
+
+#[tokio::test]
+async fn lane_goal_plan_issues_line_is_refused_in_an_issues_goal() {
+    let a = setup().await;
+    let id = issue(&a, true).await;
+    let (_, session) = start_setup(&a, &id).await;
+    facts_accepted(&a, &session).await;
+    let got = a
+        .tool(
+            &session,
+            "propose_plan",
+            json!({ "markdown": lane_plan(Some(&id), None) }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        got.contains("An Issues line belongs to a lane's goal"),
+        "{got}"
+    );
+}
+
+/// A lane's goal never takes covers (its Issues lines say what each group finishes), and an ended one is not
+/// continued: its next goal is set up from the lane page.
+#[tokio::test]
+async fn lane_goal_refuses_goal_covers_and_continue() {
+    let a = setup().await;
+    let ids = three_issues(&a).await;
+    let lane = lane_with(&a, "Now", &[&ids[0], &ids[1]]).await;
+    let r = a
+        .ok(
+            "GoalService/StartLaneSetup",
+            json!({ "laneId": lane, "kind": "claude" }),
+        )
+        .await;
+    let (goal, session) = (
+        r["goal"]["id"].as_str().unwrap().to_owned(),
+        r["sessionId"].as_str().unwrap().to_owned(),
+    );
+    let got = mcp(
+        &a.socket(),
+        &a.token(),
+        &session,
+        "goal_covers",
+        json!({ "issues": [&ids[0], &ids[2]] }),
+    )
+    .await;
+    assert!(
+        got.contains("goal_covers is not for a lane's goal"),
+        "{got}"
+    );
+    let pool = a.pool().await;
+    let covers: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM goal_covers WHERE goal_id = ?")
+        .bind(&goal)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(covers, 0);
+
+    sqlx::query("UPDATE goals SET progress = 'ended' WHERE id = ?")
+        .bind(&goal)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let r = a
+        .refused(
+            "GoalService/ContinueGoal",
+            json!({ "id": goal, "kind": "claude" }),
+        )
+        .await;
+    assert!(r.contains("set up from its lane page"), "{r}");
+}
+
+/// How `issue` closed: its state, its evidence references, and how many closed `state` events it has.
+pub async fn closed_by(a: &Anvil, issue: &str) -> (String, Vec<String>, i64) {
+    let pool = a.pool().await;
+    let state: String = sqlx::query_scalar("SELECT state FROM issues WHERE id = ?")
+        .bind(issue)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let evidence: Vec<String> =
+        sqlx::query_scalar("SELECT ref FROM issue_evidence WHERE issue_id = ? ORDER BY at_ms")
+            .bind(issue)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let events: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM events WHERE subject = 'issue' AND subject_id = ? AND action = 'state' \
+         AND json_extract(to_json, '$.state') = 'closed'",
+    )
+    .bind(issue)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    (state, evidence, events)
+}
+
+/// Set up goal on `lane`: its goal and setup session.
+pub async fn lane_setup(a: &Anvil, lane: &str) -> (String, String) {
+    let r = a
+        .ok(
+            "GoalService/StartLaneSetup",
+            json!({ "laneId": lane, "kind": "claude" }),
+        )
+        .await;
+    (
+        r["goal"]["id"].as_str().unwrap().to_owned(),
+        r["sessionId"].as_str().unwrap().to_owned(),
+    )
+}
+
+/// A lane setup's facts accepted and its plan approved: group 1 finishes `ids[0]`, group 2 the other two.
+pub async fn approve_lane_plan(a: &Anvil, session: &str, ids: &[String]) {
+    facts_accepted(a, session).await;
+    let p = a.tool(
+        session,
+        "propose_plan",
+        json!({ "markdown": lane_plan(Some(&ids[0]), Some(&format!("{}, {}", ids[1], ids[2]))) }),
+    );
+    waiting(a, session, "plan").await;
+    decide(a, session, "DECISION_APPROVE", "", Value::Null).await;
+    assert!(p.await.unwrap().starts_with("approved"));
+}
+
+/// A lane goal over three issues, its plan approved: group 1 finishes the first, group 2 the other two. The goal.
+pub async fn lane_goal_ready(a: &Anvil, ids: &[String]) -> String {
+    let lane = lane_with(
+        a,
+        "Faster reviews",
+        &ids.iter().map(String::as_str).collect::<Vec<_>>(),
+    )
+    .await;
+    let (goal, session) = lane_setup(a, &lane).await;
+    approve_lane_plan(a, &session, ids).await;
+    goal
+}
+
+/// Group `n` of `goal` closed with Forgejo PR #n, merged: the PR's url.
+async fn merged_on_forgejo(a: &Anvil, shared: &support::Shared, goal: &str, n: u64) -> String {
+    let url = format!("http://forge.test/rh/anvil/pulls/{n}");
+    sqlx::query("UPDATE goal_groups SET state = 'closed', pr_number = ?, pr_url = ? WHERE goal_id = ? AND n = ?")
+        .bind(n as i64)
+        .bind(&url)
+        .bind(goal)
+        .bind(n as i64)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    let mut pr = support::pr(
+        "http://forge.test",
+        "rh/anvil",
+        n,
+        "me",
+        "2026-12-08T00:00:00Z",
+        "abc",
+    );
+    pr["merged"] = json!(true);
+    pr["state"] = json!("closed");
+    shared.lock().unwrap().prs.push(pr);
+    get_goal(a, goal).await;
+    url
+}
+
+#[tokio::test]
+async fn lane_goal_group_merge_closes_its_issues_on_forgejo() {
+    let a = setup().await;
+    repository(&a);
+    let shared = on_forgejo(&a).await;
+    let ids = three_issues(&a).await;
+    let goal = lane_goal_ready(&a, &ids).await;
+
+    let one = merged_on_forgejo(&a, &shared, &goal, 1).await;
+    assert_eq!(group(&get_goal(&a, &goal).await, 1)["state"], "done");
+    assert_eq!(
+        closed_by(&a, &ids[0]).await,
+        ("closed".into(), vec![one.clone()], 1)
+    );
+    for id in &ids[1..] {
+        assert_eq!(
+            closed_by(&a, id).await,
+            ("open".into(), vec![], 0),
+            "group 2's issue waits"
+        );
+    }
+
+    let two = merged_on_forgejo(&a, &shared, &goal, 2).await;
+    assert_eq!(get_goal(&a, &goal).await["goal"]["progress"], "done");
+    for id in &ids[1..] {
+        assert_eq!(
+            closed_by(&a, id).await,
+            ("closed".into(), vec![two.clone()], 1)
+        );
+    }
+    // The goal's done closes none twice.
+    assert_eq!(
+        closed_by(&a, &ids[0]).await,
+        ("closed".into(), vec![one], 1)
+    );
+}
+
+/// The lane's Progress tab counts a lane goal's merged group's issues as done that day.
+#[tokio::test]
+async fn lane_page_counts_a_lane_goals_merged_issues_today() {
+    let a = setup().await;
+    repository(&a);
+    let shared = on_forgejo(&a).await;
+    let ids = three_issues(&a).await;
+    let goal = lane_goal_ready(&a, &ids).await;
+    let lane = get_goal(&a, &goal).await["goal"]["laneId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    merged_on_forgejo(&a, &shared, &goal, 1).await;
+    let p = a.ok("IssueService/GetLane", json!({ "id": lane })).await["progress"].clone();
+    let days = p["burnup"].as_array().unwrap();
+    assert_eq!(days.len(), 1, "{p}");
+    assert_eq!(
+        (days[0]["scope"].as_i64(), days[0]["done"].as_i64()),
+        (Some(3), Some(1)),
+        "{p}"
+    );
+    let closed = p["states"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["state"] == "closed")
+        .map(|s| s["count"].clone());
+    assert_eq!(closed, Some(json!(1)), "{p}");
+}
+
+/// The lane page's goal: none at first; once set up, its stage and groups as the goal page has them, a merged group
+/// done with its PR, a running group running; a newer setup cancelled doesn't replace it.
+#[tokio::test]
+async fn lane_page_goal_shows_its_stage_groups_and_prs() {
+    let a = setup().await;
+    repository(&a);
+    let shared = on_forgejo(&a).await;
+    let ids = three_issues(&a).await;
+    let lane = lane_with(&a, "Faster reviews", &[&ids[0], &ids[1], &ids[2]]).await;
+    let get = || a.ok("GoalService/GetLaneGoal", json!({ "laneId": lane }));
+    let none = get().await;
+    assert_eq!(none.get("goal"), None, "{none}");
+    assert_eq!(none.get("marks"), None, "{none}");
+
+    let (goal, session) = lane_setup(&a, &lane).await;
+    approve_lane_plan(&a, &session, &ids).await;
+    let got = get().await;
+    assert_eq!(got["goal"]["goal"]["id"], goal.as_str(), "{got}");
+    assert_eq!(got["goal"]["goal"]["progress"], "ready", "{got}");
+    assert_eq!(
+        got["goal"]["groups"].as_array().map(Vec::len),
+        Some(2),
+        "{got}"
+    );
+
+    let url = merged_on_forgejo(&a, &shared, &goal, 1).await;
+    let got = get().await;
+    assert_eq!(group(&got["goal"], 1)["state"], "done", "{got}");
+    assert_eq!(group(&got["goal"], 1)["prUrl"], url.as_str(), "{got}");
+    sqlx::query("UPDATE goal_groups SET state = 'running' WHERE goal_id = ? AND n = 2")
+        .bind(&goal)
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    assert_eq!(group(&get().await["goal"], 2)["state"], "running");
+
+    let pool = a.pool().await;
+    insert_owned(&pool, "cancelled", None, Some(lane.parse().unwrap()))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE goals SET progress = 'setup_cancelled', created_ms = 9999999999999 WHERE id = 'cancelled'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(get().await["goal"]["goal"]["id"], goal.as_str());
+}
+
+/// Each lane issue's mark: covered by the group its plan names, running separately with its own goal's slug, or added
+/// after the plan; before the plan's approval only running separately shows.
+#[tokio::test]
+async fn lane_page_goal_marks_each_issue() {
+    let a = setup().await;
+    let ids = three_issues(&a).await;
+    let (own, _) = start_setup(&a, &ids[1]).await;
+    let slug = get_goal(&a, &own).await["goal"]["slug"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let lane = lane_with(&a, "Faster reviews", &[&ids[0], &ids[1], &ids[2]]).await;
+    let marks = || async {
+        a.ok("GoalService/GetLaneGoal", json!({ "laneId": lane }))
+            .await
+            .get("marks")
+            .cloned()
+            .unwrap_or(json!([]))
+    };
+    let separate = json!({ "issueId": ids[1], "mark": "running_separately", "goalSlug": slug });
+    assert_eq!(marks().await, json!([separate]));
+
+    let (_, session) = lane_setup(&a, &lane).await;
+    facts_accepted(&a, &session).await;
+    assert_eq!(marks().await, json!([separate]), "no groups yet");
+    let p = a.tool(
+        &session,
+        "propose_plan",
+        json!({ "markdown": lane_plan(Some(&ids[0]), Some(&ids[2])) }),
+    );
+    waiting(&a, &session, "plan").await;
+    decide(&a, &session, "DECISION_APPROVE", "", Value::Null).await;
+    assert!(p.await.unwrap().starts_with("approved"));
+    let fourth = issue(&a, true).await;
+    a.ok(
+        "IssueService/SetIssueLane",
+        json!({ "id": fourth, "laneId": lane, "priority": "" }),
+    )
+    .await;
+    assert_eq!(
+        marks().await,
+        json!([
+            { "issueId": ids[0], "mark": "covered", "group": 1 },
+            separate,
+            { "issueId": ids[2], "mark": "covered", "group": 2 },
+            { "issueId": fourth, "mark": "added_after" },
+        ])
+    );
+}
+
+/// The lane page's goal of a lane that doesn't exist is refused, as the lane page is.
+#[tokio::test]
+async fn lane_page_goal_refuses_an_unknown_lane() {
+    let a = setup().await;
+    let r = a
+        .refused("GoalService/GetLaneGoal", json!({ "laneId": "999" }))
+        .await;
+    assert!(r.contains("No lane 999"), "{r}");
+}

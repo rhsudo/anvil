@@ -21,11 +21,11 @@ use crate::local::proposals::{Answer, Board, ProposalKind};
 use crate::local::terminals::{Purpose, StartSession, Terminals};
 use crate::otp::{CallError, ChildSpec, Ctx, Flow, GenServer, Handle, HandleCall, INFINITY, Reply};
 use crate::proto::anvil::v1::{
-    Decision, GetGoalResponse, Goal, GoalCorrection, GoalDeviation, GoalGroup, GoalHistoryLine,
-    GoalStage, GoalStep, Proposal,
+    Decision, GetGoalResponse, GetLaneGoalResponse, Goal, GoalCorrection, GoalDeviation, GoalGroup,
+    GoalHistoryLine, GoalStage, GoalStep, LaneIssueMark, Proposal,
 };
 use crate::{casts, requests};
-use anvil_core::local::goal::Progress;
+use anvil_core::local::goal::{LaneMark, Owner, Progress};
 use anvil_core::local::plan::{self, Plan};
 use anvil_core::local::terminal::{Kind, uuid_v4};
 use serde_json::{Value, json};
@@ -87,9 +87,13 @@ fn word(decision: Decision) -> Option<&'static str> {
     }
 }
 
+/// Why a lane's goal is not continued nor set up ahead in the queue: its next goal starts from the lane page.
+const LANE_NEXT: &str =
+    "A lane's goal is set up from its lane page (Set up goal), not continued or set up ahead here.";
+
 /// A goal's row as Set up, Continue and One-shot make it.
 struct NewGoal<'a> {
-    issue_id: &'a str,
+    owner: &'a Owner,
     continues: Option<&'a str>,
     slug: &'a str,
     title: &'a str,
@@ -154,11 +158,12 @@ async fn insert_goal(
     let id = new_id();
     let now = now_ms();
     sqlx::query(
-        "INSERT INTO goals (id, issue_id, continues_id, slug, title, cwd, kind, model, progress, created_ms, \
-         updated_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO goals (id, issue_id, lane_id, continues_id, slug, title, cwd, kind, model, progress, \
+         created_ms, updated_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
-    .bind(g.issue_id)
+    .bind(g.owner.issue())
+    .bind(g.owner.lane())
     .bind(g.continues)
     .bind(g.slug)
     .bind(g.title)
@@ -170,8 +175,11 @@ async fn insert_goal(
     .bind(now)
     .execute(&mut **tx)
     .await?;
-    let mut to = json!({ "title": g.title, "slug": g.slug, "issue": g.issue_id, "continues": g.continues,
+    let mut to = json!({ "title": g.title, "slug": g.slug, "issue": g.owner.issue(), "continues": g.continues,
                          "kind": g.kind });
+    if let Some(lane) = g.owner.lane() {
+        to["lane"] = json!(lane);
+    }
     if g.progress == Progress::Ready {
         to["oneShot"] = json!(true);
         to["groups"] = json!(1);
@@ -184,11 +192,15 @@ async fn insert_goal(
         to,
     };
     ledger::record(tx, &Actor::Reader, created).await?;
+    // A lane's goal moves no issue: its groups close theirs.
+    let Owner::Issue(issue_id) = g.owner else {
+        return Ok((id, false));
+    };
     let started = sqlx::query(
         "UPDATE issues SET state = 'in_progress', updated_ms = ? WHERE id = ? AND state = 'open'",
     )
     .bind(now)
-    .bind(g.issue_id)
+    .bind(issue_id)
     .execute(&mut **tx)
     .await?
     .rows_affected()
@@ -197,7 +209,7 @@ async fn insert_goal(
         ledger::record(
             tx,
             &Actor::Reader,
-            issue_state(g.issue_id, "open", "in_progress", &id),
+            issue_state(issue_id, "open", "in_progress", &id),
         )
         .await?;
     }
@@ -210,7 +222,7 @@ pub(crate) async fn setup_failed(
     pool: &SqlitePool,
     ledger: &Ledger,
     id: &str,
-    issue_id: &str,
+    owner: &Owner,
     started: bool,
     why: &str,
 ) -> Result<(), AppError> {
@@ -232,7 +244,7 @@ pub(crate) async fn setup_failed(
         to: json!({ "progress": "setup_failed", "why": why }),
     };
     ledger::record(&mut tx, &Actor::Reader, change).await?;
-    if started {
+    if let (true, Owner::Issue(issue_id)) = (started, owner) {
         sqlx::query("UPDATE issues SET state = 'open', updated_ms = ? WHERE id = ? AND state = 'in_progress'")
             .bind(now_ms())
             .bind(issue_id)
@@ -459,14 +471,14 @@ impl Goals {
     /// Queues a saved, open issue in its repository: at the end, or `next`; as a goal, or a `one_shot`.
     pub async fn add_work(
         &self,
-        issue_id: &str,
+        item: &Owner,
         next: bool,
         one_shot: bool,
         reader_merges: bool,
         agent: Option<crate::proto::anvil::v1::Agent>,
     ) -> Result<(), AppError> {
         let msg = goal::AddWork {
-            issue_id: issue_id.to_owned(),
+            item: item.clone(),
             next,
             one_shot,
             reader_merges,
@@ -595,9 +607,9 @@ impl Goals {
     }
 
     /// Moves a queued issue to index `to` among its repository's queued issues.
-    pub async fn move_work(&self, issue_id: &str, to: usize) -> Result<(), AppError> {
+    pub async fn move_work(&self, item: &Owner, to: usize) -> Result<(), AppError> {
         let msg = goal::MoveWork {
-            issue_id: issue_id.to_owned(),
+            item: item.clone(),
             to,
         };
         self.server.send(msg).await.map_err(down)?
@@ -645,10 +657,8 @@ impl Goals {
     }
 
     /// Takes a queued issue out of the queue.
-    pub async fn remove_work(&self, issue_id: &str) -> Result<(), AppError> {
-        let msg = goal::RemoveWork {
-            issue_id: issue_id.to_owned(),
-        };
+    pub async fn remove_work(&self, item: &Owner) -> Result<(), AppError> {
+        let msg = goal::RemoveWork { item: item.clone() };
         self.server.send(msg).await.map_err(down)?
     }
 
@@ -697,6 +707,43 @@ impl Goals {
             })
             .await
             .map_err(down)?
+    }
+
+    /// Set up goal on lane `lane`: a setup session with the lane, its goal statement and its issues as its prompt.
+    pub async fn start_lane_setup(
+        &self,
+        lane: i64,
+        kind: &str,
+        model: &str,
+    ) -> Result<(Goal, String), AppError> {
+        self.server
+            .send(goal::StartLaneSetup {
+                lane,
+                kind: kind.to_owned(),
+                model: model.to_owned(),
+            })
+            .await
+            .map_err(down)?
+    }
+
+    /// The lane page's goal: the lane's newest goal not cancelled or failed in setup, as the goal page has it (merged
+    /// groups done first), and each lane issue's mark.
+    pub async fn lane_goal(&self, lane: i64) -> Result<GetLaneGoalResponse, AppError> {
+        let (id, marks) = self
+            .server
+            .send(goal::LaneGoal(lane))
+            .await
+            .map_err(down)??;
+        // From the handle: `get` calls this server twice.
+        let goal = match id {
+            Some(id) => Some(self.get(&id).await?),
+            None => None,
+        };
+        Ok(GetLaneGoalResponse {
+            goal: goal.into(),
+            marks,
+            ..Default::default()
+        })
     }
 
     /// goal_create: a goal on a saved issue, set up by the repository session `session` (running `kind`) itself.
@@ -1240,6 +1287,12 @@ pub mod goal {
         /// goal_create: the repository session that sets the goal up itself; `None` starts a setup session.
         pub driver: Option<String>,
     }
+    pub struct StartLaneSetup {
+        pub lane: i64,
+        pub kind: String,
+        pub model: String,
+    }
+    pub struct LaneGoal(pub i64);
     pub struct OneShot {
         pub issue_id: String,
         pub kind: String,
@@ -1439,7 +1492,7 @@ pub mod goal {
         pub session: String,
     }
     pub struct AddWork {
-        pub issue_id: String,
+        pub item: Owner,
         pub next: bool,
         pub one_shot: bool,
         pub reader_merges: bool,
@@ -1479,7 +1532,7 @@ pub mod goal {
         pub control: crate::proto::anvil::v1::WorkControl,
     }
     pub struct MoveWork {
-        pub issue_id: String,
+        pub item: Owner,
         pub to: usize,
     }
     pub struct SetOrchestration {
@@ -1493,7 +1546,7 @@ pub mod goal {
         pub one_shot: bool,
     }
     pub struct RemoveWork {
-        pub issue_id: String,
+        pub item: Owner,
     }
     pub struct FollowUp {
         pub goal_id: String,
@@ -1506,6 +1559,8 @@ pub mod goal {
     // Infinity: Set up and Continue start a CLI through the terminals server, and every call may queue behind one.
     requests!(GoalsServer, Call {
         StartSetup => Result<(Goal, String), AppError>, timeout = INFINITY;
+        StartLaneSetup => Result<(Goal, String), AppError>, timeout = INFINITY;
+        LaneGoal => Result<(Option<String>, Vec<LaneIssueMark>), AppError>;
         OneShot => Result<(Goal, String), AppError>, timeout = INFINITY;
         ProposeInterview => Result<Proposal, AppError>, timeout = INFINITY;
         ProposeFacts => Result<Proposal, AppError>, timeout = INFINITY;
@@ -1687,6 +1742,26 @@ impl HandleCall<goal::StartSetup> for GoalsServer {
     }
 }
 
+impl HandleCall<goal::StartLaneSetup> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::StartLaneSetup,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::StartLaneSetup> {
+        Reply::now(self.start_lane_setup(m.lane, &m.kind, &m.model).await)
+    }
+}
+
+impl HandleCall<goal::LaneGoal> for GoalsServer {
+    async fn handle_call(
+        &mut self,
+        m: goal::LaneGoal,
+        _: &Ctx<Self>,
+    ) -> Reply<Self, goal::LaneGoal> {
+        Reply::now(self.lane_goal(m.0).await)
+    }
+}
+
 impl HandleCall<goal::ProposeInterview> for GoalsServer {
     async fn handle_call(
         &mut self,
@@ -1852,20 +1927,44 @@ impl HandleCall<goal::Get> for GoalsServer {
     }
 }
 
-type Row = (
-    String,
-    String,
-    Option<String>,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    String,
-    i64,
-    i64,
-);
+/// A goal's row, its owner parsed once from `issue_id` and `lane_id`.
+struct Row {
+    id: String,
+    owner: Owner,
+    continues_id: Option<String>,
+    session_id: String,
+    slug: String,
+    title: String,
+    cwd: String,
+    kind: String,
+    progress: String,
+    ended_reason: String,
+    created_ms: i64,
+    updated_ms: i64,
+}
+
+impl sqlx::FromRow<'_, sqlx::sqlite::SqliteRow> for Row {
+    fn from_row(r: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
+        use sqlx::Row as _;
+        let owner = Owner::of(r.try_get("issue_id")?, r.try_get("lane_id")?).ok_or_else(|| {
+            sqlx::Error::Decode("a goal is owned by exactly one of an issue and a lane".into())
+        })?;
+        Ok(Row {
+            id: r.try_get("id")?,
+            owner,
+            continues_id: r.try_get("continues_id")?,
+            session_id: r.try_get("session_id")?,
+            slug: r.try_get("slug")?,
+            title: r.try_get("title")?,
+            cwd: r.try_get("cwd")?,
+            kind: r.try_get("kind")?,
+            progress: r.try_get("progress")?,
+            ended_reason: r.try_get("ended_reason")?,
+            created_ms: r.try_get("created_ms")?,
+            updated_ms: r.try_get("updated_ms")?,
+        })
+    }
+}
 /// A step: group, id, text, verify, done, output, ticked reason, ticked by, ticked command.
 type StepRow = (
     i64,
@@ -1879,7 +1978,7 @@ type StepRow = (
     String,
 );
 
-const COLUMNS: &str = "id, issue_id, continues_id, session_id, slug, title, cwd, kind, progress, ended_reason, \
+const COLUMNS: &str = "id, issue_id, lane_id, continues_id, session_id, slug, title, cwd, kind, progress, ended_reason, \
                        created_ms, updated_ms";
 
 impl GoalsServer {
@@ -1898,31 +1997,32 @@ impl GoalsServer {
     async fn goal_of(&self, r: Row) -> Result<Goal, AppError> {
         let issue_title: Option<String> =
             sqlx::query_scalar("SELECT title FROM issues WHERE id = ?")
-                .bind(&r.1)
+                .bind(r.owner.issue())
                 .fetch_optional(self.pool())
                 .await?;
         let continued_by: Option<String> = sqlx::query_scalar(
             "SELECT id FROM goals WHERE continues_id = ? AND progress != 'setup_failed' \
              ORDER BY created_ms DESC LIMIT 1",
         )
-        .bind(&r.0)
+        .bind(&r.id)
         .fetch_optional(self.pool())
         .await?;
         Ok(Goal {
-            id: r.0,
-            issue_id: r.1,
+            id: r.id,
+            issue_id: r.owner.issue().unwrap_or_default().to_owned(),
+            lane_id: r.owner.lane().unwrap_or_default(),
             issue_title: issue_title.unwrap_or_default(),
-            continues_id: r.2.unwrap_or_default(),
+            continues_id: r.continues_id.unwrap_or_default(),
             continued_by_id: continued_by.unwrap_or_default(),
-            session_id: r.3,
-            slug: r.4,
-            title: r.5,
-            cwd: r.6,
-            kind: r.7,
-            progress: r.8,
-            ended_reason: r.9,
-            created_ms: r.10,
-            updated_ms: r.11,
+            session_id: r.session_id,
+            slug: r.slug,
+            title: r.title,
+            cwd: r.cwd,
+            kind: r.kind,
+            progress: r.progress,
+            ended_reason: r.ended_reason,
+            created_ms: r.created_ms,
+            updated_ms: r.updated_ms,
             ..Default::default()
         })
     }
@@ -1954,7 +2054,7 @@ impl GoalsServer {
     /// every list and check) and the issue as it was.
     async fn create(
         &self,
-        issue_id: &str,
+        owner: &Owner,
         continues: Option<&str>,
         slug: &str,
         title: &str,
@@ -1990,7 +2090,7 @@ impl GoalsServer {
         let (id, started) = insert_goal(
             &mut tx,
             NewGoal {
-                issue_id,
+                owner,
                 continues,
                 slug: &slug,
                 title,
@@ -2021,7 +2121,7 @@ impl GoalsServer {
             {
                 Ok(s) => s.id,
                 Err(e) => {
-                    self.setup_failed(&id, issue_id, started, &format!("{e:?}"))
+                    self.setup_failed(&id, owner, started, &format!("{e:?}"))
                         .await?;
                     return Err(e);
                 }
@@ -2037,7 +2137,7 @@ impl GoalsServer {
                 eprintln!("anvil: ending an unlinked setup session failed: {u:?}");
             }
             if let Err(u) = self
-                .setup_failed(&id, issue_id, started, &format!("{e:?}"))
+                .setup_failed(&id, owner, started, &format!("{e:?}"))
                 .await
             {
                 eprintln!("anvil: marking an unlinked goal failed: {u:?}");
@@ -2068,11 +2168,11 @@ impl GoalsServer {
     async fn setup_failed(
         &self,
         id: &str,
-        issue_id: &str,
+        owner: &Owner,
         started: bool,
         why: &str,
     ) -> Result<(), AppError> {
-        setup_failed(&self.pool, &self.ledger, id, issue_id, started, why).await
+        setup_failed(&self.pool, &self.ledger, id, owner, started, why).await
     }
 
     /// An ahead goal's turn in the work queue: a fresh setup session writes its plan from the accepted facts and the
@@ -2082,11 +2182,14 @@ impl GoalsServer {
             .filter(|k| *k != Kind::Shell)
             .ok_or_else(|| AppError::Invalid(format!("Set up with claude or pi, not {kind:?}.")))?;
         let command = self.terminals.command(parsed).await?;
-        let (issue_id, cwd): (String, String) =
+        let (issue_id, cwd): (Option<String>, String) =
             sqlx::query_as("SELECT issue_id, cwd FROM goals WHERE id = ?")
                 .bind(goal)
                 .fetch_one(self.pool())
                 .await?;
+        let Some(issue_id) = issue_id else {
+            return Err(AppError::Precondition(LANE_NEXT.into()));
+        };
         let got = self.issues.get(&issue_id).await?;
         let issue = got.issue.as_option().cloned().unwrap_or_default();
         let facts: String = self
@@ -2241,7 +2344,7 @@ impl GoalsServer {
             },
         };
         self.create(
-            issue_id,
+            &Owner::Issue(issue_id.to_owned()),
             None,
             &issue.title,
             &issue.title,
@@ -2249,6 +2352,200 @@ impl GoalsServer {
             setup,
         )
         .await
+    }
+
+    /// Set up goal on a lane: a setup session whose prompt is the lane's name, goal statement and issues in the lane's
+    /// order. A lane issue with a live goal of its own is listed as running separately, and its goal left alone.
+    async fn start_lane_setup(
+        &self,
+        lane_id: i64,
+        kind: &str,
+        model: &str,
+    ) -> Result<(Goal, String), AppError> {
+        let page = self.issues.lane(lane_id).await?;
+        let lane = page.lane.as_option().cloned().unwrap_or_default();
+        if lane.archived {
+            return Err(AppError::Precondition(format!(
+                "Lane {} is archived: unarchive it to set up its goal.",
+                lane.name
+            )));
+        }
+        let live: Option<String> = sqlx::query_scalar(
+            "SELECT slug FROM goals WHERE lane_id = ? AND progress IN (?, ?, ?) LIMIT 1",
+        )
+        .bind(lane_id)
+        .bind(Progress::Setup.as_str())
+        .bind(Progress::FactsAccepted.as_str())
+        .bind(Progress::Ready.as_str())
+        .fetch_optional(self.pool())
+        .await?;
+        if let Some(slug) = live {
+            return Err(AppError::Precondition(format!(
+                "Lane {} already has a goal being set up or worked on ({slug}).",
+                lane.name
+            )));
+        }
+        let issues: Vec<_> = page
+            .issues
+            .iter()
+            .filter_map(|i| i.issue.as_option())
+            .collect();
+        let ids: Vec<String> = issues.iter().map(|i| i.id.clone()).collect();
+        let separate = self.running_separately(&ids).await?;
+        let mut prompt = format!(
+            "Use the goal-setup skill. Set up a goal for the lane below (lane {lane_id}): one goal for the whole lane, \
+             whose groups finish its issues. Each group names the issues it finishes in an `Issues:` line; an issue \
+             running separately has a goal of its own and goes in no group.\n\n# Lane: {}\n\n## Its goal\n\n{}\n\n\
+             ## Its issues\n",
+            lane.name,
+            match lane.goal.trim() {
+                "" => "(no goal statement yet: the interview asks for it)",
+                g => g,
+            },
+        );
+        for i in &issues {
+            let name = if i.key.is_empty() { &i.id } else { &i.key };
+            prompt += &format!("\n### {name}: {} (id {}, {})\n\n", i.title, i.id, i.state);
+            if let Some(slug) = separate.get(&i.id) {
+                prompt += &format!(
+                    "Running separately (goal {slug}): never name it in an `Issues:` line.\n\n"
+                );
+            }
+            prompt += i.body.trim();
+            prompt += "\n";
+        }
+        if issues.is_empty() {
+            prompt += "\nThe lane has no issues yet.\n";
+        }
+        self.create(
+            &Owner::Lane(lane_id),
+            None,
+            &lane.name,
+            &lane.name,
+            &page.path,
+            Setup::Start {
+                kind,
+                model,
+                prompt: &prompt,
+            },
+        )
+        .await
+    }
+
+    /// A plan's `Issues:` lines against the goal's owner: for a lane's goal, each group's issues by id, once each, none
+    /// outside the lane or running separately; an issue's goal has none.
+    async fn lane_issues(
+        &self,
+        goal: &str,
+        parsed: &Plan,
+    ) -> Result<Result<Vec<(u32, String)>, Vec<plan::Issue>>, AppError> {
+        let Owner::Lane(lane) = self.row(goal).await?.owner else {
+            let named: Vec<plan::Issue> = parsed
+                .groups
+                .iter()
+                .filter(|g| !g.issues.is_empty())
+                .map(|g| plan::Issue {
+                    line: 0,
+                    path: format!("Group {}", g.n),
+                    message: "An Issues line belongs to a lane's goal, and this goal is an issue's: remove it.".into(),
+                })
+                .collect();
+            return Ok(if named.is_empty() {
+                Ok(vec![])
+            } else {
+                Err(named)
+            });
+        };
+        let page = self.issues.lane(lane).await?;
+        let issues: Vec<(String, String)> = page
+            .issues
+            .iter()
+            .filter_map(|i| i.issue.as_option())
+            .map(|i| (i.id.clone(), i.key.clone()))
+            .collect();
+        let ids: Vec<String> = issues.iter().map(|(id, _)| id.clone()).collect();
+        let separate: Vec<String> = self.running_separately(&ids).await?.into_keys().collect();
+        Ok(plan::lane_issues(parsed, &issues, &separate))
+    }
+
+    /// The lane's newest goal not cancelled or failed in setup, and its issues' marks.
+    async fn lane_goal(&self, lane: i64) -> Result<(Option<String>, Vec<LaneIssueMark>), AppError> {
+        let page = self.issues.lane(lane).await?;
+        let id: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM goals WHERE lane_id = ? AND progress NOT IN (?, ?) ORDER BY created_ms DESC LIMIT 1",
+        )
+        .bind(lane)
+        .bind(Progress::SetupCancelled.as_str())
+        .bind(Progress::SetupFailed.as_str())
+        .fetch_optional(self.pool())
+        .await?;
+        let ids: Vec<String> = page
+            .issues
+            .iter()
+            .filter_map(|i| i.issue.as_option())
+            .map(|i| i.id.clone())
+            .collect();
+        let separate = self.running_separately(&ids).await?;
+        let (covered, planned): (HashMap<String, i64>, bool) = match &id {
+            Some(goal) => (
+                sqlx::query_as("SELECT issue_id, group_n FROM goal_group_issues WHERE goal_id = ?")
+                    .bind(goal)
+                    .fetch_all(self.pool())
+                    .await?
+                    .into_iter()
+                    .collect(),
+                sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM goal_groups WHERE goal_id = ?)")
+                    .bind(goal)
+                    .fetch_one(self.pool())
+                    .await?,
+            ),
+            None => (HashMap::new(), false),
+        };
+        let marks = ids
+            .into_iter()
+            .filter_map(|issue_id| {
+                let (mark, group, goal_slug) = if let Some(n) = covered.get(&issue_id) {
+                    (LaneMark::Covered, *n as i32, String::new())
+                } else if let Some(slug) = separate.get(&issue_id) {
+                    (LaneMark::RunningSeparately, 0, slug.clone())
+                } else if planned {
+                    (LaneMark::AddedAfter, 0, String::new())
+                } else {
+                    return None;
+                };
+                Some(LaneIssueMark {
+                    issue_id,
+                    mark: mark.as_str().into(),
+                    group,
+                    goal_slug,
+                    ..Default::default()
+                })
+            })
+            .collect();
+        Ok((id, marks))
+    }
+
+    /// Of `ids`, the issues with a live goal of their own (set up or running), each with that goal's slug.
+    async fn running_separately(
+        &self,
+        ids: &[String],
+    ) -> Result<HashMap<String, String>, AppError> {
+        let mut out = HashMap::new();
+        for id in ids {
+            let slug: Option<String> = sqlx::query_scalar(
+                "SELECT slug FROM goals WHERE issue_id = ? AND progress IN (?, ?, ?) LIMIT 1",
+            )
+            .bind(id)
+            .bind(Progress::Setup.as_str())
+            .bind(Progress::FactsAccepted.as_str())
+            .bind(Progress::Ready.as_str())
+            .fetch_optional(self.pool())
+            .await?;
+            if let Some(slug) = slug {
+                out.insert(id.clone(), slug);
+            }
+        }
+        Ok(out)
     }
 
     /// An issue a goal can start on (Set up goal, One-shot): [`GoalsServer::workable`], with no goal in setup or
@@ -2343,7 +2640,7 @@ impl GoalsServer {
         let (id, started) = insert_goal(
             &mut tx,
             NewGoal {
-                issue_id,
+                owner: &Owner::Issue(issue_id.to_owned()),
                 continues: None,
                 slug: &slug,
                 title: &issue.title,
@@ -2798,8 +3095,14 @@ impl GoalsServer {
             .fetch_one(self.pool())
             .await?;
         let root = std::path::Path::new(&cwd);
-        let missing = plan::missing_paths(markdown, |p| root.join(p).exists());
-        let parsed = match (plan::parse(markdown, &ids), missing.is_empty()) {
+        let mut missing = plan::missing_paths(markdown, |p| root.join(p).exists());
+        let parsed = plan::parse(markdown, &ids);
+        if let Ok(p) = &parsed
+            && let Err(found) = self.lane_issues(&goal, p).await?
+        {
+            missing.extend(found);
+        }
+        let parsed = match (parsed, missing.is_empty()) {
             (Ok(parsed), true) => parsed,
             (parsed, _) => {
                 let mut issues = parsed.err().unwrap_or_default();
@@ -2952,7 +3255,24 @@ impl GoalsServer {
             serde_json::from_value(record["proposal"]["plan"].clone()).map_err(|e| {
                 AppError::Precondition(format!("The approved plan could not be read: {e}"))
             })?;
+        // Checked again: the lane, or another issue's goal, may have changed since the plan was proposed.
+        let lane_issues = self.lane_issues(&goal, &parsed).await?.map_err(|found| {
+            AppError::Precondition(format!(
+                "The plan's Issues lines no longer fit the lane: propose the plan again.\n\n{}",
+                plan::issues_text(&found)
+            ))
+        })?;
         let mut tx = crate::begin(self.pool()).await?;
+        for (n, issue) in &lane_issues {
+            sqlx::query(
+                "INSERT INTO goal_group_issues (goal_id, group_n, issue_id) VALUES (?, ?, ?)",
+            )
+            .bind(&goal)
+            .bind(n)
+            .bind(issue)
+            .execute(&mut *tx)
+            .await?;
+        }
         for g in &parsed.groups {
             sqlx::query("INSERT INTO goal_groups (goal_id, n, title, summary) VALUES (?, ?, ?, ?)")
                 .bind(&goal)
@@ -3058,7 +3378,7 @@ impl GoalsServer {
         // The row first: the session has ended, so a Cancel that failed after it could not be tried again.
         let mut tx = crate::begin(self.pool()).await?;
         // An ahead goal waiting with its facts accepted is cancelled too, when its issue leaves the queue.
-        let ids: Vec<(String, String, String)> = sqlx::query_as(
+        let ids: Vec<(String, Option<String>, String)> = sqlx::query_as(
             "SELECT id, issue_id, progress FROM goals WHERE session_id = ? AND progress IN (?, ?)",
         )
         .bind(session)
@@ -3067,31 +3387,34 @@ impl GoalsServer {
         .fetch_all(&mut *tx)
         .await?;
         for (id, issue_id, from) in &ids {
-            let started: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM events WHERE subject = 'issue' AND subject_id = ? AND action = 'state' \
-                 AND json_extract(to_json, '$.state') = 'in_progress' AND json_extract(to_json, '$.goal') = ?)",
-            )
-            .bind(issue_id)
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
-            if started
-                && sqlx::query(
-                    "UPDATE issues SET state = 'open', updated_ms = ? WHERE id = ? AND state = 'in_progress'",
+            // A lane's goal moved no issue.
+            if let Some(issue_id) = issue_id {
+                let started: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM events WHERE subject = 'issue' AND subject_id = ? AND action = 'state' \
+                     AND json_extract(to_json, '$.state') = 'in_progress' AND json_extract(to_json, '$.goal') = ?)",
                 )
-                .bind(now_ms())
                 .bind(issue_id)
-                .execute(&mut *tx)
-                .await?
-                .rows_affected()
-                    > 0
-            {
-                ledger::record(
-                    &mut tx,
-                    &Actor::Reader,
-                    issue_state(issue_id, "in_progress", "open", id),
-                )
+                .bind(id)
+                .fetch_one(&mut *tx)
                 .await?;
+                if started
+                    && sqlx::query(
+                        "UPDATE issues SET state = 'open', updated_ms = ? WHERE id = ? AND state = 'in_progress'",
+                    )
+                    .bind(now_ms())
+                    .bind(issue_id)
+                    .execute(&mut *tx)
+                    .await?
+                    .rows_affected()
+                        > 0
+                {
+                    ledger::record(
+                        &mut tx,
+                        &Actor::Reader,
+                        issue_state(issue_id, "in_progress", "open", id),
+                    )
+                    .await?;
+                }
             }
             sqlx::query(
                 "UPDATE goals SET progress = 'setup_cancelled', updated_ms = ? WHERE id = ?",
@@ -3118,7 +3441,7 @@ impl GoalsServer {
     /// closed group's kept worktree goes.
     async fn end(&self, id: &str, reason: &str, actor: &Actor) -> Result<Goal, AppError> {
         let r = self.row(id).await?;
-        let progress = Progress::parse(&r.8);
+        let progress = Progress::parse(&r.progress);
         if !matches!(progress, Some(Progress::Ready | Progress::SetupCancelled)) {
             return Err(AppError::Precondition(
                 "Only a goal that is set up and not finished can be ended.".into(),
@@ -3185,7 +3508,7 @@ impl GoalsServer {
             subject: Subject::Goal,
             id,
             action: "progress",
-            from: json!({ "progress": r.8 }),
+            from: json!({ "progress": r.progress }),
             to: json!({ "progress": "ended", "reason": reason }),
         };
         ledger::record(&mut tx, actor, change).await?;
@@ -3216,7 +3539,11 @@ impl GoalsServer {
                 "Only an ended or done goal can be continued.".into(),
             ));
         }
-        let got = self.issues.get(&g.issue_id).await?;
+        let owner = self.row(id).await?.owner;
+        let Owner::Issue(issue_id) = &owner else {
+            return Err(AppError::Precondition(LANE_NEXT.into()));
+        };
+        let got = self.issues.get(issue_id).await?;
         let issue = got.issue.as_option().cloned().unwrap_or_default();
         let mut prompt = format!(
             "Use the goal-setup skill. Set up a goal that continues the goal \"{}\" ({}{}).\n\n# The issue: {} ({}; \
@@ -3286,7 +3613,7 @@ impl GoalsServer {
             },
         };
         let (goal, session) = self
-            .create(&g.issue_id, Some(id), &g.slug, &g.title, &g.cwd, setup)
+            .create(&owner, Some(id), &g.slug, &g.title, &g.cwd, setup)
             .await?;
         Ok(match driver {
             Some(_) => (goal, prompt),
@@ -3313,7 +3640,7 @@ impl GoalsServer {
             actor: Actor::Reader,
             session: String::new(),
             kind: String::new(),
-            cwd: goal.6,
+            cwd: goal.cwd,
             r#type: "correction".into(),
             title,
             body: text.to_owned(),

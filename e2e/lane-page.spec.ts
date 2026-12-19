@@ -1,7 +1,10 @@
 import { expect, test } from './anvil.ts';
 import { choose } from './combobox.ts';
 import type { Page } from '@playwright/test';
-import { api, repo } from './goal.ts';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { toSessionPage } from './dock.ts';
+import { api, fake, PLAN, repo, say, screen, setCommands } from './goal.ts';
 
 // A lane's page (initiatives are first-class, group 2): reached from its board row; its header, its goal edited on
 // Overview, issues added and moved on Issues through SetIssueLane, the changes on Activity, and its issues' PRs and CI
@@ -113,6 +116,50 @@ test("a lane's Progress tab shows its burnup, states and people", async ({ page 
 		await expect(page.getByTestId('lane-issue')).toHaveCount(2);
 		await tabs.getByRole('tab', { name: 'Progress' }).click();
 		await expect(page.getByTestId('burnup-value')).toHaveText(/: scope 2, done 1$/);
+	} finally {
+		await api(page, 'LocalService/RemoveRepo', { path: dir });
+	}
+});
+
+// Group 3 of "A goal runs per initiative": a lane's goal, set up from its page through the fake CLI, shows on Overview
+// (its stage and a bar per group), and Issues marks the issue its plan names as covered and the other as added after.
+test("a lane's goal shows on its page and marks its issues", async ({ page }) => {
+	const dir = repo();
+	try {
+		await setCommands(page, fake);
+		const added = await json(page, 'LocalService/AddRepo', { path: dir });
+		const delta = (await json(page, 'IssueService/CreateLane', { cwd: added.path, name: 'Delta' })).lane.id as string;
+		const ids: string[] = [];
+		for (const title of ['Draw the goal panel', 'Mark the issues']) {
+			const id = (await json(page, 'IssueService/CreateIssue', { cwd: added.path, type: 'work', title, body: 'B.' })).issue.id as string;
+			expect((await api(page, 'IssueService/SetIssueLane', { id, laneId: delta })).ok()).toBe(true);
+			ids.push(id);
+		}
+		// Group 1 finishes the first issue; the plan names the second nowhere.
+		writeFileSync(join(dir, 'plan.md'), PLAN.replace('Facts: 1', `Facts: 1\nIssues: ${ids[0]}`));
+
+		await page.goto(`/lane?id=${delta}`);
+		await page.getByRole('button', { name: 'Set up goal with Claude Code' }).click();
+		await toSessionPage(page);
+		await expect(screen(page)).toContainText('ready');
+		await say(page, 'facts');
+		const facts = page.getByRole('region', { name: 'Facts' });
+		await expect(facts.getByTestId('fact')).toHaveCount(2);
+		await facts.getByRole('button', { name: 'Accept all' }).click();
+		await facts.getByRole('button', { name: 'Accept facts' }).click();
+		await expect(screen(page)).toContainText('answer: accepted');
+		await say(page, 'plan plan.md');
+		await page.getByRole('region', { name: 'Proposed plan' }).getByRole('button', { name: 'Approve', exact: true }).click();
+		await expect(page.getByRole('status').filter({ hasText: /^Closed/ })).toBeVisible();
+
+		await page.goto(`/lane?id=${delta}`);
+		const panel = page.getByTestId('lane-goal-panel');
+		await expect(panel).toContainText('ready');
+		await expect(panel.getByTestId('lane-goal-group')).toHaveCount(2);
+		await page.getByRole('tablist', { name: 'Lane sections' }).getByRole('tab', { name: /Issues/ }).click();
+		const row = (title: string) => page.getByTestId('lane-issue').filter({ hasText: title });
+		await expect(row('Draw the goal panel').getByTestId('lane-mark')).toHaveText('Covered · group 1');
+		await expect(row('Mark the issues').getByTestId('lane-mark')).toHaveText('Added after');
 	} finally {
 		await api(page, 'LocalService/RemoveRepo', { path: dir });
 	}

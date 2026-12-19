@@ -2582,3 +2582,231 @@ async fn stopping_the_queue_turns_orchestrate_off() {
     );
     assert_eq!(item(&a, &one).await.0, "queued");
 }
+
+/// A queue item belongs to exactly one of an issue and a lane; an issue's row and a lane's live side by side, each
+/// queued once.
+#[tokio::test]
+async fn table_keeps_exactly_one_owner_per_item() {
+    let a = setup().await;
+    let issue = issue(&a, true).await;
+    let pool = a.pool().await;
+    let insert = |issue: Option<String>, lane: Option<i64>| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(
+                "INSERT INTO work_queue (issue_id, lane_id, cwd, position, state, added_ms) \
+                 VALUES (?, ?, '/w', 0, 'queued', 0)",
+            )
+            .bind(issue)
+            .bind(lane)
+            .execute(&pool)
+            .await
+        }
+    };
+    let neither = insert(None, None).await.unwrap_err();
+    assert!(neither.to_string().contains("CHECK"), "{neither}");
+    let both = insert(Some(issue.clone()), Some(1)).await.unwrap_err();
+    assert!(both.to_string().contains("CHECK"), "{both}");
+    insert(Some(issue.clone()), None).await.unwrap();
+    insert(None, Some(1)).await.unwrap();
+    assert!(insert(None, Some(1)).await.is_err(), "a lane queued twice");
+}
+
+/// A lane queues as its goal, set up on its page, and only once that goal's plan is approved; it is listed by the
+/// lane's name, and queued once.
+#[tokio::test]
+async fn a_lane_goal_is_queued_only_once_its_plan_is_approved() {
+    let a = setup().await;
+    let ids = crate::goals::three_issues(&a).await;
+    let lane = crate::goals::lane_with(&a, "Faster reviews", &[&ids[0], &ids[1], &ids[2]]).await;
+    let add = json!({ "laneId": lane });
+    let r = a.refused("WorkService/AddWork", add.clone()).await;
+    assert!(
+        r.contains("has no goal: set one up on its page first"),
+        "{r}"
+    );
+    let (goal, session) = crate::goals::lane_setup(&a, &lane).await;
+    let r = a.refused("WorkService/AddWork", add.clone()).await;
+    assert!(r.contains("plan isn't approved yet (setup)"), "{r}");
+    let r = a
+        .refused(
+            "WorkService/AddWork",
+            json!({ "laneId": lane, "oneShot": true }),
+        )
+        .await;
+    assert!(r.contains("no one-shot or named agent"), "{r}");
+
+    crate::goals::approve_lane_plan(&a, &session, &ids).await;
+    a.ok("WorkService/AddWork", add.clone()).await;
+    let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    let list = rx.recv().await.unwrap();
+    let items = &list["repositories"][0]["items"];
+    assert_eq!(items.as_array().map(Vec::len), Some(1), "{list}");
+    assert_eq!(items[0]["laneId"].as_str(), Some(lane.as_str()), "{list}");
+    assert_eq!(items[0]["title"], "Faster reviews", "{list}");
+    assert_eq!(items[0].get("issueId"), None, "{list}");
+    let r = a.refused("WorkService/AddWork", add).await;
+    assert!(r.contains("This lane is in the queue already"), "{r}");
+    // The queue holds the lane, not its goal: nothing started while its queue is stopped.
+    assert_eq!(get_goal(&a, &goal).await["goal"]["progress"], "ready");
+}
+
+/// A queued lane item as stored: (state, goal, agent).
+async fn lane_item(a: &Anvil, lane: &str) -> Item {
+    sqlx::query_as("SELECT state, goal_id, agent FROM work_queue WHERE lane_id = ?")
+        .bind(lane.parse::<i64>().unwrap())
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap()
+}
+
+/// A lane over three fresh issues with its goal's plan approved: (lane, goal).
+async fn lane_ready(a: &Anvil) -> (String, String) {
+    let ids = crate::goals::three_issues(a).await;
+    let lane = crate::goals::lane_with(a, "Faster reviews", &[&ids[0], &ids[1], &ids[2]]).await;
+    let (goal, session) = crate::goals::lane_setup(a, &lane).await;
+    crate::goals::approve_lane_plan(a, &session, &ids).await;
+    (lane, goal)
+}
+
+async fn start_queue(a: &Anvil) {
+    a.ok(
+        "WorkService/SetWorkControl",
+        json!({ "cwd": a.work.path(), "control": "WORK_CONTROL_STARTED" }),
+    )
+    .await;
+}
+
+/// At its turn a queued lane runs the goal set up on its page: no second goal, no setup session, and group 1 starts.
+#[tokio::test]
+async fn a_queued_lane_goal_starts_group_one_with_no_setup_session() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let (lane, goal) = lane_ready(&a).await;
+    let pool = a.pool().await;
+    let count = |sql: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(sql)
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let goals = count("SELECT COUNT(*) FROM goals").await;
+    let setups = count("SELECT COUNT(*) FROM terminals WHERE purpose = 'setup'").await;
+    a.ok("WorkService/AddWork", json!({ "laneId": lane })).await;
+    start_queue(&a).await;
+    let mut got = lane_item(&a, &lane).await;
+    for _ in 0..300 {
+        if got.0 == "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        got = lane_item(&a, &lane).await;
+    }
+    assert_eq!(
+        (got.0.as_str(), got.1.as_str(), got.2),
+        ("running", goal.as_str(), None)
+    );
+    let mut started = group_one(&a, &goal).await;
+    for _ in 0..300 {
+        if started.0 == "running" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        started = group_one(&a, &goal).await;
+    }
+    assert_eq!(started.0, "running", "{started:?}");
+    assert_eq!(
+        count("SELECT COUNT(*) FROM goals").await,
+        goals,
+        "no second goal"
+    );
+    assert_eq!(
+        count("SELECT COUNT(*) FROM terminals WHERE purpose = 'setup'").await,
+        setups,
+        "no setup session"
+    );
+}
+
+/// A lane queued behind an issue waits while that issue runs.
+#[tokio::test]
+async fn a_lane_item_behind_an_issue_waits_its_turn() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let (lane, _) = lane_ready(&a).await;
+    let first = issue(&a, true).await;
+    ready(&a, &first).await;
+    a.ok("WorkService/AddWork", json!({ "issueId": first }))
+        .await;
+    a.ok("WorkService/AddWork", json!({ "laneId": lane })).await;
+    start_queue(&a).await;
+    item_until(&a, &first, |i| i.0 == "running").await;
+    // As long as an adoption takes (at once, on the runner's pass), then look.
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(lane_item(&a, &lane).await.0, "queued");
+}
+
+/// With 2 items' PRs open, a running lane goal is the third slot (one item, not one per issue), and the next issue
+/// waits.
+#[tokio::test]
+async fn a_lane_item_counts_once_against_the_open_pr_limit() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    for _ in 0..2 {
+        open_pr(&a, a.work.path()).await;
+    }
+    let (lane, _) = lane_ready(&a).await;
+    a.ok("WorkService/AddWork", json!({ "laneId": lane })).await;
+    let next = issue(&a, true).await;
+    ready(&a, &next).await;
+    a.ok("WorkService/AddWork", json!({ "issueId": next }))
+        .await;
+    let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    start_queue(&a).await;
+    let cwd = a.work.path().to_string_lossy().into_owned();
+    let mut last = json!(null);
+    let wait = async {
+        while let Some(v) = rx.recv().await {
+            if let Some(r) = v["repositories"]
+                .as_array()
+                .and_then(|rs| rs.iter().find(|r| r["cwd"] == cwd.as_str()))
+            {
+                last = r.clone();
+                if r["openPrs"] == 3 {
+                    return;
+                }
+            }
+        }
+    };
+    if tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+        .await
+        .is_err()
+    {
+        panic!("the list never showed 3 PRs open; last {last}");
+    }
+    assert_eq!(lane_item(&a, &lane).await.0, "running");
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    assert_eq!(item(&a, &next).await.0, "queued");
+}
+
+/// An archived lane starts no new work: its ready goal isn't queued.
+#[tokio::test]
+async fn an_archived_lanes_ready_goal_is_not_queued() {
+    let a = setup().await;
+    let (lane, _) = lane_ready(&a).await;
+    sqlx::query("UPDATE lanes SET archived_ms = 1 WHERE id = ?")
+        .bind(lane.parse::<i64>().unwrap())
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    let r = a
+        .refused("WorkService/AddWork", json!({ "laneId": lane }))
+        .await;
+    assert!(
+        r.contains("is archived: unarchive it to queue its goal"),
+        "{r}"
+    );
+}

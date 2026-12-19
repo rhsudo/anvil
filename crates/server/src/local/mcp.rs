@@ -30,6 +30,7 @@ use crate::local::terminals::{Terminals, same_folder};
 use crate::otp::Handle;
 use crate::proto::anvil::v1::{Decision, Issue, Lane};
 use crate::review::pr::{GetChecks, GetJobLog, PrActor};
+use anvil_core::local::goal::Owner;
 use anvil_core::local::issue::{Evidence, Priority};
 use std::collections::HashMap;
 
@@ -2743,11 +2744,11 @@ fn work_queue(
                 _ => "queued",
             };
             let how = if i.one_shot { "one-shot" } else { "goal" };
-            out += &format!(
-                "- {state} · {how} · {} \"{}\"",
-                keyed(&i.issue_id, keys),
-                i.title
-            );
+            let what = match i.lane_id {
+                0 => keyed(&i.issue_id, keys),
+                lane => format!("lane {lane}"),
+            };
+            out += &format!("- {state} · {how} · {what} \"{}\"", i.title);
             if !i.goal_id.is_empty() {
                 out += &format!(" · goal {}", i.goal_id);
             }
@@ -3227,7 +3228,7 @@ impl Mcp {
                 )?;
                 let to = args["to"].as_u64().unwrap_or_default();
                 self.goals
-                    .move_work(&id, usize::try_from(to).unwrap_or(usize::MAX))
+                    .move_work(&Owner::Issue(id), usize::try_from(to).unwrap_or(usize::MAX))
                     .await?;
                 Ok("moved.".into())
             }
@@ -3237,7 +3238,7 @@ impl Mcp {
                         .resolve_issue(args["issue"].as_str().unwrap_or_default())
                         .await?,
                 )?;
-                self.goals.remove_work(&id).await?;
+                self.goals.remove_work(&Owner::Issue(id)).await?;
                 Ok("removed from the queue.".into())
             }
             _ => Err(AppError::Invalid(format!("No tool named {name}"))),
@@ -4115,6 +4116,21 @@ mod work_queue_tests {
              - queued · goal · a \"T a\" · agent: the pool's turn\n\
              ## s (/w/s): started\n\
              - queued · goal · b \"T b\" · agent: the pool's turn\n"
+        );
+    }
+
+    #[test]
+    fn a_lane_item_is_named_by_its_lane() {
+        let mut lane = item("", WorkState::WORK_STATE_RUNNING);
+        (lane.lane_id, lane.title, lane.goal_id) = (7, "Faster reviews".into(), "g7".into());
+        let list = WatchWorkResponse {
+            repositories: vec![repo(WorkControl::WORK_CONTROL_STARTED, vec![lane])],
+            ..Default::default()
+        };
+        assert_eq!(
+            work_queue(&list, &Default::default()),
+            "## r (/w/r): started\n\
+             - running · goal · lane 7 \"Faster reviews\" · goal g7 · agent: the pool's turn\n"
         );
     }
 

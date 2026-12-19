@@ -10,6 +10,11 @@ import "anvil/v1/issue.proto";
 service GoalService {
   // Starts a setup session for a saved issue, with the issue as its prompt.
   rpc StartSetup(StartSetupRequest) returns (StartSetupResponse);
+  // Starts a setup session for a lane's goal, with the lane (its name, goal statement and issues) as its prompt.
+  // Refused for an unknown or archived lane, or one whose goal is being set up or worked on.
+  rpc StartLaneSetup(StartLaneSetupRequest) returns (StartLaneSetupResponse);
+  // A lane's goal as its page shows it (its newest not cancelled or failed in setup), and each lane issue's mark.
+  rpc GetLaneGoal(GetLaneGoalRequest) returns (GetLaneGoalResponse);
   // The reader's decision on a setup session's waiting interview, facts or plan.
   rpc DecideGoalProposal(DecideGoalProposalRequest) returns (DecideGoalProposalResponse);
   // Every goal, newest first.
@@ -60,6 +65,8 @@ message Goal {
   int64 updated_ms = 14;
   // The time in each state, set in lists (ListGoals) for their compact line.
   Stats stats = 15;
+  // A lane's goal: its lane (issue_id is empty); 0 for an issue's goal.
+  int64 lane_id = 16;
 }
 
 message GoalStage {
@@ -190,6 +197,40 @@ message StartSetupRequest {
 message StartSetupResponse {
   Goal goal = 1;
   string session_id = 2;
+}
+
+message StartLaneSetupRequest {
+  int64 lane_id = 1;
+  // claude | pi
+  string kind = 2;
+  // The agent's model (`--model`); empty: the CLI's own default.
+  string model = 3;
+}
+
+message StartLaneSetupResponse {
+  Goal goal = 1;
+  string session_id = 2;
+}
+
+message GetLaneGoalRequest {
+  int64 lane_id = 1;
+}
+
+message GetLaneGoalResponse {
+  // Unset while the lane has no goal.
+  GetGoalResponse goal = 1;
+  // The lane's marked issues, in the lane's order.
+  repeated LaneIssueMark marks = 2;
+}
+
+message LaneIssueMark {
+  string issue_id = 1;
+  // covered | added_after | running_separately
+  string mark = 2;
+  // covered: the group that finishes it.
+  int32 group = 3;
+  // running_separately: its own goal's slug.
+  string goal_slug = 4;
 }
 
 message DecideGoalProposalRequest {
