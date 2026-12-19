@@ -557,7 +557,12 @@
 								onchange={(v) => (agents[i].kind = Number(v) as AgentKind)}
 								disabled={!loaded}
 							/>
-							<TextField form="settings-form" id="agent-{i}-model" label="Agent {i + 1} model" bind:value={agents[i].model} placeholder="default" disabled={!loaded} />
+							{#if agent.kind === AgentKind.PI}
+								<!-- pi's own list: a typed name pi doesn't know starts the session on pi's first model instead. -->
+								<SelectField id="agent-{i}-model" ariaLabel="Agent {i + 1} model" compact bind:value={agents[i].model} options={modelOptions('default', agent.model)} disabled={!loaded} />
+							{:else}
+								<TextField form="settings-form" id="agent-{i}-model" label="Agent {i + 1} model" bind:value={agents[i].model} placeholder="default" disabled={!loaded} />
+							{/if}
 							<IconButton icon="arrow-up" label="Move agent {i + 1} up" disabled={!loaded || i === 0} onclick={() => moveAgent(i, -1)} />
 							<IconButton icon="arrow-down" label="Move agent {i + 1} down" disabled={!loaded || i === agents.length - 1} onclick={() => moveAgent(i, 1)} />
 							<IconButton icon="trash" label="Remove agent {i + 1}" disabled={!loaded} onclick={() => (agents = agents.filter((_, j) => j !== i))} />
