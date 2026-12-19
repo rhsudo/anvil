@@ -1002,6 +1002,16 @@ impl Ci {
     }
 }
 
+/// A cancelled run (a newer commit's run replaced it) failed nothing: no red card for it.
+#[tokio::test]
+async fn a_cancelled_ci_run_is_no_red_card() {
+    let t = ci_setup().await;
+    t.run(PR_HEAD, 7, "cancelled", 1, "");
+    t.run("mainsha", 8, "cancelled", 1, "");
+    t.check().await;
+    assert!(t.cards().await.is_empty(), "{:?}", t.cards().await);
+}
+
 /// A red run on a goal's PR or on main is an inbox card naming each failing test with its error, once per run; a
 /// green run there clears it.
 #[tokio::test]

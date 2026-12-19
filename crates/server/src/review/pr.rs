@@ -2101,6 +2101,7 @@ impl HandleCall<GetChecks> for PrActor {
                 summary: check_summary(&current),
                 tally: check_tally(&current),
                 attention: counts.attention as u32,
+                cancelled: counts.cancelled as u32,
                 running: counts.running as u32,
                 checks: ordered_checks(&current, CheckFilter::All)
                     .iter()

@@ -242,6 +242,10 @@ impl NotifyServer {
             self.record_card(&id, to).await?;
             return Ok(true);
         }
+        // Only cancelled (most often a newer commit's run replaced it): nothing failed, so no red card.
+        if got.attention == got.cancelled {
+            return Ok(false);
+        }
         let mut failures = vec![];
         for c in got.checks.iter().filter(|c| c.group == "attention") {
             let parsed = if c.job_id > 0 {
