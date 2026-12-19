@@ -1,11 +1,11 @@
 <!--
 	A generic conversation: oldest-first turns rendered by `render`, an optional empty snippet, and a bottom input.
 	The caller owns the turn model and sending; this component only handles the draft, Enter submission and the guard.
+	A new turn scrolls to its top, so a long answer reads from its start; nothing follows it to the end.
 -->
 <script lang="ts" generics="T">
 	import { Button, input } from '@anvil/design-system';
-	import { tail } from './tail.ts';
-	import type { Snippet } from 'svelte';
+	import { tick, type Snippet } from 'svelte';
 
 	let {
 		turns,
@@ -30,6 +30,21 @@
 	} = $props();
 
 	let draft = $state('');
+	let box: HTMLDivElement | undefined = $state();
+	let shown = 0;
+
+	$effect(() => {
+		const n = turns.length;
+		const grew = n > shown;
+		shown = n;
+		if (grew) void tick().then(() => toTop(box?.querySelector('ol > li:last-child')));
+	});
+
+	/** Scrolls only this box (never the page) so the turn's top sits at the box's top. */
+	function toTop(turn: Element | null | undefined) {
+		if (!box || !turn) return;
+		box.scrollTop += turn.getBoundingClientRect().top - box.getBoundingClientRect().top;
+	}
 
 	function submit() {
 		const text = draft.trim();
@@ -40,7 +55,7 @@
 </script>
 
 <div class="flex min-h-0 flex-1 flex-col gap-3">
-	<div class="min-h-0 flex-1 overflow-auto" use:tail>
+	<div class="min-h-0 flex-1 overflow-auto" bind:this={box}>
 		{#if !turns.length}
 			{#if empty}{@render empty()}{/if}
 		{:else}
