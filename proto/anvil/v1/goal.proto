@@ -118,7 +118,8 @@ message GoalGroup {
   string notes = 11;
   // merge | reader (Group done); empty until done.
   string done_by = 12;
-  // What finish_group runs now: tests | base | review; empty when nothing.
+  // What finish_group or run_tests runs now: push | ci | ci_left (review done) | review_left (CI done) | tests;
+  // empty when nothing.
   string finishing = 13;
   // finish_group passed: the group may Close (at the commit it passed on).
   bool finished = 14;

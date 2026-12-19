@@ -3376,7 +3376,10 @@ impl HandleCall<goal::RunTests> for GoalsServer {
         }
         // The page shows it with finish_group's Stop, which group cancel presses too.
         let actor = Actor::Session(m.session.clone());
-        if let Err(e) = self.set_finishing(&actor, &r.goal, r.n, "tests").await {
+        if let Err(e) = self
+            .set_finishing(&actor, &r.goal, r.n, finish::Finishing::Tests)
+            .await
+        {
             self.busy.remove(&r.goal);
             return Reply::now(Err(e));
         }
@@ -3391,7 +3394,15 @@ impl HandleCall<goal::RunTests> for GoalsServer {
                     "Stopped by the reader: run_tests ended.".into(),
                 )),
             };
-            let cleared = finish::write_finishing(&pool, &ledger, &actor, &r.goal, r.n, "").await;
+            let cleared = finish::write_finishing(
+                &pool,
+                &ledger,
+                &actor,
+                &r.goal,
+                r.n,
+                finish::Finishing::Nothing,
+            )
+            .await;
             move |s: &mut GoalsServer| {
                 s.busy.remove(&r.goal);
                 s.stops.remove(&r.goal);

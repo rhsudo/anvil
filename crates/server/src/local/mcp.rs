@@ -2722,6 +2722,8 @@ fn goal_status(
                 match gr.finishing.as_str() {
                     "push" => "pushing to the PR",
                     "ci" => "the PR's CI and the AI review (it returns when both are done)",
+                    "ci_left" => "the PR's CI (the AI review is done)",
+                    "review_left" => "the AI review (the PR's CI is done)",
                     "tests" => "running tests in the container",
                     other => other,
                 }

@@ -314,7 +314,8 @@ export type GoalGroup = Message<"anvil.v1.GoalGroup"> & {
   doneBy: string;
 
   /**
-   * What finish_group runs now: tests | base | review; empty when nothing.
+   * What finish_group or run_tests runs now: push | ci | ci_left (review done) | review_left (CI done) | tests;
+   * empty when nothing.
    *
    * @generated from field: string finishing = 13;
    */
