@@ -15,14 +15,15 @@
 	import { local, work } from '#lib/api.ts';
 	import { agentLabel } from '#lib/agents.ts';
 	import { byTitle, endedLabel, inboxQuery } from '#lib/since.ts';
-	import { limitNote } from '#lib/workQueue.ts';
 	import { assistant } from '#lib/mode.svelte.ts';
 	import { prHref, prLabel } from '#lib/prLinks.ts';
 	import { folderName, kindLabel, sessionName, sessions } from '#lib/terminals.svelte.ts';
-	import { SincePrState, WorkControl, WorkState, type GetSinceReportResponse, WorkRepositorySchema, type Orchestration, type WorkRepository } from '../../client/anvil/v1/work_pb.ts';
+	import { SincePrState, WorkControl, WorkState, WorkStatusKind, type GetSinceReportResponse, WorkRepositorySchema, type Orchestration, type WorkRepository, type WorkStatus } from '../../client/anvil/v1/work_pb.ts';
 
 	let watched = $state<WorkRepository[]>([]);
 	let orchestrations = $state<Orchestration[]>([]);
+	// The server's status for a repository the stream doesn't list (nothing queued).
+	let idle = $state<WorkStatus>();
 	// Every added repository gets a section, so Orchestrate is there while its queue is empty (WatchWork sends only
 	// repositories with queued work). Read once. (Not every folder an issue names: an old issue filed from a goal's
 	// worktree named that worktree, a second, empty "anvil".)
@@ -39,9 +40,12 @@
 		const have = new Set(watched.map((r) => r.cwd));
 		const more = [...new Set([...(issueRepos ?? []), ...orchestrations.map((o) => o.cwd)])]
 			.filter((cwd) => !have.has(cwd))
-			.map((cwd) => create(WorkRepositorySchema, { cwd, name: folderName(cwd), control: WorkControl.STOPPED }));
+			.map((cwd) => create(WorkRepositorySchema, { cwd, name: folderName(cwd), control: WorkControl.STOPPED, status: idle }));
 		return [...watched, ...more].sort((a, b) => a.cwd.localeCompare(b.cwd));
 	});
+	// A hold is a warning; a running, stopped or empty queue a quiet fact.
+	const statusTone = (k: WorkStatusKind): 'warn' | 'info' | 'muted' =>
+		k === WorkStatusKind.RUNNING ? 'info' : k === WorkStatusKind.IDLE || k === WorkStatusKind.STOPPED || k === WorkStatusKind.BETWEEN ? 'muted' : 'warn';
 	const orchestration = (cwd: string) => orchestrations.find((o) => o.cwd === cwd);
 	// A link to a repository's section (#its path, from the Goals page) arrives before it is drawn: scroll there once,
 	// after both lists, so no section drawn later pushes it out of view.
@@ -61,6 +65,7 @@
 					for await (const r of work.watchWork({}, { signal: stop.signal })) {
 						watched = r.repositories;
 						orchestrations = r.orchestrations;
+						idle = r.idle;
 						loaded = true;
 						error = '';
 					}
@@ -182,7 +187,6 @@
 	{/if}
 	{#each repositories as r (r.cwd)}
 		{@const queued = queuedOf(r)}
-		{@const note = limitNote(r.control === WorkControl.STARTED, queued.length, r.openPrs, r.prLimit)}
 		{@const o = orchestration(r.cwd)}
 		{@const contact = o && sessions.list.find((s) => s.id === o.sessionId)}
 		<section id={r.cwd} aria-label={r.name} data-testid="work-repository" class="flex flex-col rounded-[var(--ds-radius)] border border-border">
@@ -191,7 +195,6 @@
 				<!-- Quiet mode: the queue is a list to order by hand; what runs it (and its budget) is an agent's. -->
 				{#if assistant()}
 				{#if r.prLimit > 0}<span class="font-mono text-[12px] text-muted-foreground" data-testid="open-prs">{r.openPrs} of {r.prLimit} PRs open</span>{/if}
-				{#if note}<span class="font-mono text-[12px] text-foreground" data-testid="pr-limit-note">{note}</span>{/if}
 				<!-- No control set is Stopped. -->
 				<span class={tag} data-testid="work-control">{controlWord[r.control] ?? 'Stopped'}</span>
 				{#each controls as [control, label] (control)}
@@ -207,6 +210,22 @@
 				{/if}
 				{/if}
 			</div>
+			<!-- What the queue is doing, or why its head isn't starting: the runner's word, every pass. -->
+			{#if r.status}
+				{@const st = r.status}
+				<div data-testid="work-status" class="border-b border-border">
+					<Banner tone={statusTone(st.kind)}>
+						<span>{st.text}</span>
+						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- main's commit on Forgejo, not an app route -->
+						{#if st.url}<a class="underline-offset-2 hover:underline" href={st.url} target="_blank" rel="noreferrer">main's run</a>{/if}
+						{#if st.issueId}<a class="underline-offset-2 hover:underline" href="{resolve('/local/issue')}?id={encodeURIComponent(st.issueId)}">its fix</a>{/if}
+						<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- a PR on Forgejo, or the resolved Local PR page -->
+						{#each st.prUrls as url (url)}<a class="underline-offset-2 hover:underline" href={prHref(url, resolve('/local/pr'))}>{prLabel(url)}</a>{/each}
+						{#if st.goalId}<a class="underline-offset-2 hover:underline" href="{resolve('/local/goal')}?id={encodeURIComponent(st.goalId)}">Goal</a>{/if}
+						{#if st.sessionId}<a class="underline-offset-2 hover:underline" href="{resolve('/local/terminal')}?id={encodeURIComponent(st.sessionId)}">Session</a>{/if}
+					</Banner>
+				</div>
+			{/if}
 			<ol class="m-0 list-none p-0">
 				{#each r.items as item (item.issueId || `lane-${item.laneId}`)}
 					{@const at = queued.indexOf(item)}

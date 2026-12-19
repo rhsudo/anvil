@@ -146,6 +146,49 @@ message WorkRepository {
   // pr_limit or more.
   uint32 open_prs = 5;
   uint32 pr_limit = 6;
+  // What its queue is doing, or why its head isn't starting; the runner decides it, every pass. Always set.
+  WorkStatus status = 7;
+}
+
+// Why a repository's queue head is (or isn't) starting.
+enum WorkStatusKind {
+  WORK_STATUS_KIND_UNSPECIFIED = 0;
+  // An item runs.
+  WORK_STATUS_KIND_RUNNING = 1;
+  // The queue is stopped with items waiting.
+  WORK_STATUS_KIND_STOPPED = 2;
+  // Nothing is queued.
+  WORK_STATUS_KIND_IDLE = 3;
+  // Started, nothing holds the head: it starts on the next pass.
+  WORK_STATUS_KIND_BETWEEN = 4;
+  // main's last CI run is pending.
+  WORK_STATUS_KIND_MAIN_CI_PENDING = 5;
+  // main's last CI run failed.
+  WORK_STATUS_KIND_MAIN_CI_FAILED = 6;
+  // The open-PR limit is reached.
+  WORK_STATUS_KIND_PR_LIMIT = 7;
+  // Another goal runs in the repository.
+  WORK_STATUS_KIND_ANOTHER_GOAL = 8;
+  // No agent is free to run the head (or Quiet mode pauses the queue).
+  WORK_STATUS_KIND_NO_AGENT = 9;
+  // The head's goal is being set up ahead.
+  WORK_STATUS_KIND_SETUP_AHEAD = 10;
+}
+
+message WorkStatus {
+  WorkStatusKind kind = 1;
+  // The line the page and the work_queue tool show.
+  string text = 2;
+  // main's commit page, when main's CI holds the head.
+  string url = 3;
+  // main's queued fix issue.
+  string issue_id = 4;
+  // The running goal, or the other goal that holds the head.
+  string goal_id = 5;
+  // The running item's session, or the setup's ahead.
+  string session_id = 6;
+  // The open PRs at the limit.
+  repeated string pr_urls = 7;
 }
 
 // A repository's queue control. A repository the reader never started is stopped.
@@ -173,6 +216,8 @@ message WatchWorkResponse {
   repeated WorkRepository repositories = 1;
   // The repositories whose orchestration is on.
   repeated Orchestration orchestrations = 2;
+  // The status of a repository the list doesn't carry (nothing queued).
+  WorkStatus idle = 3;
 }
 
 // A repository whose session keeps its queue filled.

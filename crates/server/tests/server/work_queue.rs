@@ -1012,7 +1012,11 @@ async fn base_ci_at(a: &Anvil, dir: &std::path::Path, issue: &str, state: &str, 
         "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
          VALUES (0, 'system', 'forgejo', 'ci', 'o/r:main', 'base_ci', 'null', ?)",
     )
-    .bind(json!({ "cwd": dir.to_string_lossy(), "sha": sha, "state": state }).to_string())
+    .bind(
+        json!({ "cwd": dir.to_string_lossy(), "sha": sha, "state": state,
+                "url": format!("http://forge/o/r/commit/{sha}") })
+        .to_string(),
+    )
     .execute(&a.pool().await)
     .await
     .unwrap();
@@ -2389,6 +2393,10 @@ async fn work_queue_tool_shows_states_agents_and_the_control() {
 
     let text = tool_until(&a, &session, |t| t.contains(&three)).await;
     assert!(text.contains(": stopped\n"), "{text}");
+    assert!(
+        text.contains("status: Queue stopped: 3 waiting. Start to run them\n"),
+        "{text}"
+    );
     for id in [&one, &two, &three] {
         assert!(line(&text, id).starts_with("- queued · goal · "), "{text}");
     }
@@ -2446,9 +2454,10 @@ async fn open_pr(a: &Anvil, dir: &std::path::Path) -> String {
     .unwrap();
     sqlx::query(
         "INSERT INTO goal_groups (goal_id, n, title, state, pr_url, pr_number) \
-         VALUES (?, 1, 'One', 'closed', 'http://forge/o/r/pulls/1', 1)",
+         VALUES (?, 1, 'One', 'closed', ?, 1)",
     )
     .bind(&goal)
+    .bind(format!("http://forge/o/r/pulls/{goal}"))
     .execute(&pool)
     .await
     .unwrap();
@@ -2954,4 +2963,366 @@ async fn an_archived_lanes_ready_goal_is_not_queued() {
         r.contains("is archived: unarchive it to queue its goal"),
         "{r}"
     );
+}
+
+// The status (goal "The Work queue page says why its head isn't starting"): each repository's line on the Work queue
+// page, decided by the runner and pushed through WatchWork.
+
+/// The status of the repository at `dir` once the live list shows one `ok` accepts.
+async fn status_until(
+    a: &Anvil,
+    dir: &std::path::Path,
+    ok: impl Fn(&serde_json::Value) -> bool,
+) -> serde_json::Value {
+    let cwd = dir.to_string_lossy().into_owned();
+    let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    let mut last = json!(null);
+    let wait = async {
+        while let Some(v) = rx.recv().await {
+            if let Some(r) = v["repositories"]
+                .as_array()
+                .and_then(|rs| rs.iter().find(|r| r["cwd"] == cwd.as_str()))
+            {
+                last = r["status"].clone();
+                if ok(&last) {
+                    return;
+                }
+            }
+        }
+    };
+    if tokio::time::timeout(std::time::Duration::from_secs(10), wait)
+        .await
+        .is_err()
+    {
+        panic!("{cwd}'s status never got there; last {last}");
+    }
+    last
+}
+
+/// The status once it is of `kind`.
+async fn status_of(a: &Anvil, dir: &std::path::Path, kind: &str) -> serde_json::Value {
+    let kind = format!("WORK_STATUS_KIND_{kind}");
+    status_until(a, dir, |s| s["kind"] == kind.as_str()).await
+}
+
+/// An issue's repository folder.
+async fn cwd_of(a: &Anvil, issue: &str) -> std::path::PathBuf {
+    let cwd: String = sqlx::query_scalar("SELECT cwd FROM issues WHERE id = ?")
+        .bind(issue)
+        .fetch_one(&a.pool().await)
+        .await
+        .unwrap();
+    cwd.into()
+}
+
+#[tokio::test]
+async fn status_main_ci_pending_then_failed_then_green() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let repo = tempfile::tempdir().unwrap();
+    let next = issue_in(&a, repo.path()).await;
+    base_ci(&a, repo.path(), &next, "pending").await;
+    queue(&a, &next).await;
+    let st = status_of(&a, repo.path(), "MAIN_CI_PENDING").await;
+    assert_eq!(st["text"], "Waiting for main's CI (pending)", "{st}");
+    assert_eq!(st["url"], "http://forge/o/r/commit/m1", "{st}");
+    base_ci(&a, repo.path(), &next, "failed").await;
+    let st = status_of(&a, repo.path(), "MAIN_CI_FAILED").await;
+    assert_eq!(st["text"], "Waiting for main's CI (failed)", "{st}");
+    base_ci(&a, repo.path(), &next, "passed").await;
+    item_until(&a, &next, |i| i.0 == "running").await;
+    status_of(&a, repo.path(), "RUNNING").await;
+}
+
+#[tokio::test]
+async fn status_main_ci_names_its_queued_fix() {
+    let a = setup().await;
+    let repo = tempfile::tempdir().unwrap();
+    let (other, fix) = (
+        issue_in(&a, repo.path()).await,
+        issue_in(&a, repo.path()).await,
+    );
+    base_ci(&a, repo.path(), &fix, "failed").await;
+    sqlx::query(
+        "INSERT INTO events (at_ms, actor, actor_ref, subject, subject_id, action, from_json, to_json) \
+         VALUES (0, 'system', 'anvil', 'ci', 'o/r:main', 'base_fix', 'null', ?)",
+    )
+    .bind(json!({ "cwd": repo.path().to_string_lossy(), "sha": "m1", "issue": fix }).to_string())
+    .execute(&a.pool().await)
+    .await
+    .unwrap();
+    // Another item at the head, no agent in the pool: the fix waits, and main's CI is the reason named, with the fix.
+    add(&a, &other).await;
+    queue(&a, &fix).await;
+    let st = status_of(&a, repo.path(), "MAIN_CI_FAILED").await;
+    assert_eq!(
+        st["text"], "Waiting for main's CI (failed): its fix is queued",
+        "{st}"
+    );
+    assert_eq!(st["issueId"], fix.as_str(), "{st}");
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    item_until(&a, &fix, |i| i.0 == "running").await;
+    status_of(&a, repo.path(), "RUNNING").await;
+}
+
+#[tokio::test]
+async fn status_pr_limit() {
+    let a = setup().await;
+    let repo = tempfile::tempdir().unwrap();
+    let (goals, next) = held_by_three(&a, repo.path()).await;
+    let st = status_of(&a, repo.path(), "PR_LIMIT").await;
+    assert_eq!(
+        st["text"], "3 of 3 PRs open: waiting for one to merge or close",
+        "{st}"
+    );
+    // Done items all at position -1: the url breaks the tie.
+    let mut urls: Vec<String> = goals
+        .iter()
+        .map(|g| format!("http://forge/o/r/pulls/{g}"))
+        .collect();
+    urls.sort();
+    assert_eq!(st["prUrls"], json!(urls), "{st}");
+    pr_ended(&a, &goals[0], "merged", &next).await;
+    item_until(&a, &next, |i| i.0 == "running").await;
+    status_of(&a, repo.path(), "RUNNING").await;
+}
+
+#[tokio::test]
+async fn status_another_goal() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let (head, other) = (issue(&a, true).await, issue(&a, true).await);
+    // The reader set up a goal for an issue not in the queue: it runs in the repository.
+    let (goal, session) = start_setup(&a, &other).await;
+    queue(&a, &head).await;
+    let dir = cwd_of(&a, &head).await;
+    let st = status_of(&a, &dir, "ANOTHER_GOAL").await;
+    assert_eq!(
+        st["text"], "Another goal runs in this repository: Speed up reviews",
+        "{st}"
+    );
+    assert_eq!(st["goalId"], goal.as_str(), "{st}");
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    item_until(&a, &head, |i| i.0 == "running").await;
+    status_of(&a, &dir, "RUNNING").await;
+}
+
+#[tokio::test]
+async fn status_no_free_agent() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let dirs: Vec<tempfile::TempDir> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let first = issue_in(&a, dirs[0].path()).await;
+    queue(&a, &first).await;
+    item_until(&a, &first, |i| i.0 == "running").await;
+    let mut waiting = vec![];
+    for d in &dirs[1..] {
+        let id = issue_in(&a, d.path()).await;
+        queue(&a, &id).await;
+        waiting.push(id);
+    }
+    // Both heads say why, though the first one found the pool full.
+    let want = format!("No free agent: agent 1 (claude, opus) runs Issue {first}");
+    for d in &dirs[1..] {
+        let st = status_of(&a, d.path(), "NO_AGENT").await;
+        assert_eq!(st["text"], want.as_str(), "{st}");
+    }
+    end_item(&a, &first).await;
+    let mut started = false;
+    for _ in 0..100 {
+        for id in &waiting {
+            started |= item(&a, id).await.0 == "running";
+        }
+        if started {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(started, "a free agent takes one of them");
+}
+
+#[tokio::test]
+async fn status_picked_agent_busy() {
+    let a = setup().await;
+    agents(
+        &a,
+        &[("AGENT_KIND_PI", "qwen"), ("AGENT_KIND_CLAUDE", "opus")],
+    )
+    .await;
+    let elsewhere = tempfile::tempdir().unwrap();
+    let other = issue_in(&a, elsewhere.path()).await;
+    queue(&a, &other).await;
+    item_until(&a, &other, |i| i.0 == "running").await;
+    let named = issue(&a, true).await;
+    add_named(&a, &named, ("AGENT_KIND_PI", "qwen")).await;
+    control(&a, &named, "WORK_CONTROL_STARTED").await;
+    let dir = cwd_of(&a, &named).await;
+    let st = status_of(&a, &dir, "NO_AGENT").await;
+    assert_eq!(
+        st["text"], "No free agent: the picked agent (pi, qwen) is busy",
+        "{st}"
+    );
+    end_item(&a, &other).await;
+    item_until(&a, &named, |i| i.0 == "running").await;
+    status_of(&a, &dir, "RUNNING").await;
+}
+
+#[tokio::test]
+async fn status_setup_ahead() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", ""); 2]).await;
+    let here = tempfile::tempdir().unwrap();
+    let (first, second) = (
+        issue_in(&a, here.path()).await,
+        issue_in(&a, here.path()).await,
+    );
+    queue(&a, &first).await;
+    item_until(&a, &first, |i| i.0 == "running").await;
+    queue(&a, &second).await;
+    let (_, ahead, _) = item_until(&a, &second, |i| !i.1.is_empty()).await;
+    let (session, _) = setup_argv(&a, &ahead).await;
+    // The running item ends: the next head's own setup still runs.
+    end_item(&a, &first).await;
+    let st = status_of(&a, here.path(), "SETUP_AHEAD").await;
+    assert_eq!(st["text"], "Its goal is being set up ahead", "{st}");
+    assert_eq!(st["sessionId"], session.as_str(), "{st}");
+    assert_eq!(st["goalId"], ahead.as_str(), "{st}");
+    a.ok("TerminalService/CancelSession", json!({ "id": session }))
+        .await;
+    item_until(&a, &second, |i| i.0 == "running").await;
+    status_of(&a, here.path(), "RUNNING").await;
+}
+
+#[tokio::test]
+async fn status_running_names_its_title_and_group() {
+    let a = setup().await;
+    crate::goals::repository(&a);
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let queued = issue(&a, true).await;
+    queue(&a, &queued).await;
+    let (_, goal, _) = item_until(&a, &queued, |i| i.0 == "running").await;
+    let (setup_session, _) = setup_argv(&a, &goal).await;
+    let dir = cwd_of(&a, &queued).await;
+    let st = status_of(&a, &dir, "RUNNING").await;
+    assert_eq!(st["text"], "Running: Speed up reviews (setting up)", "{st}");
+    assert_eq!(st["sessionId"], setup_session.as_str(), "{st}");
+    assert_eq!(st["goalId"], goal.as_str(), "{st}");
+    through_plan_with(&a, &setup_session, "DECISION_APPROVE", crate::goals::GROUPS).await;
+    let st = status_until(&a, &dir, |s| {
+        s["text"] == "Running: Speed up reviews (group 1 of 2)"
+    })
+    .await;
+    let (state, session) = group_one(&a, &goal).await;
+    assert_eq!(state, "running");
+    assert_eq!(st["sessionId"], session.as_str(), "{st}");
+    assert_eq!(st["goalId"], goal.as_str(), "{st}");
+}
+
+#[tokio::test]
+async fn status_running_waits_on_its_plan() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let queued = issue(&a, true).await;
+    queue(&a, &queued).await;
+    let (_, goal, _) = item_until(&a, &queued, |i| i.0 == "running").await;
+    let (session, _) = setup_argv(&a, &goal).await;
+    let dir = cwd_of(&a, &queued).await;
+    let f = a.tool(&session, "propose_facts", json!({ "facts": facts() }));
+    waiting(&a, &session, "facts").await;
+    decide(&a, &session, "DECISION_APPROVE", "", accepted()).await;
+    f.await.unwrap();
+    let _plan = a.tool(
+        &session,
+        "propose_plan",
+        json!({ "markdown": crate::goals::GROUPS }),
+    );
+    waiting(&a, &session, "plan").await;
+    status_until(&a, &dir, |s| {
+        s["text"] == "Running: Speed up reviews (setting up), waits on you: its plan"
+    })
+    .await;
+    // Orchestrate on: the point of contact answers it.
+    sqlx::query("INSERT INTO orchestration (cwd, session_id, on_ms) VALUES (?, 'contact', 0)")
+        .bind(dir.to_string_lossy().as_ref())
+        .execute(&a.pool().await)
+        .await
+        .unwrap();
+    a.ok(
+        "IssueService/AddIssueComment",
+        json!({ "id": queued, "body": "on" }),
+    )
+    .await;
+    status_until(&a, &dir, |s| {
+        s["text"]
+            == "Running: Speed up reviews (setting up), waits on the point of contact: its plan"
+    })
+    .await;
+    // Decided: it waits on no one.
+    decide(
+        &a,
+        &session,
+        "DECISION_APPROVE",
+        "",
+        serde_json::Value::Null,
+    )
+    .await;
+    status_until(&a, &dir, |s| {
+        s["text"]
+            .as_str()
+            .is_some_and(|t| t.starts_with("Running: ") && !t.contains("waits on"))
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn status_stopped_counts_waiting() {
+    let a = setup().await;
+    agents(&a, &[("AGENT_KIND_CLAUDE", "opus")]).await;
+    let (one, two) = (issue(&a, true).await, issue(&a, true).await);
+    add(&a, &one).await;
+    add(&a, &two).await;
+    let st = status_until(&a, &cwd_of(&a, &one).await, |s| {
+        s["text"] == "Queue stopped: 2 waiting. Start to run them"
+    })
+    .await;
+    assert_eq!(st["kind"], "WORK_STATUS_KIND_STOPPED", "{st}");
+}
+
+#[tokio::test]
+async fn status_idle() {
+    let a = setup().await;
+    let repo = tempfile::tempdir().unwrap();
+    // A done item whose PR is still open keeps the repository listed, with nothing queued.
+    open_pr(&a, repo.path()).await;
+    let one = issue_in(&a, repo.path()).await;
+    add(&a, &one).await;
+    status_of(&a, repo.path(), "STOPPED").await;
+    a.ok("WorkService/RemoveWork", json!({ "issueId": one }))
+        .await;
+    let st = status_of(&a, repo.path(), "IDLE").await;
+    assert_eq!(st["text"], "Nothing queued", "{st}");
+    let mut rx = support::stream(&a.base, "WorkService/WatchWork", json!({})).await;
+    let v = rx.recv().await.unwrap();
+    assert_eq!(v["idle"]["kind"], "WORK_STATUS_KIND_IDLE", "{v}");
+    assert_eq!(v["idle"]["text"], "Nothing queued", "{v}");
+}
+
+#[tokio::test]
+async fn status_quiet_mode() {
+    let a = setup().await;
+    // No agent: the head waits, then Quiet mode pauses the runner.
+    let one = issue(&a, true).await;
+    queue(&a, &one).await;
+    let dir = cwd_of(&a, &one).await;
+    status_of(&a, &dir, "NO_AGENT").await;
+    a.ok("SettingsService/SetMode", json!({ "mode": "MODE_QUIET" }))
+        .await;
+    a.ok(
+        "IssueService/AddIssueComment",
+        json!({ "id": one, "body": "quiet" }),
+    )
+    .await;
+    let st = status_until(&a, &dir, |s| s["text"] == "Queue paused (Quiet mode)").await;
+    assert_eq!(st["kind"], "WORK_STATUS_KIND_NO_AGENT", "{st}");
 }

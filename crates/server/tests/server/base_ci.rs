@@ -338,6 +338,11 @@ async fn a_red_main_is_rerun_once_then_a_fix_is_filed_once_for_the_reader_and_gr
     q.main_run("running", 1);
     q.check().await;
     assert_eq!(q.state().await, "pending");
+    let url = q.events("base_ci").await[0]["url"].clone();
+    assert!(
+        url.as_str().is_some_and(|u| u.ends_with("/o/r/commit/mq1")),
+        "main's commit page, for the Work queue page's link: {url}"
+    );
 
     // Red: rerun once, nothing queued yet; the same red run again reruns nothing.
     q.main_run("failure", 1);

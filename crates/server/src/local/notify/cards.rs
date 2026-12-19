@@ -346,7 +346,7 @@ impl NotifyServer {
         if last.as_ref().is_none_or(|j| {
             j["sha"] != sha || j["state"] != state || j["empty"].as_i64().unwrap_or(0) != empty
         }) {
-            let mut to = json!({ "cwd": t.cwd, "sha": sha, "state": state });
+            let mut to = json!({ "cwd": t.cwd, "sha": sha, "state": state, "url": format!("{}{sha}", t.url) });
             if empty > 0 && state == "pending" {
                 to["empty"] = json!(empty);
             }

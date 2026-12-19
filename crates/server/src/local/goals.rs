@@ -374,6 +374,8 @@ pub struct GoalsServer {
     passed: HashSet<String>,
     /// Sessions of queued goals whose stop the reader was told about.
     told: HashSet<String>,
+    /// Why each started repository's head didn't start in the last pass, by its folder.
+    holds: HashMap<String, work::Hold>,
 }
 
 /// The work queue's live list, shared by the handle (to watch it) and the server (to publish it).
@@ -1721,6 +1723,7 @@ impl GenServer for GoalsServer {
             noticed: HashSet::new(),
             passed: HashSet::new(),
             told: HashSet::new(),
+            holds: HashMap::new(),
         };
         let mut server = server;
         server.run_queue(ctx).await;
@@ -4163,6 +4166,7 @@ mod tests {
             noticed: HashSet::new(),
             passed: HashSet::new(),
             told: HashSet::new(),
+            holds: HashMap::new(),
         }
     }
 
