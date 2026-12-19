@@ -3681,6 +3681,10 @@ impl GoalsServer {
         .await?;
         let stages: Vec<GoalStage> = stages
             .into_iter()
+            .map(|(stage, n, markdown, json, created_ms)| {
+                let markdown = markdown + &decided(&json);
+                (stage, n, markdown, json, created_ms)
+            })
             .map(|(stage, n, markdown, json, created_ms)| GoalStage {
                 html: anvil_core::markdown::render(&markdown, &Default::default(), 2),
                 stage,
@@ -4064,6 +4068,21 @@ pub fn reply(kind: ProposalKind, answer: &Answer) -> String {
                 .into(),
         ),
     }
+}
+
+/// What the decision on a stage settled, below its proposal on the goal page: an interview's answers and the
+/// decider's feedback. Empty while it waits.
+fn decided(json: &str) -> String {
+    let record: Value = serde_json::from_str(json).unwrap_or_default();
+    let mut out = String::new();
+    let answers = interview_answers(&record["result"]);
+    if !answers.is_empty() {
+        out += &format!("\n\n---\n\n# The answers\n{answers}");
+    }
+    if let Some(f) = record["feedback"].as_str().filter(|f| !f.trim().is_empty()) {
+        out += &format!("\n\n---\n\n# Feedback\n\n{}\n", f.trim());
+    }
+    out
 }
 
 /// An interview's answers as the agent reads them: each question, its answer (or "(skipped)") and its note.
