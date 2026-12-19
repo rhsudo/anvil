@@ -110,6 +110,19 @@ fn enc(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
+/// A text's first non-empty line, at most 200 characters.
+fn first_line(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    match line.char_indices().nth(200) {
+        Some((at, _)) => format!("{}…", &line[..at]),
+        None => line.to_owned(),
+    }
+}
+
 fn when(ms: i64) -> String {
     ms_iso(ms)[..16].replace('T', " ")
 }
@@ -319,7 +332,9 @@ pub async fn build(
     }
     if !since.decisions.is_empty() {
         let _ = writeln!(out, "## Decisions sessions made in the reader's place");
-        for d in &since.decisions {
+        // The newest only, each on one line: a decision's feedback can run to a page, and a cut would drop Now and Next.
+        let older = since.decisions.len().saturating_sub(EVENTS);
+        for d in &since.decisions[older..] {
             let what = match (d.goal_id.is_empty(), d.issue_id.is_empty()) {
                 (false, _) => n.goal(&d.goal_id, &d.title),
                 (true, false) => n.issue(&d.issue_id, &d.title),
@@ -330,7 +345,13 @@ pub async fn build(
                 "- {} {} for {what}: {}",
                 when(d.at_ms),
                 d.what,
-                d.reason
+                first_line(&d.reason)
+            );
+        }
+        if older > 0 {
+            let _ = writeln!(
+                out,
+                "({older} older decisions in the window are not listed.)"
             );
         }
     }
